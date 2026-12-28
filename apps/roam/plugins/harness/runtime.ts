@@ -111,6 +111,7 @@ const STORAGE_OWNER = harnessPlugin.id("durable");
 type Opened = {
 	readonly durable: Harness;
 	readonly parts: AgentParts;
+	readonly env: OpenHarness["env"];
 	readonly applied: AppliedHolding;
 	readonly settings: ConversationSettings;
 	/** Aborts the harness's own context (`again`'s watches, effects, held objects). */
@@ -250,6 +251,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		tables = { parts: parts.value, interfaces: interfaces.value, tools: tools.value, owners: owners.value };
 		return tables;
 	};
+	// A queued notification can be older than the contribution already applied at readiness.
+	const applyPlugins = (): void => {
+		if (!over()) opened.value.parts.plugins(plugins.value);
+	};
 	/**
 	 * Waits, all of it within `READY_MS`, until the holding's first value is known (when a plugin gives one) and
 	 * applied, and then, both at once, the parts are ready with their effects run and the follower has written what the
@@ -281,7 +286,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				// The parts' readiness is for the settings now (a changed choice may wait for a model's definition).
 				await opened.value.parts.ready(bound, () => settings.value);
 				waiting = "the settings";
+				const models = opened.value.parts.models;
 				await opened.value.settings.applied(bound);
+				// A contribution can change during either wait, before its notification runs. Releasing a plugin
+				// name can also let a waiting model provider in, so its models need the settings applied again.
+				applyPlugins();
+				if (opened.value.parts.models !== models) continue;
 				// Ready means ready for the settings as they are now: changed during either wait, it goes round again.
 				if (opened.value.parts.generation === generation && settings.value === chosen) break;
 			}
@@ -304,7 +314,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	self.on(interfaces, apply);
 	self.on(tools, apply);
 	self.on(owners, apply);
-	self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));
+	self.on(plugins, applyPlugins);
 	// The settings are written into the conversations' agents when they, run agent defaults, or models change, never at a submit.
 	self.on(settings, changed);
 	self.on(run, changed);
@@ -356,7 +366,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		},
 		location: (conversation, context) => opened.value.settings.location(conversationId(conversation), context),
 		locations,
-		env: (location, context) => opened.value.parts.env(location, context),
+		env: (location, context) => opened.value.env(location, context),
 		compactionPolicy: (conversation, context) =>
 			opened.value.settings.compactionPolicy(conversationId(conversation), context),
 		moveLocation: async ({ conversation, location }, context) => {
@@ -573,6 +583,8 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 	// once work resumes, the root made below, a run end.
 	let parts!: AgentParts;
 	let durable!: Harness;
+	// Background facets also ask for environments. Keep the caller's cancellation and trace, but resolve as this worker.
+	const env: OpenHarness["env"] = (location, ctx) => parts.env(location, withChordHost(runtime.host, ctx));
 	const settings = new ConversationSettings({
 		// Ended before any settings were known: nothing is wanted anywhere, as with no session here.
 		settings: () => (sources.settings.value?.known === false ? null : sources.settings.value),
@@ -613,7 +625,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 				// Where the conversation works now: a move applies from its next request or tool call.
 				env: async ({ conversationId }, ctx) => {
 					const at = await settings.location(conversationId, ctx);
-					return at === undefined ? undefined : parts.env(at, ctx);
+					return at === undefined ? undefined : env(at, ctx);
 				},
 				conversationCreated: settings.created,
 				onWake: sources.woken,
@@ -652,7 +664,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		// The root conversation exists from the first open on: the transcript and the reporter follow it while it is
 		// main.
 		await durable.root(context);
-		return { durable, parts, applied, settings, cancel };
+		return { durable, parts, env, applied, settings, cancel };
 	} catch (error) {
 		await close();
 		throw error;

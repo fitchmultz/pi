@@ -485,9 +485,9 @@ describe("Google SDK streaming protocol", () => {
 	});
 
 	it.each([
-		{ api: "google-generative-ai" as const, id: "gemini-4-neon", expected: ["\nuser\n"] },
-		{ api: "google-generative-ai" as const, id: "vendor-gemini-4-neon", expected: ["\nuser\n"] },
-		{ api: "google-vertex" as const, id: "gemini-4-neon", expected: ["\nuser\n"] },
+		{ api: "google-generative-ai" as const, id: "gemini-4-neon", expected: ["\nuser\n", "\nユーザー\n"] },
+		{ api: "google-generative-ai" as const, id: "vendor-gemini-4-neon", expected: ["\nuser\n", "\nユーザー\n"] },
+		{ api: "google-vertex" as const, id: "gemini-4-neon", expected: ["\nuser\n", "\nユーザー\n"] },
 		{ api: "google-generative-ai" as const, id: "gemini-4-carbon", expected: undefined },
 		{ api: "google-generative-ai" as const, id: "gemini-4-hydrogen", expected: undefined },
 	])("sets stopSequences=$expected for $api/$id", async ({ api, id, expected }) => {

@@ -177,7 +177,7 @@ export const page = thingsPlugin.messages(
 			notOffered: "You may not make this here.",
 			// A make form's Private choice (`private-choice.tsx`).
 			privateChoice: "Private",
-			privateChoiceHint: "Only you and people you add see it.",
+			privateChoiceHint: "Only you, Admins, and people you add here can see it.",
 			search: "Search",
 			// A place's things from above and an override's words.
 			overrideHere: "Override here",

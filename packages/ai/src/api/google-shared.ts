@@ -689,9 +689,9 @@ function buildParams(
 		...(shouldDisableGoogleCacheWrites(model, options.cacheRetention) && {
 			cacheControl: { mode: RequestCacheControlMode.OFF },
 		}),
-		// gemini-4-neon intermittently omits its end-of-turn stop token and emits a raw "\nuser\n"
-		// turn header followed by a fabricated user turn and tool calls.
-		...(needsGoogleNeonStopSequence(model) && { stopSequences: ["\nuser\n"] }),
+		// gemini-4-neon sometimes skips its end-of-turn token and emits "\nuser\n" or "\nユーザー\n"
+		// followed by a fabricated user turn and tool calls.
+		...(needsGoogleNeonStopSequence(model) && { stopSequences: [...GOOGLE_NEON_STOP_SEQUENCES] }),
 		...(options.temperature !== undefined &&
 			supportsGoogleTemperature(model) && { temperature: options.temperature }),
 		...(options.maxTokens !== undefined && { maxOutputTokens: options.maxTokens }),
@@ -957,6 +957,8 @@ export function requiresToolCallId<T extends GoogleApiType>(model: Model<T>): bo
 		(model.id.startsWith("claude-") || model.id.startsWith("gpt-oss-") || isGemini3OrLaterById(model.id))
 	);
 }
+
+export const GOOGLE_NEON_STOP_SEQUENCES = ["\nuser\n", "\nユーザー\n"] as const;
 
 export function needsGoogleNeonStopSequence(model: Pick<Model<GoogleChatApi>, "id">): boolean {
 	return /(?:^|[-/])gemini-4-neon(?:$|-)/.test(model.id.toLowerCase());
