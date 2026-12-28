@@ -85,9 +85,7 @@ function Grid({ images, file }: { readonly images: readonly ImageReference[]; re
 							data-transcript-image={states[index]?.kind}
 							loading="lazy"
 							src={picture?.src}
-							onError={() => {
-								if (picture !== undefined) urls.recover(image, picture.src);
-							}}
+							onError={picture === undefined ? undefined : () => urls.recover(image, picture.src)}
 							width={lone ? (image.width ?? undefined) : undefined}
 							height={lone ? (image.height ?? undefined) : undefined}
 						/>

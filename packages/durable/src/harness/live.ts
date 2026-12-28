@@ -2,6 +2,7 @@ import type { Draft } from "@earendil-works/chord/delta";
 import type { JsonRepresentation, JsonValue } from "@earendil-works/chord/json";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import { defineDoc } from "../documents.ts";
+import { taskKey } from "../session/keys.ts";
 import type { Transaction } from "../session/transaction.ts";
 import type {
 	CommitOptions,
@@ -491,9 +492,8 @@ export function finishSlot(slot: Draft<ToolSlot | NestedToolSlot>): void {
 	clearProgress(slot);
 }
 
-/** Release nested results and remove their slots transitively; the list holds parents before their children. */
-export function removeNestedSlots(tx: Tx, live: Draft<LiveState>, taskId: TaskId): void {
-	tx.releaseMedia(`task:${taskId}`);
+/** Remove nested slots transitively; the list holds parents before their children. */
+export function removeNestedSlots(live: Draft<LiveState>, taskId: TaskId): void {
 	const nested = live.nestedTools;
 	if (nested === undefined) return;
 	const removed = new Set<TaskId>([taskId]);
@@ -539,7 +539,8 @@ export async function settleSchedulerOutcome(
 		const live = await tx.doc(LiveDoc, record.conversationId);
 		const slot = toolSlot(live, record.id);
 		if (slot !== undefined) finishSlot(slot);
-		removeNestedSlots(tx, live, record.id);
+		removeNestedSlots(live, record.id);
+		tx.releaseMedia(taskKey(record.id));
 		return;
 	}
 	// Only an abort handler is faulted for the limit here (the built-in phases end themselves): the task was aborted,

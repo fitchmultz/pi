@@ -162,7 +162,9 @@ await describe("media projections", async () => {
 			),
 			...emptied,
 		];
-		assert.deepStrictEqual(mapped.entries, [{ ...input, model: [{ role: "user", content: placed, timestamp: 5 }] }]);
+		assert.equal(mapped.entries.length, 1);
+		const [first] = mapped.entries;
+		assert.deepStrictEqual(first, { ...input, model: [{ role: "user", content: placed, timestamp: 5 }] });
 		assert.deepEqual(mapped.docs, {
 			"pi.inbox": {
 				items: [
@@ -175,7 +177,7 @@ await describe("media projections", async () => {
 			assert.ok(!JSON.stringify(mapped).includes(raw));
 		}
 		assert.equal(parts[2].blobRef, stored.blobRef);
-		const video = mapped.entries[0].model[0].content[2];
+		const video = first.model[0].content[2];
 		assert.ok("ref" in video);
 		const { ref } = video;
 		const original = view.entries.find((record) => record.id === ref.entry);

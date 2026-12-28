@@ -93,6 +93,7 @@ import type { PersistedContent } from "../media/content.ts";
 import { isMediaBlobRef, type MediaBlobRef, type MediaKind, mediaReader } from "../media/contract.ts";
 import { assertSupportedMedia, detectMediaMime, documentFilename } from "../media/mime.ts";
 import { sha256Hex } from "../media/sha256.ts";
+import { taskKey } from "../session/keys.ts";
 import { defineTask } from "../tasks.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
 import { fromBase64, type ImageProcessor, toBase64 } from "../tools/image-processor.ts";
@@ -409,11 +410,6 @@ export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistrati
 		callers: ["model"],
 		replay: "safe",
 		execute: (args, api, context) => new CodemodeCall(options, api, context).execute(args.code),
-		cancel: async (_args, api, context) => {
-			await api.commit((tx) => {
-				tx.releaseMedia(attachmentClaimOwner(api.taskId));
-			}, context);
-		},
 	});
 }
 
@@ -635,8 +631,8 @@ function createCodemodeBackgroundTask(
 					});
 				}
 				const live = await tx.doc(LiveDoc, runtime.conversationId);
-				removeNestedSlots(tx, live, runtime.taskId);
-				tx.releaseMedia(attachmentClaimOwner(runtime.taskId));
+				removeNestedSlots(live, runtime.taskId);
+				tx.releaseMedia(taskKey(runtime.taskId));
 				return {
 					status: "terminal",
 					outcome: { status: "completed", result: { ok: settled.isError !== true } },
@@ -664,8 +660,8 @@ function createCodemodeBackgroundTask(
 			await Promise.all(nestedIds.map((id) => runtime.abortOwned(id, context)));
 			await runtime.commit(async (tx) => {
 				const live = await tx.doc(LiveDoc, runtime.conversationId);
-				removeNestedSlots(tx, live, runtime.taskId);
-				tx.releaseMedia(attachmentClaimOwner(runtime.taskId));
+				removeNestedSlots(live, runtime.taskId);
+				tx.releaseMedia(taskKey(runtime.taskId));
 				return { status: "terminal", outcome: { status: "aborted" } };
 			}, context);
 		},
@@ -1367,7 +1363,6 @@ class CodemodeCall {
 			if (this.deadline !== undefined) await disarmDeadline(tx, this.deadline);
 			const run = await tx.doc(CodemodeRunDoc, this.api.taskId);
 			run.result ??= copyJson(result as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
-			tx.releaseMedia(attachmentClaimOwner(this.api.taskId));
 		}, this.context);
 		return result;
 	}
@@ -1567,8 +1562,6 @@ class CodemodeCall {
 			}
 			if (run.result !== undefined) return run.result as ToolExecutionResult;
 			run.result = copyJson(tool as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
-			// A background run hands its claims to the follow-up in the admission transaction.
-			if (!this.scriptOptions.background) tx.releaseMedia(attachmentClaimOwner(this.api.taskId));
 			if (parseRepairId !== undefined) {
 				const repair = await tx.doc(CodemodeRepairDoc, this.api.conversationId);
 				repair.id = parseRepairId;
@@ -2078,7 +2071,7 @@ class CodemodeCall {
 				mimeType: detected,
 				...(attachmentName === undefined ? {} : { filename: attachmentName }),
 			});
-			await blobs.claim([descriptor.ref], attachmentClaimOwner(this.api.taskId));
+			await blobs.claim([descriptor.ref], taskKey(this.api.taskId));
 			const handle = this.registerAttachment(callId, 0, {
 				blobRef: descriptor.ref,
 				sha256: descriptor.sha256,
@@ -2146,7 +2139,7 @@ class CodemodeCall {
 						}) as unknown as CodemodeAttachmentRecord;
 						claimedRefs.push(record.blobRef);
 					}
-					tx.claimMedia(claimedRefs, attachmentClaimOwner(this.api.taskId));
+					tx.claimMedia(claimedRefs, taskKey(this.api.taskId));
 				}
 				const journal = await tx.doc(CodemodeJournalDoc, this.api.taskId);
 				for (const [seq, issued] of acks) {
@@ -2249,10 +2242,6 @@ function sameJson(a: unknown, b: unknown): boolean {
 				Object.hasOwn(b, key) && sameJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
 		)
 	);
-}
-
-function attachmentClaimOwner(taskId: TaskId): string {
-	return `codemode:${taskId}`;
 }
 
 function randomHex(byteCount: number): string {

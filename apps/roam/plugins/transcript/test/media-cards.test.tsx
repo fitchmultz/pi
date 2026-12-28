@@ -1,11 +1,13 @@
 // The transcript's file cards before and after opening a native player.
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { ImageViewer } from "@earendil-works/elanor-react";
 import type { MediaReference } from "@earendil-works/pi-roam/v1/sessions";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { AudioFileIcon, DescriptionIcon, PictureAsPdfIcon, VideoFileIcon } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
 import { PictureUrls } from "../picture-urls.ts";
+import { Images } from "../rows/images.tsx";
 import { Attachments } from "../rows/media.tsx";
 import { TranscriptContext } from "../transcript-context.ts";
 import { frame, silence } from "./media-samples.ts";
@@ -65,6 +67,37 @@ await it("shows distinct file icons and compact metadata on a narrow screen befo
 		[["0:08"], ["1:05", "1.3 MB"], ["11 pages", "25 kB"], []],
 	);
 	assert.ok(document.querySelector("audio, video, iframe") === null);
+});
+
+await it("offers Retry when the browser cannot decode a picture with known dimensions", async () => {
+	const page = await componentPage({ builtIns: [] });
+	const canvas = document.createElement("canvas");
+	const image = {
+		type: "image",
+		mimeType: "image/png",
+		width: canvas.width,
+		height: canvas.height,
+		ref: { kind: "queued", item: 1, part: 0 },
+	} as const;
+	let attempts = 0;
+	const urls = new PictureUrls({
+		open: async () => ({
+			state: "present",
+			url: ++attempts === 1 ? "data:image/png;base64,AA==" : canvas.toDataURL(),
+		}),
+	});
+	page.render(
+		<TranscriptContext value={{ ...rowContext({ pictureUrls: urls }), pictures: ImageViewer.createHandle() }}>
+			<Images images={[image]} />
+		</TranscriptContext>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Retry" }));
+	await waitFor(() => {
+		const picture = document.querySelector<HTMLImageElement>('[data-transcript-image="loaded"]');
+		assert.equal(picture?.naturalWidth, canvas.width);
+	});
+	assert.equal(attempts, 2);
+	assert.equal(document.querySelector("[data-transcript-image-failed]"), null);
 });
 
 await it("recovers a withdrawn playback address without losing the position, speed, or download", async (t) => {

@@ -28,7 +28,7 @@ import { MEDIA_INLINE_MAX_BYTES, type MediaBlobRef } from "../src/media/contract
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { createReadTool } from "../src/tools/read.ts";
 import { allEntries, chatSetup, openChat } from "./chat-support.ts";
-import { addTool } from "./harness-support.ts";
+import { addHooks, addTool } from "./harness-support.ts";
 import { context } from "./session-support.ts";
 import { aborted, deferred, eventually } from "./task-support.ts";
 
@@ -476,6 +476,40 @@ describe("codemode multimodal handles and media output", () => {
 			expect(matchPath(text, "textPath")).toBe(join(dirname(matchPath(text, "path")), "summary.txt"));
 			expect(readFileSync(matchPath(text, "textPath"), "utf8")).toBe("hello plain text");
 			expect(readFileSync(matchPath(text, "jsonPath"), "utf8")).toBe('{"ok":true}');
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
+	});
+
+	it("keeps a returned saveOutput claimed between script completion and transcript placement", async () => {
+		const { setup, sandbox, storage } = makeCodemodeChat(new MemoryStorage());
+		const pdf = buildPdf("In transit");
+		let collected: number | undefined;
+		addHooks(setup.registry, ToolTask, {
+			afterTool: async (_call, result) => {
+				collected = await storage.media.gc({ olderThanMs: 0 });
+				return result;
+			},
+		});
+		const { harness, root } = await openChat(storage, setup);
+		try {
+			setup.faux.setResponses([
+				script(
+					`return await saveOutput("report.pdf", "${Buffer.from(pdf).toString("base64")}", "application/pdf");`,
+				),
+				DONE,
+			]);
+			await (await root.submit({ type: "input", content: "return PDF" }, context)).wait(context);
+			expect(collected).toBe(0);
+			const part = lastToolResult(await allEntries(root, context)).content.find(
+				(block) => block.type === "document",
+			);
+			if (!part || !isStoredMedia(part)) {
+				throw new Error("expected the returned PDF");
+			}
+			expect(await storage.media.refCount(part.blobRef)).toBe(1);
+			expect(await storage.media.read(part.blobRef)).toEqual(pdf);
 		} finally {
 			await harness.close(context);
 			await sandbox.close();

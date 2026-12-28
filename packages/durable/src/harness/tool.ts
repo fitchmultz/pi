@@ -25,6 +25,7 @@ import {
 	type StoredMedia,
 } from "../media/content.ts";
 import { isMediaBlobRef, type MediaBlobRef, type MediaBlobStore } from "../media/contract.ts";
+import { taskKey } from "../session/keys.ts";
 import { defineTask } from "../tasks.ts";
 import { fromBase64, toBase64 } from "../tools/image-processor.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, utf8ByteLength } from "../truncate.ts";
@@ -1373,7 +1374,7 @@ async function settle(
 			const state = await tx.doc(NestedCallDoc, input.parent, input.key, null);
 			if (state.taskId !== runtime.taskId) throw new Error(`Nested call ${call.id} is not in its caller's index`);
 			if (payloads.length) state.media = payloads;
-			if (refs.size) tx.claimMedia([...refs], `task:${input.parent}`);
+			if (refs.size) tx.claimMedia([...refs], taskKey(input.parent));
 			state.result = nested as unknown as Draft<JsonRepresentation<NestedToolExecutionResult>>;
 			if (found?.kind === "nested") {
 				finishSlot(found.slot);
@@ -1394,9 +1395,11 @@ async function settle(
 					: { control: copyJson(result.control as JsonValue, { omitUndefinedProperties: true }) as ToolControl };
 			settled = { kind: "model", entryId: entry.id, ...control };
 		}
+		// The entry or parent now owns the returned media. A tool can save attachments without making nested calls.
+		tx.releaseMedia(taskKey(runtime.taskId));
 		// A call that made no nested calls, in any attempt, has no slots below it; skipping the scan keeps many leaves
 		// linear. Committed before the read: no nested call is admitted after `ended`.
-		if (madeNested) removeNestedSlots(tx, live, runtime.taskId);
+		if (madeNested) removeNestedSlots(live, runtime.taskId);
 		if (ending.status === "aborted") return { status: "terminal", outcome: { status: "aborted", result: settled } };
 		if (ending.status === "failed") {
 			const error = {

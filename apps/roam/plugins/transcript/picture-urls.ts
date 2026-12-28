@@ -185,18 +185,25 @@ export class PictureUrls {
 		this.#listeners.clear();
 	}
 
-	/** A player can discover a withdrawal or an expired signature on a later seek. */
+	/** Renew a withdrawn or expired address. A picture the browser still cannot decode needs a manual Retry. */
 	recover(image: MediaReference, src: string): boolean {
 		const entry = this.#entries.get(transfer(image));
 		if (!entry || (entry.state.kind !== "loaded" && entry.state.kind !== "media")) return false;
 		if (entry.state.src !== src || entry.opening || this.#refresh(entry, true)) return true;
-		if (Date.now() < entry.renewAt) return false;
-		const holder =
-			[...entry.holders].find(({ item }) => position(item.ref) === position(entry.source)) ??
-			entry.holders.values().next().value;
-		if (!holder) return false;
-		this.#open(entry, holder);
-		return true;
+		if (Date.now() >= entry.renewAt) {
+			const holder =
+				[...entry.holders].find(({ item }) => position(item.ref) === position(entry.source)) ??
+				entry.holders.values().next().value;
+			if (holder) {
+				this.#open(entry, holder);
+				return true;
+			}
+		}
+		if (entry.state.kind === "loaded") {
+			entry.state = FAILED;
+			this.#changed();
+		}
+		return false;
 	}
 
 	#refresh(entry: Entry, failed = false): boolean {
