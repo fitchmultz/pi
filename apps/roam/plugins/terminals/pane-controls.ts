@@ -172,7 +172,12 @@ export function usePaneControls(setup: PaneSetup): {
 						} catch (error) {
 							if (!tmuxRefused(error)) throw error;
 							// The tmux session ended or isn't available: a fresh shell here is the fallback.
-							terminal = await openNew(row.location, ctx);
+							try {
+								terminal = await openNew(row.location, ctx);
+							} catch {
+								// The saved folder is gone or unusable: a fresh shell at the machine's home still opens.
+								terminal = await openNew({ machine: row.location.machine }, ctx);
+							}
 						}
 					} else {
 						terminal = await openNew(row.location, ctx);

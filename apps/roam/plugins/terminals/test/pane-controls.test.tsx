@@ -156,6 +156,7 @@ const REATTACH_TMUX = { id: "$3" as TmuxSessionId, name: "café" as TmuxSessionN
 type RecordedCall = { readonly method: "open" | "openTmux" | "close"; readonly args: unknown };
 
 type FakeBehavior = {
+	readonly open?: (args: unknown) => Promise<{ readonly terminal: TerminalId }>;
 	readonly openTmux?: (args: unknown) => Promise<{ readonly terminal: TerminalId }>;
 };
 
@@ -167,7 +168,7 @@ function fakeTerminals(behavior: FakeBehavior = {}) {
 	const terminals = {
 		open: (...all: unknown[]) => {
 			calls.push({ method: "open", args: all[0] });
-			return Promise.resolve({ terminal: fresh() });
+			return behavior.open === undefined ? Promise.resolve({ terminal: fresh() }) : behavior.open(all[0]);
 		},
 		openTmux: (...all: unknown[]) => {
 			calls.push({ method: "openTmux", args: all[0] });
@@ -331,6 +332,37 @@ describe("the Terminals pane's Reattach action", () => {
 			assert.deepEqual(fake.calls[2], { method: "close", args: { terminal: row.terminal } });
 			assert.equal(fake.calls.length, 3);
 		}
+	});
+
+	it("falls back to the machine's home when tmux and the saved folder are both gone", async () => {
+		const row = reattachRow("old", machine, REATTACH_TMUX);
+		const fake = fakeTerminals({
+			openTmux: () => Promise.reject(new PluginError(TMUX_ATTACH_GONE, "gone")),
+			open: (args) => {
+				const at = args as { readonly at: { readonly folder?: unknown } };
+				return at.at.folder === undefined
+					? Promise.resolve({ terminal: "home" as TerminalId })
+					: Promise.reject(new Error("There is no folder"));
+			},
+		});
+		const went: (TerminalId | undefined)[] = [];
+		page.render(<ReattachHarness session={session} terminals={fake.terminals} row={row} went={went} />);
+		await page.user.click(await present(`${reattachFooter(row)} [data-terminals-reattach]`));
+		await waitFor(() => assert.deepEqual(went, ["home" as TerminalId]));
+		assert.deepEqual(
+			fake.calls.map(({ method }) => method),
+			["openTmux", "open", "open", "close"],
+		);
+		assert.deepEqual(fake.calls[1]?.args, {
+			at: { machine, folder: REATTACH_ORIGINAL },
+			size: DEFAULT_SIZE,
+		});
+		assert.deepEqual(fake.calls[2]?.args, {
+			at: { machine },
+			size: DEFAULT_SIZE,
+		});
+		assert.deepEqual(fake.calls[3], { method: "close", args: { terminal: row.terminal } });
+		assert.equal(document.querySelector(`[data-reattach-error="${row.terminal}"]`)?.textContent, "");
 	});
 
 	it("keeps the ended terminal and its Reattach action on any other open failure", async () => {
