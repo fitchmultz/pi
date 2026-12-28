@@ -873,6 +873,49 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				}
 			});
 
+			it("still asks the worker for the saved model after a later thinking pick is refused", async () => {
+				const own = await composerSession(w.world);
+				const { page, party } = w.world;
+				const { browser } = page;
+				const provider = await testModelProvider(
+					page.server,
+					{ workspace: w.world.team, by: page.as as Person },
+					context,
+				);
+				try {
+					await own.configure();
+					await own.show();
+					await browser.click("[data-composer-footer] [data-providers-model-trigger]");
+					await browser.click('[data-providers-models] [data-providers-model="faux-thinking"]');
+					await modelBecomes(w.world, own.session, {
+						provider,
+						model: ids.model("faux-thinking"),
+						thinking: "medium",
+					});
+					await gateFrames(page, '"high"');
+					await browser.click("[data-composer-footer] [data-providers-thinking]");
+					await browser.click('[data-providers-levels] [data-providers-level="high"]');
+					await gatedFrames(page);
+					// Lose Configure but keep Send before the level change reaches the server.
+					await w.world.role(party, "participant", { workspace: own.session, thing: own.agent });
+					await releaseFrames(page);
+					await w.world.shows('[data-composer] [data-notice="negative"]');
+					await gateFrames(page, "Send after refusal");
+					await browser.type("[data-message]", "Send after refusal");
+					await browser.click("[data-composer-send]");
+					await gatedFrames(page);
+					const guarded = await browser.evaluate<boolean>(`(() => {
+						const frame = new TextDecoder().decode(new Uint8Array(window.gate.held[0][2]));
+						return frame.includes('"expectedModel"') && frame.includes('"medium"') && frame.includes("${provider}");
+					})()`);
+					await releaseFrames(page);
+					await w.world.shows('[data-transcript-answer="final"]');
+					assert.equal(guarded, true, "the send still names the accepted provider and level");
+				} finally {
+					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
+				}
+			});
+
 			// ERNDL-1545 round 1, Astra must 2: picking the chosen model again wrote it again, and a refusal named a
 			// thinking level.
 			it("the model shown, picked again, sends nothing", async () => {

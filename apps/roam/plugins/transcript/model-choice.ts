@@ -13,6 +13,9 @@ import { messages } from "./messages.ts";
 /** What sets the composer's conversation's model: the agent thing's `setModel` where the person has Configure. */
 export type ModelSetter = (model: ModelChoice, context: Context) => Promise<unknown>;
 
+/** Waits for a pick's write and sends the model it names for the worker to confirm. */
+type PickGuard = (send: (model: ModelChoice) => Promise<void>, context: Context) => Promise<void>;
+
 /** The choice to show, the notice of refused picks, and the picks. */
 export type ShownModelChoice = {
 	/**
@@ -24,8 +27,8 @@ export type ShownModelChoice = {
 	readonly notice: ComposerProps["notice"];
 	/** Picks a choice: a model, or a thinking level for the shown model (`ModelPicker`'s `onChange`). */
 	readonly choose: (choice: ModelChoice) => void;
-	/** Until a send confirms this pick at the worker, wait for the write and send with that expectation. */
-	readonly afterPick: ((send: (model: ModelChoice) => Promise<void>, context: Context) => Promise<void>) | undefined;
+	/** Until a send confirms the shown pick at the worker, wait for its write and send with that expectation. */
+	readonly afterPick: PickGuard | undefined;
 };
 
 /**
@@ -33,6 +36,9 @@ export type ShownModelChoice = {
  * flight, any of which the server may take first.
  */
 export type Pending = { readonly choice: ModelChoice; readonly over: readonly (ModelChoice | null | undefined)[] };
+
+/** A pick and the guard that waits for its write until a send confirms it at the worker. */
+type GuardedPick = { readonly choice: ModelChoice; readonly afterPick: PickGuard };
 
 /**
  * The choice to show: `saved`, or the pick in flight through `setter` (`undefined`: the person may not choose);
@@ -46,7 +52,9 @@ export function useModelChoice(
 	owner?: Owned,
 ): ShownModelChoice {
 	const [pending, setPending] = useState<Pending>();
-	const [pick, setPick] = useState<{ choice: ModelChoice; afterPick: ShownModelChoice["afterPick"] }>();
+	const [pick, setPick] = useState<GuardedPick>();
+	// The latest write the server took keeps its guard through later refused picks until a send confirms it.
+	const [accepted, setAccepted] = useState<GuardedPick>();
 	const [notice, setNotice] = useState<ComposerProps["notice"]>();
 	// Cleared during render, not in an effect, so no frame shows the stale pick.
 	const showing = shownPick(pending, saved);
@@ -76,6 +84,7 @@ export function useModelChoice(
 			let sending = false;
 			const write = overlap((ctx) => setter(next, ctx)).then((result) => {
 				if (result.kind === "done") {
+					setAccepted({ choice: next, afterPick });
 					// Taken: drop the pick's own choice from `over`. Else after picks medium, high, medium the pick stays
 					// pending while the row is medium and hides a later change back to high from outside.
 					setPending((now) =>
@@ -101,13 +110,20 @@ export function useModelChoice(
 				if (error !== undefined) throw new Error(error);
 				await send(next);
 				setPick((now) => (now?.afterPick === afterPick ? undefined : now));
+				setAccepted((now) => (now?.afterPick === afterPick ? undefined : now));
 			};
 			setPick({ choice: next, afterPick });
 		},
 		[setter, chosen, saved, showing, dismiss, overlap],
 	);
+	const guard =
+		pick !== undefined && sameChoice(pick.choice, chosen)
+			? pick
+			: accepted !== undefined && sameChoice(accepted.choice, chosen)
+				? accepted
+				: undefined;
 	// One answer while its parts are: a caller may key a memo on it.
-	return useMemo(() => ({ chosen, notice, choose, afterPick: pick?.afterPick }), [chosen, notice, choose, pick]);
+	return useMemo(() => ({ chosen, notice, choose, afterPick: guard?.afterPick }), [chosen, notice, choose, guard]);
 }
 
 /**
