@@ -472,6 +472,14 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: PARTS,
 	},
 	{
+		rule: "environment lookups carry the session worker's host outside Durable tasks",
+		file: `${H}/runtime.ts`,
+		find: "parts.env(location, withChordHost(runtime.host, ctx))",
+		replace: "parts.env(location, ctx)",
+		tests: ["plugins/ssh/test/worker.test.ts"],
+		fails: "the harness gave the SSH environment",
+	},
+	{
 		rule: "§3: the first kind that gives an environment wins",
 		file: `${H}/agent-parts.ts`,
 		find: "const env = await given.result.env(location, context);",
@@ -566,8 +574,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a send is refused at its write once the work ended during its lookup",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\trefuseEnded();\n\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
-		replace: "\t\t\tconst draft = inputDraft(author, expanded.text, placed, entry, chat);",
+		find: "\t\t\trefuseEnded();\n\t\t\tconst draft = {",
+		replace: "\t\t\tconst draft = {",
 		tests: RUNTIME,
 	},
 	{
@@ -743,9 +751,25 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§2: the always-installed extensions are followed",
 		file: `${H}/runtime.ts`,
-		find: "self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));",
+		find: "self.on(plugins, applyPlugins);",
 		replace: "",
 		tests: RUNTIME,
+	},
+	{
+		rule: "readiness installs what the parts published before the first request",
+		file: `${H}/runtime.ts`,
+		find: "applyPlugins();",
+		replace: "",
+		tests: RUNTIME,
+		fails: "the first request includes the published tool",
+	},
+	{
+		rule: "a queued plugin notification applies the current contribution",
+		file: `${H}/runtime.ts`,
+		find: "self.on(plugins, applyPlugins);",
+		replace: "self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));",
+		tests: RUNTIME,
+		fails: "the withdrawn gate never blocks a call",
 	},
 	{
 		rule: "§8: every phase context carries the worker's host (chord())",
@@ -869,16 +893,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§7: readiness waits for the settings applied",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\t\tawait opened.value.settings.applied(bound);\n",
+		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation, expectedModel);\n",
 		replace: "",
 		tests: RUNTIME,
 	},
 	{
 		rule: "§7: readiness waits for the settings applied at every ready, not only the first",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\t\tawait opened.value.settings.applied(bound);\n",
+		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation, expectedModel);\n",
 		replace:
-			"\t\t\t\tif ((ready as unknown as { done?: true }).done === undefined) await opened.value.settings.applied(bound);\n\t\t\t\t(ready as unknown as { done?: true }).done = true;\n",
+			"\t\t\t\tif ((ready as unknown as { done?: true }).done === undefined) await opened.value.settings.applied(bound, conversation, expectedModel);\n\t\t\t\t(ready as unknown as { done?: true }).done = true;\n",
 		tests: RUNTIME,
 	},
 	{
@@ -1178,17 +1202,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: a submit places the input as a pi.harness.input entry with its author",
 		file: `${H}/runtime.ts`,
-		find: "target.submit(\n\t\t\t\t\t{ ...draft, requestId",
-		replace: 'target.submit(\n\t\t\t\t\t{ type: "input", content: draft.content, requestId',
+		find: "target.submit(draft, context)",
+		replace: "target.submit({ ...draft, entry: undefined }, context)",
 		tests: SENDERS,
 		fails: "placed as pi.harness.input with its author, the block first",
 	},
 	{
 		rule: "ERNDL-1496: a send's mentions are expanded after the one readiness, never before the holding",
 		file: `${H}/runtime.ts`,
-		find: "await ready(context);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
+		find: "await ready(context, conversation, expectedModel);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
 		replace:
-			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context);\n\t\t\trefuseEnded();",
+			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context, conversation, expectedModel);\n\t\t\trefuseEnded();",
 		tests: RUNTIME,
 		fails: "not before the holding came",
 	},

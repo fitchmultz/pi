@@ -55,7 +55,13 @@ export const ModelProviderModels = providersPlugin.remote("model-provider-models
 	params: { provider: ProviderId },
 	hostAddress: () => Server(),
 	admission: obj({}),
-	state: { providerName: str(), refreshedAt: ModelsRefreshedAt, defined: str(), models: listOf(ModelInfo) },
+	state: {
+		providerType: str(),
+		providerName: str(),
+		refreshedAt: ModelsRefreshedAt,
+		defined: str(),
+		models: listOf(ModelInfo),
+	},
 });
 
 /** Only the selected model's capabilities, never the provider's list of hidden models. */

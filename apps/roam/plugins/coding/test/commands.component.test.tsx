@@ -4,7 +4,8 @@
 // opens the add sheet on a project's make form at the rail's root, offered only where the reader may make one there;
 // New Thing… opens the add sheet at the place shown (in a session, the place it is in), offered only where the reader
 // may make something there; Open settings opens the shown place's Settings face in the app; Pin session and Unpin
-// session follow the reader's mark, neither without a ready Pinned section or on a project; a project's screen offers
+// session follow the reader's mark, neither without a ready Pinned section or on a project; Park session and Unpark
+// session follow the parked mark the same way, clearing the other mark when moving a session between the lists; a project's screen offers
 // Rename project…, a pick renaming it through its Rename; on a desktop Hide sidebar while it is expanded, Show sidebar
 // while collapsed, each as the collapse control; on a phone Show sidebar opens the drawer once the menu closed; Hide
 // things, Show content and Show all things each while the rail's things switch is elsewhere, as the foot's switch; Open inbox
@@ -20,12 +21,16 @@ import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component
 import { waitFor } from "@testing-library/dom";
 import { at, type CodingPlaces, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
 import { menuClosed, menuRows, openMenu, pickRow } from "../../../test/command-menu.ts";
+import { onPlatform } from "../../../test/platform.ts";
 import codingFrameProbe from "../../../test/plugins/coding-frame-probe/web.tsx";
 import codingSide from "../../../test/plugins/coding-side/web.tsx";
 import { BY, gone, here, present } from "../../../test/world-page.tsx";
 import { CodingApp } from "../contract.ts";
 import { Pinned } from "../pins.ts";
+import { SessionListMove } from "../session-list-move.ts";
 import { pathTo } from "./app-page.ts";
+
+onPlatform("Win32");
 
 const NOTES = "roam-test-coding-side.notes";
 
@@ -57,6 +62,8 @@ const inPi = ({ pi }: CodingPlaces) => at([pi]);
 const expanded = () => document.querySelector("[data-coding-rail-collapse]")?.getAttribute("aria-expanded");
 
 describe("the coding app's commands", () => {
+	onPlatform("Linux");
+
 	describe("New session", () => {
 		it("opens the app's start screen at the place shown", async () => {
 			const { page, p3 } = await opened(inP3);
@@ -79,6 +86,14 @@ describe("the coding app's commands", () => {
 			await openMenu(page, "New session");
 			await pickRow(page, "New session");
 			await waitFor(() => assert.equal(here(), `/?app=${CodingApp}`));
+		});
+
+		it("opens the composer, not the session list, from outside Coding on a phone", async () => {
+			const { page, pi } = await opened(({ pi }) => pathTo([pi], "/settings"), { viewport: PHONE });
+			await openMenu(page, "New session");
+			await pickRow(page, "New session");
+			await present(`[data-coding-start-composer='${pi}']`);
+			assert.equal(here(), `/-/~new/${pi}?app=${CodingApp}`);
 		});
 	});
 
@@ -158,9 +173,9 @@ describe("the coding app's commands", () => {
 			const { page, p3, deployFix } = await opened(inSession, { viewport: PHONE });
 			const writes = () =>
 				page.calls.log.flatMap(({ contract, method, args }) =>
-					contract === MyMarks.name && method === "set" ? [args] : [],
+					contract === SessionListMove.name && method === "move" ? [args] : [],
 				);
-			const pin = { workspace: deployFix, row: deployFix, mark: Pinned.name, value: true };
+			const pin = { session: deployFix, to: "pinned" };
 			await openMenu(page, "Pin session");
 			assert.deepEqual(offered(), ["Pin session"]);
 			await pickRow(page, "Pin session");
@@ -171,7 +186,7 @@ describe("the coding app's commands", () => {
 			assert.deepEqual(offered(), ["Unpin session"]);
 			await pickRow(page, "Unpin session");
 			await waitFor(menuClosed);
-			await waitFor(() => assert.deepEqual(writes(), [[pin], [{ ...pin, value: false }]]));
+			await waitFor(() => assert.deepEqual(writes(), [[pin], [{ session: deployFix, to: "active" }]]));
 			const holds = page.frames.holds();
 			assert.equal(
 				holds.filter(({ contract }) => contract === MyMarks.name).length,
@@ -239,6 +254,77 @@ describe("the coding app's commands", () => {
 		});
 	});
 
+	describe("Park session and Unpark session", () => {
+		/** The session commands offered now, independent of the menu's other rows. */
+		function offered() {
+			return menuRows().filter((title) => title === "Park session" || title === "Unpark session");
+		}
+
+		it("sets the shown session's mark once per pick and follows it before Parked lists the row (phone)", async () => {
+			const { page, p3, deployFix } = await opened(inSession, { viewport: PHONE });
+			const writes = () =>
+				page.calls.log.flatMap(({ contract, method, args }) =>
+					contract === SessionListMove.name && method === "move" ? [args] : [],
+				);
+			const park = { session: deployFix, to: "parked" };
+			await openMenu(page, "Park session");
+			assert.deepEqual(offered(), ["Park session"]);
+			await pickRow(page, "Park session");
+			await waitFor(menuClosed);
+			await waitFor(() => assert.deepEqual(writes(), [[park]]));
+			await openMenu(page);
+			await waitFor(() => assert.ok(offered().length > 0));
+			assert.deepEqual(offered(), ["Unpark session"]);
+			await pickRow(page, "Unpark session");
+			await waitFor(menuClosed);
+			await waitFor(() => assert.deepEqual(writes(), [[park], [{ session: deployFix, to: "active" }]]));
+			const holds = page.frames.holds();
+			assert.equal(
+				holds.filter(({ contract }) => contract === MyMarks.name).length,
+				1,
+				"shares the read marks' hold",
+			);
+			assert.equal(
+				holds.filter(({ contract, params }) => contract === Workspace.name && JSON.parse(params).workspace === p3)
+					.length,
+				1,
+				"shares the parent's hold",
+			);
+		});
+
+		it("clears Pinned when parking and Parked when pinning", async () => {
+			const { page, deployFix } = await opened(inSession, { viewport: DESKTOP });
+			const writes = () =>
+				page.calls.log.flatMap(({ contract, method, args }) =>
+					contract === SessionListMove.name && method === "move" ? [args] : [],
+				);
+			const pin = { session: deployFix, to: "pinned" };
+			const park = { session: deployFix, to: "parked" };
+			await page.things.setMark({
+				workspace: deployFix,
+				row: deployFix,
+				mark: Pinned.name,
+				person: page.person,
+				value: true,
+			});
+			await present(`[data-coding-pinned-item='${deployFix}']`);
+			await openMenu(page, "Park session");
+			await pickRow(page, "Park session");
+			await waitFor(menuClosed);
+			await waitFor(() => assert.deepEqual(writes(), [[park]]));
+			await openMenu(page, "Pin session");
+			await pickRow(page, "Pin session");
+			await waitFor(menuClosed);
+			await waitFor(() => assert.deepEqual(writes(), [[park], [pin]]));
+		});
+
+		it("offers neither on a project screen", async () => {
+			const { page } = await opened(inP3);
+			await openMenu(page, "Rename project…");
+			assert.deepEqual(offered(), []);
+		});
+	});
+
 	describe("Open settings", () => {
 		it("opens the shown place's Settings face in the app", async () => {
 			const { page, p3 } = await opened(inP3);
@@ -298,7 +384,7 @@ describe("the coding app's commands", () => {
 		});
 
 		it("open the phone's drawer once the menu closed", async () => {
-			const { page } = await opened(inPi, { viewport: PHONE });
+			const { page } = await opened(inP3, { viewport: PHONE });
 			await openMenu(page, "Show sidebar");
 			await pickRow(page, "Show sidebar");
 			await waitFor(() => assert.ok(document.querySelector("[data-coding-drawer]") !== null, "the drawer open"));

@@ -7,6 +7,7 @@ import {
 	arr,
 	bool,
 	bytes,
+	checkValue,
 	defineSummary,
 	EpochMs,
 	editor,
@@ -49,7 +50,13 @@ import {
 	SentMention,
 	ToolsAllowlist,
 } from "@earendil-works/pi-roam/v1/harness";
-import { defineMentionType, MentionPart, type MentionTypeName } from "@earendil-works/pi-roam/v1/mentions";
+import {
+	defineMentionType,
+	MentionPart,
+	type MentionTypeName,
+	PartyMention,
+	type PartySubject,
+} from "@earendil-works/pi-roam/v1/mentions";
 import { messages } from "./messages.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
@@ -748,6 +755,24 @@ export const SendPart = union([str({ max: 1_000_000 }), MentionPart]);
 /** One part of a message to send (see `SendPart`). */
 export type SendPart = Static<typeof SendPart>;
 
+/** A chat message goes to the agent only if it mentions this session's own agent. */
+export function mentionsOwnAgent(
+	parts: readonly (string | Pick<MentionPart, "type" | "subject">)[],
+	session: SessionId,
+): boolean {
+	return parts.some((part) => {
+		if (
+			typeof part === "string" ||
+			part.type !== PartyMention.name ||
+			checkValue(PartyMention.subject, part.subject) !== undefined
+		)
+			return false;
+		// Checked against the type's schema just above (wire input).
+		const party = part.subject as PartySubject;
+		return party.kind === "agent" && party.session === session;
+	});
+}
+
 /**
  * How a message reaches an agent that is working (Durable's `whenBusy`): `steer`, the agent takes it at its next step,
  * before the run ends; `followUp`, it waits until the run ends, then starts the next one. To an agent that is not
@@ -780,6 +805,8 @@ export const Send = obj({
 	to: opt(SendTo),
 	requestId: str({ min: 1, max: 200 }),
 	maxTurns: opt(MaxTurns),
+	/** A pick the worker must have applied before submission. Never configures the agent. */
+	expectedModel: opt(ModelChoice),
 });
 
 /**
@@ -864,7 +891,7 @@ export const COMPACT_COMMAND = "compact";
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 2,
+	version: 3,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),

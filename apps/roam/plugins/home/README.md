@@ -23,11 +23,11 @@ apps and the Pi's models, laid out as the first run left them. It is the Pi's de
   line at the page's foot).
 - **The returning Home**: the first run's own page in its returning mode, so nothing the two share moves between them:
   the welcome in the hero's room, the same app tiles,
-  and the same act holding Models: each provider with its model count underneath and Disconnect beside it, Session
-  defaults with the model and thinking level, Add provider, and Radius's rows (open this Pi from anywhere, a switch,
+  and the same act holding Models: your configured models in order, All models to search the full catalog, Session
+  defaults with the model and thinking level, All model providers to manage or add an account, and Radius's rows (open this Pi from anywhere, a switch,
   backups, machines). Global's public address square is muted ("Only on this device") until others reach the Pi
-  somewhere: at a public base (Radius's remote access on, or a host name of its own). **Disconnect** asks before
-  removing a provider. Backups are coming soon: the provider choice
+  somewhere: at a public base (Radius's remote access on, or a host name of its own). Without a shortlist,
+  Home shows providers and model counts directly. Backups are coming soon: the provider choice
   lists them as "Backups (soon)", the backups row says "Coming soon" (or "On" where they already are),
   and Global's backup square, while off, says "Coming soon".
 - **Its look for other plugins** (`@earendil-works/pi-roam/v1/web/home`): the squares of Global's things and their group,
@@ -57,7 +57,7 @@ Home is what `/` shows while it is the Pi's default app, and an app among the ot
   into Coding. On a phone, the button below the map (Connected, then Session defaults) reopens that step.
 - **Coming back:** "Welcome, <name>", the two tiles where they were (Coding, Show me around), and Models. On a
   desktop Models is beside the tiles. On a phone, press Models below the tiles to open it. Session defaults and
-  Back to Models stay in the same drawer.
+  Back to Models stay in the same drawer. Press a model to start a session with it, without editing Session defaults.
 - **Closing a drawer:** press Close, tap the backdrop, swipe down, press Escape or use the browser's Back.
 
 ## Rules

@@ -16,8 +16,12 @@ what the app shows: the rail, the start screen, a session's area, Settings and t
 - **Project view** (`pi.coding.project`): a project's own view, the start composer at the project.
 - **Pinned** (mark `pi.coding.pinned`, a person's own value on a session) and the Selection of a person's pinned
   sessions (`pi.coding.pinned-sessions`), which the rail's Pinned section lists.
+- **Parked** (mark `pi.coding.parked`, a person's own value on a session) and the Selection of a person's parked
+  sessions (`pi.coding.parked-sessions`), which the rail's Parked section lists. Parking hides a session from the
+  active rail and quiets its owner's Fitch Workspace alerts while it stays live and searchable.
 - **Commands** in Cmd+K include New session, New project…, New thing…, Open settings, Open Inbox,
-  Pin session, Unpin session, Rename project…, Archive project, Delete project…, Restore project…, Show sidebar,
+  Pin session, Unpin session, Park session, Unpark session, Rename project…, Archive project, Delete project…,
+  Restore project…, Show sidebar,
   Hide sidebar, Hide things, Show content, Show all things, Close side panel and Open row menu (Shift+F10 or the ContextMenu key on
   a focused rail row).
 - **Extension points** for other plugins' pages (`/v1/web/coding`; all of Pi Roam's: `pi:ui-extension-points`): rail
@@ -47,21 +51,26 @@ return workspace;
 ```
 
 ## For people
-- **The rail** (a sidebar on a desktop, a drawer behind the left button or a swipe on a phone) starts with
+- **On a phone**, Coding opens **Projects and sessions** when you have sessions to return to. Tap a session,
+  then tap the top-left button or swipe right to switch without losing your place. **+ New** opens the
+  composer. With no sessions, Coding opens the composer right away.
+- **The rail** (a sidebar on desktop, the list or its drawer on a phone) starts with
   **+ New** when you can create things. It starts a session at the rail's root. Its ⋯ offers New Project,
   other recommended kinds and **New thing…**. **Search** has a row below it.
   Search opens the same menu as Cmd+K. Type to find commands, sessions across projects and local
   destinations. With Session search enabled, choose **Search messages for “…”** to search all sessions you can read.
   Session results show the containing workspace name when available. Message results show when the message was sent.
-  **Inbox** is a button in the rail's foot, left of Things; a blue dot on it means requests are waiting for you. In the phone bar shared with Radius,
+  **Inbox** is in the rail's foot, left of Things. The phone list shows **Waiting for me** with the number
+  of requests when you have decisions to make. Elsewhere a blue dot signals waiting requests. In the phone bar shared with Radius,
   Inbox is in the menu on the right instead. A dot on the menu signals waiting requests.
   **Pinned** lists your pinned sessions by most recent activity. The tree follows, with each
-  place's sessions newest first, then its places by name. Below it, the root's **Archive** lists archived places and
-  sessions with Restore and Delete.
+  place's sessions newest first, then its places by name. **Parked** lists your parked sessions below the tree,
+  above the root's **Archive** (archived places and sessions with Restore and Delete). Both leave their sessions out
+  of the tree.
 - **Content first**: a place's things with a view of their own (a document, a board, a widget) show at its top,
   above the sessions, unless the things switch shows none; configuration (instructions, session defaults) only with
   all things shown.
-- **A row's menu** (right click or ⋯; on a phone ⋯): Pin or Unpin, Open in <app>, New in <place>…, Rename, Move…,
+- **A row's menu** (right click or ⋯; on a phone ⋯): Pin or Unpin, Park or Unpark, Open in <app>, New in <place>…, Rename, Move…,
   Share…, Disable here or Enable here (a thing from above), plugins' items, Settings, then apart Archive and
   Delete…. Each only where your role allows it.
 - **The rail's foot** has the Pi mark on the left, a link to Home, with Collapse beside it on desktop.
@@ -77,7 +86,7 @@ return workspace;
 - **A project**: made from New Project or Cmd+K's New project… (its folder, model and Private checkbox). Opening it
   shows the start composer there.
   Rename, Archive and Delete are its row's ⋯ or Cmd+K's project commands; Archive and Delete of the session shown open
-  the start composer of its project (or wherever it was).
+  its parent.
 - **A session's area**: the transcript (Chat) and the views opened beside it (Files, Terminals, things) in a pane grid
   you drag, split and resize, kept per session; on a phone one view under a strip of tabs. "+" after a pane's tabs
   lists available views followed by the session's unopened things, then **New…** (a canvas, a document: made in
@@ -117,7 +126,10 @@ return workspace;
 - The project's Session defaults are fixed: they come with the project and stay (no Move or Delete). Changing them
   never moves sessions already made.
 - A Private project is Private from its make on: no role from above ever sees it.
-- Pins are each person's own; a pinned session leaves the tree while Pinned shows it.
+- Pins and parked marks are each person's own; a pinned or parked session leaves the tree while Pinned or Parked shows
+  it. Pin and Park are mutually exclusive: one server transition writes both marks in a single transaction. Parking quiets the owner's Fitch
+  Workspace alerts until the session is unparked without archiving it or changing anyone else's view; unparking
+  restores live alerts without replaying settled notifications.
 - Archive takes a place or session out of the rail at once; it comes back by Restore in the rail's Archive (a project
   also by Cmd+K's Restore project…). Delete… takes a place with everything in it, places, sessions and things, also
   ones you can't see, and can't be undone.

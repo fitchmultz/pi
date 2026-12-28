@@ -1835,6 +1835,30 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					structure: (asks) => marks.refusal(asks.reads, { person, ...args }, declared),
 				});
 			},
+			setMarks: ({ person, workspace, row, marks: changes }, ctx) => {
+				// Every declaration staged from before the transaction: the check refuses any changed by its turn.
+				const declared = changes.map(({ mark }) => marks.declared(mark));
+				return write(
+					async (tx) => {
+						for (const [i, change] of changes.entries()) {
+							marks.set(tx, { person, row, ...change }, declared[i]);
+						}
+						return null;
+					},
+					ctx,
+					{
+						permission: letInCheck(workspace, row, { kind: "person", person }),
+						structure: (asks) => {
+							const seen = new Set<string>();
+							for (const [i, change] of changes.entries()) {
+								if (seen.has(change.mark)) throw invalid("args", `things: mark ${change.mark} is set twice`);
+								seen.add(change.mark);
+								marks.refusal(asks.reads, { person, row, ...change }, declared[i]);
+							}
+						},
+					},
+				);
+			},
 			checkRecordThing: ({ thing }, ctx) => self.tx((tx) => records.checkThing(tx, thing), ctx),
 			reserveRecord: (args, ctx) => gated((tx) => records.reserve(tx, args), ctx).catch(refusedRecordWrite),
 			commitRecord: (args, ctx) => gated((tx) => records.commit(tx, args), ctx).catch(refusedRecordWrite),

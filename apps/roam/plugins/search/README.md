@@ -26,6 +26,7 @@ The agents search their own conversation's earlier messages through the context 
 Open Search in the coding app or press Cmd+K. Type to find sessions by title.
 Choose **Search messages for “…”** to search indexed text across the sessions you can read.
 A message result names its session and the session's place, and opens the transcript at that message.
+If the page's link drops while a search is running, it runs again when the page reconnects; results already shown stay as they are.
 
 ## Rules
 

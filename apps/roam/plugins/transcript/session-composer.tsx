@@ -4,8 +4,7 @@
 // restores it first; a reader without Archive gets no composer there. Its model choice, the subagent's name and whether
 // it is archived are the conversation's own (`ConversationChoice`), so another conversation's activity renders it not.
 //
-// A pick and a send go out at once, unordered against each other: the session's settings reach the worker eventually,
-// so a send right after a pick may still go to the previous model. A send goes after the messages handed into its
+// A send waits for a pick, naming it for the worker to check. A send goes after the messages handed into its
 // conversation still on their way (`handed-sends.tsx`: a new session's first message).
 //
 // `/compact [instructions]` sent by a reader with Configure compacts the conversation's context instead of reaching the
@@ -25,6 +24,7 @@ import {
 	type AgentConversation,
 	type AgentKind,
 	ConversationChoice,
+	mentionsOwnAgent,
 	type SendPart,
 } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -96,7 +96,15 @@ export function SessionComposerView(props: SessionComposerProps & { readonly mod
 	const sender = hold.kind === "ready" ? hold.feed.can.send : undefined;
 	// Loading, a refusal and a failure are the transcript's to say: no composer meanwhile.
 	if (hold.kind !== "ready" || sender === undefined) return null;
-	return <Wired {...props} model={hold.model} feed={hold.feed} sender={sender} />;
+	return (
+		<Wired
+			key={`${props.session}:${props.conversation}`}
+			{...props}
+			model={hold.model}
+			feed={hold.feed}
+			sender={sender}
+		/>
+	);
 }
 
 /**
@@ -124,19 +132,28 @@ function Wired(
 	const known = own.kind === "ready" ? own.held.data : undefined;
 	const restore = useRestore(agent?.can.archive, known?.archived);
 	const saved = known?.model;
-	const setter = useMemo<ModelSetter | undefined>(
-		() =>
-			configure === undefined
-				? undefined
-				: (choice, ctx) => configure.setModel({ conversation, model: choice }, ctx),
-		[configure, conversation],
-	);
+	// Each pick shows at once, but the server checks the offer before writing. A slower check for the first
+	// model must not undo a thinking level picked on top of it. A refusal still lets the next choice through.
+	const writing = useRef<Promise<unknown>>(undefined);
+	const setter = useMemo<ModelSetter | undefined>(() => {
+		if (configure === undefined) return undefined;
+		return async (choice, ctx) => {
+			const save = () => configure.setModel({ conversation, model: choice }, ctx);
+			const write = writing.current?.then(save, save) ?? save();
+			writing.current = write;
+			try {
+				await write;
+			} finally {
+				if (writing.current === write) writing.current = undefined;
+			}
+		};
+	}, [configure, conversation]);
 	const offered = useSessionModels(session, "own");
 	const models = offered.kind === "ready" ? offered.rows : undefined;
 	// The models refused or failed: said above the field, instead of waiting for them for good.
 	const unoffered =
 		offered.kind === "failed" ? offered.error : offered.kind === "unavailable" ? offered.why : undefined;
-	const choice = useModelChoice(saved, setter, models);
+	const choice = useModelChoice(saved, setter, models, configure);
 	// The choice loads with the agent thing: until then, as the models loading.
 	const shownModels = saved === undefined ? undefined : models;
 	const { t } = useMessages(messages);
@@ -236,6 +253,8 @@ function Wired(
 	const chat = access.kind === "shared" ? mode : undefined;
 	// A pending check isn't a solo session. Keep the composer mounted so typing, focus and uploads survive it.
 	const pending = mode?.on === true && access.kind === "loading";
+	const { afterPick } = choice;
+	const { overlap: sending } = useAction(sender);
 	const send = useCallback(
 		async (parts: readonly SendPart[], { whenBusy, to }: SendHow, ctx: Context) => {
 			// A replacement Composer may submit even while the built-in one disables Send.
@@ -252,10 +271,18 @@ function Wired(
 			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
 			// After the messages handed into this conversation before it (a new session's first one, on its way).
 			await handedOut(host, session, conversation, ctx);
-			// The send's request id (the worker drops a repeat of it), no stored id.
-			return sender.submit({ parts: [...parts], whenBusy, to, requestId: uuidv7() }, ctx);
+			const input = { parts: [...parts], whenBusy, to, requestId: uuidv7() };
+			if (afterPick === undefined || (to === "people" && !mentionsOwnAgent(parts, session)))
+				return sender.submit(input, ctx);
+			// Keep the feed held across both waits, even if the person leaves the session.
+			const result = await sending(() =>
+				afterPick(async (expectedModel) => {
+					await sender.submit({ ...input, expectedModel }, ctx);
+				}, ctx),
+			);
+			if (result.kind === "failed") throw new Error(result.error);
 		},
-		[sender, restore, conversation, compact, host, session, pending, t],
+		[sender, restore, conversation, compact, host, session, pending, t, afterPick, sending],
 	);
 	const mentions = useHeld(Mentions, { session, conversation }, NO_READ);
 	// Send's `check`: the reference's own method, one function while Send stays.
@@ -292,6 +319,7 @@ function Wired(
 					applied={known?.applied}
 					models={shownModels}
 					onChange={choice.choose}
+					savedThinking
 					value={choice.chosen ?? null}
 				/>
 			)}
@@ -377,6 +405,7 @@ function FooterPicker(props: {
 			onChange={props.onChange}
 			ref={props.picker}
 			returnFocus={touch ? undefined : returnFocus}
+			savedThinking
 			value={props.value}
 			variant="ghost"
 		/>

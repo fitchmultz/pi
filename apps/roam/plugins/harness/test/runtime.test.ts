@@ -467,6 +467,128 @@ describe("a worker's first input", () => {
 });
 
 describe("a submit", () => {
+	it("waits for the picked provider and thinking level even when the old settings are ready", async () => {
+		const Other = testNames.thing("other", { version: 1, ticks: {}, input: obj({}) });
+		const other = fauxProvider({ provider: LATE, models: [{ id: "m1", reasoning: true }] });
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER], [Other.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [partFacet("test.other", Other, () => ({ providers: [other.provider] }))],
+		});
+		const harness = await world.harness(context);
+		await harness.ready(context);
+		const requests: unknown[] = [];
+		for (const provider of [FAUX, other]) {
+			provider.setResponses([
+				(_context, options, _state, model) => {
+					requests.push([model.provider, model.id, options?.reasoning]);
+					return fauxAssistantMessage("ok");
+				},
+			]);
+		}
+		const model = {
+			...CHOICE,
+			provider: LATE,
+			thinking: "high",
+			persistence: "standard",
+			renewPersistentDeadline: false,
+		} as const;
+		const input = { text: "hi", requestId: "pick", author: SENDER, expectedModel: model };
+		const submitted = harness.submit(ROOT_CONVERSATION, input, context);
+		await turn();
+		world.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+		assert.equal(await settled(harness, await submitted), "done");
+		assert.deepEqual(requests, [[LATE, "m1", "high"]]);
+	});
+
+	it("refuses an unapplied pick at the readiness deadline instead of using the old provider", async (t) => {
+		const model = { ...CHOICE, provider: LATE };
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+		});
+		const harness = await world.harness(context);
+		await harness.ready(context);
+		world.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+		await harness.ready(context);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			const submitted = harness.submit(
+				ROOT_CONVERSATION,
+				{ text: "hi", requestId: "missing", author: SENDER, expectedModel: model },
+				context,
+			);
+			await turn();
+			t.mock.timers.tick(READY_MS);
+			await assert.rejects(submitted, /selected model was not applied/);
+		} finally {
+			t.mock.timers.reset();
+		}
+	});
+
+	it("reports stalled parts separately from an unapplied pick", async (t) => {
+		const Slow = testNames.thing("slow", { version: 1, ticks: {}, input: obj({}) });
+		const loading = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<void>();
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER], [Slow.name]: [PROVIDER] }),
+			settings: { ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model: CHOICE }]]) },
+			facets: [
+				partFacet("test.slow", Slow, () => ({
+					ready: () => {
+						started.resolve();
+						return loading.promise;
+					},
+				})),
+			],
+		});
+		const harness = await world.harness(context);
+		await started.promise;
+		const reported = t.mock.method(console, "error", () => {});
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			const submitted = harness.submit(
+				ROOT_CONVERSATION,
+				{ text: "hi", requestId: "stalled", author: SENDER, expectedModel: CHOICE },
+				context,
+			);
+			await turn();
+			t.mock.timers.tick(READY_MS);
+			await assert.rejects(submitted, /session is not ready/);
+			assert.match(String(reported.mock.calls[0]?.arguments[0]), /the parts not ready/);
+		} finally {
+			t.mock.timers.reset();
+			loading.resolve();
+		}
+	});
+
+	it("refuses a pick superseded during expansion, even on the same provider and model", async () => {
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: { ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model: CHOICE }]]) },
+		});
+		const harness = await world.harness(context);
+		await assert.rejects(
+			harness.submit(
+				ROOT_CONVERSATION,
+				{
+					text: "hi",
+					requestId: "superseded",
+					author: SENDER,
+					expectedModel: CHOICE,
+					mentions: async () => {
+						const model = { ...CHOICE, thinking: "high" } as const;
+						world!.settle({ ...SETTINGS, conversations: new Map([[ROOT_CONVERSATION, { model }]]) });
+						await harness.ready(context);
+						return { text: "hi", mentions: [] };
+					},
+				},
+				context,
+			),
+			/selected model was not applied/,
+		);
+	});
+
 	it("asks the parts' readiness again when the settings change while it waits, and waits for that one", async () => {
 		const Slow = testNames.thing("slow", { version: 1, ticks: {}, input: obj({}) });
 		const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -586,6 +708,51 @@ describe("a submit", () => {
 });
 
 describe("the always-installed extensions", () => {
+	it("use the contribution published by a part on the first request and drop its tools and hooks on withdrawal", async () => {
+		const configured = defineExtension({ name: "test.policy", tools: [deployBash], hooks: GUARD_HOOKS });
+		const facet = defineFacet((host) =>
+			contribute(host, "test.policy", (self) => {
+				const given = self.writable<readonly Extension[]>([defineExtension({ name: configured.name })]);
+				self.contribute(HarnessPlugins, given);
+				const plugins = self.registry(HarnessPlugins);
+				thingHarness(self, Guard, (things) => {
+					const wanted = things.length === 0 ? undefined : configured;
+					return {
+						tools: [guardRun],
+						ready: async (ctx) => {
+							given.set(wanted === undefined ? [] : [wanted]);
+							await until(plugins, (value) => value.get(configured.name)?.value === wanted, ctx);
+						},
+					};
+				});
+			}),
+		);
+		world = await hookWorld(Guard, [held("g")], [{ name: "test.policy", facet }]);
+		const harness = await world.harness(context);
+		const ask = async (requestId: string) => {
+			const changes: string[] = [];
+			FAUX.setResponses([
+				({ messages }) => {
+					for (const message of messages) {
+						if (message.role !== "system") continue;
+						if (message.toolsAdded?.some(({ name }) => name === "bash")) changes.push("added");
+						if (message.toolsRemoved?.some(({ name }) => name === "bash")) changes.push("removed");
+					}
+					return fauxAssistantMessage([fauxToolCall("guard_run", {})], { stopReason: "toolUse" });
+				},
+				fauxAssistantMessage("done"),
+			]);
+			const id = await harness.submit(undefined, { text: "go", requestId, author: SENDER }, context);
+			assert.equal(await settled(harness, id), "done");
+			return { changes, result: await lastResult(harness) };
+		};
+		const first = await ask("r-first");
+		assert.deepEqual(first.changes, ["added"], "the first request includes the published tool");
+		assert.match(first.result ?? "", /guarded here/);
+		world.hold(holdingOf({ [ModelProviderKind.name]: [PROVIDER] }));
+		assert.deepEqual(await ask("r-withdrawn"), { changes: ["added", "removed"], result: "ran" });
+	});
+
 	it("are installed in every conversation before work resumes", async () => {
 		const plugin = defineFacet((_host, self) =>
 			self.contribute(HarnessPlugins, [defineExtension({ name: "test.dispatcher" })]),
@@ -598,6 +765,47 @@ describe("the always-installed extensions", () => {
 		assert.ok(names.includes("test.dispatcher"));
 		assert.ok(names.indexOf("test.dispatcher") < names.indexOf("fit-images"));
 		assert.equal(await scheduling(world), "paused");
+	});
+
+	it("skip a queued gate already withdrawn when its notification arrives", async () => {
+		const late = latePlugin();
+		world = await hookWorld(Guard, [], [partFacet("test.guard", Guard, () => ({ tools: [guardRun] })), late.plugin]);
+		const harness = await world.harness(context);
+		FAUX.setResponses([
+			() => {
+				late.set([defineExtension({ name: "test.policy", hooks: GUARD_HOOKS })]);
+				late.set([]);
+				return fauxAssistantMessage([fauxToolCall("guard_run", {})], { stopReason: "toolUse" });
+			},
+			fauxAssistantMessage("done"),
+		]);
+		const id = await harness.submit(undefined, { text: "go", requestId: "r-queued-gate", author: SENDER }, context);
+		assert.equal(await settled(harness, id), "done");
+		assert.equal(await lastResult(harness), "ran", "the withdrawn gate never blocks a call");
+	});
+
+	it("apply a gate published while a submit waits for settings", async (t) => {
+		const late = latePlugin();
+		world = await hookWorld(Guard, [], [partFacet("test.guard", Guard, () => ({ tools: [guardRun] })), late.plugin]);
+		const harness = await world.harness(context);
+		await harness.ready(context);
+		const policy = defineExtension({ name: "test.policy", hooks: GUARD_HOOKS });
+		const plugins = await world.host.registry(HarnessPlugins, context);
+		const applied = ConversationSettings.prototype.applied;
+		t.mock.method(
+			ConversationSettings.prototype,
+			"applied",
+			async function (this: ConversationSettings, ...args: Parameters<typeof applied>) {
+				late.set([defineExtension({ name: policy.name })]);
+				await applied.apply(this, args);
+				// Publish the configured gate while the watcher is still processing the default.
+				late.set([policy]);
+				await until(plugins, (value) => value.get(policy.name)?.value === policy, args[0]);
+			},
+			{ times: 1 },
+		);
+		assert.equal(await settled(harness, await submitCall(harness, "guard_run", {}, "r-wait")), "done");
+		assert.match((await lastResult(harness)) ?? "", /guarded here/, "the gate published during the settings wait");
 	});
 
 	it("follow their contributions: one added later appends, one gone is uninstalled", async () => {

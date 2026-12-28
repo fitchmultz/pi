@@ -14,6 +14,7 @@ import type {
 	ThingId,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { type Links, type PreHold, plugin, type Target } from "@earendil-works/pi-roam/v1/web";
 import type { ComponentType } from "react";
 import { codingPlugin } from "./plugin.ts";
@@ -102,16 +103,17 @@ export type RailRow =
 /**
  * A header action draws an Elanor tertiary Button with iconStart and a visible label below New. A body group
  * draws rows through `RailRowView` so they open and have the row menu. A supplied title always draws above a body group.
- * Pinned draws its own label only when there are pins.
+ * Pinned and Parked draw their own labels only when they have rows.
  *
  * A section holds what it draws. The rail stays mounted for the app's whole life, so the phone drawer reopens
  * with nothing sent. `model.level(held)` gives every row. The tree alone leaves out
- * sessions shown in Pinned. A refused Pinned list draws nothing and the menus offer neither Pin nor Unpin.
+ * sessions shown in Pinned or Parked. A refused Pinned list draws nothing and the menus offer neither Pin nor Unpin;
+ * a refused Parked list draws nothing and the menus offer neither Park nor Unpark.
  */
 export type CodingRailSection = {
 	/** Its name: `<plugin>.<name>` (`pi.coding.pinned-section`, `pi.coding.places`, `acme.boards.recent`). */
 	readonly part: string;
-	/** Within its slot: Search 2 in the header, Pinned 10, Places 50, Archive 90 in the body. Ties in plugin order. */
+	/** Within its slot: Search 2 in the header, Pinned 10, Places 50, Parked 80, Archive 90 in the body. Ties in plugin order. */
 	readonly order: number;
 	/** Draws the part; `root` is the place the rail is drawn from (an Opens with's place, else Pi). */
 	readonly component: ComponentType<{ readonly root: WorkspaceId; readonly model: RailModel }>;
@@ -128,7 +130,7 @@ export const CodingRailSections = codingPlugin.registry<readonly CodingRailSecti
 
 /**
  * A menu item of the rail's rows: on every row, or where `appliesTo` holds; among the base items by `order` (Pin or
- * Unpin 2, Open in 10, New 20, Rename 30, Move 40, Share 60, Disable here 65, Settings 90; a tie after
+ * Unpin 2, Park or Unpark 3, Open in 10, New 20, Rename 30, Move 40, Share 60, Disable here 65, Settings 90; a tie after
  * the base's), 70-89 its usual place, between Share and Settings. Archive and Delete… always end the menu, apart:
  * they have no undo.
  */
@@ -206,6 +208,8 @@ export const RailFootView = codingWeb.component<{ readonly model: RailFootModel 
 /** What `StartComposer` takes: the place its Where starts at, and what follows the send that made a session. */
 export type StartComposerProps = {
 	readonly place: WorkspaceId;
+	/** An explicit model for this draft only, as if picked in the composer. */
+	readonly initialModel?: ModelChoice;
 	/**
 	 * Called with the session its first message made, once sent while the composer still shows; left out, the session
 	 * opens (`useLinks().open`).

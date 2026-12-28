@@ -55,7 +55,7 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 				const { x, width } = await browser.box(selector);
 				assert.deepEqual([x, PHONE.width - x - width], [inset, inset], selector);
 			};
-			await w.page.open("/?app=pi.coding.app");
+			await w.page.open(`/-/~new/${w.pi}?app=pi.coding.app`);
 			await checkSides("[data-coding-start] [data-composer-field]", 12);
 			const doc = await makeDocument(w, "Release notes");
 			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));

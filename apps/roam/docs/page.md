@@ -978,7 +978,9 @@ stylesheets and fonts the page links outside the bundle. What it keeps, by reque
 | `/tokens.css`, `/fonts/…` | the network, the last copy kept in the shell cache (a failed write changes no answer); that copy when the network fails. The install keeps the stylesheets the page links (each settled on its own: a failed one, or a failed page file, ends no wait for the others), so one visit starts offline with its colours and layout; a font file is kept once a page loaded it through the worker, from the second load on |
 | everything else: `/_pi-roam/…` (and the old `/_p4/…`), a plugin's `/x/…`, `/_chord/web/base`, non-GET, other origins | the network, untouched |
 
-No data is kept: offline, the page starts from the worker, its holds wait, and the chrome's connection says offline.
+No data is kept: offline, the page starts from the worker, its holds wait, and the connection status says offline.
+On the page's first load (no chrome yet), the loading shell shows that status and, while offline, a line saying what
+to check, with the page's mark; once the link returns, the page draws by itself.
 A plugin's web script and assets, and a lazy chunk of the base, are kept as the page loads them (content-named): a
 chunk the page never loaded online is not there offline. A changed worker reaches the
 browser with the next page (`/sw.js` is `no-cache`); a new base reaches it through the page's check of the base

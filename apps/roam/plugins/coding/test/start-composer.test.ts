@@ -448,7 +448,7 @@ describe("the start screen's composer", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(`document.querySelector("[data-coding-session] [data-composer-footer]") !== null`);
 				await browser.settled("[data-coding-session] [data-composer-field]");
 				const session = placeOf(await browser.evaluate<ComposerAt>(composerAt("[data-coding-session]")));
-				await w.page.open("/?app=pi.coding.app");
+				await w.page.open(`/-/~new/${w.pi}?app=pi.coding.app`);
 				await browser.wait(`document.querySelector(${JSON.stringify(FIELD)}) !== null`);
 				await stillScreen(browser);
 				const start = await browser.evaluate<ComposerAt>(composerAt("[data-coding-start-composer]"));

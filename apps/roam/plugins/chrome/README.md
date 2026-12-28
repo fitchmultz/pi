@@ -14,6 +14,11 @@ also gives the page its theme, language and text size.
   Radius, the title gives way to the machine switcher. The menu on the right opens Home, Profile and, in Coding,
   Inbox. The Plugins link stays in the bar. If even the folded page controls won't fit beside the menu, the
   controls and statuses move to a second row.
+- **The first load's shell**: while the page's first address is undecided, no title bar or corner button draws yet
+  (what draws the page isn't known, and an app keeping the reader in never sees them flash). The page shows the Pi
+  mark with the same connection status the bar holds: “Loading…” while connected and waiting for what draws,
+  “Connecting…”, or “Offline” with one line to check Pi is running and reachable. Offline, the page reconnects on its
+  own; there is no control to press.
 - **The title bar's look as a token** (`TitleBarView`, `/v1/web/chrome`): a plugin replaces it over the bar's model
   (the page's items by id, the title's place, the Plugins chip, the connection and the account), moving or leaving
   out any of them; `TitleBarItem` takes an `id` for that.
@@ -58,9 +63,9 @@ also gives the page its theme, language and text size.
     off, new version installed), and the base files or device policy change a restart loads.
   - Add and update (Add plugin, the update checks, Update all) comes before the groups: Yours (your folders and what
     was installed from npm or git, its line naming the source) and Earendil, failed first. A switch turns a plugin on or off, offering to switch the plugins it needs or that need it too.
-  - A plugin's view (its ⋯): state, version, origin, why it is refused, its warnings, what it needs, failures per host,
-    its folder, Check again, its README, Changelog and topics, and its Source section (Update, Retry, Remove, What's
-    new).
+  - Open a plugin's row for links to its available Global settings, state, version, origin, why it is refused,
+    its warnings, what it needs, failures per host, Check again, its README, Changelog and topics, and its Source
+    section (Update, Retry, Remove, What's new). Expand Folder for the path or Full source for the exact request.
   - Add plugin: an npm package (`npm:…`), a git repository (`git:…` or a URL) or a folder on the server's machine;
     Look up previews it without running anything, then Install, turning on what it requires.
   - Check for updates, and Check automatically.
@@ -80,6 +85,8 @@ also gives the page its theme, language and text size.
   preference replaces it. The text size is kept per device too.
 - If the chrome fails to load, the page shows a notice instead: `pi-roam status` and the server's log say what failed;
   fix it, `pi-roam apply`, reload.
+- A page whose location couldn't be read says so with its error and what to do: reload this page to try again; if it
+  keeps failing, on the computer Pi runs on, `pi-roam status` and the server's log say what failed.
 - Planned for the title bar:
   [ERNDL-1749 p4 title bar: follow-ups and open points](https://linear.app/earendil/issue/ERNDL-1749).
 

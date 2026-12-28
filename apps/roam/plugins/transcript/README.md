@@ -74,7 +74,7 @@ their own entries and tool cards.
   it first.
 - A send carries at most 100 mentions.
 - What shows a session marks it read (its view, the coding app's frame); the transcript only reports what showed.
-- A pick and a send go out at once, unordered: a send right after a model pick may go to the previous model.
+- After a model or thinking change, a send waits for the worker to apply it. If that fails, the draft comes back with the reason.
 
 ## More
 The page-side extension points of this plugin and every other, with code: `pi:ui-extension-points`.
