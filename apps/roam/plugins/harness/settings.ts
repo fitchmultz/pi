@@ -46,6 +46,7 @@ import {
 	type Location,
 	type ModelChoice,
 	type ReasoningPersistence,
+	sameModelChoice,
 	type ToolsAllowlist,
 	validateMaxTurns,
 } from "./contract.ts";
@@ -535,10 +536,23 @@ export class ConversationSettings {
 	 * Resolves once a follow committed with the current settings and models still the latest (known settings:
 	 * `undefined` waits, `null` doesn't), so Durable matches them (a model a new conversation waits for since is one
 	 * they don't have); rejects when `context` is cancelled (the caller leaves the wait). For the harness's readiness
-	 * (each resume and submit): two identity checks, nothing looked up.
+	 * (each resume and submit): no lookup unless waiting for a specific pick. The previous settings can still be
+	 * current here after the server accepted a pick, and a follow can commit without an unavailable model.
 	 */
-	async applied(context: Context): Promise<void> {
-		while (!this.#upToDate()) await this.#round.wait(context);
+	async applied(context: Context, conversation?: ConversationKey, expectedModel?: ModelChoice): Promise<void> {
+		for (;;) {
+			if (this.#upToDate()) {
+				if (expectedModel === undefined) return;
+				const { settings, models } = this.#done!;
+				if (
+					settings !== null &&
+					sameModelChoice(settings.conversations.get(conversation ?? settings.main)?.model, expectedModel) &&
+					this.#offered(expectedModel, models)
+				)
+					return;
+			}
+			await this.#round.wait(context);
+		}
 	}
 
 	/**

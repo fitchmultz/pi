@@ -739,12 +739,18 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						`document.querySelector("[data-composer-footer] [data-providers-model-trigger]")?.textContent.includes("faux-thinking")`,
 					);
 					await gatedFrames(w.world.page);
+					const { browser } = w.world.page;
+					await browser.type("[data-message]", "Keep this draft");
+					await browser.click("[data-composer-send]");
+					await browser.wait(`document.querySelector("[data-message]")?.textContent.trim() === ""`);
 				} finally {
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
 				}
 				await releaseFrames(w.world.page);
 				await w.world.shows('[data-composer] [data-notice="negative"]');
 				assert.match(await w.world.page.browser.text('[data-composer] [data-notice="negative"]'), /faux-thinking/);
+				assert.equal((await field(w.world)).trim(), "Keep this draft");
+				assert.equal(await w.world.gone("[data-transcript-user]"), true);
 				// The previous choice shows again (as text: with the provider gone there is nothing left to pick).
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer]")?.textContent.includes("faux-1") && !document.querySelector("[data-composer-footer]").textContent.includes("faux-thinking")`,
@@ -863,6 +869,49 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					await b.wait(`document.querySelector(${JSON.stringify(list)}) === null`);
 				} finally {
 					if (look.viewport.phone) await keyboardGone(w.world, look.viewport);
+					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
+				}
+			});
+
+			it("still asks the worker for the saved model after a later thinking pick is refused", async () => {
+				const own = await composerSession(w.world);
+				const { page, party } = w.world;
+				const { browser } = page;
+				const provider = await testModelProvider(
+					page.server,
+					{ workspace: w.world.team, by: page.as as Person },
+					context,
+				);
+				try {
+					await own.configure();
+					await own.show();
+					await browser.click("[data-composer-footer] [data-providers-model-trigger]");
+					await browser.click('[data-providers-models] [data-providers-model="faux-thinking"]');
+					await modelBecomes(w.world, own.session, {
+						provider,
+						model: ids.model("faux-thinking"),
+						thinking: "medium",
+					});
+					await gateFrames(page, '"high"');
+					await browser.click("[data-composer-footer] [data-providers-thinking]");
+					await browser.click('[data-providers-levels] [data-providers-level="high"]');
+					await gatedFrames(page);
+					// Lose Configure but keep Send before the level change reaches the server.
+					await w.world.role(party, "participant", { workspace: own.session, thing: own.agent });
+					await releaseFrames(page);
+					await w.world.shows('[data-composer] [data-notice="negative"]');
+					await gateFrames(page, "Send after refusal");
+					await browser.type("[data-message]", "Send after refusal");
+					await browser.click("[data-composer-send]");
+					await gatedFrames(page);
+					const guarded = await browser.evaluate<boolean>(`(() => {
+						const frame = new TextDecoder().decode(new Uint8Array(window.gate.held[0][2]));
+						return frame.includes('"expectedModel"') && frame.includes('"medium"') && frame.includes("${provider}");
+					})()`);
+					await releaseFrames(page);
+					await w.world.shows('[data-transcript-answer="final"]');
+					assert.equal(guarded, true, "the send still names the accepted provider and level");
+				} finally {
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
 				}
 			});

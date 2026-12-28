@@ -372,6 +372,8 @@ export type OpenHarness = {
 			readonly requestId: string;
 			readonly author: InputAuthor;
 			readonly whenBusy?: "steer" | "followUp";
+			/** Wait for this conversation's pick and refuse if it isn't applied at admission. */
+			readonly expectedModel?: ModelChoice;
 			readonly maxTurns?: number;
 		} & (
 			| {

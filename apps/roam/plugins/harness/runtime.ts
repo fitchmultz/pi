@@ -35,6 +35,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import {
+	AgentDoc,
 	type Conversation,
 	createFitImagesExtension,
 	createRegistry,
@@ -64,6 +65,7 @@ import {
 	type ExpandedMention,
 	INPUT_ENTRY,
 	inputDraft,
+	type ModelChoice,
 	validateMaxTurns,
 } from "./contract.ts";
 import {
@@ -98,6 +100,12 @@ export const READY_MS = 10_000;
 
 /** Why a wait for readiness ended early: the session's work ended. */
 const ENDED = new Error("harness: the session's work ended");
+
+function modelNotApplied() {
+	return invalid("args", "harness: the selected model was not applied", {
+		message: messages.message("modelNotApplied"),
+	});
+}
 
 /** An input without mentions (the same array each time). */
 const NO_MENTIONS: readonly ExpandedMention[] = [];
@@ -266,7 +274,11 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	 * it at once, unreported; the caller's own cancellation stays one and lets go of the caller at once (each shared
 	 * wait a `Completion` the caller leaves).
 	 */
-	const ready = async (context: Context): Promise<void> => {
+	const ready = async (
+		context: Context,
+		conversation?: ConversationKey,
+		expectedModel?: ModelChoice,
+	): Promise<void> => {
 		const { context: bound, cancel } = withCancel(context);
 		if (over()) return cancel();
 		const timer = setTimeout(() => cancel(new Error(`not ready in ${READY_MS} ms`)), READY_MS);
@@ -287,7 +299,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				await opened.value.parts.ready(bound, () => settings.value);
 				waiting = "the settings";
 				const models = opened.value.parts.models;
-				await opened.value.settings.applied(bound);
+				await opened.value.settings.applied(bound, conversation, expectedModel);
 				// A contribution can change during either wait, before its notification runs. Releasing a plugin
 				// name can also let a waiting model provider in, so its models need the settings applied again.
 				applyPlugins();
@@ -298,8 +310,13 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		} catch (error) {
 			if (context.abortSignal?.aborted === true) throw error;
 			if (over()) return;
+			if (expectedModel !== undefined && waiting === "the settings") throw modelNotApplied();
 			const why = bound.abortSignal?.aborted === true ? `not ready in ${READY_MS} ms` : "failed";
 			reportError(`pi-roam harness: ${runtime.value.session}: ${waiting} ${why}`, error, BACKGROUND_CONTEXT);
+			if (expectedModel !== undefined)
+				throw invalid("args", "harness: the session is not ready", {
+					message: messages.message("sessionNotReady"),
+				});
 		} finally {
 			clearTimeout(timer);
 			cancel();
@@ -386,7 +403,11 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			return agent.moveLocation({ ...(conversation === undefined ? {} : { conversation }), location }, context);
 		},
 		ready,
-		submit: async (conversation, { text, requestId, author, whenBusy, maxTurns, mentions, entry, chat }, context) => {
+		submit: async (
+			conversation,
+			{ text, requestId, author, whenBusy, maxTurns, expectedModel, mentions, entry, chat },
+			context,
+		) => {
 			if (entry !== undefined && RESERVED_KINDS.has(entry.kind))
 				throw invalid("args", `harness: ${entry.kind} is an entry kind the transcript draws itself`);
 			if (maxTurns !== undefined) {
@@ -395,7 +416,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			}
 			// The send's one deadline: readiness and the mentions' expansion share the ready bound.
 			const deadline = epochPlus(epochNow(), READY_MS);
-			await ready(context);
+			await ready(context, conversation, expectedModel);
 			refuseEnded();
 			const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);
 			refuseEnded();
@@ -414,13 +435,29 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			// Again at the write: the work may have ended (its Durable closing) while the conversation was looked up; a
 			// send submitted before the end is frozen with the rest of the work.
 			refuseEnded();
-			const draft = inputDraft(author, expanded.text, placed, entry, chat);
-			return (
-				await target.submit(
-					{ ...draft, requestId, whenBusy, ...(maxTurns === undefined ? {} : { maxTurns }) },
-					context,
+			const draft = {
+				...inputDraft(author, expanded.text, placed, entry, chat),
+				requestId,
+				whenBusy,
+				...(maxTurns === undefined ? {} : { maxTurns }),
+			};
+			if (expectedModel === undefined) return (await target.submit(draft, context)).id;
+			// Another choice can land during expansion or image fitting. Check the actual agent in the same commit
+			// that admits the input, without configuring it or pinning later requests in a run.
+			return durable.commit(async (tx) => {
+				const agent = await tx.doc(AgentDoc, target.id);
+				if (
+					agent.model?.provider !== expectedModel.provider ||
+					agent.model.modelId !== expectedModel.model ||
+					(agent.thinkingLevel ?? "off") !== expectedModel.thinking ||
+					(expectedModel.persistence !== undefined && agent.persistence !== expectedModel.persistence) ||
+					(expectedModel.renewPersistentDeadline !== undefined &&
+						agent.renewPersistentDeadline !== expectedModel.renewPersistentDeadline)
 				)
-			).id;
+					throw modelNotApplied();
+				refuseEnded();
+				return target.admit(tx, draft);
+			}, context);
 		},
 	};
 	self.contribute(SessionHarness, harness);
