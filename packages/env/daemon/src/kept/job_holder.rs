@@ -181,7 +181,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     let interrupted = old
         .as_ref()
         .is_some_and(|job| matches!(job["state"].as_str(), Some("starting" | "running")));
-    let mut job = match old {
+    let job = match old {
         Some(old) => restore(old, scope, id, file)?,
         None if request.is_none() => {
             place::remove(&folder, file);
@@ -209,31 +209,13 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         .and_then(|()| writeln!(claim, "{}", std::process::id()))
         .map_err(|e| cleanup(failed(e)))?;
     let listener = Listener::bind(&folder, file, scope).map_err(cleanup)?;
-    let log_path = crate::field(&job, "logPath")?.to_owned();
-    let mode = if fresh {
-        LogMode::New
-    } else if interrupted {
-        LogMode::Interrupted
-    } else {
-        LogMode::Finished
-    };
-    let (log, log_error) = match open_log(&log_path, mode) {
-        Ok(file) => {
-            if interrupted {
-                file.sync_all().map_err(failed)?;
-                job["end"] = json!(file.metadata().map_err(failed)?.len());
-            }
-            (Some(Mutex::new(file)), None)
-        }
-        Err(e) => (None, Some(failed(e))),
-    };
     let (events, messages) = mpsc::channel();
-    let holder = Arc::new(Holder {
+    let mut holder = Holder {
         folder: folder.clone(),
         file: file.into(),
         scope: scope.into(),
-        log_path,
-        log,
+        log_path: crate::field(&job, "logPath")?.to_owned(),
+        log: None,
         state: Mutex::new(State {
             job,
             sending: 0,
@@ -241,14 +223,41 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         }),
         changed: Condvar::new(),
         events,
-    });
-    holder
-        .persist(&holder.state.lock().unwrap())
-        .map_err(|e| cleanup(failed(e)))?;
+    };
+    let mode = if fresh {
+        // Publish ownership before creating or truncating the caller's log. Never undo it after that point.
+        holder
+            .persist(&holder.state.lock().unwrap())
+            .map_err(|e| cleanup(failed(e)))?;
+        LogMode::New
+    } else if interrupted {
+        LogMode::Interrupted
+    } else {
+        LogMode::Finished
+    };
+    let log_error = match open_log(&holder.log_path, mode) {
+        Ok(log) => {
+            let job = &mut holder.state.get_mut().unwrap().job;
+            // A crash before the PID was recorded may have left the previous file untouched.
+            if interrupted && !job["pid"].is_null() {
+                log.sync_all().map_err(failed)?;
+                job["end"] = json!(log.metadata().map_err(failed)?.len());
+            }
+            holder.log = Some(Mutex::new(log));
+            None
+        }
+        Err(e) => Some(failed(e)),
+    };
+    if !fresh {
+        holder
+            .persist(&holder.state.lock().unwrap())
+            .map_err(failed)?;
+    }
+    let holder = Arc::new(holder);
     let serving = holder.clone();
     thread::Builder::new()
         .spawn(move || serve(&serving, listener))
-        .map_err(|e| cleanup(failed(e)))?;
+        .map_err(failed)?;
     if !fresh {
         report(json!({"existing":true}));
     } else {
@@ -698,6 +707,24 @@ mod tests {
         assert_eq!(remaining(7, day + 6), Duration::from_millis(1));
         assert_eq!(remaining(7, day + 7), Duration::ZERO);
         assert_eq!(remaining(7, day + 8), Duration::ZERO);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn metadata_failure_preserves_the_callers_log() {
+        let scope = place::new_id();
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, "test");
+        let log = folder.join("previous.log");
+        fs::write(&log, b"previous output").unwrap();
+        // Force the initial record write to fail before any user process can start.
+        fs::create_dir(place::metadata_draft(&folder, &file)).unwrap();
+        let request = json!({"op":"jobStart","id":"test","scope":scope,"cwd":folder,"command":"true","logPath":log});
+        let error = run(folder.clone(), &file, request).unwrap_err();
+        let contents = fs::read(&log).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!(error.code, "spawn_error");
+        assert_eq!(contents, b"previous output");
     }
 
     #[cfg(unix)]
