@@ -2742,6 +2742,7 @@ describe("TuiAltScreen", () => {
 		assert.deepStrictEqual(openedUrls, [url]);
 
 		terminal.sendInput("\x1b[<0;2;2M");
+		terminal.sendInput("\x1b[<32;2;2M");
 		terminal.sendInput("\x1b[<0;2;2m");
 		await terminal.waitForRender(tui);
 		assert.deepStrictEqual(openedUrls, [url, belUrl]);
@@ -3161,6 +3162,7 @@ describe("TuiAltScreen", () => {
 
 		// The second click lands on a different character in alpha.
 		terminal.sendInput("\x1b[<0;6;1M");
+		terminal.sendInput("\x1b[<32;6;1M");
 		terminal.sendInput("\x1b[<0;6;1m");
 		terminal.sendInput("\x1b[<0;10;1M");
 		terminal.sendInput("\x1b[<0;10;1m");
@@ -3569,7 +3571,7 @@ describe("TuiAltScreen", () => {
 	});
 
 	it("dispatches repeated clicks to nested mouse regions without copying text or breaking drag selection", async () => {
-		const terminal = new RecordingTerminal(20, 2);
+		const terminal = new RecordingTerminal(20, 4);
 		const tui = new TuiAltScreen(terminal);
 		let clicks = 0;
 		tui.addChild(
@@ -3584,17 +3586,38 @@ describe("TuiAltScreen", () => {
 
 		terminal.sendInput("\x1b[<0;2;1M");
 		terminal.sendInput("\x1b[<0;2;1m");
+		// A terminal can report button motion without the pointer leaving its cell.
 		terminal.sendInput("\x1b[<0;2;1M");
+		terminal.sendInput("\x1b[<32;2;1M");
 		terminal.sendInput("\x1b[<0;2;1m");
 		await terminal.waitForRender(tui);
 		assert.strictEqual(clicks, 2);
+
+		// Returning to the press cell after a drag is not a click.
+		terminal.sendInput("\x1b[<0;2;1M");
+		terminal.sendInput("\x1b[<32;3;1M");
+		terminal.sendInput("\x1b[<32;2;1M");
+		terminal.sendInput("\x1b[<0;2;1m");
+		await terminal.waitForRender(tui);
+		assert.strictEqual(clicks, 2);
+
+		// A press below the text clamps to its last row, but a release on that row is in a different cell.
+		terminal.sendInput("\x1b[<0;2;4M");
+		terminal.sendInput("\x1b[<32;2;4M");
+		terminal.sendInput("\x1b[<0;2;2m");
+		assert.strictEqual(clicks, 2);
+		// The next click on that word is a single click, not a double-click selection.
+		terminal.sendInput("\x1b[<0;2;2M");
+		terminal.sendInput("\x1b[<0;2;2m");
+		await terminal.waitForRender(tui);
+		assert.strictEqual(clicks, 3);
 		assert.ok(terminal.events.every((event) => event.type !== "write" || !event.data.includes("\x1b]52;c;")));
 
 		terminal.sendInput("\x1b[<0;1;1M");
 		terminal.sendInput("\x1b[<32;4;2M");
 		terminal.sendInput("\x1b[<0;4;2m");
 		await terminal.waitForRender(tui);
-		assert.strictEqual(clicks, 2);
+		assert.strictEqual(clicks, 3);
 		assert.ok(terminal.events.some((event) => event.type === "write" && event.data.includes("\x1b]52;c;")));
 		tui.stop();
 	});
