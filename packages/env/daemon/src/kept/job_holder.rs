@@ -122,6 +122,8 @@ fn open_log(path: &str, mode: LogMode) -> io::Result<File> {
             log.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
         log.set_len(0)?;
+        #[cfg(unix)]
+        File::open(std::path::Path::new(path).parent().unwrap())?.sync_all()?;
     }
     Ok(log)
 }
@@ -521,12 +523,16 @@ impl Holder {
         status: Option<std::process::ExitStatus>,
         mut error: Option<String>,
     ) {
-        if let Some(log) = &self.log
-            && let Err(e) = log.lock().unwrap().sync_all()
-        {
+        let synced = self
+            .log
+            .as_ref()
+            .map_or(Ok(()), |log| log.lock().unwrap().sync_all());
+        let mut state = self.state.lock().unwrap();
+        if let Err(e) = synced {
+            // Live bytes were never promised durable before this first flush.
+            state.job["end"] = json!(0);
             error = Some(e.to_string());
         }
-        let mut state = self.state.lock().unwrap();
         state.job["endedAt"] = json!(now());
         state.job["state"] = json!(if error.is_some() { "failed" } else { reason });
         state.job["error"] = json!(error);
@@ -695,7 +701,8 @@ fn follow(
             return Err(Failure::new("aborted", "detached"));
         }
         let end = state.end();
-        if !output || from == end {
+        // An attachment may already have seen bytes the final flush could not commit.
+        if !output || from >= end {
             return Ok(state.job.clone());
         }
         drop(state);
