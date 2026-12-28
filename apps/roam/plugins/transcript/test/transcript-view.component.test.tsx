@@ -632,7 +632,12 @@ describe("the transcript", () => {
 
 	it("Retry waits for a model pick and names it for the worker", async () => {
 		const made = await codingPage(
-			{ conversations: true, viewport: DESKTOP, builtIns: ["providers"] },
+			{
+				conversations: true,
+				viewport: DESKTOP,
+				builtIns: ["providers"],
+				expectErrors: "the Retry double-press answers busy",
+			},
 			async ({ pi, p3, deployFix, person }) => {
 				const provider = await modelProvider(pi, person, "Faux");
 				return { address: at([pi, p3, deployFix]), provider };
@@ -657,10 +662,18 @@ describe("the transcript", () => {
 		assert.equal(picked.model.model, "faux-thinking");
 		await gone("[data-providers-models]");
 		const before = page.calls.log.filter(({ method }) => method === "continueRun").length;
-		await page.user.click(await present('[data-notice="negative"] [data-notice-action="retry"]'));
+		const retry = await present('[data-notice="negative"] [data-notice-action="retry"]');
+		await page.user.click(retry);
+		await page.user.click(retry);
 		held.release();
 		await waitFor(() =>
 			assert.equal(page.calls.log.filter(({ method }) => method === "continueRun").length, before + 1),
+		);
+		await page.loaded();
+		assert.equal(
+			page.calls.log.filter(({ method }) => method === "continueRun").length,
+			before + 1,
+			"Retry runs once while a model pick is pending",
 		);
 		const call = page.calls.log.filter(({ method }) => method === "continueRun").at(-1);
 		assert.deepEqual(call?.args[0], { expectedModel: picked.model });

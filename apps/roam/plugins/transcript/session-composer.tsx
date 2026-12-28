@@ -239,7 +239,7 @@ function Wired(
 	// A pending check isn't a solo session. Keep the composer mounted so typing, focus and uploads survive it.
 	const pending = mode?.on === true && access.kind === "loading";
 	const { afterPick } = choice;
-	const { overlap: sending } = useAction(sender);
+	const { run: retryRun, overlap: sending } = useAction(sender);
 	const send = useCallback(
 		async (parts: readonly SendPart[], { whenBusy, to }: SendHow, ctx: Context) => {
 			// A replacement Composer may submit even while the built-in one disables Send.
@@ -284,10 +284,10 @@ function Wired(
 					await sender.continueRun({ expectedModel }, ctx);
 				}, ctx);
 		};
-		void sending(call).then((result) => {
+		void retryRun(call).then((result) => {
 			if (result.kind === "failed") draftStore?.failed(result.error);
 		});
-	}, [afterPick, conversation, draftStore, restore, sender, sending]);
+	}, [afterPick, conversation, draftStore, restore, sender, retryRun]);
 	const handle = useMemo<SessionComposerHandle>(
 		() => ({
 			quote: (quote) => field.current?.quote(quote),
