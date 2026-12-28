@@ -80,9 +80,28 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				location: self.derive([row], ([{ rows }]) => rows[0]?.location ?? null),
 				main: self.derive([row], ([{ rows }]) => rows[0]?.main ?? null),
 				setModel: async (args, ctx) => {
-					if (args.model !== null)
-						await checkModel(runtime.value.host, session, args.model, ctx, args.conversation);
-					return store.setModel({ agentThing, ...args }, ctx);
+					// Resetting a named subagent copies the session default, including explicit standard mode; with no saved
+					// default it copies main's explicit saved choice, else the owner conversation's applied model.
+					const reset =
+						args.model === null &&
+						args.conversation !== undefined &&
+						(await store.settings.one.page({ agentThing, conversation: args.conversation }, 1, ctx)).items[0]
+							?.name;
+					const desired = row.value.rows[0];
+					let inherited = reset ? (desired?.model ?? null) : undefined;
+					if (reset && inherited === null && desired !== undefined) {
+						const saved = await store.settings.one.page({ agentThing, conversation: desired.main }, 1, ctx);
+						inherited = saved.items[0]?.model ?? null;
+						if (inherited === null) {
+							const owner = await store.observed.one.page({ agentThing, conversation: desired.main }, 1, ctx);
+							inherited = owner.items[0]?.model ?? null;
+						}
+					}
+					const target = await checkModel(runtime.value.host, session, args, ctx, inherited);
+					return store.setModel(
+						{ agentThing, ...args, ...(reset ? { inherited } : {}), ...(target ? { target } : {}) },
+						ctx,
+					);
 				},
 				// Placed once: every write of the move stores the same spelling.
 				moveLocation: async ({ location, ...at }, ctx) => {
@@ -113,7 +132,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				// Spawn's, the agents' only: its first choices checked as each choice's own method checks it.
 				addAgent: async (agent, ctx) => {
 					if (agent.model !== undefined && agent.model !== null)
-						await checkModel(runtime.value.host, session, agent.model, ctx);
+						await checkModel(runtime.value.host, session, { model: agent.model }, ctx);
 					const placed = await withPlacedLocation(agent, (location) => placedMove(session, location, caller, ctx));
 					return store.addAgent({ agentThing, agent: placed }, ctx);
 				},

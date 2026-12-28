@@ -45,6 +45,7 @@ import {
 	fitImages,
 	Harness,
 	hold,
+	httpIdleFetch,
 	type ImageContent,
 	type ImageProcessor,
 	imageLimits,
@@ -387,6 +388,9 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		}, context);
 	};
 	const harness: OpenHarness = {
+		get models() {
+			return opened.value.parts.models;
+		},
 		get durable() {
 			return opened.value.durable;
 		},
@@ -519,8 +523,12 @@ async function prepareAttachments(
 		return mentions;
 	}
 	const hasImages = mentions.some(({ content }) => content.some((block) => block.type === "image"));
-	const ref = hasImages ? (await target.agent(context)).model : undefined;
-	const limits = imageLimits(ref === undefined ? undefined : parts.models.getModel(ref.provider, ref.modelId));
+	const agent = hasImages ? await target.agent(context) : undefined;
+	const ref = agent?.model;
+	const limits = imageLimits(
+		ref === undefined ? undefined : parts.models.getModel(ref.provider, ref.modelId),
+		agent?.images?.autoResize,
+	);
 	return Promise.all(
 		mentions.map(async ({ mention, content }) => {
 			const blocks: ExpandedContent[] = [];
@@ -662,6 +670,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 	// A failed open closes what it acquired whole, under no caller's context (the opening's may be what aborted it).
 	let close = async () => cancel();
 	try {
+		let transport: { timeoutMs: number; fetch: typeof fetch } | undefined;
 		const storage = await StoreStorage.open(runtime.store, STORAGE_OWNER, context);
 		close = async () => {
 			await storage.close(BACKGROUND_CONTEXT);
@@ -681,8 +690,17 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 				// code mode only while it is on. Roam-only `agent` defaults are reconciled into `AgentDoc` by `ConversationSettings`.
 				settings: () => {
 					const { agent: _agent, ...durableSettings } = sources.run.value;
+					const stream = durableSettings.stream;
+					const timeoutMs = stream?.timeoutMs;
+					if (timeoutMs !== undefined && stream?.fetch === undefined) {
+						if (transport?.timeoutMs !== timeoutMs) transport = { timeoutMs, fetch: httpIdleFetch(timeoutMs) };
+						durableSettings.stream = { ...stream, fetch: transport.fetch };
+					}
 					return {
 						...durableSettings,
+						...(sources.settings.value?.known && sources.settings.value.images
+							? { images: sources.settings.value.images }
+							: {}),
 						extensions: settings.selection(registry.snapshot(), sources.codemode().kind === "on"),
 					};
 				},

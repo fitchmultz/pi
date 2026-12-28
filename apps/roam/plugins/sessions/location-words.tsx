@@ -69,7 +69,7 @@ function Words({ workspace, said, look }: Pick<LocationPickerProps, "workspace" 
 	// A machine no row names any more (deleted, out of reach): said so, once the machines are known.
 	const machine =
 		at === null
-			? t("thisDevice")
+			? (machines?.find((row) => row.machine === device)?.name ?? t("thisDevice"))
 			: (machines?.find((row) => row.machine === at)?.name ?? (machines === undefined ? "" : t("machineGone")));
 	if (look === "row") return <>{t("machineFolder", folder.short, machine)}</>;
 	// This device is where Pi Roam runs: on a header's line, and in a phrase, its folder alone says where (a phrase names

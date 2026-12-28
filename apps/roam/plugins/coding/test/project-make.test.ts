@@ -29,6 +29,7 @@ import {
 } from "../../../test/page-tools.ts";
 import { CodingBox } from "../../../test/plugins/coding-box/contract.ts";
 import { FolderBox } from "../../../test/plugins/folder-box/contract.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 
@@ -279,7 +280,7 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 						await browser.click(commandRow("Use ~/work/"));
 						await menuClosed(browser);
 						await browser.wait(
-							`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "~/work · This device"`,
+							`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === ${JSON.stringify(`~/work · ${SERVER_NAME}`)}`,
 						);
 						await browser.wait(`document.querySelector("[data-things-make-name-open]")?.textContent === "work"`);
 						await browser.click("[data-things-make-name-open]");
@@ -298,10 +299,10 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 						await browser.click(commandRow("Use ~/m5/"));
 						await menuClosed(browser);
 					},
-					"~/m5 · This device",
+					`~/m5 · ${SERVER_NAME}`,
 					{ name: "work" },
 				);
-				await project(() => pickHomeIn(w.page), "~ · This device", { name: basename(home) });
+				await project(() => pickHomeIn(w.page), `~ · ${SERVER_NAME}`, { name: basename(home) });
 				// Opening the name, cancelling it at Escape, then browsing to m5: the folder's basename proposes the name,
 				// and Private still makes it Private.
 				await project(
@@ -321,7 +322,7 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 						await browser.click(commandRow("Use ~/m5/"));
 						await menuClosed(browser);
 					},
-					"~/m5 · This device",
+					`~/m5 · ${SERVER_NAME}`,
 					{ name: "m5", privately: true },
 				);
 				assert.deepEqual(await projectNames(w), ["m5", "work", basename(home)].sort());

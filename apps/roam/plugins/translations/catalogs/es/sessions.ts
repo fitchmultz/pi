@@ -11,7 +11,7 @@ export const catalog = {
 		defaultsTitle: "Valores predeterminados de sesión",
 		defaultsFolderNotPlaced: "No se encontró la carpeta en su equipo.",
 		defaultsHidden:
-			"Sin valores predeterminados heredados, las sesiones nuevas empiezan compartidas, sin modelo y con una carpeta temporal nueva en Este dispositivo.",
+			"Sin valores predeterminados heredados, las sesiones nuevas empiezan compartidas, sin modelo y con una carpeta temporal nueva en el servidor de Roam.",
 		sessionTitle: "Sesión",
 		sessionsTitle: "Sesiones",
 		sessionMention: "sesión",
@@ -44,7 +44,7 @@ export const catalog = {
 			"Las sesiones nuevas heredan estos valores predeterminados. Las sesiones existentes conservan sus ajustes.",
 		folderRow: "Carpeta",
 		whereItWorks: "Dónde trabaja",
-		thisDevice: "Este dispositivo",
+		thisDevice: "Servidor Roam",
 		machineFolder: (first: string, second: string) => `${first} · ${second}`,
 		folderAtMachine: (folder: string, machine: string) => `${folder} en ${machine}`,
 		machineHeading: "Equipo",

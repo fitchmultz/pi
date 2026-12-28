@@ -138,6 +138,12 @@ export type MaxTurnsOrNull = Static<typeof MaxTurnsOrNull>;
  * counts integers of 0 or more, as Durable's `configure()` takes them (it throws a `RangeError` for anything else).
  */
 export const CompactionOrNullV1 = union([obj({ ...POLICY_V1, modelOverrides: opt(map(obj(POLICY_V1))) }), nul()]);
+const POLICY_V2 = {
+	...POLICY_V1,
+	providerSummary: opt(oneOf("off", "prefix", "window")),
+	pruneSearchTools: opt(bool()),
+};
+export const CompactionOrNullV2 = union([obj({ ...POLICY_V2, modelOverrides: opt(map(obj(POLICY_V2))) }), nul()]);
 
 /**
  * A conversation's own compaction (Durable's `CompactionSettings`), checked at the wire: the policy, and overrides by
@@ -192,13 +198,22 @@ export type PersistentRenewal = Static<typeof PersistentRenewal>;
  * mode (`hosted` or `client`), immutable budget timestamps (`startedAt`, `deadlineAt`), configured auto-renewal intent,
  * and any recorded renewal attempt.
  */
-export const PersistentStatus = obj({
+const PERSISTENT_FIELDS = {
 	active: bool(),
 	clock: opt(oneOf("hosted", "client")),
 	startedAt: opt(int<EpochMs>({ min: 0 })),
 	deadlineAt: opt(int<EpochMs>({ min: 0 })),
 	renewOnDeadline: opt(bool()),
 	renewal: opt(PersistentRenewal),
+};
+export const PersistentStatusV1 = obj(PERSISTENT_FIELDS);
+/** Identity on the provider connection, before the worker aliases its provider to a thing id. */
+export const HostedModel = obj({ provider: str(), api: str(), model: str() });
+export type HostedModel = Static<typeof HostedModel>;
+export const PersistentStatus = obj({
+	...PERSISTENT_FIELDS,
+	hostedRequired: opt(bool()),
+	hostedModels: opt(arr(HostedModel)),
 });
 
 /** A conversation's persistent-reasoning state (see `PersistentStatus`). */

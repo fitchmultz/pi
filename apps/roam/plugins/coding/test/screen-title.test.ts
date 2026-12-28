@@ -15,6 +15,7 @@ import { noErrors } from "../../../test/coding-area.ts";
 import { codingWorld } from "../../../test/coding-world.ts";
 import { gatedFrames, pathTo, recordFrames, releaseFrames } from "../../../test/page-tools.ts";
 import { changeBase } from "../../../test/plugins/framing-host/link-base.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 
 const PLACE = "[data-title-bar-subtitle]";
@@ -141,7 +142,7 @@ describe("a plugin's title bar and screen title on a phone", { skip: BROWSER_SKI
 				`document.querySelector("[data-title-bar-title] [data-test-session-title]")?.textContent === "Deploy fix"`,
 			);
 			await browser.wait(
-				`/^This device · .*p3$/.test(document.querySelector("[data-title-bar-title]")?.textContent?.replace("Deploy fix", "") ?? "")`,
+				`((text) => text?.startsWith(${JSON.stringify(`${SERVER_NAME} · `)}) && text.endsWith("p3"))(document.querySelector("[data-title-bar-title]")?.textContent?.replace("Deploy fix", ""))`,
 			);
 			assert.equal(await browser.evaluate(`document.querySelector("[data-coding-rail-open]") === null`), true);
 			assert.equal(await browser.evaluate(`document.querySelector("[data-account]") === null`), true);

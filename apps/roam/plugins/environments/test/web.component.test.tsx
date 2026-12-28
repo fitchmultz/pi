@@ -33,6 +33,7 @@ async function probed(probe: string) {
 			const device = (await things.placesIn(pi))
 				.map((place) => idOf(ThisDevice, place))
 				.find((id) => id !== undefined)!;
+			await things.rename({ thing: device, name: "build-server" });
 			return { device, address: `/w/${pi}?${new URLSearchParams({ probe, w: pi, t: device })}` };
 		},
 	);
@@ -42,12 +43,12 @@ async function probed(probe: string) {
 }
 
 describe("the environments plugin's page side (desktop)", () => {
-	it("This device in Pi's Settings, by its kind's title and icon", async () => {
+	it("This device in Pi's Settings, by the server name and machine icon", async () => {
 		const device = await probed("settings");
 		const row = await present(`[data-things-row="${device}"]`);
 		assert.deepEqual(
 			{ name: row.querySelector('[class*="label"]')?.textContent, icon: row.querySelector("svg")?.outerHTML },
-			{ name: "This device", icon: renderToStaticMarkup(createElement(ComputerIcon)) },
+			{ name: "build-server", icon: renderToStaticMarkup(createElement(ComputerIcon)) },
 		);
 	});
 

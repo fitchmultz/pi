@@ -440,6 +440,12 @@ describe("persistent reasoning, stream options, and maxTurns schemas", () => {
 		assert.equal(validateStreamOptions({ thinkingDisplay: "summarized", serviceTier: "standard_only" }), undefined);
 		assert.notEqual(validateStreamOptions({ thinkingDisplay: "hidden" }), undefined);
 		assert.notEqual(validateStreamOptions({ serviceTier: "turbo" }), undefined);
+		assert.equal(
+			validateStreamOptions({ timeoutMs: 0, websocketConnectTimeoutMs: 5000, maxRetries: 1, maxRetryDelayMs: 0 }),
+			undefined,
+		);
+		assert.notEqual(validateStreamOptions({ timeoutMs: -1 }), undefined);
+		assert.equal(checkValue(CompactionProviderSummary, "auto"), undefined);
 		assert.equal(checkValue(CompactionProviderSummary, "prefix"), undefined);
 		assert.equal(checkValue(CompactionProviderSummary, "window"), undefined);
 		assert.notEqual(checkValue(CompactionProviderSummary, "full"), undefined);

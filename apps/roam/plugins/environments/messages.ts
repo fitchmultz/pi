@@ -9,7 +9,7 @@ export const messages = environmentsPlugin.messages({
 		tickUse: "Use",
 		tickWork: "Work here",
 		machines: "Machines",
-		thisDevice: "This device",
+		thisDevice: "Roam server",
 		notHere: "This machine isn't available here.",
 		noUse: "You may not use this machine here.",
 		noWork: "Agents may not work on this machine here.",

@@ -11,7 +11,7 @@ export const catalog = {
 		defaultsTitle: "세션 기본값",
 		defaultsFolderNotPlaced: "해당 머신에서 폴더를 찾지 못했습니다.",
 		defaultsHidden:
-			"상속된 기본값이 없으면 새 세션은 공유된 상태로, 모델 없이 이 기기의 새 임시 폴더에서 시작합니다.",
+			"상속된 기본값이 없으면 새 세션은 공유된 상태로, 모델 없이 Roam 서버의 새 임시 폴더에서 시작합니다.",
 		sessionTitle: "세션",
 		sessionsTitle: "세션",
 		sessionMention: "세션",
@@ -43,7 +43,7 @@ export const catalog = {
 		defaultsNote: "새 세션은 이 기본값을 상속합니다. 기존 세션은 현재 설정을 유지합니다.",
 		folderRow: "폴더",
 		whereItWorks: "작업 위치",
-		thisDevice: "이 기기",
+		thisDevice: "Roam 서버",
 		machineFolder: (first: string, second: string) => `${first} · ${second}`,
 		folderAtMachine: (folder: string, machine: string) => `${machine}의 ${folder}`,
 		machineHeading: "머신",

@@ -591,6 +591,47 @@ describe("choices", () => {
 		assert.deepEqual((await row(agent))?.model, model("main"), "a subagent's model is its own");
 	});
 
+	it("sets a standard default without checking main's open hosted window when main keeps its own model", async () => {
+		const session = await s.session("Robot");
+		const agent = await s.agentOf(session);
+		const provider = ids.thing("p", ModelProvider);
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "persistent" } as const;
+		const standard = { ...main, persistence: "standard" } as const;
+		const hosted = { provider: "faux", api: "faux", model: "faux-thinking" } as const;
+		await s.store.setModel({ agentThing: agent, conversation: ROOT_CONVERSATION, model: main }, context);
+		assert.deepEqual((await row(agent))?.model, main, "main's explicit choice starts as the session default");
+		s.current.set(session, "w1");
+		assert.equal(
+			await report(
+				session,
+				"w1",
+				whole(1, {
+					conversations: [
+						{
+							...conversation(ROOT_CONVERSATION),
+							model: main,
+							persistent: { active: true, clock: "hosted", hostedModels: [hosted] },
+						},
+					],
+				}),
+			),
+			"applied",
+		);
+		await s.store.setModel({ agentThing: agent, model: standard, target: hosted }, context);
+		assert.deepEqual((await row(agent))?.model, standard, "the session default changed to standard");
+		assert.deepEqual(
+			(await s.store.settings.one.page({ agentThing: agent, conversation: ROOT_CONVERSATION }, 1, context)).items[0]
+				?.model,
+			main,
+			"main keeps its explicit persistent choice",
+		);
+		const reported = (await s.store.conversations.ofAgentThing.page({ agentThing: agent }, 10, context)).items.find(
+			({ conversation }) => conversation === ROOT_CONVERSATION,
+		);
+		assert.deepEqual(reported?.model, main, "main keeps running its own model");
+		assert.deepEqual(reported?.persistent?.hostedModels, [hosted], "main's hosted window stays open");
+	});
+
 	// https://github.com/earendil-works/pi/issues/13510
 	it("name a subagent's model always: main's as it is then where none is given, copied; main's own null clears", async () => {
 		const session = await s.session("Robot");

@@ -113,36 +113,35 @@ export const catalog = {
 		removeConfirm: "Quitar",
 		removed: "Quitado de Radius.",
 		notListed: "Este equipo ya no es uno de los tuyos en Radius.",
-		isThisDevice: "Este equipo es este dispositivo. Está en Pi como Este dispositivo.",
-		thisDevice: "Este dispositivo",
-		deviceSwitch: "Añadir este dispositivo a Radius",
+		isThisDevice: "Este equipo ejecuta este Pi. Está en Pi con el nombre de la máquina.",
+		thisDevice: "Este Pi",
+		deviceSwitch: "Añadir este Pi a Radius",
 		deviceHint:
-			"Instala el agente de Radius (pi-env) en este dispositivo para que sea uno de tus equipos en Radius y tus otros Pi accedan a él. Al desactivarlo, se quita de Radius.",
-		deviceSignedOut:
-			"Inicia sesión en Radius con este Pi en Global → Conexión con Radius para añadir este dispositivo a Radius.",
+			"Instala el agente de Radius (pi-env) en este Pi para que sea uno de tus equipos en Radius y tus otros Pi accedan a él. Al desactivarlo, se quita de Radius.",
+		deviceSignedOut: "Inicia sesión en Radius con este Pi en Global → Conexión con Radius para añadirlo a Radius.",
 		deviceStopped: "No se está ejecutando",
 		deviceByHand: "Instalado a mano",
 		deviceVersion: (version: string) => `pi-env ${version}`,
 		deviceOther: (gateway: string) =>
-			`El agente de Radius de este dispositivo está conectado a otra cuenta de Radius o a otro Radius (${gateway}). Reemplázalo para usar la cuenta de este Pi.`,
+			`El agente de Radius de este Pi está conectado a otra cuenta de Radius o a otro Radius (${gateway}). Reemplázalo para usar la cuenta de este Pi.`,
 		deviceOtherNamed: (name: string, gateway: string) =>
-			`El agente de Radius de este dispositivo está conectado como «${name}» a otra cuenta de Radius o a otro Radius (${gateway}). Reemplázalo para usar la cuenta de este Pi.`,
+			`El agente de Radius de este Pi está conectado como «${name}» a otra cuenta de Radius o a otro Radius (${gateway}). Reemplázalo para usar la cuenta de este Pi.`,
 		deviceReplace: "Reemplazarlo con la cuenta de este Pi",
-		deviceReplaceTitle: "¿Reemplazar el agente de Radius de este dispositivo?",
+		deviceReplaceTitle: "¿Reemplazar el agente de Radius de este Pi?",
 		deviceReplaceHint:
-			"Pi quita el agente conectado a la otra cuenta (también de Radius, donde puede) y añade este dispositivo con la cuenta de este Pi. Las sesiones que otros Pi tienen en este dispositivo se detienen.",
+			"Pi quita el agente conectado a la otra cuenta (también de Radius, donde puede) y añade este Pi con su propia cuenta. Las sesiones que otros Pi tienen en este Pi se detienen.",
 		deviceReplaceConfirm: "Reemplazar",
-		deviceRemoveTitle: "¿Quitar este dispositivo de Radius?",
+		deviceRemoveTitle: "¿Quitar este Pi de Radius?",
 		deviceRemoveHint:
-			"Su agente de Radius se instaló a mano. Pi quita este dispositivo de Radius y desinstala el agente. Las sesiones que otros Pi tienen en este dispositivo se detienen.",
+			"Su agente de Radius se instaló a mano. Pi quita este Pi de Radius y desinstala el agente. Las sesiones que otros Pi tienen en este Pi se detienen.",
 		deviceRemoveConfirm: "Quitar",
 		deviceRevoked:
-			"Este dispositivo se quitó de Radius. Su agente, instalado a mano, se queda como está. Activa esto para volver a añadir el dispositivo, o desinstala el agente.",
-		deviceUninstall: "Desinstalar el agente de este dispositivo",
-		deviceFailed: "No se pudo usar el agente de Radius (pi-env) de este dispositivo. Los detalles indican qué falló.",
+			"Este Pi se quitó de Radius. Su agente, instalado a mano, se queda como está. Activa esto para volver a añadir este Pi, o desinstala el agente.",
+		deviceUninstall: "Desinstalar el agente de este Pi",
+		deviceFailed: "No se pudo usar el agente de Radius (pi-env) de este Pi. Los detalles indican qué falló.",
 		deviceChanged:
-			"El agente de Radius de este dispositivo ha cambiado mientras tanto. Revísalo de nuevo y después vuelve a intentarlo.",
-		ownerOnlyDevice: "Solo un propietario de este Pi puede añadir este dispositivo a Radius o quitarlo de allí.",
+			"El agente de Radius de este Pi ha cambiado mientras tanto. Revísalo de nuevo y después vuelve a intentarlo.",
+		ownerOnlyDevice: "Solo un propietario de este Pi puede añadirlo a Radius o quitarlo de allí.",
 		signedInAgain: "Este Pi ha vuelto a iniciar sesión en Radius mientras tanto. Vuelve a intentarlo.",
 		notAgent: "Solo el agente de una sesión que trabaja en este equipo puede conectarse a él.",
 		staleTarget: "Esta conexión con el equipo ya no es válida. Vuelve a pedir el equipo.",
@@ -162,7 +161,7 @@ export const catalog = {
 		remoteOpen: "Abrir en Radius",
 		ownerOnlyRemote: "Solo un propietario de este Pi puede activar o desactivar el acceso remoto.",
 		remoteName: "Nombre",
-		remoteNameHint: "Cómo llama Radius a este Pi. Déjalo vacío para usar el nombre de este dispositivo.",
+		remoteNameHint: "Cómo llama Radius a este Pi. Déjalo vacío para usar el nombre de host del servidor.",
 		remoteNameSave: "Guardar",
 		remoteNameLimit: (limit: number) => `Usa como máximo ${formatNumber(limit)} caracteres para el nombre.`,
 		ownerOnlyName: "Solo un propietario de este Pi puede cambiar su nombre en Radius.",
@@ -176,10 +175,10 @@ export const catalog = {
 		forwardsSignedOut:
 			"Este Pi no ha iniciado sesión en Radius, así que no puede reenviar puertos. Un propietario puede iniciarla en Global → Conexión con Radius.",
 		forwardsRemoteOff:
-			"El acceso remoto está desactivado, así que no se pueden reenviar los puertos de este dispositivo. Un propietario lo activa en Global → Conexión con Radius.",
+			"El acceso remoto está desactivado, así que no se pueden reenviar los puertos de este Pi. Un propietario lo activa en Global → Conexión con Radius.",
 		noForward: "Este reenvío de puerto ya no existe.",
 		tooManyForwards: (count: number) =>
-			`Este dispositivo ya tiene ${formatNumber(count)} reenvíos de puerto. Cierra uno primero.`,
+			`Este Pi ya tiene ${formatNumber(count)} reenvíos de puerto. Cierra uno primero.`,
 		ownPort: (port: number) => `El puerto ${port} pertenece a este Pi. Nunca se reenvía.`,
 		forwardsFailed: "No se pudo acceder a los reenvíos de puerto del equipo. Los detalles indican qué falló.",
 		machineNoForwards:

@@ -23,6 +23,7 @@ async function opened(main: "old" | "b") {
 		async ({ pi, place, team, thing, things, role }) => {
 			const local = (await things.placesIn(pi)).find((row) => row.kind === ThisDevice.name)!;
 			const machine = ids.thing(local.thing, Machine);
+			await things.rename({ thing: machine, name: "Test server" });
 			const folder = ids.folder(await homeFolder("srv/b"));
 			const a = await place("A");
 			const session = sessionOf(await place("S", a, SessionWorkspace));
@@ -61,7 +62,7 @@ describe("the folder option", () => {
 		const { offer, folder } = await opened("old");
 		assert.deepEqual(
 			(await offer())?.label,
-			messages.message("followFolder", "This device", folder),
+			messages.message("followFolder", "Test server", folder),
 			"the folder is offered when the main conversation works elsewhere",
 		);
 	});

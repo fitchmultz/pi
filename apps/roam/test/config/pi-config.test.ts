@@ -4,8 +4,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ConfigEntryReport } from "../../src/config/config-file.ts";
-import { piConfigReport, reporterOwns } from "../../src/config/pi-config.ts";
+import { type PiConfig, piConfigReport, reporterOwns } from "../../src/config/pi-config.ts";
 
 const entry = (at: string, layer?: ConfigEntryReport["layer"]): ConfigEntryReport => ({
 	at,
@@ -37,7 +38,7 @@ describe("pi.json's reporters", () => {
 });
 
 describe("the base's report of pi.json", () => {
-	const state = (value: { readonly port?: number; readonly host?: "127.0.0.1" | "0.0.0.0" }) => ({
+	const state = (value: PiConfig) => ({
 		name: "pi.json",
 		generation: 1,
 		layers: {
@@ -47,6 +48,19 @@ describe("the base's report of pi.json", () => {
 		problems: [],
 	});
 	const at = (port: number, host: "127.0.0.1" | "0.0.0.0" = "127.0.0.1") => ({ host, port });
+
+	it("reports the live start app default as a fallback for an owner's choice", () => {
+		const startApp = ids.view("pi.coding.app");
+		assert.deepEqual(piConfigReport(state({ startApp }), [], at(9000)), [
+			{
+				at: "/startApp",
+				layer: "pi",
+				status: "applied",
+				effective: startApp,
+				text: "the start app unless an owner chose one",
+			},
+		]);
+	});
 
 	it("applies the port it listens on, says another applies at the next start, and reports dropped keys", () => {
 		assert.deepEqual(piConfigReport(state({ port: 9000 }), [], at(9000)), [

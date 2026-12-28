@@ -1,17 +1,22 @@
 // Personal preferences through Chord admission, live state and the persisted store.
 
 import assert from "node:assert/strict";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
 	int,
 	isChordError,
+	nul,
 	plugin,
 	str,
+	union,
 	until,
 } from "@earendil-works/pi-roam/v1";
-import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { ids, within } from "@earendil-works/pi-roam/v1/testing";
 import { world } from "../../../test/things/world.ts";
 import { Preferences } from "../contract.server.ts";
 import { MyPreferences, readPreferenceValue } from "../contract.ts";
@@ -46,6 +51,43 @@ function refused(code: "forbidden" | "invalid") {
 }
 
 describe("personal preferences", () => {
+	it("follows file defaults and rechecks declarations without overriding a personal choice", async (t) => {
+		const folder = await realpath(await mkdtemp(join(tmpdir(), "preferences-")));
+		t.after(() => rm(folder, { recursive: true, force: true }));
+		const language = testPlugin.preference("language", { version: 1, schema: union([str(), nul()]), default: "en" });
+		const pi = await world(
+			context,
+			facets(defineFacet((_host, self) => self.contribute(Preferences, [old, language]))),
+			{ admin: { folder } },
+		);
+		t.after(() => pi.close(context));
+		const file = join(pi.configDir, "preferences.json");
+		await pi.host.root(
+			async (ctx) => {
+				const mine = await ctx.get(MyPreferences, { key });
+				const locale = await ctx.get(MyPreferences, { key: language.name });
+				await writeFile(file, JSON.stringify({ [key]: "large", [language.name]: null, "unloaded.key": true }), {
+					mode: 0o600,
+				});
+				await until(mine.current, ({ value }) => value === "large", within("file default", ctx));
+				await until(locale.current, ({ value }) => value === null, within("nullable preference", ctx));
+				await locale.set(rc(1, "de"), ctx);
+				await writeFile(file, JSON.stringify({ [key]: 2, [language.name]: "fr" }));
+				await until(mine.current, ({ value }) => value === "small", within("invalid default", ctx));
+				assert.deepEqual(locale.current.value, rc(1, "de"));
+				await pi.reload("test-preferences", context, withdrawn);
+				await until(mine.current, ({ version }) => version === 0, within("withdrawn", ctx));
+				await pi.reload("test-preferences", context, v2);
+				await until(mine.current, ({ value }) => value === 2, within("new schema", ctx));
+				await rm(file);
+				await until(mine.current, ({ value }) => value === 1, within("file removed", ctx));
+			},
+			context,
+			{ principal: LEO },
+		);
+		assert.deepEqual(pi.errors, []);
+	});
+
 	it("reads a wire value only at the declared version and schema", () => {
 		assert.equal(readPreferenceValue(next, rc(2, 3)), 3);
 		assert.equal(readPreferenceValue(next, rc(1, 3)), 1);

@@ -637,6 +637,7 @@ describe("the entry points", () => {
 			"fitImages",
 			"googleGenerativeAIApi",
 			"hold",
+			"httpIdleFetch",
 			"imageLimits",
 			"isMcpServerOverride",
 			"loadProvider",

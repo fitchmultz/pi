@@ -36,9 +36,10 @@ import {
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { ConversationKey, Location, ToolsAllowlist } from "@earendil-works/pi-roam/v1/harness";
+import { ConversationKey, Location, sameModelChoice, ToolsAllowlist } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { checkHostedChoice } from "./choice-checks.ts";
 import { SessionRemoved } from "./contract.server.ts";
 import {
 	AddAgent,
@@ -46,6 +47,7 @@ import {
 	CompactionOrNull,
 	ConversationInfo,
 	ConversationSetting,
+	HostedModel,
 	LocationOrNull,
 	MaxTurnsOrNull,
 	ModelChoiceOrNull,
@@ -197,7 +199,15 @@ export const AgentStore = sessionsPlugin.local("store", {
 		 * Sets the session's default model (no `conversation`) or a conversation's own; the main conversation's (the row's
 		 * `main`) sets the default too, in one transaction. A subagent's `null` copies main's model, as `addAgent` does.
 		 */
-		setModel: method(obj({ agentThing: AgentThingId, conversation: opt(ConversationKey), model: ModelChoiceOrNull })),
+		setModel: method(
+			obj({
+				agentThing: AgentThingId,
+				conversation: opt(ConversationKey),
+				model: ModelChoiceOrNull,
+				target: opt(HostedModel),
+				inherited: opt(ModelChoiceOrNull),
+			}),
+		),
 		/**
 		 * Sets the session's default location (no `conversation`) or moves a conversation (`null`: its move dropped); the
 		 * main conversation's move (the row's `main`) sets the default too, in one transaction; a person's move
@@ -461,17 +471,71 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				}, ctx);
 			},
-			setModel: ({ agentThing, conversation, model }, ctx) =>
+			setModel: ({ agentThing, conversation, model, target, inherited }, ctx) =>
 				onRow(
 					agentThing,
 					async (tx, row) => {
+						const reset =
+							model === null &&
+							conversation !== undefined &&
+							(await tx.get(settings, { agentThing, conversation }))?.name;
+						// A reset to no saved default inherits main's explicit saved choice, else the owner conversation's
+						// applied model (a running main keeps its model after its saved choice is cleared).
+						const mainSaved =
+							reset && row.model === null
+								? await tx.get(settings, { agentThing, conversation: row.main })
+								: undefined;
+						const mainChosen = mainSaved?.model.kind === "set" ? mainSaved.model.value : undefined;
+						const owner =
+							reset && row.model === null && (mainChosen === undefined || mainChosen === null)
+								? await tx.get(conversations, { agentThing, conversation: row.main })
+								: undefined;
+						const ownerModel = mainChosen ?? owner?.model ?? null;
+						const copied = reset ? (row.model ?? ownerModel) : undefined;
+						if (reset && inherited !== undefined && !sameModelChoice(inherited, copied))
+							throw invalid("args", "The model the subagent inherits changed. Try resetting it again.");
+						const effective = reset ? row.model : model;
+						const checked = reset && effective === null ? ownerModel : effective;
+						if (checked?.persistence === "standard") {
+							const observed = await tx.get(conversations, {
+								agentThing,
+								conversation: conversation ?? row.main,
+							});
+							// A default-only write reaches an existing main only while it has no model of its own; otherwise the main
+							// and its subagents keep the model they run on (`harness/settings.ts` needsModel and Phase 2's owner model).
+							const mainSetting =
+								conversation === undefined
+									? await tx.get(settings, { agentThing, conversation: row.main })
+									: undefined;
+							const mainOwn = mainSetting?.model.kind === "set" ? mainSetting.model.value : undefined;
+							const changesMain =
+								conversation === row.main ||
+								(conversation === undefined &&
+									(mainOwn === undefined || mainOwn === null) &&
+									(observed?.model ?? null) === null);
+							// A direct choice checks its own conversation; a default-only write checks main only when it changes it.
+							if (conversation !== undefined || changesMain) checkHostedChoice(checked, observed, target);
+							if (changesMain) {
+								for await (const setting of tx.rows(
+									settings,
+									query(Settings).where((r) => eq(r.agentThing, agentThing)),
+								)) {
+									if (setting.name === "" || setting.conversation === row.main) continue;
+									if (setting.model.kind !== "set" || setting.model.value !== null) continue;
+									const descendant = await tx.get(conversations, {
+										agentThing,
+										conversation: setting.conversation,
+									});
+									checkHostedChoice(checked, descendant, target);
+								}
+							}
+						}
 						// The main conversation's model is the session's too (its default, which new ones start from), by the
 						// row's `main` in this transaction, as a move of it is.
 						if (conversation === undefined || conversation === row.main)
 							tx.update(agents, { agentThing }, { model, provider: providerOf(model) });
 						if (conversation === undefined) return;
-						const reset = model === null && (await tx.get(settings, { agentThing, conversation }))?.name;
-						await choose(tx, row, conversation, { model: { kind: "set", value: reset ? row.model : model } });
+						await choose(tx, row, conversation, { model: { kind: "set", value: effective } });
 					},
 					ctx,
 				),

@@ -30,6 +30,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { commandRow, menuClosed } from "../../../test/page-tools.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { SessionWorkspace } from "../contract.ts";
 import { AgentStore } from "../store.ts";
@@ -169,7 +170,7 @@ describe("where a session runs", { skip: BROWSER_SKIP }, () => {
 			await browser.click(READ_ONLY);
 			const whole = "[data-sessions-where-popup]";
 			assert.equal(await textOf(page, `${whole} [data-sessions-where-folder]`), folder, "the full path");
-			assert.match(await textOf(page, whole), /MachineThis device.*Folder/);
+			assert.match((await textOf(page, whole)).replace(SERVER_NAME, "<server>"), /Machine<server>.*Folder/);
 			await browser.screenshot(join(SHOTS, "where-phone-4-read-only.png"));
 			await browser.back();
 			await browser.wait(`document.querySelector(${JSON.stringify(whole)}) === null`);

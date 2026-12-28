@@ -35,6 +35,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { homeFolder } from "../../../test/home-folder.ts";
 import { EditBox } from "../../../test/plugins/box-machine/contract.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { pickDestination } from "../../../test/things/move-pick.ts";
 import { eventually } from "../../../test/until.ts";
@@ -128,7 +129,7 @@ describe("the folder option", { skip: BROWSER_SKIP }, () => {
 			await pickDestination(w, 1, [b, c]);
 			await w.shows(`[data-things-move-option="followFolder"][data-checked]`);
 			await w.page.browser.wait(
-				`document.querySelector("[data-things-move-report]").textContent.includes(${JSON.stringify(`This device:${srvC}`)}) === true`,
+				`document.querySelector("[data-things-move-report]").textContent.includes(${JSON.stringify(`${SERVER_NAME}:${srvC}`)}) === true`,
 			);
 			await w.page.browser.click("[data-things-move-confirm]");
 			await w.page.browser.wait(`document.querySelector("[data-closed]").textContent === "closed"`);

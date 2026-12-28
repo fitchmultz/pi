@@ -9,6 +9,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { obj } from "@earendil-works/pi-schema";
 import { type ConfigSource, configSourceText } from "../api/v1/shared/config-layer.ts";
 import { pathOf, pathParts } from "../api/v1/shared/full-paths.ts";
+import { ViewId } from "../api/v1/shared/ids.ts";
 import { LISTEN_HOSTS, type ListenHost } from "../listen-hosts.ts";
 import {
 	type ConfigEntryReport,
@@ -46,6 +47,7 @@ function piConfigOf(open: boolean) {
 		{
 			port: opt(int({ min: 1, max: 65535 })),
 			host: opt(oneOf(...LISTEN_HOSTS)),
+			startApp: opt(ViewId),
 			plugins: opt(plugins),
 			kinds: opt(map(kind)),
 		},
@@ -112,6 +114,7 @@ export type AdminPiConfig = Static<typeof AdminPiConfig>;
 const PI_DISPLAY: ConfigDisplay = {
 	"/port": "value",
 	"/host": "value",
+	"/startApp": "value",
 	"/plugins/on": "value",
 	"/plugins/off": "value",
 	"/plugins/updateChecks": "value",
@@ -158,6 +161,7 @@ export const PLUGIN_POLICY_REPORTER = "pi.plugin-policy";
 export const ADMIN_HINTS: Readonly<Record<string, string>> = {
 	"/port": "the port is per Pi: set it in the Pi's pi.json",
 	"/host": "the listen address is per Pi: set it in the Pi's pi.json",
+	"/startApp": "the start app is per Pi: set it in the Pi's pi.json",
 	"/plugins/on": "use required (always loads); only the Pi's own pi.json has on and off",
 	"/plugins/off": "use deny (never loads); only the Pi's own pi.json has on and off",
 	"/plugins/updateChecks": "updateChecks is the Pi's own setting, in its pi.json",
@@ -191,7 +195,7 @@ export const PiConfigFile: ConfigFileDef<PiConfig, AdminPiConfig> = declaredFile
 
 /** The keys the base owns in the Pi's file (`pi.json`'s top level, its plugins section, a kind's entry). */
 const PI_KEYS = {
-	top: new Set(["port", "host", "plugins", "kinds"]),
+	top: new Set(["port", "host", "startApp", "plugins", "kinds"]),
 	plugins: new Set(["sources", "off", "on", "updateChecks"]),
 	kind: new Set(["value", "lock"]),
 };
@@ -346,6 +350,14 @@ export function piConfigReport(
 	if (value?.port !== undefined) entries.push(listenEntry("/port", "the port", value.port, running?.port, PORT));
 	if (value?.host !== undefined)
 		entries.push(listenEntry("/host", "the listen address", value.host, running?.host, HOST));
+	if (value?.startApp !== undefined)
+		entries.push({
+			at: "/startApp",
+			layer: "pi",
+			status: "applied",
+			effective: shownValue(value.startApp, ViewId)!,
+			text: "the start app unless an owner chose one",
+		});
 	return entries;
 }
 
