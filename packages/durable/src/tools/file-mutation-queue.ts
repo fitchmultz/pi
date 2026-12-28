@@ -49,12 +49,7 @@ export async function withFileMutationQueues<T>(
 	if (signal?.aborted) throw abortError(signal);
 	if (paths.length === 0) return await fn();
 
-	const resolvedKeys = await Promise.all(paths.map((path) => mutationKey(env, path, context))).catch(
-		(error: unknown) => {
-			// An environment may itself report cancellation as a file error.
-			throw signal?.aborted ? abortError(signal) : error;
-		},
-	);
+	const resolvedKeys = await waitOrAbort(Promise.all(paths.map((path) => mutationKey(env, path, context))), signal);
 	if (signal?.aborted) throw abortError(signal);
 	const keys = [...new Set(resolvedKeys)];
 
@@ -76,7 +71,7 @@ export async function withFileMutationQueues<T>(
 	}
 
 	try {
-		await waitForGate(gate, signal);
+		await waitOrAbort(gate, signal);
 	} catch (error) {
 		// New arrivals must still wait for the writers ahead of this cancelled reservation.
 		void gate.then(cleanup, cleanup);
@@ -90,20 +85,26 @@ export async function withFileMutationQueues<T>(
 	}
 }
 
-function waitForGate(gate: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
-	if (!signal) return gate;
-	if (signal.aborted) return Promise.reject(abortError(signal));
-	return new Promise<void>((resolve, reject) => {
-		const onAbort = () => reject(abortError(signal));
+function waitOrAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+	if (!signal) return promise;
+	if (signal.aborted) {
+		void promise.catch(() => undefined);
+		return Promise.reject(abortError(signal));
+	}
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => {
+			void promise.catch(() => undefined);
+			reject(abortError(signal));
+		};
 		signal.addEventListener("abort", onAbort, { once: true });
-		void gate.then(
-			() => {
+		void promise.then(
+			(value) => {
 				signal.removeEventListener("abort", onAbort);
-				resolve();
+				resolve(value);
 			},
 			(error: unknown) => {
 				signal.removeEventListener("abort", onAbort);
-				reject(error);
+				reject(signal.aborted ? abortError(signal) : error);
 			},
 		);
 	});

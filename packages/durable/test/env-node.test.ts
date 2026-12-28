@@ -1381,24 +1381,30 @@ describe("file mutation queues", () => {
 		expect(run).not.toHaveBeenCalled();
 	});
 
-	it("honors cancellation during canonical path resolution without waiting behind an active writer", async () => {
+	it("honors cancellation while canonical path resolution is still pending", async () => {
 		const env = new NodeExecutionEnv({ cwd: createTempDir() });
 		getOrThrow(await env.writeFile("a", "", BACKGROUND_CONTEXT));
 		const release = await hold(env, ["a"]);
 		const controller = new AbortController();
 		const reason = new Error("cancelled during lookup");
+		const lookupStarted = Promise.withResolvers<void>();
+		const lookupRelease = Promise.withResolvers<void>();
 		const canonical = env.canonicalPath.bind(env);
 		vi.spyOn(env, "canonicalPath").mockImplementationOnce(async (path, context) => {
-			const result = await canonical(path, context);
-			controller.abort(reason);
-			return result;
+			lookupStarted.resolve();
+			await lookupRelease.promise;
+			return canonical(path, context);
 		});
 		const run = vi.fn(async () => {});
 		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
 		try {
-			await expect(withTimeout(withFileMutationQueues(env, ["a"], run, context), 2000)).rejects.toBe(reason);
+			const pending = withFileMutationQueues(env, ["a"], run, context);
+			await lookupStarted.promise;
+			controller.abort(reason);
+			await expect(withTimeout(pending, 2000)).rejects.toBe(reason);
 			expect(run).not.toHaveBeenCalled();
 		} finally {
+			lookupRelease.resolve();
 			await release();
 		}
 	});
