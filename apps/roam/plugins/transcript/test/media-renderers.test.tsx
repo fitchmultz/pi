@@ -443,6 +443,9 @@ await it("hands an in-flight preview to its committed row, sharing bytes but not
 	await waitFor(() => assert.ok(document.querySelector('iframe[title="duplicate.pdf"]')));
 	assert.equal(reads, 1);
 	assert.equal(urls.state(duplicate), urls.state(placed));
+	const sharedState = urls.state(duplicate);
+	assert.ok(sharedState.kind === "loaded" || sharedState.kind === "media");
+	assert.equal(document.querySelector<HTMLAnchorElement>('a[download="duplicate.pdf"]')?.href, sharedState.src);
 	page.render(null);
 	await waitFor(() => assert.equal(urls.state(placed).kind, "loading"));
 });

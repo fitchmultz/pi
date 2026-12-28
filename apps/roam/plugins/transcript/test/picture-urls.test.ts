@@ -171,7 +171,7 @@ describe("a transcript's pictures' URLs", () => {
 		urls.close();
 	});
 
-	it("keeps identical pictures with different filenames on separate signed addresses", async () => {
+	it("shares one signed address across references that point at the same occurrence", async () => {
 		const first: ImageReference = { ...image(0), filename: "first.png" };
 		const second: ImageReference = { ...image(1), filename: "second.png", sharedWith: first.ref };
 		const opened: MediaRef[] = [];
@@ -183,9 +183,8 @@ describe("a transcript's pictures' URLs", () => {
 		});
 		urls.hold([first, second], actionOverlap);
 		await settle();
-		assert.deepEqual(opened, [first.ref, second.ref]);
-		assert.deepEqual(urls.state(first), { kind: "loaded", src: "/x/pi.sessions/media/0", width: 4, height: 3 });
-		assert.deepEqual(urls.state(second), { kind: "loaded", src: "/x/pi.sessions/media/1", width: 4, height: 3 });
+		assert.deepEqual(opened, [first.ref]);
+		assert.equal(urls.state(second), urls.state(first));
 		urls.close();
 	});
 
