@@ -6,7 +6,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ToolDefinition, ToolExposure } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import type { Settings } from "../../src/core/settings-manager.ts";
@@ -334,10 +334,10 @@ describe("toolExposure setting", () => {
 			expect(notifications).toEqual([expect.stringContaining(`lookup_weather requires ${test.missing}`)]);
 		});
 
-		/** Starts a session and returns its extension API, to register tools after `session_start`. */
+		/** Capture the extension API to register tools after `session_start`. */
 		async function startThenRegister(options: Parameters<typeof createHarness>[0], notifications: string[]) {
 			const apis: ExtensionAPI[] = [];
-			await setup(
+			const { session } = await setup(
 				{
 					...options,
 					extensionFactories: [
@@ -349,73 +349,85 @@ describe("toolExposure setting", () => {
 				},
 				notifications,
 			);
-			return apis[0];
+			return { pi: apis[0], session };
 		}
 
 		// Tools register after `session_start` when their extension must connect first, as MCP tools do.
-		it("warns once when tools the setting defers register after session_start", async () => {
+		it("checks each late batch once and warns only for the first unreachable batch", async () => {
 			const notifications: string[] = [];
-			const pi = await startThenRegister(
+			const { pi, session } = await startThenRegister(
 				{ settings: { toolExposure: { "lookup_*": "deferred" } }, extensionFactories: discovery },
 				notifications,
 			);
+			const scans = vi.spyOn(session, "getAllTools");
+			for (let i = 0; i < 100; i++) {
+				pi.registerTool(weatherTool({ name: `forecast_${i}`, exposure: "deferred" }));
+			}
+			await Promise.resolve();
+			expect(scans).toHaveBeenCalledTimes(1);
 			expect(notifications).toEqual([]);
 
 			pi.registerTool(weatherTool());
+			await Promise.resolve();
+			expect(scans).toHaveBeenCalledTimes(2);
 			expect(notifications).toEqual([UNREACHABLE_WARNING]);
 			pi.registerTool(weatherTool({ name: "lookup_tides" }));
+			await Promise.resolve();
+			expect(scans).toHaveBeenCalledTimes(2);
 			expect(notifications).toEqual([UNREACHABLE_WARNING]);
+		});
+
+		it("discards a pending warning when the session is disposed", async () => {
+			const notifications: string[] = [];
+			const { pi, session } = await startThenRegister({ settings }, notifications);
+			const scans = vi.spyOn(session, "getAllTools");
+			pi.registerTool(weatherTool());
+			await session.dispose();
+			expect(scans).not.toHaveBeenCalled();
+			expect(notifications).toEqual([]);
 		});
 
 		it("does not warn again for a late tool after the warning at session_start", async () => {
 			const notifications: string[] = [];
-			const pi = await startThenRegister(
+			const { pi } = await startThenRegister(
 				{ settings: { toolExposure: { "lookup_*": "deferred" } }, extensionFactories: [weatherExtension] },
 				notifications,
 			);
 			pi.registerTool(weatherTool({ name: "lookup_tides" }));
+			await Promise.resolve();
 			expect(notifications).toEqual([UNREACHABLE_WARNING]);
 		});
 
 		it("does not warn for a late tool that tool_search reaches or the setting does not change", async () => {
 			const notifications: string[] = [];
-			const reached = await startThenRegister(
+			const { pi: reached } = await startThenRegister(
 				{ settings, initialActiveToolNames: ["tool_search"], extensionFactories: discovery },
 				notifications,
 			);
 			reached.registerTool(weatherTool());
 
-			const unchanged = await startThenRegister(
+			const { pi: unchanged } = await startThenRegister(
 				{ settings: { toolExposure: { other_tool: "deferred" } }, extensionFactories: discovery },
 				notifications,
 			);
 			unchanged.registerTool(weatherTool());
 			unchanged.registerTool(weatherTool({ name: "searched", exposure: "deferred" }));
 
-			const unset = await startThenRegister({ extensionFactories: discovery }, notifications);
+			const { pi: unset } = await startThenRegister({ extensionFactories: discovery }, notifications);
 			unset.registerTool(weatherTool({ exposure: "deferred" }));
+			await Promise.resolve();
 			expect(notifications).toEqual([]);
 		});
 
 		it("does not warn when tool_search is turned off later and another tool registers", async () => {
 			const notifications: string[] = [];
-			const apis: ExtensionAPI[] = [];
-			const harness = await setup(
-				{
-					settings,
-					initialActiveToolNames: ["tool_search"],
-					extensionFactories: [
-						(pi) => {
-							apis.push(pi);
-						},
-						weatherExtension,
-						...discovery,
-					],
-				},
+			const { pi, session } = await startThenRegister(
+				{ settings, initialActiveToolNames: ["tool_search"], extensionFactories: [weatherExtension, ...discovery] },
 				notifications,
 			);
-			harness.session.setActiveToolsByName([]);
-			apis[0].registerTool(weatherTool({ name: "forecast" }));
+			session.setActiveToolsByName([]);
+			pi.registerTool(weatherTool({ name: "forecast" }));
+			await Promise.resolve();
 			expect(notifications).toEqual([]);
 		});
 
