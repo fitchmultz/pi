@@ -62,6 +62,9 @@ type Held = InterfaceHeld<typeof ModelProvider>;
 /** No models (a provider none of whose models is held). */
 const NONE: readonly Model<Api>[] = Object.freeze([]);
 
+/** No named models (a provider only fetched for calls). */
+const NO_MODEL_IDS: ReadonlySet<ModelId> = new Set();
+
 /**
  * `SessionModels` as the part's effect holds it: the reference, its context, and its
  * providers and completeness as last seen (`undefined` and `false` until its first frames).
@@ -99,7 +102,7 @@ type ProviderState = {
 };
 
 /** One chat model fetched for calls, with the fetch that stored it. */
-type ChatEntry = { readonly defined: Defined; readonly generation: number };
+type ChatEntry = { readonly defined: Defined; readonly model: Model<Api>; readonly generation: number };
 
 /** The session's models in use and their definitions; see the file's head. */
 export class ModelsInUse {
@@ -194,20 +197,19 @@ export class ModelsInUse {
 		let changed = false;
 		if (held?.providers !== undefined) {
 			const listed = new Set(held.providers);
-			for (const [provider, state] of this.#states) {
-				if (listed.has(provider)) continue;
-				this.#unfollow(state);
-				this.#states.delete(provider);
-				changed ||= state.definitions.size > 0;
-				this.#lists.delete(provider);
-			}
 			for (const provider of new Set([...this.#chat.keys(), ...this.#chatRefused.keys()])) {
 				if (listed.has(provider)) continue;
 				this.#dropChat(provider);
 				changed = true;
 			}
-			for (const [provider, models] of this.#named)
-				if (listed.has(provider)) changed = this.#reconcile(held, provider, models) || changed;
+			for (const provider of new Set([...this.#named.keys(), ...this.#chat.keys()])) {
+				if (!listed.has(provider)) continue;
+				changed = this.#reconcile(held, provider, this.#named.get(provider) ?? NO_MODEL_IDS) || changed;
+			}
+			for (const provider of [...this.#states.keys()]) {
+				if (listed.has(provider) && (this.#named.has(provider) || this.#chat.has(provider))) continue;
+				changed = this.#dropState(provider) || changed;
+			}
 		}
 		if (changed) this.#changed();
 		else this.#wake();
@@ -248,7 +250,10 @@ export class ModelsInUse {
 		const usableProviders = new Set(usable.map(({ thing }) => thing));
 		this.#usable = usableProviders;
 		for (const provider of new Set([...this.#chat.keys(), ...this.#chatRefused.keys(), ...this.#chatEpochs.keys()]))
-			if (!usableProviders.has(provider)) this.#dropChat(provider);
+			if (!usableProviders.has(provider)) {
+				this.#dropChat(provider);
+				this.#dropUnusedState(provider);
+			}
 	}
 
 	/** Model provider `provider`'s models as defined, under its id (the same array while its definitions are unchanged). */
@@ -326,8 +331,10 @@ export class ModelsInUse {
 		try {
 			defined = await this.#definitionOf(held, provider, model, context);
 		} catch (error) {
-			if (error instanceof PluginError && error.code === NOT_OFFERED)
+			if (error instanceof PluginError && error.code === NOT_OFFERED) {
 				this.#refuseChat(provider, model, generation, epoch);
+				this.#dropUnusedState(provider);
+			}
 			throw error;
 		}
 		const refused = this.#chatRefused.get(provider)?.get(model);
@@ -339,6 +346,7 @@ export class ModelsInUse {
 			throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is no longer offered`);
 		if (!isModelType(defined.model, "chat")) {
 			this.#refuseChat(provider, model, generation, epoch);
+			this.#dropUnusedState(provider);
 			throw new PluginError(
 				NOT_OFFERED,
 				`providers: ${model} of ${provider} is ${defined.model.type ?? "chat"}, not a chat model`,
@@ -347,20 +355,24 @@ export class ModelsInUse {
 		const offered = this.#states.get(provider)?.offered;
 		if (offered !== undefined && !offered.has(model)) {
 			this.#refuseChat(provider, model, generation, epoch);
+			this.#dropUnusedState(provider);
 			throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is no longer offered`);
 		}
 		const chat = defined.model;
 		let entries = this.#chat.get(provider);
+		const first = entries === undefined;
 		if (entries === undefined) {
 			entries = new Map();
 			this.#chat.set(provider, entries);
 		}
 		const current = entries.get(model);
 		if (current === undefined || generation > current.generation) {
-			entries.set(model, { defined, generation });
+			entries.set(model, { defined, model: chat, generation });
 			this.#lists.delete(provider);
+			if (first) this.sync();
+			return { defined, model: chat };
 		}
-		return { defined, model: chat };
+		return { defined: current.defined, model: current.model };
 	}
 
 	/** `provider`'s chat epoch, started at zero so a `keep()` that removes it advances it during a first lookup. */
@@ -405,6 +417,22 @@ export class ModelsInUse {
 		this.#chatRefused.delete(provider);
 		this.#chatEpochs.set(provider, (this.#chatEpochs.get(provider) ?? 0) + 1);
 		this.#lists.delete(provider);
+	}
+
+	/** Unfollows and forgets `provider`'s rows when neither the settings nor the chat cache reference it. */
+	#dropUnusedState(provider: ProviderId): void {
+		if (!this.#named.has(provider) && !this.#chat.has(provider)) this.#dropState(provider);
+	}
+
+	/** Unfollows and forgets `provider`'s rows; answers whether it had named definitions. */
+	#dropState(provider: ProviderId): boolean {
+		const state = this.#states.get(provider);
+		if (state === undefined) return false;
+		const had = state.definitions.size > 0;
+		this.#unfollow(state);
+		this.#states.delete(provider);
+		this.#lists.delete(provider);
+		return had;
 	}
 
 	/** `SessionModels` as held now (`undefined`: not yet, or no longer). */

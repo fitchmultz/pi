@@ -673,6 +673,81 @@ describe("the chat models fetched for calls (ChatModels)", () => {
 			}
 		});
 	});
+
+	it("follows a chat-only provider's catalog when another provider is selected", async () => {
+		const ann = await s.person("Ann");
+		const session = await s.workspace("s1");
+		const selectedThing = await s.make(ann, session, Anthropic);
+		const chatThing = await s.make(ann, session, Google);
+		const store = await s.host.get(ModelProviderStore, {}, context);
+		await s.host.root(
+			async (ctx) => {
+				const heldOf = async (
+					thing: ProviderId,
+					kind: BuiltInModelProvider,
+				): Promise<InterfaceHeld<typeof ModelProvider>> => {
+					const reference = await ctx.get(kind.contract, { workspace: session, thing });
+					return {
+						thing,
+						workspace: session,
+						depth: 0,
+						kind: kind.name,
+						implements: ModelProvider.name,
+						ref: reference,
+						granted: reference.granted,
+					};
+				};
+				const [selectedHeld, chatHeld] = await Promise.all([
+					heldOf(selectedThing, Anthropic),
+					heldOf(chatThing, Google),
+				]);
+				const modelsOf = async (held: InterfaceHeld<typeof ModelProvider>) => {
+					const watch = await held.ref.models.watch(ctx);
+					const rows = watch.value.rows.map(({ model }) => model);
+					await watch.stop();
+					return rows;
+				};
+				const [selectedModel] = await modelsOf(selectedHeld);
+				const [target] = await modelsOf(chatHeld);
+				assert.ok(selectedModel !== undefined && target !== undefined);
+				const inUse = new ModelsInUse(
+					() => choosing(selectedThing, selectedModel),
+					() => undefined,
+					UNWARMED,
+				);
+				const { context: give, cancel } = withCancel(ctx);
+				try {
+					inUse.attach(objectsOf(session), onTestHost(give));
+					await inUse.ready([selectedHeld, chatHeld], within("the models", ctx));
+					const registry = createModels();
+					registry.setProvider(inUse.provider(selectedHeld));
+					registry.setProvider(inUse.provider(chatHeld));
+					const chat = chatModelAccess(inUse);
+					await chat.model(chatThing, target, ctx);
+					assert.notEqual(registry.getModel(chatThing, target), undefined);
+					assert.ok(registry.getAllModels(chatThing).some(({ id }) => id === target));
+					await store.setOverride(
+						{ provider: chatThing, owner: true, model: target, patch: { hidden: true } },
+						context,
+					);
+					await eventually(
+						() =>
+							registry.getModel(chatThing, target) === undefined &&
+							!registry.getAllModels(chatThing).some(({ id }) => id === target),
+						(gone) => gone,
+					);
+					assert.equal(
+						inUse.models(chatThing).some(({ id }) => id === target),
+						false,
+					);
+				} finally {
+					cancel();
+				}
+			},
+			context,
+			{ principal: { kind: "worker", session } },
+		);
+	});
 });
 
 describe("the chat definitions shared by concurrent calls", () => {
@@ -745,6 +820,35 @@ describe("the chat definitions shared by concurrent calls", () => {
 				2,
 				"the newer definition stays listed",
 			);
+		} finally {
+			for (const gate of gates) gate.resolve(defined("x", 1));
+			t.effect.cancel();
+		}
+	});
+
+	it("returns the newer listed definition when an older lookup succeeds after it", async () => {
+		const gates: PromiseWithResolvers<unknown>[] = [];
+		const t = transitions(
+			async (model) => {
+				if (model !== "x") return defined(model);
+				const gate = Promise.withResolvers<unknown>();
+				gates.push(gate);
+				return gate.promise;
+			},
+			["m", "x"],
+		);
+		try {
+			await turn();
+			const chat = chatModelAccess(t.inUse);
+			const older = chat.model(P, own.model("x"), context);
+			const newer = chat.model(P, own.model("x"), context);
+			assert.equal(gates.length, 2);
+			gates[1]!.resolve(defined("x", 2));
+			const current = await newer;
+			gates[0]!.resolve(defined("x", 1));
+			const superseded = await older;
+			assert.equal((current as unknown as { maxTokens: number }).maxTokens, 2);
+			assert.equal((superseded as unknown as { maxTokens: number }).maxTokens, 2);
 		} finally {
 			for (const gate of gates) gate.resolve(defined("x", 1));
 			t.effect.cancel();
