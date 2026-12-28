@@ -494,7 +494,6 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 								agentThing,
 								conversation: conversation ?? row.main,
 							});
-							checkHostedChoice(checked, observed, target);
 							// A default-only write reaches an existing main only while it has no model of its own; otherwise the main
 							// and its subagents keep the model they run on (`harness/settings.ts` needsModel and Phase 2's owner model).
 							const mainSetting =
@@ -507,6 +506,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 								(conversation === undefined &&
 									(mainOwn === undefined || mainOwn === null) &&
 									(observed?.model ?? null) === null);
+							// A direct choice checks its own conversation; a default-only write checks main only when it changes it.
+							if (conversation !== undefined || changesMain) checkHostedChoice(checked, observed, target);
 							if (changesMain) {
 								for await (const setting of tx.rows(
 									settings,

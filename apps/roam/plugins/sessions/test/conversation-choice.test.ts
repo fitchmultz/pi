@@ -253,10 +253,12 @@ describe("a conversation's choice", () => {
 			context,
 		);
 		await choiceOf(ann, session, ROOT_CONVERSATION, async (held, ctx) => {
-			await assert.rejects(
-				s.store.setModel({ agentThing: agent, model: { ...model("default"), persistence: "standard" } }, context),
-				/requires persistent mode/,
+			// Main already runs its persistent model, so a default-only write leaves it and its hosted context alone.
+			await s.store.setModel(
+				{ agentThing: agent, model: { ...model("default"), persistence: "standard" } },
+				context,
 			);
+			assert.deepEqual(held.applied.value, { ...model("default"), persistence: "persistent" });
 			await s.store.setModel({ agentThing: agent, model: model("default") }, context);
 			await until(held.model, (value) => value?.model === "default", within("the session's", ctx));
 			assert.deepEqual(held.model.value, model("default"));
