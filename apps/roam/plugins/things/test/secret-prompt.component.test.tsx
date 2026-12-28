@@ -34,14 +34,17 @@ async function field() {
 	});
 }
 
-await it("allows letters and symbols on a phone, keeps a failed answer for retry, and clears it on success", async () => {
+await it("keeps a failed password for retry and advances on success without declining or waiting for an inbox update", async () => {
 	const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
 	const password = "d6!mQ#19";
 	const replies: (string | undefined)[] = [];
 	const first = Promise.withResolvers<undefined>();
 	page.render(
 		<SecretPromptQueue
-			prompts={[{ ...view, prompt: "password" }]}
+			prompts={[
+				{ ...view, prompt: "password" },
+				{ ...view, prompt: "next", title: "Next account" },
+			]}
 			respond={(_id, value) => {
 				replies.push(value);
 				return replies.length === 1 ? first.promise : Promise.resolve();
@@ -62,8 +65,11 @@ await it("allows letters and symbols on a phone, keeps a failed answer for retry
 	assert.equal(input.value, password);
 	noDraft(password);
 	await page.user.click(await page.screen.findByRole("button", { name: "Submit" }));
-	await waitFor(() => assert.equal(input.value, ""));
+	await page.screen.findByText("Next account");
+	await page.loaded();
+	assert.equal(input.value, "");
 	assert.equal(input.isConnected, false);
+	assert.equal((await field()).value, "");
 	assert.deepEqual(replies, [password, password]);
 	noDraft(password);
 	page.render(null);

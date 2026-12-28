@@ -36,8 +36,9 @@ export function SecretPrompts(): ReactElement | null {
 }
 
 type PromptText = Omit<SecretPromptView, "prompt">;
+type LocalResponse = "answered" | "declined";
 
-/** Dismissals belong to the inbox, not the sheet. Keep only IDs, including across a reconnect. */
+/** Advance without waiting for the inbox update. Keep only IDs and outcomes across a reconnect. */
 export function SecretPromptQueue<Id extends string>({
 	prompts,
 	owner,
@@ -47,7 +48,7 @@ export function SecretPromptQueue<Id extends string>({
 	readonly owner?: Owned;
 	readonly respond: (id: Id, value: string | undefined, context: Context) => Promise<unknown>;
 }): ReactElement | null {
-	const [dismissed, setDismissed] = useState<ReadonlySet<Id>>(() => new Set());
+	const [responses, setResponses] = useState<ReadonlyMap<Id, LocalResponse>>(() => new Map());
 	const [, redraw] = useState(0);
 	const now = Date.now();
 	const active = prompts?.filter(({ expiresAt }) => expiresAt > now);
@@ -62,22 +63,30 @@ export function SecretPromptQueue<Id extends string>({
 	if (!active) {
 		return null;
 	}
-	const outstanding = active.filter(({ prompt }) => dismissed.has(prompt));
-	if (outstanding.length !== dismissed.size) {
-		setDismissed(new Set(outstanding.map(({ prompt }) => prompt)));
+	const outstanding = new Map<Id, LocalResponse>();
+	for (const { prompt } of active) {
+		const response = responses.get(prompt);
+		if (response !== undefined) {
+			outstanding.set(prompt, response);
+		}
 	}
-	const first = active.find(({ prompt }) => !dismissed.has(prompt));
+	if (outstanding.size !== responses.size) {
+		setResponses(outstanding);
+	}
+	const first = active.find(({ prompt }) => !responses.has(prompt));
 	return (
 		<>
-			{outstanding.map(({ prompt }) => (
-				<Decline key={prompt} owner={owner} send={(ctx) => respond(prompt, undefined, ctx)} />
-			))}
+			{Array.from(outstanding, ([prompt, response]) =>
+				response === "declined" ? (
+					<Decline key={prompt} owner={owner} send={(ctx) => respond(prompt, undefined, ctx)} />
+				) : null,
+			)}
 			{first && (
 				<SecretPromptSheet
 					key={first.prompt}
 					view={first}
 					owner={owner}
-					dismiss={() => setDismissed((before) => new Set(before).add(first.prompt))}
+					finish={(response) => setResponses((before) => new Map(before).set(first.prompt, response))}
 					respond={(value, ctx) => respond(first.prompt, value, ctx)}
 				/>
 			)}
@@ -123,18 +132,17 @@ function Decline({ owner, send }: { readonly owner?: Owned; readonly send: (ctx:
 function SecretPromptSheet({
 	view,
 	owner,
-	dismiss,
+	finish,
 	respond,
 }: {
 	readonly view: PromptText;
 	readonly owner?: Owned;
-	readonly dismiss: () => void;
+	readonly finish: (response: LocalResponse) => void;
 	readonly respond: (value: string, context: Context) => Promise<unknown>;
 }): ReactElement | null {
 	const { t } = useMessages(page);
 	const action = useAction(owner);
 	const { pending } = action;
-	const [closed, setClosed] = useState(false);
 	const [failed, setFailed] = useState(false);
 	// Keep the value in the field alone, never in a rendered value attribute or a React update.
 	const input = useRef<HTMLInputElement>(null);
@@ -146,9 +154,6 @@ function SecretPromptSheet({
 		}
 		input.current = field;
 	}, []);
-	if (closed) {
-		return null;
-	}
 	const fail = () => {
 		setFailed(true);
 	};
@@ -178,7 +183,7 @@ function SecretPromptSheet({
 				fail();
 			} else if (input.current) {
 				input.current.value = "";
-				setClosed(true);
+				finish("answered");
 			}
 		} finally {
 			sending.current = null;
@@ -189,7 +194,7 @@ function SecretPromptSheet({
 			input.current.value = "";
 		}
 		sending.current?.abort();
-		dismiss();
+		finish("declined");
 	};
 	return (
 		<SheetFrame
