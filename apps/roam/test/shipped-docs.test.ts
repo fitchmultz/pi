@@ -16,6 +16,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { packedPackage } from "../scripts/npm-pack.ts";
 import { ROOT } from "../src/install.ts";
 import { PLUGIN_TEXT_MAX } from "../src/plugin-files.ts";
 import { readShippedDoc, SHIPPED_DOCS, statShippedDoc } from "../src/shipped-docs.ts";
@@ -41,10 +42,8 @@ async function packed(): Promise<ReadonlySet<string>> {
 		timeout: 120_000,
 		maxBuffer: 64 * 1024 * 1024,
 	});
-	// npm 12 keys the report by package name; earlier versions use array indices.
-	const [pack] = Object.values(JSON.parse(stdout) as Record<string, { files: { path: string }[] }>);
-	assert.ok(pack, "npm pack listed the Roam package");
-	return new Set(pack.files.map(({ path }) => path));
+	const { files } = packedPackage(stdout);
+	return new Set(files.map(({ path }) => path));
 }
 
 describe("the links' reading", () => {

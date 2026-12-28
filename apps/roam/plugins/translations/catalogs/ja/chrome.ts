@@ -269,6 +269,8 @@ export const catalog = {
 		changesShort: (count: number) => `${formatNumber(count)}件の変更`,
 		connecting: "接続中…",
 		offline: "オフライン",
+		loading: "読み込み中…",
+		loadingOffline: "Piが実行中で、このデバイスから接続できるか確認してください。このページは自動的に再接続します。",
 		account: (name: string) => `${name}、自分の設定`,
 		me: "自分の設定",
 		signOut: "サインアウト",

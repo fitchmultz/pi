@@ -431,5 +431,8 @@ export const catalog = {
 		moveUnseenThing: "你看不到的条目",
 		moveArchivedLeftOut: "下级已归档的位置不计入。",
 		rowActions: (name: string) => `${beforeHan(name)}的操作`,
+		pageFailed: "此页面无法加载。",
+		pageFailedRecovery:
+			"请刷新此页面以重试。如果仍然失败，请在运行 Pi 的电脑上查看 pi-roam status 和服务器日志，了解失败原因。",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

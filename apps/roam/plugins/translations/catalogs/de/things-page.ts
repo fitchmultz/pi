@@ -466,5 +466,8 @@ export const catalog = {
 		moveUnseenThing: "ein Ding, das du nicht sehen kannst",
 		moveArchivedLeftOut: "Archivierte Orte darunter werden nicht mitgezählt.",
 		rowActions: (name: string) => `Aktionen für ${name}`,
+		pageFailed: "Diese Seite konnte nicht geladen werden.",
+		pageFailedRecovery:
+			"Lade diese Seite neu, um es erneut zu versuchen. Wenn es weiter fehlschlägt, zeigen pi-roam status und das Serverprotokoll auf dem Computer, auf dem Pi läuft, was fehlgeschlagen ist.",
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

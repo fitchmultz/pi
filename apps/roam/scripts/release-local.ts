@@ -1,8 +1,9 @@
 // A local release of Pi Roam (as p3's release slice designed it, `075bf7226:apps/p3/docs/slices/26-release.md`): builds
 // Pi Roam and the workspace packages it depends on, directly or through another of them (Chord, pi-ai, Durable,
 // pi-telemetry and theirs: their published versions do not have what Pi Roam uses yet), packs them and installs
-// Pi Roam's tarball, the others as overrides, into a directory outside the repository, as a user installing from npm
-// would (no lifecycle script of a dependency runs), so nothing there resolves a workspace source. Its other
+// Pi Roam's tarball, the others as overrides and the repository root's own overrides (e.g. protobufjs), into a
+// directory outside the repository, as a user installing from npm would (no lifecycle script of a dependency runs), so
+// nothing there resolves a workspace source. Its other
 // dependencies (React, Elanor, esbuild, ws) come from the registry at the versions the repository's package-lock.json
 // holds: `npm ci` installs a lock made from it (release-lock.ts), so two releases of one commit hold the same packages.
 // pi-env's package carries every system's daemon in `packages/env/bin/`, prebuilt and put there before (a released
@@ -17,6 +18,7 @@ import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink, write
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { buildRelease, REPOSITORY, ROAM, type WorkspacePackage, workspacePackage } from "./build-release.ts";
+import { type PackedFile, packedPackage } from "./npm-pack.ts";
 import { type Lock, releaseLock, type Tarball } from "./release-lock.ts";
 
 const USAGE = `Usage: npm run release:roam:local -- --out <dir> [--force] [--skip-test] [--bench]
@@ -115,9 +117,6 @@ const EXECUTABLE = 0o111;
 function runnable(file: { readonly size: number; readonly mode: number }): boolean {
 	return file.size > 0 && (file.mode & EXECUTABLE) === EXECUTABLE;
 }
-
-/** A file of a tarball as `npm pack --json` lists it (regular files only). */
-export type PackedFile = { readonly path: string; readonly size: number; readonly mode: number };
 
 /** The daemons a pi-env tarball lacks or holds not runnable, by `npm pack`'s list of its files (`files`). */
 export function unpackedDaemons(files: readonly PackedFile[]): string[] {
@@ -231,21 +230,60 @@ type Packed = {
 	readonly files: readonly PackedFile[];
 };
 
+/** A release tarball's `file:` spec relative to the consumer `install` directory, so a moved release still installs. */
+export function tarballSpec(install: string, tarball: string): string {
+	return `file:${relative(install, tarball).split(sep).join("/")}`;
+}
+
 /** Packs the package in `directory` into `tarballs`. */
 function pack(directory: string, tarballs: string): Packed {
-	const [packed] = JSON.parse(npm(["pack", "--json", "--pack-destination", tarballs], directory)) as [
-		{
-			readonly name: string;
-			readonly filename: string;
-			readonly integrity: string;
-			readonly files: readonly PackedFile[];
-		},
-	];
+	const packed = packedPackage(npm(["pack", "--json", "--pack-destination", tarballs], directory));
 	return {
 		name: packed.name,
 		tarball: join(tarballs, packed.filename),
 		integrity: packed.integrity,
 		files: packed.files,
+	};
+}
+
+/** Whether `value` is a JSON object: not null and not an array. */
+function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** The repository root's npm `overrides` from its package.json: the release consumer repeats them for `npm ci`. */
+async function rootOverrides(): Promise<Readonly<Record<string, unknown>>> {
+	const manifest: unknown = JSON.parse(await readFile(join(REPOSITORY, "package.json"), "utf8"));
+	if (!isObject(manifest)) throw new Error("release-local: the repository's package.json is not an object");
+	const overrides = manifest.overrides;
+	if (overrides === undefined) return {};
+	if (!isObject(overrides)) throw new Error("release-local: the repository's root overrides are not an object");
+	return overrides;
+}
+
+/**
+ * The isolated consumer's manifest: Pi Roam's tarball as its one dependency, the workspace packages as overrides from
+ * their tarballs, beside the repository root's own overrides (e.g. protobufjs), which the release lock keeps.
+ */
+export function consumerManifest(
+	roam: string,
+	tarballs: ReadonlyMap<string, Tarball>,
+	overrides: Readonly<Record<string, unknown>>,
+): {
+	readonly private: true;
+	readonly type: "module";
+	readonly dependencies: Readonly<Record<string, string>>;
+	readonly overrides: Readonly<Record<string, unknown>>;
+} {
+	const specs = new Map([...tarballs].map(([name, { spec }]) => [name, spec]));
+	const roamSpec = specs.get(roam);
+	if (roamSpec === undefined) throw new Error(`release-local: ${roam} has no tarball`);
+	specs.delete(roam);
+	return {
+		private: true,
+		type: "module",
+		dependencies: { [roam]: roamSpec },
+		overrides: { ...overrides, ...Object.fromEntries(specs) },
 	};
 }
 
@@ -293,19 +331,17 @@ if (import.meta.main) {
 	}
 	// An isolated consumer: a private package whose one dependency is Pi Roam's tarball. Its dependencies of the
 	// workspace come from their tarballs too, not from the registry; the others at the repository's lock's versions,
-	// which `npm ci` installs from the lock made of it (release-lock.ts). The tarballs by their absolute paths: the
-	// release test installs the same package.json again elsewhere.
+	// which `npm ci` installs from the lock made of it (release-lock.ts). The tarballs are named relative to install, so
+	// the release folder can be moved as a whole.
 	const install = join(out, "install");
 	await mkdir(install);
 	const own = new Map<string, Tarball>(
-		[roam, ...dependencies].map(({ name, tarball, integrity }) => [name, { spec: `file:${tarball}`, integrity }]),
+		[roam, ...dependencies].map(({ name, tarball, integrity }) => [
+			name,
+			{ spec: tarballSpec(install, tarball), integrity },
+		]),
 	);
-	const consumer = {
-		private: true,
-		type: "module",
-		dependencies: { [roam.name]: own.get(roam.name)!.spec },
-		overrides: Object.fromEntries(dependencies.map(({ name }) => [name, own.get(name)!.spec])),
-	};
+	const consumer = consumerManifest(roam.name, own, await rootOverrides());
 	await writeFile(join(install, "package.json"), `${JSON.stringify(consumer, null, "\t")}\n`);
 	const repositoryLock = JSON.parse(await readFile(join(REPOSITORY, "package-lock.json"), "utf8")) as Lock;
 	const lock = releaseLock(repositoryLock, relative(REPOSITORY, ROAM), own);

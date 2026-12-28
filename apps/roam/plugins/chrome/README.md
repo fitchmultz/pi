@@ -14,6 +14,11 @@ also gives the page its theme, language and text size.
   Radius, the title gives way to the machine switcher. The menu on the right opens Home, Profile and, in Coding,
   Inbox. The Plugins link stays in the bar. If even the folded page controls won't fit beside the menu, the
   controls and statuses move to a second row.
+- **The first load's shell**: while the page's first address is undecided, no title bar or corner button draws yet
+  (what draws the page isn't known, and an app keeping the reader in never sees them flash). The page shows the Pi
+  mark with the same connection status the bar holds: “Loading…” while connected and waiting for what draws,
+  “Connecting…”, or “Offline” with one line to check Pi is running and reachable. Offline, the page reconnects on its
+  own; there is no control to press.
 - **The title bar's look as a token** (`TitleBarView`, `/v1/web/chrome`): a plugin replaces it over the bar's model
   (the page's items by id, the title's place, the Plugins chip, the connection and the account), moving or leaving
   out any of them; `TitleBarItem` takes an `id` for that.
@@ -80,6 +85,8 @@ also gives the page its theme, language and text size.
   preference replaces it. The text size is kept per device too.
 - If the chrome fails to load, the page shows a notice instead: `pi-roam status` and the server's log say what failed;
   fix it, `pi-roam apply`, reload.
+- A page whose location couldn't be read says so with its error and what to do: reload this page to try again; if it
+  keeps failing, on the computer Pi runs on, `pi-roam status` and the server's log say what failed.
 - Planned for the title bar:
   [ERNDL-1749 p4 title bar: follow-ups and open points](https://linear.app/earendil/issue/ERNDL-1749).
 
