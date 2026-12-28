@@ -136,15 +136,17 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 	// What the reader may make there (Present's): a session only where it offers the session kind.
 	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
 	const offered = useSessionModels(where, "new");
-	const models = offered.kind === "ready" ? offered.rows : undefined;
 	const nearest = useNearestDefaults(where);
 	const defaults = nearest.kind === "ready" ? nearest.defaults : undefined;
 	// This device implements the machine interface: its thing's id is a machine's (a `null` location's machine).
 	const devices = useThings(where, DEVICE);
 	const device = devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
 	// Untouched, the model shows the nearest readable Defaults' one, else the first one the nearest provider offers, and
-	// that is what the make sends.
+	// that is what the make sends. Keep the picker loading until both answers arrive: the first offer may not be the
+	// place's model.
 	const [model, setModel] = useState<ModelChoice | null | undefined>(undefined);
+	const models =
+		offered.kind === "ready" && (model !== undefined || nearest.kind !== "loading") ? offered.rows : undefined;
 	const shownModel = model === undefined ? (defaults?.model ?? firstOffered(models)) : model;
 	// Where it works: the location in effect at the chosen place (its Defaults') until the person picks one for this
 	// session there; another place starts again from its own.

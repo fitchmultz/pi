@@ -220,6 +220,11 @@
 	background: var(--semantic-color-background-canvas);
 }
 
+/* The project's last row already separates the fields from the adjacent desktop action. */
+[data-coding-project-make] + .foot:not([data-narrow]) {
+	border-block-start: 0;
+}
+
 /* A built-in provider's only fields are its sign-in. Keep the sheet's Make in the same action area,
  * out of the way until signed in. Name errors and refusals still show. */
 [data-providers-make] + .foot {
