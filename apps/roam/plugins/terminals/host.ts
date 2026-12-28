@@ -392,7 +392,6 @@ export class TerminalHost {
 		if (tmux === undefined) return { available: false, sessions: [] };
 		let stdout = "";
 		let stderr = "";
-		let cut = false;
 		const result = await at.env.exec(
 			tmuxArgv(tmux, ["list-sessions", "-F", TMUX_LIST_FORMAT]),
 			{
@@ -401,12 +400,8 @@ export class TerminalHost {
 				onOutput: (text, _context, info) => {
 					if (info.stream === "stderr") {
 						if (stderr.length < TMUX_LIST_STDERR_CHARS) stderr += text;
-					} else if (!cut) {
+					} else {
 						stdout += text;
-						if (stdout.length > TMUX_LIST_STDOUT_CHARS) {
-							stdout = stdout.slice(0, TMUX_LIST_STDOUT_CHARS);
-							cut = true;
-						}
 					}
 				},
 			},
@@ -834,13 +829,10 @@ const TMUX_PROBE_TIMEOUT_SECONDS = 2;
 /** How long a machine's detached `tmux new-session` may take. */
 const TMUX_CREATE_TIMEOUT_SECONDS = 5;
 
-/** How much of a machine's `tmux list-sessions` output is kept. */
-const TMUX_LIST_STDOUT_CHARS = 64 * 1024;
-
 /** How much of a machine's `tmux list-sessions` errors are kept. */
 const TMUX_LIST_STDERR_CHARS = 4096;
 
-/** How much of a detached `tmux new-session`'s output and errors are kept. */
+/** How much of a detached `tmux new-session`'s output and errors, and of an attach check's errors, are kept. */
 const TMUX_CREATE_OUTPUT_CHARS = 4096;
 
 /** Where tmux is commonly installed when the daemon's PATH doesn't carry Homebrew or a local bin. */
@@ -859,6 +851,15 @@ function tmuxArgv(tmux: string, args: readonly string[]): readonly string[] {
 }
 
 /**
+ * A literal value passed to `tmux new-session` (`-s`, `-c`), which tmux format-expands and parses as a command
+ * argument: a literal `#` is doubled, and a trailing `;` is escaped so it isn't taken for a command separator.
+ */
+function tmuxLiteral(value: string): string {
+	const escaped = value.replaceAll("#", "##");
+	return escaped.endsWith(";") ? `${escaped.slice(0, -1)}\\;` : escaped;
+}
+
+/**
  * Creates tmux session `name` detached in `folder`, answering its id; tmux's own refusal (for example, a duplicate name
  * or a spelling it normalizes onto an existing session) is returned to the caller instead of attaching a terminal.
  */
@@ -872,14 +873,24 @@ async function createTmuxSession(
 	let stdout = "";
 	let stderr = "";
 	const result = await at.env.exec(
-		tmuxArgv(tmux, ["new-session", "-d", "-P", "-F", "#{session_id}", "-s", name, "-c", folder]),
+		tmuxArgv(tmux, [
+			"new-session",
+			"-d",
+			"-P",
+			"-F",
+			"#{session_id}",
+			"-s",
+			tmuxLiteral(name),
+			"-c",
+			tmuxLiteral(folder),
+		]),
 		{
 			timeout: TMUX_CREATE_TIMEOUT_SECONDS,
 			env: { TMUX: "", TMUX_PANE: "" },
 			onOutput: (text, _context, info) => {
 				if (info.stream === "stderr") {
 					if (stderr.length < TMUX_CREATE_OUTPUT_CHARS) stderr += text;
-				} else if (stdout.length < TMUX_CREATE_OUTPUT_CHARS) {
+				} else {
 					stdout += text;
 				}
 			},
@@ -924,7 +935,7 @@ async function verifyTmuxSession(
 			onOutput: (text, _context, info) => {
 				if (info.stream === "stderr") {
 					if (stderr.length < TMUX_CREATE_OUTPUT_CHARS) stderr += text;
-				} else if (stdout.length < TMUX_CREATE_OUTPUT_CHARS) {
+				} else {
 					stdout += text;
 				}
 			},

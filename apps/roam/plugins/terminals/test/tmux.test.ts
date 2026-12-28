@@ -6,6 +6,8 @@
 // own; no live session is touched.
 
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { until } from "@earendil-works/pi-roam/v1";
 import { refused, within } from "@earendil-works/pi-roam/v1/testing";
@@ -105,6 +107,87 @@ await describe("tmux sessions", { skip }, async () => {
 			(text) => text.includes("TMUX-5"),
 		);
 		page.socket.close();
+	});
+
+	await it("creates tmux sessions with literal # and trailing ; in names and folders", async () => {
+		const { tmux, stage } = setup();
+		const folder = join(stage.dir, "dir##x");
+		await mkdir(folder, { recursive: true });
+		for (const name of ["build##1", "work;"]) {
+			const opened = await as(stage, stage.owner, (terminals, ctx) =>
+				terminals.openTmux(
+					{ at: { machine: stage.device, folder }, tmux: { kind: "new", name }, size: { cols: 80, rows: 24 } },
+					ctx,
+				),
+			);
+			assert.equal((await rowFor(opened.terminal)).name, name);
+		}
+		const listed = await sessions();
+		const names = new Set(listed.sessions.map((session) => session.name));
+		assert.ok(names.has("build##1"));
+		assert.ok(names.has("work;"));
+		const work = listed.sessions.find((session) => session.name === "work;");
+		assert.ok(work !== undefined);
+		const cwd = tmux.run(["display-message", "-p", "-t", `=${work.id}:`, "#{pane_current_path}"]).trim();
+		assert.equal(cwd, folder);
+		const attached = await as(stage, stage.owner, (terminals, ctx) =>
+			terminals.openTmux(
+				{
+					at: { machine: stage.device },
+					tmux: { kind: "attach", id: work.id, name: work.name },
+					size: { cols: 80, rows: 24 },
+				},
+				ctx,
+			),
+		);
+		assert.equal((await rowFor(attached.terminal)).name, "work;");
+	});
+
+	await it("lists and attaches sessions beyond the old 64 KiB stdout cutoff", async () => {
+		const { tmux, stage } = setup();
+		const longNames = Array.from({ length: 6 }, (_, index) => `beyond-${index}-${"x".repeat(15_000)}`);
+		const listing = () => tmux.run(["list-sessions", "-F", "#{session_id}\t#{session_name}\t#{session_attached}"]);
+		try {
+			for (const name of longNames) {
+				tmux.create(name);
+			}
+			const raw = listing();
+			const last = longNames.at(-1);
+			assert.ok(last !== undefined);
+			assert.ok(raw.length > 64 * 1024);
+			assert.ok(raw.indexOf(last) > 64 * 1024);
+			const listed = await sessions();
+			const byName = new Map(listed.sessions.map((session) => [session.name, session]));
+			for (const name of longNames) {
+				assert.ok(byName.has(name));
+			}
+			const target = byName.get(last);
+			assert.ok(target !== undefined);
+			const attached = await as(stage, stage.owner, (terminals, ctx) =>
+				terminals.openTmux(
+					{
+						at: { machine: stage.device },
+						tmux: { kind: "attach", id: target.id, name: target.name },
+						size: { cols: 80, rows: 24 },
+					},
+					ctx,
+				),
+			);
+			assert.equal((await rowFor(attached.terminal)).name, last);
+		} finally {
+			let remaining = "";
+			try {
+				remaining = listing();
+			} catch {
+				// No tmux server remains.
+			}
+			for (const line of remaining.split("\n").filter((entry) => entry !== "")) {
+				const [id, name] = line.split("\t");
+				if (longNames.includes(name)) {
+					tmux.run(["kill-session", "-t", id]);
+				}
+			}
+		}
 	});
 
 	await it("attaches to an existing session by id and handles a dotted name beside an underscore one", async () => {
