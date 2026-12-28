@@ -275,6 +275,7 @@ describe("the catalog", () => {
 
 			await holdingCatalog(async (ref) => {
 				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.equal(info.name, "Published OpenAI Astra");
 				assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
 				assert.deepEqual(model.input, shippedOpenAi.input);
 				assert.equal(model.inputLimits?.maxRequestBytes, shippedOpenAi.inputLimits?.maxRequestBytes);
@@ -283,6 +284,7 @@ describe("the catalog", () => {
 
 			await holdingCatalog(async (ref) => {
 				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.equal(info.name, "Published Codex Astra");
 				assert.deepEqual(info.persistent, { clocks: ["client"] });
 				assert.deepEqual(model.input, shippedCodex.input);
 				assert.equal(model.inputLimits?.maxRequestBytes, shippedCodex.inputLimits?.maxRequestBytes);
@@ -291,6 +293,7 @@ describe("the catalog", () => {
 
 			await holdingCatalog(async (ref) => {
 				const { info, model } = findListed(ref, "gpt-6.3-astra");
+				assert.equal(info.name, "Published Cloudflare Astra");
 				assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
 				assert.deepEqual(model.input, shippedCloudflare.input);
 				assert.equal(model.inputLimits?.maxRequestBytes, shippedCloudflare.inputLimits?.maxRequestBytes);
@@ -302,10 +305,16 @@ describe("the catalog", () => {
 
 		// 2. Freshly fetched overlays also normalize and preserve explicit compat values without overriding them.
 		const byProvider: Record<string, unknown[]> = {
-			google: [rawGoogle],
-			openai: [{ ...rawOpenAi, compat: { supportsPersistentMode: false, supportsTemperature: false } }],
-			"openai-codex": [rawCodex],
-			"cloudflare-ai-gateway": [rawCloudflare],
+			google: [{ ...rawGoogle, name: "Fetched Gemini 4 Neon" }],
+			openai: [
+				{
+					...rawOpenAi,
+					name: "Fetched OpenAI Astra",
+					compat: { supportsPersistentMode: false, supportsTemperature: false },
+				},
+			],
+			"openai-codex": [{ ...rawCodex, name: "Fetched Codex Astra" }],
+			"cloudflare-ai-gateway": [{ ...rawCloudflare, name: "Fetched Cloudflare Astra" }],
 		};
 		stand.answer = ({ url }) => {
 			const provider = url.pathname.split("/").at(-1) ?? "";
@@ -314,6 +323,7 @@ describe("the catalog", () => {
 		await holdingCatalog(async (ref) => {
 			await ref.refresh({}, context);
 			const { info, model } = findListed(ref, "gemini-4-neon");
+			assert.equal(info.name, "Fetched Gemini 4 Neon");
 			assert.equal(info.googleApi, "interactions");
 			assert.equal(model.api, "google-interactions");
 			assert.deepEqual(model.input, shippedGoogle.input);
@@ -322,11 +332,30 @@ describe("the catalog", () => {
 		await holdingCatalog(async (ref) => {
 			await ref.refresh({}, context);
 			const { info, model } = findListed(ref, "gpt-6.3-astra");
+			assert.equal(info.name, "Fetched OpenAI Astra");
 			assert.equal(info.persistent, undefined);
 			assert.equal(model.compat?.supportsPersistentMode, false);
 			assert.equal(model.compat?.supportsTemperature, false);
 			assert.deepEqual(model.input, shippedOpenAi.input);
 		}, own.providerType("openai"));
+
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gpt-6.3-astra");
+			assert.equal(info.name, "Fetched Codex Astra");
+			assert.deepEqual(info.persistent, { clocks: ["client"] });
+			assert.deepEqual(model.input, shippedCodex.input);
+			assert.equal(model.compat?.supportsTemperature, undefined);
+		}, own.providerType("openai-codex"));
+
+		await holdingCatalog(async (ref) => {
+			await ref.refresh({}, context);
+			const { info, model } = findListed(ref, "gpt-6.3-astra");
+			assert.equal(info.name, "Fetched Cloudflare Astra");
+			assert.deepEqual(info.persistent, { clocks: ["hosted", "client"] });
+			assert.deepEqual(model.input, shippedCloudflare.input);
+			assert.equal(model.compat?.supportsTemperature, "effort-none");
+		}, own.providerType("cloudflare-ai-gateway"));
 	});
 
 	it("reads the saved catalog when it activates, and fetches nothing while it is fresh", async () => {

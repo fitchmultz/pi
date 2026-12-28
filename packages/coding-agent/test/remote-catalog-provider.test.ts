@@ -181,6 +181,7 @@ describe("remote catalog provider", () => {
 			await refreshProvider(restored, store, { allowNetwork: false });
 			for (const candidate of [provider, restored]) {
 				const resolved = candidate.getModels().find((entry) => entry.id === "gpt-6.3-astra");
+				expect(resolved?.name, id).toBe("Published Astra");
 				expect(resolved?.compat, id).toMatchObject({
 					supportsPersistentMode: true,
 					...(expectedTemperature !== undefined ? { supportsTemperature: expectedTemperature } : {}),
@@ -194,12 +195,19 @@ describe("remote catalog provider", () => {
 		const source = openaiProvider();
 		const original = source.getModels().find((entry) => entry.id === "gpt-6.3-astra")!;
 		fetch.mockResolvedValueOnce(
-			Response.json([{ ...original, compat: { supportsPersistentMode: false, supportsTemperature: false } }]),
+			Response.json([
+				{
+					...original,
+					name: "Published Explicit Astra",
+					compat: { supportsPersistentMode: false, supportsTemperature: false },
+				},
+			]),
 		);
 		const store = new InMemoryModelsStore();
 		const provider = withRemoteCatalog(source);
 		await refreshProvider(provider, store);
 		const resolved = provider.getModels().find((entry) => entry.id === "gpt-6.3-astra");
+		expect(resolved?.name).toBe("Published Explicit Astra");
 		expect(resolved?.compat).toEqual({ supportsPersistentMode: false, supportsTemperature: false });
 	});
 
