@@ -298,6 +298,7 @@ export class AgentParts {
 	 * gone is uninstalled; one Durable refuses or whose name another source has is left out, reported.
 	 */
 	plugins(plugins: Plugins): void {
+		if (plugins === this.#plugins) return;
 		const changes = new Map<string, Extension | undefined>();
 		for (const name of this.#plugins.keys()) {
 			if (plugins.has(name)) continue;

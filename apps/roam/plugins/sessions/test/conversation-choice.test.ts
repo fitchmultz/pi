@@ -189,7 +189,7 @@ describe("a conversation's choice", () => {
 						seq: 1,
 						run: { kind: "idle" },
 						busy: 0,
-						conversations: [seen("first")],
+						conversations: [{ ...seen("first"), persistent: { active: true, deadlineAt: ids.epochMs(5000) } }],
 						lastMessageAt: ids.epochMs(0),
 						answeredAt: ids.epochMs(0),
 						wakeAt: null,
@@ -199,11 +199,13 @@ describe("a conversation's choice", () => {
 				context,
 			);
 			await until(held.model, (value) => value?.model === "first", within("the reported model", ctx));
+			assert.deepEqual(held.persistent.value, { active: true, deadlineAt: ids.epochMs(5000) });
 			await s.store.report(
 				{ session, incarnation: "w1", report: { kind: "changes", seq: 2, conversations: [seen("next")] } },
 				context,
 			);
 			await until(held.model, (value) => value?.model === "next", within("the next report's", ctx));
+			assert.equal(held.persistent.value?.deadlineAt, 5000);
 		});
 	});
 

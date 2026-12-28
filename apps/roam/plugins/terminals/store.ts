@@ -9,6 +9,7 @@ import {
 	epochNow,
 	epochPlus,
 	eq,
+	evolveTable,
 	type FacetHost,
 	FolderColumn,
 	int,
@@ -33,7 +34,7 @@ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { Location } from "@earendil-works/pi-roam/v1/harness";
 import { TerminalId } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { CallKey, TerminalName, TerminalRow, TerminalRun } from "./own.ts";
+import { CallKey, TerminalName, TerminalRow, TerminalRun, TmuxSessionRef } from "./own.ts";
 import { terminalsPlugin } from "./plugin.ts";
 
 /** A terminal as the host reads it: its row and what only the server needs (its kept id, the agents' read cursor). */
@@ -46,6 +47,8 @@ export const StoredTerminal = obj({
 	opener: Caller,
 	openedAt: EpochMs,
 	run: TerminalRun,
+	/** The tmux session it attached to, when it is one (kept after it ends so it can reattach). */
+	tmux: opt(TmuxSessionRef),
 	/** The machine's id of its kept terminal; `""` until its program started. */
 	kept: str(),
 	/** The output offset the agents' next read starts at. */
@@ -80,7 +83,7 @@ export type CallBegun = Static<typeof CallBegun>;
 
 /** Every session's terminals and the agents' keyed calls; their named queries and every write. */
 export const TerminalsStore = terminalsPlugin.local("store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		/** Session `session`'s terminals as its list shows them, oldest first. */
@@ -92,7 +95,14 @@ export const TerminalsStore = terminalsPlugin.local("store", {
 		 * session from 1; answers the row.
 		 */
 		insert: method(
-			obj({ session: SessionId, terminal: TerminalId, name: str(), location: Location, opener: Caller }),
+			obj({
+				session: SessionId,
+				terminal: TerminalId,
+				name: str(),
+				location: Location,
+				opener: Caller,
+				tmux: opt(TmuxSessionRef),
+			}),
 			StoredTerminal,
 		),
 		/** Records the machine's id of `terminal`'s kept terminal. */
@@ -127,7 +137,7 @@ const TerminalColumn = str<TerminalId>();
  * checks them), so a folder in either system's spelling. Index `by_opened`: a session's terminals in the order they
  * opened.
  */
-const Terminals = terminalsPlugin.table("terminals", {
+export const TerminalsV1 = terminalsPlugin.table("terminals", {
 	version: 1,
 	columns: {
 		session: SessionId,
@@ -144,6 +154,9 @@ const Terminals = terminalsPlugin.table("terminals", {
 	key: ["session", "terminal"],
 	indexes: { by_opened: ["session", "openedAt"] },
 });
+
+/** Version 2 adds the tmux session a terminal attached to (`tmux`: absent for a plain terminal or an older row). */
+export const Terminals = evolveTable(TerminalsV1, (t) => t.add("tmux", opt(json(TmuxSessionRef, { version: 1 }))));
 
 /** One row per keyed call of the agents. Index `by_time`: a session's calls by when they began. */
 const Calls = terminalsPlugin.table("calls", {
@@ -190,7 +203,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			terminals: self.queries(
 				terminals,
 				{
-					map: ({ terminal, number, name, location, opener, openedAt, run }) => ({
+					map: ({ terminal, number, name, location, opener, openedAt, run, tmux }) => ({
 						terminal,
 						number,
 						name,
@@ -198,8 +211,9 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						opener,
 						openedAt,
 						run,
+						...(tmux === undefined ? {} : { tmux }),
 					}),
-					reads: ["terminal", "number", "name", "location", "opener", "openedAt", "run"],
+					reads: ["terminal", "number", "name", "location", "opener", "openedAt", "run", "tmux"],
 				},
 				{ ofSession },
 			),
@@ -212,7 +226,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					all: (_args: Record<never, never>) => query(Terminals),
 				},
 			),
-			insert: ({ session, terminal, name, location, opener }, ctx) =>
+			insert: ({ session, terminal, name, location, opener, tmux }, ctx) =>
 				self.tx(async (tx) => {
 					const row: StoredTerminal = {
 						session,
@@ -223,6 +237,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						opener,
 						openedAt: await nextAt(tx, session),
 						run: RUNNING,
+						...(tmux === undefined ? {} : { tmux }),
 						kept: "",
 						readAt: 0,
 					};

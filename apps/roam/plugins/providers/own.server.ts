@@ -259,6 +259,8 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 		 * drops it, the next request that succeeds with the same inputs clears it). Never a value.
 		 */
 		problems: map(obj({ problem: KeyProblem, revision: ConfigRevision })),
+		/** A change of the server's auth.json. Never its contents. */
+		sharedDigests: map(obj({ digest: str(), failed: bool(), variables: arr(str()) })),
 		/**
 		 * Which secret model provider `provider`'s login selects (`one`; its Secrets token, opaque): for its account alone,
 		 * which shows its own catalog only while it was fetched with that secret.
@@ -382,6 +384,16 @@ export const ProviderCatalogModels = union([
 /** A provider's catalog's models (see `ProviderCatalogModels`). */
 export type ProviderCatalogModels = Static<typeof ProviderCatalogModels>;
 
+/** Server-only identity and account-specific models of a shared login. No credentials. */
+export const SharedLogin = obj({
+	method: SignInMethod,
+	failed: bool(),
+	digest: str(),
+	models: opt(arr(obj({ model: unknown(), info: ModelInfo }))),
+	typed: opt(arr(unknown())),
+});
+export type SharedLogin = Static<typeof SharedLogin>;
+
 /**
  * The models of pi-ai's provider `providerType`, the same for every account of it (`models`): none while no
  * plugin contributes the provider; listed: its chat models and apart its image and classifier models (pi-ai's shipped ones with pi.dev's newer catalog of it over
@@ -400,6 +412,7 @@ export const ProviderCatalog = providersPlugin.local("provider-catalog", {
 	params: { providerType: ProviderTypeId },
 	members: {
 		models: ProviderCatalogModels,
+		shared: union([SharedLogin, nul()]),
 		catalogAt: num(),
 		refreshedAt: ModelsRefreshedAt,
 		refresh: method(obj({})),
@@ -426,6 +439,7 @@ export const ModelProviderAccount = providersPlugin.local("model-provider-accoun
 	members: {
 		rows: ModelRows,
 		typed: arr(TypedModelInfo),
+		sharedLogin: union([obj({ method: SignInMethod, failed: bool() }), nul()]),
 		catalog: ModelCatalog,
 		refreshedAt: ModelsRefreshedAt,
 		defined: str(),
@@ -449,6 +463,8 @@ export const EffectiveSetup = union([
 	obj({
 		kind: lit("file"),
 		entry: map(unknown()),
+		defaultBaseUrl: opt(str()),
+		defaultApis: opt(arr(str())),
 		layer: ConfigLayer,
 		generation: int({ min: 1 }),
 		revision: ConfigRevision,

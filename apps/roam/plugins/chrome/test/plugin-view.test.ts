@@ -66,6 +66,24 @@ const visible = (selector: string) =>
 	`document.querySelector(${JSON.stringify(selector)})?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) === true`;
 
 describe("a plugin's view", { skip: BROWSER_SKIP }, () => {
+	it("opens a seeded plugin's Global settings and comes back to that plugin", async () => {
+		const page = await openPage({ plugins: [], as: owner, viewport: PHONE }, context);
+		try {
+			const view = pluginsPath({ kind: "view", id: { kind: "plugin", name: "pi.model-tools" as PluginName } });
+			await page.open(view);
+			await page.browser.wait(visible("[data-chrome-plugin-settings]"));
+			await page.browser.click("[data-chrome-plugin-settings]");
+			await page.browser.wait(visible("[data-model-tools-switches]"));
+			await page.browser.back();
+			await page.browser.wait(`location.pathname + location.search === ${JSON.stringify(view)}`);
+			await page.browser.wait(visible("[data-chrome-plugin-settings]"));
+			assert.deepEqual(page.browser.errors, []);
+			assert.deepEqual(page.server.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+
 	for (const viewport of [PHONE, DESKTOP])
 		it(`scrolls a long README in the main area, opens a topic and comes back with Back (${viewport.phone ? "phone" : "desktop"})`, async () => {
 			const page = await openPage({ plugins: [join(dir, "docs-probe")], as: owner, viewport }, context);
@@ -73,6 +91,7 @@ describe("a plugin's view", { skip: BROWSER_SKIP }, () => {
 				await page.open(VIEW);
 				await page.browser.wait(visible('[data-chrome-plugin-text="readme"]'));
 				await page.browser.wait(`document.querySelector('[data-chrome-plugin-text="changelog"]') !== null`);
+				assert.equal(await page.browser.evaluate(`document.querySelector("[data-chrome-plugin-settings]")`), null);
 				// The README overflows the window: its scroller is the main area, which takes it to the topics.
 				const scrolled = await page.browser.evaluate<boolean>(`(() => {
 					const main = document.querySelector("main");

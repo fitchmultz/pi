@@ -91,6 +91,11 @@ export const catalog = {
 		answerFailed: "回答失败",
 		runFailed: "运行结束，未给出回答",
 		pickModel: "选择模型",
+		signInAgain: "重新登录",
+		signInProviderAgain: (provider: string) => `请重新登录 ${provider}。`,
+		signInAgainDetail: "请重新登录此提供商。",
+		signInFailed: "此提供商之前需要重新登录。",
+		signInProviderFailed: (provider: string) => `${provider} 之前需要重新登录。`,
 		used: (tool: string, count: number) =>
 			count === 1 ? `已使用 ${tool}` : `已使用 ${tool} ${formatNumber(count)} 次`,
 		failures: (count: number) => `${formatNumber(count)} 次失败`,
@@ -105,6 +110,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)} 秒`
 						: `${Math.floor(ms / 60_000)} 分 ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} 秒`,
+		persistentRemaining: (time: string) => `持续推理 · 剩余 ${time}`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`,
 		joined: (parts: readonly string[]) => parts.join("，"),
@@ -241,6 +247,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${beforeHan(name)}未能上传。${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(""),
 		retry: "重试",
+		unsent: "未发送",
+		dismissUnsent: "关闭",
+		editUnsent: "编辑",
 		uploadGone: (name: string) => `${beforeHan(name)}未能上传：原上传位置在此处已不可用。请重新附加。`,
 		uploadStranded: (names: readonly string[]) =>
 			names.length === 1
@@ -250,6 +259,7 @@ export const catalog = {
 			names.length === 1
 				? `未发送：${beforeHan(names[0] ?? "")}是在更新前附加的。请重新附加，或将其移除。`
 				: `未发送：${beforeHan(LIST.format(names))}是在更新前附加的。请重新附加，或将其移除。`,
+		uploadLost: (name: string) => `未发送：${beforeHan(name)}是在更新前附加的。请重新附加，或将其移除。`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${formatNumber(names.length)} 个文件未能附加：${names.map((name) => `${beforeHan(name)}超过 ${limit}`).join("；")}。`,
 		dropFiles: "拖放到此处以附加文件",

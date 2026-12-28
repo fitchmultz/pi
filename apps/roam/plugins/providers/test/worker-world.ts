@@ -60,6 +60,7 @@ export async function workerWorld(
 	server: Host<PiRoamPrincipal>,
 	session: SessionId,
 	context: Context,
+	more: readonly PluginFacet<PiRoamPrincipal>[] = [],
 ): Promise<WorkerWorld> {
 	const dir = await mkdtemp(join(tmpdir(), "pi-roam-providers-worker-"));
 	const store = await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dir, "store.sqlite"))), context);
@@ -102,6 +103,7 @@ export async function workerWorld(
 		{ name: "pi.providers", facet: providersWorker },
 		{ name: "pi.test-model-provider", facet: fauxWorker },
 		{ name: "test.session", facet: fixture },
+		...more,
 	];
 	const loaded = await host.load(facets, context);
 	if (loaded.failed.length > 0) throw new Error("worker world: plugins failed", { cause: loaded.failed[0]!.error });

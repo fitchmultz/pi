@@ -348,6 +348,29 @@ describe("signing in", () => {
 });
 
 describe("refreshing", () => {
+	it("redacts both generations of a rotated grant from connection failures", async (t) => {
+		const ann = await k.person("Ann");
+		const server = await makeAs(ann);
+		await k.holding(ann, k.pi, server, async (ref, ctx) => {
+			const edit = withTicks(ref, "edit")!;
+			await until(edit.status, is("signIn"), within("the sign-in asked", ctx));
+			await edit.signIn({ attempt: await signedIn(ann, server) }, ctx);
+			await until(edit.status, is("connected"), within("connected", ctx));
+			const send = globalThis.fetch;
+			t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+				if (new Headers(init?.headers).get("authorization") === "Bearer access-2") {
+					return new Response("invalid grant access-1 refresh-1 access-2 refresh-2", { status: 400 });
+				}
+				return send(input, init);
+			});
+			fake.expire();
+			await edit.reconnect(ctx);
+			const failed = await until(edit.status, is("failed"), within("failure after refresh", ctx));
+			assert.ok(failed.kind === "failed");
+			assert.match(failed.problem.details, /invalid grant/);
+			assert.doesNotMatch(failed.problem.details, /(?:access|refresh)-[12]/);
+		});
+	});
 	it("refreshes a token run out and writes the rotated tokens back to Secrets", async () => {
 		const ann = await k.person("Ann");
 		const server = await makeAs(ann);

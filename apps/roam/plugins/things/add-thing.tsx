@@ -676,9 +676,12 @@ function MakeStep({
 			? undefined
 			: (things.get(offer.kind)?.value.make ?? workspaces.get(offer.kind)?.value.make) !== undefined;
 	const [state, setState] = useState<MakeState<unknown>>(WAITING);
-	// The person's own name, once they edit it: from then on the form's proposal (`state.name`) doesn't show.
-	const [edited, setEdited] = useState<string | undefined>(undefined);
-	const name = edited ?? (state.name === undefined || state.name === "" ? offer.title : state.name);
+	// The person's own name (`override`), once they edit it; it stays even when it matches a later proposal.
+	const [override, setOverride] = useState<string | undefined>(undefined);
+	// What Escape restores: the override that existed before this rename opened (none means the proposal shows).
+	const [overrideBeforeEdit, setOverrideBeforeEdit] = useState<string | undefined>(undefined);
+	const proposed = state.name === undefined || state.name === "" ? offer.title : state.name;
+	const name = override ?? proposed;
 	const { blocked, refusal } = write;
 	const nameField = useRef<HTMLInputElement>(null);
 	useEffect(() => {
@@ -698,7 +701,13 @@ function MakeStep({
 					<Icon />
 				</span>
 				<div className={makeStyles.headText}>
-					<NameInPlace ref={nameField} onChange={setEdited} value={name} />
+					<NameInPlace
+						ref={nameField}
+						onCancel={() => setOverride(overrideBeforeEdit)}
+						onChange={setOverride}
+						onEditStart={() => setOverrideBeforeEdit(override)}
+						value={name}
+					/>
 					{name.trim() === offer.title ? null : <Text className={makeStyles.line}>{offer.title}</Text>}
 				</div>
 			</div>
@@ -735,16 +744,22 @@ const WAITING: MakeState<unknown> = { kind: "waiting" };
 
 /**
  * The name as the title, renamed in place: pressed, a text field (Enter or leaving it keeps what was typed, a blank
- * one too, which holds Make; Escape takes back the edit).
+ * one too, which holds Make; Escape takes back the edit: `onCancel` when given, else `onChange` with the pre-edit name).
  */
 export function NameInPlace({
 	value,
 	onChange,
+	onEditStart,
+	onCancel,
 	ref,
 }: {
 	readonly ref?: Ref<HTMLInputElement>;
 	readonly value: string;
 	readonly onChange: (name: string) => void;
+	/** Before the field shows: a caller snapshots the override Escape restores. */
+	readonly onEditStart?: () => void;
+	/** On Escape, when given, instead of reporting the pre-edit name through `onChange`. */
+	readonly onCancel?: () => void;
 }) {
 	const { t } = useMessages(page);
 	// The name before this edit, while the field shows.
@@ -755,7 +770,10 @@ export function NameInPlace({
 				aria-label={`${t("rename")}: ${value.trim() || t("name")}`}
 				className={makeStyles.titleButton}
 				data-things-make-name-open=""
-				onClick={() => setBefore(value)}
+				onClick={() => {
+					onEditStart?.();
+					setBefore(value);
+				}}
 				type="button"
 			>
 				<Heading className={makeStyles.title} level={2}>
@@ -780,7 +798,8 @@ export function NameInPlace({
 				if (event.key === "Enter") setBefore(undefined);
 				if (event.key === "Escape") {
 					event.stopPropagation();
-					onChange(before);
+					if (onCancel === undefined) onChange(before);
+					else onCancel();
 					setBefore(undefined);
 				}
 			}}

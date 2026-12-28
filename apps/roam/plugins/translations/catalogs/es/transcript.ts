@@ -76,6 +76,11 @@ export const catalog = {
 		answerFailed: "La respuesta falló",
 		runFailed: "La ejecución terminó sin respuesta",
 		pickModel: "Elegir un modelo",
+		signInAgain: "Volver a iniciar sesión",
+		signInProviderAgain: (provider: string) => `Vuelve a iniciar sesión en ${provider}.`,
+		signInAgainDetail: "Vuelve a iniciar sesión en este proveedor.",
+		signInFailed: "Este proveedor necesitaba volver a iniciar sesión.",
+		signInProviderFailed: (provider: string) => `${provider} necesitaba volver a iniciar sesión.`,
 		used: (tool: string, count: number) => `${tool} usado${count === 1 ? "" : ` ${formatNumber(count)} veces`}`,
 		failures: (count: number) => (count === 1 ? "1 error" : `${formatNumber(count)} errores`),
 		working: "Trabajando…",
@@ -89,6 +94,7 @@ export const catalog = {
 					: ms < 60_000
 						? `${Math.floor(ms / 1000)} s`
 						: `${Math.floor(ms / 60_000)} min ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} s`,
+		persistentRemaining: (time: string) => `Persistente · quedan ${time}`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`,
 		joined: (parts: readonly string[]) => parts.join(", "),
@@ -241,6 +247,9 @@ export const catalog = {
 		didntUpload: (name: string, why: string) => `${name} no se subió. ${sentence(why)}`,
 		uploadsFailed: (sentences: readonly string[]) => sentences.join(" "),
 		retry: "Reintentar",
+		unsent: "No enviado",
+		dismissUnsent: "Descartar",
+		editUnsent: "Editar",
 		uploadGone: (name: string) =>
 			`${name} no se subió: el destino de la subida ya no está disponible aquí. Vuelve a adjuntarlo.`,
 		uploadStranded: (names: readonly string[]) =>
@@ -251,6 +260,8 @@ export const catalog = {
 			names.length === 1
 				? `No enviado: ${names[0]} se adjuntó antes de una actualización. Adjúntalo de nuevo o quítalo.`
 				: `No enviado: ${LIST.format(names)} se adjuntaron antes de una actualización. Adjúntalos de nuevo o quítalos.`,
+		uploadLost: (name: string) =>
+			`No enviado: ${name} se adjuntó antes de una actualización. Adjúntalo de nuevo o quítalo.`,
 		leftOut: (names: readonly string[], limit: string) =>
 			`${names.length === 1 ? "1 archivo no se adjuntó" : `${formatNumber(names.length)} archivos no se adjuntaron`}: ${LIST.format(names.map((name) => `${name} supera ${limit}`))}.`,
 		dropFiles: "Suelta archivos para adjuntarlos",

@@ -739,12 +739,18 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						`document.querySelector("[data-composer-footer] [data-providers-model-trigger]")?.textContent.includes("faux-thinking")`,
 					);
 					await gatedFrames(w.world.page);
+					const { browser } = w.world.page;
+					await browser.type("[data-message]", "Keep this draft");
+					await browser.click("[data-composer-send]");
+					await browser.wait(`document.querySelector("[data-message]")?.textContent.trim() === ""`);
 				} finally {
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
 				}
 				await releaseFrames(w.world.page);
 				await w.world.shows('[data-composer] [data-notice="negative"]');
 				assert.match(await w.world.page.browser.text('[data-composer] [data-notice="negative"]'), /faux-thinking/);
+				assert.equal((await field(w.world)).trim(), "Keep this draft");
+				assert.equal(await w.world.gone("[data-transcript-user]"), true);
 				// The previous choice shows again (as text: with the provider gone there is nothing left to pick).
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer]")?.textContent.includes("faux-1") && !document.querySelector("[data-composer-footer]").textContent.includes("faux-thinking")`,
@@ -863,6 +869,49 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					await b.wait(`document.querySelector(${JSON.stringify(list)}) === null`);
 				} finally {
 					if (look.viewport.phone) await keyboardGone(w.world, look.viewport);
+					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
+				}
+			});
+
+			it("still asks the worker for the saved model after a later thinking pick is refused", async () => {
+				const own = await composerSession(w.world);
+				const { page, party } = w.world;
+				const { browser } = page;
+				const provider = await testModelProvider(
+					page.server,
+					{ workspace: w.world.team, by: page.as as Person },
+					context,
+				);
+				try {
+					await own.configure();
+					await own.show();
+					await browser.click("[data-composer-footer] [data-providers-model-trigger]");
+					await browser.click('[data-providers-models] [data-providers-model="faux-thinking"]');
+					await modelBecomes(w.world, own.session, {
+						provider,
+						model: ids.model("faux-thinking"),
+						thinking: "medium",
+					});
+					await gateFrames(page, '"high"');
+					await browser.click("[data-composer-footer] [data-providers-thinking]");
+					await browser.click('[data-providers-levels] [data-providers-level="high"]');
+					await gatedFrames(page);
+					// Lose Configure but keep Send before the level change reaches the server.
+					await w.world.role(party, "participant", { workspace: own.session, thing: own.agent });
+					await releaseFrames(page);
+					await w.world.shows('[data-composer] [data-notice="negative"]');
+					await gateFrames(page, "Send after refusal");
+					await browser.type("[data-message]", "Send after refusal");
+					await browser.click("[data-composer-send]");
+					await gatedFrames(page);
+					const guarded = await browser.evaluate<boolean>(`(() => {
+						const frame = new TextDecoder().decode(new Uint8Array(window.gate.held[0][2]));
+						return frame.includes('"expectedModel"') && frame.includes('"medium"') && frame.includes("${provider}");
+					})()`);
+					await releaseFrames(page);
+					await w.world.shows('[data-transcript-answer="final"]');
+					assert.equal(guarded, true, "the send still names the accepted provider and level");
+				} finally {
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
 				}
 			});
@@ -1194,6 +1243,59 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 			});
 		});
 	}
+
+	// Real page load and network gate: a send held on the wire before it reaches the server is reloaded into its own
+	// recovery action, apart from the draft typed after it; Retry sends once and the newer draft stays sendable.
+	it("restores an unacknowledged send across a page load apart from a newer draft, and retries it once", async () => {
+		const own = await composerWorld({ name: "desktop", viewport: DESKTOP, scheme: "dark" }, "participant", "Nora");
+		try {
+			const { browser } = own.world.page;
+			await own.show();
+			await own.world.shows("[data-composer] [data-message]");
+			await gateFrames(own.world.page, "first message");
+			await browser.type("[data-message]", "first message");
+			await browser.click("[data-composer-send]");
+			await gatedFrames(own.world.page);
+			await browser.wait(`document.querySelector("[data-message]")?.textContent.trim() === ""`);
+			await browser.type("[data-message]", "second draft");
+			await browser.wait(`document.querySelector("[data-message]")?.textContent.includes("second draft")`);
+			await own.reload();
+			await own.world.shows("[data-composer] [data-message]");
+			await browser.wait(`document.querySelector("[data-message]")?.textContent.includes("second draft")`);
+			await own.world.shows("[data-composer-unsent] [data-transcript-action='retry']");
+			assert.match(
+				await browser.text("[data-composer-unsent]"),
+				/first message/,
+				"the held send is shown apart from the newer draft",
+			);
+			assert.equal(
+				await browser.evaluate(`document.querySelector("[data-message]")?.textContent.includes("first message")`),
+				false,
+				"the send is not merged into the editor",
+			);
+			await browser.click("[data-composer-unsent] [data-transcript-action='retry']");
+			await own.world.shows("[data-transcript-user]");
+			await browser.wait(
+				`[...document.querySelectorAll("[data-transcript-user]")].some((row) => row.textContent.includes("first message"))`,
+			);
+			await own.world.gone("[data-composer-unsent]");
+			assert.match(await field(own.world), /second draft/, "the newer draft stays independently sendable");
+			await browser.click("[data-composer-send]");
+			await browser.wait(
+				`[...document.querySelectorAll("[data-transcript-user]")].some((row) => row.textContent.includes("second draft"))`,
+			);
+			assert.equal(
+				await browser.evaluate<number>(
+					`[...document.querySelectorAll("[data-transcript-user]")].filter((row) => row.textContent.includes("first message")).length`,
+				),
+				1,
+				"one first message, no duplicate",
+			);
+			assert.deepEqual(browser.errors, []);
+		} finally {
+			await closing(own.world);
+		}
+	});
 
 	for (const look of LOOKS) {
 		describe(`readers, ${look.name}`, () => {

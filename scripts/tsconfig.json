@@ -105,6 +105,7 @@
 		"smoke-test-background-command-bundle.mjs",
 		"smoke-test-codemode-background.mjs",
 		"termux-compiler.ts",
+		"test-runner-exec.mjs",
 		"test-runner.test.mjs",
 		"workspace-build.test.mjs"
 	]

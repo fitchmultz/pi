@@ -37,8 +37,9 @@ export function CallParts(props: {
 	readonly input: StepCode | null;
 	readonly output: StepCode | null;
 	readonly part: CallPart;
+	readonly result?: ReactNode;
 }) {
-	const { place, tool, file, input, output, part } = props;
+	const { place, tool, file, input, output, part, result } = props;
 	const { t } = useMessages(messages);
 	const failed = timelineStatus(tool.status) === "failed";
 	const lines = stepLines(place, tool.status, part.kind, outputShown(tool, output));
@@ -60,6 +61,7 @@ export function CallParts(props: {
 			)}
 			{lines.status === undefined ? null : <Text className={styles.muted}>{t(lines.status)}</Text>}
 			{lines.note === undefined ? null : <Text className={styles.muted}>{t(lines.note)}</Text>}
+			{part.kind === "none" ? result : null}
 		</>
 	);
 }

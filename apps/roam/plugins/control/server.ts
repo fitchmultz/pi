@@ -1,5 +1,5 @@
 // The control plugin on the server: the owner's control of the server.
-// Its `ServerCommands` are the owner's alone, over the data directory's socket (`stop`, `apply`, `config`,
+// Its `ServerCommands` are the owner's alone, over the data directory's socket (`stop`, `stop-when-idle`, `apply`, `config`,
 // `config-check`, `plugin-switch`, `plugin-list`, the plugin sources' and `plugin-new`); `stop`'s answer may not arrive.
 // `pi.control.agent-plugins` is only for a session's agents that hold Work on This device. The plugin tools kind's
 // switches are the harness's (`plugin-tools.ts`).
@@ -40,6 +40,18 @@ export default defineFacet((host) => {
 				// to be gone, never for the answer.
 				runtime.value.stop();
 				return "stopping";
+			},
+		});
+	});
+	// A separate socket command: an older server's `stop` ignores its arguments and would stop unconditionally.
+	contribute(host, controlPlugin.id("stop-when-idle"), (self) => {
+		const runtime = self.registry(ServerRuntime);
+		self.contribute(ServerCommands, {
+			name: "stop-when-idle",
+			run: async (ctx, pid) => {
+				if (pid !== process.pid) throw new Error("not stopped: the server pid changed");
+				if (!runtime.value.supervised) throw new Error("not stopped: the server has no supervisor");
+				return runtime.value.stopWhenIdle(ctx);
 			},
 		});
 	});

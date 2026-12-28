@@ -139,6 +139,7 @@
 - Fixed Google Interactions rejecting replayed video turns by preserving streamed signatures for processing calls and results.
 - Fixed strict TypeScript checks failing on the missing `undici-types` import in `gaxios` declarations.
 - Kimi Code, Meta and OpenAI Codex OAuth failures no longer include raw token or device authorization responses, and OAuth response body reads preserve cancellation and transport failures instead of reporting them as missing fields. Codex requests can also be cancelled while reading an HTTP error body, independently of the response header deadline.
+- Polling a Google background interaction (`fetchDeferred`) now returns only the current response, without replaying earlier text or tool calls.
 
 ### Removed
 

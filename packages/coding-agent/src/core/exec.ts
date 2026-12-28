@@ -80,6 +80,7 @@ export async function execCommand(
 	let outputBytes = 0;
 	let truncated = false;
 	let killed = false;
+	const interrupt = new AbortController();
 	let timeoutId: NodeJS.Timeout | undefined;
 	let forceKillId: NodeJS.Timeout | undefined;
 
@@ -92,6 +93,7 @@ export async function execCommand(
 	const killProcess = () => {
 		if (killed || !proc.pid) return;
 		killed = true;
+		interrupt.abort();
 		if (proc.exitCode !== null || proc.signalCode !== null) {
 			// Only the inherited pipes remain ours. The reaped leader's group ID may be reused.
 			proc.stdout?.destroy();
@@ -150,7 +152,7 @@ export async function execCommand(
 	let code: number | null;
 	try {
 		// Do not hang on inherited stdio handles held open by detached descendants.
-		code = await waitForChildProcess(proc);
+		code = await waitForChildProcess(proc, undefined, interrupt.signal);
 	} catch (error) {
 		if (!(error instanceof Error)) throw error;
 		// Child-process errors (e.g. ENOENT) are failed executions, not host failures.

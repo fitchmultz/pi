@@ -16,6 +16,7 @@ import type { NestedCall } from "../contract.web.ts";
 import { RowIndex } from "../list/row-index.ts";
 import { RowCache } from "../row-cache.ts";
 import {
+	activityTarget,
 	afterKey,
 	answerKey,
 	CallCache,
@@ -309,6 +310,22 @@ describe("standalone tools' calls", () => {
 		);
 	});
 
+	it("resolves a standalone call row's run and step in the steps view", () => {
+		id = 0;
+		const items: TranscriptItem[] = [input(anna), assistant([call("o1", OPEN)], "toolUse"), result("o1")];
+		const rows = committedRows(items, new RowCache(), new CallCache(), SHOWN, NO_RESULTS, 2);
+		const run = activityTarget(rows, "o1", undefined);
+		assert.equal(run?.kind, "run");
+		assert.equal(run?.step, "o1");
+		assert.equal(run?.row.key, "c:o1");
+		assert.equal(run?.row.steps.length, 1);
+		assert.equal(run?.row.steps[0]?.kind, "call");
+		const opened = activityTarget(rows, "o1", "o1");
+		assert.equal(opened?.kind, "step");
+		assert.equal(opened?.step, "o1");
+		assert.equal(activityTarget(rows, "o1", "other")?.kind, "run");
+	});
+
 	it("shows a running script's calls of one in the live tail, keyed as their settled rows", () => {
 		const slices = {
 			answer: undefined,
@@ -368,6 +385,36 @@ describe("the live tail", () => {
 				(row) => row.kind,
 			),
 			["run-failed"],
+		);
+	});
+
+	it("does not repeat a model error the trailing failed answer already reports", () => {
+		const failedRow = {
+			kind: "failed",
+			key: "f:9",
+			entry: { model: [{ errorMessage: "the provider said no" }] },
+		} as unknown as Row;
+		const failure = {
+			taskId: 9,
+			inputs: [],
+			reason: "model_error",
+			detail: "the provider said no",
+		};
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, { busy: false, failure }), new Set(), failedRow, NONE, 2, [])),
+			[],
+			"already shown by the failed answer",
+		);
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, { busy: false, failure }), new Set(), ASKED, NONE, 2, [])),
+			["rf:9"],
+			"no failed answer yet",
+		);
+		const other = { ...failure, detail: "connection reset" };
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, { busy: false, failure: other }), new Set(), failedRow, NONE, 2, [])),
+			["rf:9"],
+			"a different failure is still reported",
 		);
 	});
 

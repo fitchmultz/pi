@@ -65,11 +65,17 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   (overrides of name, context window, max output and reasoning, reset field by field; "+ Add model" for a custom one,
   with its API, limits, images and prices). The Key row says where the key comes from, never its value. The status
   line says what the last request met resolving its key or a header.
-- **Choosing a model:** the picker in the composer lists the providers' models, the provider in use first, then those
+- **Choosing a model:** `pi.providers.enabled-models` is your ordered list of `provider/model` ids. Home, the
+  picker, and "Change model…" show those first, keeping separate accounts distinct. The picker and menu also show
+  the current model. All models or typing a search reaches the rest. This never limits agents or changes defaults.
+  The full catalog lists the provider in use first, then those
   you chose from last on this device, then the nearest first. Search by model name, id, account or provider. You can
   skip letters (`snnt` for Sonnet), combine terms (`anthropic/snnt`) or type a version without punctuation (`gpt63`
   for GPT-6.3 Astra). For `anthropic/opus55`, the picker looks for `opus` together before the version digits, so Opus 5.5
   ranks above Fable 5.2. Enter picks the first result. The command menu's "Change model…" uses the same search.
+  On a personal switch (a session or a draft in Home), `pi.providers.model-thinking-levels` supplies the new model's
+  level by full `provider/model` id (including ids with slashes), even outside the shortlist. Otherwise the picker
+  keeps the previous level; shared Session defaults always keep the defaults' thinking level.
   Pick a thinking level beside the model or with "Thinking level…": both list the levels the model has. When it lacks
   the level you chose before, they show the one it uses instead (the next higher, else its highest); your choice is
   kept for the next model that has it. A narrow composer (a phone's) shortens the level shown beside the model: "min"
@@ -92,7 +98,15 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   destination; a person signs in again for the address they see.
 - **Keys never leave the server:** keys and header values are resolved on the server for each request and go only to
   the session's worker as that request's auth, in memory; `pi-roam config`, Settings, the reports and the agents see
-  only that a key or a header is set. Credentials are kept in Secrets.
+  only that a key or a header is set. Separate Roam accounts keep their own sign-ins in Secrets.
+- **Coding-agent sign-ins.** A built-in provider kept from `models.json` on its default route uses the server user's
+  `~/.pi/agent/auth.json` (or `$PI_CODING_AGENT_DIR/auth.json`). Sign in from either app and both use that login.
+  API keys can reference environment variables or run a command. OAuth refreshes update the same file.
+  Naming the provider's own API at its default address is still its default route; another API or address is a
+  custom route. Vertex ADC and Bedrock's credential chain resolve with the coding agent's environment and files.
+  Settings shows “From auth.json”. When signed out, the provider uses its `models.json` key if present or asks
+  for sign-in. An old Roam secret stays untouched and is never a fallback. Accounts added separately in Roam,
+  compatible endpoints, and custom routes don't use the coding agent's credentials.
 - **Models' catalogs:** a built-in provider's models are pi-ai's shipped list, with pi.dev's newer catalog of the
   provider over them, checked every 4 hours while held and at a Refresh; an OpenRouter or Radius login lists its own
   account's models. A compatible endpoint has no catalog.
@@ -102,9 +116,14 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   settled).
 - **Image and classifier models:** a provider's image and classifier models (pi-ai's model types beside chat) are
   listed apart from its chat models: never in a picker or the agents' `models` list. Its catalog's are its account's,
-  uncut, with its connection's `baseUrl`; `models.json` shapes chat models only. A typed model whose id a chat model of
+  filtered where the shared login limits them, with its connection's `baseUrl`; `models.json` shapes chat models only. A typed model whose id a chat model of
   the provider has is left out. Other plugins' tools reach them through `TypedModels` on a session's worker (the model
   tools plugin's `classify` and `generate_images`), with the provider's credential, as a chat request.
+- **Chat models fetched for calls:** other plugins' worker tools reach an unselected chat model of a held provider
+  through `ChatModels` (`model(provider, model, context)`): fetched under its provider's bound definition and listed
+  beside the settings' chat models, so the harness's `Models` completes it with the provider's credential and headers.
+  It is refused while the session's models load, when the provider isn't held with Use, or when the model isn't offered
+  as chat (`pi.providers.not-offered`).
 - **A restore** carries the logins of the model providers at Global over to the restored Pi, signing in the matching
   provider (same provider and address) or making one; a working provider with another key, and a kept one, are never
   replaced.

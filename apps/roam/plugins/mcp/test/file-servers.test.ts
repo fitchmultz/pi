@@ -501,6 +501,36 @@ describe("a lock on Pi's MCP files", () => {
 });
 
 describe("a server by URL", () => {
+	it("redacts bearer tokens from the initial request, refresh, and retry in a call error", async () => {
+		const http = await httpMcp({ resources: [] });
+		let token = "file-original";
+		files.attachFetcher(() => ({ fetch: () => plainFetch }));
+		files.attachAuth({
+			token: async () => ({ kind: "token", token }),
+			unauthorized: async () => {
+				token = "file-retry";
+				return { kind: "token", token: "file-refreshed" };
+			},
+		} as unknown as AuthSink);
+		try {
+			files.take([]);
+			await machineFile({ web: { url: http.url } });
+			files.sync(locations);
+			const run = await connected("web");
+			http.requireBearer("file-retry");
+			await assert.rejects(
+				run.readResource("test:///file-original/file-refreshed/file-retry", context),
+				(error: Error) => {
+					assert.match(error.message, /Resource not found/);
+					assert.doesNotMatch(error.message, /file-(original|refreshed|retry)/);
+					return true;
+				},
+			);
+			assert.ok(http.authorizations().includes("Bearer file-retry"));
+		} finally {
+			await http.close();
+		}
+	});
 	it("speaks through the machine part's fetch at the location's environment, and lists its tools", async () => {
 		const http = await httpMcp({ resources: [] });
 		const sent: string[] = [];
