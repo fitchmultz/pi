@@ -28,6 +28,7 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ApplyAnswer } from "@earendil-works/pi-roam/v1/server";
+import { packedPackage } from "../../scripts/npm-pack.ts";
 import { chromiumPath } from "../../src/api/v1/testing/chromium-path.ts";
 import { askServer } from "../../src/local-socket.ts";
 import { ASKED, PAYLOAD_MADE } from "../plugins/probe/contract.ts";
@@ -295,8 +296,11 @@ describe("the installed release", () => {
 	// Astra, ERNDL-1252 review round 1: npm hoisted quickjs-wasi, and pi-images since ERNDL-1340; a nested install left
 	// the bundle's wasm unresolved.
 	it("fits an image and runs a script under a nested install too: each wasm is Pi Roam's own dependency", async (t) => {
-		const nested = join(root, "nested");
-		await mkdir(nested);
+		const nestedRelease = join(root, "nested-release");
+		const nested = join(nestedRelease, "install");
+		await mkdir(nested, { recursive: true });
+		// The release's file: specs are relative to its install folder, so the nested copy keeps tarballs beside it.
+		await symlink(join(PI_ROAM_RELEASE, "..", "tarballs"), join(nestedRelease, "tarballs"));
 		await cp(join(PI_ROAM_RELEASE, "package.json"), join(nested, "package.json"));
 		const flags = ["--install-strategy=nested", "--omit=dev", "--prefer-offline", "--no-audit", "--no-fund"];
 		await run("npm", ["install", ...flags], { cwd: nested, timeout: 300_000 });
@@ -326,6 +330,31 @@ describe("the installed release", () => {
 		} finally {
 			await server.stop();
 		}
+	});
+
+	it("installs from a moved copy of the release: its package.json and lock name tarballs relative to install", async () => {
+		const moved = join(root, "moved-release");
+		const install = join(moved, "install");
+		await mkdir(install, { recursive: true });
+		await cp(join(PI_ROAM_RELEASE, "..", "tarballs"), join(moved, "tarballs"), { recursive: true });
+		for (const name of ["package.json", "package-lock.json"]) {
+			await cp(join(PI_ROAM_RELEASE, name), join(install, name));
+		}
+		const release = join(PI_ROAM_RELEASE, "..");
+		assert.ok(!(await readFile(join(install, "package-lock.json"), "utf8")).includes(release));
+		await run("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--prefer-offline"], {
+			cwd: install,
+			timeout: 300_000,
+		});
+		const repository = JSON.parse(await readFile(new URL("../../../../package.json", import.meta.url), "utf8")) as {
+			readonly overrides: Readonly<Record<string, string>>;
+		};
+		const protobufjs = JSON.parse(await readFile(join(install, "node_modules/protobufjs/package.json"), "utf8")) as {
+			readonly version: string;
+		};
+		assert.equal(protobufjs.version, repository.overrides.protobufjs);
+		const hidden = await readFile(join(install, "node_modules", ".package-lock.json"), "utf8");
+		assert.ok(!hidden.includes(release), "the hidden lock names tarballs relative to install");
 	});
 
 	// The signed nightly's sign-in failed: pi-ai loads a flow (and Bedrock's request code) by a path next to its own
@@ -483,7 +512,7 @@ describe("the installed release", () => {
 			env,
 			timeout: 120_000,
 		});
-		const [{ filename }] = JSON.parse(packed.stdout) as [{ filename: string }];
+		const { filename } = packedPackage(packed.stdout);
 		const manifest = JSON.parse(await readFile(join(plugin, "package.json"), "utf8"));
 		manifest.devDependencies["@someone/greeting"] = `file:${join(dir, filename)}`;
 		await writeFile(join(plugin, "package.json"), `${JSON.stringify(manifest, null, "\t")}\n`);
