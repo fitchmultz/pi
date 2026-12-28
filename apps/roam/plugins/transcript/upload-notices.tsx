@@ -30,14 +30,55 @@ export function UploadNotices({
 	const { t } = useMessages(messages);
 	const failure = useFailureText();
 	const { failed, leftOut, stranded = NONE, unheld = NONE } = useSyncExternalStore(uploads.subscribe, uploads.notices);
+	const active = useSyncExternalStore(uploads.subscribe, uploads.active);
 	const waiting = useSyncExternalStore(uploads.subscribe, uploads.waiting);
+	const activeSent = active.reduce((sum, item) => sum + item.sent, 0);
+	const activeSize = active.reduce((sum, item) => sum + item.size, 0);
+	const canCancelWaiting = waiting !== undefined && uploads.canCancelWaiting();
 	return (
 		<>
 			{waiting === undefined ? null : (
 				<Notice.Root active data-upload-waiting="" live semantic="information">
 					<Notice.Icon />
 					<Notice.Title>{t("sendingOnce", waiting.files)}</Notice.Title>
-					<Notice.Count>{t("share", waiting.size === 0 ? 0 : waiting.sent / waiting.size)}</Notice.Count>
+					<Notice.Count data-upload-progress="">
+						{waiting.size > 0 ? t("uploadBytes", waiting.sent, waiting.size) : t("share", 0)}
+					</Notice.Count>
+					{canCancelWaiting ? (
+						<Notice.Actions>
+							<Notice.Action
+								data-upload-cancel-waiting=""
+								onClick={() => {
+									uploads.cancelWaiting();
+									focus();
+								}}
+							>
+								{t("cancelUploadAction")}
+							</Notice.Action>
+						</Notice.Actions>
+					) : null}
+				</Notice.Root>
+			)}
+			{active.length === 0 ? null : (
+				<Notice.Root active data-upload-active="" live semantic="information">
+					<Notice.Icon />
+					<Notice.Title>
+						{active.length === 1 ? t("uploading", active[0]!.name) : t("uploadingFiles", active.length)}
+					</Notice.Title>
+					<Notice.Count data-upload-progress="">
+						{activeSize > 0 ? t("uploadBytes", activeSent, activeSize) : t("fileSize", activeSent)}
+					</Notice.Count>
+					<Notice.Actions>
+						<Notice.Action
+							data-upload-cancel-all=""
+							onClick={() => {
+								uploads.cancelActive();
+								focus();
+							}}
+						>
+							{t("cancelUploadAction")}
+						</Notice.Action>
+					</Notice.Actions>
 				</Notice.Root>
 			)}
 			{unheld.length === 0 ? null : (

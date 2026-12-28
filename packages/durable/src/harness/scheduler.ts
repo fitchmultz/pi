@@ -223,6 +223,7 @@ function parentNode(node: TaskNode): Node {
 type Scope = { readonly kind: "conversation"; readonly conversation: ConversationId } | { readonly kind: "roots" };
 
 export type TaskSchedulerOptions = {
+	readonly images?: ErasedRuntime["images"];
 	readonly telemetry?: HarnessOptions["telemetry"];
 	readonly session: SessionImpl;
 	readonly storage: Storage;
@@ -327,6 +328,7 @@ export class TaskScheduler {
 	readonly #resumed = new Set<TaskId>();
 	readonly #session: SessionImpl;
 	readonly #storage: Storage;
+	readonly #images: ErasedRuntime["images"];
 	readonly #registry: RegistryReader;
 	readonly #models: () => Models;
 	readonly #agent: TaskSchedulerOptions["agent"];
@@ -459,6 +461,7 @@ export class TaskScheduler {
 		this.#durationMetric = metrics.histogram("pi.durable.phase.duration");
 		this.#session = options.session;
 		this.#storage = options.storage;
+		this.#images = options.images;
 		this.#registry = options.registry;
 		this.#models = options.models;
 		this.#agent = options.agent;
@@ -2832,6 +2835,8 @@ export class TaskScheduler {
 		const settings = this.#settings;
 		const models = this.#models;
 		const runtime: ErasedRuntime = {
+			media: this.#storage.media,
+			...(this.#images ? { images: this.#images } : {}),
 			taskId: invocation.taskId as TaskId<JsonValue>,
 			conversationId: invocation.conversationId,
 			signal: invocation.controller.signal,

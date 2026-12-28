@@ -217,6 +217,9 @@ export function persistWithin(ms: number | undefined): number {
  * Storage's to retry. Reopening recovers from what was committed.
  */
 export class SessionImpl implements Session {
+	get media() {
+		return this.#storage.media;
+	}
 	readonly #storage: GuardedStorage;
 	/** Newest entry and head marker per conversation; none for a read-only Session, whose Storage another process writes. */
 	readonly #tails: ConversationTails | undefined;
@@ -345,6 +348,7 @@ export class SessionImpl implements Session {
 		};
 		this.#host = {
 			storage: this.#gated,
+			maxEntryBytes: storage.maxEntryBytes,
 			touch: (key) => this.touch(key),
 			now,
 			cached: (id) => {
@@ -1953,6 +1957,9 @@ type FailureLatch = {
  * `close()` always reaches the backend, so a failed Session still closes it.
  */
 class GuardedStorage implements Storage {
+	get media() {
+		return this.#storage.media;
+	}
 	readonly #storage: Storage;
 	readonly #latch: FailureLatch;
 	/** Backend calls underway, also those off the Session line, which close waits for before it closes the backend. */

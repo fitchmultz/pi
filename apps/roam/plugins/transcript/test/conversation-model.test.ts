@@ -60,7 +60,6 @@ function feed(total: number) {
 			const items = Array.from({ length: max - min + 1 }, (_, i) => entry(min + i));
 			return { items, more: min > 1 };
 		},
-		image: async () => new Uint8Array(),
 	};
 	return {
 		ref,
@@ -172,7 +171,6 @@ function sparseFeed() {
 			out.asks++;
 			return gate.promise;
 		},
-		image: async () => new Uint8Array(),
 	};
 	return { ref, out, push: (value: unknown) => listener?.(value) };
 }
@@ -211,7 +209,6 @@ async function pagedFeed() {
 			const count = Math.min(query.limit, max - min + 1);
 			return { items: Array.from({ length: count }, (_, i) => entry(min + i)), more: max - min + 1 > count };
 		},
-		image: async () => new Uint8Array(),
 	};
 	const model = new ConversationModel(ref, now);
 	const stop = model.follow(actionOverlap);
@@ -399,7 +396,6 @@ describe("the conversation's model, when a load fails", () => {
 					}
 					return { items: [entry(1)], more: false };
 				},
-				image: async () => new Uint8Array(),
 			};
 			const model = new ConversationModel(ref, now);
 			const stop = model.follow(actionOverlap);

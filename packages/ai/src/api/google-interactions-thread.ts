@@ -1,7 +1,7 @@
-import { hasApi } from "../models.ts";
 import type { Api, AssistantMessage, Message, Model } from "../types.ts";
 import { isGemini4TextModelId } from "../utils/gemini.ts";
 import { shortHash } from "../utils/hash.ts";
+import { hasApi } from "../utils/model-operations.ts";
 
 export interface GoogleInteractionsHandoff {
 	id: string;

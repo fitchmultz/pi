@@ -8,6 +8,7 @@ import { errorMessage } from "../errors.ts";
 import { AgentDoc } from "../harness/agent.ts";
 import { defineExtension, toolHook } from "../harness/define.ts";
 import type { Extension, HookApi, ToolExecutionResult, ToolHookCall } from "../harness/types.ts";
+import { isStoredMedia, type PersistedContent } from "../media/content.ts";
 import { detectSupportedImageMimeType } from "../tools/image.ts";
 import {
 	fromBase64,
@@ -24,7 +25,7 @@ export type FittedImage =
 	| { readonly kind: "omitted"; readonly note: string };
 
 /** What `fitImages` did: nothing, or the content with its images fitted and notes for the model. */
-export type FittedImages<T extends InputContent = InputContent> =
+export type FittedImages<T extends PersistedContent = InputContent> =
 	| { readonly kind: "unchanged" }
 	| { readonly kind: "fitted"; readonly content: (T | ImageContent)[]; readonly notes: readonly string[] };
 
@@ -64,7 +65,7 @@ function omitted(mimeType: string, reason: string): FittedImage {
  * `content` with each image fitted by `fitImage` (malformed base64 is left out as an image that cannot be prepared);
  * non-image items stay where they are. `unchanged` when every image came back as it was.
  */
-export async function fitImages<T extends InputContent>(
+export async function fitImages<T extends PersistedContent>(
 	content: readonly T[],
 	limits: ImageLimits,
 	processor: ImageProcessor,
@@ -73,7 +74,7 @@ export async function fitImages<T extends InputContent>(
 	const notes: string[] = [];
 	let changed = false;
 	for (const item of content) {
-		if (item.type !== "image") {
+		if (item.type !== "image" || isStoredMedia(item)) {
 			fitted.push(item);
 			continue;
 		}

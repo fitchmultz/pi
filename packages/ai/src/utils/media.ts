@@ -1,6 +1,11 @@
 import type { ResponseInputAudioFormat } from "openai/resources/responses/responses.js";
 import type { Api, InputContent, JsonObject, TextContent, ToolCall } from "../types.ts";
 
+/** Explain why the current request cannot include a video without changing the stored attachment. */
+export function videoOmission(role: "user" | "toolResult", reason = "model does not support video"): TextContent {
+	return { type: "text", text: `(${role === "user" ? "" : "tool "}video omitted: ${reason})` };
+}
+
 /** Normalize common recording aliases before applying the target API's format rules. */
 function canonicalizeAudioMimeType(mimeType: string): string {
 	const type = mimeType.split(";", 1)[0].trim().toLowerCase();

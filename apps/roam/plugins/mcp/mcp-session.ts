@@ -19,6 +19,7 @@ export type ListedTool = McpTool & { readonly inputSchema: JsonValue; readonly o
 export type Listing = {
 	readonly tools: readonly ListedTool[];
 	readonly instructions: string;
+	readonly hasResources: boolean;
 	readonly check: () => void;
 };
 
@@ -91,7 +92,12 @@ export async function followTools(
 				capability === undefined
 					? []
 					: await awaitWithContext(owned(client.listTools(signal === undefined ? {} : { signal })), context);
-			listed({ tools: tools.map(toolOf), instructions: client.instructions?.trim() ?? "", check });
+			listed({
+				tools: tools.map(toolOf),
+				instructions: client.instructions?.trim() ?? "",
+				hasResources: client.serverCapabilities?.resources !== undefined,
+				check,
+			});
 			while (!changed && end === undefined) {
 				await wake.promise;
 				wake = Promise.withResolvers<void>();

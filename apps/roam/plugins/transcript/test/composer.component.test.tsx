@@ -28,6 +28,7 @@ import { waitFor } from "@testing-library/dom";
 import { useRef } from "react";
 import { asAgent } from "../../../test/component-world.node.ts";
 import { heldProbe } from "../../../test/held-probe.ts";
+import { pasteKeys } from "../../../test/platform.ts";
 import { ProbeProvider } from "../../../test/plugins/transcript-probe/contract.ts";
 import { gone, present } from "../../../test/world-page.tsx";
 import { SessionComposer, type SessionComposerHandle } from "../contract.web.ts";
@@ -77,7 +78,7 @@ async function composer(options: { phone?: true; as?: "editor" | "participant" |
 			if (!message.contains(document.activeElement)) await world.page.user.click(message);
 			const before = field();
 			await navigator.clipboard.writeText(text);
-			await world.page.user.keyboard("{Control>}v{/Control}");
+			await world.page.user.keyboard(pasteKeys());
 			await waitFor(() => assert.ok(field() === before + text, "the field holds the paste"));
 		},
 		send: async () => {

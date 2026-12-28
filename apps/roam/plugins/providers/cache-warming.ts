@@ -18,6 +18,7 @@
 // A request of the conversation, and its compaction (whose summary is a request of the same model), end its run before
 // they are sent (Durable's `beforeRequest`, `beforeCompact`), so a refresh never overlaps them.
 
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, reportError } from "@earendil-works/pi-roam/v1";
 import {
@@ -38,10 +39,12 @@ import {
 	type Harness,
 	hook,
 	isCacheWarmingReplayable,
+	isStoredMedia,
 	LiveDoc,
 	type Message,
 	type Model,
 	type Models,
+	type PersistedMessage,
 	recordUsage,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -201,6 +204,9 @@ export class CacheWarming {
 			signal: _signal,
 			telemetry: _telemetry,
 			onPayload: _onPayload,
+			googleFiles: _googleFiles,
+			prepareFullContext: _prepareFullContext,
+			canonicalContext: _canonicalContext,
 			apiKey: _apiKey,
 			headers: _headers,
 			env: _env,
@@ -488,8 +494,30 @@ function safeUntil(run: Run): number {
 }
 
 /** Whether `current` starts with `sent`, message by message (an edit keeping a message's role and time is a change). */
-function startsWith(current: readonly Message[], sent: readonly Message[]): boolean {
-	return current.length >= sent.length && sent.every((message, at) => isDeepStrictEqual(current[at], message));
+function startsWith(current: readonly PersistedMessage[], sent: readonly Message[]): boolean {
+	return current.length >= sent.length && sent.every((message, at) => matches(current[at]!, message));
+}
+
+/** Compare the bytes already in the replay with their content address. Warming never reads blobs or runs generation again. */
+function matches(current: PersistedMessage, sent: Message): boolean {
+	if (
+		(current.role !== "user" && current.role !== "toolResult") ||
+		typeof current.content === "string" ||
+		(sent.role !== "user" && sent.role !== "toolResult") ||
+		typeof sent.content === "string"
+	) {
+		return isDeepStrictEqual(current, sent);
+	}
+	const stored = current.content;
+	const content = sent.content.map((part, index) => {
+		const original = stored[index];
+		if (original === undefined || !isStoredMedia(original) || part.type === "text" || part.data === undefined)
+			return part;
+		const { data, ...metadata } = part;
+		const sha256 = createHash("sha256").update(data, "base64").digest("hex");
+		return { ...metadata, sha256, blobRef: `sha256-${sha256}`, size: Buffer.byteLength(data, "base64") };
+	});
+	return isDeepStrictEqual(current, { ...sent, content });
 }
 
 /** Whether a refresh bound to `now` repeats a request bound to `then` (both unbound: another kind's, always). */

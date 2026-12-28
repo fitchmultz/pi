@@ -26,7 +26,14 @@ import { audioInputByteLimit, checkAudioInputSize } from "../../utils/audio-inpu
 import { localDocument, zipDocumentMimeType } from "../../utils/document-file.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { mediaFileSource } from "../../utils/media-file.ts";
-import { detectNonImageMediaMimeType, detectSupportedMediaMimeType, MEDIA_HEADER_BYTES } from "../../utils/mime.ts";
+import {
+	detectNonImageMediaMimeType,
+	detectStreamPrefixMimeType,
+	detectSupportedMediaMimeType,
+	fileTrackReader,
+	isTrackContainerHeader,
+	MEDIA_HEADER_BYTES,
+} from "../../utils/mime.ts";
 import { markNormalizedImage } from "../../utils/tool-result-images.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
@@ -658,6 +665,22 @@ function remoteDocumentByteLimit(path: string, mimeType: string, model: Extensio
 	return Math.min(stringLimit, documentByteLimit(model, mimeType), Math.floor(request / 4) * 3);
 }
 
+function pendingContainerByteLimit(pendingMimeType: string, model: ExtensionContext["model"]): number {
+	if (pendingMimeType === "audio/mpeg") {
+		return Math.max(audioInputByteLimit("audio/mpeg", model), audioInputByteLimit("audio/aac", model));
+	}
+	const videoLimit = inlineVideoByteLimit(model);
+	if (pendingMimeType === "video/x-matroska") return videoLimit;
+	const audioMime = pendingMimeType.endsWith("/mp4")
+		? "audio/mp4"
+		: pendingMimeType.endsWith("/ogg")
+			? "audio/ogg"
+			: "audio/webm";
+	// Pending dual-modality streams may resolve to either audio or video once tracks arrive;
+	// allow up to the larger cap during streaming and enforce the exact resolved limit at EOF.
+	return Math.max(audioInputByteLimit(audioMime, model), videoLimit);
+}
+
 /** Custom operations retain their access, MIME, and stream/readFile contracts, including reopening for a tail. */
 async function readCustom(
 	ops: ReadOperations,
@@ -669,24 +692,32 @@ async function readCustom(
 	signal?: AbortSignal,
 ): Promise<ReadResult> {
 	const detected = await ops.detectImageMimeType?.(path);
-	// The image hook may report a document. Sniff its bytes and check Office packages like any other read.
-	const mimeType = detected?.startsWith("application/") ? undefined : detected;
+	// The image hook may report a document or audio/video container hint. Only fast-path images;
+	// verify Office packages and multi-track containers from their actual bytes.
+	const isContainerHint = detected?.startsWith("audio/") || detected?.startsWith("video/");
+	const imageMimeType = detected && !detected.startsWith("application/") && !isContainerHint ? detected : undefined;
+	const mediaHint = isContainerHint ? detected : undefined;
 	checkAbort(signal);
-	if (mimeType) {
-		checkMediaSelection(mimeType, json);
-		if (!mimeType.startsWith("audio/") && !mimeType.startsWith("video/")) {
-			return { kind: "media", mimeType, buffer: await ops.readFile(path) };
-		}
+	if (imageMimeType) {
+		checkMediaSelection(imageMimeType, json);
+		return { kind: "media", mimeType: imageMimeType, buffer: await ops.readFile(path) };
 	}
+	const sniffMedia = async (bytes: Uint8Array): Promise<string | null> => {
+		const sniffed = await detectNonImageMediaMimeType(bytes, path);
+		if (sniffed) return sniffed;
+		// Never let a caller-supplied container hint override track inspection for MP4, WebM/Matroska, or Ogg.
+		return isTrackContainerHeader(bytes) ? null : (mediaHint ?? null);
+	};
 	if (json !== undefined) {
 		const bytes = await ops.readFile(path);
-		checkMediaSelection(detectNonImageMediaMimeType(bytes, path), json);
+		checkMediaSelection(await sniffMedia(bytes), json);
 		const formatted = extractReadJson(bytes.toString("utf8"), json);
 		return { kind: "text", selection: selectJson(formatted, start, limit) };
 	}
 	const select = async (from: number, count?: number): Promise<ReadResult> => {
 		const scanner = new LineScanner(from, count);
 		let mediaType: string | null | undefined;
+		let pendingContainer = false;
 		const parts: Buffer[] = [];
 		let total = 0;
 		let byteLimit = Infinity;
@@ -698,12 +729,24 @@ async function readCustom(
 				throw new Error("Video exceeds the inline size limit. Read a local file or a shorter clip.");
 			}
 		};
-		const scan = (bytes: Buffer, reusable: boolean) => {
+		const scan = async (bytes: Buffer, reusable: boolean, streaming: boolean) => {
 			if (mediaType === undefined) {
-				mediaType = mimeType || detectNonImageMediaMimeType(bytes, path);
-				if (mediaType?.startsWith("video/")) byteLimit = inlineVideoByteLimit(model);
-				else if (mediaType?.startsWith("audio/")) byteLimit = audioInputByteLimit(mediaType, model);
-				else if (mediaType) byteLimit = remoteDocumentByteLimit(path, mediaType, model);
+				if (streaming) {
+					const prefix = await detectStreamPrefixMimeType(bytes, path);
+					pendingContainer = prefix.pendingContainer;
+					mediaType = prefix.mimeType ?? (isTrackContainerHeader(bytes) ? null : (mediaHint ?? null));
+				} else {
+					mediaType = await sniffMedia(bytes);
+				}
+				if (pendingContainer && mediaType) {
+					byteLimit = pendingContainerByteLimit(mediaType, model);
+				} else if (mediaType?.startsWith("video/")) {
+					byteLimit = inlineVideoByteLimit(model);
+				} else if (mediaType?.startsWith("audio/")) {
+					byteLimit = audioInputByteLimit(mediaType, model);
+				} else if (mediaType) {
+					byteLimit = remoteDocumentByteLimit(path, mediaType, model);
+				}
 			}
 			if (!mediaType) return scanner.scan(bytes, reusable);
 			total += bytes.length;
@@ -727,13 +770,13 @@ async function readCustom(
 					offset += length;
 					if (used === buf.length) {
 						const end = mediaType ? used : completeBytes(buf);
-						scan(buf.subarray(0, end), true);
+						await scan(buf.subarray(0, end), true, true);
 						buf.copyWithin(0, end);
 						used -= end;
 					}
 				}
-				if (mediaType === undefined && !mimeType && used >= probeAt && used - chunk.length < probeAt) {
-					const early = detectNonImageMediaMimeType(buf.subarray(0, used), path);
+				if (mediaType === undefined && used >= probeAt && used - chunk.length < probeAt) {
+					const early = await detectNonImageMediaMimeType(buf.subarray(0, used), path);
 					if (early?.startsWith("application/")) {
 						mediaType = early;
 						byteLimit = remoteDocumentByteLimit(path, early, model);
@@ -742,13 +785,26 @@ async function readCustom(
 				// Charge partial buffers before requesting another chunk from a possibly live stream.
 				checkSize(total + used);
 			}
-			scan(buf.subarray(0, used), false);
+			await scan(buf.subarray(0, used), false, false);
 		} else {
-			scan(await ops.readFile(path), false);
+			await scan(await ops.readFile(path), false, false);
 		}
 		checkAbort(signal);
 		if (mediaType) {
 			const buffer = parts.length === 1 ? parts[0] : Buffer.concat(parts, total);
+			if (ops.createReadStream && (pendingContainer || isTrackContainerHeader(buffer))) {
+				const refined = await detectNonImageMediaMimeType(buffer, path);
+				if (!refined) {
+					return { kind: "text", selection: scanBuffer(buffer, from, count).finish() };
+				}
+				if (refined !== mediaType || pendingContainer) {
+					mediaType = refined;
+					byteLimit = mediaType.startsWith("video/")
+						? inlineVideoByteLimit(model)
+						: audioInputByteLimit(mediaType, model);
+					checkSize(total);
+				}
+			}
 			if (mediaType.startsWith("application/")) {
 				const mimeType = mediaType === "application/zip" ? await zipDocumentMimeType(path, buffer) : mediaType;
 				return {
@@ -907,7 +963,11 @@ async function readLocal(
 		};
 		let used = await fill(buffer);
 		const header = buffer.subarray(0, used);
-		mimeType = detectSupportedMediaMimeType(header, path);
+		mimeType = await detectSupportedMediaMimeType(
+			header,
+			path,
+			size !== Infinity ? fileTrackReader(handle, size, header) : undefined,
+		);
 		checkMediaSelection(mimeType, json);
 		if (mimeType?.startsWith("application/")) {
 			if (mimeType === "application/zip") mimeType = await zipDocumentMimeType(path, header, handle, stats.size);

@@ -57,6 +57,14 @@ export type UploadNotices = {
 /** The files the sends waiting on their uploads hold, and how far they went together (bytes). */
 export type Waiting = { readonly files: number; readonly sent: number; readonly size: number };
 
+/** An active in-draft upload (not yet handed to a waiting send) with its byte progress. */
+export type ActiveUpload = {
+	readonly id: string;
+	readonly name: string;
+	readonly sent: number;
+	readonly size: number;
+};
+
 /**
  * How a send's uploads stand: none under way (`ready`), one failed or one this code doesn't run (the code before a
  * reload of the plugin started it: `stranded`; nothing is sent either way), or the send waits for them.
@@ -91,8 +99,20 @@ export type DraftUploads = {
 	/** How chip `id`'s upload goes; `undefined` for one this page doesn't have. */
 	readonly state: (id: string) => UploadState | undefined;
 	readonly notices: () => UploadNotices;
+	/** Active in-draft uploads owned by this page (empty when none is uploading in the draft). */
+	readonly active: () => readonly ActiveUpload[];
 	/** The files the sends waiting on their uploads hold (`undefined`: none waits). */
 	readonly waiting: () => Waiting | undefined;
+	/** Whether chip `id`'s upload is owned by this code and can be cancelled. */
+	readonly canCancel: (id: string) => boolean;
+	/** Whether active uploads for a waiting send are owned by this code and can be cancelled. */
+	readonly canCancelWaiting: () => boolean;
+	/** Aborts chip `id`'s in-draft upload and removes its chip from the draft. */
+	readonly cancel: (id: string) => void;
+	/** Aborts every active in-draft upload and removes their chips from the draft. */
+	readonly cancelActive: () => void;
+	/** Aborts active uploads for sends currently waiting on their files. */
+	readonly cancelWaiting: () => void;
 	/**
 	 * Follows the draft's changes until the returned call (its composer's life): an upload whose chip left it is
 	 * cancelled, a landed one's chip becomes its mention, a chip with no upload goes.
@@ -135,6 +155,51 @@ export type DraftUploads = {
 
 /** The largest file attached from this browser (Max's spec): 25 MB. */
 export const ATTACH_MAX = 25 * 1024 * 1024;
+
+const GENERIC_IMAGE_NAME = /^(?:image|blob)(?:\.[a-z0-9]+)?$/i;
+
+const IMAGE_MIME_EXTENSIONS: Readonly<Record<string, string>> = {
+	"image/png": "png",
+	"image/jpeg": "jpg",
+	"image/webp": "webp",
+	"image/gif": "gif",
+	"image/avif": "avif",
+	"image/bmp": "bmp",
+	"image/svg+xml": "svg",
+};
+
+/**
+ * Gives unnamed or browser-generic pasted screenshots (`""`, `"blob"`, `"image.png"`, etc.) clean timestamped names
+ * such as `screenshot-2026-12-28-053012.png`, leaving named files untouched.
+ */
+export function normalizePastedFiles(files: readonly File[], now: Date = new Date()): File[] {
+	let unnamedCount = 0;
+	const stamp = formatScreenshotStamp(now);
+	return files.map((file) => {
+		const trimmed = file.name.trim();
+		if (!file.type.startsWith("image/") || (trimmed !== "" && !GENERIC_IMAGE_NAME.test(trimmed))) {
+			return file;
+		}
+		unnamedCount += 1;
+		const ext = screenshotExtension(trimmed, file.type);
+		const suffix = unnamedCount === 1 ? "" : `-${unnamedCount}`;
+		const name = `screenshot-${stamp}${suffix}.${ext}`;
+		return new File([file], name, { type: file.type, lastModified: file.lastModified });
+	});
+}
+
+function formatScreenshotStamp(date: Date): string {
+	const pad = (value: number) => String(value).padStart(2, "0");
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function screenshotExtension(name: string, mimeType: string): string {
+	const dot = name.lastIndexOf(".");
+	if (dot > 0 && dot < name.length - 1) {
+		return name.slice(dot + 1).toLowerCase();
+	}
+	return IMAGE_MIME_EXTENSIONS[mimeType.toLowerCase()] ?? "png";
+}
 
 /** The uploads of `person`'s draft `draft`, over its store `store`: one per draft and running code. */
 export function useDraftUploads(person: PersonId, draft: string, store: DraftStore): DraftUploads {
@@ -181,6 +246,8 @@ type UploadsData = {
 const NO_STATES: UploadsData["states"] = {};
 
 const NO_NOTICES: UploadNotices = { failed: [], leftOut: [], stranded: [], unheld: [] };
+
+const NO_ACTIVE: readonly ActiveUpload[] = [];
 
 const NO_SENDING: NonNullable<UploadsData["sending"]> = {};
 
@@ -273,15 +340,33 @@ function draftUploads(handle: SlotHandle<UploadsData | undefined>, store: DraftS
 		}
 		return files === 0 ? undefined : { files, sent, size };
 	};
+	/** Active in-draft uploads owned by this running code in `next` (not waiting on a send). */
+	const activeOf = (next: UploadsData): readonly ActiveUpload[] => {
+		const sending = next.sending ?? NO_SENDING;
+		const items: ActiveUpload[] = [];
+		for (const id of jobs.keys()) {
+			const state = next.states[id];
+			if (state?.kind === "uploading" && sending[id] === undefined) {
+				items.push({ id, name: state.name, sent: state.sent, size: state.size });
+			}
+		}
+		return items.length === 0 ? NO_ACTIVE : items;
+	};
 	// What the data last read says, made once per data object (the readers' snapshots keep their identity).
-	let read: { readonly of: UploadsData; readonly notices: UploadNotices; readonly waiting: Waiting | undefined } = {
+	let read: {
+		readonly of: UploadsData;
+		readonly notices: UploadNotices;
+		readonly active: readonly ActiveUpload[];
+		readonly waiting: Waiting | undefined;
+	} = {
 		of: NO_UPLOADS,
 		notices: NO_NOTICES,
+		active: NO_ACTIVE,
 		waiting: undefined,
 	};
 	const said = () => {
 		const now = data();
-		if (read.of !== now) read = { of: now, notices: noticesOf(now), waiting: waitingOf(now) };
+		if (read.of !== now) read = { of: now, notices: noticesOf(now), active: activeOf(now), waiting: waitingOf(now) };
 		return read;
 	};
 	/** Writes `next` over the data. */
@@ -516,11 +601,68 @@ function draftUploads(handle: SlotHandle<UploadsData | undefined>, store: DraftS
 		stopFollowing?.();
 		stopFollowing = undefined;
 	};
+	const cancelIds = (ids: ReadonlySet<string>): void => {
+		if (ids.size === 0) return;
+		let states = data().states;
+		for (const id of ids) {
+			const job = jobs.get(id);
+			job?.abort?.abort();
+			jobs.delete(id);
+			const { [id]: _gone, ...others } = states;
+			states = others;
+		}
+		write({ states: Object.keys(states).length === 0 ? NO_STATES : states });
+		replaced((chip) => (ids.has(chip.id) ? undefined : chip));
+	};
 	return {
 		subscribe: handle.subscribe,
 		state: (id) => data().states[id],
 		notices: () => said().notices,
+		active: () => said().active,
 		waiting: () => said().waiting,
+		canCancel: (id) => jobs.has(id) && !waitedOn(id),
+		canCancelWaiting: () => {
+			for (const id of Object.keys(data().sending ?? NO_SENDING)) {
+				if (jobs.get(id)?.abort !== undefined) return true;
+			}
+			return false;
+		},
+		cancel: (id) => {
+			if (!jobs.has(id) || waitedOn(id)) return;
+			cancelIds(new Set([id]));
+		},
+		cancelActive: () => {
+			const ids = new Set<string>();
+			const current = data();
+			for (const id of jobs.keys()) {
+				if (!waitedOn(id) && current.states[id]?.kind === "uploading") ids.add(id);
+			}
+			cancelIds(ids);
+		},
+		cancelWaiting: () => {
+			const current = data();
+			const sending = current.sending ?? NO_SENDING;
+			let states = current.states;
+			let nextSending = sending;
+			let changed = false;
+			for (const id of Object.keys(sending)) {
+				const job = jobs.get(id);
+				if (job?.abort === undefined) continue;
+				changed = true;
+				job.abort.abort();
+				jobs.delete(id);
+				const { [id]: _goneState, ...otherStates } = states;
+				states = otherStates;
+				const { [id]: _goneSending, ...otherSending } = nextSending;
+				nextSending = otherSending;
+			}
+			if (changed) {
+				write({
+					states: Object.keys(states).length === 0 ? NO_STATES : states,
+					sending: Object.keys(nextSending).length === 0 ? NO_SENDING : nextSending,
+				});
+			}
+		},
 		follow: () => {
 			followers += 1;
 			if (followers === 1) stopFollowing = store.subscribe(follow);

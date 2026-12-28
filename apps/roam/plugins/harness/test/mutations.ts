@@ -743,9 +743,25 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§2: the always-installed extensions are followed",
 		file: `${H}/runtime.ts`,
-		find: "self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));",
+		find: "self.on(plugins, applyPlugins);",
 		replace: "",
 		tests: RUNTIME,
+	},
+	{
+		rule: "readiness installs what the parts published before the first request",
+		file: `${H}/runtime.ts`,
+		find: "applyPlugins();",
+		replace: "",
+		tests: RUNTIME,
+		fails: "the first request includes the published tool",
+	},
+	{
+		rule: "a queued plugin notification applies the current contribution",
+		file: `${H}/runtime.ts`,
+		find: "self.on(plugins, applyPlugins);",
+		replace: "self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));",
+		tests: RUNTIME,
+		fails: "the withdrawn gate never blocks a call",
 	},
 	{
 		rule: "§8: every phase context carries the worker's host (chord())",
@@ -1195,7 +1211,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1496: a mention's images are fitted to the model before they are stored",
 		file: `${H}/runtime.ts`,
-		find: "const placed = await fittedImages(expanded.mentions, target, parts, runtime.value.images, context);",
+		find: "const placed = await prepareAttachments(\n\t\t\t\texpanded.mentions,\n\t\t\t\ttarget,\n\t\t\t\tparts,\n\t\t\t\tdurable.media,\n\t\t\t\truntime.value.images,\n\t\t\t\tcontext,\n\t\t\t);",
 		replace: "const placed = expanded.mentions;",
 		tests: RUNTIME,
 		fails: "the damaged image left out",
@@ -1203,7 +1219,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: the model reads the sender block before the text",
 		file: `${H}/contract.ts`,
-		find: '\t\t\t{ type: "text", text: senderText(author) },\n',
+		find: '\t\t{ type: "text", text: senderText(author) },\n',
 		replace: "",
 		tests: [...CONTRACT, ...SENDERS],
 		fails: "the draft: the sender block, the text, a pi.harness.input entry",

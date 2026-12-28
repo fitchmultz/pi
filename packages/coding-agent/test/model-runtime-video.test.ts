@@ -108,8 +108,8 @@ function parseRawRequest(raw: unknown): { input: unknown[]; previous_interaction
 	return previous === undefined ? { input: raw.input } : { previous_interaction_id: previous, input: raw.input };
 }
 
-function fileVideo(path: string, options: VideoOptions = { processing: "static" }): VideoContent {
-	writeFileSync(path, bytes);
+function fileVideo(path: string, options: VideoOptions = { processing: "static" }, data = bytes): VideoContent {
+	writeFileSync(path, data);
 	const { size, mtimeMs } = statSync(path);
 	return { type: "video", mimeType: "video/mp4", source: { kind: "file", path, size, mtimeMs }, options };
 }
@@ -667,12 +667,14 @@ describe("ModelRuntime file request projection", () => {
 		const path = join(dir, "removed.mp4");
 		const invalid = fileVideo(path, { fps: 99 });
 		rmSync(path);
-		const old = fileVideo(join(dir, "old.mp4"));
-		const current = fileVideo(join(dir, "current.mp4"));
+		const old = fileVideo(join(dir, "old.mp4"), undefined, Buffer.alloc(1024, 1));
+		const newest = Buffer.alloc(1024, 2);
+		const current = fileVideo(join(dir, "current.mp4"), undefined, newest);
 		const model = {
 			...neon,
 			baseUrl: "https://proxy.example.com",
-			inputLimits: { maxRequestBytes: bytes.toString("base64").length },
+			// The budget includes the tool envelope and both omission notes, not just the base64 payload.
+			inputLimits: { maxRequestBytes: 2048 },
 		};
 		const context = normalizeContext({
 			messages: [
@@ -698,7 +700,7 @@ describe("ModelRuntime file request projection", () => {
 		}
 		expect(firstBlock.text).toMatch(/tool video omitted: .*fps/);
 		expect(secondBlock.text).toMatch(/tool video omitted: .*size limit/);
-		expect(thirdBlock).toMatchObject({ type: "video", data: bytes.toString("base64") });
+		expect(thirdBlock).toMatchObject({ type: "video", data: newest.toString("base64") });
 	});
 
 	it("honors the resolved Sign in with ChatGPT route even with a raw API-key catalog model", async () => {

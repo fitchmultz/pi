@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { applyBoundary, prepareBoundary } from "../src/harness/inbox.ts";
+import { isStoredMedia } from "../src/media/content.ts";
 import { SessionImpl } from "../src/session/session.ts";
 import { allEntries, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
 import { ControlledStorage, context, flush } from "./session-support.ts";
@@ -93,6 +94,67 @@ async function offer(steering: Steering) {
 }
 
 describe("live steering", () => {
+	it.each([
+		{ type: "audio", mimeType: "audio/flac", header: "fLaC" },
+		{ type: "video", mimeType: "video/mp4", header: "\0\0\0\x14ftypisom\0\0\0\0isom" },
+	] as const)("leaves $type queued without reading any blob in the live batch", async ({ type, mimeType, header }) => {
+		const { harness, root, steering, storage, inbox } = await openStream("all");
+		try {
+			const document = {
+				type: "document",
+				filename: "note.pdf",
+				mimeType: "application/pdf",
+				data: btoa("%PDF-1.7"),
+			} as const;
+			const media = { type, mimeType, data: btoa(header + "x".repeat(40_000)) };
+			await root.submit({ type: "input", whenBusy: "steer", content: [document, media] }, context);
+			const read = vi.spyOn(storage.media, "read");
+			const send = vi.fn<Send>(() => false);
+			await steering.offer(send);
+			expect(read).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+			expect((await inbox()).map((item) => item.mode)).toEqual(["steer"]);
+			expect(steering.signal.aborted).toBe(false);
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("offers attachment bytes without claiming a speculative entry or persisting the wire copy", async () => {
+		const storage = new EntryCapacityStorage();
+		const { harness, root, events, steering, inbox } = await openStream("all", storage);
+		const document = {
+			type: "document",
+			mimeType: "application/pdf",
+			filename: "note.pdf",
+			data: btoa("%PDF-1.7\n%%EOF"),
+		} as const;
+		const submission = await root.submit({ type: "input", whenBusy: "steer", content: [document] }, context);
+		const [item] = await inbox();
+		if (item.mode !== "steer" || typeof item.content === "string") {
+			throw new Error("Expected queued media");
+		}
+		const [stored] = item.content;
+		if (stored.type !== "document" || !isStoredMedia(stored)) {
+			throw new Error("Expected stored document");
+		}
+		const { input } = await offer(steering);
+		expect(input[0]?.content).toEqual([document]);
+		expect(await storage.media.refCount(stored.blobRef)).toBe(1);
+		expect(await inbox()).toMatchObject([{ content: [stored] }]);
+		events.push({
+			type: "steered",
+			message: fauxAssistantMessage("before"),
+			input: structuredClone(input),
+			partial: fauxAssistantMessage([]),
+		});
+		events.end(fauxAssistantMessage("answer"));
+		expect(await submission.wait(context)).toMatchObject({ status: "done" });
+		expect((await allEntries(root))[2]?.model?.[0]?.content).toEqual([stored]);
+		expect(await storage.media.refCount(stored.blobRef)).toBe(1);
+		await harness.close(context);
+	});
+
 	it("wakes the socket, reserves one input per response, and re-arms before each successor", async () => {
 		const { harness, events, steering, original, steer, live } = await openStream();
 		const initial = steering.signal;

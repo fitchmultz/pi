@@ -11,6 +11,7 @@ import { MentionChipView } from "./mention-chip.tsx";
 import { messages } from "./messages.ts";
 import { checked, usePathShown } from "./path-mentions.ts";
 import { Images } from "./rows/images.tsx";
+import { Attachments } from "./rows/media.tsx";
 import rowStyles from "./rows/rows.module.css";
 import * as Timeline from "./stand-ins/timeline.tsx";
 import { CodeSection } from "./step-code.tsx";
@@ -50,6 +51,7 @@ export function CallParts(props: {
 			) : (
 				<>
 					<CallImages images={tool.images} file={file} />
+					<Attachments items={tool.attachments} file={file} />
 					{/* A result that is an image is the image: its text only says so. */}
 					{output === null || (tool.images.length > 0 && !failed) ? null : (
 						<CodeSection label={failed ? t("error") : t("output")} code={output} error={failed} />

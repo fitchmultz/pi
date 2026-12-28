@@ -5,7 +5,7 @@
 		"rootDir": ".",
 		"module": "NodeNext",
 		"moduleResolution": "NodeNext",
-		"lib": ["ES2024", "DOM", "DOM.Iterable"],
+		"lib": ["ES2024", "ES2026.TypedArrays", "DOM", "DOM.Iterable"],
 		"jsx": "react-jsx",
 		"customConditions": ["source"],
 		"sourceMap": false,

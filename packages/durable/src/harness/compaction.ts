@@ -21,6 +21,7 @@ import { getProviderSummaryScope } from "@earendil-works/pi-ai/utils/model-opera
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { equal } from "@earendil-works/pi-schema";
 import { CompactionEntry, type ProviderSummaryBlock, validSummaryPayload } from "../entries.ts";
+import { isStoredMedia, type PersistedMessage } from "../media/content.ts";
 import { defineTask } from "../tasks.ts";
 import type {
 	ConversationId,
@@ -46,6 +47,7 @@ import {
 	removeCompactionStatus,
 } from "./live.ts";
 import { providerIdentity } from "./provider.ts";
+import { prepareGenerationRequest } from "./request-media-budget.ts";
 import { admitSubmission } from "./submissions.ts";
 import type {
 	CompactionHooks,
@@ -231,17 +233,18 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 			if (native) {
 				const prefix = summarizedMessages(view, cut);
 				const source = native.mode === "window" ? view.messages : prefix;
-				const response = await runtime.models.completeSimple(
-					model,
-					{ messages: [...source] },
-					{
-						...options,
-						cacheRetention: forwarded.cacheRetention,
-						...(native.mode === "window" ? { connectionKey } : {}),
-						providerSummary:
-							task.input.instructions === undefined ? {} : { instructions: task.input.instructions },
-					},
-				);
+				const prepared = await prepareGenerationRequest(model, source, {
+					blobs: runtime.media,
+					disableContinuation: options.disableContinuation,
+					images: runtime.images,
+					signal: runtime.signal,
+				});
+				const response = await runtime.models.completeSimple(model, prepared.context, {
+					...options,
+					cacheRetention: forwarded.cacheRetention,
+					...(native.mode === "window" ? { connectionKey } : {}),
+					providerSummary: task.input.instructions === undefined ? {} : { instructions: task.input.instructions },
+				});
 				runtime.signal.throwIfAborted();
 				if (response.providerSummary && response.stopReason === "stop") {
 					block = summaryBlock(
@@ -391,7 +394,8 @@ export function selectCut(view: ContextView, keepRecentTokens: number, model?: M
 	let signatures = 0;
 	let cut: number | undefined;
 	for (let index = contributions.length - 1; index >= start; index--) {
-		for (const message of contributions[index]!) {
+		for (const stored of contributions[index]!) {
+			const message = forEstimate(stored);
 			kept += estimateContentTokens(message, model);
 			signatures += replayTokens(message, model, model?.underlyingProvider ?? model?.provider);
 		}
@@ -434,7 +438,7 @@ function isCandidate(contributions: ContextView["contributions"], index: number)
 }
 
 /** Model messages of the entries before `cut`: the head marker first, ordered like model context (spec §2.1). */
-export function summarizedMessages(view: ContextView, cut: number): Message[] {
+export function summarizedMessages(view: ContextView, cut: number): PersistedMessage[] {
 	return orderToolResults(view.contributions.slice(0, cut).flat());
 }
 
@@ -443,7 +447,7 @@ export function summarizedMessages(view: ContextView, cut: number): Message[] {
  * head marker, whose request included the marker, plus estimates of the messages after it; without one, estimates of
  * every message.
  */
-export function estimateContext(view: ContextView, extra: readonly Message[], model?: Model<Api>): number {
+export function estimateContext(view: ContextView, extra: readonly PersistedMessage[], model?: Model<Api>): number {
 	let measured: AssistantMessage | undefined;
 	const after = view.head?.id ?? Number.NEGATIVE_INFINITY;
 	for (let index = view.entries.length - 1; index >= 0 && measured === undefined; index--) {
@@ -464,7 +468,19 @@ export function estimateContext(view: ContextView, extra: readonly Message[], mo
 		? usageTokens(measured.usage) +
 			replayTokens(measured, model, model?.underlyingProvider ?? model?.provider) * REPLAY_MULTIPLIER
 		: 0;
-	return tokens + calculateContextTokens(view.messages.slice(from), options) + calculateContextTokens(extra, options);
+	return (
+		tokens +
+		calculateContextTokens(view.messages.slice(from).map(forEstimate), options) +
+		calculateContextTokens(extra.map(forEstimate), options)
+	);
+}
+
+// Estimation reads metadata, never payloads. Keep the same estimates before and after externalization.
+function forEstimate(message: PersistedMessage): Message {
+	if (message.role === "assistant" || message.role === "system") return message;
+	if (typeof message.content === "string") return { ...message, role: "user", content: message.content };
+	const content = message.content.map((part) => (isStoredMedia(part) ? { ...part, data: "" } : part));
+	return { ...message, content };
 }
 
 /** The summary of a clean `stop` with text and no tool call; anything else is not a summary. */
@@ -488,7 +504,7 @@ function summaryFailure(message: AssistantMessage): string {
 }
 
 /** The summarizer's user message: the serialized conversation, the prompt, and any instructions. */
-function summaryPrompt(messages: readonly Message[], instructions: string | undefined): string {
+function summaryPrompt(messages: readonly PersistedMessage[], instructions: string | undefined): string {
 	const focus = instructions === undefined ? "" : `\n\nAdditional focus: ${instructions}`;
 	return `<conversation>\n${serializeConversation(messages)}\n</conversation>\n\n${SUMMARIZATION_PROMPT}${focus}`;
 }
@@ -499,7 +515,7 @@ function summaryPrompt(messages: readonly Message[], instructions: string | unde
  * the live context (a block that does not match its request is dropped), so including it can make the request larger
  * than the context it summarizes. Visible text, tool calls, and tool results record what happened.
  */
-export function serializeConversation(messages: readonly Message[]): string {
+export function serializeConversation(messages: readonly PersistedMessage[]): string {
 	const parts: string[] = [];
 	for (const message of messages) {
 		if (message.role === "user") {
@@ -542,7 +558,7 @@ function summaryBlock(
 	summary: ProviderSummary,
 	request: ProviderSummaryRequest,
 	model: Model<Api>,
-	prefix: readonly Message[],
+	prefix: readonly PersistedMessage[],
 	boundaryEntry: EntryId,
 	timestamp: number,
 	outputTokens: number,

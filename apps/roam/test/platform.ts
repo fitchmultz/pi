@@ -3,6 +3,11 @@
 
 import { afterEach, beforeEach } from "node:test";
 
+/** The browser's native paste shortcut for `page.user.keyboard`. */
+export function pasteKeys(): string {
+	return navigator.platform.startsWith("Mac") ? "{Meta>}v{/Meta}" : "{Control>}v{/Control}";
+}
+
 /** Each test of the suite this is called in runs on `platform` ("Win32", "MacIntel"); the environment's own after it. */
 export function onPlatform(platform: string): void {
 	// Opening a page installs a new window. Put the property back on the navigator this hook actually changed.

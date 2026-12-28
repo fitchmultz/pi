@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, StopReason, ToolResultMessage } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
+import type { PersistedMessage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage } from "../../src/index.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -55,7 +56,7 @@ function toolResultMessage(id: string): ToolResultMessage {
 	};
 }
 
-function show(message: Message): string {
+function show(message: PersistedMessage): string {
 	switch (message.role) {
 		case "user":
 			return `user: ${message.content as string}`;

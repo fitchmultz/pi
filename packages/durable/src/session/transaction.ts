@@ -24,6 +24,8 @@ import {
 import { ReadAfterWrite, StorageCapacityError } from "../errors.ts";
 import type { SettledSubmissionRecord } from "../harness/types.ts";
 import { checkIdentity } from "../ids.ts";
+import { entryMediaRefs, externalizeEntry } from "../media/content.ts";
+import type { MediaBlobRef } from "../media/contract.ts";
 import { deliverSignal, isSettled, type SignalResult, type SignalToken, SubmissionSettled } from "../signals.ts";
 import type {
 	ConversationDocFamilyToken,
@@ -70,9 +72,11 @@ import type {
 } from "../types.ts";
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { prepareForkDocumentCopies } from "./forks.ts";
-import { documentKey, incarnationKey, scopeKey, tableKeys } from "./keys.ts";
+import { documentKey, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
 
 type AnyTaskRecord = TaskRecord<JsonValue, JsonValue, JsonValue>;
+
+const HOLDS_MEDIA = "pi.task.holdsMedia";
 
 /** A staged submission change: a settlement, or the placement of a queued submission at its entry. */
 type SubmissionChange = SubmissionSettlement | { readonly status: "placed"; readonly entry: EntryId };
@@ -133,6 +137,7 @@ export type AdoptedDocuments = {
 
 /** Session services used by a transaction while it holds the mutation line. */
 export interface TransactionHost {
+	readonly maxEntryBytes: number | undefined;
 	/** Reads wait while their key has an unpublished writer (`GatedStorage`). */
 	readonly storage: Storage;
 	/** Wait while `key` has an unpublished writer; `undefined` when it has none. */
@@ -169,6 +174,7 @@ export interface TransactionHost {
 
 /** Committed and candidate state for one task touched by this transaction. */
 type TransactionTask = {
+	claimsMedia?: true;
 	committedRead?: Promise<AnyTaskRecord | undefined>;
 	write?: { readonly kind: "create" | "replace"; readonly record: AnyTaskRecord };
 	publicationConversationId?: ConversationId;
@@ -256,6 +262,25 @@ type DocumentPlanFields = {
  * one settlement method, then either discards prepared changes or adopts them once after Storage succeeds.
  */
 export class Transaction implements Tx {
+	get maxEntryBytes() {
+		return this.#host.maxEntryBytes;
+	}
+	get media() {
+		return this.#host.storage.media;
+	}
+	claimMedia(refs: readonly MediaBlobRef[], owner: string | TaskId): void {
+		this.#assertOpen();
+		if (!refs.length) return;
+		if (typeof owner === "number") {
+			this.#taskEntry(owner).claimsMedia = true;
+			owner = taskKey(owner);
+		}
+		this.#writes.push({ type: "media.claim", refs: [...new Set(refs)], owner });
+	}
+	releaseMedia(owner: string): void {
+		this.#assertOpen();
+		this.#writes.push({ type: "media.release", owner });
+	}
 	readonly #host: TransactionHost;
 	#context: Context;
 	readonly #scope: TransactionScope;
@@ -496,7 +521,7 @@ export class Transaction implements Tx {
 			this.#assertOpen();
 			const id = await this.#host.storage.mintId<EntryId>();
 			this.#assertOpen();
-			const { head, ...rest } = value;
+			const { head, ...rest } = options === "check" ? value : await externalizeEntry(value, this.media);
 			// Undefined `head` and `byTaskId` are omitted by the copy.
 			const record = copyJson(
 				{
@@ -517,7 +542,10 @@ export class Transaction implements Tx {
 				throw new StorageCapacityError();
 			}
 			this.#assertOpen();
-			if (options !== "check") this.#writes.push(write);
+			if (options !== "check") {
+				this.#writes.push(write);
+				this.claimMedia(entryMediaRefs(record), `entry:${id}`);
+			}
 			return record;
 		});
 	}
@@ -1067,12 +1095,22 @@ export class Transaction implements Tx {
 		this.#rejectForkSourceWrites(plans);
 		await this.#validateOwners();
 		for (const [id, task] of this.#tasksById) {
-			if (task.write?.kind !== "replace") continue;
-			const committed = await this.#committedTask(id);
-			if (committed === undefined) throw new Error(`Task ${id} does not exist`);
-			if (committed.state.status === "terminal") throw new Error(`Task ${id} is already terminal`);
-			if (committed.conversationId !== task.write.record.conversationId) {
+			if (!task.claimsMedia && task.write?.kind !== "replace") continue;
+			const created = task.write?.kind === "create";
+			const committed = created ? undefined : await this.#committedTask(id);
+			const current = task.write?.record ?? committed;
+			if (!current || (!created && !committed)) throw new Error(`Task ${id} does not exist`);
+			if (committed?.state.status === "terminal") throw new Error(`Task ${id} is already terminal`);
+			if (committed && committed.conversationId !== current.conversationId) {
 				throw new Error(`Task ${id} cannot change conversations`);
+			}
+			// A task's first claim persists with it across restarts. Its outcome transfers or releases the
+			// blobs atomically, including when the scheduler itself ends the task after a fault.
+			const held = committed?.memos?.[HOLDS_MEDIA] === true;
+			if (current.state.status === "terminal" || current.state.status === "completing") {
+				if (held || task.claimsMedia) this.#writes.push({ type: "media.release", owner: taskKey(id) });
+			} else if (task.claimsMedia && !held) {
+				this.#stageTask({ ...current, memos: { ...current.memos, [HOLDS_MEDIA]: true } } as AnyTaskRecord);
 			}
 		}
 
@@ -1139,6 +1177,7 @@ export class Transaction implements Tx {
 			if (current === undefined) throw new Error(`Submission ${id} does not exist`);
 			const next = applySubmissionChange(current, change);
 			if (next === current) continue;
+			if (current.status === "queued") this.#writes.push({ type: "media.release", owner: `inbox:${id}` });
 			this.#submissions.set(id, next);
 			if (isSettled(next)) settling.push(next);
 		}

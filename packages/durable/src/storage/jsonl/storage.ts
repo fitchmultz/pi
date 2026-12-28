@@ -3,6 +3,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { FileError, FileSystem } from "../../env/index.ts";
 import { StorageRequestError } from "../../errors.ts";
 import { idFromNumber, seqFromNumber } from "../../ids.ts";
+import { isMediaBlobRef, type MediaBlobRef, type MediaBlobStore } from "../../media/contract.ts";
 import type {
 	CommitResult,
 	ConversationId,
@@ -27,9 +28,12 @@ import type {
 	TaskRecord,
 } from "../../types.ts";
 import { MemoryStorage } from "../memory.ts";
+import { type ConfirmedMediaClaimOp, JsonlMediaBlobStore, MissingClaimBlobError } from "./media.ts";
 
 const FORMAT_VERSION = 1;
 const MAIN_FILE = "main.jsonl";
+const BLOBS_DIR = "blobs";
+const CLAIMS_FILE = "claims.jsonl";
 const RECLAIM_SUFFIX = ".reclaim";
 /** Read-only opens retried after racing a writer's commits; each retry means another commit landed meanwhile. */
 const READ_ONLY_OPEN_ATTEMPTS = 5;
@@ -38,7 +42,18 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
 
 type MainOperation =
-	| Extract<StorageWrite, { readonly type: "conversation" | "entry" | "submission" | "document.retire" }>
+	| Extract<
+			StorageWrite,
+			{
+				readonly type:
+					| "conversation"
+					| "entry"
+					| "submission"
+					| "document.retire"
+					| "media.claim"
+					| "media.release";
+			}
+	  >
 	| { readonly type: "task"; readonly value: StoredTask }
 	| { readonly type: "task.sidecar"; readonly id: TaskId; readonly ordinal: number }
 	| { readonly type: "document.create"; readonly record: DocumentCreate; readonly ordinal: number }
@@ -78,6 +93,9 @@ type ParsedFile<T> = {
 type EncodedCommit = {
 	readonly marker: string;
 	readonly sidecars: ReadonlyMap<string, string>;
+	readonly claimsLines: string;
+	readonly claimOps: readonly ConfirmedMediaClaimOp[];
+	readonly claimLineCount: number;
 };
 
 export type JsonlStorageOptions = {
@@ -187,6 +205,20 @@ const validateMainOperation = (value: unknown, description: string): MainOperati
 				throw new JsonlCorruptionError(`Invalid document change in ${description}`);
 			}
 			return value as MainOperation;
+		case "media.claim":
+			if (
+				typeof value.owner !== "string" ||
+				!Array.isArray(value.refs) ||
+				!value.refs.every((item): item is MediaBlobRef => typeof item === "string" && isMediaBlobRef(item))
+			) {
+				throw new JsonlCorruptionError(`Invalid media claim write in ${description}`);
+			}
+			return value as MainOperation;
+		case "media.release":
+			if (typeof value.owner !== "string") {
+				throw new JsonlCorruptionError(`Invalid media release write in ${description}`);
+			}
+			return value as MainOperation;
 		default:
 			throw new JsonlCorruptionError(`Unknown write type in ${description}`);
 	}
@@ -260,6 +292,8 @@ const parseSidecarRecord = (text: string, file: string, line: number): SidecarRe
 
 /** Portable JSONL implementation of the storage contract. */
 export class JsonlStorage implements Storage {
+	readonly media: MediaBlobStore;
+	private readonly mediaStore: JsonlMediaBlobStore;
 	private readonly fs: FileSystem;
 	private readonly directory: string;
 	private readonly mainPath: string;
@@ -281,12 +315,41 @@ export class JsonlStorage implements Storage {
 	/** Settles once the batch being appended is; its batches are in memory already (`commit()`). */
 	private writing: Promise<void> | undefined;
 
-	private constructor(fs: FileSystem, directory: string, mainPath: string, options: JsonlStorageOptions) {
+	private constructor(
+		fs: FileSystem,
+		directory: string,
+		mainPath: string,
+		blobsDir: string,
+		claimsPath: string,
+		options: JsonlStorageOptions,
+	) {
 		this.fs = fs;
 		this.directory = directory;
 		this.mainPath = mainPath;
 		this.fsync = options.fsync ?? false;
 		this.readOnly = options.readOnly ?? false;
+		this.mediaStore = new JsonlMediaBlobStore({
+			fs,
+			directory,
+			blobsDir,
+			claimsPath,
+			formatVersion: FORMAT_VERSION,
+			fsync: this.fsync,
+			readOnly: this.readOnly,
+			assertUsable: () => this.assertUsable(),
+			waitWriting: async () => {
+				while (this.writing !== undefined) await this.writing;
+			},
+			flushMain: async (context) => {
+				const flushed = await this.fs.flushFile(this.mainPath, context);
+				if (!flushed.ok && flushed.error.code !== "not_found") {
+					throw errorFromFile(`flush of ${MAIN_FILE}`, flushed.error);
+				}
+			},
+			createReadOnlyError: () => new JsonlStorageReadOnlyError(),
+			createCorruptionError: (message, cause) => new JsonlCorruptionError(message, cause),
+		});
+		this.media = this.mediaStore;
 	}
 
 	/**
@@ -314,8 +377,19 @@ export class JsonlStorage implements Storage {
 		}
 		const mainPathResult = await fs.joinPath([absolute.value, MAIN_FILE], context);
 		if (!mainPathResult.ok) throw errorFromFile("path join", mainPathResult.error);
+		const blobsDirResult = await fs.joinPath([absolute.value, BLOBS_DIR], context);
+		if (!blobsDirResult.ok) throw errorFromFile("path join", blobsDirResult.error);
+		const claimsPathResult = await fs.joinPath([blobsDirResult.value, CLAIMS_FILE], context);
+		if (!claimsPathResult.ok) throw errorFromFile("path join", claimsPathResult.error);
 		for (let attempt = 1; ; attempt++) {
-			const storage = new JsonlStorage(fs, absolute.value, mainPathResult.value, options);
+			const storage = new JsonlStorage(
+				fs,
+				absolute.value,
+				mainPathResult.value,
+				blobsDirResult.value,
+				claimsPathResult.value,
+				options,
+			);
 			try {
 				await storage.recover(context);
 				return storage;
@@ -352,6 +426,9 @@ export class JsonlStorage implements Storage {
 		const writing = Promise.withResolvers<void>();
 		this.writing = writing.promise;
 		try {
+			const include = batches.some((batch) => batch.some((write) => write.type === "media.release"))
+				? await this.mediaStore.commitFilter()
+				: undefined;
 			for (const writes of batches) {
 				let prepared: ReturnType<MemoryStorage["prepareCommit"]>;
 				try {
@@ -360,7 +437,19 @@ export class JsonlStorage implements Storage {
 					refused = { error };
 					break;
 				}
-				const commit = this.encodeCommit(prepared.seq, prepared.writes);
+				// Main markers and the claims sidecar must describe exactly the same operations for recovery.
+				const commit = this.encodeCommit(prepared.seq, include ? prepared.writes.filter(include) : prepared.writes);
+				if (commit.claimOps.length > 0) {
+					try {
+						await this.mediaStore.stagePendingCommittedClaims(commit.claimOps, context);
+					} catch (error) {
+						if (error instanceof MissingClaimBlobError) {
+							refused = { error };
+							break;
+						}
+						throw error;
+					}
+				}
 				// A sidecar an earlier batch replaces keeps what the later ones append, unless they replace it again.
 				for (const [file, content] of commit.sidecars) {
 					const replacement = reclamations.get(file);
@@ -372,8 +461,22 @@ export class JsonlStorage implements Storage {
 				this.adoptSidecarState(prepared.writes);
 				encoded.push(commit);
 			}
-			if (encoded.length > 0) await this.append(encoded, context);
+			if (encoded.length > 0) {
+				await this.append(encoded, context);
+				const committedClaimOps: ConfirmedMediaClaimOp[] = [];
+				let committedClaimLines = 0;
+				for (const commit of encoded) {
+					if (commit.claimLineCount > 0) {
+						committedClaimOps.push(...commit.claimOps);
+						committedClaimLines += commit.claimLineCount;
+					}
+				}
+				if (committedClaimLines > 0) {
+					await this.mediaStore.applyCommittedClaims(committedClaimOps, committedClaimLines);
+				}
+			}
 		} catch (error) {
+			this.mediaStore.discardPendingCommittedClaims();
 			// Memory runs ahead of the file: once a batch applied, any failure poisons the storage before the reads
 			// waiting on the append go on, so none of them returns what is not stored.
 			if (seqs.length === 0) throw error;
@@ -382,19 +485,21 @@ export class JsonlStorage implements Storage {
 			this.writing = undefined;
 			writing.resolve();
 		}
-		// The markers are appended: the batches are durable. Reclaiming sidecars comes after the receipts.
+		// The markers are appended: the batches are durable. Reclaiming sidecars and compacting claims come after the receipts.
 		for (const [index, seq] of seqs.entries()) receive(index, seq);
-		await this.reclaimSidecars(reclamations, context);
+		await this.maintainAfterCommit(reclamations, context);
 		return refused === undefined
 			? { kind: "stored", stored: seqs.length }
 			: { kind: "refused", stored: seqs.length, refused: refused.error };
 	}
 
-	/** Append the sidecar records of `commits`, flushed with `fsync`, then their markers in one write of `main.jsonl`. */
+	/** Append the sidecar records and media claims of `commits`, flushed with `fsync`, then their markers in one write of `main.jsonl`. */
 	private async append(commits: readonly EncodedCommit[], context: Context): Promise<void> {
 		const contents = new Map<string, string>();
+		let claimsLines = "";
 		for (const commit of commits) {
 			for (const [file, content] of commit.sidecars) contents.set(file, (contents.get(file) ?? "") + content);
+			claimsLines += commit.claimsLines;
 		}
 		const sidecars = await Promise.all(
 			[...contents].map(async ([file, content]) => ({
@@ -406,6 +511,9 @@ export class JsonlStorage implements Storage {
 		for (const sidecar of sidecars) {
 			const result = await this.fs.appendFile(sidecar.path, sidecar.content, context);
 			if (!result.ok) throw this.poison(errorFromFile(`append to ${sidecar.file}`, result.error));
+		}
+		if (claimsLines.length > 0) {
+			await this.mediaStore.appendCommittedClaims(claimsLines, context);
 		}
 		if (this.fsync) {
 			for (const sidecar of sidecars) {
@@ -521,6 +629,8 @@ export class JsonlStorage implements Storage {
 				case "entry":
 				case "submission":
 				case "document.retire":
+				case "media.claim":
+				case "media.release":
 					mainWrites.push(write);
 					break;
 				case "task":
@@ -558,13 +668,20 @@ export class JsonlStorage implements Storage {
 		for (const [file, fileRecords] of records) {
 			sidecars.set(file, fileRecords.map((record) => jsonLine(record)).join(""));
 		}
+		const claims = this.mediaStore.encodeCommittedClaims(seq, writes);
 		const marker: MainMarker = {
 			format: FORMAT_VERSION,
 			type: "commit",
 			seq,
 			writes: mainWrites,
 		};
-		return { marker: jsonLine(marker), sidecars };
+		return {
+			marker: jsonLine(marker),
+			sidecars,
+			claimsLines: claims.lines,
+			claimOps: claims.ops,
+			claimLineCount: claims.lineCount,
+		};
 	}
 
 	private planReclamations(writes: readonly StorageWrite[], encoded: EncodedCommit): ReadonlyMap<string, string> {
@@ -621,6 +738,18 @@ export class JsonlStorage implements Storage {
 				else this.liveTaskSidecars.add(write.value.id);
 			}
 		}
+	}
+
+	/** The marker already published this state, so reclamation and claims compaction are retryable best-effort maintenance. */
+	private async maintainAfterCommit(replacements: ReadonlyMap<string, string>, context: Context): Promise<void> {
+		const compactClaims = this.mediaStore.shouldCompactClaims();
+		if (replacements.size === 0 && !compactClaims) return;
+		if (this.fsync) {
+			const flushed = await this.fs.flushFile(this.mainPath, context);
+			if (!flushed.ok) return;
+		}
+		for (const [file, content] of replacements) await this.replaceSidecar(file, content, context);
+		if (compactClaims) await this.mediaStore.compactClaims(context);
 	}
 
 	/** The marker already published this state, so reclamation is retryable best-effort maintenance. */
@@ -768,8 +897,11 @@ export class JsonlStorage implements Storage {
 		};
 		const terminalTasks = new Set([...finalTaskIsLive].filter(([, live]) => !live).map(([id]) => id));
 		const confirmed = new Set<string>();
+		const confirmedSeqs = new Set<Seq>();
+		const confirmedClaimOps: ConfirmedMediaClaimOp[] = [];
 		for (const line of main.lines) {
 			const marker = line.value;
+			confirmedSeqs.add(marker.seq);
 			const writes: StorageWrite[] = [];
 			for (const operation of marker.writes) {
 				switch (operation.type) {
@@ -779,6 +911,11 @@ export class JsonlStorage implements Storage {
 					case "task":
 					case "document.retire":
 						writes.push(operation);
+						break;
+					case "media.claim":
+					case "media.release":
+						writes.push(operation);
+						confirmedClaimOps.push({ seq: marker.seq, write: operation });
 						break;
 					case "task.sidecar": {
 						const optional = terminalTasks.has(operation.id);
@@ -893,6 +1030,7 @@ export class JsonlStorage implements Storage {
 			}
 		}
 		if (!this.readOnly) await this.reclaimSidecars(reclamations, context);
+		await this.mediaStore.recover(confirmedSeqs, confirmedClaimOps, context);
 
 		for (const id of currentOnlyDocuments) this.currentOnlyDocuments.add(id);
 		for (const [id, live] of finalTaskIsLive) {

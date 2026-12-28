@@ -38,11 +38,16 @@ import {
 	type Conversation,
 	createFitImagesExtension,
 	createRegistry,
+	externalizeContent,
 	fitImages,
 	Harness,
 	hold,
+	type ImageContent,
 	type ImageProcessor,
 	imageLimits,
+	isStoredMedia,
+	type MediaBlobStore,
+	type PersistedContent,
 	StoreStorage,
 	type Wake,
 	WorkerBusy,
@@ -55,6 +60,7 @@ import { type CodemodeChoice, codemodeIn } from "./codemode-choice.ts";
 import {
 	type ConversationKey,
 	conversationId,
+	type ExpandedContent,
 	type ExpandedMention,
 	INPUT_ENTRY,
 	inputDraft,
@@ -244,6 +250,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		tables = { parts: parts.value, interfaces: interfaces.value, tools: tools.value, owners: owners.value };
 		return tables;
 	};
+	// A queued notification can be older than the contribution already applied at readiness.
+	const applyPlugins = (): void => {
+		if (!over()) opened.value.parts.plugins(plugins.value);
+	};
 	/**
 	 * Waits, all of it within `READY_MS`, until the holding's first value is known (when a plugin gives one) and
 	 * applied, and then, both at once, the parts are ready with their effects run and the follower has written what the
@@ -275,7 +285,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				// The parts' readiness is for the settings now (a changed choice may wait for a model's definition).
 				await opened.value.parts.ready(bound, () => settings.value);
 				waiting = "the settings";
+				const models = opened.value.parts.models;
 				await opened.value.settings.applied(bound);
+				// A contribution can change during either wait, before its notification runs. Releasing a plugin
+				// name can also let a waiting model provider in, so its models need the settings applied again.
+				applyPlugins();
+				if (opened.value.parts.models !== models) continue;
 				// Ready means ready for the settings as they are now: changed during either wait, it goes round again.
 				if (opened.value.parts.generation === generation && settings.value === chosen) break;
 			}
@@ -298,7 +313,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	self.on(interfaces, apply);
 	self.on(tools, apply);
 	self.on(owners, apply);
-	self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));
+	self.on(plugins, applyPlugins);
 	// The settings are written into the conversations' agents when they, run agent defaults, or models change, never at a submit.
 	self.on(settings, changed);
 	self.on(run, changed);
@@ -336,6 +351,9 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	const harness: OpenHarness = {
 		get durable() {
 			return opened.value.durable;
+		},
+		get media() {
+			return opened.value.durable.media;
 		},
 		get closing() {
 			return closing();
@@ -384,7 +402,14 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			const key = conversation ?? (await mainNow(context));
 			const target = await durable.conversation(conversationId(key), context);
 			if (target === undefined) throw invalid("args", `harness: no conversation ${key}`);
-			const placed = await fittedImages(expanded.mentions, target, parts, runtime.value.images, context);
+			const placed = await prepareAttachments(
+				expanded.mentions,
+				target,
+				parts,
+				durable.media,
+				runtime.value.images,
+				context,
+			);
 			// Again at the write: the work may have ended (its Durable closing) while the conversation was looked up; a
 			// send submitted before the end is frozen with the rest of the work.
 			refuseEnded();
@@ -412,38 +437,100 @@ const RESERVED_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * `mentions` with each image of their expansions fitted to `target`'s model (Durable's `fitImages`, as a tool's result
- * is): stored as the model can take it, so the transcript never changes later. An image that can't be fitted is left
- * out; what changed is said in a text block right after it. The same array when no mention carries an image.
+ * `mentions` with each image fitted to `target`'s model (Durable's `fitImages`, as a tool's result is) and every media
+ * attachment externalized into Durable's `MediaBlobStore` according to the shared threshold policy (video, documents,
+ * and large image/audio become deferred `blobRef` entries; small inline image/audio stay inline). An image that can't
+ * be fitted is left out with a note right after it. Returns `mentions` unchanged when no mention carries media.
  */
-async function fittedImages(
+async function prepareAttachments(
 	mentions: readonly ExpandedMention[],
 	target: Conversation,
 	parts: AgentParts,
+	media: MediaBlobStore,
 	processor: ImageProcessor,
 	context: Context,
 ): Promise<readonly ExpandedMention[]> {
-	if (!mentions.some(({ content }) => content.some((block) => block.type === "image"))) return mentions;
-	const ref = (await target.agent(context)).model;
+	if (!mentions.some(({ content }) => content.some((block) => block.type !== "text"))) {
+		return mentions;
+	}
+	const hasImages = mentions.some(({ content }) => content.some((block) => block.type === "image"));
+	const ref = hasImages ? (await target.agent(context)).model : undefined;
 	const limits = imageLimits(ref === undefined ? undefined : parts.models.getModel(ref.provider, ref.modelId));
 	return Promise.all(
 		mentions.map(async ({ mention, content }) => {
-			const blocks: ExpandedMention["content"][number][] = [];
+			const blocks: ExpandedContent[] = [];
 			for (const block of content) {
-				if (block.type !== "image") {
+				if (block.type === "text") {
 					blocks.push(block);
 					continue;
 				}
-				const fitted = await fitImages([block], limits, processor);
-				if (fitted.kind === "unchanged") blocks.push(block);
-				else {
-					blocks.push(...fitted.content);
-					if (fitted.notes.length > 0) blocks.push({ type: "text", text: fitted.notes.join(" ") });
+				if (block.type === "image") {
+					blocks.push(...(await prepareImage(block, limits, media, processor)));
+					continue;
 				}
+				blocks.push(...toExpandedContent(await externalizeContent([block], media)));
 			}
 			return { mention, content: blocks };
 		}),
 	);
+}
+
+/**
+ * Fits an inline or already-deferred image block to `limits`, then applies Durable's shared externalization policy.
+ * An already-deferred image that fits unchanged reuses its existing blob reference without re-writing.
+ */
+async function prepareImage(
+	block: Extract<ExpandedContent, { type: "image" }>,
+	limits: ReturnType<typeof imageLimits>,
+	media: MediaBlobStore,
+	processor: ImageProcessor,
+): Promise<readonly ExpandedContent[]> {
+	if (isStoredMedia(block)) {
+		await externalizeContent([block], media);
+		const bytes = await media.read(block.blobRef);
+		if (bytes === undefined) {
+			return [block];
+		}
+		const inline: ImageContent = {
+			type: "image",
+			data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+			mimeType: block.mimeType,
+			...(block.width === undefined ? {} : { width: block.width }),
+			...(block.height === undefined ? {} : { height: block.height }),
+			...(block.resolution === undefined ? {} : { resolution: block.resolution }),
+		};
+		const fitted = await fitImages([inline], limits, processor);
+		if (fitted.kind === "unchanged") {
+			return [block];
+		}
+		const result = toExpandedContent(await externalizeContent(fitted.content, media));
+		if (fitted.notes.length > 0) {
+			result.push({ type: "text", text: fitted.notes.join(" ") });
+		}
+		return result;
+	}
+	const fitted = await fitImages([block], limits, processor);
+	const kept = fitted.kind === "unchanged" ? [block] : fitted.content;
+	const result = toExpandedContent(await externalizeContent(kept, media));
+	if (fitted.kind === "fitted" && fitted.notes.length > 0) {
+		result.push({ type: "text", text: fitted.notes.join(" ") });
+	}
+	return result;
+}
+
+/** Narrow `externalizeContent` output (which never introduces provider/file sources) back to `ExpandedContent[]`. */
+function toExpandedContent(parts: readonly PersistedContent[]): ExpandedContent[] {
+	const result: ExpandedContent[] = [];
+	for (const part of parts) {
+		if (part.type === "text" || isStoredMedia(part) || part.type === "image" || part.type === "audio") {
+			result.push(part);
+			continue;
+		}
+		if (part.data !== undefined) {
+			result.push(part);
+		}
+	}
+	return result;
 }
 
 /** The registries and writables the harness opens with, read at each use. */
@@ -517,6 +604,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 			storage,
 			{
 				models: () => parts.models,
+				images: runtime.images,
 				// Every model request through the harness (runs, compaction, hooks, tools, the prompt cache refreshes that
 				// replay a request's options) ends its `User-Agent` in `pi-roam`. The attribution is pi's on purpose (Durable's
 				// default, `PI_ATTRIBUTION`): OpenRouter counts Roam's requests in pi's app and keeps that app's title.

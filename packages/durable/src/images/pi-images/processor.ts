@@ -118,5 +118,5 @@ function prepare(job: ImageJob, bytes: Uint8Array, mimeType: string, limits: Ima
 	const fitted = job.fit(bytes, limits.maxWidth, limits.maxHeight, orientation);
 	if (fitted === undefined) return undefined;
 	const size = { width: fitted.width, height: fitted.height };
-	return encodeToFit(job, fitted.from, size, mimeType, limits.maxBytes);
+	return encodeToFit(job, fitted.from, size, mimeType, limits.maxBytes, limits);
 }

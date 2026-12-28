@@ -2,7 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Draft, Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { WatchCall, WatchEnd, WatchHandle } from "@earendil-works/chord/watch";
-import type { Message, Models } from "@earendil-works/pi-ai";
+import type { Models } from "@earendil-works/pi-ai";
 import type { TelemetryCarrier } from "@earendil-works/pi-telemetry";
 import type { ExecutionEnv } from "./env/index.ts";
 import type {
@@ -13,7 +13,10 @@ import type {
 	Settings,
 	SettledTask,
 } from "./harness/types.ts";
+import type { PersistedMessage } from "./media/content.ts";
+import type { MediaBlobRef, MediaBlobStore } from "./media/contract.ts";
 import type { SignalKey, SignalResult, SignalState, SignalToken } from "./signals.ts";
+import type { ImageProcessor } from "./tools/image-processor.ts";
 
 /** JSON object used as the root of every durable document. */
 export type JsonObject = { [key: string]: JsonValue };
@@ -263,6 +266,8 @@ export interface HookRunner<H extends object> {
  * stop at invocation end.
  */
 export interface TaskRuntime<I, S, R, H extends object> extends DocumentObserver, DocumentReader {
+	readonly media: MediaBlobStore;
+	readonly images?: ImageProcessor;
 	readonly taskId: TaskId<R>;
 	readonly conversationId: ConversationId;
 	/**
@@ -474,7 +479,7 @@ export type ContextEdit = {
 	| {
 			readonly action: "replace";
 			/** Messages contributed instead of the target entry's model messages. */
-			readonly messages: readonly Message[];
+			readonly messages: readonly PersistedMessage[];
 	  }
 );
 
@@ -485,7 +490,7 @@ export type EntryRecord = {
 	/** Application-defined entry discriminator. */
 	readonly kind: string;
 	/** Messages contributed to model context; absent for display or bookkeeping entries. */
-	readonly model?: readonly Message[];
+	readonly model?: readonly PersistedMessage[];
 	/** JSON payload consumed by views, extensions, or bookkeeping logic. */
 	readonly data?: JsonValue;
 	/** First entry in the active context selected by this entry. */
@@ -950,6 +955,8 @@ export type StoredDocument = {
 
 /** One record or document mutation in an atomic storage commit. */
 export type StorageWrite =
+	| { readonly type: "media.claim"; readonly owner: string; readonly refs: readonly MediaBlobRef[] }
+	| { readonly type: "media.release"; readonly owner: string }
 	| { readonly type: "conversation"; readonly value: ConversationRecord }
 	| { readonly type: "entry"; readonly value: EntryRecord }
 	| { readonly type: "task"; readonly value: TaskRecord<JsonValue, JsonValue, JsonValue> }
@@ -1025,6 +1032,12 @@ export type CommitPublication = {
  * Session may freeze them (its caches and context ranges keep them), so mutating one can throw.
  */
 export interface Tx {
+	readonly media: MediaBlobStore;
+	/** The backing store's entry budget, when it has one. */
+	readonly maxEntryBytes?: number | undefined;
+	/** A task ID holds the blobs until its outcome commits. Named owners release explicitly. */
+	claimMedia(refs: readonly MediaBlobRef[], owner: string | TaskId): void;
+	releaseMedia(owner: string): void;
 	conversation(id: ConversationId): Promise<ConversationRecord | undefined>;
 	entry(id: EntryId): Promise<EntryRecord | undefined>;
 	/** Undefined when the entry is absent or has another kind. */
@@ -1248,6 +1261,7 @@ export type CommitOptions = {
 
 /** Owner of one mutation line, its records, and its tracked documents. */
 export interface Session extends DocumentObserver {
+	readonly media: MediaBlobStore;
 	/**
 	 * Run one atomic transaction on the Session mutation line. Inside the callback read only through `tx`: `snapshot()`, `watchDoc()`, `getTask()`, and the other Session and runtime reads may queue on the line the callback holds, and then never resolve.
 	 * `options.persistence` may defer storing it (`CommitPersistence`). The callback may run while an earlier commit is
@@ -1393,6 +1407,9 @@ export type CommitResult =
  * rejection because its caller's context was aborted. Any error from `commit()` or `mintId()` is fatal.
  */
 export interface Storage {
+	readonly media: MediaBlobStore;
+	/** Optional UTF-8 JSON budget for a single entry, allowing room for the rest of its commit. */
+	readonly maxEntryBytes?: number;
 	/**
 	 * Persist `batches` in order, each as one ordinary atomic commit with its own seq, checked against the state the
 	 * earlier ones left, in as few round trips as the backend can. Every batch has at least one write: a commit without

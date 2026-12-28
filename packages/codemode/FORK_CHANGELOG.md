@@ -7,7 +7,7 @@
 - [`execute()` results](README.md#results) set `error.phase` to `"parse"` when the sandbox confirms the script failed to parse before execution.
 - `show()` forwards documents by handle without copying file contents into the sandbox.
 - `show()` can forward video from tool results by handle without copying the clip into the sandbox.
-- `show()` now forwards audio blocks from tools and MCP results as attachments instead of printing their base64 data.
+- `show()` forwards inline audio and audio handles from tools and MCP results as attachments instead of printing their data.
 - Added the `show(...calls)` script global: it prints the result of each tool call under a label of the call, prints a failed call's error in its place, and resolves to the `Promise.allSettled()` results. `show` is now a reserved global name.
 - Added a `background` source option and an optional `CodemodeSourceCapabilities` argument to `parseCodemodeSource()`. A caller that can report a result after the tool call returns passes `{ background: true }`; every other caller keeps rejecting the field with the existing error text.
 - Added `setDisplay()` for tool executors and `display` for successful deterministic outcomes. `show()` can print a call-specific preview while the script still receives the full result.

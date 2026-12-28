@@ -40,8 +40,8 @@ async function fixture(rows: "short" | "tall" = "short", expectErrors?: string) 
 	);
 	const entries = await (await probe()).revealWindow({}, context);
 	const sheet = document.head.appendChild(document.createElement("style"));
-	// The edge and the tail at 1050 px each plus the top 300 give 2400 px. At the end (1600) a PageUp moves up
-	// 7/8 of the viewport, to 900. With anchoring off, measuring scrollTop isolates the list's own writes.
+	// The edge and the tail at 1050 px each plus the top 300 give 2400 px. Native PageUp overlap varies by platform.
+	// With anchoring off, measuring scrollTop isolates the list's own writes.
 	sheet.textContent = `[data-transcript-scroller] { height:800px; flex:none; overflow-anchor:none; }
 		[data-transcript-scroller] [data-selectable] { padding-block-start:300px; }
 		[data-transcript-scroller] [data-row-key] { min-height:${rows === "tall" ? 1050 : 100}px; }`;
@@ -246,12 +246,14 @@ for (const input of ["a wheel", "a key"] as const)
 		if (input === "a wheel") await w.page.user.mouse.wheel(900 - before);
 		else await w.page.user.keyboard("{PageUp}");
 		await waitFor(() => assert.ok(ended, "the reader's scroll ended"));
-		assert.equal(element.scrollTop, 900, "the reader moved the list up");
+		const scrolled = element.scrollTop;
+		if (input === "a wheel") assert.equal(scrolled, 900, "the wheel moved the list up");
+		else assert.ok(scrolled > 0 && scrolled < before, "PageUp moved the list up");
 		release();
 		// Once the list has laid the message out, an uninterrupted reveal would have steered to it.
 		await waitFor(() => assert.ok(element.querySelector(`[data-reveal-entry="${target}"][data-seen]`)));
 		await w.page.loaded();
-		assert.equal(element.scrollTop, 900, "where the reader scrolled it");
+		assert.equal(element.scrollTop, scrolled, "where the reader scrolled it");
 	});
 
 it("retries a transient read and shows unavailable for a committed entry with no message row", async () => {

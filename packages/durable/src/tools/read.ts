@@ -1,6 +1,18 @@
 import type { Context } from "@earendil-works/chord/context";
 import { characterEnd } from "@earendil-works/chord/output";
-import { lit, num, obj, opt, type Static, str, union } from "@earendil-works/pi-schema";
+import type {
+	Api,
+	AudioContent,
+	DocumentAttachment,
+	DocumentOptions,
+	Model,
+	VideoContent,
+	VideoOptions,
+} from "@earendil-works/pi-ai";
+import { documentUnsupportedReason } from "@earendil-works/pi-ai/utils/document";
+import { hasVideoMetadata } from "@earendil-works/pi-ai/utils/google-video";
+import { responsesAudioMaxBase64Chars } from "@earendil-works/pi-ai/utils/media";
+import { arr, lit, num, obj, opt, type Static, str, union } from "@earendil-works/pi-schema";
 import {
 	type BinaryReader,
 	FileError,
@@ -12,6 +24,19 @@ import {
 } from "../env/index.ts";
 import { defineTool } from "../harness/define.ts";
 import type { ToolDiagnostic, ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "../harness/types.ts";
+import type { DeferredMedia, PersistedAudio } from "../media/content.ts";
+import {
+	isMediaBlobRef,
+	MEDIA_INLINE_MAX_BYTES,
+	type MediaBlobDescriptor,
+	type MediaBlobRef,
+	type MediaBlobStore,
+	type MediaByteReader,
+	type MediaKind,
+	readMediaRange,
+} from "../media/contract.ts";
+import { assertSupportedMedia, detectMediaMime, documentFilename, documentMetadata } from "../media/mime.ts";
+import { sha256Hex } from "../media/sha256.ts";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
@@ -22,11 +47,12 @@ import {
 	truncateHeadOf,
 	utf8ByteLength,
 } from "../truncate.ts";
+import type { JsonObject } from "../types.ts";
 import { requireEnv } from "./env.ts";
 import { detectSupportedImageMimeTypeOf, imageDimensions } from "./image.ts";
 import {
 	base64Length,
-	type ImageLimits,
+	fromBase64,
 	type ImageProcessor,
 	INLINE_IMAGE_TYPES,
 	imageLimits,
@@ -36,43 +62,217 @@ import {
 import { withMissingPathHint } from "./missing-path.ts";
 import { resolveReadToolPath } from "./path-utils.ts";
 import { extractReadJson, type ReadJsonOptions, readJsonSchema } from "./read-json.ts";
+import { readStructuredOutputSchema } from "./read-output.ts";
+
+const timestampSchema = union([num(), str()], {
+	description: "Gemini only. Seconds, MM:SS or HH:MM:SS.",
+});
+
+const videoOptionsSchema = obj(
+	{
+		start: opt(timestampSchema),
+		end: opt(timestampSchema),
+		fps: opt(num({ description: "Override frame sampling. Positive finite number." })),
+		resolution: opt(union([lit("low"), lit("high")], { description: "Gemini only." })),
+		layers: opt(
+			arr(union([lit("frames"), lit("audio"), lit("transcript")]), {
+				description: "Gemini only.",
+			}),
+		),
+		processing: opt(
+			union([lit("auto"), lit("static"), lit("agentic")], {
+				description: "Static is Gemini only. Omit start, end, fps and layers with auto or agentic.",
+			}),
+		),
+	},
+	{
+		description: "Omit for normal viewing and transcription. Only set to override video processing.",
+	},
+);
 
 const readSchema = obj(
 	{
-		path: str({ description: "Path to the file to read (relative or absolute)" }),
-		offset: opt(num({ description: "Line number to start reading from (positive integer, 1-indexed)" })),
-		limit: opt(num({ description: "Maximum number of lines to read (positive integer)" })),
+		path: opt(str({ description: "Path to the file to read (relative or absolute)" })),
+		blobRef: opt(
+			str({
+				description:
+					"A stored media reference (sha256-...). In code mode, pass a handle from this run: tools.read({ blobRef: media.handle }).",
+			}),
+		),
+		offset: opt(num({ description: "Line or document page to start from (positive integer, 1-indexed)" })),
+		limit: opt(num({ description: "Maximum lines or document pages (positive integer)" })),
 		json: opt(readJsonSchema),
+		video: opt(videoOptionsSchema),
 	},
 	{ open: true },
 );
 
 export type ReadToolInput = Static<typeof readSchema>;
 
-/**
- * What programs such as code mode scripts get: the text of a text file, or the image block of an image, which code
- * mode's `image()` shows.
- */
-const readStructuredOutputSchema = union([
-	str(),
-	obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
-]);
-
 export type ReadToolDetails = {
 	/** How the shown text was cut; the text itself is the result content. */
 	truncation?: Omit<TruncationResult, "content">;
 	/**
-	 * Id of the conversation's model when the image was read, if it has no image input. For UIs only: the model gets
-	 * pi-ai's placeholder per request, so the stored result stays right after a switch to a vision model.
+	 * Id of the conversation's model when the media was read, if it has no support for that modality. For UIs only: the
+	 * model gets pi-ai's placeholder per request, so the stored result stays right after a model switch.
 	 */
 	imageUnsupportedByModel?: string;
+	audioUnsupportedByModel?: string;
+	videoUnsupportedByModel?: string;
+	documentUnsupportedByModel?: string;
+	documentUnsupportedReason?: string;
 };
 
 const READ_CHUNK = 64 * 1024;
+const WAV_HEADER_BYTES = 44;
 
 /** `Array.prototype.slice`'s conversion of an index: NaN is 0, other values truncate toward zero. */
 function sliceIndex(value: number): number {
 	return Number.isNaN(value) ? 0 : Math.trunc(value);
+}
+
+function timestampSeconds(input: number | string, field: "start" | "end"): number {
+	let value: number;
+	if (typeof input === "number") {
+		value = input;
+	} else {
+		const text = input.trim();
+		if (/^\d+(?:\.\d+)?s?$/i.test(text)) {
+			value = Number.parseFloat(text);
+		} else if (/^\d+:(?:[0-5]?\d:)?[0-5]?\d(?:\.\d+)?$/.test(text)) {
+			value = text.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+		} else {
+			throw new Error(`Invalid video.${field}: use seconds, MM:SS or HH:MM:SS.`);
+		}
+	}
+	const micros = Math.round(value * 1_000_000);
+	if (!Number.isFinite(micros) || value < 0) {
+		throw new Error(`video.${field} must be non-negative and finite.`);
+	}
+	return micros / 1_000_000;
+}
+
+function parseVideoOptions(input: Static<typeof videoOptionsSchema>): VideoOptions | undefined {
+	const { start, end, fps, layers, resolution, processing } = input;
+	const options: VideoOptions = {};
+	if (start !== undefined) options.startSec = timestampSeconds(start, "start");
+	if (end !== undefined) {
+		options.endSec = timestampSeconds(end, "end");
+		if (options.endSec <= (options.startSec ?? 0)) {
+			throw new Error("video.start must be earlier than video.end.");
+		}
+	}
+	if (fps !== undefined) {
+		if (!Number.isFinite(fps) || fps <= 0) {
+			throw new Error("video.fps must be a positive, finite number.");
+		}
+		options.fps = fps;
+	}
+	if (layers !== undefined) {
+		if (layers.length === 0) {
+			throw new Error("video.layers must contain at least one layer.");
+		}
+		options.layers = [...new Set(layers)];
+	}
+	if ((processing === "auto" || processing === "agentic") && hasVideoMetadata(options)) {
+		throw new Error(`video.processing '${processing}' cannot be combined with start, end, fps or layers.`);
+	}
+	if (resolution !== undefined) options.resolution = resolution;
+	if (processing !== undefined) options.processing = processing;
+	return Object.keys(options).length > 0 ? options : undefined;
+}
+
+function validatePositiveInt(value: number, name: "offset" | "limit"): number {
+	if (!Number.isSafeInteger(value) || value < 1) {
+		throw new Error(`${name} must be a positive integer.`);
+	}
+	return value;
+}
+
+function rejectPageSelection(offset: number | undefined, limit: number | undefined, label: string): void {
+	if (offset !== undefined || limit !== undefined) {
+		throw new Error(`offset and limit page selection is not supported for ${label}.`);
+	}
+}
+
+function documentPageOptions(
+	mimeType: string,
+	offset: number | undefined,
+	limit: number | undefined,
+): DocumentOptions | undefined {
+	if (offset === undefined && limit === undefined) return undefined;
+	if (mimeType !== "application/pdf") {
+		throw new Error("offset and limit page selection is only supported for PDF documents.");
+	}
+	const startPage = offset === undefined ? 1 : validatePositiveInt(offset, "offset");
+	const endPage = limit === undefined ? undefined : startPage + validatePositiveInt(limit, "limit") - 1;
+	return { startPage, ...(endPage === undefined ? {} : { endPage }) };
+}
+
+function binaryMediaReader(reader: BinaryReader, size: number, context: Context): MediaByteReader {
+	return {
+		size,
+		read: async (offset, length) => getOrThrow(await reader.read(offset, length, context)),
+	};
+}
+
+function blobMediaReader(blobs: MediaBlobStore, descriptor: MediaBlobDescriptor): MediaByteReader {
+	return {
+		size: descriptor.size,
+		read: async (offset, length) => (await blobs.read(descriptor.ref, { offset, length })) ?? new Uint8Array(),
+	};
+}
+
+function requireMedia(api: ToolExecutionApi): MediaBlobStore {
+	const blobs = (api as { readonly media?: MediaBlobStore }).media;
+	if (blobs === undefined) throw new Error("No media blob store is available");
+	return blobs;
+}
+
+/** Portable PCM WAV duration from the standard 44-byte RIFF/WAVE header. */
+function pcmWavDuration(header: Uint8Array, totalSize: number): number | undefined {
+	if (header.length < WAV_HEADER_BYTES) return undefined;
+	const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+	if (
+		header[0] !== 0x52 ||
+		header[1] !== 0x49 ||
+		header[2] !== 0x46 ||
+		header[3] !== 0x46 ||
+		header[8] !== 0x57 ||
+		header[9] !== 0x41 ||
+		header[10] !== 0x56 ||
+		header[11] !== 0x45 ||
+		header[12] !== 0x66 ||
+		header[13] !== 0x6d ||
+		header[14] !== 0x74 ||
+		header[15] !== 0x20 ||
+		view.getUint16(20, true) !== 1 ||
+		header[36] !== 0x64 ||
+		header[37] !== 0x61 ||
+		header[38] !== 0x74 ||
+		header[39] !== 0x61
+	) {
+		return undefined;
+	}
+	const byteRate = view.getUint32(28, true);
+	const dataLength = view.getUint32(40, true);
+	return byteRate > 0 && dataLength <= totalSize - WAV_HEADER_BYTES ? dataLength / byteRate : undefined;
+}
+
+/** Raw byte ceiling for inline audio attachments, combining Durable's threshold and model limits. */
+function audioInlineByteLimit(mimeType: string, model: Model<Api> | undefined): number {
+	let rawLimit = MEDIA_INLINE_MAX_BYTES;
+	if (model !== undefined) {
+		const maxRequest = model.inputLimits?.maxRequestBytes;
+		if (maxRequest !== undefined && Number.isFinite(maxRequest) && maxRequest > 0) {
+			rawLimit = Math.min(rawLimit, Math.floor(maxRequest / 4) * 3);
+		}
+		const responsesChars = responsesAudioMaxBase64Chars(model.api, mimeType);
+		if (responsesChars !== undefined) {
+			rawLimit = Math.min(rawLimit, Math.floor(responsesChars / 4) * 3);
+		}
+	}
+	return Math.max(0, rawLimit);
 }
 
 /** How many remaining pages a continuation notice names. */
@@ -307,8 +507,8 @@ export type ReadToolOptions = {
 type ReadLimits = { readonly maxLines: number; readonly maxBytes: number };
 
 /**
- * Reads text files and images. Remarks about truncation, continuation, and image processing are diagnostics; the content
- * is only file text, or one image. Programs get the text (uncut up to 1 MiB when no limit is set), or the image's `ImageContent`.
+ * Reads text files, images, audio, video, and documents from the execution environment or an existing media `blobRef`.
+ * Remarks about truncation, continuation, and media handling are diagnostics.
  */
 export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<typeof readSchema, ReadToolDetails> {
 	const formats = options.images === undefined ? "jpg, png, gif, webp" : "jpg, png, gif, webp, bmp";
@@ -318,18 +518,36 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 	};
 	return defineTool({
 		name: "read",
-		description: `Read the contents of a file. Supports text files and images (${formats}). Images are sent as attachments. For text files, output is truncated to ${limits.maxLines} lines or ${formatLimit(limits.maxBytes)} (whichever is hit first). Use offset/limit for large files. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Use json.path/json.fields to select a JSON/JSONC subtree or object fields.`,
+		description: `Read the contents of a file or an existing media blobRef. Supports text files, images (${formats}), audio, video, and documents (PDF, Office, ZIP). Media is attached or stored as a blob reference. For text files, output is truncated to ${limits.maxLines} lines or ${formatLimit(limits.maxBytes)} (whichever is hit first). Use offset/limit for large text files or PDF pages. In codemode, omit limit to get the full text from offset to the end when it fits in ${STRUCTURED_MAX_BYTES / (1024 * 1024)} MiB. Use json.path/json.fields to select a JSON/JSONC subtree or object fields.`,
 		parameters: readSchema,
 		structuredOutputSchema: readStructuredOutputSchema,
 		// The Harness bounds the result by the same limits: what the read cut to them passes whole.
 		outputLimits: limits,
 		async execute(args, api, context) {
-			const offset = args.offset;
-			const limit = args.limit;
-			const json = args.json;
+			const hasPath = args.path !== undefined;
+			const hasBlobRef = args.blobRef !== undefined;
+			if (hasPath === hasBlobRef) {
+				throw new Error("read requires exactly one of path or blobRef.");
+			}
+			const videoOptions = args.video === undefined ? undefined : parseVideoOptions(args.video);
+			const { offset, limit, json } = args;
+			if (hasBlobRef) {
+				if (json !== undefined)
+					throw new Error("JSON selection is not supported for media. Omit json to read this attachment.");
+				return readBlob(
+					args.blobRef!,
+					offset,
+					limit,
+					args.video !== undefined,
+					videoOptions,
+					options.images,
+					api,
+					context,
+				);
+			}
 			const env = requireEnv(api);
 			// Messages name the spelling found.
-			const { spelling: path, absolutePath } = await resolveReadToolPath(env, args.path, context);
+			const { spelling: path, absolutePath } = await resolveReadToolPath(env, args.path!, context);
 			const opened = await env.openBinaryReader(absolutePath, undefined, context);
 			if (!opened.ok) {
 				if (opened.error.code === "not_found") {
@@ -343,33 +561,58 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 			const reader = opened.value;
 			try {
 				// A concurrent writer can change the file between the scan and the reads. Appending (a growing log) leaves
-				// the scanned text as it was; an image or JSON selection must be whole. Otherwise the file is read again once.
+				// the scanned text as it was; media or JSON selection must be whole. Otherwise the file is read again once.
 				for (let attempt = 0; ; attempt++) {
 					const before = getOrThrow(await reader.info(context));
-					const mimeType = await detectSupportedImageMimeTypeOf({
-						size: before.size,
-						read: async (position, length) => getOrThrow(await reader.read(position, length, context)),
-					});
-					if (mimeType !== undefined && json !== undefined) {
-						throw new Error("JSON selection is not supported for images. Omit json to read this image.");
+					if (json !== undefined && before.size > MAX_JSON_FILE_BYTES) {
+						throw new Error(
+							`JSON selection: file is too large (${formatSize(before.size)}, limit ${formatSize(MAX_JSON_FILE_BYTES)}). Omit json to read with offset/limit or inspect it with bash.`,
+						);
 					}
-					const result =
-						mimeType !== undefined
-							? await readImage(
-									reader,
-									before,
-									path,
-									mimeType,
-									options.images,
-									await imageModel(api, context),
-									context,
-								)
-							: json !== undefined
-								? await readJson(reader, before, path, offset, limit, json, limits, context)
-								: await readText(reader, before.size, path, offset, limit, limits, context);
+					const byteSource = binaryMediaReader(reader, before.size, context);
+					const detected = await detectFileMedia(byteSource, path);
+					if (args.video !== undefined && detected?.kind !== "video") {
+						throw new Error("The video option requires a supported video file.");
+					}
+					let result: ToolExecutionResult<ReadToolDetails>;
+					try {
+						if (detected === undefined) {
+							result =
+								json !== undefined
+									? await readJson(reader, before, path, offset, limit, json, limits, context)
+									: await readText(reader, before.size, path, offset, limit, limits, context);
+						} else {
+							if (json !== undefined) {
+								throw new Error(
+									"JSON selection is not supported for media. Omit json to read this attachment.",
+								);
+							}
+							const model = await activeModel(api, context);
+							result = await readFileMedia(
+								byteSource,
+								before,
+								path,
+								detected,
+								offset,
+								limit,
+								videoOptions,
+								options.images,
+								model,
+								api,
+							);
+						}
+					} catch (error) {
+						if (attempt === 0 && error instanceof Error && error.message === "Media changed while reading") {
+							continue;
+						}
+						if (attempt === 1 && error instanceof Error && error.message === "Media changed while reading") {
+							throw new Error(`${path} changed while it was read`);
+						}
+						throw error;
+					}
 					const after = getOrThrow(await reader.info(context));
 					const unchanged = after.size === before.size && after.mtimeMs === before.mtimeMs;
-					if (unchanged || (mimeType === undefined && json === undefined && after.size > before.size)) {
+					if (unchanged || (detected === undefined && json === undefined && after.size > before.size)) {
 						return result;
 					}
 					if (attempt === 1) throw new Error(`${path} changed while it was read`);
@@ -381,29 +624,151 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 	});
 }
 
+type DetectedFileMedia = { readonly kind: MediaKind; readonly mimeType: string };
+
+/**
+ * Sniff media from bounded ranged reads only. `detectSupportedImageMimeTypeOf` stays authoritative for images (excluding
+ * animated PNGs and invalid BMP headers), while `detectMediaMime` handles audio, video, PDF, Office ZIP, and archives.
+ */
+async function detectFileMedia(byteSource: MediaByteReader, path: string): Promise<DetectedFileMedia | undefined> {
+	const imageMime = await detectSupportedImageMimeTypeOf(byteSource);
+	if (imageMime !== undefined) return { kind: "image", mimeType: imageMime };
+	const detected = await detectMediaMime(byteSource, undefined, path);
+	if (detected === undefined || detected.startsWith("image/")) return undefined;
+	return { kind: assertSupportedMedia(detected), mimeType: detected };
+}
+
+async function readFileMedia(
+	byteSource: MediaByteReader,
+	info: FileInfo,
+	path: string,
+	detected: DetectedFileMedia,
+	offset: number | undefined,
+	limit: number | undefined,
+	videoOptions: VideoOptions | undefined,
+	processor: ImageProcessor | undefined,
+	model: Model<Api> | undefined,
+	api: ToolExecutionApi,
+): Promise<ToolExecutionResult<ReadToolDetails>> {
+	switch (detected.kind) {
+		case "image":
+			return readImage(byteSource, info.size, path, detected.mimeType, processor, model, api);
+		case "audio":
+			rejectPageSelection(offset, limit, "audio");
+			return readAudio(byteSource, info.size, path, detected.mimeType, api, model);
+		case "video":
+			rejectPageSelection(offset, limit, "video");
+			return readVideo(byteSource, info.size, path, detected.mimeType, videoOptions, api, model);
+		case "document": {
+			const pageOptions = documentPageOptions(detected.mimeType, offset, limit);
+			return readDocument(byteSource, info.size, info.mtimeMs, path, detected.mimeType, pageOptions, api, model);
+		}
+	}
+}
+
+async function readBlob(
+	rawRef: string,
+	offset: number | undefined,
+	limit: number | undefined,
+	hasVideoArg: boolean,
+	videoOptions: VideoOptions | undefined,
+	processor: ImageProcessor | undefined,
+	api: ToolExecutionApi,
+	context: Context,
+): Promise<ToolExecutionResult<ReadToolDetails>> {
+	if (!isMediaBlobRef(rawRef)) {
+		if (api.caller === "tools" && rawRef.startsWith("att_")) {
+			throw new Error("Unknown attachment handle. Use a handle from this run.");
+		}
+		throw new Error(`Invalid blobRef: ${rawRef}`);
+	}
+	const ref: MediaBlobRef = rawRef;
+	const subject = api.caller === "tools" ? "Attachment" : `Media blob ${ref}`;
+	const blobs = requireMedia(api);
+	const state = await blobs.verify(ref);
+	if (state.kind !== "present") {
+		const code = state.kind === "missing" ? "missing_blob" : "corrupt_blob";
+		return {
+			output: [],
+			isError: true,
+			diagnostics: [{ severity: "error", code, message: `${subject} is ${state.kind}.` }],
+		};
+	}
+	const { descriptor } = state;
+	const reader = blobMediaReader(blobs, descriptor);
+	const detected = await detectMediaMime(reader, descriptor.mimeType, descriptor.filename);
+	if (detected === undefined) {
+		return {
+			output: [],
+			isError: true,
+			diagnostics: [
+				{ severity: "error", code: "unsupported_media", message: `${subject} has an unsupported format.` },
+			],
+		};
+	}
+	const kind = assertSupportedMedia(detected);
+	if (hasVideoArg && kind !== "video") {
+		throw new Error("The video option requires a supported video file.");
+	}
+	const label = descriptor.filename ?? "attachment";
+	const model = await activeModel(api, context);
+	switch (kind) {
+		case "image":
+			return readImage(reader, descriptor.size, label, detected, processor, model, api, descriptor);
+		case "audio": {
+			rejectPageSelection(offset, limit, "audio");
+			const header = await readMediaRange(reader, 0, Math.min(WAV_HEADER_BYTES, descriptor.size));
+			const durationSec = detected === "audio/wav" ? pcmWavDuration(header, descriptor.size) : undefined;
+			return buildAudioResult(reader, descriptor, label, detected, durationSec, api.caller, model);
+		}
+		case "video":
+			rejectPageSelection(offset, limit, "video");
+			return buildVideoResult(descriptor, label, detected, videoOptions, model);
+		case "document": {
+			const pageOptions = documentPageOptions(detected, offset, limit);
+			const filename = descriptor.filename ?? documentFilename(label);
+			return buildDocumentResult(
+				reader,
+				descriptor,
+				label,
+				filename,
+				detected,
+				descriptor.createdAt,
+				pageOptions,
+				model,
+			);
+		}
+	}
+}
+
 /**
  * One image block, prepared by `processor` or, without one, as it is when its format is inline and it fits the limits
- * (its size is checked before reading it, its dimensions from its header); otherwise an error result saying why. What happened to the image is an `info` diagnostic, so programs get the
- * bare `ImageContent`. A model without image input sees pi-ai's placeholder instead, decided per request; `details`
- * names it for UIs.
+ * (its size is checked before reading it, its dimensions from its header); otherwise an error result saying why. What
+ * happened to the image is an `info` diagnostic, so programs get the bare `ImageContent`. A model without image input
+ * sees pi-ai's placeholder instead, decided per request; `details` names it for UIs.
  */
 async function readImage(
-	reader: BinaryReader,
-	info: FileInfo,
+	byteSource: MediaByteReader,
+	sizeBytes: number,
 	path: string,
 	mimeType: string,
 	processor: ImageProcessor | undefined,
-	{ limits, imageUnsupportedByModel }: ImageModel,
-	context: Context,
+	model: Model<Api> | undefined,
+	api: ToolExecutionApi,
+	existingDescriptor?: MediaBlobDescriptor,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
+	const limits = imageLimits(model);
+	const imageUnsupportedByModel = model === undefined || model.input.includes("image") ? undefined : model.id;
 	let image: { readonly data: string; readonly mimeType: string };
+	let preparedBytes: Uint8Array;
 	const notes: string[] = [];
 	if (processor !== undefined) {
-		const bytes = getOrThrow(await reader.read(0, info.size, context));
+		const bytes = await readMediaRange(byteSource, 0, sizeBytes);
 		const prepared = await processor.prepare(bytes, mimeType, limits);
 		if (prepared === undefined)
 			return imageError(`${path} is an image (${mimeType}) that cannot be prepared for the model`);
 		image = prepared;
+		preparedBytes = fromBase64(prepared.data);
 		notes.push(...preparedNotes(prepared));
 	} else {
 		if (!INLINE_IMAGE_TYPES.has(mimeType)) {
@@ -411,52 +776,297 @@ async function readImage(
 				`${path} is an image (${mimeType}) that needs converting, and no image processor is configured`,
 			);
 		}
+		if (mimeType === "image/webp" && limits.supportsWebp === false) {
+			return imageError(
+				`${path} is an image (image/webp) that needs converting because the model does not support WebP, and no image processor is configured`,
+			);
+		}
 		const unshrinkable = "and no image processor is configured to shrink it";
-		if (base64Length(info.size) > limits.maxBytes) {
+		if (base64Length(sizeBytes) > limits.maxBytes) {
 			return imageError(
-				`${path} is an image (${mimeType}) of ${formatSize(info.size)}, too large to send, ${unshrinkable}`,
+				`${path} is an image (${mimeType}) of ${formatSize(sizeBytes)}, too large to send, ${unshrinkable}`,
 			);
 		}
-		const bytes = getOrThrow(await reader.read(0, info.size, context));
-		const size = imageDimensions(bytes, mimeType);
-		if (size === undefined) return imageError(`${path} is an image (${mimeType}) whose size cannot be read`);
-		if (size.width > limits.maxWidth || size.height > limits.maxHeight) {
+		const bytes = await readMediaRange(byteSource, 0, sizeBytes);
+		const dimensions = imageDimensions(bytes, mimeType);
+		if (dimensions === undefined) return imageError(`${path} is an image (${mimeType}) whose size cannot be read`);
+		if (dimensions.width > limits.maxWidth || dimensions.height > limits.maxHeight) {
 			return imageError(
-				`${path} is an image (${mimeType}) of ${size.width}x${size.height}, larger than ${limits.maxWidth}x${limits.maxHeight}, ${unshrinkable}`,
+				`${path} is an image (${mimeType}) of ${dimensions.width}x${dimensions.height}, larger than ${limits.maxWidth}x${limits.maxHeight}, ${unshrinkable}`,
 			);
 		}
+		preparedBytes = bytes;
 		image = { data: toBase64(bytes), mimeType };
 	}
-	const diagnostics: ToolDiagnostic[] = [
-		{
-			severity: "info",
-			code: "image",
-			message: [`Read image file ${path} [${image.mimeType}].`, ...notes].join(" "),
-		},
-	];
+	const note = [`Read image file ${path} [${image.mimeType}].`, ...notes].join(" ");
+	const diagnostics: ToolDiagnostic[] = [{ severity: "info", code: "image", message: note }];
+	const details = imageUnsupportedByModel === undefined ? undefined : { imageUnsupportedByModel };
+	const blobs = (api as { readonly media?: MediaBlobStore }).media;
+	if (blobs !== undefined && preparedBytes.byteLength > MEDIA_INLINE_MAX_BYTES) {
+		const filename = existingDescriptor?.filename ?? documentFilename(path);
+		const sameAsStored =
+			existingDescriptor !== undefined &&
+			image.mimeType === existingDescriptor.mimeType &&
+			preparedBytes.byteLength === existingDescriptor.size &&
+			sha256Hex(preparedBytes) === existingDescriptor.sha256;
+		const stored = sameAsStored
+			? existingDescriptor
+			: await blobs.put(preparedBytes, {
+					mimeType: image.mimeType,
+					...(filename === undefined ? {} : { filename }),
+				});
+		const deferred = {
+			type: "image" as const,
+			blobRef: stored.ref,
+			sha256: stored.sha256,
+			size: stored.size,
+			mimeType: stored.mimeType,
+		};
+		return {
+			output: [deferred],
+			structuredOutput: {
+				...deferred,
+				kind: "image",
+				...(filename === undefined ? {} : { filename }),
+				note,
+			},
+			...(details === undefined ? {} : { details }),
+			diagnostics,
+		};
+	}
 	const block = { type: "image" as const, data: image.data, mimeType: image.mimeType };
 	return {
-		output: [block],
+		// Nested callers (such as code mode) read `structuredOutput` only; omit duplicate base64 from `output`.
+		output: api.caller === "tools" ? [] : [block],
 		structuredOutput: block,
-		...(imageUnsupportedByModel === undefined ? {} : { details: { imageUnsupportedByModel } }),
+		...(details === undefined ? {} : { details }),
 		diagnostics,
 	};
 }
 
-/** The conversation's model as images see it: its limits, and its id if it has no image input. */
-type ImageModel = { readonly limits: ImageLimits; readonly imageUnsupportedByModel?: string };
+async function readAudio(
+	byteSource: MediaByteReader,
+	sizeBytes: number,
+	path: string,
+	mimeType: string,
+	api: ToolExecutionApi,
+	model: Model<Api> | undefined,
+): Promise<ToolExecutionResult<ReadToolDetails>> {
+	const header = await readMediaRange(byteSource, 0, Math.min(WAV_HEADER_BYTES, sizeBytes));
+	const durationSec = mimeType === "audio/wav" ? pcmWavDuration(header, sizeBytes) : undefined;
+	const modelSupportsAudio = model === undefined || model.input.includes("audio");
+	const inlineCap = audioInlineByteLimit(mimeType, model);
+	// Nested callers (such as code mode) receive a blob-backed handle rather than inline base64 across both channels.
+	if (api.caller !== "tools" && modelSupportsAudio && sizeBytes <= inlineCap) {
+		const bytes = await readMediaRange(byteSource, 0, sizeBytes);
+		return inlineAudioResult(bytes, path, mimeType, durationSec, documentFilename(path));
+	}
+	const blobs = requireMedia(api);
+	const filename = documentFilename(path);
+	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
+	return deferredAudioResult(descriptor, path, descriptor.mimeType, durationSec, inlineCap, model, filename);
+}
 
-/**
- * The conversation model's image limits (`imageLimits`), and its id if it has no image input. Without a resolvable
- * model, the defaults and no id.
- */
-async function imageModel(api: ToolExecutionApi, context: Context): Promise<ImageModel> {
-	const ref = (await api.agent(context)).model;
-	const model = ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
-	return {
-		...(model === undefined || model.input.includes("image") ? {} : { imageUnsupportedByModel: model.id }),
-		limits: imageLimits(model),
+async function buildAudioResult(
+	reader: MediaByteReader,
+	descriptor: MediaBlobDescriptor,
+	label: string,
+	mimeType: string,
+	durationSec: number | undefined,
+	caller: ToolExecutionApi["caller"],
+	model: Model<Api> | undefined,
+): Promise<ToolExecutionResult<ReadToolDetails>> {
+	const modelSupportsAudio = model === undefined || model.input.includes("audio");
+	const inlineCap = audioInlineByteLimit(mimeType, model);
+	if (caller !== "tools" && modelSupportsAudio && descriptor.size <= inlineCap) {
+		const bytes = await readMediaRange(reader, 0, descriptor.size);
+		return inlineAudioResult(bytes, label, mimeType, durationSec, descriptor.filename);
+	}
+	return deferredAudioResult(descriptor, label, mimeType, durationSec, inlineCap, model);
+}
+
+function inlineAudioResult(
+	bytes: Uint8Array,
+	label: string,
+	mimeType: string,
+	durationSec: number | undefined,
+	filename: string | undefined,
+): ToolExecutionResult<ReadToolDetails> {
+	const note = `Read audio file ${label} [${mimeType}].`;
+	const block: PersistedAudio = {
+		type: "audio",
+		...(filename === undefined ? {} : { filename }),
+		data: toBase64(bytes),
+		mimeType,
+		...(durationSec === undefined ? {} : { durationSec }),
 	};
+	return {
+		output: [block],
+		// Omit duplicate base64 from structuredOutput; the inline attachment lives once in `output`.
+		structuredOutput: {
+			type: "audio",
+			mimeType,
+			...(durationSec === undefined ? {} : { durationSec }),
+			note,
+		},
+		diagnostics: [{ severity: "info", code: "audio", message: note }],
+	};
+}
+
+function deferredAudioResult(
+	descriptor: MediaBlobDescriptor,
+	label: string,
+	mimeType: string,
+	durationSec: number | undefined,
+	inlineCap: number,
+	model: Model<Api> | undefined,
+	filename = descriptor.filename,
+): ToolExecutionResult<ReadToolDetails> {
+	const unsupported = model !== undefined && !model.input.includes("audio");
+	const reason = unsupported
+		? `Model ${model.id} does not support audio input; stored externally.`
+		: descriptor.size > inlineCap
+			? `Audio (${formatSize(descriptor.size)}) exceeds inline limit (${formatSize(inlineCap)}); stored externally.`
+			: "Stored externally.";
+	const note = `Read audio file ${label} [${mimeType}]. ${reason}`;
+	const block = {
+		type: "audio",
+		...(filename === undefined ? {} : { filename }),
+		blobRef: descriptor.ref,
+		sha256: descriptor.sha256,
+		size: descriptor.size,
+		mimeType,
+		...(durationSec === undefined ? {} : { durationSec }),
+	} satisfies DeferredMedia<AudioContent>;
+	return {
+		output: [block],
+		structuredOutput: { ...block, kind: "audio", note },
+		...(unsupported ? { details: { audioUnsupportedByModel: model.id } } : {}),
+		diagnostics: [{ severity: "info", code: "audio", message: note }],
+	};
+}
+
+async function readVideo(
+	byteSource: MediaByteReader,
+	sizeBytes: number,
+	path: string,
+	mimeType: string,
+	videoOptions: VideoOptions | undefined,
+	api: ToolExecutionApi,
+	model: Model<Api> | undefined,
+): Promise<ToolExecutionResult<ReadToolDetails>> {
+	const blobs = requireMedia(api);
+	const filename = documentFilename(path);
+	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
+	return buildVideoResult(descriptor, path, descriptor.mimeType, videoOptions, model, filename);
+}
+
+function buildVideoResult(
+	descriptor: MediaBlobDescriptor,
+	label: string,
+	mimeType: string,
+	videoOptions: VideoOptions | undefined,
+	model: Model<Api> | undefined,
+	filename = descriptor.filename,
+): ToolExecutionResult<ReadToolDetails> {
+	const note = `Read video file ${label} [${mimeType}] (${formatSize(descriptor.size)}).`;
+	const block = {
+		type: "video",
+		...(filename === undefined ? {} : { filename }),
+		blobRef: descriptor.ref,
+		sha256: descriptor.sha256,
+		size: descriptor.size,
+		mimeType,
+	} satisfies DeferredMedia<VideoContent>;
+	const unsupported = model !== undefined && !model.input.includes("video");
+	return {
+		output: [videoOptions === undefined ? block : { ...block, options: videoOptions }],
+		structuredOutput: {
+			...block,
+			kind: "video",
+			...(videoOptions === undefined ? {} : { options: videoOptions as unknown as JsonObject }),
+			note,
+		},
+		...(unsupported ? { details: { videoUnsupportedByModel: model.id } } : {}),
+		diagnostics: [{ severity: "info", code: "video", message: note }],
+	};
+}
+
+async function readDocument(
+	byteSource: MediaByteReader,
+	sizeBytes: number,
+	mtimeMs: number,
+	path: string,
+	mimeType: string,
+	pageOptions: DocumentOptions | undefined,
+	api: ToolExecutionApi,
+	model: Model<Api> | undefined,
+): Promise<ToolExecutionResult<ReadToolDetails>> {
+	const filename = documentFilename(path);
+	const blobs = requireMedia(api);
+	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
+	return buildDocumentResult(byteSource, descriptor, path, filename, descriptor.mimeType, mtimeMs, pageOptions, model);
+}
+
+async function buildDocumentResult(
+	reader: MediaByteReader,
+	descriptor: MediaBlobDescriptor,
+	label: string,
+	filename: string,
+	mimeType: string,
+	mtimeMs: number,
+	pageOptions: DocumentOptions | undefined,
+	model: Model<Api> | undefined,
+): Promise<ToolExecutionResult<ReadToolDetails>> {
+	const note = `Read document file ${label} [${mimeType}] (${formatSize(descriptor.size)}).`;
+	const metadata = await documentMetadata(reader, mimeType);
+	const block: DeferredMedia<DocumentAttachment> = {
+		type: "document",
+		...metadata,
+		filename,
+		blobRef: descriptor.ref,
+		sha256: descriptor.sha256,
+		size: descriptor.size,
+		mimeType,
+		...(pageOptions === undefined ? {} : { options: pageOptions }),
+	};
+	let details: ReadToolDetails | undefined;
+	if (model !== undefined) {
+		// Pass a synthetic file descriptor only for pi-ai's pure capability/size check; never persist file sources.
+		const reason = documentUnsupportedReason(model, {
+			type: "document",
+			filename,
+			mimeType,
+			...(pageOptions === undefined ? {} : { options: pageOptions }),
+			source: { kind: "file", path: filename, size: descriptor.size, mtimeMs },
+		});
+		if (reason !== undefined) {
+			details = { documentUnsupportedByModel: model.id, documentUnsupportedReason: reason };
+		}
+	}
+	return {
+		output: [block],
+		structuredOutput: {
+			type: "document",
+			kind: "document",
+			...metadata,
+			blobRef: descriptor.ref,
+			sha256: descriptor.sha256,
+			size: descriptor.size,
+			mimeType,
+			filename,
+			...(pageOptions === undefined ? {} : { options: pageOptions as unknown as JsonObject }),
+			note,
+		},
+		...(details === undefined ? {} : { details }),
+		diagnostics: [{ severity: "info", code: "document", message: note }],
+	};
+}
+
+/** Resolve the conversation's active model if configured. */
+async function activeModel(api: ToolExecutionApi, context: Context): Promise<Model<Api> | undefined> {
+	const ref = (await api.agent(context)).model;
+	return ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
 }
 
 function imageError(message: string): ToolExecutionResult<ReadToolDetails> {
@@ -477,11 +1087,6 @@ async function readJson(
 	limits: ReadLimits,
 	context: Context,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
-	if (info.size > MAX_JSON_FILE_BYTES) {
-		throw new Error(
-			`JSON selection: file is too large (${formatSize(info.size)}, limit ${formatSize(MAX_JSON_FILE_BYTES)}). Omit json to read with offset/limit or inspect it with bash.`,
-		);
-	}
 	const raw = getOrThrow(await reader.read(0, info.size, context));
 	const formatted = extractReadJson(new TextDecoder().decode(raw), json);
 	const allLines = formatted.split("\n");

@@ -84,7 +84,13 @@ import { SendMenu } from "./send-menu.tsx";
 import { MessageSuggestions, type TriggerNamed } from "./suggestions.tsx";
 import { useTouch } from "./touch.ts";
 import { UploadNotices } from "./upload-notices.tsx";
-import { type AttachPartNow, type Deferred, type DraftUploads, useDraftUploads } from "./uploads.ts";
+import {
+	type AttachPartNow,
+	type Deferred,
+	type DraftUploads,
+	normalizePastedFiles,
+	useDraftUploads,
+} from "./uploads.ts";
 
 /** The slots a composer takes unless its placing view picks (`ComposerProps.slots`): all of them. */
 const ALL_SLOTS: readonly ComposerPart["slot"][] = ["controls", "footer", "below", "suggestions", "attach"];
@@ -276,7 +282,12 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	const attachable = holding ? attachParts.length > 0 : attach !== undefined;
 	const onAttach = useCallback(
 		(files: File[], details: ComposerAttachDetails<MessageChip>) => {
-			const chips = holding ? uploads.hold(files) : attach === undefined ? [] : uploads.attach(files, attach);
+			const normalized = details.reason === "paste" ? normalizePastedFiles(files) : files;
+			const chips = holding
+				? uploads.hold(normalized)
+				: attach === undefined
+					? []
+					: uploads.attach(normalized, attach);
 			if (chips.length > 0) details.insert(spaced(chips));
 		},
 		[attach, holding, uploads],

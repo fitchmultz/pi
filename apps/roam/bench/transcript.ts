@@ -22,7 +22,7 @@ import { BACKGROUND_CONTEXT as context, type Source, sessionOf } from "@earendil
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { type Browser, DESKTOP, ids, PHONE, pageWorld, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/worker";
-import { viewMapper } from "../plugins/sessions/image-references.ts";
+import { viewMapper } from "../plugins/sessions/media-references.ts";
 import { TranscriptProbe } from "../test/plugins/transcript-probe/contract.ts";
 import { leaveTheEnd, loadAll } from "../test/transcript-page.ts";
 import { CLOCK_MARK, type CpuProfile, pageClock, scriptP95 } from "./support/frame-script.ts";

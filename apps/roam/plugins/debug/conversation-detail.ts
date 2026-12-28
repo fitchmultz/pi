@@ -11,7 +11,7 @@ import {
 	type Harness,
 	InboxDoc,
 	LiveDoc,
-	type Message,
+	type PersistedMessage,
 	ProviderDoc,
 	UsageDoc,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -137,7 +137,7 @@ function contextDetail(view: ContextView): ContextDetail {
 }
 
 /** A model message's role, size and tool. */
-function messageSize(message: Message): ContextMessage {
+function messageSize(message: PersistedMessage): ContextMessage {
 	switch (message.role) {
 		case "system": {
 			const content = typeof message.content === "string" ? message.content.length : 0;

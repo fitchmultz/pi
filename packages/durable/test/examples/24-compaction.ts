@@ -2,9 +2,10 @@
 // Run from packages/durable:
 //   node --conditions=source --experimental-strip-types test/examples/24-compaction.ts
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AssistantMessage, Message, TranscriptContext } from "@earendil-works/pi-ai";
+import type { AssistantMessage, TranscriptContext } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import type { PersistedMessage } from "@earendil-works/pi-durable";
 import {
 	CompactionEntry,
 	type Conversation,
@@ -115,7 +116,7 @@ async function show(conversation: Conversation, label: string): Promise<void> {
 	}
 }
 
-function text(message: Message | undefined): string {
+function text(message: PersistedMessage | undefined): string {
 	if (message === undefined || message.role === "system") return "";
 	if (typeof message.content === "string") return message.content;
 	const block = message.content.find((content) => content.type === "text");

@@ -66,6 +66,7 @@ export type StepOutputShown = "shown" | "none";
  * its text, else its pictures (a read of a picture is the picture alone), else none.
  */
 export function outputShown(tool: ToolCall, output: StepCode | null): StepOutputShown {
+	if (tool.attachments?.length) return "shown";
 	return output !== null || tool.images.length > 0 ? "shown" : "none";
 }
 

@@ -40,6 +40,7 @@ import {
 	type AnyModel,
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
+	bindMediaProvider,
 	type ClassifierApi,
 	type ClassifierModel,
 	clampThinkingLevel,
@@ -51,6 +52,7 @@ import {
 	lazyStream,
 	mergeHeaders,
 	type ProviderStreams,
+	prepareBoundMedia,
 	registerSessionResourceCleanup,
 	resolveSameHostLoopbackBaseUrl,
 	type SimpleStreamOptions,
@@ -272,7 +274,7 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 	const retained = <O extends StreamOptions>(options: O | undefined): O =>
 		// A spread of `O` widens to its fields; every field of a stream's options is optional, `cacheRetention` one.
 		({ ...options, cacheRetention: options?.cacheRetention ?? ref.promptCache.value.retention }) as O;
-	return {
+	const provider: Provider = {
 		id: thing,
 		name,
 		auth: {
@@ -312,20 +314,27 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 		streamSimple: (model, context, options) => {
 			const asked = retained(options);
 			const binding: RequestBinding | undefined = bound ? {} : undefined;
-			const stream = later(model, asked, binding, (code, sent, sentOptions) => {
+			const stream: AssistantMessageEventStream = later(model, asked, binding, (code, sent, sentOptions) => {
 				const level = clampThinkingLevel(sent, asked.reasoning ?? "off");
-				const prepared: SimpleStreamOptions = { ...sentOptions, reasoning: level === "off" ? undefined : level };
-				if (prepared.preparePersistent && !prepared.cacheWarm) {
-					const signIn = isChatGPTSignIn(sent, prepared.apiKey);
-					prepared.renewPersistentDeadline = prepared.preparePersistent(signIn, context);
-					delete prepared.preparePersistent;
-				}
-				return code.streamSimple(sent, context, prepared);
+				const dispatch: SimpleStreamOptions = { ...sentOptions, reasoning: level === "off" ? undefined : level };
+				const send = (prepared: typeof context) => {
+					if (dispatch.preparePersistent && !dispatch.cacheWarm) {
+						const signIn = isChatGPTSignIn(sent, dispatch.apiKey);
+						dispatch.renewPersistentDeadline = dispatch.preparePersistent(signIn, prepared);
+						delete dispatch.preparePersistent;
+					}
+					source.sent(stream, { provider: thing, model, messages: prepared.messages, options: asked, binding });
+					return code.streamSimple(sent, prepared, dispatch);
+				};
+				// Only here are the definition, endpoint, and credentials for an upload known together.
+				const pending = prepareBoundMedia(sent, dispatch);
+				if (pending === undefined) return send(context);
+				return lazyStream(sent, async () => send(await pending), undefined, dispatch.signal);
 			});
-			source.sent(stream, { provider: thing, model, messages: context.messages, options: asked, binding });
 			return stream;
 		},
 	};
+	return bound ? bindMediaProvider(provider) : provider;
 }
 
 /**

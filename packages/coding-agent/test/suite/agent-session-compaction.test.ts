@@ -163,6 +163,10 @@ describe("AgentSession compaction characterization", () => {
 		});
 		harnesses.push(harness);
 
+		harness.setResponses([
+			fauxAssistantMessage("first"),
+			fauxAssistantMessage({ type: "text", text: "second", textSignature: "signed-response" }),
+		]);
 		await harness.session.prompt("one");
 		await harness.session.prompt("two");
 		const statsBefore = harness.session.getSessionStats();
@@ -188,6 +192,37 @@ describe("AgentSession compaction characterization", () => {
 		expect(harness.session.messages[0]?.role).toBe("system");
 		expect(harness.session.messages[1]?.role).toBe("compactionSummary");
 	});
+
+	// Regression for #883: an oversized final signature must not prevent compacting the prefix.
+	it.each([
+		{ keepRecentTokens: 0, signatureChars: 8 },
+		{ keepRecentTokens: 20_000, signatureChars: 400_000 },
+	])(
+		"compacts up to a signed final reply with keepRecentTokens=$keepRecentTokens",
+		async ({ keepRecentTokens, signatureChars }) => {
+			const harness = await createHarness({ settings: { compaction: { enabled: false, keepRecentTokens } } });
+			harnesses.push(harness);
+			const reply = fauxAssistantMessage([
+				{ type: "thinking", thinking: "plan", thinkingSignature: "s".repeat(signatureChars) },
+				{ type: "text", text: "done" },
+			]);
+			harness.setResponses([reply, fauxAssistantMessage("request summary")]);
+			await harness.session.prompt("make a plan");
+			const replyId = harness.sessionManager.getLeafId();
+
+			const result = await harness.session.compact();
+
+			expect(result.firstKeptEntryId).toBe(replyId);
+			expect(harness.sessionManager.getBranch().at(-1)).toMatchObject({
+				type: "compaction",
+				firstKeptEntryId: replyId,
+			});
+			expect(harness.sessionManager.buildSessionContext().messages.slice(-2)).toMatchObject([
+				{ role: "compactionSummary", summary: expect.stringContaining("request summary") },
+				{ role: "assistant", content: reply.content },
+			]);
+		},
+	);
 
 	it("keeps the leading tool list across compactions and restates the changed tools in one update", async () => {
 		const harness = await createHarness();

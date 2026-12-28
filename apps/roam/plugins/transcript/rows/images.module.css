@@ -4,3 +4,8 @@
 	-webkit-user-select: none;
 	user-select: none;
 }
+
+/* Elanor puts overlays in the background. Retry must receive clicks above the failed image. */
+.grid [data-transcript-image-failed] {
+	z-index: 1;
+}

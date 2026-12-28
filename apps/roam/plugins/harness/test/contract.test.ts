@@ -17,7 +17,8 @@ import {
 	calculateContextTokens,
 	conversationKey,
 	drawnInput,
-	type ExpandedMention,
+	ExpandedContent,
+	ExpandedMention,
 	estimateContentTokens,
 	estimateMessageTokens,
 	INPUT_ENTRY,
@@ -286,6 +287,55 @@ describe("reading an input", () => {
 		assert.equal(inputChat(inputDraft(author, "hi", []).entry), undefined, "none for an input without one");
 		const drawn = inputDraft(author, "{}", [], { kind: "acme.send", data: {} }, chat);
 		assert.equal(drawn.content.length, 2, "a drawn input carries no digest");
+	});
+
+	it("validates generalized inline and deferred media in ExpandedMention and counts blocks accurately", () => {
+		const sha256 = "a".repeat(64);
+		const blobRef = `sha256-${sha256}` as const;
+		const mediaMention: ExpandedMention = {
+			mention: {
+				type: "pi.files.file",
+				subject: { machine: "m1", path: "/tmp/report.pdf" },
+				label: "report.pdf",
+				at: 0,
+				end: 11,
+				outcome: "expanded",
+			} as ExpandedMention["mention"],
+			content: [
+				{ type: "text", text: '<mention n="1" type="pi__files__file" label="report.pdf">' },
+				{
+					type: "document",
+					filename: "report.pdf",
+					mimeType: "application/pdf",
+					blobRef,
+					sha256,
+					size: 128,
+				},
+				{ type: "audio", filename: "memo.wav", mimeType: "audio/wav", blobRef, sha256, size: 64 },
+				{ type: "video", filename: "demo.mp4", mimeType: "video/mp4", blobRef, sha256, size: 256 },
+				{ type: "text", text: "</mention>" },
+			],
+		};
+		assert.equal(checkValue(ExpandedMention, mediaMention), undefined);
+		assert.notEqual(
+			checkValue(ExpandedContent, {
+				type: "document",
+				filename: "bad.pdf",
+				mimeType: "application/pdf",
+				blobRef: "not-a-sha256-ref",
+				sha256,
+				size: 10,
+			}),
+			undefined,
+			"invalid blobRef rejected",
+		);
+		const author = { kind: "person", person: ids.person("p1"), name: "Anna" } as const;
+		const { content, entry } = inputDraft(author, "@report.pdf", [mediaMention]);
+		assert.deepEqual(
+			inputMentions(entry).map(({ blocks }) => blocks),
+			[5],
+		);
+		assert.deepEqual(saidParts(content, entry), [{ type: "text", text: "@report.pdf" }]);
 	});
 });
 describe("pure token estimators on /v1/harness", () => {

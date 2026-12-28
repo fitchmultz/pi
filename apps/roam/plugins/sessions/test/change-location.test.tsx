@@ -37,7 +37,7 @@ import { CommandScope, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { menuClosed, openMenu as openMenuWith, pickRow as pick, menuRows as rows } from "../../../test/command-menu.ts";
 import { homeFolder } from "../../../test/component-world.node.ts";
-import { onPlatform } from "../../../test/platform.ts";
+import { onPlatform, pasteKeys } from "../../../test/platform.ts";
 import { FolderBox, OfflineBox } from "../../../test/plugins/folder-box/contract.ts";
 import { worldPage } from "../../../test/world-page.tsx";
 import {
@@ -124,11 +124,14 @@ async function foundFolder(...titles: string[]): Promise<void> {
 	});
 }
 
+// Capture the browser's native shortcut before onPlatform changes the page's command labels.
+const pasteShortcut = pasteKeys();
+
 /** One edit, so the first call is for this path, not a prefix of it. */
 async function paste(page: ComponentPage, path: string) {
 	await page.user.click(field());
 	await navigator.clipboard.writeText(path);
-	await page.user.keyboard("{Control>}v{/Control}");
+	await page.user.keyboard(pasteShortcut);
 }
 
 /** The menu's field. */
@@ -333,6 +336,7 @@ describe("Change location… on the start screen", () => {
 		assert.deepEqual(rows(), ["Use ~/co", "~/co", "~/code"], "the superseded answer never replaces this listing");
 		assert.equal(disabled(), 0);
 		await pick(page, "~/code");
+		await pick(page, "Use ~/code/");
 		await waitFor(() => assert.deepEqual(picked, [folderOn(device, appendedPath(home, "code")!)]));
 		assert.deepEqual(asked(page, "makeFolder"), []);
 	});
@@ -534,6 +538,7 @@ describe("Change location… on the start screen", () => {
 		await waitFor(() => assert.deepEqual(rows(), ["Use dev/c", "dev/code"]));
 		assert.deepEqual(asked(page, "complete").at(-1), { folder: appendedPath(remote, "proj/dev")!, prefix: "c" });
 		await pick(page, "dev/code");
+		await pick(page, "Use dev/code/");
 		await waitFor(menuClosed);
 		await waitFor(() => assert.deepEqual(picked, [folderOn(box, appendedPath(remote, "proj/dev/code")!)]));
 		assert.deepEqual(
@@ -660,6 +665,7 @@ describe("Change location… on the start screen", () => {
 		await waitFor(() => assert.deepEqual(rows(), ["Use ~/recent/", "~/recent/code"]));
 		assert.deepEqual(asked(page, "complete").at(-1), { folder: appendedPath(remote, "recent")!, prefix: "" });
 		await pick(page, "~/recent/code");
+		await pick(page, "Use ~/recent/code/");
 		await waitFor(menuClosed);
 		await waitFor(() => assert.deepEqual(picked, [folderOn(box, appendedPath(remote, "recent/code")!)]));
 	});

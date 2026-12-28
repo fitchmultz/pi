@@ -14,17 +14,12 @@ import { actionOverlap } from "../../../test/action-overlap.ts";
 import { sharedRows } from "../committed-rows.ts";
 import { ConversationModel, type FeedRef } from "../conversation-model.ts";
 import { GapRow } from "../rows/edge-row.tsx";
-import { TranscriptContext, type TranscriptShared } from "../transcript-context.ts";
+import { TranscriptContext } from "../transcript-context.ts";
+import { rowContext, rowEntry } from "./transcript-page.tsx";
 
 const SESSION = "s1" as SessionId;
 
-/** An entry of id `id`. */
-const entry = (id: number) => ({
-	id,
-	conversationId: 1,
-	kind: "pi.user",
-	model: [{ role: "user", content: `m${id}`, timestamp: id }],
-});
+const entry = (id: number) => rowEntry(id, "pi.user", `m${id}`);
 
 /** A value of entries `ids` after `before` (none: they start the conversation). */
 const value = (before: number | undefined, ...ids: number[]) => ({
@@ -60,7 +55,6 @@ async function followed(answer: (call: number) => Promise<EntriesPage> = () => P
 			calls.push(query);
 			return answer(calls.length);
 		},
-		image: async () => new Uint8Array(),
 	};
 	const model = new ConversationModel(ref, (flush) => {
 		flush();
@@ -93,7 +87,7 @@ describe("a gap's row", () => {
 		push(value(3));
 		await settle();
 		page.render(
-			<TranscriptContext value={{ model } as unknown as TranscriptShared}>
+			<TranscriptContext value={rowContext({ model })}>
 				<GapRows model={model} />
 			</TranscriptContext>,
 		);
@@ -120,7 +114,7 @@ describe("a gap's row", () => {
 			push(value(152, ...range(153, 203)));
 		};
 		page.render(
-			<TranscriptContext value={{ model } as unknown as TranscriptShared}>
+			<TranscriptContext value={rowContext({ model })}>
 				<GapRows model={model} advance={advance} />
 			</TranscriptContext>,
 		);
@@ -153,7 +147,7 @@ describe("a gap's row", () => {
 			first.resolve({ items: range(2, 101).map(entry), more: true });
 		};
 		page.render(
-			<TranscriptContext value={{ model } as unknown as TranscriptShared}>
+			<TranscriptContext value={rowContext({ model })}>
 				<GapRows model={model} advance={advance} />
 			</TranscriptContext>,
 		);

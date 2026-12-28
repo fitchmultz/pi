@@ -42,6 +42,33 @@ export const EntryHeads = defineTable("entry_heads", {
 	indexes: { by_conversation: ["conversation_id"] },
 });
 
+/** A descriptor is the publication marker: only complete blobs have a row here. */
+export const MediaBlobs = defineTable("media_blobs", {
+	version: 1,
+	columns: { ref: str(), sha256: str(), size: int(), mime_type: str(), filename: str(), created_at: int() },
+	key: ["ref"],
+});
+
+export const MediaBlobChunks = defineTable("media_blob_chunks", {
+	version: 1,
+	columns: {
+		ref: str(),
+		chunk_index: int(),
+		created_at: int(),
+		byte_length: int(),
+		data_base64: str(),
+		sha256: str(),
+	},
+	key: ["ref", "chunk_index"],
+});
+
+export const MediaBlobRefs = defineTable("media_blob_refs", {
+	version: 1,
+	columns: { owner: str(), ref: str() },
+	key: ["owner", "ref"],
+	indexes: { by_ref: ["ref"] },
+});
+
 /** Version 1 of `tasks`, which kept `kind` as its JSON string literal. */
 export const TasksV1 = defineTable("tasks", {
 	version: 1,

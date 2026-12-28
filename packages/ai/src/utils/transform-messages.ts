@@ -24,8 +24,10 @@ import {
 	documentUnsupportedReason,
 } from "./document.ts";
 import { isGemini4TextModelId } from "./gemini.ts";
-import { getRecordedVideoCall, parseVideoReadMedia, projectAudio } from "./media.ts";
+import { getRecordedVideoCall, parseVideoReadMedia, projectAudio, videoOmission } from "./media.ts";
 import { contentText } from "./text.ts";
+
+export { videoOmission };
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
@@ -136,11 +138,6 @@ export function withoutAudio<T extends InputContent>(
 		(block): block is Exclude<T, AudioContent> => block.type !== "audio",
 		role === "user" ? USER_AUDIO_PLACEHOLDER : TOOL_AUDIO_PLACEHOLDER,
 	);
-}
-
-/** Explain why the current request cannot include a video without changing the stored attachment. */
-export function videoOmission(role: "user" | "toolResult", reason = "model does not support video"): TextContent {
-	return { type: "text", text: `(${role === "user" ? "" : "tool "}video omitted: ${reason})` };
 }
 
 /** Omit unsupported videos without changing the order of other input blocks. */

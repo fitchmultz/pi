@@ -491,7 +491,7 @@ export function finishSlot(slot: Draft<ToolSlot | NestedToolSlot>): void {
 	clearProgress(slot);
 }
 
-/** Remove the nested slots below tool task `taskId`, transitively; the list holds parents before their children. */
+/** Remove nested slots transitively; the list holds parents before their children. */
 export function removeNestedSlots(live: Draft<LiveState>, taskId: TaskId): void {
 	const nested = live.nestedTools;
 	if (nested === undefined) return;

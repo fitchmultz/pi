@@ -532,8 +532,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-710: a file mention's image is told by its bytes",
 		file: `${F}/file-expansion.ts`,
-		find: "const image = budget.images > 0 && size <= IMAGE_MAX ? imageType(head.value) : undefined;",
-		replace: 'const image = budget.images > 0 && real.endsWith(".png") ? "image/png" : undefined;',
+		find: "const detected = size === 0 ? undefined : await detectMediaMime(byteReader, undefined, filename);",
+		replace: 'const detected = real.endsWith(".png") ? "image/png" : undefined;',
 		tests: EXPANSION,
 		fails: "the extensionless PNG read as an image",
 	},

@@ -11,11 +11,14 @@ import {
 	defineSignal,
 	defineTask,
 	defineTool,
+	externalizeContent,
 	GenerationTask,
 	hook,
 	hookTask,
+	isStoredMedia,
 	LiveDoc,
 	MemoryStorage,
+	materializeContent,
 	type TaskId,
 	type YieldDecision,
 } from "@earendil-works/pi-durable";
@@ -92,8 +95,8 @@ function setupWith(hookName: "afterTools" | "onYield", plan: Plan) {
 	return { setup, seen };
 }
 
-async function open(setup: ChatSetup) {
-	const opened = await openChat(new MemoryStorage(), setup);
+async function open(setup: ChatSetup, storage = new MemoryStorage()) {
+	const opened = await openChat(storage, setup);
 	opened.harness.resume();
 	return opened;
 }
@@ -164,33 +167,39 @@ describe("onYield tasks", () => {
 	});
 
 	it("continue with inline media and attachment references intact", async () => {
+		const storage = new MemoryStorage();
 		const pdf = { type: "document", filename: "brief.pdf", mimeType: "application/pdf" } as const;
+		const document = { ...pdf, data: btoa("%PDF-1.4\n") };
+		const video = {
+			type: "video",
+			data: btoa("\x00\x00\x00\x10ftypisom\x00\x00\x00\x00"),
+			mimeType: "video/mp4",
+		} as const;
 		const content: InputContent[] = [
 			{ type: "audio", data: "AQID", mimeType: "audio/wav" },
-			{ ...pdf, data: "JVBERg==" },
-			{ type: "video", data: "dmlk", mimeType: "video/mp4" },
-			{
-				type: "video",
-				mimeType: "video/mp4",
-				source: { kind: "file", path: "/tmp/clip.mp4", size: 123, mtimeMs: 456 },
-				options: { startSec: 2, endSec: 4 },
-			},
+			document,
+			video,
 			{ type: "video", mimeType: "video/webm", source: { kind: "uri", uri: "https://example.org/clip.webm" } },
 			{ type: "video", mimeType: "video/mp4", source: { kind: "client", videoId: "clip" } },
-			{
-				...pdf,
-				source: { kind: "file", path: "/tmp/brief.pdf", size: 789, mtimeMs: 123 },
-				options: { startPage: 2, endPage: 3 },
-			},
 			{ ...pdf, source: { kind: "uri", uri: "https://example.org/brief.pdf" } },
 		];
-		const { setup } = setupWith("onYield", { result: { continue: content } });
+		// Local attachments enter Durable as ingested references, never paths on the originating machine.
+		const attachments: InputContent[] = [
+			{ ...video, options: { startSec: 2, endSec: 4 } },
+			{ ...document, options: { startPage: 2, endPage: 3 } },
+		];
+		const refs = await externalizeContent(attachments, storage.media);
+		const { setup } = setupWith("onYield", { result: { continue: [...content, ...refs] } });
 		setup.faux.setResponses([fauxAssistantMessage([fauxText("first")]), fauxAssistantMessage([fauxText("second")])]);
-		const opened = await open(setup);
+		const opened = await open(setup, storage);
 		const submission = await opened.root.submit({ type: "input", content: "go" }, context);
 		expect((await submission.wait(context)).status).toBe("done");
 		const entries = await allEntries(opened.root);
-		expect(entries.findLast((entry) => entry.model?.[0]?.role === "user")?.model?.[0]?.content).toEqual(content);
+		const continued = entries.findLast((entry) => entry.model?.[0]?.role === "user")?.model?.[0];
+		if (continued?.role !== "user" || typeof continued.content === "string") throw new Error("Missing continuation");
+		expect(continued.content.filter(isStoredMedia)).toHaveLength(4);
+		expect(continued.content.slice(-refs.length)).toEqual(refs);
+		expect(await materializeContent(continued.content, storage.media)).toEqual([...content, ...attachments]);
 		await opened.harness.close(context);
 	});
 

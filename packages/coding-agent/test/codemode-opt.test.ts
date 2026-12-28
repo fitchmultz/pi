@@ -687,6 +687,7 @@ describe("codemode session hot paths", () => {
 			const [reply] = await show(tools.echo());
 			const doc = reply.value.content[0];
 			if ("source" in doc || "data" in doc) throw new Error("document bytes reached script");
+			image({...doc, type:"image"});
 			await show({...doc, type:"video"});
 			return {...doc, handle:"not-issued", data:"Zm9yZ2Vk"};
 		`);
@@ -694,7 +695,7 @@ describe("codemode session hot paths", () => {
 		expect(result.content.slice(1)).toEqual([
 			{ type: "text", text: "echo" },
 			doc,
-			{ type: "text", text: "[Video unavailable]\n[Document unavailable]" },
+			{ type: "text", text: "[Image unavailable]\n[Video unavailable]\n[Document unavailable]" },
 		]);
 	});
 

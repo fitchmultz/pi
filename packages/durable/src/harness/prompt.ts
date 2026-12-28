@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { Message, SystemMessage, Tool, TranscriptContext } from "@earendil-works/pi-ai";
+import type { SystemMessage, Tool, TranscriptContext } from "@earendil-works/pi-ai";
 import { OPENAI_PERSISTENT_REFRESH_MS } from "@earendil-works/pi-ai/utils/model-operations";
 import {
 	getCurrentTools,
@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-ai/utils/transcript";
 import { num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { SystemEntry } from "../entries.ts";
+import type { PersistedMessage } from "../media/content.ts";
 import type { ContextEdit, TypedEntryDraft } from "../types.ts";
 import { defineTool } from "./define.ts";
 import type {
@@ -68,7 +69,7 @@ export function applyClock(
 }
 
 /** Sections in effect after replaying system messages in order: set in place, `null` deletes, re-adding appends. */
-export function replaySections(messages: readonly Message[]): Map<string, string> {
+export function replaySections(messages: readonly PersistedMessage[]): Map<string, string> {
 	const shown = new Map<string, string>();
 	for (const message of messages) {
 		if (message.role !== "system" || message.sections === undefined) continue;
@@ -147,7 +148,10 @@ export function planSystemEntry(
 		return edits.length === 0 ? baseline : { ...baseline, edits };
 	}
 	const sections = planSections(replaySections(view.messages), desired);
-	const changes = getToolStateChanges(getCurrentTools(view.messages), tools);
+	const changes = getToolStateChanges(
+		getCurrentTools(view.messages.filter((message) => message.role === "system")),
+		tools,
+	);
 	const toolsChanged = changes.toolsRemoved.length > 0 || changes.toolsAdded.length > 0;
 	return sections === undefined && !toolsChanged ? undefined : systemEntry(sections, changes, timestamp);
 }

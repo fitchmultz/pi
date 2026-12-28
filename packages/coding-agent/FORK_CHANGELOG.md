@@ -143,6 +143,7 @@
 - Updated the Google SDK's packaged `protobufjs` dependency to 8.8.1, removing its postinstall script and 11 transitive packages from fork installs.
 - CLI help, documentation, and examples now use current models.
 - Typing in long chats is more responsive and uses less memory after a large paste. Streamed code blocks no longer pause the interface while the language name is still arriving.
+- With `toolExposure` configured, Pi checks for unreachable tools once per batch instead of rescanning the full tool list after each registration. This speeds up connections to MCP servers with many tools.
 
 ### Fixed
 
@@ -354,6 +355,8 @@
 - Running Codemode scripts now discover and call newly registered tools and see updated descriptions and schemas immediately. MCP discovery refreshes expired catalogs even without notifications, and header retries update registered tools (PIF-456).
 - Timed-out or cancelled extension commands now stop their process trees. RPC prompt helpers stop waiting on handled prompts, failures and child exits.
 - Appending to a deleted session journal restores the header and history. Codemode reads only new store entries on the same branch, and streaming text no longer invalidates the footer on every token.
+- Attachment reads identify tracks after long media headers and distinguish audio from video in mixed containers. Oversized requests omit avoidable attachment bytes even when text alone exceeds the limit.
+- Gemini 4 Neon now stops at Japanese as well as English user headers instead of inventing follow-up messages and tool calls.
 
 ### Removed
 

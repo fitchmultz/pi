@@ -128,7 +128,7 @@ function parseRpcMessage(text: string): Parameters<typeof respond>[0] {
 async function startHeaderCaptureServer() {
 	const received: IncomingHttpHeaders[] = [];
 	let failBody: ((headers: IncomingHttpHeaders) => string | undefined) | undefined;
-	const state = { tools: [...FIRST_TOOLS] };
+	const state = { tools: [...FIRST_TOOLS], resources: [] };
 	const server = createServer((req, res) => {
 		received.push({ ...req.headers });
 		const body = failBody?.(req.headers);
@@ -144,6 +144,13 @@ async function startHeaderCaptureServer() {
 		req.on("data", (chunk: Buffer) => chunks.push(chunk));
 		req.on("end", () => {
 			const msg = parseRpcMessage(Buffer.concat(chunks).toString("utf8"));
+			if (msg.method === "resources/list" || msg.method === "resources/read") {
+				const message = `${msg.method} rejected ${req.headers.authorization ?? ""} at https://user:password@host.invalid`;
+				res.writeHead(200, { "content-type": "application/json" }).end(
+					JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message } }),
+				);
+				return;
+			}
 			const { reply } = respond(msg, state);
 			if (reply === undefined) {
 				res.writeHead(202).end();
@@ -945,6 +952,19 @@ await test("MCP secrets-backed headers and env", async (root) => {
 							assert.equal(firstReq.authorization, "Bearer secret-v1");
 							assert.equal(firstReq["x-bundle"], "sub-v1");
 							assert.equal(firstReq["x-plain"], "static-val");
+							const connection = await ctx.get(McpConnection, { server: id });
+							for (const request of [
+								() => connection.listResources({ all: true }, ctx),
+								() => connection.listResources({ cursor: "next" }, ctx),
+								() => connection.readResource({ uri: "file:///report" }, ctx),
+							]) {
+								await assert.rejects(request, (error: Error) => {
+									assert.match(error.message, /resources\/(list|read) rejected/);
+									assert.ok(error.message.includes(REDACTED));
+									assert.doesNotMatch(error.message, /secret-v1|user:password/);
+									return true;
+								});
+							}
 							assert.equal(
 								firstReq.accept,
 								"application/json, text/event-stream;q=0.9",

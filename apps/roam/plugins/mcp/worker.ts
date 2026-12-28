@@ -25,12 +25,20 @@ import {
 	untilAborted,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { createMcpToolName, type ToolNamespace, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import {
+	createMcpToolName,
+	defineExtension,
+	type ToolExecutionApi,
+	type ToolNamespace,
+	WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
 import { MachineFetches, MachineProcesses } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
 	againWhen,
 	type CodeModeTool,
 	type HarnessPart,
+	HarnessPlugins,
 	type HeldThing,
 	HeldThings,
 	type OpenHarness,
@@ -39,12 +47,27 @@ import {
 	thingTools,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { AGENT_TOOLS } from "./agent-tools.ts";
-import { answerOf, hashedPart, isObject, namePart, namespaceOf, toolShape } from "./code-mode-tools.ts";
+import {
+	answerOf,
+	hashedPart,
+	isObject,
+	listMcpResourcesTool,
+	type McpListResourcesResult,
+	type McpReadResourceResult,
+	type McpResourceServer,
+	namePart,
+	namespaceOf,
+	READ_MCP_RESOURCE_TOOL,
+	readMcpResourceTool,
+	saveMcpOutputTool,
+	toolShape,
+} from "./code-mode-tools.ts";
 import { McpServerKind, type McpTool } from "./contract.ts";
 import { McpFileAuth } from "./file-auth.ts";
 import { serveFileReport } from "./file-report.ts";
+import type { FileServerRun } from "./file-server.ts";
 import { FileServers } from "./file-servers.ts";
-import { fileTools, type ToolEntry } from "./file-tools.ts";
+import { fileResourceName, fileTools, resolveFileResourceNames, type ToolEntry } from "./file-tools.ts";
 import { FILES_TOOLS } from "./files-agent-tools.ts";
 import { McpFilesKind } from "./files-kind.ts";
 import { firstConnect } from "./own.ts";
@@ -65,11 +88,35 @@ export default defineFacet((host, self) => {
 	// The facet's file servers (a reload's facet has its own): the parts read them, an object of their own follows the
 	// open harness for them (a registry is read from an object's `self`).
 	const files = new FileServers();
+	// Currently held MCP server things with Use, updated each time the harness part re-evaluates.
+	let heldServers: readonly Server[] = [];
+
+	const resolveResourceServers = (api: ToolExecutionApi, context: Context, targetServer?: string) =>
+		resourceServersOf(heldServers, files, api, context, targetServer);
+
+	self.contribute(HarnessPlugins, [
+		defineExtension({
+			name: mcpPlugin.id("resources"),
+			namespace: {
+				name: "mcp_resources",
+				description:
+					"MCP resource discovery and blob-backed media output tools (`list_mcp_resources`, `read_mcp_resource`, `save_mcp_output`).",
+			},
+			tools: [
+				saveMcpOutputTool(),
+				listMcpResourcesTool(resolveResourceServers),
+				readMcpResourceTool(resolveResourceServers),
+			],
+		}),
+	]);
+
 	thingHarness(self, McpServerKind, (things) => {
 		const servers = serversOf(things);
+		heldServers = servers;
 		const taken = new Set(servers.map(({ part }) => part));
-		const fromFiles = fileTools(files, taken);
-		const entries = [...servers.flatMap(thingEntries), ...fromFiles.entries];
+		const reservedResources = reservedThingResourceNames(servers);
+		const fromFiles = fileTools(files, taken, reservedResources);
+		const entries = [...servers.flatMap((server) => thingEntries(server, servers)), ...fromFiles.entries];
 		// A name two tools would share (`a-b` and `a_b`) gets pi-mcp's hash for both, whatever the listing's order: a
 		// relisting never hands a script's name to another tool.
 		const plainOf = (entry: ToolEntry) => createMcpToolName(entry.part, entry.tool);
@@ -88,6 +135,7 @@ export default defineFacet((host, self) => {
 			use.alias,
 			use.inputSchemas,
 			use.instructions,
+			use.hasResources,
 		]);
 		// A server's name and alias, its schemas (made anew at each listing, with its tools) and its instructions,
 		// compared by identity: a change gives the part again; so does a file server's start, stop or listing.
@@ -249,14 +297,20 @@ function pendingNamespace({ held, use, part }: Server): ToolNamespace[] {
 }
 
 /** The tools `server` lists, each a `ToolEntry` (those whose input schema is no object left out). */
-function thingEntries(server: Server): ToolEntry[] {
+function thingEntries(server: Server, allServers: readonly Server[]): ToolEntry[] {
 	const { held, use, part } = server;
 	const namespace = namespaceOf(part, held.ref.name.value, "", use.instructions.value);
 	const schemas = use.inputSchemas.value;
 	return use.tools.value.flatMap((tool) => {
 		const schema = schemas[tool.name];
 		return isObject(schema)
-			? [{ part, tool: tool.name, make: (name: string) => ({ ...mcpTool(server, tool, schema), name, namespace }) }]
+			? [
+					{
+						part,
+						tool: tool.name,
+						make: (name: string) => ({ ...mcpTool(server, allServers, tool, schema), name, namespace }),
+					},
+				]
 			: [];
 	});
 }
@@ -266,29 +320,150 @@ function thingEntries(server: Server): ToolEntry[] {
  * schema, its call through the server's thing (checked again at the call), its answer the server's result.
  */
 function mcpTool(
-	{ held, use }: Server,
+	serverEntry: Server,
+	allServers: readonly Server[],
 	tool: McpTool,
 	schema: Record<string, unknown>,
 ): Omit<CodeModeTool, "name" | "namespace"> {
+	const { held, use } = serverEntry;
 	const server = held.ref.name.value;
 	return {
 		thing: held.thing,
 		...toolShape(server, tool, schema, use.outputSchemas.value[tool.name]),
-		execute: async (args, _api, context) => {
+		execute: async (args, api, context) => {
 			// Loading (a link down a moment, a reload) says nothing about access: the call waits until it settles; in
 			// every other state but live the grant is only its last value: refused.
 			if (held.ref.state.value.kind === "loading") await settled(held.ref.state, context);
-			const use = held.ref.state.value.kind === "live" ? withUse(held) : undefined;
-			if (use === undefined) throw forbidden(`mcp: the tools of MCP server "${server}" are no longer given here`);
+			const live = held.ref.state.value.kind === "live" ? withUse(held) : undefined;
+			if (live === undefined) throw forbidden(`mcp: the tools of MCP server "${server}" are no longer given here`);
 			// A call the model emitted before the server listed other tools: refused once the tool is gone.
-			if (use.inputSchemas.value[tool.name] === undefined) {
+			if (live.inputSchemas.value[tool.name] === undefined) {
 				throw forbidden(`mcp: MCP server "${server}" no longer lists the tool ${tool.name}`);
 			}
 			// Durable checked `args` against `parameters`, an object schema; its type can't follow a runtime schema.
-			const called = await use.call({ tool: tool.name, arguments: args as Record<string, unknown> }, context);
-			return answerOf(server, tool.name, called);
+			const called = await live.call({ tool: tool.name, arguments: args as Record<string, unknown> }, context);
+			const resourceName = resolveHeldResourceNames(allServers).get(serverEntry) ?? (live.alias.value || server);
+			return answerOf(resourceName, tool.name, called, {
+				media: api.media,
+				...(live.hasResources.value ? { readResourceTool: READ_MCP_RESOURCE_TOOL } : {}),
+			});
 		},
 	};
+}
+
+/**
+ * Deterministic resource server names for the full configured list of held MCP server things, regardless of whether an
+ * earlier held link is currently `"loading"` or lacks resources.
+ */
+function resolveHeldResourceNames(servers: readonly Server[]): Map<Server, string> {
+	const used = new Set<string>();
+	const resolved = new Map<Server, string>();
+	for (const server of servers) {
+		const preferred = server.use.alias.value || server.held.ref.name.value;
+		const name = fileResourceName(preferred, server.part, used);
+		used.add(name);
+		resolved.set(server, name);
+	}
+	return resolved;
+}
+
+/** Connected MCP servers (held things and `mcp.json` file servers at the conversation's location) exposing resources. */
+async function resourceServersOf(
+	servers: readonly Server[],
+	files: FileServers,
+	api: ToolExecutionApi,
+	context: Context,
+	targetServer?: string,
+): Promise<McpResourceServer[]> {
+	const heldNames = resolveHeldResourceNames(servers);
+	const usedNames = new Set(heldNames.values());
+	const location = await files.harness?.location(conversationKey(api.conversationId), context);
+	const fileResolved =
+		location === undefined
+			? new Map<FileServerRun, { readonly name: string; readonly part: string }>()
+			: resolveFileResourceNames(files.runsAt(location), new Set(servers.map(({ part }) => part)), usedNames);
+
+	type Candidate =
+		| { readonly kind: "held"; readonly server: Server; readonly displayName: string; readonly part: string }
+		| { readonly kind: "file"; readonly run: FileServerRun; readonly displayName: string; readonly part: string };
+
+	const candidates: Candidate[] = [
+		...servers.map((server) => ({
+			kind: "held" as const,
+			server,
+			displayName: heldNames.get(server) ?? server.part,
+			part: server.part,
+		})),
+		...[...fileResolved.entries()].map(([run, { name: displayName, part }]) => ({
+			kind: "file" as const,
+			run,
+			displayName,
+			part,
+		})),
+	];
+
+	let selected: readonly Candidate[];
+	if (targetServer === undefined) {
+		selected = candidates;
+	} else {
+		// Match exact `displayName` first before falling back to `part`, and only settle that single matched server.
+		const matched =
+			candidates.find((candidate) => candidate.displayName === targetServer) ??
+			candidates.find((candidate) => candidate.part === targetServer);
+		selected = matched === undefined ? [] : [matched];
+	}
+
+	const result: McpResourceServer[] = [];
+	for (const candidate of selected) {
+		if (candidate.kind === "held") {
+			const { held } = candidate.server;
+			const { displayName, part } = candidate;
+			if (held.ref.state.value.kind === "loading") await settled(held.ref.state, context);
+			const live = held.ref.state.value.kind === "live" ? withUse(held) : undefined;
+			if (live === undefined || !live.hasResources.value) continue;
+			result.push({
+				name: displayName,
+				part,
+				listResources: async (cursor, all, ctx) => {
+					const current = await requireLiveUse(held, displayName, ctx);
+					return (await current.listResources(
+						{ ...(cursor === undefined ? {} : { cursor }), ...(all ? { all: true } : {}) },
+						ctx,
+					)) as McpListResourcesResult;
+				},
+				readResource: async (uri, ctx) => {
+					const current = await requireLiveUse(held, displayName, ctx);
+					return (await current.readResource({ uri }, ctx)) as McpReadResourceResult;
+				},
+			});
+		} else {
+			const { run, displayName, part } = candidate;
+			if (run.starting) await run.settled(context);
+			if (location === undefined || !files.runsAt(location).includes(run) || !run.hasResources) continue;
+			result.push({
+				name: displayName,
+				part,
+				listResources: async (cursor, all, ctx) =>
+					(await run.listResources(cursor, all, ctx)) as McpListResourcesResult,
+				readResource: async (uri, ctx) => (await run.readResource(uri, ctx)) as McpReadResourceResult,
+			});
+		}
+	}
+
+	return result;
+}
+
+/** Resource server names reserved by held MCP server things. */
+function reservedThingResourceNames(servers: readonly Server[]): Set<string> {
+	return new Set(resolveHeldResourceNames(servers).values());
+}
+
+/** Re-checks live Use grant before forwarding a resource request to an MCP server thing. */
+async function requireLiveUse(held: Held, server: string, context: Context) {
+	if (held.ref.state.value.kind === "loading") await settled(held.ref.state, context);
+	const live = held.ref.state.value.kind === "live" ? withUse(held) : undefined;
+	if (live === undefined) throw forbidden(`mcp: the resources of MCP server "${server}" are no longer given here`);
+	return live;
 }
 
 /** Waits until `state` leaves `loading`; rejects only with `context`'s abort reason. */

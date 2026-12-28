@@ -7,7 +7,7 @@ import {
 	type ConversationId,
 	type EntryId,
 	LiveDoc,
-	type Message,
+	type PersistedMessage,
 	type SettledSubmissionRecord,
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -69,7 +69,7 @@ async function replyOf(
 	tx: Tx,
 	conversation: ConversationId,
 	answer: EntryId,
-	message: Message | undefined,
+	message: PersistedMessage | undefined,
 ): Promise<JsonValue | undefined> {
 	if (message?.role !== "assistant") return undefined;
 	const calls = message.content.filter((part) => part.type === "toolCall");
@@ -86,7 +86,7 @@ async function replyOf(
 }
 
 /** A message's words, verbatim: its text parts, joined. */
-function textOf(message: Message | undefined): string {
+function textOf(message: PersistedMessage | undefined): string {
 	if (message?.role !== "assistant") return "";
 	return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 }

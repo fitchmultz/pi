@@ -129,10 +129,34 @@ export function createSqliteMigrations(schema: SqliteSchema): readonly SqliteMig
 		`UPDATE ${tables.submissions} SET request_id = json_extract(request_id, '$') WHERE request_id IS NOT NULL`,
 		`UPDATE ${tables.documents} SET kind = json_extract(kind, '$'), key_value = json_extract(key_value, '$')`,
 	];
+	const media: readonly string[] = [
+		`CREATE TABLE ${tables.mediaBlobs} (
+			ref TEXT PRIMARY KEY,
+			sha256 TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			mime_type TEXT NOT NULL,
+			filename TEXT,
+			created_at INTEGER NOT NULL
+		) STRICT`,
+		`CREATE TABLE ${tables.mediaBlobChunks} (
+			ref TEXT NOT NULL,
+			chunk_index INTEGER NOT NULL,
+			bytes BLOB NOT NULL,
+			sha256 TEXT NOT NULL,
+			PRIMARY KEY (ref, chunk_index)
+		) STRICT, WITHOUT ROWID`,
+		`CREATE TABLE ${tables.mediaBlobRefs} (
+			owner TEXT NOT NULL,
+			ref TEXT NOT NULL,
+			PRIMARY KEY (owner, ref)
+		) STRICT, WITHOUT ROWID`,
+		`CREATE INDEX ${indexes.mediaBlobRefsByRef} ON ${tables.mediaBlobRefs} (ref)`,
+	];
 	return [
 		{ version: 1, statements: initialSchema },
 		{ version: 2, statements: sleepingStatus },
 		{ version: 3, statements: plainIndexedStrings },
+		{ version: 4, statements: media },
 	];
 }
 

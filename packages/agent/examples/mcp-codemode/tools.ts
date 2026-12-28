@@ -157,6 +157,8 @@ export function createCodemodeTool(
 				const result = await sandbox.execute(params.code, { signal });
 				// This example never issues handles, so it cannot resolve them to attachments.
 				const content = result.output.map<InputContent>((item) => {
+					if (item.type === "imageHandle") return { type: "text", text: "[Image unavailable]" };
+					if (item.type === "audioHandle") return { type: "text", text: "[Audio unavailable]" };
 					if (item.type === "video") return { type: "text", text: "[Video unavailable]" };
 					if (item.type === "document") return { type: "text", text: "[Document unavailable]" };
 					return item;

@@ -350,6 +350,16 @@ function UploadChipView({ chip, uploads }: { readonly chip: UploadChip; readonly
 	const failure = useFailureText();
 	const state = useSyncExternalStore(uploads.subscribe, () => uploads.state(chip.id));
 	const failed = state?.kind === "failed";
+	const uploading = state?.kind === "uploading";
+	const tooltip = failed
+		? failure(state.name, state.why)
+		: state?.kind === "pending"
+			? t("uploadsAtSend")
+			: uploading
+				? state.size > 0
+					? t("uploadProgress", chip.label, state.sent, state.size)
+					: t("uploading", chip.label)
+				: chip.label;
 	return (
 		<WithTooltip
 			render={
@@ -361,7 +371,7 @@ function UploadChipView({ chip, uploads }: { readonly chip: UploadChip; readonly
 					variant="soft"
 				/>
 			}
-			tooltip={failed ? failure(state.name, state.why) : state?.kind === "pending" ? t("uploadsAtSend") : chip.label}
+			tooltip={tooltip}
 		>
 			<Chip.Icon>
 				<UploadFileIcon />
@@ -374,7 +384,21 @@ function UploadChipView({ chip, uploads }: { readonly chip: UploadChip; readonly
 					{t("fileSize", state.size)}
 				</span>
 			) : null}
-			{state?.kind === "uploading" ? (
+			{uploading && uploads.canCancel(chip.id) ? (
+				<Chip.Remove
+					aria-label={t("cancelUpload", chip.label)}
+					data-upload-cancel=""
+					onClick={(event) => {
+						event.stopPropagation();
+						uploads.cancel(chip.id);
+					}}
+					onMouseDown={(event) => {
+						event.preventDefault();
+						event.stopPropagation();
+					}}
+				/>
+			) : null}
+			{uploading ? (
 				<Chip.Progress
 					aria-label={t("uploading", chip.label)}
 					value={state.size === 0 ? null : Math.round((100 * state.sent) / state.size)}

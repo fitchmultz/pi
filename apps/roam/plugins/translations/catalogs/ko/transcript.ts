@@ -210,6 +210,13 @@ export const catalog = {
 		uploadedFile: "파일",
 		attach: "파일 첨부",
 		uploading: (name: string) => `${name} 업로드 중`,
+		uploadingFiles: (count: number) => `파일 ${formatNumber(count)}개 업로드 중`,
+		uploadBytes: (sent: number, size: number) =>
+			`${formatBytes(sent)} / ${formatBytes(size)} · ${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)}`,
+		uploadProgress: (name: string, sent: number, size: number) =>
+			`${name} 업로드 중 · ${formatBytes(sent)} / ${formatBytes(size)} (${formatNumber(size <= 0 ? 0 : Math.min(1, sent / size), PERCENT)})`,
+		cancelUpload: (name: string) => `${name} 업로드 취소`,
+		cancelUploadAction: "취소",
 		fileSize: (bytes: number) => formatBytes(bytes),
 		uploadsAtSend: "보낼 때 업로드됩니다",
 		sendingOnce: (files: number) =>
@@ -259,6 +266,15 @@ export const catalog = {
 		pictureCount: (index: number, count: number) => `${formatNumber(index)} / ${formatNumber(count)}`,
 		pictureActions: "작업",
 		pictureDownload: "다운로드",
+		playMedia: "재생",
+		previewPdf: "미리 보기",
+		audioDecodeFailed: "[오디오를 사용할 수 없음: 디코딩할 수 없습니다]",
+		videoDecodeFailed: "[동영상을 사용할 수 없음: 디코딩할 수 없습니다]",
+		playbackSpeed: "재생 속도",
+		playbackRate: (rate: number) => `${formatNumber(rate)}x`,
+		mediaDuration: (seconds: number) =>
+			`${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`,
+		pdfPages: (count: number) => `${formatNumber(count)}페이지`,
 		pictureOpen: "새 탭에서 열기",
 		pathChoose: "어느 것을 열까요?",
 		pathNotFound: (path: string, folder: string) => `${folder} 또는 그 아래에 ${path}이(가) 없습니다.`,

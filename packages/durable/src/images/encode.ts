@@ -21,9 +21,14 @@ export type ImageEncoder = {
 	shrink(size: ImageSize): void;
 	/** The image as PNG, read before the next call; `undefined` when it cannot be encoded. */
 	png(): Uint8Array | undefined;
+	/** The image as lossless WebP, when supported by the processor; `undefined` when it cannot be encoded. */
+	losslessWebp?(): Uint8Array | undefined;
 	/** The image as JPEG at `quality`, as `png()` returns it. */
 	jpeg(quality: number): Uint8Array | undefined;
 };
+
+/** Encoding format preferences honored by `encodeToFit`. */
+export type EncodeFormatOptions = Pick<ImageLimits, "supportsWebp" | "preferLosslessWebp" | "outputMimeType">;
 
 /** JPEG qualities tried in order. */
 const JPEG_QUALITIES = [80, 70, 55, 40];
@@ -31,9 +36,19 @@ const JPEG_QUALITIES = [80, 70, 55, 40];
 /**
  * Whether an image may go back as it is, its size aside: a type providers take inline that its bytes are (an image
  * declared as another type goes back re-encoded, never under the wrong type), already upright (EXIF `orientation` 1),
- * and its base64 within the byte limit.
+ * allowed by `limits` (WebP support, forced output MIME, lossless WebP preference), and its base64 within the byte limit.
  */
 export function mayReturnAsIs(bytes: Uint8Array, mimeType: string, orientation: number, limits: ImageLimits): boolean {
+	if (limits.supportsWebp === false && mimeType === "image/webp") return false;
+	if (limits.outputMimeType !== undefined && mimeType !== limits.outputMimeType) return false;
+	if (
+		limits.preferLosslessWebp === true &&
+		limits.supportsWebp !== false &&
+		limits.outputMimeType === undefined &&
+		mimeType === "image/png"
+	) {
+		return false;
+	}
 	return (
 		INLINE_IMAGE_TYPES.has(mimeType) &&
 		detectSupportedImageMimeType(bytes) === mimeType &&
@@ -65,11 +80,11 @@ export function encodeToFit(
 	first: ImageSize,
 	mimeType: string,
 	maxBytes: number,
+	options: EncodeFormatOptions = {},
 ): PreparedImage | undefined {
-	const jpegFirst = mimeType === "image/jpeg";
 	for (let size = first; ; size = smaller(size)) {
 		if (size !== first) encoder.shrink(size);
-		const encoded = encodeWithin(encoder, maxBytes, jpegFirst);
+		const encoded = encodeWithin(encoder, maxBytes, mimeType, options);
 		if (encoded !== undefined) {
 			const resized =
 				size.width === from.width && size.height === from.height ? {} : { resized: { from, to: size } };
@@ -86,17 +101,33 @@ function smaller(size: ImageSize): ImageSize {
 }
 
 /**
- * The image at its current size in the first encoding whose base64 fits `maxBytes`: PNG, then JPEG at falling
- * qualities, or the JPEG qualities first when `jpegFirst`; `undefined` if none fits.
+ * The image at its current size in the first encoding whose base64 fits `maxBytes`: PNG only when forced via
+ * `outputMimeType`, lossless WebP ahead of PNG when `preferLosslessWebp` is set (or for WebP inputs), PNG then
+ * lossless WebP then JPEG at falling qualities for other lossless inputs, or JPEG first for JPEG inputs.
  */
 function encodeWithin(
 	encoder: ImageEncoder,
 	maxBytes: number,
-	jpegFirst: boolean,
+	mimeType: string,
+	options: EncodeFormatOptions,
 ): { readonly data: string; readonly mimeType: string } | undefined {
 	const png = { mimeType: "image/png", encode: () => encoder.png() };
+	if (options.outputMimeType === "image/png") {
+		const bytes = png.encode();
+		return bytes !== undefined && base64Length(bytes.byteLength) <= maxBytes
+			? { data: toBase64(bytes), mimeType: png.mimeType }
+			: undefined;
+	}
+	const allowWebp = options.supportsWebp !== false && encoder.losslessWebp !== undefined;
+	const webp = allowWebp ? [{ mimeType: "image/webp", encode: () => encoder.losslessWebp?.() }] : [];
 	const jpegs = JPEG_QUALITIES.map((quality) => ({ mimeType: "image/jpeg", encode: () => encoder.jpeg(quality) }));
-	for (const candidate of jpegFirst ? [...jpegs, png] : [png, ...jpegs]) {
+	const candidates =
+		mimeType === "image/jpeg"
+			? [...jpegs, png]
+			: allowWebp && options.preferLosslessWebp === true
+				? [...webp, png, ...jpegs]
+				: [png, ...webp, ...jpegs];
+	for (const candidate of candidates) {
 		const bytes = candidate.encode();
 		if (bytes !== undefined && base64Length(bytes.byteLength) <= maxBytes) {
 			return { data: toBase64(bytes), mimeType: candidate.mimeType };
