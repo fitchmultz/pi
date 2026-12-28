@@ -190,10 +190,9 @@ await describe("media projections", async () => {
 		assert.equal(result.state, "present");
 		assert.deepEqual(result.bytes, bytes);
 	});
-	await it("keeps a stored picture's filename for both verification and streaming", async () => {
+	await it("uses only the picture occurrence's filename for verification and streaming", async () => {
 		const mimeType = "image/png";
-		const filename = "diagram.png";
-		const storedImage = await media.put(Buffer.from(PNG, "base64"), { mimeType, filename });
+		const storedImage = await media.put(Buffer.from(PNG, "base64"), { mimeType, filename: "first.png" });
 		const image = {
 			type: "image",
 			mimeType,
@@ -202,7 +201,9 @@ await describe("media projections", async () => {
 			size: storedImage.size,
 		} as const;
 		for (const purpose of ["open", "seek"] as const) {
-			assert.equal((await mediaInfo(image, media, purpose)).filename, filename);
+			assert.equal((await mediaInfo(image, media, purpose)).filename, undefined);
+			const named = { ...image, filename: "second.png" };
+			assert.equal((await mediaInfo(named, media, purpose)).filename, "second.png");
 		}
 	});
 	await it("shares stored bytes but never guesses between identical placements", () => {

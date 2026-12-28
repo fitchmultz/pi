@@ -209,10 +209,17 @@ export class StoreMedia extends ChunkedMediaStore {
 
 /** Check the descriptors in the same step that writes ownership, before any rows change. */
 export async function checkMediaClaims(step: Step, table: OwnerTable, refs: Iterable<MediaBlobRef>): Promise<void> {
-	for (const ref of refs) {
-		if (!(await step.get(table.sql.get, ref))) {
-			throw new MissingClaimBlobError(ref);
-		}
+	const claimed = [...refs];
+	if (claimed.length === 0) {
+		return;
+	}
+	const missing = await step.all<{ ref: MediaBlobRef }>(
+		`SELECT value AS ref FROM json_each(?) AS wanted
+		 WHERE NOT EXISTS (SELECT 1 FROM "${table.sql.table}" WHERE ref = wanted.value) LIMIT 1`,
+		JSON.stringify(claimed),
+	);
+	if (missing.length > 0) {
+		throw new MissingClaimBlobError(missing[0].ref);
 	}
 }
 

@@ -693,10 +693,11 @@ describe("multimodal read tool", () => {
 		const largePng = img.get_bytes();
 		img.free();
 		expect(largePng.byteLength).toBeGreaterThan(MEDIA_INLINE_MAX_BYTES);
-		writeFileSync(join(dir, "noise.png"), largePng);
+		writeFileSync(join(dir, "first.png"), largePng);
+		writeFileSync(join(dir, "second.png"), largePng);
 
 		const storage = new MemoryStorage();
-		const largeResult = await runRead({ path: "noise.png" }, { media: storage.media, caller: "tools" });
+		const largeResult = await runRead({ path: "first.png" }, { media: storage.media, caller: "tools" });
 		const largePart = onlyPart(largeResult);
 		expect(isStoredMedia(largePart)).toBe(true);
 		if (!isStoredMedia(largePart)) {
@@ -704,6 +705,10 @@ describe("multimodal read tool", () => {
 		}
 		expect(largePart.type).toBe("image");
 		expect(largePart.mimeType).toBe("image/png");
+		expect(largePart).toMatchObject({ filename: "first.png" });
+		const second = await runRead({ path: "second.png" }, { media: storage.media, caller: "tools" });
+		expect(onlyPart(second)).toMatchObject({ blobRef: largePart.blobRef, filename: "second.png" });
+		expect(asObject(second.structuredOutput).filename).toBe("second.png");
 		expect(asObject(largeResult.structuredOutput).blobRef).toBe(largePart.blobRef);
 		expect(asObject(largeResult.structuredOutput).data).toBeUndefined();
 		expect(await storage.media.read(largePart.blobRef)).toEqual(largePng);

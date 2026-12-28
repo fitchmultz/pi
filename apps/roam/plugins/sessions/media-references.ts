@@ -359,7 +359,7 @@ function imageDimensions(part: Extract<MediaPart, { type: "image" }>, data: stri
 function metadata(part: MediaPart): MediaMetadata & { size: number } {
 	const data = inlineData(part);
 	const size = isStoredMedia(part) ? part.size : inlineSize(data);
-	const base = { mimeType: part.mimeType, size };
+	const base = { mimeType: part.mimeType, size, ...(part.filename === undefined ? {} : { filename: part.filename }) };
 	switch (part.type) {
 		case "image":
 			return { ...base, ...imageDimensions(part, data) };
@@ -367,14 +367,12 @@ function metadata(part: MediaPart): MediaMetadata & { size: number } {
 		case "video":
 			return {
 				...base,
-				...(part.filename === undefined ? {} : { filename: part.filename }),
 				durationSec: part.durationSec ?? null,
 				...(part.type === "video" && part.options !== undefined ? { options: part.options } : {}),
 			};
 		case "document":
 			return {
 				...base,
-				filename: part.filename,
 				pageCount: part.pageCount ?? null,
 				...(part.options === undefined ? {} : { options: part.options }),
 			};
@@ -399,16 +397,6 @@ async function seekInfo(blobs: Reader, ref: MediaBlobRef): Promise<MediaBlobStat
 	}
 }
 
-/** atob accepts unpadded base64. Validate the alphabet and final quad without decoding the full attachment. */
-function corruptInlineData(data: string, size: number): boolean {
-	return (
-		data.length === 0 ||
-		data.length % 4 === 1 ||
-		/[^A-Za-z0-9+/=]/.test(data) ||
-		(data.includes("=") && (data.length % 4 !== 0 || data.indexOf("=") !== Math.ceil((size * 4) / 3)))
-	);
-}
-
 /** Explicit integrity checks verify all bytes. Playback only needs the persisted descriptor. */
 export async function mediaInfo(part: MediaPart, blobs: Reader, purpose: "open" | "seek" = "open"): Promise<MediaInfo> {
 	const { options: _, ...fields } = metadata(part);
@@ -421,15 +409,18 @@ export async function mediaInfo(part: MediaPart, blobs: Reader, purpose: "open" 
 		if (state.descriptor.size !== part.size || state.descriptor.sha256 !== part.sha256) {
 			return { ...info, ...unavailable(part, "corrupt") };
 		}
-		if (part.type === "image" && state.descriptor.filename !== undefined) {
-			return { ...info, state: "present", filename: state.descriptor.filename };
-		}
 	} else {
 		const data = inlineData(part);
 		if (data === undefined) {
 			return { ...info, ...unavailable(part, "missing") };
 		}
-		if (corruptInlineData(data, info.size)) {
+		// atob accepts unpadded base64. Validate the alphabet and final quad without decoding the full attachment.
+		if (
+			data.length === 0 ||
+			data.length % 4 === 1 ||
+			/[^A-Za-z0-9+/=]/.test(data) ||
+			(data.includes("=") && (data.length % 4 !== 0 || data.indexOf("=") !== Math.ceil((info.size * 4) / 3)))
+		) {
 			return { ...info, ...unavailable(part, "corrupt") };
 		}
 	}

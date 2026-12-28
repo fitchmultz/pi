@@ -17,6 +17,7 @@ import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { Http, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import {
+	callAnswer,
 	callsAnswer,
 	ids,
 	owner,
@@ -28,26 +29,21 @@ import {
 	thingsStore,
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
+import { MEDIA_INLINE_MAX_BYTES } from "@earendil-works/pi-roam/v1/worker";
 import { PNG } from "../../../test/page-uploads.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { AgentConversation, MEDIA_CHUNK_BYTES, MediaRef, SessionMedia, SessionWorkspace } from "../contract.ts";
 import { mediaPath } from "../media-route.ts";
 
-/** The first attachment of this type in the conversation's untyped wire value. */
-function attachment(value: unknown, type: string): MediaRef | undefined {
+/** Attachments in conversation order in the feed's untyped wire value. */
+function attachments(value: unknown, type: string): MediaRef[] {
 	if (value === null || typeof value !== "object") {
-		return undefined;
+		return [];
 	}
 	if ("type" in value && value.type === type && "ref" in value && isRef(value.ref)) {
-		return value.ref;
+		return [value.ref];
 	}
-	for (const child of Object.values(value)) {
-		const ref = attachment(child, type);
-		if (ref !== undefined) {
-			return ref;
-		}
-	}
-	return undefined;
+	return Object.values(value).flatMap((child) => attachments(child, type));
 }
 
 function isRef(value: unknown): value is MediaRef {
@@ -118,12 +114,18 @@ await it("authenticates and streams one signed attachment, including seeks, disc
 	bytes.set(new TextEncoder().encode("%%EOF\n"), bytes.length - 6);
 	await writeFile(join(server.home, name), bytes);
 	await writeFile(join(server.home, "pixel.png"), Buffer.from(PNG, "base64"));
+	const shared = new Uint8Array(MEDIA_INLINE_MAX_BYTES + 1);
+	shared.set(Buffer.from(PNG, "base64"));
+	await writeFile(join(server.home, "first.png"), shared);
+	await writeFile(join(server.home, "second.png"), shared);
 	const provider = await testModelProvider(
 		server,
 		{
 			workspace: store.pi,
 			by: maker,
 			script: [
+				callAnswer("read", { path: "first.png" }),
+				callAnswer("read", { path: "second.png" }),
 				callsAnswer([
 					{ tool: "read", args: { path: name } },
 					{ tool: "read", args: { path: "pixel.png" } },
@@ -153,20 +155,17 @@ await it("authenticates and streams one signed attachment, including seeks, disc
 		return sessionOf(workspace);
 	}, context);
 	const where = { session, conversation: ROOT_CONVERSATION };
-	const { ref, image } = await server.host.root(
+	const { ref, images } = await server.host.root(
 		async (ctx) => {
 			const feed = withTicks(await ctx.get(AgentConversation, where), "read", "send");
 			assert.ok(feed);
 			await feed.submit({ parts: ["Read the document."], whenBusy: "steer", requestId: uuidv7() }, ctx);
 			const view = await until(
 				feed.view,
-				(value) => attachment(value, "document") !== undefined && attachment(value, "image") !== undefined,
-				within("the PDF and PNG", ctx),
+				(value) => attachments(value, "document").length === 1 && attachments(value, "image").length === 3,
+				within("the PDF and three pictures", ctx),
 			);
-			const documentRef = attachment(view, "document");
-			const imageRef = attachment(view, "image");
-			assert.ok(documentRef && imageRef);
-			return { ref: documentRef, image: imageRef };
+			return { ref: attachments(view, "document")[0], images: attachments(view, "image") };
 		},
 		context,
 		{ principal: maker },
@@ -191,9 +190,15 @@ await it("authenticates and streams one signed attachment, including seeks, disc
 	const path = mediaPath({ ...where, ref });
 	const get = (url: string, init?: RequestInit) => fetch(`http://127.0.0.1:${server.port}${url}`, init);
 	const headers = { authorization: `Bearer ${server.token(reader)}` };
-	const picture = await get(mediaPath({ ...where, ref: image }), { method: "HEAD", headers });
-	assert.equal(picture.status, 200);
-	assert.match(picture.headers.get("content-disposition") ?? "", /^attachment; .*filename\*=UTF-8''image\.png/);
+	const names = [];
+	for (const image of images) {
+		const picture = await get(mediaPath({ ...where, ref: image }), { method: "HEAD", headers });
+		assert.equal(picture.status, 200);
+		const disposition = picture.headers.get("content-disposition") ?? "";
+		assert.match(disposition, /^attachment; /);
+		names.push(disposition.split("filename*=UTF-8''")[1]);
+	}
+	assert.deepEqual(names, ["first.png", "second.png", "image.png"]);
 	assert.equal((await get(path)).status, 401);
 	assert.equal((await get(path, { headers: { authorization: `Bearer ${server.token(outsider)}` } })).status, 403);
 	assert.equal((await get(mediaPath({ ...where, ref: { ...ref, part: ref.part + 99 } }), { headers })).status, 404);

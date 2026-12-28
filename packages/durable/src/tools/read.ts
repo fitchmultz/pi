@@ -836,6 +836,7 @@ async function readImage(
 			: await blobs.put(preparedBytes, { mimeType: image.mimeType, filename });
 		const deferred = {
 			type: "image" as const,
+			filename,
 			blobRef: stored.ref,
 			sha256: stored.sha256,
 			size: stored.size,
@@ -846,7 +847,6 @@ async function readImage(
 			structuredOutput: {
 				...deferred,
 				kind: "image",
-				filename,
 				note,
 			},
 			...(details === undefined ? {} : { details }),
