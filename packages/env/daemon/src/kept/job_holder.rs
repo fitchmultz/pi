@@ -306,37 +306,36 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             }
         }
     }
-    let state = holder.state.lock().unwrap();
     drop(json);
-    if state.closing {
-        // An explicit removal owns the holder and exits after replying; keep the process alive until it does.
-        drop(state);
-        loop {
-            thread::park();
+    loop {
+        let state = holder.state.lock().unwrap();
+        if state.closing {
+            // An explicit removal owns the holder unless a busy claim rolls it back; wait for it to resolve.
+            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            drop(state);
+            continue;
         }
-    }
-    if matches!(holder.ensure_claim(), ClaimState::Lost) {
+        if matches!(holder.ensure_claim(), ClaimState::Lost) {
+            return Ok(());
+        }
+        let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
+        let (state, _) = holder
+            .changed
+            .wait_timeout_while(state, linger, |s| !s.closing)
+            .unwrap();
+        if state.closing {
+            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            drop(state);
+            continue;
+        }
+        let budget = if remaining(state.job["endedAt"].as_u64().unwrap(), now()).is_zero() {
+            Duration::ZERO
+        } else {
+            CLAIM_RETRY_BUDGET
+        };
+        let _ = holder.remove_within(state, budget);
         return Ok(());
     }
-    let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
-    let (state, _) = holder
-        .changed
-        .wait_timeout_while(state, linger, |s| !s.closing)
-        .unwrap();
-    if state.closing {
-        // The remove connection exits the holder after flushing its reply.
-        drop(state);
-        loop {
-            thread::park();
-        }
-    }
-    let budget = if remaining(state.job["endedAt"].as_u64().unwrap(), now()).is_zero() {
-        Duration::ZERO
-    } else {
-        CLAIM_RETRY_BUDGET
-    };
-    let _ = holder.remove_within(state, budget);
-    Ok(())
 }
 
 /// Spawn once, under the same reaping discipline as `process`. The single reader writes directly to disk:
@@ -558,6 +557,8 @@ impl Holder {
         }
         // Revalidate under the claim lock and relinquish before unlinking so a concurrent finish cannot reacquire
         // and recreate the folder and claim file after removal deletes them.
+        // Start a fresh CLAIM_RETRY_BUDGET after draining senders so the drain cannot consume the retry budget.
+        let recheck = Instant::now() + budget;
         loop {
             let mut claim = self.claim.lock().unwrap();
             match self.ensure_claim_locked(&mut claim) {
@@ -571,10 +572,13 @@ impl Holder {
                 ClaimState::Retry => {
                     drop(claim);
                     let now = Instant::now();
-                    if now >= deadline {
-                        return Ok(());
+                    if now >= recheck {
+                        let mut state = self.state.lock().unwrap();
+                        state.closing = false;
+                        self.changed.notify_all();
+                        return Err(Failure::new("EBUSY", "the kept job claim is busy"));
                     }
-                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
+                    thread::sleep(CLAIM_RETRY.min(recheck.saturating_duration_since(now)));
                 }
             }
         }
@@ -1066,6 +1070,66 @@ mod tests {
         );
         assert!(matches!(holder.ensure_claim(), ClaimState::Retry));
         drop(temporary);
+        holder.remove(holder.state.lock().unwrap()).unwrap();
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_rolls_back_closing_when_post_drain_claim_check_stays_busy() {
+        let scope = place::new_id();
+        let id = "removal-recheck-busy";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        holder.state.lock().unwrap().sending = 1;
+        let (release_tx, release_rx) = mpsc::channel();
+        let locker = {
+            let holder = holder.clone();
+            let claim_path = claim_path.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if holder.state.try_lock().is_ok_and(|state| state.closing) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal did not commit to closing"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+                fs::remove_file(&claim_path).unwrap();
+                let temporary = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(&claim_path)
+                    .unwrap();
+                temporary.try_lock().unwrap();
+                holder.state.lock().unwrap().sending = 0;
+                holder.changed.notify_all();
+                let _ = release_rx.recv();
+                drop(temporary);
+            })
+        };
+        let error = holder
+            .remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
+            .unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        {
+            let state = holder.state.lock().unwrap();
+            assert!(!state.closing);
+            assert_eq!(state.sending, 0);
+        }
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert!(metadata_path.exists());
+        let _ = release_tx.send(());
+        locker.join().unwrap();
         holder.remove(holder.state.lock().unwrap()).unwrap();
         assert!(!folder.exists());
         assert!(!claim_path.exists());
