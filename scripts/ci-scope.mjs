@@ -100,7 +100,6 @@ function testMatrix(suites) {
 				});
 			}
 			return [
-				...(name === "coding-agent" || name === "other" ? [lane(name, "24", "ubuntu-latest")] : []),
 				lane(name, "26", "ubuntu-latest"),
 				lane(name, "26", "macos-latest"),
 			];

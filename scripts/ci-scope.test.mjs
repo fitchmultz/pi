@@ -325,9 +325,7 @@ function assertPlanned(result, suites) {
 	assert.equal(new Set(required).size, required.length);
 	const expected = suites.flatMap((name) => {
 		if (name === "roam") {return roamShards.map(() => "roam/ubuntu-latest/26");}
-		const targets = ["ubuntu-latest/26", "macos-latest/26"];
-		if (name === "coding-agent" || name === "other") {targets.push("ubuntu-latest/24");}
-		return targets.map((target) => `${name}/${target}`);
+		return ["ubuntu-latest/26", "macos-latest/26"].map((target) => `${name}/${target}`);
 	});
 	assert.deepEqual(plan.matrix.include.map(({ name, os, node }) => `${name}/${os}/${node}`).sort(compareText), expected.sort(compareText));
 }
@@ -579,7 +577,7 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	const post = { name: `Post ${checkout.name}`, conclusion: "success" };
 	/** @type {{ name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }} */
 	const scope = { name: "scope", conclusion: "success", steps: [checkout, post] };
-	const jobs = ["ci-gate", "test (coding-agent / Node 24)", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)", "mcp-conformance"]
+	const jobs = ["ci-gate", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)", "mcp-conformance"]
 		.map((name) => ({ name, conclusion: "success" }));
 	const [gateJob, firstLane] = jobs;
 	assert.ok(gateJob !== undefined && firstLane !== undefined);
@@ -610,7 +608,7 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	assert.deepEqual(verify(), { kind: "reuse", id: 42 });
 	assert.deepEqual(verify({ lanes: jobs.slice(0, -1) }), { kind: "rerun", reason: "missing PR job: mcp-conformance" });
 	const required = requiredJobs(f.push(base, head, successfulPush(f.base)));
-	assert.deepEqual(verify({ required }), { kind: "rerun", reason: "missing PR job: test (other / Node 24)" });
+	assert.deepEqual(verify({ required }), { kind: "rerun", reason: "missing PR job: test (other / Node 26)" });
 	const complete = [gateJob, ...required.map((name) => ({ name, conclusion: "success" }))];
 	assert.deepEqual(verify({ required, lanes: complete }), { kind: "reuse", id: 42 });
 	for (const shard of roamShards) {
@@ -632,11 +630,11 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 		assert.equal(verify({ scopes: [{ ...scope, conclusion }] }).kind, "rerun");
 		assert.equal(verify({ scopes: [{ ...scope, steps: [{ ...checkout, conclusion }, post] }] }).kind, "rerun");
 	}
-	assert.deepEqual(verify({ lanes: jobs.slice(0, 2) }), {
+	assert.deepEqual(verify({ lanes: [gateJob, ...jobs.slice(2)] }), {
 		kind: "rerun", reason: "missing PR job: test (coding-agent / Node 26)",
 	});
 	assert.deepEqual(verify({ lanes: jobs.with(1, { ...firstLane, conclusion: "skipped" }) }), {
-		kind: "rerun", reason: "PR job did not pass: test (coding-agent / Node 24)",
+		kind: "rerun", reason: "PR job did not pass: test (coding-agent / Node 26)",
 	});
 	const mismatches = [
 		{ pulls: [] }, { pulls: [pr, pr] }, { pulls: [{ ...pr, merge_commit_sha: "elsewhere" }] },
