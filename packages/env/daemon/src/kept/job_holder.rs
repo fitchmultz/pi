@@ -23,6 +23,8 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long to wait before retrying a claim check whose ownership is still unresolved.
 const CLAIM_RETRY: Duration = Duration::from_millis(10);
+/// How long an explicit removal retries a transiently busy claim before returning EBUSY.
+const CLAIM_RETRY_BUDGET: Duration = Duration::from_secs(5);
 
 struct State {
     job: Value,
@@ -328,7 +330,12 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             thread::park();
         }
     }
-    holder.remove(state);
+    let budget = if remaining(state.job["endedAt"].as_u64().unwrap(), now()).is_zero() {
+        Duration::ZERO
+    } else {
+        CLAIM_RETRY_BUDGET
+    };
+    let _ = holder.remove_within(state, budget);
     Ok(())
 }
 
@@ -509,7 +516,34 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
 }
 
 impl Holder {
-    fn remove(&self, mut state: MutexGuard<'_, State>) {
+    fn remove(&self, state: MutexGuard<'_, State>) -> Result<(), Failure> {
+        self.remove_within(state, CLAIM_RETRY_BUDGET)
+    }
+
+    fn remove_within(&self, state: MutexGuard<'_, State>, budget: Duration) -> Result<(), Failure> {
+        drop(state);
+        let deadline = Instant::now() + budget;
+        let mut owned = false;
+        // Retry a transiently contended claim before committing to closure so a busy claim returns EBUSY.
+        loop {
+            let mut claim = self.claim.lock().unwrap();
+            match self.ensure_claim_locked(&mut claim) {
+                ClaimState::Owned => {
+                    owned = true;
+                    break;
+                }
+                ClaimState::Lost => break,
+                ClaimState::Retry => {
+                    drop(claim);
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(Failure::new("EBUSY", "the kept job claim is busy"));
+                    }
+                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
+                }
+            }
+        }
+        let mut state = self.state.lock().unwrap();
         // Close once removal commits; run() parks on this instead of exiting while cleanup is pending.
         state.closing = true;
         self.changed.notify_all();
@@ -519,22 +553,28 @@ impl Holder {
             .unwrap()
             .0;
         drop(state);
-        // Retry a transiently contended claim before removing; another holder owns the record if it is foreign.
+        if !owned {
+            return Ok(());
+        }
+        // Revalidate under the claim lock and relinquish before unlinking so a concurrent finish cannot reacquire
+        // and recreate the folder and claim file after removal deletes them.
         loop {
             let mut claim = self.claim.lock().unwrap();
             match self.ensure_claim_locked(&mut claim) {
                 ClaimState::Owned => {
-                    // Relinquish under the claim lock before unlinking so a concurrent finish cannot reclaim and
-                    // recreate the folder and claim file after removal deletes them.
                     self.relinquished.store(true, Ordering::SeqCst);
                     drop(claim);
                     place::remove(&self.folder, &self.file);
-                    return;
+                    return Ok(());
                 }
-                ClaimState::Lost => return,
+                ClaimState::Lost => return Ok(()),
                 ClaimState::Retry => {
                     drop(claim);
-                    thread::sleep(CLAIM_RETRY);
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Ok(());
+                    }
+                    thread::sleep(CLAIM_RETRY.min(deadline.saturating_duration_since(now)));
                 }
             }
         }
@@ -664,16 +704,17 @@ impl Holder {
             state.job.clone()
         };
         // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
-        // Retry without holding the state lock so readers stay unblocked until ownership resolves or removal begins.
+        // Retry without holding the state lock so readers stay unblocked until ownership resolves or the job expires.
+        let ended_at = job["endedAt"].as_u64().unwrap();
         loop {
-            let stop = self.state.lock().unwrap().closing;
+            let stop = self.state.lock().unwrap().closing || remaining(ended_at, now()).is_zero();
             if stop {
                 break;
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
                     let mut state = self.state.lock().unwrap();
-                    if state.closing {
+                    if state.closing || remaining(ended_at, now()).is_zero() {
                         break;
                     }
                     if let Err(e) = self.write_metadata(job.clone()) {
@@ -684,7 +725,13 @@ impl Holder {
                     break;
                 }
                 ClaimState::Lost => break,
-                ClaimState::Retry => thread::sleep(CLAIM_RETRY),
+                ClaimState::Retry => {
+                    let left = remaining(ended_at, now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    thread::sleep(CLAIM_RETRY.min(left));
+                }
             }
         }
     }
@@ -815,7 +862,7 @@ fn respond(holder: &Arc<Holder>, request: &Frame, stream: &mut Stream) -> Result
             if !state.ended() {
                 return Err(Failure::new("EBUSY", "cancel the running job first"));
             }
-            holder.remove(state);
+            holder.remove(state)?;
             return Ok(Frame::new(RESULT, request.id, json!({})));
         }
         Some("attach") => {
@@ -935,7 +982,7 @@ mod tests {
         let claim = place::claim(&folder, &file);
         let metadata = place::metadata(&folder, &file);
         fs::remove_file(&claim).unwrap();
-        holder.remove(holder.state.lock().unwrap());
+        holder.remove(holder.state.lock().unwrap()).unwrap();
         assert!(!folder.exists());
         assert!(!claim.exists());
         assert!(!metadata.exists());
@@ -959,20 +1006,17 @@ mod tests {
             .open(&claim_path)
             .unwrap();
         temporary.try_lock().unwrap();
+        let state = holder.state.lock().unwrap();
         let observer = {
             let holder = holder.clone();
             let folder = folder.clone();
             let claim_path = claim_path.clone();
             thread::spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                loop {
-                    let state = holder.state.try_lock();
-                    if state.as_ref().is_ok_and(|state| state.closing) {
-                        break;
-                    }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while holder.state.try_lock().is_err() {
                     assert!(
                         Instant::now() < deadline,
-                        "removal did not commit to closing"
+                        "removal held state while retrying the claim"
                     );
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -981,7 +1025,7 @@ mod tests {
                 drop(temporary);
             })
         };
-        holder.remove(holder.state.lock().unwrap());
+        holder.remove_within(state, Duration::from_secs(5)).unwrap();
         observer.join().unwrap();
         assert!(holder.state.lock().unwrap().closing);
         assert!(!folder.exists());
@@ -989,6 +1033,43 @@ mod tests {
         assert!(!metadata_path.exists());
         assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
         assert!(!folder.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_returns_ebusy_without_closing_when_claim_stays_locked() {
+        let scope = place::new_id();
+        let id = "removal-busy";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let error = holder
+            .remove_within(holder.state.lock().unwrap(), Duration::from_millis(50))
+            .unwrap_err();
+        assert_eq!(error.code, "EBUSY");
+        assert!(!holder.state.lock().unwrap().closing);
+        assert!(!holder.relinquished.load(Ordering::SeqCst));
+        assert!(folder.exists());
+        assert!(claim_path.exists());
+        assert_eq!(
+            fs::read_to_string(&metadata_path).unwrap(),
+            json!({"id": id, "scope": scope, "fileId": file, "holder": std::process::id(), "state": "exited"})
+                .to_string()
+        );
+        assert!(matches!(holder.ensure_claim(), ClaimState::Retry));
+        drop(temporary);
+        holder.remove(holder.state.lock().unwrap()).unwrap();
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
     }
 
     #[cfg(unix)]
@@ -1009,7 +1090,7 @@ mod tests {
         let record = json!({"id": "replaced", "scope": scope, "fileId": file, "holder": 987654, "state": "running"})
             .to_string();
         fs::write(&metadata_path, &record).unwrap();
-        holder.remove(holder.state.lock().unwrap());
+        holder.remove(holder.state.lock().unwrap()).unwrap();
         assert!(folder.exists());
         assert!(claim_path.exists());
         assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
@@ -1045,7 +1126,7 @@ mod tests {
         .to_string();
         fs::write(&metadata_path, &record).unwrap();
         holder.finish("exited", None, None);
-        holder.remove(holder.state.lock().unwrap());
+        holder.remove(holder.state.lock().unwrap()).unwrap();
         assert!(folder.exists());
         assert_eq!(fs::read_to_string(&metadata_path).unwrap(), record);
         assert_eq!(
@@ -1102,7 +1183,7 @@ mod tests {
         assert!(!folder.exists());
         assert!(!claim_path.exists());
         assert!(!metadata_path.exists());
-        holder.remove(holder.state.lock().unwrap());
+        holder.remove(holder.state.lock().unwrap()).unwrap();
         assert!(!folder.exists());
         assert!(!listener.in_place(&folder, &file));
     }
