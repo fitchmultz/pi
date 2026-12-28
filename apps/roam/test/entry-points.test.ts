@@ -434,6 +434,7 @@ describe("the entry points", () => {
 			"PublicAddresses",
 			"Redeemed",
 			"RefusalReason",
+			"RemoteError",
 			"RemoteExecutionEnv",
 			"RequestOutcomeOf",
 			"RestoreId",

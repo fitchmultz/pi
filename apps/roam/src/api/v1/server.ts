@@ -135,6 +135,7 @@ export {
 	listTerminals,
 	openProcess,
 	openTerminal,
+	RemoteError,
 	RemoteExecutionEnv,
 	type RemoteJob,
 	type RemotePlatform,
