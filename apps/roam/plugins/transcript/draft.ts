@@ -92,7 +92,10 @@ export type DraftStore = {
 	 * a known model refusal, whose words may also be edited back into an empty draft.
 	 */
 	readonly unresolved: (send: number, modelRefused?: boolean) => void;
-	/** Marks pending send `send` as retrying now (shown while its retry is out). */
+	/**
+	 * Marks pending send `send` as retrying now (shown while its retry is out). A refused model pick is cleared from the
+	 * persisted record as the retry starts, so an expected model the retry persists survives a lost answer or reload.
+	 */
 	readonly resume: (send: number) => void;
 	/** Drops pending send `send` from the recovery actions. */
 	readonly dismissed: (send: number) => void;
@@ -551,16 +554,22 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			bump();
 		},
 		resume: (send) => {
-			const pending = partsOf(words.read()).pending.find((each) => each.send === send);
+			const data = partsOf(words.read());
+			const pending = data.pending.find((each) => each.send === send);
 			if (pending === undefined) return;
 			active.add(send);
 			retrying.add(send);
-			const expectedModel = pending.modelRefused === true ? undefined : pending.expectedModel;
+			const refused = pending.modelRefused === true;
+			const expectedModel = refused ? undefined : pending.expectedModel;
 			outgoing.set(send, {
 				requestId: pending.requestId,
 				how: pending.how,
 				...(expectedModel === undefined ? {} : { expectedModel }),
 			});
+			if (refused) {
+				const { modelRefused: _refused, expectedModel: _stale, ...rest } = pending;
+				setPending(data.pending.map((each) => (each.send === send ? rest : each)));
+			}
 			bump();
 		},
 		dismissed: (send) => {

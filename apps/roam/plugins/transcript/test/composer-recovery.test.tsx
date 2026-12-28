@@ -14,10 +14,31 @@ import { Known, storedPage } from "../../../test/stored-slots.tsx";
 import { compactAsked } from "../compact-command.ts";
 import { MessageComposer } from "../composer.tsx";
 import type { SendHow } from "../contract.web.ts";
+import { type DraftStore, useDraftStore } from "../draft.ts";
 import { ModelRefused } from "../model-choice.ts";
 
 const key = (person: ReturnType<typeof ids.person>) => `pi.page-slot:${person}:pi.transcript.draft:${person}:recovery`;
 const record = (value: unknown) => JSON.stringify({ version: 1, lastUse: 1, value, evict: "last" });
+
+type StoredPending = { readonly modelRefused?: unknown; readonly expectedModel?: unknown };
+
+/** The first pending send in `person`'s stored draft record, if one is there. */
+function storedPending(person: ReturnType<typeof ids.person>): StoredPending | undefined {
+	const raw = localStorage.getItem(key(person));
+	if (raw === null) {
+		return undefined;
+	}
+	const stored: unknown = JSON.parse(raw);
+	if (typeof stored !== "object" || stored === null || !("value" in stored)) {
+		return undefined;
+	}
+	const value: unknown = stored.value;
+	if (typeof value !== "object" || value === null || !("pending" in value) || !Array.isArray(value.pending)) {
+		return undefined;
+	}
+	const first: unknown = value.pending[0];
+	return typeof first === "object" && first !== null ? first : undefined;
+}
 
 const MODEL = { provider: ids.thing("provider", ModelProvider), model: ids.model("m1"), thinking: "high" } as const;
 
@@ -336,7 +357,7 @@ await it("retries a model-refused send with the current pick, not its refused pi
 	assert.equal(field(), "second", "the newer draft stays untouched");
 });
 
-await it("disables Retry, Edit, and Dismiss while a pending send's retry is in flight", async () => {
+await it("disables Retry and Dismiss while a pending send's retry is in flight and clears the old refusal", async () => {
 	const pending = {
 		send: 1,
 		message: ["first"],
@@ -363,17 +384,114 @@ await it("disables Retry, Edit, and Dismiss while a pending send's retry is in f
 	const retry = await present("[data-transcript-action='retry']");
 	await page.user.click(retry);
 	await waitFor(() => assert.ok(answer !== undefined));
-	const edit = await present<HTMLButtonElement>("[data-transcript-action='edit']");
 	const retrying = await present<HTMLButtonElement>("[data-transcript-action='retry']");
 	const dismiss = await present<HTMLButtonElement>("[data-transcript-action='dismiss']");
 	assert.equal(retrying.disabled, true, "Retry is disabled while the retry is out");
-	assert.equal(edit.disabled, true, "Edit is disabled while the retry is out");
 	assert.equal(dismiss.disabled, true, "Dismiss is disabled while the retry is out");
+	assert.ok(
+		document.querySelector("[data-transcript-action='edit']") === null,
+		"no Edit once the old model refusal is cleared",
+	);
 	assert.equal(field(), "", "the message stays pending, not moved into the editor");
+	assert.equal(
+		storedPending(page.person)?.modelRefused,
+		undefined,
+		"the retry clears the old refusal on the persisted entry",
+	);
 	const finish = answer;
 	assert.ok(finish !== undefined);
 	finish();
 	await gone("[data-composer-unsent]");
+});
+
+await it("marks a retried entry model-refused again only when its new pick is refused", async () => {
+	const pending = {
+		send: 1,
+		message: ["first"],
+		requestId: "req-model-again",
+		how: { whenBusy: "steer", to: "agent" },
+		modelRefused: true,
+	};
+	const page = await storedPage((person) => ({ [key(person)]: record({ words: [], pending: [pending] }) }));
+	let attempt = 0;
+	page.render(
+		<Known>
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				checkSent={async () => false}
+				send={() => {
+					attempt += 1;
+					return Promise.reject(new ModelRefused("the replacement wasn't chosen: not offered"));
+				}}
+			/>
+		</Known>,
+	);
+	await page.user.click(await present("[data-transcript-action='retry']"));
+	await waitFor(() => assert.equal(attempt, 1));
+	await waitFor(() => {
+		assert.equal(storedPending(page.person)?.modelRefused, true, "the refused replacement marks it again");
+	});
+	const retry = await present<HTMLButtonElement>("[data-transcript-action='retry']");
+	await waitFor(() => assert.equal(retry.disabled, false));
+});
+
+await it("keeps a replacement pick from an unanswered retry for the next retry", async () => {
+	const pending = {
+		send: 1,
+		message: ["first"],
+		requestId: "req-fresh-pick",
+		how: { whenBusy: "steer", to: "agent" },
+		expectedModel: MODEL,
+		modelRefused: true,
+	};
+	const replacement = { ...MODEL, thinking: "low" as const };
+	const page = await storedPage((person) => ({ [key(person)]: record({ words: [], pending: [pending] }) }));
+	const sent: Sent[] = [];
+	let store: DraftStore | undefined;
+	let rejectFirst: ((error: unknown) => void) | undefined;
+	function Capture() {
+		store = useDraftStore(page.person, "recovery");
+		return null;
+	}
+	page.render(
+		<Known>
+			<Capture />
+			<MessageComposer
+				draft="recovery"
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
+				checkSent={async () => false}
+				send={(parts, how) => {
+					sent.push({ parts, how });
+					if (sent.length === 1) {
+						if (how.requestId !== undefined) {
+							store?.setExpectedModel(how.requestId, replacement);
+						}
+						return new Promise((_resolve, reject) => {
+							rejectFirst = reject;
+						});
+					}
+					return Promise.resolve(null);
+				}}
+			/>
+		</Known>,
+	);
+	await page.user.click(await present("[data-transcript-action='retry']"));
+	await waitFor(() => assert.equal(sent.length, 1));
+	assert.equal(sentAt(sent, 0).how.expectedModel, undefined, "the first retry drops the stale refused pick");
+	await waitFor(() => assert.deepEqual(storedPending(page.person)?.expectedModel, replacement));
+	assert.equal(storedPending(page.person)?.modelRefused, undefined);
+	const reject = rejectFirst;
+	assert.ok(reject !== undefined, "the retry is waiting");
+	reject(new ChordError({ code: "unavailable", message: "the link closed" }));
+	await waitFor(() => assert.match(document.querySelector("[data-composer-unsent]")?.textContent ?? "", /first/));
+	await page.user.click(await present("[data-transcript-action='retry']"));
+	await waitFor(() => assert.equal(sent.length, 2));
+	assert.deepEqual(
+		sentAt(sent, 1).how.expectedModel,
+		replacement,
+		"the next retry honors the replacement pick kept by the unanswered retry",
+	);
 });
 
 await it("keeps an upload-interrupted send separate from a later draft, with names and the attach-again notice, no Retry", async () => {

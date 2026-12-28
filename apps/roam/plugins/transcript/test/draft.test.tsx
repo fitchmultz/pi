@@ -453,6 +453,34 @@ describe("a draft", () => {
 		assert.equal(stored?.value?.pending?.[0]?.expectedModel, undefined, "the stored pending send drops it too");
 	});
 
+	it("clears a model refusal as its retry starts so a replacement pick survives an unanswered retry", async () => {
+		const { drafts, name } = await opened();
+		const model = {
+			provider: ids.thing("m", ModelProvider),
+			model: ids.model("x"),
+			thinking: "high" as const,
+		};
+		const replacement = { ...model, thinking: "low" as const };
+		drafts.edit(["picked"]);
+		const start = drafts.sent(["picked"] satisfies Message, { whenBusy: "steer", to: "agent" }, true, model);
+		drafts.unresolved(start.number, true);
+		assert.equal(drafts.read().unsent[0]!.modelRefused, true);
+		drafts.resume(start.number);
+		const retrying = drafts.read().unsent[0]!;
+		assert.equal(retrying.sending, true);
+		assert.equal(retrying.modelRefused, undefined, "the retry clears the old refusal");
+		assert.equal(retrying.expectedModel, undefined, "and the refused pick");
+		const stored = () => JSON.parse(localStorage.getItem(name) ?? "null")?.value?.pending?.[0];
+		assert.equal(stored()?.modelRefused, undefined, "cleared in the stored record as soon as it starts");
+		drafts.setExpectedModel(start.requestId, replacement);
+		assert.deepEqual(stored()?.expectedModel, replacement, "the replacement pick persisted");
+		assert.equal(stored()?.modelRefused, undefined);
+		drafts.unresolved(start.number);
+		const unanswered = drafts.read().unsent[0]!;
+		assert.equal(unanswered.modelRefused, undefined);
+		assert.deepEqual(unanswered.expectedModel, replacement, "next retry honors the fresh pick");
+	});
+
 	it("keeps a mention chip with a nested subject as it was, through storage", async () => {
 		const { drafts, name } = await opened();
 		drafts.edit(WITH_MENTION);

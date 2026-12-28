@@ -335,6 +335,8 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	);
 	const retryUnsent = useCallback(
 		(entry: Unsent) => {
+			// Clears any model refusal on the persisted record as the retry starts: a replacement pick this attempt
+			// persists then survives a lost answer or reload for the next retry.
 			store.resume(entry.send);
 			const { props } = latest.current;
 			// A refused model pick is what failed: retry with the current pick, never the stale refused one.
