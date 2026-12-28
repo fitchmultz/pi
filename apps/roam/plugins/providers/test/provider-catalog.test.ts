@@ -183,6 +183,94 @@ describe("the catalog", () => {
 		});
 	});
 
+	it("keeps untouched shipped Cloudflare models, summaries and revisions when a catalog overlays another model", async () => {
+		const cloudflare = own.providerType("cloudflare-ai-gateway");
+		const Cloudflare = builtInModelProviders().find(({ name }) => name === "pi.providers.cloudflare-ai-gateway")!;
+		const ann = await s.person("Ann");
+		const thing = await s.make(ann, s.pi, Cloudflare);
+		await holdingCatalog(async (ref) => {
+			const before = ref.models.value;
+			assert.equal(before.kind, "listed");
+			const shippedAstra = before.models.find(({ info }) => info.model === "gpt-6.3-astra");
+			const shippedGpt41 = before.models.find(({ info }) => info.model === "gpt-4.1");
+			assert.ok(shippedAstra !== undefined, "gpt-6.3-astra listed");
+			assert.ok(shippedGpt41 !== undefined, "gpt-4.1 listed");
+			const shippedGpt41Model = shippedGpt41.model as unknown as {
+				baseUrl: string;
+				cost: unknown;
+				contextWindow: number;
+				maxTokens: number;
+				inputLimits?: { maxRequestBytes?: number };
+			};
+			let revisionBefore: string | undefined;
+			await s.host.root(
+				async (ctx) => {
+					const account = await ctx.get(ModelProviderAccount, { provider: thing, providerType: cloudflare });
+					const bound = await account.bound({ model: own.model("gpt-6.3-astra") }, ctx);
+					assert.ok(bound !== null);
+					revisionBefore = bound.revision;
+				},
+				context,
+				{ principal: ann },
+			);
+			stand.answer = () =>
+				catalog(
+					[
+						{
+							id: "gpt-4.1",
+							name: "Published GPT-4.1",
+							api: "openai-responses",
+							provider: "cloudflare-ai-gateway",
+							baseUrl: shippedGpt41Model.baseUrl,
+							reasoning: false,
+							input: ["text", "image"],
+							cost: shippedGpt41Model.cost,
+							contextWindow: shippedGpt41Model.contextWindow,
+							maxTokens: shippedGpt41Model.maxTokens,
+							inputLimits: {
+								maxRequestBytes: 512 * 1024 * 1024,
+								images: { maxPerRequest: 1500 },
+							},
+						},
+					],
+					'"two"',
+				);
+			await ref.refresh({}, context);
+			await hasModel(ref, "gpt-4.1");
+			const after = ref.models.value;
+			assert.equal(after.kind, "listed");
+			const astraAfter = after.models.find(({ info }) => info.model === "gpt-6.3-astra");
+			assert.ok(astraAfter !== undefined, "gpt-6.3-astra still listed");
+			assert.equal(astraAfter.model, shippedAstra.model, "the untouched model object is kept");
+			assert.equal(astraAfter.info, shippedAstra.info, "the untouched summary object is kept");
+			const overlaid = after.models.find(({ info }) => info.model === "gpt-4.1");
+			assert.ok(overlaid !== undefined, "overlaid gpt-4.1 listed");
+			assert.notEqual(overlaid.model, shippedGpt41.model, "the overlaid model replaces the shipped one");
+			assert.equal(overlaid.info.name, "Published GPT-4.1");
+			const overlaidModel = overlaid.model as unknown as {
+				input: string[];
+				inputLimits?: { maxRequestBytes?: number; images?: { maxPerRequest?: number } };
+			};
+			assert.deepEqual(overlaidModel.input, ["text", "image", "document"], "baseline media restored");
+			assert.equal(
+				overlaidModel.inputLimits?.maxRequestBytes,
+				shippedGpt41Model.inputLimits?.maxRequestBytes,
+				"remote input limits normalized",
+			);
+			assert.equal(overlaidModel.inputLimits?.images?.maxPerRequest, 1500);
+			await s.host.root(
+				async (ctx) => {
+					const account = await ctx.get(ModelProviderAccount, { provider: thing, providerType: cloudflare });
+					const bound = await account.bound({ model: own.model("gpt-6.3-astra") }, ctx);
+					assert.ok(bound !== null);
+					assert.equal(bound.revision, revisionBefore, "the untouched model keeps its revision");
+				},
+				context,
+				{ principal: ann },
+			);
+		}, cloudflare);
+	});
+
 	it("normalizes fetched and cached Google, OpenAI, Codex, and Cloudflare overlays and preserves explicit compat", async () => {
 		const cacheFor = (provider: string) => join(s.cacheDir, "models", `${provider}.json`);
 		const saveFor = async (provider: string, models: unknown[]) => {

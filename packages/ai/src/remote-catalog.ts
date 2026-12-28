@@ -301,10 +301,11 @@ export function normalizeCatalogModel(model: AnyModel, options?: NormalizeCatalo
 }
 
 /**
- * Overlay remote catalog models onto shipped baseline models: normalize every entry, preserve
- * baseline order, restore missing native media inputs (`audio`/`video`/`document`) and
- * `maxRequestBytes`, and preserve compat flags in strict precedence: explicit remote entry >
- * matching-route shipped baseline > model-ID default inference.
+ * Overlay remote catalog models onto an already-normalized shipped baseline: normalize remote
+ * entries only, preserve baseline order and object identity for untouched ids, restore missing
+ * native media inputs (`audio`/`video`/`document`) and `maxRequestBytes`, and preserve compat
+ * flags in strict precedence: explicit remote entry > matching-route shipped baseline >
+ * model-ID default inference.
  */
 export function mergeRemoteCatalogModels(
 	baseline: readonly Model<Api>[],
@@ -327,19 +328,16 @@ export function mergeRemoteCatalogModels(
 	options?: NormalizeCatalogModelOptions,
 ): AnyModel[] {
 	const merged = new Map<string, AnyModel>();
-	const add = (model: AnyModel): void => {
+	for (const model of baseline) {
+		merged.set(`${getModelType(model)}\0${model.id}`, model);
+	}
+	for (const model of remote) {
 		const explicit = readExplicitMetadataFlags(model);
 		const normalized = normalizeProviderCatalogModel(model, options);
 		const key = `${getModelType(normalized)}\0${normalized.id}`;
 		const existing = merged.get(key);
 		const withBaseline = existing ? restoreBaselineMetadata(existing, normalized, explicit) : normalized;
 		merged.set(key, isModelType(withBaseline, "chat") ? backfillOpenAiCompat(withBaseline) : withBaseline);
-	};
-	for (const model of baseline) {
-		add(model);
-	}
-	for (const model of remote) {
-		add(model);
 	}
 	return [...merged.values()];
 }

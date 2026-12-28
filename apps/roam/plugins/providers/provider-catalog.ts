@@ -431,7 +431,8 @@ function shippedOf(type: ModelProviderType): Promise<Shipped> {
 
 /**
  * One registry entry's shipped models, shared by every catalog of its provider, with each model's summary made once
- * (a catalog's model keeps its summary while the catalog keeps the model).
+ * (a catalog's model keeps its summary while the catalog keeps the model). Normalized once here: merging a pi.dev
+ * catalog over them normalizes only its remote models and keeps these objects for every id it leaves untouched.
  */
 class Shipped {
 	readonly provider: Provider;

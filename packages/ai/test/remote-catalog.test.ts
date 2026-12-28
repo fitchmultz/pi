@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL } from "../src/api/cloudflare.ts";
+import {
+	CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES,
+	CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
+} from "../src/api/cloudflare.ts";
 import { openAiPersistentModeSupport } from "../src/api/openai-catalog.ts";
-import { getBuiltinModel } from "../src/providers/all.ts";
+import { getBuiltinModel, getBuiltinModels } from "../src/providers/all.ts";
 import { isUsableCatalogModel, mergeRemoteCatalogModels, normalizeCatalogModel } from "../src/remote-catalog.ts";
 import type { Api, Model } from "../src/types.ts";
 
@@ -151,7 +154,7 @@ describe("normalizeCatalogModel", () => {
 
 describe("mergeRemoteCatalogModels", () => {
 	it("restores native media metadata and omitted compat on matching routes without overriding explicit values", () => {
-		const shippedGoogle = getBuiltinModel("google", "gemini-4-neon");
+		const shippedGoogle = normalizeCatalogModel(getBuiltinModel("google", "gemini-4-neon"));
 		const rawRemoteGoogle: Model<"google-generative-ai"> = {
 			...shippedGoogle,
 			name: "Published Gemini 4 Neon",
@@ -316,5 +319,47 @@ describe("mergeRemoteCatalogModels", () => {
 		});
 		const [inferredDefault] = mergeRemoteCatalogModels([], [brandNewRemote]);
 		expect(inferredDefault.inputLimits?.maxRequestBytes).toBe(512 * 1024 * 1024);
+	});
+
+	it("preserves untouched normalized Cloudflare baseline objects when a remote model is overlaid", () => {
+		const baseline = getBuiltinModels("cloudflare-ai-gateway");
+		const astra = baseline.find((model) => model.id === "gpt-6.3-astra");
+		expect(astra).toBeDefined();
+		const rawGpt41: Model<"openai-responses"> = {
+			id: "gpt-4.1",
+			name: "Published GPT-4.1",
+			api: "openai-responses",
+			provider: "cloudflare-ai-gateway",
+			baseUrl: CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
+			reasoning: false,
+			input: ["text", "image"],
+			cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1_000_000,
+			maxTokens: 32_768,
+			inputLimits: { maxRequestBytes: 512 * 1024 * 1024, images: { maxPerRequest: 1500 } },
+		};
+		const merged = mergeRemoteCatalogModels(baseline, [rawGpt41]);
+		for (const model of baseline) {
+			if (model.id === "gpt-4.1") {
+				continue;
+			}
+			expect(merged.find((entry) => entry.id === model.id)).toBe(model);
+		}
+		const overlaid = merged.find((model) => model.id === "gpt-4.1");
+		expect(overlaid).not.toBe(rawGpt41);
+		expect(overlaid).not.toBe(baseline.find((model) => model.id === "gpt-4.1"));
+		expect(overlaid).toMatchObject({
+			name: "Published GPT-4.1",
+			input: ["text", "image", "document"],
+			inputLimits: {
+				maxRequestBytes: CLOUDFLARE_AI_GATEWAY_MAX_REQUEST_BYTES,
+				images: { maxPerRequest: 1500 },
+			},
+		});
+
+		const plain = mergeRemoteCatalogModels(baseline, []);
+		for (const model of baseline) {
+			expect(plain.find((entry) => entry.id === model.id)).toBe(model);
+		}
 	});
 });
