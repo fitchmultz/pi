@@ -9,7 +9,7 @@ import YAML from "yaml";
 import { verifiedRun } from "./ci-reuse.mjs";
 
 /**
- * @typedef {{ label: string; name: string; os: string; node: string; shard?: string; roamChecks?: boolean }} MatrixJob
+ * @typedef {{ label: string; name: string; os: string; node: string; shard?: string; mode?: string }} MatrixJob
  * @typedef {{ docsOnly: boolean; files: string[]; matrix: { include: MatrixJob[] } }} ScopePlan
  * @typedef {{ status: number | null; stdout: string; stderr: string; output: string; summary: string }} InvokeResult
  * @typedef {{ id: number; run_attempt: number; event: string; conclusion: string; path: string; head_branch: string; head_sha: string; head_repository: { full_name: string } }} WorkflowRun
@@ -93,7 +93,7 @@ function isMatrixJob(value) {
 		typeof value.os === "string" &&
 		typeof value.node === "string" &&
 		(value.shard === undefined || typeof value.shard === "string") &&
-		(value.roamChecks === undefined || typeof value.roamChecks === "boolean")
+		(value.mode === undefined || typeof value.mode === "string")
 	);
 }
 
@@ -316,7 +316,13 @@ esac
 
 const all = ["coding-agent", "other", "durable", "chord", "roam"];
 const allMac = ["coding-agent", "other", "durable", "chord"];
-const roamShards = ["1/4", "2/4", "3/4", "4/4"];
+const roamShards = ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"];
+const linuxLanes = [
+	"coding-agent processes", "coding-agent vitest 1/2", "coding-agent vitest 2/2",
+	"coding-agent scripts", "coding-agent performance",
+	"other tui", "other vitest", "durable 1/2", "durable 2/2", "chord",
+	"roam checks", ...roamShards.map((shard) => `roam ${shard}`),
+];
 
 /**
  * @param {InvokeResult} result
@@ -345,15 +351,17 @@ function assertPlanned(result, suites, macSuites = suites.filter((name) => name 
 	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
 	assert.deepEqual(mac.map((job) => job.label), macSuites.map((name) => `test (${name} / Node 26, macos)`));
 	assert.equal(outputs["mac-suites"], macSuites.join(","));
-	const roam = linux.filter((job) => job.name === "roam");
-	assert.deepEqual(roam.map((job) => job.shard), suites.includes("roam") ? roamShards : []);
-	assert.deepEqual(roam.filter((job) => job.roamChecks === true).map((job) => job.shard), suites.includes("roam") ? ["1/4"] : []);
+	assert.deepEqual(
+		linux.map(({ name, mode, shard }) => [name, mode, shard].filter(Boolean).join(" ")),
+		linuxLanes.filter((lane) => suites.some((name) => lane === name || lane.startsWith(`${name} `))),
+	);
+	for (const { name, mode, node, shard = "", label } of linux) {
+		assert.equal(node, "26");
+		assert.equal(label, `test (${[name, mode].filter(Boolean).join(" ")} / Node 26${shard === "" ? "" : `, ${shard}`})`);
+	}
 	assert.equal(new Set(required).size, required.length);
-	const expected = [
-		...suites.flatMap((name) => (name === "roam" ? roamShards.map(() => "roam/ubuntu-latest/26") : [`${name}/ubuntu-latest/26`])),
-		...macSuites.map((name) => `${name}/macos-latest/26`),
-	];
-	assert.deepEqual(plan.matrix.include.map(({ name, os, node }) => `${name}/${os}/${node}`).sort(compareText), expected.sort(compareText));
+	assert.deepEqual(plan.matrix.include, [...linux, ...mac]);
+	assert.ok(mac.every((job) => job.node === "26" && job.mode === undefined && job.shard === undefined));
 }
 
 await test("PIF-365: the capacity request and the hosted matrix use the same selected Mac suites", () => {
@@ -631,7 +639,7 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	const post = { name: `Post ${checkout.name}`, conclusion: "success" };
 	/** @type {{ name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }} */
 	const scope = { name: "scope", conclusion: "success", steps: [checkout, post] };
-	const jobs = ["ci-gate", "test (coding-agent / Node 26)", "test (coding-agent / Node 26, macos)", "mcp-conformance"]
+	const jobs = ["ci-gate", ...labels]
 		.map((name) => ({ name, conclusion: "success" }));
 	const [gateJob, firstLane] = jobs;
 	assert.ok(gateJob !== undefined && firstLane !== undefined);
@@ -662,11 +670,10 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	assert.deepEqual(verify(), { kind: "reuse", id: 42 });
 	assert.deepEqual(verify({ lanes: jobs.slice(0, -1) }), { kind: "rerun", reason: "missing PR job: mcp-conformance" });
 	const required = requiredJobs(f.push(base, head, successfulPush(f.base)));
-	assert.deepEqual(verify({ required }), { kind: "rerun", reason: "missing PR job: test (other / Node 26)" });
+	assert.deepEqual(verify({ required }), { kind: "rerun", reason: "missing PR job: test (other tui / Node 26)" });
 	const complete = [gateJob, ...required.map((name) => ({ name, conclusion: "success" }))];
 	assert.deepEqual(verify({ required, lanes: complete }), { kind: "reuse", id: 42 });
-	for (const shard of roamShards) {
-		const label = `test (roam / Node 26, ${shard})`;
+	for (const label of required) {
 		const lanes = complete.filter((job) => job.name !== label);
 		assert.deepEqual(verify({ required, lanes }), { kind: "rerun", reason: `missing PR job: ${label}` });
 	}
@@ -685,10 +692,10 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 		assert.equal(verify({ scopes: [{ ...scope, steps: [{ ...checkout, conclusion }, post] }] }).kind, "rerun");
 	}
 	assert.deepEqual(verify({ lanes: [gateJob, ...jobs.slice(2)] }), {
-		kind: "rerun", reason: "missing PR job: test (coding-agent / Node 26)",
+		kind: "rerun", reason: "missing PR job: test (coding-agent processes / Node 26)",
 	});
 	assert.deepEqual(verify({ lanes: jobs.with(1, { ...firstLane, conclusion: "skipped" }) }), {
-		kind: "rerun", reason: "PR job did not pass: test (coding-agent / Node 26)",
+		kind: "rerun", reason: "PR job did not pass: test (coding-agent processes / Node 26)",
 	});
 	const mismatches = [
 		{ pulls: [] }, { pulls: [pr, pr] }, { pulls: [{ ...pr, merge_commit_sha: "elsewhere" }] },
@@ -737,18 +744,29 @@ await test("matrix fallback writes one summary reason without exposing GitHub co
 });
 
 await test("ci-gate accepts a verified matrix skip and independent macOS skip while requiring push checks", () => {
-	const firstStep = expectRecordArray(workflowJob(workflow, "ci-gate").steps)[0];
+	const gateJob = workflowJob(workflow, "ci-gate");
+	const firstStep = expectRecordArray(gateJob.steps)[0];
 	assert.ok(firstStep !== undefined);
 	const gate = expectString(firstStep.run);
 	/** @param {Record<string, string>} changes */
 	const check = (changes) => spawnSync("bash", ["-c", gate], {
 		env: {
 			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
+			TYPE_CHECK_RESULT: "success", PACKAGE_INSTALL_RESULT: "success",
 			SKIP_RUNTIME: "true", SKIP_MAC: "true", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
 			MAC_CAPACITY_RESULT: "skipped", MAC_TEST_RESULT: "skipped", ...changes,
 		},
 	}).status;
 	assert.equal(check({}), 0);
+	for (const [job, variable] of Object.entries({
+		"build-check": "BUILD_CHECK_RESULT", "type-check": "TYPE_CHECK_RESULT", "package-install-check": "PACKAGE_INSTALL_RESULT",
+	})) {
+		assert.ok(expectStringArray(gateJob.needs).includes(job));
+		assert.equal(expectRecord(firstStep.env)[variable], `\${{ needs.${job}.result }}`);
+		for (const result of ["failure", "cancelled", "skipped"]) {
+			assert.equal(check({ [variable]: result }), 1);
+		}
+	}
 	assert.equal(check({ MCP_RESULT: "skipped" }), 0);
 	// Pi Roam-only changes require every Linux shard but no runtime suites or MCP.
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
@@ -758,7 +776,7 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 1);
 	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MAC_TEST_RESULT: "failure" }), 1);
 	for (const changes of [
-		{ SCOPE_RESULT: "failure" }, { BUILD_CHECK_RESULT: "skipped" }, { MCP_RESULT: "failure" },
+		{ SCOPE_RESULT: "failure" }, { MCP_RESULT: "failure" },
 		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
 	]) {assert.equal(check(changes), 1);}
 
