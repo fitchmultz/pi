@@ -36,6 +36,7 @@ import {
 	mediaPlaceholder,
 	mediaReader,
 	normalizeMcpInputSchema,
+	normalizeMediaMime,
 	type PersistedContent,
 	type StoredMedia,
 	type ToolExecutionApi,
@@ -238,8 +239,9 @@ export async function answerOf(
 				continue;
 			}
 			if (block.type === "image" || block.type === "audio") {
-				const bytes = decodeBase64(block.data);
-				const projected = await ingestBinaryPayload(bytes, {
+				const bytes = Uint8Array.fromBase64(block.data);
+				const detected = await detectMediaMime(mediaReader(bytes), block.mimeType);
+				const projected = await ingestBinaryPayload(bytes, detected, {
 					declaredMimeType: block.mimeType,
 					media: options.media,
 					forceExternalize: false,
@@ -351,7 +353,7 @@ export async function saveOutputMedia(
 		throw new Error(`save_mcp_output: cannot write ${requestedPath}: no execution environment available`);
 	}
 
-	const detected = await sniffOrValidateMedia(decoded.bytes, decoded.declaredMimeType, filename);
+	const detected = await detectMediaMime(mediaReader(decoded.bytes), decoded.declaredMimeType, filename);
 	let savedPath: string | undefined;
 	if (requestedPath !== undefined && options.env !== undefined) {
 		const written = await options.env.writeFile(requestedPath, decoded.bytes, options.context);
@@ -734,11 +736,14 @@ async function ingestResourceBlob(
 		readonly issueHandle?: (media: StoredMedia) => string;
 	},
 ): Promise<ProjectedPayload> {
-	const bytes = decodeBase64(resource.blob);
+	const bytes = Uint8Array.fromBase64(resource.blob);
 	// Sniff magic bytes before honoring text-like MIME declarations so binary media (PDF, image, audio, video)
 	// mislabeled as `text/plain` is detected and stored as media rather than decoded into garbled UTF-8 text.
-	const sniffed = await detectMediaMime(mediaReader(bytes));
-	if (sniffed === undefined && isTextMimeType(resource.mimeType)) {
+	const filename = filenameFromUri(resource.uri);
+	const textLike = isTextMimeType(resource.mimeType);
+	const declaredMimeType = textLike ? undefined : resource.mimeType;
+	const detected = await detectMediaMime(mediaReader(bytes), declaredMimeType, filename);
+	if (detected === undefined && textLike) {
 		const text = new TextDecoder().decode(bytes);
 		return {
 			output: { type: "text", text },
@@ -750,9 +755,7 @@ async function ingestResourceBlob(
 		};
 	}
 
-	const filename = filenameFromUri(resource.uri);
-	const declaredMimeType = sniffed !== undefined && isTextMimeType(resource.mimeType) ? undefined : resource.mimeType;
-	return ingestBinaryPayload(bytes, {
+	return ingestBinaryPayload(bytes, detected, {
 		declaredMimeType,
 		filename,
 		uri: resource.uri,
@@ -766,6 +769,7 @@ async function ingestResourceBlob(
 
 async function ingestBinaryPayload(
 	bytes: Uint8Array,
+	detected: string | undefined,
 	options: {
 		readonly declaredMimeType?: string;
 		readonly filename?: string;
@@ -777,7 +781,6 @@ async function ingestBinaryPayload(
 		readonly issueHandle?: (media: StoredMedia) => string;
 	},
 ): Promise<ProjectedPayload> {
-	const detected = await sniffOrValidateMedia(bytes, options.declaredMimeType, options.filename ?? options.uri);
 	if (detected === undefined) {
 		const mime = options.declaredMimeType ?? "application/octet-stream";
 		const label = options.uri ?? options.filename ?? "binary";
@@ -795,7 +798,7 @@ async function ingestBinaryPayload(
 				...(options.uri === undefined ? {} : { uri: options.uri }),
 				...(options.declaredMimeType === undefined ? {} : { mimeType: options.declaredMimeType }),
 				...(savedPath === undefined
-					? { blob: options.originalBlob ?? encodeBase64(bytes) }
+					? { blob: options.originalBlob ?? bytes.toBase64() }
 					: { size: bytes.byteLength, path: savedPath }),
 			},
 		};
@@ -805,7 +808,7 @@ async function ingestBinaryPayload(
 	const shouldStore =
 		options.forceExternalize || kind === "video" || kind === "document" || bytes.byteLength > MEDIA_INLINE_MAX_BYTES;
 	if (!shouldStore && (kind === "image" || kind === "audio")) {
-		const inline = { type: kind, data: encodeBase64(bytes), mimeType: detected } as const;
+		const inline = { type: kind, data: bytes.toBase64(), mimeType: detected } as const;
 		const label = options.uri ?? options.filename;
 		// Keep the single inline base64 payload in `structuredOutput` (for script byte access and `show()` projection),
 		// and a concise text summary in `output` so raw base64 is never duplicated.
@@ -846,56 +849,6 @@ async function ingestBinaryPayload(
 					},
 				}),
 	};
-}
-
-/**
- * Sniffs bytes and validates any declared media MIME type.
- * Accurate non-media MIME declarations (e.g. `text/plain`, `application/json`, `application/gzip`) on non-media bytes
- * return `undefined` without throwing so callers can route to text/file/binary fallbacks, while any contradiction
- * against sniffed media or declared supported media types still rejects via `detectMediaMime`.
- */
-async function sniffOrValidateMedia(
-	bytes: Uint8Array,
-	declaredMimeType: string | undefined,
-	filename: string | undefined,
-): Promise<string | undefined> {
-	const reader = mediaReader(bytes);
-	const sniffed = await detectMediaMime(reader);
-	if (sniffed !== undefined) {
-		return detectMediaMime(reader, declaredMimeType, filename);
-	}
-	if (declaredMimeType !== undefined && isDeclaredSupportedMedia(declaredMimeType)) {
-		return detectMediaMime(reader, declaredMimeType, filename);
-	}
-	return undefined;
-}
-
-const DECLARED_MEDIA_ALIASES: Record<string, string> = {
-	"image/jpg": "image/jpeg",
-	"audio/wave": "audio/wav",
-	"audio/vnd.wave": "audio/wav",
-	"audio/x-wav": "audio/wav",
-	"audio/mp3": "audio/mpeg",
-	"audio/x-mp3": "audio/mpeg",
-	"audio/x-flac": "audio/flac",
-	"audio/m4a": "audio/mp4",
-	"audio/x-m4a": "audio/mp4",
-	"application/ogg": "audio/ogg",
-	"video/mov": "video/quicktime",
-	"video/m4v": "video/x-m4v",
-	"application/x-zip-compressed": "application/zip",
-};
-
-function isDeclaredSupportedMedia(declaredMimeType: string): boolean {
-	const base = declaredMimeType.split(";", 1)[0]!.trim().toLowerCase();
-	if (base === "" || base === "application/octet-stream") return false;
-	const canonical = DECLARED_MEDIA_ALIASES[base] ?? base;
-	try {
-		assertSupportedMedia(canonical);
-		return true;
-	} catch {
-		return false;
-	}
 }
 
 function toStoredMedia(kind: MediaKind, descriptor: MediaBlobDescriptor, filename?: string): StoredMedia {
@@ -965,25 +918,16 @@ function decodeSaveOutputData(
 }
 
 function decodeStrictBase64(value: string): Uint8Array {
-	const cleaned = value.replace(/\s+/g, "");
-	if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+	try {
+		return Uint8Array.fromBase64(value, { lastChunkHandling: "strict" });
+	} catch {
 		throw new TypeError("save_mcp_output: invalid base64 payload");
 	}
-	return decodeBase64(cleaned);
-}
-
-function decodeBase64(value: string): Uint8Array {
-	const buf = Buffer.from(value, "base64");
-	return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-	return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 }
 
 function isTextMimeType(mimeType: string | undefined): boolean {
 	if (mimeType === undefined) return false;
-	const type = mimeType.split(";", 1)[0]!.trim().toLowerCase();
+	const type = normalizeMediaMime(mimeType);
 	return type.startsWith("text/") || type === "application/json" || type.endsWith("+json") || type.endsWith("+xml");
 }
 

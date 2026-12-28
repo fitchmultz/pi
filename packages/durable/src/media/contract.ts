@@ -1,7 +1,7 @@
 // Content-addressed binary attachments shared by Durable storage implementations.
-/** Allow publication and the subsequent entry or inbox commit to finish before background collection. */
+/** Give publication and the owning commit five minutes to converge. Reuse refreshes the age at half this interval. */
 export const DEFAULT_MEDIA_GC_GRACE_MS = 5 * 60 * 1000;
-/** Maximum raw bytes kept inline for audio and images. */
+/** Keep small audio and images inline to avoid a blob lookup, limiting base64 growth per inline part to ~43 KiB. */
 export const MEDIA_INLINE_MAX_BYTES = 32 * 1024;
 export type MediaBlobRef = `sha256-${string}`;
 

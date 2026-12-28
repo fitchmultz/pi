@@ -181,7 +181,7 @@ async function rewritten(
 
 /**
  * Headroom reserved before the send's deadline when more than `INPUT_BUDGET.media` mentions compete for attachment
- * slots, so a stalled earlier mention times out in time for a ready waiting mention to claim its freed slot.
+ * slots. Reserve at most the last quarter (capped at 2.5 s) for a ready mention to replace a stalled one.
  */
 const FALLBACK_HEADROOM_MS = 2_500;
 

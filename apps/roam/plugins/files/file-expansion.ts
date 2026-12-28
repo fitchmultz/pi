@@ -305,7 +305,7 @@ async function mediaOf(
 			expanded: {
 				kind: "expanded",
 				attributes,
-				content: [inlineMediaPart(kind, filename, mimeType, encodeBase64(bytes))],
+				content: [inlineMediaPart(kind, filename, mimeType, bytes.toBase64())],
 			},
 			slot,
 		};
@@ -340,10 +340,6 @@ function inlineMediaPart(kind: MediaKind, filename: string, mimeType: string, da
 		case "document":
 			return { type: "document", filename, data, mimeType };
 	}
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-	return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 }
 
 /**

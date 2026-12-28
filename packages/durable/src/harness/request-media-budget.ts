@@ -1,17 +1,13 @@
-// Project a request without editing history. Keep the break-only policy in sync with coding-agent's request-image-budget.ts.
+// Project deferred attachments for each request without editing history.
 import type {
 	Api,
-	AssistantMessage,
 	DocumentAttachment,
 	ImageContent,
 	InputContent,
 	Message,
 	Model,
-	SystemMessage,
 	TextContent,
-	ToolResultMessage,
 	TranscriptContext,
-	UserMessage,
 	VideoContent,
 } from "@earendil-works/pi-ai";
 import { resolveGoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api/google-interactions-thread";
@@ -23,6 +19,17 @@ import {
 } from "@earendil-works/pi-ai/utils/google-video";
 import { projectAudio, responsesAudioMaxBase64Chars } from "@earendil-works/pi-ai/utils/media";
 import { hasApi, supportsGoogleInteractionsMidConvoSystemMessages } from "@earendil-works/pi-ai/utils/model-operations";
+import {
+	DEFAULT_IMAGE_FIT_CACHE_MAX_BYTES,
+	type ImageSlot,
+	isMediaBearingMessage,
+	measureInlineRequestBytes,
+	OMITTED_PER_IMAGE_LIMIT_TEXT,
+	OMITTED_WEBP_UNSUPPORTED_TEXT,
+	RequestMediaBudget,
+	roughWireUpperBoundBytes,
+	slotSerializedBytes,
+} from "@earendil-works/pi-ai/utils/request-media-budget";
 import {
 	countLeadingSystemMessages,
 	getCurrentSystemMessage,
@@ -45,6 +52,8 @@ import {
 	type PreparedImage,
 } from "../tools/image-processor.ts";
 import type { GoogleFilesRuntime } from "./google-files.ts";
+
+export { measureInlineRequestBytes };
 
 export type PreparedGenerationRequest = {
 	readonly context: TranscriptContext;
@@ -164,7 +173,7 @@ export async function prepareGenerationRequest(
 		if (options.googleFiles) {
 			projected = await uploadFiles(model, projected, options.googleFiles, pending, options.blobs);
 		}
-		const fitted = await new RequestMediaBudget(model, options, pending).fitContext(projected);
+		const fitted = await new StoredMediaBudget(model, options, pending).fitContext(projected);
 		if (pending.size === 0) {
 			return fitted;
 		}
@@ -418,212 +427,6 @@ async function uploadPart(
 	}
 	return part.type === "video" ? videoOmission(role, reason) : documentOmission(role, reason);
 }
-const encoder = new TextEncoder();
-const DEFAULT_IMAGE_FIT_CACHE_MAX_BYTES = 100 * 1024 * 1024;
-
-const OMITTED_PER_MESSAGE_TEXT = "[Image omitted: exceeds model per-message image limit.]";
-const OMITTED_PER_REQUEST_TEXT = "[Image omitted: exceeds model per-request image limit.]";
-const OMITTED_PER_IMAGE_LIMIT_TEXT = "[Image omitted: exceeds model per-image limit.]";
-const OMITTED_WEBP_UNSUPPORTED_TEXT = "[Image omitted: could not convert WebP image for this model.]";
-
-function requestSizeOmission(part: InputContent): string {
-	const label = part.type.charAt(0).toUpperCase() + part.type.slice(1);
-	return `[${label} omitted: exceeds model request size limit.]`;
-}
-
-type MediaBearingMessage = (Omit<UserMessage, "content"> & { content: InputContent[] }) | ToolResultMessage;
-
-function isMediaBearingMessage(message: Message): message is MediaBearingMessage {
-	return (message.role === "user" || message.role === "toolResult") && typeof message.content !== "string";
-}
-
-function jsonBytes(value: unknown): number {
-	return encoder.encode(JSON.stringify(value)).byteLength;
-}
-
-/** Size a transcript before allocating local media payloads. URI and client references stay references. */
-export function measureInlineRequestBytes(messages: readonly Message[]): number {
-	let bytes = 2 + Math.max(0, messages.length - 1);
-	for (const message of messages) {
-		bytes += measureWireMessageBytes(message);
-	}
-	return bytes;
-}
-
-/** Array delimiters are already counted in the empty envelope. */
-function inputBytes(content: InputContent[]): number {
-	let bytes = Math.max(0, content.length - 1);
-	for (const part of content) {
-		bytes += slotSerializedBytes(part);
-	}
-	return bytes;
-}
-
-/** Measure only the wire-serialized portion of a message (excludes local toolResult details/usage/nestedCalls). */
-function measureWireMessageBytes(message: Message): number {
-	switch (message.role) {
-		case "system":
-			return jsonBytes({
-				role: message.role,
-				content: message.content,
-				...(message.sections ? { sections: message.sections } : {}),
-				...(message.toolsAdded ? { toolsAdded: message.toolsAdded } : {}),
-				...(message.toolsRemoved ? { toolsRemoved: message.toolsRemoved } : {}),
-				...(message.providerSummary ? { providerSummary: message.providerSummary } : {}),
-			});
-		case "user":
-			if (Array.isArray(message.content)) {
-				return jsonBytes({ role: message.role, content: [] }) + inputBytes(message.content);
-			}
-			return jsonBytes({ role: message.role, content: message.content });
-		case "assistant":
-			return jsonBytes({ role: message.role, content: message.content });
-		case "toolResult":
-			return (
-				jsonBytes({
-					role: message.role,
-					toolCallId: message.toolCallId,
-					toolName: message.toolName,
-					isError: message.isError,
-					content: [],
-				}) + inputBytes(message.content)
-			);
-	}
-}
-
-function systemChars(message: SystemMessage): number {
-	let nonMediaChars = 0;
-	if (typeof message.content === "string") {
-		nonMediaChars += message.content.length;
-	} else {
-		for (const part of message.content) {
-			nonMediaChars += part.text.length + 32;
-		}
-	}
-	if (message.sections) {
-		nonMediaChars += JSON.stringify(message.sections).length;
-	}
-	if (message.toolsAdded) {
-		nonMediaChars += JSON.stringify(message.toolsAdded).length;
-	}
-	if (message.toolsRemoved) {
-		nonMediaChars += message.toolsRemoved.length * 40;
-	}
-	if (message.providerSummary) {
-		nonMediaChars += JSON.stringify(message.providerSummary).length;
-	}
-	return nonMediaChars;
-}
-
-function assistantChars(message: AssistantMessage): number {
-	let nonMediaChars = 0;
-	for (const part of message.content) {
-		switch (part.type) {
-			case "text":
-				nonMediaChars += part.text.length + (part.textSignature?.length ?? 0) + 48;
-				break;
-			case "thinking":
-				nonMediaChars += part.thinking.length + (part.thinkingSignature?.length ?? 0) + 48;
-				break;
-			case "toolCall":
-				nonMediaChars +=
-					part.name.length +
-					part.id.length +
-					(part.thoughtSignature?.length ?? 0) +
-					JSON.stringify(part.arguments).length +
-					64;
-				break;
-		}
-	}
-	return nonMediaChars;
-}
-
-function roughWireUpperBoundBytes(messages: readonly Message[]): number {
-	let mediaBytes = 0;
-	let nonMediaChars = 0;
-	for (const message of messages) {
-		if (message.role === "system") {
-			nonMediaChars += systemChars(message);
-			continue;
-		}
-		if (message.role === "assistant") {
-			nonMediaChars += assistantChars(message);
-			continue;
-		}
-		if (message.role === "toolResult") {
-			nonMediaChars += message.toolCallId.length + message.toolName.length + 64;
-		}
-		if (typeof message.content === "string") {
-			nonMediaChars += message.content.length;
-			continue;
-		}
-		for (const part of message.content) {
-			if (part.type === "text") {
-				nonMediaChars += part.text.length + 32;
-			} else if (part.type === "video" || part.type === "document") {
-				mediaBytes += slotSerializedBytes(part);
-			} else {
-				mediaBytes += part.data.length + part.mimeType.length + 64;
-			}
-		}
-	}
-	// UTF-8 multi-byte + JSON escaping worst-case multiplier for non-base64 text.
-	return mediaBytes + nonMediaChars * 6 + messages.length * 128;
-}
-
-interface MediaSlot {
-	messageIndex: number;
-	partIndex: number;
-	original: InputContent;
-	currentPart: InputContent;
-	notePart: TextContent | undefined;
-	currentBytes: number;
-	dropped: boolean;
-}
-
-/** Measure a single part for incremental updates to the inline request size. */
-function slotSerializedBytes(part: InputContent, notePart?: TextContent): number {
-	// Base64 is ASCII and needs no JSON escaping. Never stringify whole attachments to measure them.
-	let bytes: number;
-	if ((part.type === "video" || part.type === "document") && part.source?.kind === "file") {
-		bytes = jsonBytes({ ...part, source: undefined, data: "" }) + base64Length(part.source.size);
-	} else if (part.type !== "text" && part.data !== undefined) {
-		bytes = jsonBytes({ ...part, data: "" }) + part.data.length;
-	} else {
-		bytes = jsonBytes(part);
-	}
-	return bytes + (notePart ? jsonBytes(notePart) + 1 : 0);
-}
-
-function buildUpdatedMessages(messages: readonly Message[], slots: readonly MediaSlot[]): Message[] {
-	const slotsByMessage = Map.groupBy(slots, (slot) => slot.messageIndex);
-	const nextMessages = [...messages];
-	for (const [messageIndex, messageSlots] of slotsByMessage) {
-		const original = messages[messageIndex];
-		if (!isMediaBearingMessage(original)) {
-			continue;
-		}
-		if (!messageSlots.some((slot) => slot.currentPart !== original.content[slot.partIndex])) {
-			continue;
-		}
-		const byPart = new Map(messageSlots.map((slot) => [slot.partIndex, slot]));
-
-		const nextContent: InputContent[] = [];
-		for (let i = 0; i < original.content.length; i++) {
-			const slot = byPart.get(i);
-			if (!slot) {
-				nextContent.push(original.content[i]);
-				continue;
-			}
-			nextContent.push(slot.currentPart);
-			if (!slot.dropped && slot.notePart) {
-				nextContent.push(slot.notePart);
-			}
-		}
-		nextMessages[messageIndex] = { ...original, content: nextContent };
-	}
-	return nextMessages;
-}
 
 // A processor determines the encoding. Keep no sources and never share results across different implementations.
 type TransformCache = { bytes: number; entries: Map<string, PreparedImage> };
@@ -702,17 +505,14 @@ function dimensionNote(image: PreparedImage): TextContent | undefined {
 	};
 }
 
-class RequestMediaBudget {
+class StoredMediaBudget extends RequestMediaBudget {
 	private readonly model: Model<Api>;
 	private readonly options: Preparation;
 	private readonly pending: Pending;
-	private readonly slots: MediaSlot[] = [];
-	private readonly images: MediaSlot[] = [];
-	private totalBytes = 0;
 	private dimension = Infinity;
-	private changed = false;
 
 	constructor(model: Model<Api>, options: Preparation, pending: Pending) {
+		super();
 		this.pending = pending;
 		this.model = model;
 		this.options = options;
@@ -724,13 +524,12 @@ class RequestMediaBudget {
 			return context;
 		}
 		this.collect(context.messages);
+		this.enforceCounts(limits.images?.maxPerMessage, limits.images?.maxPerRequest);
 		if (this.slots.length === 0) {
 			return context;
 		}
 		await this.fitIndividualImages();
-		const fitted = this.changed
-			? { ...context, messages: buildUpdatedMessages(context.messages, this.slots) }
-			: context;
+		const fitted = this.project(context);
 		const maxBytes = limits.maxRequestBytes;
 		if (maxBytes === undefined) {
 			return fitted;
@@ -750,86 +549,15 @@ class RequestMediaBudget {
 			slot.currentBytes =
 				deferredBytes(slot.currentPart, this.pending) + slotSerializedBytes(slot.currentPart, slot.notePart);
 		}
-		const reserved = this.reserveFixedMedia(maxBytes);
-		if (reserved) {
-			await this.fitImages(maxBytes);
-		}
-		for (const slot of this.slots) {
-			if (this.totalBytes <= maxBytes) {
-				break;
-			}
-			if (!slot.dropped && (!reserved || slot.currentPart.type === "image")) {
-				this.drop(slot, requestSizeOmission(slot.currentPart));
-			}
-		}
-		return { ...context, messages: buildUpdatedMessages(context.messages, this.slots) };
+		await this.fitImages(maxBytes);
+		return this.project(context);
 	}
 
-	private collect(messages: readonly Message[]): void {
-		const limits = this.model.inputLimits?.images;
-		for (const [messageIndex, message] of messages.entries()) {
-			if (!isMediaBearingMessage(message)) {
-				continue;
-			}
-			const images: MediaSlot[] = [];
-			for (const [partIndex, part] of message.content.entries()) {
-				if (part.type === "text") {
-					continue;
-				}
-				const slot: MediaSlot = {
-					messageIndex,
-					partIndex,
-					original: part,
-					currentPart: part,
-					currentBytes: 0,
-					notePart: undefined,
-					dropped: false,
-				};
-				this.slots.push(slot);
-				if (part.type === "image") {
-					images.push(slot);
-				}
-			}
-			const excess = Math.max(0, images.length - (limits?.maxPerMessage ?? Infinity));
-			for (const image of images.splice(0, excess)) {
-				this.drop(image, OMITTED_PER_MESSAGE_TEXT);
-			}
-			this.images.push(...images);
-		}
-		const excess = Math.max(0, this.images.length - (limits?.maxPerRequest ?? Infinity));
-		for (const image of this.images.splice(0, excess)) {
-			this.drop(image, OMITTED_PER_REQUEST_TEXT);
-		}
+	private resize(slot: ImageSlot, image: PreparedImage): void {
+		this.replace(slot, { type: "image", data: image.data, mimeType: image.mimeType }, dimensionNote(image), true);
 	}
 
-	private drop(slot: MediaSlot, text: string): void {
-		const note: TextContent = { type: "text", text };
-		if (slot.currentBytes !== 0) {
-			this.totalBytes += slotSerializedBytes(note) - slot.currentBytes;
-		}
-		slot.currentPart = note;
-		slot.notePart = undefined;
-		slot.dropped = true;
-		this.changed = true;
-	}
-
-	private resize(slot: MediaSlot, image: PreparedImage): void {
-		const part: ImageContent = { type: "image", data: image.data, mimeType: image.mimeType };
-		const note = dimensionNote(image);
-		if (slot.currentBytes !== 0) {
-			const bytes = slotSerializedBytes(part, note);
-			if (bytes >= slot.currentBytes) {
-				return;
-			}
-			this.totalBytes += bytes - slot.currentBytes;
-			slot.currentBytes = bytes;
-		}
-		slot.currentPart = part;
-		slot.notePart = note;
-		this.changed = true;
-	}
-
-	private async loadImage(slot: MediaSlot): Promise<void> {
+	private async loadImage(slot: ImageSlot): Promise<void> {
 		const stored = this.pending.get(slot.original);
 		if (!stored) {
 			return;
@@ -897,7 +625,7 @@ class RequestMediaBudget {
 		}
 	}
 
-	private async fitImage(slot: MediaSlot, maxBytes: number, supportsWebp: boolean): Promise<void> {
+	private async fitImage(slot: ImageSlot, maxBytes: number, supportsWebp: boolean): Promise<void> {
 		const side = Math.min(this.dimension, Number.MAX_SAFE_INTEGER);
 		const pending = this.pending.get(slot.currentPart);
 		if (pending?.type === "image") {
@@ -936,45 +664,7 @@ class RequestMediaBudget {
 			this.drop(slot, OMITTED_PER_IMAGE_LIMIT_TEXT);
 		}
 	}
-	private measureFixedMedia() {
-		let nonMediaBytes = this.totalBytes;
-		const fixedMedia: { slot: MediaSlot; extraBytes: number }[] = [];
-		for (const slot of this.slots) {
-			if (slot.dropped) {
-				continue;
-			}
-			const omittedBytes = slotSerializedBytes({ type: "text", text: requestSizeOmission(slot.currentPart) });
-			const extraBytes = Math.max(0, slot.currentBytes - omittedBytes);
-			nonMediaBytes -= extraBytes;
-			if (slot.currentPart.type !== "image") {
-				fixedMedia.push({ slot, extraBytes });
-			}
-		}
-		return { nonMediaBytes, fixedMedia };
-	}
-
-	// Reserve space for the newest recordings and documents that fit with every image omitted.
-	// Impossible attachments should not drive unrelated images through the resize tiers.
-	private reserveFixedMedia(maxBytes: number): boolean {
-		const { nonMediaBytes, fixedMedia } = this.measureFixedMedia();
-		if (nonMediaBytes > maxBytes) {
-			return false;
-		}
-		let availableBytes = maxBytes - nonMediaBytes;
-		for (const { slot, extraBytes } of fixedMedia.reverse()) {
-			if (extraBytes <= availableBytes) {
-				availableBytes -= extraBytes;
-			} else {
-				this.drop(slot, requestSizeOmission(slot.currentPart));
-			}
-		}
-		return true;
-	}
-
 	private async fitImages(maxBytes: number): Promise<void> {
-		if (!this.options.images) {
-			return;
-		}
 		const limits = this.model.inputLimits?.images;
 		const profile = limits?.resize;
 		const maxWidth = Math.min(profile?.maxWidth ?? DEFAULT_IMAGE_LIMITS.maxWidth, this.dimension);
@@ -993,11 +683,7 @@ class RequestMediaBudget {
 				}
 				await this.loadImage(slot);
 				const part = slot.original;
-				if (
-					part.type !== "image" ||
-					slot.currentPart.type !== "image" ||
-					(cap !== undefined && slot.currentPart.data.length < cap)
-				) {
+				if (slot.currentPart.type !== "image" || (cap !== undefined && slot.currentPart.data.length < cap)) {
 					continue;
 				}
 				// Durable's base64 cap is inclusive; coding-agent's resizeImage uses a strict inequality.
@@ -1013,11 +699,6 @@ class RequestMediaBudget {
 				}
 			}
 		};
-		await tier();
-		for (let cap = Math.floor(configured / 2); cap >= 1 && this.totalBytes > maxBytes; cap = Math.floor(cap / 2)) {
-			if (cap < maxBytes) {
-				await tier(cap);
-			}
-		}
+		await this.enforceRequestLimit(maxBytes, configured, this.options.images ? tier : undefined);
 	}
 }

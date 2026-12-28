@@ -125,6 +125,8 @@ export async function uploadGoogleFile(
 	}
 }
 
+// The browser SDK takes a Blob, not a replayable chunk source. Authenticate only the start request
+// (possibly via AI Gateway); stream the chunks to Google's signed URL without forwarding gateway headers.
 async function startUpload(route: GoogleFilesRoute, source: UploadSource, signal: AbortSignal): Promise<URL> {
 	const headers = new Headers(route.headers);
 	headers.set("x-goog-upload-protocol", "resumable");

@@ -46,6 +46,7 @@ export const GoogleFilesLedgerDoc = defineDoc<Ledger>({
 	version: 1,
 	scope: "session",
 	initial: () => ({ entries: {} }),
+	// Like the code-mode ledger, bound replay without rewriting the full document for each update.
 	checkpointWhen: (_ledger, _ops, info) => info.deltasSinceBase >= 64,
 });
 
@@ -55,6 +56,7 @@ type Host = {
 	readonly commit: (change: (tx: Tx) => Promise<undefined>, context: Context) => Promise<void>;
 };
 
+// Renew halfway through. A lost uploader blocks a replacement for at most one minute, not the file's 48 h TTL.
 const LEASE_MS = 60_000;
 
 type Dispatch = (model: Model<Api>, options: SimpleStreamOptions) => Promise<TranscriptContext>;

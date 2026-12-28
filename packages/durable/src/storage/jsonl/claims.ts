@@ -5,6 +5,7 @@ import { isMediaBlobRef, type MediaBlobRef } from "../../media/contract.ts";
 import type { Seq, StorageWrite } from "../../types.ts";
 
 export const CLAIMS_FILE = "claims.jsonl";
+// Amortize rewriting small logs. Larger logs compact only when there are at least two lines per live owner.
 const CLAIMS_COMPACT_MIN_LINES = 64;
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 

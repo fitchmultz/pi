@@ -52,6 +52,11 @@ export function documentFilename(path: string): string {
 	return name === undefined || name === "" ? "document" : name;
 }
 
+export function normalizeMediaMime(mimeType: string): string {
+	const base = mimeType.split(";", 1)[0].trim().toLowerCase();
+	return ALIASES.get(base) ?? base;
+}
+
 export function assertSupportedMedia(mimeType: string): MediaKind {
 	const kind = MIME.get(mimeType);
 	if (kind === undefined) {
@@ -78,8 +83,7 @@ export async function detectMediaMime(
 	declaredMimeType?: string,
 	filename?: string,
 ): Promise<string | undefined> {
-	const raw = declaredMimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-	const declared = ALIASES.get(raw) ?? raw;
+	const declared = normalizeMediaMime(declaredMimeType ?? "");
 	const bytes = await readMediaRange(reader, 0, 512);
 	const detected = await sniff(reader, bytes);
 	if (!matches(declared, detected)) {

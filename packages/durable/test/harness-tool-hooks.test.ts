@@ -724,9 +724,9 @@ describe("calls to tools the request did not offer", () => {
 	});
 
 	// #11043
-	it("keep their flag in a sequential round, including after migration from version 1", async () => {
+	it("keep their flag in a sequential round, including after migration from versions 1 and 2", async () => {
 		const current = GenerationTask.definition.version;
-		for (const version of [current, 1]) {
+		for (const version of [current, 2, 1]) {
 			const path = await sqlitePath();
 			const setup = chatSetup();
 			setup.settings.toolExecution = "sequential";
@@ -764,10 +764,10 @@ describe("calls to tools the request did not offer", () => {
 			// The tools are offered when the round goes on: only the flag keeps `ghost` from running.
 			await root.configure({ tools: null }, context);
 			await opened.harness.close(context);
-			if (version === 1) {
+			if (version !== current) {
 				const storage = await openNodeSqliteStorage(path);
 				const record = (await storage.task(generation, context))!;
-				await commitWrites(storage, [{ type: "task", value: { ...record, version: 1 } }], context);
+				await commitWrites(storage, [{ type: "task", value: { ...record, version } }], context);
 				await storage.close(context);
 			}
 
