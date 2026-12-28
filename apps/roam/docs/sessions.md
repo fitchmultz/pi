@@ -555,7 +555,7 @@ left to keep them by.
   pages, never counts the loaded part as all of it), the cache split from the newest answer's `usage` (also across a
   compaction), the conversation's rate from its ledger `docs["pi.usage"]` (Durable's `UsageState`), summed once per
   ledger. The cost is the session's, from its worker: `SessionSpend` (the sessions plugin's, `sessions/spend.ts`)
-  serves each conversation the settings name with its spend by kind and its newest answer that sent a prompt (by entry
+  serves every Durable conversation, including children outside the agent registry, with its spend by kind and its newest answer that sent a prompt (by entry
   id: Durable's ids rise across the session), read off the views the reporter already observes (one observer per
   conversation; the ledger summed only when Durable gives a new one; the entries a commit appended counted too, also
   those it spliced out of the window), read back to the newest answer where a new worker's first view held none and

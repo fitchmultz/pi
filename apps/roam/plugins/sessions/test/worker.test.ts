@@ -43,6 +43,7 @@ import {
 	fauxToolCall,
 	Harness,
 	ROOT_CONVERSATION_ID,
+	recordUsage,
 	WorkerBusy,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -75,6 +76,7 @@ import { eventually } from "../../../test/until.ts";
 import { ReadAt, SessionStart, type SessionSummary } from "../contract.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { serveReporter } from "../reporter.ts";
+import { Spent } from "../spend.ts";
 import { markOf } from "../status.ts";
 import sessionsWorker from "../worker.ts";
 import { SESSIONS, type SessionsServer, sessionsServer, withMachines } from "./sessions.ts";
@@ -1431,6 +1433,53 @@ describe("the reporter's locations", () => {
 });
 
 describe("the reporter's conversations", () => {
+	it("counts a task-owned conversation's spend without registering it as an agent", async () => {
+		const session = await s.session("Robot");
+		const agent = await s.agentOf(session);
+		const worker = await workerOf(session);
+		const harness = await worker.harness(context);
+		const spent = await worker.host.registry(Spent, context);
+		await until(spent, (value) => value !== null, within("main spend", context));
+		const child = await harness.durable.commit(async (tx) => {
+			const taskId = await tx.createTask(Sleeper, null, {
+				ownership: { kind: "conversation" },
+				conversationId: ROOT_CONVERSATION_ID,
+			});
+			return (await tx.createConversation({ ownership: { kind: "task", taskId } })).id;
+		}, context);
+		const key = conversationKey(child);
+		await harness.durable.commit(async (tx) => {
+			await recordUsage(tx, child, "models", "test/model", {
+				input: 10,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 10,
+				cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 },
+			});
+		}, context);
+		await until(
+			spent,
+			(value) => value?.conversations.some((row) => row.conversation === key && row.costs.total === 0.25) === true,
+			within("child spend", context),
+		);
+		const rows = await s.store.conversations.ofAgentThing.page({ agentThing: agent }, 10, context);
+		assert.deepEqual(
+			rows.items.map((row) => row.conversation),
+			[ROOT_CONVERSATION],
+		);
+		await s.store.addAgent({ agentThing: agent, agent: { conversation: key, name: "helper" } }, context);
+		await until(
+			spent,
+			(value) => value?.conversations.some((row) => row.name === "helper") === true,
+			within("named spend", context),
+		);
+		assert.deepEqual(
+			spent.value?.conversations.map((row) => row.costs.total),
+			[0, 0.25],
+		);
+	});
+
 	it("reports a subagent A registers (its name on A's row), from the settings the worker follows", async () => {
 		const session = await s.session("Robot");
 		const agent = await s.agentOf(session);

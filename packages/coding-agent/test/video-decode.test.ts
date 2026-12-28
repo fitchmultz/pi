@@ -32,9 +32,30 @@ it("accepts native read options and rejects paths and invalid pixel coordinates"
 	expect(Value.Check(readParameters, { ...interval, modalities: [] })).toBe(false);
 });
 
-const installed = ["ffmpeg", "ffprobe"].every((program) => spawnSync(program, ["-version"]).status === 0);
+function versionProbeInstalled(program: string) {
+	const result = spawnSync(program, ["-version"], { timeout: 30_000, killSignal: "SIGKILL" });
+	const code =
+		result.error !== undefined && "code" in result.error && typeof result.error.code === "string"
+			? result.error.code
+			: undefined;
+	if (code === "ENOENT") {
+		return false;
+	}
+	if (code === "ETIMEDOUT" || result.signal !== null) {
+		throw result.error ?? new Error(`${program} -version timed out or was terminated`);
+	}
+	if (result.error !== undefined) {
+		throw result.error;
+	}
+	return result.status === 0;
+}
+const installed = ["ffmpeg", "ffprobe"].every(versionProbeInstalled);
 function ffmpeg(args: string[], input?: Buffer) {
-	return execFileSync("ffmpeg", ["-v", "error", "-nostdin", ...args], { input });
+	return execFileSync("ffmpeg", ["-v", "error", "-nostdin", ...args], {
+		input,
+		timeout: 30_000,
+		killSignal: "SIGKILL",
+	});
 }
 
 function unpack(url: string) {
