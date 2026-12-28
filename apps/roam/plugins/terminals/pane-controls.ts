@@ -4,13 +4,22 @@
 // naming none, so the pane shows the next one, not "gone". What the parts offer follows the person's access to each
 // machine as the session's machine list says it (`accessTo`): Use opens, types and kills; Read only watches.
 
-import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
+import { type Context, PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { MachineAccess, MachineId } from "@earendil-works/pi-roam/v1/environments";
 import type { Action, PlainAccess, Result, ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TerminalId } from "./contract.ts";
 import type { MachineRows } from "./location-words.ts";
-import type { TerminalPlace, TerminalRow, Terminals, TmuxTarget } from "./own.ts";
+import {
+	type TerminalPlace,
+	type TerminalRow,
+	type Terminals,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+	TMUX_ATTACH_GONE,
+	TMUX_MISSING,
+	type TmuxTarget,
+} from "./own.ts";
 import { cellsFor } from "./screen.ts";
 import type { SessionWhere } from "./session-location.ts";
 import { schemeOf } from "./terminal-theme.ts";
@@ -36,6 +45,11 @@ export type PaneControls = {
 	readonly kill: (row: TerminalRow) => void;
 	/** Opens a new terminal where ended `row` ran, in its place. */
 	readonly again: (row: TerminalRow) => void;
+	/**
+	 * Reattaches ended `row` to the tmux session it attached to, in its place; when that session is gone or can't be
+	 * verified, opens a fresh shell where `row` ran instead.
+	 */
+	readonly reattach: (row: TerminalRow) => void;
 };
 
 /**
@@ -144,6 +158,30 @@ export function usePaneControls(setup: PaneSetup): {
 				});
 				if (again.kind === "done" && from !== undefined && visit.current === from) route.replace(again.value);
 			},
+			reattach: async (row) => {
+				const from = visit.current;
+				const again = await run(async (ctx) => {
+					let terminal: TerminalId;
+					if (row.tmux !== undefined) {
+						try {
+							terminal = await openNewTmux(
+								{ machine: row.location.machine, folder: row.location.folder },
+								{ kind: "attach", id: row.tmux.id, name: row.tmux.name },
+								ctx,
+							);
+						} catch (error) {
+							if (!tmuxRefused(error)) throw error;
+							// The tmux session ended or isn't available: a fresh shell here is the fallback.
+							terminal = await openNew(row.location, ctx);
+						}
+					} else {
+						terminal = await openNew(row.location, ctx);
+					}
+					await terminals.close({ terminal: row.terminal }, ctx);
+					return terminal;
+				});
+				if (again.kind === "done" && from !== undefined && visit.current === from) route.replace(again.value);
+			},
 		};
 	}, [session, where, machines, pending, run, terminals, route, body, openTmuxSheet]);
 	const answered = useCallback(() => setBusy(undefined), []);
@@ -182,4 +220,17 @@ export function usableMachines(controls: PaneControls): MachineRows {
 	const at = own === undefined ? -1 : rows.findIndex((row) => row.machine === own);
 	const first = at > 0 ? rows[at] : undefined;
 	return first === undefined ? rows : [first, ...rows.slice(0, at), ...rows.slice(at + 1)];
+}
+
+/** The tmux attach refusals that fall back to a fresh shell (tmux absent, session gone or changed, unverifiable). */
+const TMUX_ATTACH_REFUSALS: ReadonlySet<string> = new Set([
+	TMUX_MISSING,
+	TMUX_ATTACH_GONE,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+]);
+
+/** Whether `error` is a tmux attach refusal that a fresh shell can replace; other open failures keep the ended row. */
+function tmuxRefused(error: unknown): boolean {
+	return error instanceof PluginError && TMUX_ATTACH_REFUSALS.has(error.code);
 }

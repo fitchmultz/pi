@@ -2641,8 +2641,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a terminal's folder is refused in the terminals' own words",
 		file: "plugins/terminals/host.ts",
-		find: "if (!placed.ok) throw unplaced(opening.location.folder, placed.error);",
-		replace: "if (!placed.ok) throw placed.error;",
+		find: 'if (!placed.ok && opening.tmux?.kind !== "attach") throw unplaced(opening.location.folder, placed.error);',
+		replace: 'if (!placed.ok && opening.tmux?.kind !== "attach") throw placed.error;',
 		tests: ["plugins/terminals/test/host.test.ts"],
 	},
 	{

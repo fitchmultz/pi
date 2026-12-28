@@ -1,8 +1,8 @@
-// The status line across the foot of the Terminals pane: where the shown terminal runs, its state, Start again here and
-// Fit to window (while the terminal's size isn't the view's box) for a person who may use its machine, or that they
-// may only watch it; with no terminal shown, where New opens (`OpensFooter`, only where it may). Only `TerminalFooter`
-// renders at each screen update; the line itself (`FooterLine`) is a memo component, so an update of another's screen,
-// or of this one's output, draws nothing.
+// The status line across the foot of the Terminals pane: where the shown terminal runs, its state, Reattach (or Start
+// again here for a plain ended terminal) and Fit to window (while the terminal's size isn't the view's box) for a
+// person who may use its machine, or that they may only watch it; with no terminal shown, where New opens
+// (`OpensFooter`, only where it may). Only `TerminalFooter` renders at each screen update; the line itself
+// (`FooterLine`) is a memo component, so an update of another's screen, or of this one's output, draws nothing.
 
 import { Button, Text } from "@earendil-works/elanor-react";
 import { useMessages, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
@@ -42,6 +42,7 @@ const FooterLine = memo(function FooterLine({
 	const where = useLocationWords(controls.session, row.location, controls.machines);
 	const { run } = row;
 	const access = accessTo(controls, row.location.machine);
+	const reattach = row.tmux !== undefined;
 	const state =
 		run.kind === "ended"
 			? run.exitCode === null
@@ -86,13 +87,14 @@ const FooterLine = memo(function FooterLine({
 					<Button
 						className={styles.action}
 						data-narrow={narrow ? "" : undefined}
-						data-terminals-again=""
+						data-terminals-again={reattach ? undefined : ""}
+						data-terminals-reattach={reattach ? "" : undefined}
 						density="compact"
 						disabled={controls.pending}
 						hierarchy="tertiary"
-						onClick={() => controls.again(row)}
+						onClick={() => (reattach ? controls.reattach(row) : controls.again(row))}
 					>
-						{t("startAgain")}
+						{t(reattach ? "reattach" : "startAgain")}
 					</Button>
 				</>
 			) : null}

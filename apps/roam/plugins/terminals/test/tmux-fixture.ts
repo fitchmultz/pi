@@ -57,8 +57,13 @@ export async function tmuxFixture(): Promise<TmuxFixture> {
 	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, SHELL: "/bin/sh", TMUX_TMPDIR: dir };
 	delete env.TMUX;
 	delete env.TMUX_PANE;
+	// `-u` keeps UTF-8 session names under this suite's C locale, as tmux does for a UTF-8 terminal.
 	const run = (args: readonly string[], options: { readonly cwd?: string } = {}): string =>
-		execFileSync(native, args, { encoding: "utf8", env, ...(options.cwd === undefined ? {} : { cwd: options.cwd }) });
+		execFileSync(native, ["-u", ...args], {
+			encoding: "utf8",
+			env,
+			...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+		});
 	return {
 		native,
 		dir,

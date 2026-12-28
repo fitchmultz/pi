@@ -1,19 +1,37 @@
 // The Terminals pane's actions in a page (`pane-controls.ts`), over a session's real terminals on This device, which the
 // person may use there: New opens where the pane says it opens; a terminal opened shows only while the person stayed on the
-// terminal shown when they asked for it; Kill of a busy one asks only while they stayed where they killed it from.
+// terminal shown when they asked for it; Kill of a busy one asks only while they stayed where they killed it from; an
+// ended tmux terminal's Reattach asks to attach to its saved session at its saved folder, falls back to a fresh shell
+// only for tmux refusals, and keeps the ended terminal and Reattach on other open failures.
 // roam-test: server plugins/terminals/test/terminals.server.ts
 
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import type { SessionId } from "@earendil-works/pi-roam/v1";
+import { PluginError, type SessionId } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import type { ViewRoute } from "@earendil-works/pi-roam/v1/web";
+import { useAction, type ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { absent, present } from "../../../test/world-page.tsx";
 import type { TerminalId } from "../contract.ts";
-import { Terminals } from "../own.ts";
+import type { MachineRows } from "../location-words.ts";
+import {
+	type TerminalRow,
+	Terminals,
+	TMUX_ATTACH_CHANGED,
+	TMUX_ATTACH_FAILED,
+	TMUX_ATTACH_GONE,
+	TMUX_MISSING,
+	type TmuxSessionId,
+	type TmuxSessionName,
+	type TmuxSessionRef,
+} from "../own.ts";
+import { DEFAULT_SIZE, type PaneTerminals, usePaneControls } from "../pane-controls.ts";
+import { TerminalFooter } from "../terminal-footer.tsx";
 import { TerminalsPane } from "../terminals-pane.tsx";
+import { useViewConnection } from "../view-connection.ts";
 import { closeTerminal, typeAsAgents } from "./terminals-case.node.ts";
 import { terminalsPage } from "./terminals-page.tsx";
 
@@ -128,5 +146,243 @@ describe("the Terminals pane's actions", () => {
 		// Killed again from where the person is: asked.
 		await pressKill(page, t1);
 		await present("[data-terminals-busy]");
+	});
+});
+
+const REATTACH_ORIGINAL = ids.folder("/work/original");
+const REATTACH_MOVED = ids.folder("/work/moved");
+const REATTACH_TMUX = { id: "$3" as TmuxSessionId, name: "café" as TmuxSessionName } as const;
+
+type RecordedCall = { readonly method: "open" | "openTmux" | "close"; readonly args: unknown };
+
+type FakeBehavior = {
+	readonly openTmux?: (args: unknown) => Promise<{ readonly terminal: TerminalId }>;
+};
+
+/** A fake `Terminals` with its calls kept in order; `open`/`openTmux` answer fresh ids unless `behavior` says. */
+function fakeTerminals(behavior: FakeBehavior = {}) {
+	const calls: RecordedCall[] = [];
+	let next = 0;
+	const fresh = () => `new-${++next}` as TerminalId;
+	const terminals = {
+		open: (...all: unknown[]) => {
+			calls.push({ method: "open", args: all[0] });
+			return Promise.resolve({ terminal: fresh() });
+		},
+		openTmux: (...all: unknown[]) => {
+			calls.push({ method: "openTmux", args: all[0] });
+			return behavior.openTmux === undefined ? Promise.resolve({ terminal: fresh() }) : behavior.openTmux(all[0]);
+		},
+		close: (...all: unknown[]) => {
+			calls.push({ method: "close", args: all[0] });
+			return Promise.resolve({ kind: "closed" });
+		},
+	} as unknown as PaneTerminals;
+	return { terminals, calls };
+}
+
+/** An ended terminal `terminal` at the saved folder, with `tmux` when given. */
+function reattachRow(terminal: string, machine: MachineId, tmux?: TmuxSessionRef): TerminalRow {
+	return {
+		terminal: terminal as TerminalId,
+		number: 1,
+		name: "café",
+		location: { machine, folder: REATTACH_ORIGINAL },
+		opener: { kind: "person", person: ids.person("ann") },
+		openedAt: ids.epochMs(1),
+		run: { kind: "ended", at: ids.epochMs(2), exitCode: 0 },
+		...(tmux === undefined ? {} : { tmux }),
+	};
+}
+
+/** One ended terminal's footer and its route log, over fake `terminals`, in a pane working elsewhere. */
+function ReattachHarness({
+	session,
+	terminals,
+	row,
+	went,
+}: {
+	readonly session: SessionId;
+	readonly terminals: PaneTerminals;
+	readonly row: TerminalRow;
+	readonly went: (TerminalId | undefined)[];
+}) {
+	const action = useAction();
+	const connection = useViewConnection();
+	const body = useRef<HTMLDivElement>(null);
+	const route = useMemo<ViewRoute<TerminalId | undefined>>(
+		() => ({
+			value: row.terminal,
+			inner: [],
+			go: (to) => went.push(to),
+			replace: (to) => went.push(to),
+		}),
+		[went, row.terminal],
+	);
+	const machine = row.location.machine;
+	const machines: MachineRows = [
+		{
+			machine,
+			name: "This device",
+			sortName: "this device",
+			access: "use",
+			agentsWork: true,
+			status: "ready",
+		},
+	];
+	const { controls, error } = usePaneControls({
+		session,
+		terminals,
+		action,
+		route,
+		body,
+		where: { kind: "somewhere", location: { machine, folder: REATTACH_MOVED } },
+		machines,
+		openTmuxSheet: () => {},
+	});
+	return (
+		<>
+			<TerminalFooter controls={controls} row={row} connection={connection} />
+			<output data-reattach-error={row.terminal}>{error ?? ""}</output>
+		</>
+	);
+}
+
+const reattachFooter = (row: TerminalRow) => `[data-terminals-footer="${row.terminal}"]`;
+
+describe("the Terminals pane's Reattach action", () => {
+	let page: ComponentPage;
+	let session: SessionId;
+	let machine: MachineId;
+
+	beforeEach(async () => {
+		const found = await terminalsPage();
+		page = found.page;
+		session = found.session;
+		machine = found.where.machine;
+	});
+
+	it("reattaches to the saved tmux session at the ended terminal's saved folder, not the session's moved folder", async () => {
+		const row = reattachRow("old", machine, REATTACH_TMUX);
+		const fake = fakeTerminals({
+			openTmux: () => Promise.resolve({ terminal: "reattached" as TerminalId }),
+		});
+		const went: (TerminalId | undefined)[] = [];
+		page.render(<ReattachHarness session={session} terminals={fake.terminals} row={row} went={went} />);
+		await page.user.click(await present(`${reattachFooter(row)} [data-terminals-reattach]`));
+		await waitFor(() => assert.deepEqual(went, ["reattached" as TerminalId]));
+		assert.equal(fake.calls[0]?.method, "openTmux");
+		assert.deepEqual(fake.calls[0]?.args, {
+			at: { machine, folder: REATTACH_ORIGINAL },
+			tmux: { kind: "attach", id: REATTACH_TMUX.id, name: REATTACH_TMUX.name },
+			size: DEFAULT_SIZE,
+		});
+		assert.deepEqual(fake.calls[1], { method: "close", args: { terminal: row.terminal } });
+		assert.equal(fake.calls.length, 2);
+		assert.equal(document.querySelector(`[data-reattach-error="${row.terminal}"]`)?.textContent, "");
+	});
+
+	it("falls back to a fresh shell in the saved folder only for tmux missing, gone, changed or unverifiable", async () => {
+		const refusals = [TMUX_MISSING, TMUX_ATTACH_GONE, TMUX_ATTACH_CHANGED, TMUX_ATTACH_FAILED] as const;
+		const rows = refusals.map((code) => reattachRow(`old-${code}`, machine, REATTACH_TMUX));
+		const fakes = refusals.map((code) =>
+			fakeTerminals({
+				openTmux: () => Promise.reject(new PluginError(code, `refused: ${code}`)),
+			}),
+		);
+		const went = refusals.map(() => [] as (TerminalId | undefined)[]);
+		page.render(
+			rows.map((row, index) => {
+				const fake = fakes[index];
+				const moved = went[index];
+				if (fake === undefined || moved === undefined) {
+					throw new Error("missing fake");
+				}
+				return (
+					<ReattachHarness
+						key={row.terminal}
+						session={session}
+						terminals={fake.terminals}
+						row={row}
+						went={moved}
+					/>
+				);
+			}),
+		);
+		for (const [index, row] of rows.entries()) {
+			const fake = fakes[index];
+			const moved = went[index];
+			if (fake === undefined || moved === undefined) {
+				throw new Error("missing fake");
+			}
+			await page.user.click(await present(`${reattachFooter(row)} [data-terminals-reattach]`));
+			await waitFor(() => assert.deepEqual(moved, ["new-1" as TerminalId]));
+			assert.equal(fake.calls[0]?.method, "openTmux", `${row.terminal}: tries tmux first`);
+			assert.deepEqual(fake.calls[0]?.args, {
+				at: { machine, folder: REATTACH_ORIGINAL },
+				tmux: { kind: "attach", id: REATTACH_TMUX.id, name: REATTACH_TMUX.name },
+				size: DEFAULT_SIZE,
+			});
+			assert.equal(fake.calls[1]?.method, "open", `${row.terminal}: opens a fresh shell`);
+			assert.deepEqual(fake.calls[1]?.args, {
+				at: { machine, folder: REATTACH_ORIGINAL },
+				size: DEFAULT_SIZE,
+			});
+			assert.deepEqual(fake.calls[2], { method: "close", args: { terminal: row.terminal } });
+			assert.equal(fake.calls.length, 3);
+		}
+	});
+
+	it("keeps the ended terminal and its Reattach action on any other open failure", async () => {
+		const row = reattachRow("old", machine, REATTACH_TMUX);
+		const failures = [
+			new PluginError("pi.terminals.other", "terminal open failed (plugin)"),
+			new Error("terminal open failed (generic)"),
+		];
+		let attempt = 0;
+		const fake = fakeTerminals({
+			openTmux: () => {
+				const failure = failures[attempt] ?? failures[1];
+				attempt += 1;
+				return Promise.reject(failure);
+			},
+		});
+		const went: (TerminalId | undefined)[] = [];
+		page.render(<ReattachHarness session={session} terminals={fake.terminals} row={row} went={went} />);
+		await page.user.click(await present(`${reattachFooter(row)} [data-terminals-reattach]`));
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector(`[data-reattach-error="${row.terminal}"]`)?.textContent,
+				"terminal open failed (plugin)",
+			),
+		);
+		assert.ok(
+			document.querySelector(`${reattachFooter(row)} [data-terminals-reattach]`),
+			"Reattach stays after a plugin failure",
+		);
+		await page.user.click(await present(`${reattachFooter(row)} [data-terminals-reattach]`));
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector(`[data-reattach-error="${row.terminal}"]`)?.textContent,
+				"terminal open failed (generic)",
+			),
+		);
+		assert.ok(
+			document.querySelector(`${reattachFooter(row)} [data-terminals-reattach]`),
+			"Reattach stays after a generic failure",
+		);
+		assert.deepEqual(
+			fake.calls.map(({ method }) => method),
+			["openTmux", "openTmux"],
+		);
+		assert.deepEqual(went, []);
+	});
+
+	it("offers Start again here to a plain ended terminal and no Reattach", async () => {
+		const row = reattachRow("plain", machine);
+		const fake = fakeTerminals();
+		page.render(<ReattachHarness session={session} terminals={fake.terminals} row={row} went={[]} />);
+		await present(`${reattachFooter(row)} [data-terminals-again]`);
+		assert.equal(document.querySelector(`${reattachFooter(row)} [data-terminals-reattach]`), null);
 	});
 });

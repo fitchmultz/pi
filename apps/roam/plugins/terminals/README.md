@@ -61,11 +61,12 @@ A call that opens a terminal shows its card in the transcript, even inside a scr
   attaches to it. A tmux name it refuses shows tmux's error in the sheet so the name can be edited in place. The list
   (on a phone, the switcher at the top) marks the terminals the agent opened and those with output you
   haven't seen; × kills one (removes an ended one), asking first while a program runs in it. An ended terminal says its
-  exit code, with Start again here.
+  exit code: one attached to a tmux session offers Reattach, falling back to a fresh shell in the same folder when
+  that tmux session is gone or can't be verified; a plain one offers Start again here.
 - **On a touch screen** a key row under the terminal gives Ctrl, Alt, Esc, Tab, the arrows and Paste.
 - **Watching only**: with Read alone on a terminal's machine (a session's Viewers and Participants) you see the
   session's terminals and the shown one live, its footer saying "Watching only"; there is no New, no ×, no Start again
-  here, no key row and no Paste, and what you type goes nowhere.
+  here, no Reattach, no key row and no Paste, and what you type goes nowhere.
 - **One size for everyone:** a terminal takes the size of the window whose person typed into it last, and follows
   that window as it changes; a person with Use alone at a terminal (no other window shows it) drives it without typing.
   Opening it beside another window changes nothing. A window it doesn't fit shows it scaled down, with Fit to window in
