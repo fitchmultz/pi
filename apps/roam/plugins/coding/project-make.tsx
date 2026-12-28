@@ -13,9 +13,11 @@ import {
 	PrivateChoice,
 	RowList,
 	useMakeState,
+	useMe,
 	useMessages,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
+import { useAllPeople } from "@earendil-works/pi-roam/v1/web/kit";
 import { ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { LocationPicker, useNearestDefaults } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useState } from "react";
@@ -43,6 +45,17 @@ export function ProjectMake({ workspace, onState }: MakeProps<ProjectInput>) {
 	const [model, setModel] = useState<ModelChoice | null | undefined>(undefined);
 	const shownModel = model === undefined ? (defaults?.model ?? null) : model;
 	const [priv, setPrivate] = useState(false);
+	// The hint under Private says whom Private keeps out, which a Pi whose one person is its owner reading it doesn't
+	// need. Anyone else, or people not known yet, keeps it. The choice stays for everyone: making a project Private
+	// affects how it is shared later.
+	const me = useMe();
+	const people = useAllPeople();
+	const soleOwner =
+		me?.kind === "person" &&
+		me.owner &&
+		people.kind === "ready" &&
+		people.rows.length === 1 &&
+		people.rows[0]?.person === me.person;
 	useMakeState(
 		onState,
 		() =>
@@ -83,7 +96,7 @@ export function ProjectMake({ workspace, onState }: MakeProps<ProjectInput>) {
 					label={t("folder")}
 				/>
 				<ModelPicker models={models} onChange={setModel} value={shownModel} variant="rows" />
-				<PrivateChoice checked={priv} onChange={setPrivate} />
+				<PrivateChoice checked={priv} hint={!soleOwner} onChange={setPrivate} />
 			</RowList>
 			{held.kind === "failed" || held.kind === "unavailable" ? (
 				<ErrorLine text={held.kind === "failed" ? held.error : held.why} />

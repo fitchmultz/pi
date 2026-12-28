@@ -676,9 +676,11 @@ function MakeStep({
 			? undefined
 			: (things.get(offer.kind)?.value.make ?? workspaces.get(offer.kind)?.value.make) !== undefined;
 	const [state, setState] = useState<MakeState<unknown>>(WAITING);
-	// The person's own name, once they edit it: from then on the form's proposal (`state.name`) doesn't show.
+	// The person's own name, while it differs from the form's proposal (`state.name`): restored to the proposal (Escape
+	// takes the edit back), the form's proposal shows again.
 	const [edited, setEdited] = useState<string | undefined>(undefined);
-	const name = edited ?? (state.name === undefined || state.name === "" ? offer.title : state.name);
+	const proposed = state.name === undefined || state.name === "" ? offer.title : state.name;
+	const name = edited ?? proposed;
 	const { blocked, refusal } = write;
 	const nameField = useRef<HTMLInputElement>(null);
 	useEffect(() => {
@@ -698,7 +700,11 @@ function MakeStep({
 					<Icon />
 				</span>
 				<div className={makeStyles.headText}>
-					<NameInPlace ref={nameField} onChange={setEdited} value={name} />
+					<NameInPlace
+						ref={nameField}
+						onChange={(next) => setEdited(next === proposed ? undefined : next)}
+						value={name}
+					/>
 					{name.trim() === offer.title ? null : <Text className={makeStyles.line}>{offer.title}</Text>}
 				</div>
 			</div>
