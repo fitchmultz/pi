@@ -1174,8 +1174,8 @@ async function requestSteering(runtime: Runtime, attempt: number, activeModel: (
 		if (!ready()) return;
 		if (select().length > 0) {
 			if (!wake.signal.aborted) {
-				wake.abort();
 				revision++;
+				wake.abort();
 			}
 		} else if (wake.signal.aborted) wake = new AbortController();
 	};

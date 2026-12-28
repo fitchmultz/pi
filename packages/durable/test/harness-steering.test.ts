@@ -672,7 +672,16 @@ describe("live steering", () => {
 		});
 		const { harness, steering, steer } = await openStream("all", new ControlledStorage(), setup);
 		try {
+			let seenOnAbort: number | undefined;
+			steering.signal.addEventListener(
+				"abort",
+				() => {
+					seenOnAbort = required(steering.revision);
+				},
+				{ once: true },
+			);
 			await steer("first");
+			expect(seenOnAbort).toBe(required(steering.revision));
 			await waitFor(() => steering.signal.aborted);
 			const before = required(steering.revision);
 			const pending = steering.offer(vi.fn<Send>(() => false));

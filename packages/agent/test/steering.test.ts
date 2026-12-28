@@ -597,3 +597,36 @@ it("leaves non-user steering queued ahead of ordinary delivery", async () => {
 	expect(agent.getQueuedMessages().steering.at(-1)).toBe(expectedLast);
 	expect(agent.peekQueuedMessages()).toEqual([custom]);
 });
+
+it("advances the steering revision before synchronous abort listeners run", async () => {
+	const stream = createAssistantMessageEventStream();
+	const ready = Promise.withResolvers<SimpleStreamOptions | undefined>();
+	const agent = new Agent({
+		initialState: { model },
+		streamFn: (_model, _context, options) => {
+			ready.resolve(options);
+			return stream;
+		},
+		finishTurn: () => ({ action: "end" }),
+	});
+	const run = agent.prompt("start");
+	const steering = (await ready.promise)?.steering;
+	if (steering === undefined) {
+		throw new Error("Missing steering queue");
+	}
+	const before = steering.revision;
+	let seenOnAbort: number | undefined;
+	steering.signal.addEventListener(
+		"abort",
+		() => {
+			seenOnAbort = steering.revision;
+		},
+		{ once: true },
+	);
+	agent.steer(user("next"));
+	expect(seenOnAbort).toBe(steering.revision);
+	expect(seenOnAbort).not.toBe(before);
+	agent.clearSteeringQueue();
+	stream.push({ type: "done", reason: "stop", message: fauxAssistantMessage("done") });
+	await run;
+});

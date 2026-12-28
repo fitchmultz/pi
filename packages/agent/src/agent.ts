@@ -411,10 +411,10 @@ export class Agent {
 	}
 
 	private wakeSteering(): void {
+		this.steeringRevision++;
 		const wakeup = this.steeringWakeup;
 		this.steeringWakeup = undefined;
 		wakeup?.abort();
-		this.steeringRevision++;
 	}
 
 	/** Queue a message to run only after the agent would otherwise stop. */

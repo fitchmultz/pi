@@ -690,6 +690,39 @@ describe("Responses WebSocket steering", () => {
 		expect(restore).not.toHaveBeenCalled();
 	});
 
+	it("does not re-offer a rejected wake after its revision advanced before abort", async () => {
+		const wake = new AbortController();
+		let revision = 0;
+		let offers = 0;
+		harness.onSend((socket) => {
+			created(socket);
+			revision++;
+			wake.abort();
+		});
+		const response = request([prompt], {
+			steering: {
+				get signal() {
+					return wake.signal;
+				},
+				get revision() {
+					return revision;
+				},
+				async offer() {
+					offers++;
+					throw new Error("withdrawn");
+				},
+			},
+		});
+		await vi.waitFor(() => expect(offers).toBe(1));
+		await new Promise<void>((resolve) => {
+			setImmediate(resolve);
+		});
+		expect(offers).toBe(1);
+		const socket = harness.sockets[0];
+		complete(socket, "parent", []);
+		await response.result();
+	});
+
 	it("refuses late offers and removes the old listener on socket reuse", async () => {
 		const wake = new AbortController();
 		let late!: Parameters<NonNullable<SimpleStreamOptions["steering"]>["offer"]>[0];
