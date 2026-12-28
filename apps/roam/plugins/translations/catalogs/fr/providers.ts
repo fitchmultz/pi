@@ -86,6 +86,7 @@ export const catalog = {
 		pickedModel: (name: string, provider: string) => `Modèle : ${name} (${provider})`,
 		pickedLevel: (level: string) => `Niveau de réflexion : ${level}`,
 		modelsTitle: "Modèles",
+		allModels: "Tous les modèles",
 		modelMention: "modèle",
 		thinkingTitle: "Niveaux de réflexion",
 		thinkingMention: "niveau de réflexion",

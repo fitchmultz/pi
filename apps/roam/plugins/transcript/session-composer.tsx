@@ -319,6 +319,7 @@ function Wired(
 					applied={known?.applied}
 					models={shownModels}
 					onChange={choice.choose}
+					savedThinking
 					value={choice.chosen ?? null}
 				/>
 			)}
@@ -404,6 +405,7 @@ function FooterPicker(props: {
 			onChange={props.onChange}
 			ref={props.picker}
 			returnFocus={touch ? undefined : returnFocus}
+			savedThinking
 			value={props.value}
 			variant="ghost"
 		/>

@@ -28,7 +28,6 @@ import { messages } from "./messages.ts";
 export function ProjectMake({ workspace, onState }: MakeProps<ProjectInput>) {
 	const { t } = useMessages(messages);
 	const held = useSessionModels(workspace, "new");
-	const models = held.kind === "ready" ? held.rows : undefined;
 	const nearest = useNearestDefaults(workspace);
 	const defaults = nearest.kind === "ready" ? nearest.defaults : undefined;
 	const [location, setLocation] = useState<Location | null>(null);
@@ -43,6 +42,7 @@ export function ProjectMake({ workspace, onState }: MakeProps<ProjectInput>) {
 			: undefined;
 	// Untouched, it shows the nearest readable defaults' model, and that is what is sent.
 	const [model, setModel] = useState<ModelChoice | null | undefined>(undefined);
+	const models = held.kind === "ready" && (model !== undefined || nearest.kind !== "loading") ? held.rows : undefined;
 	const shownModel = model === undefined ? (defaults?.model ?? null) : model;
 	const [priv, setPrivate] = useState(false);
 	// Only an owner reads All people, so a non-owner or unknown reader gets the default hint and asks nothing extra.
