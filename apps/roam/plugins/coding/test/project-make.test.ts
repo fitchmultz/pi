@@ -284,6 +284,9 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 						await browser.wait(`document.querySelector("[data-things-make-name-open]")?.textContent === "work"`);
 						await browser.click("[data-things-make-name-open]");
 						await browser.wait(`document.activeElement === document.querySelector("[data-things-make-name]")`);
+						await browser.evaluate(`document.querySelector("[data-things-make-name]").select()`);
+						await browser.call("Input.insertText", { text: "discard me" });
+						await browser.wait(`document.querySelector("[data-things-make-name]")?.value === "discard me"`);
 						await browser.escape();
 						await browser.wait(`document.querySelector("[data-things-make-name-open]")?.textContent === "work"`);
 						await browser.click(FOLDER);
