@@ -39,6 +39,15 @@ impl State {
     }
 }
 
+/// One claim confirmation attempt's outcome.
+enum ClaimState {
+    Owned,
+    /// A concurrent removal or replacement raced the attempt; retrying may acquire it.
+    Retry,
+    /// Another holder owns the job, or this holder permanently relinquished it.
+    Lost,
+}
+
 struct Holder {
     folder: PathBuf,
     file: String,
@@ -297,7 +306,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     }
     let state = holder.state.lock().unwrap();
     drop(json);
-    if !holder.ensure_claim() {
+    if matches!(holder.ensure_claim(), ClaimState::Lost) {
         return Ok(());
     }
     let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
@@ -500,7 +509,7 @@ impl Holder {
             .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
             .unwrap();
         // A cleaner can remove the claim after exit; reacquire it when unowned, never another holder's record.
-        if self.ensure_claim() {
+        if matches!(self.ensure_claim(), ClaimState::Owned) {
             place::remove(&self.folder, &self.file);
         }
     }
@@ -521,36 +530,31 @@ impl Holder {
         !self.relinquished.load(Ordering::SeqCst) && self.holds_claim(&self.claim.lock().unwrap())
     }
 
-    /// Whether this holder owns the claim path, reacquiring it if a cleaner removed it and no other holder has it.
-    /// Retries while a concurrent removal or replacement leaves ownership unresolved instead of abandoning the record.
-    fn ensure_claim(&self) -> bool {
-        loop {
-            if self.relinquished.load(Ordering::SeqCst) {
-                return false;
+    /// One attempt to confirm this holder owns the claim path, reacquiring it if a cleaner removed it and no other
+    /// holder has it. Transient races return `Retry`; callers retry without holding the state mutex.
+    fn ensure_claim(&self) -> ClaimState {
+        if self.relinquished.load(Ordering::SeqCst) {
+            return ClaimState::Lost;
+        }
+        let mut claim = self.claim.lock().unwrap();
+        if self.holds_claim(&claim) {
+            return ClaimState::Owned;
+        }
+        if place::claim_folder(&self.folder, &self.scope).is_err() {
+            return ClaimState::Lost;
+        }
+        match jobs::reclaim(&self.folder, &self.file) {
+            Ok(jobs::Claim::Acquired(reclaimed)) => {
+                *claim = reclaimed;
+                ClaimState::Owned
             }
-            let mut claim = self.claim.lock().unwrap();
-            if self.holds_claim(&claim) {
-                return true;
+            Ok(jobs::Claim::Foreign) => {
+                // Another holder owns this id now; never take over its record if it is later removed.
+                self.relinquished.store(true, Ordering::SeqCst);
+                ClaimState::Lost
             }
-            if place::claim_folder(&self.folder, &self.scope).is_err() {
-                return false;
-            }
-            match jobs::reclaim(&self.folder, &self.file) {
-                Ok(jobs::Claim::Acquired(reclaimed)) => {
-                    *claim = reclaimed;
-                    return true;
-                }
-                Ok(jobs::Claim::Foreign) => {
-                    // Another holder owns this id now; never take over its record if it is later removed.
-                    self.relinquished.store(true, Ordering::SeqCst);
-                    return false;
-                }
-                Ok(jobs::Claim::Retry) => {
-                    drop(claim);
-                    thread::sleep(CLAIM_RETRY);
-                }
-                Err(_) => return false,
-            }
+            Ok(jobs::Claim::Retry) => ClaimState::Retry,
+            Err(_) => ClaimState::Lost,
         }
     }
 
@@ -613,28 +617,45 @@ impl Holder {
             .log
             .as_ref()
             .map_or(Ok(()), |log| log.lock().unwrap().sync_all());
-        let mut state = self.state.lock().unwrap();
-        if let Err(e) = synced {
-            // Live bytes were never promised durable before this first flush.
-            state.job["end"] = json!(0);
-            error = Some(e.to_string());
-        }
-        state.job["endedAt"] = json!(now());
-        state.job["state"] = json!(if error.is_some() { "failed" } else { reason });
-        state.job["error"] = json!(error);
-        state.job["exitCode"] = json!(status.map(sys::exit_code));
-        state.job["signal"] = json!(status.and_then(sys::exit_signal));
-        // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
-        let published = if self.ensure_claim() {
-            self.persist(&state)
-        } else {
-            Ok(())
+        let job = {
+            let mut state = self.state.lock().unwrap();
+            if let Err(e) = synced {
+                // Live bytes were never promised durable before this first flush.
+                state.job["end"] = json!(0);
+                error = Some(e.to_string());
+            }
+            state.job["endedAt"] = json!(now());
+            state.job["state"] = json!(if error.is_some() { "failed" } else { reason });
+            state.job["error"] = json!(error);
+            state.job["exitCode"] = json!(status.map(sys::exit_code));
+            state.job["signal"] = json!(status.and_then(sys::exit_signal));
+            self.changed.notify_all();
+            state.job.clone()
         };
-        if let Err(e) = published {
-            state.job["state"] = json!("failed");
-            state.job["error"] = json!(e.to_string());
+        // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
+        // Each attempt is single-shot under the state lock; release it while backing off so readers are never starved.
+        let ended_at = job["endedAt"].as_u64().unwrap();
+        loop {
+            let mut state = self.state.lock().unwrap();
+            if state.closing || remaining(ended_at, now()).is_zero() {
+                break;
+            }
+            match self.ensure_claim() {
+                ClaimState::Owned => {
+                    if let Err(e) = self.write_metadata(job.clone()) {
+                        state.job["state"] = json!("failed");
+                        state.job["error"] = json!(e.to_string());
+                        self.changed.notify_all();
+                    }
+                    break;
+                }
+                ClaimState::Lost => break,
+                ClaimState::Retry => {
+                    drop(state);
+                    thread::sleep(CLAIM_RETRY);
+                }
+            }
         }
-        self.changed.notify_all();
     }
 
     fn read(&self, offset: u64, end: u64, length: u64) -> Result<Vec<u8>, Failure> {
@@ -683,7 +704,7 @@ fn serve(holder: &Arc<Holder>, mut listener: Listener) {
         if state.closing {
             return;
         }
-        if !holder.ensure_claim() {
+        if !matches!(holder.ensure_claim(), ClaimState::Owned) {
             continue;
         }
         if !listening {
@@ -986,13 +1007,13 @@ mod tests {
         )
         .unwrap();
         // A repair cycle observes the foreign holder and relinquishes its claim for good.
-        assert!(!holder.ensure_claim());
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
         // B finishes or is cancelled and removed while A stays alive.
         place::remove(&folder, &file);
         drop(replacement);
         assert!(!folder.exists());
         // A's next repair cycle, persistence, and removal do not resurrect its record.
-        assert!(!holder.ensure_claim());
+        assert!(matches!(holder.ensure_claim(), ClaimState::Lost));
         {
             let state = holder.state.lock().unwrap();
             assert!(holder.persist(&state).is_err());
@@ -1020,15 +1041,25 @@ mod tests {
             .open(&claim_path)
             .unwrap();
         temporary.try_lock().unwrap();
-        let release = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            drop(temporary);
-        });
-        // The claim is briefly locked while the record still names this holder: wait, do not relinquish.
-        assert!(holder.ensure_claim());
-        assert!(holder.owns_claim());
+        // The claim is briefly locked while the record still names this holder: retry, do not relinquish.
+        assert!(matches!(holder.ensure_claim(), ClaimState::Retry));
         assert!(!holder.relinquished.load(Ordering::SeqCst));
-        release.join().unwrap();
+        drop(temporary);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match holder.ensure_claim() {
+                ClaimState::Owned => break,
+                ClaimState::Retry => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "claim was not repaired after temporary contention cleared"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                ClaimState::Lost => panic!("temporary contention relinquished the claim"),
+            }
+        }
+        assert!(holder.owns_claim());
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1165,35 +1196,49 @@ mod tests {
             let holder = holder.clone();
             thread::spawn(move || collect(&holder, running, messages))
         };
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let waiter = {
+            let holder = holder.clone();
+            thread::spawn(move || {
+                let state = holder.state.lock().unwrap();
+                let state = holder.changed.wait_while(state, |s| !s.ended()).unwrap();
+                let job = state.job.clone();
+                drop(state);
+                let _ = seen_tx.send(job);
+            })
+        };
         fs::write(&stop, b"go").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut blocked_since = None;
-        let mut blocked = false;
-        while Instant::now() < deadline {
-            if collecting.is_finished() {
-                break;
-            }
-            if holder.state.try_lock().is_err() {
-                let start = *blocked_since.get_or_insert_with(Instant::now);
-                if start.elapsed() >= Duration::from_millis(25) {
-                    blocked = true;
-                    break;
-                }
-            } else {
-                blocked_since = None;
-            }
+        let observed = seen_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a status waiter stayed blocked by the temporary claim lock");
+        assert_eq!(observed["state"], "exited");
+        let readable = Instant::now() + Duration::from_secs(5);
+        while holder.state.try_lock().is_err() {
+            assert!(
+                Instant::now() < readable,
+                "status readers stayed blocked by the temporary claim lock"
+            );
             thread::sleep(Duration::from_millis(1));
         }
+        let unpublished = jobs::metadata(&folder, &file).unwrap().unwrap();
+        assert_eq!(unpublished["state"], "running");
         drop(temporary);
         collecting.join().unwrap();
-        assert!(
-            blocked,
-            "terminal publication did not wait for the temporary claim lock"
-        );
-        let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
-        assert_eq!(saved["state"], "exited");
-        assert_eq!(saved["exitCode"], 0);
-        assert!(saved["error"].is_null());
+        waiter.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+            if saved["state"] == "exited" {
+                assert_eq!(saved["exitCode"], 0);
+                assert!(saved["error"].is_null());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "terminal metadata was not published after the temporary claim lock released"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(holder.owns_claim());
         fs::remove_dir_all(folder).unwrap();
     }
