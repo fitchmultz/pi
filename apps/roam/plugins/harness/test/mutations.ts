@@ -743,9 +743,25 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§2: the always-installed extensions are followed",
 		file: `${H}/runtime.ts`,
-		find: "self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));",
+		find: "self.on(plugins, applyPlugins);",
 		replace: "",
 		tests: RUNTIME,
+	},
+	{
+		rule: "readiness installs what the parts published before the first request",
+		file: `${H}/runtime.ts`,
+		find: "applyPlugins();",
+		replace: "",
+		tests: RUNTIME,
+		fails: "the first request includes the published tool",
+	},
+	{
+		rule: "a queued plugin notification applies the current contribution",
+		file: `${H}/runtime.ts`,
+		find: "self.on(plugins, applyPlugins);",
+		replace: "self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));",
+		tests: RUNTIME,
+		fails: "the withdrawn gate never blocks a call",
 	},
 	{
 		rule: "§8: every phase context carries the worker's host (chord())",

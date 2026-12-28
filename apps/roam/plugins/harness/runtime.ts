@@ -258,6 +258,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		tables = { parts: parts.value, interfaces: interfaces.value, tools: tools.value, owners: owners.value };
 		return tables;
 	};
+	// A queued notification can be older than the contribution already applied at readiness.
+	const applyPlugins = (): void => {
+		if (!over()) opened.value.parts.plugins(plugins.value);
+	};
 	/**
 	 * Waits, all of it within `READY_MS`, until the holding's first value is known (when a plugin gives one) and
 	 * applied, and then, both at once, the parts are ready with their effects run and the follower has written what the
@@ -293,7 +297,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				// The parts' readiness is for the settings now (a changed choice may wait for a model's definition).
 				await opened.value.parts.ready(bound, () => settings.value);
 				waiting = "the settings";
+				const models = opened.value.parts.models;
 				await opened.value.settings.applied(bound, conversation, expectedModel);
+				// A contribution can change during either wait, before its notification runs. Releasing a plugin
+				// name can also let a waiting model provider in, so its models need the settings applied again.
+				applyPlugins();
+				if (opened.value.parts.models !== models) continue;
 				// Ready means ready for the settings as they are now: changed during either wait, it goes round again.
 				if (opened.value.parts.generation === generation && settings.value === chosen) break;
 			}
@@ -321,7 +330,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	self.on(interfaces, apply);
 	self.on(tools, apply);
 	self.on(owners, apply);
-	self.on(plugins, ({ value }) => (over() ? undefined : opened.value.parts.plugins(value)));
+	self.on(plugins, applyPlugins);
 	// The settings are written into the conversations' agents when they, run agent defaults, or models change, never at a submit.
 	self.on(settings, changed);
 	self.on(run, changed);

@@ -150,7 +150,7 @@ export const catalog = {
 		allKinds: "所有類型",
 		notOffered: "您不能在此建立此項目。",
 		privateChoice: "私人",
-		privateChoiceHint: "只有您和您新增的使用者看得到。",
+		privateChoiceHint: "只有您、管理員和您在這裡新增的使用者看得到。",
 		search: "搜尋",
 		overrideHere: "在此覆寫",
 		nothingToAdd: "此處沒有可新增的項目。",

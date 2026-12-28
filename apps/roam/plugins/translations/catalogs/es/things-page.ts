@@ -164,7 +164,7 @@ export const catalog = {
 		allKinds: "Todos los tipos",
 		notOffered: "No puedes crear esto aquí.",
 		privateChoice: "Privado",
-		privateChoiceHint: "Solo lo ven tú y las personas que añadas.",
+		privateChoiceHint: "Solo lo ven tú, los administradores y las personas que añadas aquí.",
 		search: "Buscar",
 		overrideHere: "Sustituir aquí",
 		nothingToAdd: "No hay nada que añadir aquí.",

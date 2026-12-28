@@ -10,14 +10,18 @@ async function mutationKey(env: ExecutionEnv, path: string, context: Context): P
 }
 
 /**
- * The canonical path; for a file that does not exist yet, its canonical parent joined with its name, so a `write` that
- * creates a file and a later mutation of it share one key even under a symlinked directory.
+ * Missing files and symlinks with unresolvable targets use the canonical parent and entry name, so directory
+ * aliases share one key even before a file is created.
  */
 async function canonical(env: ExecutionEnv, absolutePath: string, context: Context): Promise<string> {
 	const result = await env.canonicalPath(absolutePath, context);
 	if (result.ok) return result.value;
 	if (result.error.code === "not_supported") return absolutePath;
-	if (result.error.code !== "not_found") throw result.error;
+	if (result.error.code === "aborted") throw result.error;
+	if (result.error.code !== "not_found") {
+		const info = await env.fileInfo(absolutePath, context);
+		if (!info.ok || info.value.kind !== "symlink") throw result.error;
+	}
 	// The file system splits the path, so a name may contain characters that are separators elsewhere.
 	const parent = getOrThrow(await env.joinPath([absolutePath, ".."], context));
 	if (parent === absolutePath || !absolutePath.startsWith(parent)) return absolutePath;
