@@ -111,36 +111,45 @@ await describe("tmux sessions", { skip }, async () => {
 
 	await it("creates tmux sessions with literal # and trailing ; in names and folders", async () => {
 		const { tmux, stage } = setup();
-		const folder = join(stage.dir, "dir##x");
-		await mkdir(folder, { recursive: true });
-		for (const name of ["build##1", "work;"]) {
+		const cases = [
+			{ name: "build##1", folder: join(stage.dir, "dir##x") },
+			{ name: "work;", folder: join(stage.dir, "dir##x") },
+			{ name: "#[a]", folder: join(stage.dir, "#[a]") },
+		];
+		const made: { readonly name: string; readonly folder: string; readonly terminal: TerminalId }[] = [];
+		for (const each of cases) {
+			await mkdir(each.folder, { recursive: true });
 			const opened = await as(stage, stage.owner, (terminals, ctx) =>
 				terminals.openTmux(
-					{ at: { machine: stage.device, folder }, tmux: { kind: "new", name }, size: { cols: 80, rows: 24 } },
+					{
+						at: { machine: stage.device, folder: each.folder },
+						tmux: { kind: "new", name: each.name },
+						size: { cols: 80, rows: 24 },
+					},
 					ctx,
 				),
 			);
-			assert.equal((await rowFor(opened.terminal)).name, name);
+			made.push({ ...each, terminal: opened.terminal });
 		}
 		const listed = await sessions();
-		const names = new Set(listed.sessions.map((session) => session.name));
-		assert.ok(names.has("build##1"));
-		assert.ok(names.has("work;"));
-		const work = listed.sessions.find((session) => session.name === "work;");
-		assert.ok(work !== undefined);
-		const cwd = tmux.run(["display-message", "-p", "-t", `=${work.id}:`, "#{pane_current_path}"]).trim();
-		assert.equal(cwd, folder);
-		const attached = await as(stage, stage.owner, (terminals, ctx) =>
-			terminals.openTmux(
-				{
-					at: { machine: stage.device },
-					tmux: { kind: "attach", id: work.id, name: work.name },
-					size: { cols: 80, rows: 24 },
-				},
-				ctx,
-			),
-		);
-		assert.equal((await rowFor(attached.terminal)).name, "work;");
+		for (const each of made) {
+			assert.equal((await rowFor(each.terminal)).name, each.name);
+			const session = listed.sessions.find((candidate) => candidate.name === each.name);
+			assert.ok(session !== undefined, `tmux lists ${JSON.stringify(each.name)} exactly`);
+			const cwd = tmux.run(["display-message", "-p", "-t", `=${session.id}:`, "#{pane_current_path}"]).trim();
+			assert.equal(cwd, each.folder);
+			const attached = await as(stage, stage.owner, (terminals, ctx) =>
+				terminals.openTmux(
+					{
+						at: { machine: stage.device },
+						tmux: { kind: "attach", id: session.id, name: session.name },
+						size: { cols: 80, rows: 24 },
+					},
+					ctx,
+				),
+			);
+			assert.equal((await rowFor(attached.terminal)).name, each.name);
+		}
 	});
 
 	await it("lists and attaches sessions beyond the old 64 KiB stdout cutoff", async () => {
