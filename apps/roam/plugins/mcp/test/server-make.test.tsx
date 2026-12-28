@@ -34,6 +34,144 @@ describe("the MCP server's make form", () => {
 		assert.deepEqual(states.at(-1), { kind: "ready", input: { transport }, name: "acme" });
 	});
 
+	it("keeps only new headers after moving to another origin", async () => {
+		page = await componentPage({ builtIns: ["things"] });
+		const states: MakeState<McpServerInput>[] = [];
+		page.render(
+			<McpServerMake
+				blocked={false}
+				workspace={ids.workspace("pi")}
+				onState={(state) => {
+					states.push(state);
+				}}
+				prefill={{
+					transport: { kind: "http", url: "https://old.example", headers: { Authorization: { secret: "old" } } },
+				}}
+			/>,
+		);
+		const url = await page.screen.findByRole("textbox", { name: "Address" });
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example");
+		await page.user.click(page.screen.getByRole("button", { name: "Add header" }));
+		await page.user.type(page.screen.getByLabelText("Header name"), "X-Team");
+		await page.user.type(page.screen.getByLabelText("Literal value"), "ops");
+		assert.ok(page.screen.getByText(/stored as plain text/));
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example.dev");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "new",
+			input: { transport: { kind: "http", url: "https://new.example.dev", headers: { "X-Team": "ops" } } },
+		});
+	});
+
+	it("keeps a fresh header added beside saved headers when the address host changes", async () => {
+		page = await componentPage({ builtIns: ["things"] });
+		const states: MakeState<McpServerInput>[] = [];
+		page.render(
+			<McpServerMake
+				blocked={false}
+				workspace={ids.workspace("pi")}
+				onState={(state) => {
+					states.push(state);
+				}}
+				prefill={{
+					transport: {
+						kind: "http",
+						url: "https://old.example",
+						headers: { Authorization: { secret: "old" } },
+					},
+				}}
+			/>,
+		);
+		const url = await page.screen.findByRole("textbox", { name: "Address" });
+		await page.user.click(page.screen.getByRole("button", { name: "Add header" }));
+		const names = page.screen.getAllByLabelText("Header name");
+		await page.user.type(names[1]!, "X-Team");
+		await page.user.type(page.screen.getByLabelText("Literal value"), "ops");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "old",
+			input: {
+				transport: {
+					kind: "http",
+					url: "https://old.example",
+					headers: { Authorization: { secret: "old" }, "X-Team": "ops" },
+				},
+			},
+		});
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "new",
+			input: { transport: { kind: "http", url: "https://new.example", headers: { "X-Team": "ops" } } },
+		});
+		assert.deepEqual(
+			page.screen.getAllByLabelText("Header name").map((input) => (input as HTMLInputElement).value),
+			["X-Team"],
+			"the fresh row stays visible without the inherited row",
+		);
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example.dev");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "new",
+			input: { transport: { kind: "http", url: "https://new.example.dev", headers: { "X-Team": "ops" } } },
+		});
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("restores saved headers after adding a header at a new hostname and returning", async () => {
+		page = await componentPage({ builtIns: ["things"] });
+		const states: MakeState<McpServerInput>[] = [];
+		page.render(
+			<McpServerMake
+				blocked={false}
+				workspace={ids.workspace("pi")}
+				onState={(state) => {
+					states.push(state);
+				}}
+				prefill={{
+					transport: {
+						kind: "http",
+						url: "https://old.example",
+						headers: { Authorization: { secret: "old" } },
+					},
+				}}
+			/>,
+		);
+		const url = await page.screen.findByRole("textbox", { name: "Address" });
+		await page.user.clear(url);
+		await page.user.type(url, "https://new.example");
+		await page.user.click(page.screen.getByRole("button", { name: "Add header" }));
+		await page.user.type(page.screen.getByLabelText("Header name"), "X-Team");
+		await page.user.type(page.screen.getByLabelText("Literal value"), "ops");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "new",
+			input: { transport: { kind: "http", url: "https://new.example", headers: { "X-Team": "ops" } } },
+		});
+		await page.user.clear(url);
+		await page.user.type(url, "https://old.example");
+		assert.deepEqual(states.at(-1), {
+			kind: "ready",
+			name: "old",
+			input: {
+				transport: {
+					kind: "http",
+					url: "https://old.example",
+					headers: { Authorization: { secret: "old" }, "X-Team": "ops" },
+				},
+			},
+		});
+		assert.deepEqual(
+			page.screen.getAllByLabelText("Header name").map((input) => (input as HTMLInputElement).value),
+			["Authorization", "X-Team"],
+		);
+		assert.deepEqual(page.errors, []);
+	});
+
 	it("proposes the address's host as the name once the fields give a transport", async () => {
 		page = await componentPage({ builtIns: ["things"] });
 		const states: MakeState<McpServerInput>[] = [];
@@ -56,6 +194,34 @@ describe("the MCP server's make form", () => {
 		await page.user.type(url, "https://mcp.acme.com/v1");
 		await waitFor(() => assert.equal(states.at(-1)?.kind, "ready"));
 		assert.equal(states.at(-1)?.name, "acme");
+		await page.user.click(page.screen.getByRole("button", { name: "Add header" }));
+		await page.user.type(page.screen.getByLabelText("Header name"), "Authorization");
+		await page.user.click(page.screen.getByRole("switch", { name: "Use a saved secret" }));
+		await page.user.type(page.screen.getByLabelText("Secret name"), "acme");
+		await page.user.type(page.screen.getByLabelText("Key (optional)"), "token");
+		await page.user.clear(url);
+		await page.user.type(url, "https://mcp.acme.dev/v1");
+		await waitFor(() =>
+			assert.deepEqual(states.at(-1), {
+				kind: "ready",
+				name: "acme",
+				input: {
+					transport: {
+						kind: "http",
+						url: "https://mcp.acme.dev/v1",
+						headers: { Authorization: { secret: "acme", key: "token" } },
+					},
+				},
+			}),
+		);
+		await page.user.click(page.screen.getByRole("button", { name: "Remove" }));
+		await waitFor(() =>
+			assert.deepEqual(states.at(-1), {
+				kind: "ready",
+				name: "acme",
+				input: { transport: { kind: "http", url: "https://mcp.acme.dev/v1" } },
+			}),
+		);
 		assert.deepEqual(page.errors, []);
 	});
 });

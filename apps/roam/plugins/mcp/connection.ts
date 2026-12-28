@@ -222,13 +222,12 @@ type Stored = StoredServer["transport"];
 
 /**
  * A transport opened for one connect, with what its program wrote to its error output so far (`""`: none), when the
- * refreshes of its sign-in have saved their tokens, and the resolved secret values to redact from error/debug output.
+ * refreshes of its sign-in have saved their tokens.
  */
 type Opened = {
 	readonly transport: ClientTransport;
 	readonly stderr: () => string;
 	readonly settled: () => Promise<void>;
-	readonly secretValues: readonly string[];
 };
 
 /** No program's error output. */
@@ -257,7 +256,7 @@ type Parts = {
 };
 
 /** A connection calls may use: its client, the check a failed call asks for, and active secret values to redact. */
-type Live = { readonly client: McpClient; readonly check: () => void; readonly secretValues: readonly string[] };
+type Live = { readonly client: McpClient; readonly check: () => void; readonly secretValues: ReadonlySet<string> };
 
 /** How an attempt ended: the server ended the connection, or it failed. */
 type Outcome = { readonly kind: "ended" } | { readonly kind: "failed"; readonly error: unknown };
@@ -424,7 +423,7 @@ class Attempts {
 		} catch (error) {
 			// A JSON-RPC error is the call's own; anything else may be the connection's.
 			if (!(error instanceof McpError)) live.check();
-			throw redactMcpError(error, live.secretValues);
+			throw redactMcpError(error, [...live.secretValues]);
 		}
 	}
 
@@ -464,8 +463,9 @@ class Attempts {
 		let connecting: Promise<unknown> = Promise.resolve();
 		let lasted = 0;
 		let outcome: Outcome;
+		const activeSecrets = new Set<string>();
 		try {
-			opened = await this.#open(transport, context);
+			opened = await this.#open(transport, activeSecrets, context);
 			client = new McpClient(CLIENT);
 			this.#admit(captured);
 			connecting = owned(client.connect(opened.transport));
@@ -473,7 +473,6 @@ class Attempts {
 			this.#admit(captured);
 			const since = performance.now();
 			const live = client;
-			const activeSecrets = opened.secretValues;
 			try {
 				await followTools(
 					live,
@@ -498,7 +497,7 @@ class Attempts {
 			await opened?.settled();
 		}
 		if (context.abortSignal?.aborted === true) return FIRST_PAUSE_MS;
-		const secretValues = opened?.secretValues ?? [];
+		const secretValues = [...activeSecrets];
 		if (outcome.kind === "failed" && outcome.error instanceof McpSecretError) {
 			status.set({
 				kind: "failed",
@@ -541,7 +540,7 @@ class Attempts {
 	#listed(
 		client: McpClient,
 		{ tools, instructions, hasResources, check }: Listing,
-		secretValues: readonly string[],
+		secretValues: ReadonlySet<string>,
 	): void {
 		const captured = this.#captured;
 		if (captured === undefined || runBlock(this.#parts.judged.value, captured) !== undefined) return;
@@ -591,33 +590,35 @@ class Attempts {
 
 	/**
 	 * A transport for one connect to `transport`: resolves secret-backed `headers` / `env` via Roam Secrets before
-	 * creating the transport, preserves precedence of explicit headers over defaults, and returns active secret values
+	 * creating the transport, preserves precedence of explicit headers over defaults, and collects active secret values
 	 * for error/stderr redaction.
 	 */
-	async #open(transport: NonNullable<Stored>, context: Context): Promise<Opened> {
+	async #open(transport: NonNullable<Stored>, secretValues: Set<string>, context: Context): Promise<Opened> {
 		const resolved = await resolveMcpTransportConfig({
 			transport,
 			secrets: this.#secrets,
 			resolver: this.#resolver,
 			context,
 		});
+		for (const value of resolved.secretValues) secretValues.add(value);
 		switch (resolved.kind) {
 			case "http": {
-				const { url, headers, secretValues } = resolved;
+				const { url, headers } = resolved;
 				const fetch = fetchWithEndpointHeaders(url, headers);
 				if (this.#source !== "") {
 					// The source's token, fresh at each request, only while the source signs in at this very address; none
 					// (signed out, moved, the source gone) is a 401's sign-in.
 					const token = async () => {
 						const source = this.#sourceEntry();
-						return source?.url() === url ? source.token(context) : undefined;
+						const value = source?.url() === url ? await source.token(context) : undefined;
+						if (value) secretValues.add(value);
+						return value;
 					};
 					const authProvider = { token };
 					return {
 						transport: new StreamableHttpTransport({ url, authProvider, fetch }),
 						stderr: NO_OUTPUT,
 						settled: NONE,
-						secretValues,
 					};
 				}
 				if (this.#token === "" || new Headers(headers).has("authorization")) {
@@ -625,7 +626,6 @@ class Attempts {
 						transport: new StreamableHttpTransport({ url, fetch }),
 						stderr: NO_OUTPUT,
 						settled: NONE,
-						secretValues,
 					};
 				}
 				const { secrets, server } = this.#parts;
@@ -639,11 +639,12 @@ class Attempts {
 						this.#challenge = challenge;
 					},
 				});
+				const http = new StreamableHttpTransport({ url, authProvider, fetch });
+				const stop = this.#credential.collect(secretValues);
 				return {
-					transport: new StreamableHttpTransport({ url, authProvider, fetch }),
+					transport: http,
 					stderr: NO_OUTPUT,
-					settled: () => authProvider.settled(),
-					secretValues,
+					settled: () => authProvider.settled().finally(stop),
 				};
 			}
 			case "stdio": {
@@ -664,7 +665,6 @@ class Attempts {
 					transport: stdio,
 					stderr: () => (stderrBuffer === undefined ? stdio.stderr : stderrBuffer.text()),
 					settled: NONE,
-					secretValues: resolved.secretValues,
 				};
 			}
 		}
