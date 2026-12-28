@@ -779,6 +779,8 @@ describe("afterRun", () => {
 		expect(live?.runFailure).toBeUndefined();
 		// Queued items stay, as after a failed run.
 		expect((await opened.harness.snapshot(InboxDoc, opened.root.id, context))?.items).toHaveLength(1);
+		// Publishing the terminal commit wakes idle waiters before the scheduler reports the interruption.
+		await eventually(() => setup.infos.some((info) => info.kind === "task_interrupted"));
 		expect(setup.infos).toContainEqual(
 			expect.objectContaining({ kind: "task_interrupted", reason: "restart_limit" }),
 		);
