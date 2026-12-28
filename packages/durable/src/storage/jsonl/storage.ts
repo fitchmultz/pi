@@ -3,7 +3,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { FileError, FileSystem } from "../../env/index.ts";
 import { StorageRequestError } from "../../errors.ts";
 import { idFromNumber, seqFromNumber } from "../../ids.ts";
-import { isMediaBlobRef, type MediaBlobRef, type MediaBlobStore } from "../../media/contract.ts";
+import { isMediaBlobRef, type MediaBlobRef, type MediaBlobStore, MissingClaimBlobError } from "../../media/contract.ts";
 import type {
 	CommitResult,
 	ConversationId,
@@ -28,7 +28,7 @@ import type {
 	TaskRecord,
 } from "../../types.ts";
 import { MemoryStorage } from "../memory.ts";
-import { type ConfirmedMediaClaimOp, JsonlMediaBlobStore, MissingClaimBlobError } from "./media.ts";
+import { type ConfirmedMediaClaimOp, JsonlMediaBlobStore } from "./media.ts";
 
 const FORMAT_VERSION = 1;
 const MAIN_FILE = "main.jsonl";
@@ -314,6 +314,8 @@ export class JsonlStorage implements Storage {
 	private poisonError: JsonlStoragePoisonedError | undefined;
 	/** Settles once the batch being appended is; its batches are in memory already (`commit()`). */
 	private writing: Promise<void> | undefined;
+	/** Readers can use the published state, but the next append must wait for its replacement sidecars. */
+	private reclaiming: Promise<void> | undefined;
 
 	private constructor(
 		fs: FileSystem,
@@ -417,6 +419,7 @@ export class JsonlStorage implements Storage {
 		receive: (index: number, seq: Seq) => void,
 		context: Context,
 	): Promise<CommitResult> {
+		while (this.writing || this.reclaiming) await (this.writing ?? this.reclaiming);
 		this.assertUsable();
 		if (this.readOnly) throw new JsonlStorageReadOnlyError();
 		const seqs: Seq[] = [];
@@ -485,9 +488,21 @@ export class JsonlStorage implements Storage {
 			this.writing = undefined;
 			writing.resolve();
 		}
-		// The markers are appended: the batches are durable. Reclaiming sidecars and compacting claims come after the receipts.
-		for (const [index, seq] of seqs.entries()) receive(index, seq);
-		await this.maintainAfterCommit(reclamations, context);
+		// Reserve the sidecars before receive can start another commit. Claims-only compaction has its own lock.
+		const reclaiming = reclamations.size > 0 ? Promise.withResolvers<void>() : undefined;
+		this.reclaiming = reclaiming?.promise;
+		const compactClaims = this.mediaStore.shouldCompactClaims();
+		let durable = false;
+		try {
+			for (const [index, seq] of seqs.entries()) receive(index, seq);
+			if (reclaiming || compactClaims) durable = await this.reclaimSidecars(reclamations, context);
+		} finally {
+			if (reclaiming) {
+				this.reclaiming = undefined;
+				reclaiming.resolve();
+			}
+		}
+		if (compactClaims && durable) await this.mediaStore.compactClaims(context);
 		return refused === undefined
 			? { kind: "stored", stored: seqs.length }
 			: { kind: "refused", stored: seqs.length, refused: refused.error };
@@ -740,26 +755,14 @@ export class JsonlStorage implements Storage {
 		}
 	}
 
-	/** The marker already published this state, so reclamation and claims compaction are retryable best-effort maintenance. */
-	private async maintainAfterCommit(replacements: ReadonlyMap<string, string>, context: Context): Promise<void> {
-		const compactClaims = this.mediaStore.shouldCompactClaims();
-		if (replacements.size === 0 && !compactClaims) return;
+	/** Reclaim sidecars only once main is durable. A failed flush defers claims compaction too. */
+	private async reclaimSidecars(replacements: ReadonlyMap<string, string>, context: Context): Promise<boolean> {
 		if (this.fsync) {
 			const flushed = await this.fs.flushFile(this.mainPath, context);
-			if (!flushed.ok) return;
+			if (!flushed.ok) return false;
 		}
 		for (const [file, content] of replacements) await this.replaceSidecar(file, content, context);
-		if (compactClaims) await this.mediaStore.compactClaims(context);
-	}
-
-	/** The marker already published this state, so reclamation is retryable best-effort maintenance. */
-	private async reclaimSidecars(replacements: ReadonlyMap<string, string>, context: Context): Promise<void> {
-		if (replacements.size === 0) return;
-		if (this.fsync) {
-			const flushed = await this.fs.flushFile(this.mainPath, context);
-			if (!flushed.ok) return;
-		}
-		for (const [file, content] of replacements) await this.replaceSidecar(file, content, context);
+		return true;
 	}
 
 	private async replaceSidecar(file: string, content: string, context: Context): Promise<void> {
@@ -1029,7 +1032,7 @@ export class JsonlStorage implements Storage {
 				reclamations.set(file, retainedLines.map((line) => jsonLine(line.value)).join(""));
 			}
 		}
-		if (!this.readOnly) await this.reclaimSidecars(reclamations, context);
+		if (!this.readOnly && reclamations.size > 0) await this.reclaimSidecars(reclamations, context);
 		await this.mediaStore.recover(confirmedSeqs, confirmedClaimOps, context);
 
 		for (const id of currentOnlyDocuments) this.currentOnlyDocuments.add(id);

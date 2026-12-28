@@ -547,6 +547,22 @@ class StoredMediaBudget extends RequestMediaBudget {
 		if (this.totalBytes <= maxBytes) {
 			return fitted;
 		}
+		// A missing or corrupt image costs only its placeholder. Resolve those charges before evicting older images.
+		if (this.images.some((slot) => this.pending.has(slot.currentPart))) {
+			for (const slot of this.images) {
+				if (!slot.dropped) {
+					await this.loadImage(slot);
+				}
+			}
+			const loaded = this.project(context);
+			this.totalBytes = measureInlineRequestBytes(loaded.messages);
+			for (const slot of this.slots) {
+				this.totalBytes += deferredBytes(slot.currentPart, this.pending);
+			}
+			if (this.totalBytes <= maxBytes) {
+				return loaded;
+			}
+		}
 		for (const slot of this.slots) {
 			slot.currentBytes =
 				deferredBytes(slot.currentPart, this.pending) + slotSerializedBytes(slot.currentPart, slot.notePart);
@@ -683,7 +699,6 @@ class StoredMediaBudget extends RequestMediaBudget {
 				if (slot.dropped) {
 					continue;
 				}
-				await this.loadImage(slot);
 				const part = slot.original;
 				if (slot.currentPart.type !== "image" || (cap !== undefined && slot.currentPart.data.length < cap)) {
 					continue;

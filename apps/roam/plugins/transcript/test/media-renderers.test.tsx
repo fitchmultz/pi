@@ -265,6 +265,54 @@ await it("renews expired PDF links before downloading or navigating a new tab", 
 	assert.equal(opens, 3);
 });
 
+await it("keeps the active playback rate when tapped again", async (t) => {
+	const page = await componentPage({ builtIns: [] });
+	t.mock.method(HTMLMediaElement.prototype, "play", async () => {});
+	const url = `data:audio/wav;base64,${btoa(String.fromCharCode(...silence()))}`;
+	const urls = new PictureUrls({ open: async () => ({ state: "present", url }) });
+	page.render(
+		<TranscriptContext value={rowContext({ pictureUrls: urls })}>
+			<Attachments items={[audio]} />
+		</TranscriptContext>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Play" }));
+	const speed = await page.screen.findByText("1.5x");
+	await page.user.click(speed);
+	await waitFor(() => assert.equal(document.querySelector("audio")?.playbackRate, 1.5));
+	await page.user.click(speed);
+	assert.equal(document.querySelector("audio")?.playbackRate, 1.5);
+	assert.deepEqual(page.errors, []);
+});
+
+await it("gives each attachment action a 48px touch target before and after loading", async (t) => {
+	const page = await componentPage({ builtIns: [], viewport: { width: 400, height: 800, phone: true } });
+	assert.ok(matchMedia("(pointer: coarse)").matches);
+	t.mock.method(HTMLAnchorElement.prototype, "click", () => undefined);
+	const urls = new PictureUrls({
+		open: async (ref) =>
+			ref === missing.ref ? { state: "missing", placeholder } : { state: "present", url: "about:blank#report" },
+	});
+	page.render(
+		<TranscriptContext value={rowContext({ pictureUrls: urls })}>
+			<Attachments items={[missing, pdf]} />
+		</TranscriptContext>,
+	);
+	const target = (element: Element) => {
+		const { width, height } = element.getBoundingClientRect();
+		assert.ok(width >= 48 && height >= 48, `${element.outerHTML}: ${width}x${height}`);
+	};
+	const play = await page.screen.findByRole("button", { name: "Play" });
+	target(play);
+	target(await page.screen.findByRole("button", { name: "Preview" }));
+	const downloads = await page.screen.findAllByRole("button", { name: "Download" });
+	downloads.forEach(target);
+	await page.user.click(downloads[1]);
+	await page.user.click(play);
+	target(await page.screen.findByRole("button", { name: "Retry" }));
+	target(await page.screen.findByRole("link", { name: "Download" }));
+	target(await page.screen.findByRole("button", { name: "Preview" }));
+});
+
 await it("keeps the seek position and speed when a player renews its expired address", async (t) => {
 	const page = await componentPage({ builtIns: [] });
 	t.mock.method(HTMLMediaElement.prototype, "play", async () => {});

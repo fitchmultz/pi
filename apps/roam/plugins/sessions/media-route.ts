@@ -106,7 +106,9 @@ async function stream(request: HttpRequest, ctx: Ctx): Promise<HttpResponse> {
 			mime: info.mimeType,
 			size: info.size,
 			ranges: true,
-			download: info.filename ?? info.kind,
+			download:
+				info.filename ??
+				(info.kind === "image" ? `image.${info.mimeType.slice("image/".length).split("+")[0]}` : info.kind),
 			...(pdf ? { inline: true as const } : {}),
 			headers: {
 				"Cache-Control": "private, no-store",

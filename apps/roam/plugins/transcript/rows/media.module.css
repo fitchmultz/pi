@@ -114,6 +114,7 @@
 }
 
 @media (pointer: coarse) {
+	.action,
 	.open,
 	.download {
 		min-block-size: var(--semantic-dimension-size-x-large);

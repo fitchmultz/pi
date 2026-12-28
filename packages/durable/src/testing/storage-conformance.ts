@@ -188,6 +188,39 @@ export function createStorageConformance(options: StorageConformanceOptions): re
 				expect((await target.verify(ref)).kind).toBe("present");
 			},
 		),
+		createCase(options, "refuses a whole claim or record batch when GC removed a blob", async (storage) => {
+			const root = await createRoot(storage);
+			const info = { mimeType: "image/png" };
+			const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 0);
+			const removed = await storage.media.put(bytes, info);
+			expect(await storage.media.gc({ olderThanMs: 0 })).toBe(1);
+			bytes[8] = 1;
+			const kept = await storage.media.put(bytes, info);
+			const refs = [kept.ref, removed.ref];
+			const message = `Cannot claim missing media blob ${removed.ref}`;
+			await expect(storage.media.claim(refs, "direct")).rejects.toThrow(message);
+			expect(await storage.media.refCount(kept.ref)).toBe(0);
+
+			const first = entry(await storage.mintId<EntryId>(), root);
+			const refused = entry(await storage.mintId<EntryId>(), root);
+			const result = await storage.commit(
+				[
+					[{ type: "entry", value: first }],
+					[
+						{ type: "entry", value: refused },
+						{ type: "media.claim", owner: "mixed", refs },
+					],
+				],
+				() => {},
+				context,
+			);
+			expect(result.kind).toBe("refused");
+			expect(result.stored).toBe(1);
+			expect(result.kind === "refused" && result.refused instanceof Error && result.refused.message).toBe(message);
+			expect(await storage.entry(first.id, context)).toBeDefined();
+			expect(await storage.entry(refused.id, context)).toBeUndefined();
+			for (const ref of refs) expect(await storage.media.refCount(ref)).toBe(0);
+		}),
 		createCase(options, "reserves ID 1 for the immutable root conversation", async (storage) => {
 			expect(await storage.mintId<ConversationId>()).toBe(2);
 			await expect(createRoot(storage)).resolves.toBe(ROOT_CONVERSATION_ID);

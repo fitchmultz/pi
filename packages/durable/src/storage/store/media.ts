@@ -1,8 +1,13 @@
 // Chord media: chunks are individual outbox commits; only the final descriptor makes them readable.
-import type { ChordStore, OwnerTable, SeriesCommit, StagedWrite, WhereNode } from "@earendil-works/chord";
+import type { ChordStore, OwnerTable, SeriesCommit, StagedWrite, Step, WhereNode } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { toError } from "../../env/index.ts";
-import { DEFAULT_MEDIA_GC_GRACE_MS, type MediaBlobDescriptor, type MediaBlobRef } from "../../media/contract.ts";
+import {
+	DEFAULT_MEDIA_GC_GRACE_MS,
+	type MediaBlobDescriptor,
+	type MediaBlobRef,
+	MissingClaimBlobError,
+} from "../../media/contract.ts";
 import { type BlobChunk, ChunkedMediaStore, CorruptMediaError } from "../../media/store.ts";
 import { fromBase64, toBase64 } from "../../tools/image-processor.ts";
 
@@ -132,7 +137,11 @@ export class StoreMedia extends ChunkedMediaStore {
 	}
 
 	claim(refs: readonly MediaBlobRef[], owner: string): Promise<void> {
-		return this.#call(() => this.#commit(mediaClaims(this.#tables.mediaBlobRefs, refs, owner)));
+		return this.#call(() =>
+			this.#commit(mediaClaims(this.#tables.mediaBlobRefs, refs, owner), (step) =>
+				checkMediaClaims(step, this.#tables.mediaBlobs, refs),
+			),
+		);
 	}
 
 	release(owner: string): Promise<void> {
@@ -194,6 +203,15 @@ export class StoreMedia extends ChunkedMediaStore {
 		const result = await this.#store.commitSeries([{ writes, check }], () => undefined, BACKGROUND_CONTEXT);
 		if (result.kind === "refused") {
 			throw toError(result.refused);
+		}
+	}
+}
+
+/** Check the descriptors in the same step that writes ownership, before any rows change. */
+export async function checkMediaClaims(step: Step, table: OwnerTable, refs: Iterable<MediaBlobRef>): Promise<void> {
+	for (const ref of refs) {
+		if (!(await step.get(table.sql.get, ref))) {
+			throw new MissingClaimBlobError(ref);
 		}
 	}
 }

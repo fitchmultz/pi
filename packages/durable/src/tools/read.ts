@@ -60,7 +60,7 @@ import {
 	toBase64,
 } from "./image-processor.ts";
 import { withMissingPathHint } from "./missing-path.ts";
-import { resolveReadToolPath } from "./path-utils.ts";
+import { resolveReadToolPath, type ToolPath } from "./path-utils.ts";
 import { extractReadJson, type ReadJsonOptions, readJsonSchema } from "./read-json.ts";
 import { readStructuredOutputSchema } from "./read-output.ts";
 
@@ -547,7 +547,8 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 			}
 			const env = requireEnv(api);
 			// Messages name the spelling found.
-			const { spelling: path, absolutePath } = await resolveReadToolPath(env, args.path!, context);
+			const file = await resolveReadToolPath(env, args.path!, context);
+			const { spelling: path, absolutePath } = file;
 			const opened = await env.openBinaryReader(absolutePath, undefined, context);
 			if (!opened.ok) {
 				if (opened.error.code === "not_found") {
@@ -570,7 +571,7 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 						);
 					}
 					const byteSource = binaryMediaReader(reader, before.size, context);
-					const detected = await detectFileMedia(byteSource, path);
+					const detected = await detectFileMedia(byteSource, absolutePath);
 					if (args.video !== undefined && detected?.kind !== "video") {
 						throw new Error("The video option requires a supported video file.");
 					}
@@ -591,7 +592,7 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 							result = await readFileMedia(
 								byteSource,
 								before,
-								path,
+								file,
 								detected,
 								offset,
 								limit,
@@ -641,7 +642,7 @@ async function detectFileMedia(byteSource: MediaByteReader, path: string): Promi
 async function readFileMedia(
 	byteSource: MediaByteReader,
 	info: FileInfo,
-	path: string,
+	{ spelling: path, absolutePath }: ToolPath,
 	detected: DetectedFileMedia,
 	offset: number | undefined,
 	limit: number | undefined,
@@ -650,18 +651,29 @@ async function readFileMedia(
 	model: Model<Api> | undefined,
 	api: ToolExecutionApi,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
+	const filename = documentFilename(absolutePath);
 	switch (detected.kind) {
 		case "image":
-			return readImage(byteSource, info.size, path, detected.mimeType, processor, model, api);
+			return readImage(byteSource, info.size, path, filename, detected.mimeType, processor, model, api);
 		case "audio":
 			rejectPageSelection(offset, limit, "audio");
-			return readAudio(byteSource, info.size, path, detected.mimeType, api, model);
+			return readAudio(byteSource, info.size, path, filename, detected.mimeType, api, model);
 		case "video":
 			rejectPageSelection(offset, limit, "video");
-			return readVideo(byteSource, info.size, path, detected.mimeType, videoOptions, api, model);
+			return readVideo(byteSource, info.size, path, filename, detected.mimeType, videoOptions, api, model);
 		case "document": {
 			const pageOptions = documentPageOptions(detected.mimeType, offset, limit);
-			return readDocument(byteSource, info.size, info.mtimeMs, path, detected.mimeType, pageOptions, api, model);
+			return readDocument(
+				byteSource,
+				info.size,
+				info.mtimeMs,
+				path,
+				filename,
+				detected.mimeType,
+				pageOptions,
+				api,
+				model,
+			);
 		}
 	}
 }
@@ -714,7 +726,17 @@ async function readBlob(
 	const model = await activeModel(api, context);
 	switch (kind) {
 		case "image":
-			return readImage(reader, descriptor.size, label, detected, processor, model, api, descriptor);
+			return readImage(
+				reader,
+				descriptor.size,
+				label,
+				descriptor.filename ?? documentFilename(label),
+				detected,
+				processor,
+				model,
+				api,
+				descriptor,
+			);
 		case "audio": {
 			rejectPageSelection(offset, limit, "audio");
 			const header = await readMediaRange(reader, 0, Math.min(WAV_HEADER_BYTES, descriptor.size));
@@ -751,6 +773,7 @@ async function readImage(
 	byteSource: MediaByteReader,
 	sizeBytes: number,
 	path: string,
+	filename: string,
 	mimeType: string,
 	processor: ImageProcessor | undefined,
 	model: Model<Api> | undefined,
@@ -803,7 +826,6 @@ async function readImage(
 	const details = imageUnsupportedByModel === undefined ? undefined : { imageUnsupportedByModel };
 	const blobs = (api as { readonly media?: MediaBlobStore }).media;
 	if (blobs !== undefined && preparedBytes.byteLength > MEDIA_INLINE_MAX_BYTES) {
-		const filename = existingDescriptor?.filename ?? documentFilename(path);
 		const sameAsStored =
 			existingDescriptor !== undefined &&
 			image.mimeType === existingDescriptor.mimeType &&
@@ -811,10 +833,7 @@ async function readImage(
 			sha256Hex(preparedBytes) === existingDescriptor.sha256;
 		const stored = sameAsStored
 			? existingDescriptor
-			: await blobs.put(preparedBytes, {
-					mimeType: image.mimeType,
-					...(filename === undefined ? {} : { filename }),
-				});
+			: await blobs.put(preparedBytes, { mimeType: image.mimeType, filename });
 		const deferred = {
 			type: "image" as const,
 			blobRef: stored.ref,
@@ -827,7 +846,7 @@ async function readImage(
 			structuredOutput: {
 				...deferred,
 				kind: "image",
-				...(filename === undefined ? {} : { filename }),
+				filename,
 				note,
 			},
 			...(details === undefined ? {} : { details }),
@@ -848,6 +867,7 @@ async function readAudio(
 	byteSource: MediaByteReader,
 	sizeBytes: number,
 	path: string,
+	filename: string,
 	mimeType: string,
 	api: ToolExecutionApi,
 	model: Model<Api> | undefined,
@@ -859,10 +879,9 @@ async function readAudio(
 	// Nested callers (such as code mode) receive a blob-backed handle rather than inline base64 across both channels.
 	if (api.caller !== "tools" && modelSupportsAudio && sizeBytes <= inlineCap) {
 		const bytes = await readMediaRange(byteSource, 0, sizeBytes);
-		return inlineAudioResult(bytes, path, mimeType, durationSec, documentFilename(path));
+		return inlineAudioResult(bytes, path, mimeType, durationSec, filename);
 	}
 	const blobs = requireMedia(api);
-	const filename = documentFilename(path);
 	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
 	return deferredAudioResult(descriptor, path, descriptor.mimeType, durationSec, inlineCap, model, filename);
 }
@@ -950,13 +969,13 @@ async function readVideo(
 	byteSource: MediaByteReader,
 	sizeBytes: number,
 	path: string,
+	filename: string,
 	mimeType: string,
 	videoOptions: VideoOptions | undefined,
 	api: ToolExecutionApi,
 	model: Model<Api> | undefined,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
 	const blobs = requireMedia(api);
-	const filename = documentFilename(path);
 	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
 	return buildVideoResult(descriptor, path, descriptor.mimeType, videoOptions, model, filename);
 }
@@ -997,12 +1016,12 @@ async function readDocument(
 	sizeBytes: number,
 	mtimeMs: number,
 	path: string,
+	filename: string,
 	mimeType: string,
 	pageOptions: DocumentOptions | undefined,
 	api: ToolExecutionApi,
 	model: Model<Api> | undefined,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
-	const filename = documentFilename(path);
 	const blobs = requireMedia(api);
 	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
 	return buildDocumentResult(byteSource, descriptor, path, filename, descriptor.mimeType, mtimeMs, pageOptions, model);

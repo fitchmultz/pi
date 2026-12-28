@@ -1,8 +1,6 @@
 // Transcripts carry ordinary text and small inline media, or immutable content addresses.
 import type {
 	AudioContent,
-	DocumentAttachment,
-	ImageContent,
 	InputContent,
 	MediaContent,
 	Message,
@@ -37,10 +35,7 @@ export type DeferredMedia<T extends MediaContent> = T extends MediaContent
 		}
 	: never;
 export type StoredMedia = DeferredMedia<MediaContent>;
-export type PersistedImage = ImageContent | DeferredMedia<ImageContent>;
 export type PersistedAudio = NamedContent<AudioContent> | DeferredMedia<AudioContent>;
-export type PersistedDocument = DeferredMedia<DocumentAttachment>;
-export type PersistedVideo = DeferredMedia<VideoContent>;
 export type PersistedContent = NamedContent<InputContent> | StoredMedia;
 export type PersistedMessage =
 	| Exclude<Message, UserMessage | ToolResultMessage>
@@ -52,11 +47,7 @@ export function isStoredMedia(part: PersistedContent): part is StoredMedia {
 	return "blobRef" in part;
 }
 
-export function mediaKindOf(part: PersistedContent): MediaKind | undefined {
-	return part.type === "text" ? undefined : part.type;
-}
-
-export function shouldExternalizeMedia(part: PersistedContent): boolean {
+function shouldExternalizeMedia(part: PersistedContent): boolean {
 	if (part.type === "text" || isStoredMedia(part)) {
 		return false;
 	}
@@ -82,7 +73,7 @@ export function mediaRefsInContent(content: readonly PersistedContent[]): MediaB
 	return content.filter(isStoredMedia).map((part) => part.blobRef);
 }
 
-export function persistedMessageRefs(messages: readonly PersistedMessage[]): MediaBlobRef[] {
+function persistedMessageRefs(messages: readonly PersistedMessage[]): MediaBlobRef[] {
 	return messages.flatMap((message) =>
 		(message.role === "user" || message.role === "toolResult") && typeof message.content !== "string"
 			? mediaRefsInContent(message.content)

@@ -263,6 +263,31 @@ describe("generation request media budget", () => {
 		expect(first.canonicalContext.messages[0]).toEqual(second.canonicalContext.messages[0]);
 		expect(first.canonicalContext.messages[0]).not.toEqual(first.context.messages[0]);
 	});
+	it.each(["missing", "corrupt"])("keeps an older image when a newer stored image is %s", async (reason) => {
+		const blobs = new MemoryStorage().media;
+		const bytes = new Uint8Array(1024);
+		bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const mimeType = "image/png";
+		const { ref, size, sha256 } = await blobs.put(bytes, { mimeType });
+		if (reason === "missing") {
+			await blobs.gc({ olderThanMs: 0 });
+		}
+		const older = image("A", 512);
+		const placeholder = { type: "text", text: `[Image unavailable: ${reason} blob ${ref}]` } as const;
+		const maxRequestBytes = measureInlineRequestBytes([user(older, placeholder)]);
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: [
+					older,
+					{ type: "image", mimeType, blobRef: ref, sha256, size: reason === "corrupt" ? size + 1 : size },
+				],
+			},
+		];
+		const { context } = await prepareGenerationRequest(model({ maxRequestBytes }), messages, { blobs });
+		expect(context.messages[0]?.content).toEqual([older, placeholder]);
+	});
 	it("downgrades unsupported media and reports missing blobs without aborting other input", async () => {
 		const sha256 = "a".repeat(64);
 		const message: PersistedMessage = {

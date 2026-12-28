@@ -8,6 +8,7 @@ import {
 	type MediaBlobState,
 	type MediaByteReader,
 	type MediaRange,
+	MissingClaimBlobError,
 	readMediaRange,
 } from "../../media/contract.ts";
 import { mediaHash, sha256Hex } from "../../media/sha256.ts";
@@ -55,13 +56,6 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const errorFromFile = (action: string, error: FileError): Error =>
 	new Error(`JSONL media ${action} failed: ${error.message}`, { cause: error });
-
-export class MissingClaimBlobError extends Error {
-	constructor(ref: MediaBlobRef) {
-		super(`Cannot claim missing media blob ${ref}`);
-		this.name = "MissingClaimBlobError";
-	}
-}
 
 class MissingRenewBlobError extends CorruptMediaError {
 	readonly descriptor: MediaBlobDescriptor;

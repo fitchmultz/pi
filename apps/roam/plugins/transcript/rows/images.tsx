@@ -36,6 +36,7 @@ function Grid({ images, file }: { readonly images: readonly ImageReference[]; re
 			states.map((state, index): PictureItem | undefined =>
 				state.kind === "loaded"
 					? {
+							image: images[index]!,
 							src: state.src,
 							width: state.width,
 							height: state.height,

@@ -1,9 +1,14 @@
 // Content-addressed SQLite media, with raw chunks small enough for Durable Object bindings and result rows.
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
-import { DEFAULT_MEDIA_GC_GRACE_MS, type MediaBlobDescriptor, type MediaBlobRef } from "../../media/contract.ts";
+import {
+	DEFAULT_MEDIA_GC_GRACE_MS,
+	type MediaBlobDescriptor,
+	type MediaBlobRef,
+	MissingClaimBlobError,
+} from "../../media/contract.ts";
 import { type BlobChunk, ChunkedMediaStore } from "../../media/store.ts";
 import type { SqliteSchema } from "./schema.ts";
-import { insertRows, runForEach } from "./statements.ts";
+import { insertRows, readRows, runForEach } from "./statements.ts";
 
 export const SQLITE_MEDIA_CHUNK_BYTES = 256 * 1024;
 
@@ -98,7 +103,16 @@ export class SqliteMediaStore extends ChunkedMediaStore {
 	claim(refs: readonly MediaBlobRef[], owner: string): Promise<void> {
 		const writes = new MediaRefWrites();
 		writes.claim(refs, owner);
-		return this.#run((db) => db.transaction((tx) => writes.flush(tx, this.#tables.mediaBlobRefs)));
+		return this.#run((db) =>
+			db.transaction(async (tx) => {
+				const missing = await missingBlobs(tx, this.#tables.mediaBlobs, refs);
+				const first = missing.values().next().value;
+				if (first !== undefined) {
+					throw new MissingClaimBlobError(first);
+				}
+				await writes.flush(tx, this.#tables.mediaBlobRefs);
+			}),
+		);
 	}
 
 	release(owner: string): Promise<void> {
@@ -133,6 +147,20 @@ export class SqliteMediaStore extends ChunkedMediaStore {
 			}),
 		);
 	}
+}
+
+/** Find missing descriptors in bulk inside the transaction that will publish the claims. */
+export async function missingBlobs(
+	executor: SqliteExecutor,
+	table: string,
+	refs: readonly MediaBlobRef[],
+): Promise<Set<MediaBlobRef>> {
+	const rows = await readRows<{ ref: MediaBlobRef }>(
+		executor,
+		`SELECT value AS ref FROM json_each(?) AS wanted WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE ref = wanted.value)`,
+		refs,
+	);
+	return new Set(rows.map(({ ref }) => ref));
 }
 
 /** Coalesce claims across accepted batches, keeping only claims after each owner's last release. */

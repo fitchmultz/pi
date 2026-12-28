@@ -1,6 +1,11 @@
 // Detached binary records, with claims applied synchronously by MemoryStorage's commit.
 import type { StorageWrite } from "../types.ts";
-import { DEFAULT_MEDIA_GC_GRACE_MS, type MediaBlobDescriptor, type MediaBlobRef } from "./contract.ts";
+import {
+	DEFAULT_MEDIA_GC_GRACE_MS,
+	type MediaBlobDescriptor,
+	type MediaBlobRef,
+	MissingClaimBlobError,
+} from "./contract.ts";
 import { type BlobChunk, ChunkedMediaStore } from "./store.ts";
 
 export class MemoryMediaStore extends ChunkedMediaStore {
@@ -29,6 +34,13 @@ export class MemoryMediaStore extends ChunkedMediaStore {
 		const blob = this.#blobs.get(ref);
 		return blob ? { ...blob.descriptor } : undefined;
 	}
+	checkClaim(refs: readonly MediaBlobRef[]): void {
+		for (const ref of refs) {
+			if (!this.#blobs.has(ref)) {
+				throw new MissingClaimBlobError(ref);
+			}
+		}
+	}
 	apply(write: Extract<StorageWrite, { type: "media.claim" | "media.release" }>): void {
 		if (write.type === "media.release") {
 			this.#owners.delete(write.owner);
@@ -41,6 +53,7 @@ export class MemoryMediaStore extends ChunkedMediaStore {
 		}
 	}
 	async claim(refs: readonly MediaBlobRef[], owner: string): Promise<void> {
+		this.checkClaim(refs);
 		this.apply({ type: "media.claim", refs, owner });
 	}
 	async release(owner: string): Promise<void> {

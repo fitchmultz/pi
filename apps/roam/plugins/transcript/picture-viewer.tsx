@@ -1,16 +1,30 @@
 // A picture shown full screen (Elanor's `ImageViewer`, Max's spec), one viewer per transcript and per steps view.
 // It lives outside the rows: a row the list unmounts takes no viewer with it. It opens as a sheet of the page, its own
-// history entry, so Back closes it. Download saves the loaded bytes through a link: the page's policy lets it fetch no
-// blob URL, and a new window is no download (the Mac app opens none). A picture that is a file (a read's,
+// history entry, so Back closes it. Download follows the current signed address: a new window is no download
+// (the Mac app opens none). A picture that is a file (a read's,
 // `ToolCard.file`) offers its file where it opens as a chip's would (`PathChip`: the File pane's tab in the session's
 // area), once the conversation's path reader found the file: a quick look first, the file's tab a press away. A picture
 // without a file (one a message or another tool carried) has no tab to open. The file opens once the viewer's sheet
 // closed (its `ended`): on a phone the view under the viewer (the steps view) leaves as the File pane shows, and its
 // sheet closing with it would take the page back over a move made while it was open.
 
-import { IconButton, ImageViewer, type ImageViewerHandle, type ImageViewerItem } from "@earendil-works/elanor-react";
-import { DockToRightIcon, DownloadIcon, useLinks, useMessages, useSheet } from "@earendil-works/pi-roam/v1/web";
-import { use, useCallback, useEffect, useRef } from "react";
+import {
+	Button,
+	IconButton,
+	ImageViewer,
+	type ImageViewerHandle,
+	type ImageViewerItem,
+} from "@earendil-works/elanor-react";
+import type { ImageReference } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	DockToRightIcon,
+	DownloadIcon,
+	useAction,
+	useLinks,
+	useMessages,
+	useSheet,
+} from "@earendil-works/pi-roam/v1/web";
+import { use, useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { KnownMentionsContext } from "./answer-chips.tsx";
 import { useSessionSide } from "./contract.web.ts";
 import { useMentionTypes } from "./mention-chip.tsx";
@@ -19,7 +33,7 @@ import { usePathFound } from "./path-mentions.ts";
 import type { PictureUrls } from "./picture-urls.ts";
 
 /** A picture as the viewer shows it: Elanor's item, and the file it is (as the tool was given it), when it is one. */
-export type PictureItem = ImageViewerItem & { readonly file?: string | undefined };
+export type PictureItem = ImageViewerItem & { readonly image: ImageReference; readonly file?: string | undefined };
 
 /** The sheet the viewer is open as. */
 const SHEET = "pictures";
@@ -64,11 +78,11 @@ export function PictureViewer(props: {
 			finalFocus={finalFocus}
 		>
 			<ImageViewer.Popup label={(index, count) => t("imageOf", index + 1, count)} data-transcript-viewer="">
-				<ImageViewer.Picture />
+				<ImageViewer.Picture<PictureItem> renderItem={(item) => <Picture item={item} urls={urls} />} />
 				<ImageViewer.Count>{(index, count) => t("pictureCount", index + 1, count)}</ImageViewer.Count>
 				<ImageViewer.Actions aria-label={t("pictureActions")}>
 					<OpenPictureFile leave={leave} />
-					<SavePicture />
+					<SavePicture urls={urls} />
 				</ImageViewer.Actions>
 				<ImageViewer.Close aria-label={t("pictureClose")} />
 				<ImageViewer.Previous aria-label={t("picturePrevious")} />
@@ -112,16 +126,59 @@ function OpenFile({ path, leave }: { readonly path: string; readonly leave: Leav
 	);
 }
 
-/** Download: saves the picture shown from its loaded URL, under its file name. */
-function SavePicture() {
+/** The viewer keeps its original gallery, but each slide follows the same address as its thumbnail. */
+function Picture({ item, urls }: { readonly item: PictureItem; readonly urls: PictureUrls }) {
+	const { t } = useMessages(messages);
+	const state = useSyncExternalStore(urls.subscribe, () => urls.state(item.image));
+	if (state.kind !== "loaded") {
+		return <output>{state.kind === "failed" ? (state.placeholder ?? t("pictureFailed")) : t("loading")}</output>;
+	}
+	return (
+		<img
+			data-image-viewer-picture=""
+			alt={item.alt}
+			src={state.src}
+			draggable={false}
+			decoding="async"
+			onError={() => urls.recover(item.image, state.src)}
+		/>
+	);
+}
+
+function download(picture: PictureItem, src: string) {
+	const link = document.createElement("a");
+	link.href = src;
+	link.download = picture.filename ?? "";
+	link.click();
+}
+
+/** Refresh the current slide on open or navigation. A download requested during renewal waits for its new address. */
+function SavePicture({ urls }: { readonly urls: PictureUrls }) {
 	const { t } = useMessages(messages);
 	const { picture } = ImageViewer.usePicture<PictureItem>();
+	const { image } = picture;
+	const action = useAction(urls.owner);
+	const state = useSyncExternalStore(urls.subscribe, () => urls.state(image));
+	const pending = useRef<PictureItem | undefined>(undefined);
+	useEffect(() => {
+		urls.refreshLink(image);
+	}, [urls, image]);
+	useEffect(() => {
+		if (state.kind === "loading") return;
+		const requested = pending.current;
+		pending.current = undefined;
+		if (requested === picture && state.kind === "loaded") download(picture, state.src);
+	}, [picture, state]);
+	if (state.kind === "failed") {
+		return (
+			<Button data-transcript-viewer-retry="" onClick={() => urls.retry(image, action.overlap)}>
+				{t("retry")}
+			</Button>
+		);
+	}
 	const save = () => {
-		// A link resolves its blob URL as it is clicked: the save has the bytes even if the viewer closes right after.
-		const link = document.createElement("a");
-		link.href = picture.src;
-		link.download = picture.filename ?? "";
-		link.click();
+		if (urls.refreshLink(image)) pending.current = picture;
+		else if (state.kind === "loaded") download(picture, state.src);
 	};
 	return (
 		<IconButton aria-label={t("pictureDownload")} data-transcript-viewer-save="" onClick={save}>

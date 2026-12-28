@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type Api, createModels, fauxProvider, type Model } from "@earendil-works/pi-ai";
@@ -405,6 +406,19 @@ describe("multimodal read tool", () => {
 
 		const stored = await storage.media.read(part.blobRef);
 		expect(stored).toEqual(docx);
+	});
+
+	it("keeps the decoded document name when reading a file URL", async () => {
+		const filename = "résumé #1.pdf";
+		const file = join(dir, filename);
+		writeFileSync(file, buildPdf());
+		const { media } = new MemoryStorage();
+		const part = onlyPart(await runRead({ path: pathToFileURL(file).href }, { media }));
+		expect(part).toMatchObject({ type: "document", filename });
+		if (!isStoredMedia(part)) {
+			throw new Error("expected deferred document");
+		}
+		expect((await media.stat(part.blobRef))?.filename).toBe(filename);
 	});
 
 	it("supports PDF page selection and rejects invalid or non-PDF page ranges", async () => {

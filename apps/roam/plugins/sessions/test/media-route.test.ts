@@ -17,7 +17,7 @@ import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { Http, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import {
-	callAnswer,
+	callsAnswer,
 	ids,
 	owner,
 	person,
@@ -28,20 +28,21 @@ import {
 	thingsStore,
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
+import { PNG } from "../../../test/page-uploads.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { AgentConversation, MEDIA_CHUNK_BYTES, MediaRef, SessionMedia, SessionWorkspace } from "../contract.ts";
 import { mediaPath } from "../media-route.ts";
 
-/** The first attachment in the conversation's untyped wire value. */
-function attachment(value: unknown): MediaRef | undefined {
+/** The first attachment of this type in the conversation's untyped wire value. */
+function attachment(value: unknown, type: string): MediaRef | undefined {
 	if (value === null || typeof value !== "object") {
 		return undefined;
 	}
-	if ("ref" in value && isRef(value.ref)) {
+	if ("type" in value && value.type === type && "ref" in value && isRef(value.ref)) {
 		return value.ref;
 	}
 	for (const child of Object.values(value)) {
-		const ref = attachment(child);
+		const ref = attachment(child, type);
 		if (ref !== undefined) {
 			return ref;
 		}
@@ -116,9 +117,20 @@ await it("authenticates and streams one signed attachment, including seeks, disc
 	bytes.set([10, 11, 12, 13, 14], MEDIA_CHUNK_BYTES - 2);
 	bytes.set(new TextEncoder().encode("%%EOF\n"), bytes.length - 6);
 	await writeFile(join(server.home, name), bytes);
+	await writeFile(join(server.home, "pixel.png"), Buffer.from(PNG, "base64"));
 	const provider = await testModelProvider(
 		server,
-		{ workspace: store.pi, by: maker, script: [callAnswer("read", { path: name }), "Done."] },
+		{
+			workspace: store.pi,
+			by: maker,
+			script: [
+				callsAnswer([
+					{ tool: "read", args: { path: name } },
+					{ tool: "read", args: { path: "pixel.png" } },
+				]),
+				"Done.",
+			],
+		},
 		context,
 	);
 	const session = await server.host.root(async (ctx) => {
@@ -141,15 +153,20 @@ await it("authenticates and streams one signed attachment, including seeks, disc
 		return sessionOf(workspace);
 	}, context);
 	const where = { session, conversation: ROOT_CONVERSATION };
-	const ref = await server.host.root(
+	const { ref, image } = await server.host.root(
 		async (ctx) => {
 			const feed = withTicks(await ctx.get(AgentConversation, where), "read", "send");
 			assert.ok(feed);
 			await feed.submit({ parts: ["Read the document."], whenBusy: "steer", requestId: uuidv7() }, ctx);
-			const view = await until(feed.view, (value) => attachment(value) !== undefined, within("the PDF", ctx));
-			const found = attachment(view);
-			assert.ok(found);
-			return found;
+			const view = await until(
+				feed.view,
+				(value) => attachment(value, "document") !== undefined && attachment(value, "image") !== undefined,
+				within("the PDF and PNG", ctx),
+			);
+			const documentRef = attachment(view, "document");
+			const imageRef = attachment(view, "image");
+			assert.ok(documentRef && imageRef);
+			return { ref: documentRef, image: imageRef };
 		},
 		context,
 		{ principal: maker },
@@ -174,6 +191,9 @@ await it("authenticates and streams one signed attachment, including seeks, disc
 	const path = mediaPath({ ...where, ref });
 	const get = (url: string, init?: RequestInit) => fetch(`http://127.0.0.1:${server.port}${url}`, init);
 	const headers = { authorization: `Bearer ${server.token(reader)}` };
+	const picture = await get(mediaPath({ ...where, ref: image }), { method: "HEAD", headers });
+	assert.equal(picture.status, 200);
+	assert.match(picture.headers.get("content-disposition") ?? "", /^attachment; .*filename\*=UTF-8''image\.png/);
 	assert.equal((await get(path)).status, 401);
 	assert.equal((await get(path, { headers: { authorization: `Bearer ${server.token(outsider)}` } })).status, 403);
 	assert.equal((await get(mediaPath({ ...where, ref: { ...ref, part: ref.part + 99 } }), { headers })).status, 404);

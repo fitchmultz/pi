@@ -190,6 +190,21 @@ await describe("media projections", async () => {
 		assert.equal(result.state, "present");
 		assert.deepEqual(result.bytes, bytes);
 	});
+	await it("keeps a stored picture's filename for both verification and streaming", async () => {
+		const mimeType = "image/png";
+		const filename = "diagram.png";
+		const storedImage = await media.put(Buffer.from(PNG, "base64"), { mimeType, filename });
+		const image = {
+			type: "image",
+			mimeType,
+			blobRef: storedImage.ref,
+			sha256: storedImage.sha256,
+			size: storedImage.size,
+		} as const;
+		for (const purpose of ["open", "seek"] as const) {
+			assert.equal((await mediaInfo(image, media, purpose)).filename, filename);
+		}
+	});
 	await it("shares stored bytes but never guesses between identical placements", () => {
 		const conversation = { id: ROOT_CONVERSATION_ID };
 		const content = [parts[2]];
