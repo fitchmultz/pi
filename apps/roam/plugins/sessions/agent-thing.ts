@@ -80,9 +80,11 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				location: self.derive([row], ([{ rows }]) => rows[0]?.location ?? null),
 				main: self.derive([row], ([{ rows }]) => rows[0]?.main ?? null),
 				setModel: async (args, ctx) => {
-					if (args.model !== null)
-						await checkModel(runtime.value.host, session, args.model, ctx, args.conversation);
-					return store.setModel({ agentThing, ...args }, ctx);
+					const target =
+						args.model === null
+							? undefined
+							: await checkModel(runtime.value.host, session, args.model, ctx, args.conversation);
+					return store.setModel({ agentThing, ...args, ...(target ? { target } : {}) }, ctx);
 				},
 				// Placed once: every write of the move stores the same spelling.
 				moveLocation: async ({ location, ...at }, ctx) => {

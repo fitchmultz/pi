@@ -452,6 +452,45 @@ describe("choosing", () => {
 		await s.n.holding(ann, session, agent, async (ref) => assert.equal(ref.setModel, undefined));
 	});
 
+	it("checks hosted history when returning to a model through another provider alias", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = async () =>
+			ids.thing(await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context), ModelProvider);
+		const first = await provider();
+		const alias = await provider();
+		const session = await s.session("Robot");
+		const agent = await s.agentOf(session);
+		const other = { provider: first, model: ids.model("faux-1"), thinking: "off", persistence: "standard" } as const;
+		s.current.set(session, "worker");
+		await s.store.report(
+			{
+				session,
+				incarnation: "worker",
+				report: wholeWith([
+					{
+						...conversation(ROOT_CONVERSATION, 1),
+						model: other,
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "faux", api: "faux", model: "faux-thinking" }],
+						},
+					},
+				]),
+			},
+			context,
+		);
+		await s.n.holding({ kind: "worker", session }, session, agent, async (ref, ctx) => {
+			await ref.setModel!({ model: other }, ctx);
+			for (const provider of [first, alias]) {
+				await assert.rejects(
+					ref.setModel!({ model: { ...other, provider, model: ids.model("faux-thinking") } }, ctx),
+					/requires persistent mode/,
+				);
+			}
+			assert.deepEqual(ref.model.value, other);
+		});
+	});
+
 	it("takes a model the session's providers offer, refuses one they don't, and a cleared one always", async () => {
 		const ann = await s.n.person("Ann");
 		const provider = ids.thing(

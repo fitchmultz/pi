@@ -206,7 +206,14 @@ const PERSISTENT_FIELDS = {
 	renewal: opt(PersistentRenewal),
 };
 export const PersistentStatusV1 = obj(PERSISTENT_FIELDS);
-export const PersistentStatus = obj({ ...PERSISTENT_FIELDS, hostedRequired: opt(bool()) });
+/** Identity on the provider connection, before the worker aliases its provider to a thing id. */
+export const HostedModel = obj({ provider: str(), api: str(), model: str() });
+export type HostedModel = Static<typeof HostedModel>;
+export const PersistentStatus = obj({
+	...PERSISTENT_FIELDS,
+	hostedRequired: opt(bool()),
+	hostedModels: opt(arr(HostedModel)),
+});
 
 /** A conversation's persistent-reasoning state (see `PersistentStatus`). */
 export type PersistentStatus = Static<typeof PersistentStatus>;

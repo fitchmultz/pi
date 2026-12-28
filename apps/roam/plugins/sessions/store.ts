@@ -47,6 +47,7 @@ import {
 	CompactionOrNull,
 	ConversationInfo,
 	ConversationSetting,
+	HostedModel,
 	LocationOrNull,
 	MaxTurnsOrNull,
 	ModelChoiceOrNull,
@@ -197,7 +198,14 @@ export const AgentStore = sessionsPlugin.local("store", {
 		 * Sets the session's default model (no `conversation`) or a conversation's own; the main conversation's (the row's
 		 * `main`) sets the default too, in one transaction. A subagent's `null` copies main's model, as `addAgent` does.
 		 */
-		setModel: method(obj({ agentThing: AgentThingId, conversation: opt(ConversationKey), model: ModelChoiceOrNull })),
+		setModel: method(
+			obj({
+				agentThing: AgentThingId,
+				conversation: opt(ConversationKey),
+				model: ModelChoiceOrNull,
+				target: opt(HostedModel),
+			}),
+		),
 		/**
 		 * Sets the session's default location (no `conversation`) or moves a conversation (`null`: its move dropped); the
 		 * main conversation's move (the row's `main`) sets the default too, in one transaction; a person's move
@@ -455,7 +463,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				}, ctx);
 			},
-			setModel: ({ agentThing, conversation, model }, ctx) =>
+			setModel: ({ agentThing, conversation, model, target }, ctx) =>
 				onRow(
 					agentThing,
 					async (tx, row) => {
@@ -464,7 +472,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 								agentThing,
 								conversation: conversation ?? row.main,
 							});
-							checkHostedChoice(model, observed);
+							checkHostedChoice(model, observed, target);
 						}
 						// The main conversation's model is the session's too (its default, which new ones start from), by the
 						// row's `main` in this transaction, as a move of it is.

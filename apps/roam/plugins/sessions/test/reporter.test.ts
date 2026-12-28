@@ -308,6 +308,14 @@ describe("the reporter's observations", () => {
 			active: true,
 			clock: "hosted",
 			hostedRequired: true,
+			hostedModels: hosted.hostedPersistentModels,
+		});
+		const switched = { ...hosted, model: { provider: "p2", modelId: "other" } };
+		observers.get(1)!.advance({ kind: "value", value: agentView(IDLE, switched), ops: [], retired: false });
+		await settle();
+		assert.deepEqual(reports.at(-1)?.conversations?.[0]?.persistent, {
+			active: false,
+			hostedModels: hosted.hostedPersistentModels,
 		});
 
 		// Activate hosted persistent reasoning with deadline and renewal intent.

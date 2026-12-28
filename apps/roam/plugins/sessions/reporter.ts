@@ -21,6 +21,7 @@
 // What each conversation spent is read off the same views (`ConversationSpending`) and published for `SessionSpend`
 // (`spend.ts`), never to the server, once every conversation the settings name is followed and its spend known.
 
+import { isDeepStrictEqual } from "node:util";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -652,9 +653,12 @@ function persistentOf(
 	const agent = view.docs["pi.agent"] as Readonly<AgentState> | undefined;
 	const pin = agent?.persistentReasoning;
 	const hostedRequired = agent !== undefined && requiresHostedPersistence(agent, harness?.models);
+	const hosted = agent?.hostedPersistentModels;
+	const hostedModels = hosted?.length ? { hostedModels: [...hosted] } : {};
 	const active = hostedRequired || agent?.persistence === "persistent" || pin !== undefined;
 	if (!active) {
 		if (
+			!hosted?.length &&
 			seen.persistent === undefined &&
 			agent?.persistence === undefined &&
 			agent?.renewPersistentDeadline === undefined
@@ -663,11 +667,13 @@ function persistentOf(
 		}
 		return {
 			active: false,
+			...hostedModels,
 			...(agent?.renewPersistentDeadline === undefined ? {} : { renewOnDeadline: agent.renewPersistentDeadline }),
 		};
 	}
 	return {
 		active: true,
+		...hostedModels,
 		...(hostedRequired ? { hostedRequired: true, clock: "hosted" as const } : {}),
 		...(pin === undefined
 			? {}
@@ -774,6 +780,7 @@ function samePersistent(a: PersistentStatus | undefined, b: PersistentStatus | u
 	return (
 		a.active === b.active &&
 		a.hostedRequired === b.hostedRequired &&
+		isDeepStrictEqual(a.hostedModels, b.hostedModels) &&
 		a.clock === b.clock &&
 		a.startedAt === b.startedAt &&
 		a.deadlineAt === b.deadlineAt &&
