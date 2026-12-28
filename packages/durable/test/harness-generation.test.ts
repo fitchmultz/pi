@@ -97,7 +97,10 @@ function livePublications(harness: Harness): LiveState[] {
 
 describe("generation policy", () => {
 	function astra() {
-		const setup = chatSetup({ api: "openai-responses", models: [{ id: "faux-1", reasoning: true }] });
+		const setup = chatSetup({
+			api: "openai-responses",
+			models: [{ id: "faux-1", reasoning: true }, { id: "faux-2" }],
+		});
 		Object.assign(setup.models.getModel("faux", "faux-1")!, { compat: { supportsPersistentMode: true } });
 		setup.settings.compaction = { enabled: false, keepRecentTokens: 1 };
 		return setup;
@@ -259,6 +262,13 @@ describe("generation policy", () => {
 					"requires persistent mode",
 				);
 				expect(await harness.snapshot(AgentDoc, root.id, context)).toEqual(before);
+				const other = { provider: "faux", modelId: "faux-2" };
+				await root.configure({ model: other, persistence: "standard" }, context);
+				const hosted = { provider: "faux", modelId: "faux-1" };
+				await expect(root.configure({ model: hosted }, context)).rejects.toThrow("requires persistent mode");
+				expect(await root.agent(context)).toMatchObject({ model: other, persistence: "standard" });
+				await root.configure({ model: hosted, persistence: null }, context);
+				expect((await root.agent(context)).persistence).toBe("persistent");
 				await root.reset(undefined, context);
 				expect((await root.agent(context)).persistentReasoning).toBeUndefined();
 				expect((await root.agent(context)).hostedPersistentModels).toEqual([]);

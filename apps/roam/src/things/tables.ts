@@ -452,7 +452,7 @@ const HomeMarkV1 = thingsPlugin.table("home", {
 	key: ["mark"],
 });
 
-/** Older rows had no provenance. An offer matching one identifies its fallback without changing the app. */
+/** Absent only on older rows that did not distinguish a default offer from an owner choice. */
 export const HomeMark = evolveTable(HomeMarkV1, (t) => t.add("offered", opt(bool())));
 
 /**

@@ -245,10 +245,6 @@ function applyChange(state: Draft<AgentState>, change: AgentChange, models?: Mod
 			: { provider: change.model.provider, modelId: change.model.modelId },
 	);
 	set("thinkingLevel", change.thinkingLevel);
-	if (change.persistence === "standard" && requiresHostedPersistence(state, models))
-		throw new Error(
-			"OpenAI requires persistent mode in this hosted context. Reset the context before switching to standard mode.",
-		);
 	set("persistence", change.persistence);
 	set("renewPersistentDeadline", change.renewPersistentDeadline);
 	if (
@@ -282,6 +278,14 @@ function applyChange(state: Draft<AgentState>, change: AgentChange, models?: Mod
 		};
 		state.persistence = "persistent";
 	}
+	if (
+		(change.model !== undefined || change.persistence !== undefined) &&
+		state.persistence === "standard" &&
+		requiresHostedPersistence(state, models)
+	)
+		throw new Error(
+			"OpenAI requires persistent mode in this hosted context. Reset the context before switching to standard mode.",
+		);
 	if (change.requestPersistentRenewal && state.persistentReasoning) {
 		state.persistentReasoning.renewal = {
 			requestedAt: Date.now(),

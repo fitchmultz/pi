@@ -1565,8 +1565,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				}, ctx),
 			offerDefaultApp: ({ app }, ctx) =>
 				write(async (tx) => {
-					const current = await tx.get(t.home, { mark: HOME });
-					if (!current || (current.offered === undefined && current.app === app))
+					if ((await tx.get(t.home, { mark: HOME })) === undefined)
 						tx.put(t.home, { mark: HOME, app, offered: true });
 					return null;
 				}, ctx),
@@ -2232,7 +2231,11 @@ function namedQueries(self: StoreSelf<PiRoamPrincipal>, t: Tables, pi: () => Wor
 		),
 		home: self.queries(
 			t.home,
-			{ map: ({ app, offered }) => ({ app, offered: offered === true }), reads: ["app", "offered"] },
+			{
+				// The only automatic default in version 1 was Home. Never rewrite a legacy owner choice on launch.
+				map: ({ app, offered }) => ({ app, offered: offered ?? app === "pi.home.app" }),
+				reads: ["app", "offered"],
+			},
 			{
 				// The key: the one row.
 				one: (_args: Record<never, never>) => query(HomeMark).where((h) => eq(h.mark, HOME)),
