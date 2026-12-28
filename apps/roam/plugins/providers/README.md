@@ -111,6 +111,11 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   uncut, with its connection's `baseUrl`; `models.json` shapes chat models only. A typed model whose id a chat model of
   the provider has is left out. Other plugins' tools reach them through `TypedModels` on a session's worker (the model
   tools plugin's `classify` and `generate_images`), with the provider's credential, as a chat request.
+- **Chat models fetched for calls:** other plugins' worker tools reach an unselected chat model of a held provider
+  through `ChatModels` (`model(provider, model, context)`): fetched under its provider's bound definition and listed
+  beside the settings' chat models, so the harness's `Models` completes it with the provider's credential and headers.
+  It is refused while the session's models load, when the provider isn't held with Use, or when the model isn't offered
+  as chat (`pi.providers.not-offered`).
 - **A restore** carries the logins of the model providers at Global over to the restored Pi, signing in the matching
   provider (same provider and address) or making one; a working provider with another key, and a kept one, are never
   replaced.

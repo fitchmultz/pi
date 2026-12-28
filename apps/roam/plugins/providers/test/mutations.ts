@@ -462,8 +462,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "only the server's refusal marks a model refused",
 		file: `${P}/models-in-use.ts`,
-		find: "if (error instanceof PluginError && error.code === NOT_OFFERED) {",
-		replace: "if (true) {",
+		find: "if (error instanceof PluginError && error.code === NOT_OFFERED) {\n\t\t\t\t\tstate.refused.set(model, rows);",
+		replace: "if (true) {\n\t\t\t\t\tstate.refused.set(model, rows);",
 		tests: [`${P}/test/models-in-use.test.ts`],
 	},
 	{
