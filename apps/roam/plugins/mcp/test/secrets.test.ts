@@ -229,6 +229,11 @@ await test("MCP secrets-backed headers and env", async (root) => {
 		});
 
 		await t.test("only exposes valid secret identifiers in debug data", () => {
+			assert.deepEqual(redactMcpDebugData({ secret: "unconfigured" }), { secret: REDACTED });
+			for (const prefix of ["AKIA", "ASIA"]) {
+				const secret = prefix + "A".repeat(16);
+				assert.deepEqual(redactMcpDebugData({ secret }, [], new Set([secret])), { secret: REDACTED });
+			}
 			assert.deepEqual(
 				redactMcpDebugData(
 					[
@@ -240,6 +245,7 @@ await test("MCP secrets-backed headers and env", async (root) => {
 						{ secret: "api_key", key: "team-key" },
 					],
 					["team-key"],
+					new Set(["api_key", "team-key", "sk_live_resolved"]),
 				),
 				[
 					{ secret: "api_key", key: "token" },
@@ -506,6 +512,7 @@ await test("MCP secrets-backed headers and env", async (root) => {
 						ref: { secret: "api_key", key: "token" },
 					},
 					[secret],
+					new Set(["api_key"]),
 				);
 				const serialized = JSON.stringify(debugPayload);
 				assert.doesNotMatch(serialized, /s3cr3t/);

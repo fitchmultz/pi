@@ -56,7 +56,8 @@ const SENSITIVE_KEY_RE =
 const URL_USERINFO_RE = /(:\/\/)[^\s/?#@]+@/g;
 
 /** Common raw API credentials can also pass the secret-name grammar. Never display those as references. */
-const RAW_CREDENTIAL_RE = /^(?:sk[-_]|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|eyJ[\w-]+\.)/;
+const RAW_CREDENTIAL_RE =
+	/^(?:sk[-_]|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[baprs]-|AIza|eyJ[\w-]+\.|(?:AKIA|ASIA)[0-9A-Z]{16})/;
 
 /**
  * Merges default HTTP headers with explicitly configured headers, preserving case-insensitive precedence of `explicit`
@@ -408,8 +409,8 @@ export function redactMcpTransportForDebug(transport: McpTransport | McpTranspor
 	}
 }
 
-function safeReferenceName(name: string, secrets: readonly string[]): boolean {
-	if (RAW_CREDENTIAL_RE.test(name)) {
+function safeReferenceName(name: string, secrets: readonly string[], configuredNames: ReadonlySet<string>): boolean {
+	if (!configuredNames.has(name) || RAW_CREDENTIAL_RE.test(name)) {
 		return false;
 	}
 	return redactMcpSecretValues(name, secrets) === name;
@@ -417,9 +418,13 @@ function safeReferenceName(name: string, secrets: readonly string[]): boolean {
 
 /**
  * Recursively redacts resolved secret values and sensitive header/env strings from arbitrary debug, telemetry, or
- * error payloads while leaving `SecretReference` identifiers intact.
+ * error payloads while leaving only known, configured `SecretReference` identifiers intact.
  */
-export function redactMcpDebugData(value: unknown, secretValues: readonly string[] = []): unknown {
+export function redactMcpDebugData(
+	value: unknown,
+	secretValues: readonly string[] = [],
+	configuredNames: ReadonlySet<string> = new Set(),
+): unknown {
 	const seen = new WeakSet<object>();
 	const visit = (node: unknown): unknown => {
 		if (typeof node === "string") {
@@ -449,7 +454,7 @@ export function redactMcpDebugData(value: unknown, secretValues: readonly string
 		if (Array.isArray(node)) {
 			return node.map((item) => visit(item));
 		}
-		if (isSecretReference(node) && safeReferenceName(node.secret, secretValues)) {
+		if (isSecretReference(node) && safeReferenceName(node.secret, secretValues, configuredNames)) {
 			return {
 				secret: node.secret,
 				...(node.key === undefined ? {} : { key: redactMcpSecretValues(node.key, secretValues) }),
