@@ -206,8 +206,14 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				},
 			];
 			const { deferred: _deferred, ...forwarded } = streamOptions;
+			const native =
+				request.providerSummary?.mode === getProviderSummaryScope(model) ? request.providerSummary : undefined;
 			// Keep account and prompt-cache affinity without joining the live conversation's socket or thread.
-			const { sessionId, conversationId } = await providerIdentity(runtime, context);
+			const { sessionId, conversationId, connectionKey } = await providerIdentity(
+				runtime,
+				context,
+				native?.mode === "window" ? "compaction" : "conversation",
+			);
 			// No maxTokens: the provider sizes the output from the model's limit and this request's context, as for a
 			// turn. A cap at a share of reserveTokens left too little room for thinking at high levels (#13546).
 			const options: SimpleStreamOptions = {
@@ -220,10 +226,9 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 				disableContinuation: true,
 				...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
 			};
-			const native = request.providerSummary;
 			let block: ProviderSummaryBlock | undefined;
 			let generated: AssistantMessage | undefined;
-			if (native && getProviderSummaryScope(model) === native.mode) {
+			if (native) {
 				const prefix = summarizedMessages(view, cut);
 				const source = native.mode === "window" ? view.messages : prefix;
 				const response = await runtime.models.completeSimple(
@@ -232,6 +237,7 @@ export const CompactionTask = defineTask<CompactionInput, CompactionCheckpoint, 
 					{
 						...options,
 						cacheRetention: forwarded.cacheRetention,
+						...(native.mode === "window" ? { connectionKey } : {}),
 						providerSummary:
 							task.input.instructions === undefined ? {} : { instructions: task.input.instructions },
 					},

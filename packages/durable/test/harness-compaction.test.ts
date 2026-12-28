@@ -460,9 +460,12 @@ describe("native summaries and passive reminders", () => {
 			});
 			const outcome = await result(chat, await chat.root.compact("focus", context));
 			expect(outcome.status).toBe("completed");
-			expect(chat.faux.summaryRequests[0]?.options?.providerSummary).toEqual({ instructions: "focus" });
-			expect(chat.faux.summaryRequests[0]?.options?.connectionKey).toBeUndefined();
-			expect(chat.faux.summaryRequests[0]?.options?.disableContinuation).toBe(true);
+			const options = chat.faux.summaryRequests[0]!.options!;
+			expect(options.providerSummary).toEqual({ instructions: "focus" });
+			expect(options.disableContinuation).toBe(true);
+			const live = chat.faux.agentRequests.at(-1)!.options!;
+			expect(options.sessionId).toBe(live.sessionId);
+			expect(options.connectionKey).toBe(mode === "window" ? `compaction:${live.connectionKey}` : undefined);
 			const compacted = await chat.root.context(context);
 			expect(compacted.messages[0]).toMatchObject({
 				role: "system",

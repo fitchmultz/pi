@@ -110,6 +110,7 @@ export function releaseProviderSession(id: string): boolean {
 export async function providerIdentity<I, S, R, H extends object>(
 	runtime: TaskRuntime<I, S, R, H>,
 	context: Context,
+	purpose: "conversation" | "compaction" = "conversation",
 ): Promise<{ sessionId: string; connectionKey: string; conversationId: string }> {
 	const existing = await runtime.snapshot(ProviderDoc, runtime.conversationId, context);
 	let sessionId = existing?.sessionId;
@@ -120,7 +121,8 @@ export async function providerIdentity<I, S, R, H extends object>(
 		}, context);
 		if (sessionId === undefined) throw new Error(`Conversation ${runtime.conversationId} has no provider session ID`);
 	}
-	const connectionKey = existing?.connectionKey ?? sessionId;
+	const conversationKey = existing?.connectionKey ?? sessionId;
+	const connectionKey = purpose === "compaction" ? `compaction:${conversationKey}` : conversationKey;
 	const sessions = providerSessionsByRuntime.get(runtime)!;
 	for (const id of [connectionKey, existing?.cacheSessionId ?? sessionId]) {
 		if (sessions.has(id)) continue;

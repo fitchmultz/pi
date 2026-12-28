@@ -994,6 +994,32 @@ describe("persistent reasoning, maxTurns, and resolved compaction policy", () =>
 		assert.equal(standard.renewPersistentDeadline, false);
 	});
 
+	it("restores model and run defaults when conversation persistence and renewal overrides are cleared", async () => {
+		const t = await opened(settingsOf(ASTRA), {});
+		t.compose();
+		const root = await t.durable.root(context);
+		const cleared = { persistence: null, renewPersistentDeadline: null };
+		const fixed = { persistence: "standard", renewPersistentDeadline: false } as const;
+		const choice: ModelChoice = { provider: ASTRA.provider, model: ASTRA.model, thinking: ASTRA.thinking };
+		for (const [selection, run] of [
+			[{}, {}],
+			[{ model: ASTRA }, {}],
+			[{ model: choice }, { agent: { persistence: "persistent", renewPersistentDeadline: true } }],
+		] as const) {
+			t.state.run = run;
+			t.state.settings = settingsOf(ASTRA, new Map([[ROOT_CONVERSATION, { ...selection, ...fixed }]]));
+			await t.settings.follow(context);
+			const overridden = await t.fullAgent(root.id);
+			assert.equal(overridden.persistence, "standard");
+			assert.equal(overridden.renewPersistentDeadline, false);
+			t.state.settings = settingsOf(ASTRA, new Map([[ROOT_CONVERSATION, { ...selection, ...cleared }]]));
+			await t.settings.follow(context);
+			const restored = await t.fullAgent(root.id);
+			assert.equal(restored.persistence, "persistent");
+			assert.equal(restored.renewPersistentDeadline, true);
+		}
+	});
+
 	it("reconciles changed run.agent defaults without requiring a model change, while preserving per-conversation overrides", async () => {
 		const astraStandard: ModelChoice = {
 			provider: ids.thing("provider-1", ModelProvider),

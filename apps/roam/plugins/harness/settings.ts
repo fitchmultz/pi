@@ -314,14 +314,15 @@ export class ConversationSettings {
 				deferredInherited.push([key, id, own]);
 				continue;
 			}
+			const clearing = own.persistence === null || own.renewPersistentDeadline === null;
 			const doc =
-				defaultMaxTurnsActive || own.maxTurns === undefined || runPersistenceActive || runRenewActive
+				defaultMaxTurnsActive || own.maxTurns === undefined || runPersistenceActive || runRenewActive || clearing
 					? await tx.doc(AgentDoc, id)
 					: undefined;
 			// A task-owned conversation without its own model keeps the agent Durable copied from its owner.
 			const copied = record.owner !== undefined && own.model === undefined;
 			const explicit =
-				!copied && own.model === undefined && (runPersistenceActive || runRenewActive)
+				!copied && own.model === undefined && (runPersistenceActive || runRenewActive || clearing)
 					? await tx.doc(ExplicitPersistenceDoc, id)
 					: undefined;
 			const change = this.#wanted(
@@ -337,12 +338,8 @@ export class ConversationSettings {
 			);
 			if (change !== undefined) stage(id, change);
 			if (own.model !== undefined && this.#modelOf(own.model, from.models) !== undefined) {
-				const explicitPersistence =
-					own.persistence === undefined ? own.model.persistence : (own.persistence ?? undefined);
-				const explicitRenew =
-					own.renewPersistentDeadline === undefined
-						? own.model.renewPersistentDeadline
-						: (own.renewPersistentDeadline ?? undefined);
+				const explicitPersistence = own.persistence ?? own.model.persistence;
+				const explicitRenew = own.renewPersistentDeadline ?? own.model.renewPersistentDeadline;
 				const nextExplicit: ExplicitPersistenceState = {
 					...(explicitPersistence === undefined ? {} : { persistence: explicitPersistence }),
 					...(explicitRenew === undefined ? {} : { renewPersistentDeadline: explicitRenew }),
@@ -607,38 +604,35 @@ export class ConversationSettings {
 			resolvedModel ??
 			(doc?.model === undefined ? undefined : from.models.getModel(doc.model.provider, doc.model.modelId));
 		const isMain = from.settings !== null && key === from.settings?.main;
-		const hasStoredExplicitPersistence =
-			explicit?.persistence !== undefined || (isMain && from.settings?.model?.persistence !== undefined);
-		const hasStoredExplicitRenew =
-			explicit?.renewPersistentDeadline !== undefined ||
-			(isMain && from.settings?.model?.renewPersistentDeadline !== undefined);
-		const wantedPersistence = resolvePersistence(undefined, runAgent?.persistence, currentModel);
+		const base = offered ? changeOf(model, runAgent, resolvedModel) : inherited;
+		const storedPersistence = explicit?.persistence ?? (isMain ? from.settings?.model?.persistence : undefined);
+		const storedRenew =
+			explicit?.renewPersistentDeadline ?? (isMain ? from.settings?.model?.renewPersistentDeadline : undefined);
+		const wantedPersistence = resolvePersistence(storedPersistence, runAgent?.persistence, currentModel);
+		const wantedRenew = storedRenew ?? runAgent?.renewPersistentDeadline;
+		// A cleared override reveals the selected or inherited model change. With no model change, restore its saved defaults.
 		const persistence =
-			own.persistence !== undefined
-				? own.persistence
-				: !offered &&
-						inherited === undefined &&
-						own.model?.persistence === undefined &&
-						!hasStoredExplicitPersistence &&
-						runPersistenceActive &&
-						doc?.persistence !== wantedPersistence
-					? (wantedPersistence ?? null)
-					: undefined;
-		const wantedRenew = runAgent?.renewPersistentDeadline;
+			own.persistence ??
+			(base === undefined &&
+			(own.persistence === null ||
+				(own.model?.persistence === undefined &&
+					storedPersistence === undefined &&
+					runPersistenceActive &&
+					doc?.persistence !== wantedPersistence))
+				? (wantedPersistence ?? null)
+				: undefined);
 		const renewPersistentDeadline =
-			own.renewPersistentDeadline !== undefined
-				? own.renewPersistentDeadline
-				: !offered &&
-						inherited === undefined &&
-						own.model?.renewPersistentDeadline === undefined &&
-						!hasStoredExplicitRenew &&
-						runRenewActive &&
-						doc?.renewPersistentDeadline !== wantedRenew
-					? (wantedRenew ?? null)
-					: undefined;
+			own.renewPersistentDeadline ??
+			(base === undefined &&
+			(own.renewPersistentDeadline === null ||
+				(own.model?.renewPersistentDeadline === undefined &&
+					storedRenew === undefined &&
+					runRenewActive &&
+					doc?.renewPersistentDeadline !== wantedRenew))
+				? (wantedRenew ?? null)
+				: undefined);
 		if (
-			!offered &&
-			inherited === undefined &&
+			base === undefined &&
 			own.compaction === undefined &&
 			persistence === undefined &&
 			renewPersistentDeadline === undefined &&
@@ -649,7 +643,6 @@ export class ConversationSettings {
 			return undefined;
 		const remove = allowed?.codemode === false ? [codemode] : undefined;
 		const add = reply === undefined ? undefined : [reply];
-		const base = offered ? changeOf(model, runAgent, resolvedModel) : inherited;
 		return {
 			...base,
 			...(persistence === undefined ? {} : { persistence }),
