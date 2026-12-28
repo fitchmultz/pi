@@ -181,6 +181,8 @@ describe("container tracks", () => {
 			mediaReader(Buffer.concat([box("ftyp", Buffer.from(brand), new Uint8Array(4)), box("moov", track(handler))]));
 		expect(await detectMediaMime(file("M4V ", "soun"))).toBe("audio/mp4");
 		expect(await detectMediaMime(file("M4V ", "vide"))).toBe("video/mp4");
+		expect(await detectMediaMime(file("3gp5", "vide"))).toBe("video/3gpp");
+		expect(await detectMediaMime(file("3gp6", "soun"))).toBe("video/3gpp");
 		expect(await detectMediaMime(file("test", "vide"))).toBe("video/mp4");
 		expect(await detectMediaMime(file("heif", "vide"))).toBeUndefined();
 	});

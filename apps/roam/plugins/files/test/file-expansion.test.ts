@@ -326,11 +326,13 @@ describe("PDF, Office, audio, and video attachments", () => {
 		const smallWav = wavBytes(32);
 		const largeWav = wavBytes(MEDIA_INLINE_MAX_BYTES + 1024);
 		const mp4 = ftypBytes("isom");
+		const phone = ftypBytes("3gp5");
 		// EBML Header (DocType webm), then a Segment with a video TrackEntry.
 		const webm = Buffer.from("1a45dfa3874282847765626d18538067ff1654ae6b85ae83838101", "hex");
 		await writeFile(join(dir, "ping.wav"), smallWav);
 		await writeFile(join(dir, "long.wav"), largeWav);
 		await writeFile(join(dir, "clip.mp4"), mp4);
+		await writeFile(join(dir, "phone.3gp"), phone);
 		await writeFile(join(dir, "clip.webm"), webm);
 
 		const inlineAudio = await FILE_EXPANDER.expand(
@@ -361,6 +363,7 @@ describe("PDF, Office, audio, and video attachments", () => {
 
 		for (const [name, payload, mimeType] of [
 			["clip.mp4", mp4, "video/mp4"],
+			["phone.3gp", phone, "video/3gpp"],
 			["clip.webm", webm, "video/webm"],
 		] as const) {
 			const expanded = await FILE_EXPANDER.expand(

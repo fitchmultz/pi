@@ -23,7 +23,7 @@ for (const type of ["png", "jpeg", "gif", "webp", "bmp"]) {
 for (const type of ["wav", "mpeg", "ogg", "flac", "mp4", "webm", "aac", "aiff"]) {
 	MIME.set(`audio/${type}`, "audio");
 }
-for (const type of ["mp4", "webm", "quicktime", "x-m4v", "x-matroska"]) {
+for (const type of ["mp4", "webm", "quicktime", "3gpp", "x-m4v", "x-matroska"]) {
 	MIME.set(`video/${type}`, "video");
 }
 for (const type of DOCUMENTS) {
@@ -203,6 +203,9 @@ async function videoMime(reader: MediaByteReader, bytes: Uint8Array, header: str
 		const brand = header.slice(8, 12);
 		if (brand === "qt  ") {
 			return "video/quicktime";
+		}
+		if (brand.startsWith("3gp")) {
+			return "video/3gpp";
 		}
 		const kind = mp4Brand(brand);
 		if (kind === "image") {

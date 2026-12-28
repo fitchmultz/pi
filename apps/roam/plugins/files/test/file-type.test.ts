@@ -21,6 +21,7 @@ describe("mediaOf", () => {
 		assert.deepEqual(mediaOf("call.opus"), { kind: "audio", type: "audio/ogg" });
 		assert.deepEqual(mediaOf("demo.mp4"), { kind: "video", type: "video/mp4" });
 		assert.deepEqual(mediaOf("screen.mov"), { kind: "video", type: "video/quicktime" });
+		assert.deepEqual(mediaOf("phone.3gp"), { kind: "video", type: "video/3gpp" });
 		assert.deepEqual(mediaOf("clip.webm"), { kind: "video", type: "video/webm" });
 	});
 
