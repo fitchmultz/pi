@@ -2062,11 +2062,14 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (!isPrimaryButtonEvent(event)) return;
 		const anchorScrollView = this.selectionAnchor?.scrollView;
 		const point = this.getSelectionPoint(event, anchorScrollView);
+		const atPressCell =
+			gesture.kind === "selection" && gesture.clickPoint?.x === event.x && gesture.clickPoint.y === event.y;
 		if (event.release) {
 			if (gesture.kind !== "selection" || !this.selectionAnchor) return;
+			if (!atPressCell) this.lastClick = undefined;
 			this.updateSelectionFocus(gesture, point);
 			const isClick =
-				gesture.clickPoint !== undefined &&
+				atPressCell &&
 				this.selectionAnchor.scrollView === point.scrollView &&
 				this.selectionAnchor.row === point.row &&
 				this.selectionAnchor.col === point.col;
@@ -2103,7 +2106,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if ((event.button & 32) !== 0) {
 			if (gesture.kind !== "selection" || !this.selectionAnchor) return;
-			if (gesture.clickPoint?.x === event.x && gesture.clickPoint.y === event.y) return;
+			if (atPressCell) return;
 			gesture.clickPoint = undefined;
 			gesture.pressedUrl = undefined;
 			this.lastClick = undefined;

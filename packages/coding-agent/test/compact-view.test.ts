@@ -347,6 +347,8 @@ describe("compact tool cards", () => {
 	});
 
 	test.each([12, 80])("fullscreen uses physical rows and click expansion at width %i", async (width) => {
+		// At narrow widths the file path wraps under the click. Test the card, not the link.
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 		const terminal = new VirtualTerminal(width, 16);
 		const renderer = createInteractiveTui({
 			tuiMode: "fullscreen",
