@@ -156,7 +156,7 @@ export const messages = radiusPlugin.messages({
 		remoteOpen: "Open in Radius",
 		ownerOnlyRemote: "Only an owner of this Pi can turn remote access on or off.",
 		remoteName: "Name",
-		remoteNameHint: "What Radius calls this Pi. Leave it empty to use this Pi's host name.",
+		remoteNameHint: "What Radius calls this Pi. Leave it empty to use the server hostname.",
 		remoteNameSave: "Save",
 		remoteNameLimit: (limit: number) => `Use at most ${formatNumber(limit)} characters for the name.`,
 		ownerOnlyName: "Only an owner of this Pi can change its name at Radius.",
