@@ -40,7 +40,13 @@ import {
 	type ProviderId,
 	type ProviderTypeId,
 } from "../contract.ts";
-import { type EffectiveSetup, ModelProviderAccount, ModelProviderStore, ProviderSetup } from "../own.server.ts";
+import {
+	type EffectiveSetup,
+	ModelProviderAccount,
+	ModelProviderStore,
+	ProviderCatalog,
+	ProviderSetup,
+} from "../own.server.ts";
 import { holdProviderSignIn } from "./server-world.ts";
 
 const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
@@ -188,6 +194,81 @@ describe("the coding agent's login on a kept provider", () => {
 		} finally {
 			await watch.stop();
 			await rm(path());
+		}
+	});
+
+	it("reports an unsupported saved login as blocking a usable models.json key, and requests fail the same way", async () => {
+		const id = "amazon-bedrock";
+		const kind = builtInKindOf(id)!;
+		const provider = thingIdFor(pi, kind, id) as ProviderId;
+		await writeModels(JSON.stringify({ providers: { [id]: { apiKey: "bedrock-file-key" } } }));
+		await setupOf(provider, (now) => now.kind === "file");
+		const client = await t.client(ann, context);
+		try {
+			const ref = await client.get(kind.contract, { workspace: pi, thing: provider }, context);
+			const catalog = await t.host.get(ProviderCatalog, { providerType: id as ProviderTypeId }, context);
+			// A supported login proves the shared state updates before the unsupported one replaces it.
+			await save({ [id]: { type: "api_key", key: "bedrock-shared-key" } });
+			const supported = await until(
+				catalog.shared,
+				(now) => now !== null && now.method === "api_key" && !now.failed,
+				within("the supported shared login", context),
+			);
+			assert.ok(supported !== null);
+			await until(ref.source, (now) => now.kind === "shared", within("the supported shared source", context));
+			await until(
+				ref.info,
+				(now) => now.status === "signedIn" && now.method === "api_key",
+				within("the supported shared status", context),
+			);
+			await save({ [id]: login });
+			const blocked = await until(
+				catalog.shared,
+				(now) => now === null || now.digest !== supported.digest,
+				within("the unsupported shared login", context),
+			);
+			assert.ok(blocked !== null, "the unsupported login replaced the supported one");
+			assert.equal(blocked.method, "oauth");
+			assert.equal(blocked.failed, true);
+			assert.equal(blocked.models, undefined, "the unsupported login did not filter models");
+			await until(
+				ref.info,
+				(now) => now.status !== "signedIn" || ref.source.value.kind !== "shared",
+				within("the unsupported login's Settings state", context),
+			);
+			assert.deepEqual(ref.source.value, { kind: "shared" });
+			assert.equal(ref.info.value.status, "signInAgain");
+			assert.equal(ref.info.value.method, "oauth");
+			const { rows } = await until(
+				ref.models,
+				(now) => now.rows.length > 0,
+				within("the provider's models", context),
+			);
+			const model = rows[0]!.model;
+			const account = await t.host.get(
+				ModelProviderAccount,
+				{ provider, providerType: id as ProviderTypeId },
+				context,
+			);
+			const bound = await account.bound({ model }, context);
+			assert.ok(bound !== null);
+			await assert.rejects(keyOf(provider, model, bound), { code: "pi.providers.sign-in-again" });
+			// Without the saved login, the same file key signs in and signs the request.
+			await rm(path());
+			const fileSource = await until(
+				ref.source,
+				(now) => now.kind === "config-value",
+				within("the file key's source", context),
+			);
+			assert.deepEqual(fileSource, { kind: "config-value", where: "file", variables: [], command: false });
+			const after = await until(ref.info, (now) => now.status === "signedIn", within("the file key", context));
+			assert.equal(after.method, "api_key");
+			const boundAfter = await account.bound({ model }, context);
+			assert.ok(boundAfter !== null);
+			assert.equal(await keyOf(provider, model, boundAfter), "bedrock-file-key");
+		} finally {
+			await rm(path(), { force: true });
+			await writeModels(undefined);
 		}
 	});
 

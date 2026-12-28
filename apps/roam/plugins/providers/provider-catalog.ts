@@ -110,8 +110,13 @@ export function serveProviderCatalog(host: FacetHost<PiRoamPrincipal>): void {
 				if (selected === null || listed.kind !== "listed" || now.kind !== "shipped") return null;
 				const pi = now.shipped.provider;
 				const credential = sharedCredential(authPath(runtime.value.home), pi.id);
-				if (!credential || !(credential.type === "oauth" ? pi.auth.oauth : pi.auth.apiKey)) return null;
+				if (!credential) return null;
 				const digest = sharedDigest(credential);
+				// A stored credential owns the provider even when this provider has no auth of its type: the coding agent's
+				// resolution fails instead of falling back to a file key, so report the blocked login, not the file key.
+				if (!(credential.type === "oauth" ? pi.auth.oauth : pi.auth.apiKey)) {
+					return { method: credential.type, digest, failed: true };
+				}
 				const login = { method: credential.type, digest, failed: selected.digest === digest && selected.failed };
 				if (!pi.filterModels && !pi.filterAllModels) return login;
 				// pi-ai may change a model as well as omit it (a ChatGPT subscription removes video input).
