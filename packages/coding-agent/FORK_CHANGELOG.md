@@ -147,6 +147,9 @@
 
 ### Fixed
 
+- Foreground `bash` and `powershell` commands now contain their owned process groups on exit, timeout, cancellation, or Pi owner loss, so surviving shell descendants and nested fork storms stop with the command.
+- Roam browser tests now stop an auto-detected disposable Chromium and its helper processes when the test process dies, including on `SIGKILL`.
+- The test wrapper (`test.sh`) now contains test command process groups and removes its verified temporary home and tmux directories when the run ends, is interrupted, or a guarded non-interactive POSIX owner is killed.
 - Compaction declines an indivisible signed tail that exceeds the replay ceiling instead of retaining the oversized group.
 
 - Preserved `durationSec` on validated video attachments and `pageCount` and `resolution` on validated document attachments.
