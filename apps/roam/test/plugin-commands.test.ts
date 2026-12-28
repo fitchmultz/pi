@@ -193,9 +193,13 @@ describe("pi-roam plugin new", () => {
 	it("--release resolves a local release's relative tarball specs from its install folder, in this process", async (t) => {
 		const dir = await scratch(t);
 		const release = join(dir, "release");
+		const root = JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8")) as {
+			readonly overrides: Readonly<Record<string, string>>;
+		};
+		const protobufjs = root.overrides.protobufjs;
 		const overrides = {
 			"@earendil-works/chord": "file:../tarballs/earendil-works-chord-1.12.0.tgz",
-			protobufjs: "8.8.1",
+			protobufjs,
 		};
 		const roamSpec = "file:../tarballs/earendil-works-pi-roam-1.12.0.tgz";
 		await mkdir(join(release, "install"), { recursive: true });
@@ -218,7 +222,7 @@ describe("pi-roam plugin new", () => {
 		);
 		assert.deepEqual(pkg.overrides, {
 			"@earendil-works/chord": `file:${release}/tarballs/earendil-works-chord-1.12.0.tgz`,
-			protobufjs: "8.8.1",
+			protobufjs,
 		});
 		await writeFile(join(release, "install", "package.json"), "{}");
 		assert.match(
