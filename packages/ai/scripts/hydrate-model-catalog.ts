@@ -7,7 +7,7 @@ import { applyImageResizeDefaults } from "../catalog/build.ts";
 import { workersAiFlash1214 } from "../catalog/providers/cloudflare-workers-ai.ts";
 import { normalizeCloudflareModel, withCloudflareGatewayDecisionsModels } from "../src/api/cloudflare.ts";
 import { withGoogleDecisionsModels } from "../src/api/google-decisions-catalog.ts";
-import { normalizeCatalogModel } from "../src/remote-catalog.ts";
+import { isUsableCatalogModel, normalizeCatalogModel } from "../src/remote-catalog.ts";
 import type { AnyModel } from "../src/types.ts";
 import {
 	createModelDataManifest,
@@ -25,14 +25,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isCatalogEntry(value: unknown): value is CatalogEntry {
-	return (
-		isRecord(value) &&
-		typeof value.type === "string" &&
-		typeof value.id === "string" &&
-		typeof value.api === "string" &&
-		value.api.length > 0
-	);
+function asCatalogEntry(model: AnyModel): CatalogEntry {
+	return { ...model, type: model.type ?? "chat" };
 }
 
 /**
@@ -50,7 +44,7 @@ const GOOGLE_IMAGE_FALLBACKS_PATH = join(
 function loadGeneratedGoogleImageFallbacks(): CatalogEntry[] {
 	if (!existsSync(GOOGLE_IMAGE_FALLBACKS_PATH)) return [];
 	const parsed: unknown = JSON.parse(readFileSync(GOOGLE_IMAGE_FALLBACKS_PATH, "utf8"));
-	return Array.isArray(parsed) ? parsed.filter(isCatalogEntry) : [];
+	return Array.isArray(parsed) ? parsed.filter(isUsableCatalogModel).map(asCatalogEntry) : [];
 }
 
 function withFallbackGoogleImageModels<T extends { api?: unknown }>(
@@ -76,7 +70,9 @@ export function hydrateModelCatalog(
 
 	const files: Record<string, string> = {};
 	const structure: ModelDataStructure = {};
-	const openaiEntries = Array.isArray(catalog.openai) ? catalog.openai.filter(isCatalogEntry) : [];
+	const openaiEntries = Array.isArray(catalog.openai)
+		? catalog.openai.filter(isUsableCatalogModel).map(asCatalogEntry)
+		: [];
 	for (const provider of readModelDataProviderIds(packageRoot)) {
 		const models = catalog[provider];
 		if (models === undefined) throw new Error(`Model catalog is missing provider: ${provider}`);
@@ -85,12 +81,12 @@ export function hydrateModelCatalog(
 		}
 		const entries: CatalogEntry[] = [];
 		for (const model of models) {
-			if (!isCatalogEntry(model)) throw new Error(`Model catalog has an invalid entry for provider ${provider}`);
-			const normalized = normalizeCatalogModel(model as CatalogEntry & AnyModel, {
+			if (!isUsableCatalogModel(model)) throw new Error(`Model catalog has an invalid entry for provider ${provider}`);
+			const normalized = normalizeCatalogModel(model, {
 				preserveApi: true,
 				tagInheritedOpenAILongContextTiers: false,
 			});
-			entries.push({ ...normalized, type: model.type });
+			entries.push(asCatalogEntry(normalized));
 		}
 		if (provider === "cloudflare-workers-ai" || provider === "cloudflare-ai-gateway") {
 			const flash = workersAiFlash1214(provider);

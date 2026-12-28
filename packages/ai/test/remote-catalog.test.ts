@@ -58,7 +58,9 @@ describe("isUsableCatalogModel", () => {
 
 	it("accepts chat, image and classifier rows", () => {
 		expect(isUsableCatalogModel(chat)).toBe(true);
+		expect(isUsableCatalogModel({ ...chat, type: "chat" })).toBe(true);
 		expect(isUsableCatalogModel(image)).toBe(true);
+		expect(isUsableCatalogModel({ ...image, output: ["text", "image"] })).toBe(true);
 		expect(isUsableCatalogModel(classifier)).toBe(true);
 	});
 
@@ -74,6 +76,7 @@ describe("isUsableCatalogModel", () => {
 		expect(isUsableCatalogModel(missingContext)).toBe(false);
 		expect(isUsableCatalogModel({ ...chat, thinkingLevelMap: { high: 3 } })).toBe(false);
 		expect(isUsableCatalogModel({ ...chat, type: "video" })).toBe(false);
+		expect(isUsableCatalogModel({ ...chat, type: "image", output: ["text"] })).toBe(false);
 	});
 });
 

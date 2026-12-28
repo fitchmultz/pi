@@ -60,7 +60,7 @@ const BUDGETS = {
 		// pure zero-SDK catalog normalizers shared by coding-agent and Roam remote catalog overlays.
 		// Model operations share the dependency-free Gemini family parser with replay and video.
 		".": {
-			maxFiles: 90,
+			maxFiles: 91,
 			forbid: ["packages/ai/src/api/"],
 			allow: [
 				"packages/ai/src/api/lazy.ts",

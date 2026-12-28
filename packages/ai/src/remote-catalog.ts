@@ -1,3 +1,4 @@
+import { arr, bool, compile, lit, nul, num, opt, str, union, unsafe } from "@earendil-works/pi-schema";
 import { normalizeCloudflareModel } from "./api/cloudflare.ts";
 import { normalizeGoogleModel } from "./api/google-catalog.ts";
 import { restoreKimiK3CacheWriteCost } from "./api/kimi.ts";
@@ -8,6 +9,7 @@ import {
 	tagInheritedOpenAILongContextTiers,
 } from "./api/openai-catalog.ts";
 import { normalizeZaiModel } from "./api/zai-catalog.ts";
+import { openObject } from "./providers/schema-builders.ts";
 import type { AnyModel, Api, ClassifierApi, ClassifierModel, ImageApi, ImageModel, Model } from "./types.ts";
 import { getModelType, hasApi, isModelType } from "./utils/model-operations.ts";
 
@@ -80,106 +82,92 @@ function readExplicitMetadataFlags(model: AnyModel): ExplicitMetadataFlags {
 	return { hasPersistent, hasTemperature, hasMaxRequestBytes };
 }
 
-type JsonRecord = Readonly<Record<string, unknown>>;
+const CatalogCostTier = openObject({
+	inputTokensAbove: num(),
+	input: num(),
+	output: num(),
+	cacheRead: num(),
+	cacheWrite: num(),
+	inheritedOpenAILongContext: opt(bool()),
+});
 
-const THINKING_LEVEL_KEYS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const CatalogInputLimits = openObject({
+	maxRequestBytes: opt(num()),
+	images: opt(openObject({})),
+});
 
-function isJsonRecord(value: unknown): value is JsonRecord {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const CatalogCost = openObject({
+	input: num(),
+	output: num(),
+	cacheRead: num(),
+	cacheWrite: num(),
+	imageOutput: opt(num()),
+	tiers: opt(arr(CatalogCostTier)),
+});
 
-function isFiniteNumber(value: unknown): value is number {
-	return typeof value === "number" && Number.isFinite(value);
-}
+const CatalogIdentity = {
+	id: str(),
+	name: str(),
+	api: str(),
+	provider: str(),
+	baseUrl: str(),
+	input: arr(str()),
+	cost: CatalogCost,
+	inputLimits: opt(CatalogInputLimits),
+};
 
-function isStringArray(value: unknown): value is string[] {
-	return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
+const CatalogThinkingLevelValue = union([str(), nul()]);
+const CatalogThinkingLevelMap = openObject({
+	off: opt(CatalogThinkingLevelValue),
+	minimal: opt(CatalogThinkingLevelValue),
+	low: opt(CatalogThinkingLevelValue),
+	medium: opt(CatalogThinkingLevelValue),
+	high: opt(CatalogThinkingLevelValue),
+	xhigh: opt(CatalogThinkingLevelValue),
+	max: opt(CatalogThinkingLevelValue),
+});
 
-function hasCostRates(value: JsonRecord): boolean {
-	return (
-		isFiniteNumber(value.input) &&
-		isFiniteNumber(value.output) &&
-		isFiniteNumber(value.cacheRead) &&
-		isFiniteNumber(value.cacheWrite)
-	);
-}
+const CatalogPromptCache = openObject({
+	short: opt(num()),
+	long: opt(num()),
+});
 
-function isUsableModelCost(value: unknown): boolean {
-	if (!isJsonRecord(value) || !hasCostRates(value)) {
-		return false;
-	}
-	if (value.imageOutput !== undefined && !isFiniteNumber(value.imageOutput)) {
-		return false;
-	}
-	if (value.tiers === undefined) {
-		return true;
-	}
-	return (
-		Array.isArray(value.tiers) &&
-		value.tiers.every(
-			(tier) =>
-				isJsonRecord(tier) &&
-				hasCostRates(tier) &&
-				isFiniteNumber(tier.inputTokensAbove) &&
-				(tier.inheritedOpenAILongContext === undefined || typeof tier.inheritedOpenAILongContext === "boolean"),
-		)
-	);
-}
+const CatalogChatProperties = {
+	...CatalogIdentity,
+	reasoning: bool(),
+	contextWindow: num(),
+	maxTokens: num(),
+	thinkingLevelMap: opt(CatalogThinkingLevelMap),
+	promptCache: opt(CatalogPromptCache),
+	compat: opt(openObject({})),
+};
 
-function isUsableThinkingLevelMap(value: unknown): boolean {
-	return (
-		isJsonRecord(value) &&
-		THINKING_LEVEL_KEYS.every((level) => {
-			const mapped = value[level];
-			return mapped === undefined || mapped === null || typeof mapped === "string";
-		})
-	);
-}
+const CatalogChatModel = openObject({
+	type: lit("chat"),
+	...CatalogChatProperties,
+});
 
-function isUsableInputLimits(value: unknown): boolean {
-	if (!isJsonRecord(value)) {
-		return false;
-	}
-	if (value.maxRequestBytes !== undefined && !isFiniteNumber(value.maxRequestBytes)) {
-		return false;
-	}
-	return value.images === undefined || isJsonRecord(value.images);
-}
+// Untyped legacy chat rows: `type: undefined` counts as absent; any present value is rejected.
+const CatalogUntypedChatModel = openObject({
+	...CatalogChatProperties,
+	type: opt(unsafe<never>({ not: {} })),
+});
 
-function isUsablePromptCache(value: unknown): boolean {
-	if (!isJsonRecord(value)) {
-		return false;
-	}
-	return (
-		(value.short === undefined || isFiniteNumber(value.short)) &&
-		(value.long === undefined || isFiniteNumber(value.long))
-	);
-}
+const CatalogImageModel = openObject({
+	type: lit("image"),
+	...CatalogIdentity,
+	output: { ...arr(str()), contains: lit("image") },
+});
 
-function hasCatalogIdentity(value: JsonRecord): boolean {
-	return (
-		typeof value.id === "string" &&
-		typeof value.name === "string" &&
-		typeof value.api === "string" &&
-		typeof value.provider === "string" &&
-		typeof value.baseUrl === "string" &&
-		isStringArray(value.input) &&
-		isUsableModelCost(value.cost) &&
-		(value.inputLimits === undefined || isUsableInputLimits(value.inputLimits))
-	);
-}
+const CatalogClassifierModel = openObject({
+	type: lit("classifier"),
+	...CatalogIdentity,
+	contextWindow: num(),
+});
 
-function isUsableChatModel(value: JsonRecord): boolean {
-	return (
-		typeof value.reasoning === "boolean" &&
-		isFiniteNumber(value.contextWindow) &&
-		isFiniteNumber(value.maxTokens) &&
-		(value.thinkingLevelMap === undefined || isUsableThinkingLevelMap(value.thinkingLevelMap)) &&
-		(value.promptCache === undefined || isUsablePromptCache(value.promptCache)) &&
-		(value.compat === undefined || isJsonRecord(value.compat))
-	);
-}
+const usableCatalogModel = compile(
+	union([CatalogChatModel, CatalogUntypedChatModel, CatalogImageModel, CatalogClassifierModel]),
+);
 
 /**
  * Whether `value` is a complete catalog row Pi can normalize and use without crashing: a chat model (or a
@@ -187,20 +175,7 @@ function isUsableChatModel(value: JsonRecord): boolean {
  * with a `contextWindow`. `provider` is required because callers assign a row's provider before storing it.
  */
 export function isUsableCatalogModel(value: unknown): value is AnyModel {
-	if (!isJsonRecord(value) || !hasCatalogIdentity(value)) {
-		return false;
-	}
-	const { type } = value;
-	if (type === undefined || type === "chat") {
-		return isUsableChatModel(value);
-	}
-	if (type === "image") {
-		return isStringArray(value.output) && value.output.includes("image");
-	}
-	if (type === "classifier") {
-		return isFiniteNumber(value.contextWindow);
-	}
-	return false;
+	return usableCatalogModel.check(value);
 }
 
 function normalizeProviderCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel {

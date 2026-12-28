@@ -129,7 +129,7 @@ export async function updateModelCatalogPin(root, { ifStale = false } = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
 	const args = process.argv.slice(2);
 	if (args.length > 1 || (args.length === 1 && args[0] !== "--if-stale")) {
-		throw new Error("Usage: node scripts/update-model-catalog-pin.mjs [--if-stale]");
+		throw new Error("Usage: node --conditions=source scripts/update-model-catalog-pin.mjs [--if-stale]");
 	}
 	const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 	const { revision, updated } = await updateModelCatalogPin(root, { ifStale: args[0] === "--if-stale" });
