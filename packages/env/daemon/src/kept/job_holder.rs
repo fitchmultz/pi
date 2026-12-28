@@ -504,13 +504,22 @@ fn collect(holder: &Holder, mut running: Running, messages: Receiver<Message>) {
 impl Holder {
     fn remove(&self, mut state: MutexGuard<'_, State>) {
         state.closing = true;
-        let _drained = self
+        let state = self
             .changed
             .wait_timeout_while(state, Duration::from_secs(5), |s| s.sending != 0)
-            .unwrap();
-        // A cleaner can remove the claim after exit; reacquire it when unowned, never another holder's record.
-        if matches!(self.ensure_claim(), ClaimState::Owned) {
-            place::remove(&self.folder, &self.file);
+            .unwrap()
+            .0;
+        drop(state);
+        // Retry a transiently contended claim before removing; another holder owns the record if it is foreign.
+        loop {
+            match self.ensure_claim() {
+                ClaimState::Owned => {
+                    place::remove(&self.folder, &self.file);
+                    return;
+                }
+                ClaimState::Lost => return,
+                ClaimState::Retry => thread::sleep(CLAIM_RETRY),
+            }
         }
     }
 
@@ -633,15 +642,17 @@ impl Holder {
             state.job.clone()
         };
         // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
-        // Each attempt is single-shot under the state lock; release it while backing off so readers are never starved.
-        let ended_at = job["endedAt"].as_u64().unwrap();
+        // Retry without holding the state lock so readers stay unblocked until ownership resolves or removal begins.
         loop {
-            let mut state = self.state.lock().unwrap();
-            if state.closing || remaining(ended_at, now()).is_zero() {
+            if self.state.lock().unwrap().closing {
                 break;
             }
             match self.ensure_claim() {
                 ClaimState::Owned => {
+                    let mut state = self.state.lock().unwrap();
+                    if state.closing {
+                        break;
+                    }
                     if let Err(e) = self.write_metadata(job.clone()) {
                         state.job["state"] = json!("failed");
                         state.job["error"] = json!(e.to_string());
@@ -650,10 +661,7 @@ impl Holder {
                     break;
                 }
                 ClaimState::Lost => break,
-                ClaimState::Retry => {
-                    drop(state);
-                    thread::sleep(CLAIM_RETRY);
-                }
+                ClaimState::Retry => thread::sleep(CLAIM_RETRY),
             }
         }
     }
@@ -908,6 +916,51 @@ mod tests {
         assert!(!folder.exists());
         assert!(!claim.exists());
         assert!(!metadata.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_retries_a_temporary_claim_lock_without_holding_state() {
+        let scope = place::new_id();
+        let id = "removal-contended";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+        let observer = {
+            let holder = holder.clone();
+            let folder = folder.clone();
+            let claim_path = claim_path.clone();
+            thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let state = holder.state.try_lock();
+                    if state.as_ref().is_ok_and(|state| state.closing) {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "removal did not close the holder"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+                assert!(folder.exists());
+                assert!(claim_path.exists());
+                drop(temporary);
+            })
+        };
+        holder.remove(holder.state.lock().unwrap());
+        observer.join().unwrap();
+        assert!(!folder.exists());
+        assert!(!claim_path.exists());
+        assert!(!metadata_path.exists());
     }
 
     #[cfg(unix)]
