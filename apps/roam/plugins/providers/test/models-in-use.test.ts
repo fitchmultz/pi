@@ -633,6 +633,46 @@ describe("the chat models fetched for calls (ChatModels)", () => {
 			t.effect.cancel();
 		}
 	});
+
+	it("drops a model fetched via ChatModels when the catalog reconciliation no longer offers it", async () => {
+		await withSession(async ({ session, held, models }) => {
+			const store = await s.host.get(ModelProviderStore, {}, context);
+			const [selected, target] = [models[0]!, models[1]!];
+			const code = recordingCode();
+			const inUse = new ModelsInUse(
+				() => choosing(held.thing, selected),
+				() => code.entry,
+				UNWARMED,
+			);
+			const { context: give, cancel } = withCancel(context);
+			try {
+				inUse.attach(objectsOf(session), onTestHost(give));
+				await inUse.ready([held], within("the models", context));
+				const registry = createModels();
+				registry.setProvider(inUse.provider(held));
+				const chat = chatModelAccess(inUse);
+				await chat.model(held.thing, target, context);
+				assert.notEqual(registry.getModel(held.thing, target), undefined);
+				assert.ok(registry.getAllModels(held.thing).some(({ id }) => id === target));
+				await store.setOverride(
+					{ provider: held.thing, owner: true, model: target, patch: { hidden: true } },
+					context,
+				);
+				await eventually(
+					() =>
+						registry.getModel(held.thing, target) === undefined &&
+						!registry.getAllModels(held.thing).some(({ id }) => id === target),
+					(gone) => gone,
+				);
+				assert.deepEqual(
+					inUse.models(held.thing).map(({ id }) => id),
+					[selected],
+				);
+			} finally {
+				cancel();
+			}
+		});
+	});
 });
 
 describe("the chat definitions shared by concurrent calls", () => {

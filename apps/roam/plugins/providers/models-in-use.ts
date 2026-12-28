@@ -344,6 +344,11 @@ export class ModelsInUse {
 				`providers: ${model} of ${provider} is ${defined.model.type ?? "chat"}, not a chat model`,
 			);
 		}
+		const offered = this.#states.get(provider)?.offered;
+		if (offered !== undefined && !offered.has(model)) {
+			this.#refuseChat(provider, model, generation, epoch);
+			throw new PluginError(NOT_OFFERED, `providers: ${model} of ${provider} is no longer offered`);
+		}
 		const chat = defined.model;
 		let entries = this.#chat.get(provider);
 		if (entries === undefined) {
@@ -456,6 +461,11 @@ export class ModelsInUse {
 		const offered = state.offered;
 		if (offered === undefined) return false;
 		let changed = false;
+		for (const model of [...(this.#chat.get(provider)?.keys() ?? [])]) {
+			if (offered.has(model)) continue;
+			this.#refuseChat(provider, model, ++this.#chatGeneration, this.#chatEpoch(provider));
+			changed = true;
+		}
 		for (const model of models) {
 			const pinned =
 				!offered.has(model) &&
