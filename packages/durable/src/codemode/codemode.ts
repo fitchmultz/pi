@@ -56,7 +56,6 @@ import type {
 	CodemodeHostCall,
 	CodemodeNonCallableTool,
 	CodemodeOutcome,
-	CodemodeOutputItem,
 	CodemodeResult,
 	CodemodeRun,
 	CodemodeSandboxBase,
@@ -96,7 +95,7 @@ import { assertSupportedMedia, detectMediaMime, documentFilename } from "../medi
 import { sha256Hex } from "../media/sha256.ts";
 import { defineTask } from "../tasks.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool-search.ts";
-import { fromBase64, type ImageProcessor, toBase64 } from "../tools/image-processor.ts";
+import { fromBase64, type ImageProcessor } from "../tools/image-processor.ts";
 import { readStructuredOutputSchema } from "../tools/read-output.ts";
 import type { JsonObject, NextTaskState, Task, TaskId, TaskOptions, TaskRuntime } from "../types.ts";
 import { CodemodeDeadlineTask, DEADLINE_KEY, disarmDeadline } from "./deadline.ts";
@@ -126,6 +125,7 @@ import {
 	DEFAULT_MAX_OUTPUT_TOKENS,
 	formatResult,
 	type OutputFile,
+	prepareCodemodeImageField,
 } from "./output.ts";
 
 export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRecord, CodemodeAttachmentSummary };
@@ -515,41 +515,6 @@ function outcomeOf(name: string, structured: boolean, result: NestedToolExecutio
 		ok: false,
 		message: message || diagnostics || `Tool ${name} failed`,
 		...(value === undefined ? {} : { properties: { structuredOutput: value } }),
-	};
-}
-
-/** Decode a structured result's `image` field for `show()` using the configured `ImageProcessor`. */
-async function prepareCodemodeImageField(
-	{ data, mimeType }: { data: string; mimeType: string },
-	processor: ImageProcessor,
-): Promise<CodemodeOutputItem> {
-	const stripped = data.replace(/\s+/g, "");
-	let bytes: Uint8Array;
-	try {
-		bytes = fromBase64(stripped);
-	} catch {
-		return {
-			type: "text",
-			text: "[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]",
-		};
-	}
-	if (bytes.length === 0) {
-		return {
-			type: "text",
-			text: "[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]",
-		};
-	}
-	const decoded = await processor.prepare(bytes, mimeType, {
-		maxWidth: 0xffffffff,
-		maxHeight: 0xffffffff,
-		maxBytes: Number.POSITIVE_INFINITY,
-	});
-	if (decoded !== undefined && (decoded.data === data || toBase64(bytes) === stripped)) {
-		return { type: "image", data: decoded.data, mimeType: decoded.mimeType };
-	}
-	return {
-		type: "text",
-		text: `[Image omitted: could not decode image.data (${bytes.length} bytes); the settled value retains it.]`,
 	};
 }
 
@@ -1526,6 +1491,7 @@ class CodemodeCall {
 			write: this.outputFiles(),
 			attachments: Object.fromEntries(this.attachments),
 			blobs: this.api.media,
+			...(this.options.images === undefined ? {} : { images: this.options.images }),
 		});
 		const parseRepairId = !result.ok && result.error.phase === "parse" ? crypto.randomUUID().slice(0, 8) : undefined;
 		const finalContent =

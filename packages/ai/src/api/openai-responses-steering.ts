@@ -18,14 +18,13 @@ type Submission = {
 	messages: UserMessage[];
 	input: ResponseInput;
 	restore: () => void;
-	signal: AbortSignal;
 	revision: number | undefined;
 };
 type Phase =
 	| { kind: "listening"; signal: AbortSignal; offer: () => void }
 	| { kind: "sent"; submission: Submission }
 	| { kind: "accepted"; submission: Submission; id: string };
-type Listening = { readonly signal: AbortSignal; readonly revision: number | undefined };
+type Listening = { readonly revision: number | undefined };
 
 export interface PendingSteering {
 	id: string;
@@ -86,12 +85,7 @@ export class ResponsesSteering {
 	private listen(parentId: string, previous?: Listening): void {
 		const signal = this.queue.signal;
 		const revision = this.queue.revision;
-		const changed =
-			previous !== undefined &&
-			revision !== undefined &&
-			previous.revision !== undefined &&
-			revision !== previous.revision;
-		if (previous !== undefined && !changed && (signal === previous.signal || signal.aborted)) {
+		if (previous !== undefined && revision === previous.revision && signal.aborted) {
 			// Wait for a genuine change: an unchanged aborted signal is the declined batch, not a new offer.
 			this.phase = undefined;
 			return;
@@ -126,7 +120,7 @@ export class ResponsesSteering {
 					});
 					this.phase = {
 						kind: "sent",
-						submission: { parentId, messages, input, restore, signal, revision: offerRevision },
+						submission: { parentId, messages, input, restore, revision: offerRevision },
 					};
 					return true;
 				})
@@ -135,7 +129,7 @@ export class ResponsesSteering {
 				})
 				.finally(() => {
 					if (this.isListening(offer)) {
-						this.listen(parentId, { signal, revision: offerRevision });
+						this.listen(parentId, { revision: offerRevision });
 					}
 				});
 		};
@@ -177,7 +171,6 @@ export class ResponsesSteering {
 				phase.submission.restore();
 				if (this.live && this.signal?.aborted !== true) {
 					this.listen(phase.submission.parentId, {
-						signal: phase.submission.signal,
 						revision: phase.submission.revision,
 					});
 				}

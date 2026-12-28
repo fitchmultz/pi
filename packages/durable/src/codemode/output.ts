@@ -18,7 +18,8 @@ import {
 	mediaReader,
 } from "../media/contract.ts";
 import { assertSupportedMedia, detectMediaMime } from "../media/mime.ts";
-import { fromBase64 } from "../tools/image-processor.ts";
+import { detectSupportedImageMimeType } from "../tools/image.ts";
+import { fromBase64, type ImageProcessor, toBase64 } from "../tools/image-processor.ts";
 import type { JsonObject } from "../types.ts";
 
 /** Writes a file of the result under a fixed name; its path, or why it could not be written. */
@@ -117,7 +118,11 @@ function valueText(value: unknown): string {
  * Append the script's return value as output items without `JSON.stringify`-ing large media payloads. Host-issued
  * handles project to deferred attachments, and inline images and audio follow the regular media path.
  */
-async function appendReturnValue(output: OutputItem[], value: unknown): Promise<void> {
+async function appendReturnValue(
+	output: OutputItem[],
+	value: unknown,
+	images: ImageProcessor | undefined,
+): Promise<void> {
 	if (typeof value === "object" && value !== null && !Array.isArray(value)) {
 		const block = value as Record<string, unknown>;
 		const type = block.type;
@@ -156,7 +161,12 @@ async function appendReturnValue(output: OutputItem[], value: unknown): Promise<
 		if ((type === "audio" || type === "image") && typeof block.data === "string") {
 			if (note !== undefined) output.push({ type: "text", text: note });
 			if (type === "image") {
-				output.push(await formatInlineImage(block.data));
+				output.push(
+					await prepareCodemodeImageField(
+						{ data: block.data, mimeType: typeof block.mimeType === "string" ? block.mimeType : "" },
+						images,
+					),
+				);
 			} else {
 				output.push({
 					type: "audio",
@@ -170,38 +180,49 @@ async function appendReturnValue(output: OutputItem[], value: unknown): Promise<
 	output.push({ type: "text", text: valueText(value) });
 }
 
-/** Validate returned image data like `image()`: base64, then sniff a supported image signature. */
-async function formatInlineImage(data: string): Promise<OutputItem> {
-	const base64 = data.replace(/\s+/g, "");
-	if (base64.length === 0 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
-		return {
-			type: "text",
-			text: "[Image omitted: invalid image output. The image data is not valid base64 (truncated or corrupted?)]",
-		};
-	}
+/** Decode an image field with the configured processor, or validate its portable header without one. */
+export async function prepareCodemodeImageField(
+	{ data, mimeType }: { data: string; mimeType: string },
+	processor?: ImageProcessor,
+): Promise<CodemodeOutputItem> {
+	const stripped = data.replace(/\s+/g, "");
 	let bytes: Uint8Array;
 	try {
-		bytes = fromBase64(base64);
-	} catch (error) {
-		return { type: "text", text: `[Image omitted: invalid base64 (${errorMessage(error)})]` };
-	}
-	let detected: string | undefined;
-	try {
-		detected = await detectMediaMime(mediaReader(bytes));
-	} catch (error) {
-		return { type: "text", text: `[Image omitted: ${errorMessage(error)}]` };
-	}
-	if (
-		detected === undefined ||
-		assertSupportedMedia(detected) !== "image" ||
-		IMAGE_EXTENSIONS[detected] === undefined
-	) {
+		bytes = fromBase64(stripped);
+	} catch {
 		return {
 			type: "text",
-			text: "[Image omitted: invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image]",
+			text: "[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]",
 		};
 	}
-	return { type: "image", data: base64, mimeType: detected };
+	if (bytes.length === 0) {
+		return {
+			type: "text",
+			text: "[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]",
+		};
+	}
+	if (processor !== undefined) {
+		const decoded = await processor.prepare(bytes, mimeType, {
+			maxWidth: 0xffffffff,
+			maxHeight: 0xffffffff,
+			maxBytes: Number.POSITIVE_INFINITY,
+		});
+		if (decoded !== undefined && (decoded.data === data || toBase64(bytes) === stripped)) {
+			return { type: "image", data: decoded.data, mimeType: decoded.mimeType };
+		}
+		return {
+			type: "text",
+			text: `[Image omitted: could not decode image.data (${bytes.length} bytes); the settled value retains it.]`,
+		};
+	}
+	const detected = detectSupportedImageMimeType(bytes);
+	if (detected !== undefined && IMAGE_EXTENSIONS[detected] !== undefined) {
+		return { type: "image", data: stripped, mimeType: detected };
+	}
+	return {
+		type: "text",
+		text: `[Image omitted: could not decode image.data (${bytes.length} bytes); the settled value retains it.]`,
+	};
 }
 
 function recordToStoredMedia(record: CodemodeAttachmentRecord): StoredMedia {
@@ -519,6 +540,7 @@ export async function formatResult(
 		readonly attachments?: Readonly<Record<CodemodeAttachmentHandle, CodemodeAttachmentRecord>>;
 		readonly blobs?: MediaBlobStore;
 		readonly resolveAttachment?: CodemodeAttachmentResolver;
+		readonly images?: ImageProcessor;
 	},
 ): Promise<{
 	content: PersistedContent[];
@@ -527,7 +549,7 @@ export async function formatResult(
 	attachments?: CodemodeAttachmentSummary[];
 }> {
 	const output: OutputItem[] = [...result.output];
-	if (result.ok && result.value !== undefined) await appendReturnValue(output, result.value);
+	if (result.ok && result.value !== undefined) await appendReturnValue(output, result.value, options.images);
 	const resolver = options.resolveAttachment ?? createAttachmentResolver(options.attachments, options.blobs);
 	const { items, attachments } = await formatItems(output, resolver, options.blobs);
 	if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, options.calls)}` });

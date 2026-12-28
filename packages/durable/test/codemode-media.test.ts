@@ -1032,7 +1032,36 @@ describe("codemode multimodal handles and media output", () => {
 				.filter((part) => part.type === "text")
 				.map((part) => part.text)
 				.join("\n"),
-		).toContain("[Image omitted: invalid image output. The image data is not valid base64");
+		).toContain("[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]");
+		const pngBytes = Buffer.from(pngB64, "base64");
+		const processor = {
+			prepare: async (bytes: Uint8Array, mimeType: string) =>
+				Buffer.compare(bytes, pngBytes) === 0
+					? { data: pngB64, mimeType, width: 1, height: 1, originalWidth: 1, originalHeight: 1 }
+					: undefined,
+		};
+		const prepared = await formatResult(
+			{ ok: true, value: image, output: [], calls: [], storeWrites: { set: {}, delete: [] } },
+			{ ...baseOptions, images: processor },
+		);
+		expect(prepared.content).toContainEqual(image);
+		const truncated = await formatResult(
+			{
+				ok: true,
+				value: { type: "image", data: pngBytes.subarray(0, 45).toString("base64"), mimeType: "image/png" },
+				output: [],
+				calls: [],
+				storeWrites: { set: {}, delete: [] },
+			},
+			{ ...baseOptions, images: processor },
+		);
+		expect(truncated.content.some((part) => part.type === "image")).toBe(false);
+		expect(
+			truncated.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join("\n"),
+		).toContain("[Image omitted: could not decode image.data (45 bytes); the settled value retains it.]");
 		const bigWav = buildWav(MEDIA_INLINE_MAX_BYTES + 4096);
 		const bigWavB64 = Buffer.from(bigWav).toString("base64");
 
