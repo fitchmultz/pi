@@ -1,8 +1,9 @@
 // The terminals store (`store.ts`) on SQLite alone. Pins: a new terminal takes the lowest number its session has free
 // and opens after its newest; an end is recorded once; the agents' read cursor never moves back; a keyed call is new,
 // then begun, then done with its result, and forgotten when dropped; clearing a session removes its terminals and
-// calls; a location is stored in either system's spelling. Plans (testing.md rule 6): each named query and each write's read searches its index or the
-// key, never sorts.
+// calls; a location is stored in either system's spelling; a tmux session stays on its terminal after it ends, and rows
+// written before the column read as plain terminals. Plans (testing.md rule 6): each named query and each write's read
+// searches its index or the key, never sorts.
 
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -16,6 +17,7 @@ import {
 	defineFacet,
 	type Facet,
 	type Host,
+	method,
 	openStore,
 	type PiRoamPrincipal,
 	type Reference,
@@ -27,7 +29,9 @@ import { callerKey, openNodeSqliteDatabase } from "@earendil-works/pi-roam/v1/se
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { assertPlans, pages, type Recorded, recorded } from "../../../test/things/plans.ts";
 import type { TerminalId } from "../contract.ts";
-import { serveStore, TerminalsStore } from "../store.ts";
+import type { TmuxSessionId, TmuxSessionName } from "../own.ts";
+import { terminalsPlugin } from "../plugin.ts";
+import { serveStore, Terminals, TerminalsStore, TerminalsV1 } from "../store.ts";
 
 const T = "pi.terminals.store:pi.terminals.terminals";
 
@@ -177,6 +181,82 @@ describe("a terminal's location", () => {
 					items.map(({ location }) => location),
 					[AT, windows],
 				);
+			},
+		);
+	});
+});
+
+const OldStore = terminalsPlugin.local("store", {
+	version: 1,
+	params: {},
+	members: { put: method() },
+});
+
+describe("a terminal's tmux session", () => {
+	it("stays after its terminal ends, and rows written before the column read as plain terminals", async (t) => {
+		assert.deepEqual(
+			[TerminalsV1, Terminals].map(({ version, fingerprint }) => [version, fingerprint]),
+			[
+				[1, "d108087eb395340f"],
+				[2, "ed65159041020c99"],
+			],
+		);
+		const dir = await mkdtemp(join(tmpdir(), "pi-roam-terminals-upgrade-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const path = join(dir, "store.sqlite");
+		const old = {
+			session: S1,
+			terminal: terminal("old"),
+			number: 1,
+			name: "",
+			location: AT,
+			opener: ANN,
+			openedAt: ids.epochMs(1),
+			run: { kind: "running" },
+			kept: "kept-old",
+			readAt: 0,
+		} as const;
+		await on(
+			path,
+			defineFacet((host) => {
+				host.serve(OldStore, (_, self) => {
+					const terminals = self.table(TerminalsV1);
+					return {
+						put: async (ctx) => {
+							await self.tx(async (tx) => {
+								tx.put(terminals, old);
+							}, ctx);
+							return null;
+						},
+					};
+				});
+			}),
+			async (at) => {
+				await (await at.get(OldStore, {}, context)).put(context);
+			},
+		);
+		await on(
+			path,
+			defineFacet((facet) => serveStore(facet)),
+			async (at) => {
+				const opened = await at.get(TerminalsStore, {}, context);
+				const before = (await opened.terminals.ofSession.page({ session: S1 }, 10, context)).items;
+				assert.equal(before.length, 1);
+				assert.equal(before[0]?.tmux, undefined);
+				const storedBefore = (await opened.stored.ofSession.page({ session: S1 }, 10, context)).items;
+				assert.equal(storedBefore[0]?.tmux, undefined);
+				const tmux = { id: "$7" as TmuxSessionId, name: "café" as TmuxSessionName };
+				const added = await opened.insert(
+					{ session: S1, terminal: terminal("tmux"), name: "café", location: AT, opener: ANN, tmux },
+					context,
+				);
+				assert.deepEqual(added.tmux, tmux);
+				await opened.setEnded({ session: S1, terminal: terminal("tmux"), exitCode: 0 }, context);
+				const rows = (await opened.terminals.ofSession.page({ session: S1 }, 10, context)).items;
+				const ended = rows.find((row) => row.terminal === terminal("tmux"));
+				assert.equal(ended?.run.kind, "ended");
+				assert.deepEqual(ended?.tmux, tmux);
+				assert.equal(rows.find((row) => row.terminal === terminal("old"))?.tmux, undefined);
 			},
 		);
 	});

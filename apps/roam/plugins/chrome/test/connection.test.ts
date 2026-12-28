@@ -48,4 +48,76 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 				{ viewport },
 			);
 		});
+
+	for (const viewport of [DESKTOP, PHONE])
+		it(`starts offline at home in the loading shell and draws the page once the network returns (${viewport.phone ? "phone" : "desktop"})`, async () => {
+			await chromePage(
+				"anna",
+				async (page) => {
+					const { browser } = page;
+					await page.open("/");
+					await browser.wait(`document.querySelector("[data-frame]")?.dataset.frame === "app"`);
+					await browser.wait("navigator.serviceWorker.controller !== null");
+					assert.deepEqual(page.browser.errors, [], "nothing logged before going offline");
+					await browser.call("Network.enable");
+					await browser.call("Network.emulateNetworkConditions", {
+						offline: true,
+						latency: 0,
+						downloadThroughput: -1,
+						uploadThroughput: -1,
+					});
+					await page.open("/");
+					await browser.wait(`document.querySelector("[data-connection]")?.dataset.connection === "waiting"`);
+					const shell = `document.querySelector("[data-shell-loading]")`;
+					assert.equal(await browser.evaluate(`${shell} !== null`), true, "the loading shell is drawn");
+					assert.equal(await browser.evaluate(`document.querySelector("[data-frame]")?.dataset.frame`), "loading");
+					assert.equal(
+						await browser.evaluate(
+							`document.querySelector("[data-top-bar], [data-title-bar], [data-corner-button]") === null`,
+						),
+						true,
+						"no chrome during the first load",
+					);
+					assert.equal(
+						await browser.evaluate(`${shell}.querySelector("[data-connection]")?.getAttribute("aria-label")`),
+						"Offline",
+						"the chrome's own connection status",
+					);
+					assert.equal(
+						await browser.evaluate(
+							`${shell}.querySelector("[data-connection] svg").checkVisibility({ visibilityProperty: true, opacityProperty: true })`,
+						),
+						true,
+						"the offline cloud shows",
+					);
+					assert.equal(
+						await browser.evaluate(`[...${shell}.querySelectorAll("p")].map((p) => p.textContent).join(" ")`),
+						"Check that Pi is running and reachable from this device. This page reconnects on its own.",
+					);
+					assert.equal(
+						await browser.evaluate(`document.body.innerText.trim().length > 0`),
+						true,
+						"the page is not blank",
+					);
+					await browser.evaluate("void (window.sameDocument = true)");
+					await browser.call("Network.emulateNetworkConditions", {
+						offline: false,
+						latency: 0,
+						downloadThroughput: -1,
+						uploadThroughput: -1,
+					});
+					await browser.wait(
+						`document.querySelector("[data-shell-loading]") === null && document.querySelector("[data-frame]")?.dataset.frame === "app"`,
+					);
+					assert.equal(
+						await browser.evaluate("window.sameDocument === true"),
+						true,
+						"the page recovers without a reload",
+					);
+					assert.equal(await browser.evaluate(`document.querySelector("[data-connection]") === null`), true);
+					assert.deepEqual(page.browser.errors, [], "nothing unexpected logged during offline recovery");
+				},
+				{ viewport },
+			);
+		});
 });

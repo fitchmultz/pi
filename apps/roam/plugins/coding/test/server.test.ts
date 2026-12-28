@@ -19,8 +19,10 @@ import { type SessionsServer, sessionsServer, withMachines, withModels } from ".
 import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { Project } from "../contract.ts";
+import { Parked, ParkedSessions } from "../parked.ts";
 import { Pinned, PinnedSessions } from "../pins.ts";
 import codingServer from "../server.ts";
+import { SessionListMove } from "../session-list-move.ts";
 
 /** The coding plugin's server facet beside the sessions plugin's. */
 const CODING = { name: "pi.coding", facet: codingServer };
@@ -124,5 +126,118 @@ describe("the coding app's pins", () => {
 			context,
 			{ principal: leo },
 		);
+	});
+});
+
+describe("the coding app's parked sessions", () => {
+	it("lists parked sessions by activity, drops an unparked one live, and keeps each person's marks their own", async () => {
+		const project = await s.n.things.makeWorkspace(
+			{ kind: Project.name, workspace: s.n.pi, name: "p3", input: { folder: await s.folder("/p3") }, by: BY },
+			context,
+		);
+		const fix = await s.session("Fix", {}, project);
+		const other = await s.session("Other", {}, project);
+		const things = await s.n.host.get(Things, {}, context);
+		const touch = (row: SessionId, time: number) =>
+			setRowFacts(things, SessionWorkspace, { row, touchedAt: ids.epochMs(time) }, context);
+		await touch(fix, 10);
+		await touch(other, 20);
+		const leo = await s.n.person("Leo");
+		const ada = await s.n.person("Ada");
+		await s.n.host.root(
+			async (ctx) => {
+				const parked = await ctx.get(SelectionList, {
+					screen: "screen",
+					selection: ParkedSessions.name,
+					workspace: s.n.pi,
+				});
+				(await parked.list.watch(ctx)).start(async () => {});
+				const rows = (count: number, what: string) =>
+					until(parked.list, (list) => list?.rows.length === count, within(what, ctx));
+				assert.deepEqual((await rows(0, "no parked sessions")).rows, []);
+				const marks = await ctx.get(MyMarks, {});
+				await marks.set({ workspace: fix, row: fix, mark: Parked.name, value: true }, ctx);
+				const [row] = (await rows(1, "Fix parked")).rows;
+				assert.deepEqual([row?.row, row?.marks], [fix, { [Parked.name]: true }]);
+				await marks.set({ workspace: other, row: other, mark: Parked.name, value: true }, ctx);
+				assert.deepEqual(
+					(await rows(2, "both parked")).rows.map((entry) => entry.row),
+					[other, fix],
+					"most recently active session first",
+				);
+				await touch(fix, 30);
+				const changed = await until(
+					parked.list,
+					(list) => list.rows.some((entry) => entry.row === fix && entry.touchedAt === 30),
+					within("Fix's new activity", ctx),
+				);
+				assert.deepEqual(
+					changed.rows.map((entry) => entry.row),
+					[fix, other],
+					"activity moves Fix to the top",
+				);
+				await marks.set({ workspace: fix, row: fix, mark: Parked.name, value: false }, ctx);
+				assert.equal((await rows(1, "Fix unparked")).rows[0]?.row, other);
+				await marks.set({ workspace: other, row: other, mark: Parked.name, value: false }, ctx);
+				await rows(0, "last parked session removed");
+			},
+			context,
+			{ principal: leo },
+		);
+		await s.n.host.root(
+			async (leoContext) => {
+				const marks = await leoContext.get(MyMarks, {});
+				await marks.set({ workspace: fix, row: fix, mark: Parked.name, value: true }, leoContext);
+			},
+			context,
+			{ principal: leo },
+		);
+		await s.n.host.root(
+			async (ctx) => {
+				const parked = await ctx.get(SelectionList, {
+					screen: "screen",
+					selection: ParkedSessions.name,
+					workspace: s.n.pi,
+				});
+				const watched = await parked.list.watch(ctx);
+				watched.start(async () => {});
+				const answer = await until(parked.list, (list) => list?.rows.length === 0, within("Ada's list", ctx));
+				assert.deepEqual(answer.rows, [], "another person's marks stay out of Ada's list");
+			},
+			context,
+			{ principal: ada },
+		);
+	});
+
+	it("moves a session between lists in one transaction, keeping concurrent transitions mutually exclusive", async () => {
+		const project = await s.n.things.makeWorkspace(
+			{ kind: Project.name, workspace: s.n.pi, name: "p3", input: { folder: await s.folder("/p3") }, by: BY },
+			context,
+		);
+		const session = await s.session("Fix", {}, project);
+		const leo = await s.n.person("Leo");
+		const move = (to: "pinned" | "parked" | "active") =>
+			s.n.host.root(
+				async (ctx) => {
+					const lists = await ctx.get(SessionListMove, {});
+					return lists.move({ session, to }, ctx);
+				},
+				context,
+				{ principal: leo },
+			);
+		const stored = () =>
+			s.n.world
+				.rows("marks")
+				.filter((row) => String(row.person) === leo.person && String(row.row) === session)
+				.map((row) => ({ mark: String(row.mark), value: JSON.parse(String(row.value)) as unknown }))
+				.sort((a, b) => (a.mark < b.mark ? -1 : 1));
+		await move("pinned");
+		assert.deepEqual(stored(), [{ mark: Pinned.name, value: true }]);
+		for (let round = 0; round < 5; round++) {
+			await Promise.all([move("parked"), move("pinned")]);
+			assert.equal(stored().length, 1, "exactly one list holds the session");
+		}
+		await move("active");
+		assert.deepEqual(stored(), []);
 	});
 });

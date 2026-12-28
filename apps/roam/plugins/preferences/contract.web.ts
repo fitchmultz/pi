@@ -135,6 +135,15 @@ export const PreferenceChoice = PreferenceChoiceToken as ComponentToken<Preferen
 export function usePreference<T extends JsonValue>(
 	preference: Preference<T>,
 ): readonly [T, (value: T, ctx: Context) => Promise<void>] {
+	const [value, set] = useLivePreference(preference);
+	const shown = value === undefined ? preference.default : value;
+	return useMemo(() => [shown, set] as const, [shown, set]);
+}
+
+/** Like usePreference, but undefined during the first read so a default need not flash before the saved value. */
+export function useLivePreference<T extends JsonValue>(
+	preference: Preference<T>,
+): readonly [T | undefined, (value: T, ctx: Context) => Promise<void>] {
 	const hold = useHeld(MyPreferences, { key: preference.name }, CURRENT);
 	const current = hold.kind === "ready" ? hold.held.data.current : undefined;
 	const setter = hold.kind === "ready" ? hold.held.plain.set : undefined;
@@ -148,7 +157,13 @@ export function usePreference<T extends JsonValue>(
 		if (value !== undefined) last.current = { name: preference.name, value };
 	}, [preference.name, value]);
 	const shown =
-		value !== undefined ? value : last.current?.name === preference.name ? last.current.value : preference.default;
+		value !== undefined
+			? value
+			: last.current?.name === preference.name
+				? last.current.value
+				: hold.kind === "loading"
+					? undefined
+					: preference.default;
 	const set = useCallback(
 		async (next: T, ctx: Context) => {
 			if (setter === undefined)

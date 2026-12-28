@@ -25,7 +25,7 @@ export {
 	uploadSession,
 } from "@earendil-works/chord/sync";
 // Both roots name a JSON object type: pi-ai's (the same shape as Durable's).
-export type { JsonObject, ProviderSummaryRequest } from "@earendil-works/pi-ai";
+export type { JsonObject } from "@earendil-works/pi-ai";
 // Durable's and pi-ai's roots whole, tied to the versions Pi Roam pins.
 export * from "@earendil-works/pi-ai";
 // pi-ai's request code of each API a compatible endpoint speaks (and a built-in model provider's custom model on
@@ -37,6 +37,7 @@ export { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 export { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 export { resolveSameHostLoopbackBaseUrl } from "@earendil-works/pi-ai/utils/local-loopback-url";
 export { CodemodeSandbox, type CodemodeSandboxBase, toCodemodeIdentifier } from "@earendil-works/pi-codemode";
+export type { ProviderSummaryRequest } from "@earendil-works/pi-durable";
 export * from "@earendil-works/pi-durable";
 // `namespacesOf`: the namespace of each tool an agent's extensions bring, what `api()` lists a tool under (the
 // harness's lookup says which kinds have tools in the calling conversation).
@@ -112,6 +113,7 @@ export { PI_ROAM_CODE, type PiRoamCode } from "../../pi-roam-code.ts";
 // whose input takes a placed folder (session defaults' location, through the agents' environment there).
 export { placedFolder } from "../../placed-folder.ts";
 export { AskElevation, ElevationWhy } from "../../things/request-builtins.ts";
+export type { SecretPromptId, SecretPromptOutcome } from "../../things/request-contract.ts";
 export { ThingRequest } from "../../things/request-thing-input.ts";
 export { loadProvider } from "./shared/providers.ts";
 export { admitBySessionAccess } from "./worker/admit-by-session-access.ts";
@@ -123,7 +125,7 @@ export {
 	raiseAsAgents,
 	withRequestInvocation,
 } from "./worker/request-raise.ts";
-export { promptSecretAsAgents, type SecretPromptOutcome } from "./worker/secret-prompt-raise.ts";
+export { promptSecretAsAgents } from "./worker/secret-prompt-raise.ts";
 
 /** A session worker's process values, for plugins: what only the base has. */
 export type WorkerRuntime = {

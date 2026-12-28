@@ -2,7 +2,37 @@
 
 import { isFullPath, lastName } from "@earendil-works/pi-roam/v1";
 import { formatCommandLine, parseCommandLine } from "./command-line.ts";
-import type { McpConfigValue, McpTransport, McpTransportInput } from "./contract.ts";
+import {
+	type McpConfigValue,
+	type McpTransport,
+	type McpTransportInput,
+	validateMcpEnv,
+	validateMcpHeaders,
+} from "./contract.ts";
+
+/** A name can be empty or repeated during editing. Keep both inputs when switching value sources. */
+export type ConfigRow = {
+	readonly id: number;
+	readonly name: string;
+	readonly useSecret: boolean;
+	readonly literal: string;
+	readonly secret: string;
+	readonly key: string;
+	/** Origin an inherited header row belongs to; fresh rows have none and follow the address across edits. */
+	readonly inheritedOrigin?: string;
+};
+
+function rowsOf(values: Readonly<Record<string, McpConfigValue>>, inheritedOrigin?: string): ConfigRow[] {
+	return Object.entries(values).map(([name, value], id) => ({
+		id,
+		name,
+		useSecret: typeof value !== "string",
+		literal: typeof value === "string" ? value : "",
+		secret: typeof value === "string" ? "" : value.secret,
+		key: typeof value === "string" ? "" : (value.key ?? ""),
+		...(inheritedOrigin === undefined ? {} : { inheritedOrigin }),
+	}));
+}
 
 /** How a server is reached, as the fields hold it. */
 export type TransportDraft = {
@@ -10,10 +40,8 @@ export type TransportDraft = {
 	readonly url: string;
 	readonly command: string;
 	readonly folder: string;
-	readonly headers?: Readonly<Record<string, McpConfigValue>>;
-	/** Origin the inherited `headers` belong to; changing to another origin drops them so secrets never leak. */
-	readonly headersOrigin?: string;
-	readonly env?: Readonly<Record<string, McpConfigValue>>;
+	readonly headers?: readonly ConfigRow[];
+	readonly env?: readonly ConfigRow[];
 };
 
 /** Nothing typed yet: a web address. */
@@ -27,9 +55,7 @@ export function draftOf(transport: McpTransportInput): TransportDraft {
 			return {
 				...NO_DRAFT,
 				url: transport.url,
-				...(transport.headers === undefined
-					? {}
-					: { headers: transport.headers, ...(origin === undefined ? {} : { headersOrigin: origin }) }),
+				...(transport.headers === undefined ? {} : { headers: rowsOf(transport.headers, origin) }),
 			};
 		}
 		case "stdio":
@@ -38,7 +64,7 @@ export function draftOf(transport: McpTransportInput): TransportDraft {
 				url: "",
 				command: formatCommandLine(transport),
 				folder: transport.folder ?? "",
-				...(transport.env === undefined ? {} : { env: transport.env }),
+				...(transport.env === undefined ? {} : { env: rowsOf(transport.env) }),
 			};
 	}
 }
@@ -46,22 +72,40 @@ export function draftOf(transport: McpTransportInput): TransportDraft {
 /** What the fields give: a transport, or the message key saying what is missing. */
 export type Checked =
 	| { readonly kind: "ready"; readonly transport: McpTransportInput }
-	| { readonly kind: "missing"; readonly key: "missingUrl" | "missingCommand" | "badFolder" };
+	| {
+			readonly kind: "missing";
+			readonly key: "missingUrl" | "missingCommand" | "badFolder" | "badHeaders" | "badEnv";
+	  };
+
+/** Show and submit the same rows. Inherited headers belong only to their original origin; fresh rows follow the address. */
+export function configRows(draft: TransportDraft): readonly ConfigRow[] {
+	if (draft.kind === "stdio") return draft.env ?? [];
+	const origin = originOf(draft.url);
+	return (draft.headers ?? []).filter((row) => row.inheritedOrigin === undefined || row.inheritedOrigin === origin);
+}
 
 /** The transport `draft` gives, or what is missing (see `Checked`). */
 export function checkedTransport(draft: TransportDraft): Checked {
+	const rows = configRows(draft);
+	const config = Object.fromEntries(
+		rows.map(
+			({ name, literal, secret, key, useSecret }) =>
+				[name, useSecret ? { secret, ...(key === "" ? {} : { key }) } : literal] as const,
+		),
+	);
 	switch (draft.kind) {
 		case "http": {
 			const url = draft.url.trim();
 			if (!(/^https?:\/\/\S+$/.test(url) && URL.canParse(url))) return { kind: "missing", key: "missingUrl" };
-			const keepHeaders =
-				draft.headers !== undefined && (draft.headersOrigin === undefined || originOf(url) === draft.headersOrigin);
+			if (new Set(rows.map(({ name }) => name.toLowerCase())).size !== rows.length || validateMcpHeaders(config)) {
+				return { kind: "missing", key: "badHeaders" };
+			}
 			return {
 				kind: "ready",
 				transport: {
 					kind: "http",
 					url,
-					...(keepHeaders ? { headers: { ...draft.headers } } : {}),
+					...(rows.length === 0 ? {} : { headers: config }),
 				},
 			};
 		}
@@ -71,6 +115,9 @@ export function checkedTransport(draft: TransportDraft): Checked {
 			// As typed, every character: a name may end in a space (`C:\会議　`); empty is none.
 			const { folder } = draft;
 			if (folder !== "" && !isFullPath(folder)) return { kind: "missing", key: "badFolder" };
+			if (Object.keys(config).length !== rows.length || validateMcpEnv(config)) {
+				return { kind: "missing", key: "badEnv" };
+			}
 			// A full path as typed: the server places it on This device.
 			const at = folder === "" ? {} : { folder };
 			return {
@@ -80,7 +127,7 @@ export function checkedTransport(draft: TransportDraft): Checked {
 					command: words.command,
 					args: [...words.args],
 					...at,
-					...(draft.env === undefined ? {} : { env: { ...draft.env } }),
+					...(rows.length === 0 ? {} : { env: config }),
 				},
 			};
 		}
@@ -113,6 +160,6 @@ export function nameOf(transport: McpTransportInput): string {
 const GENERIC = new Set(["mcp", "www", "api"]);
 
 /** Origin of a parseable URL, or `undefined`. */
-function originOf(url: string): string | undefined {
+export function originOf(url: string): string | undefined {
 	return URL.canParse(url) ? new URL(url).origin : undefined;
 }

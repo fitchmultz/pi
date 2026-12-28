@@ -1,6 +1,7 @@
-// The coding app in a browser on the real server: the session, the project and the start drawn on a phone (the
+// The coding app in a browser on the real server: the session, the project and the rail at the root on a phone (the
 // session's real composer and transcript, the project's start in its folder, the drawer); the start screen where the
-// reader's role makes no session (a guest at Pi: her session opened in its stead; a Viewer of a project there: why, no
+// reader's role makes no session (a guest at Pi: on desktop her session opens in place of Start, on phone the rail shows
+// it at the root; a Viewer of a project there: why, no
 // composer; an Editor of a project at Pi: Where picking it, the composer back); a session archived while
 // shown going up to its place, its row back after Restore; the session's Settings tab from its rail row on a phone (its things grouped as on a place's face),
 // opening a thing's Settings in a drawer over the list and closing it, or in the same tab on desktop; a guest below Pi
@@ -22,12 +23,46 @@ import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { BROWSER_SKIP, DESKTOP, PHONE, SHOTS } from "@earendil-works/pi-roam/v1/testing";
 import { codingWorld } from "../../../test/coding-world.ts";
-import { commandRow, menuClosed, pathTo, pickHome } from "../../../test/page-tools.ts";
+import {
+	commandRow,
+	gatedFrames,
+	menuClosed,
+	pathTo,
+	pickHome,
+	recordFrames,
+	releaseFrames,
+} from "../../../test/page-tools.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { fills, setTitlebarArea, titlebarAreas } from "../../../test/titlebar-area.ts";
 
 describe("the coding app", { skip: BROWSER_SKIP }, () => {
-	it("draws the session, the project and the start (phone)", async () => {
+	it("shows the rail shell, never a blank screen, while a phone root finds its sessions", async () => {
+		const w = await codingWorld(PHONE);
+		try {
+			const { browser } = w.page;
+			await w.store((store, ctx) => store.setArchived({ parent: w.pi, workspace: w.loose, archived: true }, ctx));
+			await recordFrames(w.page);
+			// Hold RolePlaces from the first frame: the root's projects are ready, its nested sessions still loading.
+			await browser.call("Page.addScriptToEvaluateOnNewDocument", {
+				source: `window.gate.match = "pi.things.role-places";`,
+			});
+			await w.page.open(w.at([w.pi]));
+			await gatedFrames(w.page);
+			await browser.wait(
+				`document.querySelector("main [data-coding-rail-home] [data-coding-rail]")?.checkVisibility() === true`,
+			);
+			await releaseFrames(w.page);
+			await browser.wait(
+				`document.querySelector("main [data-coding-rail-home] [data-coding-row='${w.p3}']")?.checkVisibility() === true`,
+			);
+			assert.deepEqual(browser.errors, []);
+			assert.deepEqual(w.page.server.errors, []);
+		} finally {
+			await w.close();
+		}
+	});
+
+	it("draws the session, the project and a single rail at the root (phone)", async () => {
 		const w = await codingWorld(PHONE, "dark");
 		try {
 			const { browser } = w.page;
@@ -43,8 +78,11 @@ describe("the coding app", { skip: BROWSER_SKIP }, () => {
 			);
 			await browser.screenshot(join(SHOTS, "coding-project-phone.png"));
 			await w.page.open(w.at([w.pi]));
-			// The start screen; on a desktop the rail beside it (on a phone behind ☰).
-			await browser.wait(`document.querySelector("[data-coding-start]") !== null`);
+			await browser.wait(`document.querySelector("main [data-coding-row='${w.loose}']")?.checkVisibility()`);
+			assert.equal(await browser.evaluate(`document.querySelectorAll("[data-coding-rail]").length`), 1);
+			await browser.screenshot(join(SHOTS, "coding-root-phone.png"));
+			await browser.click("[data-coding-new]");
+			await browser.wait(`document.querySelector("[data-coding-start] [data-message]")?.checkVisibility()`);
 			await browser.screenshot(join(SHOTS, "coding-start-phone.png"));
 			await w.page.open(w.at([w.pi, w.p3]));
 			await browser.wait(`document.querySelector("[data-coding-rail-open]") !== null`);
@@ -622,23 +660,37 @@ describe("the start screen where the reader's role makes no session", { skip: BR
 	for (const viewport of [DESKTOP, PHONE]) {
 		const form = viewport.phone ? "phone" : "desktop";
 
-		it(`opens a guest's session at Pi in place of the start screen, Back not coming back to it (${form})`, async () => {
+		it(`shows a guest's session at Pi at the phone's rail root, or opens it in place of Start on desktop (${form})`, async () => {
 			const w = await codingWorld(viewport, "light", "guest");
 			try {
 				const { browser } = w.page;
 				await w.page.open("/?app=pi.coding.app");
-				await browser.wait(`location.pathname.endsWith(${JSON.stringify(w.deployFix)})`);
-				// A Viewer: the session drawn, with no composer of hers.
-				await browser.wait(`document.querySelector("[data-coding-session]")?.checkVisibility() === true`);
-				await browser.wait(
-					`document.querySelector("[data-coding-session] [data-transcript-edge='start']") !== null`,
-				);
-				const { urls } = await browser.history();
-				assert.equal(
-					urls.some((url) => new URL(url).pathname === "/"),
-					false,
-					"the start screen's entry replaced",
-				);
+				if (viewport.phone) {
+					// Read-only at Pi: the rail shows the session she can read, with no composer or New.
+					await browser.wait(
+						`document.querySelector("main [data-coding-rail-home] [data-coding-row='${w.deployFix}']")?.checkVisibility() === true`,
+					);
+					assert.equal(await browser.evaluate("location.pathname + location.search"), "/?app=pi.coding.app");
+					assert.equal(
+						await browser.evaluate(
+							`document.querySelector("[data-coding-new], [data-coding-start], [data-coding-rail-open]") === null`,
+						),
+						true,
+					);
+				} else {
+					await browser.wait(`location.pathname.endsWith(${JSON.stringify(w.deployFix)})`);
+					// A Viewer: the session drawn, with no composer of hers.
+					await browser.wait(`document.querySelector("[data-coding-session]")?.checkVisibility() === true`);
+					await browser.wait(
+						`document.querySelector("[data-coding-session] [data-transcript-edge='start']") !== null`,
+					);
+					const { urls } = await browser.history();
+					assert.equal(
+						urls.some((url) => new URL(url).pathname === "/"),
+						false,
+						"the start screen's entry replaced",
+					);
+				}
 				await browser.screenshot(join(SHOTS, `coding-start-guest-session-${form}.png`));
 				assert.deepEqual(browser.errors, []);
 				assert.deepEqual(w.page.server.errors, []);

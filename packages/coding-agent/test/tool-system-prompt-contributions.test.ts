@@ -40,8 +40,20 @@ describe("built-in tool system prompt contributions", () => {
 		const definition = createDefinition("/workspace", { exposeSessionEnvironment: false });
 
 		expect(definition.promptGuidelines).toBeUndefined();
-		expect(definition.description).toContain("without an explicit timeout stop after 300 seconds");
-		expect(definition.description).toContain("pass a timeout for longer foreground work");
+		expect(definition.description).toContain("without an explicit timeout stop after 120 seconds");
+		expect(definition.description).toContain("pass a timeout up to 300 seconds for longer foreground work");
 		expect(definition.description).toContain("expected to exceed 60 seconds, use background_command from the start");
+	});
+
+	test.each([
+		["bash", createBashToolDefinition],
+		["powershell", createPowerShellToolDefinition],
+	] as const)("describes the 120s default and 300s foreground maximum in %s", (_name, createDefinition) => {
+		const definition = createDefinition("/workspace");
+
+		expect(definition.description).toContain("use background_command for commands expected to exceed 300 seconds");
+		expect(definition.parameters.properties.timeout).toMatchObject({
+			description: "Timeout in seconds (optional, default 120, max 300)",
+		});
 	});
 });

@@ -252,11 +252,13 @@ if (import.meta.main) {
 	}
 
 	// Pi Roam's release test against the build, on its Node, with test:release's flags. Skipped: "under a nested install
-	// too" installs the build's package.json again with npm, and the build has neither; "`pi-roam plugin new --release`"
-	// makes a plugin against a local release's tarballs (`install/package.json` beside them), which the build is not;
-	// "forks a session's worker" finds the server's children through /proc, which only Linux has (the worker ran above).
+	// too" and "installs from a moved copy of the release" install the build's package.json with its sibling tarballs,
+	// which the build does not keep; "`pi-roam plugin new --release`" makes a plugin against a local release's tarballs
+	// (`install/package.json` beside them), which the build is not; "forks a session's worker" finds the server's children
+	// through /proc, which only Linux has (the worker ran above).
 	const skipped = [
 		"under a nested install too",
+		"installs from a moved copy of the release",
 		"own `pi-roam plugin new --release`",
 		...(process.platform === "linux" ? [] : ["forks a session's worker"]),
 	];

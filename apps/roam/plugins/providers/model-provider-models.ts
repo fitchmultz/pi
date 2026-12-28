@@ -41,10 +41,17 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import { ServerRuntime, Things, thingAs } from "@earendil-works/pi-roam/v1/server";
-import { type ModelInfo, ModelProvider, type ModelProviderInfo, ModelsRefreshedAt, ProviderId } from "./contract.ts";
+import {
+	accountTypeOf,
+	type ModelInfo,
+	ModelProvider,
+	type ModelProviderInfo,
+	ModelsRefreshedAt,
+	ProviderId,
+} from "./contract.ts";
 import { ModelRows } from "./model-rows.ts";
 import { ModelProviderAccount } from "./own.server.ts";
-import { accountTypeOf, ModelProviderModels } from "./own.ts";
+import { ModelProviderModels } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 
 /**
@@ -57,7 +64,13 @@ import { providersPlugin } from "./plugin.ts";
 export const ProviderModelRows = providersPlugin.local("provider-model-rows", {
 	version: 2,
 	params: { provider: ProviderId },
-	members: { providerName: str(), refreshedAt: ModelsRefreshedAt, defined: str(), rows: ModelRows },
+	members: {
+		providerType: str(),
+		providerName: str(),
+		refreshedAt: ModelsRefreshedAt,
+		defined: str(),
+		rows: ModelRows,
+	},
 });
 
 /** Serves `ModelProviderModels` and its source (`ProviderModelRows`) on `host`. */
@@ -187,6 +200,7 @@ export function serveModelProviderModels(host: FacetHost<PiRoamPrincipal>): void
 		};
 		const info = followed<ModelProviderInfo | null>((ref) => ref.info, null);
 		return {
+			providerType: self.derive([info], ([now]) => now?.providerType ?? ""),
 			providerName: self.derive([info], ([now]) => now?.providerName ?? ""),
 			refreshedAt: followed<ModelsRefreshedAt>((ref) => ref.modelsRefreshedAt, NOTHING_TO_REFRESH),
 			defined: followedFrom(heldDefined),
@@ -241,6 +255,7 @@ export function serveModelProviderModels(host: FacetHost<PiRoamPrincipal>): void
 			const source = self.get(ProviderModelRows, { provider });
 			// Read whole: a model list shows every model of its provider.
 			return {
+				providerType: source.providerType,
 				providerName: source.providerName,
 				refreshedAt: source.refreshedAt,
 				defined: source.defined,

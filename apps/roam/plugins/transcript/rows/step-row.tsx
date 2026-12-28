@@ -5,7 +5,7 @@ import { Ticker } from "@earendil-works/elanor-react";
 import type { MessageData } from "@earendil-works/pi-roam/v1";
 import { ChevronRightIcon, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useMemo } from "react";
-import { CallIcon, CallWords, Extra, useFailureWord } from "../call-words.tsx";
+import { CallIcon, CallWords, Extra, useCallStatusWord } from "../call-words.tsx";
 import { callFailed, cardCallOf, toolCallOf } from "../cards.ts";
 import { type CardCall, type ToolCard, ToolCards } from "../contract.web.ts";
 import type { CallRef } from "../rows.ts";
@@ -45,14 +45,14 @@ export function CallLine({
 }) {
 	const { session, conversation } = useTranscript();
 	const openSteps = useOpenSteps();
-	const running = call.status === "pending" || call.status === "running";
+	const active = call.status === "pending" || call.status === "running" || call.status === "parked";
 	const failed = callFailed(call.status);
-	const word = useFailureWord(call.status, failure);
+	const word = useCallStatusWord(call.status, failure);
 	// The steps view names the run by the step pressed; it finds the run holding it.
 	const open = useRunShown(session, conversation, step);
 	const press = openSteps === undefined ? undefined : () => openSteps({ conversation, run: step, step });
 	return (
-		<Ticker.Root active={running} live={false}>
+		<Ticker.Root active={active} live={false}>
 			<Ticker.Line
 				className={styles.line}
 				data-transcript-step-row={call.name}
@@ -67,7 +67,7 @@ export function CallLine({
 					<Ticker.Item value={step} semantic={failed ? "negative" : "neutral"}>
 						<CallIcon card={card} call={call} />
 						<CallWords card={card} call={call} />
-						{word === undefined ? null : <Extra negative>{word}</Extra>}
+						{word === undefined ? null : <Extra negative={failed || undefined}>{word}</Extra>}
 					</Ticker.Item>
 				</Ticker.Viewport>
 				{press === undefined ? null : (
