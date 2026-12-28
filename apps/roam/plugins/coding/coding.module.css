@@ -25,7 +25,7 @@
 
 /* The rows' fills and the search field leave room for focus rings inside the scroller. Their content and the
  * desktop footer share the same columns, with extra padding at the start. */
-:is(.sidebar, .drawer) {
+:is(.sidebar, .drawer, .railHome) {
 	--rail-inset: var(--semantic-dimension-space-padding-medium);
 	--rail-row-end: var(--semantic-dimension-space-control-padding-inline-small);
 	--rail-row-start: calc(var(--rail-row-end) + var(--semantic-dimension-space-padding-small));
@@ -168,7 +168,11 @@
 	}
 }
 
-/* The drawer's rail scrolls above its fixed foot (the sidebar's is Elanor's). */
+/* The same scroller sits above the fixed foot on the phone's home screen and in its drawer. */
+.railSlot {
+	display: contents;
+}
+
 .railScroll {
 	flex: 1;
 	min-block-size: 0;
@@ -206,13 +210,18 @@
 }
 
 /* Center Settings under the row menus. */
-.drawer .railFoot {
+:is(.drawer, .railHome) .railFoot {
 	flex-wrap: wrap;
 	padding-inline-end: calc(var(--rail-inset) + var(--semantic-dimension-space-gap-small));
 }
 
-.drawer .footMark {
+:is(.drawer, .railHome) .footMark {
 	margin-inline-end: auto;
+}
+
+.railHome .railFoot > [data-coding-inbox-entry] {
+	flex: 1;
+	min-inline-size: 0;
 }
 
 .inboxBadge {
@@ -504,6 +513,7 @@
 /* The drawer reaches the window's top; in an app its content starts below the top inset and the titlebar area, so the
  * window's own buttons never cover its head (as the chrome's sheets: things/sheet-frame.module.css). Its rows' fills
  * stand as the sidebar's do, a row's icon 16 px from its edge. */
+.railHome,
 .drawer {
 	--rail-row-start: var(--rail-row-end);
 
@@ -512,6 +522,19 @@
 	gap: var(--semantic-dimension-space-gap-small);
 	padding-block: var(--semantic-dimension-space-padding-medium);
 	padding-inline: 0;
+}
+
+.railHome {
+	flex: 1;
+	min-block-size: 0;
+}
+
+/* With no menu button before it, align the title with the first row. */
+.railTitle {
+	margin-inline-start: var(--semantic-dimension-space-padding-large);
+}
+
+.drawer {
 	padding-block-start: max(
 		var(--semantic-dimension-space-padding-medium),
 		var(--safe-area-inset-top, 0px),

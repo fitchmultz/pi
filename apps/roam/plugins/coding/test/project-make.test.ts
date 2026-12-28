@@ -4,7 +4,10 @@
 // and the make sends it, so the server's machine rule refuses it; the project is never made on This device instead.
 // Its model, at both widths: the one shown (the nearest defaults the person reads) is sent, never left to the server's
 // nearest defaults, which may be ones the person can't read, and Make waits while the nearest readable defaults are
-// listed but not read yet.
+// listed but not read yet. Its name: a folder picked after opening and cancelling the name still proposes its basename,
+// while a name typed and kept is used instead, also after reopening it and cancelling at Escape when it matches the
+// folder's proposal. Its Private row: on a sole owner's single-person Pi it has no hint, and the checkbox still makes
+// the project Private.
 
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -42,16 +45,10 @@ const FOLDER = "[data-coding-folder] [data-sessions-location]";
 const MAKE = "[data-things-make-go]";
 
 /** Opens the project form from the rail's + New. */
-async function openProject(w: CodingWorld, phone = false): Promise<void> {
+async function openProject(w: CodingWorld): Promise<void> {
 	const { browser } = w.page;
 	await w.page.open(w.at([w.pi]));
-	if (phone) {
-		await browser.wait(`document.querySelector("[data-coding-rail-open]") !== null`);
-		await browser.click("[data-coding-rail-open]");
-		// The drawer slides in: a tap aimed while it moves lands elsewhere.
-		await browser.settled("[data-coding-drawer]");
-	}
-	await browser.wait(`document.querySelector("[data-coding-new-more]") !== null`);
+	await browser.wait(`document.querySelector("[data-coding-new-more]")?.checkVisibility() === true`);
 	await browser.click("[data-coding-new-more]");
 	await browser.click("[data-coding-new-entry='pi.coding.project']");
 	await browser.wait(`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "Choose"`);
@@ -65,6 +62,16 @@ async function projectNames(w: CodingWorld): Promise<string[]> {
 			.map((row) => row.name)
 			.sort(),
 	);
+}
+
+/** Whether project `name` was made Private (`undefined`: no such project). */
+async function projectPrivate(w: CodingWorld, name: string): Promise<boolean | undefined> {
+	return w.store(async (store, ctx) => {
+		const row = (await store.children(w.pi, ctx)).find(
+			(child) => child.kind === "pi.coding.project" && child.name === name,
+		);
+		return row?.private;
+	});
 }
 
 /** Picks the home of This device in the make form's Folder row, once the home is known. */
@@ -214,36 +221,111 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 					await mkdir(join(home, `folder-${String(at).padStart(2, "0")}`), { recursive: true });
 					await mkdir(join(home, "work", `part-${String(at).padStart(2, "0")}`), { recursive: true });
 				}
-				/** Makes a project from the rail's + New, its folder picked by `pick`, the Folder row then reading `shown`. */
-				const project = async (pick: () => Promise<void>, shown: string) => {
-					await openProject(w, viewport.phone);
-					await w.page.browser.wait(
-						`document.querySelector('[data-things-private-choice][role="checkbox"]') !== null`,
+				await mkdir(join(home, "m5"), { recursive: true });
+				/**
+				 * Makes a project from the rail's + New, its name shown as `name`, its folder picked by `pick`, the Folder row
+				 * then reading `shown`. Its Private row has no hint for this sole owner, and `privately` ticks it.
+				 */
+				const project = async (
+					pick: () => Promise<void>,
+					shown: string,
+					named: { readonly name: string; readonly privately?: boolean },
+				) => {
+					await openProject(w);
+					await browser.wait(
+						`document.querySelector('[data-things-private-choice][role="checkbox"]')?.getAttribute("aria-describedby") === null`,
 					);
+					assert.ok(
+						await browser.evaluate<boolean>(
+							`(() => { const box = document.querySelector("[data-things-private-choice]"); return box !== null && box.getAttribute("aria-disabled") !== "true" && !document.querySelector("[data-coding-project-make]")?.textContent?.includes("Only you, Admins"); })()`,
+						),
+						"a sole owner's Private row keeps its checkbox without the hint",
+					);
+					if (named.privately === true) {
+						await browser.click("[data-things-private-choice]");
+						await browser.wait(
+							`document.querySelector("[data-things-private-choice]")?.getAttribute("aria-checked") === "true"`,
+						);
+					}
 					await pick();
 					await browser.wait(
 						`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === ${JSON.stringify(shown)}`,
+					);
+					await browser.wait(
+						`document.querySelector("[data-things-make-name-open]")?.textContent === ${JSON.stringify(named.name)}`,
 					);
 					await browser.wait(`document.querySelector("${MAKE}:not([disabled])") !== null`);
 					await browser.click(MAKE);
 					await browser.wait(`document.querySelector("[data-coding-project]") !== null`);
 				};
-				// Browse… (home's subfolders, as the path typed), the path typed on to `work`, its row pressed: a press as a
-				// person's, at its box; the make sheet stays under the menu.
-				await project(async () => {
-					await browser.click(FOLDER);
-					await browser.settled(commandRow("Browse…"));
-					await browser.click(commandRow("Browse…"));
-					await browser.wait(`document.querySelector("[data-command-menu] input")?.value === "~/"`);
-					await browser.type("[data-command-menu] input", "work");
-					await browser.settled(commandRow("~/work"));
-					await browser.click(commandRow("~/work"));
-					await browser.settled(commandRow("Use ~/work/"));
-					await browser.click(commandRow("Use ~/work/"));
-					await menuClosed(browser);
-				}, "~/work · This device");
-				await project(() => pickHomeIn(w.page), "~ · This device");
-				assert.deepEqual(await projectNames(w), ["work", basename(home)].sort());
+				// An explicit name (`work`) survives picking the folder of the same name, reopening the name and cancelling
+				// at Escape: browsing on to m5 keeps `work`. Browse… (home's subfolders, as the path typed), the path typed
+				// on to `work`, its row pressed: a press as a person's, at its box; the make sheet stays under the menu.
+				await project(
+					async () => {
+						await browser.click("[data-things-make-name-open]");
+						await browser.wait(`document.activeElement === document.querySelector("[data-things-make-name]")`);
+						await browser.evaluate(`document.querySelector("[data-things-make-name]").select()`);
+						await browser.call("Input.insertText", { text: "work" });
+						await browser.enter();
+						await browser.click(FOLDER);
+						await browser.settled(commandRow("Browse…"));
+						await browser.click(commandRow("Browse…"));
+						await browser.wait(`document.querySelector("[data-command-menu] input")?.value === "~/"`);
+						await browser.type("[data-command-menu] input", "work");
+						await browser.settled(commandRow("~/work"));
+						await browser.click(commandRow("~/work"));
+						await browser.settled(commandRow("Use ~/work/"));
+						await browser.click(commandRow("Use ~/work/"));
+						await menuClosed(browser);
+						await browser.wait(
+							`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "~/work · This device"`,
+						);
+						await browser.wait(`document.querySelector("[data-things-make-name-open]")?.textContent === "work"`);
+						await browser.click("[data-things-make-name-open]");
+						await browser.wait(`document.activeElement === document.querySelector("[data-things-make-name]")`);
+						await browser.evaluate(`document.querySelector("[data-things-make-name]").select()`);
+						await browser.call("Input.insertText", { text: "discard me" });
+						await browser.wait(`document.querySelector("[data-things-make-name]")?.value === "discard me"`);
+						await browser.escape();
+						await browser.wait(`document.querySelector("[data-things-make-name-open]")?.textContent === "work"`);
+						await browser.click(FOLDER);
+						await browser.wait(`document.querySelector("[data-command-menu] input") !== null`);
+						await browser.type("[data-command-menu] input", "~/m5");
+						await browser.settled(commandRow("~/m5"));
+						await browser.click(commandRow("~/m5"));
+						await browser.settled(commandRow("Use ~/m5/"));
+						await browser.click(commandRow("Use ~/m5/"));
+						await menuClosed(browser);
+					},
+					"~/m5 · This device",
+					{ name: "work" },
+				);
+				await project(() => pickHomeIn(w.page), "~ · This device", { name: basename(home) });
+				// Opening the name, cancelling it at Escape, then browsing to m5: the folder's basename proposes the name,
+				// and Private still makes it Private.
+				await project(
+					async () => {
+						await browser.click("[data-things-make-name-open]");
+						await browser.wait(`document.activeElement === document.querySelector("[data-things-make-name]")`);
+						await browser.escape();
+						await browser.wait(`document.querySelector("[data-things-make-name-open]") !== null`);
+						await browser.click(FOLDER);
+						await browser.settled(commandRow("Browse…"));
+						await browser.click(commandRow("Browse…"));
+						await browser.wait(`document.querySelector("[data-command-menu] input")?.value === "~/"`);
+						await browser.type("[data-command-menu] input", "m5");
+						await browser.settled(commandRow("~/m5"));
+						await browser.click(commandRow("~/m5"));
+						await browser.settled(commandRow("Use ~/m5/"));
+						await browser.click(commandRow("Use ~/m5/"));
+						await menuClosed(browser);
+					},
+					"~/m5 · This device",
+					{ name: "m5", privately: true },
+				);
+				assert.deepEqual(await projectNames(w), ["m5", "work", basename(home)].sort());
+				assert.equal(await projectPrivate(w, "m5"), true, "Private at the make still makes the project Private");
 				assert.deepEqual(browser.errors, []);
 			} finally {
 				await w.close();

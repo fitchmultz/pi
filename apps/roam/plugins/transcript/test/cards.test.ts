@@ -14,7 +14,15 @@ import { describe, it } from "node:test";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { collected } from "../../../test/until.ts";
-import { activityWords, callStatus, nestedToolCall, resultPlacement, shownOutput, toolCallOf } from "../cards.ts";
+import {
+	activityWords,
+	callLabel,
+	callStatus,
+	nestedToolCall,
+	resultPlacement,
+	shownOutput,
+	toolCallOf,
+} from "../cards.ts";
 import type { CallStatus, NestedCall, ToolCall, ToolCard, ToolCardEntry, ToolDiagnostic } from "../contract.web.ts";
 import type { CallRef } from "../rows.ts";
 
@@ -62,6 +70,25 @@ describe("a call's status", () => {
 		assert.equal(callStatus(call(), slot("sleeping"), true), "parked");
 		assert.equal(callStatus(call(), undefined, true), "pending");
 		assert.equal(callStatus(call(), undefined, false), "interrupted");
+	});
+});
+
+describe("a call's label", () => {
+	it("uses its card's running words while parked, not the describe words", () => {
+		const read = { namespace: "t", key: "read", params: [] };
+		const reading = { namespace: "t", key: "reading", params: [] };
+		const card: ToolCard = {
+			describe: () => ({ kind: "read", verb: read }),
+			running: () => ({ kind: "read", verb: reading }),
+		};
+		const input = {
+			name: "read",
+			args: { kind: "object" as const, value: { path: "a.ts" } },
+			status: "parked" as const,
+			session: ids.session("s"),
+		};
+		assert.deepEqual(callLabel(card, input)?.verb, reading);
+		assert.deepEqual(callLabel(card, { ...input, status: "done" })?.verb, read);
 	});
 });
 

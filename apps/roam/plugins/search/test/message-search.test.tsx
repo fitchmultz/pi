@@ -3,10 +3,20 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT as context, sessionOf } from "@earendil-works/pi-roam/v1";
+import {
+	type ConnectionState,
+	BACKGROUND_CONTEXT as context,
+	contribute,
+	defineFacet,
+	sessionOf,
+} from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { componentOf } from "@earendil-works/pi-roam/v1/web";
+import {
+	type ComponentPage,
+	type ComponentPageOptions,
+	componentPage,
+} from "@earendil-works/pi-roam/v1/testing/component";
+import { componentOf, PageConnection } from "@earendil-works/pi-roam/v1/web";
 import { Commands } from "@earendil-works/pi-roam/v1/web/kit";
 import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
@@ -21,11 +31,15 @@ onPlatform("Win32");
 const CONVERSATION = "37";
 
 /** The person's page with the command menu, over the session's messages `messages`: each its text by its entry. */
-async function opened(messages: Readonly<Record<number, string>>) {
+async function opened(
+	messages: Readonly<Record<number, string>>,
+	facets: NonNullable<ComponentPageOptions["facets"]> = [],
+) {
 	const { page, session } = await worldPage(
 		{
 			as: "owner",
 			builtIns: ["things", "preferences", "commands", "search"],
+			facets,
 			components: [
 				componentOf(TranscriptEntryLink, ({ session, conversation, entry, children }) =>
 					children(`/at/w/${session}/-/read/${conversation}/${entry}?app=example.viewer`),
@@ -65,6 +79,30 @@ async function openSearch(page: ComponentPage) {
 	await pickRow(page, "Search messages…");
 	await page.screen.findByText("Search messages in all sessions");
 	return field();
+}
+
+/** Waits for React to commit and run effects without waiting for held calls (`page.loaded` does the latter). */
+function painted(): Promise<void> {
+	return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+}
+
+/** The connection the case reports to the page, as the page's own reports it. */
+function linkControl(): {
+	readonly facets: NonNullable<ComponentPageOptions["facets"]>;
+	readonly connect: (state: ConnectionState) => void;
+} {
+	let connect: (state: ConnectionState) => void = () => assert.fail("the page has no connection control yet");
+	const facet = defineFacet((host) =>
+		contribute(host, "a-test-connection.state", (self) => {
+			const state = self.writable<ConnectionState>("connected");
+			connect = (next) => state.set(next);
+			self.contribute(PageConnection, state);
+		}),
+	);
+	return {
+		facets: [{ name: "a-test-connection", facet }],
+		connect: (state) => connect(state),
+	};
 }
 
 it("declares the command but offers no action without a transcript entry link provider", async () => {
@@ -213,4 +251,73 @@ it("announces unavailable and empty separately, retries, and clears an in-flight
 	assert.equal(reopened.value, "");
 	await page.user.click(page.screen.getByRole("button", { name: "Close" }));
 	await waitFor(menuClosed);
+});
+
+it("runs a search lost with the link again once the connection returns, keeping its query and focus", async () => {
+	const link = linkControl();
+	const { page } = await opened({ 80: "Deploy the fix" }, link.facets);
+	const input = await openSearch(page);
+	page.calls.refuse(SessionSearch, "search", new Error("Offline"));
+	await page.user.type(input, "deploy the fix");
+	await page.screen.findByText("Message search is unavailable.");
+	assert.equal(input.value, "deploy the fix");
+	assert.ok(document.activeElement === input);
+	assert.deepEqual(searches(page), [{ query: "deploy the fix", limit: 36 }]);
+	link.connect("waiting");
+	await painted();
+	link.connect("connecting");
+	await painted();
+	link.connect("connected");
+	await page.screen.findByText("1 result");
+	assert.equal(input.value, "deploy the fix");
+	assert.ok(document.activeElement === input);
+	assert.deepEqual(searches(page), [
+		{ query: "deploy the fix", limit: 36 },
+		{ query: "deploy the fix", limit: 36 },
+	]);
+	await waitFor(() => assert.deepEqual(excerpts(), ["Deploy the fix"]));
+	await page.loaded();
+});
+
+it("keeps shown results, the chosen hit and focus across a reconnect without searching again", async () => {
+	const link = linkControl();
+	const { page } = await opened({ 20: "Earlier tanzanite note", 80: "Later tanzanite note" }, link.facets);
+	const input = await openSearch(page);
+	await page.user.type(input, "tanzanite");
+	await page.screen.findByText("2 results shown");
+	assert.equal(searches(page).length, 1);
+	await page.user.keyboard("{ArrowDown}");
+	const chosen = () =>
+		document.querySelector("[data-search-hit][data-highlighted]")?.getAttribute("href") ?? undefined;
+	await waitFor(() => assert.ok(chosen() !== undefined));
+	const before = chosen();
+	link.connect("waiting");
+	await painted();
+	link.connect("connected");
+	await painted();
+	assert.equal(searches(page).length, 1, "shown results are not searched again");
+	assert.equal(input.value, "tanzanite");
+	assert.ok(document.activeElement === input);
+	assert.equal(chosen(), before);
+	assert.equal(document.querySelectorAll("[data-search-hit]").length, 2);
+	assert.deepEqual([...excerpts()].sort(), ["Earlier tanzanite note", "Later tanzanite note"]);
+});
+
+it("does not ask again for a search still in flight when the connection returns", async () => {
+	const link = linkControl();
+	const { page } = await opened({ 80: "Pending tanzanite" }, link.facets);
+	const input = await openSearch(page);
+	const pending = page.calls.hold(SessionSearch, "search");
+	await page.user.type(input, "tanzanite");
+	await pending.made;
+	link.connect("waiting");
+	await painted();
+	link.connect("connected");
+	await painted();
+	assert.equal(searches(page).length, 1);
+	pending.release();
+	await page.screen.findByText("1 result");
+	assert.equal(searches(page).length, 1);
+	await waitFor(() => assert.deepEqual(excerpts(), ["Pending tanzanite"]));
+	await page.loaded();
 });

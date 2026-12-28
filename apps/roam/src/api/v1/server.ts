@@ -513,6 +513,8 @@ export type ServerRuntime = {
 	readonly supervised: boolean;
 	/** Stops the server, as `SIGTERM` does (the control plugin's command `stop`). */
 	stop(): void;
+	/** Stops only if no worker is starting or running and no apply is in flight. A busy answer queues nothing. */
+	stopWhenIdle(context: Context): Promise<"busy" | "stopping">;
 	/**
 	 * Stops the server and has its supervisor start it again at once; that start takes the data staged to replace the
 	 * Pi's (`stagedDir`, `completeStaged`: a restore's). A server without a supervisor (`pi-roam server`) only stops.

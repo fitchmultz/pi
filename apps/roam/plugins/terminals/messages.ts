@@ -29,11 +29,33 @@ export const messages = terminalsPlugin.messages({
 		resizeList: "Resize the list of terminals",
 		/** New's tooltip: where the terminal opens ("This device · ~/webshop"). */
 		newTerminalAt: (where: string) => `New terminal: ${where}`,
-		/** The menu button beside New: its menu opens a terminal where the session works or on another machine. */
-		newTerminalOn: "New terminal on another machine…",
+		/** The menu button beside New and the empty pane's second button: more ways to open a terminal. */
+		moreWays: "More ways to open…",
 		/** The empty pane's footer: where New opens. */
 		opensAt: (where: string) => `Opens on ${where}`,
-		newElsewhere: "On another machine…",
+		/** The menu item opening a tmux session on a chosen machine. */
+		tmuxOpen: "Open tmux session…",
+		/** The tmux session sheet's title. */
+		tmuxTitle: "Open tmux session",
+		tmuxMachine: "Machine",
+		tmuxSessionsHeading: "Sessions",
+		tmuxLoading: "Reading sessions…",
+		tmuxNone: "No tmux sessions on this machine yet.",
+		tmuxAttached: (count: number) => `${count} ${count === 1 ? "client" : "clients"} attached`,
+		tmuxAttach: "Attach",
+		tmuxNewHeading: "New session",
+		tmuxName: "Session name",
+		tmuxNamePlaceholder: "work",
+		tmuxNameInvalid: "Enter a name without control characters.",
+		tmuxCreate: "Create and attach",
+		tmuxMissing: "tmux isn't available on this machine.",
+		tmuxListFailed: "Couldn't read tmux sessions on this machine.",
+		tryAgain: "Try again",
+		tmuxCreateFailed: (why: string) => `Couldn't create the tmux session: ${why}`,
+		tmuxAttachGone: "That tmux session is no longer running.",
+		tmuxAttachChanged: "That tmux session is no longer the one selected; pick it again.",
+		tmuxAttachFailed: (why: string) => `Couldn't attach to the tmux session: ${why}`,
+		tmuxNoMachine: "No machine here can open a terminal.",
 		/** A place in words: the machine's name, then the folder. */
 		machineFolder: (machine: string, folder: string) => `${machine} · ${folder}`,
 		machineGone: "a machine no longer here",

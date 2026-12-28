@@ -89,6 +89,7 @@ export function serveThingsObjects(host: FacetHost<PiRoamPrincipal>): void {
 			kept: store.kept,
 			keptOf: (args, ctx) => store.keptOf(args, ctx),
 			offerDefaultApp: (args, ctx) => store.offerDefaultApp(args, ctx),
+			setMarks: (args, ctx) => store.setMarks(args, ctx),
 			setFacts: (args, ctx) => store.setFacts(args, ctx),
 			factsOf: (args, ctx) => store.factsOf(args, ctx),
 			pi: (args, ctx) => store.pi(args, ctx),

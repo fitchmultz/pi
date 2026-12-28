@@ -90,7 +90,9 @@ describe("Add plugin", () => {
 		await present('[data-chrome-plugin="off"][data-chrome-plugin-state="loaded"]');
 		await waitFor(() =>
 			assert.ok(
-				[...document.querySelectorAll("li")].some((row) => row.textContent?.includes(`${source} · What quiz does`)),
+				[...document.querySelectorAll("li")].some((row) =>
+					row.textContent?.includes(`Git · ${source.slice("git:".length)} · What quiz does`),
+				),
 				"its plugin runs",
 			),
 		);

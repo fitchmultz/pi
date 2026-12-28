@@ -40,8 +40,20 @@ function Field({ pane }: { readonly pane: string }) {
 	);
 }
 
+/** A pane's content with a scroller of its own, saying whether its pane shows. */
+function ScrollField({ pane }: { readonly pane: string }) {
+	const shown = usePaneShown();
+	return (
+		<div data-scroller={pane} data-shown={shown ? "yes" : "no"} style={{ blockSize: "4rem", overflowY: "auto" }}>
+			{Array.from({ length: 20 }, (_, index) => `row ${index}`).map((row) => (
+				<div key={row}>{row}</div>
+			))}
+		</div>
+	);
+}
+
 /** A host of `k` (kept mounted) and `p` (not), showing the pane the person picks, closing the ones they close. */
-function Host() {
+function Host({ scrollable = false }: { readonly scrollable?: boolean }) {
 	const [tree, setTree] = useState<PaneNode>(ONE_GROUP);
 	const [focused, setFocused] = useState("k" as PaneId);
 	const panes = panesOf(tree).map((pane) => ({
@@ -49,7 +61,7 @@ function Host() {
 		title: pane,
 		closable: true,
 		keepMounted: pane === "k",
-		content: <Field pane={pane} />,
+		content: scrollable ? <ScrollField pane={pane} /> : <Field pane={pane} />,
 	}));
 	return (
 		<PaneLayout
@@ -109,6 +121,26 @@ describe("a pane kept mounted", () => {
 	afterEach(() => closePage());
 
 	for (const [form, viewport, tab] of FORMS) {
+		if (viewport === DESKTOP)
+			it("keeps a kept pane's reading position while another tab shows", async () => {
+				page = await componentPage({ builtIns: ["layout"], viewport });
+				page.render(<Host scrollable />);
+				const scroller = await waitFor(() => {
+					const element = document.querySelector<HTMLElement>("[data-scroller='k']");
+					assert.ok(element !== null, "k's scroller is drawn");
+					return element;
+				});
+				scroller.scrollTop = 80;
+				await waitFor(() => assert.equal(scroller.scrollTop, 80));
+				await new Promise(requestAnimationFrame);
+				await page.user.click(document.querySelector(tab("p"))!);
+				await waitFor(() => assert.equal(scroller.dataset.shown, "no", "k is hidden"));
+				await page.user.click(document.querySelector(tab("k"))!);
+				await waitFor(() => assert.equal(scroller.dataset.shown, "yes", "k shows again"));
+				assert.equal(scroller.scrollTop, 80, "its reading position stayed");
+				assert.deepEqual(page.errors, []);
+			});
+
 		it(`stays mounted, hidden, while another pane shows, and an unkept one doesn't: ${form}`, async () => {
 			page = await componentPage({ builtIns: ["layout"], viewport });
 			page.render(<Host />);
