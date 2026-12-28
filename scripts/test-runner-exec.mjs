@@ -373,6 +373,7 @@ function hardKillActive(active) {
 					killActiveFallback(active, pid);
 				}
 			}
+			killActiveFallback(active, pid);
 			return;
 		}
 		try {
