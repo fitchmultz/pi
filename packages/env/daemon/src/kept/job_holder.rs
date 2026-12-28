@@ -602,7 +602,13 @@ impl Holder {
         state.job["error"] = json!(error);
         state.job["exitCode"] = json!(status.map(sys::exit_code));
         state.job["signal"] = json!(status.and_then(sys::exit_signal));
-        if let Err(e) = self.persist(&state) {
+        // Reacquire a removed claim before publishing the terminal state; another holder owns the record if not.
+        let published = if self.ensure_claim() {
+            self.persist(&state)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = published {
             state.job["state"] = json!("failed");
             state.job["error"] = json!(e.to_string());
         }

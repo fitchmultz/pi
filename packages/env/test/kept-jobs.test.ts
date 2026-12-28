@@ -646,6 +646,54 @@ describe("kept jobs", () => {
 	);
 
 	it.skipIf(windows)(
+		"reclaims a deleted claim file when a job exits cleanly",
+		async () => {
+			const place = newPlace();
+			const scope = trackScope(place, "claim-only");
+			const connection = connectTo(place);
+			const stopFile = join(place.tmpdir, "stop");
+			const script = `const fs = require('node:fs');
+				const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(stopFile)})) { clearInterval(t); process.exit(0); } }, 20);`;
+			const job = await startJob(connection, {
+				scope,
+				id: "claim-only",
+				cwd: place.tmpdir,
+				command: node(script),
+				logPath: logFile(place, "claim-only"),
+			});
+			const { path, metadata } = findJobMetadata(place, job.id);
+			const claim = path.replace(/\.json$/, ".claim");
+			rmSync(claim);
+			try {
+				writeFileSync(stopFile, "go");
+				const finished = await waitJob(connection, scope, job.id);
+				expect(finished).toMatchObject({ state: "exited", exitCode: 0, error: null });
+				const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
+				if (!isJsonObject(saved)) {
+					throw new Error("missing job metadata");
+				}
+				expect(saved.state).toBe("exited");
+				expect(saved.exitCode).toBe(0);
+				expect(saved.error).toBeNull();
+				expect(existsSync(claim)).toBe(true);
+			} finally {
+				writeFileSync(stopFile, "go");
+				for (const pid of [job.pid, metadata.holder]) {
+					if (pid === null) {
+						continue;
+					}
+					try {
+						process.kill(pid, "SIGKILL");
+					} catch {
+						// Already gone.
+					}
+				}
+			}
+		},
+		15_000,
+	);
+
+	it.skipIf(windows)(
 		"expires even when an attached client stops reading",
 		async () => {
 			const place = newPlace();
