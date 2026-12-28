@@ -612,6 +612,7 @@ describe("kept jobs", () => {
 			}
 			const firstPid = first.pid;
 			const secondPid = second.pid;
+			const owned = new Set([firstPid, secondPid, firstMeta.metadata.holder, secondMeta.metadata.holder]);
 			expect(secondMeta.metadata.holder).not.toBe(firstMeta.metadata.holder);
 			const socket = secondMeta.path.replace(/\.json$/, ".sock");
 			const inode = statSync(socket).ino;
@@ -628,16 +629,21 @@ describe("kept jobs", () => {
 				expect(await getJob(connection, scope, first.id)).toMatchObject({ state: "running", pid: second.pid });
 				writeFileSync(stopFile, "go");
 				await expect.poll(() => alive(firstPid), { timeout: 5000 }).toBe(false);
+				owned.delete(firstPid);
 				await expect.poll(() => alive(secondPid), { timeout: 5000 }).toBe(false);
+				owned.delete(secondPid);
 				await expect.poll(() => alive(firstMeta.metadata.holder), { timeout: 5000 }).toBe(false);
+				owned.delete(firstMeta.metadata.holder);
 				expect(findJobMetadata(place, first.id).metadata.holder).toBe(secondMeta.metadata.holder);
 			} finally {
 				writeFileSync(stopFile, "go");
-				for (const pid of [firstPid, secondPid, firstMeta.metadata.holder, secondMeta.metadata.holder]) {
-					try {
-						process.kill(pid, "SIGKILL");
-					} catch {
-						// Already gone.
+				for (const pid of owned) {
+					if (alive(pid)) {
+						try {
+							process.kill(pid, "SIGKILL");
+						} catch {
+							// Already gone.
+						}
 					}
 				}
 			}
@@ -663,11 +669,18 @@ describe("kept jobs", () => {
 			});
 			const { path, metadata } = findJobMetadata(place, job.id);
 			const claim = path.replace(/\.json$/, ".claim");
+			if (job.pid === null) {
+				throw new Error("kept job has no pid");
+			}
+			const jobPid = job.pid;
+			const owned = new Set([jobPid, metadata.holder]);
 			rmSync(claim);
 			try {
 				writeFileSync(stopFile, "go");
 				const finished = await waitJob(connection, scope, job.id);
 				expect(finished).toMatchObject({ state: "exited", exitCode: 0, error: null });
+				await expect.poll(() => alive(jobPid), { timeout: 5000 }).toBe(false);
+				owned.delete(jobPid);
 				const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
 				if (!isJsonObject(saved)) {
 					throw new Error("missing job metadata");
@@ -678,14 +691,13 @@ describe("kept jobs", () => {
 				expect(existsSync(claim)).toBe(true);
 			} finally {
 				writeFileSync(stopFile, "go");
-				for (const pid of [job.pid, metadata.holder]) {
-					if (pid === null) {
-						continue;
-					}
-					try {
-						process.kill(pid, "SIGKILL");
-					} catch {
-						// Already gone.
+				for (const pid of owned) {
+					if (alive(pid)) {
+						try {
+							process.kill(pid, "SIGKILL");
+						} catch {
+							// Already gone.
+						}
 					}
 				}
 			}
