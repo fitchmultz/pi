@@ -146,6 +146,38 @@ describe("generation policy", () => {
 		await harness.close(context);
 	});
 
+	it("continues hosted history without a marker unless standard mode is explicit", async () => {
+		const setup = astra();
+		setup.faux.setResponses([
+			{ ...fauxAssistantMessage("hosted"), providerThinkingLevel: "persistent" },
+			fauxAssistantMessage("continued"),
+			fauxAssistantMessage("not reached"),
+		]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await root.configure({ persistence: "persistent" }, context);
+		expect((await (await root.submit({ type: "input", content: "start" }, context)).wait(context)).status).toBe(
+			"done",
+		);
+		expect((await harness.snapshot(AgentDoc, root.id, context))?.hostedPersistentModels).toEqual([
+			{ provider: "faux", model: "faux-1", api: "openai-responses" },
+		]);
+		// A transcript with hosted history but no marker and no explicit mode continues in hosted mode.
+		await root.configure({ persistence: null, hostedPersistentModels: [] }, context);
+		expect(await (await root.submit({ type: "input", content: "continue" }, context)).wait(context)).toMatchObject({
+			status: "done",
+		});
+		// Explicit standard mode remains incompatible with that hosted history.
+		await root.configure({ persistence: "standard" }, context);
+		expect(await (await root.submit({ type: "input", content: "refuse" }, context)).wait(context)).toMatchObject({
+			status: "unanswered",
+			reason: "model_error",
+			detail:
+				"OpenAI requires persistent mode in this hosted context. Reset the context before switching to standard mode.",
+		});
+		expect(setup.faux.getPendingResponseCount()).toBe(1);
+		await harness.close(context);
+	});
+
 	it("reconciles the client clock after authorization and executes its tool", async () => {
 		const setup = astra();
 		const declarations: Message[][] = [];

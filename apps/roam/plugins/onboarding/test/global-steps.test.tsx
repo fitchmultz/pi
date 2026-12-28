@@ -37,6 +37,7 @@ import {
 import { LocationPicker, type LocationPickerProps } from "@earendil-works/pi-roam/v1/web/sessions";
 import { waitFor } from "@testing-library/dom";
 import type { ComponentType } from "react";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { present } from "../../../test/world-page.tsx";
 import { GlobalStage, isPlaced, useGlobalStage } from "../global-stage.tsx";
 import type { StepProps, TourMoves } from "../step-props.ts";
@@ -203,7 +204,9 @@ function squares(): string[] {
 
 /** Waits until the box holds `names`, in order, a ringed one as `name*`. */
 const boxHolds = (names: readonly string[], message?: string) =>
-	waitFor(() => assert.deepEqual(squares(), names, message));
+	waitFor(() =>
+		message === undefined ? assert.deepEqual(squares(), names) : assert.deepEqual(squares(), names, message),
+	);
 
 /** The writes the page made on Global's things since `before`, each as its method and argument. */
 function writesSince(page: ComponentPage, before: number) {
@@ -248,7 +251,7 @@ describe("the Global steps", () => {
 			page.render(
 				<Staged pi={pi} shown={{ step: "skills", state: { kind: "set-up" }, provider: true }} View={SkillsStep} />,
 			);
-			await boxHolds(["OpenRouter", "This device", "Session defaults", "Coding tools", "AGENTS.md files"]);
+			await boxHolds(["OpenRouter", SERVER_NAME, "Session defaults", "Coding tools", "AGENTS.md files"]);
 			assert.equal(document.querySelector("[data-tour-box] ol")?.getAttribute("aria-label"), "Global");
 			assert.equal(document.querySelectorAll("[data-tour-box] ol > li[aria-hidden]").length, 1, "one dim cell");
 			assert.ok(document.querySelector("[data-tour-box] [data-children]") !== null, "the session's frame inside");

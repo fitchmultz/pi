@@ -19,10 +19,18 @@ import { builtInKindOf, ModelProvider } from "@earendil-works/pi-roam/v1/provide
 import { FileVaultKind } from "@earendil-works/pi-roam/v1/secrets";
 import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { CredentialSignIns } from "@earendil-works/pi-roam/v1/server/auth";
-import { ids, owner, ROOT_CONVERSATION, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import {
+	builtInPlugin,
+	ids,
+	owner,
+	pluginFacet,
+	ROOT_CONVERSATION,
+	testServer,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
 import { agentThingOf } from "../../../test/sessions-server.ts";
 import { AgentKind, ConversationChoice, type ConversationInfo, SessionWorkspace } from "../contract.ts";
-import { type SessionsServer, sessionsServer } from "./sessions.ts";
+import { type SessionsServer, sessionsServer, withModels } from "./sessions.ts";
 
 let s: SessionsServer;
 
@@ -94,6 +102,106 @@ it("edits a hidden selection's reasoning but refuses to select it anew", async (
 		context,
 		{ principal: ann },
 	);
+});
+
+it("refuses resetting a subagent to a hidden default with a hosted window", async (t) => {
+	const server = await sessionsServer(context, [
+		await pluginFacet(builtInPlugin("secrets"), "server", context),
+		...(await withModels(context)),
+	]);
+	t.after(() => server.close());
+	const ann = await owner(server.n, context);
+	const by = { kind: "person", person: ann.person } as const;
+	const kind = builtInKindOf("openai")!;
+	const { pi, providerThing, hosted, alternate } = await server.n.host.root(async (ctx) => {
+		const things = await ctx.get(Things, {});
+		const pi = await things.pi({}, ctx);
+		const vault = await ctx.get(OneThing, { kind: FileVaultKind.name });
+		await until(vault.thing, (id) => id !== "", within("the file vault", ctx));
+		const attempt = await (await ctx.get(CredentialSignIns, { person: ann.person })).hold(
+			{ flow: flowOf(kind), credential: { type: "api_key", key: "test-only" } },
+			ctx,
+		);
+		const { thing } = await makeThing(things, kind, { workspace: pi, name: "Models", input: { attempt }, by }, ctx);
+		const provider = await ctx.get(kind.contract, { workspace: pi, thing });
+		const models = await until(
+			provider.models,
+			(value) => value.rows.some((row) => row.persistent !== undefined),
+			within("models", ctx),
+		);
+		const hosted = models.rows.find((row) => row.persistent !== undefined)!;
+		const alternate = models.rows.find((row) => row.model !== hosted.model);
+		assert.ok(alternate !== undefined, "another model for the subagent");
+		return { pi, providerThing: thing, hosted: hosted.model, alternate: alternate.model };
+	}, context);
+	const provider = ids.thing(providerThing, ModelProvider);
+	const session = await server.session("Robot");
+	const agentThing = await server.agentOf(session);
+	const sub = ids.conversation("7");
+	const main = { provider, model: hosted, thinking: "high", persistence: "standard" } as const;
+	const own = { provider, model: alternate, thinking: "off" } as const;
+	await server.store.setModel({ agentThing, model: main }, context);
+	await server.store.addAgent({ agentThing, agent: { conversation: sub, name: "reviewer", model: own } }, context);
+	server.current.set(session, "worker");
+	await server.store.report(
+		{
+			session,
+			incarnation: "worker",
+			report: {
+				kind: "whole",
+				seq: 1,
+				run: { kind: "idle" },
+				busy: 0,
+				conversations: [
+					{
+						conversation: ROOT_CONVERSATION,
+						name: ROOT_CONVERSATION,
+						model: main,
+						location: null,
+						run: { kind: "idle" },
+						lastActivityAt: ids.epochMs(1),
+					},
+					{
+						conversation: sub,
+						name: "reviewer",
+						model: own,
+						location: null,
+						run: { kind: "idle" },
+						lastActivityAt: ids.epochMs(2),
+						persistent: {
+							active: false,
+							hostedModels: [{ provider: "openai", api: "openai-responses", model: hosted }],
+						},
+					},
+				],
+				lastMessageAt: ids.epochMs(2),
+				answeredAt: ids.epochMs(0),
+				wakeAt: null,
+				active: false,
+			},
+		},
+		context,
+	);
+	await server.n.host.root(
+		async (ctx) => {
+			const providerRef = await ctx.get(kind.contract, { workspace: pi, thing: providerThing });
+			await providerRef.setOverride!({ model: hosted, patch: { hidden: true } }, ctx);
+			await until(
+				providerRef.models,
+				(value) => !value.rows.some((row) => row.model === hosted),
+				within("hidden", ctx),
+			);
+		},
+		context,
+		{ principal: ann },
+	);
+	await server.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+		await assert.rejects(ref.setModel!({ conversation: sub, model: null }, ctx), /requires persistent mode/);
+		assert.deepEqual(
+			(await server.store.settings.one.page({ agentThing, conversation: sub }, 1, ctx)).items[0]?.model,
+			own,
+		);
+	});
 });
 
 describe("a conversation's choice", () => {

@@ -285,7 +285,8 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			// nothing it answers. Otherwise, as for a continue after an answer or in an empty conversation, end the run
 			// before any request.
 			const last = view.messages.findLast((message) => message.role !== "system");
-			const pin = persistentPin(agent, resolved, view.messages, runtime.now());
+			const configuredPersistence = (await runtime.snapshot(AgentDoc, conversationId, context))?.persistence;
+			const pin = persistentPin(agent, resolved, view.messages, runtime.now(), configuredPersistence);
 			if (pin === "hosted-required")
 				return failModelError(
 					runtime,

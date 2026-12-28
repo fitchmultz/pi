@@ -30,6 +30,7 @@ import {
 import { waitFor } from "@testing-library/dom";
 import { type ReactNode, useImperativeHandle } from "react";
 import { radiusSignedIn } from "../../../test/radius-case.node.ts";
+import { SERVER_NAME } from "../../../test/support.ts";
 import { BY, gone, present } from "../../../test/world-page.tsx";
 import { GlobalStage } from "../global-stage.tsx";
 import { SessionMap } from "../session-frame.tsx";
@@ -194,7 +195,7 @@ const each = (what: "light" | "size") =>
 	[...document.querySelectorAll<HTMLElement>("[data-square]")].map((square) => square.dataset[what]);
 
 /** What Global's box holds past its steps with no provider, each copied into the session. */
-const COPIES = ["This device", "Session defaults", "Coding tools", "AGENTS.md files", "Skills"].map(
+const COPIES = [SERVER_NAME, "Session defaults", "Coding tools", "AGENTS.md files", "Skills"].map(
 	(name) => `${name} (copy)`,
 );
 

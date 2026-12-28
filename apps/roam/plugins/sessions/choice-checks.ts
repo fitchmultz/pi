@@ -26,7 +26,7 @@ import {
 import { type ModelInfo, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { type Requirement, Things } from "@earendil-works/pi-roam/v1/server";
 import { checkMachine, machineAnswer, placedLocation } from "@earendil-works/pi-roam/v1/server/environments";
-import { listOffers, pinnedModelInfo } from "@earendil-works/pi-roam/v1/server/providers";
+import { listOffers, pinnedModel } from "@earendil-works/pi-roam/v1/server/providers";
 import { ConversationChoice, type HostedModel, type ModelChoiceOrNull, type PersistentStatus } from "./contract.ts";
 import { messages } from "./messages.ts";
 
@@ -68,7 +68,7 @@ async function checkPersistentCompatibility(
 	if (!compatibility.ok) throw invalid("args", `sessions: ${compatibility.message}`);
 }
 
-/** Only a conversation's current model can be edited after it is hidden from new selections. */
+/** A hidden model can be copied by a reset or edited while it is the conversation's current model. */
 export async function checkModel(
 	host: Host<PiRoamPrincipal>,
 	session: SessionId,
@@ -90,22 +90,23 @@ export async function checkModel(
 			await checkPersistentCompatibility(list, model, server);
 			return undefined;
 		}
-		// A reset copies an existing choice even after it disappears from the picker.
-		if (choice === null) return undefined;
 		const current =
 			conversation === undefined
 				? undefined
 				: (await server.get(ConversationChoice, { session, conversation })).model.value;
 		const pinned =
-			current?.provider === model.provider && current.model === model.model
-				? await pinnedModelInfo(session, model, server)
+			choice === null || (current?.provider === model.provider && current.model === model.model)
+				? await pinnedModel(session, model, server)
 				: undefined;
 		if (pinned === undefined) {
+			// A reset copies an existing choice even after it disappears from the picker.
+			if (choice === null) return undefined;
 			throw forbidden(`sessions: model ${model.model} of ${model.provider} is not offered to session ${session}`, {
 				message: messages.message("modelNotOffered"),
 			});
 		}
-		await checkPersistentCompatibility(list, model, server, pinned);
+		if (model.persistence === "standard") return pinned.target;
+		await checkPersistentCompatibility(list, model, server, pinned.info);
 		return undefined;
 	}, ctx);
 }

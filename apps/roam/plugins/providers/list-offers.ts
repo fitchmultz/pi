@@ -16,16 +16,30 @@ import { modelInfo } from "./model-definitions.ts";
 import { ModelProviderModels, NOT_OFFERED, WorkerDefinitions } from "./own.ts";
 
 /** A saved selection can be hidden, but the worker must still be able to use its chat definition. */
-export async function pinnedModelInfo(
+export type PinnedModel = {
+	readonly info: ModelInfo;
+	readonly target: { readonly provider: string; readonly api: string; readonly model: string };
+};
+
+/** A saved selection's summary and resolved provider identity, while hidden from new picks. */
+export async function pinnedModel(
 	session: SessionId,
 	{ provider, model }: ModelChoice,
 	ctx: Ctx<PiRoamPrincipal>,
-): Promise<ModelInfo | undefined> {
+): Promise<PinnedModel | undefined> {
 	const definitions = await ctx.get(WorkerDefinitions, { workspace: session });
 	try {
 		const found = await definitions.definition!({ provider, model, pinned: true }, ctx);
 		const definition = found.definition as AnyModel;
-		return isModelType(definition, "chat") ? modelInfo(definition) : undefined;
+		if (!isModelType(definition, "chat")) return undefined;
+		return {
+			info: modelInfo(definition),
+			target: {
+				provider: definition.underlyingProvider ?? definition.provider,
+				api: definition.api,
+				model: definition.id,
+			},
+		};
 	} catch (error) {
 		if (error instanceof PluginError && error.code === NOT_OFFERED) return undefined;
 		throw error;

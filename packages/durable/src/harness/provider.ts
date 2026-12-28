@@ -6,21 +6,28 @@ import { defineDoc } from "../documents.ts";
 import type { PersistedMessage } from "../media/content.ts";
 import type { TaskRuntime } from "../types.ts";
 import { applyClock } from "./prompt.ts";
-import type { Agent, PersistentReasoningState } from "./types.ts";
+import type { Agent, PersistentReasoningState, ReasoningPersistence } from "./types.ts";
 
-/** Only the stable model identity and clock survive a restart, never resolved credentials. */
+/**
+ * Only the stable model identity and clock survive a restart, never resolved credentials. An unset configured
+ * persistence continues history that is already hosted; an explicit `standard` refuses it.
+ */
 export function persistentPin(
 	agent: Agent,
 	model: Model<Api>,
 	messages: readonly PersistedMessage[],
 	now: number,
+	configuredPersistence: ReasoningPersistence | undefined,
 ): PersistentReasoningState | "hosted-required" | undefined {
 	const provider = model.underlyingProvider ?? model.provider;
 	const hosted = agent.hostedPersistentModels.some(
 		(m) => m.provider === provider && m.model === model.id && m.api === model.api,
 	);
 	const history = hosted ? "hosted" : persistentHistory({ ...model, provider }, messages);
-	if (agent.persistence !== "persistent") return history === "hosted" ? "hosted-required" : undefined;
+	if (agent.persistence !== "persistent") {
+		if (history !== "hosted") return undefined;
+		if (configuredPersistence === "standard") return "hosted-required";
+	}
 	const previous = agent.persistentReasoning;
 	const pinned = previous?.provider === model.provider && previous.model === model.id ? previous : undefined;
 	const clock =

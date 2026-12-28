@@ -71,8 +71,9 @@ for (const [form, viewport] of [
 				const items = await w.page.browser.evaluate<string[]>(
 					`[...document.querySelectorAll("[data-things-kind-item]")].map((e) => e.innerText.replace(/\\s+/g, " ").trim())`,
 				);
+				const sameName = new RegExp(`^${SERVER_NAME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);
 				assert.ok(
-					items.some((item) => item.startsWith(SERVER_NAME)),
+					items.some((item) => sameName.test(item)),
 					`the machine's name is shown: ${JSON.stringify(items)}`,
 				);
 				await w.page.browser.screenshot(`${SHOTS}/settings-machines-open-${viewport.width}.png`);
