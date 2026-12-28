@@ -288,16 +288,21 @@ export function newSecretPromptId(): SecretPromptId {
 }
 
 const SecretPromptText = {
-	title: str({ min: 1, max: 200 }),
-	description: str({ max: 1000 }),
+	title: str({ min: 1 }),
+	description: str(),
 	inputMode: opt(lit("numeric")),
 };
-const SecretPromptFields = { prompt: SecretPromptId, ...SecretPromptText, expiresAt: EpochMs };
 /** Each inbox snapshot includes the server time at publication, so a phone can use the remaining duration. */
-const SecretPromptView = obj({ ...SecretPromptFields, serverNow: EpochMs });
+const SecretPromptView = obj({
+	prompt: SecretPromptId,
+	session: opt(SessionId),
+	...SecretPromptText,
+	expiresAt: EpochMs,
+	serverNow: EpochMs,
+});
 export type SecretPromptView = Static<typeof SecretPromptView>;
 
-const SecretValue = str({ min: 1, max: 4096 });
+const SecretValue = str({ min: 1 });
 const SecretPromptOutcome = union([
 	obj({ kind: lit("answered"), value: SecretValue }),
 	obj({ kind: lit("declined"), why: opt(RequestWhy) }),
@@ -329,17 +334,15 @@ export const SessionSecretPrompts = thingsPlugin.remote("session-secret-prompts"
 	hostAddress: () => Server(),
 	admission: obj({}),
 	methods: {
-		open: method(
+		prompt: method(
 			obj({
 				workspace: opt(WorkspaceId),
-				to: arr(PersonId, { min: 1, max: 10 }),
+				to: arr(PersonId, { min: 1 }),
 				...SecretPromptText,
-				expiresInMs: int({ min: 1000, max: 600_000 }),
+				expiresInMs: RequestFields.lasts,
 			}),
-			obj(SecretPromptFields),
+			SecretPromptOutcome,
 		),
-		wait: method(obj({ prompt: SecretPromptId }), SecretPromptOutcome),
-		cancel: method(obj({ prompt: SecretPromptId }), nul()),
 	},
 });
 

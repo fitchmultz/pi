@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Gives, givesTo, ThingsStore } from "./contract.server.ts";
 import { type Caller, NO_WORKSPACE } from "./contract.ts";
+import { SYSTEM_CLOCK } from "./expiries.ts";
 import { messages } from "./messages.ts";
 import {
 	newSecretPromptId,
@@ -32,13 +33,12 @@ import {
 import type { Answer } from "./rules.ts";
 
 type Entry = {
-	readonly view: Omit<SecretPromptView, "serverNow">;
-	readonly session: SessionId;
+	readonly view: Omit<SecretPromptView, "serverNow"> & { readonly session: SessionId };
 	readonly workspace: WorkspaceId;
 	readonly recipients: Set<PersonId>;
 	readonly visible: Set<PersonId>;
-	readonly timer: ReturnType<typeof setTimeout>;
-	resolve?: (outcome: SecretPromptOutcome) => void;
+	readonly disarm: () => void;
+	readonly resolve: (outcome: SecretPromptOutcome) => void;
 };
 
 const NOT_GIVEN = messages.message("notGiven");
@@ -97,19 +97,8 @@ export class SecretPromptOffice {
 			SessionSecretPrompts,
 			({ session }, _principal, _admitted, self) => {
 				const store = self.get(ThingsStore, {});
-				// Also retire an open whose worker went away before wait arrived.
-				self.open(
-					async () => session,
-					(owner) => {
-						for (const entry of this.#entries.values()) {
-							if (entry.session === owner) {
-								this.#finish(entry, { kind: "closed", why: "worker gone" });
-							}
-						}
-					},
-				);
 				return {
-					open: async ({ workspace = session, to, expiresInMs, ...text }, ctx) => {
+					prompt: async ({ workspace = session, to, expiresInMs = 300_000, ...text }, ctx) => {
 						const recipients = new Set(to);
 						const known = await store.personNames.ofIds.page({ persons: [...recipients] }, recipients.size, ctx);
 						if (known.items.length !== recipients.size) {
@@ -120,25 +109,13 @@ export class SecretPromptOffice {
 						}
 						ctx.abortSignal?.throwIfAborted();
 						const prompt = newSecretPromptId();
-						const view = { prompt, ...text, expiresAt: epochPlus(epochNow(), expiresInMs) };
-						const timer = setTimeout(() => this.#finish(entry, { kind: "expired" }), expiresInMs);
-						const entry: Entry = { session, workspace, recipients, view, timer, visible: new Set() };
-						this.#entries.set(prompt, entry);
-						return view;
-					},
-					wait: async ({ prompt }, ctx) => {
-						const entry = this.#entries.get(prompt);
-						if (!entry || entry.session !== session || entry.resolve) {
-							throw refused();
-						}
-						const cancel = () => this.#finish(entry, { kind: "closed", why: "worker gone" });
-						if (ctx.abortSignal?.aborted === true) {
-							cancel();
-						}
-						ctx.abortSignal?.throwIfAborted();
+						const view = { prompt, session, ...text, expiresAt: epochPlus(epochNow(), expiresInMs) };
 						const { promise, resolve } = Promise.withResolvers<SecretPromptOutcome>();
+						const disarm = SYSTEM_CLOCK.setTimer(() => this.#finish(entry, { kind: "expired" }), expiresInMs);
+						const entry: Entry = { workspace, recipients, view, disarm, resolve, visible: new Set() };
+						this.#entries.set(prompt, entry);
+						const cancel = () => this.#finish(entry, { kind: "closed", why: "worker gone" });
 						ctx.abortSignal?.addEventListener("abort", cancel, { once: true });
-						entry.resolve = resolve;
 						const watches = withCancel(ctx);
 						try {
 							// No prompt is visible until it has a receiver and a live grant to its reader.
@@ -149,13 +126,6 @@ export class SecretPromptOffice {
 							ctx.abortSignal?.removeEventListener("abort", cancel);
 							cancel();
 						}
-					},
-					cancel: async ({ prompt }) => {
-						const entry = this.#entries.get(prompt);
-						if (entry?.session === session) {
-							this.#finish(entry, { kind: "closed", why: "cancelled" });
-						}
-						return null;
 					},
 				};
 			},
@@ -172,7 +142,12 @@ export class SecretPromptOffice {
 	}
 
 	async #followAccess(entry: Entry, ctx: Ctx<PiRoamPrincipal>, lifetime: Context): Promise<void> {
-		const { session, workspace, recipients, visible } = entry;
+		const {
+			view: { session },
+			workspace,
+			recipients,
+			visible,
+		} = entry;
 		const follow = async (caller: Caller, update: (answer: Answer | undefined) => void) => {
 			const gives = await ctx.get(Gives, { workspace, callerKey: callerKeyOf(caller) });
 			const watch = await gives.answers.watch(lifetime);
@@ -221,7 +196,7 @@ export class SecretPromptOffice {
 		if (entry?.visible.has(person) !== true) {
 			throw refused();
 		}
-		await checkAccess(store, entry.session, entry.workspace, person, ctx);
+		await checkAccess(store, entry.view.session, entry.workspace, person, ctx);
 		ctx.abortSignal?.throwIfAborted();
 		if (epochNow() >= entry.view.expiresAt) {
 			this.#finish(entry, { kind: "expired" });
@@ -236,8 +211,8 @@ export class SecretPromptOffice {
 		if (!this.#entries.delete(entry.view.prompt)) {
 			return false;
 		}
-		clearTimeout(entry.timer);
-		entry.resolve?.(outcome);
+		entry.disarm();
+		entry.resolve(outcome);
 		for (const notify of this.#listeners) {
 			notify(entry.recipients);
 		}

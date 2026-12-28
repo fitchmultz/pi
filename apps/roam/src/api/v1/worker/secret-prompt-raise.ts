@@ -26,7 +26,6 @@ export function promptSecretAsAgents(
 			throw forbidden("Only a session's worker can ask for a secret.");
 		}
 		const prompts = await ctx.get(SessionSecretPrompts, { session: worker.session });
-		const { prompt } = await prompts.open({ ...args, expiresInMs: args.expiresInMs ?? 300_000 }, ctx);
-		return prompts.wait({ prompt }, ctx);
+		return prompts.prompt(args, ctx);
 	}, context);
 }

@@ -101,7 +101,7 @@ await describe("secret prompts", async () => {
 			const inbox = await ctx.get(SecretPromptInbox, {});
 			const reply = promptSecretAsAgents(ask(), withChordHost(worker.host, context));
 			const { prompt, expiresAt, serverNow, ...metadata } = await visible(inbox);
-			assert.deepEqual(metadata, { title: ask().title, description: ask().description });
+			assert.deepEqual(metadata, { session: worker.session, title: ask().title, description: ask().description });
 			assert.ok(expiresAt > serverNow && expiresAt - serverNow <= ask().expiresInMs);
 			await server.host.root(
 				async (root) => {
@@ -132,9 +132,9 @@ await describe("secret prompts", async () => {
 			await refused(ctx.get(SecretPromptInbox, {}));
 			await refused(ctx.get(SessionSecretPrompts, { session: ids.session("other") }));
 			const prompts = await ctx.get(SessionSecretPrompts, { session: worker.session });
-			await refused(prompts.open({ ...ask(), to: [recipient.person, outside.person] }, ctx));
-			await refused(prompts.open({ ...ask(), to: [ids.person("unknown")] }, ctx));
-			await refused(prompts.open({ ...ask(), workspace: ids.workspace("unavailable") }, ctx));
+			await refused(prompts.prompt({ ...ask(), to: [recipient.person, outside.person] }, ctx));
+			await refused(prompts.prompt({ ...ask(), to: [ids.person("unknown")] }, ctx));
+			await refused(prompts.prompt({ ...ask(), workspace: ids.workspace("unavailable") }, ctx));
 		}, context);
 	});
 
@@ -198,23 +198,38 @@ await describe("secret prompts", async () => {
 		);
 	});
 
-	await it("declines, cancels, and expires without retaining the prompt", async () => {
+	await it("allows larger audiences, long lifetimes, and full secret values on a single worker call", async () => {
+		const to = [recipient.person];
+		for (let i = 0; i < 10; i++) {
+			const member = await person(
+				server,
+				{ name: `Member ${i}`, role: "participant", in: [worker.workspace] },
+				context,
+			);
+			to.push(member.person);
+		}
 		await inboxFor(async (inbox) => {
-			const reply = promptSecretAsAgents(ask(), withChordHost(worker.host, context));
-			const { prompt } = await visible(inbox);
+			const expiresInMs = 30 * 86_400_000;
+			const reply = promptSecretAsAgents({ ...ask(), to, expiresInMs }, withChordHost(worker.host, context));
+			const { prompt, serverNow, expiresAt } = await visible(inbox);
+			assert.ok(expiresAt - serverNow > 2 ** 31);
+			const value = OTP.repeat(512);
+			await inbox.answer({ prompt, answer: { value } }, context);
+			assert.deepEqual(await reply, { kind: "answered", value });
+			await empty(inbox);
+			await noRecord();
+		});
+	});
+
+	await it("defaults to five minutes and removes declined or expired prompts", async () => {
+		await inboxFor(async (inbox) => {
+			const { to, title, description } = ask();
+			const reply = promptSecretAsAgents({ to, title, description }, withChordHost(worker.host, context));
+			const { prompt, expiresAt, serverNow } = await visible(inbox);
+			assert.ok(expiresAt - serverNow > 240_000 && expiresAt - serverNow <= 300_000);
 			assert.deepEqual(await inbox.decline({ prompt }, context), { status: "declined" });
 			assert.deepEqual(await reply, { kind: "declined" });
 			await empty(inbox);
-			await worker.host.root(async (ctx) => {
-				const prompts = await ctx.get(SessionSecretPrompts, { session: worker.session });
-				const opened = await prompts.open(ask(), ctx);
-				const waiting = prompts.wait({ prompt: opened.prompt }, ctx);
-				await visible(inbox);
-				await refused(prompts.wait({ prompt: opened.prompt }, ctx));
-				await prompts.cancel({ prompt: opened.prompt }, ctx);
-				assert.equal((await waiting).kind, "closed");
-				await empty(inbox);
-			}, context);
 			const expiry = promptSecretAsAgents({ ...ask(), expiresInMs: 1000 }, withChordHost(worker.host, context));
 			const expired = await visible(inbox);
 			assert.deepEqual(await expiry, { kind: "expired" });
