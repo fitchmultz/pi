@@ -544,7 +544,7 @@ describe("the transcript", () => {
 		await writes.failed(
 			{
 				conversation: ROOT_CONVERSATION,
-				reason: "turn_limit",
+				reason: "model_error",
 				detail: `providers: ${oldProvider} needs a sign-in again`,
 			},
 			context,
@@ -558,6 +558,7 @@ describe("the transcript", () => {
 		let row = await notice();
 		await waitFor(() => assert.ok(row.textContent.includes("Sign in to Old again.")));
 		assert.ok(row.querySelector('[data-notice-action="retry"]') !== null, "retry the current run");
+		assert.ok(row.querySelector('[data-notice-action="pick-model"]') !== null, "pick another model");
 		assert.ok(row.querySelector('[data-notice-action="sign-in"]') === null, "not signed in on the wrong provider");
 		// The old provider is chosen again: the original sign-in failure is its sign-in now.
 		await asAgent(deployFix, "setModel", {
@@ -565,6 +566,7 @@ describe("the transcript", () => {
 		});
 		row = await notice();
 		await waitFor(() => assert.ok(row.querySelector('[data-notice-action="sign-in"]') !== null));
+		assert.ok(row.querySelector('[data-notice-action="pick-model"]') !== null, "pick another model");
 		assert.ok(row.querySelector('[data-notice-action="retry"]') === null, "sign in instead of retrying");
 	});
 
@@ -580,7 +582,7 @@ describe("the transcript", () => {
 		await write.failed(
 			{
 				conversation: ROOT_CONVERSATION,
-				reason: "turn_limit",
+				reason: "model_error",
 				detail: `providers: ${w.provider} needs a sign-in again`,
 			},
 			context,
