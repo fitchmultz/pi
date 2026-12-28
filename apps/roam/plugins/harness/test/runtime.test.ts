@@ -660,6 +660,30 @@ describe("the always-installed extensions", () => {
 		assert.equal(await lastResult(harness), "ran", "the withdrawn gate never blocks a call");
 	});
 
+	it("apply a gate published while a submit waits for settings", async (t) => {
+		const late = latePlugin();
+		world = await hookWorld(Guard, [], [partFacet("test.guard", Guard, () => ({ tools: [guardRun] })), late.plugin]);
+		const harness = await world.harness(context);
+		await harness.ready(context);
+		const policy = defineExtension({ name: "test.policy", hooks: GUARD_HOOKS });
+		const plugins = await world.host.registry(HarnessPlugins, context);
+		const applied = ConversationSettings.prototype.applied;
+		t.mock.method(
+			ConversationSettings.prototype,
+			"applied",
+			async function (this: ConversationSettings, ...args: Parameters<typeof applied>) {
+				late.set([defineExtension({ name: policy.name })]);
+				await applied.apply(this, args);
+				// Publish the configured gate while the watcher is still processing the default.
+				late.set([policy]);
+				await until(plugins, (value) => value.get(policy.name)?.value === policy, args[0]);
+			},
+			{ times: 1 },
+		);
+		assert.equal(await settled(harness, await submitCall(harness, "guard_run", {}, "r-wait")), "done");
+		assert.match((await lastResult(harness)) ?? "", /guarded here/, "the gate published during the settings wait");
+	});
+
 	it("follow their contributions: one added later appends, one gone is uninstalled", async () => {
 		let given: Writable<readonly Extension[]> | undefined;
 		const plugin = defineFacet((host) =>

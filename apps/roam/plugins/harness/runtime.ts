@@ -284,10 +284,13 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				waiting = "the parts";
 				// The parts' readiness is for the settings now (a changed choice may wait for a model's definition).
 				await opened.value.parts.ready(bound, () => settings.value);
-				// A part may have published new tools or hooks before its registry notification runs.
-				applyPlugins();
 				waiting = "the settings";
+				const models = opened.value.parts.models;
 				await opened.value.settings.applied(bound);
+				// A contribution can change during either wait, before its notification runs. Releasing a plugin
+				// name can also let a waiting model provider in, so its models need the settings applied again.
+				applyPlugins();
+				if (opened.value.parts.models !== models) continue;
 				// Ready means ready for the settings as they are now: changed during either wait, it goes round again.
 				if (opened.value.parts.generation === generation && settings.value === chosen) break;
 			}
