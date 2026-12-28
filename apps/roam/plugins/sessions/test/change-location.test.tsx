@@ -337,6 +337,7 @@ describe("Change location… on the start screen", () => {
 		assert.deepEqual(rows(), ["Use ~/co", "~/co", "~/code"], "the superseded answer never replaces this listing");
 		assert.equal(disabled(), 0);
 		await pick(page, "~/code");
+		await pick(page, "Use ~/code/");
 		await waitFor(() => assert.deepEqual(picked, [folderOn(device, appendedPath(home, "code")!)]));
 		assert.deepEqual(asked(page, "makeFolder"), []);
 	});
@@ -538,6 +539,7 @@ describe("Change location… on the start screen", () => {
 		await waitFor(() => assert.deepEqual(rows(), ["Use dev/c", "dev/code"]));
 		assert.deepEqual(asked(page, "complete").at(-1), { folder: appendedPath(remote, "proj/dev")!, prefix: "c" });
 		await pick(page, "dev/code");
+		await pick(page, "Use dev/code/");
 		await waitFor(menuClosed);
 		await waitFor(() => assert.deepEqual(picked, [folderOn(box, appendedPath(remote, "proj/dev/code")!)]));
 		assert.deepEqual(
@@ -664,6 +666,7 @@ describe("Change location… on the start screen", () => {
 		await waitFor(() => assert.deepEqual(rows(), ["Use ~/recent/", "~/recent/code"]));
 		assert.deepEqual(asked(page, "complete").at(-1), { folder: appendedPath(remote, "recent")!, prefix: "" });
 		await pick(page, "~/recent/code");
+		await pick(page, "Use ~/recent/code/");
 		await waitFor(menuClosed);
 		await waitFor(() => assert.deepEqual(picked, [folderOn(box, appendedPath(remote, "recent/code")!)]));
 	});

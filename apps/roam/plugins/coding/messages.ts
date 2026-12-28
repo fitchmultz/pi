@@ -70,7 +70,7 @@ export const messages = codingPlugin.messages({
 		notAvailable: "Not available",
 		name: "Name",
 		folder: "Folder",
-		chooseFolder: "Choose its folder.",
+		chooseFolder: "Choose a project folder.",
 		chooseFolderShort: "Choose",
 		model: "Model",
 		make: "Make",

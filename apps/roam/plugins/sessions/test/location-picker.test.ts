@@ -412,6 +412,8 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 			await is(page, ROWS, "~/notes/quartz|Create ~/notes/qua");
 			assert.equal(await browser.evaluate(HIGHLIGHTED), "~/notes/quartz");
 			await browser.enter();
+			await is(page, HIGHLIGHTED, "Use ~/notes/quartz/");
+			await browser.enter();
 			await is(page, PILL_TEXT, "~/notes/quartz");
 		});
 	});

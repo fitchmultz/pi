@@ -13,7 +13,12 @@ import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type SessionId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { MentionPart, MentionTypeName } from "@earendil-works/pi-roam/v1/mentions";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import { AgentConversation, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	AgentConversation,
+	FIRST_DEFAULTS,
+	SessionDefaultsKind,
+	SessionWorkspace,
+} from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { navigate } from "@earendil-works/pi-roam/v1/web";
@@ -126,7 +131,37 @@ for (const viewport of [PHONE, DESKTOP]) {
 	});
 }
 
-describe("the start screen's send before the place's Defaults answered", () => {
+describe("the start screen before the place's Defaults answered", () => {
+	it("shows no fallback model while the nearest Defaults load after the models", async () => {
+		const { page, addDefaults } = await codingPage(
+			{ viewport: DESKTOP, builtIns: ["providers"], facets: [{ name: "coding-start-probe", facet: startProbe }] },
+			async ({ pi, person, place, thing }) => {
+				const nested = await place("Nested", pi);
+				const provider = await modelProvider(pi, person, "Faux");
+				const model = { provider, model: "faux-thinking", thinking: "high" };
+				return {
+					address: startAt([pi, nested]),
+					addDefaults: () =>
+						thing(SessionDefaultsKind, "Defaults", nested, { defaults: { ...FIRST_DEFAULTS, model } }),
+				};
+			},
+		);
+		const trigger = "[data-coding-start-composer] [data-providers-model-trigger]";
+		await waitFor(() => assert.match(document.querySelector(trigger)?.textContent ?? "", /^faux-1/));
+		await page.loaded();
+		page.frames.gate("");
+		try {
+			const defaults = await addDefaults();
+			await waitFor(() =>
+				assert.ok(page.frames.held().some((frame) => frame.kind === "hold" && frame.params.includes(defaults))),
+			);
+			assert.ok(document.querySelector("[data-coding-start-composer] [data-providers-picker='loading']"));
+		} finally {
+			page.frames.release();
+		}
+		await waitFor(() => assert.match(document.querySelector(trigger)?.textContent ?? "", /^faux-thinking/));
+	});
+
 	it("waits for them: no session made before they answer, then made Private as they say", async () => {
 		// From Pi's start screen, p3's models there already: what p3's then still waits for is its Defaults.
 		const { page, pi, p3, defaults } = await placed(DESKTOP, false, "pi");

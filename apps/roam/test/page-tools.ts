@@ -269,8 +269,8 @@ export async function pickHome(browser: Browser, picker: string): Promise<void> 
 }
 
 /**
- * Opens the folder picker `picker` finds, presses Browse… (the current folder's subfolders) and picks the one shown as
- * `folder` (`~/code`), `listed` run between its listing and the press, the menu closed after.
+ * Opens the folder picker `picker` finds, browses into `folder` (`~/code`) and picks Use, `listed` run just before
+ * the pick, the menu closed after.
  */
 export async function browseTo(
 	browser: Browser,
@@ -282,8 +282,11 @@ export async function browseTo(
 	await browser.settled(commandRow("Browse…"));
 	await browser.click(commandRow("Browse…"));
 	await browser.settled(commandRow(folder));
-	await listed?.();
 	await browser.click(commandRow(folder));
+	const use = commandRow(`Use ${folder}/`);
+	await browser.settled(use);
+	await listed?.();
+	await browser.click(use);
 	await menuClosed(browser);
 }
 
