@@ -14,6 +14,7 @@ import type {
 	ThingId,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { type Links, type PreHold, plugin, type Target } from "@earendil-works/pi-roam/v1/web";
 import type { ComponentType } from "react";
 import { codingPlugin } from "./plugin.ts";
@@ -206,6 +207,8 @@ export const RailFootView = codingWeb.component<{ readonly model: RailFootModel 
 /** What `StartComposer` takes: the place its Where starts at, and what follows the send that made a session. */
 export type StartComposerProps = {
 	readonly place: WorkspaceId;
+	/** An explicit model for this draft only, as if picked in the composer. */
+	readonly initialModel?: ModelChoice;
 	/**
 	 * Called with the session its first message made, once sent while the composer still shows; left out, the session
 	 * opens (`useLinks().open`).

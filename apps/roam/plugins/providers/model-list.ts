@@ -2,8 +2,11 @@
 // A group is headed by its provider's own name (its row's `name`: "Personal Radius" and "Radius" apart, though both
 // are Radius). The picker and Change model… score each field separately, folded once per change of the rows.
 
-import type { ModelInfo, ProviderId, ProviderRows } from "./contract.ts";
+import type { ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
+import type { ModelInfo, ProviderId } from "./contract.ts";
+import type { PageProviderRows } from "./contract.web.ts";
 import { searchWords } from "./search.ts";
+import { levelRunAt } from "./thinking-levels.ts";
 
 /**
  * A model the picker lists: its model provider (the thing), the provider's name as people know it (`providerLabel`, its
@@ -14,6 +17,7 @@ import { searchWords } from "./search.ts";
  */
 export type ListedModel = {
 	readonly key: string;
+	readonly qualified: string | undefined;
 	readonly provider: ProviderId;
 	readonly providerLabel: string;
 	readonly info: ModelInfo;
@@ -30,6 +34,7 @@ export type ModelGroup = {
 	readonly providerLabel: string;
 	readonly accountText: string;
 	readonly providerText: string;
+	readonly keyText: string;
 	readonly models: readonly ListedModel[];
 };
 
@@ -40,7 +45,7 @@ export type ModelGroup = {
  * (the provider's list keeps an unchanged model's row) keeps its object there.
  */
 export function listedProviders(
-	rows: readonly ProviderRows[],
+	rows: readonly PageProviderRows[],
 	before: readonly ModelGroup[] = NO_GROUPS,
 ): readonly ModelGroup[] {
 	const kept = new Map<string, ListedModel>();
@@ -55,10 +60,18 @@ export function listedProviders(
 			.map((info): ListedModel => {
 				// A provider id holds no line break: the key names one provider's one model.
 				const key = `${provider}\n${info.model}`;
+				const qualified = row.providerKey ? `${row.providerKey}/${info.model}` : undefined;
 				const last = kept.get(key);
-				if (last !== undefined && last.providerLabel === providerLabel && last.info === info) return last;
+				if (
+					last !== undefined &&
+					last.providerLabel === providerLabel &&
+					last.info === info &&
+					last.qualified === qualified
+				)
+					return last;
 				return {
 					key,
+					qualified,
 					provider,
 					providerLabel,
 					info,
@@ -68,10 +81,57 @@ export function listedProviders(
 			});
 		const accountText = folded(providerLabel);
 		const providerText = providerLabel === row.providerName ? accountText : folded(row.providerName);
-		groups.push({ provider, providerLabel, accountText, providerText, models });
+		const keyText = row.providerKey ? folded(row.providerKey) : providerText;
+		groups.push({ provider, providerLabel, accountText, providerText, keyText, models });
 	}
 	return groups;
 }
+
+/**
+ * The configured order, with separate accounts kept together and an offered current choice always in reach.
+ * An absent preference leaves the usual catalog in place. Compare whole ids: both parts may contain slashes.
+ */
+export function shortlistedModels(
+	listed: readonly ModelGroup[],
+	enabled: readonly string[],
+	current: ModelChoice | null,
+): readonly ListedModel[] | undefined {
+	if (!enabled.length) return undefined;
+	const picks = new Map<string, ListedModel[]>();
+	for (const id of enabled) {
+		const key = id.trim().toLowerCase();
+		if (!picks.has(key)) picks.set(key, []);
+	}
+	let extra: ListedModel | undefined;
+	for (const group of listed) {
+		for (const each of group.models) {
+			const matched = each.qualified && picks.get(each.qualified.toLowerCase());
+			if (matched) matched.push(each);
+			else if (current?.provider === each.provider && current.model === each.info.model) extra = each;
+		}
+	}
+	const result = [...picks.values()].flat();
+	if (result.length && extra) result.push(extra);
+	return result;
+}
+
+/** A switch uses the target's supported effort. A reselect keeps explicit thinking and persistence untouched. */
+export function switchedModel(
+	value: ModelChoice | null,
+	next: ListedModel,
+	levels: Readonly<Record<string, ThinkingLevel>>,
+): ModelChoice {
+	if (value?.provider === next.provider && value.model === next.info.model) return value;
+	const requested = next.qualified === undefined ? undefined : levels[next.qualified];
+	const thinking =
+		requested === undefined
+			? (value?.thinking ?? DEFAULT_LEVEL)
+			: levelRunAt(requested, { model: next.info, providerLabel: next.providerLabel });
+	return { provider: next.provider, model: next.info.model, thinking };
+}
+
+/** A pick with no prior choice and no configured effort. */
+export const DEFAULT_LEVEL: ThinkingLevel = "medium";
 
 /** No listing before: every model listed anew. */
 const NO_GROUPS: readonly ModelGroup[] = [];
@@ -124,9 +184,9 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 	for (const group of groups) {
 		const provider = terms.map(({ word }) => {
 			const account = scoreOf(word, group.accountText);
-			return group.accountText === group.providerText
-				? account
-				: Math.min(account, scoreOf(word, group.providerText));
+			const name =
+				group.accountText === group.providerText ? account : Math.min(account, scoreOf(word, group.providerText));
+			return group.keyText === group.providerText ? name : Math.min(name, scoreOf(word, group.keyText));
 		});
 		// A named provider competes with a proxy whose displayed model name starts with that provider.
 		const named = words.includes(group.accountText) || words.includes(group.providerText);

@@ -27,18 +27,20 @@ import {
 	useThing,
 } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
+import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { builtInKindOf, type GoogleApi, type ProviderId } from "./contract.ts";
+import { builtInKindOf, type GoogleApi, ModelThinkingLevels, type ProviderId } from "./contract.ts";
 import {
 	type ModelChoicesProps,
 	type ModelCommandsProps,
 	type ThinkingChoicesProps,
 	useChosenModel,
+	useModelShortlist,
 } from "./contract.web.ts";
 import { messages } from "./messages.ts";
-import { groupedModels, type ListedModel, listedProviders, rankedModels } from "./model-list.ts";
+import { groupedModels, type ListedModel, listedProviders, rankedModels, switchedModel } from "./model-list.ts";
 import { modelOffer } from "./model-offer.ts";
-import { DEFAULT_LEVEL, RecentProviders, recentOf } from "./model-picker.tsx";
+import { RecentProviders, recentOf } from "./model-picker.tsx";
 import { providersPlugin } from "./plugin.ts";
 import { chooseThinking, currentThinking, displayedChoice, levelsShown, thinkingChoices } from "./thinking-levels.ts";
 
@@ -202,11 +204,15 @@ export function ThinkingChoicesView({ models, value, onPick }: ThinkingChoicesPr
 
 /** `ModelChoices`' implementation: the models as a menu page's choices (see the file's head). */
 export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
+	const { t } = useMessages(messages);
+	const [levels] = usePreference(ModelThinkingLevels);
+	const [expanded, setExpanded] = useState(false);
 	const recent = slotOf(useHost(), RecentProviders);
 	const query = useCommandMenuQuery();
 	// Read as the page opens: the groups keep their order while it shows.
 	const [order] = useState(() => recentOf(recent.read()));
 	const listed = useMemo(() => listedProviders(models), [models]);
+	const shortlist = useModelShortlist(listed, value);
 	const current = value?.provider;
 	const groups = useMemo(() => groupedModels(listed, order, current), [listed, order, current]);
 	const found = useMemo(() => rankedModels(groups, query), [groups, query]);
@@ -217,12 +223,7 @@ export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 		const pick = () => {
 			recent.set((before) => ({ ...before, [each.provider]: Date.now() }));
 			// The model chosen already, picked again, changes nothing.
-			if (!chosen)
-				return onPick({
-					provider: each.provider,
-					model: each.info.model,
-					thinking: value?.thinking ?? DEFAULT_LEVEL,
-				});
+			if (!chosen) return onPick(switchedModel(value, each, levels));
 		};
 		return (
 			<CommandItem
@@ -238,6 +239,15 @@ export function ModelChoicesView({ models, value, onPick }: ModelChoicesProps) {
 		return (
 			<CommandGroup title={messages.message(found.length === 0 ? "noneFound" : "modelsTitle")}>
 				{found.map((each) => item(each, each.providerLabel))}
+			</CommandGroup>
+		);
+	if (shortlist?.length && !expanded)
+		return (
+			<CommandGroup title={messages.message("modelsTitle")}>
+				{shortlist.map((each) => item(each, each.providerLabel))}
+				{shortlist.length < models.reduce((sum, row) => sum + row.models.length, 0) ? (
+					<CommandItem title={t("allModels")} onContinue={() => setExpanded(true)} />
+				) : null}
 			</CommandGroup>
 		);
 	return groups.map((group) => (

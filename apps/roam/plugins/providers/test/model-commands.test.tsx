@@ -9,8 +9,15 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { defineFacet, plugin, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT as context,
+	defineFacet,
+	plugin,
+	Translations,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { type Command, CommandScope, command, useCommand } from "@earendil-works/pi-roam/v1/web";
@@ -18,9 +25,17 @@ import { waitFor } from "@testing-library/dom";
 import { menuClosed, pickRow as pick, menuRows as rows } from "../../../test/command-menu.ts";
 import { onPlatform } from "../../../test/platform.ts";
 import { worldPage } from "../../../test/world-page.tsx";
-import { builtInKindOf, type ModelId, type ModelInfo, type ProviderId, type ProviderRows } from "../contract.ts";
+import {
+	builtInKindOf,
+	EnabledModels,
+	type ModelId,
+	type ModelInfo,
+	ModelThinkingLevels,
+	type ProviderId,
+	type ProviderRows,
+} from "../contract.ts";
 import { ModelCommands, ModelPicker, ThinkingChoices, useChosenModel, useSessionModels } from "../contract.web.ts";
-import { configured, signedIn } from "./provider-case.node.ts";
+import { configured, modelsJson, signedIn } from "./provider-case.node.ts";
 
 const [anthropic, openai] = [ids.thing("anthropic"), ids.thing("openai")] as ProviderId[];
 
@@ -150,6 +165,83 @@ async function openMenu(page: ComponentPage, name?: string): Promise<void> {
 
 describe("the model commands", () => {
 	onPlatform("Win32");
+
+	it("shows the same ordered models in both lists, searches all accounts and uses the target's supported level", async () => {
+		const { page, provider } = await worldPage(
+			{ as: "owner", builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"] },
+			async () => {
+				const endpoint = { api: "openai-completions", baseUrl: "http://127.0.0.1:9/v1" };
+				return {
+					provider: await modelsJson(
+						{
+							personal: {
+								...endpoint,
+								models: [
+									{ id: "same", name: "Personal" },
+									{ id: "accounts/a/extra", name: "Extra", reasoning: true },
+									{ id: "other", name: "Other" },
+								],
+							},
+							work: { ...endpoint, models: [{ id: "same", name: "Work" }] },
+						},
+						"personal",
+					),
+				};
+			},
+		);
+		const enabled = await page.host.get(MyPreferences, { key: EnabledModels.name }, context);
+		await enabled.set({ version: EnabledModels.version, value: ["work/same", "personal/same"] }, context);
+		const levels = await page.host.get(MyPreferences, { key: ModelThinkingLevels.name }, context);
+		await levels.set(
+			{
+				version: ModelThinkingLevels.version,
+				value: { "personal/accounts/a/extra": "high", "personal/same": "max" },
+			},
+			context,
+		);
+		const value: ModelChoice = { provider, model: ids.model("other"), thinking: "low" };
+		function Choices() {
+			const models = useSessionModels(page.pi, "new");
+			if (models.kind !== "ready") return null;
+			return (
+				<>
+					<Holder name="list" models={models.rows} value={value} />
+					<ModelPicker
+						models={models.rows}
+						onChange={(choice) => picked.push({ holder: "picker", choice })}
+						value={value}
+					/>
+				</>
+			);
+		}
+		page.render(<Choices />);
+		await openMenu(page, "list");
+		await pick(page, "Change model…");
+		await waitFor(() => assert.deepEqual(rows(), ["Work", "Personal", "Other", "All models"]));
+		assert.deepEqual(checked(), ["Other"]);
+		await pick(page, "All models");
+		await waitFor(() => assert.deepEqual(rows(), ["Extra", "Other", "Personal", "Work"]));
+		await pick(page, "Personal");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [{ holder: "list", choice: { provider, model: "same", thinking: "off" } }]);
+		const trigger = await page.screen.findByRole("combobox", { name: "Model" });
+		await page.user.click(trigger);
+		const names = () =>
+			Array.from(document.querySelectorAll("[data-providers-model]"), (row) => row.firstChild?.textContent);
+		await waitFor(() => assert.deepEqual(names(), ["Work", "Personal", "Other"]));
+		await page.user.type(await page.screen.findByPlaceholderText("Search models"), "extra");
+		await waitFor(() => assert.deepEqual(names(), ["Extra"]));
+		await page.user.keyboard("{Enter}");
+		await waitFor(() =>
+			assert.deepEqual(picked.at(-1), {
+				holder: "picker",
+				choice: { provider, model: "accounts/a/extra", thinking: "high" },
+			}),
+		);
+		await enabled.set({ version: EnabledModels.version, value: ["missing/same"] }, context);
+		await page.user.click(trigger);
+		await waitFor(() => assert.deepEqual(names(), ["Extra", "Other", "Personal", "Work"]));
+	});
 
 	it("switches a custom Google model to GenerateContent and back from the command menu", async () => {
 		const { page, provider } = await worldPage(

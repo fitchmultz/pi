@@ -1,18 +1,23 @@
 // The Models act's rows (`models-act.tsx`) in a page: the Session defaults row names their model and the thinking level it
-// runs at, which may not be the one saved, and writes nothing.
+// runs at, which may not be the one saved, and writes nothing. A personal shortlist keeps the catalog reachable.
+// roam-test: plugins src/api/v1/testing/faux-model-provider
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { idOf, type ThingId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { builtInKindOf, type ModelId, type ModelInfo } from "@earendil-works/pi-roam/v1/providers";
+import { BACKGROUND_CONTEXT as context, idOf, type ThingId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
+import { builtInKindOf, EnabledModels, type ModelId, type ModelInfo } from "@earendil-works/pi-roam/v1/providers";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { SettingsIcon } from "@earendil-works/pi-roam/v1/web";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { waitFor } from "@testing-library/dom";
 import { apiKeyProvider } from "../../../test/api-key-provider.node.ts";
+import { modelProvider } from "../../../test/component-world.node.ts";
 import { ownerCalls } from "../../../test/owner-calls.node.ts";
 import { worldPage } from "../../../test/world-page.tsx";
 import type { GlobalThing } from "../contract.web.ts";
+import { useGlobalThings } from "../global-things.ts";
 import { ModelsRows } from "../models-act.tsx";
 
 /** DeepSeek V4.1 Flash on OpenCode Go (#13464): it has no medium. */
@@ -37,6 +42,64 @@ function Flash({ pi }: { readonly pi: WorkspaceId }) {
 		flash = offered.rows.flatMap(({ models }) => models).find(({ model }) => model === FLASH);
 	return null;
 }
+
+function Overview({ pi }: { readonly pi: WorkspaceId }) {
+	const things = useGlobalThings(pi);
+	return things.kind === "ready" ? (
+		<ModelsRows defaults={undefined} onDefaults={() => {}} pi={pi} providers={things.providers} />
+	) : null;
+}
+
+it("Home lists models in preference order, not account names, without hiding the catalog or editing defaults", async () => {
+	const page = await componentPage({
+		as: "owner",
+		builtIns: [
+			"things",
+			"preferences",
+			"coding",
+			"sessions",
+			"providers",
+			"transcript",
+			"mentions",
+			"commands",
+			"layout",
+		],
+	});
+	await modelProvider(page.pi, page.person, "Google");
+	const pref = await page.host.get(MyPreferences, { key: EnabledModels.name }, context);
+	const set = (value: string[]) => pref.set({ version: EnabledModels.version, value }, context);
+	await set(["faux/faux-thinking", "faux/faux-1", "faux/faux-thinking"]);
+	page.render(<Overview pi={page.pi} />);
+	const ids = () =>
+		Array.from(document.querySelectorAll("[data-home-model]"), (row) => row.getAttribute("data-home-model"));
+	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking", "faux-1"]));
+	await set(["faux/faux-thinking"]);
+	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking"]));
+	await page.user.click(await page.screen.findByRole("button", { name: "All models" }));
+	const search = await page.screen.findByPlaceholderText("Search models");
+	await page.user.type(search, "faux-1");
+	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking", "faux-1"]));
+	await page.user.keyboard("{Escape}");
+	await waitFor(() => assert.deepEqual(ids(), ["faux-thinking"]));
+	await page.user.click(await page.screen.findByRole("button", { name: /faux-thinking/ }));
+	await waitFor(() =>
+		assert.match(
+			document.querySelector("[data-coding-start-composer] [data-providers-model-trigger]")?.textContent ?? "",
+			/^faux-thinking/,
+		),
+	);
+	await page.user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(document.querySelector("[data-coding-start-composer]"), null));
+	await set(["google/faux-1"]);
+	await waitFor(() => assert.deepEqual(ids(), []));
+	assert.equal(document.querySelector("[data-home-provider]"), null);
+	await page.user.click(await page.screen.findByRole("button", { name: "All model providers" }));
+	await page.screen.findByRole("button", { name: /Google/ });
+	assert.deepEqual(
+		page.calls.log.filter(({ method }) => method === "setFields"),
+		[],
+	);
+});
 
 describe("the Models act's Session defaults row", () => {
 	it("names the level the model runs at, writing nothing", async () => {

@@ -123,7 +123,7 @@ export function StartComposerImpl(props: StartComposerProps) {
 }
 
 /** The start composer at `place` (see `StartComposerImpl`). */
-function StartComposerAt({ place, onStarted }: StartComposerProps) {
+function StartComposerAt({ place, initialModel, onStarted }: StartComposerProps) {
 	const { t } = useMessages(messages);
 	// The places Where offers: at or below the rail's root; outside the app (a project's view drawn alone), at or
 	// below the screen's place.
@@ -144,7 +144,7 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 	// Untouched, the model shows the nearest readable Defaults' one, else the first one the nearest provider offers, and
 	// that is what the make sends. Keep the picker loading until both answers arrive: the first offer may not be the
 	// place's model.
-	const [model, setModel] = useState<ModelChoice | null | undefined>(undefined);
+	const [model, setModel] = useState<ModelChoice | null | undefined>(initialModel);
 	const models =
 		offered.kind === "ready" && (model !== undefined || nearest.kind !== "loading") ? offered.rows : undefined;
 	const shownModel = model === undefined ? (defaults?.model ?? firstOffered(models)) : model;

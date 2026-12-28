@@ -14,7 +14,7 @@ import {
 	Text,
 } from "@earendil-works/elanor-react";
 import { map, num, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import {
 	AddThing,
 	CheckIcon,
@@ -28,6 +28,7 @@ import {
 	ValueRow,
 	WarningIcon,
 } from "@earendil-works/pi-roam/v1/web";
+import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
 	memo,
 	type ReactNode,
@@ -40,15 +41,24 @@ import {
 	useState,
 } from "react";
 import type { ProviderId, ProviderRows } from "./contract.ts";
-import { ModelProvider } from "./contract.ts";
+import { ModelProvider, ModelThinkingLevels } from "./contract.ts";
 import {
 	type ModelPickerHandle,
 	type ModelPickerProps,
 	type ModelPickerVariant,
 	useChosenModel,
+	useModelShortlist,
 } from "./contract.web.ts";
 import { messages } from "./messages.ts";
-import { groupedModels, type ListedModel, listedProviders, type ModelGroup, rankedModels } from "./model-list.ts";
+import {
+	DEFAULT_LEVEL,
+	groupedModels,
+	type ListedModel,
+	listedProviders,
+	type ModelGroup,
+	rankedModels,
+	switchedModel,
+} from "./model-list.ts";
 import { modelOffer, type OfferedModel } from "./model-offer.ts";
 import styles from "./model-picker.module.css";
 import { useReturnFocus } from "./return-focus.ts";
@@ -61,9 +71,6 @@ import {
 	thinkingChoices,
 } from "./thinking-levels.ts";
 import { providersWeb } from "./web-plugin.ts";
-
-/** The level a model picked starts with when the choice had none (the menu's Change model… too). */
-export const DEFAULT_LEVEL: ThinkingLevel = "medium";
 
 /** The picker: see the file's head (the component behind `ModelPicker`'s token). */
 export function ModelPickerView({
@@ -556,6 +563,7 @@ type Shown = {
 	readonly groups: readonly ModelGroup[];
 	readonly found: readonly ListedModel[];
 	readonly searching: boolean;
+	readonly showAll: (() => void) | undefined;
 	readonly offered: boolean;
 	readonly none: { readonly chosen: boolean; readonly pick: () => void } | undefined;
 };
@@ -578,6 +586,8 @@ export const RecentProviders = providersWeb.pageSlot("recent-providers", {
  */
 function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	const [query, setQuery] = useState("");
+	const [expanded, setExpanded] = useState(false);
+	const [levels] = usePreference(ModelThinkingLevels);
 	const chosen = slotOf(useHost(), RecentProviders);
 	// Read when a list opens, not at each pick: the groups keep their order while the list is open. A list opened before
 	// the page knows its person (`Me`) shows the order without the recent picks once (page.md, page slots).
@@ -592,7 +602,10 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	const all = useMemo(() => groups.flatMap((group) => group.models), [groups]);
 	const ranked = useMemo(() => rankedModels(groups, query), [groups, query]);
 	const searching = ranked !== undefined;
-	const found = ranked ?? all;
+	const shortlist = useModelShortlist(listed, value);
+	const short = !expanded && !searching && shortlist !== undefined && shortlist.length > 0;
+	const found = short ? shortlist : (ranked ?? all);
+	const showAll = short && found.length < all.length ? () => setExpanded(true) : undefined;
 	const selected = useMemo(
 		() =>
 			value === null
@@ -602,10 +615,10 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 	);
 	// Picking the current model again closes the list without writing.
 	const pick = (next: ListedModel) => {
-		const same = value !== null && value.provider === next.provider && value.model === next.info.model;
-		if (!same)
-			onChange({ provider: next.provider, model: next.info.model, thinking: value?.thinking ?? DEFAULT_LEVEL });
-		return !same;
+		const switched = switchedModel(value, next, levels);
+		if (switched === value) return false;
+		onChange(switched);
+		return true;
 	};
 	const offered = modelOffer(models, null) !== "none";
 	// The sheet supplies its close only inside RowSheet. Keep the query and provider order above its frame.
@@ -637,11 +650,12 @@ function useModelList({ models, value, onChange, onNone }: ModelSelection) {
 				chosen.set((before) => ({ ...before, [next.provider]: Date.now() }));
 			},
 		};
-		return { root, shown: { groups, found, searching, offered, none } satisfies Shown };
+		return { root, shown: { groups: short ? [] : groups, found, searching, offered, none, showAll } satisfies Shown };
 	};
 	// One function for the list's life: the picker's handle is built over it.
 	const opened = useCallback(() => {
 		setQuery("");
+		setExpanded(false);
 		setRecent(recentOf(chosen.read()));
 	}, [chosen]);
 	return { choices, opened, query };
@@ -671,6 +685,7 @@ function ModelList({
 	groups,
 	found,
 	searching,
+	showAll,
 	offered,
 	add,
 	none,
@@ -702,7 +717,7 @@ function ModelList({
 			)}
 			<SearchableDropdown.Empty>{t("noneFound")}</SearchableDropdown.Empty>
 			<SearchableDropdown.List aria-label={t("modelsTitle")}>
-				{searching
+				{searching || !groups.length
 					? found.map((each) => <ModelRow key={each.key} model={each} />)
 					: groups.map((group) => (
 							<SearchableDropdown.Group data-providers-group={group.provider} key={group.provider}>
@@ -713,6 +728,11 @@ function ModelList({
 							</SearchableDropdown.Group>
 						))}
 			</SearchableDropdown.List>
+			{showAll ? (
+				<Button hierarchy="tertiary" data-providers-all-models="" onClick={showAll}>
+					{t("allModels")}
+				</Button>
+			) : null}
 		</>
 	);
 }

@@ -65,11 +65,16 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   (overrides of name, context window, max output and reasoning, reset field by field; "+ Add model" for a custom one,
   with its API, limits, images and prices). The Key row says where the key comes from, never its value. The status
   line says what the last request met resolving its key or a header.
-- **Choosing a model:** the picker in the composer lists the providers' models, the provider in use first, then those
+- **Choosing a model:** `pi.providers.enabled-models` is your ordered list of `provider/model` ids. Home, the
+  picker, and "Change model…" show those first, keeping separate accounts distinct. The picker and menu also show
+  the current model. All models or typing a search reaches the rest. This never limits agents or changes defaults.
+  The full catalog lists the provider in use first, then those
   you chose from last on this device, then the nearest first. Search by model name, id, account or provider. You can
   skip letters (`snnt` for Sonnet), combine terms (`anthropic/snnt`) or type a version without punctuation (`gpt63`
   for GPT-6.3 Astra). For `anthropic/opus55`, the picker looks for `opus` together before the version digits, so Opus 5.5
   ranks above Fable 5.2. Enter picks the first result. The command menu's "Change model…" uses the same search.
+  On a switch, `pi.providers.model-thinking-levels` supplies the new model's level by full `provider/model` id
+  (including ids with slashes), even outside the shortlist. Otherwise the picker keeps the previous level.
   Pick a thinking level beside the model or with "Thinking level…": both list the levels the model has. When it lacks
   the level you chose before, they show the one it uses instead (the next higher, else its highest); your choice is
   kept for the next model that has it. A narrow composer (a phone's) shortens the level shown beside the model: "min"
