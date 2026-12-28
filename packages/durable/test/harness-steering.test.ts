@@ -94,6 +94,32 @@ async function offer(steering: Steering) {
 }
 
 describe("live steering", () => {
+	it.each([
+		{ type: "audio", mimeType: "audio/flac", header: "fLaC" },
+		{ type: "video", mimeType: "video/mp4", header: "\0\0\0\x14ftypisom\0\0\0\0isom" },
+	] as const)("leaves $type queued without reading any blob in the live batch", async ({ type, mimeType, header }) => {
+		const { harness, root, steering, storage, inbox } = await openStream("all");
+		try {
+			const document = {
+				type: "document",
+				filename: "note.pdf",
+				mimeType: "application/pdf",
+				data: btoa("%PDF-1.7"),
+			} as const;
+			const media = { type, mimeType, data: btoa(header + "x".repeat(40_000)) };
+			await root.submit({ type: "input", whenBusy: "steer", content: [document, media] }, context);
+			const read = vi.spyOn(storage.media, "read");
+			const send = vi.fn<Send>(() => false);
+			await steering.offer(send);
+			expect(read).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+			expect((await inbox()).map((item) => item.mode)).toEqual(["steer"]);
+			expect(steering.signal.aborted).toBe(false);
+		} finally {
+			await harness.close(context);
+		}
+	});
+
 	it("offers attachment bytes without claiming a speculative entry or persisting the wire copy", async () => {
 		const storage = new EntryCapacityStorage();
 		const { harness, root, events, steering, inbox } = await openStream("all", storage);

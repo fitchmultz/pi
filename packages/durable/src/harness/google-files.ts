@@ -36,7 +36,6 @@ export type GoogleFilesLedgerEntry = {
 	state: "uploading" | "active" | "denied";
 	ownerId: string;
 	leaseExpiresAt: number;
-	threads?: string[];
 };
 
 type Ledger = { entries: Record<string, GoogleFilesLedgerEntry> };
@@ -134,7 +133,7 @@ export async function generationGoogleFiles(
 	return route && new GoogleFilesRuntime(route, runtime, context);
 }
 
-/** Request-local claims stay in memory until classification; only a successful upload is reusable sooner. */
+/** Denials stay request-local until classification. Successful uploads are immediately reusable. */
 export class GoogleFilesRuntime {
 	private readonly route: GoogleFilesRoute;
 	private readonly host: Host;
@@ -142,7 +141,6 @@ export class GoogleFilesRuntime {
 	private readonly referenced = new Set<string>();
 	private readonly files = new Map<string, { uri: string; expiresAt: number }>();
 	private readonly denied = new Set<string>();
-	private readonly claims = new Map<string, Set<string>>();
 	private version = 0;
 
 	get revision(): number {
@@ -199,9 +197,6 @@ export class GoogleFilesRuntime {
 				continue;
 			}
 			thread.filesExpireAt = Math.min(thread.filesExpireAt ?? Infinity, expiresAt);
-			const hashes = this.claims.get(uri) ?? new Set<string>();
-			hashes.add(thread.prefixHash);
-			this.claims.set(uri, hashes);
 		}
 	}
 
@@ -225,7 +220,7 @@ export class GoogleFilesRuntime {
 	}
 
 	async commit(tx: Tx): Promise<void> {
-		if (this.denied.size === 0 && this.claims.size === 0) {
+		if (this.denied.size === 0) {
 			return;
 		}
 		const { entries } = await tx.doc(GoogleFilesLedgerDoc);
@@ -239,10 +234,6 @@ export class GoogleFilesRuntime {
 			}
 			if (this.denied.has(entry.uri)) {
 				entry.state = "denied";
-			}
-			const claims = this.claims.get(entry.uri);
-			if (claims) {
-				entry.threads = [...new Set([...(entry.threads ?? []), ...claims])];
 			}
 		}
 	}

@@ -145,8 +145,14 @@ function buildMp4(payloadBytes = 128): Uint8Array {
 }
 
 /** Build a minimal PDF byte sequence. */
-function buildPdf(body = "Hello PDF"): Uint8Array {
-	return new TextEncoder().encode(`%PDF-1.7\n% ${body}\n%%EOF\n`);
+function buildPdf(): Uint8Array {
+	return new TextEncoder().encode(`%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+5 0 obj << /Type /Outlines /Count 9 >> endobj
+%%EOF`);
 }
 
 /** Build a valid lossless WebP image using Photon. */
@@ -402,7 +408,7 @@ describe("multimodal read tool", () => {
 	});
 
 	it("supports PDF page selection and rejects invalid or non-PDF page ranges", async () => {
-		const pdf = buildPdf("Page test");
+		const pdf = buildPdf();
 		writeFileSync(join(dir, "spec.pdf"), pdf);
 		const { env } = rangedEnv(16);
 		const storage = new MemoryStorage();
@@ -413,6 +419,10 @@ describe("multimodal read tool", () => {
 			throw new Error("expected deferred document");
 		}
 		expect(part.mimeType).toBe("application/pdf");
+		expect(part.pageCount).toBe(2);
+		expect(asObject(ranged.structuredOutput).pageCount).toBe(2);
+		const reopened = await runRead({ blobRef: part.blobRef }, { env, media: storage.media });
+		expect(onlyPart(reopened)).toMatchObject({ pageCount: 2 });
 		expect(part.options).toEqual({ startPage: 2, endPage: 4 });
 		expect(asObject(ranged.structuredOutput).options).toEqual({ startPage: 2, endPage: 4 });
 

@@ -11,7 +11,7 @@ import {
 	ToolResultEntry,
 	ToolTask,
 } from "@earendil-works/pi-durable";
-import { obj, opt, str } from "@earendil-works/pi-schema";
+import { obj, str } from "@earendil-works/pi-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import {
 	CODEMODE_BACKGROUND_TASK_NAME,
@@ -204,6 +204,32 @@ describe("codemode multimodal handles and media output", () => {
 		}
 	});
 
+	it("shows handle-backed audio from a read as a playable result, not JSON", async () => {
+		const { setup, sandbox, storage } = makeCodemodeChat(new MemoryStorage());
+		const wav = buildWav(512);
+		writeFileSync(join(dir, "clip.wav"), wav);
+		const { harness, root } = await openChat(storage, setup, { env: () => new NodeExecutionEnv({ cwd: dir }) });
+		try {
+			setup.faux.setResponses([script(`await show(tools.read({ path: "clip.wav" }))`), DONE]);
+			await (await root.submit({ type: "input", content: "play clip" }, context)).wait(context);
+			const { content } = lastToolResult(await allEntries(root, context));
+			const audio = content.find((part) => part.type === "audio");
+			if (!audio || !isStoredMedia(audio)) {
+				throw new Error("expected deferred audio from show");
+			}
+			expect(await storage.media.read(audio.blobRef)).toEqual(wav);
+			expect(
+				content
+					.filter((part) => part.type === "text")
+					.map((part) => part.text)
+					.join(""),
+			).not.toContain("att_");
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
+	});
+
 	it("issues opaque handles for video, document, and large audio without raw base64 or hardcoded unavailable text", async () => {
 		const mp4 = buildMp4(512);
 		const pdf = buildPdf("Annual Report");
@@ -353,7 +379,7 @@ describe("codemode multimodal handles and media output", () => {
 		}
 	});
 
-	it("persists attachment handles in CodemodeRunDoc across task crash and restart recovery", async () => {
+	it("resumes an already admitted read by its run handle after a crash", async () => {
 		const mp4 = buildMp4(300);
 		writeFileSync(join(dir, "recover.mp4"), mp4);
 		const dbPath = join(dir, "recover.sqlite");
@@ -361,26 +387,19 @@ describe("codemode multimodal handles and media output", () => {
 		const { setup, sandbox } = makeCodemodeChat(firstStorage);
 
 		const gate = { block: true, reached: deferred() };
-		addTool(
-			setup.registry,
-			defineTool({
-				name: "hold",
-				description: "hold",
-				parameters: obj({ tag: opt(str()) }),
-				replay: "safe",
-				async execute(_args, _api, callContext) {
-					if (gate.block) {
-						gate.reached.resolve();
-						const signal = callContext.abortSignal;
-						if (signal === undefined) {
-							throw new Error("expected abort signal");
-						}
-						await aborted(signal);
+		addHooks(setup.registry, ToolTask, {
+			beforeTool: (call, _api, callContext) => {
+				if (gate.block && call.name === "read" && Object.hasOwn(call.arguments, "blobRef")) {
+					gate.reached.resolve();
+					const signal = callContext.abortSignal;
+					if (!signal) {
+						throw new Error("expected abort signal");
 					}
-					return { output: [{ type: "text", text: "resumed" }] };
-				},
-			}),
-		);
+					return aborted(signal);
+				}
+				return {};
+			},
+		});
 
 		const first = await openChat(firstStorage, setup, { env: () => new NodeExecutionEnv({ cwd: dir }) });
 		let codemodeTaskId: TaskId | undefined;
@@ -388,7 +407,6 @@ describe("codemode multimodal handles and media output", () => {
 			setup.faux.setResponses([
 				script(`
 					const v = await tools.read({ path: "recover.mp4" });
-					await tools.hold({ tag: v.handle });
 					return await tools.read({ blobRef: v.handle, video: { fps: 2 } });
 				`),
 				DONE,
@@ -410,7 +428,8 @@ describe("codemode multimodal handles and media output", () => {
 			if (codemodeTaskId === undefined) {
 				throw new Error("expected codemode task id");
 			}
-			const nested = await first.harness.snapshot(NestedCallDoc, codemodeTaskId, "c1", context);
+			const nested = await first.harness.snapshot(NestedCallDoc, codemodeTaskId, "c2", context);
+			expect(nested?.taskId).toBeDefined();
 			expect(JSON.stringify(nested)).not.toContain(Buffer.from(mp4).toString("base64"));
 
 			await first.harness.close(context);
@@ -421,6 +440,12 @@ describe("codemode multimodal handles and media output", () => {
 			try {
 				await second.root.waitForIdle(context);
 				const message = lastToolResult(await allEntries(second.root, context));
+				expect(
+					message.content
+						.filter((part) => part.type === "text")
+						.map((part) => part.text)
+						.join(""),
+				).not.toContain("sha256-");
 				const videoPart = message.content.find((part) => part.type === "video");
 				expect(videoPart !== undefined && isStoredMedia(videoPart)).toBe(true);
 				if (videoPart === undefined || !isStoredMedia(videoPart)) {
@@ -524,6 +549,36 @@ describe("codemode multimodal handles and media output", () => {
 			expect(matchPath(text, "textPath")).toBe(join(dirname(matchPath(text, "path")), "summary.txt"));
 			expect(readFileSync(matchPath(text, "textPath"), "utf8")).toBe("hello plain text");
 			expect(readFileSync(matchPath(text, "jsonPath"), "utf8")).toBe('{"ok":true}');
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
+	});
+
+	it("claims large inline audio at script completion, before afterTool can collect it", async () => {
+		const { setup, sandbox, storage } = makeCodemodeChat(new MemoryStorage());
+		const wav = buildWav(MEDIA_INLINE_MAX_BYTES);
+		let collected: number | undefined;
+		addHooks(setup.registry, ToolTask, {
+			afterTool: async (_call, result) => {
+				collected = await storage.media.gc({ olderThanMs: 0 });
+				return result;
+			},
+		});
+		const { harness, root } = await openChat(storage, setup);
+		try {
+			setup.faux.setResponses([
+				script(`return { type: "audio", mimeType: "audio/wav", data: "${Buffer.from(wav).toString("base64")}" }`),
+				DONE,
+			]);
+			await (await root.submit({ type: "input", content: "return audio" }, context)).wait(context);
+			expect(collected).toBe(0);
+			const audio = lastToolResult(await allEntries(root, context)).content.find((part) => part.type === "audio");
+			if (!audio || !isStoredMedia(audio)) {
+				throw new Error("expected returned audio");
+			}
+			expect(await storage.media.refCount(audio.blobRef)).toBe(1);
+			expect(await storage.media.read(audio.blobRef)).toEqual(wav);
 		} finally {
 			await harness.close(context);
 			await sandbox.close();

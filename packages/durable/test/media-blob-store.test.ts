@@ -15,6 +15,21 @@ import { toBase64 } from "../src/tools/image-processor.ts";
 const pdf = new TextEncoder().encode("%PDF-1.4\n");
 
 describe("media projection", () => {
+	it("reads only the root PDF page count through nested resource dictionaries", async () => {
+		const { media } = new MemoryStorage();
+		const data = btoa(`%PDF-1.7
+2 0 obj
+<< /Type /Pages /Resources << /Font << /F1 6 0 R >> /Count 99 >> /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj << /Type /Pages /Parent 2 0 R /Kids [5 0 R] /Count 1 >> endobj
+%%EOF`);
+		const parts = await externalizeContent(
+			[{ type: "document", mimeType: "application/pdf", filename: "report.pdf", data }],
+			media,
+		);
+		expect(parts).toMatchObject([{ type: "document", pageCount: 2 }]);
+	});
+
 	it("preserves recording filenames on stored parts, descriptors, and small inline audio", async () => {
 		const { media } = new MemoryStorage();
 		const wav = Buffer.alloc(40_000);

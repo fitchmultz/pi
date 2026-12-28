@@ -89,7 +89,7 @@ import type {
 	ToolRegistration,
 	UserInput,
 } from "../harness/types.ts";
-import type { PersistedContent } from "../media/content.ts";
+import { mediaRefsInContent, type PersistedContent } from "../media/content.ts";
 import { isMediaBlobRef, type MediaBlobRef, type MediaKind, mediaReader } from "../media/contract.ts";
 import { assertSupportedMedia, detectMediaMime, documentFilename } from "../media/mime.ts";
 import { sha256Hex } from "../media/sha256.ts";
@@ -1367,10 +1367,12 @@ class CodemodeCall {
 	/** End the call with `message`: store it as the outcome, then stop the VM with an error the script cannot catch. */
 	private diverge(message: string): void {
 		if (this.ended !== undefined || this.failure !== undefined) return;
-		const result = errorResult(`The script took a different path when resumed after a restart: ${message}`);
+		// Admitted reads carry storage addresses, which are never script-visible handles.
+		const reason = message.replace(/sha256-[0-9a-f]{64}/g, "[attachment]");
+		const result = errorResult(`The script took a different path when resumed after a restart: ${reason}`);
 		this.ended = result;
 		this.decide(result).then(
-			() => this.controller.abort(new Error(message)),
+			() => this.controller.abort(new Error(reason)),
 			(error: unknown) => this.fail(error),
 		);
 	}
@@ -1558,6 +1560,7 @@ class CodemodeCall {
 				}
 			}
 			if (run.result !== undefined) return run.result as ToolExecutionResult;
+			tx.claimMedia(mediaRefsInContent(finalContent), this.api.taskId);
 			run.result = copyJson(tool as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
 			if (parseRepairId !== undefined) {
 				const repair = await tx.doc(CodemodeRepairDoc, this.api.conversationId);
@@ -1824,7 +1827,7 @@ class CodemodeCall {
 			const input = record?.input as ToolTaskInput | undefined;
 			if (record === undefined || input?.kind !== "nested") return NONE;
 			const made = input.call;
-			if (call.target !== "tool" || made.name !== call.name || !sameJson(made.arguments, call.args ?? {}))
+			if (call.target !== "tool" || made.name !== call.name || !sameJson(made.arguments, this.toolArgs(call)))
 				return { kind: "other", made: `tools.${made.name}(${JSON.stringify(made.arguments)})` };
 			// A record written before lifecycle times has no `endedAt`: it ended before any that has one.
 			return record.state.status === "terminal" ? { kind: "ended", endedAt: record.endedAt ?? 0 } : SAME;
@@ -1865,17 +1868,20 @@ class CodemodeCall {
 		else this.diverge(`call ${call.id} is ${describe(call)}: ${errorMessage(error)}`);
 	}
 
+	/** Compare and admit the same arguments without rewriting the script's call or accepting raw storage refs. */
+	private toolArgs(call: CodemodeHostCall): JsonObject | undefined {
+		const args = (call.args ?? {}) as JsonObject;
+		if (call.name !== this.readTool || args.blobRef === undefined) return args;
+		const attachment = typeof args.blobRef === "string" ? this.attachments.get(args.blobRef) : undefined;
+		return attachment && { ...args, blobRef: attachment.blobRef };
+	}
+
 	private async callTool(call: CodemodeHostCall): Promise<CodemodeOutcome> {
-		// Keep the script's call intact for replay. Resolve handles only against this run's attachment table.
-		let args = (call.args ?? {}) as JsonObject;
-		if (call.name === this.readTool && args.blobRef !== undefined) {
-			const attachment = typeof args.blobRef === "string" ? this.attachments.get(args.blobRef) : undefined;
-			if (!attachment) {
-				const outcome = { ok: false, message: "Unknown attachment handle. Use a handle from this run." } as const;
-				this.finishRow(call.id, outcome, { isError: true, diagnostics: [] });
-				return outcome;
-			}
-			args = { ...args, blobRef: attachment.blobRef };
+		const args = this.toolArgs(call);
+		if (!args) {
+			const outcome = { ok: false, message: "Unknown attachment handle. Use a handle from this run." } as const;
+			this.finishRow(call.id, outcome, { isError: true, diagnostics: [] });
+			return outcome;
 		}
 		const model = call.name.startsWith(CODEMODE_INTERNAL_PREFIX);
 		if (model) {

@@ -40,7 +40,7 @@
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
  * `bridge(kind, a, b, c, d)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text", "console", "image", "audio", "video", "document", "imageHandle" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * "output" ("text", "console", "image", "audio", "video", "document", "imageHandle", "audioHandle" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
  * Output returns true on success, false or null on overflow, or a media validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
@@ -631,7 +631,7 @@ const PRELUDE_BODY = `
 		// Metadata without a payload or handle is ordinary JSON. Never print attachment bytes as text.
 		const type = value?.type;
 		return type === "image" ||
-			(type === "audio" && Object.hasOwn(value, "data")) ||
+			(type === "audio" && (Object.hasOwn(value, "data") || typeof value.handle === "string")) ||
 			(type === "video" && typeof value.handle === "string" && typeof value.mimeType === "string") ||
 			(type === "document" && (typeof value.handle === "string" || typeof value.data === "string" || value.source?.kind));
 	}
@@ -730,6 +730,10 @@ const PRELUDE_BODY = `
 					const type = block.type;
 					if (type === "audio") {
 						const { data, mimeType } = block;
+						if (data === undefined && typeof block.handle === "string") {
+							output("audioHandle", block.handle);
+							continue;
+						}
 						if (typeof data !== "string" || typeof mimeType !== "string" || !mimeType.toLowerCase().startsWith("audio/")) {
 							throw new TypeErrorCtor("invalid audio block: expected base64 data and an audio MIME type");
 						}

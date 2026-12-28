@@ -94,6 +94,67 @@ export async function detectMediaMime(
 
 const ascii = new TextDecoder("latin1");
 
+/**
+ * Best-effort PDF metadata without loading the file. The root page tree node has Count but no Parent
+ * (ISO 32000-1 §7.7.3.2). Don't count individual pages, outlines, or subtrees. A compressed or out-of-range
+ * dictionary leaves the count unknown.
+ */
+export async function documentMetadata(reader: MediaByteReader, mimeType: string): Promise<{ pageCount?: number }> {
+	if (mimeType !== "application/pdf") {
+		return {};
+	}
+	const range = 64 * 1024;
+	const offsets = reader.size <= range * 2 ? [0] : [reader.size - range, 0];
+	for (const offset of offsets) {
+		const bytes = await readMediaRange(reader, offset, offsets.length === 1 ? reader.size : range);
+		const text = ascii.decode(bytes);
+		const pageCount = rootPageCount(text);
+		if (pageCount !== undefined) {
+			return { pageCount };
+		}
+	}
+	return {};
+}
+
+function rootPageCount(text: string): number | undefined {
+	let depth = 0;
+	let pages = false;
+	let parent = false;
+	let count: number | undefined;
+	let result: number | undefined;
+	// Only keys in the outer dictionary belong to the node, not those in e.g. its inline Resources.
+	const tokens = /\bobj\s*<<|<<|>>|\/Type\s*\/Pages\b|\/Parent\b|\/Count\s+(\d+)\b/g;
+	for (const [token, value] of text.matchAll(tokens)) {
+		if (token.startsWith("obj")) {
+			depth = 1;
+			pages = false;
+			parent = false;
+			count = undefined;
+			continue;
+		}
+		if (depth === 0) {
+			continue;
+		}
+		if (token === "<<") {
+			depth++;
+		} else if (token === ">>") {
+			depth--;
+			if (depth === 0 && pages && !parent && Number.isSafeInteger(count)) {
+				result = count;
+			}
+		} else if (depth === 1) {
+			if (token === "/Parent") {
+				parent = true;
+			} else if (token.startsWith("/Count")) {
+				count = Number(value);
+			} else {
+				pages = true;
+			}
+		}
+	}
+	return result;
+}
+
 async function sniff(reader: MediaByteReader, bytes: Uint8Array): Promise<string | undefined> {
 	const header = ascii.decode(bytes);
 	const image = imageMime(bytes, header);

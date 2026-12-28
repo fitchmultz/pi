@@ -20,8 +20,9 @@ import {
 	type MediaBlobRef,
 	type MediaBlobStore,
 	type MediaKind,
+	mediaReader,
 } from "./contract.ts";
-import { assertSupportedMedia } from "./mime.ts";
+import { assertSupportedMedia, documentMetadata } from "./mime.ts";
 
 // The display name belongs to this occurrence, even when two recordings share a blob.
 type NamedContent<T extends InputContent> = T extends AudioContent | VideoContent ? T & { filename?: string } : T;
@@ -139,6 +140,9 @@ export async function externalizeContent(
 			}
 			result.push({
 				...dimensions,
+				...(part.type === "document" && part.pageCount === undefined
+					? await documentMetadata(mediaReader(bytes), info.mimeType)
+					: {}),
 				...metadata,
 				mimeType: info.mimeType,
 				blobRef: info.ref,

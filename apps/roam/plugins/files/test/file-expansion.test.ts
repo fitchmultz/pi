@@ -295,7 +295,10 @@ describe("an image", () => {
 describe("PDF, Office, audio, and video attachments", () => {
 	it("expands PDF and Office documents cleanly with portable MIME sniffing and streams to MediaBlobStore", async () => {
 		const media = new MemoryStorage().media;
-		const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "latin1");
+		const pdf = Buffer.from(
+			"%PDF-1.4\n2 0 obj\n<< /Count 2 /Kids [3 0 R 4 0 R] /Type/Pages >>\nendobj\n%%EOF\n",
+			"latin1",
+		);
 		const docx = zipWithEntries(["[Content_Types].xml", "word/document.xml"]);
 		const xlsx = zipWithEntries(["[Content_Types].xml", "xl/workbook.xml"]);
 		const pptx = zipWithEntries(["[Content_Types].xml", "ppt/presentation.xml"]);
@@ -313,6 +316,7 @@ describe("PDF, Office, audio, and video attachments", () => {
 			assert.equal(expanded.content.length, 1);
 			const [part] = expanded.content;
 			assert.ok(part !== undefined && part.type === "document" && isStoredMedia(part));
+			assert.equal(part.pageCount, mimeType === "application/pdf" ? 2 : undefined);
 			assert.equal(part.filename, name);
 			assert.equal(part.mimeType, mimeType);
 			assert.equal(part.size, payload.length);

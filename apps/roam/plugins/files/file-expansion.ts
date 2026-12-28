@@ -10,6 +10,7 @@ import {
 	assertSupportedMedia,
 	detectMediaMime,
 	documentFilename,
+	documentMetadata,
 	type ExecutionEnv,
 	MEDIA_INLINE_MAX_BYTES,
 	type MediaBlobDescriptor,
@@ -290,13 +291,18 @@ async function mediaOf(
 		return { expanded: overLimit() };
 	}
 	try {
+		const metadata = await documentMetadata(byteReader, mimeType);
 		if (shouldStreamToBlob) {
 			const stored = await media.putReader(byteReader, size, {
 				mimeType,
 				...(kind !== "image" ? { filename } : {}),
 			});
 			return {
-				expanded: { kind: "expanded", attributes, content: [storedMediaPart(kind, filename, stored)] },
+				expanded: {
+					kind: "expanded",
+					attributes,
+					content: [{ ...storedMediaPart(kind, filename, stored), ...metadata }],
+				},
 				slot,
 			};
 		}
@@ -305,7 +311,7 @@ async function mediaOf(
 			expanded: {
 				kind: "expanded",
 				attributes,
-				content: [inlineMediaPart(kind, filename, mimeType, bytes.toBase64())],
+				content: [{ ...inlineMediaPart(kind, filename, mimeType, bytes.toBase64()), ...metadata }],
 			},
 			slot,
 		};

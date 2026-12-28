@@ -136,7 +136,7 @@ describe("Google Files ledger", () => {
 			await f.harness.close(context);
 		}
 	});
-	it("shows the real document to beforeRequest, streams unchanged copies, and commits the provider's acknowledgement", async () => {
+	it("shows the real document to beforeRequest, streams unchanged copies, and bounds thread lifetime", async () => {
 		const f = await fixture();
 		const setup = chatSetup({
 			api: "google-interactions",
@@ -158,10 +158,11 @@ describe("Google Files ledger", () => {
 			},
 		});
 		const uri = fileUri("files/item-1");
+		const thread: GoogleInteractionsThreadAnchor = { prefixHash: "persisted", prefixCount: 1 };
 		setup.faux.setResponses([
 			(request, options) => {
 				observed.push(request.messages[0]?.content);
-				options?.googleFiles?.onStored({ prefixHash: "persisted", prefixCount: 1 }, new Set([uri]));
+				options?.googleFiles?.onStored(thread, new Set([uri]));
 				return fauxAssistantMessage("ok");
 			},
 		]);
@@ -177,9 +178,9 @@ describe("Google Files ledger", () => {
 			]);
 			expect(stream).toHaveBeenCalledOnce();
 			expect(f.state.starts).toBe(1);
-			expect(
-				Object.values((await harness.snapshot(GoogleFilesLedgerDoc, context))?.entries ?? {}).at(0)?.threads,
-			).toEqual(["persisted"]);
+			const [file] = Object.values((await harness.snapshot(GoogleFilesLedgerDoc, context))?.entries ?? {});
+			expect(thread.filesExpireAt).toBeDefined();
+			expect(thread.filesExpireAt).toBe(file.expiresAt);
 		} finally {
 			await harness.close(context);
 			await f.harness.close(context);
@@ -278,7 +279,7 @@ describe("Google Files ledger", () => {
 			await f.harness.close(context);
 		}
 	});
-	it("records claims in classification, refuses to invalidate explicit URIs, and expires without deleting a shared resource", async () => {
+	it("keeps thread history out of the ledger, protects explicit URIs, and expires without deleting a shared resource", async () => {
 		const f = await fixture();
 		try {
 			f.state.expiresAt = 5000;
@@ -287,12 +288,12 @@ describe("Google Files ledger", () => {
 			if (uri === undefined) {
 				throw new Error("Expected successful upload");
 			}
+			const uploaded = await f.entries();
 			const thread: GoogleInteractionsThreadAnchor = { prefixHash: "prefix", prefixCount: 1 };
 			files.onStored(thread, new Set([uri]));
 			expect(thread.filesExpireAt).toBe(5000);
-			expect((await f.entries())[0]?.threads).toBeUndefined();
 			await f.commit(files);
-			expect((await f.entries())[0]?.threads).toEqual(["prefix"]);
+			expect(await f.entries()).toEqual(uploaded);
 			const next = f.worker();
 			next.protect([
 				{

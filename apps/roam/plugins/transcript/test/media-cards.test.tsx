@@ -97,7 +97,7 @@ await it("offers Retry when the browser cannot decode a picture with known dimen
 		assert.equal(picture?.naturalWidth, canvas.width);
 	});
 	assert.equal(attempts, 2);
-	assert.equal(document.querySelector("[data-transcript-image-failed]"), null);
+	assert.ok(document.querySelector("[data-transcript-image-failed]") === null);
 });
 
 await it("recovers a withdrawn playback address without losing the position, speed, or download", async (t) => {

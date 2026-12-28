@@ -35,7 +35,7 @@ import {
 	type MediaKind,
 	readMediaRange,
 } from "../media/contract.ts";
-import { assertSupportedMedia, detectMediaMime, documentFilename } from "../media/mime.ts";
+import { assertSupportedMedia, detectMediaMime, documentFilename, documentMetadata } from "../media/mime.ts";
 import { sha256Hex } from "../media/sha256.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -727,7 +727,16 @@ async function readBlob(
 		case "document": {
 			const pageOptions = documentPageOptions(detected, offset, limit);
 			const filename = descriptor.filename ?? documentFilename(label);
-			return buildDocumentResult(descriptor, label, filename, detected, descriptor.createdAt, pageOptions, model);
+			return buildDocumentResult(
+				reader,
+				descriptor,
+				label,
+				filename,
+				detected,
+				descriptor.createdAt,
+				pageOptions,
+				model,
+			);
 		}
 	}
 }
@@ -996,10 +1005,11 @@ async function readDocument(
 	const filename = documentFilename(path);
 	const blobs = requireMedia(api);
 	const descriptor = await blobs.putReader(byteSource, sizeBytes, { mimeType, filename });
-	return buildDocumentResult(descriptor, path, filename, descriptor.mimeType, mtimeMs, pageOptions, model);
+	return buildDocumentResult(byteSource, descriptor, path, filename, descriptor.mimeType, mtimeMs, pageOptions, model);
 }
 
-function buildDocumentResult(
+async function buildDocumentResult(
+	reader: MediaByteReader,
 	descriptor: MediaBlobDescriptor,
 	label: string,
 	filename: string,
@@ -1007,10 +1017,12 @@ function buildDocumentResult(
 	mtimeMs: number,
 	pageOptions: DocumentOptions | undefined,
 	model: Model<Api> | undefined,
-): ToolExecutionResult<ReadToolDetails> {
+): Promise<ToolExecutionResult<ReadToolDetails>> {
 	const note = `Read document file ${label} [${mimeType}] (${formatSize(descriptor.size)}).`;
+	const metadata = await documentMetadata(reader, mimeType);
 	const block: DeferredMedia<DocumentAttachment> = {
 		type: "document",
+		...metadata,
 		filename,
 		blobRef: descriptor.ref,
 		sha256: descriptor.sha256,
@@ -1037,6 +1049,7 @@ function buildDocumentResult(
 		structuredOutput: {
 			type: "document",
 			kind: "document",
+			...metadata,
 			blobRef: descriptor.ref,
 			sha256: descriptor.sha256,
 			size: descriptor.size,

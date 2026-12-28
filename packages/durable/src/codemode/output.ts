@@ -314,7 +314,7 @@ async function formatItems(
 			continue;
 		}
 		if ("handle" in item) {
-			const kind = item.type === "imageHandle" ? "image" : item.type;
+			const kind = item.type === "imageHandle" ? "image" : item.type === "audioHandle" ? "audio" : item.type;
 			const resolved = await resolveAttachment(item.handle, kind);
 			switch (resolved.kind) {
 				case "resolved":

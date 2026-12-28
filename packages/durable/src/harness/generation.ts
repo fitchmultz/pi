@@ -1145,7 +1145,16 @@ async function requestSteering(runtime: Runtime, attempt: number, context: Conte
 	let releasing: Promise<void> | undefined;
 
 	const ready = () => !stopped && !runtime.signal.aborted && !offering && !sent && !releasing;
-	const select = () => selectSteerableInputs(watch?.value.items ?? [], runtime.settings.steeringMode);
+	const select = () => {
+		const items = selectSteerableInputs(watch?.value.items ?? [], runtime.settings.steeringMode);
+		// The live socket rejects the whole batch for audio or video. Leave it queued for the next boundary.
+		return items.some(
+			({ content }) =>
+				typeof content !== "string" && content.some((part) => part.type === "audio" || part.type === "video"),
+		)
+			? []
+			: items;
+	};
 	const notify = () => {
 		if (!ready()) return;
 		if (select().length > 0) wake.abort();

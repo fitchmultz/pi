@@ -216,7 +216,7 @@ await it("keeps the PDF viewer unmounted until a stale download address has been
 	now += 60 * 60_000;
 	await page.user.click(await page.screen.findByRole("button", { name: "Preview" }));
 	assert.equal(opens, 2);
-	assert.equal(document.querySelector("iframe"), null);
+	assert.ok(document.querySelector("iframe") === null);
 	refreshed.resolve(undefined);
 	await waitFor(() => assert.equal(document.querySelector("iframe")?.src, "about:blank#2"));
 });
