@@ -343,6 +343,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		moveLocation: async ({ conversation, location }, context) => {
 			await ready(context);
 			refuseEnded();
+			// Task-owned conversations may exist only in Durable, without a registered agent or a report.
+			if (conversation !== undefined) {
+				const target = await opened.value.durable.conversation(conversationId(conversation), context);
+				if (target === undefined) throw invalid("args", `harness: no conversation ${conversation}`);
+				refuseEnded();
+			}
 			const objects = opened.value.parts.objects;
 			if (objects === undefined)
 				throw invalid("args", "harness: no session's objects here: a move needs the session");
