@@ -255,7 +255,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a chosen model is one the session's providers offer",
 		file: `${S}/agent-thing.ts`,
-		find: "await checkModel(runtime.value.host, session, choice, ctx, args.conversation)",
+		find: "await checkModel(runtime.value.host, session, args, ctx, inherited)",
 		replace: "undefined",
 		tests: THING,
 	},

@@ -513,6 +513,7 @@ describe("choosing", () => {
 					{ ...conversation(ROOT_CONVERSATION, 1), model: main },
 					{
 						...conversation(sub, 2),
+						name: "reviewer",
 						model: own,
 						persistent: {
 							active: false,
@@ -529,6 +530,36 @@ describe("choosing", () => {
 				(await s.store.settings.one.page({ agentThing, conversation: sub }, 1, context)).items[0]?.model,
 				own,
 			);
+		});
+	});
+
+	it("copies the saved default on reset even after its provider leaves the picker", async () => {
+		const ann = await s.n.person("Ann");
+		const provider = ids.thing(
+			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
+			ModelProvider,
+		);
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const sub = ids.conversation("7");
+		const main = { provider, model: ids.model("faux-thinking"), thinking: "low", persistence: "standard" } as const;
+		await s.n.holding({ kind: "worker", session }, session, agentThing, async (ref, ctx) => {
+			await ref.setModel!({ conversation: ROOT_CONVERSATION, model: main }, ctx);
+			await ref.addAgent!(
+				{ conversation: sub, name: "reviewer", model: { provider, model: ids.model("faux-1"), thinking: "off" } },
+				ctx,
+			);
+			await s.n.things.setSwitch(
+				{ workspace: session, item: { kind: "thing", thing: provider }, shown: false },
+				ctx,
+			);
+			await refused(ref.setModel!({ conversation: sub, model: main }, ctx), "forbidden", "modelNotOffered");
+			await ref.setModel!({ conversation: sub, model: null }, ctx);
+			assert.deepEqual((await s.store.settings.one.page({ agentThing, conversation: sub }, 1, ctx)).items[0], {
+				conversation: sub,
+				name: "reviewer",
+				model: main,
+			});
 		});
 	});
 

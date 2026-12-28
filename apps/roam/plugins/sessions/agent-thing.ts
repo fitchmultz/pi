@@ -87,11 +87,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 						(await store.settings.one.page({ agentThing, conversation: args.conversation }, 1, ctx)).items[0]
 							?.name;
 					const inherited = reset ? (row.value.rows[0]?.model ?? null) : undefined;
-					const choice = args.model ?? inherited;
-					const target =
-						choice && (!reset || choice.persistence === "standard")
-							? await checkModel(runtime.value.host, session, choice, ctx, args.conversation)
-							: undefined;
+					const target = await checkModel(runtime.value.host, session, args, ctx, inherited);
 					return store.setModel(
 						{ agentThing, ...args, ...(reset ? { inherited } : {}), ...(target ? { target } : {}) },
 						ctx,
@@ -126,7 +122,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 				// Spawn's, the agents' only: its first choices checked as each choice's own method checks it.
 				addAgent: async (agent, ctx) => {
 					if (agent.model !== undefined && agent.model !== null)
-						await checkModel(runtime.value.host, session, agent.model, ctx);
+						await checkModel(runtime.value.host, session, { model: agent.model }, ctx);
 					const placed = await withPlacedLocation(agent, (location) => placedMove(session, location, caller, ctx));
 					return store.addAgent({ agentThing, agent: placed }, ctx);
 				},

@@ -72,10 +72,12 @@ async function checkPersistentCompatibility(
 export async function checkModel(
 	host: Host<PiRoamPrincipal>,
 	session: SessionId,
-	model: ModelChoice,
+	{ model: choice, conversation }: { readonly model: ModelChoiceOrNull; readonly conversation?: ConversationKey },
 	ctx: Ctx<PiRoamPrincipal>,
-	conversation?: ConversationKey,
+	inherited?: ModelChoiceOrNull,
 ): Promise<HostedModel | undefined> {
+	const model = choice ?? inherited;
+	if (!model || (choice === null && model.persistence !== "standard")) return undefined;
 	return host.root(async (server) => {
 		const list = await server.get(SessionModels, { workspace: session, agents: "own" });
 		if (await listOffers(list, model, server)) {
@@ -88,6 +90,8 @@ export async function checkModel(
 			await checkPersistentCompatibility(list, model, server);
 			return undefined;
 		}
+		// A reset copies an existing choice even after it disappears from the picker.
+		if (choice === null) return undefined;
 		const current =
 			conversation === undefined
 				? undefined

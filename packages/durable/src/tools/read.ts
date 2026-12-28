@@ -587,7 +587,7 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 									"JSON selection is not supported for media. Omit json to read this attachment.",
 								);
 							}
-							const model = await activeModel(api, context);
+							const { model, autoResize } = await activeMedia(api, context);
 							result = await readFileMedia(
 								byteSource,
 								before,
@@ -598,6 +598,7 @@ export function createReadTool(options: ReadToolOptions = {}): ToolRegistration<
 								videoOptions,
 								options.images,
 								model,
+								autoResize,
 								api,
 							);
 						}
@@ -648,11 +649,12 @@ async function readFileMedia(
 	videoOptions: VideoOptions | undefined,
 	processor: ImageProcessor | undefined,
 	model: Model<Api> | undefined,
+	autoResize: boolean | undefined,
 	api: ToolExecutionApi,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
 	switch (detected.kind) {
 		case "image":
-			return readImage(byteSource, info.size, path, detected.mimeType, processor, model, api);
+			return readImage(byteSource, info.size, path, detected.mimeType, processor, model, autoResize, api);
 		case "audio":
 			rejectPageSelection(offset, limit, "audio");
 			return readAudio(byteSource, info.size, path, detected.mimeType, api, model);
@@ -711,10 +713,10 @@ async function readBlob(
 		throw new Error("The video option requires a supported video file.");
 	}
 	const label = descriptor.filename ?? "attachment";
-	const model = await activeModel(api, context);
+	const { model, autoResize } = await activeMedia(api, context);
 	switch (kind) {
 		case "image":
-			return readImage(reader, descriptor.size, label, detected, processor, model, api, descriptor);
+			return readImage(reader, descriptor.size, label, detected, processor, model, autoResize, api, descriptor);
 		case "audio": {
 			rejectPageSelection(offset, limit, "audio");
 			const header = await readMediaRange(reader, 0, Math.min(WAV_HEADER_BYTES, descriptor.size));
@@ -754,10 +756,11 @@ async function readImage(
 	mimeType: string,
 	processor: ImageProcessor | undefined,
 	model: Model<Api> | undefined,
+	autoResize: boolean | undefined,
 	api: ToolExecutionApi,
 	existingDescriptor?: MediaBlobDescriptor,
 ): Promise<ToolExecutionResult<ReadToolDetails>> {
-	const limits = imageLimits(model);
+	const limits = imageLimits(model, autoResize);
 	const imageUnsupportedByModel = model === undefined || model.input.includes("image") ? undefined : model.id;
 	let image: { readonly data: string; readonly mimeType: string };
 	let preparedBytes: Uint8Array;
@@ -1063,10 +1066,13 @@ async function buildDocumentResult(
 	};
 }
 
-/** Resolve the conversation's active model if configured. */
-async function activeModel(api: ToolExecutionApi, context: Context): Promise<Model<Api> | undefined> {
-	const ref = (await api.agent(context)).model;
-	return ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
+/** Resolve the model and image policy from the same active agent. */
+async function activeMedia(api: ToolExecutionApi, context: Context) {
+	const { model: ref, images } = await api.agent(context);
+	return {
+		model: ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId),
+		autoResize: images?.autoResize,
+	};
 }
 
 function imageError(message: string): ToolExecutionResult<ReadToolDetails> {
