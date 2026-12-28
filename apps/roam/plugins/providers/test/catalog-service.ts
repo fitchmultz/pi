@@ -25,7 +25,7 @@ export function gatewayOf({ origin }: CatalogStandIn, models: readonly string[])
 	return { status: 200, body: { baseUrl: `${origin}/v1`, models: models.map(chatModel) } };
 }
 
-/** A chat model named `id`, as pi.dev and the gateway list one. */
+/** A chat model named `id`, as the gateway lists one. */
 export const chatModel = (id: string) => ({
 	id,
 	name: id,
@@ -34,6 +34,15 @@ export const chatModel = (id: string) => ({
 	cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 8_000,
+});
+
+/** A chat model named `id`, as pi.dev's catalog lists one: complete with its route (`isUsableCatalogModel`). */
+export const piDevModel = (id: string) => ({
+	...chatModel(id),
+	type: "chat",
+	api: "anthropic-messages",
+	provider: "anthropic",
+	baseUrl: "https://api.anthropic.com",
 });
 
 export async function server(): Promise<ComponentServer> {
