@@ -53,6 +53,15 @@
 	cursor: pointer;
 }
 
+/* Check the whole project path and machine before making it, even on a phone. */
+[data-coding-folder] .words {
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	overflow-wrap: anywhere;
+	white-space: normal;
+	text-wrap: pretty;
+	text-align: end;
+}
+
 .row::after {
 	position: absolute;
 	inset: 0;
