@@ -559,7 +559,7 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                 // Registered before the request runs, so a cancel right behind it is not lost.
                 let control = Arc::new(Control::default());
                 server.controls.lock().unwrap().insert(id, control.clone());
-                // Commands and watchers last; they get their own threads (watchers recurse through trees).
+                // Long-running commands, recursive watches, and stale job recovery must not occupy the file pool.
                 if matches!(
                     request.json["op"].as_str(),
                     Some(
@@ -570,6 +570,8 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                             | "process"
                             | "jobStart"
                             | "jobAttach"
+                            | "jobInfo"
+                            | "jobList"
                             | "jobCancel"
                             | "jobRemove"
                     )
