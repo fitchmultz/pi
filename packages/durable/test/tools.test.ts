@@ -1010,7 +1010,11 @@ describe("durable tools", () => {
 			const env = new RecordingEnv({ cwd: createTempDir() });
 			const tool = createPowerShellTool();
 			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
-			expect(tool.description).toContain("pass a timeout up to 300 seconds for longer foreground work");
+			expect(tool.description).toContain("pass an explicit timeout up to 300 seconds for longer foreground work");
+			expect(tool.description).toContain(
+				"For work exceeding 300 seconds, split it into shorter commands or run it in the background if a background tool is available.",
+			);
+			expect(tool.description).not.toContain("60 seconds");
 			expect(tool.description).not.toContain("background_command");
 			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
 
@@ -1174,7 +1178,10 @@ describe("durable tools", () => {
 			const tool = createBashTool({ maxLines: 10, maxBytes: 4096 });
 			expect(tool.description).toContain("Returns up to 10 lines or 4KB");
 			expect(tool.description).toContain("Truncated output shows the end, plus the beginning on nonzero exit");
-			expect(tool.description).toContain("split the work into shorter commands");
+			expect(tool.description).toContain(
+				"For work exceeding 300 seconds, split it into shorter commands or run it in the background if a background tool is available.",
+			);
+			expect(tool.description).not.toContain("60 seconds");
 			expect(tool.description).not.toContain("background_command");
 			expect(tool.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
 			const result = await run(
@@ -1258,7 +1265,11 @@ describe("durable tools", () => {
 			const env = new RecordingEnv({ cwd: createTempDir() });
 			const tool = createBashTool();
 			expect(tool.description).toContain("without an explicit timeout stop after 120 seconds");
-			expect(tool.description).toContain("pass a timeout up to 300 seconds for longer foreground work");
+			expect(tool.description).toContain("pass an explicit timeout up to 300 seconds for longer foreground work");
+			expect(tool.description).toContain(
+				"For work exceeding 300 seconds, split it into shorter commands or run it in the background if a background tool is available.",
+			);
+			expect(tool.description).not.toContain("60 seconds");
 			expect(tool.description).not.toContain("background_command");
 			expect(JSON.stringify(tool.parameters)).toContain("Timeout in seconds (optional, default 120, max 300)");
 
