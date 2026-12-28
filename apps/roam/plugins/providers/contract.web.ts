@@ -15,8 +15,10 @@ import {
 	useHeldEach,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
+import { useLivePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type Ref as ReactRef, useMemo, useState } from "react";
 import {
+	EnabledModels,
 	type ListedProvider,
 	type ModelInfo,
 	type ModelsRefreshedAt,
@@ -27,13 +29,21 @@ import {
 	SessionModels,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { type ModelGroup, shortlistedModels } from "./model-list.ts";
 import { modelOffer, type OfferedModel } from "./model-offer.ts";
 import { ModelProviderModels, PinnedModel } from "./own.ts";
 
 /** The model a new session uses while Session defaults name none: the first offered, at the medium level. */
 export { firstOffered } from "./first-offered.ts";
+export { listedProviders, rankedModels, switchedModel } from "./model-list.ts";
 /** A model choice as a text names it: its model's name and the thinking level it runs at. */
 export { shownChoice } from "./thinking-levels.ts";
+
+/** The same shortlist for Home, the picker, and the command menu, independent of the unfiltered session offers. */
+export function useModelShortlist(listed: readonly ModelGroup[], current: ModelChoice | null = null) {
+	const [enabled] = useLivePreference(EnabledModels);
+	return useMemo(() => shortlistedModels(listed, enabled, current), [listed, enabled, current]);
+}
 
 /** The plugin's names on the page: its component tokens. */
 const providersWeb = plugin("pi.providers");
@@ -55,6 +65,11 @@ export type ModelPickerProps = {
 	readonly applied?: ModelChoice | null | undefined;
 	readonly models: readonly ProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
+	/**
+	 * Whether a model switch uses the reader's saved target effort (`pi.providers.model-thinking-levels`): a personal
+	 * session's or draft's picker does; shared Session defaults keep the choice's thinking level and leave it out.
+	 */
+	readonly savedThinking?: boolean;
 	/** Without it the choice is plain text. */
 	readonly onChange?: (choice: ModelChoice) => void;
 	/** With it the model's list offers "No model" first (the choice `null`, checked while chosen), its pick here. */
@@ -96,7 +111,8 @@ export type ModelPickerHandle = {
  * list, the models searched and grouped by model provider. In a form, a group named "Model", which a caller captions
  * and never makes a field's one control; in a toolbar (`"ghost"`), the toolbar's own parts (see `variant`). It offers the
  * thinking levels the chosen model runs at (every one for a model not offered) and shows the one the choice runs at,
- * which may not be the choice's own: a model picked keeps the choice's level, only a level picked changes it.
+ * which may not be the choice's own: a model picked keeps the choice's level (or, with `savedThinking`, the reader's
+ * saved target effort), only a level picked changes it.
  */
 export const ModelPicker = providersWeb.component<ModelPickerProps>("model-picker");
 
@@ -124,7 +140,8 @@ export type ProviderMarkProps = {
 export const ProviderMark = providersWeb.component<ProviderMarkProps>("provider-mark");
 
 /** A page's provider retains its lookup scope even when all its models are hidden. */
-type PageProviderRows = ProviderRows & {
+export type PageProviderRows = ProviderRows & {
+	readonly providerKey?: string;
 	readonly at?: { readonly workspace: WorkspaceId; readonly agents: "own" | "new" };
 };
 
@@ -137,6 +154,8 @@ export type ModelCommandsProps = {
 	readonly models: readonly PageProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
 	readonly onChange: (choice: ModelChoice) => void;
+	/** Whether its Change model… page uses the reader's saved target effort, as `ModelPicker`'s `savedThinking` says. */
+	readonly savedThinking?: boolean;
 };
 
 /**
@@ -148,14 +167,15 @@ export type ModelCommandsProps = {
 export const ModelCommands = providersWeb.component<ModelCommandsProps>("model-commands");
 
 /**
- * What `ModelChoices` takes: the models, the choice to check, and what a pick of another model does (its choice keeping
- * `value`'s thinking level, else the picker's first one), answering as a menu pick does (a call's promise: its refusal
- * reaches the base's failure notice).
+ * What `ModelChoices` takes: the models, the choice to check, and what a pick of another model does,
+ * answering as a menu pick does (a call's promise: its refusal reaches the base's failure notice).
  */
 export type ModelChoicesProps = {
 	readonly models: readonly ProviderRows[];
 	readonly value: ModelChoice | null;
 	readonly onPick: (choice: ModelChoice) => CommandResult;
+	/** Whether a switch uses the reader's saved target effort, as `ModelPicker`'s `savedThinking` says. */
+	readonly savedThinking?: boolean;
 };
 
 /**
@@ -311,7 +331,7 @@ export function preHoldSessionModels(preHold: PreHold, workspace: WorkspaceId, a
 const LIST = ["listed", "complete"] as const;
 
 /** What each provider's hold reads: its name and its models (the first answer carries them). */
-const MODELS = ["providerName", "models"] as const;
+const MODELS = ["providerType", "providerName", "models"] as const;
 
 /** No providers. */
 const NONE: readonly ListedProvider[] = [];
@@ -338,14 +358,15 @@ function useRows(
 	return useMemo(() => {
 		if (!shown) return undefined;
 		const rows: PageProviderRows[] = [];
-		for (const [at, { provider, name }] of listed.entries()) {
+		for (const [at, { provider, name, fileKey }] of listed.entries()) {
 			const hold = holds[at];
 			if (hold?.kind !== "ready") continue;
-			const { providerName, models } = hold.held.data;
+			const { providerType, providerName, models } = hold.held.data;
 			rows.push({
 				provider,
 				name,
 				providerName,
+				providerKey: fileKey ?? providerType,
 				models: models.rows,
 				at: of,
 			});

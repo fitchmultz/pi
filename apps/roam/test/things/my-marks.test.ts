@@ -25,7 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { serveMarks } from "@earendil-works/pi-roam/v1/server";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { ThingMarks, ThingsStore } from "../../src/things/contract.server.ts";
+import { ThingMarks, Things, ThingsStore } from "../../src/things/contract.server.ts";
 import { MarkWrites } from "../../src/things/my-marks.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import { eventually } from "../until.ts";
@@ -73,6 +73,25 @@ function set(
 		async (ctx) => {
 			const marks = await ctx.get(MyMarks, {}, { readyTimeout: 500 });
 			return marks.set(args, ctx);
+		},
+		context,
+		{ principal },
+	);
+}
+
+/** Sets several marks as `principal` in one transaction through the things server object. */
+function setMany(
+	principal: Extract<PiRoamPrincipal, { kind: "person" }>,
+	args: {
+		workspace: WorkspaceId;
+		row: ThingOrWorkspaceId;
+		marks: { mark: string; value: unknown }[];
+	},
+) {
+	return w.host.root(
+		async (ctx) => {
+			const things = await ctx.get(Things, {});
+			return things.setMarks({ person: principal.person, ...args }, ctx);
 		},
 		context,
 		{ principal },
@@ -178,6 +197,91 @@ describe("a person's marks", () => {
 		// The share that made Kim goes: Kim with it (nothing else gives her anything), her marks too.
 		await store.deleteEverythingFrom({ source: share }, context);
 		assert.deepEqual(stored(), []);
+	});
+
+	it("sets several marks in one transaction and rolls the whole set back when one is refused", async () => {
+		const ada = await person("Ada", pi);
+		const board = await store.make({ kind: Board.name, name: "b", workspace: pi, input: {}, by: BY }, context);
+		await setMany(ada, {
+			workspace: pi,
+			row: board,
+			marks: [
+				{ mark: Pinned.name, value: true },
+				{ mark: ReadAt.name, value: 5 },
+			],
+		});
+		assert.deepEqual(
+			stored()
+				.map(({ mark, value }) => ({ mark, value }))
+				.sort((a, b) => (a.mark < b.mark ? -1 : 1)),
+			[
+				{ mark: Pinned.name, value: true },
+				{ mark: ReadAt.name, value: 5 },
+			],
+		);
+		// The first change would clear Pinned; the second is refused, so neither commits.
+		await assert.rejects(
+			setMany(ada, {
+				workspace: pi,
+				row: board,
+				marks: [
+					{ mark: Pinned.name, value: false },
+					{ mark: ReadAt.name, value: "not a number" },
+				],
+			}),
+			(error) => isChordError(error, "invalid"),
+		);
+		assert.deepEqual(
+			stored()
+				.map(({ mark, value }) => ({ mark, value }))
+				.sort((a, b) => (a.mark < b.mark ? -1 : 1)),
+			[
+				{ mark: Pinned.name, value: true },
+				{ mark: ReadAt.name, value: 5 },
+			],
+		);
+		await assert.rejects(
+			setMany(ada, {
+				workspace: pi,
+				row: board,
+				marks: [
+					{ mark: Pinned.name, value: true },
+					{ mark: Pinned.name, value: false },
+				],
+			}),
+			(error) => isChordError(error, "invalid"),
+		);
+	});
+
+	it("keeps mutually exclusive marks exclusive under concurrent transitions", async () => {
+		const ada = await person("Ada", pi);
+		const board = await store.make({ kind: Board.name, name: "b", workspace: pi, input: {}, by: BY }, context);
+		for (let round = 0; round < 10; round++) {
+			await Promise.all([
+				setMany(ada, {
+					workspace: pi,
+					row: board,
+					marks: [
+						{ mark: Pinned.name, value: true },
+						{ mark: ReadAt.name, value: 0 },
+					],
+				}),
+				setMany(ada, {
+					workspace: pi,
+					row: board,
+					marks: [
+						{ mark: Pinned.name, value: false },
+						{ mark: ReadAt.name, value: 7 },
+					],
+				}),
+			]);
+			const settled = stored().map(({ mark, value }) => ({ mark, value }));
+			assert.ok(
+				(settled.length === 1 && settled[0]?.mark === Pinned.name) ||
+					(settled.length === 1 && settled[0]?.mark === ReadAt.name && settled[0].value === 7),
+				"one transition wins whole",
+			);
+		}
 	});
 });
 

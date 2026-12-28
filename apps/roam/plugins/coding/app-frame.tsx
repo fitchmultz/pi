@@ -1,7 +1,8 @@
 // The coding frame: keeps the main area mounted across desktop and phone layouts.
 // The rail stays mounted at both widths (collapsed, the sidebar only hides it; closed, the drawer keeps it, hidden and
 // inert), so what it holds, its folds and its scroll position wait for its return and reopening sends nothing. The
-// phone drawer is a sheet, so Back closes it before leaving the screen. A phone's title bar item opens the rail (in a
+// phone's bare root can show that same rail in place of the main screen. Elsewhere the drawer is a sheet, so Back
+// closes it before leaving the screen. A phone's title bar item opens the rail (in a
 // shared bar, before the host's switcher); on a desktop the sidebar's collapse control is in its foot. While the
 // rail is out of view (a phone, a collapsed sidebar) the main area's screens name themselves in the title bar
 // (`RailHidden`, `screen-title.tsx`); the expanded rail selects what shows, so the bar names nothing then.
@@ -12,6 +13,7 @@
 import { Drawer, IconButton, Sidebar } from "@earendil-works/elanor-react";
 import { bool } from "@earendil-works/pi-roam/v1";
 import {
+	createPortal,
 	DockToRightIcon,
 	MenuIcon,
 	type Sheet,
@@ -19,7 +21,7 @@ import {
 	useNarrowViewport,
 	usePageSlot,
 } from "@earendil-works/pi-roam/v1/web";
-import { TitleBarItem, useSharedPhoneBar, useTitleRow } from "@earendil-works/pi-roam/v1/web/chrome";
+import { TitleBarItem, TitleBarTitle, useSharedPhoneBar, useTitleRow } from "@earendil-works/pi-roam/v1/web/chrome";
 import { CommandScopeMark } from "@earendil-works/pi-roam/v1/web/kit";
 import {
 	type CSSProperties,
@@ -52,8 +54,9 @@ const Collapsed = codingWeb.pageSlot("sidebar-collapsed", {
 
 /** A drawer action returning to the previous screen closes the drawer's sheet first. */
 const hidden = { kind: "hidden" } as const;
+const home = { kind: "home" } as const;
 const expandedSidebar = { kind: "sidebar", collapsed: false } as const;
-export const RailDisplay = createContext<RailFootProps["frame"] | typeof hidden>(expandedSidebar);
+export const RailDisplay = createContext<RailFootProps["frame"] | typeof hidden | typeof home>(expandedSidebar);
 
 /**
  * Whether the main area shows without the rail beside it (a phone, its drawer open or not; a collapsed sidebar): its
@@ -64,6 +67,7 @@ export const RailHidden = createContext(false);
 /** The frame: the rail and the main area by the viewport. */
 export function AppFrame({
 	drawer: sheet,
+	landing,
 	rail,
 	compact,
 	foot,
@@ -71,6 +75,7 @@ export function AppFrame({
 }: {
 	/** The phone drawer's sheet (`rail`), the app's frame's: the rail's Archive of the shown session closes it too. */
 	readonly drawer: Sheet;
+	readonly landing: "rail" | "screen" | "loading";
 	readonly rail: ReactNode;
 	/** What the collapsed sidebar shows at its top in the rail's place (`rail-compact-top.tsx`). */
 	readonly compact: ReactNode;
@@ -79,6 +84,28 @@ export function AppFrame({
 	readonly children: ReactNode;
 }) {
 	const narrow = useNarrowViewport();
+	// While deciding whether the root has sessions, the rail shell shows (never a blank phone screen); Start takes its
+	// place when there are none.
+	const atHome = landing !== "screen";
+	const hasDrawer = narrow && landing === "screen";
+	// Like a title bar item moved into overflow: move the scroller, not the tree in it. In particular, don't
+	// reacquire the lists, drop contributed sections' state or jump to the first row on each session pick.
+	const scroller = useMemo(() => {
+		if (!narrow) return null;
+		const element = document.createElement("div");
+		element.className = styles.railScroll;
+		element.dataset.codingRailScroll = "";
+		return element;
+	}, [narrow]);
+	const place = useCallback(
+		(slot: HTMLDivElement | null) => {
+			if (scroller === null || slot === null) return;
+			// Unmounting a slot takes what is still in it; a slot that already moved the scroller to the other one
+			// leaves it there. Reattaching it to the same slot would reset its scroll (StrictMode replays refs).
+			if (scroller.parentElement !== slot) slot.append(scroller);
+		},
+		[scroller],
+	);
 	const [collapsed, setCollapsed] = usePageSlot(Collapsed);
 	const { t } = useMessages(messages);
 	const drawerOpen = sheet.isOpen("rail");
@@ -93,10 +120,38 @@ export function AppFrame({
 	const shared = useSharedPhoneBar();
 	const belowBar = shared ? styles.belowBar : undefined;
 	const main = useRef<HTMLElement>(null);
-	const swipe = useDrawerSwipe({ side: "start", within: main, enabled: narrow, open: drawerOpen, onOpen: openDrawer });
+	const swipe = useDrawerSwipe({
+		side: "start",
+		within: main,
+		enabled: hasDrawer,
+		open: drawerOpen,
+		onOpen: openDrawer,
+	});
 	// Opening the drawer (☰ or a swipe) takes the focus from the main area: a field there keeping it (the
 	// composer) leaves a phone's text caret handle floating over the drawer. Closing it gives the focus nothing back.
 	const opening = drawerOpen || swipe.swiping;
+	// On Back the root is visible immediately. The drawer is still hidden when its open commits, so wait
+	// for its first layout. A hidden rail has no scroll range and must not overwrite the saved position.
+	const position = useRef(0);
+	useLayoutEffect(() => {
+		if (scroller === null || !(atHome || opening)) return;
+		const remember = () => {
+			position.current = scroller.scrollTop;
+		};
+		const restore = () => {
+			if (!scroller.clientHeight) return;
+			observer.disconnect();
+			scroller.scrollTop = position.current;
+			scroller.addEventListener("scroll", remember);
+		};
+		const observer = new ResizeObserver(restore);
+		observer.observe(scroller);
+		restore();
+		return () => {
+			observer.disconnect();
+			scroller.removeEventListener("scroll", remember);
+		};
+	}, [scroller, atHome, opening]);
 	useEffect(() => {
 		const focused = document.activeElement;
 		// The page's focused element: the browser's, typed only as an `Element`.
@@ -105,7 +160,7 @@ export function AppFrame({
 	// DockToRight is the same glyph as on the desktop sidebar: its narrow panel is on the physical left.
 	const button = useMemo(
 		() =>
-			narrow ? (
+			hasDrawer ? (
 				<IconButton
 					aria-label={t("openRail")}
 					className={shared ? undefined : styles.railOpen}
@@ -117,7 +172,7 @@ export function AppFrame({
 					{shared ? <DockToRightIcon /> : <MenuIcon />}
 				</IconButton>
 			) : null,
-		[narrow, openDrawer, shared, t],
+		[hasDrawer, openDrawer, shared, t],
 	);
 	// One tree for both forms, the main area at the same place in it: a viewport crossing the phone's width keeps what
 	// the main area shows mounted (a session's frame and its side pane's sheet, which moves to the desktop's pane).
@@ -125,7 +180,7 @@ export function AppFrame({
 		<div className={styles.app} data-coding-app={narrow ? "phone" : "desktop"}>
 			<SidebarCommands
 				collapsed={collapsed}
-				drawerOpen={drawerOpen}
+				drawerOpen={drawerOpen || !hasDrawer}
 				narrow={narrow}
 				openDrawer={openDrawer}
 				setCollapsed={setCollapsed}
@@ -141,13 +196,20 @@ export function AppFrame({
 			)}
 			{shared ? (
 				<SharedNavigation rail={button} />
-			) : narrow ? (
+			) : hasDrawer ? (
 				<TitleBarItem id={RailOpenItem}>{button}</TitleBarItem>
 			) : null}
 			<main className={styles.main} data-narrow={narrow ? "" : undefined} ref={main}>
+				{atHome ? (
+					<div className={styles.railHome} data-coding-rail-home="">
+						<TitleBarTitle title={<span className={styles.railTitle}>{t("rail")}</span>} />
+						<div className={styles.railSlot} ref={place} />
+						<RailDisplay.Provider value={home}>{foot(drawer)}</RailDisplay.Provider>
+					</div>
+				) : null}
 				<RailHidden.Provider value={narrow || collapsed}>{children}</RailHidden.Provider>
 			</main>
-			{narrow ? (
+			{scroller !== null ? (
 				<Drawer.Root
 					onOpenChange={(open) => (open ? undefined : sheet.close())}
 					open={opening}
@@ -169,10 +231,14 @@ export function AppFrame({
 								{/* Marked with the frame's command scope: the rail it shows is the app's (target §21). */}
 								<CommandScopeMark>
 									<Drawer.Title className={styles.drawerTitle}>{t("rail")}</Drawer.Title>
-									<div className={styles.railScroll} data-coding-rail-scroll="">
-										<RailDisplay.Provider value={drawerOpen ? drawer : hidden}>{rail}</RailDisplay.Provider>
-									</div>
-									{foot(drawer)}
+									{atHome ? null : <div className={styles.railSlot} ref={place} />}
+									{atHome ? null : foot(drawer)}
+									{createPortal(
+										<RailDisplay.Provider value={atHome ? home : drawerOpen ? drawer : hidden}>
+											{rail}
+										</RailDisplay.Provider>,
+										scroller,
+									)}
 								</CommandScopeMark>
 							</Drawer.Popup>
 						</Drawer.Viewport>

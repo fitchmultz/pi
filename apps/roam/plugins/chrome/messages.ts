@@ -168,6 +168,8 @@ export const messages = chromePlugin.messages({
 		pluginState: "State",
 		pluginFolder: "Folder",
 		// A plugin's view (`plugin-view.tsx`).
+		globalSettings: "Global settings",
+		loadingGlobalSettings: "Loading Global settings…",
 		pluginVersion: "Version",
 		pluginOrigin: "From",
 		originEarendil: "Shipped with Pi Roam",
@@ -230,6 +232,7 @@ export const messages = chromePlugin.messages({
 		switchNotDone: "Turning on what it requires didn't go through.",
 		restartToLoad: "Restart to load its native modules.",
 		source: "Source",
+		fullSource: "Full source",
 		sourceFollows: "Updates",
 		sourcePinned: "pinned",
 		sourceFollowing: "follows its source",

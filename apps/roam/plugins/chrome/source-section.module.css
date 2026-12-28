@@ -1,6 +1,11 @@
 /* A plugin source's section (source-section.tsx): its lines muted at the rows' inset, a line about trouble in the
  * warning colour, its acts side by side and wrapping, the page's notice keeping its line breaks. Elanor's tokens only. */
 
+/* The source row's list leads into its Full source disclosure: no separator trails the source-only row. */
+ul[data-chrome-source-only] {
+	border-block-end: 0;
+}
+
 .line {
 	padding-inline: var(--semantic-dimension-space-padding-small);
 	color: var(--semantic-color-text-secondary);

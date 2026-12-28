@@ -1,8 +1,15 @@
 // New at the top of the Terminals pane's list: + opens a terminal where the session works, when the person may use its
-// machine there; when they may use another machine, its menu offers every place a terminal may open. A person who may
-// only watch gets neither.
+// machine there; More ways to open… offers another machine's home or a tmux session. A person who may only watch gets
+// neither.
 
-import { AddIcon, KeyboardArrowDownIcon, Menu, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
+import {
+	AddIcon,
+	KeyboardArrowDownIcon,
+	Menu,
+	TerminalIcon,
+	useMessages,
+	usePopup,
+} from "@earendil-works/pi-roam/v1/web";
 import { memo } from "react";
 import { HOME_WORDS, type MachineRows, type PlaceWords, useLocationWords } from "./location-words.ts";
 import { messages } from "./messages.ts";
@@ -14,7 +21,6 @@ import { opensHere, otherMachines, type PaneControls } from "./pane-controls.ts"
 export function NewButton({ controls }: { readonly controls: PaneControls }) {
 	const { t } = useMessages(messages);
 	const here = useHereWords(controls);
-	const others = otherMachines(controls);
 	const popup = usePopup();
 	return (
 		<span className={styles.split}>
@@ -28,14 +34,14 @@ export function NewButton({ controls }: { readonly controls: PaneControls }) {
 					<AddIcon />
 				</PaneButton>
 			)}
-			{others === undefined || others.length === 0 ? null : (
+			{!offersNew(controls) ? null : (
 				<Menu.Root popup={popup}>
 					<Menu.Trigger
 						render={
 							<PaneIconButton
 								data={{ "data-terminals-new-on": "" }}
 								disabled={controls.pending}
-								label={t("newTerminalOn")}
+								label={t("moreWays")}
 							/>
 						}
 					>
@@ -75,21 +81,52 @@ export function NewItems({ controls }: { readonly controls: PaneControls }) {
 	const { t } = useMessages(messages);
 	const here = useHereWords(controls);
 	return (
+		<>
+			<Menu.Group>
+				<Menu.GroupLabel>{t("newTerminal")}</Menu.GroupLabel>
+				{here === undefined || !opensHere(controls) ? null : (
+					<Menu.Item
+						data-terminals-new-at="session"
+						disabled={controls.pending}
+						icon={<AddIcon />}
+						onClick={() => openHere(controls)}
+						title={here.full}
+					>
+						{here.text}
+					</Menu.Item>
+				)}
+				<MachineItems controls={controls} />
+			</Menu.Group>
+			<Menu.Separator />
+			<Menu.Group>
+				<TmuxItem controls={controls} />
+			</Menu.Group>
+		</>
+	);
+}
+
+/** The empty pane's menu: machine homes and a tmux session, without another New here. */
+export function MoreItems({ controls }: { readonly controls: PaneControls }) {
+	return (
 		<Menu.Group>
-			<Menu.GroupLabel>{t("newTerminal")}</Menu.GroupLabel>
-			{here === undefined || !opensHere(controls) ? null : (
-				<Menu.Item
-					data-terminals-new-at="session"
-					disabled={controls.pending}
-					icon={<AddIcon />}
-					onClick={() => openHere(controls)}
-					title={here.full}
-				>
-					{here.text}
-				</Menu.Item>
-			)}
 			<MachineItems controls={controls} />
+			<TmuxItem controls={controls} />
 		</Menu.Group>
+	);
+}
+
+/** The item opening the tmux session sheet: choose a live session or a new name on a machine (see `TmuxSessionSheet`). */
+function TmuxItem({ controls }: { readonly controls: PaneControls }) {
+	const { t } = useMessages(messages);
+	return (
+		<Menu.Item
+			data-terminals-tmux-open=""
+			disabled={controls.pending}
+			icon={<TerminalIcon />}
+			onClick={() => controls.openTmuxSheet()}
+		>
+			{t("tmuxOpen")}
+		</Menu.Item>
 	);
 }
 
