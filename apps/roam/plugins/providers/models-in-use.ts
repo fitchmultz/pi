@@ -705,10 +705,13 @@ export class ModelsInUse {
 	#watch<T>(member: Watchable<T>, context: Context, seen: (value: T) => void): void {
 		void member.watch(context).then(
 			(watch) => {
+				const aborted = () => context.abortSignal?.aborted === true;
 				// A watch made as its context ended is stopped already: nothing to follow.
-				if (context.abortSignal?.aborted === true) return;
+				if (aborted()) return;
 				seen(watch.value);
 				this.sync();
+				// Reconciliation may have dropped this provider (its first rows evicted its last chat model), stopping the watch.
+				if (aborted()) return;
 				watch.start(async (call) => {
 					if (call.kind !== "value") return;
 					seen(call.value);

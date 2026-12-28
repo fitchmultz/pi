@@ -748,6 +748,91 @@ describe("the chat models fetched for calls (ChatModels)", () => {
 			{ principal: { kind: "worker", session } },
 		);
 	});
+
+	it("reattaches without an uncaught stopped watch when the first catalog frame evicts a cached chat model", async (t) => {
+		const unhandled: unknown[] = [];
+		const onUnhandled = (error: unknown) => {
+			unhandled.push(error);
+		};
+		process.on("unhandledRejection", onUnhandled);
+		t.after(() => process.off("unhandledRejection", onUnhandled));
+		const ann = await s.person("Ann");
+		const session = await s.workspace("s1");
+		const selectedThing = await s.make(ann, session, Anthropic);
+		const chatThing = await s.make(ann, session, Google);
+		const store = await s.host.get(ModelProviderStore, {}, context);
+		await s.host.root(
+			async (ctx) => {
+				const heldOf = async (
+					thing: ProviderId,
+					kind: BuiltInModelProvider,
+				): Promise<InterfaceHeld<typeof ModelProvider>> => {
+					const reference = await ctx.get(kind.contract, { workspace: session, thing });
+					return {
+						thing,
+						workspace: session,
+						depth: 0,
+						kind: kind.name,
+						implements: ModelProvider.name,
+						ref: reference,
+						granted: reference.granted,
+					};
+				};
+				const [selectedHeld, chatHeld] = await Promise.all([
+					heldOf(selectedThing, Anthropic),
+					heldOf(chatThing, Google),
+				]);
+				// Keep the session's model list live between effects, as the worker's other parts do.
+				await ctx.get(SessionModels, { workspace: session, agents: "own" });
+				const modelsOf = async (held: InterfaceHeld<typeof ModelProvider>) => {
+					const watch = await held.ref.models.watch(ctx);
+					const rows = watch.value.rows.map(({ model }) => model);
+					await watch.stop();
+					return rows;
+				};
+				const [selectedModel] = await modelsOf(selectedHeld);
+				const [target] = await modelsOf(chatHeld);
+				assert.ok(selectedModel !== undefined && target !== undefined);
+				const inUse = new ModelsInUse(
+					() => choosing(selectedThing, selectedModel),
+					() => undefined,
+					UNWARMED,
+				);
+				const firstEffect = withCancel(ctx);
+				inUse.attach(objectsOf(session), onTestHost(firstEffect.context));
+				try {
+					await inUse.ready([selectedHeld, chatHeld], within("the first effect's models", ctx));
+					await chatModelAccess(inUse).model(chatThing, target, ctx);
+					assert.equal(
+						inUse.models(chatThing).some(({ id }) => id === target),
+						true,
+					);
+				} finally {
+					firstEffect.cancel();
+				}
+				await store.setOverride(
+					{ provider: chatThing, owner: true, model: target, patch: { hidden: true } },
+					context,
+				);
+				const secondEffect = withCancel(ctx);
+				try {
+					inUse.attach(objectsOf(session), onTestHost(secondEffect.context));
+					await inUse.ready([selectedHeld, chatHeld], within("the reattached models", ctx));
+					await eventually(
+						() => !inUse.models(chatThing).some(({ id }) => id === target),
+						(gone) => gone,
+					);
+					await turn();
+					await turn();
+					assert.deepEqual(unhandled, []);
+				} finally {
+					secondEffect.cancel();
+				}
+			},
+			context,
+			{ principal: { kind: "worker", session } },
+		);
+	});
 });
 
 describe("the chat definitions shared by concurrent calls", () => {
