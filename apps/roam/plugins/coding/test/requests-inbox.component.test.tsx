@@ -12,16 +12,21 @@ import {
 	type ConnectionState,
 	contribute,
 	defineFacet,
+	Me,
 	Question,
 	Request,
 	type RequestId,
 	RequestInbox,
+	SelectionList,
 } from "@earendil-works/pi-roam/v1";
-import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { Components, componentOf, PageConnection } from "@earendil-works/pi-roam/v1/web";
+import { PaletteContent, type PaletteSourceProps } from "@earendil-works/pi-roam/v1/web/commands";
 import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
+import { useCallback } from "react";
 import { at, type CodingTree } from "../../../test/coding-page.tsx";
 import codingSide from "../../../test/plugins/coding-side/web.tsx";
 import { Formless, Vote } from "../../../test/plugins/request-types/contract.ts";
@@ -30,6 +35,8 @@ import { answers, asked, askedIn, declines } from "../../../test/requests.node.t
 import { absent, BY, back, gone, here, present } from "../../../test/world-page.tsx";
 import { codingRoute } from "../app-route.ts";
 import { requestEntry } from "../inbox-parts.tsx";
+import { AttentionSessions } from "../session-lists.ts";
+import { SessionPalette } from "../session-palette.tsx";
 import {
 	answerField,
 	caughtUp,
@@ -781,6 +788,75 @@ describe("an open request", () => {
 });
 
 describe("requests in Needs you", () => {
+	it("reports pending through a later attention page, then offers retry when it fails", async () => {
+		let pending: boolean | undefined;
+		function PaletteProbe({ report, ...props }: PaletteSourceProps) {
+			const observe = useCallback<PaletteSourceProps["report"]>(
+				(value) => {
+					pending = value.pending;
+					report(value);
+				},
+				[report],
+			);
+			return <SessionPalette {...props} report={observe} />;
+		}
+		const { page } = await inboxPage(
+			{ components: [componentOf(PaletteContent, PaletteProbe, { replaces: true })] },
+			async ({ pi, p3, loose, session, things }) => {
+				await things.setFacts({ row: loose, kind: SessionWorkspace.name, touchedAt: ids.epochMs(1000) });
+				// One beyond the selection's initial 50 rows.
+				for (let i = 0; i <= 50; i++) {
+					await things.setFacts({
+						row: await session(`Approval ${i}`),
+						kind: SessionWorkspace.name,
+						touchedAt: ids.epochMs(i + 1),
+						attention: "needs-you",
+					});
+				}
+				return { address: `/w/${pi}/settings`, request: await question(p3, "Review the release?") };
+			},
+		);
+		await page.loaded();
+		const later = page.calls.hold(SelectionList, "more");
+		try {
+			const mod = /^(Mac|iPhone|iPad|iPod)/u.test(navigator.platform) ? "Meta" : "Control";
+			await page.user.keyboard(`{${mod}>}k{/${mod}}`);
+			const call = await later.made;
+			assert.equal((call.params as { selection: string }).selection, AttentionSessions.name);
+			await present('[data-command-row="Loose ends"]');
+			await present('[data-command-row="Review the release?"]');
+			assert.equal(pending, true, "the other sources have answered but another attention page is still out");
+		} finally {
+			later.refuse(new Error("Attention page failed"));
+		}
+		const retryPage = await present('[data-command-row="Retry session search"]');
+		assert.equal(pending, false);
+		await page.user.click(retryPage);
+		await present('[data-command-row="Approval 0"]');
+	});
+
+	it("shows an attention error instead of saying the queue is empty", async () => {
+		const { page } = await inboxPage({}, () => ({
+			refused: [[SelectionList, "Attention list unavailable."]] as const,
+		}));
+		await page.loaded();
+		await page.user.click(await present(ENTRY));
+		const sheet = within(await present(SHEET));
+		assert.ok(sheet.queryByText("Attention list unavailable."));
+		assert.ok(sheet.queryByText("Nothing needs you right now.") === null);
+	});
+
+	it("offers no Inbox history when the reader's identity is unavailable", async () => {
+		const { page } = await inboxPage({}, () => ({
+			refused: [[Me, "Reader identity unavailable."]] as const,
+		}));
+		await page.loaded();
+		await page.user.click(await present(ENTRY));
+		const sheet = await present(SHEET);
+		assert.ok(sheet.querySelector(REQUEST_HISTORY) === null);
+		assert.ok(within(sheet).getByText("Nothing needs you right now."));
+	});
+
 	it("keeps the palette searching until the first request page answers", async () => {
 		let waitingPage: ReturnType<ComponentPage["calls"]["holdAnswer"]> | undefined;
 		const { page } = await inboxPage({}, async ({ pi, p3 }) => ({

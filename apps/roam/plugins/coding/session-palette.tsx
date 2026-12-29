@@ -57,7 +57,7 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 		retry: retryWaiting,
 		unavailable: waitingUnavailable,
 	} = usePaletteRequests(query);
-	const { list: attention, next: moreAttention } = useAttentionSessions(root);
+	const { list: attention, pending: attentionPending, next: moreAttention } = useAttentionSessions(root);
 	const { list: recent, pending: recentPending, next } = useRecentSessions(root, query !== "");
 	const asked = attention.kind === "ready" ? attention.rows : EMPTY;
 	const recentRows = recent.kind === "ready" ? recent.rows : EMPTY;
@@ -72,11 +72,9 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 					: filterSessions(recentRows, query).filter(({ row }) => !inNeed.has(row)),
 		};
 	}, [asked, recentRows, query]);
-	const pending = recentPending || attention.kind === "loading" || waitingPending;
+	const pending = recentPending || attentionPending || waitingPending;
 	const failed =
-		waitingUnavailable ||
-		retryWaiting !== undefined ||
-		[next, moreAttention].some(({ error, retry }) => error !== undefined && retry !== undefined);
+		waitingUnavailable || retryWaiting !== undefined || next.error !== undefined || moreAttention.error !== undefined;
 	const open = useCallback((id: SessionId) => links.open({ kind: "workspace", workspace: id }), [links]);
 	const needsTitle = messages.message("needsYou");
 	const sessionsTitle = messages.message(query === "" ? "recentSessions" : "sessionResults");
@@ -133,7 +131,11 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 			{waitingUnavailable ? (
 				<ErrorLine text={t("inboxUnavailable")} />
 			) : (
-				<SearchRetry error={t("inboxLoadFailed")} label={t("inboxRetry")} retry={retryWaiting} />
+				<SearchRetry
+					error={retryWaiting === undefined ? undefined : t("inboxLoadFailed")}
+					label={t("inboxRetry")}
+					retry={retryWaiting}
+				/>
 			)}
 			<SearchRetry {...next} />
 			<SearchRetry {...moreAttention} />
@@ -191,10 +193,7 @@ export function SplitPicker({
 				: [],
 		[recent, except, query],
 	);
-	const retry =
-		next.error !== undefined && next.retry !== undefined ? (
-			<SearchRetry error={next.error} retry={next.retry} />
-		) : null;
+	const retry = next.error === undefined ? null : <SearchRetry {...next} />;
 	return (
 		<CommandGroup title={messages.message(query === "" ? "recentSessions" : "sessionResults")}>
 			{rows.map((row) => (
@@ -216,10 +215,10 @@ function SearchRetry({
 	readonly retry: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
-	return error === undefined || retry === undefined ? null : (
+	return error === undefined ? null : (
 		<>
 			<ErrorLine text={error} />
-			<CommandItem title={label ?? t("retrySearch")} onContinue={retry} />
+			{retry === undefined ? null : <CommandItem title={label ?? t("retrySearch")} onContinue={retry} />}
 		</>
 	);
 }

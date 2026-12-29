@@ -97,6 +97,7 @@ export function useInbox(person: PersonId | undefined, readCount = true) {
 		};
 	}, [held, connected, countGeneration, overlap, readCount]);
 	return {
+		person,
 		hold,
 		serverRevision,
 		connected,

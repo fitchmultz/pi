@@ -92,7 +92,7 @@ export function NeedsYou({
 }) {
 	const links = useLinks();
 	const { t } = useMessages(messages);
-	const { list: sessions, next: moreSessions } = useAttentionSessions(root);
+	const { list: sessions, pending: sessionsPending, next: moreSessions } = useAttentionSessions(root);
 	const [open, setOpen] = useState(false);
 	const requests = useWaitingRequests(
 		waiting,
@@ -128,12 +128,13 @@ export function NeedsYou({
 	const shown = route.value.kind === "inbox" ? route.value.request : focus;
 	const next = items[(items.findIndex(({ id }) => id === shown) + 1) % items.length];
 	const count = (sessionRows?.length ?? 0) + (inbox.count ?? requests.length);
-	const requestPage = waiting.current;
 	const retryRequests = inbox.hold.kind === "failed" ? inbox.retake : waiting.retry;
-	const unavailable = !inbox.connected || inbox.hold.kind === "unavailable";
+	const hasInbox = inbox.person !== undefined;
+	const unavailable = hasInbox && (!inbox.connected || inbox.hold.kind === "unavailable");
 	const pending =
-		((inbox.count !== 0 || requestPage !== undefined) && waitingRequestsPending(inbox, waiting)) ||
-		sessions.kind === "loading";
+		sessionsPending ||
+		(hasInbox && (inbox.count !== 0 || waiting.current !== undefined) && waitingRequestsPending(inbox, waiting));
+	const sessionError = sessions.kind === "unavailable" ? (sessions.why ?? t("notAvailable")) : moreSessions.error;
 	const state = useMemo(() => ({ count, open: () => setOpen(true), bySession }), [count, bySession]);
 	const destination = (item: AttentionItem) => {
 		if (item.kind === "session") links.open({ kind: "workspace", workspace: item.id });
@@ -162,12 +163,14 @@ export function NeedsYou({
 				>
 					{() => (
 						<RowList>
-							{moreSessions.error === undefined || moreSessions.retry === undefined ? null : (
+							{sessionError === undefined ? null : (
 								<>
 									<li>
-										<ErrorLine text={moreSessions.error} />
+										<ErrorLine text={sessionError} />
 									</li>
-									<ActionRow label={t("inboxRetry")} onChoose={moreSessions.retry} />
+									{moreSessions.retry === undefined ? null : (
+										<ActionRow label={t("inboxRetry")} onChoose={moreSessions.retry} />
+									)}
 								</>
 							)}
 							{unavailable ? (
@@ -179,7 +182,7 @@ export function NeedsYou({
 									</li>
 									<ActionRow label={t("inboxRetry")} onChoose={retryRequests} />
 								</>
-							) : items.length === 0 ? (
+							) : items.length === 0 && sessionError === undefined ? (
 								<li className={styles.quiet}>{t(pending ? "loading" : "nothingNeedsYou")}</li>
 							) : null}
 							{items.map((item) => (
@@ -192,13 +195,15 @@ export function NeedsYou({
 									plain
 								/>
 							))}
-							<ActionRow
-								data={{ "data-coding-request-history": "" }}
-								Icon={InboxIcon}
-								label={t("openInbox")}
-								onChoose={() => route.go(INBOX)}
-								plain
-							/>
+							{hasInbox ? (
+								<ActionRow
+									data={{ "data-coding-request-history": "" }}
+									Icon={InboxIcon}
+									label={t("openInbox")}
+									onChoose={() => route.go(INBOX)}
+									plain
+								/>
+							) : null}
 						</RowList>
 					)}
 				</RowSheet>
