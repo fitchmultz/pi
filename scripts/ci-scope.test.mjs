@@ -1065,7 +1065,7 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 
 	// Verify env.yml pins env-daemons.yml to the immutable commit SHA, omits darwin-arm64 on pull_request, and gates Mac jobs on skip-mac.
 	const envScopeOutputs = expectRecord(workflowJob(envWorkflow, "scope").outputs);
-	assert.equal(envScopeOutputs["skip-mac"], "${{ steps.scope.outputs.skip-mac == 'true' || steps.reuse.outputs.verified == 'true' }}");
+	assert.equal(envScopeOutputs["skip-mac"], "${{ steps.scope.outputs.skip-mac }}");
 	assert.match(expectString(workflowJob(envWorkflow, "mac-capacity").if), /needs\.scope\.outputs\.skip-mac != 'true'/);
 	assert.match(expectString(workflowJob(envWorkflow, "tests-mac").if), /needs\.scope\.outputs\.skip-mac != 'true'/);
 	const daemonsJob = workflowJob(envWorkflow, "daemons");
@@ -1124,6 +1124,9 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 	assert.equal(checkEnvGate({ MAC_CAPACITY_RESULT: "success" }), 0);
 	assert.equal(checkEnvGate({ BUILD_DAEMONS: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" }), 0);
 	assert.equal(checkEnvGate({ BUILD_DAEMONS: "false", SKIP_MAC: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
+	// Main pushes reusing Linux results still require tests-mac when skip-mac is false.
+	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "success" }), 0);
+	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 1);
 	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
 	for (const bad of [
 		{ SCOPE_RESULT: "failure" },
