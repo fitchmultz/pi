@@ -131,15 +131,15 @@ describe("the Plugins chip", { skip: BROWSER_SKIP }, () => {
 					for (const dir of ["ltr", "rtl"]) {
 						await browser.evaluate(`document.documentElement.dir = "${dir}"`);
 						const selectors = ["[data-coding-rail-open]", "[data-plugins-link]", "[data-account]"];
-						if (state === "offline") selectors.splice(2, 0, "[data-connection] svg");
+						if (state === "offline") selectors.splice(2, 0, "[data-connection-reconnect]");
 						if (dir === "rtl") selectors.reverse();
 						let left = 0;
 						for (const selector of selectors) {
 							const box = await browser.box(selector);
 							const trace = JSON.stringify({ state, width, dir, selector, box, left });
 							assert.ok(box.x >= left && box.x + box.width <= width, trace);
-							if (selector === "[data-connection] svg") assert.equal(box.width, 20, trace);
-							else if (selector === "[data-plugins-link]") assert.ok(box.width >= 44 && box.height >= 44, trace);
+							if (selector === "[data-connection-reconnect]" || selector === "[data-plugins-link]")
+								assert.ok(box.width >= 44 && box.height >= 44, trace);
 							else assert.ok(box.width >= 48, trace);
 							left = box.x + box.width;
 						}

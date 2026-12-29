@@ -36,13 +36,14 @@ export function ConnectionStatus() {
 			{text && <span className={styles.label}>{text}</span>}
 			{interactive ? (
 				<Button
+					aria-label={t("reconnectNow")}
 					className={styles.reconnect}
 					data-connection-reconnect=""
 					density="compact"
 					hierarchy="tertiary"
 					onClick={reconnect}
 				>
-					{t("reconnectNow")}
+					<span className={styles.reconnectLabel}>{t("reconnectNow")}</span>
 				</Button>
 			) : null}
 		</output>
