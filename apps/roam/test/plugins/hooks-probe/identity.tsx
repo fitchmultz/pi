@@ -33,6 +33,7 @@ import {
 	plugin,
 	useAction,
 	useArchived,
+	useCoarsePointer,
 	useCodeColors,
 	useCollabText,
 	useCommandKeys,
@@ -75,6 +76,8 @@ import {
 	useTargetNames,
 	useThing,
 	useThings,
+	useViewportSegmentsPosture,
+	useViewportTier,
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
@@ -280,6 +283,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useAllInviteLinks: () => useAllInviteLinks(),
 	useAllPeople: () => useAllPeople(),
 	useArchived: ({ w }) => useArchived(w),
+	useCoarsePointer: () => useCoarsePointer(),
 	useCodeColors: () => useCodeColors(CODE, "txt", SHOWN),
 	useCollabText: () => useCollabText(TEXT, undefined, undefined),
 	useCommandKeys: () => useCommandKeys(Ring),
@@ -403,6 +407,8 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useTitleRow: () => useTitleRow(),
 	useViewChoices: ({ target }) => useViewChoices(target, "page"),
 	useViewOrder: ({ target }) => useViewOrder(target, { where: "page" }),
+	useViewportSegmentsPosture: () => useViewportSegmentsPosture(),
+	useViewportTier: () => useViewportTier(),
 	useWatch: ({ w }) => {
 		const hold = useHeld(Workspace, { workspace: w }, NO_READ);
 		return useWatch(hold.kind === "ready" ? hold.held.plain.info : undefined);

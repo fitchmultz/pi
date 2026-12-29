@@ -21,6 +21,18 @@ export { messages } from "./messages.ts";
 export { type PaneDrop, startPaneDrag } from "./pane-drag.ts";
 export { PaneShown, usePaneShown } from "./pane-shown.ts";
 export {
+	isFoldAlignedSplit,
+	isPassiveDivider,
+	type LayoutForm,
+	type LayoutShell,
+	layoutShellFor,
+	projectedNeighbourOf,
+	projectTreeForShell,
+	type RailPresentation,
+	railPresentationFor,
+	shownActivePanes,
+} from "./responsive.ts";
+export {
 	activatePane,
 	applyPaneEdit,
 	closePanes,

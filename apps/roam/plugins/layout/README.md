@@ -17,7 +17,14 @@ gives people its tabs, its drags and its keyboard commands.
 
 ## For people
 
-On a desktop (a viewport of 48rem or more):
+Across the 3-tier responsive shell (`phone` < 48rem, `tablet` / unfolded foldable 48rem..72rem, `desktop` >= 72rem):
+
+- On `desktop` (>= 72rem) and `tablet` (48rem..72rem), groups show panes as tabs with resizable splits. On `tablet`
+  widths, trees with 3 or more groups project cleanly to a comfortable 2-pane horizontal split centered on the focused
+  group without modifying the stored desktop layout.
+- On unfolded dual-segment foldables supporting Chrome 138+ CSS Viewport Segments (`@media (horizontal-viewport-segments: 2)`),
+  top-level 2-pane horizontal splits align directly to `env(viewport-segment-width 0 0)` and
+  `env(viewport-segment-left 1 0)` so the divider spans the fold crease and no content crosses the hinge.
 
 - A group shows its panes as tabs. Drag a tab to reorder it, to another group, or to a group's edge to split it off;
   drag a divider to resize. The ⋯ at the band's end ("Tab actions") lists the group's tabs in order, marks the

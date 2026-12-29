@@ -17,12 +17,15 @@ import {
 	DockToRightIcon,
 	MenuIcon,
 	type Sheet,
+	useCoarsePointer,
 	useMessages,
-	useNarrowViewport,
 	usePageSlot,
+	useViewportSegmentsPosture,
+	useViewportTier,
 } from "@earendil-works/pi-roam/v1/web";
 import { TitleBarItem, TitleBarTitle, useSharedPhoneBar, useTitleRow } from "@earendil-works/pi-roam/v1/web/chrome";
 import { CommandScopeMark } from "@earendil-works/pi-roam/v1/web/kit";
+import { railPresentationFor } from "@earendil-works/pi-roam/v1/web/layout";
 import {
 	type CSSProperties,
 	createContext,
@@ -83,20 +86,24 @@ export function AppFrame({
 	readonly foot: (frame: RailFootProps["frame"]) => ReactNode;
 	readonly children: ReactNode;
 }) {
-	const narrow = useNarrowViewport();
+	const tier = useViewportTier();
+	const posture = useViewportSegmentsPosture();
+	const coarse = useCoarsePointer();
+	const railMode = railPresentationFor(tier, posture, coarse);
+	const usesDrawer = railMode === "drawer";
 	// While deciding whether the root has sessions, the rail shell shows (never a blank phone screen); Start takes its
 	// place when there are none.
 	const atHome = landing !== "screen";
-	const hasDrawer = narrow && landing === "screen";
+	const hasDrawer = usesDrawer && landing === "screen";
 	// Like a title bar item moved into overflow: move the scroller, not the tree in it. In particular, don't
 	// reacquire the lists, drop contributed sections' state or jump to the first row on each session pick.
 	const scroller = useMemo(() => {
-		if (!narrow) return null;
+		if (!usesDrawer) return null;
 		const element = document.createElement("div");
 		element.className = styles.railScroll;
 		element.dataset.codingRailScroll = "";
 		return element;
-	}, [narrow]);
+	}, [usesDrawer]);
 	const place = useCallback(
 		(slot: HTMLDivElement | null) => {
 			if (scroller === null || slot === null) return;
@@ -110,11 +117,11 @@ export function AppFrame({
 	const { t } = useMessages(messages);
 	const drawerOpen = sheet.isOpen("rail");
 	const drawer = useMemo(() => ({ kind: "drawer" as const, close: sheet.close }), [sheet.close]);
-	// Widened past the phone's form (a rotation, a resize) with the drawer open: it closes through its sheet, so no
+	// Widened past the drawer's form (a rotation, a resize) with the drawer open: it closes through its sheet, so no
 	// invisible sheet keeps a history entry for Back to spend.
 	useEffect(() => {
-		if (!narrow && drawerOpen) sheet.close();
-	}, [narrow, drawerOpen, sheet]);
+		if (!usesDrawer && drawerOpen) sheet.close();
+	}, [usesDrawer, drawerOpen, sheet]);
 	const { open } = sheet;
 	const openDrawer = useCallback(() => open("rail"), [open]);
 	const shared = useSharedPhoneBar();
@@ -174,18 +181,24 @@ export function AppFrame({
 			) : null,
 		[hasDrawer, openDrawer, shared, t],
 	);
-	// One tree for both forms, the main area at the same place in it: a viewport crossing the phone's width keeps what
+	// One tree for every form, the main area at the same place in it: a viewport crossing tier boundaries keeps what
 	// the main area shows mounted (a session's frame and its side pane's sheet, which moves to the desktop's pane).
 	return (
-		<div className={styles.app} data-coding-app={narrow ? "phone" : "desktop"}>
+		<div
+			className={styles.app}
+			data-coding-app={tier}
+			data-rail-mode={railMode}
+			data-viewport-segments={posture}
+			data-viewport-tier={tier}
+		>
 			<SidebarCommands
 				collapsed={collapsed}
 				drawerOpen={drawerOpen || !hasDrawer}
-				narrow={narrow}
+				narrow={usesDrawer}
 				openDrawer={openDrawer}
 				setCollapsed={setCollapsed}
 			/>
-			{narrow ? null : (
+			{usesDrawer ? null : (
 				<DesktopSidebar
 					collapsed={collapsed}
 					compact={compact}
@@ -199,7 +212,7 @@ export function AppFrame({
 			) : hasDrawer ? (
 				<TitleBarItem id={RailOpenItem}>{button}</TitleBarItem>
 			) : null}
-			<main className={styles.main} data-narrow={narrow ? "" : undefined} ref={main}>
+			<main className={styles.main} data-narrow={usesDrawer ? "" : undefined} ref={main}>
 				{atHome ? (
 					<div className={styles.railHome} data-coding-rail-home="">
 						<TitleBarTitle title={<span className={styles.railTitle}>{t("rail")}</span>} />
@@ -207,7 +220,7 @@ export function AppFrame({
 						<RailDisplay.Provider value={home}>{foot(drawer)}</RailDisplay.Provider>
 					</div>
 				) : null}
-				<RailHidden.Provider value={narrow || collapsed}>{children}</RailHidden.Provider>
+				<RailHidden.Provider value={usesDrawer || collapsed}>{children}</RailHidden.Provider>
 			</main>
 			{scroller !== null ? (
 				<Drawer.Root

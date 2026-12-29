@@ -288,7 +288,17 @@ export {
 export { Sentence, type SentencePart, type SentenceProps, sentenceParts, slot } from "./web/sentence.ts";
 export { type Sheet, useSheet } from "./web/sheet.ts";
 export { TextEditor, type TextEditorProps } from "./web/text-editor.ts";
-export { useNarrowViewport } from "./web/viewport.ts";
+export {
+	useCoarsePointer,
+	useNarrowViewport,
+	useViewportSegmentsPosture,
+	useViewportTier,
+	VIEWPORT_BREAKPOINTS,
+	VIEWPORT_QUERIES,
+	type ViewportSegmentsPosture,
+	type ViewportTier,
+	viewportTierFromMatches,
+} from "./web/viewport.ts";
 
 /** The page's connection to its server, as the base follows it: connecting, connected, or waiting to retry. */
 export const PageConnection = defineRegistry<ConnectionState, ConnectionState>("pi.page-connection", { version: 1 });

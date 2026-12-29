@@ -67,6 +67,13 @@ import {
 import { PaneShown } from "./pane-shown.ts";
 import styles from "./pane-splits.module.css";
 import {
+	isFoldAlignedSplit,
+	isPassiveDivider,
+	type LayoutShell,
+	projectTreeForShell,
+	shownActivePanes,
+} from "./responsive.ts";
+import {
 	applyPaneEdit,
 	groupOf,
 	groupsOf,
@@ -103,10 +110,16 @@ type Shared = {
 	readonly zoomed: PaneGroupId | undefined;
 	/** The ref of a top band (`useTopBands`) when the layout extends into the title bar; else `undefined`. */
 	readonly topBand: RefCallback<HTMLElement> | undefined;
+	/** Whether the layout is in dual-segment horizontal fold posture (`horizontal-viewport-segments: 2`). */
+	readonly foldAligned: boolean;
+	/** Whether `visibleTree` is a synthetic 2-pane projection of a 3+ group stored tree. */
+	readonly projected: boolean;
 };
 
 /** The split form of the layout, `root` being the layout's root element (its drops' scope). */
-export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<HTMLDivElement | null> }) {
+export function PaneSplits(
+	props: PaneLayoutProps & { readonly root: RefObject<HTMLDivElement | null>; readonly shell: LayoutShell },
+) {
 	const latest = useRef<PaneLayoutProps>(props);
 	latest.current = props;
 	const [drag, setDrag] = useState<{ readonly target: DropTarget | undefined; readonly ghost: Ghost } | undefined>(
@@ -174,9 +187,11 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 		);
 	};
 	const tree = resized === undefined ? props.tree : applyPaneEdit(props.tree, resized);
+	const visibleTree = projectTreeForShell(tree, panes, props.focused, props.shell);
+	const projected = visibleTree !== tree;
 	const ghost = drag?.ghost ?? outside.ghost;
 	const mounted = groupsOf(tree).flatMap((group) => mountedIn(group, panes));
-	const active = groupsOf(tree).flatMap((group) => {
+	const active = groupsOf(visibleTree).flatMap((group) => {
 		const shown = shownActive(group, panes);
 		return shown === undefined ? [] : [shown];
 	});
@@ -188,9 +203,9 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 	useDefaultCommandScope(focused !== undefined && active.includes(focused) ? scopeOf(focused) : undefined);
 	const zoomedNow = zoomedGroup(tree);
 	const zoomed = zoomedNow !== undefined && shows(zoomedNow, panes) ? zoomedNow.paneGroup : undefined;
-	// What shows: each group's active pane, or a zoomed group's alone (the others are kept out of sight).
-	const zoomedActive = zoomed === undefined ? undefined : shownActive(zoomedNow!, panes);
-	const shownPanes = new Set(zoomedActive === undefined ? active : [zoomedActive]);
+	// What shows: each visible group's active pane, or a zoomed group's alone (omitted/non-zoomed groups stay mounted
+	// out of sight with `usePaneShown() === false`).
+	const shownPanes = new Set(shownActivePanes(tree, visibleTree, panes));
 	const shared: Shared = {
 		props,
 		latest,
@@ -204,6 +219,8 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 		follow,
 		zoomed,
 		topBand,
+		foldAligned: props.shell.foldAligned,
+		projected,
 	};
 	return (
 		<div
@@ -218,8 +235,8 @@ export function PaneSplits(props: PaneLayoutProps & { readonly root: RefObject<H
 		>
 			{/* A tree with no tab at all is its one empty group (an outside drop may land there); one whose panes are all
 			hidden draws nothing. */}
-			{shows(tree, panes) || (tree.kind === "group" && tree.tabs.length === 0) ? (
-				<NodeView node={tree} path={[]} shared={shared} top />
+			{shows(visibleTree, panes) || (visibleTree.kind === "group" && visibleTree.tabs.length === 0) ? (
+				<NodeView node={visibleTree} path={[]} shared={shared} top />
 			) : null}
 			{topBand === undefined ? null : <div aria-hidden="true" className={styles.bandMinimum} ref={minimum} />}
 			{/* After the tree: a group's body holds its panes' elements before the panes' own effects run. */}
@@ -489,8 +506,10 @@ function SplitView(props: {
 	// the split blank), and a divider's move is a share of it.
 	const room = shown.reduce((sum, index) => sum + split.sizes[index]!, 0);
 	const { zoomed } = shared;
+	const foldSplit = isFoldAlignedSplit(path, split, shown.length, zoomed);
+	const passiveDivider = isPassiveDivider(path, split, shown.length, zoomed, shared.foldAligned, shared.projected);
 	return (
-		<div className={styles.split} data-direction={split.direction}>
+		<div className={styles.split} data-direction={split.direction} data-fold-split={foldSplit ? "" : undefined}>
 			{shown.map((index, at) => {
 				const child = split.children[index]!;
 				// Zoomed: the child holding the zoomed group takes the whole split, the others stay mounted out of sight
@@ -508,6 +527,8 @@ function SplitView(props: {
 						{at === 0 || zoomed !== undefined ? null : (
 							<Divider
 								first={shown[at - 1]!}
+								foldHinge={foldSplit}
+								passive={passiveDivider}
 								second={index}
 								path={path}
 								room={room}
@@ -518,6 +539,7 @@ function SplitView(props: {
 						)}
 						<div
 							className={styles.cell}
+							data-fold-segment={foldSplit ? String(at) : undefined}
 							data-share={split.sizes[index]!.toFixed(3)}
 							data-top-band={keepsBand ? "" : undefined}
 							style={
@@ -553,9 +575,23 @@ function Divider(props: {
 	readonly room: number;
 	readonly shared: Shared;
 	readonly top: boolean;
+	readonly foldHinge: boolean;
+	readonly passive: boolean;
 }) {
 	const { split, path, first, second, room, shared } = props;
 	const { t } = useMessages(messages);
+	if (props.passive) {
+		return (
+			<div
+				aria-hidden="true"
+				className={styles.divider}
+				data-direction={split.direction}
+				data-fold-hinge={props.foldHinge ? "" : undefined}
+				data-passive-divider=""
+				data-top-band={props.top ? "" : undefined}
+			/>
+		);
+	}
 	const row = split.direction === "row";
 	const sizes = [split.sizes[first]!, split.sizes[second]!] as const;
 	// The range this boundary moves in, announced as the share of the shown room before it (a pair under twice the
@@ -601,6 +637,7 @@ function Divider(props: {
 			aria-valuenow={Math.round((sizes[0] / room) * 100)}
 			className={styles.divider}
 			data-direction={split.direction}
+			data-fold-hinge={props.foldHinge ? "" : undefined}
 			data-pane-divider={[...path, first].join(".")}
 			data-top-band={props.top ? "" : undefined}
 			onKeyDown={(event) => {

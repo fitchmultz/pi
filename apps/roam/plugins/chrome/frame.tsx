@@ -19,12 +19,14 @@ import {
 	PageConnection,
 	PageView,
 	PiMark,
+	useCoarsePointer,
 	useLinkHref,
 	useMessages,
-	useNarrowViewport,
 	usePageCommands,
 	usePageView,
 	useRegistry,
+	useViewportSegmentsPosture,
+	useViewportTier,
 } from "@earendil-works/pi-roam/v1/web";
 import {
 	CommandScopeProvider,
@@ -76,7 +78,13 @@ function Chrome() {
 	const linkHref = useLinkHref();
 	const next = usePageView();
 	const page = useDrawnPage(next);
-	const narrow = useNarrowViewport();
+	const tier = useViewportTier();
+	const posture = useViewportSegmentsPosture();
+	const coarse = useCoarsePointer();
+	const narrow = tier === "phone";
+	// Unfolded coarse-pointer tablets and dual-segment foldables use a left-edge overlay drawer whose `☰` trigger
+	// belongs at the bar's inline-start with full touch height rather than the right-packed 40px overlay row.
+	const drawerTitleBar = posture === "dual-horizontal" || (tier === "tablet" && coarse);
 	const chip = usePluginsChip();
 	const route = useRoute();
 	const components = useRegistry(Components);
@@ -122,7 +130,7 @@ function Chrome() {
 	const inset = failed || page.kind !== "app";
 	const bar: BarForm = narrow
 		? "phone"
-		: page.kind === "app" && page.app.extendIntoTitleBar && !failed && !separateBar
+		: page.kind === "app" && page.app.extendIntoTitleBar && !failed && !separateBar && !drawerTitleBar
 			? "row"
 			: "desktop";
 	const row = useSharedRow(bar === "row");
@@ -137,6 +145,8 @@ function Chrome() {
 					data-bar={bar === "row" ? "row" : undefined}
 					data-frame={page.kind}
 					data-inset={inset ? "" : undefined}
+					data-viewport-segments={posture}
+					data-viewport-tier={tier}
 				>
 					{whole ? null : (
 						<TitleBar

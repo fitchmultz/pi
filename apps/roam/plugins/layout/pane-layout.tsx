@@ -1,23 +1,29 @@
 // The pane layout (`PaneLayout`, the layout plugin's component; target §21): the host's panes, placed by its tree.
-// Its form is the viewport's, as the whole page's (known before the first render): splits from 48rem, chips on a
-// phone, so a grid nested in a narrow tab on a desktop still splits. Each layout's own id (`data-pane-layout`) scopes
-// its drops to its own groups.
+// Its form follows the 3-tier viewport shell (known before the first render): single-pane chips on `phone` (< 48rem),
+// a comfortable 2-pane split on `tablet` / unfolded Fold 8 (48rem..72rem), and the full split grid on `desktop`
+// (>= 72rem), with progressive-enhancement fold-crease alignment under Chrome 138+ `@media (horizontal-viewport-segments: 2)`.
+// Each layout's own id (`data-pane-layout`) scopes its drops to its own groups.
 
-import { useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
+import { useNarrowViewport, useViewportSegmentsPosture, useViewportTier } from "@earendil-works/pi-roam/v1/web";
 import { type RefObject, useEffect, useId, useLayoutEffect, useRef } from "react";
 import type { PaneLayoutProps } from "./contract.web.ts";
 import { PaneChips } from "./pane-chips.tsx";
 import { bodyOf, usePaneCommands } from "./pane-commands.tsx";
 import styles from "./pane-layout.module.css";
 import { PaneSplits } from "./pane-splits.tsx";
+import { layoutShellFor } from "./responsive.ts";
 import { groupOf, type PaneId, zoomedGroup } from "./tree.ts";
 
-/** The layout: split and draggable from 48rem of the viewport, one pane at a time under its chips on a phone. */
+/** The layout: 3-tier responsive shell (`phone` chips, `tablet` 2-pane split, `desktop` full split grid). */
 export function PaneLayout(props: PaneLayoutProps) {
 	const id = useId();
 	const root = useRef<HTMLDivElement>(null);
 	const narrow = useNarrowViewport();
-	usePaneCommands(root, props);
+	const tier = useViewportTier();
+	const posture = useViewportSegmentsPosture();
+	const shell = layoutShellFor(tier, posture);
+	useFoldInlineStart(root, shell.foldAligned);
+	usePaneCommands(root, props, shell);
 	useFocusFollows(root, props.focused);
 	const { tree, focused, onChange } = props;
 	const zoomed = zoomedGroup(tree);
@@ -28,10 +34,42 @@ export function PaneLayout(props: PaneLayoutProps) {
 		if (leftZoom && inTree) onChange({ kind: "zoom", pane: null });
 	}, [leftZoom, inTree, onChange]);
 	return (
-		<div className={styles.layout} data-pane-layout={id} data-form={narrow ? "chips" : "split"} ref={root}>
-			{narrow ? <PaneChips {...props} root={root} /> : <PaneSplits {...props} root={root} />}
+		<div
+			className={styles.layout}
+			data-form={narrow ? "chips" : "split"}
+			data-pane-layout={id}
+			data-viewport-segments={shell.posture}
+			data-viewport-tier={shell.tier}
+			ref={root}
+		>
+			{narrow ? <PaneChips {...props} root={root} /> : <PaneSplits {...props} root={root} shell={shell} />}
 		</div>
 	);
+}
+
+/**
+ * Publishes the top-level layout's viewport left offset as `--fold-layout-inline-start` while dual horizontal
+ * viewport segments are active, so fold-aligned splits account for any docked sidebar beside the layout.
+ */
+function useFoldInlineStart(root: RefObject<HTMLDivElement | null>, active: boolean): void {
+	useLayoutEffect(() => {
+		const element = root.current;
+		if (!active || element === null || element.closest("[data-pane-body]") !== null) return;
+		const update = () => {
+			const left = Math.max(0, Math.round(element.getBoundingClientRect().left));
+			const value = `${left}px`;
+			if (element.style.getPropertyValue("--fold-layout-inline-start") !== value) {
+				element.style.setProperty("--fold-layout-inline-start", value);
+			}
+		};
+		const observer = new ResizeObserver(update);
+		observer.observe(element);
+		update();
+		return () => {
+			observer.disconnect();
+			element.style.removeProperty("--fold-layout-inline-start");
+		};
+	}, [root, active]);
 }
 
 /**
