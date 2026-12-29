@@ -16,6 +16,7 @@ import { messages } from "../messages.ts";
 import type { SwarmCallItem } from "../rows.ts";
 import { useOpenSteps } from "../steps-sheet.tsx";
 import {
+	formatElapsedMs,
 	normalizeSwarmError,
 	readNumber,
 	type SubagentIndex,
@@ -488,6 +489,16 @@ function SwarmStrip({
 	const { t } = useMessages(messages);
 	const [open, setOpen] = useState(reveal !== undefined);
 	const [selectedKey, setSelectedKey] = useState<string | undefined>(() => revealedEntryKey(reveal));
+	const hasLiveClock = open && tiles.some((tile) => tile.startedAt !== undefined);
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		if (!hasLiveClock) {
+			return;
+		}
+		setNow(Date.now());
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
+	}, [hasLiveClock]);
 	useEffect(() => {
 		if (reveal === undefined) {
 			return;
@@ -538,6 +549,8 @@ function SwarmStrip({
 					<div className={styles.swarmGrid} data-swarm-grid="">
 						{tiles.map((tile) => {
 							const isSelected = selected?.key === tile.key;
+							const tileMeta =
+								tile.startedAt !== undefined ? formatElapsedMs(Math.max(0, now - tile.startedAt)) : tile.meta;
 							return (
 								<button
 									key={tile.key}
@@ -565,9 +578,7 @@ function SwarmStrip({
 										<span className={styles.swarmTileStatus} data-swarm-tile-status={tile.status}>
 											{t(TILE_STATUS_KEY[tile.status])}
 										</span>
-										{tile.meta !== undefined ? (
-											<span className={styles.swarmTileTime}>{tile.meta}</span>
-										) : null}
+										{tileMeta !== undefined ? <span className={styles.swarmTileTime}>{tileMeta}</span> : null}
 									</span>
 									<TileSubtitle tile={tile} sharedReasonKey={sharedReasonKey} />
 								</button>

@@ -1448,12 +1448,13 @@ describe("automatic swarm collapsing", () => {
 		assert.equal(cutCancelled.model, "gpt-6.2-sol");
 		assert.equal(cutCancelled.status, "stopped");
 
+		const startedAt = Date.now() - 45_000;
 		const busyRow = {
 			conversation: "conv-busy-1",
 			name: "busy-worker",
 			model: null,
 			lastActivityAt: Date.now(),
-			run: { kind: "busy", work: { startedAt: Date.now() - 45_000 } },
+			run: { kind: "busy", work: { startedAt } },
 		};
 		const busyTile = spawnTile({
 			key: "script-1/c3",
@@ -1465,7 +1466,8 @@ describe("automatic swarm collapsing", () => {
 			index: { byConversation: new Map([["conv-busy-1", busyRow as never]]), byName: new Map() },
 		});
 		assert.equal(busyTile.status, "running");
-		assert.notEqual(busyTile.meta, "200ms", "busy subagent shows live elapsed runtime instead of launch latency");
+		assert.equal(busyTile.startedAt, startedAt, "busy subagent carries live startedAt for the ticking strip clock");
+		assert.equal(busyTile.meta, undefined, "busy subagent does not freeze launch latency into static meta");
 	});
 });
 

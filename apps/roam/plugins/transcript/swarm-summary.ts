@@ -22,6 +22,7 @@ export type SwarmTile = {
 	readonly status: SwarmStatus;
 	readonly model?: string | undefined;
 	readonly meta?: string | undefined;
+	readonly startedAt?: number | undefined;
 	readonly error?: string | undefined;
 	readonly conversation?: ConversationKey | undefined;
 	readonly step?: string | undefined;
@@ -189,20 +190,17 @@ function resolveSpawnState(
 	return { status: "done" };
 }
 
-/** Resolves elapsed duration for a spawn tile, preferring live work elapsed time while the child is busy. */
-function spawnElapsedMeta(
+/** Resolves elapsed timing for a spawn tile: live `startedAt` while busy, else static settled `meta`. */
+function spawnTiming(
 	durationMs: number | undefined,
 	details: unknown,
 	live: SubagentRow | undefined,
-): string | undefined {
+): { readonly meta?: string | undefined; readonly startedAt?: number | undefined } {
 	if (live !== undefined && live.run.kind === "busy" && live.run.work !== undefined) {
-		return formatElapsedMs(Math.max(0, Date.now() - live.run.work.startedAt));
+		return { startedAt: live.run.work.startedAt };
 	}
 	const known = durationMs ?? readNumber(details, "durationMs") ?? readNumber(details, "elapsedMs");
-	if (known !== undefined) {
-		return formatElapsedMs(known);
-	}
-	return undefined;
+	return known === undefined ? {} : { meta: formatElapsedMs(known) };
 }
 
 /** Input to `spawnTile` for building a swarm tile from a direct or nested spawn call. */
@@ -247,7 +245,7 @@ export function spawnTile(input: SpawnTileInput): SwarmTile {
 	const name = live?.name ?? rawName ?? key;
 	const model = live?.model?.model ?? readCardArg(args, "model");
 	const { status, error } = resolveSpawnState(callStatusValue, callError, details, live);
-	const meta = spawnElapsedMeta(durationMs, details, live);
+	const { meta, startedAt } = spawnTiming(durationMs, details, live);
 	const conversation =
 		rawConversation !== undefined && isConversationKey(rawConversation) ? rawConversation : live?.conversation;
 	return {
@@ -256,6 +254,7 @@ export function spawnTile(input: SpawnTileInput): SwarmTile {
 		status,
 		model,
 		meta,
+		startedAt,
 		error,
 		conversation,
 		step,
