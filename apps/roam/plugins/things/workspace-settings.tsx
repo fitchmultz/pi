@@ -201,6 +201,7 @@ function Face({
 		setSearch({ ...search, query: next, plugin: undefined });
 	};
 	const resetAction = useAction(ready?.can.move);
+	const showHiddenAction = useAction(ready);
 	// The lists below are memo parts given values made once per change of what they are made of (the rows, the kinds,
 	// the face), never of the place's `info`: a rename renders the head alone.
 	const managedRows = managed.kind === "ready" ? managed.rows : undefined;
@@ -250,6 +251,7 @@ function Face({
 				text={managed.kind === "failed" ? managed.error : kindsView.kind === "failed" ? kindsView.error : undefined}
 			/>
 			<ErrorLine text={resetAction.error} />
+			<ErrorLine text={showHiddenAction.error} />
 		</>
 	);
 	const add = adding ? (
@@ -267,6 +269,19 @@ function Face({
 		!pi && move !== undefined
 			? (row: ManagedRow) => void resetAction.run((ctx) => move.removeThing({ thing: row.thing }, ctx))
 			: undefined;
+	const hideCapability = ready?.can.hide;
+	const onShowHidden =
+		hideCapability !== undefined
+			? (row: ManagedRow) =>
+					void showHiddenAction.run((ctx) => hideCapability.hideThing({ thing: row.thing, shown: true }, ctx))
+			: undefined;
+	const hasGeneralControls = pi || offered.length > 0;
+	const generalControls = hasGeneralControls ? (
+		<>
+			{inherit}
+			<Manage offered={offered} workspace={workspace} />
+		</>
+	) : null;
 	return (
 		<div className={styles.face} data-things-workspace-settings={workspace}>
 			{host === "pane" ? null : <SettingsUp target={{ kind: "workspace", workspace }} to={parent} />}
@@ -274,7 +289,20 @@ function Face({
 			{presentSteps.length > 0 ? (
 				<ScopeSwitch active={workspace} onChoose={setSelectedScope} steps={presentSteps} />
 			) : null}
-			{shown === undefined || kinds === undefined ? null : (
+			{shown === undefined || kinds === undefined ? (
+				<>
+					{/* Keep account and project basics reachable even if settings or kinds fail to load. */}
+					{pi && me?.kind === "person" ? (
+						<section data-things-topic="accountsAndSecrets">
+							<RowHeading>{t(TOPIC_MESSAGE.accountsAndSecrets)}</RowHeading>
+							<AccountRows />
+						</section>
+					) : null}
+					{error}
+					{face.share ? <ShareRows workspace={workspace} /> : null}
+					{generalControls}
+				</>
+			) : (
 				<>
 					<TopicNav active={activeTopic} onChoose={setActiveTopic} />
 					<div data-things-list="">
@@ -288,9 +316,12 @@ function Face({
 						<HubGroups
 							activeTopic={activeTopic}
 							desktopMenus={pi || host === "pane"}
+							generalControls={generalControls}
+							hiddenRows={hidden}
 							kinds={kinds}
 							locked={locked}
 							onReset={onReset}
+							onShowHidden={onShowHidden}
 							origins={origins}
 							owner={Boolean(pi && owner)}
 							personName={me?.kind === "person" ? me.name : undefined}
@@ -299,21 +330,23 @@ function Face({
 							pluginFilter={pluginFilter}
 							query={query}
 							resetPending={resetAction.pending}
+							session={session}
+							showHiddenPending={showHiddenAction.pending}
 							workspace={workspace}
 							{...shown}
 						/>
 						{newHere === null ? null : <RowList>{newHere}</RowList>}
 					</div>
-					{inherit}
-					{hidden.length === 0 ? null : (
+					{hidden.length === 0 ||
+					activeTopic !== "all" ||
+					query.trim() !== "" ||
+					pluginFilter !== undefined ? null : (
 						<HiddenHere origins={origins} rows={hidden} session={session} workspace={workspace} />
 					)}
+					{error}
+					{face.share ? <ShareRows workspace={workspace} /> : null}
 				</>
 			)}
-			{/* The things' listing or the kinds' data refused: their words where the list would be. */}
-			{error}
-			{face.share ? <ShareRows workspace={workspace} /> : null}
-			<Manage offered={offered} workspace={workspace} />
 			{add}
 		</div>
 	);
@@ -494,6 +527,9 @@ type HubConfig = {
 	readonly owner: boolean;
 	readonly personName: string | undefined;
 	readonly pi: boolean;
+	readonly session: boolean;
+	readonly generalControls: ReactNode;
+	readonly hiddenRows: readonly ManagedRow[];
 	readonly kinds: Readonly<Record<string, KindView>>;
 	readonly piSettings: readonly PiSetting[];
 	readonly source: (row: ManagedRow) => PluginSource | undefined;
@@ -501,6 +537,8 @@ type HubConfig = {
 	readonly topic: (row: ManagedRow) => SettingsTopic;
 	readonly onReset?: (row: ManagedRow) => void;
 	readonly resetPending: boolean;
+	readonly onShowHidden?: (row: ManagedRow) => void;
+	readonly showHiddenPending: boolean;
 };
 
 /** Groups settings rows, owner controls, and `PiSettings` rows into the eight fixed topics. */
@@ -512,8 +550,13 @@ const HubGroups = memo(function HubGroups({
 	owner,
 	personName,
 	pi,
+	session,
+	generalControls,
+	hiddenRows,
 	onReset,
 	resetPending,
+	onShowHidden,
+	showHiddenPending,
 	...props
 }: {
 	readonly kinds: Readonly<Record<string, KindView>>;
@@ -523,6 +566,9 @@ const HubGroups = memo(function HubGroups({
 	readonly owner: boolean;
 	readonly personName: string | undefined;
 	readonly pi: boolean;
+	readonly session: boolean;
+	readonly generalControls: ReactNode;
+	readonly hiddenRows: readonly ManagedRow[];
 	readonly desktopMenus: boolean;
 	readonly rows: readonly ManagedRow[];
 	readonly idle: ReadonlySet<ThingId>;
@@ -533,6 +579,8 @@ const HubGroups = memo(function HubGroups({
 	readonly origins?: ReadonlyMap<WorkspaceId, string>;
 	readonly onReset?: (row: ManagedRow) => void;
 	readonly resetPending: boolean;
+	readonly onShowHidden?: (row: ManagedRow) => void;
+	readonly showHiddenPending: boolean;
 }) {
 	const pages = useRegistry(ThingPages);
 	const piSettings = useRegistry(PiSettings) ?? NO_PI_SETTINGS;
@@ -540,10 +588,11 @@ const HubGroups = memo(function HubGroups({
 		() => [
 			...new Set([
 				...props.rows.flatMap(({ kind }) => kinds[kind]?.plugin ?? []),
+				...hiddenRows.flatMap(({ kind }) => kinds[kind]?.plugin ?? []),
 				...piSettings.map(({ part }) => pluginOfName(part as KindName)),
 			]),
 		],
-		[props.rows, kinds, piSettings],
+		[props.rows, hiddenRows, kinds, piSettings],
 	);
 	const plugins = usePluginInfo(pluginNames);
 	const hub: HubConfig = {
@@ -554,6 +603,9 @@ const HubGroups = memo(function HubGroups({
 		owner,
 		personName,
 		pi,
+		session,
+		generalControls,
+		hiddenRows,
 		kinds,
 		piSettings,
 		source: (row) => {
@@ -568,6 +620,8 @@ const HubGroups = memo(function HubGroups({
 		topic: (row) => topicOfRow(row, kinds[row.kind], pages?.get(row.kind)?.value),
 		onReset,
 		resetPending,
+		onShowHidden,
+		showHiddenPending,
 	};
 	return <KindGroups {...props} hub={hub} order="name" />;
 });
@@ -608,6 +662,7 @@ const KindGroups = memo(function KindGroups({
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
+	const icon = useKindIcon();
 	const openThing = useOpenThing();
 	const messageText = useMessageText();
 	const links = useLinks();
@@ -728,7 +783,7 @@ const KindGroups = memo(function KindGroups({
 		if (order === "name") mapped.sort((a, b) => a.name.localeCompare(b.name));
 		return mapped;
 	};
-	const matchesRow = (row: ManagedRow): boolean => {
+	const matchesRow = (row: ManagedRow, extraTerms?: readonly string[]): boolean => {
 		if (hub === undefined || !filtering) return true;
 		if (hub.pluginFilter !== undefined) {
 			return hub.kinds[row.kind]?.plugin === hub.pluginFilter;
@@ -744,6 +799,7 @@ const KindGroups = memo(function KindGroups({
 			source === undefined ? undefined : t(ORIGIN_WORD[source.origin]),
 			baseDescription(row),
 			group.key === AgentTools.name ? t("agentToolsLine") : undefined,
+			...(extraTerms ?? []),
 		];
 		// A term may be inside an unbroken run of text, e.g. 图像 in 生成图像.
 		const text = foldName(terms.join(" "));
@@ -854,6 +910,29 @@ const KindGroups = memo(function KindGroups({
 				(entry) => topicOfPiSetting(entry),
 			)
 		: undefined;
+	const showHiddenInline = filtering || hub.activeTopic !== "all";
+	const hiddenByTopic = showHiddenInline
+		? Map.groupBy(
+				hub.hiddenRows.filter((row) =>
+					matchesRow(row, [t(hub.session ? "disabledHereSession" : "disabledHere"), t("showHere")]),
+				),
+				(row) => hub.topic(row),
+			)
+		: undefined;
+	const generalControlsMatches =
+		hub.generalControls !== null &&
+		(hub.pluginFilter !== undefined
+			? hub.pluginFilter === "pi.things"
+			: matchesTerms([
+					t(TOPIC_MESSAGE.general),
+					t("manage"),
+					t("opensWith"),
+					t("moveOpen"),
+					t("archive"),
+					t("deleteOpen"),
+					t("showsThings"),
+					t("topFixed"),
+				]));
 	const accountRowsMatches =
 		hub.pi &&
 		hub.personName !== undefined &&
@@ -875,11 +954,15 @@ const KindGroups = memo(function KindGroups({
 	const anyMatch = topicsToShow.some((topic) => {
 		const entries = sections.get(topic);
 		const extraRows = piSettingsByTopic?.get(topic);
+		const hiddenMatches = hiddenByTopic?.get(topic);
+		const generalBasics = generalControlsMatches && topic === "general";
 		const accountRows = accountRowsMatches && topic === "accountsAndSecrets";
 		const ownerDirectory = ownerDirectoryMatches && topic === "accountsAndSecrets";
 		return (
 			(entries !== undefined && entries.length > 0) ||
 			(extraRows !== undefined && extraRows.length > 0) ||
+			(hiddenMatches !== undefined && hiddenMatches.length > 0) ||
+			generalBasics ||
 			accountRows ||
 			ownerDirectory
 		);
@@ -896,11 +979,15 @@ const KindGroups = memo(function KindGroups({
 			{topicsToShow.map((topic) => {
 				const entries = sections.get(topic);
 				const extraRows = piSettingsByTopic?.get(topic);
+				const hiddenMatches = hiddenByTopic?.get(topic);
+				const generalBasics = generalControlsMatches && topic === "general";
 				const accountRows = accountRowsMatches && topic === "accountsAndSecrets";
 				const ownerDirectory = ownerDirectoryMatches && topic === "accountsAndSecrets";
 				const hasItems =
 					(entries !== undefined && entries.length > 0) ||
 					(extraRows !== undefined && extraRows.length > 0) ||
+					(hiddenMatches !== undefined && hiddenMatches.length > 0) ||
+					generalBasics ||
 					accountRows ||
 					ownerDirectory;
 				if (!hasItems) {
@@ -920,6 +1007,40 @@ const KindGroups = memo(function KindGroups({
 						{accountRows ? <AccountRows /> : null}
 						{entries === undefined || entries.length === 0 ? null : (
 							<RowList>{entries.map((entry) => renderGroup(entry, topic))}</RowList>
+						)}
+						{hiddenMatches === undefined || hiddenMatches.length === 0 ? null : (
+							<RowList data={{ "data-things-hidden-matches": topic }}>
+								{[...hiddenMatches].sort(compareNames).map((row) => {
+									const name = names.thing(row.kind, row.name);
+									const from = row.from === null ? undefined : origins?.get(row.from);
+									const source = from === undefined ? t("fromAbove") : t("fromNamed", from);
+									const disabledWord = t(hub.session ? "disabledHereSession" : "disabledHere");
+									return (
+										<ValueRow
+											control={
+												hub.onShowHidden === undefined || !row.places ? undefined : (
+													<Button
+														aria-label={t("showHereNamed", name, source)}
+														className={styles.quiet}
+														data-things-show={row.thing}
+														density="compact"
+														disabled={hub.showHiddenPending}
+														hierarchy="tertiary"
+														onClick={() => hub.onShowHidden?.(row)}
+													>
+														{t("showHere")}
+													</Button>
+												)
+											}
+											data={{ "data-things-hidden-match": row.thing }}
+											description={`${source} · ${disabledWord}`}
+											Icon={icon(row.kind)}
+											key={row.thing}
+											label={name}
+										/>
+									);
+								})}
+							</RowList>
 						)}
 						{extraRows === undefined || extraRows.length === 0 ? null : (
 							<div data-things-pi-settings="">
@@ -949,6 +1070,7 @@ const KindGroups = memo(function KindGroups({
 								<AllLinksRow pi={workspace} />
 							</RowList>
 						) : null}
+						{generalBasics ? hub.generalControls : null}
 					</section>
 				);
 			})}
