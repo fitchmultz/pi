@@ -140,14 +140,20 @@ await it("keeps a warning to one line and lets touch and keyboard readers unfold
 		getComputedStyle(present(document.getElementById(present(toggle.getAttribute("aria-controls"))))).whiteSpace,
 		"normal",
 	);
+	const updated = `${warning} The tool can still finish.`;
+	show(updated);
+	const updatedToggle = await page.screen.findByRole("button", { name: updated });
+	assert.ok(updatedToggle === toggle, "the live update keeps the same disclosure button");
+	assert.ok(document.activeElement === toggle, "the live update keeps keyboard focus");
+	assert.equal(toggle.getAttribute("aria-expanded"), "true", "a warning that still overflows stays open");
 	await page.user.keyboard("{Enter}");
-	await page.screen.findByRole("button", { name: warning, expanded: false });
+	await page.screen.findByRole("button", { name: updated, expanded: false });
 	assert.equal(strip.getBoundingClientRect().height, compact);
 	await page.user.click(toggle);
-	await page.screen.findByRole("button", { name: warning, expanded: true });
+	await page.screen.findByRole("button", { name: updated, expanded: true });
 	show("Recovered.");
 	await page.screen.findByText("Recovered.");
-	assert.equal(page.screen.queryByRole("button", { name: "Recovered." }), null, "a short replacement needs no toggle");
+	assert.ok(page.screen.queryByRole("button", { name: "Recovered." }) === null, "a short replacement needs no toggle");
 	assert.equal(strip.getBoundingClientRect().height, compact);
 	const inspect = page.screen.getByRole("button", { name: "Inspect" });
 	const background = getComputedStyle(inspect).backgroundColor;

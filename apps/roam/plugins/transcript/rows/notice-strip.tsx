@@ -21,7 +21,7 @@ export function NoticeStripView(props: NoticeStripProps): ReactElement {
 			<span className={styles.noticeIcon} aria-hidden="true">
 				{icon ?? (tone === "warning" ? <WarningIcon /> : <InfoIcon />)}
 			</span>
-			<NoticeText key={text} text={text} />
+			<NoticeText text={text} />
 			{action === undefined ? null : (
 				<button
 					type="button"
@@ -71,15 +71,29 @@ function NoticeText({ text }: { readonly text: string }) {
 	const [open, setOpen] = useState(false);
 	const id = useId();
 	useLayoutEffect(() => {
-		if (label === null || open) {
+		if (label === null) {
 			return;
 		}
-		const measure = () => setCut(label.scrollWidth > label.clientWidth);
+		const measure = () => {
+			// Measure as one line, using the space the words would have without the chevron.
+			label.removeAttribute("data-open");
+			const parent = label.parentElement;
+			const clipped =
+				text !== "" &&
+				label.scrollWidth > (parent instanceof HTMLButtonElement ? parent.clientWidth : label.clientWidth);
+			if (open) {
+				label.setAttribute("data-open", "true");
+				if (!clipped) {
+					setOpen(false);
+				}
+			}
+			setCut(clipped);
+		};
 		measure();
 		const resize = new ResizeObserver(measure);
 		resize.observe(label);
 		return () => resize.disconnect();
-	}, [label, open]);
+	}, [label, open, text]);
 	const words = (
 		<span id={id} ref={setLabel} className={styles.noticeText} data-open={open || undefined}>
 			{text}
