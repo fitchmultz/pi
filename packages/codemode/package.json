@@ -31,6 +31,11 @@
 			"types": "./dist/source.d.ts",
 			"import": "./dist/source.js"
 		},
+		"./store-limits": {
+			"source": "./src/store-limits.ts",
+			"types": "./dist/store-limits.d.ts",
+			"import": "./dist/store-limits.js"
+		},
 		"./portable": {
 			"source": "./src/portable.ts",
 			"types": "./dist/portable.d.ts",

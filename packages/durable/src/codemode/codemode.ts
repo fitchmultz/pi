@@ -52,15 +52,14 @@ import {
 	discover,
 } from "@earendil-works/pi-codemode/discovery";
 import { pendingNamespaceOf } from "@earendil-works/pi-codemode/names";
-import {
-	type CodemodeHostCall,
-	type CodemodeNonCallableTool,
-	type CodemodeOutcome,
-	type CodemodeResult,
-	type CodemodeRun,
-	type CodemodeSandboxBase,
-	type CodemodeStoreWrites,
-	MAX_STORE_TOTAL_CHARS,
+import type {
+	CodemodeHostCall,
+	CodemodeNonCallableTool,
+	CodemodeOutcome,
+	CodemodeResult,
+	CodemodeRun,
+	CodemodeSandboxBase,
+	CodemodeStoreWrites,
 } from "@earendil-works/pi-codemode/portable";
 import {
 	CODEMODE_SOURCE_GRAMMAR,
@@ -68,6 +67,7 @@ import {
 	type CodemodeSourceOptions,
 	parseCodemodeSource,
 } from "@earendil-works/pi-codemode/source";
+import { MAX_STORE_TOTAL_CHARS } from "@earendil-works/pi-codemode/store-limits";
 import { obj, type Static, str } from "@earendil-works/pi-schema";
 import { defineDoc } from "../documents.ts";
 import type { ExecutionEnv } from "../env/index.ts";
