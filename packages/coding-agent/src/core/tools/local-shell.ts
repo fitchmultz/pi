@@ -42,9 +42,8 @@ function getWatchdogLauncher(): OwnedProcessGroupLauncher | undefined {
 		return undefined;
 	}
 	if (process.platform === "android") {
-		const prefix = process.env.PREFIX;
 		// Sanitized environments (for example `env -i PATH=...`) omit PREFIX even when Termux bash is on PATH.
-		const shell = prefix !== undefined && isAbsolute(prefix) ? getTermuxBash() : getShellConfig().shell;
+		const shell = process.env.PREFIX === undefined ? getShellConfig().shell : getTermuxBash();
 		let path = "/system/bin";
 		if (isAbsolute(shell)) {
 			path = dirname(shell);

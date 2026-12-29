@@ -575,5 +575,14 @@ process.stdout.write(JSON.stringify({ exitCode: result.exitCode, out: Buffer.con
 		});
 		expect(result.status, result.stderr).toBe(0);
 		expect(JSON.parse(result.stdout)).toEqual({ exitCode: 0, out: "ok" });
+
+		const invalidPrefix = spawnSync(process.execPath, ["--import", resolver, fixture], {
+			cwd: cleanup.cwd,
+			encoding: "utf8",
+			env: { PATH: process.env.PATH ?? "", PREFIX: "relative/termux", PI_OFFLINE: "1" },
+			timeout: 10_000,
+		});
+		expect(invalidPrefix.status).not.toBe(0);
+		expect(invalidPrefix.stderr).toContain("Termux requires an absolute PREFIX");
 	}, 15_000);
 });
