@@ -21,10 +21,11 @@ import {
 	PiMark,
 	useLinkHref,
 	useMessages,
-	useNarrowViewport,
 	usePageCommands,
 	usePageView,
 	useRegistry,
+	useViewportSegmentsPosture,
+	useViewportTier,
 } from "@earendil-works/pi-roam/v1/web";
 import {
 	CommandScopeProvider,
@@ -76,7 +77,9 @@ function Chrome() {
 	const linkHref = useLinkHref();
 	const next = usePageView();
 	const page = useDrawnPage(next);
-	const narrow = useNarrowViewport();
+	const tier = useViewportTier();
+	const posture = useViewportSegmentsPosture();
+	const narrow = tier === "phone";
 	const chip = usePluginsChip();
 	const route = useRoute();
 	const components = useRegistry(Components);
@@ -137,6 +140,8 @@ function Chrome() {
 					data-bar={bar === "row" ? "row" : undefined}
 					data-frame={page.kind}
 					data-inset={inset ? "" : undefined}
+					data-viewport-segments={posture}
+					data-viewport-tier={tier}
 				>
 					{whole ? null : (
 						<TitleBar

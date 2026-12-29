@@ -51,6 +51,17 @@
 	}
 }
 
+/* Chrome 138+ Viewport Segments API: publish hardware segment metrics on the frame root for unfolded dual-segment
+ * foldables (progressive enhancement; ignored by browsers without horizontal-viewport-segments support). */
+@media (horizontal-viewport-segments: 2) {
+	.frame {
+		--viewport-segment-left-width: env(viewport-segment-width 0 0);
+		--viewport-segment-right-left: env(viewport-segment-left 1 0);
+		--viewport-segment-right-width: env(viewport-segment-width 1 0);
+		--viewport-segment-hinge-width: max(0px, calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)));
+	}
+}
+
 /* Only a browser lacks the host's height: a large control (40 px) leaves 4 px above the tabs. An explicit zero
  * from a shell still gets the usual bar: only then is `1px - height` positive and the clamp reaches its limit. */
 .frame[data-bar="row"] {

@@ -1,0 +1,142 @@
+// Responsive 3-tier shell rules (`phone` < 48rem, `tablet` 48rem..72rem, `desktop` >= 72rem) and dual-segment
+// foldable posture helpers (`horizontal-viewport-segments: 2`) for the pane layout and app shell.
+//
+// Pure functions only: zero DOM access so breakpoint and tree-projection behavior is directly unit-tested in Node.
+
+import type { ViewportSegmentsPosture, ViewportTier } from "@earendil-works/pi-roam/v1/web";
+import {
+	groupsOf,
+	type PaneGroup,
+	type PaneGroupId,
+	type PaneId,
+	type PaneNode,
+	type PaneSplit,
+	zoomedGroup,
+} from "./tree.ts";
+
+/** High-level rendering form of `PaneLayout`: single-pane chips on phone, resizable splits from 48rem up. */
+export type LayoutForm = "chips" | "split";
+
+/** Resolved responsive shell configuration for the pane layout. */
+export type LayoutShell = {
+	readonly tier: ViewportTier;
+	readonly form: LayoutForm;
+	readonly posture: ViewportSegmentsPosture;
+	/** Maximum simultaneous side-by-side groups shown without mutating the stored tree (`null` = unlimited). */
+	readonly maxColumns: number | null;
+	/** Whether top-level 2-pane horizontal splits should align along the hardware fold crease. */
+	readonly foldAligned: boolean;
+};
+
+/** How the coding app's navigation rail presents itself for a viewport tier, fold posture, and pointer type. */
+export type RailPresentation = "drawer" | "sidebar";
+
+/** Resolves the pane layout's shell configuration from the 3-tier viewport class and viewport-segments posture. */
+export function layoutShellFor(tier: ViewportTier, posture: ViewportSegmentsPosture): LayoutShell {
+	switch (tier) {
+		case "phone":
+			return { tier, form: "chips", posture, maxColumns: 1, foldAligned: false };
+		case "tablet":
+			return {
+				tier,
+				form: "split",
+				posture,
+				maxColumns: 2,
+				foldAligned: posture === "dual-horizontal",
+			};
+		case "desktop":
+			return {
+				tier,
+				form: "split",
+				posture,
+				maxColumns: posture === "dual-horizontal" ? 2 : null,
+				foldAligned: posture === "dual-horizontal",
+			};
+	}
+}
+
+/**
+ * Resolves whether the app shell renders the navigation rail as a collapsible overlay drawer or a docked sidebar.
+ *
+ * - `phone` (< 48rem): always a collapsible drawer.
+ * - `tablet` (48rem..72rem, e.g. unfolded Fold 8): collapsible drawer on touch/coarse-pointer devices or dual-segment
+ *   fold posture so the full unfolded display is dedicated to a comfortable 2-pane split; docked sidebar on fine-pointer
+ *   narrow desktop windows.
+ * - `desktop` (>= 72rem): docked collapsible sidebar.
+ */
+export function railPresentationFor(
+	tier: ViewportTier,
+	posture: ViewportSegmentsPosture,
+	coarsePointer: boolean,
+): RailPresentation {
+	if (tier === "phone") {
+		return "drawer";
+	}
+	if (tier === "tablet" && (posture === "dual-horizontal" || coarsePointer)) {
+		return "drawer";
+	}
+	return "sidebar";
+}
+
+/** Whether `group` has at least one pane supplied by the host in `panes`. */
+function groupShows(group: PaneGroup, panes: ReadonlyMap<PaneId, unknown>): boolean {
+	return group.tabs.some((tab) => panes.has(tab));
+}
+
+/**
+ * Projects `tree` into a comfortable 2-pane horizontal split when `shell.maxColumns === 2` (`tablet` 48rem..72rem or
+ * `dual-horizontal` Fold 8 posture) and the tree currently shows 3 or more groups, without mutating the host's stored
+ * tree. Trees with 1 or 2 shown groups, zoomed trees, and desktop single-segment layouts are returned unchanged.
+ */
+export function projectTreeForShell(
+	tree: PaneNode,
+	panes: ReadonlyMap<PaneId, unknown>,
+	focused: PaneId | undefined,
+	shell: LayoutShell,
+): PaneNode {
+	if (shell.maxColumns !== 2 || tree.kind === "group") {
+		return tree;
+	}
+	const zoomed = zoomedGroup(tree);
+	if (zoomed !== undefined && groupShows(zoomed, panes)) {
+		return tree;
+	}
+	const shownGroups = groupsOf(tree).filter((group) => groupShows(group, panes));
+	if (shownGroups.length <= 2) {
+		return tree;
+	}
+	const focusedIndex =
+		focused === undefined
+			? 0
+			: Math.max(
+					0,
+					shownGroups.findIndex((group) => group.tabs.includes(focused)),
+				);
+	const neighbourIndex = focusedIndex + 1 < shownGroups.length ? focusedIndex + 1 : focusedIndex - 1;
+	const firstIndex = Math.min(focusedIndex, neighbourIndex);
+	const secondIndex = Math.max(focusedIndex, neighbourIndex);
+	const firstGroup = shownGroups.at(firstIndex);
+	const secondGroup = shownGroups.at(secondIndex);
+	if (firstGroup === undefined || secondGroup === undefined) {
+		return tree;
+	}
+	return {
+		kind: "split",
+		direction: "row",
+		children: [firstGroup, secondGroup],
+		sizes: [0.5, 0.5],
+	};
+}
+
+/**
+ * Whether a rendered `PaneSplit` is the top-level 2-pane horizontal split eligible for CSS Viewport Segments
+ * fold-crease alignment (`@media (horizontal-viewport-segments: 2)`).
+ */
+export function isFoldAlignedSplit(
+	path: readonly number[],
+	split: PaneSplit,
+	shownCount: number,
+	zoomed: PaneGroupId | undefined,
+): boolean {
+	return path.length === 0 && split.direction === "row" && shownCount === 2 && zoomed === undefined;
+}

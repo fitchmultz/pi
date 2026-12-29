@@ -138,7 +138,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "widening the viewport closes the drawer",
 		file: `${C}/app-frame.tsx`,
-		find: "if (!narrow && drawerOpen) sheet.close();",
+		find: "if (!usesDrawer && drawerOpen) sheet.close();",
 		replace: "",
 		tests: [`${C}/test/app-frame.test.ts`],
 	},

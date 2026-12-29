@@ -382,3 +382,15 @@
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
 	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }
+
+/* Chrome 138+ Viewport Segments API: keep desktop title bar title and end controls inside separate segments so no
+ * bar text spans the fold crease on unfolded dual-segment foldables. */
+@media (horizontal-viewport-segments: 2) {
+	.bar[data-top-bar="desktop"] > .title {
+		max-inline-size: calc(env(viewport-segment-width 0 0) - var(--bar-padding, 0px));
+	}
+
+	.bar[data-top-bar="desktop"] > .slot[data-title-bar-slot="end"] {
+		max-inline-size: calc(env(viewport-segment-width 1 0) - var(--bar-padding, 0px));
+	}
+}
