@@ -438,45 +438,52 @@ a.row {
 		min-block-size: max(44px, var(--semantic-dimension-size-x-large));
 	}
 
-	/* A row's independent actions get their own space, inside the row and away from its label. */
-	.item {
-		--row-touch-action: max(44px, var(--semantic-dimension-size-x-large));
+	/* Size each action's track to its contents, including a localized Reset label wider than an icon. */
+	.item:has(> .row:is([data-more], [data-aside])):not(:has(> .row:not([data-more]) ~ .aside > [role="switch"])) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto;
+		align-items: center;
+
+		> .row {
+			grid-column: 1;
+			grid-row: 1;
+			align-self: stretch;
+			padding-inline-end: var(--semantic-dimension-space-padding-small);
+		}
+
+		> .row[data-aside] > .end {
+			position: static;
+		}
+
+		> :is(.more, .aside) {
+			position: static;
+			grid-row: 1;
+			margin-block: 0;
+			margin-inline: 0 var(--semantic-dimension-space-padding-x-small);
+		}
+
+		> .aside {
+			grid-column: 2;
+		}
+
+		> .more {
+			grid-column: 3;
+		}
 	}
 
-	.row[data-more] {
-		min-block-size: var(--row-touch-action);
-		padding-inline-end: calc(var(--semantic-dimension-space-padding-small) + var(--row-touch-action));
-	}
-
-	.more,
-	.aside > [role="switch"] {
-		min-block-size: var(--row-touch-action);
-		min-inline-size: var(--row-touch-action);
-	}
-
-	.row[data-aside] {
+	/* A linked switch stays just before the clickable row's chevron. */
+	.row[data-aside]:not([data-more]):has(~ .aside > [role="switch"]) {
 		padding-inline-end: calc(
 			var(--semantic-dimension-space-padding-small) +
 			var(--semantic-dimension-size-icon) +
 			var(--semantic-dimension-space-gap-medium) +
-			var(--row-touch-action)
+			max(44px, var(--semantic-dimension-size-large))
 		);
 	}
 
-	.row[data-more][data-aside] {
-		padding-inline-end: calc(
-			var(--semantic-dimension-space-padding-small) +
-			2 *
-			var(--row-touch-action) +
-			var(--semantic-dimension-space-gap-x-small)
-		);
-	}
-
-	.row[data-more] ~ .aside {
-		inset-inline-end: calc(
-			var(--semantic-dimension-space-padding-small) +
-			var(--row-touch-action) +
-			var(--semantic-dimension-space-gap-x-small)
-		);
+	.more,
+	.aside > :is(button, [role="switch"]) {
+		min-block-size: 44px;
+		min-inline-size: 44px;
 	}
 }

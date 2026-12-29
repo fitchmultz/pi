@@ -85,23 +85,3 @@
 		inset-inline: 0;
 	}
 }
-
-@media (pointer: coarse) {
-	.card .actions {
-		padding-block: 0;
-		row-gap: var(--semantic-dimension-space-gap-xx-small);
-	}
-
-	.card:has(.actions) {
-		padding-block: 0;
-	}
-
-	.card .actions > button {
-		min-block-size: 44px;
-		min-inline-size: 44px;
-	}
-
-	.card .actions > button::after {
-		content: none;
-	}
-}

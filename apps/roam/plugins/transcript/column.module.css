@@ -47,8 +47,9 @@
 		--transcript-card-header: max(44px, var(--semantic-dimension-size-medium));
 	}
 
-	/* Elanor's FileCard titles use the header height for their hit area, with the actions layered above. */
-	.column :where([data-transcript-call], [data-transcript-shown]) article[data-status][aria-labelledby] {
+	/* Elanor's FileCard titles use the header height for their hit area. Port cards already reserve their own. */
+	.column :where([data-transcript-call], [data-transcript-shown])
+		article[data-status][aria-labelledby]:not([data-ports-card-forward]) {
 		--semantic-dimension-size-medium: var(--transcript-card-header);
 
 		[data-icon-button] {

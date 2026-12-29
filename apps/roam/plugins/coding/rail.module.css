@@ -868,17 +868,20 @@
 	.attentionButton,
 	.attentionButton[data-compact],
 	.actions [data-icon-start] {
-		min-block-size: 44px;
+		min-block-size: max(44px, var(--semantic-dimension-size-large));
 	}
 
 	.controls > [data-icon-button],
 	.attentionButton[data-compact],
 	.more,
-	.touch,
 	.line [data-coding-row-split],
 	.reveal > button {
 		min-block-size: 44px;
 		min-inline-size: 44px;
+	}
+
+	.touch {
+		min-block-size: max(44px, var(--semantic-dimension-size-large));
 	}
 
 	/* Keep the compact glyph and reserve the rest of the row for its link and trailing actions. */

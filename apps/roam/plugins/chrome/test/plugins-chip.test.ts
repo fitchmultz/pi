@@ -86,8 +86,7 @@ describe("the Plugins chip", { skip: BROWSER_SKIP }, () => {
 				const link = await browser.box("[data-plugins-link]");
 				const icon = await browser.box("[data-plugins-link] svg");
 				const account = await browser.box("[data-account] [data-person-initial]");
-				assert.equal(link.width, 32);
-				assert.equal(link.height, 32);
+				assert.ok(link.width >= 44 && link.height >= 44, `status target: ${link.width} × ${link.height}`);
 				assert.equal(icon.y + icon.height / 2, account.y + account.height / 2);
 				assert.ok(link.x >= 0 && link.x + link.width <= account.x, JSON.stringify({ link, account }));
 			}
@@ -140,7 +139,7 @@ describe("the Plugins chip", { skip: BROWSER_SKIP }, () => {
 							const trace = JSON.stringify({ state, width, dir, selector, box, left });
 							assert.ok(box.x >= left && box.x + box.width <= width, trace);
 							if (selector === "[data-connection] svg") assert.equal(box.width, 20, trace);
-							else if (selector === "[data-plugins-link]") assert.equal(box.width, 32, trace);
+							else if (selector === "[data-plugins-link]") assert.ok(box.width >= 44 && box.height >= 44, trace);
 							else assert.ok(box.width >= 48, trace);
 							left = box.x + box.width;
 						}
