@@ -19,6 +19,7 @@ export const catalog = {
 			`${path} 使用了 Git 过滤器驱动（例如 Git LFS）。请改用受信任的 Git 客户端进行暂存或还原。`,
 		skippedFilteredPaths: (paths: string) =>
 			`已跳过使用 Git 过滤器驱动（例如 Git LFS）的文件：${paths}。请改用受信任的 Git 客户端进行暂存或还原。`,
+		commitSigningUnsupported: "此仓库已启用提交签名。请改用受信任的 Git 客户端提交。",
 		emptyCommitMessage: "提交前请填写提交信息。",
 		nothingStaged: "没有已暂存的更改可提交。",
 	} satisfies Partial<MessagesOf<typeof messages>>,

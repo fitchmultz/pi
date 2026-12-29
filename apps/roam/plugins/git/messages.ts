@@ -17,6 +17,8 @@ export const messages = gitPlugin.messages({
 			`${path} uses a Git filter driver (such as Git LFS). Stage or restore it from a trusted Git client instead.`,
 		skippedFilteredPaths: (paths: string) =>
 			`Skipped files using a Git filter driver (such as Git LFS): ${paths}. Stage or restore them from a trusted Git client instead.`,
+		commitSigningUnsupported:
+			"Commit signing is enabled in this repository. Commit from a trusted Git client instead.",
 		emptyCommitMessage: "Write a commit message before committing.",
 		nothingStaged: "There are no staged changes to commit.",
 	},

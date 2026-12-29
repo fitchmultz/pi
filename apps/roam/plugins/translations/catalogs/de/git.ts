@@ -19,6 +19,8 @@ export const catalog = {
 			`${path} verwendet einen Git-Filtertreiber (wie Git LFS). Merke die Datei über einen vertrauenswürdigen Git-Client vor oder stelle sie dort wieder her.`,
 		skippedFilteredPaths: (paths: string) =>
 			`Dateien mit Git-Filtertreiber (wie Git LFS) übersprungen: ${paths}. Merke sie über einen vertrauenswürdigen Git-Client vor oder stelle sie dort wieder her.`,
+		commitSigningUnsupported:
+			"In diesem Repository ist das Signieren von Commits aktiviert. Committe stattdessen über einen vertrauenswürdigen Git-Client.",
 		emptyCommitMessage: "Schreibe vor dem Committen eine Commit-Nachricht.",
 		nothingStaged: "Es gibt keine vorgemerkten Änderungen zum Committen.",
 	} satisfies Partial<MessagesOf<typeof messages>>,

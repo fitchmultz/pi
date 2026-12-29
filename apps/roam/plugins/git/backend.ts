@@ -798,7 +798,15 @@ async function commitStaged(git: Git, message: string, context: Context): Promis
 		throw invalid("args", "git: commit message cannot be empty", {
 			message: messages.message("emptyCommitMessage"),
 		});
-	const staged = await git.run(["diff", "--cached", "--quiet"], 1, context);
+	const signing = await git.run(["config", "--type=bool", "--get", "commit.gpgSign"], 4096, context);
+	if (
+		(signing.exitCode === 0 && signing.stdout.trim() === "true") ||
+		(signing.exitCode !== 0 && signing.exitCode !== 1)
+	)
+		throw invalid("args", "git: commit signing is enabled", {
+			message: messages.message("commitSigningUnsupported"),
+		});
+	const staged = await git.run(["diff", "--cached", "--ignore-submodules=none", "--quiet"], 1, context);
 	if (staged.exitCode === 0 && !(await isMergeReady(git, context)))
 		throw invalid("args", "git: nothing staged to commit", { message: messages.message("nothingStaged") });
 	const created = await git.mustWrite(["commit", "-m", trimmed], 64 * 1024, context);

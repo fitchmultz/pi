@@ -19,6 +19,8 @@ export const catalog = {
 			`${path}은(는) Git 필터 드라이버(예: Git LFS)를 사용합니다. 신뢰할 수 있는 Git 클라이언트에서 스테이징하거나 복원하세요.`,
 		skippedFilteredPaths: (paths: string) =>
 			`Git 필터 드라이버(예: Git LFS)를 사용하는 파일을 건너뛰었습니다: ${paths}. 신뢰할 수 있는 Git 클라이언트에서 스테이징하거나 복원하세요.`,
+		commitSigningUnsupported:
+			"이 저장소에서는 커밋 서명이 활성화되어 있습니다. 신뢰할 수 있는 Git 클라이언트에서 커밋하세요.",
 		emptyCommitMessage: "커밋하기 전에 커밋 메시지를 입력하세요.",
 		nothingStaged: "커밋할 스테이징된 변경 사항이 없습니다.",
 	} satisfies Partial<MessagesOf<typeof messages>>,

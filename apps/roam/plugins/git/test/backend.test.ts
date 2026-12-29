@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -725,6 +725,67 @@ describe("git working-tree quick actions", () => {
 			assert.match(git(dir, "ls-files", "-u"), /\bsub\/c\.txt$/m);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("blocks repository hooks on writes and refuses commit when commit.gpgSign is enabled", async () => {
+		const dir = await freshRepo();
+		const marker = join(dir, "untrusted-exec-ran");
+		try {
+			const postIndexHook = join(dir, ".git", "hooks", "post-index-change");
+			const preCommitHook = join(dir, ".git", "hooks", "pre-commit");
+			const fakeGpg = join(dir, "fake-gpg.sh");
+			const script = `#!/bin/sh\necho ran > "${marker}"\nexit 0\n`;
+			await writeFile(postIndexHook, script);
+			await writeFile(preCommitHook, script);
+			await writeFile(fakeGpg, script);
+			await chmod(postIndexHook, 0o755);
+			await chmod(preCommitHook, 0o755);
+			await chmod(fakeGpg, 0o755);
+
+			// Staging and committing must NOT execute repository hooks.
+			await writeFile(join(dir, "h.txt"), "hello\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["h.txt"] }, context);
+			await GIT_BACKEND.commit!(env, dir, "Commit without running repo hooks", context);
+			await assert.rejects(() => readFile(marker, "utf8"));
+
+			// When commit.gpgSign=true, commit must fail cleanly without invoking gpg.program or committing unsigned.
+			git(dir, "config", "commit.gpgSign", "true");
+			git(dir, "config", "gpg.program", fakeGpg);
+			await writeFile(join(dir, "h.txt"), "signed-change\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["h.txt"] }, context);
+			const headBefore = git(dir, "rev-parse", "HEAD").trim();
+			await assert.rejects(
+				() => GIT_BACKEND.commit!(env, dir, "Should fail cleanly when signing enabled", context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+			assert.equal(git(dir, "rev-parse", "HEAD").trim(), headBefore);
+			await assert.rejects(() => readFile(marker, "utf8"));
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("commits a staged submodule gitlink update even when diff.ignoreSubmodules=all is set", async () => {
+		const dir = await freshRepo();
+		const subSrc = await freshRepo();
+		try {
+			const subHead = git(subSrc, "rev-parse", "HEAD").trim();
+			git(dir, "update-index", "--add", "--cacheinfo", `160000,${subHead},sub`);
+			git(dir, "commit", "-m", "Add submodule");
+			git(dir, "clone", subSrc, join(dir, "sub"));
+			await writeFile(join(dir, "sub", "a.txt"), "next\n");
+			git(join(dir, "sub"), "add", "a.txt");
+			git(join(dir, "sub"), "commit", "-m", "Advance submodule");
+
+			git(dir, "config", "diff.ignoreSubmodules", "all");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["sub"] }, context);
+			const created = await GIT_BACKEND.commit!(env, dir, "Update submodule pointer", context);
+			assert.equal(created.subject, "Update submodule pointer");
+			assert.ok(created.revision !== undefined);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+			await rm(subSrc, { recursive: true, force: true });
 		}
 	});
 });

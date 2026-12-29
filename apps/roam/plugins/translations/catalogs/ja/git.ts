@@ -19,6 +19,8 @@ export const catalog = {
 			`${path} は Git フィルタードライバー（Git LFS など）を使用しています。信頼できる Git クライアントからステージまたは復元してください。`,
 		skippedFilteredPaths: (paths: string) =>
 			`Git フィルタードライバー（Git LFS など）を使用するファイルをスキップしました：${paths}。信頼できる Git クライアントからステージまたは復元してください。`,
+		commitSigningUnsupported:
+			"このリポジトリではコミット署名が有効になっています。信頼できる Git クライアントからコミットしてください。",
 		emptyCommitMessage: "コミットする前にメッセージを入力してください。",
 		nothingStaged: "コミット対象のステージ済み変更がありません。",
 	} satisfies Partial<MessagesOf<typeof messages>>,

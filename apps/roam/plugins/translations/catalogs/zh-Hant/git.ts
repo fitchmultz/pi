@@ -19,6 +19,7 @@ export const catalog = {
 			`${path} 使用了 Git 篩選器驅動程式（例如 Git LFS）。請改用受信任的 Git 用戶端進行暫存或還原。`,
 		skippedFilteredPaths: (paths: string) =>
 			`已略過使用 Git 篩選器驅動程式（例如 Git LFS）的檔案：${paths}。請改用受信任的 Git 用戶端進行暫存或還原。`,
+		commitSigningUnsupported: "此存放庫已啟用提交簽署。請改用受信任的 Git 用戶端提交。",
 		emptyCommitMessage: "提交前請輸入提交訊息。",
 		nothingStaged: "沒有已暫存的變更可提交。",
 	} satisfies Partial<MessagesOf<typeof messages>>,
