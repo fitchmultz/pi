@@ -64,7 +64,7 @@ import {
 } from "./agent.ts";
 import { CompactionTask, createCompaction, estimateContext, selectCut } from "./compaction.ts";
 import { projectProviderSummary } from "./context.ts";
-import { deferBoundMedia, type GoogleFilesRuntime, generationGoogleFiles, hasGoogleFiles } from "./google-files.ts";
+import { deferBoundMedia, type GoogleFilesRuntime } from "./google-files.ts";
 import {
 	appendInput,
 	applyBoundary,
@@ -94,7 +94,12 @@ import {
 import { PartialChanges, type PartialMessage } from "./partial-changes.ts";
 import { planSystemEntry, renderSections, replaySections } from "./prompt.ts";
 import { persistentPin, preparePersistent, providerIdentity } from "./provider.ts";
-import { canonicalMediaContext, materializeHookMessages, prepareGenerationRequest } from "./request-media-budget.ts";
+import {
+	canonicalMediaContext,
+	materializeHookMessages,
+	prepareGenerationRequest,
+	prepareMediaDispatch,
+} from "./request-media-budget.ts";
 import { conversationTail } from "./run-ends.ts";
 import { endedByCrashes } from "./scheduler.ts";
 import { appendToolResult, harnessError, jsonEqual, ToolTask, type ToolTaskResult } from "./tool.ts";
@@ -458,32 +463,16 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				activeModel = sent;
 				// Run hooks against the authorized model. A stale definition can omit files a hook leaves untouched.
 				const messages = await requestMessages(runtime, sent, projectProviderSummary(sent, view.messages), context);
-				if (hasGoogleFiles(sent, messages))
-					googleFiles = await generationGoogleFiles(
-						sent,
-						dispatch,
-						runtime,
-						context,
-						dispatch === options ? runtime.models : undefined,
-					);
-				const prepared = await prepareGenerationRequest(sent, messages, {
-					blobs: runtime.media,
-					disableContinuation: dispatch.disableContinuation,
-					images: runtime.images,
-					googleFiles,
-					signal: runtime.signal,
-				});
-				if (prepared.context !== prepared.canonicalContext || googleFiles) {
-					dispatch.canonicalContext = prepared.canonicalContext;
-					dispatch.prepareFullContext = prepared.prepareFullContext;
-				}
-				const files = googleFiles;
-				if (files)
-					dispatch.googleFiles = {
-						onStored: (thread, uris) => files.onStored(thread, uris),
-						invalidate: (name, chained) => files.invalidate(name, chained),
-					};
-				return prepared.context;
+				const prepared = await prepareMediaDispatch(
+					sent,
+					messages,
+					dispatch,
+					runtime,
+					context,
+					dispatch === options ? runtime.models : undefined,
+				);
+				googleFiles = prepared.googleFiles;
+				return prepared.transcript;
 			};
 			const deferred = deferBoundMedia(model, runtime.models, options, prepare);
 			const transcript = deferred

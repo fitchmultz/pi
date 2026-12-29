@@ -172,7 +172,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				interleavedToolOutputs,
 				finalizePayload,
 			} = buildParams(
-				signIn ? chatGPTSignInModel(model) : model,
+				chatGPTSignInModel(model, signIn),
 				normalizedContext,
 				options,
 				compat,

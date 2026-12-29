@@ -10,7 +10,7 @@ import { OPENAI_CLASSIFIER_MODELS, OPENAI_MODELS } from "./openai.models.ts";
 // Sign in with ChatGPT rejects Decisions and audio/video input. Keep the API-key catalog intact.
 function availableModels<T extends AnyModel>(models: readonly T[], credential: Credential | undefined): readonly T[] {
 	if (credential?.type !== "oauth") return models;
-	return models.filter((model) => !isModelType(model, "classifier")).map(chatGPTSignInModel);
+	return models.filter((model) => !isModelType(model, "classifier")).map((model) => chatGPTSignInModel(model));
 }
 
 export function openaiProvider(): Provider<"openai-responses"> {

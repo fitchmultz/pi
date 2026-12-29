@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
+import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import { createModels, hasApi } from "../src/models.ts";
 import { openaiProvider } from "../src/providers/openai.ts";
 import type { AudioContent, Model, TranscriptContext, VideoContent } from "../src/types.ts";
@@ -36,6 +37,7 @@ async function capturePayload(
 		maxTokens: 1000,
 		temperature: 0.5,
 		cacheRetention: "long",
+		maxRetries: 0,
 		onPayload: (params) => {
 			payload = params as Record<string, unknown>;
 		},
@@ -84,12 +86,23 @@ describe("OpenAI Responses with Sign in with ChatGPT", () => {
 	});
 
 	it("PIF-465: omits audio and video on SIWC even for unfiltered getModel() while keeping API-key media intact", async () => {
-		const models = createModels();
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify("openai", async () => ({
+			type: "oauth",
+			access: "chatgpt-access-token",
+			refresh: "r",
+			expires: Date.now() + 10 * 60_000,
+		}));
+		const models = createModels({ credentials });
 		models.setProvider(openaiProvider());
 		const unfiltered = models.getModel("openai", "gpt-6.3-astra");
-		if (!unfiltered || !hasApi(unfiltered, "openai-responses")) throw new Error("Expected openai/gpt-6.3-astra");
+		const cached = (await models.getAvailable("openai")).find((entry) => entry.id === "gpt-6.3-astra");
+		if (!unfiltered || !hasApi(unfiltered, "openai-responses") || !cached || !hasApi(cached, "openai-responses")) {
+			throw new Error("Expected openai/gpt-6.3-astra");
+		}
 		expect(unfiltered.input).toContain("audio");
 		expect(unfiltered.input).toContain("video");
+		expect(cached.input).toEqual(["text", "image", "document"]);
 
 		const userAudio: AudioContent = { type: "audio", mimeType: "audio/mp4", data: "YQ==" };
 		const toolAudio: AudioContent = { type: "audio", mimeType: "audio/mp4", data: "Yg==" };
@@ -156,9 +169,7 @@ describe("OpenAI Responses with Sign in with ChatGPT", () => {
 			},
 		]);
 
-		const apiKeyPayload = await capturePayload("sk-proj-test", unfiltered, mediaContext);
-		expect(apiKeyPayload.tools).toEqual([{ type: "video_read", execution: "client" }]);
-		expect(apiKeyPayload.input).toMatchObject([
+		const expectedApiKeyInput = [
 			{
 				role: "user",
 				content: [
@@ -178,7 +189,46 @@ describe("OpenAI Responses with Sign in with ChatGPT", () => {
 					{ type: "input_audio", audio_url: "data:audio/mp4;base64,Yg==" },
 				],
 			},
-		]);
+		];
+
+		for (const target of [unfiltered, cached]) {
+			const apiKeyPayload = await capturePayload("sk-proj-test", target, mediaContext);
+			expect(apiKeyPayload.tools).toEqual([{ type: "video_read", execution: "client" }]);
+			expect(apiKeyPayload.input).toMatchObject(expectedApiKeyInput);
+		}
+
+		// Explicit per-request key and switched stored API-key credential both restore OAuth-narrowed cached models.
+		const captureViaModels = async (apiKey?: string) => {
+			let body: Record<string, unknown> | undefined;
+			await models.completeSimple(cached, mediaContext, {
+				...(apiKey ? { apiKey } : {}),
+				maxRetries: 0,
+				fetch: async (_, init) => {
+					if (typeof init?.body === "string") body = JSON.parse(init.body) as Record<string, unknown>;
+					return new Response(null, { status: 500 });
+				},
+			});
+			return body;
+		};
+		expect((await captureViaModels("sk-proj-test"))?.input).toMatchObject(expectedApiKeyInput);
+		await credentials.modify("openai", async () => ({ type: "api_key", key: "sk-proj-test" }));
+		expect((await captureViaModels())?.input).toMatchObject(expectedApiKeyInput);
+
+		// Never override genuinely text-only models, caller overrides, or in-place input mutations.
+		const spliced = { ...cached };
+		spliced.input.splice(1);
+		for (const restricted of [model, { ...cached, input: ["text"] as Model<"openai-responses">["input"] }, spliced]) {
+			const restrictedPayload = await capturePayload("sk-proj-test", restricted, mediaContext);
+			expect(restrictedPayload.tools).toBeUndefined();
+			const [userItem, , toolOutput] = restrictedPayload.input as [
+				{ content: Array<{ type: string; text?: string }> },
+				unknown,
+				{ output: string },
+			];
+			expect(userItem.content.map((part) => part.type)).toEqual(Array(5).fill("input_text"));
+			expect(toolOutput.output).toBe("Read audio\n(tool audio omitted: model does not support audio)");
+		}
+
 		expect(mediaContext.messages[0].content).toContainEqual(userAudio);
 		expect(mediaContext.messages[0].content).toContainEqual(video);
 		expect(mediaContext.messages[2].content).toContainEqual(toolAudio);

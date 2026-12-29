@@ -22,6 +22,7 @@ import {
 	type Credential,
 	type CredentialInfo,
 	type CredentialStore,
+	chatGPTSignInModel,
 	chatGPTSignInRoute,
 	clampThinkingLevel,
 	countLeadingSystemMessages,
@@ -1276,10 +1277,11 @@ export class ModelRuntime implements Models {
 		const canonicalContext =
 			deltaEligible && media === "file" ? await canonicalFileContext(summaryTranscript) : summaryTranscript;
 		if (media === "file") options.signal = this.withLifetime(options.signal);
+		const fitModel = chatGPTSignInModel(model, isChatGPTSignIn(model, options.apiKey));
 		const fitContext = (input: TranscriptContext): Promise<TranscriptContext> =>
 			media === "file"
-				? this.video.prepare(model, input, options, this.requestImageFitCache)
-				: fitContextImagesToRequestLimit(model, input, this.requestImageFitCache, options.signal);
+				? this.video.prepare(fitModel, input, options, this.requestImageFitCache)
+				: fitContextImagesToRequestLimit(fitModel, input, this.requestImageFitCache, options.signal);
 		let fullContextPromise: Promise<TranscriptContext> | undefined;
 		const prepareFullContext = (): Promise<TranscriptContext> => {
 			fullContextPromise ??= fitContext(summaryTranscript);

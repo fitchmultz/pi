@@ -47,6 +47,7 @@ import type {
 	ImagesContext,
 	ImagesOptions,
 	Model,
+	ModelInputModality,
 	ModelThinkingLevel,
 	ModelType,
 	ModelTypeMap,
@@ -1467,13 +1468,33 @@ export function isChatGPTSignIn(model: Model<Api>, apiKey: string | undefined): 
 	return chatGPTSignInRoute(apiKey)(model);
 }
 
+const originalChatGPTSignInInputs = new WeakMap<
+	readonly ModelInputModality[],
+	{ original: ModelInputModality[]; projected: readonly ModelInputModality[] }
+>();
+
+function isChatGPTSignInSupportedInput(modality: ModelInputModality): boolean {
+	return modality !== "audio" && modality !== "video";
+}
+
 /**
- * Strip input modalities rejected by Sign in with ChatGPT (`audio`, `video`).
+ * Strip input modalities rejected by Sign in with ChatGPT (`audio`, `video`), or restore the
+ * original declared `input` when `signIn` is false for an unmodified array narrowed by this helper.
  * https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
  */
-export function chatGPTSignInModel<T extends AnyModel>(model: T): T {
-	if (!model.input.includes("audio") && !model.input.includes("video")) return model;
-	return { ...model, input: model.input.filter((input) => input !== "audio" && input !== "video") };
+export function chatGPTSignInModel<T extends AnyModel>(model: T, signIn = true): T {
+	if (signIn === false) {
+		const saved = originalChatGPTSignInInputs.get(model.input);
+		return saved &&
+			model.input.length === saved.projected.length &&
+			model.input.every((modality, index) => modality === saved.projected[index])
+			? { ...model, input: saved.original }
+			: model;
+	}
+	if (model.input.every(isChatGPTSignInSupportedInput)) return model;
+	const input = model.input.filter(isChatGPTSignInSupportedInput);
+	originalChatGPTSignInInputs.set(input, { original: model.input, projected: [...input] });
+	return { ...model, input };
 }
 
 /**
