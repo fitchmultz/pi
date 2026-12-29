@@ -551,15 +551,6 @@
 	}
 }
 
-.line:has(> .sessionLead) .cell {
-	display: flex;
-	gap: var(--semantic-dimension-space-gap-x-small);
-}
-
-.line:has(> .sessionLead) .cell > .meta {
-	opacity: 1;
-}
-
 /* A line that folds the rows below it (rail-sections.tsx `FoldLine`: a group of things, the inherited and disabled
  * things, the Archive): one button over the whole line, its count and caret at its end. */
 .foldLine {

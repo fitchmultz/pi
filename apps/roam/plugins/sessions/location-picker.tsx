@@ -25,7 +25,35 @@ export function LocationPickerView(props: LocationPickerProps) {
 		<LocationWords empty={empty} look={look} said={said} showMachine={props.showMachine} workspace={workspace} />
 	);
 	const holder = holderOf(props);
-	if (holder === undefined || open === undefined)
+	const press =
+		holder === undefined || open === undefined
+			? undefined
+			: () => open({ title: t("changeLocation"), page: <LocationPage holder={holder} /> });
+	if (look === "line" && props.showMachine)
+		return (
+			<WithPath
+				said={said}
+				trigger={
+					props.renderLine ??
+					((described) =>
+						press === undefined ? (
+							<span aria-describedby={described} className={styles.read} data-sessions-location-words="" />
+						) : (
+							<button
+								aria-describedby={described}
+								className={styles.line}
+								data-sessions-location=""
+								onClick={press}
+								type="button"
+							/>
+						))
+				}
+				workspace={workspace}
+			>
+				<span className={styles.words}>{words}</span>
+			</WithPath>
+		);
+	if (press === undefined)
 		return look === "phrase" ? (
 			<WithPath
 				said={said}
@@ -40,25 +68,6 @@ export function LocationPickerView(props: LocationPickerProps) {
 			<span className={styles.read} data-sessions-location-words="">
 				{words}
 			</span>
-		);
-	const press = () => open({ title: t("changeLocation"), page: <LocationPage holder={holder} /> });
-	if (look === "line" && props.showMachine)
-		return (
-			<WithPath
-				said={said}
-				trigger={(described) => (
-					<button
-						aria-describedby={described}
-						className={styles.line}
-						data-sessions-location=""
-						onClick={press}
-						type="button"
-					/>
-				)}
-				workspace={workspace}
-			>
-				{words}
-			</WithPath>
 		);
 	if (look === "line")
 		return (

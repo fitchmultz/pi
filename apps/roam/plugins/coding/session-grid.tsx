@@ -235,8 +235,8 @@ function Desktop({ root, session, route }: GridProps) {
 	const groupCount = groupsOf(tree).length;
 	const selectedLayout = layoutPreset(tree);
 	const reopen = closedPanes.some((closed) => groupOf(tree, paneOf(closed)) === undefined)
-		? () => {
-				const next = reopenClosed(tree, focused, closedPanes.map(paneOf));
+		? (pane: PaneId) => {
+				const next = reopenClosed(tree, pane, closedPanes.map(paneOf));
 				if (next === undefined) {
 					return;
 				}
@@ -245,7 +245,7 @@ function Desktop({ root, session, route }: GridProps) {
 				visit(next.pane, "push");
 			}
 		: undefined;
-	useCommand(ReopenPane, reopen);
+	useCommand(ReopenPane, reopen === undefined ? undefined : () => reopen(focused));
 	function paneControls(pane: PaneId): PaneControls {
 		return {
 			root,
@@ -255,9 +255,19 @@ function Desktop({ root, session, route }: GridProps) {
 			paneCount: ids.length,
 			close: () => close([pane]),
 			split: (other) => split(other, pane, "right"),
-			layout: (preset) => setStored(multiple ? setLayout(tree, focused, preset) : null),
+			layout: (preset) => {
+				if (!multiple) {
+					return;
+				}
+				const next = setLayout(tree, pane, preset);
+				setStored(next);
+				if (groupOf(next, focused)?.active !== focused) {
+					setHandoff({ from: addressed, to: pane });
+					visit(pane, "replace");
+				}
+			},
 			equalize: () => setStored(multiple ? equalize(tree) : null),
-			reopen,
+			reopen: reopen === undefined ? undefined : () => reopen(pane),
 		};
 	}
 	useLayoutEffect(() => {

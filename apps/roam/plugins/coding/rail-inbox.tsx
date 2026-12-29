@@ -23,7 +23,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { usePhoneNavigation } from "@earendil-works/pi-roam/v1/web/chrome";
 import { askOf } from "@earendil-works/pi-roam/v1/web/sessions";
-import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 import { type CodingRoute, codingRoute, INBOX } from "./app-route.ts";
 import type { InboxData, InboxPageData } from "./inbox-data.ts";
 import { useWaitingRequests, waitingRequestsPending } from "./inbox-data.ts";
@@ -135,7 +135,8 @@ export function NeedsYou({
 		sessionsPending ||
 		(hasInbox && (inbox.count !== 0 || waiting.current !== undefined) && waitingRequestsPending(inbox, waiting));
 	const sessionError = sessions.kind === "unavailable" ? (sessions.why ?? t("notAvailable")) : moreSessions.error;
-	const state = useMemo(() => ({ count, open: () => setOpen(true), bySession }), [count, bySession]);
+	const openQueue = useCallback(() => setOpen(true), []);
+	const state = useMemo(() => ({ count, open: openQueue, bySession }), [count, openQueue, bySession]);
 	const destination = (item: AttentionItem) => {
 		if (item.kind === "session") links.open({ kind: "workspace", workspace: item.id });
 		else route.go({ kind: "inbox", request: item.id });
@@ -214,41 +215,58 @@ export function NeedsYou({
 
 export function NeedsYouButton({ compact = false }: { readonly compact?: boolean }) {
 	const queue = useContext(RailAttention);
+	return queue === undefined ? null : <AttentionButton compact={compact} count={queue.count} onOpen={queue.open} />;
+}
+
+function AttentionButton({
+	compact = false,
+	count,
+	onOpen,
+}: {
+	readonly compact?: boolean;
+	readonly count: number;
+	readonly onOpen: () => void;
+}) {
 	const { t, locale } = useMessages(messages);
-	if (queue === undefined) return null;
-	const count = queue.count.toLocaleString(locale);
+	const shown = count.toLocaleString(locale);
+	const label = t("needsYouCount", shown);
 	return (
 		<button
-			aria-label={t("needsYouCount", count)}
+			aria-label={label}
 			className={styles.attentionButton}
 			data-coding-needs-you=""
 			data-compact={compact ? "" : undefined}
-			onClick={queue.open}
-			title={compact ? t("needsYouCount", count) : undefined}
+			onClick={onOpen}
+			title={compact ? label : undefined}
 			type="button"
 		>
 			<InboxIcon />
 			{compact ? null : <span>{t("needsYou")}</span>}
-			{queue.count > 0 ? (
-				<span aria-hidden="true" className={styles.attentionBadge} data-coding-needs-you-count={queue.count}>
-					{count}
+			{count > 0 ? (
+				<span aria-hidden="true" className={styles.attentionBadge} data-coding-needs-you-count={count}>
+					{shown}
 				</span>
 			) : null}
 		</button>
 	);
 }
 
-/** The shared bar can open the same sheet from its menu, without a separate notice badge. */
+/** Read the queue here: the chrome renders the registered row outside Coding's providers. */
 export function SharedNavigation({ rail }: { readonly rail: ReactNode }) {
+	const queue = useContext(RailAttention);
+	const count = queue?.count ?? 0;
+	const open = queue?.open;
+	const { t, locale } = useMessages(messages);
 	const row = useMemo(
-		() => (
-			<li>
-				<NeedsYouButton />
-			</li>
-		),
-		[],
+		() =>
+			open === undefined ? null : (
+				<li>
+					<AttentionButton count={count} onOpen={open} />
+				</li>
+			),
+		[count, open],
 	);
-	usePhoneNavigation({ rail, row, notice: undefined });
+	usePhoneNavigation({ rail, row, notice: count > 0 ? t("needsYouCount", count.toLocaleString(locale)) : undefined });
 	return null;
 }
 

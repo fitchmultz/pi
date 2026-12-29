@@ -89,11 +89,8 @@ function Words({
 				)}
 			</>
 		);
-	if (look === "line" && showMachine) {
-		const label = machine === "" ? folder.short : t("machineFolder", machine, folder.short);
-		return <span title={machine === "" ? folder.path : t("machineFolder", machine, folder.path)}>{label}</span>;
-	}
-	return <>{look === "line" && here ? folder.short : t("machineFolder", machine, folder.short)}</>;
+	const folderAlone = look === "line" && (showMachine ? machine === "" : here);
+	return <>{folderAlone ? folder.short : t("machineFolder", machine, folder.short)}</>;
 }
 
 /**

@@ -1088,13 +1088,6 @@
 	max-inline-size: 100%;
 }
 
-.startPart [title] {
-	min-inline-size: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
 .startPlaces .startChangeFolder > [aria-hidden="true"] {
 	inline-size: 1.2em;
 	block-size: 1.2em;

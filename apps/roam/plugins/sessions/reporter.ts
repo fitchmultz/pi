@@ -69,7 +69,7 @@ import {
 	SessionSettings,
 	type SessionSettings as Settings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { SessionActivities, type SessionActivity } from "./activity.ts";
+import { SessionActivities, type SessionActivity, serveSessionActivities } from "./activity.ts";
 import type {
 	ConversationInfo,
 	LocationOrNull,
@@ -85,6 +85,8 @@ import { ConversationSpending, NO_OPS, SpendPublisher, Spent, type ViewOps } fro
 
 /** Serves the reporter on `host`. */
 export function serveReporter(host: FacetHost<PiRoamPrincipal>): void {
+	// The reporter owns the activity registry, including on hosts that mount only the reporting facet.
+	serveSessionActivities(host);
 	contribute(host, sessionsPlugin.id("reporter"), (self) => {
 		const runtime = self.registry(WorkerRuntime);
 		const harnesses = self.registry(SessionHarness);

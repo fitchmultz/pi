@@ -146,20 +146,18 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   ([page.md "Back and history"](page.md#back-and-history)), closed through the sheet when the viewport widens. The
   sidebar's control (`Sidebar.Trigger`) in the rail's foot collapses it to a narrow rail and opens it
   again (its name and tooltip say what it will do, its expanded state says what is shown). The compact rail shows
-  **+ New** (no ⋯; named "New session" where the root makes sessions) above **Search** at its top
-  (`coding/rail-compact-top.tsx`, below the session tabs' band when they went up into the title row), and stacks Inbox
-  and Settings above Expand in its foot, each named in a tooltip. The list stays mounted while hidden to preserve its
+  **+ New** (named "New session" where the root makes sessions), **Search**, **Needs you**, and **Rail options**
+  at its top (`coding/rail-compact-top.tsx`, below any session tabs in the title row), and stacks Settings above
+  Expand in its foot. The list stays mounted while hidden to preserve its
   folds and scroll position. The main area takes the extra space without animation or a history step. In the
   expanded sidebar and phone drawer, **+ New** and **Search** each have a row, in that order.
   Their icons align with the root's rows and their labels with a place's name. Like the other rows, **+ New**
   shows ⋯ on hover, on keyboard focus and while the menu is open. Escape restores keyboard focus.
   Clicking outside the menu leaves focus off ⋯. On phones and devices without hover, ⋯ stays visible.
-  Every row is one grid at every depth (its lead: its icon or a place's fold, its chevron always shown on a device
-  without hover, a session none, starting with its name; its name; its end: one right-aligned cell holding a time, an
-  origin or a count, or a session's status mark in its time's place while it has one, ⋯ shown in that cell in place of
-  either on hover, on keyboard focus or while its menu is open, no box kept for a mark a row hasn't, so the marks and the
-  times all end at the rows' edge; on a phone ⋯ after the cell; a failed session's menu starts with its failure, as ⋯
-  covers its mark on a hover), a level nesting one icon and its gap (28 px), so a
+  Every row is one grid at every depth: a leading icon, fold, or session status; the name; and a right-aligned cell
+  for the time, origin, or count. On desktop ⋯ shares that cell and takes its place on hover, keyboard focus, or
+  while the menu is open. On a phone ⋯ follows the cell. A failed session's menu starts with its failure.
+  A level nests one icon and its gap (28 px), so a
   place's sessions, folders and things start under its name. Hovering over a row whose name ends in an ellipsis shows
   the full name in a tooltip. On desktop, root rows leave 22 px at the start and 16 px
   at the end. In the phone drawer they leave 16 px on both sides (8 px inset and 8 px row padding). No lines divide
@@ -182,30 +180,20 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   behind ☰, the coding app's one title bar item (a `TitleBarItem`, starting the bar's row). In the shared phone
   bar (`useSharedPhoneBar()`), Coding gives the bar its sidebar button through `usePhoneNavigation` instead.
   The button goes before the host's switcher.
-- **The rail's foot** (`coding/rail-foot.tsx`) keeps the Pi mark in its brand colours at the bottom left (Mario, 2026-12-20), a link to Home (`/`,
-  tipped "Home"). Collapse sits to its right on an expanded desktop, Expand above it in the compact rail.
-  Inbox, Things and Settings sit at the right on an expanded desktop and in the
-  phone drawer. In the shared phone bar, open the account through Profile in the right menu. Elsewhere the account
-  sits at the end of the bar.
-  The things switch is an icon button turning none, content, all, none again (its icon layers, one, two or three:
-  `coding/rail-things-icons.tsx`; no pressed state), its name and tooltip saying what a press does ("Show content", "Show all things", "Hide
-  things"); it writes the rail's stored switch (`coding/rail-switches.ts`) through the model (`thingsShown`,
-  `showThings`, which the frame passes the foot). The collapsed sidebar's compact foot leaves it out: there is no list to fill.
-- **Inbox** (`coding/rail-inbox.tsx`) is a button in the rail's foot, left of the things switch (in the
-  compact rail above Settings), for every reader who is a person, also one who cannot create sessions. It reaches
-  `RailFootView` through the foot's model (`inbox`), so a replaced foot draws it too. In the phone bar shared with
-  Radius, the right menu takes an Inbox row instead of the foot. Its menu button shows a dot for waiting requests,
-  and the row shows the count up to 99, then 99+.
-  On a standalone phone the full-width rail shows **Inbox**, or **Waiting for me** with the count when
-  requests are waiting. In the drawer and sidebar,
-  a 6 px blue dot overlaps the icon's top right corner while requests are waiting, in the compact rail too. The
-  frame's `useInbox(person)` keeps the count up to date. Screen readers announce the exact count on Inbox (its
-  tooltip says "Inbox" alone), and **Waiting for me** shows it when at least one request is waiting.
-  Inbox opens in the main area at `~inbox`. Its button stays pressed while Inbox is open.
-  A second press returns to the last ordinary screen, including the focused session tab, as Settings does.
+- **The rail's foot** (`coding/rail-foot.tsx`) holds Settings and the desktop's Collapse or Expand control.
+  **Home** and the **Show files** choices are in Rail options at the top, also in the compact rail.
+  Show files sets the rail's stored display choice (`coding/rail-switches.ts`): Hide things, Show content, or Show
+  all things. Custom `RailFootView` replacements can still draw the model's Inbox control and things switch.
+- **Needs you** (`coding/rail-inbox.tsx`) sits at the top of the rail, including the compact rail. It opens a
+  sheet with sessions waiting for input and the signed-in person's actionable requests. The count updates live.
+  In the phone bar shared with Radius, the right menu also offers **Needs you** with its count and **Profile** for
+  the person's account. While anything needs attention, the menu button shows a dot and announces the count.
+  Elsewhere the account sits at the end of the bar.
+  **Open Inbox** in the Needs you sheet opens the waiting requests and, when available, their **History** in the main
+  area at `~inbox`.
   Inbox uses `TitledPage` from `/v1/web/things` for the Settings column
   and header. The page announces its name without moving focus to the title. Back returns to the previous
-  Coding screen. Opened from the phone drawer, the list takes its history entry. Selecting a request on
+  Coding screen. The list takes the Needs you sheet's history entry. Selecting a request on
   desktop uses the same split layout as Global Settings. The list and detail scroll independently. When
   the rail leaves too little room for both, only the detail is visible. On a phone the request opens in
   the same bottom drawer as ⋯. The drawer fits the request up to its viewport limit, then the form scrolls.
@@ -537,10 +525,10 @@ redesign changes views and CSS only, never the rules, the data or a plugin's con
 - **The foot** below the rail (the sidebar's, the phone drawer's) is a token too, `RailFootView { model }`
   (`/v1/web/coding`), over a plain `RailFootModel` the frame gathers (`coding/rail-foot.tsx`): `frame` (the sidebar,
   `collapsed`; or the drawer and its `close`), `settings` (Pi's Settings: `pressed` while Global settings show,
-  `toggle`; `undefined` for a reader not present at Pi) and `things` (the rail's things switch, `shown` and `show`). The
-  built-in (`coding/rail-foot-view.tsx`) draws the Pi mark (a link to Home), Collapse (Elanor's `Sidebar.Trigger`) on a desktop,
-  the things switch and ⚙, and in the collapsed sidebar ⚙ over Expand. A replacement can choose which
-  controls to draw. Search already appears in the rail header.
+  `toggle`; `undefined` for a reader not present at Pi), `inbox` (the person's Inbox control, when available), and
+  `things` (the rail's things switch, `shown` and `show`). The built-in (`coding/rail-foot-view.tsx`) draws Settings
+  and, on desktop, Collapse or Expand (Elanor's `Sidebar.Trigger`). A replacement can choose which controls to
+  draw. Search and Needs you already appear in the rail header.
 
   ```tsx
   self.contribute(Components, [componentOf(RailFootView, MyFoot, { replaces: true })]);

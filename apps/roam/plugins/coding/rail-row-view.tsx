@@ -235,7 +235,11 @@ const RowLine = memo(function RowLine({
 									{ask || t("needsYou")}
 								</span>
 								{parent === undefined ? (
-									host
+									host === undefined ? null : (
+										<span className={styles.rowContext} title={host}>
+											{host}
+										</span>
+									)
 								) : (
 									<ProjectContext
 										host={host}

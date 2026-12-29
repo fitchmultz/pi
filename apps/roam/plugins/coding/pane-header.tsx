@@ -114,10 +114,12 @@ export function PaneHeader({
 						<Menu.Popup data-coding-layout-popup="">
 							{PRESETS.map(([preset, label, required]) => (
 								<Menu.Item
+									aria-checked={controls.preset === preset}
 									disabled={controls.paneCount < required}
 									icon={controls.preset === preset ? <CheckIcon /> : undefined}
 									key={preset}
 									onClick={() => controls.layout(preset)}
+									role="menuitemradio"
 									data-coding-layout-preset={preset}
 								>
 									{t(label)}

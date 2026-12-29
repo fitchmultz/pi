@@ -1,7 +1,6 @@
 // The sessions plugin on a session's worker (target §9, §19).
 
 import { defineFacet } from "@earendil-works/pi-roam/v1";
-import { serveSessionActivities } from "./activity.ts";
 import { serveAgentConversation } from "./agent-conversation.ts";
 import { serveHolding } from "./holding.ts";
 import { serveNaming } from "./naming.ts";
@@ -18,7 +17,6 @@ export default defineFacet((host, self) => {
 	serveStart(host);
 	serveSettings(host);
 	serveHolding(host);
-	serveSessionActivities(host);
 	serveReporter(host);
 	serveSpend(host);
 	serveAgentConversation(host);

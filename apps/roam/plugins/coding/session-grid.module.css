@@ -81,5 +81,7 @@
 	inset: 50% 0 0;
 }
 .reopenEmpty {
-	align-self: center;
+	display: flex;
+	inline-size: fit-content;
+	margin-inline: auto;
 }

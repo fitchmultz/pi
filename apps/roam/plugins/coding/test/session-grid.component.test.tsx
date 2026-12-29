@@ -149,8 +149,14 @@ await it("reopens the last closed session directly from Start", async () => {
 	}));
 	await page.user.click(await present("[data-coding-pane-actions]"));
 	await page.user.click(await present("[data-coding-close-pane]"));
-	await present("[data-coding-start] [data-coding-start-composer]");
-	await page.user.click(await present("[data-coding-reopen-empty]"));
+	const composer = await present("[data-coding-start] [data-coding-start-composer]");
+	const reopen = await present("[data-coding-reopen-empty]");
+	const center = (element: HTMLElement) => {
+		const { x, width } = element.getBoundingClientRect();
+		return x + width / 2;
+	};
+	assert.ok(Math.abs(center(reopen) - center(composer)) < 1, "Reopen is centered below the composer");
+	await page.user.click(reopen);
 	await present(`[data-coding-pane-header="${deployFix}"]`);
 	await waitFor(() => assert.equal(here(), at([pi, p3, deployFix])));
 	assert.deepEqual(page.errors, []);
@@ -180,6 +186,36 @@ await it("keeps the unread mark live in an unfocused pane and its rail row", asy
 	await waitFor(() => assert.ok(header.querySelector(mark) === null));
 });
 
+await it("reopens the last closed session beside the pane whose Layout menu is used", async () => {
+	const { page, deployFix, loose, third } = await codingPage({ viewport: DESKTOP }, async (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+		third: await world.session("Third session"),
+	}));
+	for (const session of [loose, third]) {
+		await page.user.hover(await present(`[data-coding-row="${session}"]`));
+		await page.user.click(await present(`[data-coding-item="${session}"] [data-coding-row-split]`));
+		await present(`[data-coding-row="${session}"][data-active]`);
+		await page.loaded();
+	}
+	await page.user.click(await present(`[data-pane-close="${third}"]`));
+	await gone(`[data-coding-session="${third}"]`);
+	await present(`[data-coding-row="${loose}"][data-active]`);
+	const first = await present(`[data-coding-pane-header="${deployFix}"] [data-coding-layout]`);
+	await page.user.click(first);
+	await page.user.click(await present("[data-coding-layout-popup][data-open] [data-coding-layout-reopen]"));
+	await present(`[data-coding-row="${third}"][data-active]`);
+	const columns = await Promise.all(
+		[deployFix, third, loose].map(async (session) => {
+			const header = await present(`[data-coding-pane-header="${session}"]`);
+			return header.getBoundingClientRect().x;
+		}),
+	);
+	assert.deepEqual(
+		columns,
+		[...new Set(columns)].sort((a, b) => a - b),
+	);
+});
+
 await it("shows the actual layout preset and can equalize a custom vertical split", async () => {
 	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
 		address: at([world.pi, world.p3, world.deployFix]),
@@ -188,7 +224,7 @@ await it("shows the actual layout preset and can equalize a custom vertical spli
 	const equalize = "[data-coding-layout-equalize]";
 	await page.loaded();
 	await page.user.click(await present(layout(deployFix)));
-	await present('[data-coding-layout-preset="single"] svg');
+	await present('[data-coding-layout-preset="single"][role="menuitemradio"][aria-checked="true"]');
 	assert.equal((await present(equalize)).getAttribute("aria-disabled"), "true");
 	await page.user.keyboard("{Escape}");
 	await gone("[data-coding-layout-popup]");
@@ -196,12 +232,22 @@ await it("shows the actual layout preset and can equalize a custom vertical spli
 	await page.user.click(await present('[data-coding-action="pi.coding.split-bottom"]'));
 	await page.user.click(await present(layout(loose)));
 	const columns = await present('[data-coding-layout-preset="columns"]');
-	assert.ok(columns.querySelector("svg") === null, "Open below is not Side by side");
+	assert.equal(columns.getAttribute("aria-checked"), "false", "Open below is not Side by side");
 	assert.notEqual((await present(equalize)).getAttribute("aria-disabled"), "true");
 	await page.user.click(columns);
 	await gone("[data-coding-layout-popup]");
+	const left = await present(`[data-coding-pane-header="${deployFix}"]`);
+	const right = await present(`[data-coding-pane-header="${loose}"]`);
+	assert.ok(left.getBoundingClientRect().x < right.getBoundingClientRect().x, "the focused pane stays on the right");
 	await page.user.click(await present(layout(loose)));
-	await present('[data-coding-layout-preset="columns"] svg');
+	await page.user.click(
+		await present('[data-coding-layout-preset="columns"][role="menuitemradio"][aria-checked="true"]'),
+	);
+	await gone("[data-coding-layout-popup]");
+	assert.ok(
+		left.getBoundingClientRect().x < right.getBoundingClientRect().x,
+		"reselecting Side by side keeps the order",
+	);
 	assert.deepEqual(page.errors, []);
 });
 
@@ -230,6 +276,7 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 	const layout = `[data-coding-pane-header="${fourth}"] [data-coding-layout]`;
 	await page.user.click(await present(layout));
 	await page.user.click(await present('[data-coding-layout-preset="grid"]'));
+	await gone("[data-coding-layout-popup]");
 	await waitFor(() => {
 		const visible = [...document.querySelectorAll("[data-coding-pane-header]")].filter((pane) =>
 			pane.checkVisibility(),
@@ -239,9 +286,12 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 		assert.equal(new Set(boxes.map((box) => Math.round(box.x))).size, 2, "two columns");
 		assert.equal(new Set(boxes.map((box) => Math.round(box.y))).size, 2, "two rows");
 	});
-	await page.user.click(await present(layout));
+	// Keyboard opening leaves the current address on the other pane until the layout is applied.
+	const first = await present(`[data-coding-pane-header="${deployFix}"] [data-coding-layout]`);
+	first.focus();
+	await page.user.keyboard("{Enter}");
 	await present('[data-coding-layout-preset="grid"] svg');
-	await page.user.click(await present('[data-coding-layout-preset="single"]'));
+	await page.user.click(await present('[data-coding-layout-popup][data-open] [data-coding-layout-preset="single"]'));
 	await waitFor(() => {
 		const groups = [deployFix, loose, third, fourth].map((session) =>
 			document.querySelector(`[data-pane-tab="${session}"]`)?.closest("[data-pane-group]"),
@@ -250,7 +300,7 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 			groups[0] instanceof HTMLElement && groups.every((group) => group === groups[0]),
 			"all sessions remain in one tab group",
 		);
-		assert.ok(document.querySelector(`[data-pane-tab="${fourth}"][data-active]`), "the focused session stays active");
+		assert.ok(document.querySelector(`[data-pane-tab="${deployFix}"][data-active]`), "the menu's pane stays active");
 	});
 	assert.deepEqual(page.errors, []);
 });

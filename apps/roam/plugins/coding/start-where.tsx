@@ -173,33 +173,40 @@ function ProjectSentence({
 	const { t } = useMessages(messages);
 	const open = useOpenCommandMenu();
 	if (location === undefined) return <PillSentence parts={[place]} text={t("workOn", slot(0))} />;
-	const label = <LocationPicker look="line" showMachine takes="choice" value={location.value} workspace={where} />;
-	const folder =
-		location.kind === "default" ? (
-			<ChangeFolder
-				label={label}
-				onPress={
-					open &&
-					(() =>
-						open({
-							title: t("changeFolder"),
-							page: (
-								<LocationPage onChange={onLocation} preset={preset} value={location.value} workspace={where} />
-							),
-						}))
-				}
-			/>
-		) : (
-			<LocationPicker
-				look="line"
-				onChange={onLocation}
-				preset={preset}
-				showMachine
-				takes="choice"
-				value={location.value}
-				workspace={where}
-			/>
-		);
+	const changeFolder =
+		location.kind !== "default" || open === undefined
+			? undefined
+			: () =>
+					open({
+						title: t("changeFolder"),
+						page: <LocationPage onChange={onLocation} preset={preset} value={location.value} workspace={where} />,
+					});
+	const folder = (
+		<LocationPicker
+			look="line"
+			onChange={location.kind === "picked" ? onLocation : undefined}
+			preset={preset}
+			renderLine={
+				changeFolder === undefined
+					? undefined
+					: (described) => (
+							<Button
+								aria-describedby={described}
+								className={styles.startChangeFolder}
+								data-coding-start-change-folder=""
+								density="compact"
+								hierarchy="tertiary"
+								iconStart={<FolderIcon />}
+								onClick={changeFolder}
+							/>
+						)
+			}
+			showMachine
+			takes="choice"
+			value={location.value}
+			workspace={where}
+		/>
+	);
 	return <PillSentence parts={[place, folder]} text={t("workOnIn", slot(0), slot(1))} />;
 }
 
@@ -253,23 +260,6 @@ function labelOf(location: StartLocation | undefined, scratch: MachineId | null 
 	if (scratch !== undefined) return <WithoutProject machine={scratch} workspace={where} />;
 	if (location === undefined) return "";
 	return <LocationPicker look="phrase" takes="choice" value={location.value} workspace={where} />;
-}
-
-/** The project's default location stays visible even without the command menu. */
-function ChangeFolder({ onPress, label }: { readonly onPress: (() => void) | undefined; readonly label: ReactNode }) {
-	if (onPress === undefined) return label;
-	return (
-		<Button
-			className={styles.startChangeFolder}
-			data-coding-start-change-folder=""
-			density="compact"
-			hierarchy="tertiary"
-			iconStart={<FolderIcon />}
-			onClick={onPress}
-		>
-			{label}
-		</Button>
-	);
 }
 
 /**

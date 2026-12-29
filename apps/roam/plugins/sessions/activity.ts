@@ -19,9 +19,9 @@ export function serveSessionActivities(host: FacetHost<PiRoamPrincipal>): void {
 			let ask: string | undefined;
 			let backgroundJobs = 0;
 			for (const { value } of table) {
-				const line = value.ask?.replace(/\s+/gu, " ").trim().slice(0, 160);
-				if (line !== "") {
-					ask ??= line;
+				const line = value.ask?.replace(/\s+/gu, " ").trim();
+				if (ask === undefined && line !== undefined && line !== "") {
+					ask = Array.from(line).slice(0, 160).join("");
 				}
 				backgroundJobs += value.backgroundJobs ?? 0;
 			}

@@ -193,6 +193,7 @@ function Popup(props: {
 		if (event.nativeEvent.isComposing) return;
 		const field = event.currentTarget;
 		const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
+		const split = splitKey(event.nativeEvent);
 		if (arrow && top.kind === "root" && query.trim() !== "") {
 			// Late search results must not move a choice out from under the keyboard.
 			setFixed(order.current);
@@ -206,10 +207,10 @@ function Popup(props: {
 			else if (top.kind === "page") back(stack.length - 1);
 			else return;
 			event.preventDefault();
-		} else if ((event.key === "Tab" && !event.shiftKey) || splitKey(event.nativeEvent)) {
+		} else if (split || (event.key === "Tab" && !event.shiftKey)) {
 			const active = field.getAttribute("aria-activedescendant");
 			const row = active === null ? null : field.ownerDocument.getElementById(active);
-			const actions = event.key === "Tab" ? menu.continues : menu.splits;
+			const actions = split ? menu.splits : menu.continues;
 			const goOn = row === null || row.hasAttribute("data-disabled") ? undefined : actions.get(row);
 			if (goOn === undefined) return;
 			event.preventBaseUIHandler();

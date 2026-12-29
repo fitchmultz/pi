@@ -62,22 +62,24 @@ export function setLayout(tree: PaneNode, focused: PaneId, preset: LayoutPreset)
 		const { zoomed: _zoomed, ...kept } = group;
 		return { ...kept, tabs: panes, active: focused, pending: null };
 	}
-	// Start with each visible session in order, then pull tabs from the existing groups as needed to fill the preset.
+	// Prefer the focused and visible sessions as anchors without moving their panes ahead of their neighbours.
 	const active = groupsOf(tree).flatMap((group) => (group.active === null ? [] : [group.active]));
-	const anchors = [...new Set([focused, ...active, ...panes])].slice(0, preset === "columns" ? 2 : 4);
-	const lead = paneTree([focused]);
+	const chosen = new Set([...new Set([focused, ...active, ...panes])].slice(0, preset === "columns" ? 2 : 4));
+	const anchors = panes.filter((pane) => chosen.has(pane));
+	const lead = paneTree(anchors.slice(0, 1));
 	let created: PaneNode = lead;
 	// Every insertion immediately follows the lead, so build the other groups from the end.
 	for (const pane of anchors.slice(1).reverse()) {
 		created = openSplit(created, pane, lead.paneGroup, "right");
 	}
-	const taken = new Set(anchors);
-	const overflow = panes.filter((pane) => !taken.has(pane));
+	// The tabs between two anchors stay with the first, preserving the full order of panes.
+	let start = 0;
 	const groups: PaneGroup[] = [];
 	for (const group of groupsOf(created)) {
-		const index = groups.length;
-		const tabs = [...group.tabs, ...overflow.filter((_, at) => at % anchors.length === index)];
-		groups.push({ ...group, tabs });
+		const next = anchors.at(groups.length + 1);
+		const end = next === undefined ? panes.length : panes.indexOf(next, start);
+		groups.push({ ...group, tabs: panes.slice(start, end) });
+		start = end;
 	}
 	const top = layoutRow(groups.slice(0, 2));
 	const below = groups.slice(2);
