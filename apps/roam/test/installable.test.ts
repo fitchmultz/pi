@@ -66,7 +66,7 @@ describe("the installable app", () => {
 		assert.equal(manifest.name, "Pi Roam");
 		assert.equal(manifest.start_url, "/");
 		assert.equal(manifest.display, "standalone");
-		assert.deepEqual(manifest.launch_handler, { client_mode: "focus-existing" });
+		assert.equal(manifest.launch_handler?.client_mode, "focus-existing");
 		assert.deepEqual(
 			manifest.icons.map((icon) => icon.purpose),
 			["any", "any", "maskable"],

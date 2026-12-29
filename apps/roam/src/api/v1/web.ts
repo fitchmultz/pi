@@ -293,7 +293,6 @@ export {
 	useNarrowViewport,
 	useViewportSegmentsPosture,
 	useViewportTier,
-	VIEWPORT_BREAKPOINTS,
 	VIEWPORT_QUERIES,
 	type ViewportSegmentsPosture,
 	type ViewportTier,

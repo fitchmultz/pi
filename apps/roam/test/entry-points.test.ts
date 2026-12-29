@@ -861,7 +861,6 @@ describe("the entry points", () => {
 				"TextRow",
 				"ThingPart",
 				"TitleRow",
-				"VIEWPORT_BREAKPOINTS",
 				"VIEWPORT_QUERIES",
 				"ValueRow",
 				"ViewHostProvider",

@@ -11,12 +11,6 @@ export type ViewportTier = "phone" | "tablet" | "desktop";
 /** Whether the viewport is a single continuous surface or split horizontally across two hardware segments (e.g. Fold 8). */
 export type ViewportSegmentsPosture = "single" | "dual-horizontal";
 
-/** Breakpoint thresholds in CSS media-query `rem` units (48rem = 768px, 72rem = 1152px at initial 16px basis). */
-export const VIEWPORT_BREAKPOINTS = {
-	tabletRem: 48,
-	desktopRem: 72,
-} as const;
-
 /** Canonical media query strings for the 3-tier responsive shell, pointer coarseness, and Viewport Segments posture. */
 export const VIEWPORT_QUERIES = {
 	phone: "(width < 48rem)",
