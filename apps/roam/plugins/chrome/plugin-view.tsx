@@ -240,11 +240,11 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 			</div>
 			<PluginSwitchFacts held={held} row={row} title={title} />
 			{id.kind === "plugin" && !switchedOff(row.switch) ? <PluginSettings plugin={id.name} /> : null}
-			{row.manifest === null || !holdsName(row) ? null : (
-				<PluginSource changelog={docs?.changelog} plugin={row.manifest.name} />
-			)}
 			<Standing row={row} />
 			<PluginDetailsSection defaultOpen={hasDiagnostics} label={t("details")}>
+				{row.manifest === null || !holdsName(row) ? null : (
+					<PluginSource changelog={docs?.changelog} plugin={row.manifest.name} />
+				)}
 				<RowList data={{ "data-chrome-plugin-facts": "" }}>
 					<ValueRow label={t("pluginState")} value={<StateWord state={row.state} />} />
 					{row.manifest === null ? null : <ValueRow label={t("pluginVersion")} value={row.manifest.version} />}

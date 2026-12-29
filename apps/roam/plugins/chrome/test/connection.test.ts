@@ -22,21 +22,46 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 					assert.equal(await browser.evaluate(`${STATUS} === null`), true);
 					const end = await browser.box('[data-title-bar-slot="end"]');
 					assert.equal(end.width, (await browser.box("[data-title-bar] [data-account]")).width, "no idle gap");
-					// Instrument WebSocket before stopping the server so we can distinguish a click-triggered retry from
-					// Chord's scheduled backoff (250ms, 500ms, 1000ms, 2000ms, 4000ms, 5000ms).
+					// Instrument WebSocket and observe exact connecting -> waiting transitions before stopping the server
+					// so we can prove clicking Reconnect now triggers an immediate retry well under Chord's >= 4s backoff.
 					await browser.evaluate(`(() => {
 						const Orig = window.WebSocket;
 						window.__roamReconnectAttempts = 0;
+						window.__roamWaitingTransition = null;
 						window.WebSocket = function (...args) {
 							window.__roamReconnectAttempts += 1;
 							return new Orig(...args);
 						};
 						window.WebSocket.prototype = Orig.prototype;
+						let lastState = null;
+						const record = () => {
+							const el = document.querySelector("[data-connection]");
+							const state = el?.dataset.connection ?? null;
+							if (lastState === "connecting" && state === "waiting") {
+								window.__roamWaitingTransition = {
+									attempts: window.__roamReconnectAttempts,
+									at: performance.now(),
+								};
+							}
+							lastState = state;
+						};
+						new MutationObserver(record).observe(document.body, {
+							subtree: true,
+							childList: true,
+							attributes: true,
+							attributeFilter: ["data-connection"],
+						});
+						record();
 					})()`);
 					await page.server.stop(context);
-					// Wait for a fresh transition into waiting once backoff is >= 4s (after 4 failed attempts), so any
-					// immediate retry after clicking Reconnect now is guaranteed to be from the click, not the timer.
-					await browser.wait(`window.__roamReconnectAttempts >= 4 && ${STATUS}?.dataset.connection === "waiting"`);
+					// Wait for a fresh connecting -> waiting transition once backoff is >= 4s (after 4 failed attempts).
+					await browser.wait(
+						`window.__roamWaitingTransition !== null && window.__roamWaitingTransition.attempts >= 4 && ${STATUS}?.dataset.connection === "waiting"`,
+					);
+					const sinceWaitingMs = Number(
+						await browser.evaluate(`performance.now() - window.__roamWaitingTransition.at`),
+					);
+					assert.ok(sinceWaitingMs < 1000, `observed fresh waiting entry (${String(sinceWaitingMs)}ms ago)`);
 					const icon = await browser.box("[data-connection] svg");
 					const account = await browser.box("[data-title-bar] [data-account]");
 					assert.equal(icon.width, 20);
@@ -53,17 +78,16 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 						"shows Reconnect now button while offline",
 					);
 					const beforeCount = Number(await browser.evaluate(`window.__roamReconnectAttempts`));
-					assert.equal(
-						Number(await browser.evaluate(`window.__roamReconnectAttempts`)),
-						beforeCount,
-						"no scheduled retry fired immediately before clicking Reconnect now",
-					);
 					const before = performance.now();
 					await browser.evaluate(`document.querySelector("[data-connection-reconnect]").click()`);
 					await browser.wait(`window.__roamReconnectAttempts >= ${String(beforeCount + 1)}`);
+					const clickDelayMs = performance.now() - before;
+					const totalSinceWaitingMs = Number(
+						await browser.evaluate(`performance.now() - window.__roamWaitingTransition.at`),
+					);
 					assert.ok(
-						performance.now() - before < 1000,
-						"Reconnect now triggers an immediate WebSocket retry well before the >=4s backoff expires",
+						clickDelayMs < 1000 && totalSinceWaitingMs < 2500,
+						`Reconnect now triggered retry in ${String(clickDelayMs)}ms (${String(totalSinceWaitingMs)}ms into >=4s backoff)`,
 					);
 					assert.equal(
 						await browser.evaluate(

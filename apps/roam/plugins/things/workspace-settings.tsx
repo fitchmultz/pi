@@ -120,10 +120,14 @@ export function WorkspaceSettingsPaneView({ workspace, manage, omitKinds }: Pane
 	return <Face host="pane" key={workspace} manage={manage} omitKinds={omitKinds} workspace={workspace} />;
 }
 
-/** Keep a search and optional exact plugin filter with its history entry on Back. */
-type SettingsSearchState = { readonly query: string; readonly plugin: string | undefined };
+/** Keep search, optional exact plugin filter, and active scope with the history entry on Back. */
+type SettingsSearchState = {
+	readonly query: string;
+	readonly plugin: string | undefined;
+	readonly scope: WorkspaceId | undefined;
+};
 const SettingsQuery = plugin(thingsPlugin.name).pageSlot<SettingsSearchState>("settings-query", {
-	initial: { query: "", plugin: undefined },
+	initial: { query: "", plugin: undefined, scope: undefined },
 });
 
 /** The face (see the file's head); in a host's pane (`host: "pane"`) without its way up. */
@@ -148,7 +152,14 @@ function Face({
 		() => (contextLocated.kind === "ready" ? contextLocated.path.filter((step) => step.present) : []),
 		[contextLocated],
 	);
-	const [selectedScope, setSelectedScope] = useState<WorkspaceId>(initialWorkspace);
+	const [screen] = useState(useScreenId());
+	const [search, setSearch] = usePageSlot(SettingsQuery, screen);
+	const query = search.query;
+	const pluginFilter = search.plugin;
+	const selectedScope = search.scope ?? initialWorkspace;
+	const setSelectedScope = (scope: WorkspaceId) => {
+		setSearch({ ...search, scope });
+	};
 	const workspace = presentSteps.some((step) => step.workspace === selectedScope) ? selectedScope : initialWorkspace;
 	const held = useWorkspace(workspace, INFO);
 	const ready = held.kind === "ready" ? held.held : undefined;
@@ -167,10 +178,6 @@ function Face({
 	const links = useLinks();
 	const [adding, setAdding] = useState(false);
 	const [activeTopic, setActiveTopic] = useState<SettingsTopic | "all">("all");
-	const [screen] = useState(useScreenId());
-	const [search, setSearch] = usePageSlot(SettingsQuery, screen);
-	const query = search.query;
-	const pluginFilter = search.plugin;
 	const hostRef = useHost();
 	useEffect(() => {
 		const pending = slotOf(hostRef, SettingsInitialQuery, workspace);
@@ -180,15 +187,15 @@ function Face({
 		setActiveTopic("all");
 		switch (initial.kind) {
 			case "query":
-				setSearch({ query: initial.query, plugin: undefined });
+				setSearch({ query: initial.query, plugin: undefined, scope: undefined });
 				break;
 			case "plugin":
-				setSearch({ query: initial.label, plugin: initial.plugin });
+				setSearch({ query: initial.label, plugin: initial.plugin, scope: undefined });
 				break;
 		}
 	}, [hostRef, workspace, setSearch]);
 	const handleQueryChange = (next: string) => {
-		setSearch({ query: next, plugin: undefined });
+		setSearch({ ...search, query: next, plugin: undefined });
 	};
 	const resetAction = useAction(ready?.can.move);
 	// The lists below are memo parts given values made once per change of what they are made of (the rows, the kinds,
@@ -264,12 +271,6 @@ function Face({
 			{presentSteps.length > 0 ? (
 				<ScopeSwitch active={workspace} onChoose={setSelectedScope} steps={presentSteps} />
 			) : null}
-			{pi && me?.kind === "person" && (activeTopic === "all" || activeTopic === "general") ? (
-				<>
-					<RowHeading>{t("you")}</RowHeading>
-					<AccountRows />
-				</>
-			) : null}
 			{shown === undefined || kinds === undefined ? null : (
 				<>
 					<TopicNav active={activeTopic} onChoose={setActiveTopic} />
@@ -289,6 +290,7 @@ function Face({
 							onReset={onReset}
 							origins={origins}
 							owner={Boolean(pi && owner)}
+							personName={me?.kind === "person" ? me.name : undefined}
 							pi={pi}
 							place={place}
 							pluginFilter={pluginFilter}
@@ -487,11 +489,12 @@ type HubConfig = {
 	readonly query: string;
 	readonly loading: boolean;
 	readonly owner: boolean;
+	readonly personName: string | undefined;
 	readonly pi: boolean;
 	readonly kinds: Readonly<Record<string, KindView>>;
 	readonly piSettings: readonly PiSetting[];
 	readonly source: (row: ManagedRow) => PluginSource | undefined;
-	readonly piSettingPlugin: (entry: PiSetting) => string | undefined;
+	readonly piSettingSource: (entry: PiSetting) => PluginSource | undefined;
 	readonly topic: (row: ManagedRow) => SettingsTopic;
 	readonly onReset?: (row: ManagedRow) => void;
 	readonly resetPending: boolean;
@@ -504,6 +507,7 @@ const HubGroups = memo(function HubGroups({
 	pluginFilter,
 	query,
 	owner,
+	personName,
 	pi,
 	onReset,
 	resetPending,
@@ -514,6 +518,7 @@ const HubGroups = memo(function HubGroups({
 	readonly pluginFilter: string | undefined;
 	readonly query: string;
 	readonly owner: boolean;
+	readonly personName: string | undefined;
 	readonly pi: boolean;
 	readonly desktopMenus: boolean;
 	readonly rows: readonly ManagedRow[];
@@ -544,6 +549,7 @@ const HubGroups = memo(function HubGroups({
 		query,
 		loading: plugins === undefined,
 		owner,
+		personName,
 		pi,
 		kinds,
 		piSettings,
@@ -552,7 +558,10 @@ const HubGroups = memo(function HubGroups({
 			const shown = name === undefined ? undefined : plugins?.get(name);
 			return shown === undefined ? undefined : { title: shown.title, origin: shown.info.origin };
 		},
-		piSettingPlugin: (entry) => plugins?.get(pluginOfName(entry.part as KindName))?.title,
+		piSettingSource: (entry) => {
+			const shown = plugins?.get(pluginOfName(entry.part as KindName));
+			return shown === undefined ? undefined : { title: shown.title, origin: shown.info.origin };
+		},
 		topic: (row) => topicOfRow(row, kinds[row.kind], pages?.get(row.kind)?.value),
 		onReset,
 		resetPending,
@@ -681,12 +690,12 @@ const KindGroups = memo(function KindGroups({
 		if (row.kind === ModelToolsKind.name) return t("modelToolsLine");
 		return undefined;
 	};
-	const pluginLine = (row: ManagedRow, name: string, group?: KindGroup): string | undefined => {
-		const source = hub?.source(row);
+	const formatSource = (source: PluginSource | undefined, name: string, group?: KindGroup): string | undefined => {
 		if (source === undefined) return undefined;
 		const foldedSource = foldName(source.title);
 		const sameAsRowOrGroup =
-			foldName(name) === foldedSource || (group !== undefined && foldName(group.title) === foldedSource);
+			(name !== "" && foldName(name) === foldedSource) ||
+			(group !== undefined && foldName(group.title) === foldedSource);
 		if (source.origin === "earendil") {
 			if (sameAsRowOrGroup) return undefined;
 			return t("fromPlugin", source.title);
@@ -694,6 +703,8 @@ const KindGroups = memo(function KindGroups({
 		const origin = t(ORIGIN_WORD[source.origin]);
 		return sameAsRowOrGroup ? origin : t("fromPluginOrigin", source.title, origin);
 	};
+	const pluginLine = (row: ManagedRow, name: string, group?: KindGroup): string | undefined =>
+		formatSource(hub?.source(row), name, group);
 	const description = (row: ManagedRow, name: string, group?: KindGroup): string | undefined => {
 		const parts = [baseDescription(row), pluginLine(row, name, group)].filter(
 			(part): part is string => part !== undefined,
@@ -825,11 +836,13 @@ const KindGroups = memo(function KindGroups({
 						return pluginOfName(entry.part as KindName) === hub.pluginFilter;
 					}
 					const topic = topicOfPiSetting(entry);
+					const source = hub.piSettingSource(entry);
 					const terms = [
 						t(TOPIC_MESSAGE[topic]),
 						entry.label === undefined ? undefined : messageText(entry.label),
 						...(entry.keywords?.map((keyword) => messageText(keyword)) ?? []),
-						hub.piSettingPlugin(entry),
+						source?.title,
+						source === undefined ? undefined : t(ORIGIN_WORD[source.origin]),
 						entry.part,
 						entry.part.replaceAll(/[._-]/g, " "),
 					].filter((term): term is string => term !== undefined);
@@ -838,6 +851,18 @@ const KindGroups = memo(function KindGroups({
 				(entry) => topicOfPiSetting(entry),
 			)
 		: undefined;
+	const accountRowsMatches =
+		hub.pi &&
+		hub.personName !== undefined &&
+		(hub.pluginFilter !== undefined
+			? hub.pluginFilter === "pi.things"
+			: matchesTerms([
+					t(TOPIC_MESSAGE.accountsAndSecrets),
+					t("you"),
+					t("profile"),
+					t("preferences"),
+					hub.personName,
+				]));
 	const ownerDirectoryMatches =
 		showPiAdmin &&
 		(hub.pluginFilter !== undefined
@@ -847,10 +872,12 @@ const KindGroups = memo(function KindGroups({
 	const anyMatch = topicsToShow.some((topic) => {
 		const entries = sections.get(topic);
 		const extraRows = piSettingsByTopic?.get(topic);
+		const accountRows = accountRowsMatches && topic === "accountsAndSecrets";
 		const ownerDirectory = ownerDirectoryMatches && topic === "accountsAndSecrets";
 		return (
 			(entries !== undefined && entries.length > 0) ||
 			(extraRows !== undefined && extraRows.length > 0) ||
+			accountRows ||
 			ownerDirectory
 		);
 	});
@@ -866,10 +893,12 @@ const KindGroups = memo(function KindGroups({
 			{topicsToShow.map((topic) => {
 				const entries = sections.get(topic);
 				const extraRows = piSettingsByTopic?.get(topic);
+				const accountRows = accountRowsMatches && topic === "accountsAndSecrets";
 				const ownerDirectory = ownerDirectoryMatches && topic === "accountsAndSecrets";
 				const hasItems =
 					(entries !== undefined && entries.length > 0) ||
 					(extraRows !== undefined && extraRows.length > 0) ||
+					accountRows ||
 					ownerDirectory;
 				if (!hasItems) {
 					if (hub.activeTopic === topic && !filtering) {
@@ -885,14 +914,19 @@ const KindGroups = memo(function KindGroups({
 				return (
 					<section data-things-topic={topic} key={topic}>
 						<RowHeading>{t(TOPIC_MESSAGE[topic])}</RowHeading>
+						{accountRows ? <AccountRows /> : null}
 						{entries === undefined || entries.length === 0 ? null : (
 							<RowList>{entries.map((entry) => renderGroup(entry, topic))}</RowList>
 						)}
 						{extraRows === undefined || extraRows.length === 0 ? null : (
 							<RowList>
-								{extraRows.map(({ part, component: Row }) => (
-									<Row key={part} />
-								))}
+								{extraRows.map((entry) => {
+									const Row = entry.component;
+									const rowLabel = entry.label === undefined ? "" : messageText(entry.label);
+									return (
+										<Row description={formatSource(hub.piSettingSource(entry), rowLabel)} key={entry.part} />
+									);
+								})}
 							</RowList>
 						)}
 						{ownerDirectory ? (

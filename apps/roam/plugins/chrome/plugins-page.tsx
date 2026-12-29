@@ -208,7 +208,7 @@ const PLUGINS = [
  * Pi's "This Pi → Plugins" row (`PiSettings`, the owners' group of Pi's Settings face): its state in a few words when
  * there is something to say, opening the Plugins page.
  */
-export function PluginsSettingRow() {
+export function PluginsSettingRow({ description }: { readonly description?: string } = {}) {
 	const { t } = useMessages(messages);
 	const href = useLinkHref();
 	const state = usePluginsChip();
@@ -216,6 +216,7 @@ export function PluginsSettingRow() {
 	return (
 		<ValueRow
 			data={{ "data-chrome-plugins-row": "" }}
+			description={description}
 			Icon={ShapesIcon}
 			href={href(PLUGINS_PAGE)}
 			label={t("plugins")}
@@ -1017,11 +1018,16 @@ function PluginRow({
 					data: { "data-chrome-plugin-quick-settings": row.manifest.name },
 				};
 	const current = row.switch;
+	const errorLine = pageErrors > 0 ? t("pageErrorsCount", pageErrors) : undefined;
 	if (current === null || row.manifest === null)
 		return (
 			<ValueRow
 				data={data}
-				description={update ?? (listed.description || undefined)}
+				description={
+					state.kind === "loaded"
+						? (errorLine ?? (listed.description || undefined))
+						: (update ?? (listed.description || undefined))
+				}
 				href={href}
 				Icon={Icon}
 				label={title}
@@ -1033,7 +1039,7 @@ function PluginRow({
 		return (
 			<ValueRow
 				data={data}
-				description={lineOf(listed, current, update, t, titleOf)}
+				description={lineOf(listed, current, errorLine, t, titleOf)}
 				href={href}
 				Icon={Icon}
 				label={title}
