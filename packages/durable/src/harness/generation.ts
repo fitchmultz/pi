@@ -23,6 +23,7 @@ import {
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/utils/model-operations";
 import {
+	formatTruncatedResponseNotice,
 	isContextOverflow,
 	isPersistentDeadlineExceeded,
 	isRecoverableLength,
@@ -1520,16 +1521,21 @@ async function classify(
 		return startToolRound(runtime, request, message, calls, context);
 	}
 	const model = runtime.models.getModel(ref.provider, ref.modelId);
-	const overflow =
-		isContextOverflow(message, model?.contextWindow) ||
-		(model !== undefined && isRecoverableLength(message, model.maxTokens));
+	const isOverflow = isContextOverflow(message, model?.contextWindow);
+	const overflow = isOverflow || (model !== undefined && isRecoverableLength(message, model.maxTokens));
 	// Retry backoff follows current settings. Compaction keeps the run’s original thresholds.
 	const settings = runtime.settings;
 	const compaction = overflow && compacted === undefined ? (await runtime.agent(context)).policy : undefined;
 	if (compaction?.enabled === true) {
 		const view = await runtime.context(conversationId, context, { at: cutoff });
 		if (selectCut(view, compaction.keepRecentTokens, model) !== undefined) {
-			const text = message.errorMessage ?? "Context overflow";
+			const text =
+				message.errorMessage ??
+				(isOverflow
+					? "Context overflow"
+					: message.stopReason === "length"
+						? formatTruncatedResponseNotice(message)
+						: "Context overflow");
 			await runtime.commit(async (tx): Promise<Next> => {
 				await request.googleFiles?.commit(tx);
 				const live = await tx.doc(LiveDoc, conversationId);

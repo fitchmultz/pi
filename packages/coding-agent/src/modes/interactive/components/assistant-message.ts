@@ -1,4 +1,4 @@
-import { type AssistantMessage, isPersistentDeadlineExceeded } from "@earendil-works/pi-ai";
+import { type AssistantMessage, formatTruncatedResponseNotice } from "@earendil-works/pi-ai";
 import {
 	type Component,
 	Container,
@@ -36,9 +36,7 @@ export function assistantPresentation(
 	let notice: string | undefined;
 	// A length stop can truncate a tool call. Other tool errors appear on the tool rows.
 	if (message.stopReason === "length") {
-		notice = isPersistentDeadlineExceeded(message)
-			? "Persistent deadline reached. Run /persistent renew to continue."
-			: "Response was truncated before completion.";
+		notice = formatTruncatedResponseNotice(message);
 	} else if (!hasToolCalls && message.stopReason === "aborted") {
 		notice =
 			message.errorMessage && message.errorMessage !== "Request was aborted"

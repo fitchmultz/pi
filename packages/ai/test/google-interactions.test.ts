@@ -36,6 +36,7 @@ const model = {
 	maxTokens: 65536,
 	cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
 } satisfies Model<"google-interactions">;
+const neonStopSequences = ["\nuser\n", "\nユーザー\n", "\n\u0000", "\n \n \n \n ", "\r\r"];
 const tool: Tool = {
 	name: "lookup",
 	description: "Look up a status",
@@ -222,7 +223,7 @@ describe("Google Interactions request projection", () => {
 			fetch,
 		}).result();
 		expect(result.stopReason).toBe("stop");
-		expect(bodies[0].generation_config?.stop_sequences).toEqual(["\nuser\n", "\nユーザー\n"]);
+		expect(bodies[0].generation_config?.stop_sequences).toEqual(neonStopSequences);
 	});
 
 	it("keeps leading instructions, images, failed tool results, and inline updates in their wire positions", async () => {
@@ -997,7 +998,7 @@ describe("Google Interactions request projection", () => {
 		expect(bodies[0].generation_config).toMatchObject({
 			thinking_level: "xhigh",
 			thinking_summaries: "none",
-			stop_sequences: ["\nuser\n", "\nユーザー\n"],
+			stop_sequences: neonStopSequences,
 		});
 		expect(reported).toEqual([200]);
 	});
@@ -1059,7 +1060,7 @@ describe("Google Interactions stored history", () => {
 			previous_interaction_id: "neon-call",
 			input: [{ type: "function_result", name: tool.name, call_id: call.id, result: result.content }],
 		});
-		expect(bodies[0].generation_config?.stop_sequences).toEqual(["\nuser\n", "\nユーザー\n"]);
+		expect(bodies[0].generation_config?.stop_sequences).toEqual(neonStopSequences);
 		expect(bodies[1].generation_config?.stop_sequences).toBeUndefined();
 		const followUp = [...history, second, next];
 		cleanupSessionResources();
@@ -1078,7 +1079,7 @@ describe("Google Interactions stored history", () => {
 		]);
 		expect(bodies[4].model).toBe(model.id);
 		expect(bodies[4].input?.slice(1, 4)).toEqual([thought, call, ...bodies[1].input!]);
-		expect(bodies[5].generation_config?.stop_sequences).toEqual(["\nuser\n", "\nユーザー\n"]);
+		expect(bodies[5].generation_config?.stop_sequences).toEqual(neonStopSequences);
 	});
 
 	it("keeps a later model's native call ID and continues the mixed thread after an empty incomplete turn", async () => {
@@ -2776,7 +2777,7 @@ describe("Google Interactions response stream", () => {
 
 	it("allows at most one bounded Long Decode extension hop on default 65,536 empty-reply incomplete within contextWindow", async () => {
 		const narrowModel: Model<"google-interactions"> = { ...model, contextWindow: 400_000, maxTokens: 65_536 };
-		// Plenty of room -> extends once to 131,072 and recovers.
+		// At least half the budget was spent on reasoning, so this can extend to 131,072.
 		const fullRoomStub = stub(
 			sse(
 				completed("ext-1", "incomplete", {
@@ -2784,8 +2785,8 @@ describe("Google Interactions response stream", () => {
 					usage: {
 						initial_input_tokens: 200_000,
 						total_input_tokens: 200_000,
-						total_output_tokens: 60_000,
-						total_thought_tokens: 5_536,
+						total_output_tokens: 32_768,
+						total_thought_tokens: 32_768,
 					},
 				}),
 			),
@@ -2809,7 +2810,7 @@ describe("Google Interactions response stream", () => {
 					usage: {
 						initial_input_tokens: 300_000,
 						total_input_tokens: 300_000,
-						total_output_tokens: 65_536,
+						total_thought_tokens: 65_536,
 					},
 				}),
 			),
@@ -2818,7 +2819,7 @@ describe("Google Interactions response stream", () => {
 					continuation_token: "tok-2",
 					usage: {
 						total_input_tokens: 365_536,
-						total_output_tokens: 34_464,
+						total_thought_tokens: 34_464,
 					},
 				}),
 			),
@@ -2828,7 +2829,12 @@ describe("Google Interactions response stream", () => {
 			fetch: tightStub.fetch,
 			maxRetries: 0,
 		}).result();
-		expect(capped).toMatchObject({ stopReason: "length", rawStopReason: "incomplete", responseId: "tight-2" });
+		expect(capped).toMatchObject({
+			stopReason: "length",
+			rawStopReason: "incomplete",
+			responseId: "tight-2",
+			errorMessage: "Response was truncated because available context limited output to 100,000 tokens.",
+		});
 		expect(tightStub.bodies).toHaveLength(2);
 		expect(tightStub.bodies[1].generation_config?.max_output_tokens).toBe(100_000);
 
@@ -2840,7 +2846,7 @@ describe("Google Interactions response stream", () => {
 					usage: {
 						initial_input_tokens: 100_000,
 						total_input_tokens: 100_000,
-						total_output_tokens: 65_536,
+						total_thought_tokens: 65_536,
 					},
 				}),
 			),
@@ -2849,7 +2855,7 @@ describe("Google Interactions response stream", () => {
 					continuation_token: "tok-2",
 					usage: {
 						total_input_tokens: 165_536,
-						total_output_tokens: 65_536,
+						total_thought_tokens: 65_536,
 					},
 				}),
 			),
@@ -2860,6 +2866,7 @@ describe("Google Interactions response stream", () => {
 			maxRetries: 0,
 		}).result();
 		expect(stoppedAfterOne).toMatchObject({ stopReason: "length", rawStopReason: "incomplete", responseId: "one-2" });
+		expect(stoppedAfterOne.errorMessage).toBeUndefined();
 		expect(singleExtStub.bodies).toHaveLength(2);
 		expect(singleExtStub.bodies[1].generation_config?.max_output_tokens).toBe(131_072);
 	});
@@ -2872,7 +2879,7 @@ describe("Google Interactions response stream", () => {
 					usage: {
 						initial_input_tokens: 10_000,
 						total_input_tokens: 10_000,
-						total_output_tokens: 20_000,
+						total_thought_tokens: 20_000,
 					},
 				}),
 			);
@@ -2935,13 +2942,13 @@ describe("Google Interactions response stream", () => {
 			sse(
 				completed("clamped-1", "incomplete", {
 					continuation_token: "tok-1",
-					usage: { initial_input_tokens: 300_000, total_input_tokens: 300_000, total_output_tokens: 39_000 },
+					usage: { initial_input_tokens: 300_000, total_input_tokens: 300_000, total_thought_tokens: 39_000 },
 				}),
 			),
 			sse(
 				completed("clamped-2", "incomplete", {
 					continuation_token: "tok-2",
-					usage: { total_input_tokens: 339_000, total_output_tokens: 11_000 },
+					usage: { total_input_tokens: 339_000, total_thought_tokens: 11_000 },
 				}),
 			),
 		);
@@ -2966,7 +2973,7 @@ describe("Google Interactions response stream", () => {
 					usage: {
 						initial_input_tokens: 1_000,
 						total_input_tokens: 1_000,
-						total_output_tokens: 65_536,
+						total_thought_tokens: 65_536,
 					},
 				},
 			};
@@ -3048,7 +3055,7 @@ describe("Google Interactions response stream", () => {
 		{
 			label: "no remaining context headroom",
 			contextWindow: 400_000,
-			usage: { initial_input_tokens: 340_000, total_input_tokens: 340_000, total_output_tokens: 65_536 },
+			usage: { initial_input_tokens: 340_000, total_input_tokens: 340_000, total_thought_tokens: 65_536 },
 			options: {},
 		},
 		{
@@ -3060,7 +3067,7 @@ describe("Google Interactions response stream", () => {
 		{
 			label: "disableContinuation is true",
 			contextWindow: 400_000,
-			usage: { initial_input_tokens: 10_000, total_input_tokens: 10_000, total_output_tokens: 65_536 },
+			usage: { initial_input_tokens: 10_000, total_input_tokens: 10_000, total_thought_tokens: 65_536 },
 			options: { disableContinuation: true },
 		},
 	])(
@@ -3100,9 +3107,10 @@ describe("Google Interactions response stream", () => {
 	);
 
 	it.each([
-		{ label: "sendHop HTTP 500", hop2: () => rejection(500, "Backend unavailable") },
+		{ label: "sendHop HTTP 500", detail: "Backend unavailable", hop2: () => rejection(500, "Backend unavailable") },
 		{
 			label: "readInteraction pre-output SSE error",
+			detail: "Stream failed before output",
 			hop2: () =>
 				sse(
 					{ event_type: "interaction.created", interaction: { id: "hop-2", status: "in_progress" } },
@@ -3111,16 +3119,17 @@ describe("Google Interactions response stream", () => {
 		},
 		{
 			label: "readInteraction failed status before output",
+			detail: "Google Interactions stream ended with status: failed",
 			hop2: () =>
 				sse(completed("hop-2", "failed", { usage: { total_input_tokens: 999, total_output_tokens: 999 } })),
 		},
-	])("falls back cleanly to Hop 1 incomplete result when recovery hop fails with $label", async ({ hop2 }) => {
+	])("falls back cleanly to Hop 1 incomplete result when recovery hop fails with $label", async ({ detail, hop2 }) => {
 		const hop1Usage: Interactions.Usage = {
 			initial_input_tokens: 100_000,
 			total_input_tokens: 100_000,
 			total_cached_tokens: 80_000,
-			total_output_tokens: 30_000,
-			total_thought_tokens: 5_000,
+			total_output_tokens: 3_000,
+			total_thought_tokens: 32_000,
 			total_tokens: 135_000,
 		};
 		const narrowModel: Model<"google-interactions"> = { ...model, contextWindow: 400_000, maxTokens: 65_536 };
@@ -3156,11 +3165,12 @@ describe("Google Interactions response stream", () => {
 			stopReason: "length",
 			rawStopReason: "incomplete",
 			responseId: "inc-hop-1",
+			errorMessage: expect.stringContaining(detail),
 			usage: {
 				input: 20_000,
 				cacheRead: 80_000,
 				output: 35_000,
-				reasoning: 5_000,
+				reasoning: 32_000,
 				totalTokens: 135_000,
 			},
 		});
@@ -3172,7 +3182,7 @@ describe("Google Interactions response stream", () => {
 			sse(
 				completed("inc-1", "incomplete", {
 					continuation_token: "tok-1",
-					usage: { initial_input_tokens: 100_000, total_input_tokens: 100_000, total_output_tokens: 65_536 },
+					usage: { initial_input_tokens: 100_000, total_input_tokens: 100_000, total_thought_tokens: 65_536 },
 				}),
 			);
 		const overflowStub = stub(

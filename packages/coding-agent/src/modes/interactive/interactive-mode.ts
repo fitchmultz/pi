@@ -545,7 +545,7 @@ interface TranscriptIndex {
 
 function indexTranscript(entries: readonly SessionEntry[], paged = false): TranscriptIndex {
 	let lastAssistantIndex = -1;
-	const latestEdits = new Map<string, ContextEditEntry>();
+	const latestEdits = new Map<string, { entry: ContextEditEntry; index: number }>();
 	const omitted = new Set<string>();
 	const calls = new Map<string, number>();
 	const unitEnds = new Map<number, number>();
@@ -559,7 +559,7 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 			// Never materialize hidden extension payloads, including deferred images.
 			omitted.add(entry.id);
 		} else if (entry.type === "context_edit") {
-			latestEdits.set(entry.targetId, entry);
+			latestEdits.set(entry.targetId, { entry, index: i });
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			lastAssistantIndex = i;
 			if (!paged) continue;
@@ -585,12 +585,14 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 		if (i > end) start = i;
 		else unitOffsets.set(entry, i - start);
 		end = Math.max(end, unitEnds.get(i) ?? -1);
+		const latestEdit = latestEdits.get(entry.id);
 		if (
-			i < lastAssistantIndex &&
 			entry.type === "message" &&
 			entry.message.role === "assistant" &&
-			entry.message.stopReason === "error" &&
-			latestEdits.get(entry.id)?.replacement === null
+			latestEdit?.entry.replacement === null &&
+			((entry.message.stopReason === "error" && i < lastAssistantIndex) ||
+				(entry.message.stopReason === "length" &&
+					hasSameTurnCompactedLengthReplacement(entries, i, latestEdit.index)))
 		) {
 			omitted.add(entry.id);
 			for (const id of journalToolCallIds(entry.message)) omittedToolCallIds.add(id);
@@ -598,12 +600,48 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 			entry.type === "message" &&
 			entry.message.role === "toolResult" &&
 			omittedToolCallIds.has(entry.message.toolCallId) &&
-			latestEdits.get(entry.id)?.replacement === null
+			latestEdit?.entry.replacement === null
 		) {
 			omitted.add(entry.id);
 		}
 	}
 	return { omitted, unitOffsets };
+}
+
+function hasSameTurnCompactedLengthReplacement(
+	entries: readonly SessionEntry[],
+	assistantIndex: number,
+	editIndex: number,
+): boolean {
+	if (editIndex <= assistantIndex) return false;
+	for (let j = assistantIndex + 1; j < editIndex; j++) {
+		const between = entries[j]!;
+		if (between.type === "message" && (between.message.role === "user" || between.message.role === "bashExecution")) {
+			return false;
+		}
+	}
+	let compactIndex = -1;
+	for (let j = editIndex + 1; j < entries.length; j++) {
+		const next = entries[j]!;
+		if (next.type === "compaction") {
+			compactIndex = j;
+			break;
+		}
+		if (next.type === "message" && (next.message.role === "user" || next.message.role === "bashExecution")) {
+			return false;
+		}
+	}
+	if (compactIndex < 0) return false;
+	for (let j = compactIndex + 1; j < entries.length; j++) {
+		const next = entries[j]!;
+		if (next.type === "custom_message") return false;
+		if (next.type !== "message") continue;
+		if (next.message.role === "user" || next.message.role === "bashExecution" || next.message.role === "custom") {
+			return false;
+		}
+		if (next.message.role === "assistant") return true;
+	}
+	return false;
 }
 
 function projectSessionEntriesToRenderItems(
@@ -4529,7 +4567,10 @@ export class InteractiveMode {
 						disposePendingTools(this.pendingTools);
 						this.maybeSuggestBugReport(this.streamingMessage);
 					} else {
-						this.lastFailedTurnComponents = [];
+						this.lastFailedTurnComponents =
+							this.streamingMessage.stopReason === "length"
+								? [this.streamingComponent, ...this.pendingTools.values()]
+								: [];
 						// Args are now complete - trigger diff computation for edit tools
 						const survivingToolCallIds = new Set(
 							this.streamingMessage.content
@@ -4683,6 +4724,12 @@ export class InteractiveMode {
 							),
 						);
 					}
+				}
+				if (event.willRetry && this.lastFailedTurnComponents.length > 0) {
+					for (const component of this.lastFailedTurnComponents) {
+						this.chatContainer.removeChild(component);
+					}
+					this.lastFailedTurnComponents = [];
 				}
 				void this.flushCompactionQueue({ willRetry: event.willRetry });
 				this.ui.requestRender();

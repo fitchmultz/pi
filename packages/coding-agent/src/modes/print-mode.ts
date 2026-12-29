@@ -8,8 +8,8 @@
 
 import {
 	type AssistantMessage,
+	formatTruncatedResponseNotice,
 	type ImageContent,
-	isPersistentDeadlineExceeded,
 	type MediaContent,
 } from "@earendil-works/pi-ai";
 import { notifyCliReady } from "../cli/restart-protocol.ts";
@@ -204,11 +204,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 					}
 				}
 				if (assistantMsg.stopReason === "length") {
-					console.error(
-						isPersistentDeadlineExceeded(assistantMsg)
-							? "Persistent deadline reached. Run /persistent renew to continue."
-							: "Response was truncated: the model reached its output token limit.",
-					);
+					console.error(formatTruncatedResponseNotice(assistantMsg));
 					exitCode = 1;
 				}
 			}

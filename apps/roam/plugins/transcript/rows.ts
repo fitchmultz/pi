@@ -8,7 +8,12 @@ import type { EntryId } from "@earendil-works/pi-durable";
 import { type EpochMs, epochOf, type JsonObject } from "@earendil-works/pi-roam/v1";
 import { drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
-import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
+import {
+	type AssistantMessage,
+	type EntryRecord,
+	isPersistentDeadlineExceeded,
+	type TranscriptItem,
+} from "@earendil-works/pi-roam/v1/web";
 import { isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
 import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
@@ -147,7 +152,9 @@ export type Row =
 			readonly view?: "summary" | "note" | undefined;
 	  }
 	/** An answer that failed: its error, as a notice (`latest` when it is the active trailing failure). */
-	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord; readonly latest?: true };
+	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord; readonly latest?: true }
+	/** An answer cut off before completion: its truncation notice. */
+	| { readonly kind: "truncated"; readonly key: string; readonly entry: EntryRecord };
 
 /** A committed steps route target and the actual step that identifies it in the transcript. */
 type ActivityTarget = {
@@ -440,7 +447,8 @@ function assistantRows(
 	const text = parts.some((part) => part.type === "text" && part.text.trim() !== "");
 	const thinking = parts.some((part) => part.type === "thinking" && part.thinking.trim() !== "");
 	const called = parts.filter((part) => part.type === "toolCall");
-	const onlyThinking = thinking && !text && called.length === 0;
+	const expired = isPersistentDeadlineExceeded(message);
+	const onlyThinking = thinking && !text && called.length === 0 && !expired;
 	if (thinking) activity.thought(entry, onlyThinking ? epochOf(message.timestamp) : undefined);
 	// A referenced answer must be readable even at the detail level that groups it under Steps.
 	if (text && activity.notes && called.length > 0 && entry.id !== revealEntry) activity.note(entry);
@@ -450,15 +458,20 @@ function assistantRows(
 		// Usually the committed row takes over the live row. When timestamps collide, each committed answer keeps
 		// an independent row, height and scroll anchor.
 		const key = duplicateAnswerTimes.has(message.timestamp) ? `${stream}:${entry.id}` : stream;
-		const final = called.length === 0;
+		const final = called.length === 0 && !expired;
 		const alone = inPlaceOf(rows.at(-1)!);
 		rows.push(
 			cache.row(key, [entry, alone], () => ({ kind: "answer", key, streamingKey: stream, entry, final, alone })),
 		);
 	}
 	for (const part of called) activity.call(calls.of(part, entry, results.get(part.id)));
-	// A turn ends with its answer (no calls), a stop or a failure.
-	const ended = called.length === 0 || message.stopReason === "aborted" || message.stopReason === "error";
+	const truncated = message.stopReason === "length" && !expired;
+	// A turn ends with its answer (no calls), a stop, a failure, or a length truncation (not an expired persistent deadline).
+	const ended =
+		(called.length === 0 && !expired) ||
+		message.stopReason === "aborted" ||
+		message.stopReason === "error" ||
+		truncated;
 	if (message.stopReason === "aborted") {
 		activity.flush();
 		const key = `stop:${entry.id}`;
@@ -467,6 +480,10 @@ function assistantRows(
 		activity.flush();
 		const key = `fail:${entry.id}`;
 		rows.push(cache.row(key, [entry], () => ({ kind: "failed", key, entry })));
+	} else if (truncated) {
+		activity.flush();
+		const key = `trunc:${entry.id}`;
+		rows.push(cache.row(key, [entry], () => ({ kind: "truncated", key, entry })));
 	}
 	if (ended) activity.endTurn();
 }
@@ -835,8 +852,9 @@ export function withRunHeads(rows: readonly AnyRow[], cache: RowCache<RunHeadRow
 	const all: AnyRow[] = [];
 	let start: { readonly after: EntryId | undefined } | undefined;
 	for (const row of rows) {
-		// A stop's or failure's row is of the answer it cut off, whose words are the row before it.
-		const isCutOff = (row.kind === "marker" && row.marks === "stopped") || row.kind === "failed";
+		// A stop's, failure's, or truncation's row is of the answer it cut off, whose words are the row before it.
+		const isCutOff =
+			(row.kind === "marker" && row.marks === "stopped") || row.kind === "failed" || row.kind === "truncated";
 		if (start !== undefined && isAgents(row) && !(isCutOff && row.entry.id === start.after)) {
 			const { after } = start;
 			const key = `head:${after ?? "start"}`;
@@ -936,6 +954,8 @@ function goesOn(last: Row, fresh: boolean): boolean {
 			return last.marks !== "stopped";
 		case "failed":
 			return fresh;
+		case "truncated":
+			return false;
 		case "results":
 			return !runningInPlace(last);
 		default:
@@ -954,9 +974,14 @@ function sameFailure(last: Row, failure: NonNullable<LiveSlices["failure"]>): bo
 	);
 }
 
-/** The start time of the response `row` shows, for a row of one (an answer, a stop, a failure). */
+/** The start time of the response `row` shows, for a row of one (an answer, a stop, a failure, or a truncation). */
 function responseOf(row: Row): number | undefined {
-	if (row.kind !== "answer" && row.kind !== "failed" && !(row.kind === "marker" && row.marks === "stopped"))
+	if (
+		row.kind !== "answer" &&
+		row.kind !== "failed" &&
+		row.kind !== "truncated" &&
+		!(row.kind === "marker" && row.marks === "stopped")
+	)
 		return undefined;
 	return entryTime(row.entry);
 }
