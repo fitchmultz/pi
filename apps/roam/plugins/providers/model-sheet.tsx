@@ -30,7 +30,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RouteChoice } from "./config-sheets.tsx";
 import { COMPATIBLE_APIS, type ModelId, type ModelInfo, type ModelView, type ProviderConfigView } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { modelLabel, modelLabelAmong, repeatedModelNames } from "./model-label.ts";
+import { modelLabelAmong, repeatedModelNames } from "./model-label.ts";
 import styles from "./model-provider-settings.module.css";
 import { modelSearch } from "./search.ts";
 
@@ -215,14 +215,18 @@ export function ModelList({
 			{models.length === 0 ? <Text>{t("noModels")}</Text> : null}
 			{models.length > 0 && shown.length === 0 ? <Text>{t("noneFound")}</Text> : null}
 			<RowList>
-				{shown.map((info) => (
-					<ValueRow
-						data={{ "data-providers-model": info.model }}
-						key={info.model}
-						label={modelLabel(info, repeated.has(info.name))}
-						onChoose={onChoose === undefined ? undefined : () => onChoose(info.model)}
-					/>
-				))}
+				{shown.map((info) => {
+					const repeatedName = repeated.has(info.name);
+					return (
+						<ValueRow
+							data={{ "data-providers-model": info.model }}
+							description={repeatedName ? info.model : undefined}
+							key={info.model}
+							label={info.name}
+							onChoose={onChoose === undefined ? undefined : () => onChoose(info.model)}
+						/>
+					);
+				})}
 			</RowList>
 		</Stack>
 	);

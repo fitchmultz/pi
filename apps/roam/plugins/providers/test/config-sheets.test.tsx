@@ -450,7 +450,7 @@ describe("a model's sheet", () => {
 		assert.ok(!search.isConnected);
 	});
 
-	it("labels models sharing a name with their ids in the list and selected title", async () => {
+	it("shows shared-name models' ids under their names in the Settings list and in the selected title", async () => {
 		const { page } = await opened({
 			kind: CompatibleKind,
 			set: {
@@ -462,15 +462,48 @@ describe("a model's sheet", () => {
 			},
 		});
 		await press(page, "[data-providers-models-open]");
-		const label = (id: string) => document.querySelector<HTMLElement>(`[data-providers-model="${id}"]`)?.textContent;
-		await waitFor(() => assert.equal(label("gemini-helium"), "Gemini Helium (gemini-helium)"));
-		assert.equal(label("gemini-4-helium"), "Gemini Helium (gemini-4-helium)");
-		assert.equal(label("gemini-4-neon"), "Gemini Neon");
+		const parts = (id: string): readonly (string | null)[] => {
+			const lines = document.querySelector<HTMLElement>(`[data-providers-model="${id}"] > span`);
+			if (lines === null) return [];
+			return lines.children.length === 0
+				? [lines.textContent]
+				: [...lines.children].map((child) => child.textContent);
+		};
+		await waitFor(() => assert.deepEqual(parts("gemini-helium"), ["Gemini Helium", "gemini-helium"]));
+		assert.deepEqual(parts("gemini-4-helium"), ["Gemini Helium", "gemini-4-helium"]);
+		assert.deepEqual(parts("gemini-4-neon"), ["Gemini Neon"]);
 		await press(page, '[data-providers-model="gemini-4-helium"]');
 		await page.screen.findByRole("dialog", { name: "Gemini Helium (gemini-4-helium)" });
 		await press(page, "[data-providers-models-back]");
 		await press(page, '[data-providers-model="gemini-4-neon"]');
 		await page.screen.findByRole("dialog", { name: "Gemini Neon" });
+	});
+
+	it("shows the Bedrock pair distinguishably in a narrow Settings model list", async () => {
+		const { page } = await opened({
+			kind: CompatibleKind,
+			set: {
+				models: [
+					{ id: "openai.gpt-oss-120b", name: "gpt-oss-120b" },
+					{ id: "openai.gpt-oss-120b-1:0", name: "gpt-oss-120b" },
+				],
+			},
+		});
+		await page.setViewport({ width: 320, height: 720, phone: true });
+		await press(page, "[data-providers-models-open]");
+		await shown('[data-providers-model="openai.gpt-oss-120b"]');
+		const rows = ["openai.gpt-oss-120b", "openai.gpt-oss-120b-1:0"].map((id) => {
+			const row = document.querySelector<HTMLElement>(`[data-providers-model="${id}"]`)!;
+			const lines = row.querySelector<HTMLElement>(":scope > span")!;
+			const [label, description] = [...lines.children] as HTMLElement[];
+			assert.ok(label !== undefined && description !== undefined, "the row shows its name over its id");
+			assert.equal(label.textContent, "gpt-oss-120b");
+			assert.equal(description.textContent, id);
+			assert.ok(label.scrollWidth <= label.clientWidth, "the shared name fits");
+			assert.ok(description.scrollWidth <= description.clientWidth, "the full id fits");
+			return description.textContent;
+		});
+		assert.deepEqual(rows, ["openai.gpt-oss-120b", "openai.gpt-oss-120b-1:0"]);
 	});
 
 	it("shows a model's effective values with the catalog's under an override, and resets one field", async () => {

@@ -12,8 +12,8 @@ import { levelRunAt } from "./thinking-levels.ts";
 /**
  * A model the picker lists: its model provider (the thing), the provider's name as people know it (`providerLabel`, its
  * row's `name`), the model, its `label` (its name, with its id when another of its provider has the same name), its
- * literal model id and its folded name and id, and `key`, the provider and the model's id (its React key: two providers
- * may offer one model id).
+ * literal model id, collision label, folded name and id, and `key`, the provider and the model's id (its React key:
+ * two providers may offer one model id).
  * One object for as long as the model's row (the list keeps an unchanged model's), its provider's name and its label
  * stay (`listedProviders`' `before`), so a memoized row renders only for its own change.
  */
@@ -24,6 +24,7 @@ export type ListedModel = {
 	readonly providerLabel: string;
 	readonly info: ModelInfo;
 	readonly literalId: string;
+	readonly literalLabel: string | undefined;
 	readonly label: string;
 	readonly nameText: string;
 	readonly idText: string;
@@ -66,7 +67,8 @@ export function listedProviders(
 				// A provider id holds no line break: the key names one provider's one model.
 				const key = `${provider}\n${info.model}`;
 				const qualified = row.providerKey ? `${row.providerKey}/${info.model}` : undefined;
-				const label = modelLabel(info, repeated.has(info.name));
+				const repeatedName = repeated.has(info.name);
+				const label = modelLabel(info, repeatedName);
 				const last = kept.get(key);
 				if (
 					last !== undefined &&
@@ -83,6 +85,7 @@ export function listedProviders(
 					providerLabel,
 					info,
 					literalId: info.model.toLowerCase(),
+					literalLabel: repeatedName ? label.toLowerCase() : undefined,
 					label,
 					nameText: folded(info.name),
 					idText: folded(info.model),
@@ -238,13 +241,18 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 }
 
 /**
- * How a literal query names `model`: its provider-qualified id (2), its bare id (1), or neither (0). The model id is
- * compared as typed (case aside), never folded as a display name; the provider prefix may be its name, key or account.
+ * How a literal query names `model`: its provider-qualified id (2), its bare id or collision label (1), or neither (0).
+ * Provider and id are separated by `/` or whitespace; the model id is compared as typed (case aside), never folded as
+ * a display name; the provider prefix may be its name, key or account.
  */
 function exactMatch(literal: string, group: ModelGroup, model: ListedModel): number {
-	if (literal === model.literalId) return 1;
-	if (!literal.endsWith(`/${model.literalId}`)) return 0;
-	const provider = folded(literal.slice(0, -(model.literalId.length + 1)));
+	if (literal === model.literalId || literal === model.literalLabel) return 1;
+	if (!literal.endsWith(model.literalId)) return 0;
+	const boundary = literal.length - model.literalId.length - 1;
+	if (boundary < 0) return 0;
+	const separator = literal.slice(boundary, boundary + 1);
+	if (separator !== "/" && !/\s/.test(separator)) return 0;
+	const provider = folded(literal.slice(0, boundary));
 	return provider === group.keyText || provider === group.providerText || provider === group.accountText ? 2 : 0;
 }
 

@@ -240,10 +240,10 @@ describe("rankedModels", () => {
 				models: [model("gemini-4-helium", "Gemini Helium"), model("gemini-helium", "Gemini Helium")],
 			},
 		]);
-		for (const query of ["gemini-helium", "google/gemini-helium"]) {
+		for (const query of ["gemini-helium", "google/gemini-helium", "Gemini Helium (gemini-helium)"]) {
 			assert.equal(rankedModels(google, query)?.[0]?.info.model, "gemini-helium", query);
 		}
-		for (const query of ["gemini-4-helium", "google/gemini-4-helium"]) {
+		for (const query of ["gemini-4-helium", "google/gemini-4-helium", "Gemini Helium (gemini-4-helium)"]) {
 			assert.equal(rankedModels(google, query)?.[0]?.info.model, "gemini-4-helium", query);
 		}
 		assert.equal(rankedModels(google, "helium")?.length, 2);
@@ -327,6 +327,29 @@ describe("rankedModels", () => {
 			xai,
 			"a qualified shared id picks its provider",
 		);
+	});
+
+	it("treats a space between a provider and its exact model id like a slash", () => {
+		const kimi = provider("kimi-coding");
+		const listed = listedProviders([
+			{
+				provider: kimi,
+				name: "Kimi For Coding",
+				providerName: "Kimi For Coding",
+				providerKey: "kimi-coding",
+				models: [
+					model("kimi-for-coding", "kimi-for-coding"),
+					model("kimi-for-coding-highspeed", "Kimi For Coding HighSpeed"),
+				],
+			},
+		]);
+		for (const separator of [" ", "/"]) {
+			assert.equal(
+				rankedModels(listed, `kimi-coding${separator}kimi-for-coding`)?.[0]?.info.model,
+				"kimi-for-coding",
+				`provider and exact id separated by ${separator === " " ? "space" : "slash"}`,
+			);
+		}
 	});
 
 	it("keeps version digits together and finds the model with the version on either side", () => {
