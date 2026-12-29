@@ -75,32 +75,25 @@
 	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 
-/* Elevated surfaces for floating menus, dropdowns, popovers, modals, and search dialogs, using :where() so unlayered
- * plugin styles can still specialize when needed while overriding Elanor's layered defaults. */
-:where(
-		[class*="menu-module_popup__"],
-		[class*="dropdown-module_popup__"],
-		[class*="searchable-dropdown-module_popup__"],
-		[class*="suggestions-module_popup__"],
-		[class*="tooltip-module_popup__"],
-		[class*="navigation-menu-module_popup__"]
-	) {
+/* Floating menus, dropdowns, suggestions, and tooltips read --semantic-color-background-surface in Elanor; remap that
+ * surface token inside positioned popups so they and their scroll fades sit on the elevated tier. */
+:where([data-side][data-align]):not(:has(> [role="dialog"])) {
 	--semantic-color-background-surface: var(--semantic-color-background-elevated);
-	background: var(--semantic-color-background-elevated);
 }
 
-:where([class*="popover-module_popup__"], [class*="modal-module_popup__"], [class*="search-dialog-module_popup__"]) {
+/* Popovers, modals, and search dialogs sit on the elevated surface without changing nested surface panels. */
+:where([role="dialog"]:not([data-swipe-direction])) {
 	background: var(--semantic-color-background-elevated);
 }
 
 /* Composer sits on the elevated surface with 12px corners. */
-:where([data-composer-field], [class*="composer-module_inputGroup__"]) {
+:where([data-composer-field]) {
 	--composer-radius: var(--semantic-dimension-radius-medium);
 	background: var(--semantic-color-background-elevated);
 }
 
-/* Notices and file cards align with the 12px card corner radius. */
-:where([class*="notice-module_root__"], [class*="file-card-module_root__"]) {
+/* Notices align with the 12px card corner radius via their documented data attributes. */
+:where([data-semantic][data-live], [data-semantic]:has([data-sign]), [data-notice]) {
 	border-radius: var(--semantic-dimension-radius-medium);
 }
 

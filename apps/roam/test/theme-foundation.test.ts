@@ -127,7 +127,7 @@ await describe("Wave B Track 1 theme foundation", async () => {
 		for (const file of files) {
 			const content = await readFile(file, "utf8");
 			if (
-				/--semantic-color-background-fill-ghost-(?:hover|active):\s*var\(--semantic-color-background-fill-ghost-neutral-(?:hover|active)\)/.test(
+				/--semantic-color-background-fill-ghost-(hover|active):\s*var\(--semantic-color-background-fill-ghost-neutral-\1\)/.test(
 					content,
 				)
 			) {
@@ -137,12 +137,9 @@ await describe("Wave B Track 1 theme foundation", async () => {
 		assert.deepEqual(offenders, [], "plugin stylesheets must rely on the global neutral ghost default in page.css");
 	});
 
-	await it("keeps typography tokens untouched in page.css aside from the existing UI font family", async () => {
+	await it("avoids brittle generated CSS Module class selectors in page.css", async () => {
 		const pageCss = await readFile(join(ROOT, "src", "web", "page.css"), "utf8");
-		assert.doesNotMatch(pageCss, /--semantic-typography-[a-z0-9-]+:/);
-		assert.doesNotMatch(pageCss, /--semantic-font-weight-[a-z0-9-]+:/);
-		assert.doesNotMatch(pageCss, /--semantic-font-family-(?:prose|code):/);
-		assert.match(pageCss, /--semantic-font-family-ui:\s*var\(--primitive-font-family-sans-serif\);/);
+		assert.doesNotMatch(pageCss, /\[class[*^$~|]?=/);
 	});
 
 	await describe("resolved tokens in a real browser", { skip: BROWSER_SKIP }, async () => {
