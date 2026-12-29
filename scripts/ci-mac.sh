@@ -18,14 +18,21 @@ export PI_ENV_DAEMON_CACHE="${PI_ENV_DAEMON_CACHE:-$HOME/Library/Caches/pi-env-d
 restore_cached_node_modules() {
 	local cache_root="$HOME/.pi-cache"
 	local sha_file="$cache_root/package-lock.sha256"
+	local runtime_file="$cache_root/runtime.txt"
 	local list_file="$cache_root/node_modules.list"
 	local trees_root="$cache_root/trees"
-	[[ -f "$sha_file" && -s "$list_file" && -d "$trees_root" ]] || return 1
+	[[ -f "$sha_file" && -f "$runtime_file" && -s "$list_file" && -d "$trees_root" ]] || return 1
 
 	local cached_sha current_sha
 	cached_sha="$(awk 'NR == 1 { print $1 }' "$sha_file")"
 	current_sha="$(shasum -a 256 package-lock.json | awk '{ print $1 }')"
 	[[ -n "$cached_sha" && "$current_sha" == "$cached_sha" ]] || return 1
+
+	local npmrc_sha=none
+	if [[ -f .npmrc ]]; then
+		npmrc_sha="$(shasum -a 256 .npmrc | awk '{ print $1 }')" || return 1
+	fi
+	printf '%s %s %s\n' "$(node -v)" "$(uname -m)" "$npmrc_sha" | cmp -s - "$runtime_file" || return 1
 
 	local rel has_root=0
 	local trees=()

@@ -332,10 +332,11 @@ const linuxLanes = [
 function assertPlanned(result, suites, macSuites = suites.filter((name) => name !== "roam")) {
 	assert.equal(result.status, 0, result.stderr);
 	const plan = parsePlan(result.stdout);
-	const docsOnly = suites.length === 0;
+	const docsOnly = suites.length === 0 && macSuites.length === 0;
 	assert.equal(plan.docsOnly, docsOnly);
 	const outputs = parseOutputs(result.output);
 	assert.equal(outputs["docs-only"], String(docsOnly));
+	assert.equal(outputs["skip-matrix"], String(suites.length === 0));
 	const runtime = suites.filter((name) => name !== "roam");
 	assert.equal(outputs.runtime, String(runtime.length > 0));
 	const required = plan.matrix.include.map((lane) => lane.label);
@@ -564,6 +565,7 @@ await test("PIF-365: a green subset, stale proof, incomplete jobs or missing API
 	/** @type {readonly { runs?: unknown; jobs?: unknown; total_count?: number }[]} */
 	const mismatches = [
 		{ runs: [] }, { runs: [{ ...run, head_sha: head }] },
+		{ runs: [{ ...run, event: "schedule" }] },
 		{ runs: [{ ...run, event: "pull_request" }] }, { runs: [{ ...run, head_branch: "other" }] },
 		{ runs: [{ ...run, path: ".github/workflows/env.yml" }] },
 		{ runs: [{ ...run, head_repository: { full_name: "fork/pi" } }] },
@@ -581,10 +583,24 @@ await test("PIF-365: a green subset, stale proof, incomplete jobs or missing API
 	}
 });
 
-await test("fails closed on workflow_dispatch, schedule, empty diffs, initial-branch pushes, and missing base commits, and rejects invalid arguments", (t) => {
+await test("the nightly backstop selects all macOS suites without Linux, Roam, or MCP", (t) => {
+	const f = createRepoFixture(t);
+	assertPlanned(f.invoke(["--event", "schedule", "--base", "", "--head", f.base]), [], allMac);
+	const outputs = expectRecord(workflowJob(workflow, "scope").outputs);
+	assert.equal(outputs["skip-matrix"], "${{ steps.scope.outputs.skip-matrix == 'true' || steps.reuse.outputs.verified == 'true' }}");
+	assert.equal(outputs["skip-runtime"], "${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}");
+	assert.match(expectString(workflowJob(workflow, "test").if), /needs\.scope\.outputs\.skip-matrix != 'true'/);
+	const capacity = workflowJob(workflow, "mac-capacity");
+	assert.match(expectString(capacity.if), /github\.event_name == 'schedule' \|\|/);
+	assert.equal(expectRecord(capacity.outputs).route, "${{ steps.capacity.outcome == 'skipped' && 'hosted' || steps.capacity.outputs.route }}");
+	for (const job of ["build-check", "type-check", "package-install-check"]) {
+		assert.equal(workflowJob(workflow, job).if, "github.event_name != 'schedule'");
+	}
+});
+
+await test("fails closed on workflow_dispatch, empty diffs, initial-branch pushes, and missing base commits, and rejects invalid arguments", (t) => {
 	const f = createRepoFixture(t);
 	assertPlanned(f.invoke(["--event", "workflow_dispatch", "--base", "", "--head", f.base]), all, allMac);
-	assertPlanned(f.invoke(["--event", "schedule", "--base", "", "--head", f.base]), all, allMac);
 
 	const emptyCommit = f.commit("empty");
 	assertPlanned(f.push(f.base, emptyCommit), all, allMac);
@@ -743,6 +759,32 @@ await test("matrix fallback writes one summary reason without exposing GitHub co
 	}
 });
 
+await test("ci-gate requires scope and both Mac jobs nightly and rejects unexpected skips on every other event", () => {
+	const [step] = expectRecordArray(workflowJob(workflow, "ci-gate").steps);
+	assert.ok(step !== undefined);
+	const gate = expectString(step.run);
+	const linux = ["BUILD_CHECK_RESULT", "TYPE_CHECK_RESULT", "PACKAGE_INSTALL_RESULT", "TEST_RESULT", "MCP_RESULT"];
+	const required = ["SCOPE_RESULT", "MAC_CAPACITY_RESULT", "MAC_TEST_RESULT"];
+	for (const event of ["schedule", "push", "pull_request", "workflow_dispatch"]) {
+		const scheduled = event === "schedule";
+		const env = {
+			GITHUB_EVENT_NAME: event, SKIP_RUNTIME: String(scheduled), SKIP_MATRIX: String(scheduled), SKIP_MAC: "false",
+			...Object.fromEntries(linux.map((job) => [job, scheduled ? "skipped" : "success"])),
+			...Object.fromEntries(required.map((job) => [job, "success"])),
+		};
+		/** @param {Record<string, string>} changes */
+		const check = (changes) => spawnSync("bash", ["-c", gate], { env: { ...env, ...changes } }).status;
+		assert.equal(check({}), 0, event);
+		if (scheduled) {assert.equal(check({ SKIP_MAC: "true", MAC_TEST_RESULT: "skipped" }), 1);}
+		for (const job of [...linux, ...required]) {
+			assert.equal(check({ [job]: "failure" }), 1, `${event}: ${job}`);
+		}
+		for (const job of scheduled ? required : linux) {
+			assert.equal(check({ [job]: "skipped" }), 1, `${event}: ${job}`);
+		}
+	}
+});
+
 await test("ci-gate accepts a verified matrix skip and independent macOS skip while requiring push checks", () => {
 	const gateJob = workflowJob(workflow, "ci-gate");
 	const firstStep = expectRecordArray(gateJob.steps)[0];
@@ -751,6 +793,7 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 	/** @param {Record<string, string>} changes */
 	const check = (changes) => spawnSync("bash", ["-c", gate], {
 		env: {
+			GITHUB_EVENT_NAME: "push",
 			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
 			TYPE_CHECK_RESULT: "success", PACKAGE_INSTALL_RESULT: "success",
 			SKIP_RUNTIME: "true", SKIP_MAC: "true", SKIP_MATRIX: "true", TEST_RESULT: "skipped",

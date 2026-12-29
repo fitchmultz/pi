@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Scope the workspace matrix, never the build, install or changelog checks.
+// Scope the workspace matrix independently from build, install and changelog checks.
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -11,8 +11,8 @@ const help = `Usage:
 
 Compare immutable Git commits (the merge base on pull_request; every change
 since verified main CI on push), print JSON, and write the scope and platform
-matrices to GITHUB_OUTPUT. Manual dispatch, scheduled runs, unknown paths,
-workspace configuration and missing comparisons run all suites.`;
+matrices to GITHUB_OUTPUT. Scheduled CI runs only the full macOS matrix.
+Manual dispatch, unknown paths, workspace configuration and missing comparisons run all suites.`;
 
 const ZERO_SHA = "0".repeat(40);
 const SHA_PATTERN = /^[a-f0-9]{40}$/;
@@ -285,11 +285,15 @@ function changedPaths({ workflow, event, base, head }) {
 	return git("diff", "--name-only", "-z", "--no-renames", mergeBase.stdout.trim(), head, "--").split("\0").filter(Boolean);
 }
 
-/** @param {string[]} files */
-function reportScope(files) {
-	const suites = files.length > 0 ? selectSuites(files) : allSuites;
+/**
+ * @param {string[]} files
+ * @param {boolean} macOnly
+ */
+function reportScope(files, macOnly) {
+	const defaultLinuxSuites = macOnly ? [] : allSuites;
+	const suites = files.length > 0 ? selectSuites(files) : defaultLinuxSuites;
 	const macSuites = files.length > 0 ? selectMacSuites(files, suites) : allMacSuites;
-	const docsOnly = suites.length === 0;
+	const docsOnly = suites.length === 0 && macSuites.length === 0;
 	const matrix = testMatrix(suites, macSuites);
 	const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
 	if (GITHUB_OUTPUT !== undefined && GITHUB_OUTPUT !== "") {
@@ -301,6 +305,7 @@ function reportScope(files) {
 		if (runtime) {required.push("mcp-conformance");}
 		appendFileSync(GITHUB_OUTPUT, [
 			`docs-only=${docsOnly}`,
+			`skip-matrix=${suites.length === 0}`,
 			`runtime=${runtime}`,
 			`required-jobs=${JSON.stringify(required)}`,
 			`linux-matrix=${JSON.stringify({ include: platform("ubuntu-latest") })}`,
@@ -310,7 +315,8 @@ function reportScope(files) {
 	}
 	if (GITHUB_STEP_SUMMARY !== undefined && GITHUB_STEP_SUMMARY !== "") {
 		const macSummary = macSuites.length === 0 ? "none" : macSuites.join(", ");
-		appendFileSync(GITHUB_STEP_SUMMARY, `Test suites: ${docsOnly ? "docs only" : suites.join(", ")} (macOS: ${macSummary})\n`);
+		const summary = macOnly ? `macOS only: ${macSummary}` : `${docsOnly ? "docs only" : suites.join(", ")} (macOS: ${macSummary})`;
+		appendFileSync(GITHUB_STEP_SUMMARY, `Test suites: ${summary}\n`);
 	}
 	console.log(JSON.stringify({ docsOnly, matrix, files }, null, 2));
 }
@@ -374,7 +380,7 @@ try {
 		if (values.workflow === "env") {
 			reportEnvScope(files);
 		} else {
-			reportScope(files);
+			reportScope(files, values.event === "schedule");
 		}
 	}
 } catch (error) {
