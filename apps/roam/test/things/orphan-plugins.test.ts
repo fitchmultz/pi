@@ -168,7 +168,6 @@ type SetupOptions = {
 	readonly initial: readonly PluginRow[];
 	readonly problems?: DiscoveryRows["problems"];
 	readonly applied?: AppliedIdentity;
-	readonly claims?: PluginClaims;
 	readonly ownFolderOn?: boolean;
 	readonly rootOrigins?: ReadonlyMap<string, PluginOrigin | "per_plugin">;
 };
@@ -192,12 +191,11 @@ function discoverySnapshot(
 	discovery: DiscoveryRows,
 	ownFoldersSearched: boolean,
 	rootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin">,
-	claims?: PluginClaims,
 ): PluginDiscoverySnapshot {
 	return {
 		rows: discovery.plugins,
 		problems: discovery.problems,
-		claims: claims ?? claimsOf(discovery.plugins),
+		claims: claimsOf(discovery.plugins),
 		ownFoldersSearched,
 		rootOrigins,
 	};
@@ -213,7 +211,6 @@ async function setupWithDiscovery(options: SetupOptions) {
 		change: { kind: "same" },
 	});
 	const appliedFollow = new FollowedValue<AppliedIdentity>(options.applied ?? { kinds: {} });
-	let currentClaims: PluginClaims | undefined = options.claims;
 	let currentOwnFoldersSearched = options.ownFolderOn ?? true;
 	const rootOrigins = options.rootOrigins ?? new Map<string, PluginOrigin | "per_plugin">();
 	const basePlugins = idlePluginsView(new PluginFailures());
@@ -227,7 +224,7 @@ async function setupWithDiscovery(options: SetupOptions) {
 			...baseRows,
 			all: discovery.value.plugins,
 			applied: () => appliedFollow.value,
-			discovery: discoverySnapshot(discovery.value, currentOwnFoldersSearched, rootOrigins, currentClaims),
+			discovery: discoverySnapshot(discovery.value, currentOwnFoldersSearched, rootOrigins),
 			byName: (name: PluginName) =>
 				discovery.value.plugins.find((each) => each.verdict.kind === "chosen" && each.manifest?.name === name),
 		}),
@@ -273,9 +270,6 @@ async function setupWithDiscovery(options: SetupOptions) {
 		policy,
 		setApplied: (next: AppliedIdentity) => {
 			appliedFollow.set(next);
-		},
-		setClaims: (next: PluginClaims | undefined) => {
-			currentClaims = next;
 		},
 		setOwnFoldersSearched: (next: boolean) => {
 			currentOwnFoldersSearched = next;
