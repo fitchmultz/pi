@@ -23,7 +23,18 @@ import { SkillsSettings } from "../skills-form.tsx";
 import { BundledSkills, SkillsList } from "../skills-list.ts";
 import { SWITCHES } from "../switches-form.tsx";
 import { write } from "./prompt-case.node.ts";
-import { listedAt, NO_ROUTE, promptPage, rowLines, seeded, setsOf, thisDevice, turned, WORK } from "./prompt-world.tsx";
+import {
+	listedAt,
+	NO_ROUTE,
+	promptPage,
+	reads,
+	rowLines,
+	seeded,
+	setsOf,
+	thisDevice,
+	turned,
+	WORK,
+} from "./prompt-world.tsx";
 
 /** A skill's file, `name` its folder's; without a description where there is none. */
 const skill = (description?: string, more = "") =>
@@ -146,6 +157,7 @@ describe("plugin skills in Settings", () => {
 				["@guide", "Read the guide."],
 				["@review", "Plugin review."],
 				["@commit", "Plugin commit."],
+				["x".repeat(201), "A long name."],
 			],
 		);
 		assert.ok(
@@ -163,6 +175,39 @@ describe("plugin skills in Settings", () => {
 			mentionOnly.closest("[data-skills-plugin-skill]")?.getAttribute("data-skills-plugin-skill"),
 			"lyrics",
 		);
+	});
+
+	it("shows why a plugin skill cannot be mentioned without offering its name", async () => {
+		const name = "x".repeat(201);
+		await open("pi", {});
+		const row = `[data-skills-plugin-skill="${name}"]`;
+		assert.deepEqual(await rowLines(row), [name, "A long name.", "Its name is too long to mention with @."]);
+		assert.ok(!(await present(row)).hasAttribute("data-skills-mention-only"));
+	});
+
+	it("lists plugin skills for new sessions when a nearer filesystem settings thing applies", async () => {
+		const { page, project, home } = await promptPage({ files: FILES }, async ({ project, thing }) => {
+			await thing(SkillsKind, "Project skills", project);
+			return {};
+		});
+		const review = '[data-skills-plugin-skill="review"]';
+		const skills = await seeded(page, SkillsKind);
+		page.frames.gate(SkillsList.name);
+		try {
+			page.render(<PartAt pi={page.pi} place={project} skills={skills} />);
+			assert.ok((await present('[data-skills-state="other"]')).checkVisibility());
+			assert.deepEqual(await rowLines(review), ["review", "Plugin review."], "shown while checking the file list");
+		} finally {
+			page.frames.release();
+		}
+		await reads(review, `review\nPlugin review.\nIts name is taken by ${home}/${REVIEW}.`);
+		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		assert.ok(plugins.getByText(/^@guide /).checkVisibility());
+		assert.ok(
+			document.querySelector("[data-skills-heading]") === null,
+			"no filesystem list shown for the other thing",
+		);
+		assert.ok(page.screen.queryByText("No skills apply here.") === null);
 	});
 
 	it("shows the session's plugin skills alongside the status for no machine", async () => {
@@ -231,6 +276,16 @@ describe("the skills a place's Settings list, at each place", () => {
 				.getByText(/^@guide /)
 				.checkVisibility(),
 		);
+		assert.deepEqual(await rowLines('[data-skills-plugin-skill="review"]'), [
+			"review",
+			"Plugin review.",
+			`Its name is taken by ${full(REVIEW)}.`,
+		]);
+		assert.deepEqual(await rowLines('[data-skills-plugin-skill="commit"]'), [
+			"commit",
+			"Plugin commit.",
+			`Its name is taken by ${full(COMMIT)}.`,
+		]);
 		const worker = within(plugins.getByRole("region", { name: "Session Tools" }));
 		assert.ok(worker.getByText(/^@walkthrough /).checkVisibility());
 	});

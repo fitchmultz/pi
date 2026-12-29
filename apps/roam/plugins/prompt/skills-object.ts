@@ -14,7 +14,6 @@ import {
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { inFolders } from "@earendil-works/pi-roam/v1/server/files";
-import { PluginSkills } from "./contract.ts";
 import { ListedFolder, ListedMachine, ListedPlace } from "./listed-location.ts";
 import {
 	admitPartiesByMachineRule,
@@ -29,9 +28,9 @@ import {
 import { type Looked, lookedOf } from "./looked.ts";
 import type { Where } from "./machine-paths.ts";
 import { promptPlugin } from "./plugin.ts";
-import { bundledHints, bundledSkillInfo } from "./plugin-skills.ts";
+import { PluginSkillCatalog } from "./plugin-skills.ts";
 import { coversSkills, type FoundSkillsAt, foundSkills, skillsWatchTargets } from "./skills-found.ts";
-import { FoundSkills, SkillPluginName, SkillsList } from "./skills-list.ts";
+import { FoundSkills, InstalledPluginSkills, SkillPluginName, SkillsList } from "./skills-list.ts";
 
 /** The skills at one location, found once for every holder (see the file's head). Server only. */
 export const SkillsAt = promptPlugin.local("skills-at", {
@@ -62,18 +61,23 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 		SkillsList,
 		({ workspace, machine, folder }, _principal, { kind, within }, self) => {
 			const at = self.get(SkillsAt, { machine, kind, folder, place: listedPlace(within, workspace) });
-			const plugins = self.registry(PluginSkills);
-			const pluginSkills = self.derive([plugins], ([registry]) => bundledSkillInfo(registry));
+			const plugins = self.registry(PluginSkillCatalog);
 			return {
 				looked: at.looked,
-				bundled: self.derive([pluginSkills], ([skills]) => bundledHints(skills)),
-				pluginSkills,
+				bundled: self.derive([plugins], ([{ hints }]) => hints),
 			};
 		},
 		{
 			admit: (params, principal, self) => admitPartiesByMachineRule(params, principal, self, NOT_A_PARTY),
-			accepts: { 3: {} },
 		},
+	);
+	host.serve(
+		InstalledPluginSkills,
+		(_params, _principal, _admitted, self) => {
+			const plugins = self.registry(PluginSkillCatalog);
+			return { pluginSkills: self.derive([plugins], ([{ listed }]) => listed) };
+		},
+		{ admit: admitPluginInfo },
 	);
 	host.serve(
 		SkillPluginName,
@@ -84,15 +88,17 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 				name: self.derive([discovery], () => runtime.value.plugins.rows().byPath(plugin)?.manifest?.name ?? null),
 			};
 		},
-		{
-			// Like PluginInfo: a signed-in person can see installed plugins' names.
-			admit: (_params, principal) => constant(principal.kind === "person" ? PERSON : NOT_A_PERSON),
-		},
+		{ admit: admitPluginInfo },
 	);
 }
 
 const PERSON = allow({});
-const NOT_A_PERSON = deny("prompt: plugin names on the Skills page are for people");
+const NOT_A_PERSON = deny("prompt: plugin metadata on the Skills page is for people");
+
+/** Like PluginInfo: a signed-in person can see installed plugin metadata. */
+function admitPluginInfo(_params: unknown, principal: PiRoamPrincipal) {
+	return constant(principal.kind === "person" ? PERSON : NOT_A_PERSON);
+}
 
 /** How the skills at a location are looked at: on its machine alone. */
 const SKILLS_LOOK: Look<FoundSkillsAt> = {

@@ -28,7 +28,7 @@ import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./
 import { PluginSkills } from "./contract.worker.ts";
 import { AgentsLoads } from "./loads.ts";
 import { promptPlugin } from "./plugin.ts";
-import { bundledHints, bundledSkillInfo, pluginSkillsByPlugin } from "./plugin-skills.ts";
+import { PluginSkillCatalog, pluginSkillCatalogProvider } from "./plugin-skills.ts";
 import { projectContextSections } from "./project-context.ts";
 import { skillMentionWorker } from "./skill-expansion.ts";
 import { SkillsHeld } from "./skills-held.ts";
@@ -37,15 +37,14 @@ import { skillsSection } from "./skills-section.ts";
 import { templateRewrite } from "./template-fill.ts";
 
 export default defineFacet((host, self) => {
-	host.serve(PluginSkills, { compose: pluginSkillsByPlugin });
+	host.serve(PluginSkillCatalog, pluginSkillCatalogProvider);
 	host.serve(
 		BundledSkills,
 		(_params, _principal, _admitted, part) => {
-			const plugins = part.registry(PluginSkills);
-			const pluginSkills = part.derive([plugins], ([registry]) => bundledSkillInfo(registry));
+			const plugins = part.registry(PluginSkillCatalog);
 			return {
-				skills: () => part.derive([pluginSkills], ([skills]) => bundledHints(skills)),
-				pluginSkills: () => pluginSkills,
+				skills: () => part.derive([plugins], ([{ hints }]) => hints),
+				pluginSkills: () => part.derive([plugins], ([{ listed }]) => listed),
 			};
 		},
 		{ admit: admitBySessionAccess(BundledSkills), accepts: { 1: {} } },

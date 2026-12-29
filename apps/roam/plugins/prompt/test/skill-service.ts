@@ -20,11 +20,15 @@ export async function server(): Promise<ComponentServer> {
 			{ id: "guide", text: "---\ndescription: Read the guide.\n---\n" },
 			{ id: "review", text: "---\ndescription: Plugin review.\n---\n" },
 			{ id: "commit", text: "---\ndescription: Plugin commit.\n---\n" },
+			{
+				id: "long",
+				text: `---\nname: ${"x".repeat(201)}\ndescription: A long name.\ndisable-model-invocation: true\n---\n`,
+			},
 		]);
 		await writeContributorPlugin(
 			session,
 			[{ id: "walkthrough", text: "---\ndescription: Walk through the session.\n---\n" }],
-			{ name: "acme.session-skills", title: "Session Tools" },
+			{ name: "acme.session-skills", title: "Session Tools", workerOnly: true },
 		);
 		const home = await homeService();
 		return {

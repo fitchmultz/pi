@@ -13,6 +13,7 @@ import {
 	nul,
 	obj,
 	oneOf,
+	opt,
 	PluginName,
 	PluginPath,
 	Server,
@@ -68,12 +69,22 @@ const PluginSkillInfo = obj({
 	name: str(),
 	description: str(),
 	disableModelInvocation: bool(),
+	takenBy: opt(PluginPath),
 });
 
 export type PluginSkillInfo = Static<typeof PluginSkillInfo>;
 
-/** Older readers of the filesystem look and the composer hints don't follow this metadata. */
+/** Only Settings follows this metadata. */
 const PluginSkillInfos = whileFollowed(arr(PluginSkillInfo));
+
+/** The server's plugin skills for new sessions, regardless of their filesystem settings or location. */
+export const InstalledPluginSkills = promptPlugin.remote("installed-plugin-skills", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { pluginSkills: PluginSkillInfos },
+});
 
 const BundledSkillsV1 = promptPlugin.remote("bundled-skills", {
 	version: 1,
@@ -118,7 +129,7 @@ export type FoundSkills = Static<typeof FoundSkills>;
  * Read, with `folder` in the place's folders) or a session's agents with Work there, else denied with the words of the
  * rule that refused.
  */
-const SkillsListV3 = promptPlugin.remote("skills-list", {
+export const SkillsList = promptPlugin.remote("skills-list", {
 	// 3: before a session has a worker, the composer also reads the server's plugin hints.
 	version: 3,
 	params: { workspace: WorkspaceId, machine: ListedMachine, folder: ListedFolder },
@@ -127,6 +138,3 @@ const SkillsListV3 = promptPlugin.remote("skills-list", {
 	admission: obj({ kind: KindName, within: LookWithin }),
 	state: { looked: lookedOf(FoundSkills), bundled: arr(SkillHint) },
 });
-
-/** The filesystem look and the server's bundled skill metadata for Settings. */
-export const SkillsList = evolve(SkillsListV3, (edit) => edit.addState("pluginSkills", PluginSkillInfos));

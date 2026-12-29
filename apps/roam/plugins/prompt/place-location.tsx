@@ -110,13 +110,15 @@ function usePlaced(machine: MachineId | undefined, folder: string | undefined): 
 /** A kind whose Settings part lists what a location gives. */
 type ListedKind = typeof AgentsFilesKind | typeof SkillsKind | typeof TemplatesKind;
 
-/** What `PlaceList` shows the list with: where, and under which heading (a session's agent, or new sessions here). */
-export type ListAt = {
-	readonly kind: "at";
+/** The location a list reads. */
+type ListLocation = {
 	readonly workspace: WorkspaceId;
 	readonly machine: MachineId;
 	readonly folder: string;
-} & ListScope;
+};
+
+/** What `PlaceList` shows the list with: where, and under which heading (a session's agent, or new sessions here). */
+export type ListAt = { readonly kind: "at" } & ListLocation & ListScope;
 
 /** What the list is for: a session's own agent, or new sessions at the place. */
 type ListScope =
@@ -129,8 +131,12 @@ type ListScope =
  */
 export type PlaceLine = "reading" | "nowhere" | "denied" | "failed" | "other" | "none";
 
-/** Why the location's list isn't drawn, and which sessions the Settings part describes. */
-export type ListLine = { readonly kind: "line"; readonly line: PlaceLine } & ListScope;
+/** Why the location's list isn't drawn, and (for name conflicts) where a nearer thing applies. */
+export type ListLine = { readonly kind: "line" } & ListScope &
+	(
+		| { readonly line: Exclude<PlaceLine, "other"> }
+		| { readonly line: "other"; readonly at: ListLocation; readonly thing: ThingId }
+	);
 
 /** What `PlaceList` takes: the part's place, thing and kind, and how its kind draws a line and its list. */
 type PlaceListProps = {
@@ -223,8 +229,10 @@ function InEffectList({
 	if (location.kind !== "at") return <Line {...scope} kind="line" line={location.kind} />;
 	if (inEffect.kind === "loading") return <Line {...scope} kind="line" line="reading" />;
 	if (inEffect.kind === "failed") return <Line {...scope} kind="line" line="failed" />;
-	// A nearer thing of the kind applies here: what it gives is not this thing's to show (nor held for nothing).
-	if (inEffect.row !== null && inEffect.row.thing !== thing) return <Line {...scope} kind="line" line="other" />;
+	// A nearer thing of the kind applies here: don't draw its list under this thing.
+	if (inEffect.row !== null && inEffect.row.thing !== thing) {
+		return <Line {...scope} kind="line" line="other" at={{ workspace, ...location }} thing={inEffect.row.thing} />;
+	}
 	// None applies (this thing is disabled here, or not let in on): its list isn't what any agent here gets.
 	if (inEffect.row === null) return <Line {...scope} kind="line" line="none" />;
 	return list({ workspace, ...location, ...scope });

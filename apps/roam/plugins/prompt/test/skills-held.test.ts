@@ -108,7 +108,6 @@ beforeEach(async () => {
 			({ folder }, _p, _a, self) => ({
 				looked: self.get(LookAt, { folder }).looked,
 				bundled: constant([]),
-				pluginSkills: constant([]),
 			}),
 			{
 				admit: () =>

@@ -8,19 +8,19 @@ import type { PluginSkill } from "../contract.worker.ts";
 export async function writeContributorPlugin(
 	dir: string,
 	skills: readonly PluginSkill[],
-	workerOnly?: { readonly name: string; readonly title: string },
+	options?: { readonly name: string; readonly title: string; readonly workerOnly?: true },
 ): Promise<void> {
 	await mkdir(dir, { recursive: true });
 	await writeFile(
 		join(dir, "plugin.json"),
 		JSON.stringify({
-			name: workerOnly?.name ?? "acme.bundled-skills",
+			name: options?.name ?? "acme.bundled-skills",
 			version: "1.0.0",
-			title: workerOnly?.title ?? "Bundled Skills",
+			title: options?.title ?? "Bundled Skills",
 			description: "Test plugin contributing bundled skills.",
 		}),
 	);
-	for (const facet of workerOnly === undefined ? ["server", "worker"] : ["worker"]) {
+	for (const facet of options?.workerOnly === true ? ["worker"] : ["server", "worker"]) {
 		await writeFile(
 			join(dir, `${facet}.ts`),
 			[

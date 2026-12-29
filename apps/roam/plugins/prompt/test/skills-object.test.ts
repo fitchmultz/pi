@@ -32,7 +32,7 @@ import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { PluginSkills } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
-import { type FoundSkills, SkillsList } from "../skills-list.ts";
+import { type FoundSkills, InstalledPluginSkills, SkillsList } from "../skills-list.ts";
 
 /** One case's world: the server, the project and a session in it, This device, the owner's client, the folders. */
 type World = {
@@ -165,7 +165,9 @@ describe("the skills a location gives", () => {
 			{ name: "lyrics", description: "Write lyrics." },
 			{ name: "guide", description: "Read the guide." },
 		]);
-		const skills = await ref.pluginSkills.watch(context);
+		const installed = w!.client.hold(InstalledPluginSkills, {}, context);
+		await until(installed.state, (state) => state.kind === "live", within("the plugin catalog live", context));
+		const skills = await installed.pluginSkills.watch(context);
 		try {
 			assert.deepEqual(skills.value, [
 				{
