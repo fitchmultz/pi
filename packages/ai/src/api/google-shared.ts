@@ -73,11 +73,13 @@ import {
 	createGoogleFetch,
 	createGoogleLineBreakGuard,
 	formatGoogleStopError,
+	hasDegenerateWhitespaceLoopTail,
 	isCloudflareGoogleAiStudioUrl,
 	retryGoogleRequest,
 	sendsToGeminiApi,
 } from "./google-client.ts";
 import { getGeminiMajorVersion, isGemini3OrLaterById, usesThinkingLevelById } from "./google-model-id.ts";
+import { clampThinkingBudgetToAnswerRoom, MIN_ANSWER_TOKENS } from "./simple-options.ts";
 import { createStrictToolLimitSessionTracker, planStrictTools, type StrictToolPlan } from "./strict-tool-limits.ts";
 import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-messages.ts";
 
@@ -144,6 +146,7 @@ export function streamGoogle(
 	model: Model<GoogleApiType>,
 	context: TranscriptContext,
 	options: GoogleOptions | undefined,
+	hasExplicitMaxTokens: boolean,
 	createClient: (fetch: FetchFunction) => GoogleGenAI,
 ): AssistantMessageEventStream {
 	const stream = new AssistantMessageEventStream();
@@ -167,6 +170,7 @@ export function streamGoogle(
 			stopReason: "pending",
 			timestamp: Date.now(),
 		};
+		let streamOpen = false;
 
 		try {
 			let lastFailedHeaders: Headers | undefined;
@@ -194,7 +198,10 @@ export function streamGoogle(
 			let baseParams: GenerateContentParameters;
 			let googleStream: AsyncGenerator<GenerateContentResponse>;
 			for (;;) {
-				const built = buildParams(model, normalizedContext, options, { disablePreferredStrictTools });
+				const built = buildParams(model, normalizedContext, options, {
+					disablePreferredStrictTools,
+					hasExplicitMaxTokens,
+				});
 				baseParams = built.params;
 				const nextParams = await options?.onPayload?.(baseParams, model);
 				if (nextParams !== undefined) {
@@ -278,20 +285,28 @@ export function streamGoogle(
 				receivedChunkCount = 0;
 				let hopFinishReason: FinishReason | undefined;
 				let hopContinuationToken: string | undefined;
+				let providerTerminal: "completed" | "error" | undefined;
 				// Streaming usage updates replace this hop's totals, never the previous hops'.
 				const prior = usage;
 
+				streamOpen = true;
 				for await (const chunk of googleStream) {
-					await options?.onProviderStreamEvent?.(chunk, model);
-					receivedChunkCount++;
-					// @google/genai documents GenerateContentResponse.responseId as an output-only field
-					// used to identify each response. Keep the first non-empty one from the stream.
-					output.responseId ||= chunk.responseId;
 					const blockReason = chunk.promptFeedback?.blockReason;
 					if (blockReason && blockReason !== BlockedReason.BLOCKED_REASON_UNSPECIFIED) {
 						promptBlockFeedback ??= chunk.promptFeedback;
 					}
 					const candidate = chunk.candidates?.[0];
+					const finishReason = candidate?.finishReason;
+					const mappedReason = finishReason ? mapStopReason(finishReason) : undefined;
+					if (promptBlockFeedback !== undefined) providerTerminal = "error";
+					else if (mappedReason !== undefined) providerTerminal = mappedReason === "error" ? "error" : "completed";
+					stream.recordProviderEvent(providerTerminal);
+					await options?.onProviderStreamEvent?.(chunk, model);
+					receivedChunkCount++;
+					// @google/genai documents GenerateContentResponse.responseId as an output-only field
+					// used to identify each response. Keep the first non-empty one from the stream.
+					output.responseId ||= chunk.responseId;
+					if (finishReason !== undefined) output.rawStopReason = finishReason;
 					if (candidate?.continuationToken) {
 						hopContinuationToken = candidate.continuationToken;
 					}
@@ -308,7 +323,7 @@ export function streamGoogle(
 										? currentBlock.textSignature
 										: undefined;
 							if (part.text !== undefined) {
-								checkLineBreaks(part.text);
+								checkLineBreaks(part.text, finishReason);
 								const isThinking = isThinkingPart(part);
 								const hasDistinctSignature =
 									Boolean(currentSignature) &&
@@ -425,10 +440,9 @@ export function streamGoogle(
 						}
 					}
 
-					if (candidate?.finishReason) {
-						hopFinishReason = candidate.finishReason;
-						output.rawStopReason = candidate.finishReason;
-						output.stopReason = mapStopReason(candidate.finishReason);
+					if (mappedReason !== undefined) {
+						hopFinishReason = finishReason;
+						output.stopReason = mappedReason;
 						if (output.content.some((b) => b.type === "toolCall") && output.stopReason === "stop") {
 							output.stopReason = "toolUse";
 						}
@@ -443,6 +457,8 @@ export function streamGoogle(
 				if (options?.signal?.aborted) {
 					throw new Error("Request was aborted");
 				}
+				if (providerTerminal === undefined) stream.recordStreamEnd("eof");
+				streamOpen = false;
 
 				if (
 					options?.disableContinuation === true ||
@@ -486,12 +502,12 @@ export function streamGoogle(
 				throw new Error("Request was aborted");
 			}
 
+			if (promptBlockFeedback !== undefined) {
+				output.rawStopReason = promptBlockFeedback.blockReason;
+				output.stopReason = "error";
+				throw new Error(formatGooglePromptBlockError(providerLabel, promptBlockFeedback));
+			}
 			if (output.stopReason === "pending") {
-				if (promptBlockFeedback?.blockReason) {
-					output.rawStopReason = promptBlockFeedback.blockReason;
-					output.stopReason = "error";
-					throw new Error(formatGooglePromptBlockError(providerLabel, promptBlockFeedback));
-				}
 				const chunkLabel = receivedChunkCount === 1 ? "chunk" : "chunks";
 				throw new Error(
 					`${providerLabel} stream ended without a finish reason after receiving ${receivedChunkCount} ${chunkLabel}`,
@@ -500,10 +516,16 @@ export function streamGoogle(
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(formatGoogleStopError(output.rawStopReason, lastFinishMessage));
 			}
+			if (output.rawStopReason === FinishReason.MAX_TOKENS && hasDegenerateWhitespaceLoopTail(output)) {
+				throw new Error(
+					`Google stream ended with finish reason ${output.rawStopReason} after repeating a degenerate whitespace/control loop. Retry the request.`,
+				);
+			}
 
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
+			if (streamOpen) stream.recordStreamEnd("interrupted");
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
 			stream.push({ type: "error", reason: output.stopReason, error: output });
@@ -636,19 +658,18 @@ function buildParams(
 	model: Model<GoogleApiType>,
 	context: TranscriptContext,
 	options: GoogleOptions = {},
-	strictOptions: { disablePreferredStrictTools?: boolean } = {},
+	request: { disablePreferredStrictTools: boolean; hasExplicitMaxTokens: boolean },
 ): { params: GenerateContentParameters; hasPreferredStrictTools: boolean } {
 	const contents = convertMessages(model, context);
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const currentTools = getCurrentTools(context.messages);
 
 	const supportsStrictMode = supportsGoogleStrictToolSampling(model);
-	const disablePreferredStrictTools = strictOptions.disablePreferredStrictTools === true;
 	const strictPlan =
 		currentTools.length > 0
 			? planStrictTools(currentTools, {
 					supportsStrictMode,
-					disablePreferred: disablePreferredStrictTools,
+					disablePreferred: request.disablePreferredStrictTools,
 					applyClaudeLimits: false,
 					preserveOptionalProperties: true,
 				})
@@ -673,8 +694,7 @@ function buildParams(
 		...(shouldDisableGoogleCacheWrites(model, options.cacheRetention) && {
 			cacheControl: { mode: RequestCacheControlMode.OFF },
 		}),
-		// gemini-4-neon sometimes skips its end-of-turn token and emits "\nuser\n" or "\nユーザー\n"
-		// followed by a fabricated user turn and tool calls.
+		// Neon can skip its end-of-turn token, fabricating another turn or repeating control text.
 		...(needsGoogleNeonStopSequence(model) && { stopSequences: [...GOOGLE_NEON_STOP_SEQUENCES] }),
 		...(options.temperature !== undefined &&
 			supportsGoogleTemperature(model) && { temperature: options.temperature }),
@@ -691,7 +711,11 @@ function buildParams(
 		if (options.thinking.level !== undefined) {
 			thinkingConfig.thinkingLevel = toGoogleSdkThinkingLevel(options.thinking.level);
 		} else if (options.thinking.budgetTokens !== undefined) {
-			thinkingConfig.thinkingBudget = options.thinking.budgetTokens;
+			thinkingConfig.thinkingBudget = clampGoogleThinkingBudget(
+				model.id,
+				options.thinking.budgetTokens,
+				request.hasExplicitMaxTokens ? options.maxTokens : undefined,
+			);
 		}
 		config.thinkingConfig = thinkingConfig;
 	} else if (model.reasoning && options.thinking && !options.thinking.enabled) {
@@ -797,6 +821,27 @@ export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): Googl
 	}
 }
 
+const MIN_GEMINI_2_5_PRO_THINKING_BUDGET = 128;
+const MIN_GEMINI_2_5_FLASH_LITE_THINKING_BUDGET = 512;
+
+function clampGoogleThinkingBudget(modelId: string, budget: number, maxTokens: number | undefined): number {
+	if (budget <= 0 || maxTokens === undefined) return budget;
+	const version = getGeminiVersion(modelId);
+	if (version?.major !== 2 || version.minor !== 5) return budget;
+
+	const clamped =
+		maxTokens > MIN_ANSWER_TOKENS
+			? clampThinkingBudgetToAnswerRoom(budget, maxTokens)
+			: Math.min(budget, Math.max(0, maxTokens - 1));
+	if (modelId.includes("2.5-pro")) {
+		// Pro cannot disable thinking, so preserve the configured budget if no valid budget fits.
+		return maxTokens > MIN_GEMINI_2_5_PRO_THINKING_BUDGET
+			? Math.max(MIN_GEMINI_2_5_PRO_THINKING_BUDGET, clamped)
+			: budget;
+	}
+	return modelId.includes("2.5-flash-lite") && clamped < MIN_GEMINI_2_5_FLASH_LITE_THINKING_BUDGET ? 0 : clamped;
+}
+
 /** Token budget for Gemini models that use `thinkingBudget`: custom budgets first, then per-model defaults, else -1 (dynamic). */
 export function getGoogleBudget<T extends GoogleApiType>(
 	model: Model<T>,
@@ -810,7 +855,7 @@ export function getGoogleBudget<T extends GoogleApiType>(
 
 	if (model.id.includes("2.5-pro")) {
 		const budgets: Record<keyof ThinkingBudgets, number> = {
-			minimal: 128,
+			minimal: MIN_GEMINI_2_5_PRO_THINKING_BUDGET,
 			low: 2048,
 			medium: 8192,
 			high: 32768,
@@ -820,7 +865,7 @@ export function getGoogleBudget<T extends GoogleApiType>(
 
 	if (model.id.includes("2.5-flash-lite")) {
 		const budgets: Record<keyof ThinkingBudgets, number> = {
-			minimal: 512,
+			minimal: MIN_GEMINI_2_5_FLASH_LITE_THINKING_BUDGET,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
@@ -942,7 +987,7 @@ export function requiresToolCallId<T extends GoogleApiType>(model: Model<T>): bo
 	);
 }
 
-export const GOOGLE_NEON_STOP_SEQUENCES = ["\nuser\n", "\nユーザー\n"] as const;
+export const GOOGLE_NEON_STOP_SEQUENCES = ["\nuser\n", "\nユーザー\n", "\n\u0000", "\n \n \n \n ", "\r\r"] as const;
 
 export function needsGoogleNeonStopSequence(model: Pick<Model<GoogleChatApi>, "id">): boolean {
 	return /(?:^|[-/])gemini-4-neon(?:$|-)/.test(model.id.toLowerCase());

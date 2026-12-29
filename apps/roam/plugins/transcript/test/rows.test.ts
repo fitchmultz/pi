@@ -1134,6 +1134,80 @@ describe("the heads of runs", () => {
 		assert.deepEqual(headsOf([asked, cut, on]), ["edge", "user", "run after 1", "answer", "marker", "answer"]);
 		const failed = assistant([], "error");
 		assert.deepEqual(headsOf([asked, failed]), ["edge", "user", "run after 1", "failed"]);
+		const truncated = assistant([{ type: "text", text: "cut short" }], "length");
+		assert.deepEqual(headsOf([asked, truncated, on]), [
+			"edge",
+			"user",
+			"run after 1",
+			"answer",
+			"truncated",
+			"answer",
+		]);
+		const truncatedCalls = assistant([{ type: "text", text: "calling" }, call("c1")], "length");
+		assert.deepEqual(headsOf([asked, truncatedCalls]), [
+			"edge",
+			"user",
+			"run after 1",
+			"answer",
+			"activity",
+			"truncated",
+		]);
+	});
+
+	it("ends the turn on a length truncation and drops stale live working rows", () => {
+		id = 0;
+		const items = [user("one"), assistant([{ type: "text", text: "partial" }, call("c1")], "length")];
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		assert.deepEqual(
+			rows.map((row) => row.kind),
+			["edge", "user", "answer", "activity", "truncated"],
+		);
+		const activity = rows[3] as Extract<Row, { kind: "activity" }>;
+		assert.equal(activity.state, "settled");
+		const slices = {
+			answer: undefined,
+			busy: true,
+			failure: undefined,
+			compactions: undefined,
+			queued: [],
+			nested: new Map(),
+		};
+		const tail = tailRows(slices, new Set(rows.map((row) => row.key)), rows.at(-1)!, NONE, 2, []);
+		assert.deepEqual(tail, []);
+	});
+
+	it("does not emit a truncated row or hide working state for a persistent deadline stop during auto-renewal", () => {
+		const slices = {
+			answer: undefined,
+			busy: true,
+			failure: undefined,
+			compactions: undefined,
+			queued: [],
+			nested: new Map(),
+		};
+
+		for (const content of [[], [{ type: "text", text: "partial before deadline" }]] as const) {
+			id = 0;
+			const expired = entry("pi.assistant", {
+				role: "assistant",
+				content,
+				stopReason: "length",
+				rawStopReason: "incomplete.reasoning_deadline_exceeded",
+				timestamp: 1000 + id + 1,
+			});
+			const rows = committedRows([user("one"), expired], new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+			assert.equal(
+				rows.some((row) => row.kind === "truncated"),
+				false,
+				"persistent deadline must not emit a truncated row",
+			);
+			const tail = tailRows(slices, new Set(rows.map((row) => row.key)), rows.at(-1)!, NONE, 2, []);
+			assert.deepEqual(
+				tail.map((row) => row.kind),
+				["working"],
+				"automatic deadline renewal keeps the working indicator visible while busy",
+			);
+		}
 	});
 
 	it("has none for a run whose start isn't loaded", () => {

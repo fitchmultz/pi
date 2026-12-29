@@ -35,6 +35,7 @@ import {
 } from "@earendil-works/pi-agent-core";
 import {
 	contentText,
+	formatTruncatedResponseNotice,
 	getCurrentSystemMessage,
 	getCurrentTools,
 	getProviderSummaryScope,
@@ -2544,7 +2545,21 @@ export class AgentSession {
 				// This prevents accumulation across multiple LLM calls within a turn
 				if (assistantMsg.stopReason === "aborted") {
 					this._finishCancelledRetry();
-				} else if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
+				} else if (assistantMsg.stopReason === "length" && isPersistentDeadlineExceeded(assistantMsg)) {
+					if (this._retryAttempt > 0) {
+						this._emit({
+							type: "auto_retry_end",
+							success: false,
+							attempt: this._retryAttempt,
+							finalError: formatTruncatedResponseNotice(assistantMsg),
+						});
+						this._retryAttempt = 0;
+					}
+				} else if (
+					assistantMsg.stopReason !== "error" &&
+					assistantMsg.stopReason !== "length" &&
+					this._retryAttempt > 0
+				) {
 					this._emit({
 						type: "auto_retry_end",
 						success: true,
@@ -3979,6 +3994,16 @@ export class AgentSession {
 
 		if (await this._checkCompaction(message)) {
 			return !this._agentRunAbortRequested;
+		}
+
+		if (message.stopReason === "length" && this._retryAttempt > 0 && !this._agentRunAbortRequested) {
+			this._emit({
+				type: "auto_retry_end",
+				success: false,
+				attempt: this._retryAttempt,
+				finalError: formatTruncatedResponseNotice(message),
+			});
+			this._retryAttempt = 0;
 		}
 
 		// The low-level loop drains both queues before agent_end. Messages queued by

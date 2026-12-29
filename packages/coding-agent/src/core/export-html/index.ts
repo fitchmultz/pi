@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { AgentState } from "@earendil-works/pi-agent-core";
+import { formatTruncatedResponseNotice } from "@earendil-works/pi-ai";
 import { APP_NAME, getExportTemplateDir } from "../../config.ts";
 import { resolvePath } from "../../utils/paths.ts";
 import { captureHtmlSession, type HtmlSessionSnapshot } from "../export-html.lazy.ts";
@@ -143,7 +144,10 @@ function generateThemeVars(themeName?: string): string {
 	return lines.join("\n      ");
 }
 
-interface SessionData extends Omit<HtmlSessionSnapshot, "sessionFile" | "cwd"> {
+type HtmlSessionEntry = SessionEntry & { readonly truncatedNotice?: string };
+
+interface SessionData extends Omit<HtmlSessionSnapshot, "sessionFile" | "cwd" | "entries"> {
+	entries: HtmlSessionEntry[];
 	sessionUsage?: SessionUsageReport;
 	/** Pre-rendered HTML for custom tool calls/results, keyed by tool call ID */
 	renderedTools?: Record<string, RenderedToolHtml>;
@@ -436,10 +440,16 @@ async function writeHtmlExportFile(
 	// Strip document payloads and source locations before rendering tools or packing the viewer data.
 	const optimized = await optimizeEntriesImagesLossless(visible.entries);
 	let hasDocuments = false;
-	const entries = optimized.toHtmlEntries(({ filename, options }) => {
-		hasDocuments = true;
-		return documentLabel(filename, options);
-	});
+	const entries: HtmlSessionEntry[] = optimized
+		.toHtmlEntries(({ filename, options }) => {
+			hasDocuments = true;
+			return documentLabel(filename, options);
+		})
+		.map((entry) =>
+			entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "length"
+				? { ...entry, truncatedNotice: formatTruncatedResponseNotice(entry.message) }
+				: entry,
+		);
 	const refSessionData: SessionData = {
 		...sessionData,
 		leafId: visible.leafId,

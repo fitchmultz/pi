@@ -15,6 +15,7 @@ import {
 	CloseIcon,
 	EditIcon,
 	type EntryRecord,
+	formatTruncatedResponseNotice,
 	useAction,
 	useHeld,
 	useLinks,
@@ -202,6 +203,24 @@ export function FailedRow({ entry, latest = false }: { readonly entry: EntryReco
 				? t("signInFailed")
 				: t("signInProviderFailed", signIn.providerName);
 	return <FailureNotice actions={NO_ACTIONS} detail={shown} text={t("answerFailed")} />;
+}
+
+/** An answer cut off before completion: its warning notice from pi-ai's shared formatter. */
+export function TruncatedRow({ entry }: { readonly entry: EntryRecord }) {
+	const message = entry.model![0] as AssistantMessage;
+	return (
+		<Notice.Root
+			className={styles.failure}
+			data-notice="warning"
+			data-transcript-truncated=""
+			defaultOpen
+			live={false}
+			semantic="warning"
+		>
+			<Notice.Icon />
+			<Notice.Title>{formatTruncatedResponseNotice(message)}</Notice.Title>
+		</Notice.Root>
+	);
 }
 
 /** A recovery action rendered in `Notice.Actions`. */

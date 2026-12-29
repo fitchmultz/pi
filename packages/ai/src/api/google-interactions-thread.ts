@@ -2,6 +2,7 @@ import type { Api, AssistantMessage, Message, Model } from "../types.ts";
 import { isGemini4TextModelId } from "../utils/gemini.ts";
 import { shortHash } from "../utils/hash.ts";
 import { hasApi } from "../utils/model-operations.ts";
+import { isEmptyTruncatedTurn } from "../utils/transform-messages.ts";
 
 export interface GoogleInteractionsHandoff {
 	id: string;
@@ -68,18 +69,6 @@ function matchesMemory(
 		message.provider === model.provider
 	);
 }
-function isEmptyIncompleteTurn(message: AssistantMessage): boolean {
-	return (
-		message.rawStopReason === "incomplete" &&
-		message.content.length === 0 &&
-		(message.googleInteractionsReplay?.steps.length ?? 0) === 0
-	);
-}
-function isReplayCandidate(message: Message): message is AssistantMessage {
-	// Match transformMessages(): errored and aborted attempts are skipped.
-	return message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted";
-}
-
 /**
  * Find a candidate for delta budgeting. Dispatch must still verify the original model's
  * complete prefix, including credentials, endpoint and native steps, before using its ID.
@@ -102,7 +91,15 @@ function findThreadAnchor(
 	let skippedEmptyTurn = false;
 	for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
 		const message = messages[messageIndex];
-		if (!isReplayCandidate(message)) {
+		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") {
+			continue;
+		}
+		if (isEmptyTruncatedTurn(message)) {
+			// Look past an omitted turn only for the exact cached response, never a different model's ID.
+			if (!matchesMemory(model, message, memory)) {
+				return undefined;
+			}
+			skippedEmptyTurn = true;
 			continue;
 		}
 		if (message.googleInteractionsReplay && !hasValidReplayMetadata(model, message)) {
@@ -114,18 +111,9 @@ function findThreadAnchor(
 				anchor: { ...message.googleInteractionsReplay.thread, id: message.responseId, model: message.model },
 			};
 		}
-		// Equal text is not proof this branch used the cached interaction. Look past an empty
-		// incomplete turn only for that exact cached response, never a different model's ID.
-		if (!matchesMemory(model, message, memory)) {
-			return undefined;
-		}
-		if (message.responseId === memory.id) {
-			return { messageIndex, anchor: memory };
-		}
-		if (!isEmptyIncompleteTurn(message)) {
-			return undefined;
-		}
-		skippedEmptyTurn = true;
+		return matchesMemory(model, message, memory) && message.responseId === memory.id
+			? { messageIndex, anchor: memory }
+			: undefined;
 	}
 	return undefined;
 }
