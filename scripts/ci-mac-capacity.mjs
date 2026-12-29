@@ -4,7 +4,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 // The controller polls every 10s and renews an active reservation every 45s.
-const CLAIM_MS = 45_000;
+// Wait up to 2 minutes for an isolated VM slot before falling back to hosted macOS.
+export const CLAIM_MS = 120_000;
 const LEASE_MS = 150_000;
 // GitHub status creator IDs for gh-personal and the controller's App installation.
 const OWNER_ID = 57411549; // fitchmultz
@@ -63,30 +64,49 @@ async function fetchStatuses(url, token) {
 	return [];
 }
 
-async function waitForMac() {
-	const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, MAC_SUITES } = process.env;
-	const GH_TOKEN = process.env.GH_TOKEN ?? "";
-	const context = `macOS capacity / ${String(GITHUB_RUN_ID)}.${String(GITHUB_RUN_ATTEMPT)} / ${String(MAC_SUITES)}`;
-	const url = `https://api.github.com/repos/fitchmultz/pi/commits/${String(GITHUB_SHA)}/statuses?per_page=100`;
-	const hardStop = Date.now() + 60 * 60_000;
-	let deadline = Date.now() + CLAIM_MS;
+/**
+ * @param {{
+ *   context: string;
+ *   suites: string;
+ *   fetchStatuses: () => Promise<readonly unknown[]>;
+ *   now?: () => number;
+ *   sleep?: (ms: number) => Promise<void>;
+ *   log?: (message: string) => void;
+ * }} options
+ * @returns {Promise<"passed" | "hosted">}
+ */
+export async function waitForMac({
+	context,
+	suites,
+	fetchStatuses: loadStatuses,
+	now = Date.now,
+	sleep = delay,
+	log = console.log,
+}) {
+	const hardStop = now() + 60 * 60_000;
+	let deadline = now() + CLAIM_MS;
 	let claimed = false;
 	for (;;) {
-		const route = macRoute(await fetchStatuses(url, GH_TOKEN), context, Date.now());
+		const route = macRoute(await loadStatuses(), context, now());
 		if (route === "passed" || route === "hosted") {return route;}
 		if (route === "running") {
-			if (!claimed) {console.log(`An isolated Apple Silicon VM accepted: ${String(MAC_SUITES)}.`);}
+			if (!claimed) {log(`An isolated Apple Silicon VM accepted: ${suites}.`);}
 			claimed = true;
-			deadline = Math.min(hardStop, Date.now() + LEASE_MS);
+			deadline = Math.min(hardStop, now() + LEASE_MS);
 		}
-		if (Date.now() >= deadline) {return "hosted";}
-		await delay(claimed ? 10_000 : 5_000);
+		if (now() >= deadline) {return "hosted";}
+		await sleep(claimed ? 10_000 : 5_000);
 	}
 }
 
 const entry = process.argv[1];
 if (entry !== undefined && entry !== "" && import.meta.url === pathToFileURL(entry).href) {
-	const route = await waitForMac();
+	const { GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, MAC_SUITES } = process.env;
+	const token = process.env.GH_TOKEN ?? "";
+	const suites = String(MAC_SUITES);
+	const context = `macOS capacity / ${String(GITHUB_RUN_ID)}.${String(GITHUB_RUN_ATTEMPT)} / ${suites}`;
+	const url = `https://api.github.com/repos/fitchmultz/pi/commits/${String(GITHUB_SHA)}/statuses?per_page=100`;
+	const route = await waitForMac({ context, suites, fetchStatuses: () => fetchStatuses(url, token) });
 	console.log(route === "passed" ? "Isolated macOS suite passed." : "Scheduling the full suite on GitHub-hosted macOS.");
 	const outputPath = process.env.GITHUB_OUTPUT;
 	if (outputPath === undefined || outputPath === "") {throw new TypeError("GITHUB_OUTPUT must be set");}

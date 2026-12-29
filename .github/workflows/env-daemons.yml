@@ -15,7 +15,18 @@ on:
         required: false
         type: boolean
         default: false
+      include-darwin:
+        description: Build the Apple Silicon macOS daemon artifact
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      include-darwin:
+        description: Build the Apple Silicon macOS daemon artifact
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -23,14 +34,12 @@ permissions:
 jobs:
   build:
     strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x64 }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
-          - { runner: ubuntu-latest, target: aarch64-linux-android, name: android-arm64, android: aarch64-linux-android24 }
-          - { runner: ubuntu-latest, target: x86_64-linux-android, name: android-x64, android: x86_64-linux-android24 }
-          - { runner: macos-latest, target: aarch64-apple-darwin, name: darwin-arm64 }
+      fail-fast: false
+      matrix: >-
+        ${{ fromJSON(format(
+          '{{"include":[{{"runner":"ubuntu-latest","target":"x86_64-unknown-linux-musl","name":"linux-x64"}},{{"runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-musl","name":"linux-arm64"}},{{"runner":"ubuntu-latest","target":"aarch64-linux-android","name":"android-arm64","android":"aarch64-linux-android24"}},{{"runner":"ubuntu-latest","target":"x86_64-linux-android","name":"android-x64","android":"x86_64-linux-android24"}}{0}]}}',
+          format('{0}', inputs.include-darwin) != 'false' && ',{"runner":"macos-latest","target":"aarch64-apple-darwin","name":"darwin-arm64"}' || ''
+        )) }}
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_BUILD_WARNINGS: deny
@@ -119,3 +128,4 @@ jobs:
           name: pi-env-${{ matrix.name }}
           path: pi-env-${{ matrix.name }}
           if-no-files-found: error
+          retention-days: ${{ (github.ref_type == 'tag' || inputs.stamp == true) && 14 || 3 }}

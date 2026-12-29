@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { verifiedRun } from "./ci-reuse.mjs";
+import { MAC_RUNNER_SCRIPTS } from "./ci-scope.mjs";
 
 /**
  * @typedef {{ label: string; name: string; os: string; node: string; shard?: string; mode?: string }} MatrixJob
@@ -339,15 +340,15 @@ function assertPlanned(result, suites, macSuites = suites.filter((name) => name 
 	assert.equal(outputs["skip-matrix"], String(suites.length === 0));
 	const runtime = suites.filter((name) => name !== "roam");
 	assert.equal(outputs.runtime, String(runtime.length > 0));
-	const required = plan.matrix.include.map((lane) => lane.label);
-	if (runtime.length > 0) {required.push("mcp-conformance");}
 	const requiredJobsRaw = outputs["required-jobs"];
 	const linuxMatrixRaw = outputs["linux-matrix"];
 	const macMatrixRaw = outputs["mac-matrix"];
 	assert.ok(requiredJobsRaw !== undefined && linuxMatrixRaw !== undefined && macMatrixRaw !== undefined);
-	assert.deepEqual(expectStringArray(parseJson(requiredJobsRaw)), required);
 	const linux = parseMatrixInclude(expectRecord(parseJson(linuxMatrixRaw)).include);
 	const mac = parseMatrixInclude(expectRecord(parseJson(macMatrixRaw)).include);
+	const required = linux.map((lane) => lane.label);
+	if (runtime.length > 0) {required.push("mcp-conformance");}
+	assert.deepEqual(expectStringArray(parseJson(requiredJobsRaw)), required);
 	assert.deepEqual(linux, plan.matrix.include.filter((job) => job.os === "ubuntu-latest"));
 	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
 	assert.deepEqual(mac.map((job) => job.label), macSuites.map((name) => `test (${name} / Node 26, macos)`));
@@ -384,8 +385,20 @@ await test("PIF-365: the capacity request and the hosted matrix use the same sel
 	assert.match(expectString(capacity.if), /needs\.scope\.outputs\.skip-mac == 'false'/);
 	assert.match(expectString(workflowJob(workflow, "test-mac").if), /needs\.scope\.outputs\.skip-mac == 'false'/);
 	assert.match(expectString(workflowJob(workflow, "mcp-conformance").if), /needs\.scope\.outputs\.skip-runtime == 'false'/);
-	// Reused PR trees ran narrowed Darwin macOS tests, so main pushes must only skip macOS when mac-suites is empty.
+	// Reused PR trees skip Linux lanes and MCP conformance, while main pushes still run full macOS when mac-suites is non-empty.
 	assert.equal(expectString(expectRecord(workflowJob(workflow, "scope").outputs)["skip-mac"]), "${{ steps.scope.outputs.mac-suites == '' }}");
+	// Retries may also use the isolated Apple Silicon VM since commit statuses are namespaced by run_id.run_attempt.
+	assert.doesNotMatch(expectString(capacity.if), /run_attempt/);
+	assert.doesNotMatch(expectString(step.if), /run_attempt/);
+	assert.equal(
+		expectString(workflowJob(workflow, "test-mac")["runs-on"]),
+		"${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}",
+	);
+	assert.doesNotMatch(expectString(workflowJob(envWorkflow, "mac-capacity").if), /run_attempt/);
+	assert.equal(
+		expectString(workflowJob(envWorkflow, "tests-mac")["runs-on"]),
+		"${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}",
+	);
 });
 
 await test("restricts the Linux and macOS matrices independently when all changed paths are classified", (t) => {
@@ -442,8 +455,79 @@ await test("restricts the Linux and macOS matrices independently when all change
 	assertPlanned(
 		f.invoke(["--event", "pull_request", "--base", base, "--head", head]),
 		["coding-agent", "other", "durable", "roam"],
-		["coding-agent"],
+		[],
 	);
+});
+
+await test("pull_request triggers macOS only for Darwin-sensitive paths while main pushes keep broad macOS coverage", (t) => {
+	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
+	const darwinPrCases = [
+		["packages/tui/native/darwin/src/darwin-platform.m", ["coding-agent", "other"], ["other"]],
+		["packages/tui/src/native-platform.ts", ["coding-agent", "other"], ["other"]],
+		["packages/tui/src/wheel-scroll.ts", ["coding-agent", "other"], ["other"]],
+		["packages/tui/src/terminal.ts", ["coding-agent", "other"], ["other"]],
+		["packages/tui/src/alt-screen-search.ts", ["coding-agent", "other"], ["other"]],
+		["packages/coding-agent/src/core/tools/local-shell.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/utils/shell.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/utils/clipboard.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/utils/fork-update.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/utils/open-browser.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/utils/paths.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/utils/tools-manager.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/extensions/restart/watch.ts", ["coding-agent"], ["coding-agent"]],
+		["tsconfig.base.json", all, ["coding-agent"]],
+		["scripts/workspace-build.test.mjs", all, ["coding-agent"]],
+		["scripts/test-runner.test.mjs", all, ["coding-agent"]],
+		["scripts/test-runner-exec.mjs", all, ["coding-agent"]],
+		["packages/chord/src/node/files/file-watcher.ts", all, ["chord"]],
+		["packages/chord/src/node/workers/lock.ts", all, ["chord"]],
+		["packages/chord/src/node/tui/actions.ts", all, ["chord"]],
+		["scripts/ci-mac.sh", all, allMac],
+		["scripts/ci-mac-capacity.mjs", all, allMac],
+		["scripts/test-suite.sh", all, allMac],
+		["scripts/build.mjs", all, allMac],
+		["test.sh", all, allMac],
+	];
+	for (const [path, linuxSuites, macSuites] of darwinPrCases) {
+		const f = createRepoFixture(t);
+		f.write(path, "changed\n");
+		const head = f.commit(`pr ${path}`);
+		const result = f.invoke(["--event", "pull_request", "--base", f.base, "--head", head]);
+		assertPlanned(result, linuxSuites, macSuites);
+		assert.equal(parseOutputs(result.output)["mac-full"], String(MAC_RUNNER_SCRIPTS.has(path)));
+	}
+
+	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
+	const nonDarwinPrCases = [
+		["packages/coding-agent/src/core/agent-session.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/tui/src/tui.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
+		["packages/agent/src/agent.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
+		["packages/env/src/index.ts", ["other", "roam"], ["other"]],
+		// packages/env and durable Node env/conformance PR macOS coverage live in env.yml
+		// so ci.yml does not queue duplicate other/durable Mac lanes.
+		["packages/env/daemon/src/main.rs", ["other", "roam"], ["other"]],
+		["packages/env/scripts/build-daemon.mjs", ["other", "roam"], ["other"]],
+		["packages/env/src/ssh.ts", ["other", "roam"], ["other"]],
+		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/durable/src/env/node-watch.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/durable/src/index.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
+		["packages/durable/src/env/decode.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/chord/src/index.ts", all, ["chord"]],
+	];
+	for (const [path, linuxSuites, pushMacSuites] of nonDarwinPrCases) {
+		const f = createRepoFixture(t);
+		f.write(path, "changed\n");
+		const head = f.commit(`non-darwin ${path}`);
+		assertPlanned(f.invoke(["--event", "pull_request", "--base", f.base, "--head", head]), linuxSuites, []);
+		assertPlanned(f.push(f.base, head), linuxSuites, pushMacSuites);
+	}
+
+	// Docs under packages/tui/native/darwin remain docs-only on PRs.
+	const docsFixture = createRepoFixture(t);
+	docsFixture.write("packages/tui/native/darwin/README.md", "# darwin\n");
+	const docsHead = docsFixture.commit("darwin readme");
+	assertPlanned(docsFixture.invoke(["--event", "pull_request", "--base", docsFixture.base, "--head", docsHead]), [], []);
 });
 
 await test("scoped changes still test every consuming workspace, including private and transitive consumers", (t) => {
@@ -500,11 +584,12 @@ await test("marks pure documentation changes docsOnly=true while keeping workflo
 		["packages/coding-agent/docs/tui.md", "updated tui docs\n", ["coding-agent"], ["coding-agent"]],
 		["packages/chord/docs/tutorial/book.md", "updated tutorial\n", all, ["chord"]],
 	];
-	for (const [path, contents, linuxSuites, macSuites] of nonDocCases) {
+	for (const [path, contents, linuxSuites, pushMacSuites] of nonDocCases) {
 		const isolated = createRepoFixture(t);
 		isolated.write(path, contents);
 		const head = isolated.commit(`isolated ${path}`);
-		assertPlanned(isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]), linuxSuites, macSuites);
+		assertPlanned(isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]), linuxSuites, []);
+		assertPlanned(isolated.push(isolated.base, head), linuxSuites, pushMacSuites);
 	}
 });
 
@@ -838,59 +923,89 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "failure" }), 1);
 });
 
-await test("env workflow scopes daemon builds cumulatively on main pushes and validates env-gate", (t) => {
+await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full coverage on main, and validates env-gate", (t) => {
 	const f = createRepoFixture(t);
-	const envTestJobs = ["tests (ubuntu-latest)", "tests (ubuntu-24.04-arm)", "tests (macos-latest)"];
-	const envAllJobs = [
-		...envTestJobs,
+	const envLinuxTestJobs = ["tests (ubuntu-latest)", "tests (ubuntu-24.04-arm)"];
+	const envPrDaemonJobs = [
 		"check",
 		"release-daemons (ubuntu-latest, linux-x64)",
 		"release-daemons (ubuntu-24.04-arm, linux-arm64)",
+	];
+	const envAllDaemonJobs = [
+		...envPrDaemonJobs,
 		"release-daemons (macos-latest, darwin-arm64)",
+	];
+	const envLinuxDaemonsMatrix = [
+		{ os: "ubuntu-latest", name: "linux-x64" },
+		{ os: "ubuntu-24.04-arm", name: "linux-arm64" },
+	];
+	const envAllDaemonsMatrix = [
+		...envLinuxDaemonsMatrix,
+		{ os: "macos-latest", name: "darwin-arm64" },
 	];
 	/**
 	 * @param {InvokeResult} result
-	 * @param {boolean} buildDaemons
+	 * @param {{ buildDaemons: boolean; skipMac?: boolean; includeDarwin?: boolean }} expected
 	 */
-	const assertEnvPlanned = (result, buildDaemons) => {
+	const assertEnvPlanned = (result, { buildDaemons, skipMac = false, includeDarwin = true }) => {
 		assert.equal(result.status, 0, result.stderr);
 		const outputs = parseOutputs(result.output);
 		assert.equal(outputs["build-daemons"], String(buildDaemons));
+		assert.equal(outputs["skip-mac"], String(skipMac));
 		const requiredRaw = outputs["required-jobs"];
-		assert.ok(requiredRaw !== undefined);
-		assert.deepEqual(expectStringArray(parseJson(requiredRaw)), buildDaemons ? envAllJobs : envTestJobs);
+		const matrixRaw = outputs["release-daemons-matrix"];
+		assert.ok(requiredRaw !== undefined && matrixRaw !== undefined);
+		const daemonJobs = includeDarwin ? envAllDaemonJobs : envPrDaemonJobs;
+		assert.deepEqual(expectStringArray(parseJson(requiredRaw)), buildDaemons ? [...envLinuxTestJobs, ...daemonJobs] : envLinuxTestJobs);
+		assert.deepEqual(
+			expectRecord(parseJson(matrixRaw)).include,
+			includeDarwin ? envAllDaemonsMatrix : envLinuxDaemonsMatrix,
+		);
 	};
 
-	// workflow_dispatch and missing history fail closed to building daemons.
-	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "workflow_dispatch", "--base", "", "--head", f.base]), true);
-	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "push", "--base", "0".repeat(40), "--head", f.base]), true);
+	// workflow_dispatch and missing history fail closed to building daemons and running macOS.
+	assertEnvPlanned(
+		f.invoke(["--workflow", "env", "--event", "workflow_dispatch", "--base", "", "--head", f.base]),
+		{ buildDaemons: true, skipMac: false, includeDarwin: true },
+	);
+	assertEnvPlanned(
+		f.invoke(["--workflow", "env", "--event", "push", "--base", "0".repeat(40), "--head", f.base]),
+		{ buildDaemons: true, skipMac: false, includeDarwin: true },
+	);
 
-	// Durable-only and apt-helper PRs skip release daemon builds.
+	// Durable Node env PRs skip release daemon builds but still run macOS tests.
 	f.write("packages/durable/src/env/node.ts", "export const durable = 1;\n");
 	const durableCommit = f.commit("durable env change");
-	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "pull_request", "--base", f.base, "--head", durableCommit]), false);
+	assertEnvPlanned(
+		f.invoke(["--workflow", "env", "--event", "pull_request", "--base", f.base, "--head", durableCommit]),
+		{ buildDaemons: false, skipMac: false, includeDarwin: false },
+	);
 
-	// Verified env-gate baseline on main lets a Durable-only push skip daemons.
+	// Verified env-gate baseline on main lets a Durable-only push skip daemons while keeping macOS.
 	assertEnvPlanned(
 		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { ...successfulEnvPush(f.base), ref: "refs/heads/main" }),
-		false,
+		{ buildDaemons: false, skipMac: false, includeDarwin: true },
 	);
 
 	// Without a verified env-gate baseline (e.g. first run or missing API proof), push fails closed to build-daemons=true.
 	assertEnvPlanned(
 		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { runs: [], jobs: [], total_count: 0, ref: "refs/heads/main" }),
-		true,
+		{ buildDaemons: true, skipMac: false, includeDarwin: true },
 	);
 
 	// A durable-env-* branch push always fails closed to build-daemons=true.
 	assertEnvPlanned(
 		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { ...successfulEnvPush(f.base), ref: "refs/heads/durable-env-exp" }),
-		true,
+		{ buildDaemons: true, skipMac: false, includeDarwin: true },
 	);
 
+	// Non-Darwin helper PRs (e.g. apt-get) skip both daemons and macOS tests on PRs.
 	f.write("scripts/ci-apt-get.sh", "#!/bin/sh\n");
 	const aptCommit = f.commit("apt helper");
-	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "pull_request", "--base", durableCommit, "--head", aptCommit]), false);
+	assertEnvPlanned(
+		f.invoke(["--workflow", "env", "--event", "pull_request", "--base", durableCommit, "--head", aptCommit]),
+		{ buildDaemons: false, skipMac: true, includeDarwin: false },
+	);
 
 	// Replaced pending daemon push followed by a Durable-only push must still build daemons cumulatively since the verified baseline!
 	f.write("packages/env/daemon/src/main.rs", "fn main() {}\n");
@@ -902,25 +1017,101 @@ await test("env workflow scopes daemon builds cumulatively on main pushes and va
 			["--workflow", "env", "--event", "push", "--base", daemonPush, "--head", followUpDurablePush],
 			{ ...successfulEnvPush(aptCommit), ref: "refs/heads/main" },
 		),
-		true,
+		{ buildDaemons: true, skipMac: false, includeDarwin: true },
 	);
 
-	// Workflow files and packages/env PRs always build daemons.
-	for (const daemonPath of ["packages/env/src/index.ts", ".github/workflows/env.yml", ".github/workflows/env-daemons.yml"]) {
+	// PRs touching non-Darwin packages/env TS/docs skip both daemon builds and macOS tests; main pushes keep full coverage.
+	for (const nonDaemonEnvPath of ["packages/env/src/index.ts", "packages/env/docs/protocol.md", "packages/env/test/env.test.ts"]) {
+		const isolated = createRepoFixture(t);
+		isolated.write(nonDaemonEnvPath, "changed\n");
+		const head = isolated.commit(`change ${nonDaemonEnvPath}`);
+		assertEnvPlanned(
+			isolated.invoke(["--workflow", "env", "--event", "pull_request", "--base", isolated.base, "--head", head]),
+			{ buildDaemons: false, skipMac: true, includeDarwin: false },
+		);
+		assertEnvPlanned(
+			isolated.invoke(
+				["--workflow", "env", "--event", "push", "--base", isolated.base, "--head", head],
+				{ ...successfulEnvPush(isolated.base), ref: "refs/heads/main" },
+			),
+			{ buildDaemons: true, skipMac: false, includeDarwin: true },
+		);
+	}
+
+	// PRs touching Darwin-sensitive env SSH/paths or durable conformance paths skip daemons but still run macOS tests.
+	for (const darwinNoDaemonPath of ["packages/env/src/ssh.ts", "packages/env/src/paths.ts", "packages/durable/src/testing/env-conformance.ts", "scripts/ci-mac.sh"]) {
+		const isolated = createRepoFixture(t);
+		isolated.write(darwinNoDaemonPath, "changed\n");
+		const head = isolated.commit(`change ${darwinNoDaemonPath}`);
+		assertEnvPlanned(
+			isolated.invoke(["--workflow", "env", "--event", "pull_request", "--base", isolated.base, "--head", head]),
+			{ buildDaemons: false, skipMac: false, includeDarwin: false },
+		);
+	}
+
+	// PRs touching daemon sources, Cargo manifests, build script, env package.json, or workflow files build Linux/Android daemons (omitting darwin-arm64) and run macOS tests.
+	for (const daemonPath of [
+		"packages/env/daemon/src/main.rs",
+		"packages/env/daemon/Cargo.toml",
+		"packages/env/scripts/build-daemon.mjs",
+		"packages/env/package.json",
+		".github/workflows/env.yml",
+		".github/workflows/env-daemons.yml",
+	]) {
 		const isolated = createRepoFixture(t);
 		isolated.write(daemonPath, "changed\n");
 		const head = isolated.commit(`change ${daemonPath}`);
-		assertEnvPlanned(isolated.invoke(["--workflow", "env", "--event", "pull_request", "--base", isolated.base, "--head", head]), true);
+		assertEnvPlanned(
+			isolated.invoke(["--workflow", "env", "--event", "pull_request", "--base", isolated.base, "--head", head]),
+			{ buildDaemons: true, skipMac: false, includeDarwin: false },
+		);
 	}
 
-	// Verify env.yml pins env-daemons.yml to the immutable commit SHA rather than a moving branch ref.
+	// Verify env.yml pins env-daemons.yml to the immutable commit SHA, omits darwin-arm64 on pull_request, and gates Mac jobs on skip-mac.
+	const envScopeOutputs = expectRecord(workflowJob(envWorkflow, "scope").outputs);
+	assert.equal(envScopeOutputs["skip-mac"], "${{ steps.scope.outputs.skip-mac }}");
+	assert.match(expectString(workflowJob(envWorkflow, "mac-capacity").if), /needs\.scope\.outputs\.skip-mac != 'true'/);
+	assert.match(expectString(workflowJob(envWorkflow, "tests-mac").if), /needs\.scope\.outputs\.skip-mac != 'true'/);
 	const daemonsJob = workflowJob(envWorkflow, "daemons");
 	assert.equal(expectRecord(daemonsJob.with).ref, "${{ github.sha }}");
+	assert.equal(expectRecord(daemonsJob.with)["include-darwin"], "${{ github.event_name != 'pull_request' }}");
+	assert.equal(
+		expectRecord(workflowJob(envWorkflow, "release-daemons").strategy).matrix,
+		"${{ fromJSON(needs.scope.outputs.release-daemons-matrix) }}",
+	);
+	const packStep = expectRecordArray(workflowJob(envWorkflow, "check").steps).find(
+		(entry) => entry.name === "Check the pi-env package contents",
+	);
+	assert.ok(packStep !== undefined);
+	assert.equal(expectRecord(packStep.env).INCLUDE_DARWIN, "${{ github.event_name != 'pull_request' }}");
+
 	/** @type {unknown} */
 	const rawEnvDaemonsWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/env-daemons.yml"), "utf8"));
-	const envDaemonsCheckout = expectRecordArray(workflowJob(expectRecord(rawEnvDaemonsWorkflow), "build").steps)[0];
+	const envDaemonsWorkflow = expectRecord(rawEnvDaemonsWorkflow);
+	const envDaemonsBuild = workflowJob(envDaemonsWorkflow, "build");
+	assert.equal(expectRecord(envDaemonsBuild.strategy)["fail-fast"], false);
+	const envDaemonsMatrixExpr = expectString(expectRecord(envDaemonsBuild.strategy).matrix);
+	assert.doesNotMatch(envDaemonsMatrixExpr, /&&\s*''\s*\|\|/);
+	assert.match(envDaemonsMatrixExpr, /!=\s*'false'\s*&&\s*',\{"runner":"macos-latest","target":"aarch64-apple-darwin","name":"darwin-arm64"\}'\s*\|\|\s*''/);
+	const envDaemonsCheckout = expectRecordArray(envDaemonsBuild.steps)[0];
 	assert.ok(envDaemonsCheckout !== undefined);
 	assert.equal(expectRecord(envDaemonsCheckout.with).ref, "${{ inputs.ref }}");
+	const envDaemonsUpload = expectRecordArray(envDaemonsBuild.steps).find((entry) => entry.name === "Upload");
+	assert.ok(envDaemonsUpload !== undefined);
+	assert.equal(
+		expectRecord(envDaemonsUpload.with)["retention-days"],
+		"${{ (github.ref_type == 'tag' || inputs.stamp == true) && 14 || 3 }}",
+	);
+
+	// Verify nix.yml builds Linux-only on pull_request and keeps macos-latest for tags, main, and dispatch.
+	/** @type {unknown} */
+	const rawNixWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/nix.yml"), "utf8"));
+	const nixWorkflow = expectRecord(rawNixWorkflow);
+	assert.equal(expectRecord(workflowJob(nixWorkflow, "build").strategy).matrix, "${{ fromJSON(needs.pin.outputs.matrix) }}");
+	const nixPinStep = expectRecordArray(workflowJob(nixWorkflow, "pin").steps).find((entry) => entry.id === "pin");
+	assert.ok(nixPinStep !== undefined);
+	assert.match(expectString(nixPinStep.run), /GITHUB_EVENT_NAME.*pull_request/);
+	assert.match(expectString(nixPinStep.run), /aarch64-darwin/);
 
 	// Verify env.yml's env-gate script enforces every required/skippable job state.
 	const envGateStep = expectRecordArray(workflowJob(envWorkflow, "env-gate").steps)[0];
@@ -930,7 +1121,7 @@ await test("env workflow scopes daemon builds cumulatively on main pushes and va
 	/** @param {Record<string, string>} changes */
 	const checkEnvGate = (changes) => spawnSync("bash", ["-c", envGate], {
 		env: {
-			SCOPE_RESULT: "success", SKIP: "false", BUILD_DAEMONS: "true",
+			SCOPE_RESULT: "success", SKIP: "false", SKIP_MAC: "false", BUILD_DAEMONS: "true",
 			DAEMONS_RESULT: "success", CHECK_RESULT: "success", RELEASE_DAEMONS_RESULT: "success",
 			MAC_CAPACITY_RESULT: "skipped", TESTS_RESULT: "success", TESTS_MAC_RESULT: "success",
 			...changes,
@@ -939,7 +1130,11 @@ await test("env workflow scopes daemon builds cumulatively on main pushes and va
 	assert.equal(checkEnvGate({}), 0);
 	assert.equal(checkEnvGate({ MAC_CAPACITY_RESULT: "success" }), 0);
 	assert.equal(checkEnvGate({ BUILD_DAEMONS: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" }), 0);
-	assert.equal(checkEnvGate({ SKIP: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
+	assert.equal(checkEnvGate({ BUILD_DAEMONS: "false", SKIP_MAC: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
+	// Main pushes reusing Linux results still require tests-mac when skip-mac is false.
+	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "success" }), 0);
+	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 1);
+	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
 	for (const bad of [
 		{ SCOPE_RESULT: "failure" },
 		{ DAEMONS_RESULT: "skipped" },
@@ -948,6 +1143,7 @@ await test("env workflow scopes daemon builds cumulatively on main pushes and va
 		{ MAC_CAPACITY_RESULT: "failure" },
 		{ TESTS_RESULT: "skipped" },
 		{ TESTS_MAC_RESULT: "skipped" },
+		{ SKIP_MAC: "true", TESTS_MAC_RESULT: "failure" },
 		{ BUILD_DAEMONS: "false", DAEMONS_RESULT: "failure", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" },
 	]) {assert.equal(checkEnvGate(bad), 1, JSON.stringify(bad));}
 });
