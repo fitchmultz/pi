@@ -220,3 +220,64 @@ test("wires and installs a pnpm consumer without registry fallbacks", (t) => {
 		assert.ok(lockContents.includes(basename(artifactSet.getPackage(packageName).tarballPath)), `${packageName} lock entry must reference its artifact`);
 	}
 });
+
+test("retries transient npm registry failures in installConsumer without retrying permanent failures", { skip: process.platform === "win32" }, (t) => {
+	const { artifactSet, root } = createArtifactSet(t);
+	const fakeBinDir = join(root, "fake-bin");
+	const stateFile = join(root, "attempts.txt");
+	mkdirSync(fakeBinDir, { recursive: true });
+	const realNpm = execFileSync("which", ["npm"], { encoding: "utf8" }).trim();
+	const wrapperPath = join(fakeBinDir, "npm");
+	writeFileSync(
+		wrapperPath,
+		`#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+const stateFile = ${JSON.stringify(stateFile)};
+const count = existsSync(stateFile) ? readFileSync(stateFile, "utf8").trim().split("\\n").filter(Boolean).length : 0;
+appendFileSync(stateFile, "attempt\\n");
+if (process.env.FAKE_NPM_MODE === "transient" && count === 0) {
+	process.stderr.write("npm error code ETARGET\\nnpm error notarget No matching version found for @earendil-works/pi-ai@9.9.9\\n");
+	process.exit(1);
+}
+if (process.env.FAKE_NPM_MODE === "permanent") {
+	process.stderr.write("npm error code E404\\nnpm error 404 Not Found\\n");
+	process.exit(1);
+}
+execFileSync(${JSON.stringify(realNpm)}, process.argv.slice(2), { stdio: "inherit" });
+`,
+		{ mode: 0o755 },
+	);
+	const previousPath = process.env.PATH ?? "";
+	const previousMode = process.env.FAKE_NPM_MODE;
+	t.after(() => {
+		process.env.PATH = previousPath;
+		if (previousMode === undefined) delete process.env.FAKE_NPM_MODE;
+		else process.env.FAKE_NPM_MODE = previousMode;
+	});
+	process.env.PATH = `${fakeBinDir}:${previousPath}`;
+
+	process.env.FAKE_NPM_MODE = "transient";
+	const retryDirectory = join(root, "retry-consumer");
+	installConsumer({
+		artifactSet,
+		directory: retryDirectory,
+		packageNames: ["@pi-package-test/target"],
+		retryDelaysMs: [1, 1],
+	});
+	assert.equal(readFileSync(stateFile, "utf8").trim().split("\n").length, 2);
+	smokeTestNpmConsumer({ artifactSet, directory: retryDirectory, packageName: "@pi-package-test/target" });
+
+	rmSync(stateFile, { force: true });
+	process.env.FAKE_NPM_MODE = "permanent";
+	const failingDirectory = join(root, "permanent-failure-consumer");
+	assert.throws(() =>
+		installConsumer({
+			artifactSet,
+			directory: failingDirectory,
+			packageNames: ["@pi-package-test/target"],
+			retryDelaysMs: [1, 1],
+		}),
+	);
+	assert.equal(readFileSync(stateFile, "utf8").trim().split("\n").length, 1);
+});
