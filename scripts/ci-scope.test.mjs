@@ -1086,6 +1086,9 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 	const envDaemonsWorkflow = expectRecord(rawEnvDaemonsWorkflow);
 	const envDaemonsBuild = workflowJob(envDaemonsWorkflow, "build");
 	assert.equal(expectRecord(envDaemonsBuild.strategy)["fail-fast"], false);
+	const envDaemonsMatrixExpr = expectString(expectRecord(envDaemonsBuild.strategy).matrix);
+	assert.doesNotMatch(envDaemonsMatrixExpr, /&&\s*''\s*\|\|/);
+	assert.match(envDaemonsMatrixExpr, /!=\s*'false'\s*&&\s*',\{"runner":"macos-latest","target":"aarch64-apple-darwin","name":"darwin-arm64"\}'\s*\|\|\s*''/);
 	const envDaemonsCheckout = expectRecordArray(envDaemonsBuild.steps)[0];
 	assert.ok(envDaemonsCheckout !== undefined);
 	assert.equal(expectRecord(envDaemonsCheckout.with).ref, "${{ inputs.ref }}");
