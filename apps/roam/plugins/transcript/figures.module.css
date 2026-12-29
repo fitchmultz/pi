@@ -278,8 +278,9 @@
 		forced-color-adjust: none;
 	}
 
-	.barMarker {
+	.barMarker[data-context-marker] {
 		background: CanvasText;
+		opacity: 1;
 		forced-color-adjust: none;
 	}
 }

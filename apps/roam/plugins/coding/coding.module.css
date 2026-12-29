@@ -676,6 +676,21 @@
 	margin-block-end: var(--semantic-dimension-space-gap-small);
 }
 
+/* Slim top-right session header row for Share / presence inside the conversation pane, keeping both the
+ * chrome title bar and the bottom composer dock uncluttered across single, phone, and split-grid views. */
+.sessionTopBar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+	min-inline-size: 0;
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-medium) 0;
+}
+
+.sessionTopBar:not(:has([data-coding-here])) {
+	display: none;
+}
+
 /* A view of the area (a side entry, a thing) filling its pane, which scrolls it. In the pane grid its content starts
  * where its pane's first tab's content does (its icon, else its title: the grid's `--pane-inset`); on a phone it fills
  * the area to its edges (`.stripView`, below), its own content keeping what room it takes. */
@@ -1242,7 +1257,7 @@
 	margin-inline-end: var(--transcript-composer-hang-inset, 0px);
 }
 
-/* Share: Elanor's chip with ghost control fills in the title bar and session header. */
+/* Share: Elanor's chip with ghost control fills in the session top bar and placed session header. */
 .here {
 	--chip-fill: var(--semantic-color-background-fill-ghost-neutral);
 	--chip-edge: transparent;
@@ -1250,7 +1265,7 @@
 	--share-padding: var(--semantic-dimension-space-padding-medium);
 
 	flex: none;
-	max-inline-size: 16rem;
+	max-inline-size: 100%;
 	min-block-size: var(--semantic-dimension-size-small);
 	padding-inline: var(--share-padding);
 	border-radius: calc(1.3 * var(--semantic-dimension-radius-small));
@@ -1277,46 +1292,18 @@
 }
 
 @media (width < 48rem) {
-	/* At 320px the summary can yield to a lock, name and suffix without forcing a second line. */
-	.dockStart {
-		flex-basis: 7rem;
-	}
-
-	/* In this row both buttons take taps only inside their own edges. */
+	/* In this row the subagent summary takes taps only inside its own edges. */
 	.dockStart [data-subagents-summary]::after {
 		content: none;
 	}
-
-	.here {
-		max-inline-size: 11.5rem;
-	}
-
-	.here:has(.hereGlyph:only-child) {
-		--share-padding: calc(1.3 * var(--semantic-dimension-space-padding-xx-small));
-		min-inline-size: 0;
-		min-block-size: 0;
-		padding-block: var(--share-padding);
-	}
 }
 
-/* Keep the 48px touch targets inside the dock and its two 8px gaps. Reserve the invitation's extra width
- * on the inside, clear of the pane's edge and the subagents' summary. Only the invisible target grows. */
-@media (width >= 48rem) and (pointer: coarse) {
-	.dockLine {
-		row-gap: var(--semantic-dimension-space-gap-large);
-		padding-block: var(--semantic-dimension-space-padding-x-small);
-	}
-
+/* Coarse-pointer touch screens: ensure >= 44px touch targets on Share directly without overflowing or clipping. */
+@media (pointer: coarse) {
+	.here,
 	.here:has(.hereGlyph:only-child) {
-		margin-inline-start: calc(var(--semantic-dimension-size-x-large) - var(--semantic-dimension-size-small));
-	}
-
-	.here::after {
-		content: "";
-		position: absolute;
-		inset-block: calc((var(--semantic-dimension-size-x-large) - 100%) / -2);
-		inset-inline-end: 0;
-		inline-size: max(100%, var(--semantic-dimension-size-x-large));
+		min-inline-size: max(var(--semantic-dimension-size-large), 2.75rem);
+		min-block-size: max(var(--semantic-dimension-size-large), 2.75rem);
 	}
 }
 

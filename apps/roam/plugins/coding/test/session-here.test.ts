@@ -46,13 +46,14 @@ function motion(w: CodingWorld, value: "reduce" | "no-preference") {
 	});
 }
 
-/** Check Share in the title bar: out of the composer dock, properly styled and sized in every state. */
+/** Check Share in the session top bar: out of both the composer dock and chrome title bar, cleanly styled and sized. */
 async function checkShare(w: CodingWorld, viewport: Viewport, state: "alone" | "shared" | "here") {
 	const { browser } = w.page;
 	await browser.wait(`document.querySelector('[data-figure="cost"] [data-figure-value]') !== null`);
 	const look = await browser.evaluate<{
-		inTitleBar: boolean;
+		inSessionBar: boolean;
 		notInDock: boolean;
+		notInTitleBar: boolean;
 		colored: boolean;
 		size: string;
 		width: number;
@@ -71,8 +72,9 @@ async function checkShare(w: CodingWorld, viewport: Viewport, state: "alone" | "
 		blue.remove();
 		const style = getComputedStyle(chip);
 		return {
-			inTitleBar: chip.closest("[data-title-bar]") !== null,
+			inSessionBar: chip.closest("[data-coding-session-bar]") !== null,
 			notInDock: chip.closest("[data-main-foot]") === null,
+			notInTitleBar: chip.closest("[data-title-bar]") === null,
 			colored: getComputedStyle(glyph).color === (${state === "alone"} ? getComputedStyle(cost).color : information),
 			size: style.fontSize,
 			width: chip.getBoundingClientRect().width,
@@ -82,16 +84,16 @@ async function checkShare(w: CodingWorld, viewport: Viewport, state: "alone" | "
 			shadow: style.boxShadow,
 		};
 	})()`);
-	assert.equal(look.inTitleBar, true, `${state}: Share sits in the title bar`);
+	assert.equal(look.inSessionBar, true, `${state}: Share sits in the session top bar`);
 	assert.equal(look.notInDock, true, `${state}: Share is out of the bottom composer dock`);
+	assert.equal(look.notInTitleBar, true, `${state}: Share stays out of the chrome title bar`);
 	assert.ok(look.colored, `${state}: glyph color`);
 	assert.equal(look.size, "14px");
-	if (state === "alone" && viewport.phone) {
-		assert.ok(Math.abs(look.width - 21.2) < 0.1, "invitation hugs its glyph");
-		assert.ok(Math.abs(look.height - 22.4) < 0.1, "invitation has the same padding on all sides");
+	if (viewport.phone) {
+		assert.ok(look.width >= 44 && look.height >= 44, `${state}: phone Share meets 44px touch target`);
 	} else {
 		if (state === "alone") assert.equal(look.width, 24);
-		assert.equal(look.height, 24, `${state}: compact fill`);
+		assert.equal(look.height, 24, `${state}: compact desktop fill`);
 	}
 	assert.ok(Math.abs(look.glyphHeight - 17.2) < 0.1, `${state}: same glyph size`);
 	assert.equal(look.border, "0px");
@@ -578,13 +580,13 @@ async function narrowSplit(w: CodingWorld) {
 	await browser.wait(`Math.abs(document.querySelector('${pane}').getBoundingClientRect().width - 200) < 2`);
 }
 
-/** Share stays bounded and ellipsized in the title bar while the subagents summary sits cleanly in the dock. */
+/** Share stays bounded and ellipsized in the session top bar while the subagents summary sits cleanly in the dock. */
 async function checkDock(w: CodingWorld, viewport: Viewport) {
 	const { browser } = w.page;
 	const layout = await browser.evaluate(`(() => {
 		const chip = document.querySelector("[data-coding-here]");
 		const button = chip.getBoundingClientRect();
-		const bar = chip.closest("[data-title-bar]").getBoundingClientRect();
+		const bar = chip.closest("[data-coding-session-bar]").getBoundingClientRect();
 		const summary = document.querySelector("[data-subagents-summary]").getBoundingClientRect();
 		const dock = document.querySelector("[data-main-foot]").getBoundingClientRect();
 		const lock = chip.querySelector('[data-coding-here-glyph="lock"]').getBoundingClientRect();
@@ -596,7 +598,7 @@ async function checkDock(w: CodingWorld, viewport: Viewport) {
 		const glyph = chip.querySelector('[data-coding-here-glyph="share"]').getBoundingClientRect();
 		const parts = [lock, dot.getBoundingClientRect(), nameBox, box, glyph];
 		return {
-			inTitleBar: chip.closest("[data-title-bar]") !== null && chip.closest("[data-main-foot]") === null,
+			inSessionBar: chip.closest("[data-coding-session-bar]") !== null && chip.closest("[data-main-foot]") === null,
 			inside: summary.left >= dock.left && summary.right <= dock.right &&
 				button.left >= bar.left && glyph.right <= bar.right && glyph.right <= button.right,
 			ordered: parts.every((part, i) => part.width > 0 && (i === 0 || parts[i - 1].right <= part.left)),
@@ -605,7 +607,7 @@ async function checkDock(w: CodingWorld, viewport: Viewport) {
 		};
 	})()`);
 	assert.deepEqual(layout, {
-		inTitleBar: true,
+		inSessionBar: true,
 		inside: true,
 		ordered: true,
 		ellipsis: true,

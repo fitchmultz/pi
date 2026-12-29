@@ -44,10 +44,14 @@ type SpeechRecognitionLike = EventTarget & {
 /** Constructor shape for `SpeechRecognition` / `webkitSpeechRecognition`. */
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
-/** Active recognition instance along with its listener teardown controller. */
+/** Maximum wait for the browser's Web Speech API to emit `end` after `stop()` before forcing `abort()`. */
+const DRAIN_TIMEOUT_MS = 2500;
+
+/** Active recognition instance along with its listener teardown controller and optional drain timer. */
 type ActiveRecognition = {
 	readonly recognition: SpeechRecognitionLike;
 	readonly controller: AbortController;
+	drainTimer: ReturnType<typeof setTimeout> | undefined;
 };
 
 /** Narrowing check for a browser speech-recognition constructor exposed on `window`. */
@@ -105,11 +109,11 @@ function finalTranscript(event: SpeechResultEventLike): string | undefined {
 	return chunks.length === 0 ? undefined : chunks.join(" ");
 }
 
-/** Returns whether keyboard focus currently lives inside the composer containing `button`. */
-function isFocusInComposer(button: HTMLButtonElement | null): boolean {
-	const panel = button?.closest("[data-composer]");
+/** Returns whether keyboard focus currently lives inside the prompt editor of the composer containing `button`. */
+function isFocusInPrompt(button: HTMLButtonElement | null): boolean {
+	const prompt = button?.closest("[data-composer]")?.querySelector("[data-message]");
 	const focused = document.activeElement;
-	return panel !== null && panel !== undefined && focused !== null && panel.contains(focused);
+	return prompt !== null && prompt !== undefined && focused !== null && prompt.contains(focused);
 }
 
 /** Maps a Web Speech API error code to a message key, or `undefined` for quiet/expected endings. */
@@ -153,27 +157,15 @@ export function DictateButton({
 	const lastSubmitRef = useRef(submitCount);
 	const ctor = speechRecognitionCtor();
 
-	const stopRecognition = useCallback(() => {
-		const active = activeRef.current;
-		if (active === null) {
-			return;
-		}
-		setPhase("draining");
-		// Keep `result` and `end` listeners attached so the browser can flush the final spoken phrase before ending.
-		try {
-			active.recognition.stop();
-		} catch {
-			active.controller.abort();
-			activeRef.current = null;
-			setPhase("idle");
-		}
-	}, []);
-
 	const abortRecognition = useCallback(() => {
 		const active = activeRef.current;
 		activeRef.current = null;
 		if (active === null) {
 			return;
+		}
+		if (active.drainTimer !== undefined) {
+			clearTimeout(active.drainTimer);
+			active.drainTimer = undefined;
 		}
 		active.controller.abort();
 		try {
@@ -183,6 +175,26 @@ export function DictateButton({
 		}
 		setPhase("idle");
 	}, []);
+
+	const stopRecognition = useCallback(() => {
+		const active = activeRef.current;
+		if (active === null) {
+			return;
+		}
+		setPhase("draining");
+		// Keep `result` and `end` listeners attached briefly so the browser can flush the final spoken phrase,
+		// with a safety timer so a browser that fails to emit `end` never deadlocks the button.
+		active.drainTimer = setTimeout(() => {
+			if (activeRef.current === active) {
+				abortRecognition();
+			}
+		}, DRAIN_TIMEOUT_MS);
+		try {
+			active.recognition.stop();
+		} catch {
+			abortRecognition();
+		}
+	}, [abortRecognition]);
 
 	useEffect(() => abortRecognition, [abortRecognition]);
 
@@ -198,6 +210,8 @@ export function DictateButton({
 
 	const toggle = useCallback(() => {
 		if (phase === "draining") {
+			// A second press while draining forces immediate abort instead of leaving the user stuck waiting on `end`.
+			abortRecognition();
 			return;
 		}
 		if (phase === "listening") {
@@ -211,7 +225,7 @@ export function DictateButton({
 		onError?.(undefined);
 		const recognition = new Recognition();
 		const controller = new AbortController();
-		const active: ActiveRecognition = { recognition, controller };
+		const active: ActiveRecognition = { recognition, controller, drainTimer: undefined };
 		recognition.continuous = true;
 		recognition.interimResults = false;
 		recognition.lang = dictationLanguage();
@@ -222,14 +236,18 @@ export function DictateButton({
 				return;
 			}
 			actions.insert(spoken, { space: true });
-			// Only restore caret focus when keyboard focus is still inside this composer; never steal focus from another pane.
-			if (!touch && isFocusInComposer(buttonRef.current)) {
+			// Preserve caret focus only when the prompt editor already owns focus; never steal focus from buttons or other panes.
+			if (!touch && isFocusInPrompt(buttonRef.current)) {
 				actions.focus({ at: "caret" });
 			}
 		};
 
 		const finish = (): void => {
 			if (activeRef.current === active) {
+				if (active.drainTimer !== undefined) {
+					clearTimeout(active.drainTimer);
+					active.drainTimer = undefined;
+				}
 				active.controller.abort();
 				activeRef.current = null;
 				setPhase("idle");
@@ -260,29 +278,28 @@ export function DictateButton({
 			setPhase("idle");
 			onError?.(t("dictateFailed"));
 		}
-	}, [actions, onError, phase, stopRecognition, t, touch]);
+	}, [abortRecognition, actions, onError, phase, stopRecognition, t, touch]);
 
 	if (ctor === undefined) {
 		return null;
 	}
-	const listening = phase === "listening";
+	const active = phase !== "idle";
 	return (
 		<IconButton
-			aria-label={listening ? t("dictateStop") : t("dictate")}
-			aria-pressed={listening}
+			aria-label={active ? t("dictateStop") : t("dictate")}
+			aria-pressed={active}
 			className={styles.dictate}
 			data-composer-dictate=""
-			data-listening={listening ? "" : undefined}
+			data-listening={active ? "" : undefined}
 			density="default"
-			disabled={phase === "draining"}
 			hierarchy="tertiary"
 			onClick={toggle}
 			ref={buttonRef}
-			semantic={listening ? "negative" : "neutral"}
-			title={listening ? t("dictateListening") : t("dictate")}
+			semantic={active ? "negative" : "neutral"}
+			title={active ? t("dictateListening") : t("dictate")}
 			type="button"
 		>
-			{listening ? <MicOffIcon /> : <MicIcon />}
+			{active ? <MicOffIcon /> : <MicIcon />}
 		</IconButton>
 	);
 }

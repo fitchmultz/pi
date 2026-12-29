@@ -68,17 +68,21 @@
 }
 
 .controls {
+	flex-wrap: wrap;
 	justify-content: flex-end;
 	align-items: center;
+	row-gap: var(--semantic-dimension-space-gap-x-small);
 }
 
 /* Dedicated action slots while the agent is working: Queue and Steer appear to the left of Stop while Stop stays
- * anchored at the end without shifting position when typing begins. */
+ * anchored at the end without shifting position when typing begins. Wraps cleanly onto a right-aligned row on
+ * narrow 320px/360px phones so Stop never overflows off the right edge. */
 .workingActions {
 	display: inline-flex;
 	flex: none;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
+	max-inline-size: 100%;
 }
 
 .queueAction,
@@ -94,21 +98,21 @@
 	white-space: nowrap;
 }
 
-/* Coarse-pointer touch screens: guarantee >= 48px hit targets for Stop, Steer, Queue, and Dictate. */
+/* Coarse-pointer touch screens: guarantee >= 48px touch heights and >= 44px horizontal targets without overflowing 320px phones. */
 @media (pointer: coarse) {
 	.queueAction,
 	.steerAction,
 	.workingSend,
 	.stopAction,
 	.dictate {
-		min-inline-size: var(--semantic-dimension-size-x-large);
+		min-inline-size: max(var(--semantic-dimension-size-large), 2.75rem);
 		min-block-size: var(--semantic-dimension-size-x-large);
 	}
 }
 
 /* Always-reserved fixed-height status-line row shared by both standalone and session composers (`[data-composer-status]`).
- * Occupies a dedicated full-width row at fixed height whenever mounted (whether populated or empty on unfocused panes),
- * guaranteeing 0px composer height jump across pane focus changes at every viewport and narrow split-pane width. */
+ * Occupies a dedicated full-width row at fixed minimum height whenever mounted (whether populated or empty on unfocused
+ * panes), guaranteeing 0px composer height jump across pane focus changes while keeping focus halos unclipped. */
 [data-composer-footer]:has(> [data-composer-status]) {
 	flex-wrap: wrap;
 }
@@ -120,8 +124,8 @@
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
 	min-inline-size: 0;
-	block-size: var(--semantic-dimension-size-small);
-	overflow: hidden;
+	min-block-size: var(--semantic-dimension-size-small);
+	overflow: visible;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
 	letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);

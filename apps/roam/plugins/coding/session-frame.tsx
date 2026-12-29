@@ -29,7 +29,6 @@ import {
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
-import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import {
 	MainConversationOf,
@@ -277,6 +276,14 @@ const FrameBody = memo(function FrameBody({
 		() => (
 			<AttachDrop to={composerRef}>
 				<div className={styles.conversation}>
+					{/* Share and presence sit cleanly at the top of the conversation pane (and in SessionHeader when placed),
+					    working identically in single sessions, phone views, and multi-session splits without cluttering the
+					    bottom composer dock or chrome title bar. */}
+					{!placed && !loading ? (
+						<div className={styles.sessionTopBar} data-coding-session-bar="">
+							<SessionHere session={session} />
+						</div>
+					) : null}
 					{/* A read mark the server refused (not for being lower: that one is done). */}
 					{markError === undefined ? null : (
 						<Notice.Root className={styles.notice} data-notice="warning" semantic="warning">
@@ -294,21 +301,14 @@ const FrameBody = memo(function FrameBody({
 						session={session}
 					/>
 					<TranscriptDock>
-						{/* Keep the subagents' summary and elevations above the composer; Share lives in the title bar / session header. */}
+						{/* Keep only the subagents' summary and elevations above the composer. */}
 						{loading ? null : (
-							<>
-								<div className={styles.dockLine}>
-									<div className={styles.dockStart}>
-										<SubagentsBar session={session} />
-									</div>
-									<SessionElevated session={session} />
+							<div className={styles.dockLine}>
+								<div className={styles.dockStart}>
+									<SubagentsBar session={session} />
 								</div>
-								{!placed && split === undefined ? (
-									<TitleBarItem id="pi.coding.share">
-										<SessionHere session={session} />
-									</TitleBarItem>
-								) : null}
-							</>
+								<SessionElevated session={session} />
+							</div>
 						)}
 						{/* Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
 						{writes && main !== undefined ? (
@@ -323,7 +323,6 @@ const FrameBody = memo(function FrameBody({
 			writes,
 			loading,
 			placed,
-			split,
 			pickModel,
 			quote,
 			onShown,

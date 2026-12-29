@@ -44,7 +44,7 @@ export function contextThresholds(
 	if (usable <= 0) return undefined;
 	const rolloverAt = usable + 1;
 	const background = usable - policy.backgroundTokens;
-	const backgroundAt = policy.backgroundTokens > 0 && background > 0 ? background + 1 : undefined;
+	const backgroundAt = policy.backgroundTokens > 0 ? Math.max(1, background + 1) : undefined;
 	return { usable, rolloverAt, backgroundAt };
 }
 

@@ -77,12 +77,13 @@ export function ConversationFigures({
 	return (
 		<div className={styles.figures} data-composer-figures="">
 			<Figure
-				detail={
+				detail={(close) => (
 					<>
 						<ContextDetail
 							compact={compact}
 							context={context}
 							model={model}
+							onClose={close}
 							onCompactRefused={onCompactRefused}
 							semantic={semantic}
 							size={size}
@@ -90,7 +91,7 @@ export function ConversationFigures({
 						/>
 						<CacheDetail last={last} prompts={prompts} />
 					</>
-				}
+				)}
 				kind="context"
 				name={
 					loading || size === undefined
@@ -186,10 +187,11 @@ function Figure({
 }: {
 	kind: "context" | "cost";
 	name: string;
-	detail: ReactNode;
+	detail: ReactNode | ((close: () => void) => ReactNode);
 	children: ReactNode;
 }) {
 	const popup = usePopup();
+	const close = () => popup.onOpenChange(false);
 	return (
 		<Popover.Root popup={popup}>
 			<Popover.Trigger aria-label={name} className={styles.figure} data-figure={kind}>
@@ -197,7 +199,9 @@ function Figure({
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner align="end" side="top" sideOffset={4}>
-					<Popover.Popup data-figure-detail={kind}>{detail}</Popover.Popup>
+					<Popover.Popup data-figure-detail={kind}>
+						{typeof detail === "function" ? detail(close) : detail}
+					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>
 		</Popover.Root>
@@ -223,6 +227,7 @@ function ContextDetail({
 	thresholds,
 	semantic,
 	compact,
+	onClose,
 	onCompactRefused,
 	model,
 }: {
@@ -231,6 +236,7 @@ function ContextDetail({
 	readonly thresholds: ContextThresholds | undefined;
 	readonly semantic: "neutral" | "warning" | "negative";
 	readonly compact: Compacting | undefined;
+	readonly onClose: () => void;
 	readonly onCompactRefused: ((error: string) => void) | undefined;
 	readonly model: ConversationModel;
 }) {
@@ -249,7 +255,7 @@ function ContextDetail({
 		<Section
 			after={
 				compact === undefined ? null : (
-					<CompactNowAction compact={compact} model={model} onRefused={onCompactRefused} />
+					<CompactNowAction compact={compact} model={model} onClose={onClose} onRefused={onCompactRefused} />
 				)
 			}
 			barSemantic={semantic}
@@ -289,10 +295,12 @@ function ContextDetail({
 function CompactNowAction({
 	compact,
 	model,
+	onClose,
 	onRefused,
 }: {
 	readonly compact: Compacting;
 	readonly model: ConversationModel;
+	readonly onClose: () => void;
 	readonly onRefused: ((error: string) => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
@@ -306,7 +314,11 @@ function CompactNowAction({
 		setPending(true);
 		try {
 			const result = await compact({});
-			if (result.kind === "failed") onRefused?.(result.error);
+			if (result.kind === "failed") {
+				// Close the popover so the composer's refusal notice is immediately visible rather than hidden behind it.
+				onClose();
+				onRefused?.(result.error);
+			}
 		} finally {
 			setPending(false);
 		}

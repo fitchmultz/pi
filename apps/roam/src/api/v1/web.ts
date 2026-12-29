@@ -123,7 +123,6 @@ export { ViewAgendaIcon } from "@earendil-works/elanor-icons-react/view-agenda";
 export { ViewColumn2Icon } from "@earendil-works/elanor-icons-react/view-column-2";
 export { VisibilityIcon } from "@earendil-works/elanor-icons-react/visibility";
 export { VisibilityOffIcon } from "@earendil-works/elanor-icons-react/visibility-off";
-export { VolumeUpIcon } from "@earendil-works/elanor-icons-react/volume-up";
 export { WarningIcon } from "@earendil-works/elanor-icons-react/warning";
 // The shapes of a conversation as Durable and pi-ai give them, for views of a transcript (types only: nothing loads).
 // pi-ai's `ToolCall` is left out: target-api.md §18 gives that name to a tool card's call.

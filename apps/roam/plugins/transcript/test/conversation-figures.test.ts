@@ -385,6 +385,18 @@ describe("rollover-aware context thresholds", () => {
 		assert.equal(contextSemantic(106_036, 128_000, thresholds), "negative");
 	});
 
+	it("clamps backgroundAt to 1 on small windows where usable <= backgroundTokens, matching Durable", () => {
+		// 32k window with 16,384 reserve and 32,768 backgroundTokens: usable = 15,616, blocking - background = -17,152.
+		// Durable triggers background compaction on any positive token count (`tokens > -17,152`).
+		const thresholds = contextThresholds(32_000, defaultCompact);
+		assert.deepEqual(thresholds, {
+			usable: 15_616,
+			rolloverAt: 15_617,
+			backgroundAt: 1,
+		});
+		assert.equal(contextSemantic(1, 32_000, thresholds), "warning");
+	});
+
 	it("returns undefined thresholds when policy is unresolved, disabled, or reserve covers the window", () => {
 		assert.equal(contextThresholds(464_000, undefined), undefined);
 		assert.equal(contextThresholds(464_000, { ...posthorse, enabled: false }), undefined);

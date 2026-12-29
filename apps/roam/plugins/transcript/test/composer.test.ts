@@ -485,9 +485,15 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					const send = await b.evaluate(buttonLook("send"));
 					await b.click("[data-composer-send]");
 					await w.world.shows("[data-composer-stop]:enabled");
-					// Move off the button after clicking Send so both are compared at rest.
+					// Move off the button after clicking Send so both are compared at rest: Stop keeps negative semantic styling.
 					await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
-					assert.deepEqual(await b.evaluate(buttonLook("stop")), send, "Stop looks like enabled Send");
+					const stop = await b.evaluate<string[]>(buttonLook("stop"));
+					assert.equal(
+						await b.evaluate(`document.querySelector("[data-composer-stop]")?.getAttribute("data-semantic")`),
+						"negative",
+						"Stop carries negative semantic styling",
+					);
+					assert.notDeepEqual(stop, send, "Stop is visually distinct from neutral Send");
 					// Ramiz's 0aadb2233 (p3): messages sent while the agent works are queued, faded, with no time; the last of
 					// a run queued the same way carries the run's note.
 					for (const text of ["queued one", "queued two"]) {
@@ -749,8 +755,9 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				await releaseFrames(w.world.page);
 				await w.world.shows('[data-composer] [data-notice="negative"]');
 				assert.match(await w.world.page.browser.text('[data-composer] [data-notice="negative"]'), /faux-thinking/);
-				assert.equal((await field(w.world)).trim(), "Keep this draft");
-				assert.equal(await w.world.gone("[data-transcript-user]"), true);
+				await w.world.shows("[data-composer-unsent]");
+				assert.match(await w.world.page.browser.text("[data-composer-unsent]"), /Keep this draft/);
+				assert.equal(await w.world.gone("[data-transcript-scroller] [data-transcript-user]"), true);
 				// The previous choice shows again (as text: with the provider gone there is nothing left to pick).
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer]")?.textContent.includes("faux-1") && !document.querySelector("[data-composer-footer]").textContent.includes("faux-thinking")`,

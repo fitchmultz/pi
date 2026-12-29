@@ -116,7 +116,7 @@ export function SendMenu({
 							className={styles.sendMenuItem}
 							data-composer-send-as="followUp"
 							endAdornment={keys && <Keys keys={keys.queue} separator={keys.separator} />}
-							onClick={() => sendAs("followUp")}
+							onClick={() => sendAs("followUp", "agent", true)}
 						>
 							{t("queue")}
 						</ContextMenu.Item>

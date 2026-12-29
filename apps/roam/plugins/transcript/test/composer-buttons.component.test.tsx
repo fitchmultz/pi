@@ -243,9 +243,10 @@ describe("the composer's buttons", () => {
 			await waitFor(() =>
 				assert.ok(document.querySelector("[data-message]")?.textContent?.includes("hello from voice")),
 			);
-			// Clicking Stop enters draining and still captures a late final phrase before `end`.
+			// Clicking Stop enters draining (keeping aria-pressed="true") and still captures a late final phrase before `end`.
 			await opened.user.click(dictate);
 			assert.equal(instances[0]!.stopped, 1);
+			assert.equal(dictate.getAttribute("aria-pressed"), "true", "draining stays announced as active");
 			const lateResult = new Event("result");
 			Object.assign(lateResult, {
 				resultIndex: 0,
@@ -253,7 +254,9 @@ describe("the composer's buttons", () => {
 			});
 			instances[0]!.target.dispatchEvent(lateResult);
 			await waitFor(() => assert.ok(document.querySelector("[data-message]")?.textContent?.includes("final words")));
-			instances[0]!.target.dispatchEvent(new Event("end"));
+			// A second click while draining immediately aborts instead of deadlocking if `end` never arrives.
+			await opened.user.click(dictate);
+			assert.equal(instances[0]!.aborted, 1, "second click during drain forces abort");
 			await waitFor(() => assert.equal(dictate.getAttribute("aria-pressed"), "false"));
 			// Actionable recognition errors surface a clear notice above the composer.
 			await opened.user.click(dictate);
@@ -314,6 +317,19 @@ describe("the composer's buttons", () => {
 			const dictate = await present("[data-composer-field] [data-composer-dictate]");
 			await opened.user.click(dictate);
 			assert.equal(targets.length, 1);
+			// Focus on the Dictate button itself must NOT be stolen into the prompt on `result` (prevents Enter submitting).
+			dictate.focus();
+			assert.equal(document.activeElement, dictate);
+			const buttonFocused = new Event("result");
+			Object.assign(buttonFocused, {
+				resultIndex: 0,
+				results: [{ isFinal: true, 0: { transcript: "while button focused" } }],
+			});
+			targets[0]!.dispatchEvent(buttonFocused);
+			await waitFor(() =>
+				assert.ok(document.querySelector("[data-message]")?.textContent?.includes("while button focused")),
+			);
+			assert.equal(document.activeElement, dictate, "result must not steal focus away from Dictate button");
 			// Move focus outside the composer (simulating clicking another pane) before a delayed result arrives.
 			outside.focus();
 			assert.equal(document.activeElement, outside);
@@ -382,5 +398,56 @@ describe("the composer's buttons", () => {
 		await page.user.click(await present("[data-composer-send]"));
 		await waitFor(() => assert.equal(sent.length, 2));
 		assert.deepEqual(sent[1], { whenBusy: "steer", to: "people" });
+	});
+
+	it("keeps Stop, Steer, Queue, Dictate, and ChatToggle inside the composer at 320px phone width", async () => {
+		const hadStandard = "SpeechRecognition" in window;
+		const origStandard = Reflect.get(window, "SpeechRecognition");
+		class MockSpeechRecognition extends EventTarget {
+			continuous = false;
+			interimResults = false;
+			lang = "";
+			start() {}
+			stop() {}
+			abort() {}
+		}
+		Reflect.set(window, "SpeechRecognition", MockSpeechRecognition);
+		try {
+			const narrow: Viewport = { ...PHONE, width: 320 };
+			const { page, workspace } = await worldPage(
+				{
+					viewport: narrow,
+					builtIns: ["things", "preferences", "transcript", "mentions", "providers"],
+					facets: [],
+				},
+				async ({ team, place }) => ({ workspace: await place("Deploy fix", team, SessionWorkspace) }),
+			);
+			const session = sessionOf(workspace);
+			page.render(
+				<Composer
+					chat={{ on: false, toggle: () => {} }}
+					check={async (mentions) => mentions.map(() => "readable")}
+					draft="narrow-working"
+					send={async () => null}
+					stop={async () => {}}
+					where={{ workspace, session }}
+				/>,
+			);
+			const field = await present("[data-message]");
+			await page.user.click(field);
+			await page.user.keyboard("tight phone width");
+			const box = (await present("[data-composer]")).getBoundingClientRect();
+			const stop = (await present("[data-composer-stop]")).getBoundingClientRect();
+			const steer = (await present("[data-composer-steer]")).getBoundingClientRect();
+			const queue = (await present("[data-composer-queue]")).getBoundingClientRect();
+			const dictate = (await present("[data-composer-dictate]")).getBoundingClientRect();
+			assert.ok(stop.right <= box.right + 1, `Stop right (${stop.right}) stays within composer (${box.right})`);
+			assert.ok(steer.right <= stop.left + 1, "Steer stays left of Stop");
+			assert.ok(queue.right <= steer.left + 1, "Queue stays left of Steer");
+			assert.ok(dictate.right <= box.right + 1, "Dictate stays within composer");
+		} finally {
+			if (hadStandard) Reflect.set(window, "SpeechRecognition", origStandard);
+			else Reflect.deleteProperty(window, "SpeechRecognition");
+		}
 	});
 });
