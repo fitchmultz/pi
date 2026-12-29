@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { verifiedRun } from "./ci-reuse.mjs";
+import { MAC_RUNNER_SCRIPTS } from "./ci-scope.mjs";
 
 /**
  * @typedef {{ label: string; name: string; os: string; node: string; shard?: string; mode?: string }} MatrixJob
@@ -466,9 +467,6 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["packages/tui/src/wheel-scroll.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/terminal.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/alt-screen-search.ts", ["coding-agent", "other"], ["other"]],
-		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
-		["packages/durable/src/env/node-watch.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
-		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
 		["packages/coding-agent/src/core/tools/local-shell.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/shell.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/clipboard.ts", ["coding-agent"], ["coding-agent"]],
@@ -490,20 +488,13 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["scripts/build.mjs", all, allMac],
 		["test.sh", all, allMac],
 	];
-	const runnerScripts = new Set([
-		"scripts/ci-mac.sh",
-		"scripts/ci-mac-capacity.mjs",
-		"scripts/test-suite.sh",
-		"scripts/build.mjs",
-		"test.sh",
-	]);
 	for (const [path, linuxSuites, macSuites] of darwinPrCases) {
 		const f = createRepoFixture(t);
 		f.write(path, "changed\n");
 		const head = f.commit(`pr ${path}`);
 		const result = f.invoke(["--event", "pull_request", "--base", f.base, "--head", head]);
 		assertPlanned(result, linuxSuites, macSuites);
-		assert.equal(parseOutputs(result.output)["mac-full"], String(runnerScripts.has(path)));
+		assert.equal(parseOutputs(result.output)["mac-full"], String(MAC_RUNNER_SCRIPTS.has(path)));
 	}
 
 	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
@@ -512,10 +503,14 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["packages/tui/src/tui.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
 		["packages/agent/src/agent.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
 		["packages/env/src/index.ts", ["other", "roam"], ["other"]],
-		// packages/env PR macOS coverage lives in env.yml so ci.yml does not queue an extra other lane.
+		// packages/env and durable Node env/conformance PR macOS coverage live in env.yml
+		// so ci.yml does not queue duplicate other/durable Mac lanes.
 		["packages/env/daemon/src/main.rs", ["other", "roam"], ["other"]],
 		["packages/env/scripts/build-daemon.mjs", ["other", "roam"], ["other"]],
 		["packages/env/src/ssh.ts", ["other", "roam"], ["other"]],
+		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/durable/src/env/node-watch.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
 		["packages/durable/src/index.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
 		["packages/durable/src/env/decode.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
 		["packages/chord/src/index.ts", all, ["chord"]],

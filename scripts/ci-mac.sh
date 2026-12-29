@@ -72,8 +72,11 @@ if ! restore_cached_node_modules; then
 fi
 
 if [[ -z "${PI_MAC_FULL:-}" && "${GITHUB_EVENT_NAME:-}" == "pull_request" ]] && git rev-parse --verify --quiet HEAD^1 >/dev/null 2>&1; then
-	if ! git diff --quiet HEAD^1 HEAD -- \
-		scripts/ci-mac.sh scripts/ci-mac-capacity.mjs scripts/test-suite.sh scripts/build.mjs test.sh; then
+	runner_scripts=()
+	while IFS= read -r path; do
+		[[ -n "$path" ]] && runner_scripts+=("$path")
+	done < <(node -e 'import("./scripts/ci-scope.mjs").then(({ MAC_RUNNER_SCRIPTS }) => { for (const p of MAC_RUNNER_SCRIPTS) console.log(p); })')
+	if (( ${#runner_scripts[@]} > 0 )) && ! git diff --quiet HEAD^1 HEAD -- "${runner_scripts[@]}"; then
 		PI_MAC_FULL=1
 	fi
 fi
@@ -129,14 +132,6 @@ case "$suite" in
 		;;
 	durable)
 		node scripts/build.mjs durable
-		if [[ "$pr_narrow" == 1 ]]; then
-			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run \
-				--project @earendil-works/pi-durable --project durable-isolated \
-				packages/durable/test/env-node.test.ts packages/durable/test/env-node-spill.test.ts \
-				packages/durable/test/env-node-conformance.test.ts packages/durable/test/env-node-watch-fallback.test.ts \
-				packages/durable/test/env-line-scan.test.ts \
-				packages/durable/test/tools.test.ts packages/durable/test/tools-read-differential.test.ts
-		fi
 		;;
 	chord)
 		node scripts/build.mjs chord
@@ -156,7 +151,7 @@ case "$suite" in
 			CARGO_BUILD_WARNINGS=deny CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --locked
 		)
 		npm run build:daemon --workspace packages/env
-		node scripts/build.mjs ai
+		node scripts/build.mjs ai durable
 		./test.sh -- node node_modules/vitest/dist/cli.js --run \
 			--project @earendil-works/pi-durable --project durable-isolated \
 			packages/durable/test/env-node.test.ts packages/durable/test/env-node-spill.test.ts \

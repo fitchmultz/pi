@@ -3,6 +3,7 @@
 // Scope the workspace matrix independently from build, install and changelog checks.
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { verifiedBaseline } from "./ci-reuse.mjs";
 
@@ -62,7 +63,7 @@ const packageSuites = new Map([
 	["telemetry", allSuites],
 ]);
 
-const MAC_RUNNER_SCRIPTS = new Set([
+export const MAC_RUNNER_SCRIPTS = new Set([
 	"scripts/ci-mac.sh",
 	"scripts/ci-mac-capacity.mjs",
 	"scripts/test-suite.sh",
@@ -188,7 +189,6 @@ function macSuitesForPullRequestPath(path) {
 	if (PR_MAC_OTHER_PATHS.has(path) || path.startsWith("packages/tui/native/darwin/")) {
 		suites.push("other");
 	}
-	if (isDurableNodeEnvPath(path)) {suites.push("durable");}
 	if (PR_MAC_CHORD_PATHS.has(path)) {suites.push("chord");}
 	return suites;
 }
@@ -448,34 +448,37 @@ function reportEnvScope(files, event) {
 	console.log(JSON.stringify({ buildDaemons, skipMac, requiredJobs, releaseDaemonsMatrix, files }, null, 2));
 }
 
-try {
-	const { values, positionals } = parseArgs({
-		allowPositionals: true,
-		options: {
-			workflow: { type: "string", default: "ci" },
-			event: { type: "string" },
-			base: { type: "string" },
-			head: { type: "string" },
-			help: { type: "boolean", short: "h" },
-		},
-	});
-	if (values.help === true) {
-		console.log(help);
-	} else {
-		if (positionals.length > 0) {
-			throw new Error(`Unexpected positional arguments: ${positionals.join(" ")}; use --help for usage`);
-		}
-		if (values.workflow !== "ci" && values.workflow !== "env") {
-			throw new Error("Workflow must be ci or env");
-		}
-		const files = changedPaths({ ...values, workflow: values.workflow });
-		if (values.workflow === "env") {
-			reportEnvScope(files, values.event);
+const entry = process.argv[1];
+if (entry !== undefined && entry !== "" && import.meta.url === pathToFileURL(entry).href) {
+	try {
+		const { values, positionals } = parseArgs({
+			allowPositionals: true,
+			options: {
+				workflow: { type: "string", default: "ci" },
+				event: { type: "string" },
+				base: { type: "string" },
+				head: { type: "string" },
+				help: { type: "boolean", short: "h" },
+			},
+		});
+		if (values.help === true) {
+			console.log(help);
 		} else {
-			reportScope(files, values.event);
+			if (positionals.length > 0) {
+				throw new Error(`Unexpected positional arguments: ${positionals.join(" ")}; use --help for usage`);
+			}
+			if (values.workflow !== "ci" && values.workflow !== "env") {
+				throw new Error("Workflow must be ci or env");
+			}
+			const files = changedPaths({ ...values, workflow: values.workflow });
+			if (values.workflow === "env") {
+				reportEnvScope(files, values.event);
+			} else {
+				reportScope(files, values.event);
+			}
 		}
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exitCode = 1;
 	}
-} catch (error) {
-	console.error(error instanceof Error ? error.message : String(error));
-	process.exitCode = 1;
 }
