@@ -100,7 +100,9 @@ export type PlaceView = {
 	readonly runs: readonly FileServerRun[];
 };
 
-/** How long readiness waits for the servers' first connects (see `FileServers.ready`). */
+/** How long readiness gives MCP discovery, including a cold remote environment lookup. */
+const DISCOVERY_WAIT_MS = 3_000;
+/** How much longer readiness gives the discovered servers' first connects. */
 const CONNECT_WAIT_MS = 1_000;
 
 /** A starter refusing every start. */
@@ -271,22 +273,22 @@ export class FileServers {
 
 	/**
 	 * Resolves once the locations and the switches were known once, every place then reconciled once (its files read,
-	 * its servers started), and each of its servers' first attempt connected or failed or `CONNECT_WAIT_MS` passed: the
-	 * part's readiness. A quick server's tools are in the first request; one slow to start (a program that launches an
-	 * app first) gives them at a later request, as they are behind code mode, instead of holding up the session's
-	 * resume and sends for the harness's whole bound. Rejects when `context` ends.
+	 * its servers started), and each first attempt connected or failed. Discovery and connection each have their
+	 * own bound, so a slow machine or server gives its tools later. Rejects when `context` ends.
 	 */
 	async ready(context: Context): Promise<void> {
-		await awaitWithContext(Promise.all([this.#synced.promise, this.#wantKnown.promise]), context);
-		const places = [...this.#places.values()];
-		await awaitWithContext(Promise.all(places.map((place) => place.reconciled)), context);
 		const { context: bounded, cancel } = withCancel(context);
-		const timer = setTimeout(() => cancel(new Error("mcp: still connecting")), CONNECT_WAIT_MS);
+		let timer = setTimeout(() => cancel(new Error("mcp: still discovering")), DISCOVERY_WAIT_MS);
 		try {
+			await awaitWithContext(Promise.all([this.#synced.promise, this.#wantKnown.promise]), bounded);
+			const places = [...this.#places.values()];
+			await awaitWithContext(Promise.all(places.map((place) => place.reconciled)), bounded);
+			clearTimeout(timer);
+			timer = setTimeout(() => cancel(new Error("mcp: still connecting")), CONNECT_WAIT_MS);
 			await Promise.all(places.flatMap((place) => [...place.runs.values()].map((run) => run.settled(bounded))));
 		} catch (error) {
-			// Past the bound the servers still connecting give their tools once listed; only the caller's end rejects.
-			if (context.abortSignal?.aborted === true) throw error;
+			// The waits end, not discovery: a server gives its tools once listed.
+			if (bounded.abortSignal?.aborted !== true || context.abortSignal?.aborted === true) throw error;
 		} finally {
 			clearTimeout(timer);
 			cancel();

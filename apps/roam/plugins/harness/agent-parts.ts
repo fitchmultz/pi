@@ -262,6 +262,15 @@ export class AgentParts {
 		return this.#generation;
 	}
 
+	/** Names the readiness work still under way, for a timed-out caller's log. */
+	pendingReadiness(): string[] {
+		const pending: string[] = [];
+		for (const [kind, given] of this.#given)
+			if (given.readiness?.done.completed === false) pending.push(`${kind} ready`);
+		for (const [kind, effect] of this.#running) if (!effect.done.completed) pending.push(`${kind} effect`);
+		return pending;
+	}
+
 	/** The current models (a new `Models` per change of the providers: a running stream keeps the one it took). */
 	get models(): Models {
 		return this.#models;

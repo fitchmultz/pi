@@ -2661,7 +2661,9 @@ describe("the ready bound", () => {
 				assert.equal(await scheduling(world), "running");
 				assert.equal(await settled(harness, id), "done");
 				assert.ok(
-					reported.some((line) => line.includes(`the parts not ready in ${READY_MS} ms`)),
+					reported.some((line) =>
+						line.includes(`the parts not ready in ${READY_MS} ms (${Stuck.name} ready, ${Stuck.name} effect)`),
+					),
 					reported.join("\n"),
 				);
 				// The effect hasn't run: the part's new task stays out.

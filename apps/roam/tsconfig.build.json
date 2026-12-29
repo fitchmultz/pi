@@ -30,10 +30,10 @@
 		}
 	},
 	"include": [
+		"entries/*.ts",
 		"src/api/v1/*.ts",
 		// Loaded by their paths: by the hook of testing-register.ts, by the bundle of a component test's page.
 		"src/api/v1/testing/in-page/*.ts",
-		"src/web/page.tsx",
 		"plugins/*/contract.ts",
 		"plugins/*/contract.*.ts"
 	]

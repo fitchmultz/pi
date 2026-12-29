@@ -368,10 +368,11 @@ preserved descriptor without re-running. Similarly, if a previously running job'
 (interrupted), its stale record persists as `state: "failed"` and `jobStart` returns that descriptor rather than
 rerunning the command.
 
-The holder opens `logPath` read+write with create and truncate semantics without creating parent directories, using
-`O_NOFOLLOW` on Unix (refusing symlinks) and mode `0600` (tightening an existing file's permissions to `0600`). Stdout
-and stderr raw bytes are merged in arrival order, `end` advances only after bytes are written, and `sync_all` runs
-before recording any terminal state. `logPath` is never deleted by `jobCancel`, `jobRemove`, or holder expiry.
+The holder creates missing parent directories and opens `logPath` read+write with create and truncate semantics, using
+`O_NOFOLLOW` on Unix (refusing symlinks) and mode `0600` (tightening an existing file's permissions to `0600`). If it
+cannot prepare the log, no command is attempted and no job record is kept; the same `(scope, id)` can be retried.
+Stdout and stderr raw bytes are merged in arrival order, `end` advances only after bytes are written, and `sync_all`
+runs before recording any terminal state. `logPath` is never deleted by `jobCancel`, `jobRemove`, or holder expiry.
 
 When the leader exits (exit code 0 or nonzero -> `exited`), the holder kills any remaining descendants in its process
 group or job object. `timeoutMs` is measured from successful spawn; reaching it kills the process tree and records

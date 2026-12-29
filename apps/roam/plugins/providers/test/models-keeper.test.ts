@@ -1,20 +1,25 @@
 // The keeper's pure parts (`models-keeper.ts`): a layer's raw entries are the `providers` record itself, by file key
 // (an entry named `constructor` or `__proto__` is found as its own key only); each entry is kept as a provider of the
-// built-in kind its key names (named as pi-ai names it), else as a compatible endpoint, its prepared value `{}`; a bad
-// entry is that entry's refusal, value-free, never a rejection of the layer; `oauth` is applied without it and said; a
-// built-in provider that can't load waits; the entry's `update` gets the checked entry.
+// built-in kind its key names (named as pi-ai names it), with its native APIs and base URL when known, else as a
+// compatible endpoint with no prepared data; a bad entry is that entry's refusal, value-free, never a rejection of
+// the layer; an entry's `oauth` is omitted and noted; a built-in provider that can't load waits; the entry's `update`
+// gets the checked entry.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { LayerEntry, LayerValue } from "@earendil-works/pi-roam/v1/server";
-import type { CheckKind } from "../check-config.ts";
 import { CompatibleKind } from "../contract.ts";
 import type { ModelsFileValue } from "../models-file-schema.ts";
 import { type EntryUpdate, layerEntries, pointerOf, rawEntriesOf } from "../models-keeper.ts";
 
-const ANTHROPIC: CheckKind = { kind: "built-in", providerType: "anthropic", apis: new Set(["anthropic-messages"]) };
+const ANTHROPIC = {
+	kind: "built-in",
+	providerType: "anthropic",
+	apis: new Set(["anthropic-messages"]),
+	baseUrl: "https://api.anthropic.com",
+} as const;
 
-/** A built-in kind's check: Anthropic's APIs, or none (its provider can't load). */
+/** A built-in kind's check: Anthropic's native route, or none (its provider can't load). */
 const loads = async (providerType: string) => (providerType === "anthropic" ? ANTHROPIC : undefined);
 
 /** A value no refusal may hold. */
@@ -65,11 +70,15 @@ describe("a layer's entries", () => {
 		const anthropic = kept(entries.get("anthropic")).entry;
 		assert.equal(anthropic.thingKind, "pi.providers.anthropic");
 		assert.equal(anthropic.name, "Anthropic");
-		assert.deepEqual(anthropic.prepared, {});
+		assert.deepEqual(anthropic.prepared, {
+			defaultApis: ["anthropic-messages"],
+			defaultBaseUrl: "https://api.anthropic.com",
+		});
 		assert.deepEqual(anthropic.input, {});
 		const compatible = kept(entries.get("ollama")).entry;
 		assert.equal(compatible.thingKind, CompatibleKind.name);
 		assert.equal(compatible.name, "ollama");
+		assert.deepEqual(compatible.prepared, {});
 	});
 
 	it("honors a configured display name on built-in and compatible entries while keeping the file key", async () => {

@@ -16,9 +16,11 @@ import { menuClosed, menuRows, pickRow } from "../../../test/command-menu.ts";
 import { absent, here, present } from "../../../test/world-page.tsx";
 import { pieceAt, press } from "./app-page.ts";
 
-/** The start screen's sentence as one text (the location's words are the sessions plugin's, not loaded here). */
-function sentence(): string | undefined {
-	return document.querySelector("[data-coding-start-places]")?.textContent;
+/** The visible sentence, without line breaks from wrapping or the location's hidden path description. */
+function sentence(): string {
+	return (
+		document.querySelector<HTMLElement>("[data-coding-start-places]")?.innerText.replace(/\s+/g, " ").trim() ?? ""
+	);
 }
 
 /** The open menu's row titled `title`. */
@@ -39,7 +41,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 	describe(`the start screen's Where (${form})`, () => {
 		it(`lists where a session may be made on the menu's place page, found by words; a pick names it (${form})`, async () => {
 			const { page, pi, p3 } = await startPage("pi", viewport);
-			await waitFor(() => assert.match(sentence() ?? "", /^Work/, "Work …, no place named"));
+			await waitFor(() => assert.match(sentence(), /^Work/, "Work …, no place named"));
 			await page.loaded();
 			assert.ok(absent("[data-coding-start-reset]"), "no × at the root");
 			assert.ok(
@@ -62,7 +64,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 			await waitFor(() =>
 				assert.equal(document.querySelector(`[data-coding-where="${p3}"]`)?.textContent, "p3", "p3 named"),
 			);
-			assert.match(sentence() ?? "", /^Work onp3/, "Work on <place>");
+			assert.match(sentence(), /^Work on ?p3/, "Work on <place>");
 			await present("[data-coding-start-reset]");
 			await present(`[data-coding-item='${p3}'] [data-active]`);
 			// Opened again: the whole page, the pick checked.
@@ -83,10 +85,18 @@ for (const viewport of [DESKTOP, PHONE]) {
 		});
 
 		it(`puts the sentence's words around Where as the reader's language orders them (${form})`, async () => {
-			const { page } = await startPage("p3", viewport, ["translations"]);
-			await waitFor(() => assert.match(sentence() ?? "", /^Work onp3/, "English: the words, then the place"));
+			const { page } = await startPage("p3", viewport, ["sessions", "translations"]);
+			await waitFor(() =>
+				assert.match(sentence(), /^Work on ?p3 ?in.*\/p3$/, "English: the words, the project, then the folder"),
+			);
 			page.setLanguage("ja");
-			await waitFor(() => assert.match(sentence() ?? "", /^p3で作業/, "Japanese: the place, then the words"));
+			await waitFor(() =>
+				assert.match(
+					sentence(),
+					/^p3 ?で.*\/p3 ?を使って作業$/,
+					"Japanese: the project, the folder, then the verb",
+				),
+			);
 		});
 
 		it(`ends with New project…, the add sheet's project form at the root (${form})`, async () => {

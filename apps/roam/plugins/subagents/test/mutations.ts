@@ -61,8 +61,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "subagents: an answer a script waited for is not reported",
 		file: `${S}/tasks.ts`,
-		find: 'if (settled.type === "input" && settled.status === "done")\n\t\t\t\t\t\t\tawait markDelivered(tx, to, senderKey(task.input), settled.answer);',
-		replace: "",
+		find: "await markDelivered(tx, input.to, senderKey(input), settled.answer);",
+		replace: "void settled.answer;",
 		tests: WORKER,
 		fails: "no report of the waited answer",
 	},
@@ -253,8 +253,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "subagents: a one-shot's carrier archives it, whether or not its caller still waits",
 		file: `${S}/tasks.ts`,
-		find: 'return waits.archive\n\t\t\t\t\t\t\t? { status: "running", checkpoint: { phase: "archive", outcome } }',
-		replace: 'return false\n\t\t\t\t\t\t\t? { status: "running", checkpoint: { phase: "archive", outcome } }',
+		find: 'if (waits.archive) return { status: "running", checkpoint: { phase: "archive", outcome, attempt } };',
+		replace: "",
 		tests: WORKER,
 		fails: "archived: its name is free",
 	},
@@ -333,8 +333,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "subagents: a one-shot ended before it sent anything is archived too",
 		file: `${S}/tasks.ts`,
-		find: '(waits.archive ? { status: "running", checkpoint: { phase: "archive", outcome } } : done(outcome))',
-		replace: "done(outcome)",
+		find: 'if (waits.archive) return { status: "running", checkpoint: { phase: "archive", outcome } };',
+		replace: "",
 		tests: WORKER,
 		fails: "archived: its name is free",
 	},

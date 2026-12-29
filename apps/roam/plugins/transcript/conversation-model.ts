@@ -93,6 +93,11 @@ export class ConversationModel {
 		return this.#items;
 	}
 
+	/** Whether `items` extends `previous` without a prepend, splice or reset. */
+	appendedSince(previous: readonly TranscriptItem[], items: readonly TranscriptItem[]): boolean {
+		return items === this.#items && this.#transcript.appendedSince(previous, items);
+	}
+
 	/** The conversation's spend ledger (`pi.usage`): the same object until a commit records a response; none yet. */
 	ledger(): UsageLedger | undefined {
 		return this.#ledger;

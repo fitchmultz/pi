@@ -41,6 +41,8 @@ import { providersPlugin } from "./plugin.ts";
 import { apisOf } from "./provider-apis.ts";
 import { routeOf } from "./provider-config.ts";
 
+type BuiltInCheck = Extract<CheckKind, { kind: "built-in" }> & { readonly baseUrl?: string };
+
 /** Serves `ModelsKeeper` on `host`, and contributes its declarations to `KeptDeclarations`. */
 export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ModelsKeeper, (_params, self) => {
@@ -54,12 +56,18 @@ export function serveModelsKeeper(host: FacetHost<PiRoamPrincipal>): void {
 				await store.settleKept({ provider: thing as ProviderId, generation, route: routeOf(entry) }, context);
 			};
 		/** The check kind of a built-in kind's entry: its pi-ai provider's APIs (loaded); `undefined`: it can't load. */
-		const builtInCheck = async (providerType: string): Promise<CheckKind | undefined> => {
+		const builtInCheck = async (providerType: string): Promise<BuiltInCheck | undefined> => {
 			// Named by a built-in kind: a pi-ai provider's id.
 			const type = types.value.get(providerType as ProviderTypeId)?.value;
 			if (type === undefined) return undefined;
 			try {
-				return { kind: "built-in", providerType, apis: apisOf(await type.load()) };
+				const loaded = await type.load();
+				return {
+					kind: "built-in",
+					providerType,
+					apis: apisOf(loaded),
+					...(loaded.baseUrl === undefined ? {} : { baseUrl: loaded.baseUrl }),
+				};
 			} catch {
 				return undefined;
 			}
@@ -101,7 +109,7 @@ export type EntryUpdate = (
  */
 export async function layerEntries(
 	read: LayerValue<ModelsFileValue, ModelsFileValue>,
-	builtInCheck: (providerType: string) => Promise<CheckKind | undefined>,
+	builtInCheck: (providerType: string) => Promise<BuiltInCheck | undefined>,
 	update: EntryUpdate,
 ): Promise<Map<string, LayerEntry>> {
 	const entries = new Map<string, LayerEntry>();
@@ -120,7 +128,7 @@ async function entryOf(
 	read: LayerValue<ModelsFileValue, ModelsFileValue>,
 	key: string,
 	raw: JsonValue,
-	builtInCheck: (providerType: string) => Promise<CheckKind | undefined>,
+	builtInCheck: (providerType: string) => Promise<BuiltInCheck | undefined>,
 	update: EntryUpdate,
 ): Promise<LayerEntry> {
 	// The built-in provider named `key` (its place in the list is its kind's): one walk of the list.
@@ -140,7 +148,11 @@ async function entryOf(
 		name: checked.config.name ?? defaultName,
 		managedName: defaultName,
 		input: {},
-		prepared: {},
+		// Auth sharing compares the file route with the provider that checked this declaration, even at cold start.
+		prepared:
+			kind.kind === "built-in"
+				? { defaultApis: [...kind.apis], ...(kind.baseUrl === undefined ? {} : { defaultBaseUrl: kind.baseUrl }) }
+				: {},
 		layer: read.layer,
 		update: update(checked.config),
 	};
