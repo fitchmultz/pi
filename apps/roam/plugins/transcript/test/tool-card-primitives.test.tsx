@@ -76,7 +76,7 @@ for (const [width, height, phone, colorScheme] of [
 		assert.equal(getComputedStyle(panel).borderRadius, "12px");
 		assert.equal(
 			getComputedStyle(panel).backgroundColor,
-			colorScheme === "light" ? "rgb(243, 243, 243)" : "rgb(22, 22, 22)",
+			colorScheme === "light" ? "rgb(243, 243, 243)" : "rgb(20, 22, 26)",
 		);
 		assert.equal(getComputedStyle(code).fontSize, "14px");
 		assert.equal(

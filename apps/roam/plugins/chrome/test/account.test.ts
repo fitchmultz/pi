@@ -104,7 +104,9 @@ describe("the account and Sign out", { skip: BROWSER_SKIP }, () => {
 		);
 		try {
 			await page.open("/");
-			await page.browser.wait(`document.querySelector("[data-account]")?.textContent === ${JSON.stringify(name)}`);
+			await page.browser.wait(
+				`document.querySelector("[data-account] [data-account-name]")?.textContent === ${JSON.stringify(name)}`,
+			);
 			const sizes = await page.browser.evaluate<{ end: number; width: number; scrollWidth: number }>(`({
 				end: document.querySelector("[data-account]").getBoundingClientRect().right,
 				width: innerWidth,

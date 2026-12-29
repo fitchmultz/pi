@@ -43,8 +43,11 @@ describe("the top bar", () => {
 				await waitFor(() =>
 					assert.equal(count('[data-title-bar-slot="end"] [data-account]'), 1, "the account at the end"),
 				);
-				assert.equal(text("[data-account]"), viewport.phone ? "A" : "Anna");
-				assert.equal(count('[data-account] [data-person-initial][aria-hidden="true"]'), viewport.phone ? 1 : 0);
+				assert.equal(
+					viewport.phone ? text("[data-account]") : text("[data-account] [data-account-name]"),
+					viewport.phone ? "A" : "Anna",
+				);
+				assert.equal(count('[data-account] [data-person-initial][aria-hidden="true"]'), 1);
 				assert.equal(count("[data-title-bar] [data-command-menu-button]"), 0, "no command menu's button");
 				assert.equal(count("[data-app-switcher], [data-switcher], [data-switcher-pi]"), 0, "no app switcher, no π");
 				assert.equal(count("[data-connection]"), 0, "connected: no status");

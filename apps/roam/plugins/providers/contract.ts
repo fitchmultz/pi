@@ -172,6 +172,8 @@ export const ModelCost = obj({ input: num(), output: num(), cacheRead: num(), ca
  */
 export const ModelInfo = obj({
 	model: ModelId,
+	provider: opt(str()),
+	api: opt(str()),
 	name: str(),
 	reasoning: bool(),
 	thinkingLevels: arr(ThinkingLevel),

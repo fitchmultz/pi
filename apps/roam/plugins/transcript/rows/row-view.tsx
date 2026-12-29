@@ -18,6 +18,7 @@ import { ResultsRow } from "./results-row.tsx";
 import { RunHeadRow } from "./run-head-row.tsx";
 import { RunRow } from "./run-row.tsx";
 import { StepRow } from "./step-row.tsx";
+import { LiveSwarmNestedRowView, SwarmCallsRowView, SwarmReportsRowView } from "./swarm-row.tsx";
 import { ThoughtRow } from "./thought-row.tsx";
 import { UserRow } from "./user-row.tsx";
 
@@ -66,6 +67,12 @@ export const RowView = memo(function RowView({
 			return <NestedRow call={row.call} toolCall={row.toolCall} />;
 		case "live-nested":
 			return <LiveNestedRow parent={row.parent} toolCall={row.toolCall} />;
+		case "swarm-calls":
+			return <SwarmCallsRowView items={row.items} />;
+		case "swarm-reports":
+			return <SwarmReportsRowView entries={row.entries} expand={expand} />;
+		case "live-swarm-nested":
+			return <LiveSwarmNestedRowView items={row.items} />;
 		case "entry":
 			return <EntryRow entry={row.entry} expand={expand} />;
 		case "marker":

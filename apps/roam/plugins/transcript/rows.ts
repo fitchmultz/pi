@@ -6,7 +6,7 @@
 import { githubTags, repairOpenEnd } from "@earendil-works/elanor-markdown/core";
 import type { EntryId } from "@earendil-works/pi-durable";
 import { type EpochMs, epochOf, type JsonObject, SilentTurnEntry } from "@earendil-works/pi-roam/v1";
-import { drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
+import { drawnInput, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type AssistantMessage,
@@ -14,7 +14,7 @@ import {
 	isPersistentDeadlineExceeded,
 	type TranscriptItem,
 } from "@earendil-works/pi-roam/v1/web";
-import { hiddenTools, isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
+import { hiddenTools, isStandalone, type ListedCall, listedArgs, listedCalls, type Standalone } from "./cards.ts";
 import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
@@ -90,6 +90,11 @@ export type MarkerKind = "compacted" | "handoff" | "reset" | "stopped";
 /** A gap between entries the page holds (Durable's), which the row loads when shown. */
 export type Gap = Extract<TranscriptItem, { kind: "gap" }>;
 
+/** One spawn call collapsed into a `swarm-calls` row: a direct tool call or a settled script's nested spawn. */
+export type SwarmCallItem =
+	| { readonly kind: "call"; readonly call: CallRef }
+	| { readonly kind: "nested"; readonly call: CallRef; readonly toolCall: string; readonly listed: ListedCall };
+
 /** One committed row. */
 export type Row =
 	/** The top edge: earlier entries to load (`more`), or the conversation's start. */
@@ -143,6 +148,10 @@ export type Row =
 	| { readonly kind: "results"; readonly key: string; readonly results: readonly ResultRef[] }
 	/** A settled script's call of a `standalone` tool (`toolCall`, its call id), right after the script's activity. */
 	| { readonly kind: "nested"; readonly key: string; readonly call: CallRef; readonly toolCall: string }
+	/** Two or more consecutive subagent spawn calls collapsed into one scannable swarm summary strip. */
+	| { readonly kind: "swarm-calls"; readonly key: string; readonly items: readonly SwarmCallItem[] }
+	/** Two or more consecutive reports from distinct subagents collapsed into one scannable swarm summary strip. */
+	| { readonly kind: "swarm-reports"; readonly key: string; readonly entries: readonly EntryRecord[] }
 	/** Another plugin's entry kind, drawn by its renderer (or its model message). */
 	| { readonly kind: "entry"; readonly key: string; readonly entry: EntryRecord }
 	| {
@@ -194,7 +203,13 @@ export type TailRow =
 	| { readonly kind: "compacting"; readonly key: string; readonly task: number }
 	| { readonly kind: "run-failed"; readonly key: string }
 	/** A running script's call of a `standalone` tool (`toolCall`), its script's call `parent`. */
-	| { readonly kind: "live-nested"; readonly key: string; readonly parent: string; readonly toolCall: string };
+	| { readonly kind: "live-nested"; readonly key: string; readonly parent: string; readonly toolCall: string }
+	/** Two or more consecutive live script subagent spawn calls collapsed into one swarm strip. */
+	| {
+			readonly kind: "live-swarm-nested";
+			readonly key: string;
+			readonly items: readonly { readonly parent: string; readonly toolCall: string }[];
+	  };
 
 /** The place above a run of the agent (the `RunHead` token); `after`: the entry the run follows. */
 export type RunHeadRow = { readonly kind: "run-head"; readonly key: string; readonly after: EntryId | undefined };
@@ -213,6 +228,12 @@ export function messageEntry(row: AnyRow): EntryId | undefined {
 	return row.kind === "answer" || row.kind === "user" || row.kind === "entry" ? row.entry.id : undefined;
 }
 
+/** Whether `row` renders committed entry `entry` (directly or inside a collapsed `swarm-reports` strip). */
+export function rowHasEntry(row: AnyRow, entry: EntryId): boolean {
+	if (messageEntry(row) === entry) return true;
+	return row.kind === "swarm-reports" && row.entries.some((each) => each.id === entry);
+}
+
 /**
  * A row's scroll anchor, which names that row only: committed messages by their entry (also when their streaming/render
  * key changes), a run's row by its last step (its key follows the row before it, so the run right below the window's
@@ -220,6 +241,7 @@ export function messageEntry(row: AnyRow): EntryId | undefined {
  */
 export function scrollAnchor(row: AnyRow): string {
 	if (row.kind === "activity") return `run:${stepId(row.steps.at(-1)!)}`;
+	if (row.kind === "swarm-reports") return `entry:${row.entries[0]!.id}`;
 	const entry = messageEntry(row);
 	return entry === undefined ? row.key : `entry:${entry}`;
 }
@@ -294,6 +316,7 @@ export class CommittedRowState {
 	readonly #answerTimes = new Map<number, number>();
 	#length = 0;
 	readonly rows: Row[] = [];
+	readonly placed: Row[] = [];
 	readonly presented: Row[] = [];
 	readonly checkpoints: RowCheckpoint[] = [];
 	preview: Row | undefined;
@@ -361,7 +384,7 @@ export function committedRows(
 	state = new CommittedRowState(),
 ): readonly Row[] {
 	const start = state.append(items);
-	const { rows, checkpoints, presented } = state;
+	const { rows, placed, checkpoints, presented } = state;
 	const appendOnly = start === checkpoints.length - 1;
 	const before = checkpoints[start];
 	const kept = before?.rows ?? 0;
@@ -476,17 +499,171 @@ export function committedRows(
 	// affected turn may move; a historical request does not make new appends walk that history.
 	const needsPlacement =
 		requests > (before === undefined ? 0 : appendOnly ? before.requests : before.requestsBeforeUser);
+	const placeFrom = needsPlacement ? (before?.userRow ?? 0) : kept;
+	const dirtyFrom = Math.min(placeFrom, placed.length);
+	const nestedIndex = new Map<CallRef, ReadonlyMap<string, ListedCall>>();
 	if (needsPlacement) {
-		const placeFrom = before?.userRow ?? 0;
-		presented.length = placeFrom;
-		for (const row of placeRequestRows(rows.slice(placeFrom))) presented.push(row);
+		placed.length = placeFrom;
+		for (const row of placeRequestRows(rows.slice(placeFrom))) placed.push(row);
 	} else {
-		presented.length = kept;
-		for (let at = kept; at < rows.length; at++) presented.push(rows[at]!);
+		placed.length = kept;
+		for (let at = kept; at < rows.length; at++) placed.push(rows[at]!);
 	}
+	let collapseFrom = before === undefined ? 0 : dirtyFrom;
+	if (collapseFrom > 0) {
+		const tailKind = swarmKindOf(placed[collapseFrom - 1]!, nestedIndex);
+		if (tailKind !== undefined) {
+			while (collapseFrom > 0 && swarmKindOf(placed[collapseFrom - 1]!, nestedIndex) === tailKind) {
+				collapseFrom--;
+			}
+		}
+	}
+	let presentedFrom = 0;
+	if (before !== undefined && collapseFrom > 0) {
+		const anchor = placed[collapseFrom - 1]!;
+		const anchorAt = findPresentedAnchor(presented, anchor);
+		if (anchorAt === -1) {
+			collapseFrom = 0;
+			presentedFrom = 0;
+		} else {
+			presentedFrom = anchorAt + 1;
+		}
+	}
+	const replacedSwarms =
+		before === undefined
+			? []
+			: presented.slice(presentedFrom).filter((row) => row.kind === "swarm-calls" || row.kind === "swarm-reports");
+	presented.length = presentedFrom;
+	for (const row of collapseSwarms(placed.slice(collapseFrom), cache, nestedIndex)) presented.push(row);
 	if (state.preview !== undefined) rows.pop();
-	cache.sweep(before === undefined ? undefined : replaced);
+	cache.sweep(before === undefined ? undefined : [...replaced, ...replacedSwarms]);
 	return presented.slice();
+}
+
+/** Canonical tool name for subagent delegation spawns (built-in `pi.subagents` plugin). */
+export const SUBAGENT_SPAWN_TOOL = "pi__subagents__tools__spawn";
+
+/** Indexes a settled script call's `listedCalls` by nested `toolCall` id once per `CallRef` to keep collapse O(N). */
+function nestedCallIndex(
+	cache: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+	call: CallRef,
+): ReadonlyMap<string, ListedCall> {
+	const existing = cache.get(call);
+	if (existing !== undefined) return existing;
+	const byId = new Map<string, ListedCall>();
+	for (const listed of listedCalls(call) ?? []) {
+		byId.set(`${call.toolCall}/c${listed.id}`, listed);
+	}
+	cache.set(call, byId);
+	return byId;
+}
+
+/** Extracts a `SwarmCallItem` when `row` is a subagent spawn row (direct or settled script call). */
+function swarmCallItemOf(
+	row: Row,
+	nestedIndex: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+): SwarmCallItem | undefined {
+	if (row.kind === "call" && row.call.name === SUBAGENT_SPAWN_TOOL) return { kind: "call", call: row.call };
+	if (row.kind === "nested") {
+		const listed = nestedCallIndex(nestedIndex, row.call).get(row.toolCall);
+		if (listed?.name === SUBAGENT_SPAWN_TOOL) {
+			return { kind: "nested", call: row.call, toolCall: row.toolCall, listed };
+		}
+	}
+	return undefined;
+}
+
+/** Extracts the subagent conversation key when `row` is a subagent report entry (standard or plugin-drawn input). */
+function subagentReportConversation(row: Row): string | undefined {
+	if (row.kind === "user") {
+		const author = inputAuthor(row.entry);
+		return author?.kind === "subagent" ? author.conversation : undefined;
+	}
+	if (row.kind === "entry") {
+		const author = drawnInput(row.entry)?.author;
+		return author?.kind === "subagent" ? author.conversation : undefined;
+	}
+	return undefined;
+}
+
+/** Classifies whether `row` participates in a collapsible swarm run (`spawn` or `report`). */
+function swarmKindOf(
+	row: Row,
+	nestedIndex: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+): "spawn" | "report" | undefined {
+	if (swarmCallItemOf(row, nestedIndex) !== undefined) return "spawn";
+	if (subagentReportConversation(row) !== undefined && (row.kind === "user" || row.kind === "entry")) {
+		return "report";
+	}
+	return undefined;
+}
+
+/** Finds the index of the unchanged non-swarm anchor row in `presented` (scanning backward from the suffix). */
+function findPresentedAnchor(presented: readonly Row[], anchor: Row): number {
+	for (let index = presented.length - 1; index >= 0; index--) {
+		if (presented[index] === anchor) return index;
+	}
+	return -1;
+}
+
+/**
+ * Collapses runs of `>= 2` consecutive subagent spawn rows into one `swarm-calls` strip, and runs of `>= 2` consecutive
+ * subagent report entries into one `swarm-reports` strip. Single spawns and single standalone reports stay individual
+ * rows.
+ */
+function collapseSwarms(
+	rows: readonly Row[],
+	cache: RowCache<Row>,
+	nestedIndex: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+): readonly Row[] {
+	const out: Row[] = [];
+	let index = 0;
+	while (index < rows.length) {
+		const row = rows[index]!;
+		const spawn = swarmCallItemOf(row, nestedIndex);
+		if (spawn !== undefined) {
+			const items: SwarmCallItem[] = [spawn];
+			const inputs: unknown[] = [spawn.call, spawn.kind === "nested" ? spawn.toolCall : ""];
+			let end = index + 1;
+			while (end < rows.length) {
+				const next = swarmCallItemOf(rows[end]!, nestedIndex);
+				if (next === undefined) break;
+				items.push(next);
+				inputs.push(next.call, next.kind === "nested" ? next.toolCall : "");
+				end++;
+			}
+			if (items.length >= 2) {
+				const key = `swarm-c:${row.key}`;
+				out.push(cache.row(key, inputs, () => ({ kind: "swarm-calls", key, items })));
+				index = end;
+				continue;
+			}
+		}
+		const reportConv = subagentReportConversation(row);
+		if (reportConv !== undefined && (row.kind === "user" || row.kind === "entry")) {
+			const entries: EntryRecord[] = [row.entry];
+			let end = index + 1;
+			while (end < rows.length) {
+				const nextRow = rows[end]!;
+				if (
+					subagentReportConversation(nextRow) === undefined ||
+					(nextRow.kind !== "user" && nextRow.kind !== "entry")
+				)
+					break;
+				entries.push(nextRow.entry);
+				end++;
+			}
+			if (entries.length >= 2) {
+				const key = `swarm-r:${row.entry.id}`;
+				out.push(cache.row(key, entries, () => ({ kind: "swarm-reports", key, entries })));
+				index = end;
+				continue;
+			}
+		}
+		out.push(row);
+		index++;
+	}
+	return out;
 }
 
 /** Place a request next to its loaded call, keeping the committed row as its anchor. */
@@ -880,6 +1057,26 @@ export function activityTarget(
 			}
 			continue;
 		}
+		if (row.kind === "swarm-calls") {
+			for (const item of row.items) {
+				if (item.kind !== "call") continue;
+				const id = item.call.toolCall;
+				if (id !== opened && id !== run) continue;
+				const one: Extract<Row, { readonly kind: "activity" }> = {
+					kind: "activity",
+					key: `c:${id}`,
+					steps: [{ kind: "call", call: item.call }],
+					answeredAt: undefined,
+					state: "settled",
+				};
+				if (id === opened) return { kind: "step", row: one, step: id };
+				if (exact === undefined && id === run) {
+					exact = { kind: "run", row: one, step: id };
+					if (opened === undefined) return exact;
+				}
+			}
+			continue;
+		}
 		if (row.kind !== "activity") continue;
 		for (const step of row.steps) {
 			const id = stepId(step);
@@ -941,13 +1138,43 @@ export function tailRows(
 ): readonly TailRow[] {
 	const rows: TailRow[] = [];
 	if (standalone.size > 0) {
+		const liveNested: {
+			readonly key: string;
+			readonly parent: string;
+			readonly toolCall: string;
+			readonly name: string;
+		}[] = [];
 		for (const [parent, group] of slices.nested) {
 			for (const slot of group) {
 				const key = nestedKey(slot.callId);
 				const args = () => ({ kind: "object", value: slot.arguments as JsonObject }) as const;
 				if (!hidden.has(slot.name) && isStandalone(standalone, slot.name, args) && !committed.has(key))
-					rows.push({ kind: "live-nested", key, parent, toolCall: slot.callId });
+					liveNested.push({ key, parent, toolCall: slot.callId, name: slot.name });
 			}
+		}
+		let at = 0;
+		while (at < liveNested.length) {
+			const first = liveNested[at]!;
+			if (first.name === SUBAGENT_SPAWN_TOOL) {
+				let end = at + 1;
+				while (
+					end < liveNested.length &&
+					liveNested[end]!.name === SUBAGENT_SPAWN_TOOL &&
+					liveNested[end]!.parent === first.parent
+				)
+					end++;
+				if (end - at >= 2) {
+					rows.push({
+						kind: "live-swarm-nested",
+						key: `swarm-ln:${first.toolCall}`,
+						items: liveNested.slice(at, end).map(({ parent, toolCall }) => ({ parent, toolCall })),
+					});
+					at = end;
+					continue;
+				}
+			}
+			rows.push({ kind: "live-nested", key: first.key, parent: first.parent, toolCall: first.toolCall });
+			at++;
 		}
 	}
 	for (const [index, compaction] of (slices.compactions ?? []).entries()) {
@@ -1060,6 +1287,8 @@ function toolRoundEntry(row: AnyRow): EntryId | undefined {
 		case "nested":
 		case "step":
 			return row.call.entry.id;
+		case "swarm-calls":
+			return row.items[0]?.call.entry.id;
 		case "results":
 			return row.results[0]?.call.entry.id;
 		default:
@@ -1073,6 +1302,7 @@ function isAgents(row: AnyRow): boolean {
 		case "edge":
 		case "gap":
 		case "user":
+		case "swarm-reports":
 		case "entry":
 		case "queued":
 		case "handed":
@@ -1092,6 +1322,8 @@ function runBoundary(row: AnyRow): EntryId | undefined {
 		case "user":
 			// Said to the people here (chat mode), not to the agent: its run goes on.
 			return row.entry.kind === KNOWN.chat ? undefined : row.entry.id;
+		case "swarm-reports":
+			return row.entries.at(-1)?.id;
 		case "entry":
 			return drawnInput(row.entry) === undefined ? undefined : row.entry.id;
 		case "marker":
@@ -1117,6 +1349,16 @@ function sameTail(row: TailRow, other: TailRow): boolean {
 	if (row.kind === "compacting") return other.kind === "compacting" && row.task === other.task;
 	if (row.kind === "working") return other.kind === "working" && row.state === other.state;
 	if (row.kind === "streaming") return other.kind === "streaming" && row.alone === other.alone;
+	if (row.kind === "live-swarm-nested") {
+		return (
+			other.kind === "live-swarm-nested" &&
+			row.items.length === other.items.length &&
+			row.items.every(
+				(item, index) =>
+					item.parent === other.items[index]?.parent && item.toolCall === other.items[index]?.toolCall,
+			)
+		);
+	}
 	return true;
 }
 

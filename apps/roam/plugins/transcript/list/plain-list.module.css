@@ -22,9 +22,14 @@
 	position: relative;
 	flex: 1;
 	min-block-size: 0;
+	box-sizing: border-box;
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	overflow-anchor: auto;
+	/* macOS draws its scrollbar over the scroller's end edge, taking no room (an overlay). Keep a gutter inside its end
+	 * edge so content and floating controls stay clear of the bar. */
+	scrollbar-gutter: stable;
+	padding-inline-end: var(--semantic-dimension-space-padding-x-small);
 }
 
 /* Focused by a press on its rows or by the to-end button, for the keyboard's scrolling: the list is no control. */
@@ -69,9 +74,13 @@
 	padding-inline: var(--transcript-column-padding, 0px);
 }
 
-/* Calls and continuation belong to the same turn. A new prompt starts a visibly separate turn. */
+/* Calls, swarm summaries, and continuation belong to the same turn. A new prompt starts a visibly separate turn. */
 .row:is([data-row-key^="act:"], [data-row-key^="c:"], [data-row-key^="n:"], [data-row-key^="s:"]) {
 	padding-block: 0;
+}
+
+.row:is([data-row-key^="swarm-c:"], [data-row-key^="swarm-ln:"]) {
+	padding-block: var(--semantic-dimension-space-gap-xx-small);
 }
 
 .row:has(> [data-transcript-user]) {
@@ -141,7 +150,7 @@
 	pointer-events: none;
 }
 
-/* Over the list, letting presses through to it but on its buttons. */
+/* Over the list, letting presses through to it except on its floating pill, clear of the overlay scrollbar gutter. */
 .actions {
 	position: absolute;
 	inset: 0;
@@ -149,9 +158,11 @@
 	display: flex;
 	flex-direction: column;
 	justify-content: flex-end;
-	align-items: center;
+	align-items: flex-end;
 	gap: var(--semantic-dimension-space-gap-small);
-	padding-block-end: calc(var(--semantic-dimension-space-padding-small) + var(--transcript-dock-overlap, 0px));
+	padding-block-end: calc(var(--semantic-dimension-space-padding-medium) + var(--transcript-dock-overlap, 0px));
+	padding-inline: var(--semantic-dimension-space-padding-medium)
+		calc(var(--semantic-dimension-space-padding-medium) + var(--semantic-dimension-space-padding-small));
 	pointer-events: none;
 }
 
@@ -163,8 +174,8 @@
 	display: flex;
 	opacity: 0;
 	visibility: hidden;
-	transform: scale(var(--semantic-number-scale-popup));
-	transform-origin: 50% 100%;
+	transform: translateY(4px) scale(var(--semantic-number-scale-popup));
+	transform-origin: 100% 100%;
 	transition:
 		opacity var(--semantic-transition-fade),
 		transform var(--semantic-transition-movement-popup),
@@ -175,6 +186,84 @@
 	opacity: 1;
 	visibility: visible;
 	transform: none;
+}
+
+.toEndPill {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--roam-elevated, var(--semantic-color-background-elevated));
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-label);
+	box-shadow:
+		0 2px 10px oklch(0% 0 0 / 0.14),
+		inset 0 1px 0 var(--roam-rim-top, transparent);
+	cursor: pointer;
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback),
+		box-shadow var(--semantic-transition-feedback);
+}
+
+@media (hover: hover) {
+	.toEndPill:hover {
+		border-color: var(--semantic-color-border-primary);
+		box-shadow:
+			0 4px 14px oklch(0% 0 0 / 0.18),
+			inset 0 1px 0 var(--roam-rim-top, transparent);
+	}
+}
+
+.toEndPill:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: 2px;
+}
+
+.toEndLive {
+	inline-size: 7px;
+	block-size: 7px;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--roam-signal-live, var(--semantic-color-icon-information));
+	flex: none;
+	animation: toEndPulse 1.6s ease-in-out infinite;
+}
+
+.toEndText {
+	white-space: nowrap;
+}
+
+.toEndIcon {
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+	color: var(--semantic-color-icon-secondary);
+	flex: none;
+}
+
+@keyframes toEndPulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+
+	50% {
+		opacity: 0.35;
+	}
+}
+
+@media (pointer: coarse), (width < 48rem) {
+	.toEndPill {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.toEndLive {
+		animation: none;
+	}
 }
 
 /* A bordered entry can mark the destination on its own edge, inside the row's vertical spacing. */

@@ -10,11 +10,21 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	gap: var(--semantic-dimension-space-gap-small);
+	gap: var(--semantic-dimension-space-gap-medium);
 	block-size: 32px;
 	margin: 0;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
+}
+
+/* Calm centered hairline-flanked divider at the conversation start while preserving the exact 32px edge height. */
+.edge[data-transcript-edge="start"]::before,
+.edge[data-transcript-edge="start"]::after {
+	content: "";
+	flex: 1 1 0;
+	max-inline-size: 10rem;
+	block-size: 1px;
+	background: var(--semantic-color-border-secondary);
 }
 
 /* Manual paging at the top of the transcript and in a run further back than the loaded steps. */
@@ -224,7 +234,7 @@
 @media (hover: hover) and (pointer: fine) {
 	.toolLine:not(:hover, :focus-within) > .toolEnd,
 	.activityLine:not(:hover, :focus-within) [data-tool-disclosure] {
-		opacity: 0.55;
+		opacity: 0.78;
 	}
 }
 
@@ -440,9 +450,68 @@
 	}
 }
 
-/* No press travel on a message's bubble while a press opens nothing (Ramiz's, p3: the message menu is a later step). */
+/* No press travel on a message's bubble while a press opens nothing; gracefully widen human bubbles up to the
+ * 42rem prose measure (within Elanor's 85% bubble track). */
 .bubble {
 	--semantic-dimension-travel-press: 0;
+	max-inline-size: min(100%, var(--roam-measure-prose));
+}
+
+/* Full-width structured event cards for subagent reports and plugin/system events, aligned on the unified 56rem column
+ * axis instead of cramped gray SMS bubbles. */
+.eventUser {
+	inline-size: 100%;
+}
+
+.eventCard {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	box-sizing: border-box;
+	inline-size: 100%;
+	max-inline-size: var(--roam-measure-wide);
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-large);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-inline-start: 3px solid var(--roam-signal-ready, var(--semantic-color-border-primary));
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--roam-surface, var(--semantic-color-background-surface));
+	box-shadow: inset 0 1px 0 var(--roam-rim-top, transparent);
+}
+
+.eventCard[data-transcript-event-card="plugin"] {
+	border-inline-start-color: var(--roam-signal-live, var(--semantic-color-border-information));
+}
+
+.eventCard[data-event-outcome="failed"] {
+	border-color: var(--roam-signal-alert-border, var(--semantic-color-border-negative));
+	border-inline-start-color: var(--roam-signal-alert, var(--semantic-color-border-negative));
+}
+
+.eventCard[data-event-outcome="stopped"] {
+	border-inline-start-color: var(--semantic-color-border-primary);
+}
+
+.eventHeader {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.eventMeta {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	flex: none;
+}
+
+.eventBody {
+	min-inline-size: 0;
+}
+
+.eventFooter {
+	margin-block-start: var(--semantic-dimension-space-gap-x-small);
 }
 
 .saidText,
@@ -453,11 +522,11 @@
 	user-select: text;
 }
 
-/* Use the same muted colour as the session times in the coding rail. */
+/* Keep secondary timestamps and notes crisp at full secondary-ink contrast. */
 .saidTime,
 .saidNote,
 .answerTime {
-	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
+	color: var(--semantic-color-text-secondary);
 }
 
 /* A queued message's note in its time's place, in the time's look. */
@@ -679,13 +748,14 @@
 	max-block-size: 4lh;
 }
 
-/* What calls made for the reader: one below the other, at the start side, as wide as a bubble at most (the spec's). */
+/* What calls made for the reader: aligned on the unified 56rem conversation measure so cards never clamp at 32rem. */
 .results {
 	display: flex;
 	flex-direction: column;
-	align-items: flex-start;
+	align-items: stretch;
 	gap: var(--semantic-dimension-space-gap-small);
-	max-inline-size: min(100%, 32rem);
+	inline-size: 100%;
+	max-inline-size: min(100%, var(--roam-measure-wide));
 }
 
 /* The results' heading: quiet, as the answer's foot and a step's extras are. */
@@ -749,4 +819,300 @@
 /* A drawn input's body (a page's send): the renderer's own content inside the bubble, as wide as the bubble lets it. */
 .drawnBody {
 	min-inline-size: 0;
+}
+
+/* Automatic Swarm Summary Strip (`swarm-row.tsx`): collapses >=2 consecutive subagent spawns or reports into one
+ * scannable full-width strip with semantic counts, deduplicated shared error bar, and expandable dense tile grid. */
+.swarm {
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	inline-size: 100%;
+	max-inline-size: var(--roam-measure-wide);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--roam-surface, var(--semantic-color-background-surface));
+	box-shadow: inset 0 1px 0 var(--roam-rim-top, transparent);
+	overflow: hidden;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.swarmHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
+	min-block-size: 38px;
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	border: 0;
+	background: transparent;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+	cursor: pointer;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+@media (hover: hover) {
+	.swarmHead:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.swarmHead:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: -2px;
+}
+
+.swarmIcon {
+	display: inline-flex;
+	flex: none;
+	color: var(--semantic-color-icon-secondary);
+}
+
+.swarmIcon > svg {
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+}
+
+.swarmTitle {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-weight: var(--semantic-font-weight-ui-selected);
+	white-space: nowrap;
+}
+
+.swarmCounts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-inline-size: 0;
+}
+
+.swarmBadge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px var(--semantic-dimension-space-padding-x-small);
+	border: 1px solid var(--badge-border, var(--semantic-color-border-secondary));
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--badge-bg, var(--semantic-color-background-fill-secondary));
+	color: var(--badge-fg, var(--semantic-color-text-secondary));
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: 550;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.swarmBadge[data-swarm-tone="running"] {
+	--badge-fg: var(--roam-signal-live, var(--semantic-color-text-primary));
+	--badge-bg: var(--roam-signal-live-soft, var(--semantic-color-background-fill-secondary));
+	--badge-border: var(--roam-signal-live-border, var(--semantic-color-border-secondary));
+}
+
+.swarmBadge[data-swarm-tone="done"] {
+	--badge-fg: var(--roam-signal-ready, var(--semantic-color-text-primary));
+	--badge-bg: var(--roam-signal-ready-soft, var(--semantic-color-background-fill-secondary));
+	--badge-border: var(--roam-signal-ready-border, var(--semantic-color-border-secondary));
+}
+
+.swarmBadge[data-swarm-tone="failed"] {
+	--badge-fg: var(--roam-signal-alert, var(--semantic-color-text-negative));
+	--badge-bg: var(--roam-signal-alert-soft, var(--semantic-color-background-fill-secondary));
+	--badge-border: var(--roam-signal-alert-border, var(--semantic-color-border-negative));
+}
+
+.swarmBadge[data-swarm-tone="stopped"] {
+	--badge-fg: var(--semantic-color-text-secondary);
+	--badge-bg: var(--semantic-color-background-fill-secondary);
+	--badge-border: var(--semantic-color-border-secondary);
+}
+
+.swarmChevron {
+	display: inline-flex;
+	flex: none;
+	margin-inline-start: auto;
+	color: var(--semantic-color-icon-secondary);
+	transition: transform var(--semantic-transition-movement-disclosure);
+}
+
+.swarmChevron > svg {
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+}
+
+.swarmHead[aria-expanded="true"] .swarmChevron {
+	transform: rotate(180deg);
+}
+
+.swarmSharedError {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--semantic-dimension-border-width-small) solid
+		var(--roam-signal-alert-border, var(--semantic-color-border-negative));
+	background: var(--roam-signal-alert-soft, var(--semantic-color-background-fill-secondary));
+	color: var(--roam-signal-alert, var(--semantic-color-text-negative));
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.swarmSharedErrorIcon {
+	display: inline-flex;
+	flex: none;
+}
+
+.swarmSharedErrorIcon > svg {
+	inline-size: var(--semantic-dimension-size-icon-small);
+	block-size: var(--semantic-dimension-size-icon-small);
+}
+
+.swarmSharedErrorText {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.swarmGrid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium)
+		var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.swarmTile {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-inline-size: 0;
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--roam-canvas, var(--semantic-color-background-canvas));
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+	cursor: pointer;
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback);
+}
+
+.swarmTile[data-swarm-status="failed"] {
+	border-color: var(--roam-signal-alert-border, var(--semantic-color-border-negative));
+}
+
+.swarmTile[data-swarm-selected] {
+	border-color: var(--roam-signal-live-border, var(--semantic-color-border-information));
+	background: var(--roam-elevated, var(--semantic-color-background-elevated));
+}
+
+@media (hover: hover) {
+	.swarmTile:hover {
+		border-color: var(--semantic-color-border-primary);
+		background: var(--roam-elevated, var(--semantic-color-background-elevated));
+	}
+}
+
+.swarmTile:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: -1px;
+}
+
+.swarmTileTop {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small) var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.swarmDot {
+	inline-size: 7px;
+	block-size: 7px;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-icon-secondary);
+	flex: none;
+}
+
+.swarmDot[data-swarm-status="done"] {
+	background: var(--roam-signal-ready, var(--semantic-color-icon-positive));
+}
+
+.swarmDot[data-swarm-status="failed"] {
+	background: var(--roam-signal-alert, var(--semantic-color-icon-negative));
+}
+
+.swarmDot[data-swarm-status="running"] {
+	background: var(--roam-signal-live, var(--semantic-color-icon-information));
+}
+
+.swarmTileName {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.swarmTileTime {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	margin-inline-start: auto;
+	overflow: hidden;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.swarmTileStatus {
+	flex: none;
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.swarmTileStatus[data-swarm-tile-status="running"] {
+	color: var(--roam-signal-live, var(--semantic-color-text-information));
+}
+
+.swarmTileStatus[data-swarm-tile-status="done"] {
+	color: var(--roam-signal-ready, var(--semantic-color-text-positive));
+}
+
+.swarmTileStatus[data-swarm-tile-status="failed"] {
+	color: var(--roam-signal-danger, var(--semantic-color-text-negative));
+}
+
+.swarmTileStatus[data-swarm-tile-status="stopped"] {
+	color: var(--semantic-color-text-secondary);
+}
+
+.swarmTileSub {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.swarmTileSub[data-swarm-error] {
+	color: var(--roam-signal-alert, var(--semantic-color-text-negative));
+}
+
+.swarmPreview {
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium)
+		var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	background: var(--roam-canvas, var(--semantic-color-background-canvas));
 }

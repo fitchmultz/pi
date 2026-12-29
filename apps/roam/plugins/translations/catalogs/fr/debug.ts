@@ -12,10 +12,13 @@ const DOLLARS: Intl.NumberFormatOptions = { style: "currency", currency: "USD", 
 
 /** A span of milliseconds the way the trace shows it: 840 ms, 2,4 s, 3 min 12 s. */
 function duration(ms: number): string {
-	if (ms < 1000) return `${formatNumber(Math.round(ms))} ms`;
-	if (ms < 60_000) return `${formatNumber(Math.round(ms / 100) / 10)} s`;
-	const minutes = Math.floor(ms / 60_000);
-	return `${formatNumber(minutes)} min ${formatNumber(Math.round((ms % 60_000) / 1000))} s`;
+	const roundedMs = Math.round(ms);
+	if (roundedMs < 1000) return `${formatNumber(roundedMs)} ms`;
+	const tenths = Math.round(ms / 100);
+	if (tenths < 600) return `${formatNumber(tenths / 10)} s`;
+	const totalSeconds = Math.round(ms / 1000);
+	const minutes = Math.floor(totalSeconds / 60);
+	return `${formatNumber(minutes)} min ${formatNumber(totalSeconds % 60)} s`;
 }
 
 export const catalog = {

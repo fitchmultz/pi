@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentConversation, AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { asAgent } from "../../../test/component-world.node.ts";
@@ -57,7 +57,7 @@ describe("the subagents' list", () => {
 		await waitFor(() => assert.ok(archiveButton() === null, "archived"));
 	});
 
-	it("archives every done one with Archive all; a failed one first, under its heading", async () => {
+	it("archives every done one in parallel with Archive all and stops running ones with Stop running", async () => {
 		const { page, agents, writer } = await opened(4);
 		await writer.failed({ conversation: agents[0]!, detail: "Rate limited" }, context);
 		await writer.run({ conversation: agents[1]!, running: true }, context);
@@ -70,13 +70,24 @@ describe("the subagents' list", () => {
 				["failed:agent-1", "running:agent-2", "done:agent-4,agent-3"],
 			),
 		);
+		const stopButton = await present("[data-subagents-stop-running]");
+		const stopCall = page.calls.hold(AgentConversation, "abort");
+		await page.user.click(stopButton);
+		await stopCall.made;
+		stopCall.release();
+		await page.loaded();
+		assert.equal(
+			page.calls.log.filter(({ method }) => method === "abort").length,
+			1,
+			"Stop running aborts the active subagent",
+		);
+
 		const first = page.calls.hold(AgentKind, "archiveAgent");
-		await page.user.click(await present("[data-subagents-archive-done]"));
-		await first.made;
-		assert.equal(calls(page).length, 1, "one at a time");
 		const second = page.calls.hold(AgentKind, "archiveAgent");
+		await page.user.click(await present("[data-subagents-archive-done]"));
+		await Promise.all([first.made, second.made]);
+		assert.equal(calls(page).length, 2, "both done subagents archived concurrently in parallel");
 		first.release();
-		await second.made;
 		second.release();
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-subagents-row]").length, 2, "both archived"));
 		await page.loaded();
@@ -128,8 +139,10 @@ describe("the subagents' list", () => {
 
 	// Round 1's invisible filter: with a name typed and the list shrinking to the filter's threshold, the filter hid
 	// while it still filtered.
-	it("keeps a typed filter shown while it filters", async () => {
-		const { page, session, agents } = await opened(10);
+	it("keeps a typed filter shown while it filters, and keeps Stop running visible for filtered-out active agents", async () => {
+		const { page, session, agents, writer } = await opened(10);
+		await writer.run({ conversation: agents[2]!, running: true }, context);
+		await present("[data-subagents-stop-running]");
 		const filter = await waitFor(() => {
 			const found = document.querySelector<HTMLInputElement>(
 				"[data-subagents-filter] input, input[data-subagents-filter]",
@@ -142,5 +155,9 @@ describe("the subagents' list", () => {
 			await asAgent(session, "archiveAgent", { conversation, archived: true });
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-subagents-row]").length, 1));
 		assert.ok(document.querySelector("[data-subagents-filter]") !== null, "the filter still shows");
+		assert.ok(
+			document.querySelector("[data-subagents-stop-running]") !== null,
+			"Stop running stays visible even when the search filter hides the running agent",
+		);
 	});
 });

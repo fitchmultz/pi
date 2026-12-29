@@ -11,7 +11,7 @@ import { MeModalRoute, PersonInitial } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import touch from "./top-bar.module.css";
 
-/** The account in a wide viewport's bar: the person's name. */
+/** The account in a wide viewport's bar: avatar initial chip paired with the person's name. */
 export function BarAccount() {
 	const account = useAccount();
 	if (account === undefined) return null;
@@ -24,7 +24,10 @@ export function BarAccount() {
 			hierarchy="tertiary"
 			href={account.href}
 		>
-			<span className={styles.name}>{account.name}</span>
+			<PersonInitial name={account.name} size="small" />
+			<span className={styles.name} data-account-name="">
+				{account.name}
+			</span>
 		</ButtonLink>
 	);
 }

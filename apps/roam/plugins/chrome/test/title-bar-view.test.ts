@@ -54,7 +54,9 @@ describe("the desktop's bar", { skip: BROWSER_SKIP }, () => {
 					// The account's name is capped by the sidebar's width (the token), whatever room is left.
 					assert.ok(parts.account! <= parts.cap!, JSON.stringify(parts));
 					assert.equal(
-						await page.browser.evaluate(`document.querySelector("[data-account]").textContent.length`),
+						await page.browser.evaluate(
+							`document.querySelector("[data-account] [data-account-name]").textContent.length`,
+						),
 						115,
 					);
 				},

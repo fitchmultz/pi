@@ -930,6 +930,11 @@ export type ToolCard = {
 	 */
 	item?: ComponentType<{ call: ItemCall }>;
 	/**
+	 * When set alongside `item`, the transcript renders `item` across every call status (`running`, `done`, `error`,
+	 * `aborted`, `interrupted`) instead of falling back to `CallLine` outside `done`.
+	 */
+	readonly itemAllStatuses?: true;
+	/**
 	 * Called once for each call of the tool, top-level or a script's, that ends without error while a transcript of its
 	 * conversation is shown that saw it running: never for calls already over when the transcript came, so a reload
 	 * calls nothing. `side` is the side pane of the session frame around the transcript (`useSessionSide`). An extension

@@ -70,9 +70,10 @@ import {
 	type CallRef,
 	goingIndex,
 	goingRow,
-	messageEntry,
+	nestedKey,
 	type Row,
 	type RunHeadRow,
+	rowHasEntry,
 	scrollAnchor,
 	scrollAnchorAlias,
 	streamingParts,
@@ -380,7 +381,7 @@ function Conversation(
 	);
 	const revealRow = useMemo(() => {
 		if (revealEntry === undefined) return undefined;
-		const row = committed.find((row) => messageEntry(row) === revealEntry);
+		const row = committed.find((row) => rowHasEntry(row, revealEntry));
 		return row === undefined ? undefined : scrollAnchor(row);
 	}, [committed, revealEntry]);
 	const reveal = useMemo(
@@ -397,6 +398,11 @@ function Conversation(
 		for (const row of committed) {
 			// A duplicate timestamp gives the committed row an entry-specific key. Still suppress its live twin.
 			if (row.kind === "answer") held.add(row.streamingKey);
+			if (row.kind === "swarm-calls") {
+				for (const item of row.items) {
+					if (item.kind === "nested") held.add(nestedKey(item.toolCall));
+				}
+			}
 		}
 		return held;
 	}, [committed]);
@@ -543,7 +549,7 @@ function Conversation(
 										earlier={committed[0]?.kind === "edge" && committed[0].more}
 										growing={busy}
 										onEarlier={onEarlier}
-										toEndLabel={t("toEnd")}
+										toEndLabel={t("jumpToLatest")}
 										scrollerRef={(element) => {
 											scroller.current = element;
 											shown.root(element);
@@ -610,8 +616,11 @@ function callsOf(rows: readonly Row[]): ReadonlyMap<string, CallRef> {
 	for (const row of rows) {
 		if (row.kind === "activity") {
 			for (const step of row.steps) if (step.kind === "call") calls.set(step.call.toolCall, step.call);
-		} else if (row.kind === "call" || row.kind === "step" || row.kind === "nested")
+		} else if (row.kind === "call" || row.kind === "step" || row.kind === "nested") {
 			calls.set(row.call.toolCall, row.call);
+		} else if (row.kind === "swarm-calls") {
+			for (const item of row.items) calls.set(item.call.toolCall, item.call);
+		}
 	}
 	return calls;
 }

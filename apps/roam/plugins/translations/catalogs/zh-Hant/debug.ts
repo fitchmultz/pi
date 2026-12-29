@@ -18,10 +18,13 @@ const COMPACT = new Intl.NumberFormat("en", { notation: "compact", maximumFracti
 
 /** A span of milliseconds the way the trace shows it: 840 毫秒, 2.4 秒, 3 分 12 秒. */
 function duration(ms: number): string {
-	if (ms < 1000) return `${formatNumber(Math.round(ms))} 毫秒`;
-	if (ms < 60_000) return `${formatNumber(Math.round(ms / 100) / 10)} 秒`;
-	const minutes = Math.floor(ms / 60_000);
-	return `${formatNumber(minutes)} 分 ${formatNumber(Math.round((ms % 60_000) / 1000))} 秒`;
+	const roundedMs = Math.round(ms);
+	if (roundedMs < 1000) return `${formatNumber(roundedMs)} 毫秒`;
+	const tenths = Math.round(ms / 100);
+	if (tenths < 600) return `${formatNumber(tenths / 10)} 秒`;
+	const totalSeconds = Math.round(ms / 1000);
+	const minutes = Math.floor(totalSeconds / 60);
+	return `${formatNumber(minutes)} 分 ${formatNumber(totalSeconds % 60)} 秒`;
 }
 
 export const catalog = {

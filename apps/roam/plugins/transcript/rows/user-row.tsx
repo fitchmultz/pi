@@ -114,11 +114,12 @@ export function UserMessage(props: {
 		[expand],
 	);
 	const own = sender.kind === "reader";
+	const eventCard = sender.kind === "subagent" || sender.kind === "plugin";
+	const eventOutcome = sender.kind === "subagent" ? sender.outcome : undefined;
 	// Trust boundary: a stored entry may lack its time, and an invalid date throws in `toISOString`.
 	const sent = props.sentAt === undefined || !Number.isFinite(props.sentAt) ? undefined : time(props.sentAt);
-	const content = (
+	const bodyContent = (
 		<>
-			{sender.kind === "reader" ? null : <SenderLine sender={sender} />}
 			{props.media}
 			{props.body !== undefined ? (
 				<div className={styles.drawnBody} data-transcript-drawn="">
@@ -144,6 +145,12 @@ export function UserMessage(props: {
 					<SaidText mentions={props.mentions ?? NO_MENTIONS} text={props.text} />
 				</Message.Text>
 			)}
+		</>
+	);
+	const content = (
+		<>
+			{sender.kind === "reader" ? null : <SenderLine sender={sender} />}
+			{bodyContent}
 			{sent === undefined ? null : (
 				<Message.Info>
 					{/* Room for the "Not sent yet" clock on the reader's own: the time doesn't shift when it goes. */}
@@ -163,7 +170,7 @@ export function UserMessage(props: {
 	);
 	return (
 		<Message.Root
-			className={styles.user}
+			className={eventCard ? `${styles.user} ${styles.eventUser}` : styles.user}
 			align={own ? "end" : "start"}
 			// The reader's own has no sender line to name it; anyone else's is named by theirs.
 			aria-label={own ? labels.you : undefined}
@@ -172,9 +179,32 @@ export function UserMessage(props: {
 			pending={props.pending}
 			data-transcript-user={own ? "own" : sender.kind}
 		>
-			<Message.Bubble className={styles.bubble}>{content}</Message.Bubble>
+			{eventCard ? (
+				<div
+					className={styles.eventCard}
+					data-transcript-event-card={sender.kind}
+					data-event-outcome={eventOutcome}
+				>
+					<div className={styles.eventHeader}>
+						<SenderLine sender={sender} />
+						<span className={styles.eventMeta}>
+							{sent === undefined ? null : <Message.Time className={styles.saidTime} dateTime={sent.dateTime} />}
+							{props.note === undefined ? null : (
+								<span className={styles.saidNote} data-transcript-note="">
+									{props.note}
+								</span>
+							)}
+						</span>
+					</div>
+					<div className={styles.eventBody}>{bodyContent}</div>
+				</div>
+			) : (
+				<Message.Bubble className={styles.bubble}>{content}</Message.Bubble>
+			)}
 			{props.footer === undefined && actions === undefined ? null : (
-				<Message.Footer className={actions === undefined ? undefined : styles.actionsFooter}>
+				<Message.Footer
+					className={actions !== undefined ? styles.actionsFooter : eventCard ? styles.eventFooter : undefined}
+				>
 					{actions === undefined ? null : <Actions actions={actions} />}
 					{props.footer}
 				</Message.Footer>

@@ -1,8 +1,9 @@
 // Media as references on the feed (a window of 50 entries with screenshots in it weighs 38 MB).
 // An entry with nothing to redact or reference is sent as the same object; other entries are mapped once, so
 // a commit costs one identity comparison per unchanged entry, and a view whose entries or queue didn't change reuses
-// their last mapping whole. What is never drawn stays off the feed: context edits are left out, a queued write goes as
-// its id and mode, and mentions' expansions (up to 200 KB per input) go as empty blocks that keep their place
+// their last mapping whole. What is never drawn stays off the feed: a queued write goes as its id and mode, context
+// edits are kept with system prompts and raw media redacted so the page's context estimate mirrors Durable's without
+// leaking bytes, and mentions' expansions (up to 200 KB per input) go as empty blocks that keep their place
 // (`saidParts` reads by position) and say what they held, so the page's context estimate counts what the model got.
 // System prompts are visible only with Configure in Session Info; the transcript carries their character count instead.
 
@@ -191,17 +192,18 @@ function shownInbox(inbox: Inbox, aliases: Aliases): Inbox {
 }
 
 /**
- * `entry` with its media as references, its mentions' expansions and system prompts emptied, and no context edits:
- * `entry` itself when it has none of them.
+ * `entry` with its media as references, its mentions' expansions and system prompts emptied, and its context edits
+ * sanitized for client-side context estimation: `entry` itself when nothing needs projection.
  */
 export function shownEntry(entry: EntryRecord, aliases?: Aliases, queuedAs?: number): object {
 	const blocks = expansions(entry);
 	const messages = withoutPrompts(entry.model);
+	const edits = shownEdits(entry.edits);
 	const media = messages?.some((message) => hasMedia(message.content, message.role)) === true;
-	if (!media && blocks === 0 && messages === entry.model && entry.edits === undefined) {
+	if (!media && blocks === 0 && messages === entry.model && edits === entry.edits) {
 		return entry;
 	}
-	const { edits: _edits, ...kept } = entry;
+	const kept = edits === entry.edits ? entry : { ...entry, edits };
 	if (messages === undefined) {
 		return kept;
 	}
@@ -226,6 +228,41 @@ export function shownEntry(entry: EntryRecord, aliases?: Aliases, queuedAs?: num
 		return Object.assign({}, message, { content: parts });
 	});
 	return { ...kept, model };
+}
+
+/** Projects context edits so context estimation matches Durable's without leaking system prompts, blob refs, or raw media. */
+function shownEdits(edits: EntryRecord["edits"]): EntryRecord["edits"] {
+	if (edits === undefined) {
+		return undefined;
+	}
+	const mapped = edits.map((edit) => {
+		if (edit.action !== "replace") {
+			return edit;
+		}
+		const messages = withoutPrompts(edit.messages) ?? edit.messages;
+		const media = messages.some((message) => hasMedia(message.content, message.role));
+		if (messages === edit.messages && !media) {
+			return edit;
+		}
+		const safeMessages = messages.map((message) => {
+			const content = message.content;
+			if (typeof content === "string" || !hasMedia(content, message.role)) {
+				return message;
+			}
+			const parts = content.map((part) => {
+				if (message.role === "assistant" && part.type === "toolCall") {
+					return shownCall(part);
+				}
+				if (isPlaceholder(part, message.role)) {
+					return Object.assign({}, part, { text: part.text.replace(PLACEHOLDER, "[$1 unavailable: $2 data]") });
+				}
+				return isMedia(part) ? emptied(part) : part;
+			});
+			return Object.assign({}, message, { content: parts });
+		});
+		return Object.assign({}, edit, { messages: safeMessages });
+	});
+	return mapped.some((edit, index) => edit !== edits[index]) ? mapped : edits;
 }
 
 /** How many content blocks the mentions of input `entry` added (none for any other entry). */

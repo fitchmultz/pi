@@ -23,6 +23,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import {
+	type ActiveModel,
 	byCost,
 	type ContextThresholds,
 	type ConversationSpend,
@@ -50,6 +51,7 @@ import { useSliceSubscribe } from "./transcript-context.ts";
 export function ConversationFigures({
 	model,
 	size,
+	activeModel,
 	session,
 	conversation,
 	compact,
@@ -57,6 +59,7 @@ export function ConversationFigures({
 }: {
 	readonly model: ConversationModel;
 	readonly size: number | null | undefined;
+	readonly activeModel?: ActiveModel | undefined;
 	readonly session: SessionId;
 	readonly conversation: ConversationKey;
 	readonly compact?: Compacting | undefined;
@@ -67,7 +70,7 @@ export function ConversationFigures({
 	const items = useSyncExternalStore(model.subscribe, () => model.items());
 	const ledger = useSyncExternalStore(model.subscribe, () => model.ledger());
 	const policy = useSyncExternalStore(useSliceSubscribe(model.live, "policy"), () => model.live.get("policy"));
-	const { context, last } = useMemo(() => transcriptFigures(items), [items]);
+	const { context, last } = useMemo(() => transcriptFigures(items, activeModel), [items, activeModel]);
 	const prompts = useMemo(() => (ledger === undefined ? undefined : promptsOf(ledger)), [ledger]);
 	const thresholds = useMemo(() => contextThresholds(size, policy), [size, policy]);
 	// What a view that isn't there or isn't current says is the transcript's: the figures wait for a current one.

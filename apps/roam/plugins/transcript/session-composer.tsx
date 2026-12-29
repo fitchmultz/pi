@@ -81,6 +81,7 @@ import {
 	type SessionComposerHandle,
 	type SessionComposerProps,
 } from "./contract.web.ts";
+import type { ActiveModel } from "./conversation-figures.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { conversationDraft, draftStoreOf, useDraftStore } from "./draft.ts";
@@ -248,6 +249,7 @@ function Wired(
 		[parts],
 	);
 	const size = contextWindow(shownModels, choice.chosen);
+	const activeModel = useMemo(() => activeModelOf(shownModels, choice.chosen), [shownModels, choice.chosen]);
 	const footer = useMemo(
 		() => (
 			<ComposerFooterView
@@ -258,6 +260,7 @@ function Wired(
 							<PersistentCountdown key={known.persistent.deadlineAt} status={known.persistent} />
 						)}
 						<ConversationFigures
+							activeModel={activeModel}
 							compact={compact}
 							conversation={conversation}
 							model={model}
@@ -290,6 +293,7 @@ function Wired(
 			conversation,
 			model,
 			size,
+			activeModel,
 			known?.applied,
 			known?.persistent,
 			compact,
@@ -609,6 +613,30 @@ function contextWindow(
 	if (choice === null) return null;
 	const row = models.find(({ provider }) => provider === choice.provider);
 	return row?.models.find((info) => info.model === choice.model)?.contextWindow ?? null;
+}
+
+/** Active model identity for context estimation (excludes incompatible prior model usage/signatures on model switch). */
+function activeModelOf(
+	models: readonly ProviderRows[] | undefined,
+	choice: ModelChoice | null | undefined,
+): ActiveModel | undefined {
+	if (choice === undefined || choice === null) return undefined;
+	const info = models
+		?.find(({ provider }) => provider === choice.provider)
+		?.models.find((each) => each.model === choice.model);
+	const provider = info?.provider;
+	const api =
+		info?.api ??
+		(info?.googleApi === "interactions"
+			? "google-interactions"
+			: info?.googleApi === "generate-content"
+				? "google-generative-ai"
+				: undefined);
+	return {
+		model: choice.model,
+		...(provider === undefined ? {} : { provider }),
+		...(api === undefined ? {} : { api }),
+	};
 }
 
 /**

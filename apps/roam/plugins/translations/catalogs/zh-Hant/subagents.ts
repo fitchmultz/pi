@@ -61,5 +61,6 @@ export const catalog = {
 		called: "子 Agent 呼叫",
 		listed: "已列出子 Agent",
 		openAgent: (name: string) => `開啟${spaced(name)}的對話紀錄`,
+		stopRunning: "停止執行中",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

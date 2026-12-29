@@ -45,7 +45,7 @@ const view = (entries: readonly object[], docs: Record<string, object> = {}) =>
 	({ conversation: { id: 1 }, entries, docs }) as unknown as ConversationView;
 
 describe("images as references", () => {
-	it("keeps an entry without images or edits, maps one with images, leaves edits out", () => {
+	it("keeps an entry without media or redacted edits, maps one with images, and preserves sanitized edits", () => {
 		assert.equal(shownEntry(text as unknown as EntryRecord), text);
 		const shown = shownEntry(shot as unknown as EntryRecord) as unknown as typeof shot;
 		const reference = shown.model[0]!.content[1] as unknown as ImageReference;
@@ -58,7 +58,62 @@ describe("images as references", () => {
 			size: 32,
 		});
 		assert.equal(shown.model[0]!.content[0], shot.model[0]!.content[0]);
-		assert.equal("edits" in (shownEntry(edited as unknown as EntryRecord) as object), false);
+		assert.equal(shownEntry(edited as unknown as EntryRecord), edited);
+		const replacedWithMedia = {
+			...text,
+			id: 4,
+			edits: [
+				{
+					target: 1,
+					action: "replace",
+					messages: [
+						{ role: "system", content: "secret prompt", timestamp: 1 },
+						{
+							role: "user",
+							content: [
+								{ type: "text", text: "summary" },
+								{ type: "image", data: PNG, mimeType: "image/png" },
+							],
+							timestamp: 1,
+						},
+					],
+				},
+			],
+		};
+		const shownReplace = shownEntry(replacedWithMedia as unknown as EntryRecord) as unknown as {
+			edits: Array<{ messages: Array<{ role: string; content: unknown; emptied?: unknown }> }>;
+		};
+		assert.equal(shownReplace.edits.length, 1);
+		assert.deepEqual(shownReplace.edits[0]!.messages[0], {
+			role: "system",
+			content: "",
+			timestamp: 1,
+			emptied: { type: "text", chars: "secret prompt".length },
+		});
+		assert.ok(!JSON.stringify(shownReplace).includes(PNG), "raw media bytes never leak inside replace edits");
+		const compactionMapped = viewMapper()(
+			view([
+				{
+					id: 10,
+					conversationId: 1,
+					kind: "pi.system",
+					model: [{ role: "system", content: "a".repeat(7000), timestamp: 1 }],
+				},
+				{
+					id: 11,
+					conversationId: 1,
+					kind: "pi.compaction",
+					head: 10,
+					model: [{ role: "system", content: "b".repeat(3500), timestamp: 2 }],
+					edits: [{ target: 10, action: "omit" }],
+				},
+			]),
+		) as unknown as {
+			entries: Array<{ edits?: unknown; model: Array<{ content: string; emptied?: { chars: number } }> }>;
+		};
+		assert.deepEqual(compactionMapped.entries[1]?.edits, [{ target: 10, action: "omit" }]);
+		assert.equal(compactionMapped.entries[0]?.model[0]?.emptied?.chars, 7000);
+		assert.equal(compactionMapped.entries[1]?.model[0]?.emptied?.chars, 3500);
 	});
 
 	it("maps each entry once across views and keeps the documents unless a queued input has an image", () => {

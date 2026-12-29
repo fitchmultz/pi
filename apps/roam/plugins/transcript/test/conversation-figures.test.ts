@@ -408,3 +408,159 @@ describe("rollover-aware context thresholds", () => {
 		assert.equal(contextSemantic(440_800, 464_000, undefined), "negative");
 	});
 });
+
+describe("Durable rollover context parity", () => {
+	it("counts opaque replay signatures at 4x on measured and trailing assistant messages", () => {
+		id = 0;
+		const sig = "s".repeat(35);
+		const items: TranscriptItem[] = [
+			entry("pi.assistant", [
+				{
+					role: "assistant",
+					provider: "google",
+					api: "google-generative-ai",
+					model: "gemini",
+					content: [{ type: "thinking", thinking: "ok", thinkingSignature: sig }],
+					stopReason: "stop",
+					usage: usage(1000, 0, 0, 100),
+					timestamp: 1,
+				},
+			]),
+			entry("pi.assistant", [
+				{
+					role: "assistant",
+					provider: "google",
+					api: "google-generative-ai",
+					model: "gemini",
+					content: [{ type: "text", text: "hi", textSignature: sig }],
+					stopReason: "stop",
+					usage: usage(0, 0, 0, 0),
+					timestamp: 2,
+				},
+			]),
+		];
+		assert.equal(transcriptFigures(items).context, 1181);
+		// Matching active model keeps both measured usage and 4x replay signature weight.
+		assert.equal(
+			transcriptFigures(items, { provider: "google", api: "google-generative-ai", model: "gemini" }).context,
+			1181,
+		);
+		// Switching to a different model or incompatible API excludes prior measured usage and 4x opaque signatures.
+		assert.equal(
+			transcriptFigures(items, {
+				provider: "anthropic",
+				api: "anthropic-messages",
+				model: "claude-opus-4-6",
+			}).context,
+			2,
+		);
+		assert.equal(
+			transcriptFigures(items, {
+				provider: "google",
+				api: "google-interactions",
+				model: "gemini",
+			}).context,
+			2,
+		);
+		// Same model ID and API served by a different provider also excludes incompatible usage and signatures.
+		assert.equal(
+			transcriptFigures(items, {
+				provider: "google-vertex",
+				api: "google-generative-ai",
+				model: "gemini",
+			}).context,
+			2,
+		);
+	});
+
+	it("applies entry.edits (omit and replace) when present and returns undefined if kept history is interrupted by a gap", () => {
+		id = 0;
+		const u1 = user(70);
+		const u2 = user(70);
+		assert.equal(u1.kind, "entry");
+		const editEntry: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(++id),
+				conversationId: 1,
+				kind: "pi.user",
+				model: [{ role: "user", content: text(7), timestamp: 1 }],
+				edits: [{ target: u1.entry.id, action: "omit" }],
+			} as unknown as EntryRecord,
+		};
+		assert.equal(transcriptFigures([u1, u2, editEntry]).context, 22);
+
+		id = 0;
+		const marker: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(10),
+				conversationId: 1,
+				kind: "pi.compaction",
+				head: ids.entry(2),
+				model: [],
+			} as unknown as EntryRecord,
+		};
+		assert.equal(
+			transcriptFigures([{ kind: "earlier" }, marker]).context,
+			undefined,
+			"earlier page before head leaves context unknown",
+		);
+		const headEntry: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(2),
+				conversationId: 1,
+				kind: "pi.user",
+				model: [{ role: "user", content: text(70), timestamp: 1 }],
+			} as unknown as EntryRecord,
+		};
+		assert.equal(
+			transcriptFigures([{ kind: "earlier" }, headEntry, marker]).context,
+			20,
+			"stops at entry === head without stepping past it into an earlier-page marker",
+		);
+	});
+
+	it("counts post-compaction emptied system prompt replacements using preserved omit edits without double-counting", () => {
+		const items: TranscriptItem[] = [
+			{
+				kind: "entry",
+				entry: {
+					id: ids.entry(1),
+					conversationId: 1,
+					kind: "pi.system",
+					model: [{ role: "system", content: "", emptied: { type: "text", chars: 7000 }, timestamp: 1 }],
+				} as unknown as EntryRecord,
+			},
+			{
+				kind: "entry",
+				entry: {
+					id: ids.entry(2),
+					conversationId: 1,
+					kind: "pi.compaction",
+					head: ids.entry(1),
+					model: [{ role: "system", content: "", emptied: { type: "text", chars: 3500 }, timestamp: 2 }],
+					edits: [{ target: ids.entry(1), action: "omit" }],
+				} as unknown as EntryRecord,
+			},
+		];
+		// Omit edit drops old entry 1 (2,000 tokens) so only the replacement prompt (1,000 tokens) is counted, not 3,000.
+		assert.equal(transcriptFigures(items).context, 1000);
+	});
+
+	it("counts native providerSummary outputTokens on pi.compaction entries", () => {
+		id = 0;
+		const marker: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(5),
+				conversationId: 1,
+				kind: "pi.compaction",
+				head: ids.entry(5),
+				data: { providerSummary: [{ payload: { outputTokens: 450 } }] },
+			} as unknown as EntryRecord,
+		};
+		assert.equal(transcriptFigures([marker]).context, 450);
+	});
+});

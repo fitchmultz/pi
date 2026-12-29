@@ -60,5 +60,6 @@ export const catalog = {
 		called: "하위 에이전트 호출",
 		listed: "하위 에이전트 목록 조회 완료",
 		openAgent: (name: string) => `${name}의 대화 기록 열기`,
+		stopRunning: "실행 중 중지",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

@@ -142,6 +142,23 @@
 	min-block-size: 0;
 }
 
+.bulkBar {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-inline: var(--subagents-line);
+}
+
+.bulkCount {
+	min-inline-size: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
 /* A gutter at its end for macOS's overlay scrollbar, reaching as far into the popover's padding (medium), so the rows
  * end where they did and the bar draws beside them, never over them (ERNDL-1919). */
 .groups {
@@ -416,12 +433,14 @@
 		min-block-size: var(--semantic-dimension-size-x-large);
 	}
 
-	/* Archive all keeps its size (no tall heading); its finger's target is an unseen area around it. */
-	.groupHead > button {
+	/* Archive all and Stop running keep their size (no tall heading); their finger's target is an unseen area around them. */
+	.groupHead > button,
+	.bulkBar > button {
 		position: relative;
 	}
 
-	.groupHead > button::after {
+	.groupHead > button::after,
+	.bulkBar > button::after {
 		content: "";
 		position: absolute;
 		inset-block: calc((var(--semantic-dimension-size-x-large) - 100%) / -2);

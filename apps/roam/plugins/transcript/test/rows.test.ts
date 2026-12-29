@@ -29,12 +29,14 @@ import {
 	type ResultPlacement,
 	type Row,
 	type RunHeadRow,
+	SUBAGENT_SPAWN_TOOL,
 	scrollAnchor,
 	scrollAnchorAlias,
 	type TailRow,
 	tailRows,
 	withRunHeads,
 } from "../rows.ts";
+import { spawnTile } from "../swarm-summary.ts";
 
 let id = 0;
 const entry = (kind: string, model?: object, data?: object): TranscriptItem => ({
@@ -1287,6 +1289,185 @@ describe("the heads of runs", () => {
 		const head = rows.find((row) => row.kind === "run-head")!;
 		assert.equal(anchoredEntry(scrollAnchor(head)), 1);
 		assert.equal(anchoredEntry("head:start"), undefined);
+	});
+});
+
+describe("automatic swarm collapsing", () => {
+	const spawnStandalone = new Map([[SUBAGENT_SPAWN_TOOL, true as const]]);
+
+	it("collapses >= 2 consecutive subagent spawns into one swarm-calls row while leaving a single spawn standalone", () => {
+		id = 0;
+		const single = committedRows(
+			[
+				user("start one"),
+				assistant([call("c1", SUBAGENT_SPAWN_TOOL)], "toolUse"),
+				result("c1", SUBAGENT_SPAWN_TOOL),
+			],
+			new RowCache(),
+			new CallCache(),
+			spawnStandalone,
+			NO_RESULTS,
+			2,
+		);
+		assert.deepEqual(
+			single.map((row) => row.kind),
+			["edge", "user", "call"],
+		);
+
+		id = 0;
+		const batch = committedRows(
+			[
+				user("start swarm"),
+				assistant(
+					[call("c1", SUBAGENT_SPAWN_TOOL), call("c2", SUBAGENT_SPAWN_TOOL), call("c3", SUBAGENT_SPAWN_TOOL)],
+					"toolUse",
+				),
+				result("c1", SUBAGENT_SPAWN_TOOL),
+				result("c2", SUBAGENT_SPAWN_TOOL),
+				result("c3", SUBAGENT_SPAWN_TOOL),
+			],
+			new RowCache(),
+			new CallCache(),
+			spawnStandalone,
+			NO_RESULTS,
+			2,
+		);
+		const swarm = batch.find((row) => row.kind === "swarm-calls");
+		assert.ok(swarm !== undefined && swarm.kind === "swarm-calls");
+		assert.equal(swarm.items.length, 3);
+	});
+
+	it("collapses >= 2 consecutive subagent reports (including reused child) into one swarm-reports row", () => {
+		id = 0;
+		const report = (conversation: string, name: string, outcome: "answered" | "failed") =>
+			entry("pi.harness.input", [{ role: "user", content: [{ type: "text", text: "report" }], timestamp: 1 }], {
+				author: { kind: "subagent", conversation, name, outcome },
+			});
+		const rows = committedRows(
+			[user("go"), report("c-1", "worker-1", "failed"), report("c-1", "worker-1", "failed")],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		const swarm = rows.find((row) => row.kind === "swarm-reports");
+		assert.ok(swarm !== undefined && swarm.kind === "swarm-reports");
+		assert.equal(swarm.entries.length, 2);
+
+		id = 0;
+		const pluginReport = (conversation: string, name: string) =>
+			entry("pi.subagents.report", [{ role: "user", content: [{ type: "text", text: "report" }], timestamp: 1 }], {
+				harness: "drawn",
+				author: { kind: "subagent", conversation, name, outcome: "answered" },
+				drawn: { ok: true },
+			});
+		const pluginRows = committedRows(
+			[user("go"), pluginReport("c-1", "worker-1"), pluginReport("c-2", "worker-2")],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		const pluginSwarm = pluginRows.find((row) => row.kind === "swarm-reports");
+		assert.ok(pluginSwarm !== undefined && pluginSwarm.kind === "swarm-reports");
+		assert.equal(pluginSwarm.entries.length, 2);
+	});
+
+	it("groups live nested spawns per script parent so concurrent scripts never drop children", () => {
+		const slot = (parent: string, index: number, name: string) => ({
+			parentCallId: parent,
+			parentTaskId: 1 as never,
+			taskId: index as never,
+			callId: `${parent}/c${index}`,
+			name: SUBAGENT_SPAWN_TOOL,
+			arguments: { name },
+			status: "running" as const,
+			depth: 1,
+		});
+		const nested = new Map([
+			["script-1", [slot("script-1", 1, "a"), slot("script-1", 2, "b")]],
+			["script-2", [slot("script-2", 1, "c"), slot("script-2", 2, "d")]],
+		]);
+		const tail = tailRows(
+			{ answer: undefined, busy: true, failure: undefined, compactions: undefined, queued: [], nested },
+			new Set(),
+			ASKED,
+			spawnStandalone,
+			2,
+			[],
+		);
+		const swarms = tail.filter((row) => row.kind === "live-swarm-nested");
+		assert.equal(swarms.length, 2, "one live swarm row per script parent");
+		assert.deepEqual(
+			swarms.map((row) => row.items.map((item) => item.toolCall)),
+			[
+				["script-1/c1", "script-1/c2"],
+				["script-2/c1", "script-2/c2"],
+			],
+		);
+	});
+
+	it("unpacks CardArgs, retains subject.conversation even when archived, and treats cancelled as stopped", () => {
+		const emptyIndex = { byConversation: new Map(), byName: new Map() };
+		const settledObject = spawnTile({
+			key: "script-1/c1",
+			args: { kind: "object", value: { name: "audit-worker", model: "gemini-4-neon" } },
+			subject: { conversation: "conv-archived-1" },
+			durationMs: 14_200,
+			callStatusValue: "done",
+			step: "script-1",
+			index: emptyIndex,
+		});
+		assert.deepEqual(
+			{
+				name: settledObject.name,
+				model: settledObject.model,
+				conversation: settledObject.conversation,
+				status: settledObject.status,
+				meta: settledObject.meta,
+			},
+			{
+				name: "audit-worker",
+				model: "gemini-4-neon",
+				conversation: "conv-archived-1",
+				status: "done",
+				meta: "14s",
+			},
+		);
+
+		const cutCancelled = spawnTile({
+			key: "script-1/c2",
+			args: { kind: "cut", text: '{"name":"cut-worker","model":"gpt-6.2-sol","prompt":"...truncated' },
+			callStatusValue: "cancelled",
+			step: "script-1",
+			index: emptyIndex,
+		});
+		assert.equal(cutCancelled.name, "cut-worker");
+		assert.equal(cutCancelled.model, "gpt-6.2-sol");
+		assert.equal(cutCancelled.status, "stopped");
+
+		const startedAt = Date.now() - 45_000;
+		const busyRow = {
+			conversation: "conv-busy-1",
+			name: "busy-worker",
+			model: null,
+			lastActivityAt: Date.now(),
+			run: { kind: "busy", work: { startedAt } },
+		};
+		const busyTile = spawnTile({
+			key: "script-1/c3",
+			args: { kind: "object", value: { name: "busy-worker" } },
+			subject: { conversation: "conv-busy-1" },
+			durationMs: 200,
+			callStatusValue: "done",
+			step: "script-1",
+			index: { byConversation: new Map([["conv-busy-1", busyRow as never]]), byName: new Map() },
+		});
+		assert.equal(busyTile.status, "running");
+		assert.equal(busyTile.startedAt, startedAt, "busy subagent carries live startedAt for the ticking strip clock");
+		assert.equal(busyTile.meta, undefined, "busy subagent does not freeze launch latency into static meta");
 	});
 });
 

@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { messages as debugMessages } from "../messages.ts";
 import { stepOf } from "../steps.ts";
 import { traceOf } from "../trace.ts";
 import { CONVERSATION, entry, response } from "./entries.ts";
@@ -79,5 +80,14 @@ describe("the trace", () => {
 			waiting.map((span) => [span.entry, span.call.name, span.start]),
 			[[11, "bash", 4300]],
 		);
+	});
+
+	it("never formats rounded durations as 60 seconds", () => {
+		const format = (ms: number) => debugMessages.in(undefined)("duration", ms);
+		assert.doesNotMatch(format(299_600), /\b60\b/, "299.6s carries to 5 min 0 s");
+		assert.match(format(299_600), /5.*0/, "299.6s -> 5m 0s");
+		assert.doesNotMatch(format(59_960), /\b60\b/, "59.96s carries to 1 min 0 s");
+		assert.match(format(59_960), /1.*0/, "59.96s -> 1m 0s");
+		assert.doesNotMatch(format(999.6), /1[,.]?000/, "999.6ms carries to 1 s");
 	});
 });

@@ -496,7 +496,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an entry with images is sent with references, never its bytes",
 		file: `${S}/media-references.ts`,
-		find: "if (!media && blocks === 0 && messages === entry.model && entry.edits === undefined) {",
+		find: "if (!media && blocks === 0 && messages === entry.model && edits === entry.edits) {",
 		replace: "if (true) {",
 		tests: [`${S}/test/media-references.test.ts`],
 	},

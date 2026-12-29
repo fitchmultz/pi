@@ -28,11 +28,14 @@ export function googleApiOf(model: RoutedModel): GoogleApi | undefined {
 
 /** `model` (pi-ai's definition) as pickers and the Settings part show it. */
 export function modelInfo(model: RoutedModel): ModelInfo {
-	const { id, name, reasoning, contextWindow, cost } = model;
+	const { id, api, name, reasoning, contextWindow, cost } = model;
+	const provider = model.underlyingProvider ?? model.provider;
 	const googleApi = googleApiOf(model);
 	return {
 		// pi-ai's model id, a model of its provider's: the id is made here.
 		model: id as ModelId,
+		provider,
+		api,
 		name,
 		reasoning,
 		thinkingLevels: getSupportedThinkingLevels(model),

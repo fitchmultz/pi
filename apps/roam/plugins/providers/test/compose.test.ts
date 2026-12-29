@@ -99,6 +99,9 @@ describe("composition", () => {
 			provider: "openai",
 			compat: { supportsPersistentMode: true },
 		});
+		assert.equal(modelInfo(astra).provider, "openai");
+		assert.equal(modelInfo(astra).api, "openai-responses");
+		assert.equal(modelInfo({ ...astra, underlyingProvider: "openai", provider: "t:alias" }).provider, "openai");
 		assert.deepEqual(modelInfo(astra).persistent, { clocks: ["hosted", "client"] });
 		assert.deepEqual(modelInfo({ ...astra, api: "openai-codex-responses" }).persistent, { clocks: ["client"] });
 		assert.equal(modelInfo({ ...astra, compat: undefined }).persistent, undefined);

@@ -361,5 +361,13 @@ export const catalog = {
 		costLast: "上一則回覆",
 		money: (amount: number) => exactDollars(amount),
 		noFigure: "–",
+		jumpToLatest: "跳至最新",
+		swarmTitle: (count: number) => `群體任務 · ${formatNumber(count)} 個子 Agent`,
+		swarmReportsTitle: (count: number) => `群體任務 · ${formatNumber(count)} 則回報`,
+		swarmRunning: (count: number) => `${formatNumber(count)} 個執行中`,
+		swarmDone: (count: number) => `${formatNumber(count)} 個已完成`,
+		swarmFailed: (count: number) => `${formatNumber(count)} 個失敗`,
+		swarmStopped: (count: number) => `${formatNumber(count)} 個已停止`,
+		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} 個失敗 · ${reason}`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

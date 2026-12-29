@@ -33,6 +33,7 @@ import {
 import { type AnswerMentions, codeOf, KnownMentionsContext, runView } from "./answer-chips.tsx";
 import styles from "./answer-markdown.module.css";
 import { NO_LABELS, runsOf } from "./answer-mentions.ts";
+import { type EmphasisPart, parseEmphasisPills, startsWithNeedsYouText } from "./emphasis-pills.ts";
 import { ANSWER_TAGS } from "./rows.ts";
 
 /**
@@ -146,17 +147,65 @@ function withChips<Props extends MarkdownContentProps>(Part: ComponentType<Props
 	};
 }
 
+const ElanorParagraph = markdownComponents.paragraph;
+
+/** Renders a paragraph, elevating paragraph-leading `[[Needs you]]` lines into a PocketMux-style amber callout. */
+function AnswerParagraph(props: MarkdownContentProps) {
+	const children = useChips(props.children);
+	const needsYou = leadsWithNeedsYou(props.children);
+	if (!needsYou) return <ElanorParagraph {...props}>{children}</ElanorParagraph>;
+	return (
+		<div className={styles.needsYouCallout} data-emphasis-callout="needs-you">
+			<ElanorParagraph {...props}>{children}</ElanorParagraph>
+		</div>
+	);
+}
+
+/** Whether the first visible rendered pill inside `children` is a paragraph-leading `[[Needs you]]` pill. */
+function leadsWithNeedsYou(node: ReactNode): boolean {
+	const pieces = piecesOf(node, []);
+	const leading: string[] = [];
+	for (const piece of pieces) {
+		if (piece.kind !== "node") {
+			leading.push(piece.text);
+			continue;
+		}
+		// Match `drawn`'s text-run boundaries: once prose starts, any formatting/code/link element ends the run.
+		const text = leading.join("");
+		if (text.trim().length > 0) {
+			return startsWithNeedsYouText(text);
+		}
+		// Leading inline formatting (e.g. `**[[Needs you]]**`) elevates only when its own children hold a complete pill.
+		if (
+			isValidElement(piece.node) &&
+			piece.node.type !== AnswerCode &&
+			piece.node.type !== AnswerCodeBlock &&
+			piece.node.type !== AnswerLink
+		) {
+			return leadsWithNeedsYou((piece.node.props as { readonly children?: ReactNode }).children);
+		}
+		return false;
+	}
+	return startsWithNeedsYouText(leading.join(""));
+}
+
 // A label can cross Elanor’s inline boundaries: in @Anna Lee, the mention node may end at Anna.
 // Read adjacent text as one run, but never cross code, links or other nodes. Only @ text follows label changes.
+// Closed `[[...]]` emphasis pills render even while streaming or without mention context, while staying literal inside
+// links and code spans.
 function useChips(children: ReactNode): ReactNode {
 	const mentions = use(KnownMentionsContext);
-	const asWritten = useAsWritten();
-	const pieces = mentions === undefined || asWritten ? undefined : piecesOf(children, []);
-	const byLabel = pieces?.some((piece) => piece.kind !== "node" && piece.text.includes("@")) === true;
+	const inLink = use(InLinkWords);
+	const growing = useMarkdownBlockOpen();
+	const resolveMentions = mentions !== undefined && !growing && !inLink;
+	const pieces = inLink ? undefined : piecesOf(children, []);
+	const byLabel =
+		resolveMentions && pieces?.some((piece) => piece.kind !== "node" && piece.text.includes("@")) === true;
 	const follows = byLabel ? mentions : undefined;
 	const labels = useSyncExternalStore(follows?.subscribe ?? NOT_FOLLOWED, () => follows?.labels() ?? NO_LABELS);
-	if (pieces === undefined || mentions === undefined) return children;
-	return drawn(pieces, { where: mentions.where, labels }) ?? children;
+	if (pieces === undefined) return children;
+	const activeMentions = resolveMentions ? { where: mentions.where, labels } : undefined;
+	return drawn(pieces, activeMentions) ?? children;
 }
 
 type Piece =
@@ -191,7 +240,7 @@ function writtenOf(element: ReactElement): string | undefined {
 	return undefined;
 }
 
-function drawn(pieces: readonly Piece[], mentions: AnswerMentions): ReactNode[] | undefined {
+function drawn(pieces: readonly Piece[], mentions: AnswerMentions | undefined): ReactNode[] | undefined {
 	const out: ReactNode[] = [];
 	let found = false;
 	let run: TextPiece[] = [];
@@ -210,11 +259,54 @@ function drawn(pieces: readonly Piece[], mentions: AnswerMentions): ReactNode[] 
 
 type TextPiece = Exclude<Piece, { readonly kind: "node" }>;
 
-// Split words at the start of Elanor’s last-two-words span. Keep each chip intact on the side where its text starts.
-function drawRun(run: readonly TextPiece[], mentions: AnswerMentions, out: ReactNode[]): boolean {
+type InlineSegment =
+	| { readonly kind: "words"; readonly text: string }
+	| { readonly kind: "pill"; readonly pill: Extract<EmphasisPart, { kind: "pill" }>; readonly text: string }
+	| { readonly kind: "mention"; readonly run: ReturnType<typeof runsOf>[number]; readonly text: string };
+
+/** Splits a plain text run into closed `[[...]]` emphasis pills first, then resolves `@mentions` in remaining prose. */
+function segmentsOf(text: string, mentions: AnswerMentions | undefined): readonly InlineSegment[] {
+	const segments: InlineSegment[] = [];
+	for (const piece of parseEmphasisPills(text)) {
+		if (piece.kind === "pill") {
+			segments.push({ kind: "pill", pill: piece, text: piece.raw });
+			continue;
+		}
+		if (mentions === undefined) {
+			segments.push({ kind: "words", text: piece.text });
+			continue;
+		}
+		for (const part of runsOf(piece.text, mentions.labels)) {
+			if (part.kind === "words") segments.push({ kind: "words", text: part.text });
+			else segments.push({ kind: "mention", run: part, text: part.text });
+		}
+	}
+	return segments;
+}
+
+/** Renders one status emphasis pill inline so browser copy preserves the exact authored `[[...]]` text verbatim. */
+function EmphasisPillView({ pill }: { readonly pill: Extract<EmphasisPart, { kind: "pill" }> }) {
+	return (
+		<span className={styles.pill} data-emphasis-pill="" data-emphasis-tone={pill.tone} data-emphasis-key={pill.key}>
+			<span className={styles.pillBracket} aria-hidden="true">
+				{`[[${pill.lead}`}
+			</span>
+			<span className={styles.pillWord}>{pill.word}</span>
+			{pill.sep !== "" || pill.detail !== "" ? (
+				<span className={styles.pillDetail}>{`${pill.sep}${pill.detail}`}</span>
+			) : null}
+			<span className={styles.pillBracket} aria-hidden="true">
+				{`${pill.trail}]]`}
+			</span>
+		</span>
+	);
+}
+
+// Split words at the start of Elanor’s last-two-words span. Keep each chip and pill intact on the side where its text starts.
+function drawRun(run: readonly TextPiece[], mentions: AnswerMentions | undefined, out: ReactNode[]): boolean {
 	const text = run.map((piece) => piece.text).join("");
-	const runs = runsOf(text, mentions.labels);
-	if (runs.every((part) => part.kind === "words")) {
+	const segments = segmentsOf(text, mentions);
+	if (segments.every((part) => part.kind === "words")) {
 		for (const piece of run)
 			out.push(piece.kind === "text" ? piece.text : cloneElement(piece.element, { key: `t${out.length}` }));
 		return false;
@@ -224,14 +316,18 @@ function drawRun(run: readonly TextPiece[], mentions: AnswerMentions, out: React
 	const at = text.length - (together?.text.length ?? 0);
 	const inside: ReactNode[] = [];
 	let from = 0;
-	for (const part of runs) {
+	for (const part of segments) {
 		const to = from + part.text.length;
 		if (part.kind === "words" && from < at && to > at) {
 			out.push(text.slice(from, at));
 			inside.push(text.slice(at, to));
-		} else {
+		} else if (part.kind === "words") {
+			(from < at ? out : inside).push(part.text);
+		} else if (part.kind === "pill") {
+			(from < at ? out : inside).push(<EmphasisPillView key={`p${out.length}.${inside.length}`} pill={part.pill} />);
+		} else if (mentions !== undefined) {
 			(from < at ? out : inside).push(
-				<Fragment key={`c${out.length}.${inside.length}`}>{runView(part, mentions)}</Fragment>,
+				<Fragment key={`c${out.length}.${inside.length}`}>{runView(part.run, mentions)}</Fragment>,
 			);
 		}
 		from = to;
@@ -245,7 +341,7 @@ function drawRun(run: readonly TextPiece[], mentions: AnswerMentions, out: React
 const COMPONENTS: Partial<MarkdownComponents> = {
 	...imageLinks,
 	heading: AnswerHeading,
-	paragraph: withChips(markdownComponents.paragraph),
+	paragraph: AnswerParagraph,
 	listItem: withChips(markdownComponents.listItem),
 	tableCell: withChips(markdownComponents.tableCell),
 	strong: withChips(markdownComponents.strong),

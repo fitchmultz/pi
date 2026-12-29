@@ -35,7 +35,7 @@ type ResultMessage = {
 };
 
 /** A script's nested call as code mode's result details list it. */
-type ListedCall = {
+export type ListedCall = {
 	readonly id: number;
 	readonly name: string;
 	readonly args: string;
@@ -315,7 +315,7 @@ export function nestedToolCall(nested: NestedCall): ToolCall {
  * JSON was short enough to keep (most calls), else the cut text; what it acted on as its list kept it (`subject`,
  * `null` when the list kept none).
  */
-function settledNested(listed: ListedCall, parent: string, script: Pick<CardCall, "session">): NestedCall {
+export function settledNested(listed: ListedCall, parent: string, script: Pick<CardCall, "session">): NestedCall {
 	return {
 		name: listed.name,
 		args: listedArgs(listed.args),

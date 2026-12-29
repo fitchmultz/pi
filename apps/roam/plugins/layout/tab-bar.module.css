@@ -103,45 +103,59 @@
 
 /* Keep Elanor's list as wide as its tabs so its edges tell the scroller where to fade. */
 .list {
+	align-items: center;
 	border-block-end: 0;
 	flex: none;
 	flex-wrap: nowrap;
-	gap: 0;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding-inline: var(--semantic-dimension-space-padding-xx-small);
 }
 
 /* A tab is at least 60 px wide and grows with its title up to six control heights (15rem: about 25 characters), then
-   cuts it with an ellipsis; Elanor has no width token for a tab. The whole tab is a control to the host
-   (`--app-region`), its dot too, not only its button: in the row the band around it drags the window. */
+   cuts it with an ellipsis; Elanor has no width token for a tab. Inset vertically within `--tab-height` as a soft
+   low-contrast pill so tabs share the exact vertical baseline of the chrome controls. The whole tab is a control to the
+   host (`--app-region`), its dot too, not only its button: in the row the band around it drags the window. */
 .tab {
 	--app-region: no-drag;
 	align-items: center;
-	block-size: var(--tab-height);
+	block-size: calc(var(--tab-height) - 2 * var(--semantic-dimension-space-padding-xx-small));
+	border-radius: var(--semantic-dimension-radius-small);
 	color: var(--semantic-color-text-secondary);
 	display: inline-flex;
 	flex: none;
+	margin-block: var(--semantic-dimension-space-padding-xx-small);
 	max-inline-size: calc(6 * var(--semantic-dimension-size-large));
 	min-inline-size: 60px;
 	position: relative;
 	touch-action: none;
-	transition: color var(--semantic-transition-feedback);
+	transition:
+		background-color var(--semantic-transition-feedback),
+		color var(--semantic-transition-feedback),
+		box-shadow var(--semantic-transition-feedback);
 }
 
 @media (hover: hover) {
 	.tab:hover:not([data-active]) {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
 		color: var(--semantic-color-text-primary);
 	}
 }
 
 .tab[data-active] {
 	background: var(--semantic-color-background-canvas);
+	box-shadow:
+		inset 0 1px 0 var(--roam-rim-top, transparent),
+		0 0 0 var(--tab-line) var(--tab-edge);
 }
 
-/* The group divider marks the start, so adjacent tabs share a single vertical line. */
-.tab::before {
-	border-block-start: var(--tab-line) solid var(--tab-edge);
-	border-inline-end: var(--tab-line) solid var(--tab-edge);
+/* Focused group's active tab shows a quiet bottom accent underline; inactive tabs carry no wireframe box. */
+.tab[data-active]::before {
+	background: transparent;
+	block-size: 2px;
+	border-radius: var(--semantic-dimension-radius-full);
 	content: "";
-	inset: 0;
+	inset-block-end: 0;
+	inset-inline: var(--semantic-dimension-space-padding-small);
 	pointer-events: none;
 	position: absolute;
 }
@@ -151,7 +165,7 @@
 }
 
 :where(.band[data-focused]) .tab[data-active]::before {
-	border-block-start-color: var(--semantic-color-background-fill-selected);
+	background: var(--roam-signal-live, var(--semantic-color-background-fill-selected));
 }
 
 /* Elanor's tab as the tab's press area: its icon and title, no underline, the tab's colour. The first tab's content
@@ -390,10 +404,10 @@
 	}
 }
 
-/* Forced colours drop the fills, so keep the top line only on the tab in use. */
+/* Forced colours drop the fills, so keep an explicit border and accent underline on the active tab. */
 @media (forced-colors: active) {
-	.tab:not([data-active])::before {
-		border-block-start: 0;
+	.tab[data-active] {
+		border: var(--tab-line) solid CanvasText;
 	}
 
 	.tab[data-active]::before,
@@ -406,11 +420,11 @@
 	}
 
 	.band:not([data-focused]) .tab[data-active]::before {
-		border-color: CanvasText;
+		background: CanvasText;
 	}
 
 	.band[data-focused] .tab[data-active]::before {
-		border-color: Highlight;
+		background: Highlight;
 	}
 
 	.tab:has(> .tabButton:focus-visible) {

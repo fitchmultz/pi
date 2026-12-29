@@ -11,10 +11,13 @@ const DOLLARS: Intl.NumberFormatOptions = { style: "currency", currency: "USD", 
 
 /** A span of milliseconds the way the trace shows it: 840ミリ秒, 2.4秒, 3分12秒. */
 function duration(ms: number): string {
-	if (ms < 1000) return `${formatNumber(Math.round(ms))}ミリ秒`;
-	if (ms < 60_000) return `${formatNumber(Math.round(ms / 100) / 10)}秒`;
-	const minutes = Math.floor(ms / 60_000);
-	return `${formatNumber(minutes)}分${formatNumber(Math.round((ms % 60_000) / 1000))}秒`;
+	const roundedMs = Math.round(ms);
+	if (roundedMs < 1000) return `${formatNumber(roundedMs)}ミリ秒`;
+	const tenths = Math.round(ms / 100);
+	if (tenths < 600) return `${formatNumber(tenths / 10)}秒`;
+	const totalSeconds = Math.round(ms / 1000);
+	const minutes = Math.floor(totalSeconds / 60);
+	return `${formatNumber(minutes)}分${formatNumber(totalSeconds % 60)}秒`;
 }
 
 export const catalog = {
