@@ -18,6 +18,56 @@
 
 import type { MediaMetadata, Spend } from "@earendil-works/pi-roam/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
+import type { CompactionPolicySnapshot } from "./live-store.ts";
+
+/**
+ * Effective context compaction thresholds derived from Durable's exact formula (`generation.ts`):
+ * blocking compaction / rollover triggers above `usable = contextWindow - reserveTokens` (i.e. at `usable + 1`),
+ * and background compaction triggers above `usable - backgroundTokens` when `backgroundTokens > 0`.
+ */
+export type ContextThresholds = {
+	readonly usable: number;
+	readonly rolloverAt: number;
+	readonly backgroundAt: number | undefined;
+};
+
+/**
+ * Computes rollover and background compaction thresholds for context window `size` under resolved `policy`.
+ * Returns `undefined` when no policy has been resolved yet, when compaction is disabled, or when the window is unknown.
+ */
+export function contextThresholds(
+	size: number | null | undefined,
+	policy: CompactionPolicySnapshot | undefined,
+): ContextThresholds | undefined {
+	if (size === null || size === undefined || size <= 0 || policy === undefined || !policy.enabled) return undefined;
+	const usable = size - policy.reserveTokens;
+	if (usable <= 0) return undefined;
+	const rolloverAt = usable + 1;
+	const background = usable - policy.backgroundTokens;
+	const backgroundAt = policy.backgroundTokens > 0 ? Math.max(1, background + 1) : undefined;
+	return { usable, rolloverAt, backgroundAt };
+}
+
+/**
+ * Semantic tone for the context meter: scales against the effective rollover threshold (`thresholds.usable`) when
+ * resolved, falling back to honest window share when no compaction policy is active or resolved yet.
+ */
+export function contextSemantic(
+	context: number | undefined,
+	size: number | null | undefined,
+	thresholds: ContextThresholds | undefined,
+): "neutral" | "warning" | "negative" {
+	if (context === undefined || size === null || size === undefined || size <= 0) return "neutral";
+	if (thresholds !== undefined) {
+		const ratio = context / thresholds.usable;
+		if (ratio >= 0.95 || context >= thresholds.rolloverAt) return "negative";
+		if (ratio >= 0.8 || (thresholds.backgroundAt !== undefined && context >= thresholds.backgroundAt))
+			return "warning";
+		return "neutral";
+	}
+	const share = Math.min(context / size, 1);
+	return share < 0.8 ? "neutral" : share < 0.95 ? "warning" : "negative";
+}
 
 /** One conversation's row of the session's spend. */
 export type ConversationSpend = Spend["conversations"][number];

@@ -191,6 +191,8 @@ export type ComposerFooterViewProps = {
 	readonly pickers: ReactNode;
 	readonly location: ReactNode;
 	readonly figures: ReactNode;
+	/** Always-reserved inline status-line seam (e.g. read-aloud controls) that preserves composer height across pane focus changes. */
+	readonly status?: ReactNode;
 	readonly BuiltIn: ComponentType<ComposerFooterViewProps>;
 };
 
@@ -1355,7 +1357,9 @@ export type TextItem = {
  */
 export type ComposerPart =
 	| { readonly slot: "controls"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "voice"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
 	| { readonly slot: "footer"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "status"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
 	| { readonly slot: "below"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
 	| { readonly slot: "attach"; readonly part: string; readonly component: ComponentType<AttacherProps> }
 	| {

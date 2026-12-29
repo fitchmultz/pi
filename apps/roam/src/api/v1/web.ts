@@ -84,6 +84,8 @@ export { LogoutIcon } from "@earendil-works/elanor-icons-react/logout";
 export { MemoryIcon } from "@earendil-works/elanor-icons-react/memory";
 export { MenuIcon } from "@earendil-works/elanor-icons-react/menu";
 export { MenuBookIcon } from "@earendil-works/elanor-icons-react/menu-book";
+export { MicIcon } from "@earendil-works/elanor-icons-react/mic";
+export { MicOffIcon } from "@earendil-works/elanor-icons-react/mic-off";
 export { MonitoringIcon } from "@earendil-works/elanor-icons-react/monitoring";
 export { MoreHorizIcon } from "@earendil-works/elanor-icons-react/more-horiz";
 export { MoveUpIcon } from "@earendil-works/elanor-icons-react/move-up";

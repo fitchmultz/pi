@@ -276,6 +276,14 @@ const FrameBody = memo(function FrameBody({
 		() => (
 			<AttachDrop to={composerRef}>
 				<div className={styles.conversation}>
+					{/* Share and presence sit cleanly at the top of the conversation pane (and in SessionHeader when placed),
+					    working identically in single sessions, phone views, and multi-session splits without cluttering the
+					    bottom composer dock or chrome title bar. */}
+					{!placed && !loading ? (
+						<div className={styles.sessionTopBar} data-coding-session-bar="">
+							<SessionHere session={session} />
+						</div>
+					) : null}
 					{/* A read mark the server refused (not for being lower: that one is done). */}
 					{markError === undefined ? null : (
 						<Notice.Root className={styles.notice} data-notice="warning" semantic="warning">
@@ -293,14 +301,13 @@ const FrameBody = memo(function FrameBody({
 						session={session}
 					/>
 					<TranscriptDock>
-						{/* Keep the subagents' summary and Share above the composer, even for readers without Send. */}
+						{/* Keep only the subagents' summary and elevations above the composer. */}
 						{loading ? null : (
 							<div className={styles.dockLine}>
 								<div className={styles.dockStart}>
 									<SubagentsBar session={session} />
 								</div>
 								<SessionElevated session={session} />
-								<SessionHere session={session} />
 							</div>
 						)}
 						{/* Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
@@ -315,6 +322,7 @@ const FrameBody = memo(function FrameBody({
 			main,
 			writes,
 			loading,
+			placed,
 			pickModel,
 			quote,
 			onShown,

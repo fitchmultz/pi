@@ -758,6 +758,8 @@ describe("the entry points", () => {
 			"MemoryIcon",
 			"MenuBookIcon",
 			"MenuIcon",
+			"MicIcon",
+			"MicOffIcon",
 			"MonitoringIcon",
 			"MoreHorizIcon",
 			"MoveUpIcon",

@@ -250,16 +250,33 @@ describe("the composer", () => {
 		assert.equal(field().trim(), "ONE\nTWO\nTHREE", "the refusals back in the order sent");
 	});
 
-	it("Stop while the agent works and the field is empty", async () => {
+	it("Stop stays visible while working; typing reveals Queue and Steer beside it", async () => {
 		const w = await opened("");
 		await present("[data-composer] [data-message]");
 		await (await w.probe()).busy({ on: true }, context);
-		// Working, the field empty: Stop in Send's place.
+		// Working, the field empty: Stop is shown; Queue and Steer wait for text.
 		await present("[data-composer-stop]");
-		assert.ok(document.querySelector("[data-composer-send]") === null, "no Send while Stop shows");
-		await w.type("a steer");
+		assert.ok(document.querySelector("[data-composer-send]") === null, "no Steer while field is empty");
+		assert.ok(document.querySelector("[data-composer-queue]") === null, "no Queue while field is empty");
+		// Typing reveals Queue and Steer while keeping Stop anchored on the right.
+		await w.type("a follow-up");
+		await present("[data-composer-stop]");
+		const queueButton = await present("[data-composer-queue]");
+		await present("[data-composer-steer]");
 		await present("[data-composer-send]");
-		assert.ok(document.querySelector("[data-composer-stop]") === null, "Send while something is written");
+		await w.page.user.click(queueButton);
+		await waitFor(() => assert.equal(w.calls("submit").length, 1, "Queue submitted one message"));
+		assert.equal((w.calls("submit")[0] as { whenBusy: string }).whenBusy, "followUp");
+		// Typing again and pressing Steer sends as steer while Stop remains visible.
+		await w.type("a steer");
+		await present("[data-composer-stop]");
+		await w.page.user.click(await present("[data-composer-steer]"));
+		await waitFor(() => assert.equal(w.calls("submit").length, 2, "Steer submitted one message"));
+		assert.equal((w.calls("submit")[1] as { whenBusy: string }).whenBusy, "steer");
+		// Clicking Stop while a draft is typed stops the run without losing the button.
+		await w.type("keep draft");
+		await w.page.user.click(await present("[data-composer-stop]"));
+		await waitFor(() => assert.equal(w.calls("abort").length, 1, "Stop clicked with draft typed"));
 	});
 
 	// The desktop's run stays in the full app.

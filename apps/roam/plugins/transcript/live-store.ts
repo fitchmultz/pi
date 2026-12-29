@@ -4,13 +4,22 @@
 // once per frame, however fast the values come: a token re-renders the streaming answer alone, a slot's output its card
 // alone.
 
+import { type CompactionPolicySnapshot, sameCompactionPolicy } from "@earendil-works/pi-roam/v1/sessions";
 import type { LiveState } from "@earendil-works/pi-roam/v1/web";
+
+export type { CompactionPolicySnapshot };
 
 /** A tool slot as `pi.live` publishes it, as far as cards read it. */
 export type LiveSlot = NonNullable<LiveState["tools"]>[number];
 
 /** A nested call's slot (a script's call), as cards read it. */
 export type LiveNestedSlot = NonNullable<LiveState["nestedTools"]>[number];
+
+/** Extracts the effective compaction policy snapshot from view `docs`, preferring an active run's pinned policy. */
+function policyOfDocs(docs: Readonly<Record<string, unknown>>): CompactionPolicySnapshot | undefined {
+	const live = docs["pi.live"] as LiveState | undefined;
+	return live?.run?.policy ?? (docs["pi.policy"] as CompactionPolicySnapshot | undefined);
+}
 
 /**
  * A queued input of `pi.inbox`, as the transcript shows it: its mode as Durable's inbox has it, its content, and the
@@ -41,6 +50,8 @@ export type LiveSlices = {
 	readonly busy: boolean;
 	readonly failure: LiveState["runFailure"];
 	readonly compactions: LiveState["compactions"];
+	/** The latest seen effective compaction policy snapshot for this conversation (`undefined` until resolved). */
+	readonly policy: CompactionPolicySnapshot | undefined;
 	readonly queued: readonly QueuedInput[];
 	/** The current round's slots, by call id. */
 	readonly slots: ReadonlyMap<string, LiveSlot>;
@@ -73,6 +84,7 @@ const IDLE: LiveSlices = {
 	busy: false,
 	failure: undefined,
 	compactions: undefined,
+	policy: undefined,
 	queued: NO_QUEUED,
 	slots: NO_SLOTS,
 	nested: NO_NESTED,
@@ -87,6 +99,7 @@ export class LiveStore {
 	#next: LiveSlices = IDLE;
 	#live: LiveState | undefined;
 	#inbox: unknown;
+	#policyDoc: unknown;
 	readonly #dirty = new Set<SliceKey>();
 	readonly #listeners = new Map<SliceKey, Set<() => void>>();
 	#cancel: (() => void) | undefined;
@@ -99,19 +112,30 @@ export class LiveStore {
 	set(docs: Readonly<Record<string, unknown>>): void {
 		const live = docs["pi.live"] as LiveState | undefined;
 		const inbox = docs["pi.inbox"] as { readonly items?: readonly QueuedInput[] } | undefined;
+		const policyDoc = docs["pi.policy"];
 		const prior = this.#live;
-		if (live === prior && inbox === this.#inbox) return;
+		if (live === prior && inbox === this.#inbox && policyDoc === this.#policyDoc) return;
 		this.#live = live;
 		this.#inbox = inbox;
+		this.#policyDoc = policyDoc;
 		const before = this.#next;
 		const tools = live?.tools;
 		const nestedTools = live?.nestedTools;
+		const seenPolicy = policyOfDocs(docs);
+		// Retain the latest seen policy across idle periods where `live.run` is absent and no `pi.policy` is present.
+		const policy =
+			seenPolicy === undefined
+				? before.policy
+				: sameCompactionPolicy(before.policy, seenPolicy)
+					? before.policy
+					: seenPolicy;
 		// Slots whose array is the one before (an inbox change, another part of `pi.live`) are not walked again.
 		const next: LiveSlices = {
 			answer: live?.generation?.message,
 			busy: live?.run !== undefined,
 			failure: live?.runFailure,
 			compactions: live?.compactions,
+			policy,
 			queued: inbox?.items ?? NO_QUEUED,
 			slots: tools === prior?.tools ? before.slots : tools === undefined ? NO_SLOTS : slotsOf(tools, before.slots),
 			nested:
@@ -122,7 +146,7 @@ export class LiveStore {
 						: nestedOf(nestedTools, before.nested),
 		};
 		this.#next = next;
-		for (const key of ["answer", "busy", "failure", "compactions", "queued", "slots", "nested"] as const) {
+		for (const key of ["answer", "busy", "failure", "compactions", "policy", "queued", "slots", "nested"] as const) {
 			if (next[key] !== before[key]) this.#dirty.add(key);
 		}
 		markChanged(before.slots, next.slots, "slot:", this.#dirty);

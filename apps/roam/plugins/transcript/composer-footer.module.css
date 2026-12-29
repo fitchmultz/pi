@@ -1,7 +1,10 @@
 /* The session composer's footer row (composer-footer.tsx). Elanor keeps a narrow footer on one line: wrap between the
- * pickers and the location with its figures instead of squeezing the model's name out of the row. */
+ * pickers and the location with its figures instead of squeezing the model's name out of the row. Reserve a stable
+ * single-row height so status-line controls (such as read-aloud) mount and unmount with 0px composer height jump. */
 [data-composer-footer]:has(> .details) {
 	flex-wrap: wrap;
+	align-items: center;
+	min-block-size: var(--semantic-dimension-size-small);
 }
 
 .pickers,
