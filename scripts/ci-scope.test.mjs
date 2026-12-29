@@ -921,7 +921,6 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full coverage on main, and validates env-gate", (t) => {
 	const f = createRepoFixture(t);
 	const envLinuxTestJobs = ["tests (ubuntu-latest)", "tests (ubuntu-24.04-arm)"];
-	const envTestJobs = [...envLinuxTestJobs, "tests (macos-latest)"];
 	const envPrDaemonJobs = [
 		"check",
 		"release-daemons (ubuntu-latest, linux-x64)",
@@ -951,9 +950,8 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		const requiredRaw = outputs["required-jobs"];
 		const matrixRaw = outputs["release-daemons-matrix"];
 		assert.ok(requiredRaw !== undefined && matrixRaw !== undefined);
-		const testJobs = skipMac ? envLinuxTestJobs : envTestJobs;
 		const daemonJobs = includeDarwin ? envAllDaemonJobs : envPrDaemonJobs;
-		assert.deepEqual(expectStringArray(parseJson(requiredRaw)), buildDaemons ? [...testJobs, ...daemonJobs] : testJobs);
+		assert.deepEqual(expectStringArray(parseJson(requiredRaw)), buildDaemons ? [...envLinuxTestJobs, ...daemonJobs] : envLinuxTestJobs);
 		assert.deepEqual(
 			expectRecord(parseJson(matrixRaw)).include,
 			includeDarwin ? envAllDaemonsMatrix : envLinuxDaemonsMatrix,

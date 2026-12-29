@@ -385,7 +385,6 @@ const ENV_LINUX_TEST_JOBS = [
 	"tests (ubuntu-latest)",
 	"tests (ubuntu-24.04-arm)",
 ];
-const ENV_MAC_TEST_JOB = "tests (macos-latest)";
 const ENV_RELEASE_DAEMON_LINUX = [
 	{ os: "ubuntu-latest", name: "linux-x64" },
 	{ os: "ubuntu-24.04-arm", name: "linux-arm64" },
@@ -429,9 +428,9 @@ function reportEnvScope(files, event) {
 	const isPullRequest = event === "pull_request";
 	const buildDaemons = files.length === 0 || files.some(isPullRequest ? isEnvDaemonPrPath : isEnvDaemonPath);
 	const skipMac = isPullRequest && files.length > 0 && !files.some(isEnvMacPrPath);
-	const testJobs = skipMac ? [...ENV_LINUX_TEST_JOBS] : [...ENV_LINUX_TEST_JOBS, ENV_MAC_TEST_JOB];
 	const daemonJobs = isPullRequest ? ENV_PR_DAEMON_JOBS : ENV_DAEMON_JOBS;
-	const requiredJobs = buildDaemons ? [...testJobs, ...daemonJobs] : testJobs;
+	// Main pushes always run tests-mac independently of reuse, so PR reuse only requires Linux/daemon jobs.
+	const requiredJobs = buildDaemons ? [...ENV_LINUX_TEST_JOBS, ...daemonJobs] : [...ENV_LINUX_TEST_JOBS];
 	const releaseDaemonsMatrix = {
 		include: isPullRequest ? ENV_RELEASE_DAEMON_LINUX : [...ENV_RELEASE_DAEMON_LINUX, ENV_RELEASE_DAEMON_DARWIN],
 	};
