@@ -9,8 +9,6 @@
 /* Centre the initial in a neutral link, with a touch target of at least 44px. */
 [data-standalone-phone-bar] .touch[data-account] {
 	--touch-size: max(44px, var(--semantic-dimension-size-small));
-	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
-	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 	padding: 0;
 }
 

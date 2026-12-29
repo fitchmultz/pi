@@ -952,14 +952,17 @@
 
 /*
  * The start at a place: what to do, the composer of a session not made yet, what it starts with under it. It stands in
- * the conversation's column (the transcript's `TranscriptColumn`), so its composer stands where a session's does. Its
- * parts 8px apart: the sentence (the head's last line) stands close to the composer it configures, 14px from the
- * field with the composer's own 6px.
+ * the conversation's column (the transcript's `TranscriptColumn`), centred at the 42rem reading measure so the start
+ * heading, login card, and composer align cleanly on wide viewports. Its parts 8px apart: the sentence (the head's
+ * last line) stands close to the composer it configures, 14px from the field with the composer's own 6px.
  */
 .startComposer {
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
+	max-inline-size: var(--roam-measure-prose);
+	margin-inline: auto;
 	padding-block: var(--semantic-dimension-space-padding-medium);
 }
 
@@ -1134,8 +1137,6 @@
 
 /* Things · N in a session's header (session-things.tsx). */
 .thingsButton {
-	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
-	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 	min-block-size: var(--semantic-dimension-size-small);
 	color: var(--semantic-color-text-primary);
 	font: var(--semantic-typography-ui-secondary);
@@ -1153,8 +1154,6 @@
 
 /* The agents' Admin in a session's dock, beside Share (session-elevated.tsx). */
 .elevatedButton {
-	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
-	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 	min-block-size: var(--semantic-dimension-size-small);
 	color: var(--semantic-color-text-warning);
 	font: var(--semantic-typography-ui-secondary);

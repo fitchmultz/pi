@@ -51,8 +51,6 @@
 }
 
 .toggle {
-	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
-	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 	align-self: flex-start;
 	margin-block: var(--semantic-dimension-space-gap-xx-small) var(--semantic-dimension-space-gap-small);
 	gap: var(--semantic-dimension-space-gap-xx-small);

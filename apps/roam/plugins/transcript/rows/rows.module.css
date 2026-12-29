@@ -19,8 +19,6 @@
 
 /* Manual paging at the top of the transcript and in a run further back than the loaded steps. */
 .history {
-	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
-	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 	min-block-size: var(--semantic-dimension-size-medium);
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);

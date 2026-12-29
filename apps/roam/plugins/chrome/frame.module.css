@@ -84,7 +84,7 @@
 	padding-right: max(var(--bar-padding), calc(100% - var(--titlebar-area-x, 0px) - var(--titlebar-area-width, 100%)));
 	padding-left: max(var(--bar-padding), var(--titlebar-area-x, 0px));
 	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-	background: var(--semantic-color-background-canvas);
+	background: var(--semantic-color-background-surface);
 }
 
 .frame > header[data-top-bar="phone"] {
