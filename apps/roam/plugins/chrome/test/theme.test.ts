@@ -10,6 +10,7 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { BROWSER_SKIP, Browser, type OpenedPage, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { Theme } from "../preferences.ts";
 import { REMEMBERED_THEME } from "../remembered-theme.ts";
+import { CHOSEN_THEME_COLOR, THEME_COLORS } from "../theme-head.ts";
 import { chromePage, meOver } from "./chrome-page.ts";
 
 /** The person's own modal route at its Preferences section, the theme's control there, over home. */
@@ -23,6 +24,18 @@ const shown = `document.querySelector(${JSON.stringify(trigger)})?.lastElementCh
 
 /** The theme this browser keeps for its next start, written once the person's preference answered. */
 const kept = `localStorage.getItem(${JSON.stringify(REMEMBERED_THEME)})`;
+
+/** The first `meta[name="theme-color"]` in `document.head` (the browser takes the first that applies). */
+const firstThemeColorMeta = `(() => {
+	const meta = document.head.querySelector('meta[name="theme-color"]');
+	return meta === null
+		? null
+		: {
+				chosen: meta.hasAttribute(${JSON.stringify(CHOSEN_THEME_COLOR)}),
+				media: meta.getAttribute("media"),
+				content: meta.getAttribute("content"),
+			};
+})()`;
 
 /**
  * Picks `value` from the theme's control's list, closed again. The control shows before the preference answered, and a
@@ -65,6 +78,12 @@ describe("personal theme", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(
 					`${html}.dataset.colorScheme === "dark" && getComputedStyle(${html}).colorScheme === "dark"`,
 				);
+				assert.deepEqual(
+					await browser.evaluate(firstThemeColorMeta),
+					{ chosen: true, media: null, content: THEME_COLORS.dark },
+					"dark preference sets chosen theme-color meta first in head",
+				);
+				assert.equal(THEME_COLORS.dark, "#1b1b1b");
 				await browser.colorScheme("light");
 				assert.equal(await browser.evaluate(`getComputedStyle(${html}).colorScheme`), "dark");
 				await browser.colorScheme("dark");
@@ -72,10 +91,26 @@ describe("personal theme", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(
 					`${html}.dataset.colorScheme === "light" && getComputedStyle(${html}).colorScheme === "light" && window.sameDocument === true`,
 				);
+				assert.deepEqual(
+					await browser.evaluate(firstThemeColorMeta),
+					{ chosen: true, media: null, content: THEME_COLORS.light },
+					"light preference sets chosen theme-color meta first in head",
+				);
+				assert.equal(THEME_COLORS.light, "#fcfcfc");
 				await browser.reload();
 				await browser.wait(`${html}.dataset.colorScheme === "light" && ${shown} === "Light"`);
+				assert.deepEqual(
+					await browser.evaluate(firstThemeColorMeta),
+					{ chosen: true, media: null, content: "#fcfcfc" },
+					"reloaded light preference prepends chosen theme-color meta via head script",
+				);
 				await pick(page, "system");
 				await browser.wait(`${html}.dataset.colorScheme === undefined && ${shown} === "System"`);
+				assert.equal(
+					await browser.evaluate(`document.head.querySelector('meta[${CHOSEN_THEME_COLOR}]') === null`),
+					true,
+					"system preference clears chosen theme-color meta",
+				);
 			},
 			{ viewport: PHONE, colorScheme: "light" },
 		);

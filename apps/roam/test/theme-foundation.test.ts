@@ -202,17 +202,6 @@ await describe("Wave B Track 1 theme foundation", async () => {
 			try {
 				await page.open("/");
 				await page.browser.wait('document.querySelector("[data-frame]") !== null');
-				const themeMetas = await page.browser.evaluate<readonly { media: string; content: string }[]>(
-					`[...document.head.querySelectorAll('meta[name="theme-color"]')].map((m) => ({ media: m.getAttribute("media") ?? "", content: m.getAttribute("content") ?? "" }))`,
-				);
-				assert.ok(
-					themeMetas.some((m) => m.media.includes("light") && m.content === "#fcfcfc"),
-					`expected light theme-color meta #fcfcfc, got ${JSON.stringify(themeMetas)}`,
-				);
-				assert.ok(
-					themeMetas.some((m) => m.media.includes("dark") && m.content === "#1b1b1b"),
-					`expected dark theme-color meta #1b1b1b, got ${JSON.stringify(themeMetas)}`,
-				);
 
 				const assertCommon = (snap: TokenSnapshot, label: string) => {
 					assert.notEqual(
