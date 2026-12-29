@@ -24,6 +24,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import {
 	admitOwner,
+	applyChangesOf,
 	type PluginLocation,
 	type PluginRows,
 	pluginTopicNames,
@@ -44,7 +45,7 @@ import {
 } from "./contract.ts";
 import { controlPlugin } from "./plugin.ts";
 import { switchedAnswer } from "./plugin-list.ts";
-import { applyChangesOf, entryRows, failingRows, needsOf, pluginsStatus, toApplyOf } from "./plugin-states.ts";
+import { entryRows, failingRows, needsOf, pluginsStatus, toApplyOf } from "./plugin-states.ts";
 import { restartSupervised } from "./restart.ts";
 import { SourcesObject } from "./sources-object.ts";
 

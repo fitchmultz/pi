@@ -169,6 +169,12 @@ export class ObservedPlugins implements Plugins {
 		return (await this.#marks).value.attach(observer, context);
 	};
 
+	/** The rows and file/install marks an apply is about to take, whether or not a page follows them. */
+	applyInputs() {
+		const { dirty, install } = this.#inner.state.value as ChordMarks;
+		return { rows: this.rows().all, marks: { dirty, install } };
+	}
+
 	/** Starts the one watch of Chord's marks, each value given on with its base files compared. */
 	async #followMarks() {
 		// Chord's marks are `PluginMarks`' JSON (its plugin names the discovery's, entering Pi Roam here): its readonly

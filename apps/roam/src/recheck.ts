@@ -11,6 +11,7 @@
 
 import type { Context } from "@earendil-works/chord/context";
 import type { PluginName, PluginPath, PluginRowKey, RecheckAnswer } from "@earendil-works/pi-roam/v1";
+import type { OwedState } from "@earendil-works/pi-roam/v1/server";
 import type { AppliedRollout } from "./applying.ts";
 import { type CaptureTarget, capture, captureMoved, withCaptured } from "./captured-identity.ts";
 import type { Loaded } from "./plugin-changes.ts";
@@ -26,7 +27,12 @@ export type Rechecked = {
 };
 
 /** Checks the folder `key` names again (the file's head), working in `own` from its turn on. */
-export async function recheck(key: PluginRowKey, loaded: Loaded, own: Context): Promise<Rechecked> {
+export async function recheck(
+	key: PluginRowKey,
+	loaded: Loaded,
+	own: Context,
+	owed: OwedState["plugins"],
+): Promise<Rechecked> {
 	const rows = loaded.rows();
 	// The folder alone first: not listed, shadowed or moved is refused as it is.
 	const alone = rows.folderScope(key.plugin, key.root);
@@ -44,12 +50,14 @@ export async function recheck(key: PluginRowKey, loaded: Loaded, own: Context): 
 			...claimants.map(({ plugin }) => plugin),
 		]),
 	);
+	const on = name === undefined ? undefined : owed[name];
 	try {
 		const rollout = await loaded.applying.applyOnly(
 			{ kind: "recheck", plugins: name === undefined ? [] : [name] },
 			// Chord names the plugins it asks about: a plugin's Chord name enters Pi Roam here.
 			(chord) => taken.has(chord as PluginPath),
 			withCaptured(captured.identity, own),
+			on === undefined || name === undefined ? undefined : { plugins: { [name]: on }, repositories: [] },
 		);
 		return { answer: { kind: "applied", seq: rollout.record.seq }, rollout, name };
 	} catch (error) {

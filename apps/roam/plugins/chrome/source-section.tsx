@@ -436,7 +436,7 @@ function stepText(step: Extract<SourceState, { kind: "working" }>["step"], t: Ch
 }
 
 /** What a source's last update check found, in a line. */
-function updateText(update: NonNullable<SourceRow["update"]>["result"], t: ChromeWords): string {
+export function updateText(update: NonNullable<SourceRow["update"]>["result"], t: ChromeWords): string {
 	switch (update.kind) {
 		case "current":
 			return t("upToDate");

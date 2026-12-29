@@ -27,9 +27,7 @@ export const catalog = {
 		policyProblem: "La stratégie de l’appareil a un problème",
 		policyShort: "Stratégie",
 		updatesAvailable: (count: number) =>
-			count <= 1 ? `${formatNumber(count)} mise à jour de plugin` : `${formatNumber(count)} mises à jour de plugins`,
-		updatesShort: (count: number) =>
-			count <= 1 ? `${formatNumber(count)} mise à jour` : `${formatNumber(count)} mises à jour`,
+			count <= 1 ? `${formatNumber(count)} mise à jour de source` : `${formatNumber(count)} mises à jour de sources`,
 		plugins: "Plugins",
 		policyTitle: "Stratégie",
 		policyAllApplied: "Tous les paramètres sont appliqués",
@@ -200,7 +198,7 @@ export const catalog = {
 		recheckGone: "Ce dossier n’est plus listé.",
 		failsOnServer: "Échec sur le serveur",
 		failsOnPage: "Échec sur la page",
-		failsOnSession: "Échec dans une session",
+		failsOnSession: (name: string) => `Échec dans la session : ${name}`,
 		pageErrorsCount: (count: number) =>
 			count <= 1 ? `${formatNumber(count)} erreur de page` : `${formatNumber(count)} erreurs de page`,
 		pageErrors: "Erreurs de page",
@@ -239,6 +237,7 @@ export const catalog = {
 		listedAdmin: "Requis par la stratégie de l’appareil",
 		alsoAddedHere: "également ajouté ici",
 		alsoFrom: (names: readonly string[]) => `De la même source : ${LIST.format(names)}`,
+		bundledPlugins: (names: readonly string[]) => `Plugins inclus : ${LIST.format(names)}`,
 		requested: (wanted: string) => `Version ${wanted} demandée`,
 		requestedRunning: (wanted: string, running: string) =>
 			`Version ${wanted} demandée, ${running} en cours d’exécution`,
@@ -282,6 +281,7 @@ export const catalog = {
 		whatsNew: "Nouveautés",
 		updatedFrom: (version: string) => `Mis à jour à partir de la version ${version}`,
 		earlierUnmarked: "Les versions antérieures ne sont pas signalées dans son journal des modifications.",
+		sessionWorker: (name: string) => `Processus de session · ${name}`,
 		hostReloaded: "rechargé",
 		hostStopped: "arrêté",
 		hostFailed: "en échec",

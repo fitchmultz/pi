@@ -117,6 +117,7 @@ function chordApply(
 		accepts: 0,
 		/** Every kind has its set: no step makes a first one. */
 		current: (_kind: string): readonly PluginScript[] | undefined => [],
+		applyInputs: () => ({ rows: [], marks: { dirty: [], install: [] } }),
 		changedBaseNow: async () => {
 			const call = chord.compares++;
 			await more.compared?.(call);
@@ -814,7 +815,9 @@ describe("the one apply path", () => {
 				},
 				own.context,
 			);
-			assert.equal((await path.apply(context)).record.steps.at(-1)?.hosts[0]?.kind, "reloaded");
+			const applied = await path.apply(context);
+			assert.equal(applied.record.steps.at(-1)?.hosts[0]?.kind, "reloaded");
+			assert.deepEqual(applied.record.changes, []);
 			const first = await served.digest();
 			assert.notEqual(first, undefined, "p is served");
 			// The page's base code and its plugin both change: the plugin's new script may call the new `api`.
@@ -836,6 +839,9 @@ describe("the one apply path", () => {
 			const published = await path.apply(context);
 			assert.deepEqual(published.record.restartNeeded, [await realpath(join(dir, "server.ts"))]);
 			assert.equal(published.record.steps.at(-1)?.hosts[0]?.kind, "reloaded");
+			assert.deepEqual(published.record.changes, [
+				{ kind: "plugin", plugin: "p", name: "p", title: "P", why: ["files"] },
+			]);
 			assert.deepEqual(plugins.state.value.dirty, []);
 			const last = await served.digest();
 			assert.notEqual(last, undefined, "p is served");

@@ -33,8 +33,7 @@ export const messages = chromePlugin.messages({
 		restartShort: "Restart",
 		policyProblem: "Device policy has a problem",
 		policyShort: "Policy",
-		updatesAvailable: (count: number) => (count === 1 ? "1 plugin update" : `${formatNumber(count)} plugin updates`),
-		updatesShort: (count: number) => (count === 1 ? "1 update" : `${count} updates`),
+		updatesAvailable: (count: number) => (count === 1 ? "1 source update" : `${formatNumber(count)} source updates`),
 		// The Plugins page (`plugins-page.tsx`).
 		plugins: "Plugins",
 		// The owner's Policy page (`policy-page.tsx`): what the config files' `kinds` entries do.
@@ -201,7 +200,7 @@ export const messages = chromePlugin.messages({
 		// A plugin's failure lines, by the host they failed on.
 		failsOnServer: "Fails on the server",
 		failsOnPage: "Fails on the page",
-		failsOnSession: "Fails in a session",
+		failsOnSession: (name: string) => `Fails in session: ${name}`,
 		// The errors people's pages hit in a plugin's page code: its row's line, its view's list.
 		pageErrorsCount: (count: number) => (count === 1 ? "1 page error" : `${formatNumber(count)} page errors`),
 		pageErrors: "Page errors",
@@ -241,6 +240,7 @@ export const messages = chromePlugin.messages({
 		listedAdmin: "Required by device policy",
 		alsoAddedHere: "also added here",
 		alsoFrom: (names: readonly string[]) => `Also from this source: ${LIST.format(names)}`,
+		bundledPlugins: (names: readonly string[]) => `Bundled plugins: ${LIST.format(names)}`,
 		requested: (wanted: string) => `Requested ${wanted}`,
 		requestedRunning: (wanted: string, running: string) => `Requested ${wanted}, running ${running}`,
 		stepLooking: "Looking up…",
@@ -281,6 +281,7 @@ export const messages = chromePlugin.messages({
 		whatsNew: "What's new",
 		updatedFrom: (version: string) => `Updated from ${version}`,
 		earlierUnmarked: "Earlier versions aren't marked in its changelog.",
+		sessionWorker: (name: string) => `Session worker · ${name}`,
 		hostReloaded: "reloaded",
 		hostStopped: "stopped",
 		hostFailed: "failed",

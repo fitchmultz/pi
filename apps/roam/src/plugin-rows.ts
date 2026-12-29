@@ -7,7 +7,15 @@
 // refused `moved`; two folders claiming the name `ambiguous`; a name only a shadowed copy holds `shadowed`. A full
 // Apply delivers each of those.
 
-import type { PluginName, PluginPath, PluginRow } from "@earendil-works/pi-roam/v1";
+import type {
+	AppliedChange,
+	ApplyWhy,
+	PluginMarks,
+	PluginName,
+	PluginPath,
+	PluginRow,
+} from "@earendil-works/pi-roam/v1";
+import type { OwedState } from "@earendil-works/pi-roam/v1/server";
 import type { AppliedFolder, AppliedIdentity } from "./applied-plugins.ts";
 import type { PluginLocation } from "./plugin-files.ts";
 import type { FolderVerdict, SelectionSnapshot } from "./plugin-selection.ts";
@@ -222,4 +230,54 @@ export function sameFolder(a: AppliedFolder, b: AppliedFolder | undefined): bool
 /** A refused scope. */
 function refused(why: "ambiguous" | "moved" | "shadowed", plugins: readonly PluginPath[]): NameScope {
 	return { kind: "refused", why, plugins: [...new Set(plugins)] };
+}
+
+/**
+ * The changes an Apply would take over every row (never just the window a page holds): dirty plugins, dependencies
+ * only an Apply can load, and committed switches and repositories still owed, with all their reasons.
+ */
+export function applyChangesOf(
+	rows: readonly PluginRow[],
+	marks: Pick<PluginMarks, "dirty" | "install" | "restart">,
+	owed: OwedState,
+): AppliedChange[] {
+	const byPlugin = new Map<PluginPath, PluginName>();
+	const byName = new Map<PluginName, PluginPath>();
+	for (const row of rows) {
+		if (row.verdict.kind !== "chosen" || row.manifest === null) continue;
+		byPlugin.set(row.plugin, row.manifest.name);
+		byName.set(row.manifest.name, row.plugin);
+	}
+	const changes = new Map<string, AppliedChange>();
+	const folder = (plugin: PluginPath, why: ApplyWhy) => {
+		const change = changes.get(plugin);
+		if (change === undefined)
+			changes.set(plugin, { kind: "plugin", plugin, name: byPlugin.get(plugin) ?? null, why: [why] });
+		else if (change.kind === "plugin" && !change.why.includes(why)) change.why.push(why);
+	};
+	for (const plugin of marks.dirty) folder(plugin, "files");
+	const restart = new Set(marks.restart);
+	for (const plugin of marks.install) if (!restart.has(plugin)) folder(plugin, "install");
+	for (const [key, on] of Object.entries(owed.plugins)) {
+		// The owed state's keys are declared plugin names.
+		const name = key as PluginName;
+		const plugin = byName.get(name);
+		if (plugin === undefined) changes.set(`name:${name}`, { kind: "named", name, why: [on] });
+		else folder(plugin, on);
+	}
+	if (owed.repositories.length === 0) return [...changes.values()];
+	// A repository's plugins are named `<repository>` or `<repository>/…`.
+	const byRepository = new Map<string, Set<PluginPath>>();
+	for (const { plugin } of rows) {
+		const repository = plugin.split("/", 1)[0]!;
+		const under = byRepository.get(repository);
+		if (under === undefined) byRepository.set(repository, new Set([plugin]));
+		else under.add(plugin);
+	}
+	for (const { repository, source } of owed.repositories) {
+		const under = byRepository.get(repository);
+		if (under === undefined) changes.set(`repository:${repository}`, { kind: "repository", repository, source });
+		else for (const plugin of under) folder(plugin, "source");
+	}
+	return [...changes.values()];
 }

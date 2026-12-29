@@ -17,9 +17,9 @@ import type {
 	PluginsPolicy,
 	PluginVerdict,
 } from "@earendil-works/pi-roam/v1";
-import type { OwedState } from "@earendil-works/pi-roam/v1/server";
+import { applyChangesOf, type OwedState } from "@earendil-works/pi-roam/v1/server";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { applyChangesOf, entryRows, entryState, failingPlugins, pluginsStatus, toApplyOf } from "../plugin-states.ts";
+import { entryRows, entryState, failingPlugins, pluginsStatus, toApplyOf } from "../plugin-states.ts";
 
 /** Nothing owed. */
 const NO_DEBT: OwedState = { plugins: {}, repositories: [] };

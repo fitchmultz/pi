@@ -232,6 +232,7 @@ export { completeStaged, type FailedStart, stagedDir, unmarkStaged } from "../..
 // The one minting point of a placed folder (`FolderPath`): a typed path as its machine spells it, through its env.
 export { placedFolder } from "../../placed-folder.ts";
 // The plugins' rows as server code looks them up (`ServerRuntime.plugins.rows()`), and which folder each kind runs.
+export { applyChangesOf } from "../../plugin-rows.ts";
 export type { AppliedFolder, AppliedIdentity, NameScope, PageErrorsView, PluginRows };
 // Where Pi Roam's code is on this machine (the built-in plugins, the API, Chord's, Durable's and pi-ai's types), for
 // the docs plugin.

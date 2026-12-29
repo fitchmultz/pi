@@ -845,9 +845,11 @@ export {
 // The base's plugin state as data: its apply records, failures, discovery rows and marks, and its plugin sources' data
 // (target §21).
 export {
+	AppliedChange,
 	AppliedHost,
 	ApplyRecord,
 	ApplyScope,
+	ApplyWhy,
 	Artifact,
 	BaseComparison,
 	Blocker,

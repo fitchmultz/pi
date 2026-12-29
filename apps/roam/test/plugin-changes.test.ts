@@ -789,7 +789,16 @@ describe("source changes on Pi Roam's server", () => {
 				.kinds.worker?.some(({ name }) => name === "acme.polls") === true;
 		assert.equal(runs(), false, "the repository's fix is outside Check again");
 		assert.deepEqual((await owedOn(runtime))?.repositories, [POLLS], "still owed until it ships");
-		await server.apply(context);
+		const { record: retried } = await server.apply(context);
+		assert.deepEqual(retried.changes, [
+			{
+				kind: "plugin",
+				plugin: POLLS.repository,
+				name: "acme.polls",
+				title: "acme.polls",
+				why: ["files", "source"],
+			},
+		]);
 		assert.equal(runs(), true);
 		assert.deepEqual((await owedOn(runtime))?.repositories, []);
 	});
@@ -830,12 +839,18 @@ export default defineFacet((host) => {
 		assert.equal(await runs(), true);
 		const off = await switching(false);
 		assert.equal(off.kind, "delivered", JSON.stringify(off));
+		assert.deepEqual(off.kind === "delivered" && off.record?.changes, [
+			{ kind: "plugin", plugin: "polls", name: "acme.polls", title: "Polls", why: ["off"] },
+		]);
 		assert.equal(await runs(), false, "its code left the server");
 		assert.deepEqual(await switchOf(), { kind: "free", on: false, from: "app" });
 		server = await server.restart(context);
 		assert.equal(await runs(), false, "off after a restart: the start read the stored switch");
 		const on = await switching(true);
 		assert.equal(on.kind, "delivered", JSON.stringify(on));
+		assert.deepEqual(on.kind === "delivered" && on.record?.changes, [
+			{ kind: "plugin", plugin: "polls", name: "acme.polls", title: "Polls", why: ["on"] },
+		]);
 		assert.equal(await runs(), true, "its code came back");
 		assert.deepEqual(await switchOf(), { kind: "free", on: true, from: "app" });
 	});

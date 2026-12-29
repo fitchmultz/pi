@@ -15,7 +15,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { sessionOf } from "@earendil-works/pi-roam/v1";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { navigate } from "@earendil-works/pi-roam/v1/web";
@@ -37,6 +39,7 @@ import {
 	rootFileMoved,
 	rootFiles,
 	sourceAdded,
+	startWorker,
 	unbuiltRepository,
 } from "./plugins-case.node.ts";
 import { manifest } from "./plugins-root-files.ts";
@@ -235,6 +238,45 @@ describe("the owner's Plugins page", () => {
 			each.dataset.chromePluginsChange,
 			each.textContent,
 		]);
+
+	it("shows what Last apply took and names the worker, with a short ID once its session is archived", async () => {
+		const page = await pluginsApp();
+		const session = sessionOf(
+			await page.things.makeWorkspace({
+				workspace: page.pi,
+				kind: SessionWorkspace.name,
+				name: "Release notes",
+				input: {},
+				by: { kind: "person", person: page.person },
+			}),
+		);
+		await startWorker(session);
+		await rootFiles({ "polls/worker.ts": 'throw new Error("Polls worker failed to load");\nexport default {};\n' });
+		// Apply discovers the new facet even when the file watcher hasn't marked it.
+		await applied();
+		const last = await present("[data-chrome-plugins-last-apply]");
+		await page.loaded();
+		await page.user.click(last);
+		const sheet = await present("[data-chrome-plugins-last-apply-sheet]");
+		await waitFor(() => assert.deepEqual(changes(), [["polls", "Pollsfiles changed"]]));
+		await waitFor(() => assert.match(sheet.textContent ?? "", /Session worker · Release notes · reloaded/));
+		assert.ok(!sheet.textContent?.includes(session), "the full ID is not shown");
+		await page.user.click(await page.screen.findByRole("button", { name: "Close" }));
+		await gone("[data-chrome-plugins-last-apply-sheet]");
+		await page.loaded();
+		await openView(page, "polls");
+		await page.screen.findByText("Fails in session: Release notes");
+		await page.loaded();
+		await page.user.click(await page.screen.findByRole("link", { name: "Plugins" }));
+		await present("[data-chrome-plugins]");
+		await page.things.setArchived({ workspace: session, parent: page.pi, archived: true });
+		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugins-last-apply]"));
+		const archived = await present("[data-chrome-plugins-last-apply-sheet]");
+		await page.loaded();
+		assert.ok(archived.textContent?.includes(`Session worker · ${session.slice(0, 8)} · reloaded`));
+		assert.ok(!archived.textContent?.includes(session), "the full ID is not shown for the archived session");
+	});
 
 	it("shows What changed on demand: each change an Apply would take and why, read again as it changes, and what a restart loads", async () => {
 		const native = await nativeSource();

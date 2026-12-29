@@ -79,14 +79,14 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "an install only a restart loads is no change for Apply",
-		file: `plugins/control/plugin-states.ts`,
+		file: "src/plugin-rows.ts",
 		find: 'for (const plugin of marks.install) if (!restart.has(plugin)) folder(plugin, "install");',
 		replace: 'for (const plugin of marks.install) folder(plugin, "install");',
 		tests: [`plugins/control/test/plugin-states.test.ts`],
 	},
 	{
 		rule: "the chip: a plugin changed and needing install counts once",
-		file: `plugins/control/plugin-states.ts`,
+		file: "src/plugin-rows.ts",
 		find: 'for (const plugin of marks.install) if (!restart.has(plugin)) folder(plugin, "install");',
 		replace:
 			'for (const plugin of marks.install) if (!restart.has(plugin)) changes.set("install:" + plugin, { kind: "plugin", plugin, name: null, why: ["install"] });',
