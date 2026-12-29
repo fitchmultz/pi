@@ -2247,6 +2247,21 @@ describe("after-batch tools", () => {
 		return { messages, calls: faux.state.callCount };
 	}
 
+	it("emits a sequential tool result before starting the next call", async () => {
+		const trace: string[] = [];
+		await batch(
+			[tool("first", async () => ok), tool("second", async () => ok)],
+			{ toolExecution: "sequential" },
+			(event) => {
+				if (event.type === "tool_execution_start") trace.push(`start:${event.toolName}`);
+				if (event.type === "message_end" && event.message.role === "toolResult") {
+					trace.push(`result:${event.message.toolName}`);
+				}
+			},
+		);
+		expect(trace).toEqual(["start:first", "result:first", "start:second", "result:second"]);
+	});
+
 	it.each(["parallel", "sequential"] as const)(
 		"defers the lifecycle and keeps %s siblings in their normal mode",
 		async (mode) => {
@@ -2305,9 +2320,9 @@ describe("after-batch tools", () => {
 							"end:regular-1",
 						]),
 				...lifecycle("stay_silent"),
+				...(mode === "sequential" ? ["result:stay_silent", "result:regular-1"] : []),
 				...lifecycle("check"),
-				"result:stay_silent",
-				"result:regular-1",
+				...(mode === "parallel" ? ["result:stay_silent", "result:regular-1"] : []),
 				"result:check",
 				"result:regular-2",
 			]);

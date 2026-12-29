@@ -8,7 +8,7 @@ type Assistant = Extract<PersistedMessage, { role: "assistant" }>;
 /** A completed assistant reply with visible words, not a tool round or private reasoning. */
 export function finalAnswerOf(messages: readonly PersistedMessage[] | undefined): FinalAnswer | undefined {
 	const message = messages?.[0];
-	if (message?.role !== "assistant" || message.stopReason !== "stop") {
+	if (message?.role !== "assistant" || (message.stopReason !== "stop" && message.stopReason !== "length")) {
 		return;
 	}
 	if (message.content.some((part) => part.type === "toolCall")) {

@@ -1416,6 +1416,65 @@ describe("the reporter's answers", () => {
 		assert.ok(quiet.touchedAt < stepAt, "thinking does not become the newest message");
 	});
 
+	it("reports a visible length-limited answer while keeping length-limited thinking private", async () => {
+		const session = await s.session("Robot");
+		const facet = defineFacet((host) => {
+			serveReporter(host);
+			serveSessionControl(host);
+		});
+		w = await harnessWorld(context, {
+			session,
+			server: s.n.host,
+			settings: SETTINGS,
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			facets: [{ name: SESSIONS, facet }],
+		});
+		s.current.set(session, w.host.incarnation);
+		const harness = await w.harness(context);
+		const things = await s.n.host.get(Things, {}, context);
+		const facts = async () => (await things.factsOf({ rows: [session] }, context))[0]!;
+		const answer = () =>
+			w!.host.root(async (ctx) => (await ctx.get(SessionControl, { session })).answer({}, ctx), context, {
+				principal: { kind: "server" },
+			});
+		const ask = async (text: string) => {
+			const id = await harness.submit(undefined, { text, requestId: text, author: SENDER }, context);
+			return (await harness.durable.submission(id, context))!.wait(context);
+		};
+		const at = Date.now();
+		const text = "The checks that ran passed.";
+		FAUX.setResponses([fauxAssistantMessage(text, { stopReason: "length", timestamp: at })]);
+		assert.equal((await ask("Check the build")).status, "done");
+		assert.deepEqual((await answer()).answers, [{ text, at, author: SENDER }]);
+		await eventually(
+			facts,
+			(row) => row.attention === "none" && (row.summary as SessionSummary | null)?.answeredAt === at,
+		);
+
+		const ready = Promise.withResolvers<void>();
+		const privateAt = at + 3_600_000;
+		FAUX.setResponses([
+			async () => {
+				await ready.promise;
+				return fauxAssistantMessage([{ type: "thinking", thinking: "No finished answer." }], {
+					stopReason: "length",
+					timestamp: privateAt,
+				});
+			},
+		]);
+		const thinking = ask("Check it again");
+		try {
+			await eventually(facts, (row) => row.attention === "working");
+		} finally {
+			ready.resolve();
+		}
+		assert.equal((await thinking).status, "done");
+		const quiet = await eventually(facts, (row) => row.attention === "none");
+		assert.equal((quiet.summary as SessionSummary | null)?.answeredAt, at);
+		assert.ok(quiet.touchedAt < privateAt);
+		assert.deepEqual((await answer()).answers, []);
+	});
+
 	it("reports a silent reply only after its entire tool batch succeeds", async () => {
 		const session = await s.session("Quiet worker");
 		const tail = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };

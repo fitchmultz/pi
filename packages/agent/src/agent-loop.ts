@@ -612,12 +612,29 @@ async function executeToolCalls(
 		phase.push({ toolCall, tool, index });
 	}
 
-	const finalizedCalls = new Array<FinalizedToolCallOutcome>(toolCalls.length);
+	const sequential =
+		config.toolExecution === "sequential" || regular.some(({ tool }) => tool?.executionMode === "sequential");
+	const finalizedCalls = new Array<FinalizedToolCallOutcome | undefined>(toolCalls.length);
+	const messages: ToolResultMessage[] = [];
+	const flushedOutcomes: FinalizedToolCallOutcome[] = [];
+	let nextResultIndex = 0;
+	const flushReadyResults = async (): Promise<void> => {
+		while (nextResultIndex < finalizedCalls.length) {
+			const finalized = finalizedCalls[nextResultIndex];
+			if (finalized === undefined) break;
+			const toolResultMessage = createToolResultMessage(finalized);
+			await emitToolResultMessage(toolResultMessage, emit);
+			messages.push(toolResultMessage);
+			flushedOutcomes.push(finalized);
+			nextResultIndex++;
+		}
+	};
 	const preflight = async (call: (typeof regular)[number]): Promise<(() => Promise<void>) | undefined> => {
 		const { toolCall } = call;
 		const finish = async (finalized: FinalizedToolCallOutcome) => {
 			await emitToolExecutionEnd(finalized, emit);
 			finalizedCalls[call.index] = finalized;
+			if (sequential) await flushReadyResults();
 		};
 		await emit({
 			type: "tool_execution_start",
@@ -652,7 +669,7 @@ async function executeToolCalls(
 		};
 	};
 
-	if (config.toolExecution === "sequential" || regular.some(({ tool }) => tool?.executionMode === "sequential")) {
+	if (sequential) {
 		for (const call of regular) await (await preflight(call))?.();
 	} else {
 		const pending: (() => Promise<void>)[] = [];
@@ -664,17 +681,11 @@ async function executeToolCalls(
 		await Promise.all(pending.map((execute) => execute()));
 	}
 	for (const call of afterBatch) await (await preflight(call))?.();
-
-	const messages: ToolResultMessage[] = [];
-	for (const finalized of finalizedCalls) {
-		const toolResultMessage = createToolResultMessage(finalized);
-		await emitToolResultMessage(toolResultMessage, emit);
-		messages.push(toolResultMessage);
-	}
+	await flushReadyResults();
 
 	return {
 		messages,
-		terminate: shouldTerminateToolBatch(finalizedCalls),
+		terminate: shouldTerminateToolBatch(flushedOutcomes),
 	};
 }
 
