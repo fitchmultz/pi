@@ -56,7 +56,7 @@ function buildModel(): Model<"openai-completions"> {
 	return { ...baseModel, api: "openai-completions", input: ["text", "image"] };
 }
 
-function buildContext(model: Model<"openai-completions">) {
+function buildContext(model: Model<"openai-completions">, update?: string) {
 	const now = Date.now();
 	const assistantMessage: AssistantMessage = {
 		role: "assistant",
@@ -80,7 +80,8 @@ function buildContext(model: Model<"openai-completions">) {
 				isError: false,
 				timestamp: now + 1,
 			},
-			{ role: "user", content: "Thanks", timestamp: now + 2 },
+			...(update === undefined ? [] : [{ role: "system" as const, content: update, timestamp: now + 2 }]),
+			{ role: "user", content: "Thanks", timestamp: now + 3 },
 		],
 	});
 }
@@ -146,5 +147,20 @@ describe("requiresNonNullAssistantContent", () => {
 		const assistantMessages = messages.filter((message) => message.role === "assistant");
 		expect(assistantMessages[0].content).toBe("");
 		expect(assistantMessages[1].content).toBe("I have processed the tool results.");
+	});
+
+	it.each(["New working directory", ""])("bridges tool results across a system update (%j)", (update) => {
+		const model = buildModel();
+		const messages = convertMessages(model, buildContext(model, update), {
+			...baseCompat,
+			requiresAssistantAfterToolResult: true,
+			supportsMidConvoSystemMessages: true,
+		});
+		expect(messages.slice(2)).toEqual([
+			{ role: "tool", tool_call_id: "tool-1", content: "ok" },
+			...(update ? [{ role: "system", content: update }] : []),
+			{ role: "assistant", content: "I have processed the tool results." },
+			{ role: "user", content: "Thanks" },
+		]);
 	});
 });

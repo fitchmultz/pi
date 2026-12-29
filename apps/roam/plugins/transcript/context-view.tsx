@@ -177,6 +177,7 @@ function ContextText({
 		<article
 			className={`${styles.context} ${prose.markdown}`}
 			data-transcript-context={spot.entry}
+			data-transcript-markdown=""
 			aria-label={t(kind === "pi.compaction" ? "compactionSummary" : "handoffNote")}
 		>
 			<Markdown text={text} components={imageLinks} breaks />

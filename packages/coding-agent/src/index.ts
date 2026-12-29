@@ -415,6 +415,7 @@ export {
 	type ThemeToken,
 } from "./core/theme/theme.ts";
 export { getMarkdownTheme, getSelectListTheme, getSettingsListTheme } from "./core/theme/widgets.ts";
+export { isHiddenTranscriptTool, STAY_SILENT_TOOL_NAME } from "./core/tool-presentation.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
 // Tools
 export {

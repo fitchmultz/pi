@@ -49,7 +49,6 @@ import type {
 	ThinkingLevel,
 	Tool,
 	ToolCall,
-	ToolResultMessage,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { bedrockDocumentFormat, documentOmission } from "../utils/document.ts";
@@ -1078,6 +1077,10 @@ function convertMessages(
 		model,
 		normalizeToolCallId,
 	);
+	const claude = isAnthropicClaudeModel(model);
+	const isolatesToolResults = getModelMatchCandidates(model.id, model.name).some(
+		(candidate) => candidate.includes("llama") || candidate.includes("pixtral"),
+	);
 	let documentNumber = 0;
 
 	// Converse takes the same input blocks in user messages and tool results.
@@ -1120,10 +1123,20 @@ function convertMessages(
 	function appendMessage(role: ConversationRole, content: ContentBlock[]): void {
 		const previous = result.at(-1);
 		if (previous?.role === role) {
-			for (const block of content) previous.content.push(block);
-		} else {
-			result.push({ role, content });
+			// These models reject user content alongside the tool results of the preceding turn.
+			if (
+				role === ConversationRole.USER &&
+				previous.content.some((block) => block.toolResult) &&
+				((isolatesToolResults && content.some((block) => !block.toolResult)) ||
+					(claude && content.some((block) => block.document || block.video)))
+			) {
+				result.push({ role: ConversationRole.ASSISTANT, content: [{ text: "." }] });
+			} else {
+				previous.content.push(...content);
+				return;
+			}
 		}
+		result.push({ role, content });
 	}
 
 	for (let i = 0; i < transformedMessages.length; i++) {
@@ -1174,11 +1187,11 @@ function convertMessages(
 							// (e.g. from `thinkingDisplay: "omitted"`, where the signature carries continuity).
 							const thinking = sanitizeSurrogates(c.thinking);
 							const hasSignature = !!c.thinkingSignature && c.thinkingSignature.trim().length > 0;
-							if (thinking.trim().length === 0 && !(isAnthropicClaudeModel(model) && hasSignature)) continue;
+							if (thinking.trim().length === 0 && !(claude && hasSignature)) continue;
 							// Only Anthropic models support the signature field in reasoningText.
 							// For other models, we omit the signature to avoid errors like:
 							// "This model doesn't support the reasoningContent.reasoningText.signature field"
-							if (isAnthropicClaudeModel(model)) {
+							if (claude) {
 								// Signatures arrive after thinking deltas. If a partial or externally
 								// persisted message lacks a signature, Bedrock rejects the replayed
 								// reasoning block. Fall back to plain text, matching Anthropic.
@@ -1222,9 +1235,14 @@ function convertMessages(
 				// attachments follow all tool results of the turn (#10794). Other models keep them in place.
 				const errorAttachments: InputContent[] = [];
 				let j = i;
-				while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") {
-					const toolMsg = transformedMessages[j] as ToolResultMessage;
-					const split = isAnthropicClaudeModel(model) ? splitErrorToolResultMedia(toolMsg) : undefined;
+				while (j < transformedMessages.length) {
+					const toolMsg = transformedMessages[j];
+					if (toolMsg.role === "system") {
+						j++;
+						continue;
+					}
+					if (toolMsg.role !== "toolResult") break;
+					const split = claude ? splitErrorToolResultMedia(toolMsg) : undefined;
 					toolResults.push({
 						toolResult: {
 							toolUseId: toolMsg.toolCallId,
@@ -1241,8 +1259,10 @@ function convertMessages(
 				// Skip the messages we've already processed
 				i = j - 1;
 
-				if (errorAttachments.length) toolResults.push(...convertInputContent(errorAttachments, "toolResult"));
 				appendMessage(ConversationRole.USER, toolResults);
+				if (errorAttachments.length) {
+					appendMessage(ConversationRole.USER, convertInputContent(errorAttachments, "toolResult"));
+				}
 				break;
 			}
 			default:

@@ -92,6 +92,7 @@ import { harnessPlugin } from "./plugin.ts";
 import { REPLIES } from "./reply.ts";
 import { SENDERS } from "./senders.ts";
 import { ConversationSettings, locationsOf } from "./settings.ts";
+import { staySilent } from "./stay-silent.ts";
 import { InterfaceHarnessParts, ThingHarnessParts } from "./thing-harness.ts";
 import { KindTools } from "./thing-tools.ts";
 import { Wakeups } from "./wakeups.ts";
@@ -740,7 +741,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		follow(hold(ThingKindsView, {}, context).interfaces, sources.owners, context);
 		// Code mode first, so its section leads the prompt; the senders section right after it, before every part's.
 		const own = {
-			before: [codemode, toolSearch, SENDERS],
+			before: [codemode, toolSearch, SENDERS, staySilent(durable)],
 			after: [REPLIES, createFitImagesExtension(runtime.images)],
 		};
 		parts = new AgentParts(

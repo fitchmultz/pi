@@ -10,6 +10,7 @@ import { type Component, type Keybinding, Text } from "@earendil-works/pi-tui";
 import type { Theme } from "../../core/theme/theme.ts";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { ToolRenderContext, ToolRenderers } from "../extensions/types.ts";
+import { isHiddenTranscriptTool } from "../tool-presentation.ts";
 import { formatToolCallWithArgs } from "../tools/render-utils.ts";
 import { ansiLinesToHtml, stripAnsiEscapes } from "./ansi-to-html.ts";
 
@@ -25,6 +26,8 @@ export interface ToolHtmlRendererDeps {
 }
 
 export interface ToolHtmlRenderer {
+	/** Omit calls and results from the exported transcript, including without a custom renderer. */
+	isHiddenTool?: (name: string) => boolean;
 	/**
 	 * Render a tool call to HTML in its expanded form, because a page cannot expand a call. `result` is the call's
 	 * saved result: with it the call is rendered as finished, without it as still running. Returns undefined if the
@@ -118,6 +121,7 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 	};
 
 	return {
+		isHiddenTool: (name) => isHiddenTranscriptTool(name, getToolRenderers(name)),
 		renderCall(
 			toolCallId: string,
 			toolName: string,

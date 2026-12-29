@@ -199,7 +199,7 @@ describe("kind tools behind code mode", () => {
 		const agent = await (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!.agent(context);
 		assert.deepEqual(
 			agent.tools.map(({ name }) => name),
-			["codemode", "tool_search"],
+			["codemode", "tool_search", "stay_silent"],
 		);
 		assert.ok(agent.callable.some(({ name }) => name === "test__shelf__list"));
 		const result = await scriptResult(harness.durable);
@@ -358,7 +358,12 @@ describe("kind tools behind code mode", () => {
 		]);
 		assert.equal(await ask(harness, "peek", "r-peek"), "done");
 		const agent = await (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!.agent(context);
-		assert.deepEqual(agent.tools.map(({ name }) => name).sort(), ["codemode", "shelf__peek", "tool_search"]);
+		assert.deepEqual(agent.tools.map(({ name }) => name).sort(), [
+			"codemode",
+			"shelf__peek",
+			"stay_silent",
+			"tool_search",
+		]);
 		// The model knows the tool from its own list; the section says only what a script gets from it.
 		const section = await codemodeSection(harness.durable);
 		assert.match(

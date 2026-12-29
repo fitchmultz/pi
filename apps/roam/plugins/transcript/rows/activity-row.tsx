@@ -36,7 +36,7 @@ import {
 	ThoughtWords,
 	useCallStatusWord,
 } from "../call-words.tsx";
-import { activityWords, callFailed, callStatus, cardCallOf } from "../cards.ts";
+import { activityWords, callFailed, callStatus, cardCallOf, hiddenTools } from "../cards.ts";
 import { answerOf, entryTime, thoughtWords } from "../content.ts";
 import { type CallStatus, type CardCall, type ToolCard, type ToolCardEntry, ToolCards } from "../contract.web.ts";
 import type { LiveStore } from "../live-store.ts";
@@ -90,8 +90,12 @@ export function ActivityRow(props: ActivityRowProps) {
 	const statuses = useStatuses(model.live, calls);
 	const committedAt = useMemo(() => new Set(steps.map((step) => entryTime(entryOf(step)))), [steps]);
 	const streaming =
-		useStreamingRun(model.live, state === "settled" ? undefined : { kind: props.placement }, committedAt)?.steps ??
-		NO_STREAMING;
+		useStreamingRun(
+			model.live,
+			state === "settled" ? undefined : { kind: props.placement },
+			committedAt,
+			hiddenTools(cards),
+		)?.steps ?? NO_STREAMING;
 	// Whether this element saw its run going on: only then are its new steps and its end happening before the reader.
 	// State set during render, React's way (a ref written here would keep what a dropped render saw).
 	const [watched, setWatched] = useState(false);

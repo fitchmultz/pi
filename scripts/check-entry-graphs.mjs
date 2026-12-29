@@ -140,7 +140,8 @@ const BUDGETS = {
 			// (session/writer.ts) that gates reads by the keys of unpublished writes (session/keys.ts).
 			// External blobs, request media fitting, and resumable uploads reach the portable pi-ai media helpers.
 			// Cross-model compaction uses pi-ai/provider-summary.ts directly, without the AI barrel.
-			maxFiles: 147,
+			// The shared stay_silent name and tool helper add one module to the existing graph.
+			maxFiles: 148,
 			forbid: [
 				"packages/ai/src/index.ts",
 				"packages/ai/src/utils/string-enum.ts",
@@ -152,7 +153,8 @@ const BUDGETS = {
 		// Harness definitions they need, not the Harness itself, and pi-schema's root for their schema builders
 		// (11 files; its format checks stay out).
 		// Ranged reads add the blob contract, container walkers, and provider-specific media limits.
-		"./tools": { maxFiles: 41, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
+		"./tools": { maxFiles: 42, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
+		"./tools/stay-silent": { maxFiles: 13, forbid: ["packages/durable/src/harness/harness.ts", "packages/schema/src/formats/"] },
 		// pi-images' processor (6 files, 7 for the Workers entry): the shared policy and the header readers, never
 		// Photon's processor, whose 1.9 MB wasm a Workers bundle of `/images/pi-images/cloudflare` would otherwise carry.
 		"./images/pi-images": {

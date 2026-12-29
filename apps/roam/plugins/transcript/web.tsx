@@ -2,7 +2,7 @@
 // What its parts share for the page's life lives here, in the facet (a reload of the plugin starts it over): the
 // models of the held conversations and the visits' reveals.
 
-import { collectedByKey, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+import { collectedByKey, defineFacet, STAY_SILENT_TOOL_NAME, Translations } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	Components,
@@ -113,6 +113,7 @@ export default defineFacet((host, self) => {
 		componentOf(MessageMention, MessageMentionPart),
 	]);
 	toolCard(self, CODEMODE_TOOL, { ...codemodeWords, detail: ScriptDetail });
+	toolCard(self, STAY_SILENT_TOOL_NAME, { hidden: true });
 	requestEntries(self);
 	self.contribute(SessionParts, [
 		sidePart({

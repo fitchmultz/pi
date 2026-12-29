@@ -1,12 +1,13 @@
 // The session's own view (ERNDL-1267 tests 12 and 13): a session opens in `pi.transcript.session`
 // (`?view=pi.transcript.session`, with the chrome): its transcript above its composer, the composer in the
-// conversation's dock (on the rows' keylines, hung on a desktop, the column 832px wide there; its room to the window's
-// bottom edge with no padding of the chrome's, an app's host's bottom safe area too, and 6px above a phone's on-screen
-// keyboard, back as the keyboard goes down, also with the focus kept in the field as Android's Back leaves it), an answer's Quote into it for a reader who may write and none for
-// one who may not, nor a composer, a swapped one included, also after a live revocation and a reload. In component tests
-// (`session-view.component.test.tsx`): the phone's Quote into the composer, and the extension points' one entry per
-// name (test 15: a second plugin's card for a tool name and renderer for an entry kind are reported, the first by
-// plugin name kept; ERNDL-1768).
+// conversation's dock (on the rows' keylines, hung on a desktop, the column 960px wide there with prose capped at
+// 42rem, its foot 16px on a desktop and 24px on a phone to the window's bottom edge with no padding of the chrome's, an
+// app's host's bottom safe area too, and 6px above a phone's on-screen keyboard, back as the keyboard goes down, also
+// with the focus kept in the field as Android's Back leaves it), an answer's Quote into it for a reader who may write
+// and none for one who may not, nor a composer, a swapped one included, also after a live revocation and a reload. In
+// component tests (`session-view.component.test.tsx`): the phone's Quote into the composer, and the extension points'
+// one entry per name (test 15: a second plugin's card for a tool name and renderer for an entry kind are reported, the
+// first by plugin name kept; ERNDL-1768).
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -348,9 +349,9 @@ describe("the conversation's dock", { skip: BROWSER_SKIP }, () => {
 					);
 					assert.equal(m.belowFooter, 24);
 				} else {
-					// Wide: the column's content the medium content width (832px with its 32px padding); the field hangs 16px
-					// out of the dock's padding, so its text and the footer's stand on the keylines, the answer's text's;
-					// 16px below the composer (the dock's padding.bottom).
+					// Wide: the column grows up to the 56rem wide measure (896px content, 960px with 32px padding) so code,
+					// tables, diffs, and the dock fade span 56rem while prose clamps to 42rem; the field hangs 16px out of the
+					// dock on each side so its text and footer stand on the rows' keylines; 16px below the composer.
 					assert.deepEqual(
 						[
 							gap(m.end, m.start),
@@ -359,10 +360,34 @@ describe("the conversation's dock", { skip: BROWSER_SKIP }, () => {
 							gap(m.prompt, m.answer),
 							gap(m.end, m.footerEnd),
 						],
-						[768, 16, 16, 0, 0],
+						[896, 16, 16, 0, 0],
 						JSON.stringify(m),
 					);
 					assert.equal(m.belowFooter, 16);
+					// Composer sits on the elevated surface at rest while preserving Elanor's [data-pressed] background feedback.
+					const composerFeedback = await browser.evaluate<{
+						readonly elevated: string;
+						readonly rest: string;
+						readonly pressed: string;
+						readonly radius: string;
+					}>(`(() => {
+						const field = document.querySelector("[data-transcript-session] [data-composer-field]");
+						const probe = document.createElement("div");
+						probe.style.backgroundColor = "var(--semantic-color-background-elevated)";
+						document.body.append(probe);
+						const elevated = getComputedStyle(probe).backgroundColor;
+						probe.remove();
+						const restStyle = getComputedStyle(field);
+						const rest = restStyle.backgroundColor;
+						const radius = restStyle.borderTopLeftRadius;
+						field.setAttribute("data-pressed", "");
+						const pressed = getComputedStyle(field).backgroundColor;
+						field.removeAttribute("data-pressed");
+						return { elevated, rest, pressed, radius };
+					})()`);
+					assert.equal(composerFeedback.radius, "12px", JSON.stringify(composerFeedback));
+					assert.equal(composerFeedback.rest, composerFeedback.elevated, JSON.stringify(composerFeedback));
+					assert.notEqual(composerFeedback.pressed, composerFeedback.rest, JSON.stringify(composerFeedback));
 				}
 				// A home indicator's safe area (as an app's host gives it): the room is the safe area and 6px.
 				await browser.evaluate(`document.documentElement.style.setProperty("--safe-area-inset-bottom", "34px")`);

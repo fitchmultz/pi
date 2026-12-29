@@ -20,6 +20,7 @@ import {
 import { visibleAssistantText } from "../../../core/messages.ts";
 import type { SessionTreeNode } from "../../../core/session-manager.ts";
 import { theme } from "../../../core/theme/theme.ts";
+import { isHiddenTranscriptTool } from "../../../core/tool-presentation.ts";
 import { formatReadLineRange } from "../../../core/tools/render-utils.ts";
 import { shortenHomePath } from "../../../utils/paths.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
@@ -129,6 +130,7 @@ class TreeList implements Component {
 	private visibleChildrenMap: Map<string | null, string[]> = new Map();
 	private lastSelectedId: string | null = null;
 	private foldedNodes: Set<string> = new Set();
+	private readonly isHiddenTool: (name: string) => boolean;
 
 	public onSelect?: (entryId: string) => void;
 	public onCancel?: () => void;
@@ -141,8 +143,10 @@ class TreeList implements Component {
 		maxVisibleLines: number,
 		initialSelectedId?: string,
 		initialFilterMode?: FilterMode,
+		isHiddenTool: (name: string) => boolean = isHiddenTranscriptTool,
 	) {
 		this.currentLeafId = currentLeafId;
+		this.isHiddenTool = isHiddenTool;
 		this.maxVisibleLines = maxVisibleLines;
 		this.filterMode = initialFilterMode ?? "default";
 		this.multipleRoots = tree.length > 1;
@@ -349,6 +353,13 @@ class TreeList implements Component {
 		this.filteredNodes = this.flatNodes.filter((flatNode) => {
 			const entry = flatNode.node.entry;
 			if (entry.type === "usage") return false;
+			if (
+				entry.type === "message" &&
+				entry.message.role === "toolResult" &&
+				this.isHiddenTool(entry.message.toolName)
+			) {
+				return false;
+			}
 			const isCurrentLeaf = entry.id === this.currentLeafId;
 
 			// Skip assistant messages with only tool calls (no text) unless error/aborted
@@ -1394,13 +1405,21 @@ export class TreeSelectorComponent extends ListContainer implements Focusable {
 		onLabelChange?: (entryId: string, label: string | undefined) => void,
 		initialSelectedId?: string,
 		initialFilterMode?: FilterMode,
+		isHiddenTool: (name: string) => boolean = isHiddenTranscriptTool,
 	) {
 		super((event) => (this.labelInput ? undefined : this.treeList.handleWheel(event)));
 
 		this.onLabelChangeCallback = onLabelChange;
 		const maxVisibleLines = Math.max(5, Math.floor(terminalHeight / 2));
 
-		this.treeList = new TreeList(tree, currentLeafId, maxVisibleLines, initialSelectedId, initialFilterMode);
+		this.treeList = new TreeList(
+			tree,
+			currentLeafId,
+			maxVisibleLines,
+			initialSelectedId,
+			initialFilterMode,
+			isHiddenTool,
+		);
 		this.treeList.onSelect = onSelect;
 		this.treeList.onCancel = onCancel;
 		this.treeList.onCopy = (text) => this.onCopy?.(text);
