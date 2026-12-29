@@ -286,116 +286,55 @@ async function catchUp(
 		if (ack === null || ack.through > upper) throw new Error("search: the trim needs a fresh bookmark");
 		return;
 	}
-	// Upgraded format 1/2 indexes keep prose cursors (`through`) while `toolThrough` starts at 0. Backfill tool
-	// entries across the already-indexed prefix before resuming normal forward indexing.
-	const backfillTarget = Math.min(bookmark.through, upper) as Bookmark["through"];
-	while ((bookmark.toolThrough ?? bookmark.through) < backfillTarget) {
+	// If a forked conversation's lagging tool watermark lies wholly inside its inherited prefix, advance it without scanning.
+	if (scanned(bookmark) < bookmark.through && Math.max(scanned(bookmark), inherited) >= bookmark.through) {
 		context.abortSignal?.throwIfAborted();
-		const toolCursor = (bookmark.toolThrough ?? 0) as Bookmark["through"];
-		if (Math.max(toolCursor, inherited) >= backfillTarget) {
-			const ack = await feed.index(
-				{
-					conversation,
-					generation: bookmark.generation,
-					after: toolCursor,
-					through: backfillTarget,
-					messages: [],
-					backfillTools: true,
-				},
-				context,
-			);
-			if (ack === null || (ack.toolThrough ?? ack.through) < backfillTarget)
-				throw new Error("search: the backfill needs a fresh bookmark");
-			bookmark = ack;
-			break;
-		}
-		const minEntryId = (Math.max(toolCursor, inherited) + 1) as EntryId;
-		const page = await transcript.entries(
-			{ minEntryId, maxEntryId: backfillTarget as EntryId, order: "ascending" },
-			READ_SIZE,
-			undefined,
+		const ack = await feed.index(
+			{
+				conversation,
+				generation: bookmark.generation,
+				after: scanned(bookmark),
+				through: bookmark.through,
+				messages: [],
+			},
 			context,
 		);
-		if (page.items.length === 0) {
-			const ack = await feed.index(
-				{
-					conversation,
-					generation: bookmark.generation,
-					after: toolCursor,
-					through: backfillTarget,
-					messages: [],
-					backfillTools: true,
-				},
-				context,
-			);
-			if (ack === null || (ack.toolThrough ?? ack.through) < backfillTarget)
-				throw new Error("search: the backfill needs a fresh bookmark");
-			bookmark = ack;
-			break;
-		}
-		bookmark = await backfillToolPage(feed, conversation, bookmark, page.items, context);
+		if (ack === null || scanned(ack) < bookmark.through) throw new Error("search: the batch needs a fresh bookmark");
+		bookmark = ack;
 	}
-	while (Math.max(bookmark.through, inherited) < upper) {
+	while (Math.max(scanned(bookmark), inherited) < upper) {
 		context.abortSignal?.throwIfAborted();
-		// Durable scans inclusive bounds; the next integer excludes the bookmark and the inherited prefix.
-		const minEntryId = (Math.max(bookmark.through, inherited) + 1) as EntryId;
+		// Durable scans inclusive bounds; the next integer excludes the lagging cursor and the inherited prefix.
+		const minEntryId = (Math.max(scanned(bookmark), inherited) + 1) as EntryId;
 		const page = await transcript.entries(
 			{ minEntryId, maxEntryId: upper, order: "ascending" },
 			READ_SIZE,
 			undefined,
 			context,
 		);
-		if (page.items.length === 0) return;
+		if (page.items.length === 0) {
+			if (scanned(bookmark) < bookmark.through) {
+				const ack = await feed.index(
+					{
+						conversation,
+						generation: bookmark.generation,
+						after: scanned(bookmark),
+						through: bookmark.through,
+						messages: [],
+					},
+					context,
+				);
+				if (ack === null || scanned(ack) < bookmark.through)
+					throw new Error("search: the batch needs a fresh bookmark");
+			}
+			return;
+		}
 		bookmark = await indexPage(feed, conversation, bookmark, page.items, context);
 	}
 }
 
-async function backfillToolPage(
-	feed: Reference<typeof SearchFeed>,
-	conversation: FeedBatch["conversation"],
-	bookmark: Bookmark,
-	entries: readonly EntryRecord[],
-	context: Context,
-): Promise<Bookmark> {
-	let through = (bookmark.toolThrough ?? bookmark.through) as Bookmark["through"];
-	let bytes = 0;
-	let toolMessages: ToolFeedMessage[] = [];
-	const flush = async () => {
-		context.abortSignal?.throwIfAborted();
-		const after = (bookmark.toolThrough ?? bookmark.through) as Bookmark["through"];
-		const ack = await feed.index(
-			{
-				conversation,
-				generation: bookmark.generation,
-				after,
-				through,
-				messages: [],
-				...(toolMessages.length === 0 ? {} : { toolMessages }),
-				backfillTools: true,
-			},
-			context,
-		);
-		const ackTool = ack === null ? -1 : (ack.toolThrough ?? ack.through);
-		if (ack === null || ackTool < through) throw new Error("search: the backfill needs a fresh bookmark");
-		bookmark = ack;
-		through = ackTool as Bookmark["through"];
-		bytes = 0;
-		toolMessages = [];
-	};
-	for (const entry of entries) {
-		if (entry.id <= (bookmark.toolThrough ?? bookmark.through)) continue;
-		const toolMessage = searchableTool(entry);
-		const size = toolMessage === undefined ? 0 : Buffer.byteLength(toolMessage.text);
-		if (size > 0 && ((bytes > 0 && bytes + size > BATCH_BYTES) || toolMessages.length >= BATCH_SIZE)) {
-			await flush();
-		}
-		if (entry.id <= (bookmark.toolThrough ?? bookmark.through)) continue;
-		if (toolMessage !== undefined) toolMessages.push(toolMessage);
-		bytes += size;
-		through = entry.id;
-	}
-	if (through > (bookmark.toolThrough ?? bookmark.through)) await flush();
-	return bookmark;
+function scanned(bookmark: Bookmark): Bookmark["through"] {
+	return bookmark.toolThrough ?? bookmark.through;
 }
 
 async function indexPage(
@@ -405,18 +344,17 @@ async function indexPage(
 	entries: readonly EntryRecord[],
 	context: Context,
 ): Promise<Bookmark> {
-	let through = bookmark.through;
+	let through = scanned(bookmark);
 	let bytes = 0;
 	let messages: FeedBatch["messages"][number][] = [];
 	let toolMessages: ToolFeedMessage[] = [];
 	const flush = async () => {
 		context.abortSignal?.throwIfAborted();
-		const { generation, through: after } = bookmark;
 		const ack = await feed.index(
 			{
 				conversation,
-				generation,
-				after,
+				generation: bookmark.generation,
+				after: scanned(bookmark),
 				through,
 				messages,
 				...(toolMessages.length === 0 ? {} : { toolMessages }),
@@ -424,16 +362,16 @@ async function indexPage(
 			context,
 		);
 		// On loss or replacement keep no page: the next attempt starts at SQLite's committed bookmark.
-		if (ack === null || ack.through < through) throw new Error("search: the batch needs a fresh bookmark");
+		if (ack === null || scanned(ack) < through) throw new Error("search: the batch needs a fresh bookmark");
 		bookmark = ack;
-		through = ack.through;
+		through = scanned(ack);
 		bytes = 0;
 		messages = [];
 		toolMessages = [];
 	};
 	for (const entry of entries) {
-		if (entry.id <= bookmark.through) continue;
-		const message = searchable(entry);
+		if (entry.id <= scanned(bookmark)) continue;
+		const message = entry.id > bookmark.through ? searchable(entry) : undefined;
 		const toolMessage = searchableTool(entry);
 		const size =
 			(message === undefined ? 0 : Buffer.byteLength(message.text)) +
@@ -447,13 +385,13 @@ async function indexPage(
 			await flush();
 		}
 		// A previous worker may have committed more of this page before we got its bookmark.
-		if (entry.id <= bookmark.through) continue;
-		if (message !== undefined) messages.push(message);
+		if (entry.id <= scanned(bookmark)) continue;
+		if (message !== undefined && entry.id > bookmark.through) messages.push(message);
 		if (toolMessage !== undefined) toolMessages.push(toolMessage);
 		bytes += size;
 		through = entry.id;
 	}
-	if (through > bookmark.through) await flush();
+	if (through > scanned(bookmark)) await flush();
 	return bookmark;
 }
 

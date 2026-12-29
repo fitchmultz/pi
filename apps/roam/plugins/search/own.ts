@@ -3,7 +3,6 @@
 import type { EntryId } from "@earendil-works/pi-durable";
 import {
 	arr,
-	bool,
 	EpochMs,
 	int,
 	method,
@@ -56,7 +55,6 @@ export const BatchFields = {
 	through: Through,
 	messages: arr(Message, { max: BATCH_SIZE }),
 	toolMessages: opt(arr(ToolMessage, { max: BATCH_SIZE })),
-	backfillTools: opt(bool()),
 };
 
 const FeedBatch = obj(BatchFields);

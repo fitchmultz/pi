@@ -757,7 +757,7 @@ describe("search index", () => {
 			assert.equal(afterForward?.through, 6);
 			assert.equal(afterForward?.toolThrough, 0);
 
-			// Backfill replays pre-upgrade tool entries 1..6 cleanly without duplicating entry 6.
+			// Unified range scan from toolThrough (0) through 6 backfills pre-upgrade tool entries without duplicating entry 6.
 			const afterBackfill = db.index({
 				session: SESSION,
 				conversation: MAIN,
@@ -785,7 +785,6 @@ describe("search index", () => {
 						text: "[toolResult: bash, done]\nupgraded_tool_hit",
 					},
 				],
-				backfillTools: true,
 			});
 			assert.equal(afterBackfill?.through, 6);
 			assert.equal(afterBackfill?.toolThrough, undefined);

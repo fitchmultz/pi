@@ -63,17 +63,8 @@ export class SearchDatabase {
 		};
 	}
 
-	/** Commits a scanned range once. A replay or a gap answers with the cursor already stored. */
-	index({
-		session,
-		conversation,
-		generation,
-		after,
-		through,
-		messages,
-		toolMessages = [],
-		backfillTools = false,
-	}: Batch): Bookmark | null {
+	/** Commits a scanned range once. Advances prose and tool watermarks independently when `after` covers each. */
+	index({ session, conversation, generation, after, through, messages, toolMessages = [] }: Batch): Bookmark | null {
 		const current = this.bookmark(session, conversation);
 		if (current === null || generation !== current.generation) return null;
 		// The batch schema checks its fields, not the relationship between their entry bounds.
@@ -85,58 +76,28 @@ export class SearchDatabase {
 			throw invalid("args", "search: messages must be within the indexed range");
 		}
 		const currentToolThrough = current.toolThrough ?? current.through;
+		const advanceMessages = after <= current.through && through > current.through;
+		const advanceTools = after <= currentToolThrough && through > currentToolThrough;
+		if (!advanceMessages && !advanceTools) return current;
+		const nextThrough = advanceMessages ? through : current.through;
+		const nextToolThrough = advanceTools ? through : currentToolThrough;
+		const toolWatermark = advanceTools ? currentToolThrough : current.through;
 		const db = this.#database;
-		if (backfillTools) {
-			if (after > currentToolThrough || through <= currentToolThrough) return current;
-			const nextThrough = Math.max(current.through, through) as Bookmark["through"];
-			const nextToolThrough = through;
-			write(db, () => {
-				if (messages.length > 0) {
-					const insert = db.prepare(
-						"INSERT INTO messages (session, conversation, entry, role, messageAt, text) VALUES (?, ?, ?, ?, ?, ?)",
-					);
-					for (const { entry, role, messageAt, text } of messages) {
-						if (entry > current.through)
-							insert.run(session, conversation, entry, role, messageAt, splitCjk(text));
-					}
-				}
-				if (toolMessages.length > 0) {
-					const insertTool = db.prepare(
-						"INSERT OR IGNORE INTO tool_messages (session, conversation, entry, role, messageAt, text) VALUES (?, ?, ?, ?, ?, ?)",
-					);
-					for (const { entry, role, messageAt, text } of toolMessages) {
-						if (entry > currentToolThrough) {
-							insertTool.run(session, conversation, entry, role, messageAt, splitCjk(text));
-						}
-					}
-				}
-				db.prepare(`INSERT INTO cursors (session, conversation, through, toolThrough) VALUES (?, ?, ?, ?)
-					ON CONFLICT(session, conversation) DO UPDATE SET
-						through = MAX(through, excluded.through),
-						toolThrough = excluded.toolThrough`).run(session, conversation, nextThrough, nextToolThrough);
-			});
-			return {
-				generation,
-				through: nextThrough,
-				...(nextToolThrough < nextThrough ? { toolThrough: nextToolThrough } : {}),
-			};
-		}
-		if (after > current.through || through <= current.through) return current;
-		// Keep toolThrough advancing in lockstep once caught up; leave an unbackfilled prefix marked until backfilled.
-		const nextToolThrough = currentToolThrough === current.through ? through : currentToolThrough;
 		write(db, () => {
-			const insert = db.prepare(
-				"INSERT INTO messages (session, conversation, entry, role, messageAt, text) VALUES (?, ?, ?, ?, ?, ?)",
-			);
-			for (const { entry, role, messageAt, text } of messages) {
-				if (entry > current.through) insert.run(session, conversation, entry, role, messageAt, splitCjk(text));
+			if (advanceMessages && messages.length > 0) {
+				const insert = db.prepare(
+					"INSERT INTO messages (session, conversation, entry, role, messageAt, text) VALUES (?, ?, ?, ?, ?, ?)",
+				);
+				for (const { entry, role, messageAt, text } of messages) {
+					if (entry > current.through) insert.run(session, conversation, entry, role, messageAt, splitCjk(text));
+				}
 			}
 			if (toolMessages.length > 0) {
 				const insertTool = db.prepare(
 					"INSERT OR IGNORE INTO tool_messages (session, conversation, entry, role, messageAt, text) VALUES (?, ?, ?, ?, ?, ?)",
 				);
 				for (const { entry, role, messageAt, text } of toolMessages) {
-					if (entry > current.through) {
+					if (entry > toolWatermark) {
 						insertTool.run(session, conversation, entry, role, messageAt, splitCjk(text));
 					}
 				}
@@ -144,9 +105,13 @@ export class SearchDatabase {
 			db.prepare(`INSERT INTO cursors (session, conversation, through, toolThrough) VALUES (?, ?, ?, ?)
 				ON CONFLICT(session, conversation) DO UPDATE SET
 					through = excluded.through,
-					toolThrough = excluded.toolThrough`).run(session, conversation, through, nextToolThrough);
+					toolThrough = excluded.toolThrough`).run(session, conversation, nextThrough, nextToolThrough);
 		});
-		return { generation, through, ...(nextToolThrough < through ? { toolThrough: nextToolThrough } : {}) };
+		return {
+			generation,
+			through: nextThrough,
+			...(nextToolThrough < nextThrough ? { toolThrough: nextToolThrough } : {}),
+		};
 	}
 
 	/** Discards a lost transcript tail, but only from the same bookmark the worker compared. */
