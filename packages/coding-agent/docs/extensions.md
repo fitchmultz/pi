@@ -659,6 +659,8 @@ The handler is a question, not an action: answer from state the extension alread
 
 Background tool runs started with `ctx.runInBackground()` need no handler: the session lists them itself.
 
+Extensions with a session context can query the same report with `ctx.getBackgroundWork?.()`. A `background_work` handler's recursive query does not call other `background_work` handlers. Set `paused: true` on work that cannot wake on its own until an escalation is resolved, and include `escalationId` when available.
+
 #### session_usage
 
 Report model usage your extension owns for this session **outside its journal**. Never include usage already recorded by `pi.appendUsage()`, a tool result, or another contributor. Pi asks on demand, including during a working-session save. Read existing state without changing it or waiting for active work to finish.
@@ -2551,7 +2553,7 @@ async execute(toolCallId, params) {
 
 **Structured output:** Declare `outputSchema` and return a matching `structuredContent` when the result is data. The model still receives `content`; programmatic callers such as codemode scripts receive `structuredContent` instead of the text. Tools without `outputSchema` are passed to scripts as their text content. To report a failure that still carries data, return the result with `isError: true` instead of throwing: the model sees an error, and scripts still receive `structuredContent`.
 
-**Execution mode:** Tool calls from one assistant message run in parallel by default. Set `executionMode: "sequential"` when a tool must not run concurrently with other calls, for example because it shares mutable in-memory state.
+**Execution mode:** Tool calls from one assistant message run in parallel by default. Set `executionMode: "sequential"` when a tool must not run concurrently with other calls, for example because it shares mutable in-memory state. Set `executionMode: "after-batch"` to run a tool only after its regular siblings have settled. After-batch calls run one at a time, and tool results are published in the order the assistant called them. A result with `silent: true` ends the turn without another model request if the batch succeeds and no other input needs to run.
 
 **Other definition fields:**
 
@@ -2561,6 +2563,7 @@ async execute(toolCallId, params) {
 | `exposure`, `namespace`, `annotations`, `reachesTools`, `prepareLoadout`, `directCallError` | Control how the model and other tools reach the tool; see [Tool Exposure](#tool-exposure) |
 | `getLocalEditTargets` | Declare the [local files](#local-edit-targets) this call may edit or preview |
 | `renderShell`, `renderCall`, `renderResult` | Custom rendering; see [Custom Rendering](#custom-rendering) |
+| `presentation` | Set `"hidden"` to omit the tool from terminal and HTML transcripts without removing it from model context or the journal |
 | `constrainedSampling` | Optional provider-side constrained sampling request for the tool's arguments |
 
 Use `defineTool()` to keep parameter type inference when you assign a tool definition to a variable before registering it.

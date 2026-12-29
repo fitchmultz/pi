@@ -26,12 +26,13 @@ import {
 	plugin,
 	type RefState,
 	type SessionId,
+	STAY_SILENT_TOOL_NAME,
 	until,
 	untilAborted,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
-import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { conversationKey, type InputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { builtInPlugin, ids, pluginFacet, ROOT_CONVERSATION, within } from "@earendil-works/pi-roam/v1/testing";
@@ -73,9 +74,10 @@ import {
 } from "../../../test/harness-world.ts";
 import { DEVICES, Device, Local } from "../../../test/things/devices.ts";
 import { eventually } from "../../../test/until.ts";
-import { ReadAt, SessionStart, type SessionSummary } from "../contract.ts";
+import { ReadAt, SessionControl, SessionStart, type SessionSummary } from "../contract.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { serveReporter } from "../reporter.ts";
+import { serveSessionControl } from "../session-control.ts";
 import { Spent } from "../spend.ts";
 import { markOf } from "../status.ts";
 import sessionsWorker from "../worker.ts";
@@ -1404,6 +1406,244 @@ describe("the reporter's answers", () => {
 		assert.ok(after.touchedAt < stepAt);
 		assert.equal(markOf({ ...after, marks: { [ReadAt.name]: read } }), "unread");
 		assert.equal(markOf({ ...after, marks: { [ReadAt.name]: answeredAt(after) } }), "idle");
+
+		FAUX.setResponses([
+			fauxAssistantMessage([{ type: "thinking", thinking: "Nothing to report." }], { timestamp: stepAt }),
+		]);
+		await ask("check again");
+		const quiet = await eventually(facts, (row) => row.attention === "none" && row.touchedAt > after.touchedAt);
+		assert.equal(answeredAt(quiet), answeredAt(after));
+		assert.ok(quiet.touchedAt < stepAt, "thinking does not become the newest message");
+	});
+
+	it("reports a visible length-limited answer while keeping length-limited thinking private", async () => {
+		const session = await s.session("Robot");
+		const facet = defineFacet((host) => {
+			serveReporter(host);
+			serveSessionControl(host);
+		});
+		w = await harnessWorld(context, {
+			session,
+			server: s.n.host,
+			settings: SETTINGS,
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			facets: [{ name: SESSIONS, facet }],
+		});
+		s.current.set(session, w.host.incarnation);
+		const harness = await w.harness(context);
+		const things = await s.n.host.get(Things, {}, context);
+		const facts = async () => (await things.factsOf({ rows: [session] }, context))[0]!;
+		const answer = () =>
+			w!.host.root(async (ctx) => (await ctx.get(SessionControl, { session })).answer({}, ctx), context, {
+				principal: { kind: "server" },
+			});
+		const ask = async (text: string) => {
+			const id = await harness.submit(undefined, { text, requestId: text, author: SENDER }, context);
+			return (await harness.durable.submission(id, context))!.wait(context);
+		};
+		const at = Date.now();
+		const text = "The checks that ran passed.";
+		FAUX.setResponses([fauxAssistantMessage(text, { stopReason: "length", timestamp: at })]);
+		assert.equal((await ask("Check the build")).status, "done");
+		assert.deepEqual((await answer()).answers, [{ text, at, author: SENDER }]);
+		await eventually(
+			facts,
+			(row) => row.attention === "none" && (row.summary as SessionSummary | null)?.answeredAt === at,
+		);
+
+		const ready = Promise.withResolvers<void>();
+		const privateAt = at + 3_600_000;
+		FAUX.setResponses([
+			async () => {
+				await ready.promise;
+				return fauxAssistantMessage([{ type: "thinking", thinking: "No finished answer." }], {
+					stopReason: "length",
+					timestamp: privateAt,
+				});
+			},
+		]);
+		const thinking = ask("Check it again");
+		try {
+			await eventually(facts, (row) => row.attention === "working");
+		} finally {
+			ready.resolve();
+		}
+		assert.equal((await thinking).status, "done");
+		const quiet = await eventually(facts, (row) => row.attention === "none");
+		assert.equal((quiet.summary as SessionSummary | null)?.answeredAt, at);
+		assert.ok(quiet.touchedAt < privateAt);
+		assert.deepEqual((await answer()).answers, []);
+	});
+
+	it("reports a silent reply only after its entire tool batch succeeds", async () => {
+		const session = await s.session("Quiet worker");
+		const tail = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+		const workGate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+		let steerIntoWork = false;
+		const start = defineTool({
+			name: "start_work",
+			description: "Start background work.",
+			direct: true,
+			parameters: obj({}),
+			execute: async (_args, api, ctx) => {
+				await api.createTask(Sleeper, null, { ownership: { kind: "conversation" }, background: true }, ctx);
+				if (steerIntoWork) {
+					workGate.entered.resolve();
+					await workGate.release.promise;
+				}
+				return { output: [{ type: "text", text: "Started." }] };
+			},
+		});
+		const late = defineTool({
+			name: "last_receipt",
+			description: "Finish after the silence receipt.",
+			direct: true,
+			parameters: obj({}),
+			executionMode: "after-batch",
+			execute: async () => {
+				tail.entered.resolve();
+				await tail.release.promise;
+				return { output: [{ type: "text", text: "Ready." }] };
+			},
+		});
+		const fail = defineTool({
+			name: "fail_work",
+			description: "Return a tool error.",
+			direct: true,
+			parameters: obj({}),
+			execute: async () => ({ isError: true, output: [{ type: "text", text: "Failed." }] }),
+		});
+		const facet = defineFacet((host, self) => {
+			serveReporter(host);
+			serveSessionControl(host);
+			self.contribute(HarnessPlugins, [
+				defineExtension({ name: "test.silence", tools: [start, late, fail], tasks: [Sleeper] }),
+			]);
+		});
+		w = await harnessWorld(context, {
+			session,
+			server: s.n.host,
+			settings: SETTINGS,
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			facets: [{ name: SESSIONS, facet }],
+		});
+		s.current.set(session, w.host.incarnation);
+		const harness = await w.harness(context);
+		const things = await s.n.host.get(Things, {}, context);
+		const facts = async () => {
+			const row = (await things.factsOf({ rows: [session] }, context))[0]!;
+			return { ...row, answeredAt: (row.summary as SessionSummary | null)?.answeredAt ?? 0 };
+		};
+		const answer = (entries?: number) =>
+			w!.host.root(
+				async (ctx) =>
+					(await ctx.get(SessionControl, { session })).answer(entries === undefined ? {} : { entries }, ctx),
+				context,
+				{ principal: { kind: "server" } },
+			);
+		const ask = async (text: string, author: InputAuthor = SENDER) => {
+			const id = await harness.submit(undefined, { text, requestId: text, author }, context);
+			return (await harness.durable.submission(id, context))!.wait(context);
+		};
+		const silent = () => fauxToolCall(STAY_SILENT_TOOL_NAME, {});
+		const replied = "I started the job.";
+		const stamp = Date.now() + 60_000;
+		FAUX.setResponses([
+			fauxAssistantMessage(
+				[fauxText(replied), fauxToolCall(start.name, {}), silent(), fauxToolCall(late.name, {})],
+				{
+					stopReason: "toolUse",
+					timestamp: stamp,
+				},
+			),
+			fauxAssistantMessage("Unexpected follow-up."),
+		]);
+		const asked = ask("Start a job");
+		try {
+			await tail.entered.promise;
+			const working = await eventually(facts, (row) => row.attention === "working");
+			assert.equal(working.answeredAt, 0, "stay_silent's receipt cannot finalize an unfinished batch");
+			assert.ok(working.touchedAt < stamp);
+			assert.deepEqual((await answer(20)).answers, []);
+		} finally {
+			tail.release.resolve();
+			await asked;
+		}
+		const complete = await eventually(facts, (row) => row.answeredAt === stamp);
+		assert.equal(complete.touchedAt, stamp);
+		assert.deepEqual((await answer()).answers, [{ text: replied, at: complete.answeredAt, author: SENDER }]);
+
+		const earlierReply = "I started the next job.";
+		const earlierStamp = stamp + 1;
+		const bot: InputAuthor = {
+			kind: "subagent",
+			conversation: ROOT_CONVERSATION,
+			name: "Worker",
+			outcome: "answered",
+		};
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxText(earlierReply), fauxToolCall(start.name, {})], {
+				stopReason: "toolUse",
+				timestamp: earlierStamp,
+			}),
+			fauxAssistantMessage([silent()], { stopReason: "toolUse" }),
+			fauxAssistantMessage("Unexpected follow-up after the earlier reply."),
+		]);
+		steerIntoWork = true;
+		const multiRound = ask("Start another job");
+		try {
+			await workGate.entered.promise;
+			await harness.submit(
+				undefined,
+				{
+					text: "The first job finished",
+					requestId: "completion-steer",
+					author: bot,
+					whenBusy: "steer",
+				},
+				context,
+			);
+		} finally {
+			steerIntoWork = false;
+			workGate.release.resolve();
+			await multiRound;
+		}
+		const multi = await eventually(facts, (row) => row.answeredAt === earlierStamp);
+		assert.equal(multi.touchedAt, earlierStamp);
+		const expected = [
+			{ text: replied, at: complete.answeredAt, author: SENDER },
+			{ text: earlierReply, at: earlierStamp, author: SENDER },
+		];
+		assert.deepEqual((await answer()).answers, expected.slice(-1));
+		assert.deepEqual((await answer(20)).answers, expected);
+
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxText("I can try."), fauxToolCall(fail.name, {}), silent()], {
+				stopReason: "toolUse",
+				timestamp: stamp + 2,
+			}),
+			fauxAssistantMessage([{ type: "thinking", thinking: "No visible reply." }], { timestamp: stamp + 3 }),
+		]);
+		await ask("Try a failing job");
+		assert.deepEqual((await answer()).answers, []);
+		assert.deepEqual((await answer(20)).answers, expected);
+
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxToolCall(start.name, {}), silent()], {
+				stopReason: "toolUse",
+				timestamp: stamp + 4,
+			}),
+			fauxAssistantMessage("Unexpected follow-up after an automated wake."),
+		]);
+		await ask("A job finished", bot);
+		assert.deepEqual((await answer()).answers, []);
+		assert.deepEqual((await answer(20)).answers, expected);
+		const quiet = await eventually(facts, (row) => row.attention === "none");
+		assert.equal(quiet.answeredAt, earlierStamp);
+		assert.equal(quiet.touchedAt, earlierStamp);
+		const { tasks } = await harness.durable.inspect(context);
+		for (const { record } of tasks)
+			if (record.kind === Sleeper.definition.name) await harness.durable.abortTask(record.id, context);
 	});
 });
 
