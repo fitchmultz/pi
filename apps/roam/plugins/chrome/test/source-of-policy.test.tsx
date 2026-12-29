@@ -12,8 +12,12 @@ import { pluginNamed, pluginsApp, viewAt } from "./plugins-app.tsx";
 describe("the Plugins page's plugin sources", () => {
 	it("says the device policy requires its sources, and offers no Remove for them", async () => {
 		const page = await pluginsApp({ address: viewAt(pluginNamed("acme.given")) });
-		assert.match((await present("[data-chrome-source-label]")).textContent ?? "", /Required by device policy/);
+		const details = await present("[data-chrome-plugin-details-trigger]");
 		await page.loaded();
+		if (details.getAttribute("aria-expanded") !== "true") {
+			await page.user.click(details);
+		}
+		assert.match((await present("[data-chrome-source-label]")).textContent ?? "", /Required by device policy/);
 		assert.ok(document.querySelector('[data-chrome-source-act="remove"]') === null, "the device policy's");
 	});
 

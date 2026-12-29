@@ -7,7 +7,7 @@ import { RequestBrowser, TitledPage } from "@earendil-works/pi-roam/v1/web/thing
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import shell from "./coding.module.css";
 import styles from "./inbox.module.css";
-import { type InboxData, type InboxTab, useInboxPage } from "./inbox-data.ts";
+import { type InboxData, type InboxPageData, type InboxTab, useInboxPage } from "./inbox-data.ts";
 import { InboxDetail } from "./inbox-detail.tsx";
 import { InboxList } from "./inbox-list.tsx";
 import { InboxEmpty, InboxError } from "./inbox-parts.tsx";
@@ -18,10 +18,12 @@ import { SplitScreen } from "./split-screen.tsx";
 /** Keep both lists and their cursors while a request is open. */
 export function InboxView({
 	inbox,
+	waiting,
 	request,
 	back,
 }: {
 	readonly inbox: InboxData;
+	readonly waiting: InboxPageData;
 	readonly request: RequestId | undefined;
 	readonly back: () => void;
 }) {
@@ -33,7 +35,6 @@ export function InboxView({
 	const opener = useRef<RequestId>(undefined);
 	const [tab, setTab] = useState<InboxTab>("waiting");
 	const activeTab = request === undefined && inbox.hold.kind === "ready" && inbox.connected ? tab : undefined;
-	const waiting = useInboxPage(inbox.load, "waiting", activeTab);
 	const history = useInboxPage(inbox.load, "history", activeTab);
 	const [showHistory, setShowHistory] = useState(false);
 	useLayoutEffect(() => {

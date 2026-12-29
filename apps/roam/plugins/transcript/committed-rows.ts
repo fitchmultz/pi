@@ -60,7 +60,10 @@ export function sharedRows(
 		last !== undefined && sameCards(last.cards, cards) && last.session === session && last.revealEntry === target;
 	if (sameView && last.items === items) return last.rows;
 	const caches = last?.caches ?? { rows: new RowCache<Row>(), calls: new CallCache() };
-	const state = sameView && model.appendedSince(last.items, items) ? last.state : new CommittedRowState();
+	const state =
+		sameView && typeof model.appendedSince === "function" && model.appendedSince(last.items, items)
+			? last.state
+			: new CommittedRowState();
 	const rows = committedRows(
 		items,
 		caches.rows,

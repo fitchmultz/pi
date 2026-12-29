@@ -46,6 +46,7 @@ import type { GlobalThing } from "./global-things.ts";
 import { Greeting } from "./greeting.tsx";
 import { Hero } from "./hero.tsx";
 import { useHomeTiles } from "./home-parts.tsx";
+import { Launchpad } from "./launchpad.tsx";
 import { messages } from "./messages.ts";
 import { ModelsRows } from "./models-act.tsx";
 import { EASE_IN_OUT, EASE_OUT, M, reducedMotion, rise, settled, sink } from "./motion.ts";
@@ -453,6 +454,7 @@ export function FirstRun({ pi, things, providers, radius, entrance, mode = "firs
 							/>
 						))}
 					</div>
+					{returning ? <Launchpad onOpenCoding={openCoding} pi={pi} /> : null}
 					{returning ? null : (
 						<Floor
 							active={active}

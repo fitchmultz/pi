@@ -80,6 +80,16 @@ async function openSearch(browser: Browser) {
 	await browser.wait(`document.activeElement?.matches("${INPUT}")`);
 }
 
+async function arrow(browser: Browser, key: "ArrowDown" | "ArrowUp") {
+	for (const type of ["keyDown", "keyUp"])
+		await browser.call("Input.dispatchKeyEvent", {
+			type,
+			key,
+			code: key,
+			windowsVirtualKeyCode: key === "ArrowDown" ? 40 : 38,
+		});
+}
+
 async function searchMessages(browser: Browser, query: string) {
 	await openSearch(browser);
 	await browser.type(INPUT, query);
@@ -348,8 +358,11 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(
 				`document.querySelector('[data-command-row="Session notes"] [data-command-hint]') !== null`,
 			);
+			await browser.wait(
+				`document.querySelector('[data-command-row="Session"] [data-command-hint]')?.textContent.startsWith("Atlas · ")`,
+			);
 			await browser.settled("[data-command-menu]");
-			assert.equal(await browser.text('[data-command-row="Session"] [data-command-hint]'), "Atlas");
+			assert.match(await browser.text('[data-command-row="Session"] [data-command-hint]'), /^Atlas · .+/u);
 			assert.ok(
 				await browser.evaluate(`(() => {
 					const color = (name, part) => getComputedStyle(document.querySelector(
@@ -383,7 +396,7 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 		}
 	});
 
-	it("ranks session titles from outside the current session and keeps the message action last", async () => {
+	it("ranks session titles across projects and pins message search near the top", async () => {
 		const w = await codingWorld(DESKTOP, "light", "owner");
 		try {
 			const { browser } = w.page;
@@ -412,26 +425,32 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(`${titles}.length === 13`);
 			assert.ok(await browser.evaluate(`[...${titles}].every((row) => row.querySelector("time") === null)`));
 			const nested = '[data-command-row="Marigold 11"]';
-			assert.equal(await browser.text(`${nested} [data-command-hint]`), "p3");
+			await browser.wait(
+				`document.querySelector(${JSON.stringify(`${nested} [data-command-hint]`)})?.textContent.startsWith("p3 · ")`,
+			);
+			assert.match(await browser.text(`${nested} [data-command-hint]`), /^p3 · .+/u);
 			const title = await browser.box(`${nested} [data-command-label]`);
 			const hint = await browser.box(`${nested} [data-command-hint]`);
 			assert.ok(hint.x > title.x + title.width && Math.abs(hint.y - title.y) < 1, "the workspace name is inline");
-			assert.equal(
-				await browser.evaluate(`document.querySelector('[data-command-row="Marigold 12"] [data-command-hint]')`),
-				null,
-			);
+			assert.match(await browser.text('[data-command-row="Marigold 12"] [data-command-hint]'), /^[^·]+$/u);
 			assert.equal(
 				await browser.evaluate("document.querySelector('[data-command-row^=\"Search messages\"] time')"),
 				null,
 			);
-			assert.equal(
-				await browser.evaluate('document.querySelector("[data-command-group], [data-command-more]")'),
-				null,
-			);
-			assert.equal(
+			assert.equal(await browser.evaluate('document.querySelectorAll("[data-command-more]").length'), 0);
+			assert.ok(
 				await browser.evaluate(
-					'Array.from(document.querySelectorAll("[data-command-row]")).at(-1).dataset.commandRow',
+					'document.querySelector(\'[data-command-row="Marigold 12"]\').closest("[data-command-group]") !== null',
 				),
+			);
+			const headings = await browser.evaluate<string[]>(`
+				Array.from(document.querySelectorAll("[data-command-menu] [data-command-group]"), (group) =>
+					document.getElementById(group.getAttribute("aria-labelledby"))?.textContent)
+			`);
+			assert.ok(headings.includes("Sessions"));
+			assert.deepEqual(headings, [...new Set(headings)], "a section has one heading");
+			assert.equal(
+				await browser.evaluate('Array.from(document.querySelectorAll("[data-command-row]"))[2].dataset.commandRow'),
 				"Search messages for “marigold”",
 			);
 			await browser.wait(
@@ -448,11 +467,26 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 				const line = parseFloat(getComputedStyle(label).lineHeight);
 				return box.height <= line && label.scrollWidth > label.clientWidth &&
 					getComputedStyle(label).textOverflow === "ellipsis" &&
-					box.right <= row.getBoundingClientRect().right && label.closest("[title]")?.title === row.dataset.commandRow + " · p3" &&
+					box.right <= row.getBoundingClientRect().right &&
+					label.closest("[title]")?.title === row.dataset.commandRow + " · " + row.querySelector("[data-command-hint]")?.textContent &&
 					Math.abs(icon.top + icon.height / 2 - box.top - line / 2) < 1;
 			})()`),
 				"a long session title truncates on one line beside its icon",
 			);
+			await arrow(browser, "ArrowDown");
+			await arrow(browser, "ArrowDown");
+			const highlighted = `document.querySelector('[data-command-row][data-highlighted]')?.dataset.commandRow`;
+			await browser.wait(`${highlighted} === "Search messages for “marigold”"`);
+			await w.store((store, ctx) =>
+				store.makeWorkspace(
+					{ kind: SessionWorkspace.name, workspace: w.p3, name: "Marigold newcomer", input: {}, by: BY },
+					ctx,
+				),
+			);
+			await browser.wait(`${titles}.length === 14`);
+			assert.equal(await browser.evaluate(highlighted), "Search messages for “marigold”");
+			await arrow(browser, "ArrowUp");
+			await arrow(browser, "ArrowUp");
 			await browser.enter();
 			await browser.wait(`document.querySelector("${INPUT}") === null`);
 			await browser.wait(
@@ -714,13 +748,7 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(`document.querySelectorAll('${HIT}').length === 1`);
 			assert.equal(await browser.evaluate(`document.activeElement.matches("${INPUT}")`), true);
 			if (!(await browser.evaluate(`!!document.querySelector('${HIT}[data-highlighted]')`))) {
-				for (const type of ["keyDown", "keyUp"])
-					await browser.call("Input.dispatchKeyEvent", {
-						type,
-						key: "ArrowDown",
-						code: "ArrowDown",
-						windowsVirtualKeyCode: 40,
-					});
+				await arrow(browser, "ArrowDown");
 			}
 			await browser.enter();
 			const expanded = `[data-reveal-entry="${hit.entry}"] [data-truncated][data-expanded]`;

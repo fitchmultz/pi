@@ -68,7 +68,14 @@ function PreferenceRow({ view }: { readonly view: PreferenceView }) {
 	const text = useMessageText();
 	const { component: Row } = view;
 	return (
-		<ViewBoundary code={[Row]} details={t("details")} frame={FailedRow} title={t("stopped")} what="a preference">
+		<ViewBoundary
+			code={[Row]}
+			details={t("details")}
+			frame={FailedRow}
+			reloadLabel={t("reloadView")}
+			title={t("stopped")}
+			what="a preference"
+		>
 			<Row
 				description={view.description === undefined ? undefined : text(view.description)}
 				label={text(view.title)}

@@ -9,6 +9,7 @@ import {
 	CheckRow,
 	CodeIcon,
 	Components,
+	command,
 	componentOf,
 	FolderIcon,
 	homePath,
@@ -19,6 +20,7 @@ import {
 	useLinks,
 	workspacePage,
 } from "@earendil-works/pi-roam/v1/web";
+import { PaletteContent } from "@earendil-works/pi-roam/v1/web/commands";
 import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
 import { TranscriptEntryLink, type TranscriptEntryLinkProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { codingRoute, SETTINGS } from "./app-route.ts";
@@ -55,8 +57,11 @@ import { RailViewImpl } from "./rail-view.tsx";
 import { composeActions, composeRows, composeSections } from "./registries.ts";
 import { CodingScreenTitleImpl } from "./screen-title.tsx";
 import { PlacedSessionFrame } from "./session-frame.tsx";
+import { ReopenPane } from "./session-grid.tsx";
 import { SessionHere as SessionHereImpl } from "./session-here.tsx";
+import { SessionPalette } from "./session-palette.tsx";
 import { preholdSession, SessionRowMark, SessionTime } from "./session-rows.tsx";
+import { OpenSessionSplit } from "./session-splits.ts";
 import { SessionStripViewImpl } from "./session-strip-view.tsx";
 import { StartComposerImpl } from "./start-composer.tsx";
 
@@ -101,6 +106,7 @@ export default defineFacet((host, self) => {
 		componentOf(SessionHere, SessionHereImpl),
 		componentOf(SessionStripView, SessionStripViewImpl),
 		componentOf(CodingScreenTitle, CodingScreenTitleImpl),
+		componentOf(PaletteContent, SessionPalette),
 	]);
 	// In the coding app, Pi puts sessions and projects first; a project, drawn by any app or its own view, puts sessions
 	// first (instructions join when the prompt plugin recommends them); a session, whose configuration kinds are folded,
@@ -120,6 +126,8 @@ export default defineFacet((host, self) => {
 	codingCommands(self);
 	paneCommands(self);
 	inboxCommand(self);
+	command(self, OpenSessionSplit);
+	command(self, ReopenPane);
 	railKeys(self);
 	pageHold(self, CodingCommandsHold);
 	self.contribute(Translations, messages.translations);

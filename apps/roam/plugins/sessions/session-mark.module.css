@@ -19,7 +19,12 @@
 }
 
 .failed {
-	background: var(--semantic-color-icon-negative);
+	color: var(--semantic-color-icon-negative);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+}
+
+.attention {
+	background: var(--semantic-color-icon-warning);
 }
 
 .unread {

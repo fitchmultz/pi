@@ -308,10 +308,12 @@ describe("the commands on the session defaults", () => {
 		const { page } = await opened("places");
 		await openMenu(page, "Set default model…");
 		await pick(page, "Set default model…");
-		await waitFor(() => assert.deepEqual(ownChips(), ["Global"], "the nearest defaults live at Pi"));
+		await waitFor(() => assert.deepEqual(ownChips(), ["Everywhere"], "the nearest defaults live at Pi"));
 		await waitFor(() => assert.ok(rows().includes("faux-thinking"), rows().join(", ")));
 		await backspace(page);
-		await waitFor(() => assert.deepEqual(rows(), ["Global", "Hi", "Webshop", "API"], "Global first, then by path"));
+		await waitFor(() =>
+			assert.deepEqual(rows(), ["Everywhere", "Hi", "Webshop", "API"], "Everywhere first, then by path"),
+		);
 		assert.deepEqual(ownChips(), []);
 		assert.equal(rowText("API"), "APIWebshop", "the path above it its hint");
 		await page.user.keyboard("hi");
@@ -322,7 +324,7 @@ describe("the commands on the session defaults", () => {
 		const { page, choice, atPi } = await opened("places");
 		await openMenu(page, "Set default model…");
 		await pick(page, "Set default model…");
-		await waitFor(() => assert.deepEqual(ownChips(), ["Global"]));
+		await waitFor(() => assert.deepEqual(ownChips(), ["Everywhere"]));
 		await backspace(page);
 		await pick(page, "Webshop");
 		await waitFor(() => assert.deepEqual(ownChips(), ["Webshop"]));

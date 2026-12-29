@@ -126,12 +126,12 @@ await it("labels installed and own plugins inside the Agent tools fold, supports
 	await waitFor(() => {
 		assert.match(
 			document.querySelector(`[data-things-kind-item="${forgeTools}"]`)?.textContent ?? "",
-			/Forge tools.*Acme Forge · Installed/,
+			/Forge tools.*From Acme Forge · Installed/,
 			"installed plugin tagged with title and origin inside Agent tools fold",
 		);
 		assert.match(
 			document.querySelector(`[data-things-row="${gitAccounts}"]`)?.textContent ?? "",
-			/GitHub accounts.*Git · Installed/,
+			/GitHub accounts.*From Git · Installed/,
 			"substring plugin title ('Git') is preserved on 'GitHub accounts' row",
 		);
 		assert.match(
@@ -150,47 +150,47 @@ await it("labels installed and own plugins inside the Agent tools fold, supports
 	await present(`[data-things-row="${forgeTools}"]`);
 	assert.ok(absent(`[data-things-row="${modelTools}"]`), "search for Installed excludes built-in settings");
 
-	// Detail Head subtitle attribution: built-in (repeated & distinct plugin name) and installed plugin (including substring title).
+	// Detail Head stays uncluttered; subtle plugin source attribution renders in `[data-things-plugin-source]`.
 	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: forgeTools }} />);
-	await waitFor(() =>
-		assert.match(
-			document.querySelector("[data-things-head]")?.textContent ?? "",
-			/in Global · Acme Forge \(Installed\)/,
-			"installed plugin attributed in detail Head",
-		),
-	);
+	await waitFor(() => {
+		assert.match(document.querySelector("[data-things-head]")?.textContent ?? "", /in Everywhere/);
+		assert.equal(
+			document.querySelector('[data-things-plugin-source="installed"]')?.textContent,
+			"From Acme Forge · Installed",
+			"installed plugin attributed subtly below Head",
+		);
+	});
 
 	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: gitAccounts }} />);
-	await waitFor(() =>
-		assert.match(
-			document.querySelector("[data-things-head]")?.textContent ?? "",
-			/in Global · Git \(Installed\)/,
-			"substring plugin title ('Git') is preserved in detail Head for 'GitHub accounts'",
-		),
-	);
+	await waitFor(() => {
+		assert.match(document.querySelector("[data-things-head]")?.textContent ?? "", /in Everywhere/);
+		assert.equal(
+			document.querySelector('[data-things-plugin-source="installed"]')?.textContent,
+			"From Git · Installed",
+			"substring plugin title ('Git') is preserved for 'GitHub accounts'",
+		);
+	});
 
 	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: modelTools }} />);
-	await waitFor(() =>
-		assert.match(
-			document.querySelector("[data-things-head]")?.textContent ?? "",
-			/in Global · Built-in/,
-			"built-in plugin whose title matches kind omits duplicate plugin name",
-		),
-	);
-	assert.doesNotMatch(
-		document.querySelector("[data-things-head]")?.textContent ?? "",
-		/Built-in \(Model tools\)/,
-		"no duplicate plugin name when it repeats kind/name",
-	);
+	await waitFor(() => {
+		const head = document.querySelector("[data-things-head]")?.textContent ?? "";
+		assert.match(head, /Model tools/);
+		assert.match(head, /in Everywhere/);
+		assert.ok(
+			document.querySelector("[data-things-plugin-source]") === null,
+			"built-in plugin whose title matches kind omits redundant plugin source line",
+		);
+	});
 
 	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: device }} />);
-	await waitFor(() =>
-		assert.match(
-			document.querySelector("[data-things-head]")?.textContent ?? "",
-			/Roam server · in Global · Built-in \(Machines\)/,
-			"built-in plugin with distinct title shows Built-in (<Plugin>)",
-		),
-	);
+	await waitFor(() => {
+		assert.match(document.querySelector("[data-things-head]")?.textContent ?? "", /Roam server · in Everywhere/);
+		assert.equal(
+			document.querySelector('[data-things-plugin-source="earendil"]')?.textContent,
+			"From Machines",
+			"built-in plugin with distinct title shows subtle From <Plugin> line",
+		);
+	});
 });
 
 await it("hides disabled plugin fixed things and restores on re-enable; uninstalled orphans show Plugin not installed + Delete and gate Move", async () => {

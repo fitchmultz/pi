@@ -17,7 +17,7 @@ describe("Share on every page", { skip: BROWSER_SKIP }, () => {
 		// Every reader present sees every row (anyone with a role sees the people list), the owners' marked.
 		await w.shows(`[data-things-share] [data-things-share-row="${leo}"]`);
 		const owner = `person/${(await machineOwner(w.page.server, context)).person}`;
-		await reads(w, owner, "Owner · from Global");
+		await reads(w, owner, "Owner · from Everywhere");
 		if (role !== "owner" && role !== "admin") {
 			assert.ok(await w.gone("[data-things-invite-open]"));
 			return;

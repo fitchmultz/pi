@@ -24,11 +24,12 @@ import type { Context, FollowObserver, KindName, WorkspaceId, WorkspacePath } fr
 import type { Who } from "./access-rules.ts";
 import type { WorkspaceLine } from "./caches.ts";
 import type { ListReads } from "./list-rows.ts";
-import { type RolePlaceActivity, type RolePlaceRow, RolePlaceRowOrder } from "./lists.ts";
+import { type IndexedRolePlace, type RolePlaceActivity, RolePlaceRowOrder } from "./lists.ts";
 import { mayMakeKind } from "./makes.ts";
 import { thingsPlugin } from "./plugin.ts";
 import type { PathAsker } from "./presence-paths.ts";
 import type { Role } from "./rungs.ts";
+import type { Summary } from "./summaries.ts";
 import { pathOf } from "./tables.ts";
 import { RowsSource } from "./world-rows.ts";
 
@@ -49,6 +50,7 @@ export type RolePlacesSource = {
 	readonly containers: boolean;
 	readonly makes?: KindName | undefined;
 	readonly activity: boolean;
+	readonly searchFields?: readonly string[] | undefined;
 };
 
 /** What one commit changed for a held `RolePlaces` (the World finds the views it reaches by key). */
@@ -64,20 +66,21 @@ export type RolePlacesChange = {
 };
 
 /** A step of a row's path: a workspace and its name. */
-type Step = RolePlaceRow["path"][number];
+type Step = IndexedRolePlace["path"][number];
 
 /** One held `RolePlaces`: its roots, its rows by root, told through its rows' source (see the file's head). */
 export class RolePlacesView {
 	readonly source: RolePlacesSource;
 	/** The rows as told: whole at the start, then patched by key. */
-	readonly rows: RowsSource<typeof RolePlaceRow>;
+	readonly rows: RowsSource<typeof IndexedRolePlace>;
 	readonly #r: ListReads;
 	readonly #count: (name: string, n: number) => void;
+	readonly #summaryOf: (line: WorkspaceLine) => Summary | null;
 	#who: Who;
 	#roots: readonly WorkspaceLine[] = [];
 	/** Each root's rows, by their workspaces. */
 	readonly #byRoot = new Map<WorkspaceId, readonly WorkspaceId[]>();
-	readonly #rows = new Map<WorkspaceId, RolePlaceRow>();
+	readonly #rows = new Map<WorkspaceId, IndexedRolePlace>();
 
 	/** The view of `source` over `r`, told through `observer`, its cost counted through `count`. */
 	constructor(
@@ -85,10 +88,12 @@ export class RolePlacesView {
 		source: RolePlacesSource,
 		observer: FollowObserver<unknown>,
 		count: (name: string, n: number) => void,
+		summaryOf: (line: WorkspaceLine) => Summary | null,
 	) {
 		this.source = source;
 		this.#r = r;
 		this.#count = count;
+		this.#summaryOf = summaryOf;
 		this.#who = r.rules.who(source.asker);
 		this.rows = new RowsSource(
 			{
@@ -109,7 +114,7 @@ export class RolePlacesView {
 	}
 
 	/** Computes its roots and their rows; answers the rows. */
-	start(): readonly RolePlaceRow[] {
+	start(): readonly IndexedRolePlace[] {
 		this.#roots = this.#rootsNow();
 		const keys = new Set<WorkspaceId>();
 		for (const root of this.#roots) this.#build(root, keys);
@@ -140,6 +145,15 @@ export class RolePlacesView {
 	/** Whether it lists workspace `workspace` now. */
 	lists(workspace: WorkspaceId): boolean {
 		return this.#rows.has(workspace);
+	}
+
+	/** Refreshes the terms when a searched kind's summary declaration changes. */
+	resummarized(kinds: readonly KindName[], context: Context): void {
+		if (this.source.searchFields === undefined || this.source.kind === undefined || !kinds.includes(this.source.kind))
+			return;
+		const keys = new Set<WorkspaceId>();
+		for (const workspace of this.#rows.keys()) this.#touch(workspace, keys);
+		this.rows.patch(keys, context);
 	}
 
 	/**
@@ -196,7 +210,7 @@ export class RolePlacesView {
 			const { role } = rules.roleAt(this.#who, line.workspace);
 			if (role !== "none" && this.#asked(line.kind) && this.#makes(line, role)) {
 				this.#count(ROLE_PLACES_PATHS, path.length);
-				const row: RolePlaceRow = {
+				const row: IndexedRolePlace = {
 					workspace: line.workspace,
 					kind: line.kind,
 					name: line.name,
@@ -264,11 +278,23 @@ export class RolePlacesView {
 	}
 
 	/** `line`'s activity as a row carries it: none unless asked (`activity`). */
-	#activityOf(line: WorkspaceLine): { readonly activity?: RolePlaceActivity } {
+	#activityOf(line: WorkspaceLine): {
+		readonly activity?: RolePlaceActivity;
+		readonly terms?: Record<string, string>;
+	} {
 		if (!this.source.activity) return {};
 		// The attention a line holds is one of `ATTENTION`: its write's schema refuses another.
 		const attention = line.attention as RolePlaceActivity["attention"];
-		return { activity: { madeAt: line.madeAt, touchedAt: line.touchedAt, attention } };
+		const activity = { madeAt: line.madeAt, touchedAt: line.touchedAt, attention };
+		const fields = this.source.searchFields;
+		if (fields === undefined) return { activity };
+		const summary = this.#summaryOf(line);
+		const terms: [string, string][] = [];
+		for (const field of fields) {
+			const value = summary?.[field];
+			if (typeof value === "string" && value !== "") terms.push([field, value]);
+		}
+		return { activity, terms: Object.fromEntries(terms) };
 	}
 
 	/**

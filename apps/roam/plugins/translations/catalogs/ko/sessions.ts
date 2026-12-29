@@ -71,6 +71,7 @@ export const catalog = {
 		cardEditedTimes: (count: number) => `세션 변경 ${formatNumber(count)}번 완료`,
 		shared: "여기 있는 사용자와 공유됨",
 		markFailed: "실패",
+		markNeedsYou: "확인 필요",
 		markFailedWhy: (reason: string) => `실패: ${reason}`,
 		failedModel: "모델의 답변 실패",
 		failedNoModel: "사용할 수 있는 모델 없음",

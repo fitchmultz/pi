@@ -32,10 +32,10 @@ describe("a workspace's Settings rows (phone)", () => {
 		});
 		await page.user.click(open);
 		await waitFor(() => assert.ok(document.querySelector("[data-things-show]")));
-		const team = page.screen.getByRole("button", { name: "Enable: Draft (from Team)" });
-		const global = page.screen.getByRole("button", { name: "Enable: Draft (from Global)" });
+		const team = page.screen.getByRole("button", { name: "Reset: Draft (from Team)" });
+		const global = page.screen.getByRole("button", { name: "Reset: Draft (from Everywhere)" });
 		assert.match(team.closest("li")!.textContent, /from Team/);
-		assert.match(global.closest("li")!.textContent, /from Global/);
+		assert.match(global.closest("li")!.textContent, /from Everywhere/);
 		await page.user.click(team);
 		await waitFor(() =>
 			assert.deepEqual(
@@ -53,12 +53,20 @@ describe("a workspace's Settings rows (phone)", () => {
 		}));
 		const inherited = `${FACE} [data-things-row="${teamFiles}"]`;
 		await waitFor(() =>
-			assert.equal(document.querySelector(inherited)?.textContent, "Team files (from Team)", "Team's, from Team"),
+			assert.match(
+				document.querySelector(inherited)?.textContent ?? "",
+				/^Team files \(from Team\)/,
+				"Team's, from Team",
+			),
 		);
 		const { name: kind } = AgentsFilesKind;
 		const localFiles = await page.things.make({ kind, workspace: w, name: "Local files", input: {}, by: BY });
 		const row = `${FACE} [data-things-row="${localFiles}"]`;
-		await waitFor(() => assert.equal(document.querySelector(row)?.textContent, "Local files", "the local one"));
+		await waitFor(() =>
+			assert.match(document.querySelector(row)?.textContent ?? "", /^Local files/, "the local one"),
+		);
+		assert.match(document.querySelector(row)?.textContent ?? "", /overridden/, "marks the local override");
+		assert.ok(document.querySelector(`[data-things-reset="${localFiles}"]`) !== null, "offers Reset on the override");
 		assert.ok(document.querySelector(inherited) === null, "the one from above no longer shows");
 	});
 });

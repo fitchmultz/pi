@@ -89,12 +89,13 @@ export const STEPS: StepTable = {
 /**
  * What each step's Next waits for: the facts that must hold before the walk goes on (none: Next goes at once). The walk
  * is a wizard: a step is reached only through the ones before it, each gate holding (`blockedBefore`).
+ * Picking a model provider unlocks progress directly without trapping users behind a mandatory defaults detour.
  */
 export const GATES: { readonly [S in TourStep]: readonly FactKey[] } = {
 	things: [],
-	provider: ["provider", "defaultsModel"],
+	provider: ["provider"],
 	machine: [],
-	defaults: ["defaultsModel"],
+	defaults: [],
 	tools: [],
 	agents: [],
 	skills: [],
@@ -123,14 +124,21 @@ export function blockedBefore(step: TourStep, facts: FactValues): TourStep | und
 	return undefined;
 }
 
+/** Steps walked in sequence by Next/Back (Session defaults remains reachable as an optional destination). */
+const WALK_STEPS: readonly TourStep[] = TOUR_STEPS.filter((step) => step !== "defaults");
+
 /** The step after `step` (`undefined` after the last). */
 export function nextStep(step: TourStep): TourStep | undefined {
-	return TOUR_STEPS[TOUR_STEPS.indexOf(step) + 1];
+	if (step === "defaults") return "tools";
+	const index = WALK_STEPS.indexOf(step);
+	return index === -1 ? undefined : WALK_STEPS[index + 1];
 }
 
 /** The step before `step` (`undefined` before the first). */
 export function previousStep(step: TourStep): TourStep | undefined {
-	return TOUR_STEPS[TOUR_STEPS.indexOf(step) - 1];
+	if (step === "defaults") return "machine";
+	const index = WALK_STEPS.indexOf(step);
+	return index <= 0 ? undefined : WALK_STEPS[index - 1];
 }
 
 /** The tour's first step: what a Pi is made of, before its first thing. */

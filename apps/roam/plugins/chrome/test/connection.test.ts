@@ -22,18 +22,82 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 					assert.equal(await browser.evaluate(`${STATUS} === null`), true);
 					const end = await browser.box('[data-title-bar-slot="end"]');
 					assert.equal(end.width, (await browser.box("[data-title-bar] [data-account]")).width, "no idle gap");
+					// Instrument WebSocket and observe exact connecting -> waiting transitions before stopping the server
+					// so we can prove clicking Reconnect now triggers an immediate retry well under Chord's >= 4s backoff.
+					await browser.evaluate(`(() => {
+						const Orig = window.WebSocket;
+						window.__roamReconnectAttempts = 0;
+						window.__roamWaitingTransition = null;
+						window.WebSocket = function (...args) {
+							window.__roamReconnectAttempts += 1;
+							return new Orig(...args);
+						};
+						window.WebSocket.prototype = Orig.prototype;
+						let lastState = null;
+						const record = () => {
+							const el = document.querySelector("[data-connection]");
+							const state = el?.dataset.connection ?? null;
+							if (lastState === "connecting" && state === "waiting") {
+								window.__roamWaitingTransition = {
+									attempts: window.__roamReconnectAttempts,
+									at: performance.now(),
+								};
+							}
+							lastState = state;
+						};
+						new MutationObserver(record).observe(document.body, {
+							subtree: true,
+							childList: true,
+							attributes: true,
+							attributeFilter: ["data-connection"],
+						});
+						record();
+					})()`);
 					await page.server.stop(context);
-					await browser.wait(`${STATUS} !== null`);
+					// Wait for a fresh connecting -> waiting transition once backoff is >= 4s (after 4 failed attempts).
+					await browser.wait(
+						`window.__roamWaitingTransition !== null && window.__roamWaitingTransition.attempts >= 4 && ${STATUS}?.dataset.connection === "waiting"`,
+					);
 					const icon = await browser.box("[data-connection] svg");
-					const status = await browser.box("[data-connection]");
 					const account = await browser.box("[data-title-bar] [data-account]");
 					assert.equal(icon.width, 20);
 					assert.equal(icon.height, 20);
 					assert.equal(icon.y + icon.height / 2, account.y + account.height / 2);
-					assert.equal(status.width === icon.width, viewport.phone);
-					assert.equal(await browser.evaluate(`getComputedStyle(${STATUS}).pointerEvents`), "none");
 					assert.equal(
-						await browser.evaluate(`${STATUS}.textContent === ${STATUS}.getAttribute("aria-label")`),
+						await browser.evaluate(`getComputedStyle(${STATUS}).pointerEvents`),
+						"auto",
+						"disconnected waiting status is interactive",
+					);
+					assert.equal(
+						await browser.evaluate(`document.querySelector("[data-connection-reconnect]") !== null`),
+						true,
+						"shows Reconnect now button while offline",
+					);
+					// Snapshot attempt count, waiting timestamp, and current clock together immediately before clicking
+					// so the elapsed time since entering waiting and click-to-retry interval are measured atomically.
+					const snapshot = (await browser.evaluate(`({
+						attempts: window.__roamReconnectAttempts,
+						waitingAt: window.__roamWaitingTransition.at,
+						now: performance.now(),
+					})`)) as { readonly attempts: number; readonly waitingAt: number; readonly now: number };
+					const sinceWaitingMs = snapshot.now - snapshot.waitingAt;
+					assert.ok(
+						sinceWaitingMs < 1500,
+						`fresh waiting entry right before click (${String(sinceWaitingMs)}ms ago)`,
+					);
+					await browser.evaluate(`document.querySelector("[data-connection-reconnect]").click()`);
+					await browser.wait(`window.__roamReconnectAttempts >= ${String(snapshot.attempts + 1)}`);
+					const afterClick = Number(await browser.evaluate(`performance.now()`));
+					const clickDelayMs = afterClick - snapshot.now;
+					const totalSinceWaitingMs = afterClick - snapshot.waitingAt;
+					assert.ok(
+						clickDelayMs < 1000 && totalSinceWaitingMs < 2500,
+						`Reconnect now triggered retry in ${String(clickDelayMs)}ms (${String(totalSinceWaitingMs)}ms into >=4s backoff)`,
+					);
+					assert.equal(
+						await browser.evaluate(
+							`${STATUS}.getAttribute("aria-label") === "Offline" || ${STATUS}.getAttribute("aria-label") === "Connecting…"`,
+						),
 						true,
 					);
 					// Astra, ERNDL-1271 round 1, should 8: a status names itself only by its label, not by its text.

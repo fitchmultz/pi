@@ -19,6 +19,7 @@ import {
 	LogKeys,
 	type OpenCommandMenu,
 	OpenMenu,
+	SplitResult,
 } from "./contract.web.ts";
 import { contributeKeyLog } from "./key-log.ts";
 import { contributeKeyRules } from "./key-rules.ts";
@@ -31,6 +32,7 @@ import { messages } from "./messages.ts";
 
 export default defineFacet((host, self) => {
 	command(self, OpenMenu);
+	command(self, SplitResult);
 	command(self, LogKeys);
 	contributeKeyRules(host);
 	// The menu's hold, its button and the base's `CommandMenu` meet through one channel, the facet's.

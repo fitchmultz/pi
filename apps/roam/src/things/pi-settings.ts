@@ -1,9 +1,10 @@
 // The `PiSettings` registry (target §20): plugin settings rows on Pi's Settings face, for owners. Page-only.
 
-import type { ComposeContext, RegistryTable } from "@earendil-works/pi-roam/v1";
+import type { ComposeContext, MessageData, PluginName, RegistryTable } from "@earendil-works/pi-roam/v1";
 import type { ComponentType } from "react";
 import { collectedByKey } from "./collect.ts";
 import { thingsPlugin } from "./plugin.ts";
+import type { SettingsTopic } from "./settings-topic.ts";
 
 /**
  * One settings row, a place registry's entry: its group (`this-pi`, the owners' This Pi; `things`, after Pi's things),
@@ -13,12 +14,19 @@ import { thingsPlugin } from "./plugin.ts";
 export type PiSetting = {
 	readonly slot: "this-pi" | "things";
 	readonly part: string;
-	readonly order: number;
+	readonly order: number /** Optional fixed Settings hub topic this row belongs to; omitted, classified automatically. */;
+	readonly topic?: SettingsTopic /** Optional localized display label for Settings search matching. */;
+	readonly label?: MessageData;
+	/** Optional extra localized keywords for Settings search matching. */
+	readonly keywords?: readonly MessageData[];
 	readonly component: ComponentType;
 };
 
+/** A composed `PiSetting` entry paired with its authoritative contributing plugin name. */
+export type ComposedPiSetting = PiSetting & { readonly plugin: PluginName };
+
 /** Every plugin's rows, by `order`, ties in plugin order; a `part` contributed twice is reported, the first kept. */
-export const PiSettings = thingsPlugin.registry<readonly PiSetting[], readonly PiSetting[]>("pi-settings", {
+export const PiSettings = thingsPlugin.registry<readonly PiSetting[], readonly ComposedPiSetting[]>("pi-settings", {
 	version: 1,
 });
 
@@ -26,9 +34,10 @@ export const PiSettings = thingsPlugin.registry<readonly PiSetting[], readonly P
 export function piSettingsOf(
 	table: RegistryTable<readonly PiSetting[]>,
 	{ report }: ComposeContext,
-): readonly PiSetting[] {
+): readonly ComposedPiSetting[] {
 	// A stable sort keeps plugin order among ties.
-	return Array.from(collectedByKey(table, (row) => row.part, report).values(), ({ value }) => value).sort(
-		(a, b) => a.order - b.order,
-	);
+	return Array.from(collectedByKey(table, (row) => row.part, report).values(), ({ value, plugin }) => ({
+		...value,
+		plugin: plugin as PluginName,
+	})).sort((a, b) => a.order - b.order);
 }

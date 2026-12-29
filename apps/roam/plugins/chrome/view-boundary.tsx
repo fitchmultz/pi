@@ -3,7 +3,7 @@
 // or new code for what renders it (an apply), renders it again. A failure is told to the frame, which then puts its own
 // items into the title bar over an app that placed them itself: they went with its view.
 
-import { CodeSnippet, Collapsible, EmptyState } from "@earendil-works/elanor-react";
+import { Button, ButtonLink, CodeSnippet, Collapsible, EmptyState } from "@earendil-works/elanor-react";
 import { reportError } from "@earendil-works/pi-roam/v1";
 import { Component, type ComponentType, type ReactNode } from "react";
 
@@ -15,6 +15,11 @@ type BoundaryProps = {
 	readonly what: string;
 	readonly title: string;
 	readonly details: string;
+	/** Label for the Reload view recovery button (resets error state and retries render). */
+	readonly reloadLabel: string;
+	/** Optional Go home recovery link beside Reload view. */
+	readonly homeLabel?: string;
+	readonly homeHref?: string;
 	/** Told `true` when the view failed, `false` when it renders again (the frame's; none for a view within a page). */
 	readonly onFailed?: (failed: boolean) => void;
 	/** What the failure shows inside (none: in the view's place). */
@@ -22,9 +27,12 @@ type BoundaryProps = {
 	readonly children: ReactNode;
 };
 
-type BoundaryState = { readonly code: readonly unknown[]; readonly failed: { readonly error: unknown } | undefined };
+type BoundaryState = {
+	readonly code: readonly unknown[];
+	readonly failed: { readonly error: unknown } | undefined;
+};
 
-/** Renders `children`, or the error they threw while rendering, until `code` changes. */
+/** Renders `children`, or the error they threw while rendering, until `code` changes or the user reloads the view. */
 export class ViewBoundary extends Component<BoundaryProps, BoundaryState> {
 	constructor(props: BoundaryProps) {
 		super(props);
@@ -38,7 +46,7 @@ export class ViewBoundary extends Component<BoundaryProps, BoundaryState> {
 		return same ? null : { code: props.code, failed: undefined };
 	}
 
-	/** The view's error, kept until something else is shown. */
+	/** The view's error, kept until something else is shown or Reload view is pressed. */
 	static getDerivedStateFromError(error: unknown): Partial<BoundaryState> {
 		return { failed: { error } };
 	}
@@ -49,10 +57,15 @@ export class ViewBoundary extends Component<BoundaryProps, BoundaryState> {
 		this.props.onFailed?.(true);
 	}
 
-	/** A failure left behind (new code, another address): the view renders again. */
+	/** A failure left behind (new code, another address, or Reload view): the view renders again. */
 	componentDidUpdate(_props: BoundaryProps, previous: BoundaryState): void {
 		if (previous.failed !== undefined && this.state.failed === undefined) this.props.onFailed?.(false);
 	}
+
+	/** Resets the error state so the unmounted children mount afresh on recovery. */
+	private readonly reload = (): void => {
+		this.setState({ failed: undefined });
+	};
 
 	render(): ReactNode {
 		const { failed } = this.state;
@@ -65,6 +78,16 @@ export class ViewBoundary extends Component<BoundaryProps, BoundaryState> {
 					<EmptyState.Copy>
 						<EmptyState.Title level={2}>{this.props.title}</EmptyState.Title>
 					</EmptyState.Copy>
+					<EmptyState.Actions>
+						<Button data-view-reload="" hierarchy="primary" onClick={this.reload}>
+							{this.props.reloadLabel}
+						</Button>
+						{this.props.homeHref === undefined || this.props.homeLabel === undefined ? null : (
+							<ButtonLink data-view-home="" hierarchy="secondary" href={this.props.homeHref}>
+								{this.props.homeLabel}
+							</ButtonLink>
+						)}
+					</EmptyState.Actions>
 					<Collapsible.Root>
 						<Collapsible.Trigger>{this.props.details}</Collapsible.Trigger>
 						<Collapsible.Panel>

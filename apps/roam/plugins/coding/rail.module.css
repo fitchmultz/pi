@@ -123,6 +123,63 @@
 	display: none;
 }
 
+.railOptions {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.attentionButton {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-block-size: var(--semantic-dimension-size-medium);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	cursor: pointer;
+}
+
+.attentionButton:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.attentionButton > svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.attentionBadge {
+	min-inline-size: 1.25em;
+	padding-inline: 0.35em;
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-warning);
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+	pointer-events: none;
+}
+
+.attentionButton[data-compact] {
+	justify-content: center;
+	inline-size: var(--semantic-dimension-size-small);
+	min-block-size: var(--semantic-dimension-size-small);
+	padding: 0;
+}
+
+.attentionButton[data-compact] .attentionBadge {
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-end: 0;
+	background: var(--semantic-color-background-canvas);
+}
+
 .sectionTitle {
 	color: var(--semantic-color-text-secondary);
 }
@@ -150,6 +207,53 @@
 
 .line:has(> :is(.lead, .foldLead)) {
 	grid-template-columns: var(--semantic-dimension-size-icon) minmax(0, 1fr) fit-content(40%);
+}
+
+.rail .line:has(> .sessionLead) {
+	grid-template-columns: var(--semantic-dimension-size-icon) minmax(0, 1fr) fit-content(48%);
+}
+
+.sessionLead {
+	align-self: start;
+	margin-block-start: calc((var(--semantic-dimension-size-medium) - var(--semantic-dimension-size-icon)) / 2);
+}
+
+.rowIdentity,
+.rowDetail,
+.primaryName {
+	display: block;
+	min-inline-size: 0;
+}
+
+.primaryName,
+.rowDetail:has(.ask) {
+	display: flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.rowDetail,
+.rowContext,
+.ask {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.rowDetail,
+.rowContext {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.rowDetail:has(.ask) .rowContext {
+	flex: 0 1 auto;
+	max-inline-size: 52%;
+}
+
+.ask {
+	flex: 1;
+	color: var(--semantic-color-text-warning);
 }
 
 @media (width < 48rem) {
@@ -621,6 +725,10 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.line .link[data-coding-session-status="unread"] .name {
+	font-weight: var(--semantic-font-weight-ui-emphasis);
 }
 
 /* An archived row's name and where it is ("Fix · in Mono"), greyed: each ends in an ellipsis when longer than its

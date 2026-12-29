@@ -71,7 +71,9 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 				const sheet = `[data-things-thing-sheet="${up}"]`;
 				const row = `${FACE} [data-things-list] [data-things-row="${up}"]`;
 				await w.probe("settings");
-				await w.page.browser.wait(`document.querySelector('${row}')?.textContent === "Groceries (from Global)"`);
+				await w.page.browser.wait(
+					`(document.querySelector('${row}')?.textContent ?? "").startsWith("Groceries (from Everywhere)")`,
+				);
 				await press(w, `${row} ~ [data-things-row-more="${up}"]`);
 				await w.page.browser.settled(sheet);
 				await w.shows(`${sheet} [data-things-row-view="${up}"]`);

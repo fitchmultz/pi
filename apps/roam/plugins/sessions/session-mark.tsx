@@ -26,6 +26,12 @@ export function SessionMarkView({ status, reason }: SessionMarkProps) {
 					<span className={`${styles.dot} ${styles.unread}`} />
 				</span>
 			);
+		case "needs-you":
+			return (
+				<span aria-label={t("markNeedsYou")} className={styles.slot} data-session-mark={status} role="img">
+					<span className={`${styles.dot} ${styles.attention}`} />
+				</span>
+			);
 		case "working":
 			return (
 				<span aria-label={t("markWorking")} className={styles.slot} data-session-mark={status} role="img">
@@ -44,7 +50,9 @@ export function SessionMarkView({ status, reason }: SessionMarkProps) {
 					data-session-mark={status}
 					role="img"
 				>
-					<span className={`${styles.dot} ${styles.failed}`} />
+					<span aria-hidden="true" className={styles.failed}>
+						!
+					</span>
 				</span>
 			);
 			return why === undefined ? (

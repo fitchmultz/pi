@@ -16,7 +16,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MyMarks, type SessionId, Workspace, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { at, type CodingPlaces, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
@@ -63,6 +64,51 @@ const expanded = () => document.querySelector("[data-coding-rail-collapse]")?.ge
 
 describe("the coding app's commands", () => {
 	onPlatform("Linux");
+
+	it("groups asks, recent sessions and actions, and opens a host match in a split", async () => {
+		const { page, deployFix, loose } = await opened(
+			inSession,
+			{ viewport: DESKTOP },
+			async ({ things, session, loose }) => {
+				const summary = { run: "idle", busy: 0, answeredAt: 0, main: ROOT_MAIN };
+				await things.setFacts({
+					row: await session("Pending approval"),
+					kind: SessionWorkspace.name,
+					touchedAt: ids.epochMs(2),
+					attention: "needs-you",
+					summary: { ...summary, host: "laptop", ask: "Confirm the rollout" },
+				});
+				await things.setFacts({
+					row: loose,
+					kind: SessionWorkspace.name,
+					touchedAt: ids.epochMs(1),
+					summary: { ...summary, host: "buildbox" },
+				});
+			},
+		);
+		await openMenu(page);
+		const headings = () =>
+			[...document.querySelectorAll("[data-command-group]")].map(
+				(group) => document.getElementById(group.getAttribute("aria-labelledby") ?? "")?.textContent,
+			);
+		await waitFor(() =>
+			assert.deepEqual(headings().slice(0, 3), ["Needs you", "Recent sessions", "Actions for this session"]),
+		);
+		const input = await present("[data-command-menu] input");
+		await page.user.type(input, "buildbox");
+		const match = await present('[data-command-row="Loose ends"]');
+		assert.match(match.textContent, /buildbox/u);
+		assert.ok(!menuRows().includes("Deploy fix"), "only the matching host");
+		assert.equal(menuRows()[0], "Loose ends");
+		await waitFor(() => assert.ok(match.hasAttribute("data-highlighted")));
+		await page.user.keyboard("{Control>}{Enter}{/Control}");
+		await waitFor(menuClosed);
+		const original = await present(`[data-coding-pane-header="${deployFix}"]`);
+		const openedPane = await present(`[data-coding-pane-header="${loose}"]`);
+		const first = original.closest("[data-pane-group]");
+		const second = openedPane.closest("[data-pane-group]");
+		assert.ok(first !== null && second !== null && first !== second, "the sessions open in separate pane groups");
+	});
 
 	describe("New session", () => {
 		it("opens the app's start screen at the place shown", async () => {
@@ -393,10 +439,9 @@ describe("the coding app's commands", () => {
 	});
 
 	describe("the things commands", () => {
-		it("turn the rail's things switch to each state but the one it is in", async () => {
+		it("change the rail's Show files menu to each state but the one it is in", async () => {
 			const { page } = await opened(inPi, { viewport: DESKTOP });
-			const switched = () =>
-				document.querySelector("[data-coding-things-switch]")?.getAttribute("data-coding-things-switch");
+			const switched = () => document.querySelector("[data-coding-rail]")?.getAttribute("data-coding-things-shown");
 			await waitFor(() => assert.equal(switched(), "content"));
 			for (const [title, state] of [
 				["Show all things", "all"],
@@ -413,19 +458,16 @@ describe("the coding app's commands", () => {
 		});
 	});
 
-	describe("Open Inbox", () => {
-		it("opens the Inbox in the main area, and isn't offered while it shows", async () => {
+	describe("Needs you", () => {
+		it("opens the attention sheet and keeps Inbox reachable", async () => {
 			const { page } = await opened(inP3);
-			await openMenu(page, "Open Inbox");
-			await pickRow(page, "Open Inbox");
+			await openMenu(page, "Needs you");
+			await pickRow(page, "Needs you");
 			await waitFor(menuClosed);
+			await page.user.click(await present("[data-coding-request-history]"));
 			await waitFor(() => assert.ok(here().includes("/-/~inbox?"), here()));
-			// The rail's Inbox button pressed: the frame drew the Inbox, its command's handler decided again.
-			await waitFor(() =>
-				assert.ok(document.querySelector("[data-coding-inbox-entry][aria-pressed='true']") !== null, "pressed"),
-			);
-			await openMenu(page, "New session");
-			assert.ok(!menuRows().includes("Open Inbox"), menuRows().join(", "));
+			await present("[data-coding-inbox]");
+			assert.ok(document.querySelector("[data-coding-needs-you-sheet]") === null);
 		});
 	});
 

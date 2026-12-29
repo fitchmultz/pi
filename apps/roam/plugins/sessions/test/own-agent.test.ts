@@ -148,6 +148,37 @@ describe("reports", () => {
 		assert.equal((await worldFacts(session))?.attention, "none");
 	});
 
+	it("publishes an ask and background jobs, then clears them without losing the saved machine", async () => {
+		const session = await s.session("Robot");
+		s.current.set(session, s.n.host.incarnation);
+		const old = ids.thing("old-host", Machine);
+		const moved = ids.thing("new-host", Machine);
+		await s.store.moveLocation(
+			{ agentThing: await s.agentOf(session), location: { machine: moved, folder: ids.folder("/work") } },
+			context,
+		);
+		await reports(session, [{ ...whole(1, 1), host: old, ask: "Choose a release", backgroundJobs: 3 }]);
+		assert.deepEqual((await worldFacts(session))?.summary, {
+			run: "busy",
+			busy: 1,
+			answeredAt: 0,
+			main: "1",
+			host: moved,
+			ask: "Choose a release",
+			backgroundJobs: 3,
+		});
+		assert.equal((await worldFacts(session))?.attention, "needs-you");
+		await reports(session, [{ kind: "changes", seq: 2, ask: null, backgroundJobs: null }]);
+		assert.deepEqual((await worldFacts(session))?.summary, {
+			run: "busy",
+			busy: 1,
+			answeredAt: 0,
+			main: "1",
+			host: moved,
+		});
+		assert.equal((await worldFacts(session))?.attention, "working");
+	});
+
 	it("make a publication that failed with the next report, whatever it changed", async (t) => {
 		const session = await s.session("Robot");
 		s.current.set(session, s.n.host.incarnation);

@@ -1,6 +1,6 @@
 // The coding app's frame (`app-frame.tsx`) in a page (`test/coding-page.tsx`): the sidebar's collapse control in
-// the rail's foot, first button when expanded, under Inbox and ⚙ when compact, its action named and state in
-// `aria-expanded`; the compact rail's top holds New;
+// the rail's foot beside Settings when expanded and below it when compact, its action named and state in
+// `aria-expanded`; the compact rail's top holds New and Needs you;
 // collapsing and opening the sidebar moves no history (neither is a step); a desktop's title bar holds no item of the
 // app, the owner's Plugins chip at its end while a plugin changed; the title bar names the session shown only while the
 // rail is out of view (a collapsed sidebar, a phone), its place under it, none for Global. The frame in a browser on the real server:
@@ -26,22 +26,20 @@ function foot(): string[] {
 	return [...document.querySelectorAll<HTMLElement>(`${FOOT} > button`)].map((e) =>
 		e.dataset.codingRailCollapse !== undefined
 			? "collapse"
-			: e.dataset.codingInboxEntry !== undefined
-				? "inbox"
-				: e.dataset.codingThingsSwitch !== undefined
-					? "things"
-					: e.dataset.codingPiSettings !== undefined
-						? "⚙"
-						: e.outerHTML.slice(0, 60),
+			: e.dataset.codingPiSettings !== undefined
+				? "settings"
+				: e.outerHTML.slice(0, 60),
 	);
 }
 
 describe("the coding app's sidebar", () => {
-	it("has Collapse as the first button when expanded and Expand below Inbox and Settings when compact (desktop)", async () => {
+	it("keeps Settings and the sidebar toggle in the footer and Needs you in the rail (desktop)", async () => {
 		const { page } = await codingPage({ viewport: DESKTOP }, ({ pi, p3 }) => ({ address: at([pi, p3]) }));
 		await present(`${FOOT} [data-coding-pi-settings]`);
 		await page.loaded();
-		assert.deepEqual(foot(), ["collapse", "inbox", "things", "⚙"]);
+		assert.deepEqual(foot(), ["settings", "collapse"]);
+		await present(`${RAIL} [data-coding-needs-you]`);
+		await present(`${RAIL} [data-coding-rail-options]`);
 		assert.ok(document.querySelector(TOP) === null, "no compact top while expanded");
 		const control = await present(COLLAPSE);
 		assert.equal(control.getAttribute("aria-expanded"), "true");
@@ -50,9 +48,10 @@ describe("the coding app's sidebar", () => {
 		await page.user.click(control);
 		await waitFor(() => assert.equal(document.querySelector(COLLAPSE)?.getAttribute("aria-expanded"), "false"));
 		assert.equal(document.querySelector(COLLAPSE)?.getAttribute("aria-label"), "Expand sidebar");
-		assert.deepEqual(foot(), ["inbox", "⚙", "collapse"]);
+		assert.deepEqual(foot(), ["settings", "collapse"]);
 		await present(`${TOP} [data-coding-new]`);
-		assert.ok(document.activeElement === control, "the same control keeps focus when Settings moves");
+		await present(`${TOP} [data-coding-needs-you]`);
+		assert.ok(document.activeElement === control, "the same control keeps focus when the rail collapses");
 	});
 
 	it("moves no history as it collapses and opens: neither is a step (desktop)", async () => {

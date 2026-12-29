@@ -1,0 +1,300 @@
+// Session and request destinations in the command palette, searchable by session name or machine.
+
+import {
+	type EpochMs,
+	PI_WORKSPACE,
+	type RolePlaceMatch,
+	type SessionId,
+	sessionOf,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
+import { SessionMention, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	ChatBubbleIcon,
+	ErrorLine,
+	InboxIcon,
+	useLinks,
+	useMe,
+	useMessages,
+	useWorkspace,
+} from "@earendil-works/pi-roam/v1/web";
+import {
+	CommandGroup,
+	CommandItem,
+	type PaletteMatch,
+	type PaletteSourceProps,
+	useCommandMenuQuery,
+} from "@earendil-works/pi-roam/v1/web/commands";
+import { askOf, TimeAgo, useSessionSearch } from "@earendil-works/pi-roam/v1/web/sessions";
+import { type ReactElement, useCallback, useLayoutEffect, useMemo } from "react";
+import { useInbox, useInboxPage, useWaitingRequests, waitingRequestsPending } from "./inbox-data.ts";
+import { messages } from "./messages.ts";
+import type { MarkedRow } from "./rail-data.tsx";
+import { inboxDestination, requestPrompt } from "./rail-inbox.tsx";
+import { hostOf, useAttentionSessions, useRecentSessions } from "./session-list-data.ts";
+import { OpenSessionSplit } from "./session-splits.ts";
+
+const INFO = ["info"] as const;
+const RECENT = 8;
+const EMPTY: readonly MarkedRow[] = [];
+
+const SESSION_PALETTE = {
+	enriches: SessionMention.name,
+	actionsFor: SessionWorkspace.name,
+};
+
+export function SessionPalette(props: PaletteSourceProps): ReactElement | null {
+	const pi = useWorkspace(PI_WORKSPACE, INFO);
+	const { report } = props;
+	useLayoutEffect(() => {
+		if (pi.kind !== "ready") {
+			report({ ...SESSION_PALETTE, pending: pi.kind === "loading" });
+		}
+	}, [pi.kind, report]);
+	return pi.kind === "ready" ? <Destinations {...props} root={pi.held.data.info.workspace} /> : null;
+}
+
+function Destinations({
+	root,
+	query,
+	focusedWorkspace,
+	action,
+	report,
+}: PaletteSourceProps & { readonly root: WorkspaceId }) {
+	const links = useLinks();
+	const { t } = useMessages(messages);
+	const {
+		matches: matchingRequests,
+		pending: waitingPending,
+		retry: retryWaiting,
+		error: waitingError,
+	} = usePaletteRequests(query);
+	const { list: attention, pending: attentionPending, next: moreAttention } = useAttentionSessions(root);
+	const { list: recent, pending: recentPending, next } = useRecentSessions(root);
+	const search = useSessionSearch(query);
+	const matches = search.kind === "ready" ? search.held.data.matches : undefined;
+	const asked = attention.kind === "ready" ? attention.rows : EMPTY;
+	const recentRows = recent.kind === "ready" ? recent.rows : EMPTY;
+	const split = useMemo(() => action(OpenSessionSplit), [action]);
+	const pending = waitingPending || (query === "" ? recentPending || attentionPending : search.kind === "loading");
+	const attentionError = attention.kind === "unavailable" ? (attention.why ?? t("notAvailable")) : moreAttention.error;
+	const failed = [waitingError, query === "" ? next.error : undefined, attentionError].some(
+		(error) => error !== undefined,
+	);
+	const open = useCallback((id: SessionId) => links.open({ kind: "workspace", workspace: id }), [links]);
+	const needsTitle = messages.message("needsYou");
+	const recentTitle = messages.message("recentSessions");
+	const results = useMemo(() => {
+		const urgent: PaletteMatch[] = [];
+		const sessions: PaletteMatch[] = [];
+		const addSession = (choice: Choice, score: number) => {
+			const { session } = choice;
+			const group = choice.attention ? urgent : sessions;
+			group.push({
+				key: session,
+				title: messages.message(choice.attention ? "needsYou" : "sessionResults"),
+				score,
+				row: (
+					<SessionChoice
+						choice={choice}
+						key={session}
+						open={open}
+						split={session === focusedWorkspace ? undefined : split}
+					/>
+				),
+			});
+		};
+		if (query === "") {
+			const inNeed = new Set(asked.map(({ row }) => row));
+			for (const row of asked) {
+				addSession(listedSession(row, true), 1);
+			}
+			for (const row of recentRows.filter((each) => !inNeed.has(each.row)).slice(0, RECENT)) {
+				addSession(listedSession(row, false, row.touchedAt), 1);
+			}
+		} else {
+			for (const [at, { place, score }] of (matches ?? []).entries()) {
+				addSession(matchedSession(place), score - at / 1_000);
+			}
+		}
+		for (const request of matchingRequests) {
+			const prompt = requestPrompt(request);
+			urgent.push({
+				key: request.request,
+				title: messages.message("needsYou"),
+				score: rankLabel(query, `${prompt} ${request.asker} ${request.place}`),
+				row: (
+					<CommandItem
+						icon={InboxIcon}
+						itemId={request.request}
+						key={request.request}
+						title={prompt === "" ? request.asker : prompt}
+						hint={request.place}
+						detail={<TimeAgo at={request.raisedAt} />}
+						onPick={() => links.open({ kind: "workspace", workspace: root }, inboxDestination(request.request))}
+					/>
+				),
+			});
+		}
+		return { urgent, sessions, matches: query === "" ? undefined : [...urgent, ...sessions] };
+	}, [asked, recentRows, focusedWorkspace, matchingRequests, matches, query, open, split, links, root]);
+	useLayoutEffect(
+		() => report({ ...SESSION_PALETTE, matches: results.matches, pending, failed }),
+		[report, results.matches, pending, failed],
+	);
+	return (
+		<>
+			{query === "" && results.urgent.length > 0 ? (
+				<CommandGroup title={needsTitle}>{results.urgent.map(({ row }) => row)}</CommandGroup>
+			) : null}
+			{query === "" && results.sessions.length > 0 ? (
+				<CommandGroup title={recentTitle}>{results.sessions.map(({ row }) => row)}</CommandGroup>
+			) : null}
+			<SearchRetry error={waitingError} label={t("inboxRetry")} retry={retryWaiting} />
+			{query === "" ? <SearchRetry {...next} /> : null}
+			<SearchRetry error={attentionError} retry={moreAttention.retry} />
+		</>
+	);
+}
+
+function usePaletteRequests(query: string) {
+	const { t } = useMessages(messages);
+	const me = useMe();
+	const person = me?.kind === "person" ? me.person : undefined;
+	const inbox = useInbox(person, false);
+	const waiting = useInboxPage(
+		inbox.load,
+		"waiting",
+		inbox.hold.kind === "ready" && inbox.connected ? "waiting" : undefined,
+	);
+	const requests = useWaitingRequests(waiting, inbox, true);
+	const matches = useMemo(
+		() =>
+			query === ""
+				? requests
+				: requests.filter(
+						(request) => rankLabel(query, `${requestPrompt(request)} ${request.asker} ${request.place}`) > 0,
+					),
+		[query, requests],
+	);
+	const retry = inbox.hold.kind === "failed" ? inbox.retake : waiting.retry;
+	const error = retry === undefined ? undefined : t("inboxLoadFailed");
+	const unavailable = person !== undefined && (!inbox.connected || inbox.hold.kind === "unavailable");
+	return {
+		matches,
+		pending: waitingRequestsPending(inbox, waiting),
+		retry: unavailable ? undefined : retry,
+		error: unavailable ? t("inboxUnavailable") : error,
+	};
+}
+
+/** The same search used by a pane header's explicit Split button. */
+export function SplitPicker({
+	root,
+	except,
+	open,
+}: {
+	readonly root: WorkspaceId;
+	readonly except: SessionId;
+	readonly open: (session: SessionId) => void;
+}): ReactElement {
+	const query = useCommandMenuQuery().trim();
+	const { t } = useMessages(messages);
+	const { list: recent, pending: recentPending, next } = useRecentSessions(root);
+	const search = useSessionSearch(query, except);
+	const recentRows = recent.kind === "ready" ? recent.rows : EMPTY;
+	const matches = search.kind === "ready" ? search.held.data.matches : [];
+	const pending = query === "" ? recentPending : search.kind === "loading";
+	const rows =
+		query === ""
+			? recentRows.filter(({ row }) => row !== except).map((row) => listedSession(row, false))
+			: matches.map(({ place }) => matchedSession(place));
+	const searchError = search.kind === "failed" ? search.error : undefined;
+	const error = query === "" ? next.error : searchError;
+	return (
+		<CommandGroup title={messages.message(query === "" ? "recentSessions" : "sessionResults")}>
+			{rows.map((choice) => (
+				<SessionChoice choice={choice} key={choice.session} open={open} />
+			))}
+			<SearchRetry error={error} retry={query === "" ? next.retry : undefined} />
+			{error === undefined && rows.length === 0 ? <p>{t(pending ? "loading" : "noSplitSessions")}</p> : null}
+		</CommandGroup>
+	);
+}
+
+function SearchRetry({
+	error,
+	label,
+	retry,
+}: {
+	readonly error: string | undefined;
+	readonly label?: string;
+	readonly retry: (() => void) | undefined;
+}) {
+	const { t } = useMessages(messages);
+	return error === undefined ? null : (
+		<>
+			<ErrorLine text={error} />
+			{retry === undefined ? null : <CommandItem title={label ?? t("retrySearch")} onContinue={retry} />}
+		</>
+	);
+}
+
+type Choice = {
+	readonly session: SessionId;
+	readonly name: string;
+	readonly attention: boolean;
+	readonly hint: string;
+	readonly recent?: EpochMs | undefined;
+};
+
+function listedSession(row: MarkedRow, attention: boolean, recent?: EpochMs): Choice {
+	return {
+		session: sessionOf(row.row),
+		name: row.name,
+		attention,
+		hint: [attention ? askOf(row) : undefined, hostOf(row.summary)].filter(Boolean).join(" · "),
+		recent,
+	};
+}
+
+function matchedSession(place: RolePlaceMatch["place"]): Choice {
+	const attention = place.activity?.attention === "needs-you";
+	const project = place.path.length > 2 ? place.path.at(-2)?.name : undefined;
+	return {
+		session: sessionOf(place.workspace),
+		name: place.name,
+		attention,
+		hint: [attention ? place.terms?.ask : undefined, project, place.terms?.host].filter(Boolean).join(" · "),
+	};
+}
+
+function SessionChoice({
+	choice,
+	open,
+	split,
+}: {
+	readonly choice: Choice;
+	readonly open: (session: SessionId) => void;
+	readonly split?: ((session: SessionId) => unknown) | undefined;
+}) {
+	const { session, name, hint, attention, recent } = choice;
+	return (
+		<CommandItem
+			icon={attention ? InboxIcon : ChatBubbleIcon}
+			itemId={session}
+			title={name}
+			hint={hint === "" ? undefined : hint}
+			detail={recent === undefined ? undefined : <TimeAgo at={recent} />}
+			onPick={() => open(session)}
+			onSplit={
+				split === undefined
+					? undefined
+					: () => {
+							split(session);
+						}
+			}
+		/>
+	);
+}

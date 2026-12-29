@@ -72,6 +72,7 @@ export const catalog = {
 		cardEditedTimes: (count: number) => `セッションを${formatNumber(count)}回変更`,
 		shared: "ここにいるユーザーと共有",
 		markFailed: "失敗",
+		markNeedsYou: "要対応",
 		markFailedWhy: (reason: string) => `失敗：${reason}`,
 		failedModel: "モデルの回答に失敗しました",
 		failedNoModel: "利用できるモデルがありません",

@@ -56,7 +56,7 @@ describe("a request to make a thing", () => {
 			{ kind: WidgetKind.name, prefill },
 			{ viewport: PHONE, builtIns: ["html-widgets"] },
 		);
-		await card.findByRole("heading", { name: "Make Widget", hidden: true });
+		await card.findByRole("heading", { name: "Add Widget", hidden: true });
 		const field = await page.screen.findByRole<HTMLTextAreaElement>("textbox", { name: "HTML" });
 		const name = page.screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
 		assert.equal(name.value, prefill.name);
@@ -65,7 +65,7 @@ describe("a request to make a thing", () => {
 			name: "Make",
 		});
 		assert.ok(heading.previousElementSibling?.matches('[aria-hidden="true"]:has(svg)'), "its icon before its title");
-		assert.ok(sheet.getByRole("heading", { name: "Make Widget" }));
+		assert.ok(sheet.getByRole("heading", { name: "Add Widget" }));
 		assert.ok(sheet.queryByText("Waiting for an answer") === null);
 		const button = await makeButton(page);
 		assert.ok(!button.disabled);
@@ -153,12 +153,12 @@ describe("a request to make a thing", () => {
 			}),
 		);
 		await openInbox(page);
-		assert.match((await present(rowOf(provider))).textContent, /Make Anthropic/);
+		assert.match((await present(rowOf(provider))).textContent, /Add Anthropic/);
 		// Shape has no registered interface heading.
 		const row = await present(rowOf(shape));
-		assert.match(row.textContent, /Make a thing/);
+		assert.match(row.textContent, /Add an item/);
 		await page.user.click(row);
-		await within(await present(DETAIL)).findByRole("heading", { name: "Make a thing" });
+		await within(await present(DETAIL)).findByRole("heading", { name: "Add an item" });
 		const kind = await page.screen.findByRole("button", { name: "Kind" });
 		await page.loaded();
 		await page.user.click(kind);

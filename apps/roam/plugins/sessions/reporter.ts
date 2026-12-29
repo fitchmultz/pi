@@ -22,6 +22,7 @@
 // (`spend.ts`), never to the server. Durable also has conversations outside the settings: follow them for spend only.
 
 import { isDeepStrictEqual } from "node:util";
+import type { TaskId } from "@earendil-works/pi-durable";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -39,6 +40,7 @@ import {
 	untilAborted,
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
 	type ConversationKey,
 	conversationId,
@@ -67,6 +69,7 @@ import {
 	SessionSettings,
 	type SessionSettings as Settings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
+import { SessionActivities, type SessionActivity, serveSessionActivities } from "./activity.ts";
 import type {
 	ConversationInfo,
 	LocationOrNull,
@@ -82,24 +85,29 @@ import { ConversationSpending, NO_OPS, SpendPublisher, Spent, type ViewOps } fro
 
 /** Serves the reporter on `host`. */
 export function serveReporter(host: FacetHost<PiRoamPrincipal>): void {
+	// The reporter owns the activity registry, including on hosts that mount only the reporting facet.
+	serveSessionActivities(host);
 	contribute(host, sessionsPlugin.id("reporter"), (self) => {
 		const runtime = self.registry(WorkerRuntime);
 		const harnesses = self.registry(SessionHarness);
 		// The main conversation and the subagents, and a move (a conversation's location, or the session's for those
 		// following it): all in the settings.
 		const settings = self.registry(SessionSettings);
+		const activities = self.registry(SessionActivities);
 		const own = self.get(OwnAgent, { session: runtime.value.session });
 		const spent = self.writable<Spend | null>(null);
 		self.contribute(Spent, spent);
 		self.onLive(async (ctx) => {
-			const reporter = new Reporter(own, settings, spent, ctx);
+			const reporter = new Reporter(own, settings, spent, ctx, activities);
 			const opened = await harnesses.watch(ctx);
 			const admitted = await own.state.watch(ctx);
 			const followed = await settings.watch(ctx);
+			const activity = await activities.watch(ctx);
 			try {
 				opened.start(async () => reporter.attach(harnesses.value));
 				// Who is followed again; each conversation's location is read again at the next report (`#located`).
 				followed.start(async () => reporter.sync());
+				activity.start(async () => reporter.changed());
 				// Admitted again (a restore, a reconnect): what waited is sent.
 				admitted.start(async (call) => {
 					if (call.kind === "value" && call.value.kind === "live") reporter.changed();
@@ -108,7 +116,7 @@ export function serveReporter(host: FacetHost<PiRoamPrincipal>): void {
 				await untilAborted(ctx);
 			} finally {
 				reporter.close();
-				await Promise.all([opened.stop(), admitted.stop(), followed.stop()]);
+				await Promise.all([opened.stop(), admitted.stop(), followed.stop(), activity.stop()]);
 			}
 		});
 	});
@@ -160,6 +168,9 @@ type Applied = {
 	readonly wakeAt: EpochMs | null;
 	/** See `OpenHarness.active`. */
 	readonly active: boolean;
+	readonly host: MachineId | null;
+	readonly ask: string | undefined;
+	readonly backgroundJobs: number | undefined;
 };
 
 /**
@@ -171,6 +182,10 @@ export class Reporter {
 	readonly #settings: RegistryValue<Settings | undefined | null>;
 	readonly #spend: SpendPublisher;
 	readonly #context: Context;
+	readonly #activities: RegistryValue<SessionActivity> | undefined;
+	readonly #background = new Set<TaskId>();
+	/** Changes supersede the initial background snapshot if they arrived while it was being read. */
+	#changedJobs: Set<TaskId> | undefined;
 	#harness: OpenHarness | undefined;
 	/** Stops the watches of the open harness's deadline and `active`. */
 	#stopWatches: (() => void)[] = [];
@@ -195,11 +210,13 @@ export class Reporter {
 		settings: RegistryValue<Settings | undefined | null>,
 		spent: Writable<Spend | null>,
 		context: Context,
+		activities?: RegistryValue<SessionActivity>,
 	) {
 		this.#own = own;
 		this.#settings = settings;
 		this.#spend = new SpendPublisher(spent, context);
 		this.#context = context;
+		this.#activities = activities;
 	}
 
 	/** Follows the open harness `harness` (a reload's new one: everything again; none: nothing). */
@@ -225,6 +242,7 @@ export class Reporter {
 	 */
 	#discover(harness: OpenHarness): boolean {
 		let detached = false;
+		this.#changedJobs = new Set();
 		const observer: CommitObserver = {
 			advance: ({ changes }) => {
 				if (!this.#scanned && !this.#scanning) {
@@ -233,6 +251,13 @@ export class Reporter {
 					});
 				}
 				for (const change of changes) {
+					if (change.type === "task" && change.value.background) {
+						const { id, state } = change.value;
+						this.#changedJobs?.add(id);
+						const changed = state.status === "terminal" ? this.#background.delete(id) : !this.#background.has(id);
+						if (state.status !== "terminal") this.#background.add(id);
+						if (changed) this.changed();
+					}
 					if (change.type !== "conversation") continue;
 					const key = conversationKey(change.value.id);
 					this.#discovered.add(key);
@@ -265,8 +290,28 @@ export class Reporter {
 		try {
 			let cursor: Cursor | undefined;
 			do {
-				const page = await harness.durable.commit((tx) => tx.scanConversations({}, 100, cursor), this.#context);
+				const changedJobs = this.#changedJobs;
+				const { page, jobs } = await harness.durable.commit(async (tx) => {
+					const page = await tx.scanConversations({}, 100, cursor);
+					const jobs: TaskId[] = [];
+					if (changedJobs !== undefined) {
+						for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
+							let after: Cursor | undefined;
+							do {
+								const tasks = await tx.scanTasks({ background: true, status }, 100, after);
+								for (const { id } of tasks.items) jobs.push(id);
+								after = tasks.next;
+							} while (after !== undefined);
+						}
+					}
+					return { page, jobs };
+				}, this.#context);
 				if (discovered !== this.#discovered || harness.closing) return;
+				if (changedJobs !== undefined) {
+					for (const id of jobs) if (!changedJobs.has(id)) this.#background.add(id);
+					this.#changedJobs = undefined;
+					if (jobs.length > 0) this.changed();
+				}
 				for (const record of page.items) {
 					const key = conversationKey(record.id);
 					discovered.add(key);
@@ -535,6 +580,8 @@ export class Reporter {
 		for (const { detach } of this.#followed.values()) detach();
 		this.#followed.clear();
 		this.#discovered = new Set();
+		this.#background.clear();
+		this.#changedJobs = undefined;
 		this.#scanned = false;
 		this.#scanning = false;
 		for (const stop of this.#stopWatches) stop();
@@ -598,7 +645,20 @@ export class Reporter {
 		// The main conversation is followed once the settings are known; its attachment failed: nothing to say of it.
 		if (run === undefined) return undefined;
 		const wakeAt = harness.deadline.value.wakeAt ?? null;
-		return { run, busy, conversations, lastMessageAt, answeredAt, wakeAt, active: harness.active.value };
+		const activity = this.#activities?.value;
+		const jobs = this.#background.size + (activity?.backgroundJobs ?? 0);
+		return {
+			run,
+			busy,
+			conversations,
+			lastMessageAt,
+			answeredAt,
+			wakeAt,
+			active: harness.active.value,
+			host: conversations.get(settings.main)?.location?.machine ?? null,
+			ask: activity?.ask,
+			backgroundJobs: jobs > 0 ? jobs : undefined,
+		};
 	}
 
 	/**
@@ -679,6 +739,9 @@ export class Reporter {
 				answeredAt: now.answeredAt,
 				wakeAt: now.wakeAt,
 				active: now.active,
+				...(now.host === null ? {} : { host: now.host }),
+				...(now.ask === undefined ? {} : { ask: now.ask }),
+				...(now.backgroundJobs === undefined ? {} : { backgroundJobs: now.backgroundJobs }),
 			};
 		}
 		// A row not built again since the last applied report is that report's own object.
@@ -697,6 +760,9 @@ export class Reporter {
 			...(applied.answeredAt === now.answeredAt ? {} : { answeredAt: now.answeredAt }),
 			...(applied.wakeAt === now.wakeAt ? {} : { wakeAt: now.wakeAt }),
 			...(applied.active === now.active ? {} : { active: now.active }),
+			...(applied.host === now.host ? {} : { host: now.host }),
+			...(applied.ask === now.ask ? {} : { ask: now.ask ?? null }),
+			...(applied.backgroundJobs === now.backgroundJobs ? {} : { backgroundJobs: now.backgroundJobs ?? null }),
 		};
 		if (Object.keys(report).length === 1) return undefined;
 		return { ...report, seq: ++this.#seq };

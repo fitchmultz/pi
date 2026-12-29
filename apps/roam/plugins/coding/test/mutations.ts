@@ -881,10 +881,10 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "on touch a place's lead is its chevron",
 	},
 	{
-		rule: "4b an archived session starts with its name, as a live one does",
+		rule: "4b an archived session keeps a blank status slot, as an idle one does",
 		file: `${C}/rail-sections.tsx`,
-		find: "\t\trow.kind === SessionWorkspace.name ? null : (\n\t\t\t<span className={styles.lead}>",
-		replace: "\t\tfalse ? null : (\n\t\t\t<span className={styles.lead}>",
+		find: "row.kind === SessionWorkspace.name ? (\n\t\t\t<span className={styles.lead} />",
+		replace: "row.kind === SessionWorkspace.name ? (\n\t\t\tnull",
 		tests: [`${C}/test/rail-view.test.ts`],
 		fails: "archived at",
 	},

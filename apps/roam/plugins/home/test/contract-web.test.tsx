@@ -226,7 +226,7 @@ describe("Home's page contract", () => {
 		assert.equal(tools?.getAttribute("aria-label"), "Coding tools, inherited");
 		const skills = group?.querySelector(`[data-thing-id="t-skills"]`);
 		assert.equal(skills?.getAttribute("data-tone"), "disabled");
-		assert.equal(skills?.getAttribute("aria-label"), "Skills, disabled here");
+		assert.equal(skills?.getAttribute("aria-label"), "Skills, turned off here");
 		// A morph names the face for a view transition; a square without one names nothing.
 		const face = (square: Element | null | undefined) => square?.querySelector<HTMLElement>("[data-face]")?.style;
 		assert.equal(face(tools)?.getPropertyValue("view-transition-name"), "tools-morph");

@@ -123,38 +123,11 @@
 	padding-block-end: var(--semantic-dimension-space-padding-medium);
 }
 
-/* The mark and collapse control get the same box as the foot's icon buttons. */
-.footMark,
+/* The disclosure gets the same box as Settings. */
 .collapse {
 	inline-size: var(--semantic-dimension-size-small);
 	block-size: var(--semantic-dimension-size-small);
-}
-
-.footMark {
-	display: grid;
-	place-items: center;
-	flex: none;
-	color: var(--semantic-color-icon-primary);
-}
-
-.footMark > svg {
-	inline-size: var(--semantic-dimension-size-icon);
-	block-size: var(--semantic-dimension-size-icon);
-}
-
-.collapse {
 	margin: 0;
-}
-
-/* Set the mark a medium gap apart from the controls (after it in the row, above it in the compact column), and push
- * the switch and Settings to the end. */
-.sidebar:not([data-collapsed]) .collapse {
-	margin-inline-start: calc(var(--semantic-dimension-space-gap-medium) - var(--semantic-dimension-space-gap-small));
-	margin-inline-end: auto;
-}
-
-.sidebar[data-collapsed] .footMark {
-	margin-block-start: calc(var(--semantic-dimension-space-gap-medium) - var(--semantic-dimension-space-gap-small));
 }
 
 /* In the compact rail this is an action to expand, not a selected destination. */
@@ -215,15 +188,6 @@
 	padding-inline-end: calc(var(--rail-inset) + var(--semantic-dimension-space-gap-small));
 }
 
-:is(.drawer, .railHome) .footMark {
-	margin-inline-end: auto;
-}
-
-.railHome .railFoot > [data-coding-inbox-entry] {
-	flex: 1;
-	min-inline-size: 0;
-}
-
 .inboxBadge {
 	flex: none;
 	margin-inline-start: auto;
@@ -234,23 +198,6 @@
 	color: var(--semantic-color-text-on-primary-fill);
 	font: var(--semantic-typography-ui-secondary);
 	text-align: center;
-	pointer-events: none;
-}
-
-/* The foot's Inbox glyph: the box its dot is anchored to. */
-.inboxGlyph {
-	position: relative;
-	display: inline-flex;
-}
-
-/* Anchor the dot to the glyph's top right corner. */
-.unseen.inboxDot {
-	position: absolute;
-	inset-block-start: var(--semantic-dimension-border-width-small);
-	inset-inline-end: var(--semantic-dimension-border-width-small);
-	inline-size: var(--semantic-dimension-space-padding-small);
-	block-size: var(--semantic-dimension-space-padding-small);
-	box-shadow: 0 0 0 var(--semantic-dimension-border-width-medium) var(--semantic-color-background-canvas);
 	pointer-events: none;
 }
 
@@ -650,6 +597,10 @@
 }
 
 /* A session's area below its header: the pane grid on a desktop, one view under the strip on a phone. */
+.area[data-coding-pane-title-space] {
+	padding-block-start: var(--title-row-block-size, 0px);
+}
+
 .area {
 	flex: 1;
 	display: flex;
@@ -1131,10 +1082,10 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
-/* "Change folder" beside a project at its default folder: quiet, smaller than the sentence's pickers. */
-.startChangeFolder {
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-secondary);
+/* The launch location remains readable when the sentence wraps or the pane gets narrow. */
+.startPart :is(.startChangeFolder, [data-sessions-location], [data-sessions-location-words]) {
+	min-inline-size: 0;
+	max-inline-size: 100%;
 }
 
 .startPlaces .startChangeFolder > [aria-hidden="true"] {
