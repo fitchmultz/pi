@@ -70,7 +70,8 @@ await tools.pi__sessions__session__configure({ model: { provider, model: models[
   the current model. All models or typing a search reaches the rest. This never limits agents or changes defaults.
   The full catalog lists the provider in use first, then those
   you chose from last on this device, then the nearest first. Models of one provider that share a name show their
-  model id in parentheses beside it, so each choice is distinct. Search by model name, id, account or provider. You can
+  model id in parentheses beside it wherever they are named, so each choice is distinct. Search by model name, id,
+  account or provider. You can
   skip letters (`snnt` for Sonnet), combine terms (`anthropic/snnt`) or type a version without punctuation (`gpt63`
   for GPT-6.3 Astra). For `anthropic/opus55`, the picker looks for `opus` together before the version digits, so Opus 5.5
   ranks above Fable 5.2. Enter picks the first result. The command menu's "Change model…" uses the same search.

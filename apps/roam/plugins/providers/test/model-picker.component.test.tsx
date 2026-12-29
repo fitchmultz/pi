@@ -190,7 +190,20 @@ describe("the model picker", () => {
 			},
 		];
 		const picks: ModelChoice[] = [];
-		page.render(<ModelPickerView models={providers} onChange={(choice) => picks.push(choice)} value={null} />);
+		function Controlled() {
+			const [value, setValue] = useState<ModelChoice | null>(null);
+			return (
+				<ModelPickerView
+					models={providers}
+					onChange={(choice) => {
+						picks.push(choice);
+						setValue(choice);
+					}}
+					value={value}
+				/>
+			);
+		}
+		page.render(<Controlled />);
 		await page.user.click(await drawn("[data-providers-model-trigger]"));
 		const open = await drawn("[data-providers-models][data-open]");
 		await waitFor(() => assert.equal(open.querySelectorAll("[data-providers-model]").length, 3));
@@ -198,25 +211,79 @@ describe("the model picker", () => {
 		assert.equal(row("gemini-4-helium").textContent, "Gemini Helium (gemini-4-helium)Google");
 		assert.equal(row("gemini-helium").textContent, "Gemini Helium (gemini-helium)Google");
 		assert.equal(row("gemini-4-neon").textContent, "Gemini NeonGoogle");
-		assert.equal(
-			page.screen.getByRole("option", { name: /^Gemini Helium \(gemini-4-helium\)/ }),
-			row("gemini-4-helium"),
+		assert.ok(
+			page.screen.getByRole("option", { name: /^Gemini Helium \(gemini-4-helium\)/ }) === row("gemini-4-helium"),
 		);
-		assert.equal(page.screen.getByRole("option", { name: /^Gemini Helium \(gemini-helium\)/ }), row("gemini-helium"));
+		assert.ok(page.screen.getByRole("option", { name: /^Gemini Helium \(gemini-helium\)/ }) === row("gemini-helium"));
 		const search = open.querySelector<HTMLInputElement>("[data-providers-search]")!;
 		await page.user.type(search, "4-helium");
-		await waitFor(() => assert.equal(open.querySelectorAll("[data-providers-model]").length, 1));
-		assert.ok(open.querySelector('[data-providers-model="gemini-4-helium"]') !== null);
+		await waitFor(() =>
+			assert.equal(
+				open.querySelector<HTMLElement>("[data-providers-model]")?.dataset.providersModel,
+				"gemini-4-helium",
+			),
+		);
 		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.deepEqual(picks, [{ provider: alpha, model: "gemini-4-helium", thinking: "medium" }]));
+		await waitFor(() =>
+			assert.match(text("[data-providers-model-trigger]"), /^Gemini Helium \(gemini-4-helium\)\s*\(Google\)$/),
+		);
 		await gone("[data-providers-models][data-open]");
 		await page.user.click(await drawn("[data-providers-model-trigger]"));
 		const again = await drawn("[data-providers-models][data-open]");
 		await waitFor(() => assert.equal(again.querySelectorAll("[data-providers-model]").length, 3));
-		await page.user.click(again.querySelector<HTMLElement>('[data-providers-model="gemini-helium"]')!);
+		const nextSearch = again.querySelector<HTMLInputElement>("[data-providers-search]")!;
+		await page.user.type(nextSearch, "google/gemini-helium");
+		await waitFor(() =>
+			assert.equal(
+				again.querySelector<HTMLElement>("[data-providers-model]")?.dataset.providersModel,
+				"gemini-helium",
+			),
+		);
+		await page.user.keyboard("{Enter}");
 		await waitFor(() =>
 			assert.deepEqual(picks.at(-1), { provider: alpha, model: "gemini-helium", thinking: "medium" }),
 		);
+		await waitFor(() =>
+			assert.match(text("[data-providers-model-trigger]"), /^Gemini Helium \(gemini-helium\)\s*\(Google\)$/),
+		);
+	});
+
+	it("keeps a selected shared-name model's id visible when narrow, without wrapping unique labels", async () => {
+		const page = await componentPage({
+			builtIns: ["things"],
+			viewport: { width: 320, height: 720, phone: true },
+		});
+		const models = [
+			{ ...model("openai.gpt-oss-120b"), name: "gpt-oss-120b" },
+			{ ...model("openai.gpt-oss-120b-1:0"), name: "gpt-oss-120b" },
+			{ ...model("openai.gpt-oss-20b"), name: "gpt-oss-20b" },
+		];
+		const providers = [{ provider: alpha, name: "Amazon Bedrock", providerName: "AWS", models }];
+		page.render(
+			<ModelPickerView
+				models={providers}
+				onChange={() => {}}
+				value={{ provider: alpha, model: models[1]!.model, thinking: "medium" }}
+				variant="ghost"
+			/>,
+		);
+		const name = await drawn("[data-providers-model-trigger] [data-providers-name]");
+		assert.equal(name.textContent, "gpt-oss-120b (openai.gpt-oss-120b-1:0)");
+		assert.ok(name.hasAttribute("data-providers-repeated"));
+		assert.ok(name.scrollWidth <= name.clientWidth, "the shared name wraps to fit");
+		page.render(
+			<ModelPickerView
+				models={providers}
+				onChange={() => {}}
+				value={{ provider: alpha, model: models[2]!.model, thinking: "medium" }}
+				variant="ghost"
+			/>,
+		);
+		await waitFor(() => assert.equal(text("[data-providers-model-trigger] [data-providers-name]"), "gpt-oss-20b"));
+		const unique = await drawn("[data-providers-model-trigger] [data-providers-name]");
+		assert.equal(unique.textContent, "gpt-oss-20b");
+		assert.ok(!unique.hasAttribute("data-providers-repeated"));
 	});
 
 	it("opens a phone row's model search in a drawer, keeping Thinking in place", async () => {

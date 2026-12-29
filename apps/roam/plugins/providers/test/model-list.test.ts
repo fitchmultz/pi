@@ -230,6 +230,24 @@ describe("rankedModels", () => {
 		assert.deepEqual(ranked("gpt 5"), ["gpt-5"]);
 	});
 
+	it("prefers an exact model id over another model with the same name", () => {
+		const google = listedProviders([
+			{
+				provider: provider("google"),
+				name: "Google",
+				providerName: "Google",
+				models: [model("gemini-4-helium", "Gemini Helium"), model("gemini-helium", "Gemini Helium")],
+			},
+		]);
+		for (const query of ["gemini-helium", "google/gemini-helium"]) {
+			assert.equal(rankedModels(google, query)?.[0]?.info.model, "gemini-helium", query);
+		}
+		for (const query of ["gemini-4-helium", "google/gemini-4-helium"]) {
+			assert.equal(rankedModels(google, query)?.[0]?.info.model, "gemini-4-helium", query);
+		}
+		assert.equal(rankedModels(google, "helium")?.length, 2);
+	});
+
 	it("keeps version digits together and finds the model with the version on either side", () => {
 		const versions = listedProviders([
 			{

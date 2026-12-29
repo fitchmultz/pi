@@ -844,8 +844,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "equal ranks keep the groups' order",
 		file: `${P}/model-list.ts`,
-		find: "found.push({ model, rank, score });",
-		replace: "found.unshift({ model, rank, score });",
+		find: "found.push({ model, rank, score, exactId });",
+		replace: "found.unshift({ model, rank, score, exactId });",
 		tests: [`${P}/test/model-list.test.ts`],
 		fails: "equal ranks in the groups' order",
 	},

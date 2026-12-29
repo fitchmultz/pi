@@ -5,6 +5,7 @@
 import type { ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import type { ModelInfo, ProviderId } from "./contract.ts";
 import type { PageProviderRows } from "./contract.web.ts";
+import { modelLabelOf, repeatedModelNames } from "./model-label.ts";
 import { searchWords } from "./search.ts";
 import { levelRunAt } from "./thinking-levels.ts";
 
@@ -55,12 +56,7 @@ export function listedProviders(
 	for (const row of rows) {
 		if (row.models.length === 0) continue;
 		const { provider, name: providerLabel } = row;
-		const seen = new Set<string>();
-		const repeated = new Set<string>();
-		for (const info of row.models) {
-			if (seen.has(info.name)) repeated.add(info.name);
-			else seen.add(info.name);
-		}
+		const repeated = repeatedModelNames(row.models);
 		const models = row.models
 			.slice()
 			.sort(byName)
@@ -68,7 +64,7 @@ export function listedProviders(
 				// A provider id holds no line break: the key names one provider's one model.
 				const key = `${provider}\n${info.model}`;
 				const qualified = row.providerKey ? `${row.providerKey}/${info.model}` : undefined;
-				const label = repeated.has(info.name) ? `${info.name} (${info.model})` : info.name;
+				const label = modelLabelOf(info, repeated);
 				const last = kept.get(key);
 				if (
 					last !== undefined &&
@@ -205,7 +201,7 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 	if (words.length === 0) return undefined;
 	const phrase = words.join(" ");
 	const terms = words.map(searchTerm);
-	const found: { model: ListedModel; rank: number; score: number }[] = [];
+	const found: { model: ListedModel; rank: number; score: number; exactId: boolean }[] = [];
 	for (const group of groups) {
 		const provider = terms.map(({ word }) => {
 			const account = scoreOf(word, group.accountText);
@@ -227,11 +223,14 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 			}
 			if (score === Infinity) continue;
 			const rank = model.nameText.startsWith(phrase) || named ? 0 : 1;
-			found.push({ model, rank, score });
+			const exactId =
+				model.idText === phrase || phrase.endsWith(` ${model.idText}`) || phrase.startsWith(`${model.idText} `);
+			found.push({ model, rank, score, exactId });
 		}
 	}
-	// The stable sort keeps provider order, then model name, for ties.
-	found.sort((a, b) => a.rank - b.rank || a.score - b.score);
+	// A query naming a model's exact id wins an otherwise equal name match; the stable sort keeps provider order, then
+	// model name, for remaining ties.
+	found.sort((a, b) => a.rank - b.rank || a.score - b.score || Number(b.exactId) - Number(a.exactId));
 	return found.map(({ model }) => model);
 }
 

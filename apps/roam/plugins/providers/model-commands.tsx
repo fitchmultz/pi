@@ -234,37 +234,39 @@ export function ModelChoicesView({ models, value, onPick, savedThinking = false 
 			if (switched === undefined || switched === value) return;
 			return onPick(switched);
 		};
-		return (
-			<CommandItem
-				disabled={switched === undefined}
-				hint={hint}
-				icon={chosen ? CheckIcon : undefined}
-				key={each.key}
-				onPick={pick}
-				title={each.label}
-			/>
+		const row = {
+			disabled: switched === undefined,
+			hint,
+			icon: chosen ? CheckIcon : undefined,
+			onPick: pick,
+			title: each.label,
+		};
+		return each.label !== each.info.name ? (
+			<div className={styles.choice} key={each.key}>
+				<CommandItem {...row} />
+			</div>
+		) : (
+			<CommandItem key={each.key} {...row} />
 		);
 	};
 	if (found !== undefined)
 		return (
 			<CommandGroup title={messages.message(found.length === 0 ? "noneFound" : "modelsTitle")}>
-				<div className={styles.choices}>{found.map((each) => item(each, each.providerLabel))}</div>
+				{found.map((each) => item(each, each.providerLabel))}
 			</CommandGroup>
 		);
 	if (shortlist && !expanded)
 		return (
 			<CommandGroup title={messages.message("modelsTitle")}>
-				<div className={styles.choices}>
-					{shortlist.map((each) => item(each, each.providerLabel))}
-					{shortlist.length < models.reduce((sum, row) => sum + row.models.length, 0) ? (
-						<CommandItem title={t("allModels")} onContinue={() => setExpanded(true)} />
-					) : null}
-				</div>
+				{shortlist.map((each) => item(each, each.providerLabel))}
+				{shortlist.length < models.reduce((sum, row) => sum + row.models.length, 0) ? (
+					<CommandItem title={t("allModels")} onContinue={() => setExpanded(true)} />
+				) : null}
 			</CommandGroup>
 		);
 	return groups.map((group) => (
 		<CommandGroup key={group.provider} title={messages.message("providerText", group.providerLabel)}>
-			<div className={styles.choices}>{group.models.map((each) => item(each))}</div>
+			{group.models.map((each) => item(each))}
 		</CommandGroup>
 	));
 }

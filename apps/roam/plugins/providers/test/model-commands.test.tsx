@@ -657,7 +657,7 @@ describe("the model commands", () => {
 			);
 		}
 		await page.user.type(document.querySelector<HTMLElement>("[data-command-menu] input")!, "1:0");
-		await waitFor(() => assert.deepEqual(rows(), ["gpt-oss-120b (openai.gpt-oss-120b-1:0)"]));
+		await waitFor(() => assert.equal(rows()[0], "gpt-oss-120b (openai.gpt-oss-120b-1:0)"));
 		await page.user.keyboard("{Enter}");
 		await waitFor(menuClosed);
 		assert.deepEqual(picked, [

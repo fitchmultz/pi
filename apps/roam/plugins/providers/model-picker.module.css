@@ -63,6 +63,14 @@
 	white-space: nowrap;
 }
 
+/* A selected model sharing its provider's name shows its id too; keep the id visible when narrow instead of cutting it. */
+.modelName[data-providers-repeated] {
+	overflow: visible;
+	text-overflow: clip;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
 /* The provider, and the mark of a model no longer offered. */
 .modelProvider,
 .notAvailable {

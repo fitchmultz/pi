@@ -4,6 +4,7 @@
 
 import { type ModelChoice, THINKING_LEVELS, type ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "./contract.ts";
+import { modelLabelIn } from "./model-label.ts";
 import { type OfferedModel, offeredModel } from "./model-offer.ts";
 
 /** Persistent reasoning replaces the fixed effort, without losing the choice's saved level. */
@@ -76,13 +77,17 @@ export function levelRunAt(level: ThinkingLevel, chosen: OfferedModel | undefine
 }
 
 /**
- * `choice` as a text names it: its model's name among `models` (its id while they load, `undefined`, and for a model not
- * offered) and the thinking level it runs at, as the model picker shows it. What is saved stays the choice.
+ * `choice` as a text names it: its model's label among `models` (its id while they load, `undefined`, and for a model not
+ * offered; its id in parentheses beside its name when another of its provider shares the name) and the thinking level
+ * it runs at, as the model picker shows it. What is saved stays the choice.
  */
 export function shownChoice(
 	models: readonly ProviderRows[] | undefined,
 	choice: ModelChoice,
 ): { readonly name: string; readonly thinking: ThinkingChoice } {
 	const chosen = offeredModel(models, choice);
-	return { name: chosen?.model.name ?? choice.model, thinking: currentThinking(choice, chosen) };
+	return {
+		name: chosen === undefined ? choice.model : modelLabelIn(models, choice.provider, chosen.model),
+		thinking: currentThinking(choice, chosen),
+	};
 }

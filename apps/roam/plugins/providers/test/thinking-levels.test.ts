@@ -59,7 +59,7 @@ describe("the thinking levels shown", () => {
 		}
 	});
 
-	it("name a choice by its model and the level it runs at; by its id and own level while the models load or not offered", () => {
+	it("name a choice by its model label and level, with its id while loading, gone, or sharing its provider's name", () => {
 		const model = { ...modelInfo(modelWith(0)), thinkingLevels: ["low" as const, "high" as const] };
 		// The test's own provider's id.
 		const provider = "p" as ProviderId;
@@ -68,6 +68,8 @@ describe("the thinking levels shown", () => {
 		assert.deepEqual(shownChoice(undefined, choice), { name: "m", thinking: "medium" });
 		assert.deepEqual(shownChoice([], choice), { name: "m", thinking: "medium" });
 		assert.deepEqual(shownChoice(rows, choice), { name: "M", thinking: "high" });
+		const paired = [{ ...rows[0]!, models: [model, { ...model, model: "m2" as typeof model.model }] }];
+		assert.deepEqual(shownChoice(paired, choice), { name: "M (m)", thinking: "high" });
 	});
 
 	it("are every level for a model not offered", () => {

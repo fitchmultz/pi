@@ -50,6 +50,7 @@ import {
 	useModelShortlist,
 } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { modelLabelIn } from "./model-label.ts";
 import {
 	DEFAULT_LEVEL,
 	groupedModels,
@@ -116,7 +117,7 @@ export function ModelPickerView({
 		return (
 			<Group state="read" variant={variant}>
 				<span className={`${partClass("model", variant)} ${styles.text}`} data-providers-picker="read">
-					<ModelLabel chosen={chosen} none={t("noModel")} value={value} variant={variant} />
+					<ModelLabel chosen={chosen} models={models} none={t("noModel")} value={value} variant={variant} />
 				</span>
 				{value !== null && levelsShown(chosen) ? (
 					<span className={`${partClass("thinking", variant)} ${styles.text}`} data-providers-picker="read">
@@ -173,7 +174,7 @@ function Rows({
 			<>
 				<ValueRow
 					label={t("model")}
-					value={<ModelLabel chosen={chosen} none={t("noModel")} value={value} variant="rows" />}
+					value={<ModelLabel chosen={chosen} models={models} none={t("noModel")} value={value} variant="rows" />}
 				/>
 				{level ? <ValueRow label={t("thinking")} value={currentThinking(value, chosen)} /> : null}
 			</>
@@ -229,7 +230,15 @@ function EditableModel(props: ModelSelection & { readonly chosen: OfferedModel |
 				label={t("model")}
 				data={{ "data-providers-model-trigger": "", "data-providers-picker": "pick" }}
 				onChoose={() => setOpen(true)}
-				value={<ModelLabel chosen={props.chosen} none={t("chooseModel")} value={props.value} variant="rows" />}
+				value={
+					<ModelLabel
+						chosen={props.chosen}
+						models={props.models}
+						none={t("chooseModel")}
+						value={props.value}
+						variant="rows"
+					/>
+				}
 			/>
 			{open ? <SheetModels {...props} onClose={() => setOpen(false)} /> : null}
 		</>
@@ -251,7 +260,15 @@ function SheetModels({
 		<RowSheet
 			Icon={SmartToyIcon}
 			title={t("model")}
-			line={<ModelLabel chosen={chosen} none={t("noModel")} value={selection.value} variant="rows" />}
+			line={
+				<ModelLabel
+					chosen={chosen}
+					models={selection.models}
+					none={t("noModel")}
+					value={selection.value}
+					variant="rows"
+				/>
+			}
 			onClose={onClose}
 		>
 			{({ close }) => {
@@ -420,16 +437,18 @@ function LevelText({ level }: { readonly level: ThinkingChoice }) {
 }
 
 /**
- * The model's text: its name and its provider's (left out in a narrow toolbar: `model-picker.module.css`), `none` for
- * no choice, or the id of a model not offered: in a form marked so; in a toolbar plain, the composer saying above its
- * field why it gets no answer.
+ * The model's text: its collision-aware label and its provider's (left out in a narrow toolbar:
+ * `model-picker.module.css`), `none` for no choice, or the id of a model not offered: in a form marked so; in a toolbar
+ * plain, the composer saying above its field why it gets no answer.
  */
 function ModelLabel({
+	models,
 	value,
 	chosen,
 	none,
 	variant,
 }: {
+	readonly models: readonly ProviderRows[];
 	readonly value: ModelChoice | null;
 	readonly chosen: OfferedModel | undefined;
 	readonly none: string;
@@ -447,18 +466,19 @@ function ModelLabel({
 			</span>
 		);
 	}
+	const label = modelLabelIn(models, value.provider, chosen.model);
 	return (
 		<span className={variant === "rows" ? styles.rowLabel : styles.modelLabel}>
-			<ModelName>{chosen.model.name}</ModelName>
+			<ModelName repeated={label !== chosen.model.name}>{label}</ModelName>
 			<span className={styles.modelProvider}>({chosen.providerLabel})</span>
 		</span>
 	);
 }
 
 /** A model's name (or the text in its place), cut short first. */
-function ModelName({ children }: { readonly children: ReactNode }) {
+function ModelName({ children, repeated = false }: { readonly children: ReactNode; readonly repeated?: boolean }) {
 	return (
-		<span className={styles.modelName} data-providers-name="">
+		<span className={styles.modelName} data-providers-name="" data-providers-repeated={repeated ? "" : undefined}>
 			{children}
 		</span>
 	);
@@ -548,7 +568,13 @@ function PickModel({
 					ref={rowTrigger ?? focus.trigger}
 					variant={variant}
 				>
-					<ModelLabel chosen={chosen} none={t("chooseModel")} value={selection.value} variant={variant} />
+					<ModelLabel
+						chosen={chosen}
+						models={selection.models}
+						none={t("chooseModel")}
+						value={selection.value}
+						variant={variant}
+					/>
 				</ModelTrigger>
 				<SearchableDropdown.Portal>
 					<SearchableDropdown.Positioner>

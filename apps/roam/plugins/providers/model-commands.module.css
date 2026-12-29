@@ -1,12 +1,9 @@
-/*
- * Change model…'s rows: a model's label wraps when its id makes it longer than a narrow menu, so models sharing a name
- * stay distinguishable.
- */
-.choices {
+/* A Change model… row whose model shares its provider's name: let its label wrap in a narrow menu so its id stays visible. */
+.choice {
 	display: contents;
 }
 
-.choices [data-command-label] {
+.choice [data-command-label] {
 	flex: 0 1 auto;
 	min-inline-size: 0;
 	white-space: normal;
