@@ -374,7 +374,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a query of punctuation alone matches no label's words",
-		file: `${M}/rank.ts`,
+		file: "src/things/fold.ts",
 		find: "WORDY.test(wanted) && ",
 		replace: "",
 		tests: [`${M}/test/rank.test.ts`],

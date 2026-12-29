@@ -107,3 +107,46 @@ function keyOf(row: Named): string {
 export function matchesWords(name: string, query: string): boolean {
 	return matches(name, wordsOf(query));
 }
+
+/** A label or query prepared once for repeated comparisons. */
+export type PreparedLabel = { readonly folded: string; readonly words: readonly string[] };
+
+export function prepareLabel(text: string): PreparedLabel {
+	return { folded: foldName(text), words: wordsOf(text) };
+}
+
+/** Exact 100, prefix 80, starting words 60, substring 50, characters in order 1 to 20, else 0. */
+export function rankLabel(query: string, label: string): number {
+	const wanted = foldName(query.trim());
+	return wanted === "" ? 1 : rank(wanted, foldName(label));
+}
+
+/** The same scores as rankLabel, reusing the prepared query and label across a list. */
+export function rankPreparedLabel(query: PreparedLabel, label: PreparedLabel): number {
+	return query.folded === "" ? 1 : rank(query.folded, label.folded, query.words, label.words);
+}
+
+/** A letter or a digit: punctuation alone has no words to match. */
+const WORDY = /[\p{L}\p{N}]/u;
+
+function rank(wanted: string, own: string, queryWords?: readonly string[], labelWords?: readonly string[]): number {
+	if (wanted.includes("/") && !own.includes("/")) return 0;
+	if (own === wanted) return 100;
+	if (own.startsWith(wanted)) return 80;
+	if (WORDY.test(wanted) && startsWords(queryWords ?? wordsOf(wanted), labelWords ?? wordsOf(own))) return 60;
+	if (own.includes(wanted)) return 50;
+	let first = -1;
+	let end = 0;
+	for (const char of wanted) {
+		const at = own.indexOf(char, end);
+		if (at === -1) return 0;
+		if (first === -1) first = at;
+		end = at + char.length;
+	}
+	// In UTF-16 code units, letters side by side span exactly the query's length.
+	return Math.max(1, Math.round((20 * wanted.length) / (end - first)));
+}
+
+function startsWords(query: readonly string[], label: readonly string[]): boolean {
+	return query.every((word) => label.some((each) => each.startsWith(word)));
+}

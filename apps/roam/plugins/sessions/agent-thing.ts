@@ -116,6 +116,7 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 						},
 						ctx,
 					);
+					await facts.publish({ session }, ctx);
 					return placed;
 				},
 				setCompaction: (args, ctx) => store.setCompaction({ agentThing, ...args }, ctx),
@@ -160,6 +161,9 @@ export function serveAgentThing(host: FacetHost<PiRoamPrincipal>): void {
 					{ agentThing, person: by.person, location: location.location },
 					ctx,
 				);
+			const [row] = (await (await ctx.get(AgentStore, {})).agents.one.page({ agentThing }, 1, ctx)).items;
+			if (row?.location !== null && row !== undefined)
+				await (await ctx.get(FactsPublisher, {})).publish({ session: row.session }, ctx);
 		},
 		deleted: async (agentThing, ctx) => {
 			await (await ctx.get(AgentStore, {})).remove({ agentThing }, ctx);

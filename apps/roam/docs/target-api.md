@@ -2254,9 +2254,9 @@ places the expansions after the said text; pages draw chips from the data, never
   `{ session }`): another session, so a message names one ("as in @Fix login"). Its source lists the sessions right
   below the place it looks in (`useSessionsHere`), the session's siblings or the workspace chip's own sessions.
   The composer lists named sessions the person is present in, leaving out the current one. A bare `@` lists them
-  newest first. Cmd+K searches named sessions across projects through `RolePlaces` after a brief pause in typing.
-  Cmd+K shows the name of the session's immediate parent beside the title unless the parent is Global or unnamed.
-  Both match a word, a prefix or a substring and show the newest first among equal matches.
+  newest first. Cmd+K and the Split picker search session names, hosts, and shared asks across projects through
+  `SearchRolePlaces` after a brief pause in typing. They show the session's immediate parent unless it is Global or
+  unnamed. Typed results rank the best matches first and show the newest first among equal matches.
   Its chip is the generic one, a click opens the session, dragged out it is
   the session's address. On the worker it is readable while the session's agents have a role there (its `Locate` as
   them is ready and names a session): `<mention n type="pi__sessions__session" session name path label>`, its content
@@ -5645,6 +5645,9 @@ other page hooks above are `/v1/web`'s.
   strictly below it; each root's subtree from the cached lines. Its cost is counted in three parts (grants read, subtree
   lines, path elements); rebuilding only a changed subtree inside a kept root is [ERNDL-1563 RolePlaces: rebuild only
   the changed subtree, reach only the views a change touches](https://linear.app/earendil/issue/ERNDL-1563) (planned).
+- **`SearchRolePlaces { under, kind, query, fields, except }`** searches the same visible workspaces of `kind` by name
+  and the comma-separated text summary `fields`. Its live `matches` hold has the best 20 hits, newest first at an
+  equal score. `except` leaves one workspace out before ranking (`""`: none).
 - **Names by id: `useTargetNames({ workspaces?, things?, at? })`.** Problem: a page that keeps ids in its own rows (a
   backup's sessions, a sidebar's places it doesn't list, a plugin's stored thing ids) needs each one's name, icon and
   link, and a `Workspace` hold or a `Locate` per row only for that costs an object, its admission and its frames per

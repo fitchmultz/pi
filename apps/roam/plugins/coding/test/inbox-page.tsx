@@ -11,8 +11,10 @@ import { asked } from "../../../test/requests.node.ts";
 import { gone, present } from "../../../test/world-page.tsx";
 import { pieceAt } from "./rail-page.tsx";
 
-export const ENTRY = "[data-coding-inbox-entry]";
-export const FOOT_ENTRY = `[data-coding-rail-foot] ${ENTRY}`;
+export const ENTRY =
+	":is([data-coding-sidebar], [data-coding-drawer], [data-coding-rail-home]) [data-coding-needs-you]";
+export const SHEET = "[data-coding-needs-you-sheet]";
+export const REQUEST_HISTORY = `${SHEET} [data-coding-request-history]`;
 export const DETAIL = "[data-coding-inbox-detail]";
 export const QUESTION = "Proceed?";
 export const rowOf = (request: RequestId) => `[data-coding-inbox-row="${request}"]`;
@@ -45,11 +47,14 @@ export const inboxPage = <T extends object>(
 		return { address: startOf(world), role: world.role, ...(await tree(world)) };
 	});
 
-/** Presses the Inbox in the rail, once its foot has all that is in it: a count that comes moves it. */
+/** Opens request history from the unified attention sheet. */
 export async function openInbox(page: ComponentPage): Promise<void> {
 	const entry = await present(ENTRY);
 	await page.loaded();
 	await page.user.click(entry);
+	const history = await present(REQUEST_HISTORY);
+	await page.loaded();
+	await page.user.click(history);
 }
 
 /** Opens the menu of `request`'s row, whose button shows under the mouse. */
@@ -65,12 +70,11 @@ export const replies = (page: ComponentPage) =>
 		.filter(({ contract, method }) => contract === Request.name && method !== "read")
 		.map(({ params, method, args }) => ({ ...(params as { readonly request: RequestId }), [method]: args[0] }));
 
-/** The Inbox's label in the rail, which says how many wait. */
+/** The attention label in the rail, which says how many wait. */
 export const inboxLabel = () => document.querySelector(ENTRY)?.getAttribute("aria-label");
 
 /** Waits until the Inbox's label says that `count` requests wait. */
-export const waiting = (count: number) =>
-	waitFor(() => assert.equal(inboxLabel(), `Inbox, ${count} ${count === 1 ? "request" : "requests"} waiting`));
+export const waiting = (count: number) => waitFor(() => assert.equal(inboxLabel(), `Needs you: ${count}`));
 
 /** Waits until the Inbox says it is empty, no request open over it. */
 export async function caughtUp(page: ComponentPage): Promise<void> {

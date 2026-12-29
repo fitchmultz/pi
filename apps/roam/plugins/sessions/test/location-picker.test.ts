@@ -54,6 +54,7 @@ const PILL = "[data-coding-project] [data-sessions-location]";
 
 /** "Change folder" beside the project while it works in its own folder. */
 const CHANGE = "[data-coding-project] [data-coding-start-change-folder]";
+const CHANGE_TEXT = `document.querySelector(${JSON.stringify(CHANGE)})?.textContent`;
 
 /** The pill's words. */
 const PILL_TEXT = `document.querySelector(${JSON.stringify(PILL)})?.textContent`;
@@ -212,8 +213,8 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				const { home } = page.server;
 				await madeAt(page, "code/webshop");
 				const name = `${viewport.phone ? "phone" : "desktop"}-${scheme}`;
-				// The project's own folder: no pill, "Change folder" beside the project.
-				await textOf(page, CHANGE);
+				// Both the device and the project's default folder are visible before hovering.
+				await browser.wait(`${CHANGE_TEXT} === ${JSON.stringify(`${SERVER_NAME} · ~/notes`)}`);
 				assert.equal(
 					await browser.evaluate<boolean>(`document.querySelector(${JSON.stringify(PILL)}) === null`),
 					true,
@@ -280,7 +281,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(CLOSED);
 				seen = await moved(page, seen, ["traverseTo"], "a pick closes the menu");
 				// The pick runs once the menu's close landed, and places the folder first: the pill reads it after.
-				await is(page, PILL_TEXT, "~/code");
+				await is(page, PILL_TEXT, `${SERVER_NAME} · ~/code`);
 				await describedAs(page, join(home, "code"));
 				if (!viewport.phone) await tipShows(page, join(home, "code"));
 				await browser.screenshot(join(SHOTS, `location-${name}-5-picked.png`));
@@ -309,7 +310,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				await browser.settled('[data-command-row="webshop"]');
 				await browser.click('[data-command-row="webshop"]');
 				await browser.wait(CLOSED);
-				await is(page, PILL_TEXT, "~/code/webshop");
+				await is(page, PILL_TEXT, `${SERVER_NAME} · ~/code/webshop`);
 				await describedAs(page, join(home, "code", "webshop"));
 				if (!viewport.phone) await tipShows(page, join(home, "code", "webshop"));
 				// A new scratch folder again: the first row on the machine.
@@ -319,16 +320,15 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				assert.match(await textOf(page, '[data-command-row="Scratch folder"]'), /New per session/);
 				await browser.click('[data-command-row="Scratch folder"]');
 				await browser.wait(CLOSED);
-				await is(page, PILL_TEXT, "a scratch folder");
+				await is(page, PILL_TEXT, `${SERVER_NAME} · Scratch folder`);
 				await describedAs(page, "A new empty folder, made for each session");
-				// The project's own folder again, from its group: no pill, "Change folder" back.
+				// The project's own folder again, from its group: its default label returns.
 				await browser.click(PILL);
 				await browser.wait(OPEN);
 				await browser.settled('[data-command-row="~/notes"]');
 				await browser.click('[data-command-row="~/notes"]');
 				await browser.wait(CLOSED);
-				await textOf(page, CHANGE);
-				assert.equal(await browser.evaluate<boolean>(`${PILL_TEXT} === undefined`), true, "no pill");
+				await is(page, CHANGE_TEXT, `${SERVER_NAME} · ~/notes`);
 			});
 		});
 	}
@@ -369,7 +369,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 			await browser.type("[data-command-menu] input", "artz-8");
 			await is(page, ROWS, "quartz-8");
 			await browser.click('[data-command-row="quartz-8"]');
-			await is(page, PILL_TEXT, "~/notes/quartz-8");
+			await is(page, PILL_TEXT, `${SERVER_NAME} · ~/notes/quartz-8`);
 		});
 	});
 
@@ -414,7 +414,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 			await browser.enter();
 			await is(page, HIGHLIGHTED, "Use ~/notes/quartz/");
 			await browser.enter();
-			await is(page, PILL_TEXT, "~/notes/quartz");
+			await is(page, PILL_TEXT, `${SERVER_NAME} · ~/notes/quartz`);
 		});
 	});
 

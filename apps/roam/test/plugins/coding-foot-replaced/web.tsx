@@ -1,6 +1,6 @@
 // A redesign of the coding rail's foot as apps.md teaches it (test code): `RailFootView` replaced through `Components`
 // with `replaces`, so it wins whatever its place in plugin order. It draws its own controls over the model it is given:
-// a collapse of its own (Elanor's `Sidebar.Trigger`) in the sidebar, Close in the drawer, the things switch and Settings.
+// a collapse of its own (Elanor's `Sidebar.Trigger`) in the sidebar, Close in the drawer, the things switch, Inbox, and Settings.
 
 import { Sidebar } from "@earendil-works/elanor-react";
 import { defineFacet } from "@earendil-works/pi-roam/v1";
@@ -13,7 +13,7 @@ export default defineFacet((_host, self) => {
 
 /** The replaced foot: one button per part of the model it draws. */
 function MyFoot({ model }: { readonly model: RailFootModel }) {
-	const { frame, settings, things } = model;
+	const { frame, inbox, settings, things } = model;
 	return (
 		<div data-test-my-foot={frame.kind}>
 			{frame.kind === "sidebar" ? (
@@ -30,6 +30,17 @@ function MyFoot({ model }: { readonly model: RailFootModel }) {
 			>
 				Things
 			</button>
+			{inbox === undefined ? null : (
+				<button
+					aria-label={inbox.label}
+					data-test-my-inbox={inbox.pressed ? "on" : "off"}
+					data-test-my-inbox-waiting={inbox.waiting ? "" : undefined}
+					onClick={inbox.toggle}
+					type="button"
+				>
+					{inbox.tip}
+				</button>
+			)}
 			{settings === undefined ? null : (
 				<button data-test-my-settings={settings.pressed ? "on" : "off"} onClick={settings.toggle} type="button">
 					Settings

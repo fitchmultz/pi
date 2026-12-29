@@ -14,7 +14,7 @@ export function SessionStatusMark({
 	status,
 	reason,
 }: {
-	readonly status: Exclude<SessionStatus, "idle">;
+	readonly status: SessionStatus;
 	readonly reason: string | undefined;
 }) {
 	const { t } = useMessages(sessionsMessages);

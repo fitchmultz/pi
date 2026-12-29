@@ -22,6 +22,7 @@ import {
 	KindName,
 	listOf,
 	lit,
+	map,
 	method,
 	nul,
 	num,
@@ -41,6 +42,7 @@ import {
 	union,
 	type ViewId,
 	WorkspaceId,
+	whileFollowed,
 } from "@earendil-works/pi-roam/v1";
 import { BlockSchema } from "./block.ts";
 import { ATTENTION, KeptFrom, ManagedBy, Party, RowMarks, RowSummary } from "./contract.ts";
@@ -162,22 +164,30 @@ export const RolePlaceActivity = obj({ madeAt: EpochMs, touchedAt: EpochMs, atte
 /** A workspace's activity as `RolePlaces` shows it (see `RolePlaceActivity`). */
 export type RolePlaceActivity = Static<typeof RolePlaceActivity>;
 
-/**
- * A workspace where the caller has a role (present), as `RolePlaces` shows it: its id, workspace kind and name, the
- * caller's rung there (`roleAt`), its path from Pi down to it, each workspace on it with its name (the reader's own
- * path: its names theirs to see, target §8), and, when the list asks for it, its activity.
- */
-export const RolePlaceRow = obj({
+const ROLE_PLACE = {
 	workspace: WorkspaceId,
 	kind: KindName,
 	name: str(),
 	role: Rung,
 	path: arr(obj({ workspace: WorkspaceId, name: str() })),
 	activity: opt(RolePlaceActivity),
-});
+};
+
+/**
+ * A workspace where the caller has a role (present), as `RolePlaces` shows it: its id, workspace kind and name, the
+ * caller's rung there (`roleAt`), its path from Pi down to it, each workspace on it with its name (the reader's own
+ * path: its names theirs to see, target §8), and, when the list asks for it, its activity.
+ */
+export const RolePlaceRow = obj(ROLE_PLACE);
 
 /** A workspace where the caller has a role (see `RolePlaceRow`). */
 export type RolePlaceRow = Static<typeof RolePlaceRow>;
+
+export const IndexedRolePlace = obj({ ...ROLE_PLACE, terms: opt(map(str())) });
+export type IndexedRolePlace = Static<typeof IndexedRolePlace>;
+export const RolePlaceMatch = obj({ place: IndexedRolePlace, score: num() });
+export type RolePlaceMatch = Static<typeof RolePlaceMatch>;
+export const ROLE_PLACE_MATCH_LIMIT = 20;
 
 /**
  * Who did something Share names (set a role row, made a link), under the hidden-names rule: a person (their name now),
@@ -469,7 +479,7 @@ export const PiPersonRowOrder = ordered(PiPersonRow, { key: ["person"] });
 export const PickerRowOrder = ordered(PickerRow, { key: ["partyKey"] });
 /** The agents picker's order, paged: by `rank`, then `sort`, the party key breaking ties. */
 export const AgentPickRowOrder = ordered(AgentPickRow, { key: ["partyKey"], order: ["rank", "sort", "partyKey"] });
-export const RolePlaceRowOrder = ordered(RolePlaceRow, { key: ["workspace"] });
+export const RolePlaceRowOrder = ordered(IndexedRolePlace, { key: ["workspace"] });
 export const AgentsThingOrder = ordered(AgentsThing, { key: ["thing"] });
 export const PrivateLeavingOrder = ordered(PrivateLeaving, { key: ["partyKey"] });
 
@@ -533,6 +543,18 @@ export const RolePlaces = thingsPlugin.remote("role-places", {
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: { list: listOf(RolePlaceRow) },
+});
+
+/**
+ * The best matches among places the caller can see, by name and the comma-separated text summary `fields`.
+ * An empty `except` leaves all matches eligible.
+ */
+export const SearchRolePlaces = thingsPlugin.remote("search-role-places", {
+	version: 1,
+	params: { under: WorkspaceId, kind: KindName, query: Query, fields: str(), except: WorkspaceId },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { matches: whileFollowed(arr(RolePlaceMatch, { max: ROLE_PLACE_MATCH_LIMIT })) },
 });
 
 /**

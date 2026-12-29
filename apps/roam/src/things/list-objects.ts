@@ -43,7 +43,6 @@ import {
 	PersonId,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
-	type RolePlaceRow,
 	RolePlaces,
 	type Self,
 	sessionOf,
@@ -69,6 +68,7 @@ import {
 	ThingsStore,
 } from "./contract.server.ts";
 import { NO_WORKSPACE } from "./contract.ts";
+import { type PreparedLabel, prepareLabel, rankPreparedLabel } from "./fold.ts";
 import type { ComputedSource } from "./list-rows.ts";
 import {
 	AgentElevationOrder,
@@ -80,6 +80,7 @@ import {
 	AllInviteLinks,
 	ArchivedList,
 	ArchivedRowOrder,
+	type IndexedRolePlace,
 	InheritedRole,
 	InviteAgents,
 	InviteLink,
@@ -98,7 +99,10 @@ import {
 	PrivateLeavingOrder,
 	PrivatePreview,
 	Query,
+	ROLE_PLACE_MATCH_LIMIT,
+	type RolePlaceMatch,
 	RolePlaceRowOrder,
+	SearchRolePlaces,
 	SessionElevations,
 	ShareList,
 	ShareRowOrder,
@@ -202,6 +206,7 @@ const RolePlaceRows = thingsPlugin.local("role-place-rows", {
 		containers: bool(),
 		makes: str(),
 		activity: bool(),
+		searchFields: str(),
 	},
 	members: { rows: RolePlaceRowOrder },
 });
@@ -435,7 +440,7 @@ function serveArchived(host: FacetHost<PiRoamPrincipal>): void {
  * (a person or a session's agents).
  */
 function serveRolePlaces(host: FacetHost<PiRoamPrincipal>): void {
-	host.serve(RolePlaceRows, ({ under, callerKey: caller, kind, containers, makes, activity }, self) => {
+	host.serve(RolePlaceRows, ({ under, callerKey: caller, kind, containers, makes, activity, searchFields }, self) => {
 		const handles = self.registry(AccessHandles);
 		// As a list's source: a store object that ended ends the attachment, the next store's handle attaches again.
 		self.retryOn(handles);
@@ -449,14 +454,15 @@ function serveRolePlaces(host: FacetHost<PiRoamPrincipal>): void {
 			// The kind's name the caller sent: checked against the catalog where the rows are built.
 			makes: makes === "" ? undefined : (makes as KindName),
 			activity,
+			searchFields: searchFields === "" ? undefined : idsOfText(searchFields),
 		};
 		return {
-			rows: self.ordered<RolePlaceRow>((observer, ctx) =>
+			rows: self.ordered<IndexedRolePlace>((observer, ctx) =>
 				attachToWorld(
 					handles,
 					// Told arrays are never changed (each change tells a new one).
 					async (handle) =>
-						(await handle.rolePlaces(source, observer, ctx)) as FollowAttachment<RolePlaceRow[]> | undefined,
+						(await handle.rolePlaces(source, observer, ctx)) as FollowAttachment<IndexedRolePlace[]> | undefined,
 					ctx,
 				),
 			),
@@ -467,7 +473,15 @@ function serveRolePlaces(host: FacetHost<PiRoamPrincipal>): void {
 		({ under, kind, containers, makes, activity }, principal, _admitted, self) => ({
 			list: self.list(
 				"rows",
-				self.get(RolePlaceRows, { under, callerKey: callerKey(principal), kind, containers, makes, activity }).rows,
+				self.get(RolePlaceRows, {
+					under,
+					callerKey: callerKey(principal),
+					kind,
+					containers,
+					makes,
+					activity,
+					searchFields: "",
+				}).rows,
 			).value,
 		}),
 		{
@@ -475,6 +489,50 @@ function serveRolePlaces(host: FacetHost<PiRoamPrincipal>): void {
 				principal.kind === "server" ? constant(NOT_A_PARTY) : admitStanding({ workspace: under }, principal, self),
 		},
 	);
+	host.serve(
+		SearchRolePlaces,
+		({ under, kind, query, fields, except }, principal, _admitted, self) => {
+			const source = self.get(RolePlaceRows, {
+				under,
+				kind,
+				callerKey: callerKey(principal),
+				containers: false,
+				makes: "",
+				activity: true,
+				searchFields: fields,
+			});
+			const wanted = prepareLabel(query.trim());
+			return {
+				matches: self.derive([self.list("places", source.rows).value], ([{ rows }]) =>
+					rankPlaces(rows, wanted, except),
+				),
+			};
+		},
+		{
+			admit: ({ under }, principal, self) =>
+				principal.kind === "server" ? constant(NOT_A_PARTY) : admitStanding({ workspace: under }, principal, self),
+		},
+	);
+}
+
+const placeTerms = new WeakMap<IndexedRolePlace, readonly PreparedLabel[]>();
+
+function rankPlaces(rows: readonly IndexedRolePlace[], query: PreparedLabel, except: WorkspaceId): RolePlaceMatch[] {
+	const found: RolePlaceMatch[] = [];
+	for (const place of rows) {
+		if (place.workspace === except || place.name === "") continue;
+		let labels = placeTerms.get(place);
+		if (labels === undefined) {
+			labels = [place.name, ...Object.values(place.terms ?? {})].map(prepareLabel);
+			placeTerms.set(place, labels);
+		}
+		let score = 0;
+		for (const label of labels) score = Math.max(score, rankPreparedLabel(query, label));
+		if (score > 0) found.push({ place, score });
+	}
+	return found
+		.sort((a, b) => b.score - a.score || (b.place.activity?.touchedAt ?? 0) - (a.place.activity?.touchedAt ?? 0))
+		.slice(0, ROLE_PLACE_MATCH_LIMIT);
 }
 
 /** Where one target sits for one caller (`Locate`): the World's keyed answer, followed. */

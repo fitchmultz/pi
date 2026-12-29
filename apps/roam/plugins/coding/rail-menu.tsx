@@ -95,6 +95,7 @@ export function RowActions({
 	end,
 	status,
 	access,
+	lineActions,
 	children,
 }: {
 	readonly row: RailRow;
@@ -106,6 +107,7 @@ export function RowActions({
 	readonly end: ReactNode;
 	readonly status?: ReactNode;
 	readonly access?: ReactNode;
+	readonly lineActions?: ReactNode;
 	readonly children: (props: AnchorHTMLAttributes<HTMLAnchorElement>) => ReactNode;
 }) {
 	const { t } = useMessages(messages);
@@ -195,6 +197,7 @@ export function RowActions({
 			access={access}
 			end={end}
 			head={head}
+			lineActions={lineActions}
 			menu={menu}
 			name={row.name}
 			narrow={narrow}
@@ -403,6 +406,7 @@ export function MenuActions({
 	status,
 	access,
 	controls,
+	lineActions,
 	children,
 }: {
 	readonly menu: LineMenu;
@@ -414,6 +418,7 @@ export function MenuActions({
 	readonly status?: ReactNode;
 	readonly access?: ReactNode;
 	readonly controls?: ReactNode;
+	readonly lineActions?: ReactNode;
 	readonly children: ReactNode;
 }) {
 	const { dialog, setDialog } = state;
@@ -429,6 +434,7 @@ export function MenuActions({
 					access={access}
 					end={end}
 					head={head}
+					lineActions={lineActions}
 					menu={menu}
 					name={name}
 					onDialog={setDialog}
@@ -444,6 +450,7 @@ export function MenuActions({
 					controls={controls}
 					editing={dialog?.kind === "rename"}
 					end={end}
+					lineActions={lineActions}
 					menu={menu}
 					more={state.more}
 					name={name}
@@ -522,6 +529,7 @@ function DesktopActions({
 	status,
 	access,
 	controls,
+	lineActions,
 	children,
 }: {
 	readonly menu: LineMenu;
@@ -535,6 +543,7 @@ function DesktopActions({
 	readonly status: ReactNode;
 	readonly access: ReactNode;
 	readonly controls: ReactNode;
+	readonly lineActions: ReactNode;
 	readonly children: ReactNode;
 }) {
 	const { t } = useMessages(messages);
@@ -569,7 +578,7 @@ function DesktopActions({
 		<ContextMenu.Root disabled={editing} popup={context}>
 			<ContextMenu.Trigger onKeyDown={editing ? undefined : onKeyDown} render={<div className={styles.line} />}>
 				{children}
-				<LineEnd access={access} status={status} words={end}>
+				<LineEnd access={access} after={lineActions} status={status} words={end}>
 					{controls}
 					<Menu.Root disabled={editing} popup={menu}>
 						<Menu.Trigger
@@ -705,6 +714,7 @@ function PhoneActions({
 	end,
 	status,
 	access,
+	lineActions,
 	children,
 }: {
 	readonly menu: LineMenu;
@@ -715,6 +725,7 @@ function PhoneActions({
 	readonly end: ReactNode;
 	readonly status: ReactNode;
 	readonly access: ReactNode;
+	readonly lineActions: ReactNode;
 	readonly children: ReactNode;
 }) {
 	const { t } = useMessages(messages);
@@ -738,18 +749,21 @@ function PhoneActions({
 				<LineEnd
 					access={access}
 					after={
-						<IconButton
-							aria-label={t("actions", name)}
-							className={styles.touch}
-							data-coding-more=""
-							hierarchy="tertiary"
-							onClick={() => {
-								onOpen(true);
-								setOpen(true);
-							}}
-						>
-							<MoreHorizIcon />
-						</IconButton>
+						<>
+							{lineActions}
+							<IconButton
+								aria-label={t("actions", name)}
+								className={styles.touch}
+								data-coding-more=""
+								hierarchy="tertiary"
+								onClick={() => {
+									onOpen(true);
+									setOpen(true);
+								}}
+							>
+								<MoreHorizIcon />
+							</IconButton>
+						</>
 					}
 					status={status}
 					words={end}

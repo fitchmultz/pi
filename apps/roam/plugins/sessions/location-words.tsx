@@ -47,15 +47,21 @@ export function LocationWords({
 	said,
 	empty,
 	look,
-}: Pick<LocationPickerProps, "workspace" | "empty" | "look"> & { readonly said: Said }) {
+	showMachine,
+}: Pick<LocationPickerProps, "workspace" | "empty" | "look" | "showMachine"> & { readonly said: Said }) {
 	const text = useMessageText();
 	// `empty`'s words need nothing held.
 	if (said.kind === "folder" && said.value === null && empty !== undefined) return <>{text(empty)}</>;
-	return <Words look={look} said={said} workspace={workspace} />;
+	return <Words look={look} said={said} showMachine={showMachine} workspace={workspace} />;
 }
 
 /** The machine and the folder (see `LocationWords`), read from the machines, This device and the machine's home. */
-function Words({ workspace, said, look }: Pick<LocationPickerProps, "workspace" | "look"> & { readonly said: Said }) {
+function Words({
+	workspace,
+	said,
+	look,
+	showMachine,
+}: Pick<LocationPickerProps, "workspace" | "look" | "showMachine"> & { readonly said: Said }) {
 	const { t } = useMessages(messages);
 	const machinesHold = useMachines(workspace);
 	const machines = machinesHold.kind === "ready" ? machinesHold.rows : undefined;
@@ -83,7 +89,8 @@ function Words({ workspace, said, look }: Pick<LocationPickerProps, "workspace" 
 				)}
 			</>
 		);
-	return <>{look === "line" && here ? folder.short : t("machineFolder", machine, folder.short)}</>;
+	const folderAlone = look === "line" && (showMachine ? machine === "" : here);
+	return <>{folderAlone ? folder.short : t("machineFolder", machine, folder.short)}</>;
 }
 
 /**

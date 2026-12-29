@@ -33,6 +33,7 @@ import {
 	MaxTurnsOrNull,
 	ModelChoiceOrNull,
 	RunState,
+	SessionAsk,
 } from "./contract.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
@@ -52,6 +53,9 @@ const WholeReport = obj({
 	answeredAt: int<EpochMs>({ min: 0 }),
 	wakeAt: union([int<EpochMs>({ min: 0 }), nul()]),
 	active: bool(),
+	host: opt(union([MachineId, nul()])),
+	ask: opt(SessionAsk),
+	backgroundJobs: opt(int({ min: 0 })),
 });
 
 /** What changed since the report before: each field only when it changed; `ended` the conversations that ended. */
@@ -66,6 +70,9 @@ const ChangesReport = obj({
 	answeredAt: opt(int<EpochMs>({ min: 0 })),
 	wakeAt: opt(union([int<EpochMs>({ min: 0 }), nul()])),
 	active: opt(bool()),
+	host: opt(union([MachineId, nul()])),
+	ask: opt(union([SessionAsk, nul()])),
+	backgroundJobs: opt(union([int({ min: 0 }), nul()])),
 });
 
 /** A report of the session's worker: whole (the first of a worker, and after `sendWhole`), or the changes. */
@@ -124,7 +131,7 @@ export type FollowedSettings = Static<typeof FollowedSettings>;
  */
 export const OwnAgent = sessionsPlugin.remote("own-agent", {
 	// The worker and the server restart together (an older holder waits `contract_mismatch`).
-	version: 2,
+	version: 3,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	admission: obj({}),

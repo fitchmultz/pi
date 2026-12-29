@@ -3,22 +3,23 @@
 // sessions, so a workspace chip lists that place's), named ones the person is present in, the composer's own session
 // left out. Each is labelled by its name. A bare `@` lists them newest first; a typed query only those it matches by a
 // word, a prefix or a substring (`rankLabel` 50 or more), never letters merely in order, the newest first among equal
-// matches. Cmd+K uses RolePlaces to search the names of all sessions the reader has a role in. A chip or menu pick
-// opens the session.
+// matches. Cmd+K searches the names, hosts and asks of all sessions the reader has a role in, on the server.
 
 import {
 	type EpochMs,
 	type FacetSelf,
-	NO_TIME,
 	PI_WORKSPACE,
+	QUERY_MAX,
+	type RolePlaceMatch,
 	type RolePlaceRow,
-	RolePlaces,
+	SearchRolePlaces,
 	type SessionId,
+	sessionOf,
 } from "@earendil-works/pi-roam/v1";
-import { type PreparedLabel, prepareLabel, rankLabel, rankPreparedLabel } from "@earendil-works/pi-roam/v1/mentions";
-import { ChatBubbleIcon, ForumIcon, useErrorText, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
+import { ChatBubbleIcon, ForumIcon, useHeld } from "@earendil-works/pi-roam/v1/web";
 import { mentionType, type SourceItem, type SourceProps } from "@earendil-works/pi-roam/v1/web/mentions";
-import { createElement, useEffect, useMemo, useState } from "react";
+import { createElement, useEffect, useState } from "react";
 import { SessionMention, type SessionSubject, SessionWorkspace } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { useSessionsHere } from "./sessions-here.ts";
@@ -39,56 +40,58 @@ export function SessionSource(props: SourceProps<SessionSubject>) {
 	return createElement(props.purpose === "open" ? AllSessions : LocalSessions, props);
 }
 
-const SESSION_PLACES = {
-	under: PI_WORKSPACE,
-	kind: SessionWorkspace.name,
-	containers: false,
-	makes: "",
-	activity: true,
-};
-const LIST = ["list"] as const;
+const SEARCH_PAUSE_MS = 150;
+const MATCHES = ["matches"] as const;
 
-const TITLE_PAUSE_MS = 150;
+/** A bounded search shared by Go to and Coding. Each hold asks for only the settled query. */
+export function useSessionSearch(query: string, except?: SessionId) {
+	const wanted = query.trim().slice(0, QUERY_MAX);
+	const [settled, setSettled] = useState("");
+	useEffect(() => {
+		const timer = setTimeout(() => setSettled(wanted), SEARCH_PAUSE_MS);
+		return () => clearTimeout(timer);
+	}, [wanted]);
+	return useHeld(
+		SearchRolePlaces,
+		wanted !== "" && wanted === settled
+			? {
+					under: PI_WORKSPACE,
+					kind: SessionWorkspace.name,
+					query: wanted,
+					fields: "host,ask",
+					except: except ?? PI_WORKSPACE,
+				}
+			: undefined,
+		MATCHES,
+	);
+}
 
 function AllSessions({ query, report }: SourceProps<SessionSubject>) {
-	// Wait before acquiring the list too. Once acquired, keep it through subsequent edits.
-	const [settled, setSettled] = useState<string>();
-	useEffect(() => {
-		const timer = setTimeout(() => setSettled(query), TITLE_PAUSE_MS);
-		return () => clearTimeout(timer);
-	}, [query]);
-	const places = useHeld(RolePlaces, settled === undefined ? undefined : SESSION_PLACES, LIST);
-	const rows = places.kind === "ready" ? places.held.data.list.rows : undefined;
-	const errorText = useErrorText();
-	const error = places.kind === "failed" ? errorText(places.error) : undefined;
-	const sessions = useMemo(() => rows?.filter((row) => row.name !== "").map(prepareSession), [rows]);
+	const found = useSessionSearch(query);
+	const matches = found.kind === "ready" ? found.held.data.matches : undefined;
 	useEffect(() => {
 		// Report pending immediately so the other sources can show their answers while typing.
-		if (query !== settled || places.kind === "loading") return report({ query, items: [], done: false });
-		const items = sessions === undefined ? [] : matchingSessions(sessions, query, undefined);
-		report({ query, items, done: true, ...(error === undefined ? {} : { error }) });
-	}, [query, settled, sessions, places.kind, error, report]);
+		if (query.trim() === "") return report({ query, items: [], done: true });
+		if (found.kind === "loading") return report({ query, items: [], done: false });
+		if (found.kind === "failed") return report({ query, items: [], done: true, error: found.error });
+		const items = matches?.map(openableSession) ?? [];
+		report({ query, items, done: true });
+	}, [query, found, matches, report]);
 	return null;
 }
 
-// RolePlaces replaces changed rows. A rename prepares the new title, while activity in one session leaves
-// the other sessions' prepared titles intact. Releasing a row lets its prepared words go with it.
-const prepared = new WeakMap<RolePlaceRow, SessionName>();
-
-function prepareSession(row: RolePlaceRow): SessionName {
-	let session = prepared.get(row);
-	if (session === undefined) {
-		session = {
-			// RolePlaces was filtered to the session kind.
-			session: row.workspace as SessionId,
-			name: row.name,
-			touchedAt: row.activity?.touchedAt ?? NO_TIME,
-			path: row.path,
-			label: prepareLabel(row.name),
-		};
-		prepared.set(row, session);
-	}
-	return session;
+function openableSession({ place, score }: RolePlaceMatch, at: number): SourceItem<SessionSubject> {
+	const session = sessionOf(place.workspace);
+	const project = place.path.length > 2 ? place.path.at(-2)?.name : undefined;
+	const hint = [project, place.terms?.host].filter(Boolean).join(" · ");
+	return {
+		key: session,
+		subject: { session },
+		label: place.name,
+		icon: ForumIcon,
+		...(hint === "" ? {} : { hint }),
+		score: score - at / 1_000,
+	};
 }
 
 function LocalSessions({ query, where, scope, report }: SourceProps<SessionSubject>) {
@@ -115,7 +118,6 @@ type SessionName = {
 	readonly name: string;
 	readonly touchedAt: EpochMs;
 	readonly path?: RolePlaceRow["path"];
-	readonly label?: PreparedLabel;
 };
 
 /** The lowest score a typed query lists: a substring (`rankLabel`'s 50), a word or a prefix; not letters in order. */
@@ -137,12 +139,11 @@ export function matchingSessions(
 	own: SessionId | undefined,
 ): readonly SourceItem<SessionSubject>[] {
 	const trimmed = query.trim();
-	const wanted = prepareLabel(trimmed);
 	const bare = trimmed === "";
 	const found: { readonly row: SessionName; readonly score: number }[] = [];
 	for (const row of rows) {
 		if (row.session === own) continue;
-		const score = row.label === undefined ? rankLabel(query, row.name) : rankPreparedLabel(wanted, row.label);
+		const score = rankLabel(trimmed, row.name);
 		if (bare || score >= MATCH_MIN) found.push({ row, score });
 	}
 	found.sort((a, b) => b.score - a.score || b.row.touchedAt - a.row.touchedAt);

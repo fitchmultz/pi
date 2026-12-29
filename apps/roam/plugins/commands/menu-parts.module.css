@@ -58,17 +58,19 @@
 }
 
 /* The title keeps its whole width (cut only where it alone is wider than the row): the hint gives way. */
+.label {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
 .title {
 	flex: none;
 	max-inline-size: 100%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-}
-
-/* A command without a hint gives up title space to keep the icon and key caps in view. */
-.row > .title:has(+ .end) {
-	flex-shrink: 1;
 }
 
 .hint {

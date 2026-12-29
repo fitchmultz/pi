@@ -6,6 +6,7 @@ import type { KindName, MessageData, SessionId, WorkspaceId } from "@earendil-wo
 import type { ConversationKey, Location, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { type CommandResult, plugin } from "@earendil-works/pi-roam/v1/web";
+import type { ReactElement } from "react";
 import type { LocationChoice, LocationChoiceOrNull } from "./contract.ts";
 import type { SessionStatus } from "./status.ts";
 
@@ -32,7 +33,8 @@ export {
 	useMainConversation,
 	useSessionAgent,
 } from "./session-agent.ts";
-export { markOf, type RowStatus, reasonOf, type SessionStatus } from "./status.ts";
+export { useSessionSearch } from "./session-mention-web.ts";
+export { askOf, markOf, type RowStatus, reasonOf, type SessionStatus } from "./status.ts";
 /** How long ago something happened, as session lists show it (`time-ago.ts`). */
 export { TimeAgo } from "./time-ago.ts";
 
@@ -110,6 +112,10 @@ export type LocationPickerValue =
 
 /** What `LocationPicker` takes: what it chooses (`LocationPickerValue`), where, and how it looks. */
 export type LocationPickerProps = LocationPickerValue & {
+	/** In a line, include the machine even when it is This device. */
+	readonly showMachine?: true;
+	/** A custom machine-and-folder line trigger. Its children and full path tooltip come from the picker. */
+	readonly renderLine?: ((describedBy: string) => ReactElement) | undefined;
 	/** Where it is used: the machines the person may use there, their recent folders on each. */
 	readonly workspace: WorkspaceId;
 	/** The words where a folder `null` is no location yet (a project's "Choose a folder"); none: This device's home. */

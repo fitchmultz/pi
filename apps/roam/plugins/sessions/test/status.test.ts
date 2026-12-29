@@ -43,7 +43,7 @@ function childPresence(row: SelectionRow): Extract<ChildPresence, { kind: "prese
 }
 
 describe("a session row's status", () => {
-	it("is failed, then working, then unread, else idle, for every attention and read state, on either row", () => {
+	it("is failed, then needs you, working, unread, or idle, for every attention and read state on either row", () => {
 		const reads = [
 			{ read: undefined, unread: false },
 			{ read: 900, unread: true },
@@ -53,7 +53,11 @@ describe("a session row's status", () => {
 		for (const attention of ATTENTIONS) {
 			for (const { read, unread } of reads) {
 				const expected: SessionStatus =
-					attention === "failed" ? "failed" : attention === "working" ? "working" : unread ? "unread" : "idle";
+					attention === "failed" || attention === "needs-you" || attention === "working"
+						? attention
+						: unread
+							? "unread"
+							: "idle";
 				const row = selectionRow(attention, 1200, read);
 				assert.equal(markOf(row), expected, `${attention}, read at ${read}`);
 				assert.equal(markOf(childPresence(row)), expected, `a child: ${attention}, read at ${read}`);

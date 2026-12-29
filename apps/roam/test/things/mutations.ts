@@ -4105,8 +4105,8 @@ const ROLE_PLACES_ACTIVITY: readonly Mutation[] = [
 	{
 		rule: "a RolePlaces row's activity is patched as its facts change",
 		file: "src/things/world.ts",
-		find: "if (view.lists(after!.workspace)) change(view).touched.add(after!.workspace);",
-		replace: "if (view.lists(after!.workspace)) continue;",
+		find: "change(view).touched.add(now.workspace);",
+		replace: "",
 		tests: ["test/things/role-places.test.ts"],
 		fails: "a row's facts patched",
 	},

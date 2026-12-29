@@ -120,8 +120,12 @@ export const AgentsV1 = sessionsPlugin.table("agents", {
 	},
 });
 
-export const Agents = evolveTable(AgentsV1, (t) =>
+const AgentsV2 = evolveTable(AgentsV1, (t) =>
 	t.add("maxTurns", opt(int())).json("model", widenedCell(ModelChoiceOrNull)),
+);
+
+export const Agents = evolveTable(AgentsV2, (t) =>
+	t.add("host", opt(NAMED_MACHINE)).add("ask", opt(str())).add("backgroundJobs", opt(int())),
 );
 
 /** An agent thing's row as stored (see `Agents`). */

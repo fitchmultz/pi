@@ -583,6 +583,10 @@ export {
 	matches,
 	matchesWords,
 	type Named,
+	type PreparedLabel,
+	prepareLabel,
+	rankLabel,
+	rankPreparedLabel,
 	wordsOf,
 } from "../../things/fold.ts";
 export { Group, GroupMember } from "../../things/group.ts";
@@ -632,9 +636,11 @@ export {
 	PrivateLeaving,
 	PrivatePreview,
 	QUERY_MAX,
+	type RolePlaceMatch,
 	RolePlaceRow,
 	RolePlaces,
 	RowAccess,
+	SearchRolePlaces,
 	SelectionList,
 	SessionElevations,
 	ShareElevation,

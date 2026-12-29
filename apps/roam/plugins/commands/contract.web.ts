@@ -5,7 +5,7 @@
 // (`useCommandMenuChip`), how a control elsewhere opens the menu on a page (`useOpenCommandMenu`, through
 // `CommandMenuOpener`), and the menu's button for whoever places it (`CommandMenuButton`).
 
-import type { EpochMs, MessageData } from "@earendil-works/pi-roam/v1";
+import type { EpochMs, KindName, MessageData, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { type Command, type CommandResult, SearchIcon, StepsIcon, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { type ComponentType, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { messages } from "./messages.ts";
@@ -23,6 +23,41 @@ export const OpenMenu: Command = {
 	icon: SearchIcon,
 	keys: ["mod+k", { key: "mod+shift+k", platform: "other" }],
 };
+
+/** An alternate pick for an openable destination in the palette. */
+export const SplitResult: Command = {
+	id: commandsPlugin.id("open-result-in-split"),
+	title: messages.message("openResultInSplit"),
+	keys: ["mod+enter"],
+};
+
+/** Contributions render groups inside the palette's existing selection list. */
+export type PaletteMatch = {
+	readonly key: string;
+	readonly title: MessageData;
+	readonly score: number;
+	readonly row: ReactNode;
+	/** Decorate this result with the path hint from a matching Go to item. */
+	readonly withHint?: (hint: string) => ReactNode;
+};
+
+export type PaletteSourceProps = {
+	readonly query: string;
+	readonly focusedWorkspace: WorkspaceId | undefined;
+	readonly action: <A>(command: Command<A>) => ((args: A) => CommandResult) | undefined;
+	readonly report: (result: {
+		readonly pending: boolean;
+		/** The source shows its own error; an empty search is not a completed search. */
+		readonly failed?: boolean;
+		readonly matches?: readonly PaletteMatch[];
+		/** A Go to type enriched when this source can see the same destination. */
+		readonly enriches: string;
+		readonly actionsFor: KindName;
+	}) => void;
+};
+
+/** The optional session and attention lists above the general commands. */
+export const PaletteContent = commandsWeb.component<PaletteSourceProps>("palette-content");
 
 /** Switches logging every key press to the page's console on and off (handled at the page level). */
 export const LogKeys: Command = {
@@ -60,6 +95,9 @@ export type CommandItemProps = {
 	readonly title: string;
 	readonly hint?: string | undefined;
 	readonly icon?: ComponentType | undefined;
+	readonly itemId?: string;
+	readonly detail?: ReactNode;
+	readonly onSplit?: (() => CommandResult) | undefined;
 } & (
 	| { readonly onPick: () => CommandResult; readonly onContinue?: (() => void) | undefined }
 	| { readonly onPick?: undefined; readonly onContinue: () => void }

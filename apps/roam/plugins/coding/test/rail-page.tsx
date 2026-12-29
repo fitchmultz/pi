@@ -6,6 +6,14 @@ import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
 import type { Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { present } from "../../../test/world-page.tsx";
+import type { RailThings } from "../rail-model.ts";
+
+export const RAIL_OPTIONS = "[data-coding-rail-options]";
+
+export async function showFiles(page: ComponentPage, state: RailThings): Promise<void> {
+	await page.user.click(await present(RAIL_OPTIONS));
+	await page.user.click(await present(`[data-coding-show-files='${state}']`));
+}
 
 /** Open the phone drawer unless the rail already fills the screen. */
 export async function openRail(page: ComponentPage, viewport: Viewport): Promise<void> {

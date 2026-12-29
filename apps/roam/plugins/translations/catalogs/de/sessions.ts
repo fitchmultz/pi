@@ -74,6 +74,7 @@ export const catalog = {
 			count === 1 ? "Sitzung einmal geändert" : `Sitzung ${formatNumber(count)}-mal geändert`,
 		shared: "Mit Personen hier geteilt",
 		markFailed: "Fehlgeschlagen",
+		markNeedsYou: "Ihre Aufmerksamkeit ist gefragt",
 		markFailedWhy: (reason: string) => `Fehlgeschlagen: ${reason}`,
 		failedModel: "Die Antwort des Modells ist fehlgeschlagen",
 		failedNoModel: "Kein Modell verfügbar",

@@ -34,18 +34,20 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useViewOrder } from "@earendil-works/pi-roam/v1/web/kit";
 import {
+	groupOf,
 	type Pane,
 	type PaneGroupId,
 	type PaneId,
 	PaneLayout,
 	usePaneShown,
 } from "@earendil-works/pi-roam/v1/web/layout";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AddViewButton, addable, hasAddChoices } from "./add-view.tsx";
 import { TRANSCRIPT, viewEntries } from "./area-grid.ts";
 import type { AreaActions, AreaMoves } from "./area-moves.ts";
 import styles from "./coding.module.css";
 import { messages } from "./messages.ts";
+import { DesktopPane, PaneHeader } from "./pane-header.tsx";
 import type { SidePart } from "./session-parts.ts";
 import { SessionSettingsPart } from "./session-settings-route.ts";
 import { SessionStrip } from "./session-strip.tsx";
@@ -82,6 +84,7 @@ export const SessionArea = memo(function SessionArea({
 	const { t } = useMessages(messages);
 	const text = useMessageText();
 	const { grid, focused, act } = moves;
+	const chrome = useContext(DesktopPane);
 	const names = useReported<string>();
 	const kept = useReported<boolean>();
 	const offered = useMemo(() => addable(menu, moves.openParts), [menu, moves.openParts]);
@@ -157,9 +160,23 @@ export const SessionArea = memo(function SessionArea({
 		),
 		[tabs.entries, tabs.things, tabs.make, act],
 	);
+	const activeGroup = groupOf(grid.tree, focused);
+	const canAdd = hasAddChoices(tabs);
 	return (
 		<SessionTabsProvider value={tabs}>
-			<div className={styles.area} data-coding-area={focused} ref={area}>
+			<div
+				className={styles.area}
+				data-coding-area={focused}
+				data-coding-pane-title-space={chrome?.reserveTitleRow ? "" : undefined}
+				ref={area}
+			>
+				{chrome === undefined ? null : (
+					<PaneHeader
+						add={activeGroup !== undefined && canAdd ? groupEnd(activeGroup.paneGroup) : null}
+						controls={chrome}
+						session={session}
+					/>
+				)}
 				{views.map(({ pane, view, entry }) => {
 					if (view.kind === "thing")
 						return <ThingName key={pane} onName={names.set} pane={pane} session={session} thing={view.thing} />;
@@ -179,9 +196,10 @@ export const SessionArea = memo(function SessionArea({
 					<SessionStrip panes={panes} tabs={tabs} />
 				) : (
 					<PaneLayout
-						extendIntoTitleBar={extendIntoTitleBar}
+						bareSingle={chrome === undefined ? undefined : true}
+						extendIntoTitleBar={chrome === undefined ? extendIntoTitleBar : undefined}
 						focused={focused}
-						groupEnd={hasAddChoices(tabs) ? groupEnd : undefined}
+						groupEnd={chrome === undefined && canAdd ? groupEnd : undefined}
 						onChange={act.arrange}
 						onClose={act.close}
 						onFocus={act.focus}
