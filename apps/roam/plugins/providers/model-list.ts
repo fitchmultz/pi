@@ -5,15 +5,17 @@
 import type { ModelChoice, ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import type { ModelInfo, ProviderId } from "./contract.ts";
 import type { PageProviderRows } from "./contract.web.ts";
+import { modelLabel, repeatedModelNames } from "./model-label.ts";
 import { searchWords } from "./search.ts";
 import { levelRunAt } from "./thinking-levels.ts";
 
 /**
  * A model the picker lists: its model provider (the thing), the provider's name as people know it (`providerLabel`, its
- * row's `name`), the model, its folded name and id, and `key`, the provider and the
- * model's id (its React key: two providers may offer one model id). One object for as long as the model's row (the
- * list keeps an unchanged model's) and its provider's name stay (`listedProviders`' `before`), so a memoized row
- * renders only for its own change.
+ * row's `name`), the model, its `label` (its name, with its id when another of its provider has the same name), its
+ * literal model id, collision label, folded name and id, and `key`, the provider and the model's id (its React key:
+ * two providers may offer one model id).
+ * One object for as long as the model's row (the list keeps an unchanged model's), its provider's name and its label
+ * stay (`listedProviders`' `before`), so a memoized row renders only for its own change.
  */
 export type ListedModel = {
 	readonly key: string;
@@ -21,6 +23,9 @@ export type ListedModel = {
 	readonly provider: ProviderId;
 	readonly providerLabel: string;
 	readonly info: ModelInfo;
+	readonly literalId: string;
+	readonly literalLabel: string | undefined;
+	readonly label: string;
 	readonly nameText: string;
 	readonly idText: string;
 };
@@ -54,6 +59,7 @@ export function listedProviders(
 	for (const row of rows) {
 		if (row.models.length === 0) continue;
 		const { provider, name: providerLabel } = row;
+		const repeated = repeatedModelNames(row.models);
 		const models = row.models
 			.slice()
 			.sort(byName)
@@ -61,12 +67,15 @@ export function listedProviders(
 				// A provider id holds no line break: the key names one provider's one model.
 				const key = `${provider}\n${info.model}`;
 				const qualified = row.providerKey ? `${row.providerKey}/${info.model}` : undefined;
+				const repeatedName = repeated.has(info.name);
+				const label = modelLabel(info, repeatedName);
 				const last = kept.get(key);
 				if (
 					last !== undefined &&
 					last.providerLabel === providerLabel &&
 					last.info === info &&
-					last.qualified === qualified
+					last.qualified === qualified &&
+					last.label === label
 				)
 					return last;
 				return {
@@ -75,6 +84,9 @@ export function listedProviders(
 					provider,
 					providerLabel,
 					info,
+					literalId: info.model.toLowerCase(),
+					literalLabel: repeatedName ? label.toLowerCase() : undefined,
+					label,
 					nameText: folded(info.name),
 					idText: folded(info.model),
 				};
@@ -141,7 +153,7 @@ export function switchedModel(
 	const thinking =
 		requested === undefined || !next.info.reasoning
 			? (value?.thinking ?? DEFAULT_LEVEL)
-			: levelRunAt(requested, { model: next.info, providerLabel: next.providerLabel });
+			: levelRunAt(requested, { label: next.label, model: next.info, providerLabel: next.providerLabel });
 	return { provider: next.provider, model: next.info.model, thinking };
 }
 
@@ -188,6 +200,7 @@ function folded(text: string): string {
  * Spaces and slashes separate terms, not dots: the two digits in "5.5" cannot both match the 5 in "4.5".
  */
 export function rankedModels(groups: readonly ModelGroup[], query: string): readonly ListedModel[] | undefined {
+	const literal = query.trim().toLowerCase();
 	const words = query
 		.split(/[\s/]+/)
 		.map(folded)
@@ -195,8 +208,8 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 	if (words.length === 0) return undefined;
 	const phrase = words.join(" ");
 	const terms = words.map(searchTerm);
-	const found: { model: ListedModel; rank: number; score: number }[] = [];
-	for (const group of groups) {
+	const found: { model: ListedModel; rank: number; score: number; order: number; exact: number }[] = [];
+	for (const [order, group] of groups.entries()) {
 		const provider = terms.map(({ word }) => {
 			const account = scoreOf(word, group.accountText);
 			const name =
@@ -217,12 +230,30 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 			}
 			if (score === Infinity) continue;
 			const rank = model.nameText.startsWith(phrase) || named ? 0 : 1;
-			found.push({ model, rank, score });
+			const exact = exactMatch(literal, group, model);
+			found.push({ model, rank, score, order, exact });
 		}
 	}
-	// The stable sort keeps provider order, then model name, for ties.
-	found.sort((a, b) => a.rank - b.rank || a.score - b.score);
+	// A literal or provider-qualified exact model id wins over equal matches, then provider order breaks ties; the stable
+	// sort keeps model name order after that.
+	found.sort((a, b) => b.exact - a.exact || a.rank - b.rank || a.score - b.score || a.order - b.order);
 	return found.map(({ model }) => model);
+}
+
+/**
+ * How a literal query names `model`: its provider-qualified id (2), its bare id or collision label (1), or neither (0).
+ * Provider and id are separated by `/` or whitespace; the model id is compared as typed (case aside), never folded as
+ * a display name; the provider prefix may be its name, key or account.
+ */
+function exactMatch(literal: string, group: ModelGroup, model: ListedModel): number {
+	if (literal === model.literalId || literal === model.literalLabel) return 1;
+	if (!literal.endsWith(model.literalId)) return 0;
+	const boundary = literal.length - model.literalId.length - 1;
+	if (boundary < 0) return 0;
+	const separator = literal.slice(boundary, boundary + 1);
+	if (separator !== "/" && !/\s/.test(separator)) return 0;
+	const provider = folded(literal.slice(0, boundary));
+	return provider === group.keyText || provider === group.providerText || provider === group.accountText ? 2 : 0;
 }
 
 type SearchWord = { readonly text: string; readonly stem?: string };

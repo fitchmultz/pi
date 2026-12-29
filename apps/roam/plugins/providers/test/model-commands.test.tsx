@@ -521,7 +521,14 @@ describe("the model commands", () => {
 				const provider = await signedIn(builtInKindOf("openai")!.name, { workspace: pi, person, name: "OpenAI" });
 				await configured(provider, {
 					models: [
-						{ id: model, api: "openai-responses", reasoning: true, compat: { supportsPersistentMode: true } },
+						{
+							id: model,
+							name: "GPT-6.3 Astra",
+							api: "openai-responses",
+							reasoning: true,
+							compat: { supportsPersistentMode: true },
+						},
+						{ id: "gpt-6.3-astra-alt", name: "GPT-6.3 Astra", api: "openai-responses", reasoning: true },
 					],
 					overrides: { [model]: { hidden: true } },
 				});
@@ -545,6 +552,13 @@ describe("the model commands", () => {
 		page.render(<AstraHolder />);
 		await page.screen.findByText("hidden");
 		await page.screen.findByText("persistent");
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector('[data-providers-picker="read"] [data-providers-name]')?.textContent,
+				"GPT-6.3 Astra (gpt-6.3-astra)",
+				"the pinned hidden model shares its name with a listed model",
+			),
+		);
 		await openMenu(page, "astra");
 		await pick(page, "Thinking level…");
 		await waitFor(() => assert.deepEqual(checked(), ["persistent"]));
@@ -624,6 +638,47 @@ describe("the model commands", () => {
 		await waitFor(menuClosed);
 		assert.deepEqual(picked, [
 			{ holder: "a", choice: { provider: openai, model: ids.model("gpt-five"), thinking: "low" } },
+		]);
+	});
+
+	it("keeps both ids of a long shared name visible in a narrow Change model menu and picks by id", async () => {
+		const page = await componentPage({
+			builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"],
+			facets: [{ name: "acme-models", facet: acmeFacet }],
+			viewport: { width: 320, height: 700, phone: true },
+		});
+		picked.length = 0;
+		const bedrock = ids.thing("bedrock") as ProviderId;
+		const withId = (id: string): ModelInfo => ({ ...model("gpt-oss-120b"), model: ids.model(id) });
+		const models: ProviderRows[] = [
+			{
+				provider: bedrock,
+				name: "Amazon Bedrock",
+				providerName: "AWS",
+				models: [withId("openai.gpt-oss-120b"), withId("openai.gpt-oss-120b-1:0")],
+			},
+		];
+		page.render(<Holder models={models} name="a" value={null} />);
+		await openMenu(page, "a");
+		await pick(page, "Change model…");
+		await waitFor(() =>
+			assert.deepEqual(rows(), ["gpt-oss-120b (openai.gpt-oss-120b)", "gpt-oss-120b (openai.gpt-oss-120b-1:0)"]),
+		);
+		for (const label of document.querySelectorAll<HTMLElement>("[data-command-menu] [data-command-label]")) {
+			assert.ok(
+				label.scrollWidth <= label.clientWidth,
+				`${label.textContent} is cut off (${label.scrollWidth} > ${label.clientWidth})`,
+			);
+		}
+		await page.user.type(document.querySelector<HTMLElement>("[data-command-menu] input")!, "1:0");
+		await waitFor(() => assert.equal(rows()[0], "gpt-oss-120b (openai.gpt-oss-120b-1:0)"));
+		await page.user.keyboard("{Enter}");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [
+			{
+				holder: "a",
+				choice: { provider: bedrock, model: ids.model("openai.gpt-oss-120b-1:0"), thinking: "medium" },
+			},
 		]);
 	});
 

@@ -1,9 +1,9 @@
 // The model choice's mention types on the page (target §18, "Mentions on the page"): `@` sources of models and levels.
 // The models are held whole once per page and shared with the composer's model picker. A typed query lists only what it
 // matches by a word, a prefix or a substring (a score of `MATCH_MIN` or more): letters merely in order would bury
-// people, things and files under every model. A model's hint is its provider's own name, so two logins of one provider
-// are told apart. A model's chip opens its provider's Settings face at the composer's place: seen from there, as the
-// session's agents see it.
+// people, things and files under every model. A model's label is its name, with its id when another of its provider has
+// that name; its hint is its provider's own name, so two logins of one provider are told apart. A model's chip opens its
+// provider's Settings face at the composer's place: seen from there, as the session's agents see it.
 
 import type { FacetSelf } from "@earendil-works/pi-roam/v1";
 import { THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
@@ -14,6 +14,7 @@ import { useEffect } from "react";
 import type { ProviderRows } from "./contract.ts";
 import { useSessionModels } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { modelLabel, repeatedModelNames } from "./model-label.ts";
 import { byName } from "./model-list.ts";
 import { ModelMention, type ModelSubject, ThinkingMention, type ThinkingSubject } from "./model-mention.ts";
 
@@ -101,10 +102,13 @@ function everyModel(rows: readonly ProviderRows[]): readonly SourceItem<ModelSub
 	const items: SourceItem<ModelSubject>[] = [];
 	// Sorted here, not through the picker's listing, which also folds every model's words for its search.
 	for (const { provider, name, models } of rows.toReversed()) {
+		const repeated = repeatedModelNames(models);
 		for (const info of models.toSorted(byName)) {
 			if (items.length === ITEMS_MAX) return items;
 			// One whole score for all, each nudged below the one before it, so the group keeps this order.
-			items.push(modelItem(provider, name, info, 1 - items.length / 1_000));
+			items.push(
+				modelItem(provider, name, info, modelLabel(info, repeated.has(info.name)), 1 - items.length / 1_000),
+			);
 		}
 	}
 	return items;
@@ -114,6 +118,7 @@ function everyModel(rows: readonly ProviderRows[]): readonly SourceItem<ModelSub
 function rankedModels(rows: readonly ProviderRows[], query: string): readonly SourceItem<ModelSubject>[] {
 	const items: SourceItem<ModelSubject>[] = [];
 	for (const { provider, name, providerName, models } of rows) {
+		const repeated = repeatedModelNames(models);
 		for (const info of models) {
 			const score = Math.max(
 				rankLabel(query, info.name),
@@ -121,7 +126,8 @@ function rankedModels(rows: readonly ProviderRows[], query: string): readonly So
 				rankLabel(query, `${name} ${info.name}`),
 				rankLabel(query, `${providerName} ${info.name}`),
 			);
-			if (score >= MATCH_MIN) items.push(modelItem(provider, name, info, score));
+			if (score >= MATCH_MIN)
+				items.push(modelItem(provider, name, info, modelLabel(info, repeated.has(info.name)), score));
 		}
 	}
 	// Among equal matches the newest first ("Claude Opus 5.5" before "Claude Opus 4.5": the higher version, as numbers),
@@ -132,16 +138,18 @@ function rankedModels(rows: readonly ProviderRows[], query: string): readonly So
 }
 
 /**
- * A model's item: labelled by its name, its provider's own name the hint, naming the provider's thing and the model.
+ * A model's item: labelled by its collision-aware label, its provider's own name the hint, naming the provider's thing
+ * and the model.
  */
 function modelItem(
 	provider: ProviderRows["provider"],
 	providerLabel: string,
 	info: ProviderRows["models"][number],
+	label: string,
 	score: number,
 ): SourceItem<ModelSubject> {
 	const subject = { provider, model: info.model };
-	return { key: modelKey(subject), subject, label: info.name, hint: providerLabel, score };
+	return { key: modelKey(subject), subject, label, hint: providerLabel, score };
 }
 
 /** Labels compared with their numbers as numbers ("4.10" after "4.9"): the newer model's name the greater. */

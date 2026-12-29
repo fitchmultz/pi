@@ -63,7 +63,55 @@ describe("listedProviders", () => {
 		const opus = LISTED[0]!.models[0]!;
 		assert.equal(opus.nameText, "claude opus 4 1");
 		assert.equal(opus.idText, "opus 4 1");
+		assert.equal(opus.literalId, "opus-4-1");
 		assert.equal(LISTED[3]!.providerText, "openrouter");
+	});
+
+	it("names a model by its id too only while its provider offers another with the same name", () => {
+		const google = provider("google");
+		const listed = listedProviders([
+			{
+				provider: google,
+				name: "Google",
+				providerName: "Google",
+				models: [
+					model("gemini-helium", "Gemini Helium"),
+					model("gemini-4-helium", "Gemini Helium"),
+					model("gemini-4-neon", "Gemini Neon"),
+				],
+			},
+		]);
+		const labels = Object.fromEntries(listed[0]!.models.map((each) => [each.info.model, each.label]));
+		assert.deepEqual(labels, {
+			"gemini-4-helium": "Gemini Helium (gemini-4-helium)",
+			"gemini-helium": "Gemini Helium (gemini-helium)",
+			"gemini-4-neon": "Gemini Neon",
+		});
+		const single = listedProviders([
+			{
+				provider: google,
+				name: "Google",
+				providerName: "Google",
+				models: [model("gemini-helium", "Gemini Helium")],
+			},
+		]);
+		const alone = single[0]!.models[0]!;
+		assert.equal(alone.label, "Gemini Helium");
+		const paired = listedProviders(
+			[
+				{
+					provider: google,
+					name: "Google",
+					providerName: "Google",
+					models: [alone.info, model("gemini-4-helium", "Gemini Helium")],
+				},
+			],
+			single,
+		);
+		const pairedAlone = paired[0]!.models.find((each) => each.info.model === "gemini-helium")!;
+		assert.equal(pairedAlone.info, alone.info, "the model record keeps its identity");
+		assert.equal(pairedAlone.label, "Gemini Helium (gemini-helium)");
+		assert.notEqual(pairedAlone, alone, "a model made ambiguous lists anew");
 	});
 
 	it("keeps two accounts of one provider apart, each headed by its own name, each model with its own key", () => {
@@ -181,6 +229,127 @@ describe("rankedModels", () => {
 		assert.equal(ranked("anthropic/claude-opus")?.[0], "opus-4-1");
 		assert.deepEqual(ranked("large"), ["large"]);
 		assert.deepEqual(ranked("gpt 5"), ["gpt-5"]);
+	});
+
+	it("prefers an exact model id over another model with the same name", () => {
+		const google = listedProviders([
+			{
+				provider: provider("google"),
+				name: "Google",
+				providerName: "Google",
+				models: [model("gemini-4-helium", "Gemini Helium"), model("gemini-helium", "Gemini Helium")],
+			},
+		]);
+		for (const query of ["gemini-helium", "google/gemini-helium", "Gemini Helium (gemini-helium)"]) {
+			assert.equal(rankedModels(google, query)?.[0]?.info.model, "gemini-helium", query);
+		}
+		for (const query of ["gemini-4-helium", "google/gemini-4-helium", "Gemini Helium (gemini-4-helium)"]) {
+			assert.equal(rankedModels(google, query)?.[0]?.info.model, "gemini-4-helium", query);
+		}
+		assert.equal(rankedModels(google, "helium")?.length, 2);
+	});
+
+	it("leads with literal and qualified exact ids while keeping display-name ties in provider order", () => {
+		const listed = listedProviders([
+			{
+				provider: provider("bedrock"),
+				name: "Amazon Bedrock",
+				providerName: "Bedrock",
+				providerKey: "amazon-bedrock",
+				models: [model("us.anthropic.claude-opus-4-6-v1", "Claude Opus 4.6")],
+			},
+			{
+				provider: provider("anthropic"),
+				name: "Anthropic",
+				providerName: "Anthropic",
+				providerKey: "anthropic",
+				models: [model("claude-opus-4-6", "Claude Opus 4.6")],
+			},
+		]);
+		const ids = (query: string) => rankedModels(listed, query)?.map((each) => each.info.model);
+		assert.deepEqual(
+			ids("Claude Opus 4.6"),
+			["us.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"],
+			"display-name ties keep provider order",
+		);
+		assert.equal(ids("claude-opus-4-6")?.[0], "claude-opus-4-6", "a literal model id beats a display-name tie");
+		assert.equal(
+			ids("anthropic/claude-opus-4-6")?.[0],
+			"claude-opus-4-6",
+			"a provider-qualified id picks its provider",
+		);
+	});
+
+	it("gives a qualified id priority over another provider's bare slash id and keeps shared exact ids in provider order", () => {
+		const xai = provider("xai");
+		const gateway = provider("gateway");
+		const listed = listedProviders([
+			{
+				provider: gateway,
+				name: "Gateway",
+				providerName: "Gateway",
+				providerKey: "gateway",
+				models: [model("xai/grok", "xai Grok")],
+			},
+			{
+				provider: xai,
+				name: "xAI",
+				providerName: "xAI",
+				providerKey: "xai",
+				models: [model("grok", "Grok")],
+			},
+		]);
+		const ids = (query: string) => rankedModels(listed, query)?.map((each) => each.info.model);
+		assert.equal(ids("xai/grok")?.[0], "grok", "the qualified id wins");
+		const shared = listedProviders([
+			{
+				provider: gateway,
+				name: "Gateway",
+				providerName: "Gateway",
+				providerKey: "gateway",
+				models: [model("shared-2.5-pro", "Shared 2.5 Pro")],
+			},
+			{
+				provider: xai,
+				name: "xAI",
+				providerName: "xAI",
+				providerKey: "xai",
+				models: [model("shared-2.5-pro", "Shared 2.5 Pro")],
+			},
+		]);
+		assert.deepEqual(
+			rankedModels(shared, "shared-2.5-pro")?.map((each) => each.provider),
+			[gateway, xai],
+			"a shared exact id keeps provider order",
+		);
+		assert.equal(
+			rankedModels(shared, "xai/shared-2.5-pro")?.[0]?.provider,
+			xai,
+			"a qualified shared id picks its provider",
+		);
+	});
+
+	it("treats a space between a provider and its exact model id like a slash", () => {
+		const kimi = provider("kimi-coding");
+		const listed = listedProviders([
+			{
+				provider: kimi,
+				name: "Kimi For Coding",
+				providerName: "Kimi For Coding",
+				providerKey: "kimi-coding",
+				models: [
+					model("kimi-for-coding", "kimi-for-coding"),
+					model("kimi-for-coding-highspeed", "Kimi For Coding HighSpeed"),
+				],
+			},
+		]);
+		for (const separator of [" ", "/"]) {
+			assert.equal(
+				rankedModels(listed, `kimi-coding${separator}kimi-for-coding`)?.[0]?.info.model,
+				"kimi-for-coding",
+				`provider and exact id separated by ${separator === " " ? "space" : "slash"}`,
+			);
+		}
 	});
 
 	it("keeps version digits together and finds the model with the version on either side", () => {

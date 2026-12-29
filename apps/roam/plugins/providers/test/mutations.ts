@@ -105,8 +105,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1612: models are listed only for a match of 50 or more",
 		file: `${P}/model-mention-web.ts`,
-		find: "if (score >= MATCH_MIN) items.push(",
-		replace: "if (score > 0) items.push(",
+		find: "if (score >= MATCH_MIN)",
+		replace: "if (score > 0)",
 		tests: [`${P}/test/model-mention-web.test.ts`],
 		fails: "letters merely in order are left out",
 	},
@@ -844,10 +844,18 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "equal ranks keep the groups' order",
 		file: `${P}/model-list.ts`,
-		find: "found.push({ model, rank, score });",
-		replace: "found.unshift({ model, rank, score });",
+		find: "a.score - b.score || a.order - b.order",
+		replace: "a.score - b.score || b.order - a.order",
 		tests: [`${P}/test/model-list.test.ts`],
-		fails: "equal ranks in the groups' order",
+		fails: "display-name ties keep provider order",
+	},
+	{
+		rule: "a literal or qualified exact id leads equal matches",
+		file: `${P}/model-list.ts`,
+		find: "b.exact - a.exact ||",
+		replace: "0 ||",
+		tests: [`${P}/test/model-list.test.ts`],
+		fails: "a literal model id beats a display-name tie",
 	},
 	{
 		rule: "pi-ai's OAuth refusal outside a refresh asks for a sign-in again",

@@ -94,7 +94,7 @@ export function ModelsRows({
 						{account ? <Mark kind={account.kind} name={providerLabel} /> : <SmartToyIcon />}
 					</span>
 					<span className={rows.key}>
-						{info.name}
+						{item.label}
 						<span className={rows.detail}>{providerLabel}</span>
 					</span>
 					{composer ? <ChevronRightIcon /> : null}

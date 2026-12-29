@@ -38,6 +38,7 @@ import {
 	useModelShortlist,
 } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import styles from "./model-commands.module.css";
 import { groupedModels, type ListedModel, listedProviders, rankedModels, switchedModel } from "./model-list.ts";
 import { modelOffer } from "./model-offer.ts";
 import { RecentProviders, recentOf } from "./model-picker.tsx";
@@ -233,15 +234,19 @@ export function ModelChoicesView({ models, value, onPick, savedThinking = false 
 			if (switched === undefined || switched === value) return;
 			return onPick(switched);
 		};
-		return (
-			<CommandItem
-				disabled={switched === undefined}
-				hint={hint}
-				icon={chosen ? CheckIcon : undefined}
-				key={each.key}
-				onPick={pick}
-				title={each.info.name}
-			/>
+		const row = {
+			disabled: switched === undefined,
+			hint,
+			icon: chosen ? CheckIcon : undefined,
+			onPick: pick,
+			title: each.label,
+		};
+		return each.label !== each.info.name ? (
+			<div className={styles.choice} key={each.key}>
+				<CommandItem {...row} />
+			</div>
+		) : (
+			<CommandItem key={each.key} {...row} />
 		);
 	};
 	if (found !== undefined)

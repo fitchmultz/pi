@@ -1,7 +1,8 @@
 // The model choice's `@` sources on the page (`model-mention-web.ts`), as pure matching: a typed query matches a model
 // by its name, its id, or its provider's name with its name, each by a word, a prefix or a substring, never by letters
-// merely in order; it is labelled by its name with its provider's name as the hint, and names its provider thing and
-// its id; the same model id of two providers is two items; the best 20 by score, the newest first among equal matches.
+// merely in order; it is labelled by its name (with its id when another of its provider shares that name), its
+// provider's name as the hint, and names its provider thing and its id; the same model id of two providers is two
+// items; the best 20 by score, the newest first among equal matches.
 // A bare query lists every model in the picker's order (the nearest provider first, its models by name), the first
 // 20. Two logins of one provider: each model hinted by its login's own name, found by it and by the provider's. A
 // thinking level matches by its label (`thinking <level>`), a bare query lists every one, in Durable's order among
@@ -72,6 +73,29 @@ describe("the models source", () => {
 			matchingModels(ROWS, "anthropic haiku").map(({ label }) => label),
 			["Claude Haiku 4.5"],
 			"the provider's name with the model's name matches",
+		);
+	});
+
+	it("labels models sharing a provider and name with their ids, keeping unique labels clean", () => {
+		const rows: readonly ProviderRows[] = [
+			{
+				provider: ANTHROPIC as ProviderRows["provider"],
+				name: "Google",
+				providerName: "Google",
+				models: [
+					info("gemini-helium", "Gemini Helium"),
+					info("gemini-4-helium", "Gemini Helium"),
+					info("gemini-4-neon", "Gemini Neon"),
+				],
+			},
+		];
+		assert.deepEqual(
+			matchingModels(rows, "").map(({ label, hint }) => [label, hint]),
+			[
+				["Gemini Helium (gemini-4-helium)", "Google"],
+				["Gemini Helium (gemini-helium)", "Google"],
+				["Gemini Neon", "Google"],
+			],
 		);
 	});
 

@@ -1,0 +1,11 @@
+/* A Change model… row whose model shares its provider's name: let its label wrap in a narrow menu so its id stays visible. */
+.choice {
+	display: contents;
+}
+
+.choice [data-command-label] {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}

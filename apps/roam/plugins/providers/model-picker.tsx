@@ -420,9 +420,9 @@ function LevelText({ level }: { readonly level: ThinkingChoice }) {
 }
 
 /**
- * The model's text: its name and its provider's (left out in a narrow toolbar: `model-picker.module.css`), `none` for
- * no choice, or the id of a model not offered: in a form marked so; in a toolbar plain, the composer saying above its
- * field why it gets no answer.
+ * The model's text: its collision-aware label and its provider's (left out in a narrow toolbar:
+ * `model-picker.module.css`), `none` for no choice, or the id of a model not offered: in a form marked so; in a toolbar
+ * plain, the composer saying above its field why it gets no answer.
  */
 function ModelLabel({
 	value,
@@ -449,16 +449,16 @@ function ModelLabel({
 	}
 	return (
 		<span className={variant === "rows" ? styles.rowLabel : styles.modelLabel}>
-			<ModelName>{chosen.model.name}</ModelName>
+			<ModelName repeated={chosen.label !== chosen.model.name}>{chosen.label}</ModelName>
 			<span className={styles.modelProvider}>({chosen.providerLabel})</span>
 		</span>
 	);
 }
 
 /** A model's name (or the text in its place), cut short first. */
-function ModelName({ children }: { readonly children: ReactNode }) {
+function ModelName({ children, repeated = false }: { readonly children: ReactNode; readonly repeated?: boolean }) {
 	return (
-		<span className={styles.modelName} data-providers-name="">
+		<span className={styles.modelName} data-providers-name="" data-providers-repeated={repeated ? "" : undefined}>
 			{children}
 		</span>
 	);
@@ -498,7 +498,7 @@ function PickModel({
 	const { root, shown } = choices((next, changed) => {
 		// Base UI closes on its own items. "No model" is a separate button.
 		if (next === null) popup.onOpenChange(false);
-		else if (changed) focus.picked(t("pickedModel", next.info.name, next.providerLabel));
+		else if (changed) focus.picked(t("pickedModel", next.label, next.providerLabel));
 	});
 	// Base UI reads the pointer that pressed the trigger: after a tap it focuses the popup and keeps the focus there, so
 	// the search, and with it a touch screen's keyboard, stays down. An open from code (the handle: a composer's Choose
@@ -709,7 +709,7 @@ function sameModel(item: ListedModel, value: ListedModel): boolean {
 
 /** A listed model's text, for the list's accessible names. */
 function nameOf(item: ListedModel): string {
-	return item.info.name;
+	return item.label;
 }
 
 /**
@@ -791,7 +791,7 @@ const ModelRow = memo(function ModelRow({
 			disabled={disabled}
 			value={model}
 		>
-			{model.info.name}
+			{model.label}
 			<span className={styles.provider}>{model.providerLabel}</span>
 			<SearchableDropdown.ItemIndicator data-providers-check="" />
 		</SearchableDropdown.Item>

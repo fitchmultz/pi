@@ -3,9 +3,10 @@
 
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ModelInfo, ProviderRows } from "./contract.ts";
+import { modelLabelAmong } from "./model-label.ts";
 
-/** The model a choice names among the rows, with its provider's name as people know it (its row's `name`). */
-export type OfferedModel = { readonly providerLabel: string; readonly model: ModelInfo };
+/** The model a choice names among the rows, with its provider's name and its collision-aware label. */
+export type OfferedModel = { readonly providerLabel: string; readonly label: string; readonly model: ModelInfo };
 
 /**
  * Whether the choice is offered: `"offered"` (the choice is offered, or nothing is chosen and some model is there to
@@ -22,7 +23,9 @@ export function offeredModel(
 ): OfferedModel | undefined {
 	const row = models?.find(({ provider }) => provider === choice.provider);
 	const model = row?.models.find((info) => info.model === choice.model);
-	return row === undefined || model === undefined ? undefined : { providerLabel: row.name, model };
+	return row === undefined || model === undefined
+		? undefined
+		: { providerLabel: row.name, label: modelLabelAmong(row.models, model), model };
 }
 
 /** Whether `choice` is offered among `models` (see `ModelOffer`). */
