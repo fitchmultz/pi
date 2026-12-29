@@ -10,10 +10,6 @@ export interface BackgroundWork {
 	 * background runs and unknown extension work postpone automatic stale restarts (`restartWhenStale`).
 	 */
 	survivesRestart?: boolean;
-	/** Work blocked on a decision will not independently wake the session. */
-	paused?: true;
-	/** The outstanding escalation, when the pause has one. */
-	escalationId?: string;
 	/** Request cancellation. Resolves when requested; the work may still be stopping. */
 	cancel: () => Promise<void>;
 }

@@ -19,10 +19,9 @@ const NAME = STAY_SILENT_TOOL_NAME;
 const call = (name: string = NAME, args: ToolCall["arguments"] = {}) => fauxToolCall(name, args);
 const round = (...parts: (ReturnType<typeof fauxText> | ToolCall)[]) =>
 	fauxAssistantMessage(parts, { stopReason: "toolUse" });
-const workItem = (id: string, paused?: true): BackgroundWork => ({
+const workItem = (id: string): BackgroundWork => ({
 	id,
 	description: id,
-	...(paused ? { paused, escalationId: `checkpoint-${id}` } : {}),
 	cancel: async () => {},
 });
 
@@ -210,80 +209,6 @@ describe("stay_silent", () => {
 		},
 	);
 
-	it.each([
-		["stop", "run-b", true, false],
-		["continue", "run-b", true, false],
-		["stop", "run-a", true, true],
-		["stop", "RUN-A-1", true, true],
-		["stop", "run-", true, false],
-		["continue", "run-a-1", true, false],
-		["continue", "run-a-1", false, true],
-	] as const)(
-		"checks the actual paused run when %s targets %s (still paused: %s)",
-		async (action, id, paused, allowed) => {
-			const work = [workItem("run-a-1", true), workItem("run-b", true)];
-			const harness = await setup({
-				extensionFactories: [
-					(pi) => {
-						pi.on("background_work", () => ({ work }));
-						pi.registerTool({
-							name: "agent_runs",
-							label: "Agent runs",
-							description: "Manage agent runs",
-							parameters: Type.Object({ action: Type.String(), id: Type.String() }),
-							async execute() {
-								if (!paused) {
-									work[0] = workItem("run-a-1");
-								}
-								return { content: [{ type: "text", text: "ok" }], details: undefined };
-							},
-						});
-					},
-				],
-			});
-			await harness.session.bindExtensions({ mode: "tui" });
-			harness.setResponses([
-				round(call(), call("agent_runs", { action, id })),
-				fauxAssistantMessage("Escalation needs attention."),
-			]);
-			await wake(harness, "agent-escalation", { id: "run-a", escalationId: "checkpoint-run-a-1" });
-			expect(getToolResult(harness, NAME).isError).toBe(!allowed);
-			expect(harness.faux.state.callCount).toBe(allowed ? 1 : 2);
-		},
-	);
-
-	it.each([true, false])("credits an earlier stop only if it succeeded (%s)", async (stopped) => {
-		const harness = await setup({
-			extensionFactories: [
-				(pi) => {
-					pi.on("background_work", () => ({ work: [workItem("run-a", true), workItem("run-b", true)] }));
-					pi.registerTool({
-						name: "agent_runs",
-						label: "Agent runs",
-						description: "Manage agent runs",
-						parameters: Type.Object({ action: Type.String(), id: Type.String() }),
-						async execute() {
-							return {
-								content: [{ type: "text", text: "Stop requested." }],
-								details: undefined,
-								isError: !stopped,
-							};
-						},
-					});
-				},
-			],
-		});
-		await harness.session.bindExtensions({ mode: "tui" });
-		harness.setResponses([
-			round(call("agent_runs", { action: "stop", id: "run-a" })),
-			round(call()),
-			fauxAssistantMessage("Escalation needs attention."),
-		]);
-		await wake(harness, "agent-escalation", { id: "run-a" });
-		expect(getToolResult(harness, NAME).isError).toBe(!stopped);
-		expect(harness.faux.state.callCount).toBe(stopped ? 2 : 3);
-	});
-
 	it("continues if a tool-result hook vetoes the built-in silence call", async () => {
 		const harness = await setup({
 			extensionFactories: [
@@ -301,11 +226,11 @@ describe("stay_silent", () => {
 
 	it.each([
 		["agent-completion", [], false],
-		["background-command-complete", [workItem("paused", true)], false],
+		["background-command-complete", [], false],
 		["codemode-background", [workItem("running")], true],
 		["intercom_message", [], true],
 		["fitch-kit-question-reply", [workItem("running")], false],
-	] as const)("classifies %s against wakeable work", async (type, work, allowed) => {
+	] as const)("classifies %s against background work", async (type, work, allowed) => {
 		const harness = await setup({
 			extensionFactories: [
 				(pi) => {
