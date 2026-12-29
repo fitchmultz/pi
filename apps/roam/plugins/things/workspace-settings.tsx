@@ -543,6 +543,7 @@ type HubConfig = {
 	readonly pluginFilter: string | undefined;
 	readonly query: string;
 	readonly loading: boolean;
+	readonly rowsLoading: boolean;
 	readonly owner: boolean;
 	readonly personName: string | undefined;
 	readonly pi: boolean;
@@ -621,6 +622,7 @@ const HubGroups = memo(function HubGroups({
 		pluginFilter,
 		query,
 		loading: plugins === undefined || rowsLoading,
+		rowsLoading,
 		owner,
 		personName,
 		pi,
@@ -1018,7 +1020,11 @@ const KindGroups = memo(function KindGroups({
 						return (
 							<section data-things-topic={topic} key={topic}>
 								<RowHeading>{t(TOPIC_MESSAGE[topic])}</RowHeading>
-								<RowNote data={{ "data-things-topic-empty": topic }}>{t("topicEmpty")}</RowNote>
+								{hub.rowsLoading ? (
+									<RowNote data={{ "data-things-settings-loading": "" }}>{t("loadingSettings")}</RowNote>
+								) : (
+									<RowNote data={{ "data-things-topic-empty": topic }}>{t("topicEmpty")}</RowNote>
+								)}
 							</section>
 						);
 					}

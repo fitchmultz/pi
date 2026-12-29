@@ -87,9 +87,14 @@ describe("a Settings face by its kind and its host", () => {
 		await present(`${FACE} [data-things-list] ${row} [data-things-from="${page.pi}"]`);
 		await present(`${FACE} [data-things-inherit] ${toggle}`);
 		assert.match(
-			document.querySelector(FACE)?.textContent ?? "",
-			/Tools.*Pi plan.*Inherit settings/,
-			"after the list",
+			document.querySelector(`${FACE} [data-things-topic="general"]`)?.textContent ?? "",
+			/Inherit settings/,
+			"Inherit settings under General",
+		);
+		assert.match(
+			document.querySelector(`${FACE} [data-things-topic="tools"]`)?.textContent ?? "",
+			/Pi plan/,
+			"Pi plan under Tools",
 		);
 		assert.equal(
 			document.querySelector("[data-things-inherit]")?.textContent,
