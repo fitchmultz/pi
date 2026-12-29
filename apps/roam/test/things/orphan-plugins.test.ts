@@ -649,12 +649,31 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 					"built-in orphan deleted despite unidentified installed row",
 				);
 
-				// Clearing the broken installed folder confirms absence of `acme.widgets`.
-				discovery.set({ plugins: [], problems: [] });
+				// Swapping the broken installed folder for an unrelated built-in (`earendil`) `manifest: null` row protects
+				// built-in plugins without blocking confirmed third-party uninstall or deleting the third-party orphan.
+				const unrelatedBuiltInBroken: PluginRow = {
+					...coldUnidentifiedInstalled,
+					origin: "earendil",
+					root: "/shipped",
+					plugin: ids.pluginPath("other-builtin-broken"),
+					dir: "/shipped/other-builtin-broken",
+				};
+				discovery.set({ plugins: [unrelatedBuiltInBroken], problems: [] });
+				await until(
+					builtInAbsence.absent,
+					(v) => !v,
+					within("unidentified earendil manifest: null protects built-in plugins", ctx),
+				);
 				await until(
 					thirdPartyAbsence.absent,
 					(v) => v,
-					within("absence confirmed once broken installed folder is gone", ctx),
+					within("unrelated earendil manifest: null does not block confirmed third-party uninstall", ctx),
+				);
+				await store.remove({ workspace: pi, thing: fixed }, context);
+				assert.equal(
+					w.rows("things").some((r) => r.thing === fixed),
+					false,
+					"third-party fixed orphan deleted even while an unrelated built-in plugin has manifest: null",
 				);
 			},
 			context,
