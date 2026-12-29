@@ -100,7 +100,7 @@ import { type Listed, lineOf, SwitchedRow } from "./plugin-switch.tsx";
 import { Lines, PluginShown, rowWords } from "./plugin-view.tsx";
 import { chipShort, PLUGINS_PAGE, useOwnerPlugins, usePluginsChip } from "./plugins-chip.tsx";
 import styles from "./plugins-page.module.css";
-import { idOfRow, type PluginsRoute, pluginsPath } from "./plugins-route.ts";
+import { holdsName, idOfRow, type PluginsRoute, pluginsPath } from "./plugins-route.ts";
 import { PolicyPage } from "./policy-page.tsx";
 import {
 	changeTrouble,
@@ -358,10 +358,12 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 							<RowList data={{ "data-chrome-plugins-list": "" }}>
 								{group.map((each) => {
 									const pluginName = each.row.manifest?.name;
+									const ownsActive =
+										holdsName(each.row) &&
+										!switchedOff(each.row.switch) &&
+										(each.state.kind === "loaded" || each.state.kind === "changed");
 									const target =
-										pluginName === undefined || switchedOff(each.row.switch)
-											? undefined
-											: settingsTargets.get(pluginName);
+										pluginName === undefined || !ownsActive ? undefined : settingsTargets.get(pluginName);
 									const source = each.row.manifest === null ? undefined : bySource.get(each.row.manifest.name);
 									const hasUpdate = source?.update?.result.kind === "available";
 									return (

@@ -71,11 +71,26 @@ export function Launchpad({
 		if (childRows === undefined) {
 			return [];
 		}
+		const latestByProject = new Map<WorkspaceId, number>();
+		if (sessionRows !== undefined) {
+			for (const session of sessionRows) {
+				const touchedAt = session.activity?.touchedAt ?? NO_TIME;
+				for (const step of session.path) {
+					const previous = latestByProject.get(step.workspace);
+					if (previous === undefined || touchedAt > previous) {
+						latestByProject.set(step.workspace, touchedAt);
+					}
+				}
+			}
+		}
 		return childRows
 			.filter((row) => row.kind !== SessionWorkspace.name && row.presence.kind === "present" && row.name !== "")
-			.sort(compareNames)
+			.sort((a, b) => {
+				const byActivity = (latestByProject.get(b.workspace) ?? -1) - (latestByProject.get(a.workspace) ?? -1);
+				return byActivity !== 0 ? byActivity : compareNames(a, b);
+			})
 			.slice(0, MAX_RECENT);
-	}, [childRows]);
+	}, [childRows, sessionRows]);
 
 	const startNewSession = (): void => {
 		if (composer !== undefined) {

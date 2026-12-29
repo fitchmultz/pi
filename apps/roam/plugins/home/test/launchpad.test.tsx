@@ -37,3 +37,20 @@ await it("Home Launchpad shows New session CTA, Settings link, Recent sessions, 
 	await page.user.click(newSession);
 	await waitFor(() => assert.equal(openedCoding, 1));
 });
+
+await it("ranks recent projects by latest session activity before alphabetical order", async () => {
+	const { page, zephyr } = await worldPage({ as: "owner", builtIns: ["things"] }, async (tree) => {
+		for (const name of ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]) {
+			await tree.place(name, tree.pi);
+		}
+		const activeProject = await tree.place("Zephyr", tree.pi);
+		await tree.place("Active work", activeProject, SessionWorkspace);
+		return { zephyr: activeProject };
+	});
+	page.render(<Launchpad onOpenCoding={() => {}} pi={page.pi} />);
+	await present(`[data-home-project="${zephyr}"]`);
+	const shownProjects = [...document.querySelectorAll<HTMLElement>("[data-home-project]")].map((el) => el.textContent);
+	assert.equal(shownProjects.length, 5, "shows top 5 projects");
+	assert.equal(shownProjects[0], "Zephyr", "most recently active project ranks ahead of alphabetical-only projects");
+	assert.deepEqual(shownProjects.slice(1), ["Alpha", "Bravo", "Charlie", "Delta"]);
+});
