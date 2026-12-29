@@ -245,11 +245,16 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 				</RowHeading>
 				{groups.map(([plugin, rows]) => {
 					const title = titles.get(plugin) ?? plugin;
+					// A worker that's still running older code may list the same skill ID twice.
+					const occurrences = new Map<string, number>();
 					return (
 						<section aria-label={title} key={plugin}>
 							<RowNote>{title}</RowNote>
 							<RowList>
 								{rows.map(({ id, name, description, disableModelInvocation, takenBy }) => {
+									const identity = `${id}:${name}`;
+									const occurrence = occurrences.get(identity) ?? 0;
+									occurrences.set(identity, occurrence + 1);
 									const by =
 										files.get(name) ?? (takenBy === undefined ? undefined : (titles.get(takenBy) ?? takenBy));
 									const why = !isMentionable(name)
@@ -261,7 +266,7 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 										<PluginSkillRow
 											description={description}
 											filesystemKnown={filesystemKnown}
-											key={id}
+											key={`${identity}:${occurrence}`}
 											mentionOnly={disableModelInvocation}
 											name={name}
 											why={why}
