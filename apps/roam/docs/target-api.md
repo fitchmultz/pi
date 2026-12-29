@@ -2022,18 +2022,27 @@ const piece = await tools.pi__docs__tools__read({ doc: "pi:recipes", part: 1 });
 
 ### Code mode
 
-The harness installs Durable's `createCodemodeExtension({ sandbox, models: false })` itself, as its first own
+The harness installs Durable's `createCodemodeExtension` itself, as its first own
 extension, before the `HarnessPlugins` ones and every kind's part (installs never reorder but image fitting, so the
 `codemode` prompt section leads the prompt and never moves; the harness's `senders` section comes second, "Who sent an
-input" below). `models: false`: no `models.*` catalog, classifier or image tools; models come only through the
-session's logins. No `tool_search` is installed.
+input" below). It also installs Durable's `tool_search` when code mode is on or tools are deferred for direct calls.
 
+- **Discovery:** `tool_search({ query, limit?, namespace? })` searches the conversation's available tools by name
+  or a short description. Prefix a term with `+` to require it in the tool or server name. Strong deferred matches
+  load for direct calls when the model supports mid-conversation tool additions. Script-only matches and matches for
+  models without that support return inline `codemode` declarations when callable through a script, without changing
+  the tool list. Weaker matches are listed without loading them. In scripts, `tools.tool_search()` never loads tools.
+- **Models in scripts:** `await models.docs()` returns guidance for the catalog, `models.classify()`, and
+  `models.generateImages()`. Scripts use only the session's model providers. Lists contain summaries for classifier
+  and image models; `models.getModelOfType()` reads the full definition, also fetched when the script uses a model.
+  **Use models in scripts** in the nearest Code mode thing's settings is on by default where providers are available;
+  switching it off withholds `models.*` from new scripts without changing the session's chat model.
 - **Where scripts run:** pi-codemode's `CodemodeSandbox`, a worker thread with a QuickJS VM of its own per script,
   so a computing script never blocks the session worker's thread (its other conversations, its Chord host);
   Stop terminates the script's thread at once. The sandbox is made at the first script (a session that never runs one
   starts no thread and loads no wasm); the release ships the threads' entry, `dist/codemode-worker.js`
   (`WorkerRuntime.codemode`), and pi-codemode finds the QuickJS wasm in the installed `quickjs-wasi`.
-- **Limits:** each VM's heap is capped at 64 MiB (`CODEMODE_HEAP_BYTES`); past it the script fails with
+- **Limits:** each VM's heap is capped at 256 MiB (`CODEMODE_HEAP_BYTES`); past it the script fails with
   `InternalError: out of memory`, the worker goes on. There is no CPU limit beyond the script's own `timeout_ms`: a
   script without one that computes forever runs until Stop.
 - **The fingerprint:** the heap cap is part of the VM's fingerprint, which Durable records when a script starts. A
@@ -2053,7 +2062,8 @@ session's logins. No `tool_search` is installed.
   says `direct: true`; the harness owns `deferred` and `callers` for every tool, so a tool gives neither (`HarnessTool`
   refuses them, and the harness drops them from a direct tool that gives them anyway). The model looks such tools up
   with `api()` and calls them from scripts (`await tools.pi__markdown_documents__document__read({ document })`,
-  or dotted, `tools.pi.markdown_documents.document.read(...)`).
+  or dotted, `tools.pi.markdown_documents.document.read(...)`). A tool can explicitly opt into model discovery with
+  `toolExposure: "deferred"`; it remains callable from scripts unless its `callers` restrict it to the model.
 - **Each kind is its own namespace** (`Extension.namespace`: `{ name: agentKind(kind), description, instructions? }`,
   the harness's), listed in the `codemode` prompt section on one line while the kind's extension is installed, also
   before it has tools.

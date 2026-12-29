@@ -100,6 +100,7 @@ import { readStructuredOutputSchema } from "../tools/read-output.ts";
 import type { JsonObject, NextTaskState, Task, TaskId, TaskOptions, TaskRuntime } from "../types.ts";
 import { CodemodeDeadlineTask, DEADLINE_KEY, disarmDeadline } from "./deadline.ts";
 import {
+	CODEMODE_TOOL_NAME,
 	codemodeDescription,
 	codemodeSection,
 	DEFAULT_CODEMODE_INLINE_BUDGET,
@@ -110,6 +111,7 @@ import {
 import {
 	CATALOG_GLOBALS,
 	CODEMODE_INTERNAL_PREFIX,
+	type CodemodeModelCatalog,
 	catalogCall,
 	createModelTools,
 	GENERATE_IMAGES_TOOL,
@@ -129,6 +131,7 @@ import {
 } from "./output.ts";
 
 export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRecord, CodemodeAttachmentSummary };
+export { CODEMODE_TOOL_NAME };
 
 /**
  * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
@@ -136,7 +139,6 @@ export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRe
  */
 export const CODEMODE_MODULE_VERSION = 7;
 
-export const CODEMODE_TOOL_NAME = "codemode";
 export const CODEMODE_BACKGROUND_TASK_NAME = "pi.codemode.background";
 
 const REPAIR_PREFIX = "// @repair:";
@@ -329,8 +331,13 @@ export type CodemodeToolOptions = {
 	readonly sandbox: CodemodeSandboxBase;
 	/** Estimated tokens the tool declarations in the `codemode` section may use. Default 0: namespaces and names only. */
 	readonly inlineBudget?: number;
-	/** Give scripts `models.*`: the model catalog, classifiers, and image generation. Default true. */
-	readonly models?: boolean;
+	/**
+	 * Give scripts `models.*`: the model catalog, classifiers, and image generation. Default true. A function
+	 * is read when describing codemode and when each new script starts; replays keep the original globals.
+	 */
+	readonly models?: boolean | (() => boolean);
+	/** Typed models resolved through the host rather than preloaded in the harness's `Models`. */
+	readonly modelCatalog?: () => CodemodeModelCatalog | undefined;
 	/**
 	 * The token budget of a script's output when its options line sets no `max_output_tokens`; default
 	 * `DEFAULT_MAX_OUTPUT_TOKENS`. Read when a script starts (a getter may change it between scripts); a rerun keeps the
@@ -385,6 +392,10 @@ const SEARCH_TOOL = {
 		"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
 };
 
+function modelsEnabled(models: CodemodeToolOptions["models"]): boolean {
+	return typeof models === "function" ? models() : models !== false;
+}
+
 /** Adapt the nested tool call to the shared search global without changing its journal identity. */
 function searchFromScript(catalog: DiscoveryCatalog, input: unknown): unknown {
 	if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -402,7 +413,9 @@ function searchFromScript(catalog: DiscoveryCatalog, input: unknown): unknown {
 export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistration<typeof codemodeSchema> {
 	return defineTool({
 		name: CODEMODE_TOOL_NAME,
-		description: codemodeDescription(options.models !== false),
+		get description() {
+			return codemodeDescription(modelsEnabled(options.models));
+		},
 		parameters: codemodeSchema,
 		outputLimits: OUTPUT_LIMITS,
 		// Capable models write the script as raw text instead of a JSON-escaped string; pi-ai applies it only for them.
@@ -420,7 +433,7 @@ export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistrati
 export function createCodemodeExtension(options: CodemodeToolOptions): Extension {
 	return defineExtension({
 		name: "codemode",
-		tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools())],
+		tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools(options.modelCatalog))],
 		// The timer of a parked script with `timeout_ms`, plus background script execution (`// @options: {"background": true}`).
 		tasks: [CodemodeDeadlineTask, createCodemodeBackgroundTask(options)],
 		hooks: [hook(ToolTask, { afterTool: scriptOnlyHint })],
@@ -1118,7 +1131,10 @@ class CodemodeCall {
 		this.scriptOptions = sourceOptions;
 		const { api, context } = this;
 		const agent = await api.agent(context);
-		const callable = agent.callable.filter((tool) => !isSearchIdentifier(tool.name));
+		const hasModels = modelsEnabled(this.options.models);
+		const callable = agent.callable.filter(
+			(tool) => !isSearchIdentifier(tool.name) && (hasModels || !tool.name.startsWith(CODEMODE_INTERNAL_PREFIX)),
+		);
 		this.readTool = callable.find((tool) => tool.structuredOutputSchema === readStructuredOutputSchema)?.name;
 		const tools: DeclaredTool[] = callable.map((tool) => ({
 			name: tool.name,
@@ -1127,7 +1143,7 @@ class CodemodeCall {
 			...(tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) ? { hidden: true as const } : {}),
 		}));
 		const pending = pendingNamespaces(agent.extensions);
-		const models = this.options.models === false ? [] : [...CATALOG_GLOBALS, ...Object.keys(MODEL_CALLS)];
+		const models = hasModels ? [...CATALOG_GLOBALS, ...Object.keys(MODEL_CALLS)] : [];
 		const customGlobals = this.options.globals ?? [];
 		const hasCustomSaveOutput = customGlobals.some((global) => global.name === SAVE_OUTPUT_GLOBAL);
 		const globals = [
@@ -2035,7 +2051,7 @@ class CodemodeCall {
 				return { ok: true, value };
 			}
 			const value = catalog
-				? await catalogCall(call.name, call.args, this.api.models, this.context)
+				? await catalogCall(call.name, call.args, this.api.models, this.context, this.options.modelCatalog?.())
 				: await global!.execute(call.args, this.globalApi(call.id), this.context);
 			return { ok: true, value };
 		} catch (error) {

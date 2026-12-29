@@ -12,7 +12,9 @@ import { present, worldPage } from "../../../test/world-page.tsx";
 import { CodemodeMake } from "../codemode-settings.tsx";
 
 /** An Editor of Team's page: Team's code mode, made with `input`, and a place below it, where it comes down to. */
-async function open(input: { readonly disabled?: readonly "manage"[]; readonly maxOutputTokens?: number } = {}) {
+async function open(
+	input: { readonly disabled?: readonly ("manage" | "models")[]; readonly maxOutputTokens?: number } = {},
+) {
 	const { page, thing, below } = await worldPage(
 		// The harness's page facet contributes to the transcript's registries too (its tool cards), and the transcript's to
 		// the preferences'.
@@ -29,9 +31,17 @@ async function open(input: { readonly disabled?: readonly "manage"[]; readonly m
 const rows = () =>
 	[
 		...document.querySelectorAll<HTMLElement>(
-			"[data-codemode-rows] :is([data-codemode-switch], [data-codemode-budget], [data-switch])",
+			"[data-codemode-rows] :is([data-codemode-switch], [data-codemode-models], [data-codemode-budget], [data-switch])",
 		),
-	].map((each) => each.dataset.switch ?? (each.hasAttribute("data-codemode-switch") ? "codemode" : "budget"));
+	].map(
+		(each) =>
+			each.dataset.switch ??
+			(each.hasAttribute("data-codemode-switch")
+				? "codemode"
+				: each.hasAttribute("data-codemode-models")
+					? "models"
+					: "budget"),
+	);
 
 describe("code mode's page", () => {
 	it("shows Agents in here can change this last among switches, on unless `manage` is off, and flips `manage` alone", async () => {
@@ -40,7 +50,7 @@ describe("code mode's page", () => {
 		const manage = await present('[data-switch="manage"]');
 		assert.equal(manage.closest("label")?.textContent?.startsWith("Agents in here can change this"), true);
 		assert.equal(manage.hasAttribute("data-checked"), true);
-		assert.deepEqual(rows(), ["codemode", "manage", "budget"], "both switches before the budget");
+		assert.deepEqual(rows(), ["codemode", "models", "manage", "budget"], "the switches before the budget");
 		await p.user.click(manage);
 		await waitFor(() =>
 			assert.equal(
@@ -57,6 +67,29 @@ describe("code mode's page", () => {
 			p.calls.log.filter((call) => call.method === "switchCodemode"),
 			[],
 			"code mode's own switch untouched",
+		);
+	});
+
+	it("toggles model access independently of scripts, management, and the budget", async () => {
+		const { p, at } = await open({ disabled: ["manage"], maxOutputTokens: 12500 });
+		p.render(<ThingPart part="Settings" readOnly={false} {...at} />);
+		const models = await p.screen.findByRole("switch", { name: /^Use models in scripts/ });
+		assert.ok(models.hasAttribute("data-checked"));
+		await p.user.click(models);
+		await waitFor(() => assert.ok(models.hasAttribute("data-unchecked")));
+		assert.ok(p.screen.getByRole("switch", { name: /^Use tools in scripts/ }).hasAttribute("data-checked"));
+		assert.ok(
+			p.screen.getByRole("switch", { name: /^Agents in here can change this/ }).hasAttribute("data-unchecked"),
+		);
+		assert.equal(p.screen.getByRole("combobox").textContent, "12,500 tokens");
+		await p.user.click(models);
+		await waitFor(() => assert.ok(models.hasAttribute("data-checked")));
+		assert.deepEqual(
+			p.calls.log.filter(({ method }) => method === "switchTool").map(({ args }) => args[0]),
+			[
+				{ tool: "models", on: false },
+				{ tool: "models", on: true },
+			],
 		);
 	});
 
@@ -84,7 +117,7 @@ describe("code mode's page", () => {
 	});
 
 	it("starts Override here with inherited choices and submits checks and the budget only on Make", async () => {
-		const { p, at, below } = await open({ disabled: ["manage"], maxOutputTokens: 12500 });
+		const { p, at, below } = await open({ disabled: ["manage", "models"], maxOutputTokens: 12500 });
 		p.render(
 			<AddThing
 				workspace={below}
@@ -99,6 +132,9 @@ describe("code mode's page", () => {
 			p.screen.getByRole("checkbox", { name: "Agents in here can change this" }).hasAttribute("data-unchecked"),
 		);
 		await p.user.click(scripts);
+		const models = p.screen.getByRole("checkbox", { name: "Use models in scripts" });
+		assert.ok(models.hasAttribute("data-unchecked"));
+		await p.user.click(models);
 		const budget = p.screen.getByRole("combobox");
 		assert.equal(budget.textContent, "12,500 tokens");
 		await p.user.click(budget);

@@ -91,6 +91,8 @@ export const messages = harnessPlugin.messages({
 		codemodeNote: "Agents write scripts to use several tools in one step and return only the results they need.",
 		codemodeSwitch: "Use tools in scripts",
 		codemodeSwitchLine: "Most tools require code mode. Turn it off to keep only tools agents can call directly.",
+		codemodeModels: "Use models in scripts",
+		codemodeModelsLine: "Scripts can classify inputs and generate images with model providers available here.",
 		codemodeBudget: "Default output limit",
 		codemodeBudgetLine: "Agents can request a different limit for each script.",
 		tokens: (count: number) => `${formatNumber(count)} tokens`,

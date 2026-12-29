@@ -289,3 +289,10 @@ export type {
 	WakeReason,
 } from "./types.ts";
 export { ROOT_CONVERSATION_ID } from "./types.ts";
+
+/** Load the optional discovery extension without pulling it into the base harness entry graph. */
+export async function loadToolSearchExtension() {
+	return (await toolSearchModule()).createToolSearchExtension();
+}
+
+const toolSearchModule = () => import("./tool-search/index.ts");

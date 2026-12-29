@@ -10,9 +10,84 @@ export type SearchDocument = {
 	readonly name: string;
 	/** Description and parameter names and descriptions; not the name, which the ranker reads from `name`. */
 	readonly text: string;
+	/** Namespace name, kept even when a scoped search omits the shared namespace text. */
+	readonly namespaceName?: string;
 	/** Name, description, and instructions of the tool's namespace. */
 	readonly namespaceText?: string;
 };
+
+export type SearchName = Pick<SearchDocument, "name" | "namespaceName">;
+
+export type SearchMatch = { readonly name: string; readonly strong: boolean };
+
+type NameWord = { readonly text: string; readonly terms: readonly string[]; readonly required: boolean };
+
+const NAME_EDGES = /^[^\p{L}\p{M}\p{N}_$]+|[^\p{L}\p{M}\p{N}_$]+$/gu;
+const SERVER_EDGES = /^[^\p{L}\p{M}\p{N}_$-]+|[^\p{L}\p{M}\p{N}_$-]+$/gu;
+const SEPARATOR_NAME = /^(?:mcp__)?([-_]+)$/i;
+
+function nameTerms(name: string): string[] {
+	const terms = tokenize(name, "name");
+	const separators = SEPARATOR_NAME.exec(name)?.[1];
+	if (separators !== undefined) terms.push(separators.replaceAll("-", "_"));
+	return terms;
+}
+
+export function searchQuery(query: string) {
+	const literal = query.trim();
+	const words = literal.split(/\s+/);
+	const names: NameWord[] = words.flatMap((word) => {
+		const required = word.startsWith("+");
+		const server = required ? word.replace(SERVER_EDGES, "") : "";
+		const text = SEPARATOR_NAME.test(server) ? server : word.replace(NAME_EDGES, "");
+		if (!required && !text.includes("_") && words.length > 1) return [];
+		const terms = required ? nameTerms(text) : tokenize(text);
+		return terms.length === 0 ? [] : [{ text, terms, required }];
+	});
+	const wanted = new Set(
+		[literal.replace(NAME_EDGES, ""), ...names.map(({ text }) => text)].map((name) => name.toLowerCase()),
+	);
+	return { literal, terms: new Set(tokenize(query)), names, wanted };
+}
+
+/** Names the query explicitly refers to. Literal identity outranks normalized full names, then suffixes. */
+export function namedByQuery(query: ReturnType<typeof searchQuery>, tools: readonly SearchName[]): string[] {
+	const normalized = new Set([...query.wanted].map(normalizeName));
+	const entries = tools.map(({ name }) => ({
+		name,
+		literal: query.wanted.has(name.toLowerCase()),
+		full: normalizeName(name),
+	}));
+	const literal = new Set(entries.filter((entry) => entry.literal).map((entry) => entry.full));
+	const full = new Set(entries.filter((entry) => normalized.has(entry.full)).map((entry) => entry.full));
+	const aliases = new Set([...normalized].filter((name) => !full.has(name)));
+	return entries
+		.filter((entry) => {
+			if (entry.literal) return true;
+			if (!literal.has(entry.full) && full.has(entry.full)) return true;
+			return nameSuffixes(entry.name).some((suffix) => aliases.has(suffix));
+		})
+		.map((entry) => entry.name);
+}
+
+export function unknownQueryNames(
+	query: ReturnType<typeof searchQuery>,
+	tools: readonly SearchName[],
+	namespaces: readonly string[],
+): string[] {
+	if (query.names.length === 0) return [];
+	const names = [
+		...tools.map(({ name, namespaceName }) => new Set([...nameTerms(name), ...nameTerms(namespaceName ?? "")])),
+		...namespaces.map((name) => new Set(nameTerms(name))),
+	];
+	return [
+		...new Set(
+			query.names
+				.filter((word) => !names.some((terms) => word.terms.every((term) => terms.has(term))))
+				.map(({ text }) => text),
+		),
+	];
+}
 
 /**
  * Okapi BM25 (k1 1.2, b 0.75) over `text`, with the name and the namespace as separate fields: the names of the best
@@ -29,16 +104,44 @@ export type SearchDocument = {
  * Leave `namespaceText` out when every document shares one namespace: its words would then match every document.
  */
 export function rankDocuments(query: string, documents: readonly SearchDocument[], limit: number): string[] {
-	const queryTerms = new Set(tokenize(query));
-	if (queryTerms.size === 0 || documents.length === 0 || limit <= 0) return [];
+	return rankSearch(searchQuery(query), documents, limit).map(({ name }) => name);
+}
+
+/**
+ * Rank the same search for a loader, which may only activate strong matches. Its exact matches include
+ * already-declared or unavailable tools, so a query that only names one never loads a similar tool instead.
+ */
+export function rankSearch(
+	query: ReturnType<typeof searchQuery>,
+	documents: readonly SearchDocument[],
+	limit: number,
+	modelNames?: ReadonlySet<string>,
+): SearchMatch[] {
+	const { terms: queryTerms, names, literal } = query;
+	const required = names.filter((word) => word.required);
+	if ((queryTerms.size === 0 && required.length === 0) || documents.length === 0 || limit <= 0) return [];
 	const namespaces = new Map<string, ReadonlySet<string>>();
+	const namespaceNames = new Map<string, ReadonlySet<string>>();
+	const stems = new Map<string, string>();
+	const stemmed = (term: string) => {
+		let stem = stems.get(term);
+		if (stem === undefined) {
+			stem = relevanceStem(term);
+			stems.set(term, stem);
+		}
+		return stem;
+	};
 	const indexed: IndexedDocument[] = [];
 	let length = 0;
 	for (const document of documents) {
-		const entry = indexDocument(document, namespaces);
+		const entry = indexDocument(document, namespaces, namespaceNames);
 		indexed.push(entry);
 		length += entry.textLength;
 	}
+	const exact = modelNames ?? new Set(namedByQuery(query, documents));
+	const namedTerms = [...exact].map((name) => new Set(tokenize(name)));
+	const onlyNames =
+		namedTerms.length > 0 && [...queryTerms].every((term) => namedTerms.some((terms) => terms.has(term)));
 	const averageLength = length / indexed.length || 1;
 	const idf = new Map<string, number>();
 	let fullNameBonus = 0;
@@ -53,10 +156,12 @@ export function rankDocuments(query: string, documents: readonly SearchDocument[
 		idf.set(term, value);
 		fullNameBonus += value;
 	}
-	const literal = query.trim();
-	const exactQuery = normalizeName(query);
-	const matches: { name: string; score: number; covered: number; exact: boolean }[] = [];
+	const modelSearch = modelNames !== undefined;
+	const relevance = modelSearch ? new Set([...queryTerms].map(stemmed)) : queryTerms;
+	const matches: (SearchMatch & { score: number; covered: number; exact: boolean })[] = [];
 	for (const document of indexed) {
+		const inName = (term: string) => document.nameTerms.has(term) || document.namespaceNameTerms.has(term);
+		if (!required.every((word) => word.terms.every(inName))) continue;
 		const norm = K1 * (1 - B + (B * document.textLength) / averageLength);
 		let score = 0;
 		let covered = 0;
@@ -69,21 +174,38 @@ export function rankDocuments(query: string, documents: readonly SearchDocument[
 			if (weight > 0) covered++;
 			score += idf.get(term)! * weight;
 		}
-		if (score === 0) continue;
+		const stemIndex = modelSearch ? indexStems(document, stemmed) : undefined;
+		let own = 0;
+		let hasNameMatch = false;
+		for (const term of relevance) {
+			const named = stemIndex === undefined ? inName(term) : stemIndex.names.has(term);
+			if (named || (stemIndex === undefined ? document.textCounts.has(term) : stemIndex.text.has(term))) own++;
+			if (named && (term !== "mcp" || document.hasMcpNameTerm)) hasNameMatch = true;
+		}
+		if (score === 0 && own === 0 && queryTerms.size > 0) continue;
 		const local = document.localNameTerms;
 		if (local.length > 0 && local.every((term) => queryTerms.has(term))) score += fullNameBonus;
-		matches.push({ name: document.name, score, covered, exact: isExactNameQuery(exactQuery, document.name) });
+		const exactName = exact.has(document.name);
+		const most = own === queryTerms.size || (hasNameMatch && own * 2 > queryTerms.size);
+		matches.push({
+			name: document.name,
+			score,
+			covered,
+			exact: exactName,
+			strong: exactName || (!onlyNames && most),
+		});
 	}
 	return matches
 		.sort(
 			(left, right) =>
 				Number(right.name === literal) - Number(left.name === literal) ||
 				Number(right.exact) - Number(left.exact) ||
+				(modelSearch ? Number(right.strong) - Number(left.strong) : 0) ||
 				right.covered - left.covered ||
 				right.score - left.score,
 		)
 		.slice(0, limit)
-		.map((match) => match.name);
+		.map(({ name, strong }) => ({ name, strong }));
 }
 
 const K1 = 1.2;
@@ -106,6 +228,9 @@ const NAMESPACE_WEIGHT = 0.5;
 type IndexedDocument = SearchDocument & {
 	/** Terms of the name: `mcp`, `app`, `thread`, `read` for `mcp__app__thread_read`. */
 	nameTerms: ReadonlySet<string>;
+	/** Whether `mcp` occurs beyond the naming protocol's prefix. */
+	hasMcpNameTerm: boolean;
+	namespaceNameTerms: ReadonlySet<string>;
 	/** Terms of the name after its last `__`, the part models say: `thread`, `read`. */
 	localNameTerms: readonly string[];
 	textCounts: ReadonlyMap<string, number>;
@@ -116,12 +241,17 @@ type IndexedDocument = SearchDocument & {
 // A readonly search view can still have a mutable owner. Keep the indexed fields for comparison.
 const indexedDocuments = new WeakMap<SearchDocument, IndexedDocument>();
 
-function indexDocument(document: SearchDocument, namespaces: Map<string, ReadonlySet<string>>): IndexedDocument {
+function indexDocument(
+	document: SearchDocument,
+	namespaces: Map<string, ReadonlySet<string>>,
+	namespaceNames: Map<string, ReadonlySet<string>>,
+): IndexedDocument {
 	const cached = indexedDocuments.get(document);
 	if (
 		cached &&
 		cached.name === document.name &&
 		cached.text === document.text &&
+		cached.namespaceName === document.namespaceName &&
 		cached.namespaceText === document.namespaceText
 	) {
 		return cached;
@@ -135,20 +265,49 @@ function indexDocument(document: SearchDocument, namespaces: Map<string, Readonl
 	const text = tokenize(document.text);
 	const textCounts = new Map<string, number>();
 	for (const term of text) textCounts.set(term, (textCounts.get(term) ?? 0) + 1);
-	const nameTerms = new Set(tokenize(document.name));
+	const namespaceName = document.namespaceName ?? "";
+	let namespaceNameTerms = namespaceNames.get(namespaceName);
+	if (!namespaceNameTerms) {
+		namespaceNameTerms = new Set(nameTerms(namespaceName));
+		namespaceNames.set(namespaceName, namespaceNameTerms);
+	}
+	const terms = nameTerms(document.name);
 	const local = document.name.split("__").at(-1)!;
 	const indexed = {
 		name: document.name,
 		text: document.text,
+		namespaceName: document.namespaceName,
 		namespaceText: document.namespaceText,
-		nameTerms,
-		localNameTerms: local === document.name ? [...nameTerms] : [...new Set(tokenize(local))],
+		nameTerms: new Set(terms),
+		hasMcpNameTerm:
+			terms.includes("mcp", document.name.startsWith("mcp__") ? 1 : 0) ||
+			(namespaceName.startsWith("mcp_")
+				? nameTerms(namespaceName).includes("mcp", 1)
+				: namespaceNameTerms.has("mcp")),
+		namespaceNameTerms,
+		localNameTerms: [...new Set(tokenize(local))],
 		textCounts,
 		textLength: text.length,
 		namespaceTerms,
 	};
 	indexedDocuments.set(document, indexed);
 	return indexed;
+}
+
+// Inflections affect model-search relevance only: never literal scores, exact names, or +requirements.
+type StemIndex = { readonly names: ReadonlySet<string>; readonly text: ReadonlySet<string> };
+const stemIndexes = new WeakMap<IndexedDocument, StemIndex>();
+
+function indexStems(document: IndexedDocument, stem: (term: string) => string): StemIndex {
+	let index = stemIndexes.get(document);
+	if (index === undefined) {
+		index = {
+			names: new Set([...document.nameTerms, ...document.namespaceNameTerms].map(stem)),
+			text: new Set([...document.textCounts.keys()].map(stem)),
+		};
+		stemIndexes.set(document, index);
+	}
+	return index;
 }
 
 let wordSegmenter: Intl.Segmenter | undefined;
@@ -217,21 +376,107 @@ function stem(term: string): string {
 	return term.endsWith("ss") ? term : term.slice(0, -1);
 }
 
+// Porter suffix rules (https://snowballstem.org/algorithms/porter/stemmer.html), used by Fitch Pi's model search.
+const PORTER_REPLACE: readonly (readonly [string, string])[] = [
+	["ational", "ate"],
+	["tional", "tion"],
+	["enci", "ence"],
+	["anci", "ance"],
+	["izer", "ize"],
+	["bli", "ble"],
+	["alli", "al"],
+	["entli", "ent"],
+	["eli", "e"],
+	["ousli", "ous"],
+	["ization", "ize"],
+	["ation", "ate"],
+	["ator", "ate"],
+	["alism", "al"],
+	["iveness", "ive"],
+	["fulness", "ful"],
+	["ousness", "ous"],
+	["aliti", "al"],
+	["iviti", "ive"],
+	["biliti", "ble"],
+	["logi", "log"],
+];
+const PORTER_SHORTEN: readonly (readonly [string, string])[] = [
+	["icate", "ic"],
+	["ative", ""],
+	["alize", "al"],
+	["iciti", "ic"],
+	["ical", "ic"],
+	["ful", ""],
+	["ness", ""],
+];
+
+/** Porter measures a stem by its vowel-to-consonant transitions. Initial `y` is a consonant. */
+function porterMeasure(word: string): number {
+	let count = 0;
+	let vowel = false;
+	for (let position = 0; position < word.length; position++) {
+		const letter = word[position]!;
+		const next: boolean = "aeiou".includes(letter) || (position > 0 && letter === "y" && !vowel);
+		if (vowel && !next) count++;
+		vowel = next;
+	}
+	return count;
+}
+
+function porterReplace(word: string, rules: readonly (readonly [string, string])[]): string {
+	for (const [suffix, replacement] of rules) {
+		if (!word.endsWith(suffix) || word.length <= suffix.length) continue;
+		const root = word.slice(0, -suffix.length);
+		return porterMeasure(root) > 0 ? root + replacement : word;
+	}
+	return word;
+}
+
+const PORTER_SHORT_VOWEL = /^[^aeiou][^aeiouy]*[aeiouy][^aeiouwxy]$/;
+const PORTER_VOWEL = /[aeiou]|.y/;
+
+function relevanceStem(term: string): string {
+	if (!/^[a-z]{4,}$/.test(term)) return term;
+	let word = term.replace(/(?:sses|ies)$/, (suffix) => suffix.slice(0, -2)).replace(/([^s])s$/, "$1");
+	if (word.endsWith("eed")) {
+		if (porterMeasure(word.slice(0, -3)) > 0) word = word.slice(0, -1);
+	} else {
+		const root = word.replace(/(?:ed|ing)$/, "");
+		if (root !== word && PORTER_VOWEL.test(root)) {
+			word = root;
+			if (/(?:at|bl|iz)$/.test(root) || PORTER_SHORT_VOWEL.test(root)) word += "e";
+			else if (/([^aeiouylsz])\1$/.test(root)) word = root.slice(0, -1);
+		}
+	}
+	if (word.endsWith("y") && PORTER_VOWEL.test(word.slice(0, -1))) word = `${word.slice(0, -1)}i`;
+	word = porterReplace(porterReplace(word, PORTER_REPLACE), PORTER_SHORTEN);
+	const root =
+		/^(.*?)(?:al|ance|ence|er|ic|able|ible|ant|ement|ment|ent|(?<=[st])ion|ou|ism|ate|iti|ous|ive|ize)$/.exec(
+			word,
+		)?.[1];
+	if (root !== undefined && porterMeasure(root) > 1) word = root;
+	if (word.endsWith("e")) {
+		const root = word.slice(0, -1);
+		const measure = porterMeasure(root);
+		if (measure > 1 || (measure === 1 && !PORTER_SHORT_VOWEL.test(root))) word = root;
+	}
+	if (word.endsWith("ll") && porterMeasure(word) > 1) word = word.slice(0, -1);
+	return word === "evalu" ? "eval" : word;
+}
+
 /** Lowercase with characters invalid in script identifiers as `_`, so `dev-radius` matches `dev_radius`. */
 function normalizeName(name: string): string {
 	return name
 		.trim()
 		.toLowerCase()
-		.replace(/[^a-z0-9_$]/g, "_");
+		.replace(/[^a-z0-9_$]/g, "_")
+		.replace(/_+/g, "_");
 }
 
-/**
- * Whether the whole query is the tool's name: its full name or a suffix after a `__` separator, so `thread_read` and
- * `app__thread_read` both name `mcp__app__thread_read`.
- */
-function isExactNameQuery(query: string, name: string): boolean {
-	const normalized = normalizeName(name);
-	return normalized === query || normalized.endsWith(`__${query}`);
+/** `thread_read`, `app__thread_read`, and `app thread read` all name `mcp__app__thread_read`. */
+function nameSuffixes(name: string): string[] {
+	const segments = name.split("__");
+	return segments.map((_, index) => normalizeName(segments.slice(index).join("__")));
 }
 
 /**

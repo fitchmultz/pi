@@ -65,6 +65,7 @@ export type SettingsSources = {
 	readonly models: () => Models;
 	readonly installed: () => RegistrySnapshot;
 	readonly codemode: () => Extension;
+	readonly toolSearch?: Extension;
 	/** Durable's registry, where the one-shot subagents' reply extensions are installed (`reply.ts`). */
 	readonly registry: Registry;
 	readonly durable: () => Harness;
@@ -706,14 +707,25 @@ export class ConversationSettings {
 	 * The extensions every conversation selects by default (Durable's base selection): every installed one but the
 	 * conversations' own reply extensions, which only their conversation adds, and code mode's while it is off
 	 * (`codemode`): then no conversation has it, a subagent whose allowlist names it neither (its edit of the selection
-	 * only removes). The same array while `installed` and `codemode` are.
+	 * only removes). Tool search can still load explicitly deferred direct tools without code mode. The same array
+	 * while `installed` and `codemode` are.
 	 */
 	selection(installed: RegistrySnapshot, codemode: boolean): readonly Extension[] {
 		let selections = this.#selected.get(installed);
 		if (selections === undefined) {
 			const all = installed.installed().filter(({ name }) => !isReplyExtension(name));
 			const name = this.#sources.codemode().name;
-			selections = { on: all, off: all.filter((extension) => extension.name !== name) };
+			const search = this.#sources.toolSearch?.name;
+			const deferred = installed
+				.tools()
+				.some(
+					({ tool }) =>
+						tool.toolExposure === "deferred" && (tool.callers === undefined || tool.callers.includes("model")),
+				);
+			selections = {
+				on: all,
+				off: all.filter(({ name: extension }) => extension !== name && (deferred || extension !== search)),
+			};
 			this.#selected.set(installed, selections);
 		}
 		return codemode ? selections.on : selections.off;

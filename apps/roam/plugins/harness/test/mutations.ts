@@ -1105,8 +1105,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "code mode: a direct tool is installed as it is (offered to the model)",
 		file: `${H}/installed-tool.ts`,
-		find: "if (tool.direct !== true) return",
-		replace: "if (true) return",
+		find: 'tool.direct !== true && tool.toolExposure !== "deferred"',
+		replace: 'tool.toolExposure !== "deferred"',
 		tests: CODEMODE,
 	},
 	{
@@ -1131,17 +1131,18 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: CODEMODE,
 	},
 	{
-		rule: "code mode: scripts get no models.*",
+		rule: "code mode: scripts follow the place's models switch",
 		file: `${H}/codemode.ts`,
-		find: "\t\tmodels: false,\n",
-		replace: "",
+		find: "\t\tmodels,\n",
+		replace: "\t\tmodels: true,\n",
 		tests: CODEMODE,
 	},
 	{
 		rule: "code mode: installed first, before the always-installed extensions",
 		file: `${H}/runtime.ts`,
-		find: "before: [codemode, SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images)]",
-		replace: "before: [SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images), codemode]",
+		find: "before: [codemode, toolSearch, SENDERS],\n\t\t\tafter: [REPLIES, createFitImagesExtension(runtime.images)]",
+		replace:
+			"before: [toolSearch, SENDERS],\n\t\t\tafter: [REPLIES, createFitImagesExtension(runtime.images), codemode]",
 		tests: RUNTIME,
 	},
 	{
@@ -1307,8 +1308,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: the senders section is installed right after code mode's",
 		file: `${H}/runtime.ts`,
-		find: "before: [codemode, SENDERS]",
-		replace: "before: [codemode]",
+		find: "before: [codemode, toolSearch, SENDERS]",
+		replace: "before: [codemode, toolSearch]",
 		tests: [...SENDERS, ...RUNTIME],
 		fails: "code mode's section, then the senders section, then a part's",
 	},

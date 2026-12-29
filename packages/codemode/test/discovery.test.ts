@@ -8,6 +8,8 @@ import {
 	discover,
 	namedNamespaces,
 	offeredToolsLine,
+	scopedNamespaces,
+	searchToolCatalog,
 } from "../src/discovery.ts";
 
 describe("discover", () => {
@@ -74,6 +76,44 @@ describe("discover", () => {
 		],
 	};
 	const api = (...args: unknown[]) => discover(catalog, "api", args) as string;
+
+	it("keeps script and model search inside the requested namespace and requires terms in names", () => {
+		const scope = scopedNamespaces(catalog, "money");
+		expect(discover(catalog, "searchTools", ["+billing list", { namespace: "money" }])).toMatchObject([
+			{ name: "list_invoices" },
+		]);
+		expect(searchToolCatalog(catalog, "+github list", [], scope)).toMatchObject({ matches: [], unknown: ["github"] });
+		expect(searchToolCatalog(catalog, "+repositories list", []).matches).toEqual([]);
+		const missing = "mcp__github__list_releases";
+		expect(searchToolCatalog(catalog, missing, [])).toMatchObject({ matches: [], unknown: [missing] });
+	});
+
+	it("uses inflections for model relevance, not for exact names or +requirements", () => {
+		const navigate = {
+			name: "mcp__browser__navigation",
+			namespace: "mcp__browser",
+			description: "Evaluate scripts.",
+		};
+		const browser = { tools: [navigate], namespaces: [{ name: "mcp__browser", description: "Records network." }] };
+		for (const query of ["browser navigate", "eval", "evaluated"]) {
+			expect(searchToolCatalog(browser, query, []).matches).toEqual([
+				expect.objectContaining({ tool: navigate, strong: true }),
+			]);
+		}
+		expect(searchToolCatalog(browser, "+navigating browser", []).matches).toEqual([]);
+		expect(searchToolCatalog(browser, "navigating navigation history tabs", []).matches[0]?.strong).toBe(false);
+		expect(searchToolCatalog(browser, "record", []).matches[0]?.strong).toBe(false);
+		expect(searchToolCatalog(browser, "recorded", []).matches).toEqual([]);
+	});
+
+	it("prefers literal names over another tool whose separators normalize the same way", () => {
+		const tools = [{ name: "test__shelf__list" }, { name: "test_shelf_list" }];
+		const shelf = { tools, namespaces: [] };
+		for (const { name } of tools) {
+			const { matches } = searchToolCatalog(shelf, name.toUpperCase(), []);
+			expect(matches.filter(({ strong }) => strong).map(({ tool }) => tool.name)).toEqual([name]);
+		}
+	});
 
 	it.each([true, false])(
 		"keeps the exact tool key across scoped and global lookups (dash first: %s, PIF-401)",

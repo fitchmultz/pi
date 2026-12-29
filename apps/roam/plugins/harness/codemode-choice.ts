@@ -5,12 +5,14 @@
 // script's start), so a flip applies from the next request.
 
 import { withTicks } from "@earendil-works/pi-roam/v1";
-import { CodemodeKind } from "./codemode-kind.ts";
+import { CodemodeKind, MODELS } from "./codemode-kind.ts";
 import type { Holding } from "./contract.worker.ts";
 import type { HeldThing } from "./harness-part.ts";
 
 /** Code mode for the agents: on with a script's default output budget, or off. */
-export type CodemodeChoice = { readonly kind: "on"; readonly maxOutputTokens: number } | { readonly kind: "off" };
+export type CodemodeChoice =
+	| { readonly kind: "on"; readonly maxOutputTokens: number; readonly models: boolean }
+	| { readonly kind: "off" };
 
 /** No code mode. */
 export const CODEMODE_OFF: CodemodeChoice = { kind: "off" };
@@ -23,5 +25,5 @@ export function codemodeIn(holding: Holding | undefined): CodemodeChoice {
 	const state = nearest.ref.state.value.kind;
 	const use = state === "live" || state === "loading" ? withTicks(nearest.ref, "use") : undefined;
 	if (use === undefined || !use.enabled.value) return CODEMODE_OFF;
-	return { kind: "on", maxOutputTokens: use.maxOutputTokens.value };
+	return { kind: "on", maxOutputTokens: use.maxOutputTokens.value, models: !use.disabled.value.includes(MODELS) };
 }

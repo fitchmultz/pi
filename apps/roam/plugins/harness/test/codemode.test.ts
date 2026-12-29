@@ -1,7 +1,7 @@
 // The session's code mode (`codemode.ts`, target §6, the harness's first own extension): kind tools are behind it, out
 // of the model's list, found with `searchTools` and `describeNamespace` (`api()` answers from the same catalog) and
 // called from scripts, the namespace listed also while nothing is held; a direct tool is offered and callable from
-// scripts; values reach scripts as values, a text-only tool's as a string, its failure as a rejection; no `models.*`;
+// scripts; values reach scripts as values, a text-only tool's as a string, its failure as a rejection;
 // each script runs in a worker thread of its own, none before the first script, gone once it ended; a tick taken back
 // mid-script refuses the next call and changes no offered tool or system entry; a script survives a reload of the
 // harness by replay (finished calls not run again, a safe one cut off run again, an unsafe one `interrupted`); a script
@@ -57,6 +57,7 @@ import type { HarnessTool, HeldThing } from "../harness-part.ts";
 import { defineTool } from "../harness-part.ts";
 import { thingTools } from "../thing-tools.ts";
 import {
+	codemodeHeld,
 	FAUX,
 	HARNESS,
 	type HarnessWorld,
@@ -198,7 +199,7 @@ describe("kind tools behind code mode", () => {
 		const agent = await (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!.agent(context);
 		assert.deepEqual(
 			agent.tools.map(({ name }) => name),
-			["codemode"],
+			["codemode", "tool_search"],
 		);
 		assert.ok(agent.callable.some(({ name }) => name === "test__shelf__list"));
 		const result = await scriptResult(harness.durable);
@@ -357,7 +358,7 @@ describe("kind tools behind code mode", () => {
 		]);
 		assert.equal(await ask(harness, "peek", "r-peek"), "done");
 		const agent = await (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!.agent(context);
-		assert.deepEqual(agent.tools.map(({ name }) => name).sort(), ["codemode", "shelf__peek"]);
+		assert.deepEqual(agent.tools.map(({ name }) => name).sort(), ["codemode", "shelf__peek", "tool_search"]);
 		// The model knows the tool from its own list; the section says only what a script gets from it.
 		const section = await codemodeSection(harness.durable);
 		assert.match(
@@ -410,15 +411,73 @@ describe("kind tools behind code mode", () => {
 		);
 	});
 
-	it("gives scripts no `models.*` and the agent no `pi.codemode.*` tool", async () => {
-		const harness = await (await shelfWorld(() => [listTool])).harness(context);
-		FAUX.setResponses([scripted("return typeof models;"), answer("ok")]);
+	it("exposes `models.*` to new scripts while the place allows it and lists no internal model tools", async () => {
+		const w = await shelfWorld(() => [listTool]);
+		const harness = await w.harness(context);
+		FAUX.setResponses([
+			scripted(`return {
+				ids: (await models.getAvailableOfType("chat")).map(({ id }) => id),
+				docs: (await models.docs()).includes("models.generateImages"),
+				internal: (await tools.tool_search({ query: "pi.codemode.models.classify" })).some(({ name }) => name.startsWith("pi_codemode_"))
+			};`),
+			answer("ok"),
+		]);
 		assert.equal(await ask(harness, "models", "r-models"), "done");
-		const agent = await (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!.agent(context);
-		const codemode = agent.tools.find(({ name }) => name === "codemode")!;
-		assert.doesNotMatch(codemode.description, /models\./);
-		assert.ok(!agent.callable.some(({ name }) => name.startsWith("pi.codemode.")));
+		const root = await harness.durable.root(context);
+		const enabled = await root.agent(context);
+		assert.match(enabled.tools.find(({ name }) => name === "codemode")!.description, /models\.docs/);
+		assert.ok(!enabled.tools.some(({ name }) => name.startsWith("pi.codemode.")));
+		assert.match((await scriptResult(harness.durable)).text, /"ids":\["m1","m2"\],"docs":true,"internal":false/);
+		w.hold(
+			holdingOf({
+				[ModelProviderKind.name]: [PROVIDER],
+				[Shelf.name]: [SHELF],
+				"pi.harness.codemode": [codemodeHeld(true, ["models"])],
+			}),
+		);
+		FAUX.setResponses([scripted("return typeof models;"), answer("ok")]);
+		assert.equal(await ask(harness, "models off", "r-models-off"), "done");
+		assert.doesNotMatch(
+			(await root.agent(context)).tools.find(({ name }) => name === "codemode")!.description,
+			/models\./,
+		);
 		assert.match((await scriptResult(harness.durable)).text, /\bundefined\b/);
+	});
+
+	it("discovers deferred MCP and script-only kind tools as inline declarations without loading either", async () => {
+		const mcp = defineTool({
+			name: "mcp__books__find",
+			namespace: { name: "mcp__books", description: "Book catalog." },
+			description: "Finds books.",
+			toolExposure: "deferred",
+			parameters: obj({ title: str() }),
+			structuredOutputSchema: str(),
+			execute: async ({ title }) => said(title),
+		});
+		const harness = await (await shelfWorld(() => [listTool, mcp])).harness(context);
+		const root = await harness.durable.root(context);
+		const before = (await root.agent(context)).tools.map(({ name }) => name);
+		assert.ok((await root.agent(context)).deferred.some(({ name }) => name === mcp.name));
+		const search = (query: string, namespace: string) =>
+			fauxAssistantMessage([fauxToolCall("tool_search", { query, namespace })], { stopReason: "toolUse" });
+		FAUX.setResponses([
+			search("+books find", "books"),
+			search("test__shelf__list", "test.shelf"),
+			scripted(
+				`return [await tools.mcp__books__find({ title: "dune" }), (await tools.test__shelf__list({})).books];`,
+			),
+			answer("ok"),
+		]);
+		assert.equal(await ask(harness, "find books", "r-find-books"), "done");
+		const [find, list, run] = await results(harness.durable);
+		assert.match(find!.text, /tools\.mcp__books__find.*top-level tool declarations were not modified/);
+		assert.match(find!.text, /codemode tool declaration:[\s\S]*title: string/);
+		assert.match(list!.text, /tools\.test__shelf__list.*top-level tool declarations were not modified/);
+		assert.match(run!.text, /\["dune","dune"\]/);
+		assert.deepEqual(
+			(await root.agent(context)).tools.map(({ name }) => name),
+			before,
+		);
 	});
 });
 
@@ -678,10 +737,13 @@ describe("limits", () => {
 
 	it("fails a script past the heap cap with an out-of-memory error, and the worker goes on", async () => {
 		const harness = await (await shelfWorld(() => [listTool])).harness(context);
-		FAUX.setResponses([
-			scripted("const kept = []; for (;;) kept.push({ index: kept.length, text: 'x'.repeat(64) });"),
-			answer("ok"),
-		]);
+		assert.equal(CODEMODE_HEAP_BYTES, 256 * 1024 * 1024);
+		FAUX.setResponses([scripted("return new ArrayBuffer(80 * 1024 * 1024).byteLength;"), answer("ok")]);
+		assert.equal(await ask(harness, "allocate", "r-heap-within"), "done");
+		const within = await scriptResult(harness.durable);
+		assert.equal(within.isError, false, within.text);
+		assert.match(within.text, /83886080/);
+		FAUX.setResponses([scripted("return new ArrayBuffer(257 * 1024 * 1024).byteLength;"), answer("ok")]);
 		assert.equal(await ask(harness, "grow", "r-heap"), "done");
 		const result = await scriptResult(harness.durable);
 		assert.equal(result.isError, true);
@@ -745,15 +807,15 @@ describe("the sandbox's fingerprint", () => {
 					}),
 				],
 			});
-			const first = await durableWith(await openNodeSqliteStorage(file), fromSource, [hold]);
+			const oldSandbox = () => new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
+			const first = await durableWith(await openNodeSqliteStorage(file), oldSandbox, [hold]);
 			FAUX.setResponses([scripted("return await tools.hold({});")]);
 			const root = (await first.durable.root(context))!;
 			const submitted = await root.submit({ type: "input", content: "hold" }, context);
 			await entered.promise;
 			await first.close();
-			const smaller = () => new CodemodeSandbox({ memoryLimitBytes: CODEMODE_HEAP_BYTES / 2 });
 			FAUX.setResponses([answer("ok")]);
-			const second = await durableWith(await openNodeSqliteStorage(file), smaller, [hold]);
+			const second = await durableWith(await openNodeSqliteStorage(file), fromSource, [hold]);
 			try {
 				const resumed = (await second.durable.submission(submitted.id, context))!;
 				assert.equal((await resumed.wait(context)).status, "done");
