@@ -422,7 +422,7 @@ function TopicNav({
 }) {
 	const { t } = useMessages(page);
 	return (
-		<div className={styles.topicBar} data-things-topic-nav="">
+		<fieldset aria-label={t("settingsTitle")} className={styles.topicBar} data-things-topic-nav="">
 			<button
 				aria-pressed={active === "all"}
 				className={styles.topicPill}
@@ -444,7 +444,7 @@ function TopicNav({
 					{t(TOPIC_MESSAGE[topic])}
 				</button>
 			))}
-		</div>
+		</fieldset>
 	);
 }
 
@@ -1044,6 +1044,9 @@ const KindGroups = memo(function KindGroups({
 									const from = row.from === null ? undefined : origins?.get(row.from);
 									const source = from === undefined ? t("fromAbove") : t("fromNamed", from);
 									const disabledWord = t(hub.session ? "disabledHereSession" : "disabledHere");
+									const hiddenDescription = [source, disabledWord, pluginLine(row, name)]
+										.filter((part): part is string => part !== undefined)
+										.join(" · ");
 									return (
 										<ValueRow
 											control={
@@ -1062,7 +1065,7 @@ const KindGroups = memo(function KindGroups({
 												)
 											}
 											data={{ "data-things-hidden-match": row.thing }}
-											description={`${source} · ${disabledWord}`}
+											description={hiddenDescription}
 											Icon={icon(row.kind)}
 											key={row.thing}
 											label={name}

@@ -177,6 +177,9 @@
 	display: flex;
 	flex-wrap: wrap;
 	gap: var(--semantic-dimension-space-gap-xx-small);
+	margin: 0;
+	border: 0;
+	padding-block-start: 0;
 	padding-inline: var(--semantic-dimension-space-padding-xx-small);
 	padding-block-end: var(--semantic-dimension-space-padding-x-small);
 }
