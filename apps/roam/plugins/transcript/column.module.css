@@ -14,8 +14,8 @@
 }
 
 /*
- * The column: at most the medium content width plus its padding at each side (832px), centred, padded 12px in a
- * narrow view and 32px in a wide one. What reaches past a text in it (a run line's fill, a touch target) reads its
+ * The column: at most the prose reading measure (42rem) plus its padding at each side (736px), centred, padded 12px in
+ * a narrow view and 32px in a wide one. What reaches past a text in it (a run line's fill, a touch target) reads its
  * padding, `--transcript-column-padding`, and stays inside it: the list never scrolls sideways.
  */
 .column {
@@ -24,7 +24,7 @@
 	box-sizing: border-box;
 	inline-size: 100%;
 	max-inline-size: calc(
-		var(--semantic-dimension-size-max-width-content-medium) +
+		var(--semantic-dimension-size-max-width-text) +
 		2 *
 		var(--semantic-dimension-space-padding-xxx-large)
 	);

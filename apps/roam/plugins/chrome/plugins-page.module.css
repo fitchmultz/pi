@@ -115,8 +115,6 @@
 
 /* A plugin's view: "‹ Plugins" at the column's start. */
 .up {
-	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
-	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 	align-self: flex-start;
 	max-inline-size: 100%;
 	white-space: normal;

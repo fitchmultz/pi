@@ -1,6 +1,6 @@
 // The session's own view (ERNDL-1267 tests 12 and 13): a session opens in `pi.transcript.session`
 // (`?view=pi.transcript.session`, with the chrome): its transcript above its composer, the composer in the
-// conversation's dock (on the rows' keylines, hung on a desktop, the column 832px wide there; its room to the window's
+// conversation's dock (on the rows' keylines, hung on a desktop, the column 736px wide there; its room to the window's
 // bottom edge with no padding of the chrome's, an app's host's bottom safe area too, and 6px above a phone's on-screen
 // keyboard, back as the keyboard goes down, also with the focus kept in the field as Android's Back leaves it), an answer's Quote into it for a reader who may write and none for
 // one who may not, nor a composer, a swapped one included, also after a live revocation and a reload. In component tests
@@ -348,7 +348,7 @@ describe("the conversation's dock", { skip: BROWSER_SKIP }, () => {
 					);
 					assert.equal(m.belowFooter, 24);
 				} else {
-					// Wide: the column's content the medium content width (832px with its 32px padding); the field hangs 16px
+					// Wide: the column's content the prose reading measure (736px with its 32px padding); the field hangs 16px
 					// out of the dock's padding, so its text and the footer's stand on the keylines, the answer's text's;
 					// 16px below the composer (the dock's padding.bottom).
 					assert.deepEqual(
@@ -359,7 +359,7 @@ describe("the conversation's dock", { skip: BROWSER_SKIP }, () => {
 							gap(m.prompt, m.answer),
 							gap(m.end, m.footerEnd),
 						],
-						[768, 16, 16, 0, 0],
+						[672, 16, 16, 0, 0],
 						JSON.stringify(m),
 					);
 					assert.equal(m.belowFooter, 16);
