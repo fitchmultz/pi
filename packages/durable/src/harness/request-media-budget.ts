@@ -1,11 +1,15 @@
 // Project deferred attachments for each request without editing history.
+import type { Context } from "@earendil-works/chord/context";
 import type {
 	Api,
+	AssistantMessage,
 	DocumentAttachment,
 	ImageContent,
 	InputContent,
 	Message,
 	Model,
+	Models,
+	SimpleStreamOptions,
 	TextContent,
 	TranscriptContext,
 	VideoContent,
@@ -18,7 +22,12 @@ import {
 	googleVideoUnsupportedReason,
 } from "@earendil-works/pi-ai/utils/google-video";
 import { projectAudio, responsesAudioMaxBase64Chars } from "@earendil-works/pi-ai/utils/media";
-import { hasApi, supportsGoogleInteractionsMidConvoSystemMessages } from "@earendil-works/pi-ai/utils/model-operations";
+import {
+	chatGPTSignInModel,
+	chatGPTSignInRoute,
+	hasApi,
+	supportsGoogleInteractionsMidConvoSystemMessages,
+} from "@earendil-works/pi-ai/utils/model-operations";
 import {
 	DEFAULT_IMAGE_FIT_CACHE_MAX_BYTES,
 	type ImageSlot,
@@ -51,7 +60,14 @@ import {
 	type ImageProcessor,
 	type PreparedImage,
 } from "../tools/image-processor.ts";
-import type { GoogleFilesRuntime } from "./google-files.ts";
+import {
+	deferBoundMedia,
+	type GoogleFilesHost,
+	type GoogleFilesRuntime,
+	hasGoogleFiles,
+	requestGoogleFiles,
+} from "./google-files.ts";
+import type { ToolExecutionApi } from "./types.ts";
 
 export { measureInlineRequestBytes };
 
@@ -71,6 +87,109 @@ type Preparation = {
 
 type FilePart = VideoContent | DocumentAttachment;
 type Pending = Map<InputContent, StoredMedia>;
+
+/** Complete a separate request using the supplied messages and Durable's stored media and upload ledger. */
+export async function completeWithMedia(
+	api: Pick<ToolExecutionApi, "commit" | "images" | "media" | "models" | "now">,
+	{
+		model,
+		messages,
+		options,
+	}: {
+		readonly model: Model<Api>;
+		readonly messages: readonly PersistedMessage[];
+		readonly options?: SimpleStreamOptions;
+	},
+	context: Context,
+): Promise<AssistantMessage> {
+	const signal =
+		options?.signal && context.abortSignal
+			? AbortSignal.any([options.signal, context.abortSignal])
+			: (options?.signal ?? context.abortSignal ?? new AbortController().signal);
+	const dispatch: SimpleStreamOptions = {
+		telemetry: context.telemetry,
+		...options,
+		signal,
+		// Even a shared caller callback must give each held request its own key.
+		onPayload: (payload, sent) => options?.onPayload?.(payload, sent),
+	};
+	const { models, media } = api;
+	const host = { signal, media, images: api.images, now: api.now.bind(api), commit: api.commit.bind(api) };
+	let googleFiles: GoogleFilesRuntime | undefined;
+	const prepare = async (sent: Model<Api>, attempt: SimpleStreamOptions) => {
+		// An identity-only callback need not trigger payload cloning in the adapter.
+		if (!options?.onPayload) {
+			delete attempt.onPayload;
+		}
+		const prepared = await prepareMediaDispatch(
+			sent,
+			messages,
+			attempt,
+			host,
+			context,
+			attempt === dispatch ? models : undefined,
+		);
+		googleFiles = prepared.googleFiles;
+		return prepared.transcript;
+	};
+	const deferred = deferBoundMedia(model, models, dispatch, prepare);
+	try {
+		const transcript = deferred ? await canonicalMediaContext(messages, media) : await prepare(model, dispatch);
+		return await models.completeSimple(model, transcript, dispatch);
+	} finally {
+		if (context.abortSignal?.aborted !== true) {
+			try {
+				await googleFiles?.commitDenials();
+			} catch {
+				// The tool may already be aborting or the Harness closing. Keep the completion's outcome.
+			}
+		}
+	}
+}
+
+/** Project attachments for the dispatched model and wire up the provider's continuation and Files callbacks. */
+export async function prepareMediaDispatch(
+	model: Model<Api>,
+	messages: readonly PersistedMessage[],
+	dispatch: SimpleStreamOptions,
+	host: GoogleFilesHost & { readonly media: MediaBlobStore; readonly images?: ImageProcessor },
+	context: Context,
+	models?: Models,
+): Promise<{ readonly transcript: TranscriptContext; readonly googleFiles: GoogleFilesRuntime | undefined }> {
+	let fitModel = model;
+	if (model.provider === "openai" && model.api === "openai-responses") {
+		// The catalog may have been narrowed with a different credential from this request's.
+		const auth =
+			dispatch.apiKey === undefined
+				? (await models?.getAuth(model, { env: dispatch.env, signal: host.signal }))?.auth
+				: undefined;
+		const apiKey = dispatch.apiKey ?? auth?.apiKey;
+		if (apiKey !== undefined) {
+			fitModel = chatGPTSignInModel(model, chatGPTSignInRoute(apiKey, auth?.baseUrl)(model));
+		}
+	}
+	const googleFiles = hasGoogleFiles(model, messages)
+		? await requestGoogleFiles(model, dispatch, host, context, models)
+		: undefined;
+	const prepared = await prepareGenerationRequest(fitModel, messages, {
+		blobs: host.media,
+		disableContinuation: dispatch.disableContinuation,
+		images: host.images,
+		googleFiles,
+		signal: host.signal,
+	});
+	if (prepared.context !== prepared.canonicalContext || googleFiles) {
+		dispatch.canonicalContext = prepared.canonicalContext;
+		dispatch.prepareFullContext = prepared.prepareFullContext;
+	}
+	if (googleFiles) {
+		dispatch.googleFiles = {
+			onStored: (thread, uris) => googleFiles.onStored(thread, uris),
+			invalidate: (name, chained) => googleFiles.invalidate(name, chained),
+		};
+	}
+	return { transcript: prepared.context, googleFiles };
+}
 
 /** Give hooks real pi-ai data, with a distinct object for every stored attachment, even when omitted. */
 export async function materializeHookMessages(

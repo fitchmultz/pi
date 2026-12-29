@@ -366,6 +366,7 @@
 - Fullscreen tool cards now toggle on a single click anywhere on the card background, including the padding. Pointer movement within one terminal cell no longer cancels clicks.
 - Polling a Google background request now returns only the current response, without replaying earlier text or tool calls.
 - Idle sessions no longer poll for a missing background job directory or rescan installed code every minute when filesystem watches are healthy. The restart footer now responds to disk changes within about half a second.
+- Saved [audio](docs/usage.md#ask-about-audio) and video no longer cause repeated errors when you use Sign in with ChatGPT on the `openai` provider. You can switch models and ask about the recording without attaching it again (PIF-465).
 
 ### Removed
 

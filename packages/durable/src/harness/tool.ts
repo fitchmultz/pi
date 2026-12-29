@@ -814,6 +814,7 @@ async function startAttempt(
 	const api: ToolExecutionApi & ParkCarrier = {
 		[BASE_PARKS]: new Set(),
 		media: runtime.media,
+		images: runtime.images,
 		policy: (await runtime.agent(context)).policy,
 		taskId: runtime.taskId,
 		conversationId: runtime.conversationId,

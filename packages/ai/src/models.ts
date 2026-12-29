@@ -78,8 +78,11 @@ export { ModelsError, type ModelsErrorCode } from "./auth/resolve.ts";
 export { AI_TELEMETRY_SCHEMA } from "./telemetry.ts";
 export {
 	calculateCost,
+	chatGPTSignInModel,
+	chatGPTSignInRoute,
 	getModelType,
 	hasApi,
+	isChatGPTSignIn,
 	isHostedPersistentReply,
 	isModelType,
 	OPENAI_PERSISTENT_BUDGET_MS,
@@ -1453,18 +1456,6 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	}
 
 	return provider;
-}
-
-/** Keep only the route decision for synchronous controls, never the credential. */
-export function chatGPTSignInRoute(apiKey: string | undefined, baseUrl?: string): (model: Model<Api>) => boolean {
-	const accessToken = apiKey !== undefined && !apiKey.startsWith("sk-");
-	return (model) =>
-		accessToken && model.provider === "openai" && (baseUrl || model.baseUrl) === "https://api.openai.com/v1";
-}
-
-/** Direct OpenAI requests with non-sk credentials use Sign in with ChatGPT. */
-export function isChatGPTSignIn(model: Model<Api>, apiKey: string | undefined): boolean {
-	return chatGPTSignInRoute(apiKey)(model);
 }
 
 /**

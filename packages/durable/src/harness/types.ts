@@ -332,6 +332,7 @@ export interface ToolExecutionApi<TDetails extends JsonValue = JsonValue, C exte
 	readonly conversationId: ConversationId;
 	readonly callId: string;
 	readonly media: MediaBlobStore;
+	readonly images?: ImageProcessor;
 	/**
 	 * Who made this call: the model, or another tool through `executeTool()`. No program reads the `structuredOutput` of
 	 * a model's call, so a tool can skip costly work for its value there, never the value itself.
