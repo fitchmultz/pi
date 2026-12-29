@@ -44,9 +44,11 @@ import {
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import {
+	pluginOfName,
 	type ShownPlugin,
 	type ThingFaceShown,
 	ThingPages,
+	usePluginAbsence,
 	usePluginInfo,
 	useThingFaces,
 } from "@earendil-works/pi-roam/v1/web/kit";
@@ -161,16 +163,25 @@ function FaceRows({
 	const pluginNames = useMemo(() => (pluginName === undefined ? NO_PLUGINS : [pluginName]), [pluginName]);
 	const plugins = usePluginInfo(pluginNames);
 	const pluginInfo = pluginName === undefined ? undefined : plugins?.get(pluginName);
-	const pluginNotInstalled = row.uninstalled === true;
+	const absentNames = useMemo(
+		() => (row.available ? NO_PLUGINS : [pluginOfName(row.kind)]),
+		[row.available, row.kind],
+	);
+	const absent = usePluginAbsence(absentNames);
+	const pluginNotInstalled = !row.available && absent.has(pluginOfName(row.kind));
 	const removableFixed = row.fixed && pluginNotInstalled;
+	const showsManage = here && (!row.fixed || removableFixed);
 	const asked = useMemo(() => [row], [row]);
 	const actions = useSheetActions(workspace, asked, "settings", locked)(row);
 	const from = placeName(path, row.from ?? workspace, names);
 	const note = useThingRowNote({ workspace, row, from }, actions);
 	// Global and Session Settings use the compact quick menu for rows with actions; never render an empty Manage
-	// section over a fixed lock line.
+	// section over a fixed setting (Rename lives in the title, so fixed settings without Delete have no Manage rows).
 	const manageNote =
-		(navigation === "host" || path.length === 1) && Object.values(actions).includes(true) && note?.kind !== "fixed"
+		(navigation === "host" || path.length === 1) &&
+		Object.values(actions).includes(true) &&
+		note?.kind !== "fixed" &&
+		(showsManage || !here)
 			? note
 			: undefined;
 	const rows = (
@@ -210,7 +221,7 @@ function FaceRows({
 			) : null}
 			{/* Share marks its parties' list as awaited: the face waits for it. */}
 			{face.share && (row.letIn || row.shares) ? <ShareRows thing={thing} workspace={workspace} /> : null}
-			{here && (!row.fixed || removableFixed) ? (
+			{showsManage ? (
 				<Manage face={face} manage={manage} note={manageNote} row={row} workspace={workspace} />
 			) : (
 				<ManageNote headed note={manageNote} />

@@ -10,6 +10,7 @@ import { type Caller, type Party, partyKey } from "./contract.ts";
 import type { GroupInfo } from "./group.ts";
 import {
 	EVERY_THING,
+	excludedFixed,
 	groupAtHome,
 	hereAs,
 	type ListReads,
@@ -105,6 +106,8 @@ export function placedOf(r: ListReads, source: PlaceSource): ComputedValue<Place
 	const place = r.c.places.get({ thing });
 	// Its place's line and every one above it live (the server's role reads no line: checked here for everyone).
 	if (place === undefined || r.rules.walkOf(place.workspace) === undefined) return NOT_PLACED;
+	const row = r.c.things.get({ thing });
+	if (row !== undefined && excludedFixed(r, row)) return NOT_PLACED;
 	if (!r.rules.letInAtPlace(r.rules.who(asker), place.workspace, thing, place.kind)) return NOT_PLACED;
 	return { value: { kind: "ready", workspace: place.workspace }, named: [] };
 }
@@ -140,7 +143,7 @@ function unnamed(value: LocateAnswer): ComputedValue<LocateAnswer> {
 function letInAtHome(r: ListReads, source: LocateSource, who: Who): LocateAnswer {
 	const { workspace, thing } = source;
 	const row = r.c.things.get({ thing });
-	if (row === undefined) return DENIED;
+	if (row === undefined || excludedFixed(r, row)) return DENIED;
 	const answer = r.rules.answer(workspace, thing, source.asker);
 	if (answer === undefined) return DENIED;
 	const path = pathOf(r, workspace, who, source.under);

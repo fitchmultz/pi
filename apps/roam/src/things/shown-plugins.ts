@@ -110,7 +110,7 @@ import {
 import { type ComponentType, useMemo, useRef, useState } from "react";
 import { messages } from "./messages.ts";
 import { thingsPlugin } from "./plugin.ts";
-import { PluginInfo, type PluginInfoRow } from "./plugin-info.ts";
+import { PluginAbsence, PluginInfo, type PluginInfoRow } from "./plugin-info.ts";
 
 /** Other languages' titles and descriptions of plugins, by plugin name, for one locale: what a translation plugin gives. */
 export type PluginTextsEntry = {
@@ -216,6 +216,36 @@ export function usePluginInfo(names: readonly PluginName[]): ReadonlyMap<PluginN
 		last.current = { infos, words, shown };
 	}
 	return holds.some((hold) => hold.kind === "loading") ? undefined : last.current.shown;
+}
+
+/** What `PluginAbsence` is read for. */
+const ABSENT = ["absent"] as const;
+
+/** Empty absent-plugin set shared across renders. */
+const NO_ABSENT: ReadonlySet<PluginName> = new Set();
+
+/**
+ * The plugins among `names` confirmed permanently absent from discovery (`PluginAbsence`, held once each; empty set
+ * while `names` is empty or holds are still loading). Pass only unregistered plugin names (`!row.available`).
+ */
+export function usePluginAbsence(names: readonly PluginName[]): ReadonlySet<PluginName> {
+	const kept = useKeptItems(names);
+	const params = useMemo(() => kept.map((name) => ({ name })), [kept]);
+	const holds = useHeldEach(PluginAbsence, params, ABSENT);
+	const flags = holds.map((hold) => hold.kind === "ready" && hold.held.data.absent);
+	const last = useRef<{
+		readonly names: readonly PluginName[];
+		readonly flags: readonly boolean[];
+		readonly absent: ReadonlySet<PluginName>;
+	}>(undefined);
+	if (last.current === undefined || !sameItems(last.current.names, kept) || !sameItems(last.current.flags, flags)) {
+		const absent = new Set<PluginName>();
+		kept.forEach((name, at) => {
+			if (flags[at]) absent.add(name);
+		});
+		last.current = { names: kept, flags, absent: absent.size === 0 ? NO_ABSENT : absent };
+	}
+	return last.current.absent;
 }
 
 /**

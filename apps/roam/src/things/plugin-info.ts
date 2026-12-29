@@ -1,7 +1,7 @@
 // What every signed-in person may see of the plugins (target §21, "Plugins"): one plugin's manifest by its name, and
 // the names of the plugins that are off. Data only: every host imports it.
 
-import { arr, nul, obj, PluginName, Server, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import { arr, bool, nul, obj, PluginName, Server, type Static, str, union } from "@earendil-works/pi-roam/v1";
 // From its module: `/v1`'s index evaluates this file before its own export of the manifest's schemas.
 import { type PluginManifest, PluginOrigin } from "../api/v1/shared/plugin-manifest.ts";
 import { thingsPlugin } from "./plugin.ts";
@@ -55,4 +55,16 @@ export const OffPlugins = thingsPlugin.remote("off-plugins", {
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: { names: arr(PluginName) },
+});
+
+/**
+ * Whether plugin `name` is confirmed permanently absent from discovery (neither discovered, claimed, excluded, nor
+ * obscured by a discovery problem or suppressed plugin root). Held only for unregistered rows (`!row.available`).
+ */
+export const PluginAbsence = thingsPlugin.remote("plugin-absence", {
+	version: 1,
+	params: { name: PluginName },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { absent: bool() },
 });

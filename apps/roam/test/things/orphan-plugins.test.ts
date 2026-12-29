@@ -1,14 +1,20 @@
-// Orphaned fixed things from disabled vs permanently uninstalled plugins (`list-rows.ts`, `tree.ts`, `store.ts`):
+// Orphaned fixed things from disabled vs permanently uninstalled plugins (`list-rows.ts`, `located.ts`, `tree.ts`,
+// `store.ts`, `plugin-absence.ts`, `plugin-info-object.ts`):
 // - Disabling (excluding) a plugin hides its fixed things from `ThingsList`, `ManagedThingsList`, and `Locate`
-//   (including inherited/hidden rows in child workspaces and agents-only bare rows) without deleting DB records;
-//   non-fixed unregistered things stay listed with `available: false`; re-enabling restores fixed things intact.
-// - Permanently uninstalling a plugin (confirmed absent from `plugins.rows()`) marks its unregistered rows
-//   `uninstalled: true` and permits deleting its fixed orphans while still refusing `move`.
-// - Broken/refused/reloading plugins still present in `plugins.rows()`, cold-startup unreadable manifests scoped by
-//   origin namespace, and unknown discovery state (no `ServerRuntime.plugins`) protect fixed things safely.
+//   (including inherited/hidden rows in child workspaces, agents-only bare rows, and `Locate`'s `letInAtHome`) without
+//   deleting DB records; non-fixed unregistered things stay listed with `available: false`; re-enabling restores them.
+// - Permanently uninstalling a plugin (confirmed absent from discovery + `PluginSelection` claims + no obstructing
+//   `problems` + `ownFolder.on === true`) reports `PluginAbsence.absent === true` and allows deleting its fixed orphans
+//   while still refusing `move`.
+// - Broken/refused/claimed plugins, malformed `package.json` (`discovery.problems`), administratively suppressed owner
+//   roots (`ownFolder.on === false`), and unknown discovery/policy state protect fixed things safely.
 
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import type { Discovery, Plugin } from "@earendil-works/chord/plugins";
 import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
@@ -23,6 +29,7 @@ import {
 	type PluginName,
 	type PluginRow,
 	type PluginSwitch,
+	type PluginsPolicy,
 	type PluginVerdict,
 	plugin,
 	type Source,
@@ -38,9 +45,12 @@ import type { AppliedIdentity } from "../../src/applied-plugins.ts";
 import { FollowedValue } from "../../src/followed-value.ts";
 import { idlePluginsView } from "../../src/idle-plugins-view.ts";
 import { PluginFailures } from "../../src/plugin-failures.ts";
+import { type PluginClaims, type PluginRows, pluginRows } from "../../src/plugin-rows.ts";
+import { PluginSelection } from "../../src/plugin-selection.ts";
 import { ThingsStore } from "../../src/things/contract.server.ts";
 import { ManagedThingsList, ThingsList } from "../../src/things/lists.ts";
 import { Locate } from "../../src/things/locate.ts";
+import { PluginAbsence } from "../../src/things/plugin-info.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import { TestArea } from "./kinds.ts";
 import { type World, world } from "./world.ts";
@@ -145,21 +155,39 @@ afterEach(async () => {
 	active = undefined;
 });
 
-async function setupWithDiscovery(initial: readonly PluginRow[], initialApplied: AppliedIdentity = { kinds: {} }) {
+type SetupOptions = {
+	readonly initial: readonly PluginRow[];
+	readonly problems?: DiscoveryRows["problems"];
+	readonly applied?: AppliedIdentity;
+	readonly claims?: PluginClaims;
+	readonly ownFolderOn?: boolean;
+};
+
+async function setupWithDiscovery(options: SetupOptions) {
 	const discovery = new FollowedValue<DiscoveryRows>({
-		plugins: [...initial],
-		problems: [],
+		plugins: [...options.initial],
+		problems: [...(options.problems ?? [])],
 	});
-	let currentApplied: AppliedIdentity = initialApplied;
+	const policy = new FollowedValue<PluginsPolicy>({
+		ownFolder: { on: options.ownFolderOn ?? true, origin: null },
+		change: { kind: "same" },
+	});
+	const appliedFollow = new FollowedValue<AppliedIdentity>(options.applied ?? { kinds: {} });
+	let currentClaims: PluginClaims | undefined = options.claims;
+	let currentOwnFoldersSearched: boolean | undefined = options.ownFolderOn ?? true;
 	const basePlugins = idlePluginsView(new PluginFailures());
 	const baseRows = basePlugins.rows();
 	const runtime = runtimeFacet(standInConfig(), undefined, {
 		...basePlugins,
 		discovery: discovery.attach,
+		applied: appliedFollow.attach,
+		policy: policy.attach,
 		rows: () => ({
 			...baseRows,
 			all: discovery.value.plugins,
-			applied: () => currentApplied,
+			applied: () => appliedFollow.value,
+			...(currentClaims === undefined ? { claims: undefined } : { claims: currentClaims }),
+			ownFoldersSearched: currentOwnFoldersSearched,
 			byName: (name: PluginName) =>
 				discovery.value.plugins.find((each) => each.verdict.kind === "chosen" && each.manifest?.name === name),
 		}),
@@ -174,7 +202,6 @@ async function setupWithDiscovery(initial: readonly PluginRow[], initialApplied:
 	const pi = piRow.workspace;
 	const owner = await store.machineOwner({}, context);
 	const asOwner: PiRoamPrincipal = { kind: "person", person: owner.person, name: owner.name };
-	// Wait for seeded fixed things to land in Pi.
 	const findSeed = async (kind: KindName): Promise<ThingId> => {
 		for (let i = 0; i < 40; i++) {
 			const row = w.rows("things").find((r) => r.kind === kind);
@@ -203,19 +230,47 @@ async function setupWithDiscovery(initial: readonly PluginRow[], initialApplied:
 		agentFixed,
 		plain,
 		discovery,
+		policy,
 		setApplied: (next: AppliedIdentity) => {
-			currentApplied = next;
+			appliedFollow.set(next);
+		},
+		setClaims: (next: PluginClaims | undefined) => {
+			currentClaims = next;
+		},
+		setOwnFoldersSearched: (next: boolean | undefined) => {
+			currentOwnFoldersSearched = next;
 		},
 	};
 }
 
 await describe("orphaned fixed things from disabled vs uninstalled plugins", async () => {
-	await it("hides fixed things from disabled plugins without deleting DB records and restores them on re-enable", async () => {
-		const { w, store, pi, child, asOwner, fixed, agentFixed, plain, discovery } = await setupWithDiscovery([
-			pluginRow(),
-		]);
+	await it("hides fixed things from disabled plugins (including Locate letInAtHome) without deleting DB records and restores on re-enable", async () => {
+		const { w, store, pi, child, asOwner, fixed, agentFixed, plain, discovery } = await setupWithDiscovery({
+			initial: [pluginRow()],
+		});
 		// Hide the fixed thing in the child workspace so we also verify `hiddenOf` skips it when excluded.
 		await store.setSwitch({ workspace: child, item: { kind: "thing", thing: fixed }, shown: false }, context);
+		// Bob has a role ONLY on the fixed thing (not present in Pi) to exercise `Locate`'s `letInAtHome`.
+		const bobId = await store.createPerson({ name: "Bob", madeBy: BY }, context);
+		await store.setRole(
+			{ workspace: pi, thing: fixed, party: { kind: "person", person: bobId }, role: "viewer", source: BY, by: BY },
+			context,
+		);
+		const asBob: PiRoamPrincipal = { kind: "person", person: bobId, name: "Bob" };
+
+		await w.host.root(
+			async (ctx) => {
+				const locBob = await ctx.get(Locate, { ...NOT_ASKED, workspace: pi, thing: fixed });
+				(await locBob.located.watch(ctx)).start(async () => {});
+				await until(
+					locBob.located,
+					(a) => a.kind === "ready",
+					within("Bob locates fixed thing via letInAtHome", ctx),
+				);
+			},
+			context,
+			{ principal: asBob },
+		);
 
 		await w.host.root(
 			async (ctx) => {
@@ -224,12 +279,14 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 				const managedInChild = await ctx.get(ManagedThingsList, { workspace: child, kind: NO_KIND, from: "" });
 				const locFixed = await ctx.get(Locate, { ...NOT_ASKED, workspace: pi, thing: fixed });
 				const locAgent = await ctx.get(Locate, { ...NOT_ASKED, workspace: pi, thing: agentFixed });
+				const absence = await ctx.get(PluginAbsence, { name: acme.plugin });
 				for (const ref of [thingsInPi, managedInPi, managedInChild]) {
 					(await ref.list.watch(ctx)).start(async () => {});
 				}
 				for (const ref of [locFixed, locAgent]) {
 					(await ref.located.watch(ctx)).start(async () => {});
 				}
+				(await absence.absent.watch(ctx)).start(async () => {});
 
 				const idsIn = (ref: typeof managedInPi) => ref.list.value.rows.map((r) => r.thing);
 				await until(
@@ -240,6 +297,7 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 				assert.ok(idsIn(managedInChild).includes(fixed), "hidden fixed thing listed in child while active");
 				assert.equal(locFixed.located.value.kind, "ready");
 				assert.equal(locAgent.located.value.kind, "ready");
+				assert.equal(absence.absent.value, false);
 
 				// Disable plugin (excluded) and unload its facet so its kinds become unregistered.
 				discovery.set({
@@ -274,11 +332,24 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 					within("Locate denies disabled agents-only fixed thing", ctx),
 				);
 
-				// Non-fixed unregistered thing stays listed with available: false.
+				// Bob (role only on the fixed thing, not present in Pi) must also be denied via `letInAtHome` (`forbidden notGiven`).
+				await w.host.root(
+					async (bobCtx) => {
+						assert.equal(
+							await refusal(bobCtx.get(Locate, { ...NOT_ASKED, workspace: pi, thing: fixed })),
+							"forbidden notGiven",
+							"Locate letInAtHome refuses admission for disabled fixed thing",
+						);
+					},
+					context,
+					{ principal: asBob },
+				);
+
+				// Non-fixed unregistered thing stays listed with available: false, and PluginAbsence stays false.
 				const plainRow = managedInPi.list.value.rows.find((r) => r.thing === plain);
 				assert.ok(plainRow !== undefined, "non-fixed unregistered thing stays listed");
 				assert.equal(plainRow.available, false);
-				assert.equal(plainRow.uninstalled, undefined, "disabled plugin is not marked uninstalled");
+				assert.equal(absence.absent.value, false, "disabled plugin is not absent");
 
 				// Stored DB rows stay intact and cannot be deleted while the plugin is only disabled.
 				assert.ok(
@@ -315,8 +386,10 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		);
 	});
 
-	await it("marks permanently uninstalled plugin orphans uninstalled: true and allows deleting fixed orphans while refusing move", async () => {
-		const { w, store, pi, child, asOwner, fixed, agentFixed, discovery } = await setupWithDiscovery([pluginRow()]);
+	await it("reports PluginAbsence.absent === true for permanently uninstalled plugins and allows deleting fixed orphans while refusing move", async () => {
+		const { w, store, pi, child, asOwner, fixed, agentFixed, discovery } = await setupWithDiscovery({
+			initial: [pluginRow()],
+		});
 		// Add an Editor (Move without Share) to verify agents-only bare row also appears for deletion.
 		const ed = await store.createPerson({ name: "Ed", madeBy: BY }, context);
 		await store.setRole(
@@ -331,16 +404,19 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		await w.host.root(
 			async (ctx) => {
 				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
+				const absence = await ctx.get(PluginAbsence, { name: acme.plugin });
 				(await managed.list.watch(ctx)).start(async () => {});
+				(await absence.absent.watch(ctx)).start(async () => {});
 				await until(
 					managed.list,
 					(l) => {
 						const f = l.rows.find((r) => r.thing === fixed);
 						const a = l.rows.find((r) => r.thing === agentFixed);
-						return f?.uninstalled === true && !f.available && a?.uninstalled === true && !a.available;
+						return f !== undefined && !f.available && a !== undefined && !a.available;
 					},
-					within("uninstalled fixed orphans flagged for Editor", ctx),
+					within("uninstalled fixed orphans listed as bare rows for Editor", ctx),
 				);
+				await until(absence.absent, (v) => v, within("PluginAbsence reports absent: true", ctx));
 			},
 			context,
 			{ principal: { kind: "person", person: ed, name: "Ed" } },
@@ -373,97 +449,141 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		);
 	});
 
-	await it("refuses deleting fixed things when a plugin is still in discovery (broken/refused) even if its kind is unregistered", async () => {
-		const { w, store, pi, asOwner, fixed, discovery } = await setupWithDiscovery([pluginRow()]);
-		// Plugin folder is still present in discovery with a refused verdict, and its facet failed to register the kind.
-		discovery.set({
-			plugins: [pluginRow({ kind: "refused", reason: "broken" }, null)],
-			problems: [],
-		});
-		await w.reload(acme.folder, context, EMPTY_FACET);
+	await it("drives readable -> unreadable manifest through PluginSelection, preserving folder claims without blocking unrelated uninstalled orphans", async () => {
+		const root = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-orphan-selection-")));
+		try {
+			const pluginDir = join(root, acme.folder);
+			await mkdir(pluginDir, { recursive: true });
+			await writeFile(
+				join(pluginDir, "plugin.json"),
+				JSON.stringify({
+					name: acme.plugin,
+					version: "1.0.0",
+					title: "Acme Widgets",
+					description: "Widgets for selection test.",
+				}),
+			);
+			await writeFile(join(pluginDir, "server.ts"), "export default {};\n");
+			const chordEntry: Plugin = {
+				name: acme.folder,
+				dir: pluginDir,
+				root,
+				repo: pluginDir,
+				required: false,
+				layout: "directory",
+				facets: { server: join(pluginDir, "server.ts") },
+				package: undefined,
+			};
+			const rawDiscovery: Discovery = { plugins: [chordEntry], shadowed: [], problems: [] };
+			const selection = new PluginSelection(
+				[{ path: root, origin: "installed", required: false, layer: undefined, installed: false }],
+				() => "installed",
+				"1.0.0",
+				true,
+			);
+			// First judgement: readable manifest -> adopted into PluginSelection's remembered claims.
+			const snap1 = await selection.judge(rawDiscovery, context);
+			selection.adopt(snap1);
+			let currentRows: PluginRows = pluginRows(snap1, { kinds: {} });
 
-		await w.host.root(
-			async (ctx) => {
-				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
-				(await managed.list.watch(ctx)).start(async () => {});
-				await until(
-					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.available === false,
-					within("listed as unavailable", ctx),
-				);
-				const row = managed.list.value.rows.find((r) => r.thing === fixed);
-				assert.ok(row !== undefined);
-				assert.equal(row.uninstalled, undefined, "refused plugin still in discovery is not uninstalled");
-			},
-			context,
-			{ principal: asOwner },
-		);
-		assert.equal(
-			await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
-			"invalid fixedStays",
-			"broken plugin still in discovery cannot have its fixed thing deleted",
-		);
-	});
+			const discovery = new FollowedValue<DiscoveryRows>({ plugins: [...currentRows.all], problems: [] });
+			const basePlugins = idlePluginsView(new PluginFailures());
+			const runtime = runtimeFacet(standInConfig(), undefined, {
+				...basePlugins,
+				discovery: discovery.attach,
+				rows: () => currentRows,
+			});
+			const w = await world(context, [runtime, WIDGETS_ACTIVE]);
+			active = w;
+			const store = await w.host.get(ThingsStore, {}, context);
+			const piRow = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items.at(0);
+			if (piRow === undefined) {
+				throw new Error("Pi workspace missing");
+			}
+			const pi = piRow.workspace;
+			const owner = await store.machineOwner({}, context);
+			const asOwner: PiRoamPrincipal = { kind: "person", person: owner.person, name: owner.name };
+			let fixed: ThingId | undefined;
+			for (let i = 0; i < 40 && fixed === undefined; i++) {
+				const row = w.rows("things").find((r) => r.kind === FixedKind.name);
+				if (row !== undefined) {
+					fixed = ids.thing(String(row.thing));
+				} else {
+					await sleep(25);
+				}
+			}
+			assert.ok(fixed !== undefined, "widgets fixed seed created");
 
-	await it("remembers a plugin's dir when its manifest becomes null without blocking unrelated uninstalled orphans", async () => {
-		const { w, store, pi, asOwner, fixed, discovery } = await setupWithDiscovery([pluginRow()]);
-		const unreadableOwn: PluginRow = {
-			...pluginRow({ kind: "refused", reason: "bad json" }, null),
-			manifest: null,
-		};
-		const unrelatedBuiltInBroken: PluginRow = {
-			...unreadableOwn,
-			origin: "earendil",
-			plugin: ids.pluginPath("other-builtin-broken"),
-			dir: "/shipped/other-builtin-broken",
-		};
-		// When this plugin's own folder loses its manifest (`manifest: null`), its last-seen name protects its fixed thing.
-		discovery.set({ plugins: [unreadableOwn], problems: [] });
-		await w.reload(acme.folder, context, EMPTY_FACET);
+			// Also create a fixed thing for an unrelated uninstalled third-party plugin (`acme.gone`).
+			const gonePlugin = plugin("acme.gone");
+			const GoneFixed = gonePlugin.thing("fixed", {
+				version: 1,
+				input: obj({}),
+				ticks: { use: { label: { namespace: "acme.gone", key: "use", params: [] }, atLeast: viewer } },
+			});
+			await w.reload(
+				acme.folder,
+				context,
+				defineFacet((host) => thingServer(host, GoneFixed, { implement: () => ({}) })),
+			);
+			for (let i = 0; i < 40; i++) {
+				if (w.rows("kind-forms").some((r) => r.kind === GoneFixed.name)) {
+					break;
+				}
+				await sleep(25);
+			}
+			const goneThing = await store.make(
+				{ kind: GoneFixed.name, name: "Gone orphan", workspace: pi, input: {}, fixed: true, by: BY },
+				context,
+			);
+			await w.reload(acme.folder, context, EMPTY_FACET);
 
-		await w.host.root(
-			async (ctx) => {
-				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
-				(await managed.list.watch(ctx)).start(async () => {});
-				await until(
-					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.available === false,
-					within("listed as unavailable while own manifest is null", ctx),
-				);
-				assert.equal(
-					managed.list.value.rows.find((r) => r.thing === fixed)?.uninstalled,
-					undefined,
-					"remembered dir protects own fixed thing when manifest is temporarily null",
-				);
-				assert.equal(
-					await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
-					"invalid fixedStays",
-					"temporarily unreadable own manifest blocks deleting fixed thing",
-				);
+			// Corrupt `plugin.json` on disk and re-judge through the real `PluginSelection`.
+			await writeFile(join(pluginDir, "plugin.json"), "{invalid json");
+			const snap2 = await selection.judge(rawDiscovery, context);
+			selection.adopt(snap2);
+			assert.equal(snap2.rows.at(0)?.manifest, null, "corrupted plugin.json produces manifest: null");
+			currentRows = pluginRows(snap2, { kinds: {} });
+			discovery.set({ plugins: [...currentRows.all], problems: [] });
 
-				// Once this plugin's folder is actually removed, an unrelated built-in folder with `manifest: null`
-				// must NOT block marking this third-party plugin uninstalled or deleting its fixed orphan.
-				discovery.set({ plugins: [unrelatedBuiltInBroken], problems: [] });
-				await until(
-					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.uninstalled === true,
-					within("unrelated earendil manifest: null does not block confirmed third-party uninstall", ctx),
-				);
-				await store.remove({ workspace: pi, thing: fixed }, context);
-				assert.equal(
-					w.rows("things").some((r) => r.thing === fixed),
-					false,
-					"fixed orphan deleted even while an unrelated built-in plugin has manifest: null",
-				);
-			},
-			context,
-			{ principal: asOwner },
-		);
+			await w.host.root(
+				async (ctx) => {
+					const ownAbsence = await ctx.get(PluginAbsence, { name: acme.plugin });
+					const goneAbsence = await ctx.get(PluginAbsence, { name: gonePlugin.name });
+					(await ownAbsence.absent.watch(ctx)).start(async () => {});
+					(await goneAbsence.absent.watch(ctx)).start(async () => {});
+
+					assert.equal(
+						ownAbsence.absent.value,
+						false,
+						"PluginSelection remembered claim protects own fixed thing after manifest becomes unreadable",
+					);
+					assert.equal(
+						await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
+						"invalid fixedStays",
+						"remembered claim blocks deleting own fixed thing",
+					);
+					assert.equal(
+						goneAbsence.absent.value,
+						true,
+						"unrelated uninstalled third-party plugin stays absent despite own folder's claimed unreadable manifest",
+					);
+					await store.remove({ workspace: pi, thing: goneThing }, context);
+					assert.equal(
+						w.rows("things").some((r) => r.thing === goneThing),
+						false,
+						"unrelated uninstalled orphan deleted cleanly",
+					);
+				},
+				context,
+				{ principal: asOwner },
+			);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
 	});
 
 	await it("on cold startup, an unidentified manifest: null row protects same-origin fixed things without blocking other-origin orphans", async () => {
-		// Cold startup: first discovery snapshot already has an unidentified third-party `manifest: null` folder
-		// (never seen in `rememberedByDir` before) and does NOT contain `acme.widgets` or `pi.gone`.
 		const coldUnidentifiedInstalled: PluginRow = {
 			...pluginRow({ kind: "refused", reason: "bad json" }, null),
 			plugin: ids.pluginPath("mystery-installed"),
@@ -471,8 +591,9 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 			origin: "installed",
 			manifest: null,
 		};
-		const { w, store, pi, asOwner, fixed, discovery } = await setupWithDiscovery([coldUnidentifiedInstalled]);
-		// Also create a fixed thing from a built-in (`pi.gone`) plugin, then unload both facets.
+		const { w, store, pi, asOwner, fixed, discovery } = await setupWithDiscovery({
+			initial: [coldUnidentifiedInstalled],
+		});
 		const builtInPlugin = plugin("pi.gone");
 		const BuiltInFixed = builtInPlugin.thing("fixed", {
 			version: 1,
@@ -481,7 +602,6 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		});
 		const builtInFacet = defineFacet((host) => thingServer(host, BuiltInFixed, { implement: () => ({}) }));
 		await w.reload(acme.folder, context, builtInFacet);
-		// Wait for FormRecorder to persist the kind's ticks before unloading the facet.
 		for (let i = 0; i < 40; i++) {
 			if (w.rows("kind-forms").some((r) => r.kind === BuiltInFixed.name)) {
 				break;
@@ -496,19 +616,15 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 
 		await w.host.root(
 			async (ctx) => {
-				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
-				(await managed.list.watch(ctx)).start(async () => {});
-				await until(
-					managed.list,
-					(l) =>
-						l.rows.find((r) => r.thing === fixed)?.available === false &&
-						l.rows.find((r) => r.thing === builtInThing)?.available === false,
-					within("both listed unavailable", ctx),
-				);
+				const thirdPartyAbsence = await ctx.get(PluginAbsence, { name: acme.plugin });
+				const builtInAbsence = await ctx.get(PluginAbsence, { name: builtInPlugin.name });
+				(await thirdPartyAbsence.absent.watch(ctx)).start(async () => {});
+				(await builtInAbsence.absent.watch(ctx)).start(async () => {});
+
 				// Third-party fixed thing is protected by the cold unidentified installed row.
 				assert.equal(
-					managed.list.value.rows.find((r) => r.thing === fixed)?.uninstalled,
-					undefined,
+					thirdPartyAbsence.absent.value,
+					false,
 					"cold unidentified installed row protects third-party fixed thing",
 				);
 				assert.equal(
@@ -516,9 +632,10 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 					"invalid fixedStays",
 					"cold unidentified installed row blocks deleting third-party fixed thing",
 				);
+
 				// Built-in (`pi.gone`) fixed orphan is NOT blocked by an unidentified installed row and can be deleted.
 				assert.equal(
-					managed.list.value.rows.find((r) => r.thing === builtInThing)?.uninstalled,
+					builtInAbsence.absent.value,
 					true,
 					"cold unidentified installed row does not block built-in orphan",
 				);
@@ -528,12 +645,46 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 					false,
 					"built-in orphan deleted despite unidentified installed row",
 				);
-				// Clearing the broken installed folder confirms absence of `acme.widgets` and refreshes open lists.
+
+				// Clearing the broken installed folder confirms absence of `acme.widgets`.
 				discovery.set({ plugins: [], problems: [] });
 				await until(
-					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.uninstalled === true,
-					within("refreshes open list once broken installed folder is gone", ctx),
+					thirdPartyAbsence.absent,
+					(v) => v,
+					within("absence confirmed once broken installed folder is gone", ctx),
+				);
+			},
+			context,
+			{ principal: asOwner },
+		);
+	});
+
+	await it("blocks fixed-orphan deletion when discovery reports problems (e.g., malformed package.json) until cleared", async () => {
+		const { w, store, pi, asOwner, fixed, discovery } = await setupWithDiscovery({
+			initial: [],
+			problems: [{ path: "/installed/broken-pkg", root: "/installed", error: "package.json: Unexpected token" }],
+		});
+		await w.reload(acme.folder, context, EMPTY_FACET);
+
+		await w.host.root(
+			async (ctx) => {
+				const absence = await ctx.get(PluginAbsence, { name: acme.plugin });
+				(await absence.absent.watch(ctx)).start(async () => {});
+				assert.equal(absence.absent.value, false, "malformed package.json problem prevents absent: true");
+				assert.equal(
+					await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
+					"invalid fixedStays",
+					"malformed package.json problem blocks deleting fixed thing",
+				);
+
+				// Clearing discovery problems confirms absence and allows deletion.
+				discovery.set({ plugins: [], problems: [] });
+				await until(absence.absent, (v) => v, within("absence confirmed once discovery problem clears", ctx));
+				await store.remove({ workspace: pi, thing: fixed }, context);
+				assert.equal(
+					w.rows("things").some((r) => r.thing === fixed),
+					false,
+					"fixed orphan deleted once discovery problem cleared",
 				);
 			},
 			context,
@@ -551,29 +702,28 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 			origin: "installed",
 			manifest: null,
 		};
-		const { w, store, pi, asOwner, fixed, discovery, setApplied } = await setupWithDiscovery([brokenOther], {
-			kinds: {
-				server: [{ plugin: brokenOther.plugin, root: "/installed", dir: otherDir, name: otherPlugin }],
+		const { w, store, pi, asOwner, fixed, discovery, setApplied } = await setupWithDiscovery({
+			initial: [brokenOther],
+			applied: {
+				kinds: {
+					server: [{ plugin: brokenOther.plugin, root: "/installed", dir: otherDir, name: otherPlugin }],
+				},
 			},
 		});
-		// Unload `acme.widgets` (absent from discovery while `other-broken` was identified as `acme.other` via applied()).
 		await w.reload(acme.folder, context, EMPTY_FACET);
 
-		// Drop `other-broken` from applied() and re-emit discovery while `other-broken` remains on disk with manifest: null.
+		// Drop `other-broken` from applied() and emit a new discovery snapshot while `other-broken` remains unreadable on disk.
 		setApplied({ kinds: {} });
 		discovery.set({ plugins: [brokenOther], problems: [] });
 
 		await w.host.root(
 			async (ctx) => {
-				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
-				(await managed.list.watch(ctx)).start(async () => {});
+				const absence = await ctx.get(PluginAbsence, { name: acme.plugin });
+				(await absence.absent.watch(ctx)).start(async () => {});
 				await until(
-					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.uninstalled === true,
-					within(
-						"unrelated uninstalled third-party plugin stays uninstallable after applied() drops other-broken",
-						ctx,
-					),
+					absence.absent,
+					(v) => v,
+					within("unrelated uninstalled third-party plugin stays absent after applied() drops other-broken", ctx),
 				);
 				await store.remove({ workspace: pi, thing: fixed }, context);
 				assert.equal(
@@ -587,17 +737,105 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		);
 	});
 
+	await it("blocks third-party fixed-orphan deletion until a discovery snapshot confirms owner folders were searched", async () => {
+		const { w, store, pi, asOwner, fixed, discovery, policy, setOwnFoldersSearched } = await setupWithDiscovery({
+			initial: [],
+			ownFolderOn: false,
+		});
+		const builtInPlugin = plugin("pi.gone");
+		const BuiltInFixed = builtInPlugin.thing("fixed", {
+			version: 1,
+			input: obj({}),
+			ticks: { use: { label: { namespace: "pi.gone", key: "use", params: [] }, atLeast: viewer } },
+		});
+		const builtInFacet = defineFacet((host) => thingServer(host, BuiltInFixed, { implement: () => ({}) }));
+		await w.reload(acme.folder, context, builtInFacet);
+		for (let i = 0; i < 40; i++) {
+			if (w.rows("kind-forms").some((r) => r.kind === BuiltInFixed.name)) {
+				break;
+			}
+			await sleep(25);
+		}
+		const builtInThing = await store.make(
+			{ kind: BuiltInFixed.name, name: "Built-in orphan", workspace: pi, input: {}, fixed: true, by: BY },
+			context,
+		);
+		await w.reload(acme.folder, context, EMPTY_FACET);
+
+		await w.host.root(
+			async (ctx) => {
+				const thirdPartyAbsence = await ctx.get(PluginAbsence, { name: acme.plugin });
+				const builtInAbsence = await ctx.get(PluginAbsence, { name: builtInPlugin.name });
+				(await thirdPartyAbsence.absent.watch(ctx)).start(async () => {});
+				(await builtInAbsence.absent.watch(ctx)).start(async () => {});
+
+				assert.equal(thirdPartyAbsence.absent.value, false, "unsearched owner folders protect third-party plugins");
+				assert.equal(
+					await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
+					"invalid fixedStays",
+					"unsearched owner folders block deleting third-party fixed thing",
+				);
+				assert.equal(
+					builtInAbsence.absent.value,
+					true,
+					"unsearched owner folders do not block built-in pi.* plugins",
+				);
+				await store.remove({ workspace: pi, thing: builtInThing }, context);
+				assert.equal(
+					w.rows("things").some((r) => r.thing === builtInThing),
+					false,
+					"built-in orphan deleted while owner folders were not searched",
+				);
+
+				// Enabling policy.ownFolder.on alone MUST NOT allow deletion before discovery delivers a post-enable snapshot.
+				policy.set({ ownFolder: { on: true, origin: null }, change: { kind: "same" } });
+				assert.equal(
+					thirdPartyAbsence.absent.value,
+					false,
+					"policy flip without a post-search discovery snapshot keeps absent: false",
+				);
+				assert.equal(
+					await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
+					"invalid fixedStays",
+					"policy flip without a post-search discovery snapshot still refuses deletion",
+				);
+
+				// Only once a post-enable discovery snapshot confirms owner folders were searched does absence become true.
+				setOwnFoldersSearched(true);
+				discovery.set({ plugins: [], problems: [] });
+				await until(
+					thirdPartyAbsence.absent,
+					(v) => v,
+					within("third-party absence confirmed once post-enable discovery snapshot arrives", ctx),
+				);
+				await store.remove({ workspace: pi, thing: fixed }, context);
+				assert.equal(
+					w.rows("things").some((r) => r.thing === fixed),
+					false,
+					"third-party fixed orphan deleted once post-enable discovery snapshot arrived",
+				);
+			},
+			context,
+			{ principal: asOwner },
+		);
+	});
+
 	await it("refreshes an already-open orphan row and enables Delete on the unknown -> first confirmed discovery transition", async () => {
-		let observer: FollowObserver<unknown> | undefined;
+		let discoveryObserver: FollowObserver<unknown> | undefined;
+		const policy = new FollowedValue<PluginsPolicy>({
+			ownFolder: { on: true, origin: null },
+			change: { kind: "same" },
+		});
 		const basePlugins = idlePluginsView(new PluginFailures());
 		const baseRows = basePlugins.rows();
 		const runtime = runtimeFacet(standInConfig(), undefined, {
 			...basePlugins,
-			// Return `undefined` on initial attach so `ThingsStore` opens with unknown discovery (`knownPlugins === undefined`),
+			// Return `undefined` on initial attach so `ThingsStore` opens with unknown discovery,
 			// then deliver the first confirmed (empty) discovery snapshot while `ManagedThingsList` is already open.
 			discovery: async (obs) => {
-				observer = obs;
+				discoveryObserver = obs;
 			},
+			policy: policy.attach,
 			rows: () => ({ ...baseRows, all: [] }),
 		});
 		const w = await world(context, [runtime, WIDGETS_ACTIVE]);
@@ -610,17 +848,24 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		const pi = piRow.workspace;
 		const owner = await store.machineOwner({}, context);
 		const asOwner: PiRoamPrincipal = { kind: "person", person: owner.person, name: owner.name };
-		let fixed: ThingId | undefined;
-		for (let i = 0; i < 40 && fixed === undefined; i++) {
-			const row = w.rows("things").find((r) => r.kind === FixedKind.name);
+		// Use an Editor (Move without Share) so `bareAt` includes the agents-only fixed row ONLY when removableFixed is true.
+		const edId = await store.createPerson({ name: "Ed", madeBy: BY }, context);
+		await store.setRole(
+			{ workspace: pi, party: { kind: "person", person: edId }, role: "editor", source: BY, by: BY },
+			context,
+		);
+		const asEd: PiRoamPrincipal = { kind: "person", person: edId, name: "Ed" };
+		let agentFixed: ThingId | undefined;
+		for (let i = 0; i < 40 && agentFixed === undefined; i++) {
+			const row = w.rows("things").find((r) => r.kind === AgentFixedKind.name);
 			if (row !== undefined) {
-				fixed = ids.thing(String(row.thing));
+				agentFixed = ids.thing(String(row.thing));
 			} else {
 				await sleep(25);
 			}
 		}
-		assert.ok(fixed !== undefined, "seed created");
-		assert.ok(observer !== undefined, "discovery observer registered");
+		assert.ok(agentFixed !== undefined, "agents-only fixed seed created");
+		assert.ok(discoveryObserver !== undefined, "discovery observer registered");
 
 		// Unload its facet so its kind is unregistered while discovery is still unknown.
 		await w.reload(acme.folder, context, EMPTY_FACET);
@@ -629,53 +874,58 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 			async (ctx) => {
 				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
 				(await managed.list.watch(ctx)).start(async () => {});
+				// Agents-only fixed row is NOT listed as a bare row for Editor while discovery is unknown.
 				await until(
 					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.available === false,
-					within("listed unavailable while discovery is unknown", ctx),
+					(l) => !l.rows.some((r) => r.thing === agentFixed),
+					within("agents-only fixed row omitted while discovery is unknown", ctx),
 				);
 				assert.equal(
-					managed.list.value.rows.find((r) => r.thing === fixed)?.uninstalled,
-					undefined,
-					"uninstalled is unset while discovery state is unknown",
-				);
-				assert.equal(
-					await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
+					await refusal(store.remove({ workspace: pi, thing: agentFixed }, context)),
 					"invalid fixedStays",
 					"delete refused while discovery state is unknown",
 				);
 
 				// First confirmed discovery snapshot arrives (empty plugins, identical excluded set) -> World must refresh!
-				observer?.advance(
+				discoveryObserver?.advance(
 					{ kind: "value", value: { plugins: [], problems: [] }, ops: [], retired: false },
 					context,
 				);
 
 				await until(
 					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.uninstalled === true,
-					within("already-open orphan row refreshes to uninstalled: true on first confirmed discovery", ctx),
+					(l) => l.rows.some((r) => r.thing === agentFixed && !r.available),
+					within(
+						"already-open list refreshes to expose agents-only fixed orphan on first confirmed discovery",
+						ctx,
+					),
 				);
+			},
+			context,
+			{ principal: asEd },
+		);
+		await w.host.root(
+			async (ctx) => {
 				const ws = await ctx.get(Workspace, { workspace: pi }, { readyTimeout: 500 });
 				await until(ws.state, () => ws.removeThing !== undefined, within("Move in Pi", ctx));
 				const removeThing = ws.removeThing;
 				if (removeThing === undefined) {
 					throw new Error("removeThing unavailable");
 				}
-				await removeThing({ thing: fixed }, ctx);
+				await removeThing({ thing: agentFixed }, ctx);
 			},
 			context,
 			{ principal: asOwner },
 		);
 		assert.equal(
-			w.rows("things").some((r) => r.thing === fixed),
+			w.rows("things").some((r) => r.thing === agentFixed),
 			false,
-			"fixed orphan deleted once first confirmed discovery arrived",
+			"agents-only fixed orphan deleted once first confirmed discovery arrived",
 		);
 	});
 
-	await it("refuses deleting fixed things when discovery state is unknown (runtime without plugins)", async () => {
-		// Default `world()` uses `things-host.ts` runtimeFacet which omits `runtime.value.plugins` -> `knownPlugins === undefined`.
+	await it("fails closed when policy has not been observed yet or runtime omits plugins", async () => {
+		// Default `world()` omits `runtime.value.plugins` -> discovery and policy are unknown.
 		const w = await world(context, [WIDGETS_ACTIVE]);
 		active = w;
 		const store = await w.host.get(ThingsStore, {}, context);
@@ -697,21 +947,13 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		}
 		assert.ok(fixed !== undefined, "seed created");
 
-		// Unload its facet so its kind is unregistered while discovery state is unknown.
 		await w.reload(acme.folder, context, EMPTY_FACET);
 
 		await w.host.root(
 			async (ctx) => {
-				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
-				(await managed.list.watch(ctx)).start(async () => {});
-				await until(
-					managed.list,
-					(l) => l.rows.find((r) => r.thing === fixed)?.available === false,
-					within("listed unavailable", ctx),
-				);
-				const row = managed.list.value.rows.find((r) => r.thing === fixed);
-				assert.ok(row !== undefined);
-				assert.equal(row.uninstalled, undefined, "unknown discovery must not set uninstalled: true");
+				const absence = await ctx.get(PluginAbsence, { name: acme.plugin });
+				(await absence.absent.watch(ctx)).start(async () => {});
+				assert.equal(absence.absent.value, false, "unknown runtime plugins must report absent: false");
 			},
 			context,
 			{ principal: asOwner },
@@ -719,7 +961,7 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		assert.equal(
 			await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
 			"invalid fixedStays",
-			"unknown discovery state must never permit deleting fixed things",
+			"unknown discovery/policy state must never permit deleting fixed things",
 		);
 	});
 });

@@ -23,12 +23,14 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { type DiscoveryRows, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ids, standInConfig } from "@earendil-works/pi-roam/v1/testing";
+import type { AppliedIdentity } from "../../src/applied-plugins.ts";
 import { FollowedValue } from "../../src/followed-value.ts";
 import { ThingsStore } from "../../src/things/contract.server.ts";
 import { type World, world } from "./world.ts";
 
 /** The judged discovery the test's runtime serves. */
 const discovery = new FollowedValue<DiscoveryRows>({ plugins: [], problems: [] });
+const applied = new FollowedValue<AppliedIdentity>({ kinds: {} });
 let w: World;
 let leo: PiRoamPrincipal;
 
@@ -74,6 +76,7 @@ const RUNTIME: PluginFacet<PiRoamPrincipal> = {
 					config: standInConfig(),
 					plugins: {
 						discovery: discovery.attach,
+						applied: applied.attach,
 						rows: () => ({
 							byName: (name: PluginName) =>
 								discovery.value.plugins.find(

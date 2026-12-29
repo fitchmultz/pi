@@ -187,7 +187,7 @@ export const EVERY_THING: ThingsFilter = { kind: NO_KIND, from: "" };
  * Whether `row` is a fixed thing of an unregistered kind whose plugin is disabled/excluded on purpose: hidden from
  * listings while the plugin is off, without deleting its stored data.
  */
-function excludedFixed(r: ListReads, row: ThingLine): boolean {
+export function excludedFixed(r: ListReads, row: ThingLine): boolean {
 	return row.fixed && r.kinds().versionOf(row.kind) === 0 && r.excluded().has(pluginOfName(row.kind));
 }
 
@@ -274,7 +274,6 @@ export function thingRow(
 		level: here.depths.size - 1 - here.depths.get(at)!,
 		hidden,
 		available: kinds.versionOf(row.kind) > 0,
-		...(r.uninstalledPlugin?.(row.kind) === true ? { uninstalled: true } : {}),
 		letIn: true,
 		fixed: row.fixed,
 		kept: keptFromColumns(row),

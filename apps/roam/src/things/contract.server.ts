@@ -1320,6 +1320,8 @@ export type AccessHandle = {
 	readonly open: boolean;
 	/** Whether a frozen recipient still has authority to respond. Changes follow `requestAccessRevision`. */
 	mayRespondToRequest(head: RequestHead, person: PersonId): boolean;
+	/** Attempt-scoped applied-folder identity memory for unreadable cold-startup plugin folders (`plugin-absence.ts`). */
+	readonly rememberedApplied?: Map<string, PluginName>;
 	attach(
 		workspace: WorkspaceId,
 		asker: Asker,

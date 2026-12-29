@@ -8,10 +8,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { McpServerKind } from "@earendil-works/pi-roam/v1/mcp";
 import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { waitFor } from "@testing-library/dom";
 import { BadgeKind, Bare, Crew, HelpersKind } from "../../../test/plugins/fixed-probe/contract.ts";
 import fixedProbe from "../../../test/plugins/fixed-probe/web.tsx";
+import { beginChange } from "../../../test/things/config.node.ts";
 import { BY } from "../../../test/world-page.tsx";
 import { ThingSettings } from "../thing-settings.tsx";
 import { FACE } from "./share-selectors.ts";
@@ -144,6 +146,39 @@ describe("a fixed thing's Settings", () => {
 			document.querySelector("[data-things-thing-settings]")?.textContent ?? "",
 			/\bManage\b/,
 			"no empty Manage heading when hosted",
+		);
+	});
+
+	it("omits an empty Manage heading on an errored fixed Global setting", async () => {
+		const { server } = await thingsPage(
+			{ as: "outsider", viewport: DESKTOP, builtIns: ["mcp", "auth", "transcript", "mentions", "preferences"] },
+			async ({ pi, things, role }) => {
+				await role(pi, "admin");
+				const server = await things.make({
+					kind: McpServerKind.name,
+					name: "Global MCP",
+					workspace: pi,
+					input: { transport: { kind: "http", url: "http://127.0.0.1:9/mcp" } },
+					fixed: true,
+					by: BY,
+				});
+				return { probe: "settings-thing", w: pi, params: { t: server }, server };
+			},
+		);
+		await present("[data-things-head] [data-things-rename-open]");
+		await beginChange(server);
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector('[data-things-blocked-line="checking"]')?.textContent,
+				"Being checked",
+				"blocked notice renders on errored fixed Global setting",
+			),
+		);
+		assert.ok(absent("[data-things-manage]"), "no Manage list");
+		assert.doesNotMatch(
+			document.querySelector("[data-things-thing-settings]")?.textContent ?? "",
+			/\bManage\b/,
+			"no empty Manage heading when a fixed setting is blocked",
 		);
 	});
 });

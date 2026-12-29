@@ -311,6 +311,8 @@ describe("a thing row's ticks", () => {
 			probeWithExcluded.put.thing(tx, agentFixedId, pi, ghostAgentKind);
 			tx.update(probeWithExcluded.tables.things, { thing: agentFixedId }, { fixed: true });
 			probeWithExcluded.put.thing(tx, plainId, pi, ghostPlainKind);
+			// Bob has a role ONLY on the fixed thing (not present in Pi): exercises `Locate`'s `letInAtHome`.
+			probeWithExcluded.put.role(tx, fixedId, BOB, "viewer");
 		});
 
 		const reads = () => probeWithExcluded.world.listReads();
@@ -325,6 +327,11 @@ describe("a thing row's ticks", () => {
 			thingsList(reads(), child, ADA, ALL).rows.some((r) => r.thing === fixedId && r.hidden),
 			"fixed row listed as hidden in quiet child before exclusion",
 		);
+		assert.equal(
+			locatedOf(reads(), { ...NOT_ASKED, workspace: pi, thing: fixedId, asker: BOB }).value.kind,
+			"ready",
+			"Locate letInAtHome locates fixed thing before exclusion",
+		);
 
 		excluded.add("acme.ghost" as PluginName);
 		assert.deepEqual(
@@ -336,6 +343,11 @@ describe("a thing row's ticks", () => {
 			thingsList(reads(), child, ADA, ALL).rows.map((r) => [r.thing, r.hidden]),
 			[[plainId, true]],
 			"excluded plugin hides fixed row in hiddenOf while keeping non-fixed hidden row",
+		);
+		assert.equal(
+			locatedOf(reads(), { ...NOT_ASKED, workspace: pi, thing: fixedId, asker: BOB }).value.kind,
+			"denied",
+			"Locate letInAtHome denies disabled plugin fixed thing",
 		);
 	});
 });

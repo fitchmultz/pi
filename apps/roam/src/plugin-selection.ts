@@ -89,6 +89,8 @@ export type SelectionSnapshot = {
 	readonly verdicts: readonly FolderVerdict[];
 	readonly rows: readonly PluginRow[];
 	readonly locations: ReadonlyMap<Plugin, PluginLocation>;
+	/** Whether owner plugin roots (`policy.ownFolder.on`) were included in this discovery pass. */
+	readonly ownFoldersSearched?: boolean;
 };
 
 /**
@@ -99,6 +101,7 @@ export class PluginSelection {
 	readonly #roots: readonly SelectionRoot[];
 	readonly #originOf: (plugin: Plugin) => PluginOrigin;
 	readonly #piRoamVersion: string;
+	readonly #ownFoldersSearched: boolean;
 	/** Each folder's last readable name, by its root and real path: only the folders of the last judgement adopted. */
 	#claims: ReadonlyMap<string, PluginName> = new Map();
 	/**
@@ -109,12 +112,18 @@ export class PluginSelection {
 
 	/**
 	 * Over Pi Roam's configured `roots` (any order), `originOf` the origin of a plugin of the sources' root (by its
-	 * link), with `piRoamVersion` the shipped plugins' version.
+	 * link), with `piRoamVersion` the shipped plugins' version and whether owner plugin roots were searched.
 	 */
-	constructor(roots: readonly SelectionRoot[], originOf: (plugin: Plugin) => PluginOrigin, piRoamVersion: string) {
+	constructor(
+		roots: readonly SelectionRoot[],
+		originOf: (plugin: Plugin) => PluginOrigin,
+		piRoamVersion: string,
+		ownFoldersSearched = roots.some((root) => root.layer !== undefined),
+	) {
 		this.#roots = roots;
 		this.#originOf = originOf;
 		this.#piRoamVersion = piRoamVersion;
+		this.#ownFoldersSearched = ownFoldersSearched;
 	}
 
 	/**
@@ -143,7 +152,13 @@ export class PluginSelection {
 			shadowedVerdict(await read(plugin), by, candidates),
 		);
 		const verdicts = [...judgeFolders(candidates), ...shadowed];
-		return { discovery, verdicts, rows: verdicts.map(rowOf), locations };
+		return {
+			discovery,
+			verdicts,
+			rows: verdicts.map(rowOf),
+			locations,
+			ownFoldersSearched: this.#ownFoldersSearched,
+		};
 	}
 
 	/** `plugin` as read, its location kept in `locations`: its root among the configured `roots`, its files, its claim. */

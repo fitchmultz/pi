@@ -85,8 +85,6 @@ export const ThingListRow = obj({
 	level: int(),
 	hidden: bool(),
 	available: bool(),
-	/** Confirmed absent: its kind is unregistered and its plugin is not in discovery at all (permanently uninstalled). */
-	uninstalled: opt(bool()),
 	letIn: bool(),
 	fixed: bool(),
 	kept: union([KeptFrom, nul()]),

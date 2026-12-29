@@ -7,10 +7,27 @@
 // refused `moved`; two folders claiming the name `ambiguous`; a name only a shadowed copy holds `shadowed`. A full
 // Apply delivers each of those.
 
-import type { PluginName, PluginPath, PluginRow } from "@earendil-works/pi-roam/v1";
+import type { PluginName, PluginOrigin, PluginPath, PluginRow } from "@earendil-works/pi-roam/v1";
 import type { AppliedFolder, AppliedIdentity } from "./applied-plugins.ts";
 import type { PluginLocation } from "./plugin-files.ts";
+import { reservedName } from "./plugin-manifest.ts";
 import type { FolderVerdict, SelectionSnapshot } from "./plugin-selection.ts";
+
+/** An unreadable plugin folder (`manifest === null` and no `PluginSelection` claim): its root, dir, and origin. */
+export type UnclaimedPluginFolder = {
+	readonly root: string;
+	readonly dir: string;
+	readonly origin: PluginOrigin;
+};
+
+/**
+ * The folders' claimed plugin names from `PluginSelection` (including refused manifests' readable names and last-seen
+ * folder claims), plus any plugin folders with neither a readable manifest nor a claim.
+ */
+export type PluginClaims = {
+	readonly names: ReadonlySet<PluginName>;
+	readonly unclaimed: readonly UnclaimedPluginFolder[];
+};
 
 /** What a by-name action takes, with its capture (`winner` and the other `claimants`), or why it is refused. */
 export type NameScope =
@@ -44,6 +61,10 @@ export type PluginRows = {
 	scopeOf(name: PluginName): NameScope;
 	/** The capture of one folder (Check again on a folder without a name), or `undefined` when it isn't listed. */
 	folderScope(plugin: PluginPath, root: string): NameScope | undefined;
+	/** Authoritative folder claims and unclaimed unreadable folders from `PluginSelection`. */
+	readonly claims?: PluginClaims;
+	/** Whether owner plugin roots (`policy.ownFolder.on`) were searched in the discovery snapshot that produced these rows. */
+	readonly ownFoldersSearched?: boolean;
 };
 
 /** `snapshot`'s rows with their lookups, `applied` the identity they answer by-name actions with. */
@@ -64,6 +85,8 @@ export function pluginRows(snapshot: SelectionSnapshot, applied: AppliedIdentity
 			const found = at(index, plugin, root);
 			return found === undefined ? undefined : folderScope(index, applied, found);
 		},
+		claims: index.pluginClaims,
+		ownFoldersSearched: snapshot.ownFoldersSearched,
 	};
 }
 
@@ -77,6 +100,7 @@ type Index = {
 	/** Each claimed name's folders, by position. */
 	readonly claims: ReadonlyMap<PluginName, readonly number[]>;
 	readonly neededBy: ReadonlyMap<PluginName, readonly PluginName[]>;
+	readonly pluginClaims: PluginClaims;
 };
 
 /** The lookups of each snapshot: a snapshot's own, gone with it. */
@@ -90,8 +114,11 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 	const byPath = new Map<string, number[]>();
 	const claims = new Map<PluginName, number[]>();
 	const neededBy = new Map<PluginName, PluginName[]>();
+	const claimedNames = new Set<PluginName>();
+	const unclaimed: UnclaimedPluginFolder[] = [];
 	snapshot.rows.forEach((row, position) => {
-		const { claim } = snapshot.verdicts[position]!;
+		const verdict = snapshot.verdicts[position]!;
+		const { claim } = verdict;
 		if (row.verdict.kind === "chosen" && row.manifest !== null) {
 			byName.set(row.manifest.name, row);
 			for (const required of row.manifest.requires) {
@@ -104,13 +131,26 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 		if (rows === undefined) byPath.set(row.plugin, [position]);
 		else rows.push(position);
 		if (claim !== undefined) {
+			claimedNames.add(claim);
 			const folders = claims.get(claim);
 			if (folders === undefined) claims.set(claim, [position]);
 			else folders.push(position);
+		} else if (row.manifest !== null) {
+			if (row.origin === "earendil" || !reservedName(row.manifest.name)) claimedNames.add(row.manifest.name);
+		} else if (verdict.candidate.plugin.layout !== "file") {
+			unclaimed.push({ root: row.root, dir: row.dir, origin: row.origin });
 		}
 	});
 	for (const dependents of neededBy.values()) dependents.sort();
-	const index: Index = { rows: snapshot.rows, verdicts: snapshot.verdicts, byName, byPath, claims, neededBy };
+	const index: Index = {
+		rows: snapshot.rows,
+		verdicts: snapshot.verdicts,
+		byName,
+		byPath,
+		claims,
+		neededBy,
+		pluginClaims: { names: claimedNames, unclaimed },
+	};
 	INDEXES.set(snapshot, index);
 	return index;
 }

@@ -435,6 +435,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			})),
 			(plugin) => rootSet.originOf(plugin),
 			options.version,
+			policy.ownFolder.on,
 		);
 		// The plugins Pi can't run without, and what they require: judged at each discovery; a refusal fails it.
 		const required = requiredPlugins(policy, rootSet, options.omitted);

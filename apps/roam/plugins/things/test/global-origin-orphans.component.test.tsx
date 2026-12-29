@@ -20,7 +20,7 @@ import { DESKTOP } from "@earendil-works/pi-roam/v1/testing";
 import { Settings, ShapesIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { absent, BY, gone, present, worldPage } from "../../../test/world-page.tsx";
-import { switchPlugin, uninstallCustomPlugin } from "./global-origin-case.node.ts";
+import { corruptCustomManifest, switchPlugin, uninstallCustomPlugin } from "./global-origin-case.node.ts";
 
 const forgePlugin = plugin("acme.forge");
 const gitPlugin = plugin("acme.git");
@@ -227,6 +227,21 @@ await it("hides disabled plugin fixed things and restores on re-enable; uninstal
 	// Re-enable `acme.custom`: fixed thing reappears intact with the same ID.
 	await switchPlugin("acme.custom", true);
 	await present(`[data-things-kind-item="${customTools}"]`);
+
+	// Break `acme.custom`'s manifest while keeping its folder on disk: fixed setting is unavailable and still
+	// renameable in its title, must NOT offer Delete or render an empty Manage heading.
+	await corruptCustomManifest();
+	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: customTools }} />);
+	await present("[data-things-head] [data-things-rename-open]");
+	await page.loaded();
+	assert.ok(absent("[data-things-uninstalled-plugin]"), "broken plugin still on disk is not marked uninstalled");
+	assert.ok(absent("[data-things-delete]"), "broken plugin fixed thing cannot be deleted");
+	assert.ok(absent("[data-things-manage]"), "no Manage list on broken-plugin renameable fixed setting");
+	assert.doesNotMatch(
+		document.querySelector("[data-things-thing-settings]")?.textContent ?? "",
+		/\bManage\b/,
+		"no empty Manage heading on broken-plugin renameable fixed setting",
+	);
 
 	// Permanently uninstall `acme.custom`: open ThingSettings for its fixed orphan.
 	await uninstallCustomPlugin();
