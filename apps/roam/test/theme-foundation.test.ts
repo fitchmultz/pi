@@ -15,21 +15,6 @@ import { THEME_COLORS } from "../plugins/chrome/theme-head.ts";
 import { ROOT } from "../src/install.ts";
 import { INSTALLABLE_HEAD } from "../src/installable.ts";
 
-/** Recursively collects `.css` file paths under `dir`. */
-async function cssFiles(dir: string): Promise<string[]> {
-	const entries = await readdir(dir, { withFileTypes: true });
-	const out: string[] = [];
-	for (const entry of entries) {
-		const full = join(dir, entry.name);
-		if (entry.isDirectory()) {
-			out.push(...(await cssFiles(full)));
-		} else if (entry.isFile() && entry.name.endsWith(".css")) {
-			out.push(full);
-		}
-	}
-	return out;
-}
-
 /** Browser probe resolving the computed surface, border, ghost, radius, and reading measure tokens. */
 const PROBE_TOKENS = `(() => {
 	const root = document.documentElement;
@@ -195,9 +180,12 @@ await describe("Wave B Track 1 theme foundation", async () => {
 	});
 
 	await it("removes all duplicated neutral ghost hover/active overrides from plugin stylesheets", async () => {
-		const files = await cssFiles(join(ROOT, "plugins"));
 		const offenders: string[] = [];
-		for (const file of files) {
+		for (const entry of await readdir(join(ROOT, "plugins"), { withFileTypes: true, recursive: true })) {
+			if (!entry.isFile() || !entry.name.endsWith(".css")) {
+				continue;
+			}
+			const file = join(entry.parentPath, entry.name);
 			const content = await readFile(file, "utf8");
 			if (
 				/--semantic-color-background-fill-ghost-(hover|active):\s*var\(--semantic-color-background-fill-ghost-neutral-\1\)/.test(

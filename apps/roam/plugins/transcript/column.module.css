@@ -37,12 +37,6 @@
 	max-inline-size: var(--roam-measure-prose);
 }
 
-/* Direct dockless composers in the column stay capped at the 42rem reading measure while keeping the session dock
- * (`.dock`) at the full 56rem column width so `.dockLine::before` covers the whole transcript. */
-.column > :where([data-composer]) {
-	max-inline-size: calc(var(--roam-measure-prose) + 2 * var(--transcript-column-padding));
-}
-
 /*
  * Wide: padded 32px, and a composer in it hangs its field out by its text inset (`--transcript-composer-hang`, the
  * composer's knob, `contract.web.ts`: 16px, Max's Composer spec), so its text stands on the keylines. Past 42rem, not

@@ -422,6 +422,23 @@ type ComposerAt = {
 const placeOf = ({ frame, prompt, footer }: ComposerAt) => ({ frame, prompt, footer });
 
 /**
+ * The start composer's expected horizontal placement relative to the session dock composer: identical where the column
+ * fits within the 42rem (672px) reading measure, and centred at 42rem with the same hang where the session column
+ * widens to 56rem.
+ */
+function expectedStartPlace(session: ReturnType<typeof placeOf>) {
+	const hang = session.prompt - session.frame[0];
+	const contentWidth = session.frame[1] - session.frame[0] - 2 * hang;
+	if (contentWidth <= 672) return session;
+	const inset = Math.round(((contentWidth - 672) / 2) * 100) / 100;
+	return {
+		frame: [Math.round((session.frame[0] + inset) * 100) / 100, Math.round((session.frame[1] - inset) * 100) / 100],
+		prompt: Math.round((session.prompt + inset) * 100) / 100,
+		footer: Math.round((session.footer + inset) * 100) / 100,
+	};
+}
+
+/**
  * Desktop windows beside the sidebar: too narrow for the conversation's wide column (900px), and wide with the column
  * narrower than its cap (1000px), where the column's padding and the field's hang both count.
  */
@@ -448,11 +465,12 @@ describe("the start screen's composer", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(`document.querySelector("[data-coding-session] [data-composer-footer]") !== null`);
 				await browser.settled("[data-coding-session] [data-composer-field]");
 				const session = placeOf(await browser.evaluate<ComposerAt>(composerAt("[data-coding-session]")));
+				const expected = expectedStartPlace(session);
 				await w.page.open(`/-/~new/${w.pi}?app=pi.coding.app`);
 				await browser.wait(`document.querySelector(${JSON.stringify(FIELD)}) !== null`);
 				await stillScreen(browser);
 				const start = await browser.evaluate<ComposerAt>(composerAt("[data-coding-start-composer]"));
-				assert.deepEqual(placeOf(start), session, width);
+				assert.deepEqual(placeOf(start), expected, width);
 				assert.equal(await titleEdge(), "0px", `${width}: no divider above the start screen`);
 				await browser.type(FIELD, "Tidy the build");
 				await browser.click(SEND);
@@ -471,7 +489,7 @@ describe("the start screen's composer", { skip: BROWSER_SKIP }, () => {
 				await w.page.open(w.at([w.pi, w.p3]));
 				await stillScreen(browser);
 				const project = await browser.evaluate<ComposerAt>(composerAt("[data-coding-start-composer]"));
-				assert.deepEqual(placeOf(project), session, `${width}: a project's view`);
+				assert.deepEqual(placeOf(project), expected, `${width}: a project's view`);
 				assert.equal(await titleEdge(), "0px", `${width}: no divider above a hosted start`);
 			}
 		} finally {
