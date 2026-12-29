@@ -559,7 +559,9 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 				const toUnstage = new Set<string>();
 				await streamNulRecords(
 					git,
-					hasHead ? ["diff-index", "--cached", "--name-only", "-z", "HEAD"] : ["ls-files", "--cached", "-z"],
+					hasHead
+						? ["diff-index", "--cached", "--ignore-submodules=none", "--name-only", "-z", "HEAD"]
+						: ["ls-files", "--cached", "-z"],
 					(path) => {
 						if (!isConflicted(path)) toUnstage.add(path);
 					},
