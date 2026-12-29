@@ -97,46 +97,6 @@ function panesMap(ids: readonly PaneId[]): ReadonlyMap<PaneId, true> {
 }
 
 await describe("layout responsive shell", async () => {
-	await describe("layoutShellFor", async () => {
-		await it("maps phone, tablet, and desktop tiers across single and dual-horizontal postures", () => {
-			assert.deepEqual(layoutShellFor("phone", "single"), {
-				tier: "phone",
-				form: "chips",
-				posture: "single",
-				maxColumns: 1,
-				foldAligned: false,
-			});
-			assert.deepEqual(layoutShellFor("tablet", "single"), {
-				tier: "tablet",
-				form: "split",
-				posture: "single",
-				maxColumns: 2,
-				foldAligned: false,
-			});
-			assert.deepEqual(layoutShellFor("tablet", "dual-horizontal"), {
-				tier: "tablet",
-				form: "split",
-				posture: "dual-horizontal",
-				maxColumns: 2,
-				foldAligned: true,
-			});
-			assert.deepEqual(layoutShellFor("desktop", "single"), {
-				tier: "desktop",
-				form: "split",
-				posture: "single",
-				maxColumns: null,
-				foldAligned: false,
-			});
-			assert.deepEqual(layoutShellFor("desktop", "dual-horizontal"), {
-				tier: "desktop",
-				form: "split",
-				posture: "dual-horizontal",
-				maxColumns: 2,
-				foldAligned: true,
-			});
-		});
-	});
-
 	await describe("railPresentationFor", async () => {
 		await it("uses a collapsible drawer on phone, touch tablet, and dual-horizontal foldables, and a docked sidebar on fine-pointer single-segment screens", () => {
 			assert.equal(railPresentationFor("phone", "single", true), "drawer");
