@@ -433,6 +433,16 @@ export const messages = transcriptPlugin.messages({
 		/** An amount as exact as it is worth reading (`exactDollars`). */
 		money: (amount: number) => exactDollars(amount),
 		noFigure: "–",
+		/** Bottom-right scroll-to-bottom pill copy (`PlainList`). */
+		jumpToLatest: "Jump to latest",
+		/** Swarm summary strip (`swarm-row.tsx`). */
+		swarmTitle: (count: number) => `Swarm · ${formatNumber(count)} subagents`,
+		swarmReportsTitle: (count: number) => `Swarm reports · ${formatNumber(count)} subagents`,
+		swarmRunning: (count: number) => `${formatNumber(count)} running`,
+		swarmDone: (count: number) => `${formatNumber(count)} done`,
+		swarmFailed: (count: number) => `${formatNumber(count)} failed`,
+		swarmStopped: (count: number) => `${formatNumber(count)} stopped`,
+		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} failed · ${reason}`,
 	},
 });
 

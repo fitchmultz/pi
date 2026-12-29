@@ -33,6 +33,7 @@ export const messages = subagentsPlugin.messages({
 		failedOther: "Ended without an answer",
 		groupRunning: "Running",
 		groupDone: "Done",
+		stopRunning: "Stop running",
 		archiveDone: "Archive all",
 		archived: "Archived",
 		noArchived: "No archived subagents",

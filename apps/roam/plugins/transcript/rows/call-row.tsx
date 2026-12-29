@@ -24,7 +24,7 @@ export function CallRow({ call }: { readonly call: CallRef }) {
 	const Item = card?.item;
 	return (
 		<div className={styles.card} data-transcript-call={call.name} data-status={status}>
-			{Item !== undefined && status === "done" ? (
+			{Item !== undefined && (status === "done" || card?.itemAllStatuses === true) ? (
 				<Item call={tool} />
 			) : (
 				<CallLine card={card} call={tool} step={call.toolCall} />

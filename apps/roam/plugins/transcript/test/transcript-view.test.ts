@@ -377,7 +377,6 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 						);
 						const report = { kind: "subagent", conversation: ids.conversation("3"), name: "reviewer" } as const;
 						await probe.say({ from: { ...report, outcome: "answered" }, text: "looks fine" }, context);
-						await probe.say({ from: { ...report, outcome: "failed" }, text: "no model" }, context);
 						await probe.say(
 							{
 								from: { kind: "agent", session: ids.session("s2"), name: "Deploy fix" },
@@ -385,6 +384,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 							},
 							context,
 						);
+						await probe.say({ from: { ...report, outcome: "failed" }, text: "no model" }, context);
 						// Durable's own input (a hook's continuation): no author.
 						await probe.say({ text: "continue" }, context);
 					});
@@ -413,8 +413,8 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 							{ align: "start", label: null, sender: "Leo", said: "from Leo" },
 							{ align: "start", label: null, sender: "Mara", said: "from Mara" },
 							{ align: "start", label: null, sender: "reviewer", said: "looks fine" },
-							{ align: "start", label: null, sender: "reviewer · failed", said: "no model" },
 							{ align: "start", label: null, sender: "Deploy fix", said: "from a coordinator" },
+							{ align: "start", label: null, sender: "reviewer · failed", said: "no model" },
 							{ align: "start", label: null, sender: "Agent", said: "continue" },
 						],
 						"each message by its sender, the sender block never shown",

@@ -247,11 +247,11 @@ describe("the transcript", () => {
 		);
 		const report = { kind: "subagent", conversation: ids.conversation("3"), name: "reviewer" } as const;
 		await write.say({ from: { ...report, outcome: "answered" }, text: "looks fine" }, context);
-		await write.say({ from: { ...report, outcome: "failed" }, text: "no model" }, context);
 		await write.say(
 			{ from: { kind: "agent", session: ids.session("s2"), name: "Deploy fix" }, text: "from a coordinator" },
 			context,
 		);
+		await write.say({ from: { ...report, outcome: "failed" }, text: "no model" }, context);
 		// Durable's own input (a hook's continuation): no author.
 		await write.say({ text: "continue" }, context);
 		w.show();
@@ -269,8 +269,8 @@ describe("the transcript", () => {
 				{ align: "start", label: null, sender: "Leo", said: "from Leo" },
 				{ align: "start", label: null, sender: "Mara", said: "from Mara" },
 				{ align: "start", label: null, sender: "reviewer", said: "looks fine" },
-				{ align: "start", label: null, sender: "reviewer · failed", said: "no model" },
 				{ align: "start", label: null, sender: "Deploy fix", said: "from a coordinator" },
+				{ align: "start", label: null, sender: "reviewer · failed", said: "no model" },
 				{ align: "start", label: null, sender: "Agent", said: "continue" },
 			],
 			"each message by its sender, the sender block never shown",
@@ -294,6 +294,47 @@ describe("the transcript", () => {
 			2,
 			"a report's words as Markdown",
 		);
+	});
+
+	it("collapses consecutive subagent reports into one swarm summary strip with deduplicated shared error", async () => {
+		const w = await world();
+		await w.write.say(
+			{
+				from: { kind: "subagent", conversation: ids.conversation("11"), name: "worker-1", outcome: "failed" },
+				text: "Failed: no_model. No model available",
+			},
+			context,
+		);
+		await w.write.say(
+			{
+				from: { kind: "subagent", conversation: ids.conversation("12"), name: "worker-2", outcome: "failed" },
+				text: "Failed: no_model. No model available",
+			},
+			context,
+		);
+		await w.write.say(
+			{
+				from: { kind: "subagent", conversation: ids.conversation("13"), name: "worker-3", outcome: "answered" },
+				text: "All green",
+			},
+			context,
+		);
+		w.show();
+		await waitFor(() =>
+			assert.equal(
+				document.querySelectorAll('[data-transcript-swarm="reports"]').length,
+				1,
+				"one collapsed swarm strip",
+			),
+		);
+		assert.match(
+			document.querySelector("[data-swarm-shared-error]")?.textContent ?? "",
+			/2 failed · No model available/,
+			"shared error deduplicated visibly even while collapsed",
+		);
+		assert.equal(document.querySelector("[data-swarm-grid]"), null, "collapsed by default");
+		await w.page.user.click(document.querySelector<HTMLElement>("[data-swarm-toggle]")!);
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-swarm-tile]").length, 3, "expands dense grid"));
 	});
 
 	// Opus S2 and Astra's should, round 1: another plugin's message, which the transcript can't read, is someone's it

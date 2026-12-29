@@ -370,5 +370,13 @@ export const catalog = {
 		costLast: "Dernière réponse",
 		money: (amount: number) => exactDollars(amount),
 		noFigure: "–",
+		jumpToLatest: "Aller à la fin",
+		swarmTitle: (count: number) => `Essaim · ${formatNumber(count)} sous-agents`,
+		swarmReportsTitle: (count: number) => `Rapports de l'essaim · ${formatNumber(count)} sous-agents`,
+		swarmRunning: (count: number) => `${formatNumber(count)} en cours`,
+		swarmDone: (count: number) => `${formatNumber(count)} terminés`,
+		swarmFailed: (count: number) => `${formatNumber(count)} en échec`,
+		swarmStopped: (count: number) => `${formatNumber(count)} arrêtés`,
+		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} en échec · ${reason}`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

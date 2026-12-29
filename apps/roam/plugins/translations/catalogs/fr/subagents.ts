@@ -65,5 +65,6 @@ export const catalog = {
 		called: "Appel de sous-agent",
 		listed: "Sous-agents listés",
 		openAgent: (name: string) => `Ouvrir la transcription de ${name}`,
+		stopRunning: "Arrêter ceux en cours",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

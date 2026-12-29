@@ -242,4 +242,33 @@ describe("an answer's Markdown", () => {
 		});
 		assert.deepEqual(warned, [], "Elanor's Markdown warned");
 	});
+
+	it("renders closed emphasis pills with verbatim plain text, Needs you callout, and skips code/links", async () => {
+		await answered(
+			[
+				"[[Needs you]] Please approve the deploy for [[completed]] checks and [[constructor]].",
+				"",
+				"Skip `[[Done]]` and [a [[Failed]] link](https://example.com).",
+				"",
+				"```ts",
+				"const tag = '[[Destructive]]';",
+				"```",
+			].join("\n"),
+		);
+		const pills = [...document.querySelectorAll<HTMLElement>(`${FINAL} [data-emphasis-pill]`)];
+		assert.deepEqual(
+			pills.map((pill) => [pill.dataset.emphasisKey, pill.dataset.emphasisTone, pill.textContent]),
+			[
+				["needs you", "warning", "[[Needs you]]"],
+				["done", "success", "[[completed]]"],
+				["constructor", "neutral", "[[constructor]]"],
+			],
+			"renders prose pills with normalized tones and exact verbatim source text",
+		);
+		assert.equal(
+			document.querySelectorAll(`${FINAL} [data-emphasis-callout="needs-you"]`).length,
+			1,
+			"elevates paragraph-leading [[Needs you]] into an amber callout",
+		);
+	});
 });

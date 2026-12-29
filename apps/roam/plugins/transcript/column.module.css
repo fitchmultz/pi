@@ -37,6 +37,11 @@
 	max-inline-size: var(--roam-measure-prose);
 }
 
+/* Standalone plugin cards and Elanor FileCards span the unified conversation measure instead of clamping at 480px. */
+.column :where([data-file-card], [data-transcript-call] > *, [data-transcript-shown] > *) {
+	max-inline-size: none;
+}
+
 /*
  * Wide: padded 32px, and a composer in it hangs its field out by its text inset (`--transcript-composer-hang`, the
  * composer's knob, `contract.web.ts`: 16px, Max's Composer spec), so its text stands on the keylines. Past 42rem, not

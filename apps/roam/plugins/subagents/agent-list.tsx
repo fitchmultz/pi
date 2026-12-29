@@ -11,7 +11,7 @@ import { Button, Collapsible, IconButton, type IconButtonProps, Tooltip } from "
 import { matchesWords, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import type { ConversationInfo, SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentConversation, type ConversationInfo, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ArchiveIcon,
 	CallSplitIcon,
@@ -21,6 +21,7 @@ import {
 	SearchField,
 	UnarchiveIcon,
 	useAction,
+	useHeldEach,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
@@ -57,6 +58,9 @@ type ModelWords = (choice: ModelChoice | null) => string | undefined;
 
 /** What the list reads of A: its subagents, its conversations (the main one's row) and which one is main. */
 const LIST_READ = ["subagents", "conversations", "main"] as const;
+
+/** No views read when holding running `AgentConversation`s solely for their `stop.abort` action. */
+const STOP_READ = [] as const;
 
 /** Opens a subagent from the list: in its tab. */
 type Open = (conversation: ConversationKey) => void;
@@ -111,8 +115,8 @@ function Listed({
 		() => grouped(query === "" ? ordered : ordered.filter(({ name }) => matchesWords(name, query))),
 		[ordered, query],
 	);
-	// Every done one, in one call out whose pending state holds the controls until the last is in; not while a name is
-	// typed, as it would archive only those shown.
+	// Every done one, archived concurrently in one action whose pending state holds the controls until all settle; not
+	// while a name is typed, as it would archive only those shown.
 	const done = groups.done;
 	const archiveDone = useMemo(
 		() =>
@@ -120,11 +124,53 @@ function Listed({
 				? undefined
 				: () =>
 						void run(async (ctx) => {
-							for (const row of done)
-								await archiver.archiveAgent({ conversation: row.conversation, archived: true }, ctx);
+							const results = await Promise.allSettled(
+								done.map((row) =>
+									archiver.archiveAgent({ conversation: row.conversation, archived: true }, ctx),
+								),
+							);
+							const rejected = results.find(
+								(result): result is PromiseRejectedResult => result.status === "rejected",
+							);
+							if (rejected !== undefined) throw rejected.reason;
 						}),
 		[archiver, run, done, query],
 	);
+	// Hold all running subagent conversations (unfiltered by `query`) whenever the reader has Stop and at least one
+	// subagent is actively running, so Stop running stays available even while filtering and never wakes an idle worker.
+	const allRunning = useMemo(() => ordered.filter((row) => groupOf(row) === "running"), [ordered]);
+	const canStop = held.can.stop !== undefined;
+	const runningParams = useMemo(
+		() =>
+			!canStop || allRunning.length === 0
+				? []
+				: allRunning.map((row) => ({ session, conversation: row.conversation })),
+		[canStop, allRunning, session],
+	);
+	const runningHolds = useHeldEach(AgentConversation, runningParams, STOP_READ);
+	const stopAction = useAction(held);
+	const { run: runStop } = stopAction;
+	const stopState = useMemo(() => {
+		if (!canStop || allRunning.length === 0) return undefined;
+		const loading =
+			runningHolds.length !== allRunning.length || runningHolds.some((entry) => entry.kind === "loading");
+		if (loading) return { kind: "loading" as const };
+		const aborters = runningHolds.flatMap((entry) => {
+			if (entry.kind !== "ready") return [];
+			const abort = entry.held.can.stop?.abort;
+			return abort === undefined ? [] : [abort];
+		});
+		if (aborters.length !== allRunning.length) return undefined;
+		return {
+			kind: "ready" as const,
+			run: () =>
+				void runStop(async (ctx) => {
+					const results = await Promise.allSettled(aborters.map((abort) => abort(ctx)));
+					const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+					if (rejected !== undefined) throw rejected.reason;
+				}),
+		};
+	}, [canStop, allRunning.length, runningHolds, runStop]);
 	const modelWords = useModelWords(session, mainRow?.model ?? null);
 	const alone = GROUPS.filter((group) => groups[group].length > 0).length === 1;
 	const element = useRef<HTMLDivElement>(null);
@@ -159,6 +205,17 @@ function Listed({
 										pending={action.pending}
 									>
 										{t("archiveDone")}
+									</Button>
+								) : group === "running" && stopState !== undefined ? (
+									<Button
+										data-subagents-stop-running=""
+										density="compact"
+										disabled={stopState.kind === "loading"}
+										hierarchy="tertiary"
+										onClick={stopState.kind === "ready" ? stopState.run : undefined}
+										pending={stopAction.pending}
+									>
+										{t("stopRunning")}
 									</Button>
 								) : null
 							}
@@ -197,7 +254,7 @@ function Listed({
 					</Collapsible.Panel>
 				</Collapsible.Root>
 			</div>
-			<ErrorLine text={action.error} />
+			<ErrorLine text={action.error ?? stopAction.error} />
 		</div>
 	);
 }

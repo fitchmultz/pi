@@ -61,5 +61,6 @@ export const catalog = {
 		called: "サブエージェント呼び出し",
 		listed: "サブエージェントを一覧表示",
 		openAgent: (name: string) => `${name}のトランスクリプトを開く`,
+		stopRunning: "実行中を停止",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

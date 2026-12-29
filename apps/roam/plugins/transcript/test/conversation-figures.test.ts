@@ -408,3 +408,95 @@ describe("rollover-aware context thresholds", () => {
 		assert.equal(contextSemantic(440_800, 464_000, undefined), "negative");
 	});
 });
+
+describe("Durable rollover context parity", () => {
+	it("counts opaque replay signatures at 4x on measured and trailing assistant messages", () => {
+		id = 0;
+		const sig = "s".repeat(35);
+		const items: TranscriptItem[] = [
+			entry("pi.assistant", [
+				{
+					role: "assistant",
+					content: [{ type: "thinking", thinking: "ok", thinkingSignature: sig }],
+					stopReason: "stop",
+					usage: usage(1000, 0, 0, 100),
+					timestamp: 1,
+				},
+			]),
+			entry("pi.assistant", [
+				{
+					role: "assistant",
+					content: [{ type: "text", text: "hi", textSignature: sig }],
+					stopReason: "stop",
+					usage: usage(0, 0, 0, 0),
+					timestamp: 2,
+				},
+			]),
+		];
+		assert.equal(transcriptFigures(items).context, 1181);
+	});
+
+	it("applies entry.edits (omit and replace) when present and returns undefined if kept history is interrupted by a gap", () => {
+		id = 0;
+		const u1 = user(70);
+		const u2 = user(70);
+		assert.equal(u1.kind, "entry");
+		const editEntry: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(++id),
+				conversationId: 1,
+				kind: "pi.user",
+				model: [{ role: "user", content: text(7), timestamp: 1 }],
+				edits: [{ target: u1.entry.id, action: "omit" }],
+			} as unknown as EntryRecord,
+		};
+		assert.equal(transcriptFigures([u1, u2, editEntry]).context, 22);
+
+		id = 0;
+		const marker: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(10),
+				conversationId: 1,
+				kind: "pi.compaction",
+				head: ids.entry(2),
+				model: [],
+			} as unknown as EntryRecord,
+		};
+		assert.equal(
+			transcriptFigures([{ kind: "earlier" }, marker]).context,
+			undefined,
+			"earlier page before head leaves context unknown",
+		);
+		const headEntry: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(2),
+				conversationId: 1,
+				kind: "pi.user",
+				model: [{ role: "user", content: text(70), timestamp: 1 }],
+			} as unknown as EntryRecord,
+		};
+		assert.equal(
+			transcriptFigures([{ kind: "earlier" }, headEntry, marker]).context,
+			20,
+			"stops at entry === head without stepping past it into an earlier-page marker",
+		);
+	});
+
+	it("counts native providerSummary outputTokens on pi.compaction entries", () => {
+		id = 0;
+		const marker: TranscriptItem = {
+			kind: "entry",
+			entry: {
+				id: ids.entry(5),
+				conversationId: 1,
+				kind: "pi.compaction",
+				head: ids.entry(5),
+				data: { providerSummary: [{ payload: { outputTokens: 450 } }] },
+			} as unknown as EntryRecord,
+		};
+		assert.equal(transcriptFigures([marker]).context, 450);
+	});
+});

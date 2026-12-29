@@ -41,7 +41,7 @@ function NestedCard({ call, script }: { readonly call: NestedCall; readonly scri
 	const Item = card?.item;
 	return (
 		<div className={styles.card} data-status={call.status} data-transcript-shown={call.name}>
-			{Item !== undefined && call.status === "done" ? (
+			{Item !== undefined && (call.status === "done" || card?.itemAllStatuses === true) ? (
 				<Item call={call} />
 			) : (
 				<CallLine card={card} call={nestedToolCall(call)} step={script} />

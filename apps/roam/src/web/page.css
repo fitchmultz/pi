@@ -35,30 +35,134 @@
 }
 
 /* Three tonal surfaces (surface: rail, headers, tool output; canvas: conversation; elevated: composer, menus,
- * popovers) and soft hairlines (~1.23:1 light, ~1.40:1 dark). Layered cleanly after /tokens.css across system and
- * explicit color schemes; focus rings and semantic alert borders stay untouched. */
+ * popovers), soft hairlines (~1.23:1 light, ~1.40:1 dark), crisp top rim highlight, and WCAG-verified semantic signal
+ * tokens for active work, status pills, swarm counts, and event cards. Layered cleanly after /tokens.css across system
+ * and explicit color schemes; focus rings and semantic alert borders stay untouched. */
 :root,
 :root[data-color-scheme="light"] {
 	--semantic-color-background-surface: #f3f3f3;
 	--semantic-color-background-canvas: #fcfcfc;
 	--semantic-color-background-elevated: #ffffff;
 	--semantic-color-border-edge: oklch(17.76% 0 0 / 0.1);
+	--roam-rim-top: oklch(100% 0 0 / 0.72);
+	--roam-signal-live: #054da7;
+	--roam-signal-live-soft: oklch(54% 0.16 254 / 0.1);
+	--roam-signal-live-border: oklch(54% 0.16 254 / 0.28);
+	--roam-signal-ready: #0e5825;
+	--roam-signal-ready-soft: oklch(48% 0.14 148 / 0.1);
+	--roam-signal-ready-border: oklch(48% 0.14 148 / 0.28);
+	--roam-signal-work: #7a3f00;
+	--roam-signal-work-soft: oklch(68% 0.16 74 / 0.13);
+	--roam-signal-work-border: oklch(60% 0.15 74 / 0.34);
+	--roam-signal-alert: #a31e14;
+	--roam-signal-alert-soft: oklch(52% 0.19 25 / 0.1);
+	--roam-signal-alert-border: oklch(52% 0.19 25 / 0.3);
+	--roam-signal-danger: #9c1b12;
+	--roam-signal-danger-solid: #b42318;
+	--roam-signal-danger-fg: #ffffff;
+	--roam-signal-danger-soft: oklch(50% 0.2 25 / 0.12);
+	--roam-signal-danger-border: oklch(48% 0.2 25 / 0.42);
+	--roam-signal-mode: #085769;
+	--roam-signal-mode-soft: oklch(54% 0.12 212 / 0.1);
+	--roam-signal-mode-border: oklch(54% 0.12 212 / 0.3);
+	--roam-signal-owner: #2542b3;
+	--roam-signal-owner-soft: oklch(50% 0.17 265 / 0.1);
+	--roam-signal-owner-border: oklch(50% 0.17 265 / 0.28);
 }
 
 @media (prefers-color-scheme: dark) {
 	:root:not([data-color-scheme]) {
-		--semantic-color-background-surface: #161616;
-		--semantic-color-background-canvas: #1b1b1b;
-		--semantic-color-background-elevated: #242424;
-		--semantic-color-border-edge: oklch(97.31% 0 0 / 0.12);
+		--semantic-color-background-surface: #14161a;
+		--semantic-color-background-canvas: #191b20;
+		--semantic-color-background-elevated: #22252c;
+		--semantic-color-border-edge: oklch(96% 0.01 255 / 0.11);
+		--roam-rim-top: oklch(100% 0 0 / 0.06);
+		--roam-signal-live: #79beff;
+		--roam-signal-live-soft: oklch(72% 0.14 252 / 0.15);
+		--roam-signal-live-border: oklch(72% 0.14 252 / 0.34);
+		--roam-signal-ready: #63e08c;
+		--roam-signal-ready-soft: oklch(76% 0.16 150 / 0.14);
+		--roam-signal-ready-border: oklch(76% 0.16 150 / 0.32);
+		--roam-signal-work: #f5c056;
+		--roam-signal-work-soft: oklch(78% 0.14 78 / 0.15);
+		--roam-signal-work-border: oklch(78% 0.14 78 / 0.36);
+		--roam-signal-alert: #ff857c;
+		--roam-signal-alert-soft: oklch(68% 0.19 25 / 0.16);
+		--roam-signal-alert-border: oklch(68% 0.19 25 / 0.38);
+		--roam-signal-danger: #ff928a;
+		--roam-signal-danger-solid: #b82820;
+		--roam-signal-danger-fg: #ffffff;
+		--roam-signal-danger-soft: oklch(58% 0.21 25 / 0.22);
+		--roam-signal-danger-border: oklch(68% 0.2 25 / 0.48);
+		--roam-signal-mode: #62dde6;
+		--roam-signal-mode-soft: oklch(78% 0.11 200 / 0.15);
+		--roam-signal-mode-border: oklch(78% 0.11 200 / 0.34);
+		--roam-signal-owner: #99beff;
+		--roam-signal-owner-soft: oklch(74% 0.13 262 / 0.15);
+		--roam-signal-owner-border: oklch(74% 0.13 262 / 0.34);
 	}
 }
 
 :root[data-color-scheme="dark"] {
-	--semantic-color-background-surface: #161616;
-	--semantic-color-background-canvas: #1b1b1b;
-	--semantic-color-background-elevated: #242424;
-	--semantic-color-border-edge: oklch(97.31% 0 0 / 0.12);
+	--semantic-color-background-surface: #14161a;
+	--semantic-color-background-canvas: #191b20;
+	--semantic-color-background-elevated: #22252c;
+	--semantic-color-border-edge: oklch(96% 0.01 255 / 0.11);
+	--roam-rim-top: oklch(100% 0 0 / 0.06);
+	--roam-signal-live: #79beff;
+	--roam-signal-live-soft: oklch(72% 0.14 252 / 0.15);
+	--roam-signal-live-border: oklch(72% 0.14 252 / 0.34);
+	--roam-signal-ready: #63e08c;
+	--roam-signal-ready-soft: oklch(76% 0.16 150 / 0.14);
+	--roam-signal-ready-border: oklch(76% 0.16 150 / 0.32);
+	--roam-signal-work: #f5c056;
+	--roam-signal-work-soft: oklch(78% 0.14 78 / 0.15);
+	--roam-signal-work-border: oklch(78% 0.14 78 / 0.36);
+	--roam-signal-alert: #ff857c;
+	--roam-signal-alert-soft: oklch(68% 0.19 25 / 0.16);
+	--roam-signal-alert-border: oklch(68% 0.19 25 / 0.38);
+	--roam-signal-danger: #ff928a;
+	--roam-signal-danger-solid: #b82820;
+	--roam-signal-danger-fg: #ffffff;
+	--roam-signal-danger-soft: oklch(58% 0.21 25 / 0.22);
+	--roam-signal-danger-border: oklch(68% 0.2 25 / 0.48);
+	--roam-signal-mode: #62dde6;
+	--roam-signal-mode-soft: oklch(78% 0.11 200 / 0.15);
+	--roam-signal-mode-border: oklch(78% 0.11 200 / 0.34);
+	--roam-signal-owner: #99beff;
+	--roam-signal-owner-soft: oklch(74% 0.13 262 / 0.15);
+	--roam-signal-owner-border: oklch(74% 0.13 262 / 0.34);
+}
+
+@media (forced-colors: active) {
+	:root,
+	:root[data-color-scheme="light"],
+	:root[data-color-scheme="dark"] {
+		--roam-rim-top: transparent;
+		--roam-signal-live: Highlight;
+		--roam-signal-live-soft: Canvas;
+		--roam-signal-live-border: Highlight;
+		--roam-signal-ready: CanvasText;
+		--roam-signal-ready-soft: Canvas;
+		--roam-signal-ready-border: ButtonBorder;
+		--roam-signal-work: CanvasText;
+		--roam-signal-work-soft: Canvas;
+		--roam-signal-work-border: ButtonBorder;
+		--roam-signal-alert: CanvasText;
+		--roam-signal-alert-soft: Canvas;
+		--roam-signal-alert-border: ButtonBorder;
+		--roam-signal-danger: CanvasText;
+		--roam-signal-danger-solid: Highlight;
+		--roam-signal-danger-fg: HighlightText;
+		--roam-signal-danger-soft: Canvas;
+		--roam-signal-danger-border: Highlight;
+		--roam-signal-mode: CanvasText;
+		--roam-signal-mode-soft: Canvas;
+		--roam-signal-mode-border: ButtonBorder;
+		--roam-signal-owner: CanvasText;
+		--roam-signal-owner-soft: Canvas;
+		--roam-signal-owner-border: ButtonBorder;
+	}
 }
 
 /* Single source of truth for dynamic scheme-aware aliases: surface aliases, soft secondary hairlines, and neutral

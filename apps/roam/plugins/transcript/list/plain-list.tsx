@@ -31,7 +31,6 @@
 // above then throw the reader up by their height, still near the top, so the next ones follow at once, to the
 // conversation's start within a second. There rows above are drawn at rest only, further ahead.
 
-import { IconButton } from "@earendil-works/elanor-react";
 import { ArrowDownwardIcon } from "@earendil-works/pi-roam/v1/web";
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -109,8 +108,10 @@ export type PlainListProps<R extends { readonly key: string }> = {
 	readonly onEarlier: () => void;
 	/** Put this committed row in view once. */
 	readonly reveal?: Reveal | undefined;
-	/** The to-end button's name ("Scroll to the end"). */
+	/** The to-end button's accessible name ("Scroll to the end"). */
 	readonly toEndLabel: string;
+	/** Visible pill copy ("Jump to latest"). */
+	readonly toEndText?: string | undefined;
 	/** The element the list scrolls (for observers that need it as their root). */
 	readonly scrollerRef?: (element: HTMLDivElement | null) => void;
 };
@@ -852,17 +853,23 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 			<div className={styles.actions}>
 				{/* Always there, so it fades and scales in and out; out of the tab order while hidden. */}
 				<span className={styles.toEnd} data-transcript-to-end="" data-shown={shown ? "" : undefined}>
-					<IconButton
+					<button
 						ref={toEnd}
+						type="button"
+						className={styles.toEndPill}
 						aria-label={props.toEndLabel}
-						density="default"
-						hierarchy="secondary"
 						tabIndex={shown ? 0 : -1}
 						onClick={goToEnd}
 						onPointerDown={(event) => event.preventDefault()}
 					>
-						<ArrowDownwardIcon />
-					</IconButton>
+						{props.growing ? (
+							<span className={styles.toEndLive} data-transcript-to-end-live="" aria-hidden="true" />
+						) : null}
+						<span className={styles.toEndText} aria-hidden="true">
+							{props.toEndText ?? "Jump to latest"}
+						</span>
+						<ArrowDownwardIcon className={styles.toEndIcon} />
+					</button>
 				</span>
 			</div>
 		</div>

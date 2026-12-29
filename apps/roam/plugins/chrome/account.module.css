@@ -1,14 +1,40 @@
-/* The account (account.tsx): in a desktop's bar at most a sidebar's width, shrinking within the bar's end items down to
- * a few letters (always clickable), the person's name truncating with an ellipsis (the link's name stays whole).
- * Elanor's tokens only. */
+/* The account (account.tsx): in a desktop's bar, a compact avatar chip paired with the person's full name (capped at a
+ * sidebar's width with ellipsis for very long names) and a subtle pill hover surface. At tighter desktop widths where
+ * bar controls compete for space, the text label yields cleanly to the avatar chip rather than truncating to two letters. */
 
 .trigger {
-	min-inline-size: var(--semantic-dimension-size-x-large);
+	--person-initial-size: 22px;
+	--person-initial-font: var(--semantic-typography-ui-secondary);
+
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
 	max-inline-size: var(--semantic-dimension-size-sidebar);
+	padding-inline: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-full);
+	transition: background-color 140ms ease;
+}
+
+@media (hover: hover) {
+	.trigger:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
 }
 
 .name {
+	min-inline-size: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+@media (width < 56rem) {
+	.trigger {
+		padding-inline: var(--semantic-dimension-space-padding-xx-small);
+	}
+
+	.name {
+		display: none;
+	}
 }
