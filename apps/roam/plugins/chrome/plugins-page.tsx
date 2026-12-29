@@ -225,6 +225,7 @@ export function PluginsSettingRow() {
 /** What the page shows of the held object (see the file's head). */
 function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof PLUGINS> }) {
 	const { t } = useMessages(messages);
+	const [detailsOpen, setDetailsOpen] = useState(false);
 	const words = usePluginWords();
 	const { status, plugins, problems, marks, toApply, lastApply, supervised, policy, sources, updates, pageErrors } =
 		held.data;
@@ -311,7 +312,7 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 			{toApply === 0 && !restartNeeded ? (
 				lastApplyRow === null ? null : (
 					<div data-chrome-plugins-details="">
-						<SourceDisclosure label={t("details")}>
+						<SourceDisclosure label={t("details")} onOpenChange={setDetailsOpen} open={detailsOpen}>
 							<RowList>{lastApplyRow}</RowList>
 						</SourceDisclosure>
 					</div>

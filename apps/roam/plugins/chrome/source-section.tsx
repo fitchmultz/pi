@@ -113,8 +113,20 @@ function WhatsNew({ from, changelog }: { readonly from: string; readonly changel
 }
 
 /** The full source request or folder path, on demand. */
-export function SourceDisclosure({ label, children }: { readonly label: string; readonly children: ReactNode }) {
-	const [expanded, setExpanded] = useState(false);
+export function SourceDisclosure({
+	label,
+	children,
+	open,
+	onOpenChange,
+}: {
+	readonly label: string;
+	readonly children: ReactNode;
+	readonly open?: boolean;
+	readonly onOpenChange?: (open: boolean) => void;
+}) {
+	const [uncontrolled, setUncontrolled] = useState(false);
+	const expanded = open ?? uncontrolled;
+	const setExpanded = onOpenChange ?? setUncontrolled;
 	return (
 		<Collapsible.Root open={expanded} onOpenChange={setExpanded}>
 			<Collapsible.Trigger
