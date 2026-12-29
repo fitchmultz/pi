@@ -56,3 +56,6 @@ export const invalidInferredDocument = defineDoc(invalidDefinition);
 
 // @ts-expect-error A present optional document field must still have a JSON-compatible value.
 export const bad: DocumentShape<{ note?: string | undefined }> = { note: () => "draft" };
+
+// @ts-expect-error An array cannot be a document root even when its length matches the requested field.
+export const invalidArray: DocumentShape<{ length?: number | undefined }> = ["draft"];

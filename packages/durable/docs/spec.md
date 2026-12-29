@@ -1199,7 +1199,7 @@ type DocumentShape<T> = JsonObject | ValidatedDocumentObject<T>;
 
 type ValidatedDocumentObject<T> = [T] extends [Record<string, unknown>]
   ? InvalidDocumentVariant<T> extends never
-    ? DocumentObjectFields<T>
+    ? Record<string, unknown> & DocumentObjectFields<T>
     : never
   : never;
 
