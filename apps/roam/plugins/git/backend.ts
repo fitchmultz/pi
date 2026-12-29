@@ -446,9 +446,10 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 			const unmergedOut = await git.must(["ls-files", "-u", "-z"], 8 * 1024 * 1024, context);
 			const unmerged = stageEntries(unmergedOut.stdout).tracked;
 			if (unmerged.size > 0) {
-				const excludes = excludePathspecs(unmerged);
+				const skipped = new Set<string>(unmerged);
 				const seen = new Set<string>(unmerged);
 				for (;;) {
+					const excludes = excludePathspecs(skipped);
 					const [modified, untracked] = await Promise.all([
 						git.must(
 							["diff-files", "--ignore-submodules=dirty", "--name-only", "-z", "--", ".", ...excludes],
@@ -464,20 +465,28 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 						),
 					]);
 					const batch: string[] = [];
+					let addedSkipped = false;
 					for (const out of [modified, untracked]) {
 						const complete = out.cut ? out.stdout.slice(0, out.stdout.lastIndexOf("\0") + 1) : out.stdout;
 						for (const path of complete.split("\0")) {
-							if (path === "" || seen.has(path)) continue;
+							if (path === "") continue;
+							if (seen.has(path)) {
+								if (!skipped.has(path)) {
+									skipped.add(path);
+									addedSkipped = true;
+								}
+								continue;
+							}
 							seen.add(path);
 							batch.push(path);
 						}
 					}
-					if (batch.length === 0) return;
 					const BATCH = 200;
 					for (let at = 0; at < batch.length; at += BATCH) {
 						await git.mustWrite(["add", "--", ...batch.slice(at, at + BATCH)], 64 * 1024, context);
 					}
 					if (!modified.cut && !untracked.cut) return;
+					if (batch.length === 0 && !addedSkipped) return;
 				}
 			}
 			await git.mustWrite(["add", "-A"], 64 * 1024, context);
@@ -592,7 +601,7 @@ async function withRenamedPeers(
 async function discardPaths(git: Git, paths: readonly string[], context: Context): Promise<void> {
 	assertRepoPaths(paths);
 	const statusOut = await git.must(
-		["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+		["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ...paths],
 		8 * 1024 * 1024,
 		context,
 	);
@@ -638,11 +647,11 @@ async function discardPaths(git: Git, paths: readonly string[], context: Context
 				});
 		}
 	}
-	if (renameDestinations.length > 0) {
-		await git.mustWrite(["rm", "-f", "-q", "--", ...renameDestinations], 64 * 1024, context);
-	}
 	if (toRestore.length > 0) {
 		await git.mustWrite(["restore", "--worktree", "--", ...toRestore], 64 * 1024, context);
+	}
+	if (renameDestinations.length > 0) {
+		await git.mustWrite(["rm", "-f", "-q", "--", ...renameDestinations], 64 * 1024, context);
 	}
 }
 
