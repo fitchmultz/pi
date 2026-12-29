@@ -252,8 +252,9 @@ What a part returns (all optional):
 | `providers` | model providers, each registered under its thing's id (model provider kinds) |
 | `ready(ctx)` | resolves once what it gives is complete; a resume or a submit waits at most `READY_MS` (10 s) for all parts |
 
-MCP files use at most one second of that wait, including remote environment lookup, file watching and reads, and the
-servers' first connections. Discovery continues on the worker, and tools appear when their servers are ready.
+MCP files allow up to three seconds for discovery, including remote environment lookup, file watching, and reads,
+then up to one more second for the discovered servers' first connections. Discovery and connections continue on the
+worker after those waits, and tools appear when their servers are ready.
 Project instructions, skill discovery, and the selected model provider still wait for their first usable values.
 When a part holds up readiness through the overall deadline, the harness logs the pending part and whether it was
 waiting on readiness or a startup effect.

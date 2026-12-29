@@ -4,8 +4,9 @@
 // each conversation works, and the environment at a location, none once Work is withdrawn). Each start of the fake
 // server leaves a file named by its process id, so a case counts the programs alive. Lifecycle: the machine file's
 // server starts at a location and answers a call, in the location's folder or its `cwd`, with the file's variables and
-// the machine's inherited one; readiness waits for a server slow to start at most a second, its tools coming once it
-// lists them; an edit of its entry restarts it (one program alive after), an edit of another entry leaves it running;
+// the machine's inherited one; readiness gives a cold machine time for discovery, then waits at most a second for
+// its servers to connect; their tools come once listed; an edit of its entry restarts it (one program alive after),
+// an edit of another entry leaves it running;
 // the watcher keeps working without keeping its environment; the file removed, or its entry disabled, stops the server;
 // the project's file runs only with its switch on (shown as there
 // but unread while it is off), and can turn a machine's server off; the location left stops its servers, a location
@@ -30,6 +31,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { Machine, plainFetch } from "@earendil-works/pi-roam/v1/environments";
@@ -261,13 +263,35 @@ describe("a server of the machine's mcp.json", () => {
 		assert.equal((await running(1)).length, 1);
 	});
 
-	it("is ready while a slow machine still opens, then discovers and connects its server", async () => {
+	it("waits for a cold machine to open before listing its tools on the first turn", async (test) => {
+		await machineFile({ fake: fake() });
+		const gate = Promise.withResolvers<void>();
+		holdEnvs = { after: 0, gate: gate.promise };
+		files.sync(locations);
+		test.mock.timers.enable({ apis: ["setTimeout"] });
+		const ready = files.ready(context);
+		try {
+			test.mock.timers.tick(1_500);
+			await setImmediate();
+		} finally {
+			test.mock.timers.reset();
+			holdEnvs = undefined;
+			gate.resolve();
+		}
+		await ready;
+		assert.deepEqual(
+			files.runsAt(work)[0]?.listing?.tools.map(({ name }) => name),
+			["echo"],
+		);
+	});
+
+	it("is ready while a slow machine still opens, then discovers and connects its server (slow)", async () => {
 		await machineFile({ fake: fake() });
 		const gate = Promise.withResolvers<void>();
 		holdEnvs = { after: 0, gate: gate.promise };
 		files.sync(locations);
 		try {
-			await files.ready({ ...context, abortSignal: AbortSignal.timeout(1_500) });
+			await files.ready({ ...context, abortSignal: AbortSignal.timeout(4_000) });
 			assert.ok(envs > 0);
 			assert.equal(files.places()[0]?.state.kind, "reading");
 			assert.deepEqual(files.runsAt(work), []);
@@ -284,7 +308,7 @@ describe("a server of the machine's mcp.json", () => {
 		const hold = join(folder, "hold");
 		await machineFile({ slow: fake(["--hold", hold]) });
 		files.sync(locations);
-		await files.ready(context);
+		await files.ready({ ...context, abortSignal: AbortSignal.timeout(2_000) });
 		const [run] = files.runsAt(work);
 		assert.equal(run?.status.kind, "connecting");
 		assert.equal(run.listing, undefined);
