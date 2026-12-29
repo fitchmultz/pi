@@ -515,13 +515,21 @@ describe("the model commands", () => {
 
 	it("shows persistent on a hidden pinned Astra and switches back to fixed effort without listing it", async () => {
 		const model = "gpt-6.3-astra" as ModelId;
+		const other = "gpt-6.3-astra-alt" as ModelId;
 		const { page, provider } = await worldPage(
 			{ as: "owner", builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"] },
 			async ({ pi, person }) => {
 				const provider = await signedIn(builtInKindOf("openai")!.name, { workspace: pi, person, name: "OpenAI" });
 				await configured(provider, {
 					models: [
-						{ id: model, api: "openai-responses", reasoning: true, compat: { supportsPersistentMode: true } },
+						{
+							id: model,
+							name: "GPT-6.3 Astra",
+							api: "openai-responses",
+							reasoning: true,
+							compat: { supportsPersistentMode: true },
+						},
+						{ id: other, name: "GPT-6.3 Astra", api: "openai-responses", reasoning: true },
 					],
 					overrides: { [model]: { hidden: true } },
 				});
@@ -545,6 +553,13 @@ describe("the model commands", () => {
 		page.render(<AstraHolder />);
 		await page.screen.findByText("hidden");
 		await page.screen.findByText("persistent");
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector('[data-providers-picker="read"] [data-providers-name]')?.textContent,
+				"GPT-6.3 Astra (gpt-6.3-astra)",
+				"the pinned hidden model shares its name with a listed model",
+			),
+		);
 		await openMenu(page, "astra");
 		await pick(page, "Thinking level…");
 		await waitFor(() => assert.deepEqual(checked(), ["persistent"]));

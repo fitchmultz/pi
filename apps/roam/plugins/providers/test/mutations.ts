@@ -844,10 +844,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "equal ranks keep the groups' order",
 		file: `${P}/model-list.ts`,
-		find: "found.push({ model, rank, score, order, exactId });",
-		replace: "found.unshift({ model, rank, score, order, exactId });",
+		find: "a.score - b.score || a.order - b.order",
+		replace: "a.score - b.score || b.order - a.order",
 		tests: [`${P}/test/model-list.test.ts`],
-		fails: "equal ranks in the groups' order",
+		fails: "✖ keeps provider order before an exact id breaks a tie across providers",
 	},
 	{
 		rule: "pi-ai's OAuth refusal outside a refresh asks for a sign-in again",

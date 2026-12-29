@@ -450,6 +450,29 @@ describe("a model's sheet", () => {
 		assert.ok(!search.isConnected);
 	});
 
+	it("labels models sharing a name with their ids in the list and selected title", async () => {
+		const { page } = await opened({
+			kind: CompatibleKind,
+			set: {
+				models: [
+					{ id: "gemini-helium", name: "Gemini Helium" },
+					{ id: "gemini-4-helium", name: "Gemini Helium" },
+					{ id: "gemini-4-neon", name: "Gemini Neon" },
+				],
+			},
+		});
+		await press(page, "[data-providers-models-open]");
+		const label = (id: string) => document.querySelector<HTMLElement>(`[data-providers-model="${id}"]`)?.textContent;
+		await waitFor(() => assert.equal(label("gemini-helium"), "Gemini Helium (gemini-helium)"));
+		assert.equal(label("gemini-4-helium"), "Gemini Helium (gemini-4-helium)");
+		assert.equal(label("gemini-4-neon"), "Gemini Neon");
+		await press(page, '[data-providers-model="gemini-4-helium"]');
+		await page.screen.findByRole("dialog", { name: "Gemini Helium (gemini-4-helium)" });
+		await press(page, "[data-providers-models-back]");
+		await press(page, '[data-providers-model="gemini-4-neon"]');
+		await page.screen.findByRole("dialog", { name: "Gemini Neon" });
+	});
+
 	it("shows a model's effective values with the catalog's under an override, and resets one field", async () => {
 		const at = await opened({ set: { overrides: { [SONNET]: { contextWindow: 500_000 } } } });
 		const { page } = at;

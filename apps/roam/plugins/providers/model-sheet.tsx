@@ -30,6 +30,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RouteChoice } from "./config-sheets.tsx";
 import { COMPATIBLE_APIS, type ModelId, type ModelInfo, type ModelView, type ProviderConfigView } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { modelLabel, modelLabelAmong, repeatedModelNames } from "./model-label.ts";
 import styles from "./model-provider-settings.module.css";
 import { modelSearch } from "./search.ts";
 
@@ -96,6 +97,7 @@ export function ConfiguredModelsRow({
 				: (list.current?.querySelector<HTMLElement>("[data-providers-add-model]") ?? null);
 		setEditor(next);
 	};
+	const picked = editor?.kind === "model" ? models.find(({ model }) => model === editor.model) : undefined;
 	const overview = (
 		<ValueRow
 			data={{ "data-providers-models-open": "" }}
@@ -151,7 +153,9 @@ export function ConfiguredModelsRow({
 					title={
 						editor.kind === "add"
 							? t("addModel")
-							: (models.find(({ model }) => model === editor.model)?.name ?? editor.model)
+							: picked === undefined
+								? editor.model
+								: modelLabelAmong(models, picked)
 					}
 					line={providerName}
 					data={{ "data-providers-models-sheet": "" }}
@@ -197,6 +201,7 @@ export function ModelList({
 	// Each model's words folded once per list, not once per keystroke.
 	const search = useMemo(() => modelSearch(models, providerName), [models, providerName]);
 	const shown = useMemo(() => search.filter(query), [search, query]);
+	const repeated = useMemo(() => repeatedModelNames(models), [models]);
 	return (
 		<Stack align="stretch" gap="small">
 			{query !== "" || models.length >= SEARCH_FROM ? (
@@ -210,12 +215,12 @@ export function ModelList({
 			{models.length === 0 ? <Text>{t("noModels")}</Text> : null}
 			{models.length > 0 && shown.length === 0 ? <Text>{t("noneFound")}</Text> : null}
 			<RowList>
-				{shown.map(({ model, name }) => (
+				{shown.map((info) => (
 					<ValueRow
-						data={{ "data-providers-model": model }}
-						key={model}
-						label={name}
-						onChoose={onChoose === undefined ? undefined : () => onChoose(model)}
+						data={{ "data-providers-model": info.model }}
+						key={info.model}
+						label={modelLabel(info, repeated.has(info.name))}
+						onChoose={onChoose === undefined ? undefined : () => onChoose(info.model)}
 					/>
 				))}
 			</RowList>

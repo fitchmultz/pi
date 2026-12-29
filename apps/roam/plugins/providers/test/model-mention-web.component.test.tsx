@@ -2,6 +2,7 @@
 // `test/mentions-page.tsx`, its session's models a test provider's, "Faux" with the model `faux-1`; the browser's
 // `model-mention-web.test.ts`, ERNDL-1768): a bare `@` lists the models and the thinking levels; a picked model and a
 // thinking level are chips the check finds readable (the secret plan beside them marked alone), sent as their mentions.
+// A phone's suggestions also keep shared-name model ids visible.
 // The browser keeps the desktop's pick and send, the sent chips in the
 // transcript.
 // roam-test: plugins test/plugins/mention-probe test/plugins/mention-kind src/api/v1/testing/faux-model-provider
@@ -15,18 +16,26 @@ import { waitFor } from "@testing-library/dom";
 import { modelProvider } from "../../../test/component-world.node.ts";
 import { mentionsPage, pick, write } from "../../../test/mentions-page.tsx";
 import { PlanMention } from "../../../test/plugins/mention-probe/contract.ts";
+import { CompatibleKind } from "../contract.ts";
 import { ModelMention, ThinkingMention } from "../model-mention.ts";
+import { configured, signedIn } from "./provider-case.node.ts";
 
 /** How the composer's `check` answers: the secret plan unavailable, every other mention readable. */
 const answering: NonNullable<ComposerProps["check"]> = async (mentions) =>
 	mentions.map(({ subject }) => ((subject as { id?: string } | null)?.id === "secret" ? "unavailable" : "readable"));
 
-/** The session's composer at `viewport`, a test model provider in Team; its page and what it sent. */
-async function open(viewport: Viewport) {
+/**
+ * The session's composer at `viewport`, a test model provider in Team or `models` on a compatible one; its page and
+ * what it sent.
+ */
+async function open(viewport: Viewport, models?: readonly { readonly id: string; readonly name: string }[]) {
 	const sent: SendPart[][] = [];
-	const { page, where, draft } = await mentionsPage({ viewport }, async ({ team, person }) => ({
-		faux: await modelProvider(team, person, "Faux"),
-	}));
+	const { page, where, draft } = await mentionsPage({ viewport }, async ({ team, person }) => {
+		if (models === undefined) return { faux: await modelProvider(team, person, "Faux") };
+		const provider = await signedIn(CompatibleKind.name, { workspace: team, person, name: "Amazon Bedrock" });
+		await configured(provider, { models });
+		return {};
+	});
 	page.render(
 		<Composer
 			check={answering}
@@ -87,5 +96,23 @@ describe("model mentions", () => {
 			],
 			"the model and the level sent as their mentions",
 		);
+	});
+
+	it("keeps shared-name model ids visible in a phone's suggestions", async () => {
+		const { page } = await open(PHONE, [
+			{ id: "openai.gpt-oss-120b", name: "gpt-oss-120b" },
+			{ id: "openai.gpt-oss-120b-1:0", name: "gpt-oss-120b" },
+			{ id: "openai.gpt-oss-20b", name: "gpt-oss-20b" },
+		]);
+		await write(page, "@gpt-oss-120b");
+		await waitFor(() => assert.ok(item("gpt-oss-120b (openai.gpt-oss-120b)") !== null, "first model listed"));
+		await waitFor(() => assert.ok(item("gpt-oss-120b (openai.gpt-oss-120b-1:0)") !== null, "second model listed"));
+		const label = (text: string) => item(text)!.querySelector<HTMLElement>("span")!;
+		const first = label("gpt-oss-120b (openai.gpt-oss-120b)");
+		const second = label("gpt-oss-120b (openai.gpt-oss-120b-1:0)");
+		assert.equal(first.textContent, "gpt-oss-120b (openai.gpt-oss-120b)");
+		assert.equal(second.textContent, "gpt-oss-120b (openai.gpt-oss-120b-1:0)");
+		assert.ok(first.scrollWidth <= first.clientWidth, "the first shared name and its id fit");
+		assert.ok(second.scrollWidth <= second.clientWidth, "the second shared name and its id fit");
 	});
 });
