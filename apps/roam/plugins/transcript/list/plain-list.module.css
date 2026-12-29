@@ -47,14 +47,6 @@
 	padding-block-end: var(--transcript-dock-overlap, 0px);
 }
 
-/* Reserved bottom breathing room below the last row so the floating bottom-right Jump to latest pill never overlaps
- * cards or messages, kept separate from `.content`'s `padding-block-end` dock overlap. */
-.content::after {
-	content: "";
-	display: block;
-	block-size: var(--semantic-dimension-size-large);
-}
-
 /*
  * Where the browser has no scroll anchoring (Safari before 27), the scroller stands on its end: its scroll position
  * counts from the end, so rows coming or changing above the reader move nothing on screen, with no write
