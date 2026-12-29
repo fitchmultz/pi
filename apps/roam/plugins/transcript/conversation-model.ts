@@ -17,7 +17,13 @@ import {
 	type TranscriptItem,
 } from "@earendil-works/pi-roam/v1/web";
 import type { UsageLedger } from "./conversation-figures.ts";
-import { LiveStore, type Schedule } from "./live-store.ts";
+import {
+	type CompactionPolicySnapshot,
+	LiveStore,
+	policyOfDocs,
+	type Schedule,
+	samePolicySnapshot,
+} from "./live-store.ts";
 import type { Gap } from "./rows.ts";
 
 /** The parts of a feed the model uses (Read's): its view and earlier entries. */
@@ -64,6 +70,8 @@ export class ConversationModel {
 	readonly #transcript: ConversationTranscript;
 	#items: readonly TranscriptItem[] = [];
 	#ledger: UsageLedger | undefined;
+	/** The latest seen effective compaction policy snapshot, retained across idle periods (`undefined` until resolved). */
+	#policy: CompactionPolicySnapshot | undefined;
 	/** The latest view merged: a page that completes publishes the items as of it, never its own older answer. */
 	#view: ConversationView | undefined;
 	#earlier: Earlier = "start";
@@ -96,6 +104,11 @@ export class ConversationModel {
 	/** The conversation's spend ledger (`pi.usage`): the same object until a commit records a response; none yet. */
 	ledger(): UsageLedger | undefined {
 		return this.#ledger;
+	}
+
+	/** The latest seen effective compaction policy snapshot (`undefined` until resolved). */
+	policy(): CompactionPolicySnapshot | undefined {
+		return this.#policy;
 	}
 
 	/** Whether the first view arrived, and whether it said the conversation isn't there (a key of no conversation). */
@@ -316,11 +329,14 @@ export class ConversationModel {
 		const ledger = view.docs["pi.usage"] as unknown as UsageLedger | undefined;
 		const spent = ledger !== this.#ledger;
 		this.#ledger = ledger;
+		const seenPolicy = policyOfDocs(view.docs);
+		const policyChanged = seenPolicy !== undefined && !samePolicySnapshot(this.#policy, seenPolicy);
+		if (policyChanged) this.#policy = seenPolicy;
 		// A merge keeps where loading earlier entries stands (a load under way or failed stays so); the first view
 		// with an earlier marker has more.
 		const earlier = this.#earlier === "start" ? "more" : this.#earlier;
 		if (this.#state === "ready") {
-			if (!this.#take(merged.items, earlier) && spent) this.#notify();
+			if (!this.#take(merged.items, earlier) && (spent || policyChanged)) this.#notify();
 			return;
 		}
 		// The live slices as of this value show with the rows: a part mounting at "ready" reads them, never a frame of

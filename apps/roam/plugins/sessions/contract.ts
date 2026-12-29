@@ -39,6 +39,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
+	type CompactionProviderSummary,
 	CompactionSettings as CompactionSchema,
 	ConversationKey,
 	InputAuthor,
@@ -1134,3 +1135,38 @@ export const SessionToolsKind = sessionsPlugin.thing("session-tools", toolSwitch
 
 /** A session tools thing's id. */
 export type SessionToolsId = IdOf<typeof SessionToolsKind>;
+
+/**
+ * Durable's JSON compaction policy snapshot (`pi.live.run.policy` and the worker's resolved `pi.policy`).
+ * Shared between the sessions worker and transcript page so equality checks have one definition.
+ */
+export type CompactionPolicySnapshot = {
+	readonly enabled: boolean;
+	readonly reserveTokens: number;
+	readonly keepRecentTokens: number;
+	readonly backgroundTokens: number;
+	readonly providerSummary: CompactionProviderSummary;
+	readonly pruneSearchTools: boolean;
+	readonly reminderThreshold?: number;
+	readonly reminderBand?: { readonly maxTokens: number; readonly fraction: number };
+};
+
+/** Whether two compaction policy snapshots carry the same field values. */
+export function sameCompactionPolicy(
+	a: CompactionPolicySnapshot | undefined,
+	b: CompactionPolicySnapshot | undefined,
+): boolean {
+	if (a === b) return true;
+	if (a === undefined || b === undefined) return false;
+	return (
+		a.enabled === b.enabled &&
+		a.reserveTokens === b.reserveTokens &&
+		a.keepRecentTokens === b.keepRecentTokens &&
+		a.backgroundTokens === b.backgroundTokens &&
+		a.providerSummary === b.providerSummary &&
+		a.pruneSearchTools === b.pruneSearchTools &&
+		a.reminderThreshold === b.reminderThreshold &&
+		a.reminderBand?.maxTokens === b.reminderBand?.maxTokens &&
+		a.reminderBand?.fraction === b.reminderBand?.fraction
+	);
+}

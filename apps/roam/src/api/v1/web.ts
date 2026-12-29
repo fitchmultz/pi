@@ -84,6 +84,8 @@ export { LogoutIcon } from "@earendil-works/elanor-icons-react/logout";
 export { MemoryIcon } from "@earendil-works/elanor-icons-react/memory";
 export { MenuIcon } from "@earendil-works/elanor-icons-react/menu";
 export { MenuBookIcon } from "@earendil-works/elanor-icons-react/menu-book";
+export { MicIcon } from "@earendil-works/elanor-icons-react/mic";
+export { MicOffIcon } from "@earendil-works/elanor-icons-react/mic-off";
 export { MonitoringIcon } from "@earendil-works/elanor-icons-react/monitoring";
 export { MoreHorizIcon } from "@earendil-works/elanor-icons-react/more-horiz";
 export { MoveUpIcon } from "@earendil-works/elanor-icons-react/move-up";
@@ -121,6 +123,7 @@ export { ViewAgendaIcon } from "@earendil-works/elanor-icons-react/view-agenda";
 export { ViewColumn2Icon } from "@earendil-works/elanor-icons-react/view-column-2";
 export { VisibilityIcon } from "@earendil-works/elanor-icons-react/visibility";
 export { VisibilityOffIcon } from "@earendil-works/elanor-icons-react/visibility-off";
+export { VolumeUpIcon } from "@earendil-works/elanor-icons-react/volume-up";
 export { WarningIcon } from "@earendil-works/elanor-icons-react/warning";
 // The shapes of a conversation as Durable and pi-ai give them, for views of a transcript (types only: nothing loads).
 // pi-ai's `ToolCall` is left out: target-api.md §18 gives that name to a tool card's call.

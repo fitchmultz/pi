@@ -28,18 +28,32 @@ import {
 	type PlacedMention,
 } from "@earendil-works/pi-roam/v1/harness";
 import { MENTIONS_MAX, type MentionPart } from "@earendil-works/pi-roam/v1/mentions";
-import { admitBySessionAccess, type Conversation, type ConversationView } from "@earendil-works/pi-roam/v1/worker";
-import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	type AgentState,
+	admitBySessionAccess,
+	type CompactionPolicy,
+	type Conversation,
+	type ConversationView,
+	type LiveState,
+} from "@earendil-works/pi-roam/v1/worker";
+import {
+	HarnessSettings,
+	type OpenHarness,
+	resolvedCompactionPolicy,
+	SessionHarness,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { chatDigest, chatMentions, markHeard, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
 import {
 	AgentConversation,
+	type CompactionPolicySnapshot,
 	type EntriesQuery,
 	type MediaRef,
 	mentionsOwnAgent,
 	SAID_MAX,
 	type SendPart,
+	sameCompactionPolicy,
 } from "./contract.ts";
 import { compactByHand } from "./hand-compaction.ts";
 import { entryContent, mediaBytes, mediaInfo, mediaPart, shownEntry, viewMapper } from "./media-references.ts";
@@ -66,6 +80,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 	// No linger: a follower left after its last reader would keep the worker from its idle stop.
 	host.serve(Followed, ({ conversation }, self) => {
 		const harness = self.registry(SessionHarness);
+		const runSettings = self.registry(HarnessSettings);
 		// A failed first attachment wakes again with the next harness given (Chord's follow over a registry value).
 		self.retryOn(harness);
 		const id = conversationId(conversation);
@@ -74,11 +89,26 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 			return open.durable.observeConversation(id, observer, ctx);
 		});
 		const mapped = viewMapper();
+		let lastPolicy: CompactionPolicySnapshot | undefined;
 		// Cast: `raw` is Durable's view, `unknown` on this local contract.
 		// Durable's readonly records are JSON on this contract (Chord expects mutable JSON containers).
-		const view = self.derive([raw], ([value]) =>
-			value === null ? null : (mapped(value as ConversationView) as unknown as JsonValue),
-		);
+		const view = self.derive([raw, runSettings], ([value, run]) => {
+			if (value === null) return null;
+			const rawView = value as ConversationView;
+			const mappedView = mapped(rawView);
+			const live = rawView.docs["pi.live"] as Readonly<LiveState> | undefined;
+			const agent = rawView.docs["pi.agent"] as Readonly<AgentState> | undefined;
+			const resolved = toPolicySnapshot(resolvedCompactionPolicy(run, agent ?? {}, live?.run?.policy));
+			let kept = lastPolicy;
+			if (kept === undefined || !sameCompactionPolicy(kept, resolved)) {
+				lastPolicy = resolved;
+				kept = resolved;
+			}
+			return {
+				...mappedView,
+				docs: { ...mappedView.docs, "pi.policy": kept },
+			} as unknown as JsonValue;
+		});
 		const returns = self.follow(harness, async (open: OpenHarness, observer, ctx) => {
 			if ((await open.durable.conversation(id, ctx)) === undefined) return { value: null, detach: () => {} };
 			return observeReturns(open, id, observer, ctx);
@@ -326,4 +356,15 @@ function queuedItem(view: unknown, item: number): InboxItem | undefined {
 	// Cast: `view` is Durable's view, `unknown` on the local contract; its `pi.inbox` is Durable's inbox document.
 	const inbox = (view as ConversationView | null)?.docs["pi.inbox"] as InboxState | undefined;
 	return inbox?.items.find((queued) => queued.id === item);
+}
+
+/** Converts a resolved `CompactionPolicy` to its JSON `CompactionPolicySnapshot` form (stripping the hook function). */
+function toPolicySnapshot({ softReminder, ...policy }: CompactionPolicy): CompactionPolicySnapshot {
+	return softReminder === undefined
+		? policy
+		: {
+				...policy,
+				reminderThreshold: softReminder.threshold,
+				...(softReminder.band === undefined ? {} : { reminderBand: softReminder.band }),
+			};
 }

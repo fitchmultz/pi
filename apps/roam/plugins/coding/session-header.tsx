@@ -11,6 +11,7 @@ import { ChatBubbleIcon, TitleRow, useWorkspace } from "@earendil-works/pi-roam/
 import { markOf, type RowStatus, reasonOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ReactNode, useMemo } from "react";
 import styles from "./coding.module.css";
+import { SessionHere } from "./contract.web.ts";
 import type { HeaderPart } from "./session-parts.ts";
 import { SessionStatusMark } from "./session-status.tsx";
 
@@ -42,6 +43,7 @@ export function SessionHeader({
 	const actions = useMemo(
 		() => (
 			<>
+				<SessionHere session={session} />
 				{things}
 				{conversation === undefined
 					? null

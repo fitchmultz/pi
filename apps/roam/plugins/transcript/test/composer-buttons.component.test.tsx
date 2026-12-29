@@ -10,11 +10,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { sessionOf } from "@earendil-works/pi-roam/v1";
+import { defineFacet, sessionOf } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
-import { Composer, type ComposerPart } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Composer, type ComposerPart, composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
+import { useState } from "react";
 import { CardKind } from "../../../test/plugins/mention-kind/contract.ts";
 import mentionKind from "../../../test/plugins/mention-kind/web.tsx";
 import mentionProbe from "../../../test/plugins/mention-probe/web.tsx";
@@ -109,5 +110,180 @@ describe("the composer's buttons", () => {
 	it("shows no row under the frame where the placing view leaves its slot out", async () => {
 		await composer(DESKTOP, true, ["controls", "footer", "suggestions", "attach"]);
 		assert.ok(document.querySelector("[data-composer-below]") === null, "no row");
+	});
+
+	it("keeps slot: voice visible on phone (never behind More) and reserves stable height for slot: status", async () => {
+		let toggleStatus: (() => void) | undefined;
+		function TestVoiceSlot() {
+			return (
+				<button data-test-voice-slot="" type="button">
+					Voice
+				</button>
+			);
+		}
+		function TestStatusSlot() {
+			const [active, setActive] = useState(false);
+			toggleStatus = () => setActive((on) => !on);
+			return active ? <span data-test-status-active="">Reading aloud</span> : null;
+		}
+		const statusVoiceFacet = defineFacet((_host, self) => {
+			composerPart(self, {
+				slot: "voice",
+				part: "test-voice",
+				component: TestVoiceSlot,
+			});
+			composerPart(self, {
+				slot: "status",
+				part: "test-status",
+				component: TestStatusSlot,
+			});
+		});
+		const { page, workspace } = await worldPage(
+			{
+				viewport: PHONE,
+				builtIns: ["things", "preferences", "transcript", "mentions", "providers"],
+				facets: [
+					{ name: "mention-kind", facet: mentionKind },
+					{ name: "mention-probe", facet: mentionProbe },
+					{ name: "mention-probe-2", facet: mentionProbe2 },
+					{ name: "status-voice-probe", facet: statusVoiceFacet as never },
+				],
+			},
+			async ({ team, place, someone, thing }) => {
+				await someone("Leo", "editor");
+				await thing(CardKind, "Card");
+				return { workspace: await place("Deploy fix", team, SessionWorkspace) };
+			},
+		);
+		page.render(
+			<Composer
+				where={{ workspace, session: sessionOf(workspace) }}
+				draft="status-voice"
+				check={async (mentions) => mentions.map(() => "readable")}
+				send={async () => null}
+			/>,
+		);
+		// Voice slot sits directly in the composer action row, never hidden behind More on phones.
+		const voiceButton = await present("[data-composer-field] [data-test-voice-slot]");
+		assert.ok(voiceButton.closest("[data-composer-more-popup]") === null, "voice stays out of More");
+		// Status line row exists with reserved height both before and after toggling read-aloud status (0px jump).
+		const statusRow = await present("[data-composer-status]");
+		const composerBox = await present("[data-composer]");
+		const heightBefore = composerBox.getBoundingClientRect().height;
+		assert.ok(statusRow.getBoundingClientRect().height > 0, "status row reserves height when empty");
+		toggleStatus?.();
+		await present("[data-test-status-active]");
+		const heightAfter = composerBox.getBoundingClientRect().height;
+		assert.equal(heightAfter, heightBefore, "toggling pane status causes 0px composer height jump");
+	});
+
+	it("omits built-in dictation cleanly when Web Speech API is absent", async () => {
+		const hadStandard = "SpeechRecognition" in window;
+		const hadPrefixed = "webkitSpeechRecognition" in window;
+		const origStandard = Reflect.get(window, "SpeechRecognition");
+		const origPrefixed = Reflect.get(window, "webkitSpeechRecognition");
+		try {
+			Reflect.deleteProperty(window, "SpeechRecognition");
+			Reflect.deleteProperty(window, "webkitSpeechRecognition");
+			await composer(PHONE, true);
+			assert.ok(document.querySelector("[data-composer-dictate]") === null, "omitted without Web Speech API");
+		} finally {
+			if (hadStandard) Reflect.set(window, "SpeechRecognition", origStandard);
+			else Reflect.deleteProperty(window, "SpeechRecognition");
+			if (hadPrefixed) Reflect.set(window, "webkitSpeechRecognition", origPrefixed);
+			else Reflect.deleteProperty(window, "webkitSpeechRecognition");
+		}
+	});
+
+	it("wires built-in Web Speech API dictation, drains on Stop, and surfaces actionable errors", async () => {
+		const hadStandard = "SpeechRecognition" in window;
+		const hadPrefixed = "webkitSpeechRecognition" in window;
+		const origStandard = Reflect.get(window, "SpeechRecognition");
+		const origPrefixed = Reflect.get(window, "webkitSpeechRecognition");
+		try {
+			const instances: {
+				target: EventTarget;
+				started: number;
+				stopped: number;
+				aborted: number;
+			}[] = [];
+			class MockSpeechRecognition extends EventTarget {
+				continuous = false;
+				interimResults = false;
+				lang = "";
+				#rec = { target: this as EventTarget, started: 0, stopped: 0, aborted: 0 };
+				constructor() {
+					super();
+					instances.push(this.#rec);
+				}
+				start() {
+					this.#rec.started++;
+				}
+				stop() {
+					this.#rec.stopped++;
+				}
+				abort() {
+					this.#rec.aborted++;
+				}
+			}
+			Reflect.set(window, "SpeechRecognition", MockSpeechRecognition);
+			const opened = await composer(PHONE, true);
+			const dictate = await present("[data-composer-field] [data-composer-dictate]");
+			await opened.user.click(dictate);
+			assert.equal(instances.length, 1);
+			assert.equal(instances[0]!.started, 1);
+			await waitFor(() => assert.equal(dictate.getAttribute("aria-pressed"), "true"));
+			// Final spoken phrase inserts into the draft.
+			const resultEvent = new Event("result");
+			Object.assign(resultEvent, {
+				resultIndex: 0,
+				results: [{ isFinal: true, 0: { transcript: "hello from voice" } }],
+			});
+			instances[0]!.target.dispatchEvent(resultEvent);
+			await waitFor(() =>
+				assert.ok(document.querySelector("[data-message]")?.textContent?.includes("hello from voice")),
+			);
+			// Clicking Stop enters draining and still captures a late final phrase before `end`.
+			await opened.user.click(dictate);
+			assert.equal(instances[0]!.stopped, 1);
+			const lateResult = new Event("result");
+			Object.assign(lateResult, {
+				resultIndex: 0,
+				results: [{ isFinal: true, 0: { transcript: "final words" } }],
+			});
+			instances[0]!.target.dispatchEvent(lateResult);
+			await waitFor(() => assert.ok(document.querySelector("[data-message]")?.textContent?.includes("final words")));
+			instances[0]!.target.dispatchEvent(new Event("end"));
+			await waitFor(() => assert.equal(dictate.getAttribute("aria-pressed"), "false"));
+			// Actionable recognition errors surface a clear notice above the composer.
+			await opened.user.click(dictate);
+			assert.equal(instances.length, 2);
+			const deniedEvent = new Event("error");
+			Object.assign(deniedEvent, { error: "not-allowed" });
+			instances[1]!.target.dispatchEvent(deniedEvent);
+			await waitFor(() =>
+				assert.ok(
+					document.body.textContent?.includes("Microphone access is blocked"),
+					"actionable error surfaced to reader",
+				),
+			);
+			// Quiet `aborted` cancellation clears cleanly without surfacing an error notice.
+			await opened.user.click(dictate);
+			assert.equal(instances.length, 3);
+			const abortedEvent = new Event("error");
+			Object.assign(abortedEvent, { error: "aborted" });
+			instances[2]!.target.dispatchEvent(abortedEvent);
+			await waitFor(() => assert.equal(dictate.getAttribute("aria-pressed"), "false"));
+			assert.equal(
+				document.body.textContent?.includes("Microphone access is blocked"),
+				false,
+				"starting clears prior error and aborted stays quiet",
+			);
+		} finally {
+			if (hadStandard) Reflect.set(window, "SpeechRecognition", origStandard);
+			else Reflect.deleteProperty(window, "SpeechRecognition");
+			if (hadPrefixed) Reflect.set(window, "webkitSpeechRecognition", origPrefixed);
+			else Reflect.deleteProperty(window, "webkitSpeechRecognition");
+		}
 	});
 });

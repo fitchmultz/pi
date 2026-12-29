@@ -1,0 +1,272 @@
+// Built-in browser Web Speech API dictation control for the composer's dedicated voice slot (`composer.tsx`).
+// Gracefully renders nothing when `SpeechRecognition` / `webkitSpeechRecognition` is absent in the browser.
+// Inserts finalized spoken segments cleanly into the composer draft, surfaces actionable recognition errors,
+// and cleans up deterministically on unmount or submission.
+
+import { Composer, IconButton } from "@earendil-works/elanor-react";
+import { MicIcon, MicOffIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import type { MessageChip } from "./chips.tsx";
+import styles from "./composer.module.css";
+import { messages } from "./messages.ts";
+import { useTouch } from "./touch.ts";
+
+/** Minimal typed surface of a Web Speech API recognition result alternative. */
+type SpeechAlternativeLike = { readonly transcript?: string };
+
+/** Minimal typed surface of a Web Speech API recognition result list item. */
+type SpeechResultLike = {
+	readonly isFinal: boolean;
+	readonly 0?: SpeechAlternativeLike;
+};
+
+/** Minimal typed surface of a Web Speech API `result` event. */
+type SpeechResultEventLike = Event & {
+	readonly resultIndex?: number;
+	readonly results?: ArrayLike<SpeechResultLike | undefined>;
+};
+
+/** Minimal typed surface of a Web Speech API `error` event. */
+type SpeechErrorEventLike = Event & {
+	readonly error?: string;
+};
+
+/** Minimal typed surface of a Web Speech API `SpeechRecognition` instance. */
+type SpeechRecognitionLike = EventTarget & {
+	continuous: boolean;
+	interimResults: boolean;
+	lang: string;
+	readonly start: () => void;
+	readonly stop: () => void;
+	readonly abort: () => void;
+};
+
+/** Constructor shape for `SpeechRecognition` / `webkitSpeechRecognition`. */
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+/** Active recognition instance along with its listener teardown controller. */
+type ActiveRecognition = {
+	readonly recognition: SpeechRecognitionLike;
+	readonly controller: AbortController;
+};
+
+/** Narrowing check for a browser speech-recognition constructor exposed on `window`. */
+function isSpeechRecognitionCtor(value: unknown): value is SpeechRecognitionCtor {
+	return typeof value === "function";
+}
+
+/** Returns the browser's Web Speech API constructor when supported, or `undefined` when unavailable. */
+function speechRecognitionCtor(): SpeechRecognitionCtor | undefined {
+	if (typeof window === "undefined") {
+		return undefined;
+	}
+	const standard: unknown = Reflect.get(window, "SpeechRecognition");
+	if (isSpeechRecognitionCtor(standard)) {
+		return standard;
+	}
+	const prefixed: unknown = Reflect.get(window, "webkitSpeechRecognition");
+	if (isSpeechRecognitionCtor(prefixed)) {
+		return prefixed;
+	}
+	return undefined;
+}
+
+/** Best BCP-47 language tag for browser speech recognition. */
+function dictationLanguage(): string {
+	const docLang = document.documentElement.lang.trim();
+	if (docLang !== "") {
+		return docLang;
+	}
+	const navLang = navigator.language.trim();
+	if (navLang !== "") {
+		return navLang;
+	}
+	return "en-US";
+}
+
+/** Maps a Web Speech API error code to a message key, or `undefined` for quiet/expected endings. */
+function dictationErrorKey(
+	code: string | undefined,
+): "dictateDenied" | "dictateNoMic" | "dictateNetwork" | "dictateFailed" | undefined {
+	if (code === "aborted" || code === "no-speech") {
+		return undefined;
+	}
+	if (code === "not-allowed" || code === "service-not-allowed") {
+		return "dictateDenied";
+	}
+	if (code === "audio-capture") {
+		return "dictateNoMic";
+	}
+	if (code === "network") {
+		return "dictateNetwork";
+	}
+	return "dictateFailed";
+}
+
+/**
+ * Dictation toggle button wired to the browser's Web Speech API.
+ * Omitted cleanly when the browser has no `SpeechRecognition` implementation.
+ * Cancels cleanly when `submitCount` increments (draft submitted), surfaces actionable errors via `onError`,
+ * and waits for `end` while draining on Stop so the browser can flush the final spoken phrase into the draft.
+ */
+export function DictateButton({
+	onError,
+	submitCount,
+}: {
+	readonly onError?: (message: string | undefined) => void;
+	readonly submitCount: number;
+}): ReactElement | null {
+	const { t } = useMessages(messages);
+	const actions = Composer.useActions<MessageChip>();
+	const touch = useTouch();
+	const [phase, setPhase] = useState<"idle" | "listening" | "draining">("idle");
+	const activeRef = useRef<ActiveRecognition | null>(null);
+	const lastSubmitRef = useRef(submitCount);
+	const ctor = speechRecognitionCtor();
+
+	const stopRecognition = useCallback(() => {
+		const active = activeRef.current;
+		if (active === null) {
+			return;
+		}
+		setPhase("draining");
+		// Keep `result` and `end` listeners attached so the browser can flush the final spoken phrase before ending.
+		try {
+			active.recognition.stop();
+		} catch {
+			active.controller.abort();
+			activeRef.current = null;
+			setPhase("idle");
+		}
+	}, []);
+
+	const abortRecognition = useCallback(() => {
+		const active = activeRef.current;
+		activeRef.current = null;
+		if (active === null) {
+			return;
+		}
+		active.controller.abort();
+		try {
+			active.recognition.abort();
+		} catch {
+			// Ignore teardown errors on already-ended instances.
+		}
+		setPhase("idle");
+	}, []);
+
+	useEffect(() => abortRecognition, [abortRecognition]);
+
+	// Submitting a draft cancels active/draining dictation so speech from the submitted turn never spills into the next draft.
+	useEffect(() => {
+		if (submitCount === lastSubmitRef.current) {
+			return;
+		}
+		lastSubmitRef.current = submitCount;
+		onError?.(undefined);
+		abortRecognition();
+	}, [submitCount, abortRecognition, onError]);
+
+	const toggle = useCallback(() => {
+		if (phase === "draining") {
+			return;
+		}
+		if (phase === "listening") {
+			stopRecognition();
+			return;
+		}
+		const Recognition = speechRecognitionCtor();
+		if (Recognition === undefined) {
+			return;
+		}
+		onError?.(undefined);
+		const recognition = new Recognition();
+		const controller = new AbortController();
+		const active: ActiveRecognition = { recognition, controller };
+		recognition.continuous = true;
+		recognition.interimResults = false;
+		recognition.lang = dictationLanguage();
+
+		const onResult = (event: SpeechResultEventLike): void => {
+			const results = event.results;
+			if (results === undefined) {
+				return;
+			}
+			const startIndex = event.resultIndex ?? 0;
+			const chunks: string[] = [];
+			for (let index = startIndex; index < results.length; index++) {
+				const result = results[index];
+				if (result === undefined || !result.isFinal) {
+					continue;
+				}
+				const transcript = result[0]?.transcript?.trim();
+				if (transcript !== undefined && transcript !== "") {
+					chunks.push(transcript);
+				}
+			}
+			if (chunks.length === 0) {
+				return;
+			}
+			actions.insert(chunks.join(" "), { space: true });
+			if (!touch) {
+				actions.focus({ at: "caret" });
+			}
+		};
+
+		const finish = (): void => {
+			if (activeRef.current === active) {
+				active.controller.abort();
+				activeRef.current = null;
+				setPhase("idle");
+			}
+		};
+
+		const handleError = (event: SpeechErrorEventLike): void => {
+			if (activeRef.current === active) {
+				const key = dictationErrorKey(event.error);
+				if (key !== undefined) {
+					onError?.(t(key));
+				}
+			}
+			finish();
+		};
+
+		recognition.addEventListener("result", onResult, { signal: controller.signal });
+		recognition.addEventListener("error", handleError, { signal: controller.signal });
+		recognition.addEventListener("end", finish, { signal: controller.signal });
+
+		activeRef.current = active;
+		try {
+			recognition.start();
+			setPhase("listening");
+		} catch {
+			controller.abort();
+			activeRef.current = null;
+			setPhase("idle");
+			onError?.(t("dictateFailed"));
+		}
+	}, [actions, onError, phase, stopRecognition, t, touch]);
+
+	if (ctor === undefined) {
+		return null;
+	}
+	const listening = phase === "listening";
+	return (
+		<IconButton
+			aria-label={listening ? t("dictateStop") : t("dictate")}
+			aria-pressed={listening}
+			className={styles.dictate}
+			data-composer-dictate=""
+			data-listening={listening ? "" : undefined}
+			density="default"
+			disabled={phase === "draining"}
+			hierarchy="tertiary"
+			onClick={toggle}
+			semantic={listening ? "negative" : "neutral"}
+			title={listening ? t("dictateListening") : t("dictate")}
+			type="button"
+		>
+			{listening ? <MicOffIcon /> : <MicIcon />}
+		</IconButton>
+	);
+}

@@ -69,6 +69,60 @@
 
 .controls {
 	justify-content: flex-end;
+	align-items: center;
+}
+
+/* Dedicated action slots while the agent is working: Queue and Steer appear to the left of Stop while Stop stays
+ * anchored at the end without shifting position when typing begins. */
+.workingActions {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.queueAction,
+.steerAction,
+.workingSend,
+.stopAction,
+.dictate {
+	flex: none;
+}
+
+.queueAction,
+.steerAction {
+	white-space: nowrap;
+}
+
+/* Coarse-pointer touch screens: guarantee >= 48px hit targets for Stop, Steer, Queue, and Dictate. */
+@media (pointer: coarse) {
+	.queueAction,
+	.steerAction,
+	.workingSend,
+	.stopAction,
+	.dictate {
+		min-inline-size: var(--semantic-dimension-size-x-large);
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}
+
+/* Always-reserved fixed-height status-line row for standalone composers hosting `slot: "status"` parts (e.g. read-aloud). */
+[data-composer-footer]:has(> .statusSlot) {
+	flex-wrap: wrap;
+}
+
+.statusSlot {
+	order: 2;
+	display: flex;
+	flex: 1 0 100%;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+	block-size: var(--semantic-dimension-size-small);
+	overflow: hidden;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);
 }
 
 /*

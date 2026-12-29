@@ -1,7 +1,10 @@
 /* The session composer's footer row (composer-footer.tsx). Elanor keeps a narrow footer on one line: wrap between the
- * pickers and the location with its figures instead of squeezing the model's name out of the row. */
+ * pickers and the location with its figures instead of squeezing the model's name out of the row. Reserve a stable
+ * single-row height so status-line controls (such as read-aloud) mount and unmount with 0px composer height jump. */
 [data-composer-footer]:has(> .details) {
 	flex-wrap: wrap;
+	align-items: center;
+	min-block-size: var(--semantic-dimension-size-small);
 }
 
 .pickers,
@@ -11,6 +14,23 @@
 	gap: inherit;
 	min-inline-size: 0;
 	overflow: visible;
+}
+
+/* Always-reserved fixed-height status-line row for pane-scoped controls (e.g. read-aloud). Occupies a dedicated
+ * full-width row at fixed height whenever mounted (whether populated or empty on unfocused panes), guaranteeing 0px
+ * composer height jump across pane focus changes at every viewport and narrow split-pane width. */
+.status {
+	order: 2;
+	display: flex;
+	flex: 1 0 100%;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+	block-size: var(--semantic-dimension-size-small);
+	overflow: hidden;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);
 }
 
 .pickers:empty,

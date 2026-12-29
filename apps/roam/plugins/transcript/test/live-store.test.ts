@@ -126,4 +126,33 @@ describe("closing", () => {
 		live.set(ended);
 		assert.equal(live.get("busy"), false);
 	});
+
+	it("tracks pi.policy without notifying listeners when the policy is unchanged", () => {
+		const { live, frame } = store();
+		const counts = counting(live, ["policy", "busy"]);
+		const policy = {
+			enabled: true,
+			reserveTokens: 64_000,
+			keepRecentTokens: 20_000,
+			backgroundTokens: 0,
+			providerSummary: "auto" as const,
+			pruneSearchTools: true,
+		};
+		live.set({ "pi.policy": policy });
+		frame();
+		assert.deepEqual(live.get("policy"), policy);
+		assert.equal(counts.get("policy"), 1);
+		assert.equal(counts.get("busy"), undefined);
+		// Same object reference keeps listeners silent.
+		live.set({ "pi.policy": policy });
+		frame();
+		assert.equal(counts.get("policy"), 1);
+		// Updated policy notifies only policy listeners.
+		const next = { ...policy, backgroundTokens: 32_768 };
+		live.set({ "pi.policy": next });
+		frame();
+		assert.deepEqual(live.get("policy"), next);
+		assert.equal(counts.get("policy"), 2);
+		assert.equal(counts.get("busy"), undefined);
+	});
 });

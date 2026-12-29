@@ -46,58 +46,44 @@ function motion(w: CodingWorld, value: "reduce" | "no-preference") {
 	});
 }
 
-/** Check the drawn shoulder, not the SVG box: the path's bounds exclude half a stroke on the right. */
+/** Check Share in the title bar: out of the composer dock, properly styled and sized in every state. */
 async function checkShare(w: CodingWorld, viewport: Viewport, state: "alone" | "shared" | "here") {
 	const { browser } = w.page;
 	await browser.wait(`document.querySelector('[data-figure="cost"] [data-figure-value]') !== null`);
 	const look = await browser.evaluate<{
-		offset: number;
-		above: boolean;
+		inTitleBar: boolean;
+		notInDock: boolean;
 		colored: boolean;
 		size: string;
 		width: number;
 		height: number;
-		lineHeight: number;
 		glyphHeight: number;
-		background: string;
-		canvas: string;
 		border: string;
 		shadow: string;
 	}>(`(() => {
 		const chip = document.querySelector("[data-coding-here]");
 		const glyph = chip.querySelector('[data-coding-here-glyph="share"] svg');
-		const shoulder = glyph.querySelector("path");
-		const stroke = parseFloat(getComputedStyle(shoulder).strokeWidth) * shoulder.getScreenCTM().a;
-		const right = shoulder.getBoundingClientRect().right + stroke / 2;
 		const cost = document.querySelector('[data-figure="cost"] [data-figure-value]');
 		const blue = document.createElement("span");
 		blue.style.color = "var(--semantic-color-icon-information)";
 		document.body.append(blue);
 		const information = getComputedStyle(blue).color;
 		blue.remove();
-		const page = document.createElement("span");
-		page.style.backgroundColor = "var(--semantic-color-background-canvas)";
-		document.body.append(page);
-		const canvas = getComputedStyle(page).backgroundColor;
-		page.remove();
 		const style = getComputedStyle(chip);
 		return {
-			offset: right - cost.getBoundingClientRect().right,
-			above: chip.getBoundingClientRect().bottom <= document.querySelector("[data-composer]").getBoundingClientRect().top,
+			inTitleBar: chip.closest("[data-title-bar]") !== null,
+			notInDock: chip.closest("[data-main-foot]") === null,
 			colored: getComputedStyle(glyph).color === (${state === "alone"} ? getComputedStyle(cost).color : information),
 			size: style.fontSize,
 			width: chip.getBoundingClientRect().width,
 			height: chip.getBoundingClientRect().height,
-			lineHeight: chip.parentElement.getBoundingClientRect().height,
 			glyphHeight: glyph.getBoundingClientRect().height,
-			background: style.backgroundColor,
-			canvas,
 			border: style.borderWidth,
 			shadow: style.boxShadow,
 		};
 	})()`);
-	assert.ok(Math.abs(look.offset) < 0.5, `${state}: shoulder ${look.offset}px from cost`);
-	assert.ok(look.above, `${state}: above the composer`);
+	assert.equal(look.inTitleBar, true, `${state}: Share sits in the title bar`);
+	assert.equal(look.notInDock, true, `${state}: Share is out of the bottom composer dock`);
 	assert.ok(look.colored, `${state}: glyph color`);
 	assert.equal(look.size, "14px");
 	if (state === "alone" && viewport.phone) {
@@ -107,30 +93,10 @@ async function checkShare(w: CodingWorld, viewport: Viewport, state: "alone" | "
 		if (state === "alone") assert.equal(look.width, 24);
 		assert.equal(look.height, 24, `${state}: compact fill`);
 	}
-	assert.equal(look.lineHeight, look.height, `${state}: no extra space around the button`);
-	if (viewport.phone) await checkPhoneTargets(w);
 	assert.ok(Math.abs(look.glyphHeight - 17.2) < 0.1, `${state}: same glyph size`);
-	// At rest filled with the canvas: it stands over the dock's rows, its words never on theirs.
-	assert.equal(look.background, look.canvas, `${state}: the canvas's fill at rest`);
 	assert.equal(look.border, "0px");
 	// Elanor draws the chip's edge as an inset shadow, not a CSS border.
 	assert.match(look.shadow, /^(none|rgba\(0, 0, 0, 0\) [^,]+)$/, "no painted chip edge");
-}
-
-/** Hit-test either side of each edge, away from the rounded corners and without touch correction. */
-async function checkPhoneTargets(w: CodingWorld) {
-	const hits = await w.page.browser.evaluate(`(() => {
-		const buttons = document.querySelectorAll("[data-coding-here], [data-subagents-summary]");
-		return matchMedia("(pointer: coarse)").matches && [...buttons].every(button => {
-			const { left, right, top, bottom } = button.getBoundingClientRect();
-			const x = (left + right) / 2;
-			const y = (top + bottom) / 2;
-			const hit = (x, y) => button.contains(document.elementFromPoint(x, y));
-			return hit(left + 1, y) && hit(right - 1, y) && hit(x, top + 1) && hit(x, bottom - 1) &&
-				!hit(left - 2, y) && !hit(right + 2, y) && !hit(x, top - 2) && !hit(x, bottom + 2);
-		});
-	})()`);
-	assert.equal(hits, true, "Share and the subagent summary take taps only inside their edges");
 }
 
 /** With reduced motion the dot stays lit. Otherwise sample the pulse through the next cycle without waiting. */
@@ -594,14 +560,15 @@ async function narrowSplit(w: CodingWorld) {
 	await browser.wait(`Math.abs(document.querySelector('${pane}').getBoundingClientRect().width - 200) < 2`);
 }
 
-/** Narrow panes stack the controls. A phone keeps them beside one another on a single line. */
+/** Share stays bounded and ellipsized in the title bar while the subagents summary sits cleanly in the dock. */
 async function checkDock(w: CodingWorld, viewport: Viewport) {
 	const { browser } = w.page;
 	const layout = await browser.evaluate(`(() => {
 		const chip = document.querySelector("[data-coding-here]");
 		const button = chip.getBoundingClientRect();
-		const dock = chip.closest("[data-main-foot]").getBoundingClientRect();
+		const bar = chip.closest("[data-title-bar]").getBoundingClientRect();
 		const summary = document.querySelector("[data-subagents-summary]").getBoundingClientRect();
+		const dock = document.querySelector("[data-main-foot]").getBoundingClientRect();
 		const lock = chip.querySelector('[data-coding-here-glyph="lock"]').getBoundingClientRect();
 		const dot = chip.querySelector("[data-coding-here-live]");
 		const names = dot.nextElementSibling;
@@ -611,18 +578,16 @@ async function checkDock(w: CodingWorld, viewport: Viewport) {
 		const glyph = chip.querySelector('[data-coding-here-glyph="share"]').getBoundingClientRect();
 		const parts = [lock, dot.getBoundingClientRect(), nameBox, box, glyph];
 		return {
-			beside: summary.right <= button.left && summary.top < button.bottom && summary.bottom > button.top,
-			stacked: summary.bottom <= button.top,
+			inTitleBar: chip.closest("[data-title-bar]") !== null && chip.closest("[data-main-foot]") === null,
 			inside: summary.left >= dock.left && summary.right <= dock.right &&
-				button.left >= dock.left && glyph.right <= dock.right && glyph.right <= button.right,
+				button.left >= bar.left && glyph.right <= bar.right && glyph.right <= button.right,
 			ordered: parts.every((part, i) => part.width > 0 && (i === 0 || parts[i - 1].right <= part.left)),
 			ellipsis: names.scrollWidth > names.clientWidth && getComputedStyle(names).textOverflow === "ellipsis",
 			whole: suffix.scrollWidth <= suffix.clientWidth && box.height === nameBox.height && box.top === nameBox.top,
 		};
 	})()`);
 	assert.deepEqual(layout, {
-		beside: viewport.phone,
-		stacked: !viewport.phone,
+		inTitleBar: true,
 		inside: true,
 		ordered: true,
 		ellipsis: true,

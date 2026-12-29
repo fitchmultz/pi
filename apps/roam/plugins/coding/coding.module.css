@@ -1185,7 +1185,7 @@
 	min-inline-size: 0;
 }
 
-.dockLine:not(:has([data-coding-here], [data-subagents-bar])),
+.dockLine:not(:has([data-subagents-bar], [data-coding-elevated])),
 .dockStart:not(:has([data-subagents-bar])) {
 	display: none;
 }
@@ -1199,7 +1199,7 @@
 	padding-block-start: 0;
 }
 
-.dockLine:has([data-coding-here], [data-subagents-bar]) {
+.dockLine:has([data-subagents-bar], [data-coding-elevated]) {
 	position: absolute;
 	/* 8px above the composer, as the dock's own gap. */
 	inset-block-end: calc(100% + var(--semantic-dimension-space-gap-small));
@@ -1227,7 +1227,7 @@
 	pointer-events: none;
 }
 
-.conversation:has(.dockLine :is([data-coding-here], [data-subagents-bar])) {
+.conversation:has(.dockLine :is([data-subagents-bar], [data-coding-elevated])) {
 	--transcript-dock-overlap: calc(
 		var(--semantic-dimension-size-small) +
 		2 *
@@ -1242,25 +1242,15 @@
 	margin-inline-end: var(--transcript-composer-hang-inset, 0px);
 }
 
-/* A long name alone must not push the summary onto a separate line on a phone. */
-.dockStart:has([data-subagents-bar]) + .here:has(.herePart) {
-	max-inline-size: min(100%, max(50%, var(--dock-control-room)));
-}
-
-/* Share: Elanor's chip with a ghost control's fills and the model picker's type. At rest it is filled with the canvas:
- * it stands over the rows (`.dockLine`), and its words never stand on theirs. */
+/* Share: Elanor's chip with ghost control fills in the title bar and session header. */
 .here {
-	--chip-fill: var(--semantic-color-background-canvas);
+	--chip-fill: var(--semantic-color-background-fill-ghost-neutral);
 	--chip-edge: transparent;
 	--share-height: calc(1.075 * var(--semantic-dimension-size-x-small));
 	--share-padding: var(--semantic-dimension-space-padding-medium);
-	/* The cost ends on the column's edge when the composer hangs, 2px inside otherwise (composer.module.css).
-	 * The painted shoulder ends 30.5 units inside the glyph's 897-unit-high box (share-glyph.tsx). */
-	--cost-inset: calc((1 - var(--transcript-composer-hang, 0)) * var(--semantic-dimension-space-padding-xx-small));
-	--share-overhang: calc(var(--share-padding) + var(--share-height) * 30.5 / 897);
 
 	flex: none;
-	margin-inline-end: calc(var(--cost-inset) - var(--share-overhang));
+	max-inline-size: 16rem;
 	min-block-size: var(--semantic-dimension-size-small);
 	padding-inline: var(--share-padding);
 	border-radius: calc(1.3 * var(--semantic-dimension-radius-small));
@@ -1273,7 +1263,7 @@
 .here:has(.hereGlyph:only-child) {
 	--share-padding: var(--semantic-dimension-space-padding-x-small);
 	min-inline-size: var(--semantic-dimension-size-small);
-	justify-content: flex-end;
+	justify-content: center;
 }
 
 @media (hover: hover) {
@@ -1295,6 +1285,10 @@
 	/* In this row both buttons take taps only inside their own edges. */
 	.dockStart [data-subagents-summary]::after {
 		content: none;
+	}
+
+	.here {
+		max-inline-size: 11.5rem;
 	}
 
 	.here:has(.hereGlyph:only-child) {

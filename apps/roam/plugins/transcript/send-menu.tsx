@@ -1,7 +1,7 @@
 // Send with its menu of Steer and Queue (Max's Composer spec, "Sending while the agent works"), and with chat mode the
 // other way (Send to Pi, Send to people).
 
-import { Composer, KeyboardKey, KeyboardShortcut } from "@earendil-works/elanor-react";
+import { Button, Composer, KeyboardKey, KeyboardShortcut } from "@earendil-works/elanor-react";
 import type { SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import { ContextMenu, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
 import { Fragment, useMemo, useRef } from "react";
@@ -23,11 +23,14 @@ export function SendMenu({
 	sendAs,
 	other,
 	disabled,
+	working = false,
 }: {
-	readonly sendAs: (whenBusy: WhenBusy, to?: SendTo) => void;
+	readonly sendAs: (whenBusy: WhenBusy, to?: SendTo, fromClick?: boolean) => void;
 	readonly other: SendTo | undefined;
 	/** Nothing is written: Send is disabled and the menu doesn't open. */
 	readonly disabled: boolean;
+	/** While the agent is working, render an explicit Steer button alongside Queue and Stop. */
+	readonly working?: boolean;
 }) {
 	const { t } = useMessages(messages);
 	const touch = useTouch();
@@ -56,15 +59,38 @@ export function SendMenu({
 	return (
 		<ContextMenu.Root disabled={disabled} popup={popup}>
 			<ContextMenu.Trigger render={<span className={styles.sendMenuTrigger} />}>
-				<Composer.Submit
-					aria-label={t("send")}
-					data-composer-send=""
-					disabled={disabled}
-					onClick={(event) => {
-						if (open.current) event.preventDefault();
-					}}
-					ref={button}
-				/>
+				{working ? (
+					<Button
+						aria-label={t("steer")}
+						className={styles.steerAction}
+						data-composer-send=""
+						data-composer-steer=""
+						density="compact"
+						disabled={disabled}
+						hierarchy="primary"
+						onClick={(event) => {
+							if (open.current) {
+								event.preventDefault();
+								return;
+							}
+							sendAs("steer", undefined, true);
+						}}
+						ref={button}
+						type="button"
+					>
+						{t("steer")}
+					</Button>
+				) : (
+					<Composer.Submit
+						aria-label={t("send")}
+						data-composer-send=""
+						disabled={disabled}
+						onClick={(event) => {
+							if (open.current) event.preventDefault();
+						}}
+						ref={button}
+					/>
+				)}
 			</ContextMenu.Trigger>
 			<ContextMenu.Portal>
 				<ContextMenu.Positioner align="end" anchor={anchor} side="top" sideOffset={4}>

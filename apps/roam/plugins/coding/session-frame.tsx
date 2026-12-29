@@ -29,6 +29,7 @@ import {
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
+import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import {
 	MainConversationOf,
@@ -293,15 +294,21 @@ const FrameBody = memo(function FrameBody({
 						session={session}
 					/>
 					<TranscriptDock>
-						{/* Keep the subagents' summary and Share above the composer, even for readers without Send. */}
+						{/* Keep the subagents' summary and elevations above the composer; Share lives in the title bar / session header. */}
 						{loading ? null : (
-							<div className={styles.dockLine}>
-								<div className={styles.dockStart}>
-									<SubagentsBar session={session} />
+							<>
+								<div className={styles.dockLine}>
+									<div className={styles.dockStart}>
+										<SubagentsBar session={session} />
+									</div>
+									<SessionElevated session={session} />
 								</div>
-								<SessionElevated session={session} />
-								<SessionHere session={session} />
-							</div>
+								{!placed && split === undefined ? (
+									<TitleBarItem id="pi.coding.share">
+										<SessionHere session={session} />
+									</TitleBarItem>
+								) : null}
+							</>
 						)}
 						{/* Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
 						{writes && main !== undefined ? (
@@ -315,6 +322,8 @@ const FrameBody = memo(function FrameBody({
 			main,
 			writes,
 			loading,
+			placed,
+			split,
 			pickModel,
 			quote,
 			onShown,
