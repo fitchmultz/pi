@@ -38,6 +38,7 @@ import { type ReactNode, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { callerKey, LINK_PROTOCOL, SERVER, TOKEN_PROTOCOL } from "../../../../app.ts";
 import { thingsPageFacet } from "../../../../things/page-registries.ts";
+import { catalogLoadersFacet } from "../../../../web/catalog-loaders.ts";
 import { pageEngines } from "../../../../web/engines.ts";
 import { pageFacet } from "../../../../web/page-facet.ts";
 import { CodeTokenizerContext } from "../../web/code-colors.ts";
@@ -229,6 +230,7 @@ async function started(options: ComponentPageOptions, closers: Closers): Promise
 		[
 			{ name: "chord.translations", facet: translationsFacet<PiRoamPrincipal>() },
 			{ name: "pi.page", facet: pageFacet({ now: () => "connected", follow: () => {} }) },
+			{ name: "pi.catalog-loaders", facet: catalogLoadersFacet },
 			{ name: "pi.things", facet: thingsPageFacet },
 			...builtIns,
 			...own,
@@ -244,7 +246,16 @@ async function started(options: ComponentPageOptions, closers: Closers): Promise
 		throw new Error(`plugins failed to load: ${failed.map(({ plugin }) => plugin).join(", ")}`, {
 			cause: failed[0]!.error,
 		});
-	const language = await followActiveLanguage(host, [options.language ?? "en"], () => {}, report, BACKGROUND_CONTEXT);
+	const language = await followActiveLanguage(
+		host,
+		[options.language ?? "en"],
+		({ locale, dir }) => {
+			document.documentElement.lang = locale;
+			document.documentElement.dir = dir;
+		},
+		report,
+		BACKGROUND_CONTEXT,
+	);
 	closers.add(() => language.stop());
 	const container = document.createElement("div");
 	container.id = "root";
