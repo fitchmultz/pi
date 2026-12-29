@@ -27,6 +27,7 @@ export const messages = commandsPlugin.messages({
 		commands: "Commands",
 		actionsForSession: "Actions for this session",
 		openResultInSplit: "Open result in split",
+		topMatches: "Top matches",
 		searchResults: "Search",
 		resultTime: (at: number, format: keyof typeof RESULT_FORMATS) => formatTime(at, RESULT_FORMATS[format]),
 		nothingFound: "Nothing found",

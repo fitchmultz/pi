@@ -27,6 +27,7 @@ export const catalog = {
 		commands: "Commandes",
 		actionsForSession: "Actions pour cette session",
 		openResultInSplit: "Ouvrir le résultat dans un panneau séparé",
+		topMatches: "Meilleurs résultats",
 		searchResults: "Rechercher",
 		resultTime: (at: number, format: keyof typeof RESULT_FORMATS) => formatTime(at, RESULT_FORMATS[format]),
 		nothingFound: "Aucun résultat",

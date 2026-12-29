@@ -28,6 +28,7 @@ export const catalog = {
 		commands: "指令",
 		actionsForSession: "此工作階段的操作",
 		openResultInSplit: "在分割窗格中開啟結果",
+		topMatches: "最佳符合項目",
 		searchResults: "搜尋",
 		resultTime: (at: number, format: keyof typeof RESULT_FORMATS) => formatTime(at, RESULT_FORMATS[format]),
 		nothingFound: "找不到結果",

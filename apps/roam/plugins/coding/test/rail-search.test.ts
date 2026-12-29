@@ -80,6 +80,16 @@ async function openSearch(browser: Browser) {
 	await browser.wait(`document.activeElement?.matches("${INPUT}")`);
 }
 
+async function arrow(browser: Browser, key: "ArrowDown" | "ArrowUp") {
+	for (const type of ["keyDown", "keyUp"])
+		await browser.call("Input.dispatchKeyEvent", {
+			type,
+			key,
+			code: key,
+			windowsVirtualKeyCode: key === "ArrowDown" ? 40 : 38,
+		});
+}
+
 async function searchMessages(browser: Browser, query: string) {
 	await openSearch(browser);
 	await browser.type(INPUT, query);
@@ -433,6 +443,12 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 					'document.querySelector(\'[data-command-row="Marigold 12"]\').closest("[data-command-group]") !== null',
 				),
 			);
+			const headings = await browser.evaluate<string[]>(`
+				Array.from(document.querySelectorAll("[data-command-menu] [data-command-group]"), (group) =>
+					document.getElementById(group.getAttribute("aria-labelledby"))?.textContent)
+			`);
+			assert.ok(headings.includes("Sessions"));
+			assert.deepEqual(headings, [...new Set(headings)], "a section has one heading");
 			assert.equal(
 				await browser.evaluate('Array.from(document.querySelectorAll("[data-command-row]"))[2].dataset.commandRow'),
 				"Search messages for “marigold”",
@@ -457,6 +473,20 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 			})()`),
 				"a long session title truncates on one line beside its icon",
 			);
+			await arrow(browser, "ArrowDown");
+			await arrow(browser, "ArrowDown");
+			const highlighted = `document.querySelector('[data-command-row][data-highlighted]')?.dataset.commandRow`;
+			await browser.wait(`${highlighted} === "Search messages for “marigold”"`);
+			await w.store((store, ctx) =>
+				store.makeWorkspace(
+					{ kind: SessionWorkspace.name, workspace: w.p3, name: "Marigold newcomer", input: {}, by: BY },
+					ctx,
+				),
+			);
+			await browser.wait(`${titles}.length === 14`);
+			assert.equal(await browser.evaluate(highlighted), "Search messages for “marigold”");
+			await arrow(browser, "ArrowUp");
+			await arrow(browser, "ArrowUp");
 			await browser.enter();
 			await browser.wait(`document.querySelector("${INPUT}") === null`);
 			await browser.wait(
@@ -718,13 +748,7 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(`document.querySelectorAll('${HIT}').length === 1`);
 			assert.equal(await browser.evaluate(`document.activeElement.matches("${INPUT}")`), true);
 			if (!(await browser.evaluate(`!!document.querySelector('${HIT}[data-highlighted]')`))) {
-				for (const type of ["keyDown", "keyUp"])
-					await browser.call("Input.dispatchKeyEvent", {
-						type,
-						key: "ArrowDown",
-						code: "ArrowDown",
-						windowsVirtualKeyCode: 40,
-					});
+				await arrow(browser, "ArrowDown");
 			}
 			await browser.enter();
 			const expanded = `[data-reveal-entry="${hit.entry}"] [data-truncated][data-expanded]`;

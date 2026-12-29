@@ -27,6 +27,7 @@ export const catalog = {
 		commands: "コマンド",
 		actionsForSession: "このセッションのアクション",
 		openResultInSplit: "結果を分割ペインで開く",
+		topMatches: "上位の検索結果",
 		searchResults: "検索",
 		resultTime: (at: number, format: keyof typeof RESULT_FORMATS) => formatTime(at, RESULT_FORMATS[format]),
 		nothingFound: "見つかりません",

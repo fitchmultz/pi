@@ -28,6 +28,7 @@ export const catalog = {
 		commands: "命令",
 		actionsForSession: "此会话的操作",
 		openResultInSplit: "在拆分窗格中打开结果",
+		topMatches: "最佳匹配",
 		searchResults: "搜索",
 		resultTime: (at: number, format: keyof typeof RESULT_FORMATS) => formatTime(at, RESULT_FORMATS[format]),
 		nothingFound: "未找到结果",

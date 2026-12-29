@@ -27,7 +27,7 @@ import { PaletteContent, type PaletteSourceProps } from "@earendil-works/pi-roam
 import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useCallback } from "react";
-import { at, type CodingTree } from "../../../test/coding-page.tsx";
+import { at, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
 import codingSide from "../../../test/plugins/coding-side/web.tsx";
 import { Formless, Vote } from "../../../test/plugins/request-types/contract.ts";
 import requestTypes from "../../../test/plugins/request-types/web.tsx";
@@ -844,6 +844,21 @@ describe("requests in Needs you", () => {
 		const sheet = within(await present(SHEET));
 		assert.ok(sheet.queryByText("Attention list unavailable."));
 		assert.ok(sheet.queryByText("Nothing needs you right now.") === null);
+	});
+
+	it("shows why the palette cannot search attention when the reader is only present in a project", async () => {
+		const { page } = await codingPage({ as: "outsider" }, async ({ pi, p3, role }) => {
+			await role(p3, "editor");
+			return { address: `/w/${pi}/${p3}/settings` };
+		});
+		await page.loaded();
+		const mod = /^(Mac|iPhone|iPad|iPod)/u.test(navigator.platform) ? "Meta" : "Control";
+		await page.user.keyboard(`{${mod}>}k{/${mod}}`);
+		const palette = await present("[data-command-menu]");
+		await page.user.type(await present("[data-command-menu] input"), "chartreuse approvals");
+		await page.loaded();
+		assert.match(palette.querySelector("[data-error-line]")?.textContent ?? "", /no access|not available/iu);
+		assert.ok(within(palette).queryByText("Nothing found") === null);
 	});
 
 	it("offers no Inbox history when the reader's identity is unavailable", async () => {

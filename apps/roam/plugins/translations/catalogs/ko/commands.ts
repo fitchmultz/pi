@@ -27,6 +27,7 @@ export const catalog = {
 		commands: "명령",
 		actionsForSession: "이 세션의 작업",
 		openResultInSplit: "결과를 분할 창에서 열기",
+		topMatches: "상위 결과",
 		searchResults: "검색",
 		resultTime: (at: number, format: keyof typeof RESULT_FORMATS) => formatTime(at, RESULT_FORMATS[format]),
 		nothingFound: "결과 없음",

@@ -90,6 +90,7 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 		<SessionSplits.Provider value={splits}>
 			<Frame
 				closeGlobal={main.closeGlobal}
+				closeInbox={main.closeInbox}
 				focus={focus}
 				key={railRoot}
 				path={path}
@@ -106,6 +107,7 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 function Frame({
 	children,
 	closeGlobal,
+	closeInbox,
 	railRoot,
 	path,
 	focus,
@@ -113,6 +115,7 @@ function Frame({
 }: {
 	readonly children: ReactNode;
 	readonly closeGlobal: (() => void) | undefined;
+	readonly closeInbox: (() => void) | undefined;
 	readonly railRoot: WorkspaceId;
 	readonly path: readonly PathRow[];
 	readonly focus: Target | null;
@@ -158,11 +161,15 @@ function Frame({
 		narrow,
 	);
 	const { thingsShown, showThings } = model;
+	const footInbox = useMemo(
+		() => (person === undefined ? undefined : { count: inbox.count, open: () => route.go(INBOX), close: closeInbox }),
+		[person, inbox.count, closeInbox, route],
+	);
 	const foot = useCallback(
 		(frame: RailFootFrame) => (
-			<RailFoot closeGlobal={closeGlobal} frame={frame} show={showThings} shown={thingsShown} />
+			<RailFoot closeGlobal={closeGlobal} frame={frame} inbox={footInbox} show={showThings} shown={thingsShown} />
 		),
-		[closeGlobal, thingsShown, showThings],
+		[closeGlobal, footInbox, thingsShown, showThings],
 	);
 	return (
 		<RailRootProvider value={railRoot}>
@@ -264,7 +271,7 @@ function useMainArea(
 	const pick = useViewOrder(hosted ? focus : undefined, { where: "tab" });
 	const close = useRailExit(focus, path.at(-1)?.workspace, route, hosted ? pick : undefined);
 	if (root === undefined) return null;
-	if (kind === "inbox") return { closeGlobal: undefined, content: null };
+	if (kind === "inbox") return { closeGlobal: undefined, closeInbox: close, content: null };
 	if (
 		(kind === "settings" || pick.kind === "settings") &&
 		(focus === null || focus.kind === "workspace" || focus.kind === "thing")
@@ -276,11 +283,13 @@ function useMainArea(
 		const overview = detail === undefined ? target : { kind: "workspace" as const, workspace: detail.workspace };
 		return {
 			closeGlobal: atGlobal && overview.kind === "workspace" ? close : undefined,
+			closeInbox: undefined,
 			content: <SettingsScreen detail={detail} overview={overview} />,
 		};
 	}
 	return {
 		closeGlobal: undefined,
+		closeInbox: undefined,
 		content: <OrdinaryArea root={root} focus={focus} route={route} session={session} pick={pick} />,
 	};
 }

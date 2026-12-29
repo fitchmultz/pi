@@ -151,8 +151,8 @@ function Popup(props: {
 	readonly close: () => void;
 }) {
 	const [query, setQuery] = useState(props.top.kind === "page" ? (props.top.query ?? "") : "");
-	const order = useRef<readonly string[]>([]);
-	const [fixed, setFixed] = useState<ReadonlyMap<string, number>>();
+	const order = useRef<ResultLayout>(new Map());
+	const [fixed, setFixed] = useState<ResultLayout>();
 	const [chips, setChips] = useState<readonly PageChip[]>(NO_CHIPS);
 	// The places `useCommandMenuChip` hands out, one per caller: the page's chips' order.
 	const places = useRef(0);
@@ -195,7 +195,7 @@ function Popup(props: {
 		const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
 		if (arrow && top.kind === "root" && query.trim() !== "") {
 			// Late search results must not move a choice out from under the keyboard.
-			setFixed(new Map(order.current.map((key, index) => [key, index])));
+			setFixed(order.current);
 		} else if (arrow && top.kind === "page" && element?.querySelector("[data-command-continue][data-disabled]")) {
 			// Base UI keeps the highlighted index. A stale folder's index could become Create on the next answer.
 			event.preventBaseUIHandler();
@@ -385,9 +385,11 @@ type Offered = {
 /** How a command matches the query: its best `rankLabel` score (0: none), and whether its title or a term has it. */
 type Match = { readonly score: number; readonly by: "title" | "term" };
 
+type ResultPosition = { readonly index: number; readonly title: MessageData | undefined };
+type ResultLayout = ReadonlyMap<string, ResultPosition>;
 type Ranking = {
-	readonly order: RefObject<readonly string[]>;
-	readonly fixed: ReadonlyMap<string, number> | undefined;
+	readonly order: RefObject<ResultLayout>;
+	readonly fixed: ResultLayout | undefined;
 };
 
 /** The empty menu keeps the scope walk's order. Typing searches that same set of commands and openable mentions. */
@@ -685,7 +687,7 @@ function Results({
 	rows.push(...contributions.values());
 	rows.sort((a, b) => {
 		if (fixed) {
-			const position = (fixed.get(a.key) ?? fixed.size) - (fixed.get(b.key) ?? fixed.size);
+			const position = (fixed.get(a.key)?.index ?? fixed.size) - (fixed.get(b.key)?.index ?? fixed.size);
 			if (position !== 0) return position;
 		}
 		return b.score - a.score;
@@ -693,29 +695,27 @@ function Results({
 	// Keep the two best destinations above the fallback. Search remains visible even with a long result list,
 	// and a typed session name still opens that session on Enter.
 	const ranked = fixed || enrichedType === undefined ? rows : pinSearch(rows);
-	const sections: { readonly key: string; readonly title: MessageData; readonly rows: ReactNode[] }[] = [];
-	for (const result of ranked) {
-		const last = sections.at(-1);
-		if (last?.title.namespace === result.title.namespace && last.title.key === result.title.key) {
-			last.rows.push(result.row);
-		} else {
-			sections.push({ key: result.key, title: result.title, rows: [result.row] });
-		}
-	}
+	const sections = resultSections(ranked, enrichedType !== undefined, fixed);
 	useLayoutEffect(() => {
-		order.current = ranked.map(({ key }) => key);
+		const layout = new Map<string, ResultPosition>();
+		for (const section of sections) {
+			for (const row of section.rows) layout.set(row.key, { index: layout.size, title: section.title });
+		}
+		order.current = layout;
 	});
 	const errors = shown?.errors ?? [];
 	return (
 		<>
 			{sources}
-			{enrichedType === undefined
-				? ranked.map(({ row }) => row)
-				: sections.map((section) => (
-						<CommandGroupPart key={section.key} title={section.title}>
-							{section.rows}
-						</CommandGroupPart>
-					))}
+			{sections.flatMap(({ key, title, rows }) =>
+				title === undefined ? (
+					rows.map(({ row }) => row)
+				) : (
+					<CommandGroupPart key={key} title={title}>
+						{rows.map(({ row }) => row)}
+					</CommandGroupPart>
+				),
+			)}
 			{errors.map((group) => (
 				<CommandGroupPart key={group.key} title={group.title}>
 					<ErrorLine text={group.error} />
@@ -732,11 +732,43 @@ function Results({
 
 type RankedResult = PaletteMatch;
 
-function pinSearch(rows: readonly RankedResult[]): readonly RankedResult[] {
+type ResultSection = {
+	readonly key: string;
+	readonly title: MessageData | undefined;
+	readonly rows: RankedResult[];
+};
+
+function resultSections(ranked: RankedResult[], grouped: boolean, fixed: ResultLayout | undefined): ResultSection[] {
+	if (!grouped) return [{ key: "", title: undefined, rows: ranked }];
+	const sections = new Map<string, ResultSection>();
+	for (const result of ranked) {
+		// While navigating, late hits go after the existing groups so the highlighted index does not move.
+		const title = fixed === undefined ? result.title : fixed.get(result.key)?.title;
+		const key = title === undefined ? "" : sectionKey(title);
+		const section = sections.get(key);
+		if (section === undefined) sections.set(key, { key, title, rows: [result] });
+		else section.rows.push(result);
+	}
+	return [...sections.values()];
+}
+
+function sectionKey(title: MessageData): string {
+	return `${title.namespace}:${title.key}`;
+}
+
+function pinSearch(rows: RankedResult[]): RankedResult[] {
 	const fallback = rows.filter(({ score }) => score < 0);
+	if (fallback.length === 0) return rows;
 	const matches = rows.filter(({ score }) => score >= 0);
 	const before = Math.min(2, matches.filter(({ score }) => score > 0).length);
-	return [...matches.slice(0, before), ...fallback, ...matches.slice(before)];
+	const after = matches.slice(before);
+	const laterSections = new Set([...fallback, ...after].map(({ title }) => sectionKey(title)));
+	// A section that continues after the search action keeps its own heading there.
+	const top = messages.message("topMatches");
+	const leading = matches
+		.slice(0, before)
+		.map((result) => (laterSections.has(sectionKey(result.title)) ? { ...result, title: top } : result));
+	return [...leading, ...fallback, ...after];
 }
 
 /** A row of Go to: a pick opens what it names, unless it is `stale`. */
