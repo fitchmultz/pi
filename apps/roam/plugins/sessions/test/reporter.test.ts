@@ -119,6 +119,7 @@ function started(
 				options.beforeScan?.();
 				return scan({
 					scanConversations: async () => ({ items: (options.existing ?? [1]).map((id) => ({ id })) }),
+					scanTasks: async () => ({ items: [] }),
 				});
 			},
 			observeConversation: async (id: number, observer: Observer) => {

@@ -11,6 +11,7 @@ import { Pinned, PinnedSessions } from "./pins.ts";
 import { codingPlugin } from "./plugin.ts";
 import { serveProject } from "./project.ts";
 import { type SessionListDestination, SessionListMove } from "./session-list-move.ts";
+import { AttentionSessions, RecentSessions } from "./session-lists.ts";
 import { serveStarter } from "./starter.ts";
 
 /** The project tools' switches, a value per thing (`switchesValue`). */
@@ -24,7 +25,7 @@ export default defineFacet((host) => {
 	serveToolSwitches(host, ProjectToolsKind, PROJECT_SWITCHES, ProjectToolSwitches);
 	serveProject(host);
 	serveMarks(host, [Pinned, Parked]);
-	serveSelections(host, [PinnedSessions, ParkedSessions]);
+	serveSelections(host, [PinnedSessions, ParkedSessions, AttentionSessions, RecentSessions]);
 	serveSessionListMove(host);
 	serveStarter(host);
 });

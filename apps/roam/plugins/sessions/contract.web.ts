@@ -32,7 +32,7 @@ export {
 	useMainConversation,
 	useSessionAgent,
 } from "./session-agent.ts";
-export { markOf, type RowStatus, reasonOf, type SessionStatus } from "./status.ts";
+export { askOf, markOf, type RowStatus, reasonOf, type SessionStatus } from "./status.ts";
 /** How long ago something happened, as session lists show it (`time-ago.ts`). */
 export { TimeAgo } from "./time-ago.ts";
 
@@ -110,6 +110,8 @@ export type LocationPickerValue =
 
 /** What `LocationPicker` takes: what it chooses (`LocationPickerValue`), where, and how it looks. */
 export type LocationPickerProps = LocationPickerValue & {
+	/** In a line, include the machine even when it is This device. */
+	readonly showMachine?: true;
 	/** Where it is used: the machines the person may use there, their recent folders on each. */
 	readonly workspace: WorkspaceId;
 	/** The words where a folder `null` is no location yet (a project's "Choose a folder"); none: This device's home. */

@@ -19,6 +19,7 @@ import {
 	Settings,
 	type SettingsTarget,
 	type Target,
+	useCommand,
 	useHeld,
 	useMe,
 	useNarrowViewport,
@@ -27,13 +28,13 @@ import {
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
 import { useViewOrder, type ViewPick } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AppFrame, BelowTitleRow, Inset } from "./app-frame.tsx";
 import { type CodingRoute, INBOX, MAIN } from "./app-route.ts";
 import styles from "./coding.module.css";
 import { AppCommands } from "./commands.tsx";
 import { RailView } from "./contract.web.ts";
-import { useInbox } from "./inbox-data.ts";
+import { useInbox, useInboxPage } from "./inbox-data.ts";
 import { InboxDeclines } from "./inbox-declines.tsx";
 import { InboxView } from "./inbox-view.tsx";
 import { RailThingsCommands } from "./pane-commands.tsx";
@@ -48,10 +49,10 @@ import {
 	useRailModel,
 } from "./rail-data.tsx";
 import { RailFoot, type RailFootFrame } from "./rail-foot.tsx";
-import { InboxCommand, RailInboxProvider } from "./rail-inbox.tsx";
+import { NeedsYou } from "./rail-inbox.tsx";
 import { FocusTitle } from "./screen-title.tsx";
-import { SessionGrid } from "./session-grid.tsx";
-import { SessionSplits, type SplitHost } from "./session-splits.ts";
+import { ReopenEmptyPane, SessionGrid } from "./session-grid.tsx";
+import { OpenSessionSplit, SessionSplitAvailable, SessionSplits, type SplitHost } from "./session-splits.ts";
 import { codingManage, useRailExit } from "./settings-route.tsx";
 import { SplitScreen } from "./split-screen.tsx";
 import { Start, StartOpener } from "./start.tsx";
@@ -89,7 +90,6 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 		<SessionSplits.Provider value={splits}>
 			<Frame
 				closeGlobal={main.closeGlobal}
-				closeInbox={main.closeInbox}
 				focus={focus}
 				key={railRoot}
 				path={path}
@@ -106,7 +106,6 @@ export function CodingAppView({ root, path, focus, route }: AppProps<CodingRoute
 function Frame({
 	children,
 	closeGlobal,
-	closeInbox,
 	railRoot,
 	path,
 	focus,
@@ -114,7 +113,6 @@ function Frame({
 }: {
 	readonly children: ReactNode;
 	readonly closeGlobal: (() => void) | undefined;
-	readonly closeInbox: (() => void) | undefined;
 	readonly railRoot: WorkspaceId;
 	readonly path: readonly PathRow[];
 	readonly focus: Target | null;
@@ -139,16 +137,26 @@ function Frame({
 	const me = useMe();
 	const person = me?.kind === "person" ? me.person : undefined;
 	const inbox = useInbox(person);
+	const waiting = useInboxPage(
+		inbox.load,
+		"waiting",
+		inbox.hold.kind === "ready" && inbox.connected && (routedInbox || inbox.count !== 0) ? "waiting" : undefined,
+	);
 	const narrow = useNarrowViewport();
+	const canSplit =
+		!narrow &&
+		focus?.kind === "workspace" &&
+		path.at(-1)?.kind === SessionWorkspace.name &&
+		(route.value.kind === "main" ||
+			route.value.kind === "side" ||
+			route.value.kind === "thing" ||
+			route.value.kind === "message");
+	const splits = useContext(SessionSplits);
+	useCommand(OpenSessionSplit, canSplit ? (session) => splits?.current?.split(session, "right") : undefined);
 	const landing = usePhoneLanding(
 		focus === null && route.value.kind === "main" && route.inner.length === 0 ? railRoot : undefined,
 		narrow,
 	);
-	const railInbox = useMemo(() => {
-		if (person === undefined) return undefined;
-		return { open: () => route.go(INBOX), close: closeInbox, count: inbox.count, narrow };
-	}, [closeInbox, inbox.count, narrow, person, route]);
-	// The rail's things switch, turned in the foot.
 	const { thingsShown, showThings } = model;
 	const foot = useCallback(
 		(frame: RailFootFrame) => (
@@ -160,32 +168,34 @@ function Frame({
 		<RailRootProvider value={railRoot}>
 			<StartOpener.Provider value={openStart}>
 				<StartPlaceProvider value={setStartPlace}>
-					<RailInboxProvider value={railInbox}>
-						<InboxDeclines inbox={inbox} />
-						<AppFrame compact={compact} drawer={drawer} foot={foot} landing={landing} rail={rail}>
-							<AppCommands focus={focus} path={path} railRoot={railRoot} route={route} />
-							<RailThingsCommands show={showThings} shown={thingsShown} />
-							<InboxCommand />
-							{routedInbox ? (
-								<Inset>
-									{person === undefined ? (
-										<NotAvailable />
-									) : (
-										<InboxView
-											back={() => route.replace(INBOX)}
-											inbox={inbox}
-											key={person}
-											request={route.value.request}
-										/>
-									)}
-								</Inset>
-							) : landing === "screen" ? (
-								<CanPinProvider value={pins !== undefined}>
-									<CanParkProvider value={parked !== undefined}>{children}</CanParkProvider>
-								</CanPinProvider>
-							) : null}
-						</AppFrame>
-					</RailInboxProvider>
+					<SessionSplitAvailable value={canSplit}>
+						<NeedsYou focus={focus?.workspace} inbox={inbox} root={railRoot} route={route} waiting={waiting}>
+							<InboxDeclines inbox={inbox} />
+							<AppFrame compact={compact} drawer={drawer} foot={foot} landing={landing} rail={rail}>
+								<AppCommands focus={focus} path={path} railRoot={railRoot} route={route} />
+								<RailThingsCommands show={showThings} shown={thingsShown} />
+								{routedInbox ? (
+									<Inset>
+										{person === undefined ? (
+											<NotAvailable />
+										) : (
+											<InboxView
+												back={() => route.replace(INBOX)}
+												inbox={inbox}
+												key={person}
+												request={route.value.request}
+												waiting={waiting}
+											/>
+										)}
+									</Inset>
+								) : landing === "screen" ? (
+									<CanPinProvider value={pins !== undefined}>
+										<CanParkProvider value={parked !== undefined}>{children}</CanParkProvider>
+									</CanPinProvider>
+								) : null}
+							</AppFrame>
+						</NeedsYou>
+					</SessionSplitAvailable>
 				</StartPlaceProvider>
 			</StartOpener.Provider>
 		</RailRootProvider>
@@ -254,7 +264,7 @@ function useMainArea(
 	const pick = useViewOrder(hosted ? focus : undefined, { where: "tab" });
 	const close = useRailExit(focus, path.at(-1)?.workspace, route, hosted ? pick : undefined);
 	if (root === undefined) return null;
-	if (kind === "inbox") return { closeInbox: close, content: null };
+	if (kind === "inbox") return { closeGlobal: undefined, content: null };
 	if (
 		(kind === "settings" || pick.kind === "settings") &&
 		(focus === null || focus.kind === "workspace" || focus.kind === "thing")
@@ -334,7 +344,7 @@ function OrdinaryArea({
 	if (route.value.kind === "start")
 		return (
 			<BelowTitleRow>
-				<Start key={route.value.place} place={route.value.place} />
+				<Start key={route.value.place} place={route.value.place} recovery={<ReopenEmptyPane root={root} />} />
 			</BelowTitleRow>
 		);
 	// A session draws in the app's own frame.
@@ -342,7 +352,7 @@ function OrdinaryArea({
 	if (focus === null)
 		return (
 			<BelowTitleRow>
-				<Start place={root} />
+				<Start place={root} recovery={<ReopenEmptyPane root={root} />} />
 			</BelowTitleRow>
 		);
 	return (

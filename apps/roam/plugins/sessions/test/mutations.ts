@@ -170,8 +170,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a publication writes when the World shows other facts (not only when the report changed them)",
 		file: `${S}/facts.ts`,
-		find: "if (world === undefined || sameAsWorld(factsOf(row), world)) return;",
-		replace: "if (world === undefined || world.summary !== null) return;",
+		find: "if (sameAsWorld(facts, world)) return;",
+		replace: "if (world.summary !== null) return;",
 		tests: OWN,
 	},
 	{
@@ -951,7 +951,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "who is main: setMain moves A's main conversation",
 		file: `${S}/store.ts`,
-		find: "tx.update(agents, { agentThing }, { main: conversation })",
+		find: "tx.update(agents, { agentThing }, { main: conversation, host: (location ?? row.location)?.machine })",
 		replace: "undefined",
 		tests: [`${S}/test/store.test.ts`],
 		fails: "the main conversation setMain names",

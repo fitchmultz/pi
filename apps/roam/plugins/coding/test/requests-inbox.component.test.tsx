@@ -8,10 +8,18 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { defineFacet, Question, Request, type RequestId, RequestInbox } from "@earendil-works/pi-roam/v1";
+import {
+	type ConnectionState,
+	contribute,
+	defineFacet,
+	Question,
+	Request,
+	type RequestId,
+	RequestInbox,
+} from "@earendil-works/pi-roam/v1";
 import { PHONE } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
+import { Components, componentOf, PageConnection } from "@earendil-works/pi-roam/v1/web";
 import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { at, type CodingTree } from "../../../test/coding-page.tsx";
@@ -27,7 +35,7 @@ import {
 	caughtUp,
 	DETAIL,
 	directOf,
-	FOOT_ENTRY,
+	ENTRY,
 	inboxLabel,
 	inboxPage,
 	itemOf,
@@ -36,8 +44,10 @@ import {
 	openMenu,
 	QUESTION,
 	question,
+	REQUEST_HISTORY,
 	replies,
 	rowOf,
+	SHEET,
 	startOf,
 	submit,
 	unsaid,
@@ -69,7 +79,7 @@ async function admin({ pi, someone, role }: CodingTree, name: string) {
 const retry = (page: ComponentPage) => page.screen.getByRole("button", { name: "Retry" });
 /** The page's forms for the test's own request types. */
 const FORMS = [{ name: "request-types", facet: requestTypes }];
-const dot = "[data-coding-inbox-badge]";
+const badge = "[data-coding-needs-you-count]";
 const MORE = "[data-coding-inbox-more]";
 const MENU = "[data-coding-inbox-menu]";
 const PANE = "[data-request-pane]";
@@ -85,14 +95,14 @@ describe("the Inbox's reads", () => {
 			},
 		}));
 		await page.screen.findByText("Couldn't load the Inbox.");
-		assert.equal(inboxLabel(), "Inbox");
+		assert.equal(inboxLabel(), "Needs you: 0");
 		assert.ok(unsaid(page, "All caught up"));
 		await page.user.click(retry(page));
 		await page.screen.findByText("All caught up");
 		await count!.made;
 		count!.refuse(new Error("Count temporarily unavailable"));
 		await page.screen.findByText("Couldn't load the Inbox count.");
-		assert.equal(inboxLabel(), "Inbox");
+		assert.equal(inboxLabel(), "Needs you: 0");
 		await page.user.click(retry(page));
 		await waiting(0);
 		await page.loaded();
@@ -128,7 +138,7 @@ describe("the Inbox's reads", () => {
 		older.release();
 		count!.release();
 		await page.loaded();
-		assert.equal(inboxLabel(), "Inbox, 27 requests waiting");
+		assert.equal(inboxLabel(), "Needs you: 27");
 		assert.ok(absent(rowOf(oldest)), "the old next page isn't added");
 		assert.equal(rows().length, 25);
 	});
@@ -277,7 +287,7 @@ describe("Decline in an Inbox row's menu", () => {
 		const undo = await page.screen.findByRole("button", { name: "Undo" });
 		await waitFor(() => assert.ok(document.activeElement === undo));
 		assert.ok(absent("[data-coding-inbox-count]"));
-		assert.ok(absent(dot));
+		assert.ok(absent(badge));
 		await page.user.click(undo);
 		await waitFor(() => assert.ok(document.activeElement === document.querySelector(rowOf(request))));
 		await present("[data-coding-inbox-count]");
@@ -770,48 +780,126 @@ describe("an open request", () => {
 	});
 });
 
-describe("the Inbox in the rail", () => {
-	it("opens with Space and keeps its place, count and dot in the collapsed rail, one read a change", async () => {
+describe("requests in Needs you", () => {
+	it("keeps the palette searching until the first request page answers", async () => {
+		let waitingPage: ReturnType<ComponentPage["calls"]["holdAnswer"]> | undefined;
+		const { page } = await inboxPage({}, async ({ pi, p3 }) => ({
+			address: `/w/${pi}/settings`,
+			request: await question(p3, "Lilac release signoff?"),
+			prepare: (page: ComponentPage) => {
+				waitingPage = page.calls.holdAnswer(RequestInbox, "actionablePage");
+			},
+		}));
+		await page.loaded();
+		const mod = /^(Mac|iPhone|iPad|iPod)/u.test(navigator.platform) ? "Meta" : "Control";
+		await page.user.keyboard(`{${mod}>}k{/${mod}}`);
+		await page.user.type(await present("[data-command-menu] input"), "lilac");
+		await page.screen.findByText("Searching…");
+		assert.ok(unsaid(page, "Nothing found"));
+		assert.ok(waitingPage);
+		await waitingPage.answered;
+		waitingPage.release();
+		await present('[data-command-row="Lilac release signoff?"]');
+	});
+
+	it("shows that requests are unavailable until the connection returns", async () => {
+		const changed: { set?: (state: ConnectionState) => void } = {};
+		const facet = defineFacet((host) =>
+			contribute(host, "a-test-attention-connection.state", (self) => {
+				const connection = self.writable<ConnectionState>("connected");
+				self.contribute(PageConnection, connection);
+				changed.set = (state) => connection.set(state);
+			}),
+		);
+		const { page } = await inboxPage(
+			{ facets: [{ name: "a-test-attention-connection", facet }] },
+			async ({ p3 }) => ({
+				request: await question(p3),
+			}),
+		);
+		await waiting(1);
+		await page.loaded();
+		await page.user.click(await present(ENTRY));
+		const sheet = within(await present(SHEET));
+		await sheet.findByText(/Proceed\?/u);
+		assert.ok(changed.set);
+		changed.set("waiting");
+		try {
+			await sheet.findByText("The Inbox is unavailable.");
+			assert.equal(sheet.queryByText(/Proceed\?/u), null);
+		} finally {
+			changed.set("connected");
+		}
+		await sheet.findByText(/Proceed\?/u);
+	});
+
+	it("recovers when both reads fail, then jumps straight to the pending request", async () => {
+		const { page, request, ...places } = await inboxPage({}, async ({ p3 }) => ({
+			request: await question(p3),
+			prepare: (page: ComponentPage) => {
+				page.calls.refuse(RequestInbox, "count", new Error("Count failed"));
+				page.calls.refuse(RequestInbox, "actionablePage", new Error("Page failed"));
+			},
+		}));
+		const entry = await present(ENTRY);
+		await page.loaded();
+		await page.user.click(entry);
+		const sheet = within(await present(SHEET));
+		await sheet.findByText("Couldn't load the Inbox.");
+		await page.user.click(sheet.getByRole("button", { name: "Retry" }));
+		await sheet.findByText(/Proceed\?/u);
+		await back();
+		await gone(SHEET);
+		const mod = /^(Mac|iPhone|iPad|iPod)/u.test(navigator.platform) ? "Meta" : "Control";
+		await page.user.keyboard(`{${mod}>}{Shift>}u{/Shift}{/${mod}}`);
+		await present(DETAIL);
+		assert.equal(here(), directOf(places, request));
+	});
+
+	it("opens with Space and keeps a live count in the collapsed rail, one read a change", async () => {
 		const { page, p3, ben, ...places } = await inboxPage({}, async (world) => ({ ben: await admin(world, "Ben") }));
-		const entry = await present(FOOT_ENTRY);
+		const entry = await present(ENTRY);
 		await waiting(0);
-		assert.ok(entry.querySelector(dot) === null);
+		assert.ok(entry.querySelector(badge) === null);
 		await page.loaded();
 		entry.focus();
 		await page.user.keyboard(" ");
+		await present(SHEET);
+		await page.user.click(await present(REQUEST_HISTORY));
 		await page.screen.findByText("All caught up");
 		assert.equal(here(), listOf({ p3, ...places }));
-		assert.equal(entry.getAttribute("aria-current"), "page");
 		assert.ok(absent("[data-sheet-frame]"));
 		const collapse = await present("[data-coding-rail-collapse]");
 		await page.loaded();
 		const before = reads(page, "count").length;
 		await page.user.click(collapse);
 		await waitFor(() => assert.equal(collapse.getAttribute("aria-label"), "Expand sidebar"));
-		const compact = await present(FOOT_ENTRY);
-		assert.equal(compact.getAttribute("aria-current"), "page");
-		assert.ok(collapse.querySelector(dot) === null);
+		const compact = await present(ENTRY);
+		assert.ok(collapse.querySelector(badge) === null);
 		const request = await question(p3);
 		await waitFor(() => assert.equal(document.querySelector("[data-coding-inbox-count]")?.textContent, "1"));
 		await waitFor(() => assert.ok(unsaid(page, "All caught up")));
-		await waitFor(() => assert.equal(compact.getAttribute("aria-label"), "Inbox, 1 request waiting"));
+		await waitFor(() => assert.equal(compact.getAttribute("aria-label"), "Needs you: 1"));
 		await page.loaded();
 		assert.equal(reads(page, "count").length, before + 1, "one count read for the revision, none for collapsing");
-		assert.equal(document.querySelectorAll(dot).length, 1, "the compact rail's Inbox shows the dot");
-		assert.ok(compact.querySelector(dot) !== null);
+		assert.equal(
+			[...document.querySelectorAll(badge)].filter((mark) => mark.checkVisibility()).length,
+			1,
+			"the compact rail shows the only attention badge",
+		);
+		assert.equal(compact.querySelector(badge)?.textContent, "1");
 		assert.equal(collapse.getAttribute("aria-description"), null);
 		await page.user.click(collapse);
 		await waitFor(() => assert.equal(collapse.getAttribute("aria-label"), "Collapse sidebar"));
-		const expanded = await present(FOOT_ENTRY);
-		await waitFor(() => assert.equal(expanded.getAttribute("aria-label"), "Inbox, 1 request waiting"));
-		assert.equal(expanded.getAttribute("aria-current"), "page");
+		const expanded = await present(ENTRY);
+		await waitFor(() => assert.equal(expanded.getAttribute("aria-label"), "Needs you: 1"));
 		await page.loaded();
 		assert.equal(reads(page, "count").length, before + 1, "expanding reuses the latest count");
-		assert.equal(document.querySelectorAll(dot).length, 1);
-		assert.equal(expanded.querySelector(dot)?.textContent, "");
+		assert.equal([...document.querySelectorAll(badge)].filter((mark) => mark.checkVisibility()).length, 1);
+		assert.equal(expanded.querySelector(badge)?.textContent, "1");
 		await declines(ben, request);
-		await waitFor(() => assert.equal(expanded.getAttribute("aria-label"), "Inbox, 0 requests waiting"));
-		assert.ok(absent(dot));
+		await waiting(0);
+		assert.ok(absent(badge));
 	});
 
 	it("opens a page without New for who may make nothing; Back from a request's pane focuses its row again", async () => {
@@ -819,49 +907,44 @@ describe("the Inbox in the rail", () => {
 			const atlas = await world.place("Atlas", world.pi);
 			return { atlas, request: await question(atlas) };
 		});
-		const entry = await present(FOOT_ENTRY);
+		const entry = await present(ENTRY);
 		await present(`[data-coding-row="${places.p3}"]`);
 		await page.loaded();
 		assert.ok(absent("[data-coding-new]"));
 		const list = listOf(places);
-		const before = page.moves.length;
 		entry.focus();
 		await page.user.keyboard("{Enter}");
+		await page.user.click(await present(REQUEST_HISTORY));
 		const row = await present(rowOf(request));
-		assert.equal(entry.getAttribute("aria-current"), "page");
 		assert.ok(absent("[data-coding-row][data-active]"));
 		assert.ok(absent("[data-coding-session], [data-sheet-frame]"));
 		assert.ok(!page.screen.getByRole("heading", { name: "Inbox", level: 2 }).hasAttribute("tabindex"));
-		assert.ok(document.activeElement === entry, "Opening Inbox keeps keyboard focus in the sidebar");
-		assert.deepEqual(page.moves.slice(before), [{ kind: "push", to: list }]);
-		assert.equal(entry.getAttribute("aria-pressed"), "true");
+		const before = page.moves.length;
 		await page.user.click(row);
 		await present(`${PANE} ${DETAIL}`);
 		assert.ok(absent("[data-sheet-frame]"));
 		assert.equal(row.getAttribute("aria-current"), "true");
-		assert.deepEqual(page.moves.slice(before + 1), [{ kind: "push", to: list }]);
+		assert.deepEqual(page.moves.slice(before), [{ kind: "push", to: list }]);
 		await present(rowOf(await question(atlas, "Second question?")));
 		const refreshed = await present(rowOf(request));
 		await back();
 		await gone(PANE);
 		await waitFor(() => assert.ok(document.activeElement === refreshed));
 		assert.equal(here(), list);
-		await page.user.click(entry);
+		await back();
 		await present("[data-coding-session]");
 		assert.equal(here(), startOf(places));
-		assert.equal(entry.getAttribute("aria-pressed"), "false");
-		assert.ok(entry.getAttribute("aria-current") === null);
 	});
 
-	it("returns to the session's focused side tab when it is pressed again", async () => {
+	it("returns to the session's focused side tab with Back", async () => {
 		const { page } = await inboxPage({ facets: [{ name: "coding-side", facet: codingSide }] }, (world) => ({
 			address: pieceAt([world.pi, world.p3, world.deployFix], "/-/~side/roam-test-coding-side.notes"),
 		}));
 		const notes = here();
 		await present("[data-side-entry='notes']");
-		await page.user.click(await present(`${FOOT_ENTRY}[aria-pressed="false"]`));
+		await openInbox(page);
 		await present("[data-coding-inbox]");
-		await page.user.click(await present(`${FOOT_ENTRY}[aria-pressed="true"]`));
+		await back();
 		await present("[data-side-entry='notes']");
 		assert.equal(here(), notes);
 	});
@@ -874,7 +957,7 @@ describe("the Inbox in the rail", () => {
 		await present("[data-coding-session]");
 		const before = page.moves.length;
 		await page.user.click(await present("[data-coding-rail-open]"));
-		await page.user.click(await present(`[data-coding-drawer] ${FOOT_ENTRY}`));
+		await openInbox(page);
 		const row = await present(rowOf(request));
 		await page.user.click(row);
 		await present(`[data-sheet-frame="drawer"] ${DETAIL}`);

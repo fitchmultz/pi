@@ -1,15 +1,13 @@
 // The rail's foot (`rail-foot.tsx`) in a page of its own, with the chrome's page facet and the coding app drawing the
-// address (so ⚙ opens Settings in it, as the page's view host does): no account (the chrome's title bar has it); the
-// Pi mark, a link to Home, then Collapse, the things switch and ⚙ (the collapsed sidebar's: ⚙ over the control, no
-// switch), the drawer's with no control; ⚙ for a reader present at Pi, opening Pi's Settings face in the app in one
+// address (so ⚙ opens Settings in it, as the page's view host does): only Settings and the stable sidebar disclosure,
+// the drawer's with no disclosure; ⚙ for a reader present at Pi, opening Pi's Settings face in the app in one
 // push, from an open sheet (the phone's drawer) a replace of the sheet's entry, pressed while open, closing on the next
-// press; none for a reader inert at Pi; the things switch before ⚙, turning none, content, all, named by what a press
-// does, its press the switch's one call and no history step. In the whole app and redesigned:
+// press; none for a reader inert at Pi. In the whole app and redesigned:
 // `rail-foot-app.test.tsx`; the phone's real drawer: `rail-foot.test.ts`; the real collapse control:
 // `app-frame.component.test.tsx`.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { Sidebar } from "@earendil-works/elanor-react";
 import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, PHONE, targetPath, type Viewport } from "@earendil-works/pi-roam/v1/testing";
@@ -17,12 +15,10 @@ import { type ComponentPage, closePage, componentPage } from "@earendil-works/pi
 import { redirect, useSheet } from "@earendil-works/pi-roam/v1/web";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { waitFor } from "@testing-library/dom";
-import { useState } from "react";
 import { homeFolder } from "../../../test/component-world.node.ts";
 import { codingRoute, SETTINGS as SETTINGS_ROUTE } from "../app-route.ts";
 import { CodingApp, Project } from "../contract.ts";
 import { RailFoot, type RailFootProps } from "../rail-foot.tsx";
-import type { RailThings } from "../rail-model.ts";
 
 /** Pi, the case's addresses at it. */
 let pi: WorkspaceId;
@@ -33,30 +29,15 @@ const APP = { kind: "app", app: CodingApp } as const;
 /** The coding app's piece showing the focus's Settings face. */
 const SETTINGS_PIECE = codingRoute.format(SETTINGS_ROUTE);
 
-/** The things switch's calls, in order. */
-let switched: RailThings[] = [];
-
 /** The expanded sidebar's frame. */
 const SIDEBAR: RailFootProps["frame"] = { kind: "sidebar", collapsed: false };
 
-/**
- * As in the app, give the foot Close only when Global settings is open, and the things switch as the rail model's
- * (its calls recorded in `switched`).
- */
+/** As in the app, give the foot Close only when Global settings is open. */
 function Foot({ frame = SIDEBAR }: { readonly frame?: RailFootProps["frame"] }) {
 	const route = useRoute();
 	const open = route.kind === "target" && route.target.workspace === pi && route.piece[0] === SETTINGS_PIECE[0];
-	const [shown, setShown] = useState<RailThings>("none");
 	const foot = (
-		<RailFoot
-			closeGlobal={open ? () => redirect(START) : undefined}
-			frame={frame}
-			show={(things) => {
-				switched.push(things);
-				setShown(things);
-			}}
-			shown={shown}
-		/>
+		<RailFoot closeGlobal={open ? () => redirect(START) : undefined} frame={frame} show={() => {}} shown="none" />
 	);
 	return frame.kind === "sidebar" ? <Sidebar.Root collapsed={frame.collapsed}>{foot}</Sidebar.Root> : foot;
 }
@@ -110,42 +91,26 @@ function gear(): HTMLElement | null {
 	return document.querySelector("[data-coding-rail-foot] [data-coding-pi-settings]");
 }
 
-/** The things switch, once drawn; its state as `data-coding-things-switch`. */
-function thingsSwitch(): HTMLElement | null {
-	return document.querySelector("[data-coding-rail-foot] [data-coding-things-switch]");
-}
-
 /** The foot's controls in order. */
 function controls(): string[] {
 	return [...document.querySelectorAll<HTMLElement>("[data-coding-rail-foot] > button")].map((e) =>
 		e.dataset.codingRailCollapse !== undefined
 			? "collapse"
-			: e.dataset.codingThingsSwitch !== undefined
-				? "things"
-				: e.dataset.codingPiSettings !== undefined
-					? "⚙"
-					: e.outerHTML.slice(0, 60),
+			: e.dataset.codingPiSettings !== undefined
+				? "⚙"
+				: e.outerHTML.slice(0, 60),
 	);
 }
 
 describe("the rail's foot", () => {
 	let page: ComponentPage | undefined;
 	afterEach(() => closePage());
-	beforeEach(() => {
-		switched = [];
-	});
-
-	it("shows the Pi mark, a link to Home, before Collapse, Things and Settings, no account (desktop)", async () => {
+	it("shows only Settings and Collapse in the expanded sidebar (desktop)", async () => {
 		page = await opened(DESKTOP);
 		page.render(<Foot />);
 		await waitFor(() => assert.ok(gear() !== null, "⚙ drawn"));
-		const mark = document.querySelector("[data-coding-rail-foot] > [data-coding-pi-mark]");
-		assert.equal(mark?.tagName, "A");
-		assert.equal(mark?.getAttribute("href"), "/");
-		assert.equal(mark?.getAttribute("aria-label"), "Home");
-		assert.equal(mark?.querySelector("svg")?.getAttribute("aria-hidden"), "true");
-		assert.ok(mark?.nextElementSibling?.hasAttribute("data-coding-rail-collapse"), "the mark precedes Collapse");
-		assert.deepEqual(controls(), ["collapse", "things", "⚙"]);
+		assert.deepEqual(controls(), ["⚙", "collapse"]);
+		assert.ok(document.querySelector("[data-coding-rail-foot] a") === null, "no links in the foot");
 		assert.ok(document.querySelector("[data-account]") === null, "no account: the title bar has it");
 		assert.deepEqual(page.errors, []);
 	});
@@ -175,7 +140,7 @@ describe("the rail's foot", () => {
 		await page.user.click(await page.screen.findByText("Drawer"));
 		await waitFor(() => assert.ok(gear() !== null, "the foot drawn in the drawer"));
 		assert.equal(navigation.currentEntry!.index, start + 1, "the drawer is one entry");
-		assert.deepEqual(controls(), ["things", "⚙"]);
+		assert.deepEqual(controls(), ["⚙"]);
 		assert.ok(document.querySelector("[data-account]") === null, "no account");
 		const before = page.moves.length;
 		await page.user.click(gear()!);
@@ -187,44 +152,7 @@ describe("the rail's foot", () => {
 	it("has no ⚙ for a reader inert at Pi (desktop)", async () => {
 		page = await opened(DESKTOP, "outsider");
 		page.render(<Foot />);
-		await waitFor(() => assert.ok(thingsSwitch() !== null, "the foot drawn"));
-		assert.deepEqual(controls(), ["collapse", "things"]);
-		assert.deepEqual(page.errors, []);
-	});
-
-	it("turns the things switch before ⚙ through none, content and all, named by what a press does, with no history step (desktop)", async () => {
-		page = await opened(DESKTOP);
-		page.render(<Foot />);
-		await waitFor(() => assert.ok(gear() !== null, "⚙ drawn"));
-		const toggle = thingsSwitch()!;
-		assert.ok(toggle.nextElementSibling === gear(), "the switch right before ⚙");
-		const state = () => {
-			const at = thingsSwitch();
-			return [at?.dataset.codingThingsSwitch, at?.getAttribute("aria-label")];
-		};
-		assert.deepEqual(state(), ["none", "Show content"]);
-		const before = page.moves.length;
-		await page.user.click(toggle);
-		assert.deepEqual(switched, ["content"], "the switch's one call");
-		await waitFor(() => assert.deepEqual(state(), ["content", "Show all things"]));
-		await page.user.click(thingsSwitch()!);
-		await waitFor(() => assert.deepEqual(state(), ["all", "Hide things"]));
-		await page.user.click(thingsSwitch()!);
-		assert.deepEqual(switched, ["content", "all", "none"]);
-		await waitFor(() => assert.deepEqual(state(), ["none", "Show content"]));
-		assert.deepEqual(page.moves.slice(before), [], "no history step");
-		assert.deepEqual(page.errors, []);
-	});
-
-	it("has the things switch in the drawer's foot too (phone)", async () => {
-		page = await opened(PHONE);
-		page.render(<Drawer />);
-		await page.user.click(await page.screen.findByText("Drawer"));
-		// ⚙ comes once the roles are read, and moves the switch.
-		await waitFor(() => assert.ok(gear() !== null, "the drawer's foot drawn whole"));
-		await page.user.click(thingsSwitch()!);
-		assert.deepEqual(switched, ["content"]);
-		await waitFor(() => assert.equal(thingsSwitch()?.dataset.codingThingsSwitch, "content"));
+		await waitFor(() => assert.deepEqual(controls(), ["collapse"]));
 		assert.deepEqual(page.errors, []);
 	});
 

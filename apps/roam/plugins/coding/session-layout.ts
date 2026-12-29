@@ -1,0 +1,85 @@
+// Immutable layout operations over the same PaneNode the session grid already stores.
+
+import {
+	activatePane,
+	groupOf,
+	groupsOf,
+	keepPane,
+	openSplit,
+	type PaneGroup,
+	type PaneId,
+	type PaneNode,
+	panesOf,
+	paneTree,
+	zoomPane,
+} from "@earendil-works/pi-roam/v1/web/layout";
+
+export type LayoutPreset = "single" | "columns" | "grid";
+
+/** Equalize every divider, keeping the tabs, focus and pane identities as they are. */
+export function equalize(tree: PaneNode): PaneNode {
+	if (tree.kind === "group") {
+		return tree;
+	}
+	return { ...tree, children: tree.children.map(equalize), sizes: tree.children.map(() => 1 / tree.children.length) };
+}
+
+/** Show up to four groups. All remaining tabs stay open, with the focused one still active. */
+export function setLayout(tree: PaneNode, focused: PaneId, preset: LayoutPreset): PaneNode {
+	const panes = panesOf(tree);
+	if (preset === "single" || panes.length <= 1) {
+		const group = groupOf(tree, focused) ?? groupsOf(tree)[0];
+		const { zoomed: _zoomed, ...kept } = group;
+		return { ...kept, tabs: panes, active: focused, pending: null };
+	}
+	// Start with each visible session in order, then pull tabs from the existing groups as needed to fill the preset.
+	const active = groupsOf(tree).flatMap((group) => (group.active === null ? [] : [group.active]));
+	const anchors = [...new Set([focused, ...active, ...panes])].slice(0, preset === "columns" ? 2 : 4);
+	const lead = paneTree([focused]);
+	let created: PaneNode = lead;
+	// Every insertion immediately follows the lead, so build the other groups from the end.
+	for (const pane of anchors.slice(1).reverse()) {
+		created = openSplit(created, pane, lead.paneGroup, "right");
+	}
+	const taken = new Set(anchors);
+	const overflow = panes.filter((pane) => !taken.has(pane));
+	const groups: PaneGroup[] = [];
+	for (const group of groupsOf(created)) {
+		const index = groups.length;
+		const tabs = [...group.tabs, ...overflow.filter((_, at) => at % anchors.length === index)];
+		groups.push({ ...group, tabs });
+	}
+	const top = layoutRow(groups.slice(0, 2));
+	const below = groups.slice(2);
+	return below.length === 0
+		? top
+		: {
+				kind: "split",
+				direction: "column",
+				children: [top, ...(below.length === 1 ? below : [layoutRow(below)])],
+				sizes: [0.5, 0.5],
+			};
+}
+
+function layoutRow(children: readonly PaneGroup[]): PaneNode {
+	return { kind: "split", direction: "row", children, sizes: children.map(() => 1 / children.length) };
+}
+
+export function rememberClosed(stack: readonly PaneId[], closed: readonly PaneId[]): readonly PaneId[] {
+	return [...stack.filter((pane) => !closed.includes(pane)), ...closed];
+}
+
+/** Reopen the newest closed pane that isn't already open, without disturbing the current layout. */
+export function reopenClosed(
+	tree: PaneNode,
+	focused: PaneId,
+	stack: readonly PaneId[],
+): { readonly tree: PaneNode; readonly pane: PaneId; readonly stack: readonly PaneId[] } | undefined {
+	const pane = stack.findLast((closed) => groupOf(tree, closed) === undefined);
+	const group = groupOf(tree, focused);
+	if (pane === undefined || group === undefined) {
+		return;
+	}
+	const reopened = openSplit(keepPane(zoomPane(tree, null), focused), pane, group.paneGroup, "right");
+	return { tree: activatePane(reopened, pane), pane, stack: stack.slice(0, stack.lastIndexOf(pane)) };
+}

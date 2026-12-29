@@ -129,8 +129,9 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 					})()`),
 					"every command has a visible icon",
 				);
-				const row = await browser.box("[data-command-row][data-highlighted]");
-				const more = await browser.box("[data-command-row][data-highlighted] + [data-command-more]");
+				const action = "[data-command-row]:has(+ [data-command-more])";
+				const row = await browser.box(action);
+				const more = await browser.box(`${action} + [data-command-more]`);
 				assert.ok(row.x + row.width >= more.x + more.width, "the highlight extends behind the menu button");
 				if (name === "phone") assert.deepEqual([more.width, more.height], [32, 32], "the default icon button");
 				const visible = `document.querySelector("[data-command-more]").checkVisibility({ opacityProperty: true })`;
@@ -149,7 +150,12 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 				await browser.type("[data-command-menu] input", "deploy");
 				await browser.wait(GO_TO_SHOWN);
 				await browser.wait(`document.querySelector('[data-command-row="Deploy fix"]') !== null`);
-				assert.equal(await browser.evaluate('document.querySelector("[data-command-group]")'), null);
+				assert.ok(
+					await browser.evaluate(
+						'document.querySelector(\'[data-command-row="Deploy fix"]\').closest("[data-command-group]") !== null',
+					),
+					"typed session results have a heading",
+				);
 				await browser.settled("[data-command-menu]");
 				assert.ok(
 					await browser.evaluate(`[...document.querySelectorAll("[data-command-row]")].every((row) => {
@@ -269,7 +275,10 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 		await browser.settled("[data-command-menu]");
 		const second = `document.querySelectorAll("[data-command-more]")[1]`;
 		// Tab through the form and the first two rows. The scroll area can itself be a tab stop.
-		for (let step = 0; step < 6; step++) {
+		const tabStops = await browser.evaluate<number>(
+			`document.querySelectorAll("[data-command-menu] :is(button, a, input, [tabindex])").length`,
+		);
+		for (let step = 0; step < tabStops; step++) {
 			await press(browser, TAB);
 			if (await browser.evaluate(`document.activeElement === ${second}`)) break;
 		}

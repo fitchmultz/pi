@@ -14,6 +14,7 @@ import {
 	useMessages,
 	useMessageText,
 	usePreHold,
+	ViewColumn2Icon,
 } from "@earendil-works/pi-roam/v1/web";
 import { dragMentions } from "@earendil-works/pi-roam/v1/web/mentions";
 import {
@@ -33,8 +34,10 @@ import styles from "./rail.module.css";
 import { RailAccess } from "./rail-access.tsx";
 import { RowActions } from "./rail-menu.tsx";
 import type { LevelSource, RailMenus, RailModel, RowLook } from "./rail-model.ts";
-import { useFailure } from "./session-rows.tsx";
-import { rowSession, SessionSplits } from "./session-splits.ts";
+import { RailProject } from "./rail-project.tsx";
+import { hostOf } from "./session-list-data.ts";
+import { useFailure, useRowActivity } from "./session-rows.tsx";
+import { rowSession, SessionSplitAvailable, SessionSplits } from "./session-splits.ts";
 
 /** One rail row over `model` (see the file's head). */
 export function RailRowViewImpl({ row, model }: { readonly row: RailRow; readonly model: RailModel }) {
@@ -116,6 +119,11 @@ const RowLine = memo(function RowLine({
 	const failure = useFailure(row);
 	const link = useRef<HTMLAnchorElement>(null);
 	const splits = useContext(SessionSplits);
+	const canSplit = useContext(SessionSplitAvailable);
+	const project = useContext(RailProject);
+	const session = rowSession(row);
+	const { presence, status, ask } = useRowActivity(row);
+	const host = hostOf(presence?.summary ?? null);
 	// An open place shows its icon's open form where it has one (a folder opened).
 	const shownKind = open && kindIcon !== undefined ? (OPEN_FORMS.get(kindIcon) ?? kindIcon) : kindIcon;
 	// The row's icon as a component of its own, for its menu's sheet: one per row and look.
@@ -127,7 +135,15 @@ const RowLine = memo(function RowLine({
 		[row, kindIcon, rowIcon],
 	);
 	const icon = <RowIcon kindIcon={shownKind} row={row} rowIcon={rowIcon} />;
-	const lead = leadOf(leadKind, icon, row, open, toggle);
+	const fold = leadOf(leadKind, icon, row, open, toggle);
+	const lead =
+		session === undefined ? (
+			fold
+		) : (
+			<span className={`${styles.lead} ${styles.sessionLead}`} data-coding-status="">
+				{Mark === undefined ? null : <Mark row={row} />}
+			</span>
+		);
 	if (row.kind === "workspace" && row.presence.kind === "inert")
 		return (
 			<span className={`${styles.line} ${styles.inert}`} data-coding-inert={row.workspace}>
@@ -139,6 +155,9 @@ const RowLine = memo(function RowLine({
 	const opensIn = AppIcon === undefined || appTitle === undefined ? undefined : t("opensIn", text(appTitle));
 	// Where it opens, and a failed row's failure: ⋯ takes its mark's place on a hover, so its link says it too.
 	const description = failure === null ? opensIn : opensIn === undefined ? failure : `${opensIn}. ${failure}`;
+	const projectHost = project?.workspace === row.workspace ? project?.host : undefined;
+	const elsewhere = session === undefined || host === project?.host ? undefined : host;
+	const parent = row.path.at(-2);
 	return (
 		<RowActions
 			Icon={SheetIcon}
@@ -147,9 +166,28 @@ const RowLine = memo(function RowLine({
 			away={opensIn !== undefined}
 			access={row.kind === "workspace" && row.access !== undefined ? <RailAccess access={row.access} /> : undefined}
 			end={<RowEnd Line={Line} row={row} source={source} />}
+			lineActions={
+				session === undefined ? undefined : (
+					<>
+						{leadKind === "disclosure" ? fold : null}
+						{canSplit && !selected ? (
+							<IconButton
+								aria-label={t("splitRight")}
+								data-coding-row-split=""
+								density="compact"
+								hierarchy="tertiary"
+								onClick={() => splits?.current?.split(session, "right")}
+								title={t("splitRight")}
+							>
+								<ViewColumn2Icon />
+							</IconButton>
+						) : null}
+					</>
+				)
+			}
 			menus={menus}
 			row={row}
-			status={Mark === undefined ? undefined : <Mark row={row} />}
+			status={session !== undefined || Mark === undefined ? undefined : <Mark row={row} />}
 		>
 			{(events) => (
 				<SideNavigation.Link
@@ -164,6 +202,7 @@ const RowLine = memo(function RowLine({
 					}}
 					onDragEnd={() => splits?.current?.drag(undefined)}
 					onMouseEnter={(event) => titleClipped(event, row.name)}
+					data-coding-session-status={session === undefined ? undefined : status}
 					// The primary button's or a touch's press: the click that follows opens the row.
 					onPointerDown={(event) => {
 						events.onPointerDown?.(event);
@@ -178,14 +217,86 @@ const RowLine = memo(function RowLine({
 					}
 					{...marker}
 				>
-					<span className={styles.name} data-coding-row-name="">
-						{row.name}
+					<span className={styles.rowIdentity}>
+						<span className={styles.primaryName}>
+							<span className={styles.name} data-coding-row-name="">
+								{row.name}
+							</span>
+							{projectHost === undefined ? null : (
+								<span className={styles.rowContext} title={projectHost}>
+									{projectHost}
+								</span>
+							)}
+						</span>
+						{session === undefined ? null : status === "needs-you" ? (
+							<span className={styles.rowDetail}>
+								<span className={styles.ask} title={ask}>
+									{ask || t("needsYou")}
+								</span>
+								{parent === undefined ? (
+									host
+								) : (
+									<ProjectContext
+										host={host}
+										name={project?.workspace === parent ? project.name : undefined}
+										parent={parent}
+										source={source}
+									/>
+								)}
+							</span>
+						) : failure !== null ? (
+							<span className={styles.rowDetail} title={failure}>
+								{failure}
+							</span>
+						) : elsewhere === undefined ? null : (
+							<span className={styles.rowDetail} title={elsewhere}>
+								{elsewhere}
+							</span>
+						)}
 					</span>
 				</SideNavigation.Link>
 			)}
 		</RowActions>
 	);
 });
+
+function ProjectContext({
+	parent,
+	name,
+	host,
+	source,
+}: {
+	readonly parent: WorkspaceId;
+	readonly name: string | undefined;
+	readonly host: string | undefined;
+	readonly source: LevelSource;
+}) {
+	return name === undefined ? (
+		<LocatedProjectContext host={host} parent={parent} source={source} />
+	) : (
+		<span className={styles.rowContext} title={[name, host].filter(Boolean).join(" · ")}>
+			{[name, host].filter(Boolean).join(" · ")}
+		</span>
+	);
+}
+
+function LocatedProjectContext({
+	parent,
+	host,
+	source,
+}: {
+	readonly parent: WorkspaceId;
+	readonly host: string | undefined;
+	readonly source: LevelSource;
+}) {
+	const project = source.useName(parent);
+	const name = [project.kind === "ready" ? project.value : undefined, host].filter(Boolean).join(" · ");
+	return name === "" ? null : (
+		<span className={styles.rowContext} title={name}>
+			{name}
+		</span>
+	);
+}
 
 /**
  * Gives a hovered row's link its full `name` as its tooltip while the row ends it in an ellipsis. On the link, as its

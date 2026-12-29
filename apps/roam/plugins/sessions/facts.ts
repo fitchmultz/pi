@@ -25,7 +25,7 @@ import { setRowFacts, Things } from "@earendil-works/pi-roam/v1/server";
 import { type RunState, type SessionSummary, SessionWorkspace } from "./contract.ts";
 import { pages } from "./pages.ts";
 import { sessionsPlugin } from "./plugin.ts";
-import { AgentStore } from "./store.ts";
+import { type AgentRow, AgentStore } from "./store.ts";
 
 /** A session's facts: when it was last active, what it asks of its viewers, its summary. */
 type Facts = { readonly touchedAt: EpochMs; readonly attention: Attention; readonly summary: SessionSummary };
@@ -48,21 +48,32 @@ type FactsSource = {
 	readonly busy: number;
 	readonly answeredAt: EpochMs;
 	readonly main: ConversationKey;
+	readonly ask?: string;
+	readonly backgroundJobs?: number;
 };
 
 /**
  * The facts of a session whose agent thing's row is `row`: last active at its newest message, an input or a final
- * answer (its making before the first), so a run's steps never move it in a list; failed, else working, else nothing
- * (the World's `needs-you` has no producer in a session); the summary without a failure's detail.
+ * answer (its making before the first), so a run's steps never move it in a list; failed, asking, working, or idle.
+ * The summary omits a failure's detail.
  */
-export function factsOf(row: FactsSource): Facts {
-	const { run, busy, answeredAt, main } = row;
+export function factsOf(row: FactsSource, host?: string): Facts {
+	const { run, busy, answeredAt, main, ask, backgroundJobs } = row;
 	const reason = run.kind === "failed" || run.kind === "stopped" ? run.reason : undefined;
-	const attention: Attention = run.kind === "failed" ? "failed" : busy > 0 ? "working" : "none";
+	const attention: Attention = run.kind === "failed" ? "failed" : ask ? "needs-you" : busy > 0 ? "working" : "none";
 	return {
 		touchedAt: row.lastMessageAt || row.createdAt,
 		attention,
-		summary: { run: run.kind, ...(reason === undefined ? {} : { reason }), busy, answeredAt, main },
+		summary: {
+			run: run.kind,
+			...(reason === undefined ? {} : { reason }),
+			busy,
+			answeredAt,
+			main,
+			...(host === undefined ? {} : { host }),
+			...(ask === undefined ? {} : { ask }),
+			...(backgroundJobs === undefined ? {} : { backgroundJobs }),
+		},
 	};
 }
 
@@ -78,7 +89,10 @@ function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
 		a.reason === b.reason &&
 		a.busy === b.busy &&
 		a.answeredAt === b.answeredAt &&
-		a.main === b.main
+		a.main === b.main &&
+		a.host === b.host &&
+		a.ask === b.ask &&
+		a.backgroundJobs === b.backgroundJobs
 	);
 }
 
@@ -121,14 +135,22 @@ async function publishNow(
 		const [row] = (await store.agents.ofSession.page({ session }, 1, context)).items;
 		if (row === undefined) return;
 		const [world] = await things.factsOf({ rows: [session] }, context);
-		if (world === undefined || sameAsWorld(factsOf(row), world)) return;
-		await setRowFacts(things, SessionWorkspace, { row: session, ...factsOf(row) }, context);
+		if (world === undefined) return;
+		const facts = factsOf(row, await hostName(row, things, context));
+		if (sameAsWorld(facts, world)) return;
+		await setRowFacts(things, SessionWorkspace, { row: session, ...facts }, context);
 	} catch (error) {
 		// Ending with the caller (a reload, the server's close) is no failure: the next start's pass publishes them.
 		if (context.abortSignal?.aborted !== true) {
 			reportError(`sessions: ${session}'s facts were not published`, error, context);
 		}
 	}
+}
+
+/** Resolve the machine on the publisher, so a rail or palette can draw the whole list from one answer. */
+async function hostName(row: AgentRow, things: Reference<typeof Things>, context: Context) {
+	const machine = row.host ?? row.location?.machine;
+	return machine === undefined ? undefined : ((await things.nameOf({ thing: machine }, context)) ?? machine);
 }
 
 /** The World's facts of a row, as `Things.factsOf` answers them. */
@@ -153,12 +175,16 @@ export async function healFacts(
 	context: Context,
 ): Promise<number> {
 	let asked = 0;
+	const hosts = new Map<string, string | undefined>();
 	for await (const rows of pages(store.agents.all, {}, context)) {
 		const held = await things.factsOf({ rows: rows.map(({ session }) => session) }, context);
 		const world = new Map(held.map((facts) => [facts.row, facts]));
 		for (const row of rows) {
 			const now = world.get(row.session);
-			if (now === undefined || sameAsWorld(factsOf(row), now)) continue;
+			if (now === undefined) continue;
+			const machine = row.host ?? row.location?.machine;
+			if (machine !== undefined && !hosts.has(machine)) hosts.set(machine, await hostName(row, things, context));
+			if (sameAsWorld(factsOf(row, machine === undefined ? undefined : hosts.get(machine)), now)) continue;
 			await publish(row.session, context);
 			asked++;
 		}

@@ -1,15 +1,12 @@
 // The rail's foot (target §20, "The rail"; on a phone the drawer's foot): what it shows, gathered into a plain model
 // (`RailFootModel`), drawn by the `RailFootView` token (the built-in `rail-foot-view.tsx`, or a plugin's replacement).
 // The gear opens Pi's Settings face, whose You group leads to the person's settings, and closes Global settings while
-// they show; Inbox is the frame's (`rail-inbox.tsx`), left to the host's menu in the shared phone bar; the things switch
-// is the rail model's.
+// they show. Custom footers may also use the rail's display switch.
 
 import { PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
 import { useLinks, useWorkspace } from "@earendil-works/pi-roam/v1/web";
-import { useSharedPhoneBar } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useMemo } from "react";
 import { RailFootView } from "./contract.web.ts";
-import { useRailInbox } from "./rail-inbox.tsx";
 import type { RailThings } from "./rail-model.ts";
 
 /**
@@ -28,20 +25,6 @@ export type RailFootModel = {
 	 * drawer first); `undefined` for a reader not present at Pi.
 	 */
 	readonly settings: { readonly pressed: boolean; readonly toggle: () => void } | undefined;
-	/**
-	 * The Inbox, `pressed` while it shows: `toggle` opens it, or closes it while pressed (closing the drawer first);
-	 * `label` names it with its count of waiting requests, `tip` without; `waiting` while any wait. `undefined` for a
-	 * reader who isn't a person and in the shared phone bar, whose menu has it.
-	 */
-	readonly inbox:
-		| {
-				readonly pressed: boolean;
-				readonly toggle: () => void;
-				readonly label: string;
-				readonly tip: string;
-				readonly waiting: boolean;
-		  }
-		| undefined;
 	/** The rail's things switch: which things it shows (`RailThings`), and `show` to change it. */
 	readonly things: { readonly shown: RailThings; readonly show: (things: RailThings) => void };
 };
@@ -61,8 +44,6 @@ export function RailFoot({ frame, closeGlobal, shown, show }: RailFootProps) {
 	// Pi: the page's one hold (the chrome holds it for the page's life).
 	const pi = useWorkspace(PI_WORKSPACE, INFO);
 	const info = pi.kind === "ready" ? pi.held.data.info : undefined;
-	const railInbox = useRailInbox();
-	const shared = useSharedPhoneBar();
 	const model = useMemo((): RailFootModel => {
 		const settings =
 			info?.present === true
@@ -77,23 +58,8 @@ export function RailFoot({ frame, closeGlobal, shown, show }: RailFootProps) {
 						},
 					}
 				: undefined;
-		const inbox =
-			railInbox === undefined || (railInbox.narrow && shared)
-				? undefined
-				: {
-						pressed: railInbox.close !== undefined,
-						toggle: () => {
-							const { close } = railInbox;
-							if (close === undefined) return railInbox.open();
-							if (frame.kind === "drawer") frame.close();
-							close();
-						},
-						label: railInbox.label,
-						tip: railInbox.name,
-						waiting: railInbox.badge !== undefined,
-					};
-		return { frame, settings, inbox, things: { shown, show } };
-	}, [frame, info, closeGlobal, links, railInbox, shared, shown, show]);
+		return { frame, settings, things: { shown, show } };
+	}, [frame, info, closeGlobal, links, shown, show]);
 	return <RailFootView model={model} />;
 }
 

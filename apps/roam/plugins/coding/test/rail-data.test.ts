@@ -260,7 +260,8 @@ describe("a report's cost in the rail", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(`document.querySelector("[data-coding-row='${other}']") !== null`);
 				if (things) {
 					// The things switch is in the rail's foot.
-					await browser.click("[data-coding-rail-foot] [data-coding-things-switch]");
+					await browser.click("[data-coding-rail-options]");
+					await browser.click("[data-coding-show-files='all']");
 					await browser.wait(
 						`document.querySelector("[data-coding-level='${alpha}'] [data-coding-thing]") !== null`,
 					);

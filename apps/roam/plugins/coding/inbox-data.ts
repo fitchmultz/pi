@@ -5,6 +5,7 @@ import {
 	type RequestId,
 	RequestInbox,
 	type RequestInboxPage,
+	type RequestView,
 	type Static,
 } from "@earendil-works/pi-roam/v1";
 import { PageConnection, useAction, useHeld, useRegistry } from "@earendil-works/pi-roam/v1/web";
@@ -39,7 +40,7 @@ function useDeclines(person: PersonId | undefined) {
 	return { items: queue.items, update };
 }
 
-export function useInbox(person: PersonId | undefined) {
+export function useInbox(person: PersonId | undefined, readCount = true) {
 	const declines = useDeclines(person);
 	const [retaking, setRetaking] = useState(false);
 	const hold = useHeld(RequestInbox, retaking || person === undefined ? undefined : {}, ["revision"]);
@@ -82,7 +83,7 @@ export function useInbox(person: PersonId | undefined) {
 	const [read, setRead] = useState<{ generation: object; count: number | undefined }>();
 	const current = read?.generation === countGeneration ? read : undefined;
 	useEffect(() => {
-		if (held === undefined || !connected) return;
+		if (!readCount || held === undefined || !connected) return;
 		let active = true;
 		queueMicrotask(() => {
 			if (!active) return;
@@ -94,7 +95,7 @@ export function useInbox(person: PersonId | undefined) {
 		return () => {
 			active = false;
 		};
-	}, [held, connected, countGeneration, overlap]);
+	}, [held, connected, countGeneration, overlap, readCount]);
 	return {
 		hold,
 		serverRevision,
@@ -157,4 +158,44 @@ export function useInboxPage(load: InboxData["load"], tab: InboxTab, activeTab: 
 		};
 	}, [activeTab, tab, current, read]);
 	return { current, read };
+}
+
+const NO_REQUESTS: readonly RequestView[] = [];
+
+export type InboxPageData = ReturnType<typeof useInboxPage>;
+
+/** Whether the attention surface is waiting for the initial page or more actionable results. */
+export function waitingRequestsPending(inbox: InboxData, { current }: InboxPageData): boolean {
+	if (!inbox.connected) return false;
+	if (inbox.hold.kind === "loading") return true;
+	if (inbox.hold.kind !== "ready") return false;
+	return (
+		current === undefined ||
+		current.kind === "loading" ||
+		(current.kind === "ready" &&
+			(current.more === "loading" || (current.more === "idle" && current.page.next !== undefined)))
+	);
+}
+
+/** The attention queue visits any actionable request, not just the ones on Inbox's first visible page. */
+export function useWaitingRequests(
+	{ current, read }: InboxPageData,
+	inbox: InboxData,
+	exhaustive: boolean,
+): readonly RequestView[] {
+	useEffect(() => {
+		if (exhaustive && current?.kind === "ready" && current.more === "idle" && current.page.next !== undefined)
+			read(current.page);
+	}, [exhaustive, current, read]);
+	const rows = current?.kind === "ready" ? current.page.rows : NO_REQUESTS;
+	const declines = inbox.declines.items;
+	return useMemo(
+		() =>
+			declines.length === 0
+				? rows
+				: rows.filter(
+						({ request }) => !declines.some((item) => item.request === request && item.phase !== "failed"),
+					),
+		[rows, declines],
+	);
 }

@@ -27,6 +27,7 @@ import { type ComponentType, memo, type ReactNode, useCallback, useMemo } from "
 /** A row of Go to: what it names, shown as the source said, and where a pick goes. */
 export type GoToItem = {
 	readonly key: string;
+	readonly type: string;
 	readonly label: string;
 	readonly hint: string | undefined;
 	readonly icon: ComponentType;
@@ -122,6 +123,7 @@ const TypeSource = memo(function TypeSource(props: {
 				if (at?.kind !== "target") continue;
 				items.push({
 					key: `${entry.type.name}:${item.key}`,
+					type: entry.type.name,
 					label: item.label,
 					hint: item.hint,
 					icon: item.icon ?? entry.page.icon,

@@ -12,6 +12,7 @@ import { ManagedThingsList, Workspace } from "@earendil-works/pi-roam/v1";
 import { waitFor } from "@testing-library/dom";
 import { at, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
 import { present } from "../../../test/world-page.tsx";
+import { showFiles } from "./rail-page.tsx";
 
 /** Whether level `id`'s fold says it is expanded. */
 const expandedOf = (id: string) => document.querySelector(`[data-coding-fold='${id}']`)?.getAttribute("aria-expanded");
@@ -78,8 +79,8 @@ describe("the rail's holds", () => {
 		await present(`[data-coding-row='${p3}']`);
 		await page.loaded();
 		assert.deepEqual(listings(), [pi], "content shown (the first value): the open root's listing");
-		// All things (the switch is in the rail's foot): the same listing, the folded p3's none.
-		await page.user.click(await present("[data-coding-rail-foot] [data-coding-things-switch]"));
+		// All things: the same listing, the folded p3's none.
+		await showFiles(page, "all");
 		await present(`[data-coding-level='${pi}'] [data-coding-thing]`);
 		await page.loaded();
 		assert.deepEqual(listings(), [pi]);
@@ -95,7 +96,7 @@ describe("the rail's holds", () => {
 		assert.deepEqual(listings(), [pi, p3, deployFix]);
 		assert.deepEqual(holdsOf(deployFix), [ManagedThingsList.name], "its listing alone");
 		// No things: a session has no fold.
-		await page.user.click(await present("[data-coding-rail-foot] [data-coding-things-switch]"));
+		await showFiles(page, "none");
 		await page.loaded();
 		assert.ok(document.querySelector(`[data-coding-fold='${deployFix}']`) === null, "a session has no fold");
 	});

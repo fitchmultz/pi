@@ -25,6 +25,8 @@ import {
 	KeyboardCommandKeyIcon,
 	Menu,
 	MoreHorizIcon,
+	useComponent,
+	useKeyMatch,
 	useLinks,
 	useMessages,
 	useMessageText,
@@ -54,7 +56,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { OpenMenu } from "./contract.web.ts";
+import { OpenMenu, PaletteContent, type PaletteMatch, type PaletteSourceProps, SplitResult } from "./contract.web.ts";
 import { type GoToItem, useGoTo } from "./go-to.tsx";
 import { FirstKeyCaps } from "./key-caps.tsx";
 import { openKeysFor } from "./keys-section.tsx";
@@ -111,7 +113,8 @@ export function CommandMenuView(props: CommandMenuViewProps) {
 	const own = useOverlayCommandScope();
 	// One map of continues for the menu's life: rows add theirs as they are drawn.
 	const [continues] = useState(() => new Map<Element, () => void>());
-	const menu = useMemo<MenuPick>(() => ({ pick: props.pick, continues }), [props.pick, continues]);
+	const [splits] = useState(() => new Map<Element, () => void>());
+	const menu = useMemo<MenuPick>(() => ({ pick: props.pick, continues, splits }), [props.pick, continues, splits]);
 	return (
 		<MenuContext value={menu}>
 			{/* Keyed by its depth and kind: each page starts with its own query and chips. */}
@@ -155,6 +158,7 @@ function Popup(props: {
 	const places = useRef(0);
 	const { top, scope, stack, back } = props;
 	const menu = useMenu();
+	const splitKey = useKeyMatch(SplitResult);
 	// The popup's element: a row's ⋯ draws its menu inside it, above the dialog's backdrop and inside its modal scope.
 	const [element, setElement] = useState<HTMLElement | null>(null);
 	const ref = useCallback(
@@ -202,11 +206,13 @@ function Popup(props: {
 			else if (top.kind === "page") back(stack.length - 1);
 			else return;
 			event.preventDefault();
-		} else if (event.key === "Tab" && !event.shiftKey) {
+		} else if ((event.key === "Tab" && !event.shiftKey) || splitKey(event.nativeEvent)) {
 			const active = field.getAttribute("aria-activedescendant");
 			const row = active === null ? null : field.ownerDocument.getElementById(active);
-			const goOn = row === null || row.hasAttribute("data-disabled") ? undefined : menu.continues.get(row);
+			const actions = event.key === "Tab" ? menu.continues : menu.splits;
+			const goOn = row === null || row.hasAttribute("data-disabled") ? undefined : actions.get(row);
 			if (goOn === undefined) return;
+			event.preventBaseUIHandler();
 			event.preventDefault();
 			goOn();
 		}
@@ -391,9 +397,34 @@ function RootPage(
 	const { focused, beneath, query } = props;
 	const text = useMessageText();
 	const declared = useRegistry(Commands);
+	const Source = useComponent(PaletteContent);
+	const route = useRoute();
+	const focus = route.kind === "target" || route.kind === "at" ? route.target.workspace : undefined;
+	const workspace = useWorkspace(Source === undefined ? undefined : focus, INFO);
+	const kind = workspace.kind === "ready" ? workspace.held.data.info.kind : undefined;
 	const version = useCommandsVersion();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what tells the scopes changed
 	const handled = useMemo(() => commandsAt(focused, { beneath }), [focused, beneath, version]);
+	const action = useCallback(
+		<A,>(declaration: Command<A>) => {
+			const handler = handled.find(({ command }) => command === declaration.id)?.handler;
+			return handler === undefined ? undefined : (args: A) => handler.run(args);
+		},
+		[handled],
+	);
+	const [reported, setReported] = useState<SourceReport>();
+	const report = useCallback<PaletteSourceProps["report"]>(
+		(next) => {
+			setReported((before) =>
+				before?.query === query && before.matches === next.matches && before.pending === next.pending
+					? before
+					: { ...next, query },
+			);
+		},
+		[query],
+	);
+	const destinations = Source === undefined ? null : <Source action={action} query={query} report={report} />;
+	const current = Source !== undefined && reported?.query === query ? reported : undefined;
 	const offered = useMemo(() => {
 		const found: Offered[] = [];
 		for (const each of handled) {
@@ -412,16 +443,35 @@ function RootPage(
 		// An empty query keeps the walk's order (the nearest scope's first); a typed one ranks.
 		return query === "" ? found : found.sort(byRank);
 	}, [handled, declared, query, text]);
-	if (query !== "") return <Results query={query} offered={offered} order={props.order} fixed={props.fixed} />;
-	if (offered.length === 0) return null;
+	if (query !== "")
+		return (
+			<Results
+				destinations={destinations}
+				matches={current?.matches ?? []}
+				destinationsPending={Source !== undefined && (current === undefined || current.pending)}
+				enrichedType={Source === undefined ? undefined : reported?.enriches}
+				query={query}
+				offered={offered}
+				order={props.order}
+				fixed={props.fixed}
+			/>
+		);
+	const session = kind !== undefined && Source !== undefined && reported?.actionsFor === kind;
 	return (
-		<CommandGroupPart title={messages.message("commands")}>
-			{offered.map((each) => (
-				<CommandRow key={each.handled.command} offered={each} />
-			))}
-		</CommandGroupPart>
+		<>
+			{destinations}
+			{offered.length === 0 ? null : (
+				<CommandGroupPart title={messages.message(session ? "actionsForSession" : "commands")}>
+					{offered.map((each) => (
+						<CommandRow key={each.handled.command} offered={each} />
+					))}
+				</CommandGroupPart>
+			)}
+		</>
 	);
 }
+
+type SourceReport = Parameters<PaletteSourceProps["report"]>[0] & { readonly query: string };
 
 /** How well `query` matches a command: the best `rankLabel` of its title and search terms (read by `text`). */
 function bestMatch(
@@ -548,25 +598,43 @@ function Results({
 	query,
 	order,
 	fixed,
-}: Ranking & { readonly offered: readonly Offered[]; readonly query: string }) {
+	destinations,
+	matches,
+	destinationsPending,
+	enrichedType,
+}: Ranking & {
+	readonly offered: readonly Offered[];
+	readonly query: string;
+	readonly destinations: ReactNode;
+	readonly matches: readonly PaletteMatch[];
+	readonly destinationsPending: boolean;
+	readonly enrichedType: string | undefined;
+}) {
 	const text = useMessageText();
 	const menu = useMenu();
 	const { sources, shown, done } = useGoTo(query, usePlace());
-	const rows: { key: string; score: number; row: ReactNode }[] = [];
+	const commandTitle = messages.message("commands");
+	const searchTitle = messages.message("searchResults");
+	const rows: RankedResult[] = [];
 	for (const each of offered) {
 		const { handled, declaration, title, match } = each;
 		const key = declaration.id;
 		const action = declaration.forQuery;
 		if (match.score > 0 || !action) {
-			rows.push({ key, score: match.score, row: <CommandRow key={key} offered={each} /> });
+			rows.push({
+				key,
+				score: match.score,
+				title: action ? searchTitle : commandTitle,
+				row: <CommandRow key={key} offered={each} />,
+			});
 			continue;
 		}
 		const label = text(action.title(query));
 		const Icon = declaration.icon ?? KeyboardCommandKeyIcon;
 		rows.push({
 			key,
-			// Keep the fallback after both positive matches and disabled rows from the last query.
 			score: -1,
+			title: searchTitle,
 			row: (
 				<SearchDialog.Result
 					key={key}
@@ -587,44 +655,86 @@ function Results({
 			),
 		});
 	}
+	const contributions = new Map(matches.map((result) => [result.key, result]));
 	for (const group of shown?.groups ?? []) {
 		for (const [at, item] of group.items.entries()) {
 			const stale = shown?.asked.query !== query || at >= group.found;
+			const workspace = item.target.workspace;
+			const enriched =
+				enrichedType === item.type && item.target.kind === "workspace" ? contributions.get(workspace) : undefined;
+			if (enriched !== undefined) {
+				const hint = item.hint;
+				rows.push({
+					...enriched,
+					row: hint === undefined ? enriched.row : (enriched.withHint?.(hint) ?? enriched.row),
+				});
+				contributions.delete(workspace);
+				continue;
+			}
 			rows.push({
 				key: item.key,
 				score: stale ? 0 : item.score,
+				title: group.title,
 				row: <GoToRow item={item} key={item.key} stale={stale} />,
 			});
 		}
 	}
+	rows.push(...contributions.values());
 	rows.sort((a, b) => {
 		if (fixed) {
-			// After an arrow press new results join below the rows the person navigated.
 			const position = (fixed.get(a.key) ?? fixed.size) - (fixed.get(b.key) ?? fixed.size);
 			if (position !== 0) return position;
 		}
 		return b.score - a.score;
 	});
+	// Keep the two best destinations above the fallback. Search remains visible even with a long result list,
+	// and a typed session name still opens that session on Enter.
+	const ranked = fixed || enrichedType === undefined ? rows : pinSearch(rows);
+	const sections: { readonly key: string; readonly title: MessageData; readonly rows: ReactNode[] }[] = [];
+	for (const result of ranked) {
+		const last = sections.at(-1);
+		if (last?.title.namespace === result.title.namespace && last.title.key === result.title.key) {
+			last.rows.push(result.row);
+		} else {
+			sections.push({ key: result.key, title: result.title, rows: [result.row] });
+		}
+	}
 	useLayoutEffect(() => {
-		order.current = rows.map((row) => row.key);
+		order.current = ranked.map(({ key }) => key);
 	});
 	const errors = shown?.errors ?? [];
 	return (
 		<>
 			{sources}
-			{rows.map(({ row }) => row)}
+			{enrichedType === undefined
+				? ranked.map(({ row }) => row)
+				: sections.map((section) => (
+						<CommandGroupPart key={section.key} title={section.title}>
+							{section.rows}
+						</CommandGroupPart>
+					))}
+			{destinations}
 			{errors.map((group) => (
 				<CommandGroupPart key={group.key} title={group.title}>
 					<ErrorLine text={group.error} />
 				</CommandGroupPart>
 			))}
-			{rows.length === 0 && errors.length === 0 ? (
+			{!ranked.some(({ score }) => score > 0) && errors.length === 0 ? (
 				<SearchDialog.Message data-command-empty="">
-					{text(messages.message(done ? "nothingFound" : "searching"))}
+					{text(messages.message(done && !destinationsPending ? "nothingFound" : "searching"))}
 				</SearchDialog.Message>
 			) : null}
 		</>
 	);
+}
+
+type RankedResult = PaletteMatch;
+
+function pinSearch(rows: readonly RankedResult[]): readonly RankedResult[] {
+	const fallback = rows.filter(({ score }) => score < 0);
+	const matches = rows.filter(({ score }) => score >= 0);
+	const before = Math.min(2, matches.filter(({ score }) => score > 0).length);
+	return [...matches.slice(0, before), ...fallback, ...matches.slice(before)];
 }
 
 /** A row of Go to: a pick opens what it names, unless it is `stale`. */

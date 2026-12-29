@@ -75,6 +75,7 @@ export const catalog = {
 				: `${place === "first" ? "Sesión" : "sesión"} cambiada ${formatNumber(count)} veces`,
 		shared: "Compartida con las personas de aquí",
 		markFailed: "Fallida",
+		markNeedsYou: "Requiere tu atención",
 		markFailedWhy: (reason: string) => `Fallida: ${reason}`,
 		failedModel: "La respuesta del modelo falló",
 		failedNoModel: "No hay ningún modelo disponible",

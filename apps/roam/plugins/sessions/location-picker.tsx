@@ -21,7 +21,9 @@ export function LocationPickerView(props: LocationPickerProps) {
 	const { t } = useMessages(messages);
 	const open = useOpenCommandMenu();
 	const said = saidOf(props);
-	const words = <LocationWords empty={empty} look={look} said={said} workspace={workspace} />;
+	const words = (
+		<LocationWords empty={empty} look={look} said={said} showMachine={props.showMachine} workspace={workspace} />
+	);
 	const holder = holderOf(props);
 	if (holder === undefined || open === undefined)
 		return look === "phrase" ? (
@@ -40,6 +42,24 @@ export function LocationPickerView(props: LocationPickerProps) {
 			</span>
 		);
 	const press = () => open({ title: t("changeLocation"), page: <LocationPage holder={holder} /> });
+	if (look === "line" && props.showMachine)
+		return (
+			<WithPath
+				said={said}
+				trigger={(described) => (
+					<button
+						aria-describedby={described}
+						className={styles.line}
+						data-sessions-location=""
+						onClick={press}
+						type="button"
+					/>
+				)}
+				workspace={workspace}
+			>
+				{words}
+			</WithPath>
+		);
 	if (look === "line")
 		return (
 			<button className={styles.line} data-sessions-location="" onClick={press} type="button">

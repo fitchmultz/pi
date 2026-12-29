@@ -13,7 +13,7 @@ import { fireEvent, waitFor } from "@testing-library/dom";
 import { at, codingPage } from "../../../test/coding-page.tsx";
 import testApp from "../../../test/plugins/test-app/web.tsx";
 import { absent, gone, here, present } from "../../../test/world-page.tsx";
-import { openRail } from "./rail-page.tsx";
+import { openRail, showFiles } from "./rail-page.tsx";
 
 const FIELD = "[data-coding-rename]";
 const lineOf = (workspace: string) => `[data-coding-row='${workspace}']`;
@@ -194,10 +194,8 @@ describe("a name edited in its row", () => {
 		const { page, pi, p3, loose } = await atPi();
 		const thing = (await page.things.placesIn(pi)).find(({ kind }) => kind === CodingToolsKind.name)!
 			.thing as ThingId;
-		await present("[data-coding-things-switch]");
-		// The foot is as wide as what is in it: the Inbox\'s count moves the switch.
 		await page.loaded();
-		await page.user.click(await present("[data-coding-things-switch='content']"));
+		await showFiles(page, "all");
 		const row = await present(`[data-coding-level='${pi}'] [data-coding-thing='${thing}']`);
 		await present(lineOf(p3));
 		await page.loaded();

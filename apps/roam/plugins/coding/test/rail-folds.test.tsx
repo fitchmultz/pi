@@ -11,6 +11,7 @@ import { at, type CodingTree, codingPage } from "../../../test/coding-page.tsx";
 import { modelProvider } from "../../../test/component-world.node.ts";
 import { storageNow } from "../../../test/stored-slots.tsx";
 import { absent, present } from "../../../test/world-page.tsx";
+import { showFiles } from "./rail-page.tsx";
 
 /** Whether the fold `selector` finds says it is expanded. */
 const expanded = (selector: string) => document.querySelector(selector)?.getAttribute("aria-expanded");
@@ -96,10 +97,8 @@ describe("the rail's other folds across a page load", () => {
 			await twoProviders(tree);
 			return { address: at([tree.pi]), person: tree.person };
 		});
-		await present("[data-coding-things-switch]");
-		// The foot is as wide as what is in it: the Inbox\'s count moves the switch.
 		await page.loaded();
-		await page.user.click(await present("[data-coding-rail-foot] [data-coding-things-switch]"));
+		await showFiles(page, "all");
 		await page.user.click(await present(group));
 		await waitFor(() => assert.equal(expanded(group), "true"));
 		await page.user.click(await present("[data-coding-archive-fold]"));
@@ -115,10 +114,8 @@ describe("the rail's other folds across a page load", () => {
 			return { address: at([tree.pi]) };
 		});
 		await present("[data-coding-archive='open']");
-		await present("[data-coding-things-switch]");
-		// The foot is as wide as what is in it: the Inbox\'s count moves the switch.
 		await page.loaded();
-		await page.user.click(await present("[data-coding-rail-foot] [data-coding-things-switch]"));
+		await showFiles(page, "all");
 		await waitFor(() => assert.equal(expanded(group), "true"));
 	});
 });

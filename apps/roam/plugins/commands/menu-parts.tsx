@@ -9,7 +9,7 @@
 
 import { Chip, SearchDialog, Stack, Text } from "@earendil-works/elanor-react";
 import { type EpochMs, type MessageData, NO_TIME } from "@earendil-works/pi-roam/v1";
-import { type CommandResult, useMessages, useMessageText } from "@earendil-works/pi-roam/v1/web";
+import { type CommandResult, useCommandKeys, useMessages, useMessageText } from "@earendil-works/pi-roam/v1/web";
 import {
 	type ComponentType,
 	createContext,
@@ -22,7 +22,7 @@ import {
 	useLayoutEffect,
 	useRef,
 } from "react";
-import type { CommandItemProps, CommandResultContentProps } from "./contract.web.ts";
+import { type CommandItemProps, type CommandResultContentProps, SplitResult } from "./contract.web.ts";
 import styles from "./menu-parts.module.css";
 import { messages } from "./messages.ts";
 
@@ -44,6 +44,7 @@ export type Menu = {
 	readonly pick: (row: PickRow, onPick: () => CommandResult) => void;
 	/** The continues of the rows drawn now, by their elements: what Tab in the field runs on the highlighted one. */
 	readonly continues: Map<Element, () => void>;
+	readonly splits: Map<Element, () => void>;
 };
 
 /** The open menu, read by its parts; only this plugin's code renders them. */
@@ -118,17 +119,21 @@ function ResultTime({ at }: { readonly at: EpochMs }) {
 
 /** `CommandItem`'s implementation: one choice, picked by a press or Enter, going on by Tab. */
 export function CommandItemPart(props: CommandItemProps) {
+	const keys = useCommandKeys(SplitResult);
+	const { t } = useMessages(messages);
 	return (
 		<MenuRow
 			disabled={props.disabled}
 			hint={props.hint}
 			icon={props.icon}
-			name={props.title}
+			name={props.itemId ?? props.title}
 			onContinue={props.onContinue}
 			onPick={props.onPick}
+			onSplit={props.onSplit}
 			title={props.title}
 		>
-			{null}
+			{props.detail}
+			{props.onSplit && keys ? <kbd title={t("openResultInSplit")}>{keys}</kbd> : null}
 		</MenuRow>
 	);
 }
@@ -149,12 +154,17 @@ export function MenuRow(props: {
 	readonly disabled?: boolean | undefined;
 	readonly onPick?: (() => CommandResult) | undefined;
 	readonly onContinue?: (() => void) | undefined;
+	readonly onSplit?: (() => CommandResult) | undefined;
 	readonly children: ReactNode;
 }) {
 	const menu = useMenu();
 	const Icon = props.icon;
-	const { onPick, onContinue } = props;
-	const ref = useContinue(onContinue, menu);
+	const { onPick, onContinue, onSplit } = props;
+	const ref = useResultKeys(
+		onContinue,
+		onSplit === undefined ? undefined : () => menu.pick({ name: props.name, title: props.title }, onSplit),
+		menu,
+	);
 	const onClick = (event: MouseEvent) => {
 		// Elanor's result closes the dialog on its click, and Base UI's item selects its value: neither for a pick, which
 		// closes the menu itself. A disabled row picks nothing, whatever lets a click through to it.
@@ -165,18 +175,6 @@ export function MenuRow(props: {
 			menu.pick({ name: props.name, title: props.title, placeholder: props.placeholder }, onPick);
 		else onContinue?.();
 	};
-	const label = (
-		<>
-			<span data-command-label="" className={styles.title}>
-				{props.title}
-			</span>
-			{props.hint === undefined ? null : (
-				<span data-command-hint="" className={styles.hint}>
-					{props.hint}
-				</span>
-			)}
-		</>
-	);
 	return (
 		<SearchDialog.Result
 			className={styles.row}
@@ -189,48 +187,55 @@ export function MenuRow(props: {
 			onMouseMove={props.disabled && onContinue ? (event) => event.preventBaseUIHandler() : undefined}
 			ref={ref}
 			render={props.href === undefined ? renderButton : undefined}
-			value={props.href === undefined ? props.title : props.name}
+			value={props.name}
 		>
 			<span aria-hidden="true" className={styles.icon}>
 				{Icon === undefined ? null : <Icon />}
 			</span>
-			{/* A destination title can fill the space left after the icon. Its hint gives way first. */}
-			{props.href === undefined ? (
-				label
-			) : (
-				<Stack
-					direction="row"
-					align="center"
-					gap="small"
-					title={props.hint ? `${props.title} · ${props.hint}` : props.title}
-				>
-					{label}
-				</Stack>
-			)}
+			<span
+				className={styles.label}
+				title={props.hint === undefined ? props.title : `${props.title} · ${props.hint}`}
+			>
+				<span data-command-label="" className={styles.title}>
+					{props.title}
+				</span>
+				{props.hint === undefined ? null : (
+					<span data-command-hint="" className={styles.hint}>
+						{props.hint}
+					</span>
+				)}
+			</span>
 			<span className={styles.end}>{props.children}</span>
 		</SearchDialog.Result>
 	);
 }
 
 /** A row's ref keeping its newest `onContinue` in `menu.continues` while it is drawn (none: nothing kept). */
-function useContinue(onContinue: (() => void) | undefined, menu: Menu): RefCallback<HTMLElement> | undefined {
-	const latest = useRef(onContinue);
+function useResultKeys(
+	onContinue: (() => void) | undefined,
+	onSplit: (() => void) | undefined,
+	menu: Menu,
+): RefCallback<HTMLElement> | undefined {
+	const latest = useRef({ onContinue, onSplit });
 	useLayoutEffect(() => {
-		latest.current = onContinue;
+		latest.current = { onContinue, onSplit };
 	});
 	const goes = onContinue !== undefined;
-	const { continues } = menu;
+	const splitsHere = onSplit !== undefined;
+	const { continues, splits } = menu;
 	const ref = useCallback(
 		(element: HTMLElement | null) => {
-			if (element === null || !goes) return;
-			continues.set(element, () => latest.current?.());
+			if (element === null) return;
+			if (goes) continues.set(element, () => latest.current.onContinue?.());
+			if (splitsHere) splits.set(element, () => latest.current.onSplit?.());
 			return () => {
 				continues.delete(element);
+				splits.delete(element);
 			};
 		},
-		[continues, goes],
+		[continues, goes, splits, splitsHere],
 	);
-	return goes ? ref : undefined;
+	return goes || splitsHere ? ref : undefined;
 }
 
 /** A result as a button: its `href` (Elanor's result asks for one) unused. */

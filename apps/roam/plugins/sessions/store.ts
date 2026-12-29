@@ -54,6 +54,7 @@ import {
 	PersistentStatus,
 	ROOT_MAIN,
 	RunState,
+	SessionAsk,
 	SubagentRow,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -94,6 +95,9 @@ export const AgentRow = obj({
 	standIn: str(),
 	main: ConversationKey,
 	maxTurns: opt(MaxTurnsOrNull),
+	host: opt(str<MachineId>()),
+	ask: opt(SessionAsk),
+	backgroundJobs: opt(int({ min: 0 })),
 });
 
 /** An agent thing's row (see `AgentRow`). */
@@ -138,7 +142,7 @@ export type ChoiceRow = Static<typeof ChoiceRow>;
 
 /** The agent thing's store: its rows as named queries (each a key or index search), and every write. */
 export const AgentStore = sessionsPlugin.local("store", {
-	version: 2,
+	version: 3,
 	params: {},
 	members: {
 		/**
@@ -546,8 +550,18 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						if (person !== undefined && location !== null) await used(tx, person, location, epochNow());
 						// The main conversation's move is the session's too (its default, which new ones start from), by the
 						// row's `main` in this transaction, as `archive` reads it.
-						if (conversation === undefined || conversation === row.main)
-							tx.update(agents, { agentThing }, { location, machine: machineOf(location) });
+						if (conversation === undefined || conversation === row.main) {
+							const saved =
+								conversation === undefined
+									? await tx.get(settings, { agentThing, conversation: row.main })
+									: undefined;
+							const override = saved?.location.kind === "set" ? saved.location.value : null;
+							tx.update(
+								agents,
+								{ agentThing },
+								{ location, machine: machineOf(location), host: (override ?? location)?.machine },
+							);
+						}
 						// A dropped move: the conversation follows its owner again.
 						if (conversation !== undefined)
 							await choose(
@@ -565,16 +579,18 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			setMain: ({ agentThing, conversation }, ctx) =>
 				onRow(
 					agentThing,
-					async (tx) => {
+					async (tx, row) => {
+						const chosen = await tx.get(settings, { agentThing, conversation });
 						// Main is a top-level conversation: a subagent (task-owned, reporting to main) never is.
-						if ((await tx.get(settings, { agentThing, conversation }))?.name)
+						if (chosen?.name)
 							throw invalid("args", `sessions: conversation ${conversation} is a subagent: it can't be main`, {
 								message: messages.message("subagentNotMain"),
 							});
 						// Its row from now on, as a report then updates it (the first time it is named main).
 						if ((await tx.get(conversations, { agentThing, conversation })) === undefined)
 							tx.put(conversations, unreported(agentThing, conversation, MAIN_NAME, 0));
-						tx.update(agents, { agentThing }, { main: conversation });
+						const location = chosen?.location.kind === "set" ? chosen.location.value : null;
+						tx.update(agents, { agentThing }, { main: conversation, host: (location ?? row.location)?.machine });
 					},
 					ctx,
 				),
@@ -831,6 +847,9 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			const busy = report.busy ?? row.busy;
 			const wakeAt = report.wakeAt === undefined ? row.wakeAt : (report.wakeAt ?? NO_TIME);
 			const active = report.active === undefined ? row.active : report.active ? 1 : 0;
+			const hostChanged = report.kind === "whole" || report.host !== undefined;
+			const mainSettings = hostChanged ? await tx.get(settings, { agentThing, conversation: row.main }) : undefined;
+			const location = mainSettings?.location.kind === "set" ? mainSettings.location.value : null;
 			tx.update(
 				agents,
 				{ agentThing },
@@ -844,6 +863,12 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					lastMessageAt: later(row.lastMessageAt, report.lastMessageAt),
 					answeredAt: later(row.answeredAt, report.answeredAt),
 					wakeAt,
+					// A report sent just before a move cannot restore the previous location over the saved choice.
+					...(hostChanged ? { host: (location ?? row.location)?.machine ?? report.host ?? undefined } : {}),
+					...(report.kind === "whole" || report.ask !== undefined ? { ask: report.ask ?? undefined } : {}),
+					...(report.kind === "whole" || report.backgroundJobs !== undefined
+						? { backgroundJobs: report.backgroundJobs ?? undefined }
+						: {}),
 				},
 			);
 		}

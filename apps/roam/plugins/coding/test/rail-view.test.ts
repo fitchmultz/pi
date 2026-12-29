@@ -152,7 +152,7 @@ describe("the rail", { skip: BROWSER_SKIP }, () => {
 			);
 			assert.equal(await browser.evaluate(`document.querySelector("[data-coding-new]") === null`), true);
 			await browser.wait(seen("[data-coding-rail-actions] [data-command-menu-button]"));
-			await browser.wait(seen("[data-coding-rail-foot] [data-coding-inbox-entry]"));
+			await browser.wait(seen("[data-coding-rail-actions] [data-coding-needs-you]"));
 			assert.deepEqual(browser.errors, []);
 			assert.deepEqual(w.page.server.errors, []);
 		} finally {
@@ -195,7 +195,7 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 		await w.page.server.host.root(async (ctx) => {
 			const things = await ctx.get(Things, {});
 			const at = (ms: number) => epochPlus(epochNow(), ms);
-			const busy = { run: "busy", busy: 1, answeredAt: 0, main: ROOT_MAIN } as const;
+			const busy = { run: "busy", busy: 1, answeredAt: 0, main: ROOT_MAIN, backgroundJobs: 2 } as const;
 			const loose = { touchedAt: at(-23 * 3_600_000), attention: "working", summary: busy } as const;
 			const fix = { touchedAt: at(0), attention: "failed", summary: { ...busy, reason: "no_model" } } as const;
 			await setRowFacts(things, SessionWorkspace, { row: w.loose, ...loose }, ctx);
@@ -210,204 +210,81 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 	const REASON = "No model available";
 	const status = (session: string) => `[data-coding-item='${session}'] [data-coding-status]`;
 	const time = (session: string) => `[data-coding-item='${session}'] [data-coding-session-time]`;
-	/** An element's box edge (`left`, `right`) or centre, by its selector. */
-	const at = (selector: string, edge: "left" | "right" | "centre") =>
-		`(() => { const b = document.querySelector("${selector}").getBoundingClientRect(); return ${edge === "centre" ? "b.left + b.width / 2" : `b.${edge}`}; })()`;
-
-	it("centers working, failed and unread marks under ⋯ on desktop and in the time column on a phone", async () => {
-		const w = await codingWorld(DESKTOP);
-		try {
-			const { browser, server } = w.page;
-			await server.host.root(
-				async (ctx) =>
-					(await ctx.get(MyMarks, {})).set({ workspace: w.loose, row: w.loose, mark: ReadAt.name, value: 1 }, ctx),
-				context,
-				{ principal: w.page.as },
-			);
-			await w.page.open(w.at([w.pi, w.p3]));
-			const menu = `[data-coding-item='${w.loose}'] [data-coding-more] svg`;
-			for (const viewport of [DESKTOP, PHONE]) {
+	for (const viewport of [DESKTOP, PHONE]) {
+		it(`keeps status at the start of each row on ${viewport.phone ? "a phone" : "desktop"}`, async () => {
+			const { w, idle } = await threeRows(viewport);
+			try {
+				const { browser } = w.page;
+				await w.page.open(w.at([w.pi, w.p3]));
 				if (viewport.phone) {
-					await browser.size(PHONE);
 					await browser.click("[data-coding-rail-open]");
 					await browser.settled("[data-coding-drawer]");
 				}
-				await browser.wait(seen(time(w.deployFix)));
-				await browser.wait(shows(menu));
-				const more = await browser.box(menu);
-				const center = viewport.phone
-					? (await browser.evaluate<number>(at(time(w.deployFix), "right"))) - more.width / 2
-					: more.x + more.width / 2;
-				// Leave the row unread between viewports so the working animation doesn't keep the drawer settling.
-				for (const kind of ["working", "failed", "unread"] as const) {
-					await server.host.root(async (ctx) => {
-						const attention = kind === "unread" ? "none" : kind;
-						const summary =
-							kind === "working"
-								? { run: "busy", busy: 1, answeredAt: 0, main: ROOT_MAIN }
-								: { run: "idle", busy: 0, answeredAt: 1000, main: ROOT_MAIN };
-						await setRowFacts(
-							await ctx.get(Things, {}),
-							SessionWorkspace,
-							{ row: w.loose, attention, summary },
-							ctx,
-						);
-					}, context);
-					const selector = `${status(w.loose)} [data-session-mark='${kind}']`;
-					await browser.wait(seen(selector));
-					const mark = await browser.box(selector);
-					assert.equal(mark.x + mark.width / 2, center, kind);
-					assert.equal(mark.y + mark.height / 2, more.y + more.height / 2, kind);
-				}
-			}
-		} finally {
-			await w.close();
-		}
-	});
-
-	it("one end cell, its mark or else its time at the rows' edge, ⋯ in its place on hover; the failure in the menu (desktop)", async () => {
-		const { w, idle } = await threeRows(DESKTOP);
-		try {
-			const { browser } = w.page;
-			await setFacts(w, idle);
-			await w.page.open(w.at([w.pi, w.p3]));
-			await browser.wait(seen(`${status(w.loose)} [data-session-mark='working']`));
-			await browser.wait(seen(`${status(w.deployFix)} [data-session-mark='failed']`));
-			await browser.wait(seen(time(idle)));
-			// No lead: the line starts with the row's link.
-			assert.equal(
-				await browser.evaluate(
-					`document.querySelector("[data-coding-row='${w.loose}']").parentElement.firstElementChild.matches("[data-coding-row]")`,
-				),
-				true,
-				"a session row starts with its link",
-			);
-			// The mark in its time's place, the cell last on the line; an idle row keeps no box, its time shows.
-			assert.equal(
-				await browser.evaluate(
-					`document.querySelector("${status(w.loose)}").parentElement.parentElement.lastElementChild === document.querySelector("${status(w.loose)}").parentElement`,
-				),
-				true,
-				"the cell last on its line",
-			);
-			for (const marked of [w.loose, w.deployFix])
-				assert.ok(
-					(await browser.evaluate<number>(
-						`document.querySelector("${time(marked)}").parentElement.getBoundingClientRect().width`,
-					)) <= 1,
-					"a mark shows in its time's place",
-				);
-			assert.equal(await browser.evaluate(`document.querySelector("${status(idle)}").childElementCount`), 0);
-			// The marks and the idle row's time end at one edge: where a place's cell (its ⋯) ends.
-			const ends = await Promise.all(
-				[status(w.loose), status(w.deployFix), time(idle)].map((selector) =>
-					browser.evaluate<number>(at(selector, "right")),
-				),
-			);
-			const placeCell = await browser.evaluate<number>(
-				`document.querySelector("[data-coding-item='${w.p3}'] [data-coding-more]").parentElement.parentElement.getBoundingClientRect().right`,
-			);
-			assert.ok(
-				Math.max(...ends, placeCell) - Math.min(...ends, placeCell) < 0.5,
-				`ends at ${ends.join(", ")}, a place's at ${placeCell}`,
-			);
-			// The failure is the failed row's link's description too.
-			const description = await browser.evaluate<string>(
-				`document.querySelector("[data-coding-row='${w.deployFix}']").getAttribute("aria-description")`,
-			);
-			assert.ok(description.includes(REASON), description);
-			// Hovered, ⋯ takes the mark's place, ending where the mark does; nothing moves.
-			for (const [session, shown] of [
-				[w.loose, status(w.loose)],
-				[idle, time(idle)],
-			] as const) {
-				const row = await browser.box(`[data-coding-row='${session}']`);
-				await browser.call("Input.dispatchMouseEvent", {
-					type: "mouseMoved",
-					x: row.x + 4,
-					y: row.y + row.height / 2,
-				});
-				const more = `[data-coding-item='${session}'] [data-coding-more]`;
-				await browser.wait(`getComputedStyle(document.querySelector("${more}").parentElement).opacity === "1"`);
-				const menu = await browser.box(more);
-				const settings = await browser.box("[data-coding-pi-settings]");
-				assert.equal(menu.x + menu.width / 2, settings.x + settings.width / 2, "⋯ aligns with Settings");
-				assert.equal(
-					await browser.evaluate(
-						`getComputedStyle(document.querySelector("${shown}")${session === idle ? ".parentElement" : ""}).opacity`,
+				await setFacts(w, idle);
+				await browser.wait(seen(`${status(w.loose)} [data-session-mark='working']`));
+				await browser.wait(seen(`${status(w.deployFix)} [data-session-mark='failed']`));
+				await browser.wait(seen(time(idle)));
+				const row = (session: string) => `[data-coding-row='${session}']`;
+				const caption = (session: string) => `${row(session)} [data-coding-row-name]`;
+				const failed = await browser.box(status(w.deployFix));
+				const blank = await browser.box(status(idle));
+				assert.deepEqual([failed.x, failed.width], [blank.x, blank.width], "the idle row keeps the column");
+				assert.equal((await browser.box(caption(w.deployFix))).x, (await browser.box(caption(idle))).x);
+				assert.ok(failed.x + failed.width <= (await browser.box(caption(w.deployFix))).x);
+				assert.ok((await browser.box(time(idle))).x > (await browser.box(caption(idle))).x);
+				assert.match(await browser.text(row(w.deployFix)), new RegExp(REASON));
+				assert.match(
+					await browser.evaluate<string>(
+						`document.querySelector("${row(w.deployFix)}").getAttribute("aria-description")`,
 					),
-					"0",
-					"⋯ takes its place",
+					new RegExp(REASON),
+					"the row link exposes the failure to assistive technology",
 				);
-				assert.ok(
-					Math.abs(
-						(await browser.evaluate<number>(
-							`document.querySelector("${more}").parentElement.getBoundingClientRect().right`,
-						)) - ends[0]!,
-					) < 0.5,
-					"⋯ in the end cell",
+				await w.page.server.host.root(
+					async (ctx) =>
+						(await ctx.get(MyMarks, {})).set({ workspace: idle, row: idle, mark: ReadAt.name, value: 1 }, ctx),
+					context,
+					{ principal: w.page.as },
 				);
-				assert.ok(Math.abs((await browser.evaluate<number>(at(shown, "right"))) - ends[0]!) < 0.5, "nothing moves");
+				await w.page.server.host.root(async (ctx) => {
+					await setRowFacts(
+						await ctx.get(Things, {}),
+						SessionWorkspace,
+						{
+							row: idle,
+							summary: { run: "idle", busy: 0, answeredAt: 1000, main: ROOT_MAIN },
+						},
+						ctx,
+					);
+				}, context);
+				await browser.wait(seen(`${status(idle)} [data-session-mark='unread']`));
+				assert.equal((await browser.box(status(idle))).x, blank.x, "unread uses the same status column");
+				const bg = `[data-coding-item='${w.loose}'] [data-coding-background-jobs='2']`;
+				await browser.wait(seen(bg));
+				assert.equal(await browser.text(bg), "BG: 2");
+				assert.ok((await browser.box(bg)).x > (await browser.box(caption(w.loose))).x);
+				const more = `[data-coding-item='${w.deployFix}'] [data-coding-more]`;
+				const link = await browser.box(row(w.deployFix));
+				if (!viewport.phone) {
+					await browser.call("Input.dispatchMouseEvent", {
+						type: "mouseMoved",
+						x: link.x + 4,
+						y: link.y + link.height / 2,
+					});
+					await browser.wait(`getComputedStyle(document.querySelector("${more}").parentElement).opacity === "1"`);
+					assert.equal(await browser.evaluate(seen(`${status(w.deployFix)} [data-session-mark='failed']`)), true);
+					assert.deepEqual(await browser.box(status(w.deployFix)), failed, "hover leaves the mark in place");
+				}
+				await browser.click(more);
+				const note = viewport.phone ? "[data-coding-menu-sheet]" : "[data-coding-menu] [data-coding-note]";
+				await browser.wait(shows(note));
+				assert.match(await browser.text(note), new RegExp(`Failed: ${REASON}`));
+				assert.deepEqual(browser.errors, []);
+			} finally {
+				await w.close();
 			}
-			// A pointer can't reach the failed mark under ⋯ (hidden, ⋯ is under it; shown, over it): the menu starts with the
-			// failure, its mark's words.
-			const fixRow = await browser.box(`[data-coding-row='${w.deployFix}']`);
-			await browser.call("Input.dispatchMouseEvent", {
-				type: "mouseMoved",
-				x: fixRow.x + 4,
-				y: fixRow.y + fixRow.height / 2,
-			});
-			await browser.click(`[data-coding-item='${w.deployFix}'] [data-coding-more]`);
-			await browser.wait(shows("[data-coding-menu] [data-coding-note]"));
-			assert.equal(
-				await browser.evaluate(`document.querySelector("[data-coding-menu] [data-coding-note]").textContent`),
-				`Failed: ${REASON}`,
-			);
-			assert.deepEqual(browser.errors, []);
-		} finally {
-			await w.close();
-		}
-	});
-
-	it("the cell, then ⋯; only a failed mark is above the link (phone)", async () => {
-		const { w, idle } = await threeRows(PHONE);
-		try {
-			const { browser } = w.page;
-			await w.page.open(w.at([w.pi, w.p3]));
-			await browser.wait(`document.querySelector("[data-coding-rail-open]") !== null`);
-			await browser.click("[data-coding-rail-open]");
-			// The drawer slides in: a box read while it moves is elsewhere. The facts after: a working mark animates for good.
-			await browser.settled("[data-coding-drawer]");
-			await setFacts(w, idle);
-			await browser.wait(seen(`[data-coding-drawer] ${status(w.deployFix)} [data-session-mark='failed']`));
-			await browser.wait(seen(`[data-coding-drawer] ${time(idle)}`));
-			const inDrawer = (selector: string) => `[data-coding-drawer] ${selector}`;
-			// The marks and the idle row's time end at one edge, ⋯ after them.
-			const ends = await Promise.all(
-				[status(w.loose), status(w.deployFix), time(idle)].map((selector) =>
-					browser.evaluate<number>(at(inDrawer(selector), "right")),
-				),
-			);
-			assert.ok(Math.max(...ends) - Math.min(...ends) < 0.5, `ends at ${ends.join(", ")}`);
-			assert.ok(
-				(await browser.evaluate<number>(at(inDrawer(`[data-coding-item='${idle}'] [data-coding-more]`), "left"))) >=
-					ends[0]!,
-				"⋯ after the cell",
-			);
-			// A failed mark takes the pointer above the row's link (its reason is its tooltip); a working mark leaves it
-			// to the link, which opens the row.
-			const hit = (session: string) =>
-				`(() => { const b = document.querySelector("${inDrawer(status(session))}").getBoundingClientRect(); const e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return e?.closest("[data-coding-status]") != null ? "mark" : e?.closest("[data-coding-row]") != null ? "link" : "other"; })()`;
-			assert.deepEqual(
-				await Promise.all([w.deployFix, w.loose].map((session) => browser.evaluate<string>(hit(session)))),
-				["mark", "link"],
-				"only a failed mark is under the pointer, not the link",
-			);
-			assert.deepEqual(browser.errors, []);
-		} finally {
-			await w.close();
-		}
-	});
+		});
+	}
 });
 
 describe("the rail over its fixtures", { skip: BROWSER_SKIP }, () => {
@@ -782,7 +659,7 @@ describe("the rail's row menu", { skip: BROWSER_SKIP }, () => {
 				const session = level === "root" ? w.loose : w.deployFix;
 				const line = `[data-coding-row='${session}']`;
 				await browser.wait(shows(line));
-				const name = await browser.text(line);
+				const name = await browser.text(`${line} [data-coding-row-name]`);
 				const box = await browser.box(line);
 				const x = box.x + box.width / 2;
 				const y = box.y + box.height / 2;
@@ -808,7 +685,9 @@ describe("the rail's row menu", { skip: BROWSER_SKIP }, () => {
 				assert.deepEqual(await browser.evaluate("window.navs"), ["push", "replace"]);
 				await browser.call("Input.insertText", { text: "  Fixed  " });
 				await browser.enter();
-				await browser.wait(`document.querySelector(${JSON.stringify(line)})?.textContent === "Fixed"`);
+				await browser.wait(
+					`document.querySelector(${JSON.stringify(`${line} [data-coding-row-name]`)})?.textContent === "Fixed"`,
+				);
 				await browser.wait(shows(`${line}:focus`));
 				assert.deepEqual(browser.errors, []);
 				assert.deepEqual(w.page.server.errors, []);

@@ -8,26 +8,48 @@ import {
 	messages as sessionsMessages,
 } from "@earendil-works/pi-roam/v1/sessions";
 import { type PreHold, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { markOf, reasonOf, TimeAgo, useFailureWords } from "@earendil-works/pi-roam/v1/web/sessions";
+import { askOf, markOf, reasonOf, TimeAgo, useFailureWords } from "@earendil-works/pi-roam/v1/web/sessions";
 import { preHoldSessionComposer } from "@earendil-works/pi-roam/v1/web/transcript";
 import type { RailRow } from "./contract.web.ts";
+import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
+import { requestPrompt, useRequestAt } from "./rail-inbox.tsx";
 import { SessionStatusMark } from "./session-status.tsx";
 
 /**
- * A session row's mark, at its end in its time's place: its status mark while it has one (unread, working, failed);
- * none for an idle row (its time shows) and an inert one.
+ * A session's status, with a pending request visible only to the person it was projected for.
  */
+export function useRowActivity(row: RailRow) {
+	const presence = row.kind === "workspace" && row.presence.kind === "present" ? row.presence : undefined;
+	const request = useRequestAt(row.kind === "workspace" ? row.workspace : undefined);
+	const mark = presence === undefined ? "idle" : markOf(presence);
+	const status = request !== undefined && mark !== "failed" ? "needs-you" : mark;
+	const ask = (presence === undefined ? undefined : askOf(presence)) ?? (request && requestPrompt(request));
+	return { presence, status, ask };
+}
+
+/** A session row's fixed status slot at its leading edge. */
 export function SessionRowMark({ row }: { readonly row: RailRow }) {
-	if (row.kind !== "workspace" || row.presence.kind !== "present") return null;
-	const status = markOf(row.presence);
-	return status === "idle" ? null : <SessionStatusMark reason={reasonOf(row.presence)} status={status} />;
+	const { presence, status } = useRowActivity(row);
+	return <SessionStatusMark reason={presence === undefined ? undefined : reasonOf(presence)} status={status} />;
 }
 
 /** A session row's line: how long ago it was last active, current to the minute (none before any activity). */
 export function SessionTime({ row }: { readonly row: RailRow }) {
-	if (row.kind !== "workspace" || row.presence.kind !== "present") return null;
-	return <TimeAgo at={row.presence.touchedAt} className={styles.sessionTime} data-coding-session-time="" />;
+	const { t } = useMessages(messages);
+	const { presence, status } = useRowActivity(row);
+	if (presence === undefined) return null;
+	const jobs = presence.summary?.backgroundJobs;
+	return (
+		<>
+			{status === "idle" ? (
+				<TimeAgo at={presence.touchedAt} className={styles.sessionTime} data-coding-session-time="" />
+			) : null}
+			{typeof jobs === "number" ? (
+				<span data-coding-background-jobs={jobs}>{t("backgroundCount", jobs)}</span>
+			) : null}
+		</>
+	);
 }
 
 /**

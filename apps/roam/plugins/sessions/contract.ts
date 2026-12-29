@@ -464,6 +464,18 @@ export const AgentThingId = str<AgentThingId>();
 /** Durable's root conversation's key (its id is always 1): a new session's main conversation. */
 export const ROOT_MAIN = "1" as ConversationKey;
 
+const SESSION_SUMMARY_V1_FIELDS = {
+	run: oneOf("idle", "busy", "failed", "stopped"),
+	reason: opt(str({ max: 200 })),
+	busy: int({ min: 0 }),
+	answeredAt: int<EpochMs>({ min: 0 }),
+	main: ConversationKey,
+};
+const SessionSummaryV1 = obj(SESSION_SUMMARY_V1_FIELDS);
+
+/** Short text intended for everyone who can see a session's row. */
+export const SessionAsk = str({ min: 1, max: 160 });
+
 /**
  * What every list shows of a session (target §9, "The session's row facts"), to anyone who sees its row: nothing a tick
  * guards. `run`: the main conversation's run kind; `reason`: a failure's or a stop's reason (never its detail, which
@@ -473,18 +485,20 @@ export const ROOT_MAIN = "1" as ConversationKey;
  * only moves forward and moves with each new final answer the worker reports: a person's read mark
  * (`pi.sessions.read-at`, the newest answer's time they saw) below it makes the session unread; `main`: the main
  * conversation's key, what the session's screen shows first, so a page holds its conversation without reading the
- * agent thing first.
+ * agent thing first. `host` names the main conversation's machine; `ask` is an explicitly shareable prompt for
+ * attention, never text from a private request; `backgroundJobs` counts work apart from the foreground run.
  */
 export const SessionSummary = defineSummary({
-	version: 1,
+	version: 2,
 	schema: obj({
-		run: oneOf("idle", "busy", "failed", "stopped"),
-		reason: opt(str({ max: 200 })),
-		busy: int({ min: 0 }),
-		answeredAt: int<EpochMs>({ min: 0 }),
-		main: ConversationKey,
+		...SESSION_SUMMARY_V1_FIELDS,
+		host: opt(str({ min: 1 })),
+		ask: opt(SessionAsk),
+		backgroundJobs: opt(int({ min: 0 })),
 	}),
-	fields: ["run", "busy", "answeredAt"],
+	fields: ["run", "busy", "answeredAt", "host"],
+	// The stored v1 shape is unchanged; the new fields are all optional.
+	migrate: (old, _from) => old as Static<typeof SessionSummaryV1>,
 });
 
 /** A session's summary (see `SessionSummary`). */

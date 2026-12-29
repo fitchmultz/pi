@@ -2,15 +2,14 @@
 // folder. With no project (the place Global), one pill: "Work without a project" while the session gets a scratch
 // folder (how it starts empty and keeps nothing is no word of the person's), "at <machine>" added off This device;
 // "Work in <folder>" for a folder (the location picker's phrase words: "~/code/pi", "~/code/pi at build-box"). At a project
-// (or another place): "Work on <place>", and while it works in the place's own default folder a quiet "Change folder"
-// beside it (the default its tooltip); once another folder is picked, "Work on <place> in <folder>", the folder a
-// pill of its own. The location page opened from either (and Change location… in the command menu) offers the
+// (or another place): "Work on <place> in <device> · <folder>", with the actual launch location as a clickable label.
+// The location page opened from it (and Change location… in the command menu) offers the
 // place's own folder first, the way back to it. Where's pill opens its place page, where taking the project's chip away
 // (or "No project") goes on to the location page: a folder instead of a project, at Global. A × follows once either
 // differs from where the screen starts over (the rail's root, the location its Defaults give), putting both back. Each
 // shape is one message with the pills as its slots (`/v1/web`'s `slot`), so each language orders its words around them.
 
-import { Button, IconButton, Tooltip } from "@earendil-works/elanor-react";
+import { Button, IconButton } from "@earendil-works/elanor-react";
 import { Pi, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { LocationChoice, LocationChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
@@ -156,10 +155,7 @@ export function StartWhere({
 }
 
 /**
- * The sentence at a project: "Work on <place>" while the location loads and at the place's default, a quiet "Change
- * folder" beside it there opening the location page (the commands plugin off: nothing to open, nothing shown); once
- * another folder is picked, "Work on <place> in <folder>", the folder a pill of its own. The location page offers
- * `preset`, the project's own folder, first.
+ * The project's name and resolved launch location. The location page offers the project's own folder first.
  */
 function ProjectSentence({
 	where,
@@ -176,43 +172,35 @@ function ProjectSentence({
 }) {
 	const { t } = useMessages(messages);
 	const open = useOpenCommandMenu();
-	// One tree for both shapes: Where's pill stays mounted when a folder is picked or let go.
-	return (
-		<>
-			{location?.kind === "picked" ? (
-				<PillSentence
-					parts={[
-						place,
-						<LocationPicker
-							key="folder"
-							look="phrase"
-							onChange={onLocation}
-							preset={preset}
-							takes="choice"
-							value={location.value}
-							workspace={where}
-						/>,
-					]}
-					text={t("workOnIn", slot(0), slot(1))}
-				/>
-			) : (
-				<PillSentence parts={[place]} text={t("workOn", slot(0))} />
-			)}
-			{location?.kind !== "default" || open === undefined ? null : (
-				<ChangeFolder
-					onPress={() =>
+	if (location === undefined) return <PillSentence parts={[place]} text={t("workOn", slot(0))} />;
+	const label = <LocationPicker look="line" showMachine takes="choice" value={location.value} workspace={where} />;
+	const folder =
+		location.kind === "default" ? (
+			<ChangeFolder
+				label={label}
+				onPress={
+					open &&
+					(() =>
 						open({
 							title: t("changeFolder"),
 							page: (
 								<LocationPage onChange={onLocation} preset={preset} value={location.value} workspace={where} />
 							),
-						})
-					}
-					tip={<LocationPicker look="line" takes="choice" value={location.value} workspace={where} />}
-				/>
-			)}
-		</>
-	);
+						}))
+				}
+			/>
+		) : (
+			<LocationPicker
+				look="line"
+				onChange={onLocation}
+				preset={preset}
+				showMachine
+				takes="choice"
+				value={location.value}
+				workspace={where}
+			/>
+		);
+	return <PillSentence parts={[place, folder]} text={t("workOnIn", slot(0), slot(1))} />;
 }
 
 /**
@@ -267,31 +255,20 @@ function labelOf(location: StartLocation | undefined, scratch: MachineId | null 
 	return <LocationPicker look="phrase" takes="choice" value={location.value} workspace={where} />;
 }
 
-/** The quiet "Change folder" beside a project at its default folder, `tip` (where it works now) its tooltip. */
-function ChangeFolder({ onPress, tip }: { readonly onPress: () => void; readonly tip: ReactNode }) {
-	const { t } = useMessages(messages);
+/** The project's default location stays visible even without the command menu. */
+function ChangeFolder({ onPress, label }: { readonly onPress: (() => void) | undefined; readonly label: ReactNode }) {
+	if (onPress === undefined) return label;
 	return (
-		<Tooltip.Root>
-			<Tooltip.Trigger
-				render={
-					<Button
-						className={styles.startChangeFolder}
-						data-coding-start-change-folder=""
-						density="compact"
-						hierarchy="tertiary"
-						iconStart={<FolderIcon />}
-						onClick={onPress}
-					/>
-				}
-			>
-				{t("changeFolder")}
-			</Tooltip.Trigger>
-			<Tooltip.Portal>
-				<Tooltip.Positioner>
-					<Tooltip.Popup>{tip}</Tooltip.Popup>
-				</Tooltip.Positioner>
-			</Tooltip.Portal>
-		</Tooltip.Root>
+		<Button
+			className={styles.startChangeFolder}
+			data-coding-start-change-folder=""
+			density="compact"
+			hierarchy="tertiary"
+			iconStart={<FolderIcon />}
+			onClick={onPress}
+		>
+			{label}
+		</Button>
 	);
 }
 

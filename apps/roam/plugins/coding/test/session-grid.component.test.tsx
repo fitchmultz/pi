@@ -141,3 +141,58 @@ await it("opens Coding's start screen when Close all leaves no pane", async () =
 	await waitFor(() => assert.equal(here(), pieceAt([pi, loose], `/-/~new/${pi}`)));
 	assert.deepEqual(page.errors, []);
 });
+
+await it("reopens the last closed session directly from Start", async () => {
+	const { page, pi, p3, deployFix } = await codingPage({ viewport: DESKTOP }, (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+	}));
+	await page.user.click(await present("[data-coding-pane-actions]"));
+	await page.user.click(await present("[data-coding-close-pane]"));
+	await present("[data-coding-start] [data-coding-start-composer]");
+	await page.user.click(await present("[data-coding-reopen-empty]"));
+	await present(`[data-coding-pane-header="${deployFix}"]`);
+	await waitFor(() => assert.equal(here(), at([pi, p3, deployFix])));
+	assert.deepEqual(page.errors, []);
+});
+
+await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in single-pane layout", async () => {
+	const { page, deployFix, loose, third, fourth } = await codingPage({ viewport: DESKTOP }, async (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+		third: await world.session("Third session"),
+		fourth: await world.session("Fourth session"),
+	}));
+	for (const session of [loose, third, fourth]) {
+		const item = `[data-coding-item="${session}"]`;
+		const row = await present(`${item} [data-coding-row]`);
+		const split = await present(`${item} [data-coding-row-split]`);
+		await page.user.hover(row);
+		await page.user.click(split);
+		await present(`${item} [data-coding-row][data-active]`);
+		await page.loaded();
+	}
+	const layout = `[data-coding-pane-header="${fourth}"] [data-coding-layout]`;
+	await page.user.click(await present(layout));
+	await page.user.click(await present('[data-coding-layout-preset="grid"]'));
+	await waitFor(() => {
+		const visible = [...document.querySelectorAll("[data-coding-pane-header]")].filter((pane) =>
+			pane.checkVisibility(),
+		);
+		assert.equal(visible.length, 4);
+		const boxes = visible.map((pane) => pane.getBoundingClientRect());
+		assert.equal(new Set(boxes.map((box) => Math.round(box.x))).size, 2, "two columns");
+		assert.equal(new Set(boxes.map((box) => Math.round(box.y))).size, 2, "two rows");
+	});
+	await page.user.click(await present(layout));
+	await page.user.click(await present('[data-coding-layout-preset="single"]'));
+	await waitFor(() => {
+		const groups = [deployFix, loose, third, fourth].map((session) =>
+			document.querySelector(`[data-pane-tab="${session}"]`)?.closest("[data-pane-group]"),
+		);
+		assert.ok(
+			groups[0] instanceof HTMLElement && groups.every((group) => group === groups[0]),
+			"all sessions remain in one tab group",
+		);
+		assert.ok(document.querySelector(`[data-pane-tab="${fourth}"][data-active]`), "the focused session stays active");
+	});
+	assert.deepEqual(page.errors, []);
+});
