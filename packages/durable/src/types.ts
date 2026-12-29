@@ -21,10 +21,20 @@ import type { ImageProcessor } from "./tools/image-processor.ts";
 /** Strict JSON object as stored or passed as a JSON payload. */
 export type JsonObject = { [key: string]: JsonValue };
 
-/** Document types can include `undefined` in optional object fields; stored values still must be strict JSON. */
-export type DocumentShape = { [key: string]: DocumentValue | undefined };
+/** A document type admits `undefined` only in optional object fields. */
+export type DocumentShape<T> =
+	| JsonObject
+	| (Record<string, unknown> & {
+			[K in keyof T]: DocumentValue<T[K]> | (T extends Record<K, unknown> ? never : undefined);
+	  });
 
-type DocumentValue = Exclude<JsonValue, object> | DocumentValue[] | DocumentShape;
+type DocumentValue<T> = T extends JsonValue
+	? T
+	: T extends unknown[]
+		? { [K in keyof T]: DocumentValue<T[K]> }
+		: T extends Record<string, unknown>
+			? DocumentShape<T>
+			: never;
 
 declare const idBrand: unique symbol;
 
@@ -77,26 +87,27 @@ export type CheckpointInfo = {
 	readonly deltasSinceBase: number;
 };
 
-/** Definition fields shared by singleton documents and document families. */
-export type CommonDocDefinition<T extends DocumentShape> = {
+/** Definition fields shared by typed and erased documents. */
+export type DocDefinitionFields<T> = {
 	/** Stable persisted kind; part of the public protocol. */
 	readonly kind: string;
 	/** Positive integer version of the stored value shape. */
 	readonly version: number;
-	initial(): T;
 	migrate?(value: JsonObject, fromVersion: number): T;
 	/** Required policy: return true to store this ordinary change as a complete base instead of a delta. */
 	checkpointWhen(value: Readonly<T>, ops: readonly Op[], info: CheckpointInfo): boolean;
 };
 
+/** Definition fields shared by singleton documents and document families. */
+export type CommonDocDefinition<T extends DocumentShape<T>> = DocDefinitionFields<T> & {
+	initial(): T;
+};
+
 /** Singleton document definition. */
-export type DocDefinition<T extends DocumentShape> = CommonDocDefinition<T> & DocumentSemantics;
+export type DocDefinition<T extends DocumentShape<T>> = CommonDocDefinition<T> & DocumentSemantics;
 
 /** Keyed document family definition; `initial(seed)` runs only when a member is absent. */
-export type DocFamilyDefinition<T extends DocumentShape, I extends JsonValue> = Omit<
-	CommonDocDefinition<T>,
-	"initial"
-> &
+export type DocFamilyDefinition<T extends DocumentShape<T>, I extends JsonValue> = DocDefinitionFields<T> &
 	DocumentSemantics & {
 		readonly family: true;
 		initial(seed: I): T;
@@ -105,47 +116,47 @@ export type DocFamilyDefinition<T extends DocumentShape, I extends JsonValue> = 
 declare const docType: unique symbol;
 
 /** Typed singleton document token passed explicitly to typed access. */
-export interface DocToken<T extends DocumentShape, D extends DocDefinition<T>> {
+export interface DocToken<T extends DocumentShape<T>, D extends DocDefinition<T>> {
 	readonly definition: D;
 	readonly [docType]?: T;
 }
 
 /** Typed document family token passed explicitly to typed access. */
-export interface DocFamilyToken<T extends DocumentShape, I extends JsonValue, D extends DocFamilyDefinition<T, I>> {
+export interface DocFamilyToken<T extends DocumentShape<T>, I extends JsonValue, D extends DocFamilyDefinition<T, I>> {
 	readonly definition: D;
 	readonly [docType]?: T;
 }
 
-export type SessionDocToken<T extends DocumentShape> = DocToken<
+export type SessionDocToken<T extends DocumentShape<T>> = DocToken<
 	T,
 	CommonDocDefinition<T> & { readonly scope: "session" }
 >;
-export type ConversationDocToken<T extends DocumentShape> = DocToken<
+export type ConversationDocToken<T extends DocumentShape<T>> = DocToken<
 	T,
 	CommonDocDefinition<T> & (LatestConversationSemantics | RewindableConversationSemantics)
 >;
-export type RewindableConversationDocToken<T extends DocumentShape> = DocToken<
+export type RewindableConversationDocToken<T extends DocumentShape<T>> = DocToken<
 	T,
 	CommonDocDefinition<T> & RewindableConversationSemantics
 >;
-export type TaskDocToken<T extends DocumentShape> = DocToken<T, CommonDocDefinition<T> & { readonly scope: "task" }>;
+export type TaskDocToken<T extends DocumentShape<T>> = DocToken<T, CommonDocDefinition<T> & { readonly scope: "task" }>;
 
-export type SessionDocFamilyToken<T extends DocumentShape, I extends JsonValue> = DocFamilyToken<
+export type SessionDocFamilyToken<T extends DocumentShape<T>, I extends JsonValue> = DocFamilyToken<
 	T,
 	I,
 	DocFamilyDefinition<T, I> & { readonly scope: "session" }
 >;
-export type ConversationDocFamilyToken<T extends DocumentShape, I extends JsonValue> = DocFamilyToken<
+export type ConversationDocFamilyToken<T extends DocumentShape<T>, I extends JsonValue> = DocFamilyToken<
 	T,
 	I,
 	DocFamilyDefinition<T, I> & (LatestConversationSemantics | RewindableConversationSemantics)
 >;
-export type RewindableConversationDocFamilyToken<T extends DocumentShape, I extends JsonValue> = DocFamilyToken<
+export type RewindableConversationDocFamilyToken<T extends DocumentShape<T>, I extends JsonValue> = DocFamilyToken<
 	T,
 	I,
 	DocFamilyDefinition<T, I> & RewindableConversationSemantics
 >;
-export type TaskDocFamilyToken<T extends DocumentShape, I extends JsonValue> = DocFamilyToken<
+export type TaskDocFamilyToken<T extends DocumentShape<T>, I extends JsonValue> = DocFamilyToken<
 	T,
 	I,
 	DocFamilyDefinition<T, I> & { readonly scope: "task" }
@@ -1119,40 +1130,40 @@ export interface Tx {
 	 */
 	signal<T>(taskId: TaskId, token: SignalToken<T>, key: string, value: T): Promise<SignalResult>;
 
-	doc<T extends DocumentShape>(token: SessionDocToken<T>): Promise<Draft<T>>;
-	doc<T extends DocumentShape>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<Draft<T>>;
-	doc<T extends DocumentShape>(token: TaskDocToken<T>, taskId: TaskId): Promise<Draft<T>>;
-	doc<T extends DocumentShape, I extends JsonValue>(
+	doc<T extends DocumentShape<T>>(token: SessionDocToken<T>): Promise<Draft<T>>;
+	doc<T extends DocumentShape<T>>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<Draft<T>>;
+	doc<T extends DocumentShape<T>>(token: TaskDocToken<T>, taskId: TaskId): Promise<Draft<T>>;
+	doc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		seed: I,
 	): Promise<Draft<T>>;
-	doc<T extends DocumentShape, I extends JsonValue>(
+	doc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		seed: I,
 	): Promise<Draft<T>>;
-	doc<T extends DocumentShape, I extends JsonValue>(
+	doc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
 		seed: I,
 	): Promise<Draft<T>>;
 
-	retireDoc<T extends DocumentShape>(token: SessionDocToken<T>): Promise<void>;
-	retireDoc<T extends DocumentShape>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<void>;
-	retireDoc<T extends DocumentShape>(token: TaskDocToken<T>, taskId: TaskId): Promise<void>;
-	retireDoc<T extends DocumentShape, I extends JsonValue>(
+	retireDoc<T extends DocumentShape<T>>(token: SessionDocToken<T>): Promise<void>;
+	retireDoc<T extends DocumentShape<T>>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<void>;
+	retireDoc<T extends DocumentShape<T>>(token: TaskDocToken<T>, taskId: TaskId): Promise<void>;
+	retireDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 	): Promise<void>;
-	retireDoc<T extends DocumentShape, I extends JsonValue>(
+	retireDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 	): Promise<void>;
-	retireDoc<T extends DocumentShape, I extends JsonValue>(
+	retireDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
@@ -1167,7 +1178,7 @@ export interface Tx {
  * document's watch once the retirement call of the commit that makes its task terminal returned, every watch at Session
  * close (a pending retirement dropped); `failed` with the error that failed the Session.
  */
-export type DocumentWatch<T extends DocumentShape> = WatchHandle<Readonly<T>>;
+export type DocumentWatch<T extends DocumentShape<T>> = WatchHandle<Readonly<T>>;
 
 /**
  * A synchronous observer of committed Durable state, for adapters such as a Chord source (`observeDoc()`,
@@ -1214,32 +1225,32 @@ export type DocumentReader = Pick<Session, "snapshot" | "snapshotAsOf">;
 
 /** Non-creating document watch acquisition shared by Session and later invocation APIs. */
 export interface DocumentObserver {
-	watchDoc<T extends DocumentShape>(
+	watchDoc<T extends DocumentShape<T>>(
 		token: SessionDocToken<T>,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends DocumentShape>(
+	watchDoc<T extends DocumentShape<T>>(
 		token: ConversationDocToken<T>,
 		conversationId: ConversationId,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends DocumentShape>(
+	watchDoc<T extends DocumentShape<T>>(
 		token: TaskDocToken<T>,
 		taskId: TaskId,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends DocumentShape, I extends JsonValue>(
+	watchDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends DocumentShape, I extends JsonValue>(
+	watchDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends DocumentShape, I extends JsonValue>(
+	watchDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
@@ -1300,37 +1311,37 @@ export interface Session extends DocumentObserver {
 	 * and later incarnations included. `undefined` when the address is absent. `context` governs only the attachment:
 	 * cancelled while attaching, the promise rejects and nothing stays attached.
 	 */
-	observeDoc<T extends DocumentShape>(
+	observeDoc<T extends DocumentShape<T>>(
 		token: SessionDocToken<T>,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends DocumentShape>(
+	observeDoc<T extends DocumentShape<T>>(
 		token: ConversationDocToken<T>,
 		conversationId: ConversationId,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends DocumentShape>(
+	observeDoc<T extends DocumentShape<T>>(
 		token: TaskDocToken<T>,
 		taskId: TaskId,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends DocumentShape, I extends JsonValue>(
+	observeDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends DocumentShape, I extends JsonValue>(
+	observeDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends DocumentShape, I extends JsonValue>(
+	observeDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
@@ -1355,42 +1366,42 @@ export interface Session extends DocumentObserver {
 	 */
 	subscribeClose(listener: () => void): () => void;
 
-	snapshot<T extends DocumentShape>(token: SessionDocToken<T>, context: Context): Promise<Readonly<T> | undefined>;
-	snapshot<T extends DocumentShape>(
+	snapshot<T extends DocumentShape<T>>(token: SessionDocToken<T>, context: Context): Promise<Readonly<T> | undefined>;
+	snapshot<T extends DocumentShape<T>>(
 		token: ConversationDocToken<T>,
 		conversationId: ConversationId,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends DocumentShape>(
+	snapshot<T extends DocumentShape<T>>(
 		token: TaskDocToken<T>,
 		taskId: TaskId,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends DocumentShape, I extends JsonValue>(
+	snapshot<T extends DocumentShape<T>, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends DocumentShape, I extends JsonValue>(
+	snapshot<T extends DocumentShape<T>, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends DocumentShape, I extends JsonValue>(
+	snapshot<T extends DocumentShape<T>, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
 
-	snapshotAsOf<T extends DocumentShape>(
+	snapshotAsOf<T extends DocumentShape<T>>(
 		token: RewindableConversationDocToken<T>,
 		conversationId: ConversationId,
 		at: EntryId,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshotAsOf<T extends DocumentShape, I extends JsonValue>(
+	snapshotAsOf<T extends DocumentShape<T>, I extends JsonValue>(
 		token: RewindableConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,

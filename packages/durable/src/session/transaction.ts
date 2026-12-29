@@ -712,21 +712,21 @@ export class Transaction implements Tx {
 	}
 
 	// ─── Documents ──────────────────────────────────────────────────────────
-	doc<T extends DocumentShape>(token: SessionDocToken<T>): Promise<Draft<T>>;
-	doc<T extends DocumentShape>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<Draft<T>>;
-	doc<T extends DocumentShape>(token: TaskDocToken<T>, taskId: TaskId): Promise<Draft<T>>;
-	doc<T extends DocumentShape, I extends JsonValue>(
+	doc<T extends DocumentShape<T>>(token: SessionDocToken<T>): Promise<Draft<T>>;
+	doc<T extends DocumentShape<T>>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<Draft<T>>;
+	doc<T extends DocumentShape<T>>(token: TaskDocToken<T>, taskId: TaskId): Promise<Draft<T>>;
+	doc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		seed: I,
 	): Promise<Draft<T>>;
-	doc<T extends DocumentShape, I extends JsonValue>(
+	doc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		seed: I,
 	): Promise<Draft<T>>;
-	doc<T extends DocumentShape, I extends JsonValue>(
+	doc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
@@ -763,19 +763,19 @@ export class Transaction implements Tx {
 		}
 	}
 
-	retireDoc<T extends DocumentShape>(token: SessionDocToken<T>): Promise<void>;
-	retireDoc<T extends DocumentShape>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<void>;
-	retireDoc<T extends DocumentShape>(token: TaskDocToken<T>, taskId: TaskId): Promise<void>;
-	retireDoc<T extends DocumentShape, I extends JsonValue>(
+	retireDoc<T extends DocumentShape<T>>(token: SessionDocToken<T>): Promise<void>;
+	retireDoc<T extends DocumentShape<T>>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<void>;
+	retireDoc<T extends DocumentShape<T>>(token: TaskDocToken<T>, taskId: TaskId): Promise<void>;
+	retireDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 	): Promise<void>;
-	retireDoc<T extends DocumentShape, I extends JsonValue>(
+	retireDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 	): Promise<void>;
-	retireDoc<T extends DocumentShape, I extends JsonValue>(
+	retireDoc<T extends DocumentShape<T>, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
