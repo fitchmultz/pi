@@ -8031,7 +8031,9 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   mix of Elanor's secondary text toward the canvas, still
   4.5:1), their full colour back while hovered, focused or selected. The person is the chrome's account in the title
   bar, as in every app. On desktop the bar names the session or focus while the sidebar is collapsed.
-  From 42rem of the viewport the rail is a resizable sidebar (18rem by default, Elanor's `Sidebar`) from the main area's top. In a browser the sidebar's
+  The rail uses a collapsible drawer on phones (< 42rem), dual-horizontal devices, and coarse-pointer tablets
+  (42rem..72rem) (`railPresentationFor` in `plugins/layout/responsive.ts`); otherwise it is a resizable sidebar (18rem
+  by default, Elanor's `Sidebar`) from the main area's top. In a browser the sidebar's
   content and grip start at the top if the shared row is free across its width. Otherwise, and always in the Radius
   shell, they leave the shared row clear. In the native apps the sidebar starts below the bar. Its collapse control
   (`Sidebar.Trigger`, "Collapse sidebar" while expanded, "Expand sidebar" while collapsed) is the same element in both

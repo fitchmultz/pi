@@ -138,7 +138,9 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
 - **Where an app draws comes from Opens with:** `coding/starter.ts` sets Pi's Opens with to the coding app once per
   Pi, while it is `null`, and records that it decided, so an owner's later choice in Pi's Settings is never undone.
   Read then set, two steps: an owner changing it in the very instant of the plugin's first start is out of scope.
-- **Desktop and phone.** From 42rem the rail is a sidebar (Elanor's `Sidebar`). Below that, Coding shows the
+- **Desktop and phone.** The rail uses a collapsible drawer on phones (< 42rem), dual-horizontal devices, and
+  coarse-pointer tablets (42rem..72rem) (`railPresentationFor` in `plugins/layout/responsive.ts`), and a docked sidebar
+  (Elanor's `Sidebar`) otherwise. In drawer mode, Coding shows the
   full-width rail at its root when the reader has live sessions to return to there.
   With no sessions, Coding opens Start. New session always opens Start. The same rail moves between the
   root and a left drawer, keeping its lists, folds and scroll position. Resizing keeps Start when the visit
