@@ -103,12 +103,11 @@ describe("the coding app's commands", () => {
 		await waitFor(() => assert.ok(match.hasAttribute("data-highlighted")));
 		await page.user.keyboard("{Control>}{Enter}{/Control}");
 		await waitFor(menuClosed);
-		await present(`[data-coding-pane-header="${deployFix}"]`);
-		await present(`[data-coding-pane-header="${loose}"]`);
-		assert.notEqual(
-			document.querySelector(`[data-coding-session="${deployFix}"]`)?.closest("[data-pane-group]"),
-			document.querySelector(`[data-coding-session="${loose}"]`)?.closest("[data-pane-group]"),
-		);
+		const original = await present(`[data-coding-pane-header="${deployFix}"]`);
+		const openedPane = await present(`[data-coding-pane-header="${loose}"]`);
+		const first = original.closest("[data-pane-group]");
+		const second = openedPane.closest("[data-pane-group]");
+		assert.ok(first !== null && second !== null && first !== second, "the sessions open in separate pane groups");
 	});
 
 	describe("New session", () => {

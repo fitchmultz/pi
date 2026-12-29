@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
-import { DESKTOP } from "@earendil-works/pi-roam/v1/testing";
+import { ReadAt } from "@earendil-works/pi-roam/v1/sessions";
+import { DESKTOP, ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { navigate, useRegistry, type ViewHost, ViewHostProvider } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
@@ -155,6 +156,30 @@ await it("reopens the last closed session directly from Start", async () => {
 	assert.deepEqual(page.errors, []);
 });
 
+await it("keeps the unread mark live in an unfocused pane and its rail row", async () => {
+	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP, builtIns: ["sessions"] }, (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+	}));
+	await page.user.click(await present(`[data-coding-item="${loose}"] [data-coding-more]`));
+	await page.user.click(await present('[data-coding-action="pi.coding.split-right"]'));
+	await present(`[data-coding-row="${loose}"][data-active]`);
+	await page.loaded();
+	const header = await present(`[data-coding-pane-header="${deployFix}"]`);
+	const mark = "[data-session-mark='unread']";
+	const rail = `[data-coding-item="${deployFix}"] ${mark}`;
+	const read = { person: page.person, workspace: deployFix, row: deployFix, mark: ReadAt.name };
+	const answeredAt = ids.epochMs(1200);
+	await page.things.setMark({ ...read, value: ids.epochMs(900) });
+	const writes = await written(page, deployFix);
+	await writes.answer({ text: "The unfocused session answered.", at: answeredAt }, BACKGROUND_CONTEXT);
+	await present(rail);
+	await page.loaded();
+	assert.ok(header.querySelector(mark), "the visible pane reports the same unread answer as the rail");
+	await page.things.setMark({ ...read, value: answeredAt });
+	await gone(rail);
+	await waitFor(() => assert.ok(header.querySelector(mark) === null));
+});
+
 await it("shows the actual layout preset and can equalize a custom vertical split", async () => {
 	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
 		address: at([world.pi, world.p3, world.deployFix]),
@@ -171,7 +196,7 @@ await it("shows the actual layout preset and can equalize a custom vertical spli
 	await page.user.click(await present('[data-coding-action="pi.coding.split-bottom"]'));
 	await page.user.click(await present(layout(loose)));
 	const columns = await present('[data-coding-layout-preset="columns"]');
-	assert.equal(columns.querySelector("svg"), null, "Open below is not Side by side");
+	assert.ok(columns.querySelector("svg") === null, "Open below is not Side by side");
 	assert.notEqual((await present(equalize)).getAttribute("aria-disabled"), "true");
 	await page.user.click(columns);
 	await gone("[data-coding-layout-popup]");
@@ -197,7 +222,7 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 		if (session === third) {
 			await page.user.click(await present(`[data-coding-pane-header="${third}"] [data-coding-layout]`));
 			const grid = await present('[data-coding-layout-preset="grid"]');
-			assert.equal(grid.querySelector("svg"), null, "three panes in a row are not a grid");
+			assert.ok(grid.querySelector("svg") === null, "three panes in a row are not a grid");
 			await page.user.keyboard("{Escape}");
 			await gone("[data-coding-layout-popup]");
 		}

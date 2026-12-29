@@ -819,7 +819,7 @@ describe("requests in Needs you", () => {
 		initial.refuse(new Error("First page failed"));
 		await page.loaded();
 		await palette.findByText("Couldn't load the Inbox.");
-		assert.equal(palette.queryByText("Nothing found"), null);
+		assert.ok(palette.queryByText("Nothing found") === null);
 
 		const first = page.calls.holdAnswer(RequestInbox, "actionablePage");
 		try {
@@ -831,7 +831,7 @@ describe("requests in Needs you", () => {
 		}
 		await palette.findByText("Couldn't load the Inbox.");
 		await palette.findByText("Lilac release signoff?");
-		assert.equal(palette.queryByText("Lilac archive signoff?"), null);
+		assert.ok(palette.queryByText("Lilac archive signoff?") === null);
 		await page.user.click(await present('[data-command-row="Retry"]'));
 		await palette.findByText("Lilac archive signoff?");
 		assert.ok(palette.getByText("Lilac release signoff?"));
@@ -868,11 +868,30 @@ describe("requests in Needs you", () => {
 		changed.set("waiting");
 		try {
 			await sheet.findByText("The Inbox is unavailable.");
-			assert.equal(sheet.queryByText(/Proceed\?/u), null);
+			assert.ok(sheet.queryByText(/Proceed\?/u) === null);
 		} finally {
 			changed.set("connected");
 		}
 		await sheet.findByText(/Proceed\?/u);
+
+		await back();
+		await gone(SHEET);
+		await page.loaded();
+		const before = reads(page, "actionablePage").length;
+		changed.set("waiting");
+		const mod = /^(Mac|iPhone|iPad|iPod)/u.test(navigator.platform) ? "Meta" : "Control";
+		try {
+			await page.user.keyboard(`{${mod}>}k{/${mod}}`);
+			const palette = within(await present("[data-command-menu]"));
+			await page.user.type(await present("[data-command-menu] input"), "proceed");
+			await page.loaded();
+			assert.ok(palette.queryByText("The Inbox is unavailable."), "the palette discloses an incomplete search");
+			assert.ok(palette.queryByText("Nothing found") === null);
+			assert.equal(reads(page, "actionablePage").length, before, "the palette waits for the connection");
+		} finally {
+			changed.set("connected");
+		}
+		await present('[data-command-row="Proceed?"]');
 	});
 
 	it("recovers when both reads fail, then jumps straight to the pending request", async () => {

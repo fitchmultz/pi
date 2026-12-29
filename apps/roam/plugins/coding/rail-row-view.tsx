@@ -157,6 +157,7 @@ const RowLine = memo(function RowLine({
 	const description = failure === null ? opensIn : opensIn === undefined ? failure : `${opensIn}. ${failure}`;
 	const projectHost = project?.workspace === row.workspace ? project?.host : undefined;
 	const elsewhere = session === undefined || host === project?.host ? undefined : host;
+	const detail = failure === null ? elsewhere : [elsewhere, failure].filter(Boolean).join(" · ");
 	const parent = row.path.at(-2);
 	return (
 		<RowActions
@@ -244,13 +245,9 @@ const RowLine = memo(function RowLine({
 									/>
 								)}
 							</span>
-						) : failure !== null ? (
-							<span className={styles.rowDetail} title={failure}>
-								{failure}
-							</span>
-						) : elsewhere === undefined ? null : (
-							<span className={styles.rowDetail} title={elsewhere}>
-								{elsewhere}
+						) : detail === undefined ? null : (
+							<span className={styles.rowDetail} title={detail}>
+								{detail}
 							</span>
 						)}
 					</span>

@@ -197,7 +197,11 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 			const at = (ms: number) => epochPlus(epochNow(), ms);
 			const busy = { run: "busy", busy: 1, answeredAt: 0, main: ROOT_MAIN, backgroundJobs: 2 } as const;
 			const loose = { touchedAt: at(-23 * 3_600_000), attention: "working", summary: busy } as const;
-			const fix = { touchedAt: at(0), attention: "failed", summary: { ...busy, reason: "no_model" } } as const;
+			const fix = {
+				touchedAt: at(0),
+				attention: "failed",
+				summary: { ...busy, host: REMOTE_HOST, reason: "no_model" },
+			} as const;
 			await setRowFacts(things, SessionWorkspace, { row: w.loose, ...loose }, ctx);
 			await setRowFacts(things, SessionWorkspace, { row: w.deployFix, ...fix }, ctx);
 			const old = { touchedAt: at(-120 * 86_400_000), attention: "none" } as const;
@@ -208,6 +212,7 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 
 	/** What a person reads of the reason the worker reports ("no_model"). */
 	const REASON = "No model available";
+	const REMOTE_HOST = "Build host";
 	const status = (session: string) => `[data-coding-item='${session}'] [data-coding-status]`;
 	const time = (session: string) => `[data-coding-item='${session}'] [data-coding-session-time]`;
 	for (const viewport of [DESKTOP, PHONE]) {
@@ -232,7 +237,10 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 				assert.equal((await browser.box(caption(w.deployFix))).x, (await browser.box(caption(idle))).x);
 				assert.ok(failed.x + failed.width <= (await browser.box(caption(w.deployFix))).x);
 				assert.ok((await browser.box(time(idle))).x > (await browser.box(caption(idle))).x);
-				assert.match(await browser.text(row(w.deployFix)), new RegExp(REASON));
+				assert.ok(
+					(await browser.text(row(w.deployFix))).includes(`${REMOTE_HOST} · Failed: ${REASON}`),
+					"the failed session still says where it ran",
+				);
 				assert.match(
 					await browser.evaluate<string>(
 						`document.querySelector("${row(w.deployFix)}").getAttribute("aria-description")`,

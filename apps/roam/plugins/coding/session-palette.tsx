@@ -51,7 +51,12 @@ export function SessionPalette(props: PaletteSourceProps): ReactElement | null {
 function Destinations({ root, query, action, report }: PaletteSourceProps & { readonly root: WorkspaceId }) {
 	const links = useLinks();
 	const { t } = useMessages(messages);
-	const { matches: matchingRequests, pending: waitingPending, retry: retryWaiting } = usePaletteRequests(query);
+	const {
+		matches: matchingRequests,
+		pending: waitingPending,
+		retry: retryWaiting,
+		unavailable: waitingUnavailable,
+	} = usePaletteRequests(query);
 	const { list: attention, next: moreAttention } = useAttentionSessions(root);
 	const { list: recent, pending: recentPending, next } = useRecentSessions(root, query !== "");
 	const asked = attention.kind === "ready" ? attention.rows : EMPTY;
@@ -69,6 +74,7 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 	}, [asked, recentRows, query]);
 	const pending = recentPending || attention.kind === "loading" || waitingPending;
 	const failed =
+		waitingUnavailable ||
 		retryWaiting !== undefined ||
 		[next, moreAttention].some(({ error, retry }) => error !== undefined && retry !== undefined);
 	const open = useCallback((id: SessionId) => links.open({ kind: "workspace", workspace: id }), [links]);
@@ -124,7 +130,11 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 			{query === "" && results.sessions.length > 0 ? (
 				<CommandGroup title={sessionsTitle}>{results.sessions.map(({ row }) => row)}</CommandGroup>
 			) : null}
-			<SearchRetry error={t("inboxLoadFailed")} label={t("inboxRetry")} retry={retryWaiting} />
+			{waitingUnavailable ? (
+				<ErrorLine text={t("inboxUnavailable")} />
+			) : (
+				<SearchRetry error={t("inboxLoadFailed")} label={t("inboxRetry")} retry={retryWaiting} />
+			)}
 			<SearchRetry {...next} />
 			<SearchRetry {...moreAttention} />
 		</>
@@ -133,7 +143,8 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 
 function usePaletteRequests(query: string) {
 	const me = useMe();
-	const inbox = useInbox(me?.kind === "person" ? me.person : undefined, false);
+	const person = me?.kind === "person" ? me.person : undefined;
+	const inbox = useInbox(person, false);
 	const waiting = useInboxPage(
 		inbox.load,
 		"waiting",
@@ -153,6 +164,7 @@ function usePaletteRequests(query: string) {
 		matches,
 		pending: waitingRequestsPending(inbox, waiting),
 		retry: inbox.hold.kind === "failed" ? inbox.retake : waiting.retry,
+		unavailable: person !== undefined && (!inbox.connected || inbox.hold.kind === "unavailable"),
 	};
 }
 

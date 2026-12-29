@@ -12,6 +12,7 @@ import {
 	useLinks,
 	useMessages,
 	useNames,
+	useWatch,
 	useWorkspace,
 	ViewColumn2Icon,
 } from "@earendil-works/pi-roam/v1/web";
@@ -178,19 +179,30 @@ export function PaneHeader({
 function usePaneHeading(session: SessionId) {
 	const { t } = useMessages(messages);
 	const names = useNames();
-	const held = useWorkspace(session, ACTIVITY);
-	const { info, activity } = held.kind === "ready" ? held.held.data : {};
-	const project = useWorkspace(info?.parent ?? undefined, INFO);
-	const projectName =
-		project.kind === "ready" ? names.place(project.held.data.info.kind, project.held.data.info.name) : undefined;
-	const host = hostOf(activity?.summary ?? null);
-	const row = activity === undefined ? undefined : { ...activity, marks: {} };
+	const { info, project, row, unavailable } = usePaneRow(session);
+	const projectName = project === undefined ? undefined : names.place(project.kind, project.name);
+	const host = hostOf(row?.summary ?? null);
 	const status = row === undefined ? "idle" : markOf(row);
 	const request = useRequestAt(session);
 	return {
-		name: info?.name ?? t(held.kind === "unavailable" ? "notAvailable" : "loading"),
+		name: info?.name ?? t(unavailable ? "notAvailable" : "loading"),
 		context: [projectName, host].filter(Boolean).join(" · "),
 		status: status !== "failed" && request !== undefined ? ("needs-you" as const) : status,
 		reason: row === undefined ? undefined : reasonOf(row),
+	};
+}
+
+function usePaneRow(session: SessionId) {
+	const held = useWorkspace(session, ACTIVITY);
+	const { info, activity } = held.kind === "ready" ? held.held.data : {};
+	const parent = useWorkspace(info?.parent ?? undefined, INFO);
+	const project = parent.kind === "ready" ? parent.held : undefined;
+	// The parent's child row carries the viewer's marks, just as it does in the rail.
+	const presence = useWatch(project?.plain.children)?.rows.find(({ workspace }) => workspace === session)?.presence;
+	return {
+		info,
+		project: project?.data.info,
+		row: presence?.kind === "present" ? presence : activity && { ...activity, marks: {} },
+		unavailable: held.kind === "unavailable",
 	};
 }
