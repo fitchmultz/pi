@@ -70,6 +70,7 @@ import {
 	type RungAtLeast,
 	rolesOf,
 } from "./rungs.ts";
+import type { SettingsTopic } from "./settings-topic.ts";
 import { checkNextSummary, type SummaryDeclaration } from "./summary.ts";
 
 /**
@@ -145,7 +146,10 @@ export type KindInfo = {
 	/** The interface it implements at its current version (`undefined`: none, for its whole history). */
 	readonly interface: ThingInterface | undefined;
 	/** Its rows' summary (target §14; `undefined`: none). */
-	readonly summary: SummaryDeclaration | undefined;
+	readonly summary:
+		| SummaryDeclaration
+		| undefined /** Optional fixed Settings hub topic this kind belongs to; omitted, classified automatically. */;
+	readonly topic?: SettingsTopic;
 	/**
 	 * Its versions from its first: each its real Chord contract handle (what a reference of that version holds) and the
 	 * interface identity it implemented (none for a kind that implements none).
@@ -180,7 +184,8 @@ export type KindData<T extends string = string, I extends Schema = Schema> = {
 	readonly input?: I;
 	readonly seed?: SeedDeclaration;
 	/** A new summary: a higher version with `migrate` (`summary.ts`), or the one before. */
-	readonly summary?: SummaryDeclaration;
+	readonly summary?: SummaryDeclaration /** Optional fixed Settings hub topic this kind belongs to; left out: the one before. */;
+	readonly topic?: SettingsTopic;
 };
 
 /** The members of contract `C`'s current version. */
@@ -543,7 +548,8 @@ export type Declaration<
 	readonly input?: I;
 	readonly seed?: SeedDeclaration<Static<I>>;
 	/** Its rows' summary (`defineSummary`, target §14), shown to anyone who sees a row of it. */
-	readonly summary?: SummaryDeclaration;
+	readonly summary?: SummaryDeclaration /** Optional fixed Settings hub topic this kind belongs to; omitted, classified automatically. */;
+	readonly topic?: SettingsTopic;
 };
 
 /** The contract of a kind declared with these members and ticks, implementing `F` (its members and ticks merged in). */
@@ -637,6 +643,7 @@ export function defineThing<
 		seed: declaration.seed,
 		interface: face,
 		summary: declaration.summary,
+		...(declaration.topic === undefined ? {} : { topic: declaration.topic }),
 		versions: [{ contract, implements: face?.identity, changes: NO_CHANGES }],
 	});
 }

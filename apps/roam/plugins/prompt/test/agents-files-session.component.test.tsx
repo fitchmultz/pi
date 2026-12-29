@@ -114,7 +114,7 @@ describe("the AGENTS.md files a place's Settings list, at each place", () => {
 		await page.screen.findByRole("heading", { name: "Files for new sessions" });
 		const party = { kind: "person", person: page.person } as const;
 		await page.things.setRole({ workspace: pi, party, role: "viewer", source: BY, by: BY });
-		assert.equal(await line("failed"), "The AGENTS.md files couldn't be read.");
+		assert.equal(await line("failed"), "The instruction files couldn't be read.");
 		assert.equal(page.screen.queryAllByRole("heading").length, 0);
 		assert.ok(!document.querySelector("[data-agents-files-files]"));
 		const all = page.screen.getAllByRole("switch");
@@ -174,16 +174,12 @@ describe("the AGENTS.md files a place's Settings list, at each place", () => {
 
 		it(`says no AGENTS.md files apply where none is found (${form})`, async () => {
 			await open("session", viewport, { off: "workingFolder", global: false });
-			assert.equal(await line("none"), "No AGENTS.md files apply here.", "the none line's words");
+			assert.equal(await line("none"), "No instruction files apply here.", "the none line's words");
 		});
 
 		it(`says a nearer setting applies when one above the session overrides Pi's (${form})`, async () => {
 			const { page } = await open("session", viewport, { nearer: true });
-			assert.equal(
-				await line("other"),
-				"A nearer AGENTS.md files setting applies here.",
-				"the nearer setting's words",
-			);
+			assert.equal(await line("other"), "A nearer instructions setting applies here.", "the nearer setting's words");
 			await page.loaded();
 			assert.deepEqual(listedAt(page, AgentsFilesList), [], "nothing listed for a thing not in effect");
 		});

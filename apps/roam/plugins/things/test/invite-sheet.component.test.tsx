@@ -119,7 +119,7 @@ describe("the invite sheet (desktop)", () => {
 		await pick(page, "[data-things-invite-role]", "admin");
 		assert.equal(
 			(await present("[data-things-invite-admin-many]")).textContent,
-			"Everyone who opens this link becomes an Admin of this thing.",
+			"Everyone who opens this link becomes an Admin of this item.",
 		);
 	});
 
@@ -204,7 +204,7 @@ describe("the invite sheet (desktop)", () => {
 		assert.match((await present(`[data-things-link="${invite}"]`)).textContent ?? "", /^for the crew/);
 		await present(benRow);
 		const facts = await linkSheet(invite);
-		assert.match(facts, /Points to\s*this place/);
+		assert.match(facts, /Points to\s*this project/);
 		assert.match(facts, /Their role\s*Viewer/);
 		assert.match(facts, /Uses\s*1 of unlimited/);
 		assert.match(facts, /Made by\s*Anna/);

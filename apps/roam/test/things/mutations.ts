@@ -2530,8 +2530,8 @@ const REVIEW_1503: readonly Mutation[] = [
 	{
 		rule: "things-decisions 235: an override thing's row sheet from above says in its kind's words what hiding it means",
 		file: "plugins/things/thing-row-sheet.tsx",
-		find: 'text: overrides ? hiddenLine : t("hideNote", from)',
-		replace: 'text: t("hideNote", from)',
+		find: 'text: overrides ? hiddenLine : t(session ? "hideNoteSession" : "hideNote", from)',
+		replace: 'text: t(session ? "hideNoteSession" : "hideNote", from)',
 		tests: ["plugins/things/test/thing-row-sheet.component.test.tsx"],
 	},
 	{
@@ -3900,8 +3900,8 @@ const PEOPLE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1592 Pi's This Pi is its owners' alone",
 		file: "plugins/things/workspace-settings.tsx",
-		find: "{pi && owner ? <ThisPi pi={workspace} /> : null}",
-		replace: "{pi ? <ThisPi pi={workspace} /> : null}",
+		find: "const showPiAdmin = hub.pi && hub.owner;",
+		replace: "const showPiAdmin = hub.pi;",
 		tests: ["plugins/things/test/settings-manage.test.ts"],
 		fails: "This Pi is its owners'",
 	},
@@ -7649,7 +7649,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1346 s4: a kind registers on the page without its look",
 		file: "src/things/thing-page.ts",
-		find: "collect(self, ThingPages, [\n\t\t\t{\n\t\t\t\tkind: Kind.name,\n\t\t\t\tinfo: Kind.info,\n\t\t\t\tcontract: Kind.contract,\n\t\t\t\treads: NO_READS,\n\t\t\t\tviews: [],\n\t\t\t\tconfiguration: false,\n\t\t\t},\n\t\t]);",
+		find: "collect(self, ThingPages, [\n\t\t\t{\n\t\t\t\tkind: Kind.name,\n\t\t\t\tinfo: Kind.info,\n\t\t\t\tcontract: Kind.contract,\n\t\t\t\treads: NO_READS,\n\t\t\t\tviews: [],\n\t\t\t\tconfiguration: false,\n\t\t\t\t...(topic === undefined ? {} : { topic }),\n\t\t\t},\n\t\t]);",
 		replace: "",
 		tests: ["test/things/thing-page.test.ts"],
 	},

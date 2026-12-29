@@ -183,7 +183,7 @@ describe("the things plugin's reads, refused or failed", () => {
 		await page.user.click(await present(`[data-things-move-here="${up}"]`));
 		await waitFor(() =>
 			assert.ok(
-				textOf("[data-things-move]").includes("This holds no workspaces."),
+				textOf("[data-things-move]").includes("This holds no projects."),
 				"the move dialog says why Uninstalled takes nothing",
 			),
 		);

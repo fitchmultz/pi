@@ -23,6 +23,7 @@ import {
 	ChoiceRow,
 	CloseIcon,
 	ErrorLine,
+	homePath,
 	KeyIcon,
 	LinkIcon,
 	LogoutIcon,
@@ -33,6 +34,7 @@ import {
 	RowList,
 	SettingsIcon,
 	useAction,
+	useLinkHref,
 	useMe,
 	useMessages,
 	useMessageText,
@@ -439,12 +441,16 @@ function Body({
  */
 function PluginSection({ entry, route }: { readonly entry: PreferenceSection; readonly route: ViewRoute<MeRoute> }) {
 	const { t } = useMessages(messages);
+	const linkHref = useLinkHref();
 	const { name, component: Section } = entry;
 	const onPiece = useCallback<OnPiece>((piece) => route.replace({ kind: "section", name }, piece), [route, name]);
 	return (
 		<ViewBoundary
 			code={[Section]}
 			details={t("details")}
+			homeHref={linkHref(homePath([]))}
+			homeLabel={t("goHome")}
+			reloadLabel={t("reloadView")}
 			title={t("stopped")}
 			what="a section of the person's settings"
 		>

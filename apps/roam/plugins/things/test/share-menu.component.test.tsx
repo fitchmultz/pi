@@ -38,7 +38,7 @@ for (const viewport of [DESKTOP, PHONE])
 				return { probe: "share", ozzy, leo: await leoFromPi(at) };
 			});
 			const owner = partyKey(personParty(made.ozzy));
-			await readsAs(owner, "Owner · from Global");
+			await readsAs(owner, "Owner · from Everywhere");
 			await openParty(page, owner);
 			await page.loaded();
 			for (const none of [
@@ -113,7 +113,7 @@ describe("a party's Role in Share (desktop)", () => {
 		}));
 		const [kim, leo] = [personParty(made.kim), personParty(made.leo)];
 		const [kimKey, leoKey] = [partyKey(kim), partyKey(leo)];
-		await readsAs(leoKey, "Editor · from Global");
+		await readsAs(leoKey, "Editor · from Everywhere");
 		// A rung here.
 		await choose(page, kimKey, "viewer");
 		await readsAs(kimKey, "Viewer");
@@ -122,7 +122,7 @@ describe("a party's Role in Share (desktop)", () => {
 		await readsAs(leoKey, "Participant");
 		// Use inherited: the row here goes, Editor from Pi again.
 		await choose(page, leoKey, "inherit");
-		await readsAs(leoKey, "Editor · from Global");
+		await readsAs(leoKey, "Editor · from Everywhere");
 		// Remove from here: Kim leaves the list.
 		await openParty(page, kimKey);
 		await press(page, `[data-things-party-remove="${kimKey}"]`);

@@ -7,20 +7,21 @@ import type { Followed, Method, QueriesMember, Schema } from "./schema.ts";
 /**
  * A contract's members at one version: state schemas (a state member possibly followed: `listOf`, `whileFollowed`),
  * method signatures and event schemas.
+ * Evolution's mapped types can carry an absent side as `undefined`.
  */
 export type MembersShape = {
 	readonly state: { readonly [member: string]: StateDeclaration };
 	readonly methods: { readonly [member: string]: Method };
 	/** A local contract's keyed state members (slice 6a §12). */
-	readonly keyed?: { readonly [member: string]: Schema };
+	readonly keyed?: { readonly [member: string]: Schema } | undefined;
 	/** Event members: the schemas of the values the object emits (decision "Events: fire-and-forget members"). */
-	readonly events?: { readonly [member: string]: Schema };
+	readonly events?: { readonly [member: string]: Schema } | undefined;
 	/** A local contract's `queries` members (slice 14 §3.1). */
-	readonly queries?: { readonly [member: string]: QueriesMember };
+	readonly queries?: { readonly [member: string]: QueriesMember } | undefined;
 	/** A local contract's ordered members (ERNDL-1317). */
-	readonly ordered?: { readonly [member: string]: OrderedMember };
+	readonly ordered?: { readonly [member: string]: OrderedMember } | undefined;
 	/** A local contract's `cached` members (ERNDL-1354). */
-	readonly cached?: { readonly [member: string]: CachedMember };
+	readonly cached?: { readonly [member: string]: CachedMember } | undefined;
 };
 
 /** A state member's declaration: a schema, possibly followed. */

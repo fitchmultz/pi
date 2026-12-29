@@ -30,7 +30,7 @@ for (const [form, viewport] of [
 					await holder(w);
 					const kimKey = partyKey(person(kim));
 					const leoKey = partyKey(person(leo));
-					await reads(w, leoKey, "Editor · from Global");
+					await reads(w, leoKey, "Editor · from Everywhere");
 					// A rung here.
 					await choose(w, kimKey, "viewer");
 					await reads(w, kimKey, "Viewer");
@@ -41,12 +41,12 @@ for (const [form, viewport] of [
 					assert.equal(await rows(w, person(leo)), "pi editor, team participant");
 					// Use inherited: the row here goes, Editor from Pi again.
 					await choose(w, leoKey, "inherit");
-					await reads(w, leoKey, "Editor · from Global");
+					await reads(w, leoKey, "Editor · from Everywhere");
 					assert.equal(await rows(w, person(leo)), "pi editor");
 					// An Admin from above wins over a local Viewer. Picking Admin must still replace that Viewer.
 					await w.role(person(leo), "viewer");
 					await w.role(person(leo), "admin", { workspace: w.pi });
-					await reads(w, leoKey, "Admin · from Global");
+					await reads(w, leoKey, "Admin · from Everywhere");
 					assert.equal(await rows(w, person(leo)), "pi admin, team viewer");
 					await choose(w, leoKey, "admin");
 					await reads(w, leoKey, "Admin");
@@ -74,7 +74,7 @@ for (const [form, viewport] of [
 				await press(w, `${sheetOf(kimKey)} [data-things-person-owner="make"]`);
 				await w.shows(`[data-things-set-owner="make"]`);
 				await press(w, "[data-things-confirm-go]");
-				await reads(w, kimKey, "Owner · from Global");
+				await reads(w, kimKey, "Owner · from Everywhere");
 				await w.shows(`${sheetOf(kimKey)} [data-things-person-owner="remove"]`);
 				// Owners first: Kim's row before Ann's (by name she would come after).
 				const order = await w.page.browser.evaluate<string[]>(

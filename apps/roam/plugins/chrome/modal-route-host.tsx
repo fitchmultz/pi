@@ -8,7 +8,14 @@
 // item is), the main area takes it, as at an arrival.
 
 import { thingsMessages } from "@earendil-works/pi-roam/v1";
-import { SheetFrame, useHostedRoute, useMessages, useMessageText } from "@earendil-works/pi-roam/v1/web";
+import {
+	homePath,
+	SheetFrame,
+	useHostedRoute,
+	useLinkHref,
+	useMessages,
+	useMessageText,
+} from "@earendil-works/pi-roam/v1/web";
 import { closeModalRoute, type ModalRouteShown, useModalRouteView } from "@earendil-works/pi-roam/v1/web/kit";
 import { memo, type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import { focusMain } from "./entry-scroll.ts";
@@ -48,11 +55,15 @@ type ShownModalRoute = Extract<ModalRouteShown, { readonly kind: "modal-route" }
 /** The registered modal route the address names, at its piece, in its boundary (see the file's head). */
 function Hosted({ shown }: { readonly shown: ShownModalRoute }) {
 	const { t } = useMessages(messages);
+	const linkHref = useLinkHref();
 	return (
 		<ViewBoundary
 			code={[shown.modalRoute, shown.piece]}
 			details={t("details")}
 			frame={Failed}
+			homeHref={linkHref(homePath([]))}
+			homeLabel={t("goHome")}
+			reloadLabel={t("reloadView")}
 			title={t("stopped")}
 			what="a modal route"
 		>

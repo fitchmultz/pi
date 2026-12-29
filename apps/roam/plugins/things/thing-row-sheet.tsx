@@ -9,6 +9,7 @@ import type {
 	MessageData,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ActionRow,
 	AddThing,
@@ -76,6 +77,8 @@ export function useThingRowNote(
 	const fixed = useFixedLine(workspace);
 	const pageOfKind = useRegistry(ThingPages)?.get(row.kind)?.value;
 	const overrides = useKindsData(KINDS)?.kinds[row.kind]?.override === true;
+	const held = useWorkspace(workspace, INFO);
+	const session = held.kind === "ready" && held.held.data.info.kind === SessionWorkspace.name;
 	if (row.blocked !== null)
 		return { kind: "blocked", reason: row.blocked.reason, text: text(blockedLine(row.blocked)) };
 	if (row.from === null) {
@@ -85,8 +88,11 @@ export function useThingRowNote(
 		return shows.remove ? { kind: "delete", text: t("deleteNote") } : undefined;
 	}
 	if (!shows.hide) return undefined;
-	const hiddenLine = pageOfKind?.hiddenLine === undefined ? t("hiddenOverride") : text(pageOfKind.hiddenLine);
-	return { kind: "hide", text: overrides ? hiddenLine : t("hideNote", from) };
+	const hiddenLine =
+		pageOfKind?.hiddenLine === undefined
+			? t(session ? "hiddenOverrideSession" : "hiddenOverride")
+			: text(pageOfKind.hiddenLine);
+	return { kind: "hide", text: overrides ? hiddenLine : t(session ? "hideNoteSession" : "hideNote", from) };
 }
 
 /** The same actions and permission checks serve the desktop menu and the phone drawer. */
@@ -95,8 +101,9 @@ function useThingRowActions({ workspace, row, locked, destination, from }: RowSc
 	const names = useNames();
 	const icon = useKindIcon();
 	const openThing = useOpenThing();
-	const held = useWorkspace(workspace, NO_READ);
+	const held = useWorkspace(workspace, INFO);
 	const ready = held.kind === "ready" ? held.held : undefined;
+	const session = ready?.data.info.kind === SessionWorkspace.name;
 	const rename = ready?.can.rename;
 	const move = ready?.can.move;
 	const hide = ready?.can.hide;
@@ -122,7 +129,7 @@ function useThingRowActions({ workspace, row, locked, destination, from }: RowSc
 		{
 			id: "hide",
 			Icon: VisibilityOffIcon,
-			label: t("hideHere"),
+			label: t(session ? "hideHereSession" : "hideHere"),
 			shown: shows.hide && hide !== undefined,
 			danger: true,
 			disabled: action.pending,
@@ -419,9 +426,6 @@ const KEPT_LINE = {
 	organization: "keptOrganization",
 	pi: "keptPi",
 } as const satisfies Readonly<Record<ConfigLayer, string>>;
-
-/** A hold reading no member. */
-const NO_READ = [] as const;
 
 /** What the sheet reads of the kinds' data: whether a row's kind overrides. */
 const KINDS = ["kinds"] as const;

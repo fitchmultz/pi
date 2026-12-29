@@ -47,7 +47,10 @@ describe("the environments plugin's page side (desktop)", () => {
 		const device = await probed("settings");
 		const row = await present(`[data-things-row="${device}"]`);
 		assert.deepEqual(
-			{ name: row.querySelector('[class*="label"]')?.textContent, icon: row.querySelector("svg")?.outerHTML },
+			{
+				name: row.querySelector('[class*="label"]:not([class*="labelLines"])')?.textContent,
+				icon: row.querySelector("svg")?.outerHTML,
+			},
 			{ name: "build-server", icon: renderToStaticMarkup(createElement(ComputerIcon)) },
 		);
 	});

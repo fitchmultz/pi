@@ -168,8 +168,9 @@ export const messages = chromePlugin.messages({
 		pluginState: "State",
 		pluginFolder: "Folder",
 		// A plugin's view (`plugin-view.tsx`).
-		globalSettings: "Global settings",
-		loadingGlobalSettings: "Loading Global settings…",
+		globalSettings: "Settings",
+		loadingGlobalSettings: "Loading settings…",
+		openSettings: "Settings",
 		pluginVersion: "Version",
 		pluginOrigin: "From",
 		originEarendil: "Shipped with Pi Roam",
@@ -259,6 +260,7 @@ export const messages = chromePlugin.messages({
 			`Dependencies changed: run npm install in ${folder}, then restart this Pi`,
 		upToDate: "Up to date",
 		updateAvailable: (version: string) => `Update available: ${version}`,
+		updateAvailableShort: "Update available",
 		updateBlocked: (version: string, needs: string) => `${version} needs Pi Roam ${needs}`,
 		checkFailed: (why: string) => `Couldn't check for updates: ${why}`,
 		updateTo: (version: string) => `Update to ${version}`,
@@ -294,6 +296,7 @@ export const messages = chromePlugin.messages({
 		changesShort: (count: number) => (count === 1 ? "1 change" : `${count} changes`),
 		connecting: "Connecting…",
 		offline: "Offline",
+		reconnectNow: "Reconnect now",
 		// The page's first load (`frame.tsx`'s `Loading`): waiting for what draws, or offline with what to check.
 		loading: "Loading…",
 		loadingOffline: "Check that Pi is running and reachable from this device. This page reconnects on its own.",
@@ -309,6 +312,8 @@ export const messages = chromePlugin.messages({
 		openPlugins: "Open Plugins",
 		notFound: "There is nothing at this address.",
 		stopped: "This view stopped with an error.",
+		reloadView: "Reload view",
+		goHome: "Go home",
 		details: "Details",
 		// The person's own modal route (`me-modal-route.tsx`): its groups of sections, its sections, the profile's rows, its
 		// ways out.

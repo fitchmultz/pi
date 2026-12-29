@@ -7,7 +7,7 @@ export const messages = promptPlugin.messages({
 	en: {
 		kindTitle: "Instructions",
 		// What hiding the AGENTS.md files from above means at a place (`thingPage`'s `hiddenLine`).
-		agentsFilesHidden: "Disabled here: no AGENTS.md files are read here and below.",
+		agentsFilesHidden: "Turned off here: no instruction files are read here and below.",
 		tickRead: "Read",
 		tickEdit: "Edit",
 		text: "What should agents do here?",
@@ -17,14 +17,14 @@ export const messages = promptPlugin.messages({
 		empty: "No instructions yet.",
 		saving: "Saving…",
 		saved: "Saved",
-		agentsFilesTitle: "AGENTS.md files",
+		agentsFilesTitle: "Instructions",
 		agentsFilesNote:
 			"Pi adds files to the prompt in order: ~/.config/pi once per machine, then parent folders down to the working folder.",
 		agentsFilesReading: "Reading…",
-		agentsFilesNone: "No AGENTS.md files apply here.",
-		agentsFilesFailed: "The AGENTS.md files couldn't be read.",
-		agentsFilesOther: "A nearer AGENTS.md files setting applies here.",
-		agentsFilesDenied: "The AGENTS.md files on this machine can't be shown.",
+		agentsFilesNone: "No instruction files apply here.",
+		agentsFilesFailed: "The instruction files couldn't be read.",
+		agentsFilesOther: "A nearer instructions setting applies here.",
+		agentsFilesDenied: "The instruction files on this machine can't be shown.",
 		agentsFilesNowhere: "This session works on no machine.",
 		agentsFilesSession: "Files for this session",
 		agentsFilesNew: "Files for new sessions",
@@ -34,7 +34,7 @@ export const messages = promptPlugin.messages({
 		workingFolder: "Working folder and parents",
 		skillsTitle: "Skills",
 		// What hiding the skills from above means at a place (`thingPage`'s `hiddenLine`).
-		skillsHidden: "Disabled here: no skills are offered here and below.",
+		skillsHidden: "Turned off here: no skills are offered here and below.",
 		skillsNote: "The agent can use skills on the session's machine. If names match, project skills take priority.",
 		user: "Home folder skills",
 		project: "Project skills",
@@ -60,7 +60,7 @@ export const messages = promptPlugin.messages({
 		skillMention: "skill",
 		templatesTitle: "Prompt templates",
 		// What hiding the prompt templates from above means at a place (`thingPage`'s `hiddenLine`).
-		templatesHidden: "Disabled here: no prompt templates are offered here and below.",
+		templatesHidden: "Turned off here: no prompt templates are offered here and below.",
 		templatesNote:
 			"Type / at the start of a message to pick a template from the session's machine. If names match, project templates take priority.",
 		templatesUser: "Home folder templates",
@@ -81,7 +81,7 @@ export const messages = promptPlugin.messages({
 		instructionsToolsTitle: "Instructions tools",
 		instructionsToolsNote:
 			"Instructions are texts every agent here and below gets to read. Agents can read and change them.",
-		instructionsToolsHidden: "Disabled here: agents here and below get no instructions tools.",
+		instructionsToolsHidden: "Turned off here: agents here and below get no instructions tools.",
 		instructionsToolRead: "Read instructions",
 		instructionsToolWrite: "Rewrite instructions",
 		instructionsToolAdmin: "Only where they are Admin.",

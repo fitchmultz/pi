@@ -15,6 +15,7 @@
 import { ButtonLink, EmptyState, Layout } from "@earendil-works/elanor-react";
 import {
 	Components,
+	homePath,
 	PageConnection,
 	PageView,
 	PiMark,
@@ -72,6 +73,7 @@ export function Frame() {
 /** The chrome around the page's view. */
 function Chrome() {
 	const { t } = useMessages(messages);
+	const linkHref = useLinkHref();
 	const next = usePageView();
 	const page = useDrawnPage(next);
 	const narrow = useNarrowViewport();
@@ -150,7 +152,10 @@ function Chrome() {
 								<ViewBoundary
 									code={[route, codeOf(page), components]}
 									details={t("details")}
+									homeHref={linkHref(homePath([]))}
+									homeLabel={t("goHome")}
 									onFailed={setFailed}
+									reloadLabel={t("reloadView")}
 									title={t("stopped")}
 									what="the page's view"
 								>

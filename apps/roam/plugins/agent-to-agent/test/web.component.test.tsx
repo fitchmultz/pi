@@ -149,10 +149,10 @@ describe("the note on Share", () => {
 			</>,
 		);
 		await page.screen.findByText(
-			"People here can message, read the answers of and stop the other sessions in the agent network of Global through its agent.",
+			"People here can message, read the answers of and stop the other sessions in the agent network of Everywhere through its agent.",
 		);
 		await page.screen.findByText(
-			"People here can message, read the answers of and stop the other sessions in the agent network of Global through the agents of the sessions here.",
+			"People here can message, read the answers of and stop the other sessions in the agent network of Everywhere through the agents of the sessions here.",
 		);
 	});
 
@@ -195,7 +195,7 @@ describe("the note on Share", () => {
 	it("says Not available where the place itself is refused", async () => {
 		const { page, deploy, shutOut } = await open({ role: "viewer" });
 		page.render(<SharePartsAt slot="share" workspace={deploy} />);
-		await page.screen.findByText(/other sessions in the agent network of Global/);
+		await page.screen.findByText(/other sessions in the agent network of Everywhere/);
 		await shutOut();
 		await present(NOT_AVAILABLE);
 		await gone(NOTE);
