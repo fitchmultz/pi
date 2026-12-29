@@ -663,6 +663,7 @@
  * is the transcript's dock's (`TranscriptDock`).
  */
 .conversation {
+	position: relative;
 	flex: 1;
 	display: flex;
 	flex-direction: column;
@@ -676,15 +677,24 @@
 	margin-block-end: var(--semantic-dimension-space-gap-small);
 }
 
-/* Slim top-right session header row for Share / presence inside the conversation pane, keeping both the
- * chrome title bar and the bottom composer dock uncluttered across single, phone, and split-grid views. */
+/* Floating top-right overlay inside the transcript's existing top fade (`--semantic-dimension-space-padding-xxx-large`)
+ * for Share / presence: mounting or updating Share never shifts the transcript down, keeping both the chrome title bar
+ * and the bottom composer dock uncluttered across single, phone, and split-grid views. */
 .sessionTopBar {
+	position: absolute;
+	inset-block-start: var(--semantic-dimension-space-padding-xx-small);
+	inset-inline: 0;
+	z-index: 3;
 	display: flex;
-	flex: none;
 	align-items: center;
 	justify-content: flex-end;
 	min-inline-size: 0;
-	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-medium) 0;
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+	pointer-events: none;
+}
+
+.sessionTopBar > * {
+	pointer-events: auto;
 }
 
 .sessionTopBar:not(:has([data-coding-here])) {
