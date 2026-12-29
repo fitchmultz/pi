@@ -180,13 +180,14 @@ export function callFailed(status: CallStatus): boolean {
 	return status === "error" || status === "interrupted";
 }
 
-/** The result's size: the default step's trimmed output, or the raw output a card's own detail receives. */
+/** Count images, or lines when the default step displays the result's text. */
 export function callResultCount(
 	call: ToolCall,
 	card: ToolCard | undefined,
 ): { kind: "resultImages" | "lines"; count: number } | undefined {
 	if (call.images.length > 0) return { kind: "resultImages", count: call.images.length };
-	const output = card?.detail === undefined ? shownOutput(call) : call.output;
+	if (card?.detail !== undefined) return undefined;
+	const output = shownOutput(call);
 	if (output === "") return undefined;
 	// Like the code panel, count a final LF as the end of a line, not the start of another one.
 	let lines = output.endsWith("\n") ? 0 : 1;

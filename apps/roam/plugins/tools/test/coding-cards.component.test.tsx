@@ -215,6 +215,8 @@ describe("the coding tools' cards (desktop)", () => {
 		await written(DESKTOP, CHANGES, "Fixed the import.");
 		await openSteps(CHANGES.length);
 		const [edit, write] = [0, 1].map(shown);
+		assert.equal(edit!.button, "Edited build.mjs, Done, 9ms", "the title does not count the hidden acknowledgement");
+		assert.equal(write!.button, "Wrote tokens.ts, Done, 4ms", "the title does not count the hidden acknowledgement");
 		assert.deepEqual(edit!.labels, ["Changes"], "its changes alone: no input, no sentence");
 		assert.deepEqual(
 			[...document.querySelectorAll<HTMLElement>(`${step(0)} [data-diff]`)].map((line) => line.dataset.diff),
@@ -269,7 +271,7 @@ describe("a command's output", () => {
 			"Printed.",
 		);
 		await openSteps(2);
-		assert.equal(shown(0).button, "Ran cat fixture, 12 lines", "the title counts the terminal's blank lines");
+		assert.equal(shown(0).button, "Ran cat fixture, Done", "the terminal detail doesn't supply a summary");
 		assert.equal(shown(0).toggle, null, "twelve lines fit without a disclosure");
 		assert.equal(codeLines(0), output.slice(0, -1), "as written");
 		assert.equal(shown(1).button, "lookup, 10 lines", "the default step counts its trimmed output");
