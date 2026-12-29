@@ -255,7 +255,7 @@ describe("a conversation's shared committed rows", () => {
 					id: 7,
 					conversationId: 1,
 					kind: "pi.things.request",
-					data: { call: "req-call" },
+					data: { toolCall: "req-call" },
 				} as unknown as EntryRecord,
 			],
 			5,

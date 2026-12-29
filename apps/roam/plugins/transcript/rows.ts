@@ -601,7 +601,7 @@ function swarmKindOf(
 /** Finds the index of the unchanged non-swarm anchor row in `presented` (scanning backward from the suffix). */
 function findPresentedAnchor(presented: readonly Row[], anchor: Row): number {
 	for (let index = presented.length - 1; index >= 0; index--) {
-		if (presented[index] === anchor || presented[index]!.key === anchor.key) return index;
+		if (presented[index] === anchor) return index;
 	}
 	return -1;
 }

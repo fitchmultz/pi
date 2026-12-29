@@ -417,6 +417,9 @@ describe("Durable rollover context parity", () => {
 			entry("pi.assistant", [
 				{
 					role: "assistant",
+					provider: "google",
+					api: "google-generative-ai",
+					model: "gemini",
 					content: [{ type: "thinking", thinking: "ok", thinkingSignature: sig }],
 					stopReason: "stop",
 					usage: usage(1000, 0, 0, 100),
@@ -426,6 +429,9 @@ describe("Durable rollover context parity", () => {
 			entry("pi.assistant", [
 				{
 					role: "assistant",
+					provider: "google",
+					api: "google-generative-ai",
+					model: "gemini",
 					content: [{ type: "text", text: "hi", textSignature: sig }],
 					stopReason: "stop",
 					usage: usage(0, 0, 0, 0),
@@ -434,6 +440,28 @@ describe("Durable rollover context parity", () => {
 			]),
 		];
 		assert.equal(transcriptFigures(items).context, 1181);
+		// Matching active model keeps both measured usage and 4x replay signature weight.
+		assert.equal(
+			transcriptFigures(items, { provider: "google", api: "google-generative-ai", model: "gemini" }).context,
+			1181,
+		);
+		// Switching to a different model or incompatible API excludes prior measured usage and 4x opaque signatures.
+		assert.equal(
+			transcriptFigures(items, {
+				provider: "anthropic",
+				api: "anthropic-messages",
+				model: "claude-opus-4-6",
+			}).context,
+			2,
+		);
+		assert.equal(
+			transcriptFigures(items, {
+				provider: "google",
+				api: "google-interactions",
+				model: "gemini",
+			}).context,
+			2,
+		);
 	});
 
 	it("applies entry.edits (omit and replace) when present and returns undefined if kept history is interrupted by a gap", () => {
