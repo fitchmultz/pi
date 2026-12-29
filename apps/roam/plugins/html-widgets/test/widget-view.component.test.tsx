@@ -201,9 +201,9 @@ async function theirs(page: ComponentPage, widget: WidgetId, value: number): Pro
 	return revision;
 }
 
-/** The box of the one element matching `selector`: its left, top, width and height. */
-function box(selector: string) {
-	const { x, y, width, height } = document.querySelector(selector)!.getBoundingClientRect();
+/** The element's left, top, width and height. */
+function box(element: Element) {
+	const { x, y, width, height } = element.getBoundingClientRect();
 	return { x, y, width, height };
 }
 
@@ -220,12 +220,12 @@ describe("the widget view in a session's pane", () => {
 					return { address: at([pi, p3, deployFix]).replace("?", `/-/~thing/${widget}/1?`) };
 				},
 			);
-			await present('[data-html-widgets-frame="1"]');
 			await page.loaded();
-			const pane = viewport.phone
-				? "[data-coding-strip-body^='thing:']"
-				: "[data-pane-body]:has([data-html-widgets-view])";
-			assert.deepEqual(box("[data-html-widgets-frame]"), box(pane), "the frame is its pane's box");
+			const frame = await present('[data-html-widgets-frame="1"]');
+			// The desktop session grid wraps the session's own panes in another pane body.
+			const pane = frame.closest(viewport.phone ? "[data-coding-strip-body^='thing:']" : "[data-pane-body]");
+			assert.ok(pane, "the frame has a pane");
+			assert.deepEqual(box(frame), box(pane), "the frame is its pane's box");
 			assert.equal(document.querySelector("[data-html-widgets-view]")!.children.length, 1, "nothing but the frame");
 		});
 });
