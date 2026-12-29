@@ -97,6 +97,36 @@ describe("the subagents' list", () => {
 		]);
 	});
 
+	it("opens running conversations only on Stop running and tries each even if a stop is refused", async () => {
+		const { page, session, agents, writer } = await opened(3);
+		await writer.run({ conversation: agents[0]!, running: true }, context);
+		await writer.run({ conversation: agents[1]!, running: true }, context);
+		await waitFor(() =>
+			assert.equal(document.querySelectorAll('[data-subagents-group="running"] [data-subagents-row]').length, 2),
+		);
+		await page.loaded();
+		assert.deepEqual(
+			page.frames.holds().filter(({ contract }) => contract === AgentConversation.name),
+			[],
+			"opening the list doesn't hold the running conversations",
+		);
+
+		const first = page.calls.hold(AgentConversation, "abort");
+		const second = page.calls.hold(AgentConversation, "abort");
+		await page.user.click(page.screen.getByRole("button", { name: "Stop running" }));
+		const attempts = await Promise.all([first.made, second.made]);
+		first.refuse(new Error("That subagent couldn't be stopped."));
+		second.release();
+		await page.loaded();
+
+		assert.deepEqual(
+			new Set(attempts.map(({ params }) => params)),
+			new Set(agents.slice(0, 2).map((conversation) => ({ session, conversation }))),
+		);
+		assert.equal(page.calls.log.filter(({ method }) => method === "abort").length, 2);
+		assert.equal(text("[data-error-line]"), "That subagent couldn't be stopped.");
+	});
+
 	it("says why one failed: the words that came with it, its reason's where none did, never a code", async () => {
 		const { agents, writer } = await opened(10);
 		const failures = [
