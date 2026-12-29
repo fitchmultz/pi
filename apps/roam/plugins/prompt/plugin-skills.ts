@@ -38,8 +38,8 @@ const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
  */
 export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>, context: ComposeContext): Catalog {
 	const active = new Map<string, TableItem<PluginSkill[]>>();
-	const activeIds = new Set<string>();
-	const listed = new Map<string, PluginSkillInfo>();
+	const activeIds = new Map<string, PluginSkillInfo | undefined>();
+	const listed: PluginSkillInfo[] = [];
 	const seenNames = new Map<string, PluginPath>();
 	for (const item of table) {
 		const { value, plugin } = item;
@@ -60,15 +60,11 @@ export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>
 					message: `the plugin skill "${name}" is contributed twice`,
 					plugins: [takenBy, plugin],
 				});
-				if (!listed.has(key)) {
-					listed.set(key, { ...info, takenBy });
-				}
+				listed.push({ ...info, takenBy });
 				continue;
 			}
-			// Replace any shadowed contribution with this ID at the accepted contribution's position.
-			listed.delete(key);
 			if (info !== undefined) {
-				listed.set(key, info);
+				listed.push(info);
 				seenNames.set(name, path);
 			}
 			const skills = active.get(plugin)?.value;
@@ -77,10 +73,10 @@ export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>
 			} else {
 				skills.push(skill);
 			}
-			activeIds.add(key);
+			activeIds.set(key, info);
 		}
 	}
-	return { active, hints: activeHints(active, listed), listed: [...listed.values()] };
+	return { active, hints: activeHints(active, activeIds), listed };
 }
 
 /** An ID is a slug, so it cannot include the separator after the plugin path. */
@@ -89,11 +85,14 @@ function skillKey(plugin: string, id: string): string {
 }
 
 /** Composer hints follow the active map, independently of the listing order. */
-function activeHints(active: PluginSkillsMap, listed: ReadonlyMap<string, PluginSkillInfo>): SkillHint[] {
+function activeHints(
+	active: PluginSkillsMap,
+	activeIds: ReadonlyMap<string, PluginSkillInfo | undefined>,
+): SkillHint[] {
 	const hints: SkillHint[] = [];
 	for (const [plugin, { value }] of active) {
 		for (const { id } of value) {
-			const skill = listed.get(skillKey(plugin, id));
+			const skill = activeIds.get(skillKey(plugin, id));
 			if (skill !== undefined && isMentionable(skill.name)) {
 				hints.push({ name: skill.name, description: skill.description });
 			}

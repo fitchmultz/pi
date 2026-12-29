@@ -136,7 +136,7 @@ await describe("PluginSkills", async () => {
 						plugin: "beta.plugin",
 						version: 1,
 						value: [
-							{ id: "shared-b", text: skillDoc("name: shared\ndescription: Beta's duplicate name.") },
+							{ id: "second", text: skillDoc("name: shared\ndescription: Beta's duplicate name.") },
 							{ id: "second", text: skillDoc("description: Second skill.") },
 						],
 					},
@@ -156,12 +156,12 @@ await describe("PluginSkills", async () => {
 				["first", "shared", "second"],
 			);
 			assert.deepEqual(
-				composed.listed.map(({ plugin, id }) => [plugin, id]),
+				composed.listed.map(({ plugin, id, name, takenBy }) => [plugin, id, name, takenBy ?? null]),
 				[
-					["alpha.plugin", "first"],
-					["alpha.plugin", "shared-a"],
-					["beta.plugin", "shared-b"],
-					["beta.plugin", "second"],
+					["alpha.plugin", "first", "first", null],
+					["alpha.plugin", "shared-a", "shared", null],
+					["beta.plugin", "second", "shared", "alpha.plugin"],
+					["beta.plugin", "second", "second", null],
 				],
 			);
 			assert.equal(issues.length, 4);
