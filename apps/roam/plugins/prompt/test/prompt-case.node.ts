@@ -9,6 +9,7 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type KindName,
 	PI_WORKSPACE,
+	type PluginName,
 	type ThingId,
 	type WorkspaceId,
 	withTicks,
@@ -47,6 +48,21 @@ export async function shipWorkerOnlySkill(): Promise<void> {
 		assert.equal(rows.byName(ids.plugin(name)), undefined);
 		return [...regular, script];
 	};
+}
+
+/** Applies a new title to a test contributor without changing its running code. */
+export async function retitleContributor(name: PluginName, title: string): Promise<void> {
+	const server = caseServer();
+	const { plugins } = (await server.host.registry(ServerRuntime, context)).value;
+	const rows = plugins.rows();
+	const row = rows.byName(name);
+	assert.ok(row?.manifest);
+	const location = rows.location(row.plugin, row.root);
+	assert.ok(location);
+	const { version, description } = row.manifest;
+	await writeFile(join(location.dir, "plugin.json"), JSON.stringify({ name, version, title, description }));
+	await server.apply(context);
+	assert.equal(plugins.rows().byName(name)?.manifest?.title, title);
 }
 
 /** Where a case's files are. */

@@ -9,8 +9,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
+import { BACKGROUND_CONTEXT as context, PluginInfo, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useThing } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
@@ -20,9 +20,9 @@ import { useSwitchesInEffect } from "../composer-place.tsx";
 import { type SkillsId, SkillsKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
 import { SkillsSettings } from "../skills-form.tsx";
-import { BundledSkills, SkillsList } from "../skills-list.ts";
+import { BundledSkills, SkillPluginName, SkillsList } from "../skills-list.ts";
 import { SWITCHES } from "../switches-form.tsx";
-import { shipWorkerOnlySkill, write } from "./prompt-case.node.ts";
+import { retitleContributor, shipWorkerOnlySkill, write } from "./prompt-case.node.ts";
 import {
 	listedAt,
 	NO_ROUTE,
@@ -273,6 +273,49 @@ describe("plugin skills in Settings", () => {
 		const contributor = within(skills.getByRole("region", { name: "Worker-Only Tools" }));
 		assert.ok(contributor.getByText("Open the field guide.", { exact: false }).checkVisibility());
 	});
+
+	it("keeps the loaded worker's title when discovery applies a different one", async () => {
+		const name = ids.plugin("acme.session-skills");
+		const { page, session } = await promptPage();
+		await showAt(page, session);
+		const skills = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		const discovered = await page.host.get(PluginInfo, { name }, context);
+		try {
+			await retitleContributor(name, "Installed Session Tools");
+			await waitFor(() => assert.equal(discovered.info.value?.title, "Installed Session Tools"));
+			await page.loaded();
+			const contributor = within(skills.getByRole("region", { name: "Session Tools" }));
+			assert.ok(contributor.getByText("Walk through the session.", { exact: false }).checkVisibility());
+		} finally {
+			discovered.release();
+		}
+	});
+
+	for (const [label, contract] of [
+		["contributor names", SkillPluginName.name],
+		["plugin titles", PluginInfo.name],
+	] as const) {
+		it(`shows skill rows while looking up ${label}`, async () => {
+			const { page, pi } = await promptPage();
+			const skills = await seeded(page, SkillsKind);
+			page.frames.gate(contract);
+			let guide: HTMLElement;
+			try {
+				page.render(<PartAt pi={pi} place={pi} skills={skills} />);
+				await waitFor(() =>
+					assert.ok(page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === contract)),
+				);
+				const row = document.querySelector<HTMLElement>('[data-skills-plugin-skill="guide"]');
+				assert.ok(row, "the skill is rendered while its label is outstanding");
+				assert.ok(row.checkVisibility());
+				guide = row;
+			} finally {
+				page.frames.release();
+			}
+			const titled = await page.screen.findByRole("region", { name: "Bundled Skills" });
+			assert.ok(titled.contains(guide), "the same row gains the contributor's title");
+		});
+	}
 });
 
 // The browser's `skills-form.test.ts` keeps the session's list on a phone.

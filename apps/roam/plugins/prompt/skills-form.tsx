@@ -222,7 +222,7 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 	const titles = new Map(
 		contributors.map(({ plugin, name, title }) => [
 			plugin,
-			name === undefined ? plugin : (info?.get(name)?.title ?? title ?? name),
+			name === undefined ? plugin : (title ?? info?.get(name)?.title ?? name),
 		]),
 	);
 	return (
@@ -231,40 +231,35 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 				<RowHeading>
 					<span id={heading}>{t("skillsPlugins")}</span>
 				</RowHeading>
-				{info === undefined || owners.some(({ kind }) => kind === "loading") ? (
-					<RowNote>{t("skillsReading")}</RowNote>
-				) : (
-					groups.map(([plugin, rows]) => {
-						const title = titles.get(plugin) ?? plugin;
-						return (
-							<section aria-label={title} key={plugin}>
-								<RowNote>{title}</RowNote>
-								<RowList>
-									{rows.map(({ id, name, description, disableModelInvocation, takenBy }) => {
-										const by =
-											files.get(name) ??
-											(takenBy === undefined ? undefined : (titles.get(takenBy) ?? takenBy));
-										const why = !isMentionable(name)
-											? t("skillNameUnusable")
-											: by === undefined
-												? undefined
-												: t("nameTaken", by);
-										return (
-											<PluginSkillRow
-												description={description}
-												filesystemKnown={filesystemKnown}
-												key={id}
-												mentionOnly={disableModelInvocation}
-												name={name}
-												why={why}
-											/>
-										);
-									})}
-								</RowList>
-							</section>
-						);
-					})
-				)}
+				{groups.map(([plugin, rows]) => {
+					const title = titles.get(plugin) ?? plugin;
+					return (
+						<section aria-label={title} key={plugin}>
+							<RowNote>{title}</RowNote>
+							<RowList>
+								{rows.map(({ id, name, description, disableModelInvocation, takenBy }) => {
+									const by =
+										files.get(name) ?? (takenBy === undefined ? undefined : (titles.get(takenBy) ?? takenBy));
+									const why = !isMentionable(name)
+										? t("skillNameUnusable")
+										: by === undefined
+											? undefined
+											: t("nameTaken", by);
+									return (
+										<PluginSkillRow
+											description={description}
+											filesystemKnown={filesystemKnown}
+											key={id}
+											mentionOnly={disableModelInvocation}
+											name={name}
+											why={why}
+										/>
+									);
+								})}
+							</RowList>
+						</section>
+					);
+				})}
 			</Stack>
 		</section>
 	);
