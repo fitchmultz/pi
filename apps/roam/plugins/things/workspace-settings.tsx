@@ -120,14 +120,15 @@ export function WorkspaceSettingsPaneView({ workspace, manage, omitKinds }: Pane
 	return <Face host="pane" key={workspace} manage={manage} omitKinds={omitKinds} workspace={workspace} />;
 }
 
-/** Keep search, optional exact plugin filter, and active scope with the history entry on Back. */
+/** Keep search, optional exact plugin filter, active scope, and active topic with the history entry on Back. */
 type SettingsSearchState = {
 	readonly query: string;
 	readonly plugin: string | undefined;
 	readonly scope: WorkspaceId | undefined;
+	readonly topic: SettingsTopic | "all";
 };
 const SettingsQuery = plugin(thingsPlugin.name).pageSlot<SettingsSearchState>("settings-query", {
-	initial: { query: "", plugin: undefined, scope: undefined },
+	initial: { query: "", plugin: undefined, scope: undefined, topic: "all" },
 });
 
 /** The face (see the file's head); in a host's pane (`host: "pane"`) without its way up. */
@@ -156,6 +157,10 @@ function Face({
 	const [search, setSearch] = usePageSlot(SettingsQuery, screen);
 	const query = search.query;
 	const pluginFilter = search.plugin;
+	const activeTopic = search.topic;
+	const setActiveTopic = (topic: SettingsTopic | "all") => {
+		setSearch({ ...search, topic });
+	};
 	const selectedScope = search.scope ?? initialWorkspace;
 	const setSelectedScope = (scope: WorkspaceId) => {
 		setSearch({ ...search, scope });
@@ -177,20 +182,18 @@ function Face({
 	const me = useMe();
 	const links = useLinks();
 	const [adding, setAdding] = useState(false);
-	const [activeTopic, setActiveTopic] = useState<SettingsTopic | "all">("all");
 	const hostRef = useHost();
 	useEffect(() => {
 		const pending = slotOf(hostRef, SettingsInitialQuery, workspace);
 		const initial = pending.read();
 		if (initial.kind === "none") return;
 		pending.set({ kind: "none" });
-		setActiveTopic("all");
 		switch (initial.kind) {
 			case "query":
-				setSearch({ query: initial.query, plugin: undefined, scope: undefined });
+				setSearch({ query: initial.query, plugin: undefined, scope: undefined, topic: "all" });
 				break;
 			case "plugin":
-				setSearch({ query: initial.label, plugin: initial.plugin, scope: undefined });
+				setSearch({ query: initial.label, plugin: initial.plugin, scope: undefined, topic: "all" });
 				break;
 		}
 	}, [hostRef, workspace, setSearch]);
@@ -919,15 +922,25 @@ const KindGroups = memo(function KindGroups({
 							<RowList>{entries.map((entry) => renderGroup(entry, topic))}</RowList>
 						)}
 						{extraRows === undefined || extraRows.length === 0 ? null : (
-							<RowList>
+							<div data-things-pi-settings="">
 								{extraRows.map((entry) => {
 									const Row = entry.component;
 									const rowLabel = entry.label === undefined ? "" : messageText(entry.label);
+									const sourceText = formatSource(hub.piSettingSource(entry), rowLabel);
 									return (
-										<Row description={formatSource(hub.piSettingSource(entry), rowLabel)} key={entry.part} />
+										<div data-things-pi-setting={entry.part} key={entry.part}>
+											<RowList>
+												<Row />
+											</RowList>
+											{sourceText === undefined ? null : (
+												<RowNote data={{ "data-things-pi-setting-source": entry.part }}>
+													{sourceText}
+												</RowNote>
+											)}
+										</div>
 									);
 								})}
-							</RowList>
+							</div>
 						)}
 						{ownerDirectory ? (
 							<RowList data={{ "data-things-this-pi": "" }}>

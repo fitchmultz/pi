@@ -272,7 +272,7 @@ export const POLICY_PAGE = pluginsPath({ kind: "policy" });
  * Pi's "This Pi → Policy" row (`PiSettings`, the owners' group of Pi's Settings face): how many of the files' entries
  * aren't applied, opening the Policy page; nothing for anyone but an owner.
  */
-export function PolicySettingRow({ description }: { readonly description?: string } = {}) {
+export function PolicySettingRow() {
 	const { t } = useMessages(messages);
 	const href = useLinkHref();
 	const values = usePolicyValues();
@@ -282,7 +282,6 @@ export function PolicySettingRow({ description }: { readonly description?: strin
 	return (
 		<ValueRow
 			data={{ "data-chrome-policy-row": "" }}
-			description={description}
 			href={href(POLICY_PAGE)}
 			Icon={LockIcon}
 			label={t("policyTitle")}

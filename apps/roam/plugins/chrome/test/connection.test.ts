@@ -58,10 +58,6 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 					await browser.wait(
 						`window.__roamWaitingTransition !== null && window.__roamWaitingTransition.attempts >= 4 && ${STATUS}?.dataset.connection === "waiting"`,
 					);
-					const sinceWaitingMs = Number(
-						await browser.evaluate(`performance.now() - window.__roamWaitingTransition.at`),
-					);
-					assert.ok(sinceWaitingMs < 1000, `observed fresh waiting entry (${String(sinceWaitingMs)}ms ago)`);
 					const icon = await browser.box("[data-connection] svg");
 					const account = await browser.box("[data-title-bar] [data-account]");
 					assert.equal(icon.width, 20);
@@ -77,14 +73,23 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 						true,
 						"shows Reconnect now button while offline",
 					);
-					const beforeCount = Number(await browser.evaluate(`window.__roamReconnectAttempts`));
-					const before = performance.now();
-					await browser.evaluate(`document.querySelector("[data-connection-reconnect]").click()`);
-					await browser.wait(`window.__roamReconnectAttempts >= ${String(beforeCount + 1)}`);
-					const clickDelayMs = performance.now() - before;
-					const totalSinceWaitingMs = Number(
-						await browser.evaluate(`performance.now() - window.__roamWaitingTransition.at`),
+					// Snapshot attempt count, waiting timestamp, and current clock together immediately before clicking
+					// so the elapsed time since entering waiting and click-to-retry interval are measured atomically.
+					const snapshot = (await browser.evaluate(`({
+						attempts: window.__roamReconnectAttempts,
+						waitingAt: window.__roamWaitingTransition.at,
+						now: performance.now(),
+					})`)) as { readonly attempts: number; readonly waitingAt: number; readonly now: number };
+					const sinceWaitingMs = snapshot.now - snapshot.waitingAt;
+					assert.ok(
+						sinceWaitingMs < 1500,
+						`fresh waiting entry right before click (${String(sinceWaitingMs)}ms ago)`,
 					);
+					await browser.evaluate(`document.querySelector("[data-connection-reconnect]").click()`);
+					await browser.wait(`window.__roamReconnectAttempts >= ${String(snapshot.attempts + 1)}`);
+					const afterClick = Number(await browser.evaluate(`performance.now()`));
+					const clickDelayMs = afterClick - snapshot.now;
+					const totalSinceWaitingMs = afterClick - snapshot.waitingAt;
 					assert.ok(
 						clickDelayMs < 1000 && totalSinceWaitingMs < 2500,
 						`Reconnect now triggered retry in ${String(clickDelayMs)}ms (${String(totalSinceWaitingMs)}ms into >=4s backoff)`,

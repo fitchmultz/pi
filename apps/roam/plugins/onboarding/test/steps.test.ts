@@ -42,8 +42,12 @@ describe("the walk", () => {
 		assert.equal(TOUR_STEPS.length, 12);
 	});
 
-	it("steps to the next and the previous step", () => {
+	it("steps to the next and the previous step, skipping optional defaults in the sequential walk", () => {
 		assert.equal(nextStep("provider"), "machine");
+		assert.equal(nextStep("machine"), "tools", "skips optional defaults in sequential walk");
+		assert.equal(previousStep("tools"), "machine", "Back skips optional defaults too");
+		assert.equal(nextStep("defaults"), "tools", "optional defaults still advances cleanly when opened directly");
+		assert.equal(previousStep("defaults"), "machine");
 		assert.equal(nextStep("anywhere"), undefined);
 		assert.equal(previousStep("places"), "skills");
 		assert.equal(previousStep("things"), undefined);

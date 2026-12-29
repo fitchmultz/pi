@@ -19,7 +19,7 @@ export type PiSetting = {
 	readonly label?: MessageData;
 	/** Optional extra localized keywords for Settings search matching. */
 	readonly keywords?: readonly MessageData[];
-	readonly component: ComponentType<{ readonly description?: string }>;
+	readonly component: ComponentType;
 };
 
 /** Every plugin's rows, by `order`, ties in plugin order; a `part` contributed twice is reported, the first kept. */

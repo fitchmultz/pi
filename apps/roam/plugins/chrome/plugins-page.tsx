@@ -208,7 +208,7 @@ const PLUGINS = [
  * Pi's "This Pi → Plugins" row (`PiSettings`, the owners' group of Pi's Settings face): its state in a few words when
  * there is something to say, opening the Plugins page.
  */
-export function PluginsSettingRow({ description }: { readonly description?: string } = {}) {
+export function PluginsSettingRow() {
 	const { t } = useMessages(messages);
 	const href = useLinkHref();
 	const state = usePluginsChip();
@@ -216,7 +216,6 @@ export function PluginsSettingRow({ description }: { readonly description?: stri
 	return (
 		<ValueRow
 			data={{ "data-chrome-plugins-row": "" }}
-			description={description}
 			Icon={ShapesIcon}
 			href={href(PLUGINS_PAGE)}
 			label={t("plugins")}
