@@ -1028,9 +1028,7 @@ function PluginRow({
 			<ValueRow
 				data={data}
 				description={
-					state.kind === "loaded"
-						? (errorLine ?? (listed.description || undefined))
-						: (update ?? (listed.description || undefined))
+					state.kind === "loaded" ? listed.description || undefined : (update ?? (listed.description || undefined))
 				}
 				href={href}
 				Icon={Icon}

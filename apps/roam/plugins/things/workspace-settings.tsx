@@ -10,6 +10,7 @@ import {
 	type KindName,
 	type KindView,
 	type ManagedRow,
+	type MessagesOf,
 	type OpensWith,
 	type PathRow,
 	Pi,
@@ -17,6 +18,7 @@ import {
 	type SettingsTopic,
 	type ThingId,
 	ThingKindsView,
+	type Translator,
 	type WorkspaceId,
 	wordsOf,
 } from "@earendil-works/pi-roam/v1";
@@ -363,7 +365,13 @@ function Face({
 			activeTopic !== "all" ||
 			query.trim() !== "" ||
 			pluginFilter !== undefined ? null : (
-				<HiddenHere origins={origins} rows={hidden} session={session} workspace={workspace} />
+				<HiddenHere
+					kinds={kinds ?? EMPTY_KINDS}
+					origins={origins}
+					rows={hidden}
+					session={session}
+					workspace={workspace}
+				/>
 			)}
 			{scopeReady && face.share ? <ShareRows workspace={workspace} /> : null}
 			{add}
@@ -537,6 +545,28 @@ export function HereRowsView({
 }
 
 type PluginSource = { readonly title: string; readonly origin: PluginOrigin };
+
+type PageWords = Translator<(typeof page)["namespace"], MessagesOf<typeof page>>;
+
+/** Formats `"From <plugin>"` (and origin for non-built-in plugins) unless redundant with the row or group title. */
+function formatPluginSource(
+	source: PluginSource | undefined,
+	name: string,
+	t: PageWords,
+	group?: KindGroup,
+): string | undefined {
+	if (source === undefined) return undefined;
+	const foldedSource = foldName(source.title);
+	const sameAsRowOrGroup =
+		(name !== "" && foldName(name) === foldedSource) ||
+		(group !== undefined && foldName(group.title) === foldedSource);
+	if (source.origin === "earendil") {
+		if (sameAsRowOrGroup) return undefined;
+		return t("fromPlugin", source.title);
+	}
+	const origin = t(ORIGIN_WORD[source.origin]);
+	return sameAsRowOrGroup ? origin : t("fromPluginOrigin", source.title, origin);
+}
 
 type HubConfig = {
 	readonly activeTopic: SettingsTopic | "all";
@@ -773,19 +803,8 @@ const KindGroups = memo(function KindGroups({
 		if (row.kind === ModelToolsKind.name) return t("modelToolsLine");
 		return undefined;
 	};
-	const formatSource = (source: PluginSource | undefined, name: string, group?: KindGroup): string | undefined => {
-		if (source === undefined) return undefined;
-		const foldedSource = foldName(source.title);
-		const sameAsRowOrGroup =
-			(name !== "" && foldName(name) === foldedSource) ||
-			(group !== undefined && foldName(group.title) === foldedSource);
-		if (source.origin === "earendil") {
-			if (sameAsRowOrGroup) return undefined;
-			return t("fromPlugin", source.title);
-		}
-		const origin = t(ORIGIN_WORD[source.origin]);
-		return sameAsRowOrGroup ? origin : t("fromPluginOrigin", source.title, origin);
-	};
+	const formatSource = (source: PluginSource | undefined, name: string, group?: KindGroup): string | undefined =>
+		formatPluginSource(source, name, t, group);
 	const pluginLine = (row: ManagedRow, name: string, group?: KindGroup): string | undefined =>
 		formatSource(hub?.source(row), name, group);
 	const description = (row: ManagedRow, name: string, group?: KindGroup): string | undefined => {
@@ -1283,11 +1302,13 @@ function kindOfRow(row: ManagedRow): KindName {
  */
 const HiddenHere = memo(function HiddenHere({
 	workspace,
+	kinds,
 	origins,
 	rows,
 	session,
 }: {
 	readonly workspace: WorkspaceId;
+	readonly kinds: Readonly<Record<string, KindView>>;
 	readonly rows: readonly ManagedRow[];
 	readonly origins: ReadonlyMap<WorkspaceId, string> | undefined;
 	readonly session: boolean;
@@ -1302,6 +1323,11 @@ const HiddenHere = memo(function HiddenHere({
 	const hide = ready?.can.hide;
 	const action = useAction(ready);
 	const [open, setOpen] = useState(false);
+	const pluginNames = useMemo(
+		() => [...new Set(rows.flatMap(({ kind }) => kinds[kind]?.plugin ?? []))],
+		[rows, kinds],
+	);
+	const plugins = usePluginInfo(pluginNames);
 	return (
 		<>
 			<RowList data={{ "data-things-hidden-here": String(rows.length) }}>
@@ -1329,6 +1355,18 @@ const HiddenHere = memo(function HiddenHere({
 									const name = names.thing(row.kind, row.name);
 									const from = row.from === null ? undefined : origins?.get(row.from);
 									const source = from === undefined ? t("fromAbove") : t("fromNamed", from);
+									const pluginName = kinds[row.kind]?.plugin;
+									const shownPlugin = pluginName === undefined ? undefined : plugins?.get(pluginName);
+									const pluginAttribution = formatPluginSource(
+										shownPlugin === undefined
+											? undefined
+											: { title: shownPlugin.title, origin: shownPlugin.info.origin },
+										name,
+										t,
+									);
+									const rowDescription = [source, pluginAttribution]
+										.filter((part): part is string => part !== undefined)
+										.join(" · ");
 									return (
 										<ValueRow
 											control={
@@ -1351,7 +1389,7 @@ const HiddenHere = memo(function HiddenHere({
 											Icon={icon(row.kind)}
 											key={row.thing}
 											label={name}
-											description={source}
+											description={rowDescription}
 										/>
 									);
 								})}
