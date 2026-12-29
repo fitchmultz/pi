@@ -35,6 +35,26 @@ function serverCode(pluginName: string, seedName: string): string {
 	].join("\n");
 }
 
+function standaloneServerCode(pluginName: string, kindShort: string, seedName: string): string {
+	return [
+		'import { defineFacet, obj, plugin, viewer } from "@earendil-works/pi-roam/v1";',
+		'import { thingServer } from "@earendil-works/pi-roam/v1/server";',
+		`const p = plugin(${JSON.stringify(pluginName)});`,
+		`const label = (key: string) => ({ namespace: ${JSON.stringify(pluginName)}, key, params: [] });`,
+		`const Kind = p.thing(${JSON.stringify(kindShort)}, {`,
+		"	version: 1,",
+		"	override: true,",
+		"	input: obj({}),",
+		'	ticks: { use: { label: label("use"), atLeast: viewer } },',
+		`	seed: { name: ${JSON.stringify(seedName)}, input: {} },`,
+		"});",
+		"export default defineFacet((host) => {",
+		"	thingServer(host, Kind, { implement: () => ({}) });",
+		"});",
+		"",
+	].join("\n");
+}
+
 function manifestJson(name: string, title: string): string {
 	return JSON.stringify(
 		{
@@ -60,6 +80,7 @@ export function customPluginDir(): string {
 export async function server(): Promise<ComponentServer> {
 	const root = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-global-origin-")));
 	const installedDir = join(root, "installed-forge");
+	const gitDir = join(root, "installed-git");
 	const sharedRoot = join(root, "shared");
 	customDir = join(sharedRoot, "custom-suite");
 
@@ -67,13 +88,17 @@ export async function server(): Promise<ComponentServer> {
 	await writeFile(join(installedDir, "plugin.json"), manifestJson("acme.forge", "Acme Forge"));
 	await writeFile(join(installedDir, "server.ts"), serverCode("acme.forge", "Forge tools"));
 
+	await mkdir(gitDir, { recursive: true });
+	await writeFile(join(gitDir, "plugin.json"), manifestJson("acme.git", "Git"));
+	await writeFile(join(gitDir, "server.ts"), standaloneServerCode("acme.git", "accounts", "GitHub accounts"));
+
 	await mkdir(customDir, { recursive: true });
 	await writeFile(join(customDir, "plugin.json"), manifestJson("acme.custom", "Custom Suite"));
 	await writeFile(join(customDir, "server.ts"), serverCode("acme.custom", "Custom Suite"));
 
 	return {
 		options: { sharedRoot },
-		policy: { "pi.json": { plugins: { sources: [installedDir] } } },
+		policy: { "pi.json": { plugins: { sources: [installedDir, gitDir] } } },
 		close: async () => {
 			customDir = undefined;
 			await rm(root, { recursive: true, force: true });

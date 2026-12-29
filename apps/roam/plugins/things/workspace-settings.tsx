@@ -552,19 +552,20 @@ const KindGroups = memo(function KindGroups({
 		const kindLabel = showKind && kind !== name ? kind : undefined;
 		const source = global?.source(row);
 		if (source === undefined) return kindLabel;
+		const foldedSource = foldName(source.title);
+		const sameAsRowOrGroup =
+			foldName(name) === foldedSource || (group !== undefined && foldName(group.title) === foldedSource);
 		if (source.origin === "earendil") {
 			if (kindLabel !== undefined) return kindLabel;
-			if (foldName(name).includes(foldName(source.title)) || source.title === group?.title) return undefined;
+			if (sameAsRowOrGroup) return undefined;
 			return source.title;
 		}
 		const origin = t(ORIGIN_WORD[source.origin]);
-		const showSource = !foldName(name).includes(foldName(source.title)) && source.title !== group?.title;
 		if (kindLabel !== undefined) {
-			if (!showSource || foldName(kindLabel).includes(foldName(source.title))) return `${kindLabel} · ${origin}`;
-			if (foldName(source.title).includes(foldName(kindLabel))) return `${source.title} · ${origin}`;
+			if (sameAsRowOrGroup || foldName(kindLabel) === foldedSource) return `${kindLabel} · ${origin}`;
 			return `${kindLabel} · ${source.title} · ${origin}`;
 		}
-		return showSource ? `${source.title} · ${origin}` : origin;
+		return sameAsRowOrGroup ? origin : `${source.title} · ${origin}`;
 	};
 	const renderGroup = ({ group, rows: things, name }: (typeof ordered)[number]) => (
 		<GroupRows

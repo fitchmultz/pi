@@ -157,7 +157,7 @@ function FaceRows({
 	const names = useNames();
 	const locked = useLockedSeeds();
 	const kinds = useKindsData(KINDS)?.kinds;
-	const pluginName = kinds?.[row.kind]?.plugin;
+	const pluginName = titled === "host" ? undefined : kinds?.[row.kind]?.plugin;
 	const pluginNames = useMemo(() => (pluginName === undefined ? NO_PLUGINS : [pluginName]), [pluginName]);
 	const plugins = usePluginInfo(pluginNames);
 	const pluginInfo = pluginName === undefined ? undefined : plugins?.get(pluginName);
@@ -295,7 +295,7 @@ function Head({
 	if (plugin !== undefined) {
 		const origin = t(ORIGIN_WORD[plugin.info.origin]);
 		const foldedPlugin = foldName(plugin.title);
-		const repeats = foldName(thingName).includes(foldedPlugin) || (named && foldName(kind).includes(foldedPlugin));
+		const repeats = foldName(thingName) === foldedPlugin || (named && foldName(kind) === foldedPlugin);
 		const source = repeats
 			? origin
 			: plugin.info.origin === "earendil"

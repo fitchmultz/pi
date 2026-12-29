@@ -23,6 +23,7 @@ import { absent, BY, gone, present, worldPage } from "../../../test/world-page.t
 import { switchPlugin, uninstallCustomPlugin } from "./global-origin-case.node.ts";
 
 const forgePlugin = plugin("acme.forge");
+const gitPlugin = plugin("acme.git");
 const customPlugin = plugin("acme.custom");
 
 const ForgeTools = forgePlugin.thing("tools", {
@@ -31,6 +32,13 @@ const ForgeTools = forgePlugin.thing("tools", {
 	override: true,
 	input: obj({}),
 	ticks: { use: { label: { namespace: "acme.forge", key: "use", params: [] }, atLeast: viewer } },
+});
+
+const GitHubAccounts = gitPlugin.thing("accounts", {
+	version: 1,
+	override: true,
+	input: obj({}),
+	ticks: { use: { label: { namespace: "acme.git", key: "use", params: [] }, atLeast: viewer } },
 });
 
 const CustomTools = customPlugin.thing("tools", {
@@ -48,12 +56,23 @@ const CustomPlain = customPlugin.thing("plain", {
 });
 
 const forgeMessages = forgePlugin.messages({ en: { toolsTitle: "Forge tools" } });
+const gitMessages = gitPlugin.messages({ en: { accountsTitle: "GitHub accounts" } });
 const customMessages = customPlugin.messages({ en: { toolsTitle: "Custom Suite" } });
 
 const EXTRA_PAGES = defineFacet((_host, self) => {
-	self.contribute(Translations, [...forgeMessages.translations, ...customMessages.translations]);
+	self.contribute(Translations, [
+		...forgeMessages.translations,
+		...gitMessages.translations,
+		...customMessages.translations,
+	]);
 	thingPage(self, ForgeTools, {
 		title: forgeMessages.message("toolsTitle"),
+		icon: ShapesIcon,
+		configuration: true,
+		views: [],
+	});
+	thingPage(self, GitHubAccounts, {
+		title: gitMessages.message("accountsTitle"),
 		icon: ShapesIcon,
 		configuration: true,
 		views: [],
@@ -78,7 +97,7 @@ async function seedId(
 }
 
 await it("labels installed and own plugins inside the Agent tools fold, supports origin search, and attributes detail headers", async () => {
-	const { page, forgeTools, customTools, modelTools, device } = await worldPage(
+	const { page, forgeTools, gitAccounts, customTools, modelTools, device } = await worldPage(
 		{
 			as: "owner",
 			viewport: DESKTOP,
@@ -88,11 +107,12 @@ await it("labels installed and own plugins inside the Agent tools fold, supports
 		async ({ pi, things }) => {
 			const places = () => things.placesIn(pi);
 			const forge = await seedId(places, ForgeTools.name);
+			const git = await seedId(places, GitHubAccounts.name);
 			const custom = await seedId(places, CustomTools.name);
 			const model = await seedId(places, ModelToolsKind.name);
 			const machine = await seedId(places, ThisDevice.name);
 			await things.rename({ thing: machine, name: "build-server" });
-			return { forgeTools: forge, customTools: custom, modelTools: model, device: machine };
+			return { forgeTools: forge, gitAccounts: git, customTools: custom, modelTools: model, device: machine };
 		},
 	);
 
@@ -102,11 +122,17 @@ await it("labels installed and own plugins inside the Agent tools fold, supports
 	await page.user.click(fold);
 
 	// Inside Agent tools fold: installed & your-own plugins always show clear origin; built-in stays quiet.
+	// Exact folded-name equality ensures a short plugin title ("Git") is NOT hidden on "GitHub accounts".
 	await waitFor(() => {
 		assert.match(
 			document.querySelector(`[data-things-kind-item="${forgeTools}"]`)?.textContent ?? "",
 			/Forge tools.*Acme Forge · Installed/,
 			"installed plugin tagged with title and origin inside Agent tools fold",
+		);
+		assert.match(
+			document.querySelector(`[data-things-row="${gitAccounts}"]`)?.textContent ?? "",
+			/GitHub accounts.*Git · Installed/,
+			"substring plugin title ('Git') is preserved on 'GitHub accounts' row",
 		);
 		assert.match(
 			document.querySelector(`[data-things-kind-item="${customTools}"]`)?.textContent ?? "",
@@ -124,13 +150,22 @@ await it("labels installed and own plugins inside the Agent tools fold, supports
 	await present(`[data-things-row="${forgeTools}"]`);
 	assert.ok(absent(`[data-things-row="${modelTools}"]`), "search for Installed excludes built-in settings");
 
-	// Detail Head subtitle attribution: built-in (repeated & distinct plugin name) and installed plugin.
+	// Detail Head subtitle attribution: built-in (repeated & distinct plugin name) and installed plugin (including substring title).
 	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: forgeTools }} />);
 	await waitFor(() =>
 		assert.match(
 			document.querySelector("[data-things-head]")?.textContent ?? "",
 			/in Global · Acme Forge \(Installed\)/,
 			"installed plugin attributed in detail Head",
+		),
+	);
+
+	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: gitAccounts }} />);
+	await waitFor(() =>
+		assert.match(
+			document.querySelector("[data-things-head]")?.textContent ?? "",
+			/in Global · Git \(Installed\)/,
+			"substring plugin title ('Git') is preserved in detail Head for 'GitHub accounts'",
 		),
 	);
 
