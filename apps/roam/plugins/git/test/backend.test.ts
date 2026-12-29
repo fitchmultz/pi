@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -12,6 +12,7 @@ import { BACKGROUND_CONTEXT as context, type FolderPath } from "@earendil-works/
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import { NEW_FOLDER_FILES } from "@earendil-works/pi-roam/v1/vcs";
 import { GIT_BACKEND, WORKING } from "../backend.ts";
+import { Git } from "../git-run.ts";
 
 /** Runs git in `cwd` with a fixed author, so the test needs no configuration of the machine's. */
 function git(cwd: string, ...args: string[]): string {
@@ -172,5 +173,168 @@ describe("the git backend", () => {
 			GIT_BACKEND.files(env, root, { from: "abcdef12", to: WORKING }, undefined, context),
 			/no revision/,
 		);
+	});
+});
+
+describe("git working-tree quick actions", () => {
+	const env = new NodeExecutionEnv({ cwd: "/" });
+
+	async function freshRepo(withInitialCommit = true): Promise<FolderPath> {
+		const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-git-actions-")));
+		git(dir, "init", "-q", "-b", "main");
+		git(dir, "config", "user.name", "Ann");
+		git(dir, "config", "user.email", "ann@example.com");
+		git(dir, "config", "commit.gpgsign", "false");
+		if (withInitialCommit) {
+			await writeFile(join(dir, "a.txt"), "one\ntwo\n");
+			git(dir, "add", "-A");
+			git(dir, "commit", "-qm", "Initial");
+		}
+		return dir as FolderPath;
+	}
+
+	it("enforces the write-command allowlist in Git.write / Git.mustWrite", async () => {
+		const dir = await freshRepo();
+		try {
+			const runner = new Git(env, dir);
+			for (const disallowed of [["push"], ["clean", "-fd"], ["config", "user.name", "X"], ["checkout", "."], []]) {
+				await assert.rejects(runner.write(disallowed, 4096, context), /not allowed/);
+				await assert.rejects(runner.mustWrite(disallowed, 4096, context), /not allowed/);
+			}
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("stages, unstages, discards tracked changes safely, refuses untracked discard, and commits", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "a.txt"), "one\nchanged\n");
+			await writeFile(join(dir, "new.txt"), "fresh\n");
+			const initial = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(initial.staged, []);
+			assert.deepEqual(initial.unstaged, [
+				{ path: "a.txt", status: "modified", untracked: false },
+				{ path: "new.txt", status: "added", untracked: true },
+			]);
+
+			// Refuses discarding untracked or traversal paths before touching anything.
+			await assert.rejects(GIT_BACKEND.discard!(env, dir, ["new.txt"], context), /untracked/);
+			await assert.rejects(GIT_BACKEND.discard!(env, dir, ["../outside.txt"], context), /invalid repository path/);
+			assert.equal(await readFile(join(dir, "new.txt"), "utf8"), "fresh\n");
+
+			// Discarding a tracked file restores it cleanly.
+			await GIT_BACKEND.discard!(env, dir, ["a.txt"], context);
+			assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "one\ntwo\n");
+
+			// Stage new.txt, commit fails when empty message or nothing staged.
+			await assert.rejects(GIT_BACKEND.commit!(env, dir, "   ", context), /empty/);
+			await assert.rejects(GIT_BACKEND.commit!(env, dir, "Nothing staged", context), /nothing staged/);
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["new.txt"] }, context);
+			assert.deepEqual((await GIT_BACKEND.working!(env, dir, context)).staged, [
+				{ path: "new.txt", status: "added", untracked: false },
+			]);
+
+			// Unstage and re-stage via bulk `all`.
+			await GIT_BACKEND.unstage!(env, dir, { kind: "paths", paths: ["new.txt"] }, context);
+			assert.deepEqual((await GIT_BACKEND.working!(env, dir, context)).staged, []);
+			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			const committed = await GIT_BACKEND.commit!(env, dir, "Add new file", context);
+			assert.equal(committed.revision, git(dir, "rev-parse", "HEAD").trim());
+			assert.equal(committed.subject, "Add new file");
+			assert.deepEqual(await GIT_BACKEND.working!(env, dir, context), { staged: [], unstaged: [], cut: false });
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("treats glob and pathspec characters (* and :() strictly literally when staging, unstaging, and discarding", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "report*.txt"), "v1\n");
+			await writeFile(join(dir, "report-final.txt"), "final-v1\n");
+			await writeFile(join(dir, ":(draft).md"), "draft-v1\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["report*.txt", ":(draft).md"] }, context);
+			const afterStage = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(
+				afterStage.staged.map((f) => f.path),
+				[":(draft).md", "report*.txt"],
+			);
+			assert.deepEqual(
+				afterStage.unstaged.map((f) => f.path),
+				["report-final.txt"],
+			);
+
+			// Commit all, then modify all and discard only `report*.txt` and `:(draft).md`.
+			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			await GIT_BACKEND.commit!(env, dir, "Add reports", context);
+			await writeFile(join(dir, "report*.txt"), "v2\n");
+			await writeFile(join(dir, ":(draft).md"), "draft-v2\n");
+			await writeFile(join(dir, "report-final.txt"), "final-v2\n");
+			await GIT_BACKEND.discard!(env, dir, ["report*.txt", ":(draft).md"], context);
+			assert.equal(await readFile(join(dir, "report*.txt"), "utf8"), "v1\n");
+			assert.equal(await readFile(join(dir, ":(draft).md"), "utf8"), "draft-v1\n");
+			assert.equal(await readFile(join(dir, "report-final.txt"), "utf8"), "final-v2\n");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("unstages a staged rename cleanly without leaving a stray staged deletion", async () => {
+		const dir = await freshRepo();
+		try {
+			await rename(join(dir, "a.txt"), join(dir, "renamed.txt"));
+			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			const before = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(before.staged, [
+				{ path: "renamed.txt", previous: "a.txt", status: "renamed", untracked: false },
+			]);
+			await GIT_BACKEND.unstage!(env, dir, { kind: "paths", paths: ["renamed.txt"] }, context);
+			const after = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(after.staged, []);
+			assert.deepEqual(after.unstaged, [
+				{ path: "a.txt", status: "deleted", untracked: false },
+				{ path: "renamed.txt", status: "added", untracked: true },
+			]);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("unstages a file edited after staging on an unborn HEAD without losing working-tree edits", async () => {
+		const dir = await freshRepo(false);
+		try {
+			await writeFile(join(dir, "init.txt"), "first\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["init.txt"] }, context);
+			await writeFile(join(dir, "init.txt"), "second\n");
+			await GIT_BACKEND.unstage!(env, dir, { kind: "paths", paths: ["init.txt"] }, context);
+			const after = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(after.staged, []);
+			assert.deepEqual(after.unstaged, [{ path: "init.txt", status: "added", untracked: true }]);
+			assert.equal(await readFile(join(dir, "init.txt"), "utf8"), "second\n");
+
+			// Also verify bulk `unstage({ kind: "all" })` on unborn HEAD.
+			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			await writeFile(join(dir, "init.txt"), "third\n");
+			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
+			assert.deepEqual((await GIT_BACKEND.working!(env, dir, context)).staged, []);
+			assert.equal(await readFile(join(dir, "init.txt"), "utf8"), "third\n");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("reports staged-then-reverted files (HEAD == worktree) in both staged and unstaged lists", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "a.txt"), "staged-edit\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["a.txt"] }, context);
+			await writeFile(join(dir, "a.txt"), "one\ntwo\n");
+			const status = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(status.staged, [{ path: "a.txt", status: "modified", untracked: false }]);
+			assert.deepEqual(status.unstaged, [{ path: "a.txt", status: "modified", untracked: false }]);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });

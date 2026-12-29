@@ -30,6 +30,7 @@ import {
 	type FileStatus,
 	QUOTE_LINES_MAX,
 	type VcsRange,
+	type WorkingCapabilities,
 } from "./contract.ts";
 import { DiffLines, type Layout, type Selection } from "./diff-lines.tsx";
 import { type Loaded, type LoadSlots, useLoad } from "./load.ts";
@@ -54,6 +55,23 @@ export function sameRange(a: VcsRange, b: VcsRange): boolean {
 	return a.from === b.from && a.to === b.to;
 }
 
+/** Per-file working-tree state for uncommitted changes. */
+export type FileWorkingInfo = {
+	readonly staged: boolean;
+	readonly unstaged: boolean;
+	readonly untracked: boolean;
+};
+
+/** Optional quick actions rendered on an uncommitted file's section header. */
+export type FileWorkingActions = {
+	readonly info: FileWorkingInfo;
+	readonly capabilities: WorkingCapabilities;
+	readonly pending: boolean;
+	readonly onStage: (path: string) => void;
+	readonly onUnstage: (path: string) => void;
+	readonly onDiscard: (path: string) => void;
+};
+
 /** One changed file (see the file's head). */
 export const FileSection = memo(function FileSection({
 	file,
@@ -66,6 +84,7 @@ export const FileSection = memo(function FileSection({
 	onViewed,
 	opened,
 	onOpen,
+	working,
 }: {
 	readonly file: ChangedFile;
 	readonly stale: boolean;
@@ -78,14 +97,18 @@ export const FileSection = memo(function FileSection({
 	/** The section shows its diff (unless viewed): the reader's choice, else the pane's default for the file. */
 	readonly opened: boolean;
 	readonly onOpen: (path: string, open: boolean) => void;
+	readonly working?: FileWorkingActions | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const [whole, setWhole] = useState(false);
+	const [confirmDiscard, setConfirmDiscard] = useState(false);
 	const near = useNear();
 	const open = opened && !viewed;
 	const side = useSessionSide();
 	const commentCount = threads.reduce((sum, thread) => sum + 1 + thread.replies.length, 0);
 	const { path, previous } = file;
+	const canDiscard = Boolean(working?.info.unstaged && !working.info.untracked && working.capabilities.discard);
+	if (confirmDiscard && !canDiscard) setConfirmDiscard(false);
 	const request = useMemo(() => ({ place, path, previous, whole }), [place, path, previous, whole]);
 	const patch = useLoad(
 		near.seen && !file.binary ? request : undefined,
@@ -148,8 +171,78 @@ export const FileSection = memo(function FileSection({
 						{removed && <span className={styles.removed}>{removed}</span>}
 					</span>
 					{commentCount > 0 ? <span className={styles.commentCount}>{commentCount}</span> : null}
+					{working?.info.staged ? (
+						<span className={styles.stagedBadge} data-vcs-staged-badge="">
+							{t("stagedBadge")}
+						</span>
+					) : null}
 				</span>
 				<span className={styles.fileTools}>
+					{working?.info.unstaged && working.capabilities.stage ? (
+						<Button
+							className={styles.fileAction}
+							data-vcs-stage={path}
+							density="compact"
+							disabled={stale || working.pending}
+							hierarchy="tertiary"
+							onClick={() => working.onStage(path)}
+						>
+							{t("stage")}
+						</Button>
+					) : null}
+					{working?.info.staged && working.capabilities.unstage ? (
+						<Button
+							className={styles.fileAction}
+							data-vcs-unstage={path}
+							density="compact"
+							disabled={stale || working.pending}
+							hierarchy="tertiary"
+							onClick={() => working.onUnstage(path)}
+						>
+							{t("unstage")}
+						</Button>
+					) : null}
+					{canDiscard && working !== undefined ? (
+						confirmDiscard ? (
+							<span className={styles.discardConfirm} data-vcs-discard-prompt={path}>
+								<Text className={styles.note}>{t("discardConfirm")}</Text>
+								<Button
+									className={styles.discardConfirmButton}
+									data-vcs-discard-confirm={path}
+									density="compact"
+									disabled={stale || working.pending}
+									hierarchy="secondary"
+									onClick={() => {
+										setConfirmDiscard(false);
+										working.onDiscard(path);
+									}}
+								>
+									{t("discardConfirmButton")}
+								</Button>
+								<Button
+									className={styles.cancel}
+									data-vcs-discard-cancel={path}
+									density="compact"
+									disabled={stale || working.pending}
+									hierarchy="tertiary"
+									onClick={() => setConfirmDiscard(false)}
+								>
+									{t("cancel")}
+								</Button>
+							</span>
+						) : (
+							<Button
+								className={styles.fileAction}
+								data-vcs-discard={path}
+								density="compact"
+								disabled={stale || working.pending}
+								hierarchy="tertiary"
+								onClick={() => setConfirmDiscard(true)}
+							>
+								{t("discard")}
+							</Button>
+						)
+					) : null}
 					{canShowContext ? (
 						<Button
 							aria-label={t("allLinesFor", path)}

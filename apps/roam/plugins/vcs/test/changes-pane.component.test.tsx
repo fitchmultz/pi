@@ -14,7 +14,7 @@ import { waitFor } from "@testing-library/dom";
 import { present, worldPage } from "../../../test/world-page.tsx";
 import { ChangesPane } from "../changes-pane.tsx";
 import { type CommentId, Vcs } from "../contract.ts";
-import { change, changeMode, commit, type Files, repository } from "./repository.node.ts";
+import { change, changeMode, commit, type Files, repository, writeWorktree } from "./repository.node.ts";
 
 const NOTHING = "Nothing changed in this range.";
 
@@ -23,11 +23,13 @@ async function opened({
 	base = {},
 	commits = [],
 	working,
+	unstaged,
 	thread,
 }: {
 	base?: Files;
 	commits?: Files[];
 	working?: Files | "mode";
+	unstaged?: Files;
 	thread?: "comment" | "reply";
 } = {}) {
 	const { page, where, session, revisions } = await worldPage(
@@ -38,6 +40,7 @@ async function opened({
 			for (const files of commits) revisions.push(await commit(files));
 			if (working === "mode") await changeMode();
 			else if (working) await change(working);
+			if (unstaged) await writeWorktree(unstaged);
 			const device = (await things.placesIn(pi)).find((row) => row.kind === ThisDevice.name)!.thing;
 			const where = { machine: ids.thing(device, Machine), folder };
 			const session = sessionOf(
@@ -612,7 +615,7 @@ describe("large ranges", () => {
 			base: { ...generated, "before.txt": original },
 			working: { ...many(), "extra.txt": 1 },
 		});
-		await page.screen.findByText("extra.txt");
+		await present('[data-vcs-tree-file="extra.txt"]');
 		await page.user.click(document.querySelector('[data-vcs-tree-file="extra.txt"]')!);
 		assert.deepEqual(sections(), ["extra.txt"]);
 		await change({ "before.txt": null, "extra.txt": original + "more\n".repeat(8) });
@@ -624,7 +627,7 @@ describe("large ranges", () => {
 		assert.match(document.querySelector("[data-vcs-file]")!.textContent, /before.txt/);
 		await change({ "extra.txt": null, "other.txt": 1 });
 		await page.user.click(document.querySelector("[data-vcs-refresh]")!);
-		await page.screen.findByText("other.txt");
+		await present('[data-vcs-tree-file="other.txt"]');
 		assert.deepEqual(sections(), []);
 		assert.equal(document.querySelector("[data-vcs-navigator]")?.getAttribute("aria-expanded"), "true");
 	});
@@ -779,5 +782,58 @@ describe("large ranges", () => {
 		assert.equal(expanded("src/huge.ts"), "false");
 		await page.user.click(await present('[data-vcs-file="src/huge.ts"] [aria-expanded]'));
 		await waitFor(() => assert.equal(expanded("src/huge.ts"), "true"));
+	});
+});
+
+describe("working-tree quick actions", () => {
+	it("stages, unstages, discards with confirmation, hides discard for untracked files, and commits", async () => {
+		const { page } = await opened({
+			base: { "a.txt": "original\n", "b.txt": "keep\n" },
+			unstaged: { "a.txt": "edited\n", "b.txt": "changed\n", "fresh.txt": "new\n" },
+		});
+		await present('[data-vcs-unstaged-file="a.txt"]');
+		// Untracked file exposes Stage but never Discard.
+		assert.ok(document.querySelector('[data-vcs-stage-item="fresh.txt"]') !== null);
+		assert.ok(document.querySelector('[data-vcs-discard-item="fresh.txt"]') === null);
+
+		// Discard tracked b.txt: Cancel keeps it, Confirm restores it.
+		await page.user.click(await present('[data-vcs-discard-item="b.txt"]'));
+		await page.user.click(await present('[data-vcs-discard-item-cancel="b.txt"]'));
+		assert.ok(document.querySelector('[data-vcs-unstaged-file="b.txt"]') !== null);
+		await page.user.click(await present('[data-vcs-discard-item="b.txt"]'));
+		await page.user.click(await present('[data-vcs-discard-item-confirm="b.txt"]'));
+		await waitFor(() => assert.equal(document.querySelector('[data-vcs-unstaged-file="b.txt"]'), null));
+
+		// Stage a.txt -> appears in Staged + Commit bar, then Unstage -> back to Unstaged.
+		await page.user.click(await present('[data-vcs-stage-item="a.txt"]'));
+		await present('[data-vcs-staged-file="a.txt"]');
+		await present("[data-vcs-commit-bar]");
+		await page.user.click(await present('[data-vcs-unstage-item="a.txt"]'));
+		await waitFor(() => assert.equal(document.querySelector('[data-vcs-staged-file="a.txt"]'), null));
+
+		// Stage all and commit.
+		await page.user.click(await present("[data-vcs-stage-all]"));
+		await present('[data-vcs-staged-file="fresh.txt"]');
+		const input = (await present("[data-vcs-commit-message]")) as HTMLInputElement;
+		await page.user.type(input, "Commit from Changes pane");
+		await page.user.click(await present("[data-vcs-commit]"));
+		await page.screen.findByText("Commit from Changes pane");
+		assert.equal(document.querySelector("[data-vcs-staged-section]"), null);
+	});
+
+	it("exposes per-file Stage and Discard in the status panel for staged-then-reverted files (HEAD == worktree)", async () => {
+		const { page } = await opened({
+			base: { "a.txt": "original\n" },
+			working: { "a.txt": "staged-edit\n" },
+			unstaged: { "a.txt": "original\n" },
+		});
+		await present('[data-vcs-staged-file="a.txt"]');
+		await present('[data-vcs-unstaged-file="a.txt"]');
+		assert.ok(document.querySelector('[data-vcs-stage-item="a.txt"]') !== null);
+		assert.ok(document.querySelector('[data-vcs-discard-item="a.txt"]') !== null);
+
+		// Staging the revert resolves the index back to HEAD, leaving a clean working tree.
+		await page.user.click(await present('[data-vcs-stage-item="a.txt"]'));
+		await page.screen.findByText(NOTHING);
 	});
 });

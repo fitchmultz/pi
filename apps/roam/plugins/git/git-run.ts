@@ -28,9 +28,19 @@ const GIT_ENV: Record<string, string> = {
 	GIT_NO_LAZY_FETCH: "1",
 	GIT_TERMINAL_PROMPT: "0",
 	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_LITERAL_PATHSPECS: "1",
 	GIT_PAGER: "cat",
 	LC_ALL: "C",
 };
+
+/** The environment write commands run with: also disables interactive editors. */
+const GIT_WRITE_ENV: Record<string, string> = {
+	...GIT_ENV,
+	GIT_EDITOR: "false",
+};
+
+/** Explicit allowlist of git subcommands permitted through `Git.write` / `Git.mustWrite`. */
+export const ALLOWED_WRITE_COMMANDS: ReadonlySet<string> = new Set(["add", "reset", "restore", "rm", "commit"]);
 
 /** A repository's git: its commands run in `cwd`, each with the filter overrides read once for it. */
 export class Git {
@@ -46,13 +56,34 @@ export class Git {
 	/** Runs `git <args>` hardened, its stdout kept to `limit` characters. */
 	async run(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
 		const filters = await this.#filterOverrides(context);
-		return this.#capture(["git", ...HARDENED, ...filters, ...args], limit, context);
+		return this.#capture(["git", ...HARDENED, ...filters, ...args], limit, GIT_ENV, context);
 	}
 
 	/** As `run`, refused in the command's words unless it exits 0. */
 	async must(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
 		const out = await this.run(args, limit, context);
-		if (out.exitCode !== 0) throw failed(args, out.stderr);
+		if (out.exitCode !== 0) throw failed(args, out.stderr, out.stdout);
+		return out;
+	}
+
+	/**
+	 * Runs an allowlisted working-tree write command (`ALLOWED_WRITE_COMMANDS`), hardened against untrusted filters,
+	 * prompts, and editors. Refused if the subcommand is not in `ALLOWED_WRITE_COMMANDS`.
+	 */
+	async write(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
+		const command = args[0] ?? "";
+		if (!ALLOWED_WRITE_COMMANDS.has(command))
+			throw invalid("args", `git: write command "${command}" is not allowed`, {
+				message: messages.message("disallowedWrite", command),
+			});
+		const filters = await this.#filterOverrides(context);
+		return this.#capture(["git", ...HARDENED, ...WRITE_HARDENED, ...filters, ...args], limit, GIT_WRITE_ENV, context);
+	}
+
+	/** As `write`, refused in the command's words unless it exits 0. */
+	async mustWrite(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
+		const out = await this.write(args, limit, context);
+		if (out.exitCode !== 0) throw failed(args, out.stderr, out.stdout);
 		return out;
 	}
 
@@ -64,6 +95,7 @@ export class Git {
 		this.#filters ??= this.#capture(
 			["git", ...HARDENED, "config", "--name-only", "--get-regexp", "^filter\\."],
 			64 * 1024,
+			GIT_ENV,
 			context,
 		).then((out) => {
 			const drivers = new Set<string>();
@@ -85,7 +117,12 @@ export class Git {
 		return this.#filters;
 	}
 
-	async #capture(argv: readonly string[], limit: number, context: Context): Promise<GitOutput> {
+	async #capture(
+		argv: readonly string[],
+		limit: number,
+		env: Record<string, string>,
+		context: Context,
+	): Promise<GitOutput> {
 		const run = withCancel(context);
 		let stdout = "";
 		let stderr = "";
@@ -95,7 +132,7 @@ export class Git {
 			{
 				cwd: this.#cwd,
 				timeout: GIT_TIMEOUT_SECONDS,
-				env: GIT_ENV,
+				env,
 				onOutput: (text, _context, info) => {
 					if (info.stream === "stderr") {
 						if (stderr.length < STDERR_MAX) stderr += text;
@@ -145,8 +182,12 @@ const HARDENED = [
 	"color.ui=false",
 ];
 
-/** The refusal of a command that failed: its first line of stderr. */
-function failed(args: readonly string[], stderr: string) {
-	const words = stderr.trim().split("\n")[0] ?? "";
+/** Extra hardening options for write commands: never spawn an interactive editor and always treat pathspecs literally. */
+const WRITE_HARDENED = ["--literal-pathspecs", "-c", "core.editor=false"];
+
+/** The refusal of a command that failed: its first non-empty line of stderr, falling back to stdout. */
+function failed(args: readonly string[], stderr: string, stdout = "") {
+	const text = stderr.trim() !== "" ? stderr.trim() : stdout.trim();
+	const words = text.split("\n")[0] ?? "";
 	return invalid("args", `git ${args[0] ?? ""}: ${words}`, { message: messages.message("failed", words) });
 }

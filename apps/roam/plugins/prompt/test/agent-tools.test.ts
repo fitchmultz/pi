@@ -135,6 +135,7 @@ describe("skills", () => {
 		const skills = JSON.stringify(made.skills);
 		assert.deepEqual(await script(`return await tools.pi__prompt__skills__config({ skills: ${skills} });`), {
 			switches: { user: true, project: false },
+			exposure: {},
 			manage: true,
 		});
 		const again = await script(`return await tools.pi__prompt__skills__make({});`);
@@ -143,18 +144,27 @@ describe("skills", () => {
 		assert.doesNotMatch(String(again.error), /ask_elevation/);
 	});
 
-	it("set only the switches given, two sets at once both holding", async () => {
+	it("set only the switches and exposure given, two sets at once both holding", async () => {
 		const { skills } = await script(`return await tools.pi__prompt__skills__make({});`);
 		const id = JSON.stringify(skills);
 		await script(
 			`await Promise.all([
-				tools.pi__prompt__skills__configure({ skills: ${id}, switches: { user: false } }),
-				tools.pi__prompt__skills__configure({ skills: ${id}, switches: { project: false } }),
+				tools.pi__prompt__skills__configure({ skills: ${id}, switches: { user: false }, exposure: { review: "manual" } }),
+				tools.pi__prompt__skills__configure({ skills: ${id}, switches: { project: false }, exposure: { deploy: "direct" } }),
 			]);
 			return {};`,
 		);
 		assert.deepEqual(await script(`return await tools.pi__prompt__skills__config({ skills: ${id} });`), {
 			switches: { user: false, project: false },
+			exposure: { review: "manual", deploy: "direct" },
+			manage: true,
+		});
+		await script(
+			`await tools.pi__prompt__skills__configure({ skills: ${id}, exposure: { review: null } }); return {};`,
+		);
+		assert.deepEqual(await script(`return await tools.pi__prompt__skills__config({ skills: ${id} });`), {
+			switches: { user: false, project: false },
+			exposure: { deploy: "direct" },
 			manage: true,
 		});
 	});

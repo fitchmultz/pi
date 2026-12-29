@@ -5,13 +5,14 @@
 // the range made with many files (generated output, a copied tree) is one entry in place of its files
 // (`new-folders.ts`).
 
-import { appendedPath, type Context, epochNow, type FolderPath, invalid } from "@earendil-works/pi-roam/v1";
+import { appendedPath, type Context, epochNow, type FolderPath, invalid, isFullPath } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import { placedFolder } from "@earendil-works/pi-roam/v1/server";
-import type { VcsBackend } from "@earendil-works/pi-roam/v1/server/vcs";
+import type { VcsBackend, WorkingTarget, WorkingTreeStatus } from "@earendil-works/pi-roam/v1/server/vcs";
 import {
 	type ChangedFile,
 	type ChangedFiles,
+	type CommitResult,
 	FILES_MAX,
 	type FilePatch,
 	PATCH_MAX,
@@ -20,7 +21,15 @@ import {
 	type Stack,
 	type VcsRange,
 } from "@earendil-works/pi-roam/v1/vcs";
-import { changedFiles, LOG_FORMAT, logRevisions, nameStatus, numStats } from "./git-parse.ts";
+import {
+	changedFiles,
+	commitResult,
+	LOG_FORMAT,
+	logRevisions,
+	nameStatus,
+	numStats,
+	porcelainStatus,
+} from "./git-parse.ts";
 import { Git } from "./git-run.ts";
 import { messages } from "./messages.ts";
 import { grouped, innermostOf, newFolderCandidates, underAny } from "./new-folders.ts";
@@ -41,6 +50,11 @@ export const GIT_BACKEND: VcsBackend = {
 	stack: (env, root, context) => stackOf(new Git(env, root), root, context),
 	files: (env, root, range, folder, context) => filesOf(env, new Git(env, root), root, range, folder, context),
 	patch: (env, root, range, file, full, context) => patchOf(new Git(env, root), range, file, full, context),
+	working: (env, root, context) => workingOf(new Git(env, root), context),
+	stage: (env, root, target, context) => stageTarget(new Git(env, root), target, context),
+	unstage: (env, root, target, context) => unstageTarget(new Git(env, root), target, context),
+	discard: (env, root, paths, context) => discardPaths(new Git(env, root), paths, context),
+	commit: (env, root, message, context) => commitStaged(new Git(env, root), message, context),
 };
 
 /** The candidates for a repository's default branch after `origin/HEAD`, in order. */
@@ -287,4 +301,115 @@ function badRevision(revision: string) {
 	return invalid("args", `git: ${revision} is no revision of this repository`, {
 		message: messages.message("badRevision"),
 	});
+}
+
+/** Ensures `paths` is non-empty and every entry is a repository-relative path inside the root. */
+function assertRepoPaths(paths: readonly string[]): void {
+	if (paths.length === 0)
+		throw invalid("args", "git: at least one path is required", { message: messages.message("noPaths") });
+	for (const path of paths) {
+		// machine-paths: a repository's own `/`-separated path (git's form on every system), never a machine's.
+		const parts = path.split("/");
+		if (path.includes("\0") || isFullPath(path) || parts.some((part) => part === "" || part === "." || part === ".."))
+			throw invalid("args", `git: invalid repository path: ${path}`, {
+				message: messages.message("invalidPath", path),
+			});
+	}
+}
+
+/** Separated staged and unstaged working-tree entries from `git status --porcelain=v1 -z`. */
+async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus> {
+	const out = await git.must(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 8 * 1024 * 1024, context);
+	const { staged, unstaged } = porcelainStatus(out.stdout);
+	return {
+		staged: staged.slice(0, FILES_MAX),
+		unstaged: unstaged.slice(0, FILES_MAX),
+		cut: out.cut || staged.length > FILES_MAX || unstaged.length > FILES_MAX,
+	};
+}
+
+/** Stages `target` (selected paths or the entire working tree) into the index. */
+async function stageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
+	switch (target.kind) {
+		case "all":
+			await git.mustWrite(["add", "-A"], 64 * 1024, context);
+			return;
+		case "paths":
+			assertRepoPaths(target.paths);
+			await git.mustWrite(["add", "--", ...target.paths], 64 * 1024, context);
+			return;
+	}
+}
+
+/**
+ * Unstages `target` from the index, handling unborn branches (no HEAD commit yet) and staged renames cleanly.
+ * For staged renames, both the new path and its previous path are reset together so no stray deletion stays staged.
+ */
+async function unstageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
+	const head = await git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096, context);
+	const hasHead = head.exitCode === 0;
+	switch (target.kind) {
+		case "all":
+			if (hasHead) await git.mustWrite(["reset", "-q", "HEAD"], 64 * 1024, context);
+			else
+				await git.mustWrite(
+					["rm", "-r", "--cached", "-f", "-q", "--ignore-unmatch", "--", "."],
+					64 * 1024,
+					context,
+				);
+			return;
+		case "paths": {
+			assertRepoPaths(target.paths);
+			const expanded = await withRenamedPeers(git, target.paths, context);
+			if (hasHead) await git.mustWrite(["reset", "-q", "HEAD", "--", ...expanded], 64 * 1024, context);
+			else await git.mustWrite(["rm", "--cached", "-f", "-q", "--", ...expanded], 64 * 1024, context);
+			return;
+		}
+	}
+}
+
+/** Expands `paths` with the source (`previous`) path of any staged rename/copy matching a requested path. */
+async function withRenamedPeers(git: Git, paths: readonly string[], context: Context): Promise<string[]> {
+	const out = await git.must(["status", "--porcelain=v1", "-z", "--untracked-files=no"], 8 * 1024 * 1024, context);
+	const { staged } = porcelainStatus(out.stdout);
+	const result = new Set(paths);
+	for (const entry of staged) {
+		if (entry.previous !== undefined && (result.has(entry.path) || result.has(entry.previous))) {
+			result.add(entry.path);
+			result.add(entry.previous);
+		}
+	}
+	return [...result];
+}
+
+/**
+ * Safely discards tracked working-tree changes for `paths` by restoring them from the index.
+ * Refuses if any requested path is untracked or outside the repository root before modifying anything.
+ */
+async function discardPaths(git: Git, paths: readonly string[], context: Context): Promise<void> {
+	assertRepoPaths(paths);
+	const trackedOut = await git.must(["ls-files", "-z", "--", ...paths], 8 * 1024 * 1024, context);
+	const tracked = new Set(trackedOut.stdout.split("\0").filter((entry) => entry !== ""));
+	for (const path of paths) {
+		if (!tracked.has(path))
+			throw invalid("args", `git: cannot discard untracked path: ${path}`, {
+				message: messages.message("cannotDiscardUntracked", path),
+			});
+	}
+	await git.mustWrite(["restore", "--worktree", "--", ...paths], 64 * 1024, context);
+}
+
+/** Commits staged changes with a non-empty `message` and returns the created commit hash, short hash, and subject. */
+async function commitStaged(git: Git, message: string, context: Context): Promise<CommitResult> {
+	const trimmed = message.trim();
+	if (trimmed === "")
+		throw invalid("args", "git: commit message cannot be empty", {
+			message: messages.message("emptyCommitMessage"),
+		});
+	const staged = await git.run(["diff", "--cached", "--quiet"], 1, context);
+	if (staged.exitCode === 0)
+		throw invalid("args", "git: nothing staged to commit", { message: messages.message("nothingStaged") });
+	await git.mustWrite(["commit", "-m", trimmed], 64 * 1024, context);
+	const head = await git.must(["log", "-1", "--format=%H%x00%h%x00%s", "HEAD"], 4096, context);
+	return commitResult(head.stdout);
 }

@@ -36,7 +36,7 @@ import {
 	reachMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { inFolders, outsideFolders, placeReachNow, reachablePath } from "@earendil-works/pi-roam/v1/server/files";
-import { type VcsBackend, VcsBackends } from "./contract.server.ts";
+import { type VcsBackend, VcsBackends, type WorkingTarget } from "./contract.server.ts";
 import {
 	type Anchor,
 	type Comment,
@@ -51,8 +51,13 @@ import { messages } from "./messages.ts";
 import { sendDrafts } from "./send.ts";
 import { CommentsStore } from "./store.ts";
 
-/** A repository as a call found it: the machine's host, the backend reading it, its root. */
-type Found = { readonly host: MachineHost; readonly backend: VcsBackend; readonly root: FolderPath };
+/** A repository as a call found it: the machine's host, the backend reading it, its root, and write access. */
+type Found = {
+	readonly host: MachineHost;
+	readonly backend: VcsBackend;
+	readonly root: FolderPath;
+	readonly canWrite: boolean;
+};
 
 /** Serves `Vcs` on `host`: for a person or an agent present in the session. */
 export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
@@ -72,6 +77,12 @@ export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
 			const must = async (at: LocationInput, ctx: Ctx): Promise<Found> => {
 				const found = await find(at, ctx);
 				if (found === undefined) throw noRepository(at.folder);
+				return found;
+			};
+			/** As `must`, requiring write permission (`Use` for a person, `Work` for an agent) on the machine. */
+			const mustWrite = async (at: LocationInput, ctx: Ctx): Promise<Found> => {
+				const found = await must(at, ctx);
+				if (!found.canWrite) throw mayNotMutate();
 				return found;
 			};
 			/** Comment `comment`, refused unless the caller wrote it. */
@@ -95,6 +106,48 @@ export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
 				patch: async ({ at, range, path, previous, full }, ctx) => {
 					const { host: on, backend, root } = await must(at, ctx);
 					return backend.patch(on.env, root, range, { path, previous }, full ?? false, ctx);
+				},
+				working: async ({ at }, ctx) => {
+					const { host: on, backend, root, canWrite } = await must(at, ctx);
+					const capabilities = {
+						stage: canWrite && backend.stage !== undefined,
+						unstage: canWrite && backend.unstage !== undefined,
+						discard: canWrite && backend.discard !== undefined,
+						commit: canWrite && backend.commit !== undefined,
+					};
+					if (backend.working === undefined) return { staged: [], unstaged: [], cut: false, capabilities };
+					const status = await backend.working(on.env, root, ctx);
+					return { staged: [...status.staged], unstaged: [...status.unstaged], cut: status.cut, capabilities };
+				},
+				stage: async ({ at, paths, all }, ctx) => {
+					const target = workingTarget(paths, all);
+					const { host: on, backend, root } = await mustWrite(at, ctx);
+					if (backend.stage === undefined) throw unsupportedAction();
+					await backend.stage(on.env, root, target, ctx);
+					return null;
+				},
+				unstage: async ({ at, paths, all }, ctx) => {
+					const target = workingTarget(paths, all);
+					const { host: on, backend, root } = await mustWrite(at, ctx);
+					if (backend.unstage === undefined) throw unsupportedAction();
+					await backend.unstage(on.env, root, target, ctx);
+					return null;
+				},
+				discard: async ({ at, paths }, ctx) => {
+					assertRepoPaths(paths);
+					const { host: on, backend, root } = await mustWrite(at, ctx);
+					if (backend.discard === undefined) throw unsupportedAction();
+					await backend.discard(on.env, root, paths, ctx);
+					return null;
+				},
+				commit: async ({ at, message }, ctx) => {
+					if (message.trim() === "")
+						throw invalid("args", "vcs: commit message cannot be empty", {
+							message: messages.message("emptyCommitMessage"),
+						});
+					const { host: on, backend, root } = await mustWrite(at, ctx);
+					if (backend.commit === undefined) throw unsupportedAction();
+					return backend.commit(on.env, root, message, ctx);
 				},
 				comment: async ({ at, anchor, body }, ctx) => {
 					const found = await must(at, ctx);
@@ -147,7 +200,7 @@ export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
 				},
 			};
 		},
-		{ admit: admitPresent },
+		{ admit: admitPresent, accepts: { 1: {} } },
 	);
 }
 
@@ -188,7 +241,7 @@ async function foundAt(
 		const root = await backend.root(on.env, placed.value, ctx);
 		if (root === undefined) continue;
 		if (reach.kind === "read" && !inFolders(reach.folders, root)) throw outsideFolders(root);
-		return { host: on, backend, root };
+		return { host: on, backend, root, canWrite: reach.kind === "use" };
 	}
 	return undefined;
 }
@@ -268,6 +321,39 @@ function noRepository(folder: string) {
 /** The refusal of a change of somebody else's comment. */
 function notYours() {
 	return forbidden("vcs: only a comment's author changes it", { message: messages.message("notYours") });
+}
+
+/** The refusal of a working-tree mutation without write permission on the machine. */
+function mayNotMutate() {
+	return forbidden("vcs: write access on this machine is required", { message: messages.message("mayNotMutate") });
+}
+
+/** The refusal of a working-tree action unsupported by the repository's backend. */
+function unsupportedAction() {
+	return invalid("args", "vcs: this version control backend does not support that action", {
+		message: messages.message("unsupportedAction"),
+	});
+}
+
+/** Validates a `stage`/`unstage` target (`all: true` or non-empty validated `paths`). */
+function workingTarget(paths: readonly string[] | undefined, all: boolean | undefined): WorkingTarget {
+	if (all === true) return { kind: "all" };
+	if (paths === undefined || paths.length === 0)
+		throw invalid("args", "vcs: specify paths or all: true", { message: messages.message("noPaths") });
+	assertRepoPaths(paths);
+	return { kind: "paths", paths };
+}
+
+/** Ensures every path is repository-relative (`/`-separated, no traversal, no full path). */
+function assertRepoPaths(paths: readonly string[]): void {
+	for (const path of paths) {
+		// machine-paths: a repository's own `/`-separated path (git's form on every system), never a machine's.
+		const parts = path.split("/");
+		if (path.includes("\0") || isFullPath(path) || parts.some((part) => part === "" || part === "." || part === ".."))
+			throw invalid("args", `vcs: ${path} is no path in the repository`, {
+				message: messages.message("invalidPath", path),
+			});
+	}
 }
 
 /** The denial of a caller not present in the session (or the server, which is no party there). */

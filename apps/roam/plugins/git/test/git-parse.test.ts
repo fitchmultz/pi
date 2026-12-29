@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { changedFiles, logRevisions, nameStatus, numStats } from "../git-parse.ts";
+import { changedFiles, commitResult, logRevisions, nameStatus, numStats, porcelainStatus } from "../git-parse.ts";
 
 describe("git's output read", () => {
 	it("reads log records, newest first as printed", () => {
@@ -54,5 +54,35 @@ describe("git's output read", () => {
 			{ path: "logo.png", status: "added", additions: 0, deletions: 0, binary: true },
 			{ path: "z.ts", status: "modified", additions: 2, deletions: 2, binary: false },
 		]);
+	});
+
+	it("separates porcelain v1 -z entries into staged, unstaged, untracked, and renames", () => {
+		const out =
+			"M  staged.ts\0" +
+			" M unstaged.ts\0" +
+			"MM both.ts\0" +
+			"R  new.ts\0old.ts\0" +
+			"?? fresh.ts\0" +
+			"!! ignored.ts\0";
+		assert.deepEqual(porcelainStatus(out), {
+			staged: [
+				{ path: "both.ts", status: "modified", untracked: false },
+				{ path: "new.ts", previous: "old.ts", status: "renamed", untracked: false },
+				{ path: "staged.ts", status: "modified", untracked: false },
+			],
+			unstaged: [
+				{ path: "both.ts", status: "modified", untracked: false },
+				{ path: "fresh.ts", status: "added", untracked: true },
+				{ path: "unstaged.ts", status: "modified", untracked: false },
+			],
+		});
+	});
+
+	it("reads a commit result record", () => {
+		assert.deepEqual(commitResult("0123456789abcdef\u00000123456\u0000Ship quick actions\n"), {
+			revision: "0123456789abcdef",
+			short: "0123456",
+			subject: "Ship quick actions",
+		});
 	});
 });

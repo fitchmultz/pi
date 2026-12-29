@@ -47,6 +47,8 @@ import {
 	InstructionsKind,
 	InstructionsText,
 	InstructionsToolsKind,
+	SkillExposureMap,
+	SkillExposurePatch,
 	SkillsId,
 	SkillsKind,
 	SkillsSwitches,
@@ -288,17 +290,30 @@ const SKILLS_NOTE = USER_PROJECT(
 function makeSkills(here: SessionObjects["here"]) {
 	return defineTool({
 		name: "make",
-		description: `${MAKE_SWITCHES("skills")} ${SKILLS_NOTE} Answers \`{ skills }\`.`,
-		parameters: obj({ workspace: opt(WorkspaceId), switches: opt(SomeSkillsSwitches), manage: opt(bool()) }),
+		description: `${MAKE_SWITCHES("skills")} ${SKILLS_NOTE} Optional \`exposure\` maps skill names or \`*\` patterns to \`"direct"\` or \`"manual"\`. Answers \`{ skills }\`.`,
+		parameters: obj({
+			workspace: opt(WorkspaceId),
+			switches: opt(SomeSkillsSwitches),
+			exposure: opt(SkillExposureMap),
+			manage: opt(bool()),
+		}),
 		structuredOutputSchema: obj({ skills: SkillsId }),
-		execute: async ({ workspace, switches, manage }, _api, context) =>
+		execute: async ({ workspace, switches, exposure, manage }, _api, context) =>
 			answered({
 				skills: await chord(async (ctx) => {
 					const read = withTicks(await inEffectAt(here, workspace, SkillsKind, ctx), "read");
+					const inheritedExposure = read?.exposure.value;
+					const mergedExposure =
+						exposure === undefined
+							? inheritedExposure !== undefined && Object.keys(inheritedExposure).length > 0
+								? inheritedExposure
+								: undefined
+							: { ...inheritedExposure, ...exposure };
 					// None in effect: the switches left out start on (the kind's input).
 					const input = {
 						...(read === undefined ? {} : userProject(read)),
 						...switches,
+						...(mergedExposure === undefined ? {} : { exposure: mergedExposure }),
 						disabled: offOf(manage ?? managed(read)),
 					};
 					return makeAsAgents(here, workspace, SkillsKind, { name: "Skills", input }, ctx);
@@ -307,34 +322,41 @@ function makeSkills(here: SessionObjects["here"]) {
 	});
 }
 
-/** `config`: a skills thing's switches. */
+/** `config`: a skills thing's switches and exposure overrides. */
 function readSkills() {
 	return defineTool({
 		name: "config",
-		description: `Reads the switches of skills (${from("skills")}).`,
+		description: `Reads the switches and exposure overrides of skills (${from("skills")}).`,
 		parameters: obj({ skills: SkillsId }),
-		structuredOutputSchema: obj({ switches: SkillsSwitches, manage: bool() }),
+		structuredOutputSchema: obj({ switches: SkillsSwitches, exposure: SkillExposureMap, manage: bool() }),
 		replay: "safe",
 		execute: async ({ skills }, _api, context) =>
 			answered(
 				await chord(async (ctx) => {
 					const read = await getThingWith(SkillsKind, skills, "read", ctx);
-					return { switches: userProject(read), manage: managed(read) };
+					return { switches: userProject(read), exposure: read.exposure.value, manage: managed(read) };
 				}, context),
 			),
 	});
 }
 
-/** `configure`: some of a skills thing's switches. */
+/** `configure`: some of a skills thing's switches and/or exposure overrides. */
 function setSkills() {
 	return defineTool({
 		name: "configure",
-		description: `${SET_SWITCHES} On skills you may edit (${from("skills")}). ${SKILLS_NOTE}`,
-		parameters: obj({ skills: SkillsId, switches: opt(SomeSkillsSwitches), manage: opt(bool()) }),
+		description: `${SET_SWITCHES} Optional \`exposure\` patches per-skill or \`*\` wildcard overrides (\`"direct"\`, \`"manual"\`, or \`null\` to clear). On skills you may edit (${from("skills")}). ${SKILLS_NOTE}`,
+		parameters: obj({
+			skills: SkillsId,
+			switches: opt(SomeSkillsSwitches),
+			exposure: opt(SkillExposurePatch),
+			manage: opt(bool()),
+		}),
 		structuredOutputSchema: obj({}),
-		execute: async ({ skills, switches, manage }, _api, context) => {
+		execute: async ({ skills, switches, exposure, manage }, _api, context) => {
 			await chord(async (ctx) => {
-				await written(await getThingWith(SkillsKind, skills, "edit", ctx), switches, manage, ctx);
+				const edit = await getThingWith(SkillsKind, skills, "edit", ctx);
+				await written(edit, switches, manage, ctx);
+				if (exposure !== undefined) await edit.setExposure({ changes: exposure }, ctx);
 			}, context);
 			return answered({});
 		},

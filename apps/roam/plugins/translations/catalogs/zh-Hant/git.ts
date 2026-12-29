@@ -9,5 +9,11 @@ export const catalog = {
 	messages: {
 		failed: (words: string) => `Git 執行失敗：${words}`,
 		badRevision: "此範圍已不在存放庫目前的修訂版本中：請重新整理。",
+		disallowedWrite: (command: string) => `不允許使用 Git 寫入命令「${command}」。`,
+		noPaths: "請至少選擇一個檔案。",
+		invalidPath: (path: string) => `${path} 不是此存放庫內的有效路徑。`,
+		cannotDiscardUntracked: (path: string) => `無法捨棄未追蹤的檔案 ${path}。`,
+		emptyCommitMessage: "提交前請輸入提交訊息。",
+		nothingStaged: "沒有已暫存的變更可提交。",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

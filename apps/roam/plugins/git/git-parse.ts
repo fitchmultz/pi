@@ -2,7 +2,7 @@
 // Pure text in, values out, so each form is tested on its own.
 
 import { epochOf } from "@earendil-works/pi-roam/v1";
-import type { ChangedFile, FileStatus, Revision } from "@earendil-works/pi-roam/v1/vcs";
+import type { ChangedFile, CommitResult, FileStatus, Revision, WorkingFile } from "@earendil-works/pi-roam/v1/vcs";
 
 /** The `log --format` that `logRevisions` reads: hash, short hash, author, author time, subject, a record end. */
 export const LOG_FORMAT = "--format=%H%x00%h%x00%an%x00%at%x00%s%x1e";
@@ -49,11 +49,13 @@ export function nameStatus(stdout: string): NameStatus[] {
 	return found;
 }
 
-/** The statuses by `--name-status` letter (`R` and `C` carry two paths: read on their own). */
+/** The statuses by `--name-status` / `--porcelain=v1` letter. */
 const STATUS_OF: Readonly<Record<string, FileStatus>> = {
 	A: "added",
 	M: "modified",
 	D: "deleted",
+	R: "renamed",
+	C: "copied",
 	T: "typechange",
 	U: "modified",
 };
@@ -99,4 +101,55 @@ export function changedFiles(statuses: readonly NameStatus[], counts: ReadonlyMa
 			return previous === undefined ? file : { ...file, previous };
 		})
 		.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/**
+ * Separates `git status --porcelain=v1 -z` output into staged (index vs HEAD) and unstaged (worktree vs index, plus
+ * untracked) file lists, each sorted by path.
+ */
+export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[]; readonly unstaged: WorkingFile[] } {
+	const parts = stdout.split("\0");
+	const staged: WorkingFile[] = [];
+	const unstaged: WorkingFile[] = [];
+	for (let at = 0; at < parts.length; ) {
+		const record = parts[at++] ?? "";
+		if (record.length < 4) continue;
+		const x = record[0] ?? " ";
+		const y = record[1] ?? " ";
+		const path = record.slice(3);
+		if (path === "") continue;
+		if (x === "?" && y === "?") {
+			unstaged.push({ path, status: "added", untracked: true });
+			continue;
+		}
+		if (x === "!" && y === "!") continue;
+		const hasPrevious = x === "R" || x === "C" || y === "R" || y === "C";
+		const previous = hasPrevious ? (parts[at++] ?? "") : "";
+		if (x !== " " && x !== "?") {
+			const status = STATUS_OF[x] ?? "modified";
+			staged.push(
+				previous !== "" && (x === "R" || x === "C")
+					? { path, previous, status, untracked: false }
+					: { path, status, untracked: false },
+			);
+		}
+		if (y !== " " && y !== "?") {
+			const status = STATUS_OF[y] ?? "modified";
+			unstaged.push({ path, status, untracked: false });
+		}
+	}
+	const byPath = (a: WorkingFile, b: WorkingFile) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+	staged.sort(byPath);
+	unstaged.sort(byPath);
+	return { staged, unstaged };
+}
+
+/** Parses `git log -1 --format=%H%x00%h%x00%s HEAD` into a `CommitResult`. */
+export function commitResult(stdout: string): CommitResult {
+	const [revision = "", short = "", subject = ""] = stdout.replace(/\r?\n$/, "").split("\0");
+	return {
+		revision,
+		short: short.slice(0, 40),
+		subject: subject.slice(0, 500),
+	};
 }

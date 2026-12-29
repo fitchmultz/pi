@@ -123,6 +123,17 @@ describe("a mentioned skill", () => {
 		assert.match(textOf(await expanded("deploy")), /<skill name="deploy"[^>]*>[\s\S]*Ship it\./);
 	});
 
+	it("expands a skill overridden to manual exposure too", async () => {
+		await putSkill("review", "description: Reviews code.", "Check the diff.\n");
+		const one = await t!.host.get(OneThing, { kind: SkillsKind.name }, context);
+		const thing = (await until(one.thing, (id) => id !== "", within("Pi's skills", context))) as SkillsId;
+		await (await t!.host.get(SkillsStore, {}, context)).setExposure(
+			{ thing, changes: { review: "manual" } },
+			context,
+		);
+		assert.match(textOf(await expanded("review")), /<skill name="review"[^>]*>[\s\S]*Check the diff\./);
+	});
+
 	it("expands the user's skill of a name the project has too while the project switch is off", async () => {
 		await putSkill("review", "description: The project's review.", "The project's.\n");
 		await putSkill("review", "description: The user's review.", "The user's.\n", join(t!.home, ".config/pi/skills"));

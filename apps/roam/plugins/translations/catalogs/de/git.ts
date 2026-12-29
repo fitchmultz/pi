@@ -9,5 +9,11 @@ export const catalog = {
 	messages: {
 		failed: (words: string) => `Git ist fehlgeschlagen: ${words}`,
 		badRevision: "Diese Auswahl gehört nicht mehr zu den Revisionen des Repositorys: Aktualisiere die Ansicht.",
+		disallowedWrite: (command: string) => `Der Git-Schreibbefehl „${command}“ ist nicht erlaubt.`,
+		noPaths: "Wähle mindestens eine Datei aus.",
+		invalidPath: (path: string) => `${path} ist kein gültiger Pfad in diesem Repository.`,
+		cannotDiscardUntracked: (path: string) => `Unversionierte Datei ${path} kann nicht verworfen werden.`,
+		emptyCommitMessage: "Schreibe vor dem Committen eine Commit-Nachricht.",
+		nothingStaged: "Es gibt keine vorgemerkten Änderungen zum Committen.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

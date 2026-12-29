@@ -7,5 +7,11 @@ export const messages = gitPlugin.messages({
 	en: {
 		failed: (words: string) => `Git failed: ${words}`,
 		badRevision: "This range isn't part of the repository's revisions now: refresh.",
+		disallowedWrite: (command: string) => `Git write command "${command}" isn't allowed.`,
+		noPaths: "Pick at least one file.",
+		invalidPath: (path: string) => `${path} isn't a valid path inside this repository.`,
+		cannotDiscardUntracked: (path: string) => `Can't discard untracked file ${path}.`,
+		emptyCommitMessage: "Write a commit message before committing.",
+		nothingStaged: "There are no staged changes to commit.",
 	},
 });
