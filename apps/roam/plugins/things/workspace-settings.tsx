@@ -260,7 +260,15 @@ function Face({
 	const error = (
 		<>
 			<ErrorLine
-				text={managed.kind === "failed" ? managed.error : kindsView.kind === "failed" ? kindsView.error : undefined}
+				text={
+					held.kind === "failed"
+						? held.error
+						: managed.kind === "failed"
+							? managed.error
+							: kindsView.kind === "failed"
+								? kindsView.error
+								: undefined
+				}
 			/>
 			<ErrorLine text={resetAction.error} />
 			<ErrorLine text={showHiddenAction.error} />
@@ -313,7 +321,9 @@ function Face({
 				/>
 				{error}
 				{!scopeReady ? (
-					<RowNote data={{ "data-things-settings-loading": "" }}>{t("loadingSettings")}</RowNote>
+					held.kind === "failed" ? null : (
+						<RowNote data={{ "data-things-settings-loading": "" }}>{t("loadingSettings")}</RowNote>
+					)
 				) : (
 					<>
 						<HubGroups
