@@ -248,6 +248,27 @@ describe("rankedModels", () => {
 		assert.equal(rankedModels(google, "helium")?.length, 2);
 	});
 
+	it("keeps provider order before an exact id breaks a tie across providers", () => {
+		const listed = listedProviders([
+			{
+				provider: provider("bedrock"),
+				name: "Amazon Bedrock",
+				providerName: "Bedrock",
+				models: [model("us.anthropic.claude-opus-4-6-v1", "Claude Opus 4.6")],
+			},
+			{
+				provider: provider("anthropic"),
+				name: "Anthropic",
+				providerName: "Anthropic",
+				models: [model("claude-opus-4-6", "Claude Opus 4.6")],
+			},
+		]);
+		assert.deepEqual(
+			rankedModels(listed, "Claude Opus 4.6")?.map((each) => each.info.model),
+			["us.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"],
+		);
+	});
+
 	it("keeps version digits together and finds the model with the version on either side", () => {
 		const versions = listedProviders([
 			{

@@ -39,17 +39,21 @@ describe("the thinking levels shown", () => {
 		assert.equal(shownChoice([{ ...row, models: [capable] }], choice).thinking, "persistent");
 		assert.equal(shownChoice([{ ...row, models: [model] }], choice).thinking, "high");
 		assert.equal(shownChoice(undefined, choice).thinking, "medium");
-		assert.deepEqual(thinkingChoices({ providerLabel: "Test", model: { ...model, persistent: { clocks: [] } } }), [
-			"low",
-			"high",
-		]);
+		assert.deepEqual(
+			thinkingChoices({
+				providerLabel: "Test",
+				label: "M",
+				model: { ...model, persistent: { clocks: [] } },
+			}),
+			["low", "high"],
+		);
 	});
 
 	// #13464
 	it("show a level as pi-ai runs it, for every set of levels", () => {
 		for (let mask = 0; mask < 1 << THINKING_LEVELS.length; mask++) {
 			const model = modelWith(mask);
-			const chosen = { providerLabel: "Test", model: modelInfo(model) };
+			const chosen = { providerLabel: "Test", label: "M", model: modelInfo(model) };
 			for (const level of THINKING_LEVELS)
 				assert.equal(
 					levelRunAt(level, chosen),
@@ -68,7 +72,7 @@ describe("the thinking levels shown", () => {
 		assert.deepEqual(shownChoice(undefined, choice), { name: "m", thinking: "medium" });
 		assert.deepEqual(shownChoice([], choice), { name: "m", thinking: "medium" });
 		assert.deepEqual(shownChoice(rows, choice), { name: "M", thinking: "high" });
-		const paired = [{ ...rows[0]!, models: [model, { ...model, model: "m2" as typeof model.model }] }];
+		const paired = [{ ...rows[0]!, models: [model, modelInfo({ ...modelWith(0), id: "m2" })] }];
 		assert.deepEqual(shownChoice(paired, choice), { name: "M (m)", thinking: "high" });
 	});
 

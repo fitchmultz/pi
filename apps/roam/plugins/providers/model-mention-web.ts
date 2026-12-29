@@ -14,7 +14,7 @@ import { useEffect } from "react";
 import type { ProviderRows } from "./contract.ts";
 import { useSessionModels } from "./contract.web.ts";
 import { messages } from "./messages.ts";
-import { modelLabelOf, repeatedModelNames } from "./model-label.ts";
+import { modelLabel, repeatedModelNames } from "./model-label.ts";
 import { byName } from "./model-list.ts";
 import { ModelMention, type ModelSubject, ThinkingMention, type ThinkingSubject } from "./model-mention.ts";
 
@@ -106,7 +106,9 @@ function everyModel(rows: readonly ProviderRows[]): readonly SourceItem<ModelSub
 		for (const info of models.toSorted(byName)) {
 			if (items.length === ITEMS_MAX) return items;
 			// One whole score for all, each nudged below the one before it, so the group keeps this order.
-			items.push(modelItem(provider, name, info, modelLabelOf(info, repeated), 1 - items.length / 1_000));
+			items.push(
+				modelItem(provider, name, info, modelLabel(info, repeated.has(info.name)), 1 - items.length / 1_000),
+			);
 		}
 	}
 	return items;
@@ -124,7 +126,8 @@ function rankedModels(rows: readonly ProviderRows[], query: string): readonly So
 				rankLabel(query, `${name} ${info.name}`),
 				rankLabel(query, `${providerName} ${info.name}`),
 			);
-			if (score >= MATCH_MIN) items.push(modelItem(provider, name, info, modelLabelOf(info, repeated), score));
+			if (score >= MATCH_MIN)
+				items.push(modelItem(provider, name, info, modelLabel(info, repeated.has(info.name)), score));
 		}
 	}
 	// Among equal matches the newest first ("Claude Opus 5.5" before "Claude Opus 4.5": the higher version, as numbers),

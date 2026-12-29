@@ -105,8 +105,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1612: models are listed only for a match of 50 or more",
 		file: `${P}/model-mention-web.ts`,
-		find: "if (score >= MATCH_MIN) items.push(",
-		replace: "if (score > 0) items.push(",
+		find: "if (score >= MATCH_MIN)",
+		replace: "if (score > 0)",
 		tests: [`${P}/test/model-mention-web.test.ts`],
 		fails: "letters merely in order are left out",
 	},
@@ -844,8 +844,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "equal ranks keep the groups' order",
 		file: `${P}/model-list.ts`,
-		find: "found.push({ model, rank, score, exactId });",
-		replace: "found.unshift({ model, rank, score, exactId });",
+		find: "found.push({ model, rank, score, order, exactId });",
+		replace: "found.unshift({ model, rank, score, order, exactId });",
 		tests: [`${P}/test/model-list.test.ts`],
 		fails: "equal ranks in the groups' order",
 	},

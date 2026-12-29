@@ -4,7 +4,6 @@
 
 import { type ModelChoice, THINKING_LEVELS, type ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "./contract.ts";
-import { modelLabelIn } from "./model-label.ts";
 import { type OfferedModel, offeredModel } from "./model-offer.ts";
 
 /** Persistent reasoning replaces the fixed effort, without losing the choice's saved level. */
@@ -87,7 +86,7 @@ export function shownChoice(
 ): { readonly name: string; readonly thinking: ThinkingChoice } {
 	const chosen = offeredModel(models, choice);
 	return {
-		name: chosen === undefined ? choice.model : modelLabelIn(models, choice.provider, chosen.model),
+		name: chosen?.label ?? choice.model,
 		thinking: currentThinking(choice, chosen),
 	};
 }

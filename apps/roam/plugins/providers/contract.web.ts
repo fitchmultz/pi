@@ -29,6 +29,7 @@ import {
 	SessionModels,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { modelLabelAmong } from "./model-label.ts";
 import { type ModelGroup, shortlistedModels } from "./model-list.ts";
 import { modelOffer, type OfferedModel } from "./model-offer.ts";
 import { ModelProviderModels, PinnedModel } from "./own.ts";
@@ -270,7 +271,12 @@ function useModelLookup(
 	const pinned = hold.kind === "ready" ? hold.held.data.status : null;
 	const model = listed ?? pinned?.model;
 	return row && model
-		? { providerLabel: row.name, model, workspace: pinned?.workspace ?? row.at?.workspace }
+		? {
+				providerLabel: row.name,
+				label: modelLabelAmong(row.models, model),
+				model,
+				workspace: pinned?.workspace ?? row.at?.workspace,
+			}
 		: undefined;
 }
 
