@@ -161,35 +161,39 @@ function AnswerParagraph(props: MarkdownContentProps) {
 	);
 }
 
-type FirstTextResult = { readonly kind: "text"; readonly text: string } | { readonly kind: "blocked" };
-
-/** Whether the first visible content inside `children` begins with a `[[Needs you]]` status pill. */
+/** Whether the first visible contiguous text run inside `children` begins with a `[[Needs you]]` status pill. */
 function leadsWithNeedsYou(node: ReactNode): boolean {
-	const first = firstTextOf(node);
-	return first?.kind === "text" && startsWithNeedsYouText(first.text);
+	const parts: string[] = [];
+	collectLeadingText(node, parts);
+	return startsWithNeedsYouText(parts.join(""));
 }
 
-function firstTextOf(node: ReactNode): FirstTextResult | undefined {
+/** Collects leading contiguous text (including inline mentions/file refs), stopping at code spans, links, or media. */
+function collectLeadingText(node: ReactNode, out: string[]): boolean {
 	if (typeof node === "string" || typeof node === "number") {
-		const text = String(node);
-		return text.trim().length > 0 ? { kind: "text", text } : undefined;
+		out.push(String(node));
+		return true;
 	}
 	if (Array.isArray(node)) {
 		for (const child of node) {
-			const found = firstTextOf(child);
-			if (found !== undefined) return found;
+			if (!collectLeadingText(child, out)) return false;
 		}
-		return undefined;
+		return true;
 	}
 	if (isValidElement(node)) {
-		// Inline code, code blocks, and links are non-pill leading content: never skip past them to a later pill.
+		// Inline code, code blocks, and links end the leading prose run: never skip past them to a later pill.
 		if (node.type === AnswerCode || node.type === AnswerCodeBlock || node.type === AnswerLink) {
-			return { kind: "blocked" };
+			return false;
+		}
+		const written = writtenOf(node);
+		if (written !== undefined) {
+			out.push(written);
+			return true;
 		}
 		const children = (node.props as { readonly children?: ReactNode }).children;
-		return firstTextOf(children);
+		return collectLeadingText(children, out);
 	}
-	return undefined;
+	return true;
 }
 
 // A label can cross Elanor’s inline boundaries: in @Anna Lee, the mention node may end at Anna.
