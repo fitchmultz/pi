@@ -221,9 +221,15 @@ function Face({
 		[rows, kinds],
 	);
 	const hidden = useMemo(() => rows?.filter((row) => row.from !== null && row.hidden) ?? [], [rows]);
-	if (info?.present !== true || face === undefined) return null;
-	const pi = info.parent === null;
-	const session = info.kind === SessionWorkspace.name;
+	// On initial mount before the workspace or its ancestor path is known, or when the workspace isn't present, render
+	// nothing. Once the scope switch is mounted, keep header/scope/topic/search controls mounted while a newly selected
+	// ancestor scope's workspace hold warms up so focus on the pressed scope button is never dropped.
+	if (info !== undefined && !info.present) return null;
+	const scopeReady = info?.present === true && face !== undefined;
+	if (!scopeReady && presentSteps.length === 0) return null;
+	const activeStep = presentSteps.find((step) => step.workspace === workspace);
+	const pi = info !== undefined ? info.parent === null : activeStep?.kind === Pi.name;
+	const session = (info?.kind ?? activeStep?.kind) === SessionWorkspace.name;
 	// The parent, named from the face's path (Pi down to here), not a hold of its own.
 	const currentIndex =
 		contextLocated.kind === "ready" ? contextLocated.path.findIndex((step) => step.workspace === workspace) : -1;
@@ -231,10 +237,15 @@ function Face({
 		currentIndex > 0 && contextLocated.kind === "ready" ? contextLocated.path[currentIndex - 1] : undefined;
 	const parentName = parent === undefined ? undefined : names.place(parent.kind, parent.name);
 	const owner = me?.kind === "person" && me.owner;
-	const place = names.place(info.kind, info.name);
+	const place =
+		info !== undefined
+			? names.place(info.kind, info.name)
+			: activeStep !== undefined
+				? names.place(activeStep.kind, activeStep.name)
+				: "";
 	const move = ready?.can.move;
 	const newHere =
-		shown === undefined || ready?.can.make === undefined ? null : (
+		!scopeReady || shown === undefined || ready?.can.make === undefined ? null : (
 			<ActionRow
 				data={{ "data-things-new-here": "" }}
 				Icon={AddIcon}
@@ -242,9 +253,10 @@ function Face({
 				onChoose={() => setAdding(true)}
 			/>
 		);
-	const inherit = offered.includes("inheritThings") ? (
-		<InheritThings parent={parentName} workspace={workspace} />
-	) : null;
+	const inherit =
+		scopeReady && offered.includes("inheritThings") ? (
+			<InheritThings parent={parentName} workspace={workspace} />
+		) : null;
 	const error = (
 		<>
 			<ErrorLine
@@ -275,8 +287,8 @@ function Face({
 			? (row: ManagedRow) =>
 					void showHiddenAction.run((ctx) => hideCapability.hideThing({ thing: row.thing, shown: true }, ctx))
 			: undefined;
-	const hasInherit = offered.includes("inheritThings") && !pi && hideCapability !== undefined;
-	const hasGeneralControls = pi || hasInherit || offered.some((item) => item !== "inheritThings");
+	const hasInherit = scopeReady && offered.includes("inheritThings") && !pi && hideCapability !== undefined;
+	const hasGeneralControls = scopeReady && (pi || hasInherit || offered.some((item) => item !== "inheritThings"));
 	const generalControls = hasGeneralControls ? (
 		<>
 			{inherit}
@@ -300,40 +312,50 @@ function Face({
 					value={query}
 				/>
 				{error}
-				<HubGroups
-					activeTopic={activeTopic}
-					desktopMenus={pi || host === "pane"}
-					generalControls={generalControls}
-					hiddenRows={hidden}
-					idle={shown?.idle ?? EMPTY_THING_IDS}
-					kinds={kinds ?? EMPTY_KINDS}
-					locked={locked}
-					onReset={onReset}
-					onShowHidden={onShowHidden}
-					origins={origins}
-					overridden={shown?.overridden ?? EMPTY_THING_IDS}
-					owner={Boolean(pi && owner)}
-					personName={me?.kind === "person" ? me.name : undefined}
-					pi={pi}
-					place={place}
-					pluginFilter={pluginFilter}
-					query={query}
-					resetPending={resetAction.pending}
-					rows={shown?.rows ?? NO_ROWS}
-					rowsLoading={
-						(managed.kind !== "ready" && managed.kind !== "failed") ||
-						(kindsView.kind !== "ready" && kindsView.kind !== "failed")
-					}
-					session={session}
-					showHiddenPending={showHiddenAction.pending}
-					workspace={workspace}
-				/>
-				{newHere === null ? null : <RowList>{newHere}</RowList>}
+				{!scopeReady ? (
+					<RowNote data={{ "data-things-settings-loading": "" }}>{t("loadingSettings")}</RowNote>
+				) : (
+					<>
+						<HubGroups
+							activeTopic={activeTopic}
+							desktopMenus={pi || host === "pane"}
+							generalControls={generalControls}
+							hiddenRows={hidden}
+							idle={shown?.idle ?? EMPTY_THING_IDS}
+							kinds={kinds ?? EMPTY_KINDS}
+							locked={locked}
+							onReset={onReset}
+							onShowHidden={onShowHidden}
+							origins={origins}
+							overridden={shown?.overridden ?? EMPTY_THING_IDS}
+							owner={Boolean(pi && owner)}
+							personName={me?.kind === "person" ? me.name : undefined}
+							pi={pi}
+							place={place}
+							pluginFilter={pluginFilter}
+							query={query}
+							resetPending={resetAction.pending}
+							rows={shown?.rows ?? NO_ROWS}
+							rowsLoading={
+								(managed.kind !== "ready" && managed.kind !== "failed") ||
+								(kindsView.kind !== "ready" && kindsView.kind !== "failed")
+							}
+							session={session}
+							showHiddenPending={showHiddenAction.pending}
+							workspace={workspace}
+						/>
+						{newHere === null ? null : <RowList>{newHere}</RowList>}
+					</>
+				)}
 			</div>
-			{hidden.length === 0 || activeTopic !== "all" || query.trim() !== "" || pluginFilter !== undefined ? null : (
+			{!scopeReady ||
+			hidden.length === 0 ||
+			activeTopic !== "all" ||
+			query.trim() !== "" ||
+			pluginFilter !== undefined ? null : (
 				<HiddenHere origins={origins} rows={hidden} session={session} workspace={workspace} />
 			)}
-			{face.share ? <ShareRows workspace={workspace} /> : null}
+			{scopeReady && face.share ? <ShareRows workspace={workspace} /> : null}
 			{add}
 		</div>
 	);
