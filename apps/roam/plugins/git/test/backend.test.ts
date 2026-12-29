@@ -775,6 +775,15 @@ describe("git working-tree quick actions", () => {
 			}
 			assert.equal(git(dir, "rev-parse", "HEAD").trim(), headBefore);
 			await assert.rejects(() => readFile(marker, "utf8"));
+
+			// Malformed commit.gpgSign surfaces Git's config error instead of claiming signing is enabled.
+			git(dir, "config", "commit.gpgSign", "not-a-bool");
+			await assert.rejects(
+				() => GIT_BACKEND.commit!(env, dir, "Malformed gpgSign config", context),
+				(error) =>
+					isChordError(error) && error.code === "invalid" && /bad boolean config value/.test(error.message),
+			);
+			assert.equal(git(dir, "rev-parse", "HEAD").trim(), headBefore);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
