@@ -183,17 +183,34 @@
 	-webkit-touch-callout: default;
 }
 
-/* The key row: two rows of five columns (Ctrl, Alt, Esc, Tab, Paste; then the arrows), each key a full touch target,
-   so it fits a 375 px phone without scrolling sideways. */
+/* One row leaves more room for the terminal. Only the keys scroll sideways, even in a pane that handles swipes. */
 .keys {
-	display: grid;
+	display: flex;
 	flex: none;
-	grid-template-columns: repeat(5, minmax(var(--semantic-dimension-size-x-large), 1fr));
 	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
 	padding-block-end: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+	scroll-snap-type: x proximity;
+}
+
+.terminal .keys,
+.terminal .keys * {
+	touch-action: pan-x pinch-zoom;
 }
 
 .key {
-	min-inline-size: 0;
-	min-block-size: var(--semantic-dimension-size-x-large);
+	--key-target: max(44px, var(--semantic-dimension-size-x-large));
+
+	flex: none;
+	min-inline-size: var(--key-target);
+	min-block-size: var(--key-target);
+	scroll-snap-align: start;
+}
+
+/* The scroller clips an outline drawn outside the key. */
+.keys .key:focus-visible {
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }

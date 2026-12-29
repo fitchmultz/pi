@@ -61,9 +61,26 @@
  * nothing changes; one with a keyboard alone still reads as touch, and its footer hides too.
  */
 @media (pointer: coarse) and (not (any-pointer: fine)) {
-	.panel[data-keyboard-up]:has([data-composer-field]:focus-within) [data-composer-footer]:not(:has(> .entry)),
-	.panel[data-keyboard-up]:has([data-composer-field]:focus-within) [data-composer-footer] > :not(.entry) {
-		display: none;
+	.panel[data-keyboard-up]:has(> [data-composer-field]:focus-within) {
+		/* Put the gap on the rendered controls, not on a footer that may contain only empty or hidden entries. */
+		row-gap: 0;
+
+		> .notices {
+			margin-block-end: var(--semantic-dimension-space-gap-small);
+		}
+
+		> [data-composer-footer] {
+			min-block-size: 0;
+			row-gap: 0;
+
+			> :not(.entry) {
+				display: none;
+			}
+
+			> .entry > * {
+				margin-block-start: var(--semantic-dimension-space-gap-small);
+			}
+		}
 	}
 }
 
