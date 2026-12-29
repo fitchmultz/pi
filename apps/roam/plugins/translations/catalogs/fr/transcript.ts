@@ -374,9 +374,9 @@ export const catalog = {
 		swarmTitle: (count: number) => `Essaim · ${formatNumber(count)} sous-agents`,
 		swarmReportsTitle: (count: number) => `Essaim · ${formatNumber(count)} rapports`,
 		swarmRunning: (count: number) => `${formatNumber(count)} en cours`,
-		swarmDone: (count: number) => `${formatNumber(count)} terminés`,
+		swarmDone: (count: number) => (count === 1 ? "1 terminé" : `${formatNumber(count)} terminés`),
 		swarmFailed: (count: number) => `${formatNumber(count)} en échec`,
-		swarmStopped: (count: number) => `${formatNumber(count)} arrêtés`,
+		swarmStopped: (count: number) => (count === 1 ? "1 arrêté" : `${formatNumber(count)} arrêtés`),
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} en échec · ${reason}`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

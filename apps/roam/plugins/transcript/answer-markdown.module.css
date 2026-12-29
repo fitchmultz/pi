@@ -37,7 +37,6 @@
 
 .pillDetail {
 	font-weight: 450;
-	opacity: 0.88;
 }
 
 .pill[data-emphasis-tone="success"] {
@@ -77,7 +76,7 @@
 }
 
 .pill[data-emphasis-tone="neutral"] {
-	--pill-fg: var(--semantic-color-text-secondary);
+	--pill-fg: var(--semantic-color-text-primary);
 	--pill-bg: var(--semantic-color-background-fill-secondary);
 	--pill-border: var(--semantic-color-border-secondary);
 }

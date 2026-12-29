@@ -295,7 +295,9 @@ function EmphasisPillView({ pill }: { readonly pill: Extract<EmphasisPart, { kin
 				{`[[${pill.lead}`}
 			</span>
 			<span className={styles.pillWord}>{pill.word}</span>
-			{pill.detail !== "" ? <span className={styles.pillDetail}>{`${pill.sep}${pill.detail}`}</span> : null}
+			{pill.sep !== "" || pill.detail !== "" ? (
+				<span className={styles.pillDetail}>{`${pill.sep}${pill.detail}`}</span>
+			) : null}
 			<span className={styles.pillBracket} aria-hidden="true">
 				{`${pill.trail}]]`}
 			</span>

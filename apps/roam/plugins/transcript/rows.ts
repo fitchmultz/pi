@@ -14,7 +14,7 @@ import {
 	isPersistentDeadlineExceeded,
 	type TranscriptItem,
 } from "@earendil-works/pi-roam/v1/web";
-import { hiddenTools, isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
+import { hiddenTools, isStandalone, type ListedCall, listedArgs, listedCalls, type Standalone } from "./cards.ts";
 import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
@@ -93,7 +93,7 @@ export type Gap = Extract<TranscriptItem, { kind: "gap" }>;
 /** One spawn call collapsed into a `swarm-calls` row: a direct tool call or a settled script's nested spawn. */
 export type SwarmCallItem =
 	| { readonly kind: "call"; readonly call: CallRef }
-	| { readonly kind: "nested"; readonly call: CallRef; readonly toolCall: string };
+	| { readonly kind: "nested"; readonly call: CallRef; readonly toolCall: string; readonly listed: ListedCall };
 
 /** One committed row. */
 export type Row =
@@ -442,12 +442,32 @@ export function committedRows(
 /** Canonical tool name for subagent delegation spawns (built-in `pi.subagents` plugin). */
 export const SUBAGENT_SPAWN_TOOL = "pi__subagents__tools__spawn";
 
+/** Indexes a settled script call's `listedCalls` by nested `toolCall` id once per `CallRef` to keep collapse O(N). */
+function nestedCallIndex(
+	cache: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+	call: CallRef,
+): ReadonlyMap<string, ListedCall> {
+	const existing = cache.get(call);
+	if (existing !== undefined) return existing;
+	const byId = new Map<string, ListedCall>();
+	for (const listed of listedCalls(call) ?? []) {
+		byId.set(`${call.toolCall}/c${listed.id}`, listed);
+	}
+	cache.set(call, byId);
+	return byId;
+}
+
 /** Extracts a `SwarmCallItem` when `row` is a subagent spawn row (direct or settled script call). */
-function swarmCallItemOf(row: Row): SwarmCallItem | undefined {
+function swarmCallItemOf(
+	row: Row,
+	nestedIndex: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+): SwarmCallItem | undefined {
 	if (row.kind === "call" && row.call.name === SUBAGENT_SPAWN_TOOL) return { kind: "call", call: row.call };
 	if (row.kind === "nested") {
-		const listed = listedCalls(row.call)?.find((each) => `${row.call.toolCall}/c${each.id}` === row.toolCall);
-		if (listed?.name === SUBAGENT_SPAWN_TOOL) return { kind: "nested", call: row.call, toolCall: row.toolCall };
+		const listed = nestedCallIndex(nestedIndex, row.call).get(row.toolCall);
+		if (listed?.name === SUBAGENT_SPAWN_TOOL) {
+			return { kind: "nested", call: row.call, toolCall: row.toolCall, listed };
+		}
 	}
 	return undefined;
 }
@@ -472,16 +492,17 @@ function subagentReportConversation(row: Row): string | undefined {
  */
 function collapseSwarms(rows: readonly Row[], cache: RowCache<Row>): readonly Row[] {
 	const out: Row[] = [];
+	const nestedIndex = new Map<CallRef, ReadonlyMap<string, ListedCall>>();
 	let index = 0;
 	while (index < rows.length) {
 		const row = rows[index]!;
-		const spawn = swarmCallItemOf(row);
+		const spawn = swarmCallItemOf(row, nestedIndex);
 		if (spawn !== undefined) {
 			const items: SwarmCallItem[] = [spawn];
 			const inputs: unknown[] = [spawn.call, spawn.kind === "nested" ? spawn.toolCall : ""];
 			let end = index + 1;
 			while (end < rows.length) {
-				const next = swarmCallItemOf(rows[end]!);
+				const next = swarmCallItemOf(rows[end]!, nestedIndex);
 				if (next === undefined) break;
 				items.push(next);
 				inputs.push(next.call, next.kind === "nested" ? next.toolCall : "");

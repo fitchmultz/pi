@@ -65,6 +65,7 @@ await Promise.all([
 			["[[Needs you: @Mia Rose]]", "needs you", "warning", "Needs you", ": ", "@Mia Rose"],
 			["[[In progress: deploying]]", "in progress", "warning", "In progress", ": ", "deploying"],
 			["[[Done: shipped]]", "done", "success", "Done", ": ", "shipped"],
+			["[[Done:]]", "done", "success", "Done", ":", ""],
 		] as const;
 		for (const [input, key, tone, word, sep, detail] of cases) {
 			const parts = parseEmphasisPills(input);

@@ -3,7 +3,6 @@
  * bar controls compete for space, the text label yields cleanly to the avatar chip rather than truncating to two letters. */
 
 .trigger {
-	--person-initial-size: 22px;
 	--person-initial-font: var(--semantic-typography-ui-secondary);
 
 	display: inline-flex;
@@ -14,6 +13,10 @@
 	padding-inline: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
 	border-radius: var(--semantic-dimension-radius-full);
 	transition: background-color 140ms ease;
+}
+
+.trigger > [data-size="small"] {
+	--person-initial-size: 22px;
 }
 
 @media (hover: hover) {

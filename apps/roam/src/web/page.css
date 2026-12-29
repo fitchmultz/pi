@@ -86,7 +86,7 @@
 		--roam-signal-work: #f5c056;
 		--roam-signal-work-soft: oklch(78% 0.14 78 / 0.15);
 		--roam-signal-work-border: oklch(78% 0.14 78 / 0.36);
-		--roam-signal-alert: #ff857c;
+		--roam-signal-alert: #ff9991;
 		--roam-signal-alert-soft: oklch(68% 0.19 25 / 0.16);
 		--roam-signal-alert-border: oklch(68% 0.19 25 / 0.38);
 		--roam-signal-danger: #ff928a;
@@ -118,7 +118,7 @@
 	--roam-signal-work: #f5c056;
 	--roam-signal-work-soft: oklch(78% 0.14 78 / 0.15);
 	--roam-signal-work-border: oklch(78% 0.14 78 / 0.36);
-	--roam-signal-alert: #ff857c;
+	--roam-signal-alert: #ff9991;
 	--roam-signal-alert-soft: oklch(68% 0.19 25 / 0.16);
 	--roam-signal-alert-border: oklch(68% 0.19 25 / 0.38);
 	--roam-signal-danger: #ff928a;

@@ -3,13 +3,12 @@
 // pills, deduplicated shared root error bar (visible even while collapsed), and an expandable dense responsive grid.
 
 import { Button } from "@earendil-works/elanor-react";
-import { NO_TIME } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { type EntryRecord, ErrorIcon, ExpandMoreIcon, SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { callStatus, liveNested, toolCallOf } from "../cards.ts";
+import { callStatus, liveNested, settledNested, toolCallOf } from "../cards.ts";
 import { saidOf, sentAtOf, textOf } from "../content.ts";
 import { useOpenConversation } from "../contract.web.ts";
 import { useMessageTime } from "../message-time.ts";
@@ -18,9 +17,12 @@ import type { SwarmCallItem } from "../rows.ts";
 import { useOpenSteps } from "../steps-sheet.tsx";
 import {
 	normalizeSwarmError,
+	readNumber,
+	type SubagentIndex,
 	type SwarmCounts,
 	type SwarmStatus,
 	type SwarmTile,
+	spawnTile,
 	summarizeSwarm,
 } from "../swarm-summary.ts";
 import { useLiveSelection, useSliceSubscribe, useTranscript } from "../transcript-context.ts";
@@ -28,11 +30,6 @@ import { EntryRow } from "./entry-row.tsx";
 import styles from "./rows.module.css";
 import { UserRow } from "./user-row.tsx";
 import { WorkingMarkView } from "./working-mark.tsx";
-
-type SubagentIndex = {
-	readonly byConversation: ReadonlyMap<string, SubagentRow>;
-	readonly byName: ReadonlyMap<string, SubagentRow>;
-};
 
 const SUBAGENTS_READ = ["subagents"] as const;
 
@@ -50,31 +47,6 @@ function useSubagentIndex(): SubagentIndex {
 		}
 		return { byConversation, byName };
 	}, [rows]);
-}
-
-/** Extracts a non-empty string field from an untrusted JSON value (tool arguments or details). */
-function readString(value: unknown, key: string): string | undefined {
-	if (typeof value !== "object" || value === null) {
-		return undefined;
-	}
-	const descriptor = Object.getOwnPropertyDescriptor(value, key);
-	if (descriptor === undefined || typeof descriptor.value !== "string") {
-		return undefined;
-	}
-	const trimmed = descriptor.value.trim();
-	return trimmed.length > 0 ? trimmed : undefined;
-}
-
-/** Extracts a finite positive number property from an untrusted JSON value. */
-function readNumber(value: unknown, key: string): number | undefined {
-	if (typeof value !== "object" || value === null) {
-		return undefined;
-	}
-	const descriptor = Object.getOwnPropertyDescriptor(value, key);
-	if (descriptor === undefined || typeof descriptor.value !== "number" || !Number.isFinite(descriptor.value)) {
-		return undefined;
-	}
-	return descriptor.value;
 }
 
 /** Extracts an object property from an untrusted JSON value. */
@@ -117,23 +89,6 @@ function joinMeta(first: string | undefined, second: string | undefined): string
 	return `${first} · ${second}`;
 }
 
-/** Formats a millisecond duration compactly (`450ms`, `14s`, `2m 5s`). */
-function formatElapsedMs(ms: number): string | undefined {
-	if (!Number.isFinite(ms) || ms < 0) {
-		return undefined;
-	}
-	if (ms < 1000) {
-		return `${Math.round(ms)}ms`;
-	}
-	const totalSeconds = Math.round(ms / 1000);
-	const minutes = Math.floor(totalSeconds / 60);
-	const seconds = totalSeconds % 60;
-	if (minutes === 0) {
-		return `${seconds}s`;
-	}
-	return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
-}
-
 /** Formats a compact token count (`850`, `1.2k`, `1.4M`). */
 function formatCompactTokens(tokens: number): string {
 	if (tokens >= 1_000_000) {
@@ -163,76 +118,6 @@ function formatReportUsage(entry: EntryRecord): string | undefined {
 		parts.push(costTotal < 0.01 ? `$${costTotal.toFixed(4)}` : `$${costTotal.toFixed(2)}`);
 	}
 	return parts.length > 0 ? parts.join(" · ") : undefined;
-}
-
-/** Resolves elapsed duration for a spawn tile from details or live work start time. */
-function spawnElapsedMeta(details: unknown, live: SubagentRow | undefined): string | undefined {
-	const fromDetails = readNumber(details, "durationMs") ?? readNumber(details, "elapsedMs");
-	if (fromDetails !== undefined) {
-		return formatElapsedMs(fromDetails);
-	}
-	if (live !== undefined && live.run.kind === "busy" && live.run.work !== undefined) {
-		return formatElapsedMs(Math.max(0, Date.now() - live.run.work.startedAt));
-	}
-	return undefined;
-}
-
-/** Maps a live `SubagentRow` run state to a swarm tile status + optional error message (matching `agents.ts#groupOf`). */
-function subagentRunStatus(row: SubagentRow): { readonly status: SwarmStatus; readonly error?: string | undefined } {
-	switch (row.run.kind) {
-		case "busy":
-			return { status: "running" };
-		case "failed":
-			return { status: "failed", error: row.run.detail ?? row.run.reason };
-		case "stopped":
-			return { status: "stopped" };
-		case "idle":
-			return { status: row.lastActivityAt === NO_TIME ? "running" : "done" };
-	}
-}
-
-/** Resolves status and error from a spawn call's status and optional live subagent row. */
-function resolveSpawnState(
-	callStatusValue: string,
-	callError: string | undefined,
-	details: unknown,
-	live: SubagentRow | undefined,
-): { readonly status: SwarmStatus; readonly error?: string | undefined } {
-	if (callStatusValue === "error" || callStatusValue === "interrupted") {
-		return { status: "failed", error: callError ?? readString(details, "error") };
-	}
-	if (callStatusValue === "aborted") {
-		return { status: "stopped" };
-	}
-	if (callStatusValue === "running" || callStatusValue === "pending" || callStatusValue === "parked") {
-		return { status: "running" };
-	}
-	if (live !== undefined) {
-		return subagentRunStatus(live);
-	}
-	return { status: "done" };
-}
-
-/** Maps a settled or live spawn tool call + optional live subagent row to a `SwarmTile`. */
-function spawnTile(
-	key: string,
-	args: unknown,
-	details: unknown,
-	callStatusValue: string,
-	callError: string | undefined,
-	step: string,
-	index: SubagentIndex,
-): SwarmTile {
-	const rawConversation = readString(details, "conversation");
-	const rawName = readString(args, "name") ?? readString(details, "name");
-	const live =
-		(rawConversation === undefined ? undefined : index.byConversation.get(rawConversation)) ??
-		(rawName === undefined ? undefined : index.byName.get(rawName));
-	const name = live?.name ?? rawName ?? key;
-	const model = live?.model?.model ?? readString(args, "model");
-	const { status, error } = resolveSpawnState(callStatusValue, callError, details, live);
-	const meta = spawnElapsedMeta(details, live);
-	return { key, name, status, model, meta, error, conversation: live?.conversation, step };
 }
 
 /** Maps a subagent report outcome to its `SwarmStatus`. */
@@ -301,8 +186,59 @@ function SwarmReportDetail({
 	return <EntryRow entry={entry} expand={expand} />;
 }
 
-/** Collapsed row for `>= 2` consecutive committed subagent spawn calls (direct or script-nested). */
-export function SwarmCallsRowView({ items }: { readonly items: readonly SwarmCallItem[] }): ReactNode {
+/** Builds a settled nested spawn tile directly from the carried `ListedCall` in O(1) without rescanning parent calls. */
+function settledNestedSpawnTile(
+	item: Extract<SwarmCallItem, { readonly kind: "nested" }>,
+	session: ReturnType<typeof useTranscript>["session"],
+	index: SubagentIndex,
+): SwarmTile {
+	const nested = settledNested(item.listed, item.call.toolCall, { session });
+	return spawnTile({
+		key: nested.toolCall,
+		args: nested.args,
+		details: nested.details,
+		subject: nested.subject,
+		durationMs: nested.durationMs,
+		callStatusValue: nested.status,
+		callError: nested.error,
+		step: item.call.toolCall,
+		index,
+	});
+}
+
+/** Collapsed row for settled script-nested spawns only (no live slot store subscriptions). */
+function SettledNestedSwarmCallsRowView({
+	items,
+}: {
+	readonly items: readonly Extract<SwarmCallItem, { readonly kind: "nested" }>[];
+}): ReactNode {
+	const { session, conversation } = useTranscript();
+	const { t } = useMessages(messages);
+	const subagents = useSubagentIndex();
+	const openConversation = useOpenConversation();
+	const openSteps = useOpenSteps();
+	const tiles = useMemo<readonly SwarmTile[]>(
+		() => items.map((item) => settledNestedSpawnTile(item, session, subagents)),
+		[items, session, subagents],
+	);
+	return (
+		<SwarmStrip
+			kind="calls"
+			title={t("swarmTitle", tiles.length)}
+			tiles={tiles}
+			onSelect={(tile) => {
+				if (tile.conversation !== undefined && openConversation !== undefined) {
+					openConversation(tile.conversation);
+				} else if (tile.step !== undefined && openSteps !== undefined) {
+					openSteps({ conversation, run: tile.step, step: tile.step });
+				}
+			}}
+		/>
+	);
+}
+
+/** Collapsed row for swarm batches containing at least one direct tool call (subscribes to live call slots). */
+function DirectSwarmCallsRowView({ items }: { readonly items: readonly SwarmCallItem[] }): ReactNode {
 	const { model, session, conversation } = useTranscript();
 	const { t } = useMessages(messages);
 	const subagents = useSubagentIndex();
@@ -321,25 +257,19 @@ export function SwarmCallsRowView({ items }: { readonly items: readonly SwarmCal
 				const tool = toolCallOf(item.call, slot, nestedSlots, status, session);
 				const err = tool.status === "error" && tool.output.trim().length > 0 ? tool.output : undefined;
 				out.push(
-					spawnTile(item.call.toolCall, tool.args, tool.details, tool.status, err, item.call.toolCall, subagents),
+					spawnTile({
+						key: item.call.toolCall,
+						args: tool.args,
+						details: tool.details,
+						durationMs: tool.durationMs,
+						callStatusValue: tool.status,
+						callError: err,
+						step: item.call.toolCall,
+						index: subagents,
+					}),
 				);
 			} else {
-				const status = callStatus(item.call, undefined, false);
-				const tool = toolCallOf(item.call, undefined, undefined, status, session);
-				const nested = tool.calls?.find((each) => each.toolCall === item.toolCall);
-				if (nested !== undefined) {
-					out.push(
-						spawnTile(
-							nested.toolCall,
-							nested.args,
-							nested.details,
-							nested.status,
-							nested.error,
-							item.call.toolCall,
-							subagents,
-						),
-					);
-				}
+				out.push(settledNestedSpawnTile(item, session, subagents));
 			}
 		}
 		return out;
@@ -359,6 +289,17 @@ export function SwarmCallsRowView({ items }: { readonly items: readonly SwarmCal
 			}}
 		/>
 	);
+}
+
+/** Collapsed row for `>= 2` consecutive committed subagent spawn calls (direct or script-nested). */
+export function SwarmCallsRowView({ items }: { readonly items: readonly SwarmCallItem[] }): ReactNode {
+	const nestedOnly = items.every(
+		(item): item is Extract<SwarmCallItem, { readonly kind: "nested" }> => item.kind === "nested",
+	);
+	if (nestedOnly) {
+		return <SettledNestedSwarmCallsRowView items={items} />;
+	}
+	return <DirectSwarmCallsRowView items={items} />;
 }
 
 /** Collapsed row for `>= 2` consecutive live script subagent spawns sharing one script `parent`. */
@@ -384,15 +325,17 @@ export function LiveSwarmNestedRowView({
 			}
 			const nested = liveNested(slot, { session });
 			out.push(
-				spawnTile(
-					nested.toolCall,
-					nested.args,
-					nested.details,
-					nested.status,
-					nested.error,
-					item.parent,
-					subagents,
-				),
+				spawnTile({
+					key: nested.toolCall,
+					args: nested.args,
+					details: nested.details,
+					subject: nested.subject,
+					durationMs: nested.durationMs,
+					callStatusValue: nested.status,
+					callError: nested.error,
+					step: item.parent,
+					index: subagents,
+				}),
 			);
 		}
 		return out;
@@ -600,6 +543,7 @@ function SwarmStrip({
 									key={tile.key}
 									type="button"
 									className={styles.swarmTile}
+									aria-expanded={kind === "reports" ? isSelected : undefined}
 									data-swarm-tile={tile.name}
 									data-swarm-status={tile.status}
 									data-swarm-selected={isSelected ? "" : undefined}

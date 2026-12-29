@@ -36,6 +36,7 @@ import {
 	tailRows,
 	withRunHeads,
 } from "../rows.ts";
+import { spawnTile } from "../swarm-summary.ts";
 
 let id = 0;
 const entry = (kind: string, model?: object, data?: object): TranscriptItem => ({
@@ -1406,6 +1407,46 @@ describe("automatic swarm collapsing", () => {
 				["script-2/c1", "script-2/c2"],
 			],
 		);
+	});
+
+	it("unpacks CardArgs, retains subject.conversation even when archived, and treats cancelled as stopped", () => {
+		const emptyIndex = { byConversation: new Map(), byName: new Map() };
+		const settledObject = spawnTile({
+			key: "script-1/c1",
+			args: { kind: "object", value: { name: "audit-worker", model: "gemini-4-neon" } },
+			subject: { conversation: "conv-archived-1" },
+			durationMs: 14_200,
+			callStatusValue: "done",
+			step: "script-1",
+			index: emptyIndex,
+		});
+		assert.deepEqual(
+			{
+				name: settledObject.name,
+				model: settledObject.model,
+				conversation: settledObject.conversation,
+				status: settledObject.status,
+				meta: settledObject.meta,
+			},
+			{
+				name: "audit-worker",
+				model: "gemini-4-neon",
+				conversation: "conv-archived-1",
+				status: "done",
+				meta: "14s",
+			},
+		);
+
+		const cutCancelled = spawnTile({
+			key: "script-1/c2",
+			args: { kind: "cut", text: '{"name":"cut-worker","model":"gpt-6.2-sol","prompt":"...truncated' },
+			callStatusValue: "cancelled",
+			step: "script-1",
+			index: emptyIndex,
+		});
+		assert.equal(cutCancelled.name, "cut-worker");
+		assert.equal(cutCancelled.model, "gpt-6.2-sol");
+		assert.equal(cutCancelled.status, "stopped");
 	});
 });
 

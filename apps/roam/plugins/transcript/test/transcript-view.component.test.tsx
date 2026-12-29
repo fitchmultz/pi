@@ -332,7 +332,7 @@ describe("the transcript", () => {
 			/2 failed · No model available/,
 			"shared error deduplicated visibly even while collapsed",
 		);
-		assert.equal(document.querySelector("[data-swarm-grid]"), null, "collapsed by default");
+		assert.ok(document.querySelector("[data-swarm-grid]") === null, "collapsed by default");
 		await w.page.user.click(document.querySelector<HTMLElement>("[data-swarm-toggle]")!);
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-swarm-tile]").length, 3, "expands dense grid"));
 	});
