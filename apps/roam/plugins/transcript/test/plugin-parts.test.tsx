@@ -56,7 +56,7 @@ function Steps({ run, root }: RunLineProps) {
 }
 
 describe("a plugin's parts of the transcript", () => {
-	it("are not there without a plugin: no row above a run, nothing under a message, the built-in line", async () => {
+	it("are not there without a plugin: no row above a run, no plugin message foot, the built-in line", async () => {
 		const { write, reader, show, page } = await world();
 		await write.say({ from: reader, text: "look" }, context);
 		await write.call({ tool: "lookup", what: "ls", result: "a" }, context);
@@ -65,7 +65,7 @@ describe("a plugin's parts of the transcript", () => {
 		await present('[data-transcript-answer="final"]');
 		await page.loaded();
 		assert.deepEqual(rows(), ["edge", "e", "act", "a"]);
-		assert.equal(document.querySelector("[data-transcript-user]")?.childElementCount, 1, "the bubble alone");
+		assert.ok(absent("[data-transcript-message-foot]"), "no plugin message foot");
 		assert.equal(document.querySelectorAll("[data-transcript-activity]").length, 1);
 	});
 
@@ -117,7 +117,9 @@ describe("a plugin's parts of the transcript", () => {
 		const feet = () =>
 			[...document.querySelectorAll("[data-transcript-user]")].map((message) => {
 				const bubble = message.firstElementChild!.getBoundingClientRect();
-				const foot = message.querySelector("[data-test-foot]")?.getBoundingClientRect();
+				const foot = message
+					.querySelector("[data-transcript-message-foot] [data-test-foot]")
+					?.getBoundingClientRect();
 				if (foot === undefined) return "none";
 				const side =
 					Math.abs(foot.right - bubble.right) < 1

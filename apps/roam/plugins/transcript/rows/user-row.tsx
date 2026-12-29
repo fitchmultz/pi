@@ -237,7 +237,7 @@ function Foot({ entry, author }: Pick<MessageFootProps, "entry" | "author">) {
 	const isFilled = useComponent(MessageFoot) !== undefined;
 	if (shared === undefined || !isFilled) return null;
 	return (
-		<div className={styles.messageFoot}>
+		<div className={styles.messageFoot} data-transcript-message-foot="">
 			<MessageFoot session={shared.session} conversation={shared.conversation} entry={entry} author={author} />
 		</div>
 	);
