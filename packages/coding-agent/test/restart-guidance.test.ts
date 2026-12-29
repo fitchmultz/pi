@@ -951,22 +951,33 @@ describe("stale extension code in a managed session", () => {
 		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
 	});
 
-	it("watches a linked helper directly in the home directory without watching above home", async () => {
-		const home = realpathSync(mkdtempSync(join(tmpdir(), "pi-linked-home-")));
-		cleanups.push(async () => rmSync(home, { recursive: true, force: true }));
-		vi.stubEnv("HOME", home);
-		vi.stubEnv("USERPROFILE", home);
-		const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
-		const helper = join(home, "helper.ts");
-		writeFileSync(helper, "// original");
-		const f = await staleFixture({}, (dir) => symlinkSync(helper, join(dir, "helper.ts")));
-		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
-		writeFileSync(helper, "// changed");
-		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
-		const paths = watch.mock.calls.map(([path]) => path);
-		expect(paths).toContain(home);
-		expect(paths).not.toContain(dirname(home));
-	});
+	it.each(["edit", "create", "replace"])(
+		"watches a linked helper directly in the home directory on %s without watching above home",
+		async (action) => {
+			const home = realpathSync(mkdtempSync(join(tmpdir(), "pi-linked-home-")));
+			cleanups.push(async () => rmSync(home, { recursive: true, force: true }));
+			vi.stubEnv("HOME", home);
+			vi.stubEnv("USERPROFILE", home);
+			const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
+			const helper = join(home, "helper.ts");
+			if (action !== "create") {
+				writeFileSync(helper, "// original");
+			}
+			const f = await staleFixture({}, (dir) => symlinkSync(helper, join(dir, "helper.ts")));
+			await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+			if (action === "replace") {
+				const next = join(home, "next");
+				writeFileSync(next, "// changed");
+				renameSync(next, helper);
+			} else {
+				writeFileSync(helper, "// changed");
+			}
+			await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+			const paths = watch.mock.calls.map(([path]) => path);
+			expect(paths).toContain(home);
+			expect(paths).not.toContain(dirname(home));
+		},
+	);
 
 	it("notices edits to external code linked into a package, including after retargeting", async () => {
 		const f = await staleFixture({}, (dir) => {

@@ -62,9 +62,15 @@ interface DirectoryWatch {
 	root: string;
 	target: string;
 	alias: string;
+	unresolved: ReadonlySet<string> | undefined;
 }
 
-function ignored({ root, alias }: DirectoryWatch, name: string): boolean {
+function ignored({ root, alias, target, unresolved }: DirectoryWatch, name: string): boolean {
+	// Node's recursive walker follows file links and can throw ENOTDIR for the whole tree.
+	// Leave unresolved links and their targets to the filtered parent watches instead.
+	if (unresolved?.has(join(target, name)) === true) {
+		return true;
+	}
 	// Apply exclusions relative to the logical import path. An alias can itself point into node_modules.
 	for (let part = name; part !== dirname(part); part = dirname(part)) {
 		if (ignorePackageDirectory(root, join(alias, part))) {
@@ -113,14 +119,16 @@ function planWatches(sources: CodeSource[], runtimeFiles: string[]): WatchPlan {
 			continue;
 		}
 		const target = realpathSync.native(path);
-		for (const file of links.get(path)?.paths ?? []) {
+		const packageLinks = links.get(path);
+		for (const file of packageLinks?.paths ?? []) {
 			files.add(file);
 			linkOrigins.set(file, target);
 		}
 		roots.add(target);
-		directories.add({ root: path, target, alias: "" });
-		for (const [alias, directory] of links.get(path)?.directories ?? []) {
-			directories.add({ root: path, target: directory, alias });
+		const unresolved = packageLinks?.unresolved;
+		directories.add({ root: path, target, alias: "", unresolved });
+		for (const [alias, directory] of packageLinks?.directories ?? []) {
+			directories.add({ root: path, target: directory, alias, unresolved });
 		}
 	}
 	return { files, directories, ...watchPaths(files, [...directories], roots, linkOrigins) };

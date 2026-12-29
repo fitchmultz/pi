@@ -48,6 +48,7 @@ interface PackageLinks {
 	paths: Set<string>;
 	directories: Map<string, string>;
 	scannedDirectories: Set<string>;
+	unresolved?: Set<string>;
 }
 const packageLinks = new Map<string, PackageLinks>();
 const extensionSha256Cache = new StatFileCache<string>();
@@ -289,6 +290,8 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 				const type = symlink ? await stat(path).catch(() => undefined) : entry;
 				if (type === undefined) {
 					// A dangling link without a code suffix can still be an entire source directory.
+					links.unresolved ??= new Set();
+					links.unresolved.add(path);
 					const target = await readlink(path).catch(() => undefined);
 					if (target !== undefined) {
 						links.paths.add(resolve(realDir, target));
