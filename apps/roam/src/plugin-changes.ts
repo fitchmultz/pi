@@ -237,10 +237,10 @@ export class PluginChanges {
 		const { published, outcomes } = await change.publish(this.#own);
 		const sources = new Map(change.sources.map(({ repository, source }) => [repository, source]));
 		this.#owe(
-			published.map((repository) => ({
-				repository,
+			published.map((entry) => ({
+				...entry,
 				// `publish` answers a subset of the change's repositories (its contract).
-				source: sources.get(repository) as PluginSourceKey,
+				source: sources.get(entry.repository) as PluginSourceKey,
 			})),
 		);
 		return this.#settle({ switched: [], sources: outcomes }, "source", loaded);
@@ -434,7 +434,7 @@ export class PluginChanges {
 			else this.#undelivered.add(plugin);
 	}
 
-	/** Owes `repositories` (one entry per repository: the latest source wins). */
+	/** Owes `repositories` (one entry per repository: the latest change wins). */
 	#owe(repositories: OwedState["repositories"]): void {
 		if (repositories.length === 0) return;
 		const added = new Set(repositories.map(({ repository }) => repository));

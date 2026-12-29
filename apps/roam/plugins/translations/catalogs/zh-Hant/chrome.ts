@@ -78,6 +78,7 @@ export const catalog = {
 		whyOn: "待啟用",
 		whyOff: "待停用",
 		whySource: "已安裝新版本",
+		whySourceRemoved: "已移除來源",
 		restartPolicyWhy: "需要重新啟動：裝置原則已變更",
 		restartPolicy: "裝置原則",
 		policyChanged: (fields: readonly string[], origins: readonly string[]) =>

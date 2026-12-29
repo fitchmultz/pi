@@ -53,7 +53,7 @@ import {
 	type PluginRow,
 } from "@earendil-works/pi-roam/v1";
 import type { ApplyResult, OwedState } from "@earendil-works/pi-roam/v1/server";
-import type { InstallsLeft } from "./accepted-installs.ts";
+import type { InstallAcceptance } from "./accepted-installs.ts";
 import type { ApplyRecords } from "./apply-records.ts";
 import type { Bases } from "./base-code.ts";
 import { type Delivery, deliveryOf } from "./delivery.ts";
@@ -84,10 +84,10 @@ export type ApplyingOptions = {
 	prepare(context: Context): Promise<void>;
 	/**
 	 * What runs before Apply builds, after `prepare`, never before a targeted apply (it would publish what is outside its
-	 * scope): the installs the folder plugins' authors ran accepted (`acceptInstalls`), answering those it left, which
-	 * the record keeps; a rejection stops the apply with its reason.
+	 * scope): the installs the folder plugins' authors ran accepted (`acceptInstalls`). The record keeps what the build
+	 * took of those accepted and what was left; a rejection stops the apply with its reason.
 	 */
-	acceptInstalls(context: Context): Promise<InstallsLeft>;
+	acceptInstalls(context: Context): Promise<InstallAcceptance>;
 	/**
 	 * Told once per rollout what it delivered, each step read from what it shipped, the one reading of its outcome: the
 	 * applied record takes it.
@@ -200,7 +200,7 @@ export class Applying {
 			this.#waiting = undefined;
 		};
 		waits("reading the config files");
-		let installs: InstallsLeft | undefined;
+		let installs: InstallAcceptance | undefined;
 		let snapshot: ReturnType<ObservedPlugins["applyInputs"]>;
 		try {
 			await this.#options.prepare(requester);
@@ -294,7 +294,8 @@ export class Applying {
 				const first = shipped.get(steps.server.name);
 				const evidence: RolloutEvidence | undefined =
 					first === undefined ? undefined : { delivery, built: first, kinds };
-				const changes = recordedChanges(snapshot, plugins.applyInputs().rows, owed, first, installs);
+				const changes =
+					first === undefined ? [] : recordedChanges(snapshot, plugins.applyInputs().rows, owed, first, installs);
 				const restartNeeded = compared ?? (await plugins.changedBaseNow());
 				const applied = { ...rolled, restartNeeded };
 				await before;
@@ -303,7 +304,7 @@ export class Applying {
 					recordedSteps(rolled, { shipped, made, kinds, web: web.name, loads }),
 					comparison,
 					scope,
-					installs,
+					installs?.left,
 					changes,
 				);
 				return { ...applied, comparison, record, evidence };
@@ -351,7 +352,7 @@ export class Applying {
 		steps: ApplyRecord["steps"],
 		comparison: BaseComparison,
 		scope: ApplyScope | undefined,
-		installs: InstallsLeft | undefined,
+		installs: ApplyRecord["installs"],
 		changes: AppliedChange[],
 	): ApplyRecord {
 		const { records } = this.#options;
@@ -382,22 +383,18 @@ function recordedChanges(
 	snapshot: ReturnType<ObservedPlugins["applyInputs"]>,
 	latest: readonly PluginRow[],
 	owed: OwedState,
-	built: Built | undefined,
-	installs: InstallsLeft | undefined,
+	built: Built,
+	installs: InstallAcceptance | undefined,
 ): AppliedChange[] {
 	// Chord's build names plugin folders, the same paths as the marks and rows.
-	const builtPaths = new Set([...Object.keys(built?.plugins ?? {}), ...(built?.removed ?? [])] as PluginPath[]);
+	const builtPaths = new Set([...Object.keys(built.plugins), ...built.removed] as PluginPath[]);
 	const rows = [...snapshot.rows, ...latest];
-	const waiting = new Set(installs?.waiting);
 	const marks = {
-		dirty: snapshot.marks.dirty.filter((plugin) => builtPaths.has(plugin)),
-		install:
-			installs === undefined
-				? []
-				: snapshot.marks.install.filter((plugin) => builtPaths.has(plugin) && !waiting.has(plugin)),
-		restart: installs?.restart ?? [],
+		dirty: snapshot.dirty,
+		install: installs?.accepted ?? [],
+		restart: installs?.left.restart ?? [],
 	};
-	const changes = applyChangesOf(rows, marks, owed);
+	const changes = applyChangesOf(rows, marks, owed, builtPaths);
 	const manifests = new Map(
 		rows.flatMap(({ plugin, manifest, verdict }) =>
 			verdict.kind === "chosen" && manifest !== null ? [[plugin, manifest] as const] : [],

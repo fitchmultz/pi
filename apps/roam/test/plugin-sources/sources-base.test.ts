@@ -220,7 +220,7 @@ describe("the pi.json fence", () => {
 			(await store.readSources({}, context)).records.map((record) => record.source),
 			[first.source],
 		);
-		assert.deepEqual(published.published, [first.link], "its link made again, owed");
+		assert.deepEqual(published.published, [{ repository: first.link, why: "source" }], "its link made again, owed");
 	});
 });
 
@@ -279,7 +279,7 @@ describe("the startup change", () => {
 		assert.equal((await pending)?.kind, "owed");
 		assert.deepEqual(
 			changes.owed.value.repositories,
-			[{ repository: first.link, source: first.source }],
+			[{ repository: first.link, source: first.source, why: "source" }],
 			"owed under its source",
 		);
 	});

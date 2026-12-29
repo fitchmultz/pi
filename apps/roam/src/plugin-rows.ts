@@ -233,13 +233,14 @@ function refused(why: "ambiguous" | "moved" | "shadowed", plugins: readonly Plug
 }
 
 /**
- * The changes an Apply would take over every row (never just the window a page holds): dirty plugins, dependencies
- * only an Apply can load, and committed switches and repositories still owed, with all their reasons.
+ * The changes an Apply would take over every row, or what a rollout took (`built`: the folders it built or removed).
+ * Records attribute reasons to actual folders. A source with no discovered folders is listed on its own.
  */
 export function applyChangesOf(
 	rows: readonly PluginRow[],
 	marks: Pick<PluginMarks, "dirty" | "install" | "restart">,
 	owed: OwedState,
+	built?: ReadonlySet<PluginPath>,
 ): AppliedChange[] {
 	const byPlugin = new Map<PluginPath, PluginName>();
 	const byName = new Map<PluginName, PluginPath>();
@@ -250,6 +251,7 @@ export function applyChangesOf(
 	}
 	const changes = new Map<string, AppliedChange>();
 	const folder = (plugin: PluginPath, why: ApplyWhy) => {
+		if (built !== undefined && !built.has(plugin)) return;
 		const change = changes.get(plugin);
 		if (change === undefined)
 			changes.set(plugin, { kind: "plugin", plugin, name: byPlugin.get(plugin) ?? null, why: [why] });
@@ -262,22 +264,22 @@ export function applyChangesOf(
 		// The owed state's keys are declared plugin names.
 		const name = key as PluginName;
 		const plugin = byName.get(name);
-		if (plugin === undefined) changes.set(`name:${name}`, { kind: "named", name, why: [on] });
-		else folder(plugin, on);
+		if (plugin !== undefined) folder(plugin, on);
+		else if (built === undefined) changes.set(`name:${name}`, { kind: "named", name, why: [on] });
 	}
 	if (owed.repositories.length === 0) return [...changes.values()];
 	// A repository's plugins are named `<repository>` or `<repository>/…`.
 	const byRepository = new Map<string, Set<PluginPath>>();
-	for (const { plugin } of rows) {
+	for (const plugin of [...rows.map((row) => row.plugin), ...(built ?? [])]) {
 		const repository = plugin.split("/", 1)[0]!;
 		const under = byRepository.get(repository);
 		if (under === undefined) byRepository.set(repository, new Set([plugin]));
 		else under.add(plugin);
 	}
-	for (const { repository, source } of owed.repositories) {
+	for (const { repository, source, why } of owed.repositories) {
 		const under = byRepository.get(repository);
-		if (under === undefined) changes.set(`repository:${repository}`, { kind: "repository", repository, source });
-		else for (const plugin of under) folder(plugin, "source");
+		if (under === undefined) changes.set(`repository:${repository}`, { kind: "repository", repository, source, why });
+		else for (const plugin of under) folder(plugin, why);
 	}
 	return [...changes.values()];
 }

@@ -320,7 +320,7 @@ describe("the Plugins page's plugin sources", () => {
 		await page.user.click(await present(last));
 		await says(
 			`[data-chrome-plugins-last-apply-sheet] [data-chrome-plugins-change="repository:${repositoryName}"]`,
-			`${repositoryName}new version installed`,
+			`${repositoryName}source removed`,
 		);
 	});
 

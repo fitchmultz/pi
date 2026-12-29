@@ -55,14 +55,17 @@ also gives the page its theme, language and text size.
 - **Plugins** (owners): open them from the title bar's status link, This Pi → Plugins in Pi's Settings, the command menu or the
   corner button. The link with a left chevron names the page above: Home, Plugins or the plugin itself.
   - The link shows the first that applies: plugins failed, Device policy has a problem, Restart needed, plugins changed,
-    plugin updates. On a desktop it shows the status icon and label. On a phone it shows the icon and, for changes or
+    source updates. On a desktop it shows the status icon and label. On a phone it shows the icon and, for changes or
     updates, a count (9+ above nine). The accessible name always gives the full status, including the exact count.
   - The top is Apply's and Restart's: Apply delivers pending changes; Restart (only where a supervisor runs the server,
     `pi-roam start`) restarts it after base files or device policy changed. "What changed" and "Restart needed" open
     one sheet listing each plugin an Apply would take and why (files changed, dependencies to install, turning on or
-    off, new version installed), and the base files or device policy change a restart loads.
+    off, a new source version installed, or a source removed), and the base files or device policy change a restart loads.
+    Last apply lists the plugins that were built or removed, along with the outcome for each host.
   - Add and update (Add plugin, the update checks, Update all) comes before the groups: Yours (your folders and what
-    was installed from npm or git, its line naming the source) and Earendil, failed first. A switch turns a plugin on or off, offering to switch the plugins it needs or that need it too.
+    was installed from npm or git, its line naming the source) and Earendil, failed first. Before Update all, the page
+    shows each source's current and available versions, any newer version that requires a newer Pi Roam, and the plugins
+    the source includes. A switch turns a plugin on or off, offering to switch the plugins it needs or that need it too.
   - Open a plugin's row for links to its available Global settings, state, version, origin, why it is refused,
     its warnings, what it needs, failures per host, Check again, its README, Changelog and topics, and its Source
     section (Update, Retry, Remove, What's new). Expand Folder for the path or Full source for the exact request.

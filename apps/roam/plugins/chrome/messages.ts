@@ -94,6 +94,7 @@ export const messages = chromePlugin.messages({
 		whyOn: "turning on",
 		whyOff: "turning off",
 		whySource: "new version installed",
+		whySourceRemoved: "source removed",
 		// The device policy over plugins on the Plugins page.
 		restartPolicyWhy: "Restart needed: device policy changed",
 		restartPolicy: "device policy",

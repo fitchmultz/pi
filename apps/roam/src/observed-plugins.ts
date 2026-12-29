@@ -169,10 +169,10 @@ export class ObservedPlugins implements Plugins {
 		return (await this.#marks).value.attach(observer, context);
 	};
 
-	/** The rows and file/install marks an apply is about to take, whether or not a page follows them. */
+	/** The rows and dirty marks an apply is about to take, whether or not a page follows them. */
 	applyInputs() {
-		const { dirty, install } = this.#inner.state.value as ChordMarks;
-		return { rows: this.rows().all, marks: { dirty, install } };
+		const { dirty } = this.#inner.state.value as ChordMarks;
+		return { rows: this.rows().all, dirty };
 	}
 
 	/** Starts the one watch of Chord's marks, each value given on with its base files compared. */

@@ -79,6 +79,7 @@ export const catalog = {
 		whyOn: "wird eingeschaltet",
 		whyOff: "wird ausgeschaltet",
 		whySource: "neue Version installiert",
+		whySourceRemoved: "Quelle entfernt",
 		restartFileCount: (count: number) => (count === 1 ? "1 Datei" : `${formatNumber(count)} Dateien`),
 		restartInstallsWhy: (count: number) =>
 			count === 1

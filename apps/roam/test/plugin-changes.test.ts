@@ -49,11 +49,11 @@ import { manifestOf, onlyBuiltIns, written } from "./support.ts";
 import { collected } from "./until.ts";
 
 /** A source and the repository it publishes. */
-const POLLS = { source: "npm:@acme/polls" as PluginSourceKey, repository: "npm-polls" };
+const POLLS = { source: "npm:@acme/polls" as PluginSourceKey, repository: "npm-polls", why: "source" } as const;
 
 /** What `POLLS`' publication answers when it changed the link. */
 const PUBLISHED: SourcePublished = {
-	published: [POLLS.repository],
+	published: [POLLS],
 	outcomes: [
 		{
 			source: POLLS.source,
@@ -751,13 +751,50 @@ describe("source changes on Pi Roam's server", () => {
 			source(async () => {
 				await rm(join(dir, "web.ts"));
 				await writeFile(join(dir, "server.ts"), `${FACET}export const version = 2;\n`);
-				return { published: [repository], outcomes: [] };
+				return { published: [{ repository, why: "source" }], outcomes: [] };
 			}),
 			context,
 		);
 		assert.equal(answer.record?.steps.at(-1)?.hosts[0]?.kind, "failed");
 		assert.equal(web(), "acme.polls", "the page still runs its old web facet");
 		assert.equal(answer.kind, "owed", "owed while a kind runs a facet the plugin dropped");
+	});
+
+	it("attributes a repository publication only to the folders its build took", async (t) => {
+		const sharedRoot = await mkdtemp(join(tmpdir(), "pi-roam-published-"));
+		t.after(() => rm(sharedRoot, { recursive: true, force: true }));
+		const server = await testServer({ sharedRoot, leaveOut: onlyBuiltIns(), bases: "installed" }, context);
+		t.after(() => server.close(context));
+		await putPlugin(server.userRoot, "own", "acme.shadowed", "server.ts", FACET);
+		await server.apply(context);
+
+		const runtime = (await server.host.registry(ServerRuntime, context)).value;
+		const repository = POLLS.repository;
+		const { record } = await runtime.plugins.change(
+			source(async () => {
+				await putPlugin(sharedRoot, `${repository}/active`, "acme.active", "server.ts", FACET);
+				await putPlugin(sharedRoot, `${repository}/off`, "acme.off", "server.ts", FACET, "off");
+				await putPlugin(sharedRoot, `${repository}/shadowed`, "acme.shadowed", "server.ts", FACET);
+				await written(join(sharedRoot, repository, "refused", "plugin.json"), "{}");
+				await written(join(sharedRoot, repository, "refused", "server.ts"), FACET);
+				await writeFile(
+					join(sharedRoot, repository, "package.json"),
+					JSON.stringify({ chord: { plugins: ["active", "off", "shadowed", "refused"] } }),
+				);
+				return PUBLISHED;
+			}),
+			context,
+		);
+		const rows = runtime.plugins.rows();
+		assert.equal(rows.byPath(ids.pluginPath(`${repository}/off`))?.manifest?.name, "acme.off");
+		assert.equal(rows.byPath(ids.pluginPath(`${repository}/shadowed`))?.verdict.kind, "shadowed");
+		assert.equal(rows.byPath(ids.pluginPath(`${repository}/refused`))?.verdict.kind, "refused");
+		assert.deepEqual(
+			record?.changes?.map((change) =>
+				change.kind === "plugin" ? [change.plugin, change.why.includes("source")] : change,
+			),
+			[[`${repository}/active`, true]],
+		);
 	});
 
 	// Astra, final review of ERNDL-1838: Check again on another folder cleared this debt, its fix never shipped.
@@ -971,7 +1008,7 @@ export default defineFacet((host) => {
 				sources: [{ repository: "one", source: "npm:one" as PluginSourceKey }],
 				publish: async () => {
 					await putPlugin(server.userRoot, "one", X, "server.ts", BROKEN);
-					return { published: ["one"], outcomes: [] };
+					return { published: [{ repository: "one", why: "source" }], outcomes: [] };
 				},
 			},
 			context,
@@ -1163,7 +1200,7 @@ export default defineFacet((host) => {
 				publish: async () => {
 					await putPlugin(server.userRoot, "npm-new", "acme.new", "server.ts", pinging("acme.new", "new-ping"));
 					return {
-						published: ["npm-new"],
+						published: [{ repository: "npm-new", why: "source" }],
 						outcomes: [{ source: "npm:refused" as PluginSourceKey, outcome: { kind: "refused", why: "nope" } }],
 					};
 				},

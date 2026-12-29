@@ -85,6 +85,7 @@ export const catalog = {
 		whyOn: "activándose",
 		whyOff: "desactivándose",
 		whySource: "nueva versión instalada",
+		whySourceRemoved: "fuente eliminada",
 		restartPolicyWhy: "Reinicio necesario: cambios en la política del dispositivo",
 		restartPolicy: "política del dispositivo",
 		policyChanged: (fields: readonly string[], origins: readonly string[]) =>

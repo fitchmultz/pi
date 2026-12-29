@@ -79,6 +79,7 @@ export const catalog = {
 		whyOn: "オンに切り替え",
 		whyOff: "オフに切り替え",
 		whySource: "新しいバージョンをインストール済み",
+		whySourceRemoved: "ソースを削除済み",
 		restartPolicyWhy: "再起動が必要：デバイスポリシーが変更されました",
 		restartPolicy: "デバイスポリシー",
 		policyChanged: (fields: readonly string[], origins: readonly string[]) =>

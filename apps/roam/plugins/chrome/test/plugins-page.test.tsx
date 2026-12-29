@@ -289,6 +289,9 @@ describe("the owner's Plugins page", () => {
 		await page.loaded();
 		assert.ok(archived.textContent?.includes(`Session worker · ${session.slice(0, 8)} · reloaded`));
 		assert.ok(!archived.textContent?.includes(session), "the full ID is not shown for the archived session");
+		page.setLanguage("de");
+		await rowSays("polls", "Umfragen");
+		await waitFor(() => assert.match(changes().find(([key]) => key === "polls")?.[1] ?? "", /^Polls/));
 	});
 
 	it("shows What changed on demand: each change an Apply would take and why, read again as it changes, and what a restart loads", async () => {

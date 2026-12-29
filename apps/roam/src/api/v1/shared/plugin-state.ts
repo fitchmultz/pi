@@ -72,8 +72,14 @@ export const ApplyScope = union([
 /** What a targeted apply rolled out (see `ApplyScope`). */
 export type ApplyScope = Static<typeof ApplyScope>;
 
-/** Why an apply takes a plugin: changed files, dependencies, an on/off switch, or a changed source. */
-export const ApplyWhy = oneOf("files", "install", "on", "off", "source");
+const SOURCE_REASONS = ["source", "sourceRemoved"] as const;
+const SourceApplyWhy = oneOf(...SOURCE_REASONS);
+
+/** A source's link was published or removed. */
+export type SourceApplyWhy = Static<typeof SourceApplyWhy>;
+
+/** Why an apply takes a plugin: changed files, dependencies, an on/off switch, or a source linked or removed. */
+export const ApplyWhy = oneOf("files", "install", "on", "off", ...SOURCE_REASONS);
 export type ApplyWhy = Static<typeof ApplyWhy>;
 
 /**
@@ -89,7 +95,7 @@ export const AppliedChange = union([
 		why: arr(ApplyWhy),
 	}),
 	obj({ kind: lit("named"), name: PluginName, why: arr(ApplyWhy) }),
-	obj({ kind: lit("repository"), repository: str(), source: PluginSourceKey }),
+	obj({ kind: lit("repository"), repository: str(), source: PluginSourceKey, why: opt(SourceApplyWhy) }),
 ]);
 export type AppliedChange = Static<typeof AppliedChange>;
 

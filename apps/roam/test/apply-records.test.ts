@@ -67,7 +67,12 @@ describe("the apply records", () => {
 					why: ["files", "on"],
 				},
 				{ kind: "named", name: ids.plugin("acme.gone"), why: ["off"] },
-				{ kind: "repository", repository: "npm-polls", source: "npm:@acme/polls" as PluginSourceKey },
+				{
+					kind: "repository",
+					repository: "npm-retired",
+					source: "npm:@acme/retired" as PluginSourceKey,
+					why: "sourceRemoved",
+				},
 			],
 		};
 		records.record(record);

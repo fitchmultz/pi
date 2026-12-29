@@ -27,7 +27,6 @@ import {
 	type AppliedChange,
 	type ApplyRecord,
 	type ApplyWhy,
-	type Artifact,
 	type Context,
 	NO_TIME,
 	type PageError,
@@ -482,7 +481,7 @@ function SourcesRows({
 	const checking = updates.running || check.pending;
 	const available = rows.flatMap((row) => {
 		const update = row.update?.result;
-		return update?.kind === "available" ? [{ row, to: update.to }] : [];
+		return update?.kind === "available" ? [{ row, update }] : [];
 	});
 	return (
 		<div data-chrome-plugins-sources="">
@@ -531,7 +530,10 @@ function SourceUpdates({
 	available,
 	plugins,
 }: {
-	readonly available: readonly { readonly row: SourceRow; readonly to: Artifact }[];
+	readonly available: readonly {
+		readonly row: SourceRow;
+		readonly update: Extract<NonNullable<SourceRow["update"]>["result"], { kind: "available" }>;
+	}[];
 	readonly plugins: Sources;
 }) {
 	const { t } = useMessages(messages);
@@ -540,7 +542,7 @@ function SourceUpdates({
 		<Stack align="stretch" gap="xSmall">
 			<RowHeading>{t("updatesAvailable", available.length)}</RowHeading>
 			<RowList>
-				{available.map(({ row, to }) => {
+				{available.map(({ row, update: { to, blocked } }) => {
 					const from = row.running === null ? "" : shownVersion(row.running);
 					const versions = from === "" ? shownVersion(to) : `${from} → ${shownVersion(to)}`;
 					const titles = row.plugins.map((name) => info?.get(name)?.title ?? name);
@@ -550,6 +552,12 @@ function SourceUpdates({
 							description={
 								<>
 									{versions}
+									{blocked === null ? null : (
+										<>
+											<br />
+											{t("updateBlocked", shownVersion(blocked.to), blocked.needs)}
+										</>
+									)}
 									{titles.length === 0 ? null : (
 										<>
 											<br />
@@ -738,17 +746,17 @@ function ChangeRows({
 				const key = changeKey(each);
 				const label =
 					each.kind === "plugin"
-						? (titles.plugin(each.plugin) ??
-							each.title ??
+						? (each.title ??
+							titles.plugin(each.plugin) ??
 							(each.name === null ? each.plugin : titles.name(each.name)))
 						: each.kind === "named"
 							? titles.name(each.name)
 							: (sources.find((row) => row.source === each.source)?.label ?? each.repository);
-				const why = each.kind === "repository" ? [WHY_WORDS.source] : each.why.map((one) => WHY_WORDS[one]);
+				const why = each.kind === "repository" ? [each.why ?? "source"] : each.why;
 				return (
 					<ValueRow
 						data={{ "data-chrome-plugins-change": key }}
-						description={why.map((word) => t(word)).join(" · ")}
+						description={why.map((reason) => t(WHY_WORDS[reason])).join(" · ")}
 						key={key}
 						label={label}
 					/>
@@ -777,6 +785,7 @@ const WHY_WORDS = {
 	on: "whyOn",
 	off: "whyOff",
 	source: "whySource",
+	sourceRemoved: "whySourceRemoved",
 } as const satisfies Record<ApplyWhy, string>;
 
 /** Restart, asking first in the one confirm; "Restarting…" once it answered, until the server back sends new marks. */

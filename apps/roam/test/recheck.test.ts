@@ -98,6 +98,15 @@ describe("Check again", () => {
 		assert.deepEqual(seen.taken, ["a"]);
 	});
 
+	it("doesn't take an inherited object property as a plugin's owed switch", async () => {
+		const seen: Seen = {};
+		const folders: Folder[] = [{ name: "a", root: "/own", claims: "constructor" as PluginName }];
+		const { answer } = await recheck(key("a"), loadedOf(folders, running(), seen), context, {});
+		assert.equal(answer.kind, "applied");
+		assert.deepEqual(seen.scope, { kind: "recheck", plugins: ["constructor"] });
+		assert.equal(seen.owed, undefined);
+	});
+
 	it("refuses a folder no longer listed, a shadowed copy, a moved name and two claimants, nothing applied", async () => {
 		const seen: Seen = {};
 		const said = async (folders: Folder[], applied: AppliedIdentity, at = key("a")) =>

@@ -50,7 +50,7 @@ export async function recheck(
 			...claimants.map(({ plugin }) => plugin),
 		]),
 	);
-	const on = name === undefined ? undefined : owed[name];
+	const on = name !== undefined && Object.hasOwn(owed, name) ? owed[name] : undefined;
 	try {
 		const rollout = await loaded.applying.applyOnly(
 			{ kind: "recheck", plugins: name === undefined ? [] : [name] },

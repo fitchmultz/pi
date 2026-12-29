@@ -94,6 +94,7 @@ export const catalog = {
 		whyOn: "activation",
 		whyOff: "désactivation",
 		whySource: "nouvelle version installée",
+		whySourceRemoved: "source supprimée",
 		restartPolicyWhy: "Redémarrage nécessaire : la stratégie de l’appareil a changé",
 		restartPolicy: "stratégie de l’appareil",
 		policyChanged: (fields: readonly string[], origins: readonly string[]) =>

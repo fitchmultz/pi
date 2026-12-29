@@ -40,13 +40,14 @@ import {
 	epochNow,
 	type HostFailures,
 	type PiRoamPrincipal,
+	type PluginSourceKey,
 	type ReloadReport,
 	Server,
 	until,
 	WebScripts,
 } from "@earendil-works/pi-roam/v1";
 import { ids, within } from "@earendil-works/pi-roam/v1/testing";
-import type { InstallsLeft } from "../src/accepted-installs.ts";
+import { acceptInstalls, type InstallAcceptance } from "../src/accepted-installs.ts";
 import { ApplyRecords } from "../src/apply-records.ts";
 import { Applying, PAGE_BASE_CHANGED } from "../src/applying.ts";
 import { BASE_RECORD_MS, BaseRecords, type BaseRecordsOptions, type Bases, INSTALLED_BASES } from "../src/base-code.ts";
@@ -89,11 +90,11 @@ const CHORD_NAMED = ["/p4/src/app.ts", "/p4/src/comment-only.ts"];
 /** What the fake rollout ships: nothing built, nothing removed. */
 const NOTHING_BUILT: Built = { facets: [], plugins: {}, removed: [] };
 
-/** No install left marked: what Apply's acceptance answers here but where a case says otherwise. */
-const NONE_LEFT: InstallsLeft = { waiting: [], restart: [] };
+/** What Apply's acceptance answers here but where a case says otherwise. */
+const NO_INSTALLS: InstallAcceptance = { accepted: [], left: { waiting: [], restart: [] } };
 
 /** What the counting acceptance leaves marked (`chordApply`'s `accepts`): the record keeps it. */
-const LEFT: InstallsLeft = { waiting: [ids.pluginPath("waits")], restart: [ids.pluginPath("native")] };
+const LEFT: InstallAcceptance["left"] = { waiting: [ids.pluginPath("waits")], restart: [ids.pluginPath("native")] };
 
 /**
  * Chord's apply as far as the path relies on it: one rollout at a time in call order, its turn, then each step in
@@ -117,7 +118,7 @@ function chordApply(
 		accepts: 0,
 		/** Every kind has its set: no step makes a first one. */
 		current: (_kind: string): readonly PluginScript[] | undefined => [],
-		applyInputs: () => ({ rows: [], marks: { dirty: [], install: [] } }),
+		applyInputs: () => ({ rows: [], dirty: [] }),
 		changedBaseNow: async () => {
 			const call = chord.compares++;
 			await more.compared?.(call);
@@ -197,7 +198,7 @@ function applying(
 			prepare: async () => {},
 			acceptInstalls: async () => {
 				chord.accepts += 1;
-				return LEFT;
+				return { accepted: [], left: LEFT };
 			},
 			delivered: () => {},
 			onWaiting: (waiting) => told.push(waiting.on),
@@ -359,6 +360,66 @@ describe("the one apply path", () => {
 		);
 	});
 
+	it("records no changes when the rollout stops before a step receives the build", async () => {
+		const chord = chordApply(Promise.resolve());
+		chord.apply = async () => ({
+			steps: [],
+			stopped: { step: "server", error: new Error("its first plugin set couldn't be made") },
+			restartNeeded: [],
+		});
+		const { record, evidence } = await applying(chord).apply(context, {
+			plugins: { "acme.one": "on" },
+			repositories: [{ repository: "npm-one", source: "npm:one" as PluginSourceKey, why: "source" }],
+		});
+		assert.equal(record.stopped?.step, "server");
+		assert.equal(evidence, undefined);
+		assert.deepEqual(record.changes, []);
+	});
+
+	it("records an install discovered by Apply's acceptance before it was marked", async () => {
+		const dir = await baseFiles();
+		const folder = join(dir, "plugins", "p");
+		await mkdir(folder, { recursive: true });
+		const pkg = join(folder, "package.json");
+		await writeFile(pkg, JSON.stringify({ type: "module" }));
+		await writeFile(join(folder, "plugin.json"), P_MANIFEST);
+		await writeFile(join(folder, "web.ts"), "export default {};\n");
+		const plugins = observedWeb(dir);
+		try {
+			await plugins.scripts("web", context);
+			assert.deepEqual(plugins.state.value.install, []);
+			const idle = (name: string): RolloutStep => ({ name, kinds: [], reload: async () => ({ hosts: [] }) });
+			const path = new Applying(
+				{
+					plugins,
+					bases: INSTALLED_BASES,
+					steps: () => ({
+						server: idle("server"),
+						workers: idle("workers"),
+						web: step("web", "web", report(["p"])),
+					}),
+					records,
+					failures,
+					pageErrors,
+					prepare: async () => {},
+					acceptInstalls: async (ctx) => {
+						// Apply has taken its snapshot; the install isn't marked yet.
+						await writeFile(pkg, JSON.stringify({ type: "module", dependencies: { lib: "1.0.0" } }));
+						return acceptInstalls(plugins, ctx);
+					},
+					delivered: () => {},
+					onWaiting: () => {},
+				},
+				own.context,
+			);
+			const { record } = await path.apply(context);
+			assert.deepEqual(record.installs, { waiting: [], restart: [] });
+			assert.deepEqual(record.changes, [{ kind: "plugin", plugin: "p", name: "p", title: "P", why: ["install"] }]);
+		} finally {
+			plugins.close();
+		}
+	});
+
 	it("keeps the failure of a worker that started during the rollout with the shipped bytes and failed them", async () => {
 		const workers = Promise.withResolvers<void>();
 		const chord = chordApply(Promise.resolve());
@@ -398,7 +459,7 @@ describe("the one apply path", () => {
 				failures,
 				pageErrors,
 				prepare: async () => {},
-				acceptInstalls: async () => NONE_LEFT,
+				acceptInstalls: async () => NO_INSTALLS,
 				delivered: () => {},
 				onWaiting: () => {},
 			},
@@ -426,7 +487,7 @@ describe("the one apply path", () => {
 				failures,
 				pageErrors,
 				prepare: async () => {},
-				acceptInstalls: async () => NONE_LEFT,
+				acceptInstalls: async () => NO_INSTALLS,
 				delivered: () => {},
 				onWaiting: () => {},
 			},
@@ -459,7 +520,7 @@ describe("the one apply path", () => {
 				failures,
 				pageErrors,
 				prepare: async () => {},
-				acceptInstalls: async () => NONE_LEFT,
+				acceptInstalls: async () => NO_INSTALLS,
 				delivered: () => {},
 				onWaiting: () => {},
 			},
@@ -505,7 +566,7 @@ describe("the one apply path", () => {
 				failures,
 				pageErrors,
 				prepare: async () => {},
-				acceptInstalls: async () => NONE_LEFT,
+				acceptInstalls: async () => NO_INSTALLS,
 				delivered: () => {},
 				onWaiting: () => {},
 			},
@@ -608,7 +669,7 @@ describe("the one apply path", () => {
 				failures,
 				pageErrors,
 				prepare: async () => {},
-				acceptInstalls: async () => NONE_LEFT,
+				acceptInstalls: async () => NO_INSTALLS,
 				delivered: () => {},
 				onWaiting: () => {},
 			},
@@ -735,7 +796,7 @@ describe("the one apply path", () => {
 					failures,
 					pageErrors,
 					prepare: async () => {},
-					acceptInstalls: async () => NONE_LEFT,
+					acceptInstalls: async () => NO_INSTALLS,
 					delivered: () => {},
 					onWaiting: () => {},
 				},
@@ -809,7 +870,7 @@ describe("the one apply path", () => {
 					failures,
 					pageErrors,
 					prepare: async () => {},
-					acceptInstalls: async () => NONE_LEFT,
+					acceptInstalls: async () => NO_INSTALLS,
 					delivered: () => {},
 					onWaiting: () => {},
 				},
