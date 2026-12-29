@@ -874,4 +874,19 @@ describe("working-tree quick actions", () => {
 		assert.equal(page.screen.queryByText("unstaged-extra-line"), null);
 		assert.equal((page.screen.getByRole("checkbox", { name: "Viewed" }) as HTMLInputElement).checked, true);
 	});
+
+	it("surfaces working-status load failures inline with a retry action while preserving the diff below", async () => {
+		const { page } = await opened({
+			base: { "a.txt": "original\n" },
+			unstaged: { "a.txt": "changed-line\n" },
+		});
+		await present('[data-vcs-unstaged-file="a.txt"]');
+		page.calls.refuse(Vcs, "working", new Error("working status offline"));
+		await page.user.click(await present("[data-vcs-refresh]"));
+		await present("[data-vcs-working-error]");
+		await page.screen.findByText("changed-line");
+		await page.user.click(await present("[data-vcs-working-retry]"));
+		await present('[data-vcs-unstaged-file="a.txt"]');
+		assert.equal(document.querySelector("[data-vcs-working-error]"), null);
+	});
 });

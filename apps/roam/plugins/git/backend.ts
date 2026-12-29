@@ -585,32 +585,65 @@ async function withRenamedPeers(
 
 /**
  * Safely discards tracked working-tree changes for `paths` by restoring them from the index.
- * Refuses if any requested path is untracked, intent-to-add (`git add -N`), a submodule gitlink (`160000`), or
- * outside the repository root.
+ * For an unstaged intent-to-add rename (` R dst\0src\0`), removes the intent-to-add destination (`git rm -f`) and
+ * restores the tracked source (`git restore --worktree`). Refuses if any requested path is untracked, standalone
+ * intent-to-add (`git add -N`), a submodule gitlink (`160000`), or outside the repository root.
  */
 async function discardPaths(git: Git, paths: readonly string[], context: Context): Promise<void> {
 	assertRepoPaths(paths);
-	const [stageOut, statusOut] = await Promise.all([
-		git.must(["ls-files", "--stage", "-z", "--", ...paths], 8 * 1024 * 1024, context),
-		git.must(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ...paths], 8 * 1024 * 1024, context),
-	]);
-	const { tracked, submodules } = stageEntries(stageOut.stdout);
-	const intentToAdd = porcelainStatus(statusOut.stdout).unstaged.find((entry) => entry.untracked);
+	const statusOut = await git.must(
+		["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+		8 * 1024 * 1024,
+		context,
+	);
+	const { staged, unstaged } = porcelainStatus(statusOut.stdout);
+	const stagedPaths = new Set(staged.map((entry) => entry.path));
+	const requested = new Set(paths);
+	const renameDestinations: string[] = [];
+	const restoreTargets = new Set<string>();
+	const handled = new Set<string>();
+	for (const entry of unstaged) {
+		if (
+			entry.status === "renamed" &&
+			entry.previous !== undefined &&
+			!stagedPaths.has(entry.path) &&
+			(requested.has(entry.path) || requested.has(entry.previous))
+		) {
+			renameDestinations.push(entry.path);
+			restoreTargets.add(entry.previous);
+			handled.add(entry.path);
+			handled.add(entry.previous);
+		}
+	}
+	for (const path of paths) {
+		if (!handled.has(path)) restoreTargets.add(path);
+	}
+	const toRestore = [...restoreTargets];
+	const intentToAdd = unstaged.find((entry) => entry.untracked && restoreTargets.has(entry.path));
 	if (intentToAdd !== undefined)
 		throw invalid("args", `git: cannot discard untracked path: ${intentToAdd.path}`, {
 			message: messages.message("cannotDiscardUntracked", intentToAdd.path),
 		});
-	for (const path of paths) {
-		if (!tracked.has(path))
-			throw invalid("args", `git: cannot discard untracked path: ${path}`, {
-				message: messages.message("cannotDiscardUntracked", path),
-			});
-		if (submodules.has(path))
-			throw invalid("args", `git: cannot discard submodule: ${path}`, {
-				message: messages.message("cannotDiscardSubmodule", path),
-			});
+	if (toRestore.length > 0) {
+		const stageOut = await git.must(["ls-files", "--stage", "-z", "--", ...toRestore], 8 * 1024 * 1024, context);
+		const { tracked, submodules } = stageEntries(stageOut.stdout);
+		for (const path of toRestore) {
+			if (!tracked.has(path))
+				throw invalid("args", `git: cannot discard untracked path: ${path}`, {
+					message: messages.message("cannotDiscardUntracked", path),
+				});
+			if (submodules.has(path))
+				throw invalid("args", `git: cannot discard submodule: ${path}`, {
+					message: messages.message("cannotDiscardSubmodule", path),
+				});
+		}
 	}
-	await git.mustWrite(["restore", "--worktree", "--", ...paths], 64 * 1024, context);
+	if (renameDestinations.length > 0) {
+		await git.mustWrite(["rm", "-f", "-q", "--", ...renameDestinations], 64 * 1024, context);
+	}
+	if (toRestore.length > 0) {
+		await git.mustWrite(["restore", "--worktree", "--", ...toRestore], 64 * 1024, context);
+	}
 }
 
 /** Commits staged changes with a non-empty `message` and returns the created commit hash, short hash, and subject. */

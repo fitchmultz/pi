@@ -321,7 +321,13 @@ function StackView({
 		},
 		[onUnstagePaths],
 	);
-	const onDiscardFile = useCallback((path: string) => onDiscardPaths([path]), [onDiscardPaths]);
+	const onDiscardFile = useCallback(
+		(path: string, previous?: string) => {
+			const paths = previous !== undefined && previous !== path ? [path, previous] : [path];
+			onDiscardPaths(paths);
+		},
+		[onDiscardPaths],
+	);
 	const onCommit = useCallback(
 		(message: string) => {
 			const trimmed = message.trim();
@@ -508,6 +514,21 @@ function StackView({
 								range={range}
 								stack={stack}
 							/>
+						) : null}
+						{scope === "uncommitted" && workingRead.kind === "failed" ? (
+							<div className={styles.workingControls} data-vcs-working-error="">
+								<ErrorLine text={errorText(workingRead.error)} />
+								<Button
+									className={styles.fileAction}
+									data-vcs-working-retry=""
+									density="compact"
+									disabled={stale}
+									hierarchy="tertiary"
+									onClick={onRefresh}
+								>
+									{t("refresh")}
+								</Button>
+							</div>
 						) : null}
 						{scope === "uncommitted" && workingTree !== undefined ? (
 							<WorkingTreeControls
@@ -1101,7 +1122,7 @@ function WorkingTreeControls({
 	readonly onStageFile: (path: string, previous?: string) => void;
 	readonly onUnstageAll: () => void;
 	readonly onUnstageFile: (path: string, previous?: string) => void;
-	readonly onDiscardFile: (path: string) => void;
+	readonly onDiscardFile: (path: string, previous?: string) => void;
 	readonly pending: boolean;
 	readonly previewedStaged: string | undefined;
 	readonly stale: boolean;
@@ -1289,7 +1310,10 @@ function WorkingTreeControls({
 														hierarchy="secondary"
 														onClick={() => {
 															setConfirmingDiscard(undefined);
-															onDiscardFile(file.path);
+															onDiscardFile(
+																file.path,
+																file.status === "renamed" ? file.previous : undefined,
+															);
 														}}
 													>
 														{t("discardConfirmButton")}

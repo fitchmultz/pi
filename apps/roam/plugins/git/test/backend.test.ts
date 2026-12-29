@@ -498,6 +498,33 @@ describe("git working-tree quick actions", () => {
 		}
 	});
 
+	it("discards an intent-to-add rename cleanly by removing the destination and restoring the source", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "keep.txt"), "untouched\n");
+			await writeFile(join(dir, "a.txt"), "line 1\nline 2\nline 3\nline 4\nline 5\n");
+			git(dir, "add", "a.txt");
+			git(dir, "commit", "-m", "Update a.txt");
+			await rename(join(dir, "a.txt"), join(dir, "b.txt"));
+			git(dir, "add", "-N", "b.txt");
+			const before = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(before.unstaged, [
+				{ path: "b.txt", previous: "a.txt", status: "renamed", untracked: false },
+				{ path: "keep.txt", status: "added", untracked: true },
+			]);
+
+			await GIT_BACKEND.discard!(env, dir, ["b.txt", "a.txt"], context);
+			const after = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(after.staged, []);
+			assert.deepEqual(after.unstaged, [{ path: "keep.txt", status: "added", untracked: true }]);
+			assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "line 1\nline 2\nline 3\nline 4\nline 5\n");
+			assert.equal(await readFile(join(dir, "keep.txt"), "utf8"), "untouched\n");
+			await assert.rejects(() => readFile(join(dir, "b.txt"), "utf8"));
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("rejects unstaging a directory pathspec containing an unresolved conflict descendant", async () => {
 		const dir = await freshRepo();
 		try {
