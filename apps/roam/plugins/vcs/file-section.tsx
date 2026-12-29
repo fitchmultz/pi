@@ -223,7 +223,7 @@ export const FileSection = memo(function FileSection({
 							density="compact"
 							disabled={stale || working.pending}
 							hierarchy="tertiary"
-							onClick={() => working.onStage(path, renameSource)}
+							onClick={() => working.onStage(path)}
 						>
 							{t("stage")}
 						</Button>
