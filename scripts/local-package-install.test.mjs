@@ -244,13 +244,21 @@ if (process.env.FAKE_NPM_MODE === "permanent") {
 	process.stderr.write("npm error code E404\\nnpm error 404 Not Found\\n");
 	process.exit(1);
 }
+process.stderr.write("npm warn test warning visible on success\\n");
 execFileSync(${JSON.stringify(realNpm)}, process.argv.slice(2), { stdio: "inherit" });
 `,
 		{ mode: 0o755 },
 	);
 	const previousPath = process.env.PATH ?? "";
 	const previousMode = process.env.FAKE_NPM_MODE;
+	const originalStderrWrite = process.stderr.write.bind(process.stderr);
+	let capturedStderr = "";
+	process.stderr.write = (chunk, encoding, callback) => {
+		capturedStderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+		return originalStderrWrite(chunk, encoding, callback);
+	};
 	t.after(() => {
+		process.stderr.write = originalStderrWrite;
 		process.env.PATH = previousPath;
 		if (previousMode === undefined) delete process.env.FAKE_NPM_MODE;
 		else process.env.FAKE_NPM_MODE = previousMode;
@@ -266,6 +274,7 @@ execFileSync(${JSON.stringify(realNpm)}, process.argv.slice(2), { stdio: "inheri
 		retryDelaysMs: [1, 1],
 	});
 	assert.equal(readFileSync(stateFile, "utf8").trim().split("\n").length, 2);
+	assert.match(capturedStderr, /npm warn test warning visible on success/);
 	smokeTestNpmConsumer({ artifactSet, directory: retryDirectory, packageName: "@pi-package-test/target" });
 
 	rmSync(stateFile, { force: true });

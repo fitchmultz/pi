@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseDocument } from "yaml";
 import { codingAgentName, tuiPackageName, tuiPrebuildRelativePath, tuiPrebuildSmokeLines } from "./coding-agent-smoke.mjs";
-import { execNpmSync } from "./npm-command.mjs";
+import { spawnNpmSync } from "./npm-command.mjs";
 
 const dependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
 const transientNpmInstallPattern =
@@ -24,27 +24,30 @@ function outputText(value) {
 function runNpmInstall(args, directory, retryDelaysMs) {
 	const totalAttempts = retryDelaysMs.length + 1;
 	for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
-		try {
-			const stdout = execNpmSync(args, { cwd: directory, encoding: "utf8", stdio: "pipe", timeout: 300_000 });
-			if (stdout) process.stdout.write(stdout);
-			return;
-		} catch (error) {
-			const stdout = outputText(error?.stdout);
-			const stderr = outputText(error?.stderr);
-			const delayMs = retryDelaysMs[attempt];
-			if (delayMs !== undefined && transientNpmInstallPattern.test(`${stdout}\n${stderr}`)) {
-				process.stderr.write(
-					`Transient npm registry error during install (attempt ${attempt + 1}/${totalAttempts}), retrying in ${delayMs}ms...\n`,
-				);
-				rmSync(join(directory, "node_modules"), { force: true, recursive: true });
-				rmSync(join(directory, "package-lock.json"), { force: true });
-				sleepSync(delayMs);
-				continue;
-			}
+		const result = spawnNpmSync(args, { cwd: directory, encoding: "utf8", stdio: "pipe", timeout: 300_000 });
+		const stdout = outputText(result.stdout);
+		const stderr = outputText(result.stderr);
+		if (!result.error && result.status === 0) {
 			if (stdout) process.stdout.write(stdout);
 			if (stderr) process.stderr.write(stderr);
-			throw error;
+			return;
 		}
+		const delayMs = retryDelaysMs[attempt];
+		if (!result.error && delayMs !== undefined && transientNpmInstallPattern.test(`${stdout}\n${stderr}`)) {
+			process.stderr.write(
+				`Transient npm registry error during install (attempt ${attempt + 1}/${totalAttempts}), retrying in ${delayMs}ms...\n`,
+			);
+			rmSync(join(directory, "node_modules"), { force: true, recursive: true });
+			rmSync(join(directory, "package-lock.json"), { force: true });
+			sleepSync(delayMs);
+			continue;
+		}
+		if (stdout) process.stdout.write(stdout);
+		if (stderr) process.stderr.write(stderr);
+		if (result.error) throw result.error;
+		throw new Error(
+			`npm ${args.join(" ")} failed with ${result.signal ? `signal ${result.signal}` : `status ${String(result.status)}`}`,
+		);
 	}
 }
 
