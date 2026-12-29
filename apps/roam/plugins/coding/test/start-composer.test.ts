@@ -445,7 +445,7 @@ function expectedStartPlace(session: ReturnType<typeof placeOf>) {
 const NARROW_DESKTOP = { ...DESKTOP, width: 900 };
 const MID_DESKTOP = { ...DESKTOP, width: 1000 };
 
-/** A desktop window as narrow as a phone's form (below 48rem), worked with a pointer. */
+/** A desktop window as narrow as a phone's form (below 42rem), worked with a pointer. */
 const PHONE_WIDE_DESKTOP = { ...DESKTOP, width: 606 };
 
 describe("the start screen's composer", { skip: BROWSER_SKIP }, () => {

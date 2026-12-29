@@ -44,7 +44,7 @@
 	}
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.clear {
 		min-block-size: var(--semantic-dimension-size-large);
 		min-inline-size: var(--semantic-dimension-size-x-large);

@@ -457,7 +457,7 @@ button.head:is(:active, :focus-visible) .end {
 	-webkit-tap-highlight-color: transparent;
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.cancel {
 		min-block-size: var(--semantic-dimension-size-x-large);
 	}

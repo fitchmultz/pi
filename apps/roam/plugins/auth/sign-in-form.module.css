@@ -131,7 +131,7 @@
 	min-block-size: var(--semantic-dimension-size-x-large);
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.field > input,
 	.quiet,
 	.actions > button {

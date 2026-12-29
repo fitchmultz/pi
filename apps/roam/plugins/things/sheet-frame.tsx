@@ -1,5 +1,5 @@
 // The things plugin's `SheetFrame` (`/v1/web`'s token): the frame every sheet and dialog of the page draws in.
-// Elanor's `Modal` from 48rem of the viewport. On phones the request browser uses the row menu's bottom drawer
+// Elanor's `Modal` from 42rem of the viewport. On phones the request browser uses the row menu's bottom drawer
 // and other frames fill the available height.
 // Each dismissal calls `onClose`, the owner's `sheet.close()`.
 

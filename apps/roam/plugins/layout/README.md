@@ -17,9 +17,9 @@ gives people its tabs, its drags and its keyboard commands.
 
 ## For people
 
-Across the 3-tier responsive shell (`phone` < 48rem, `tablet` / unfolded foldable 48rem..72rem, `desktop` >= 72rem):
+Across the 3-tier responsive shell (`phone` < 42rem, `tablet` / unfolded foldable 42rem..72rem, `desktop` >= 72rem):
 
-- On `desktop` (>= 72rem) and `tablet` (48rem..72rem), groups show panes as tabs with resizable splits. On `tablet`
+- On `desktop` (>= 72rem) and `tablet` (42rem..72rem), groups show panes as tabs with resizable splits. On `tablet`
   widths, trees with 3 or more groups project cleanly to a comfortable 2-pane horizontal split centered on the focused
   group without modifying the stored desktop layout.
 - On unfolded dual-segment foldables supporting Chrome 138+ CSS Viewport Segments (`@media (horizontal-viewport-segments: 2)`),

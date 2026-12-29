@@ -1,4 +1,4 @@
-// Responsive 3-tier shell rules (`phone` < 48rem, `tablet` 48rem..72rem, `desktop` >= 72rem) and dual-segment
+// Responsive 3-tier shell rules (`phone` < 42rem, `tablet` 42rem..72rem, `desktop` >= 72rem) and dual-segment
 // foldable posture helpers (`horizontal-viewport-segments: 2`) for the pane layout and app shell.
 //
 // Pure functions only: zero DOM access so breakpoint and tree-projection behavior is directly unit-tested in Node.
@@ -17,7 +17,7 @@ import {
 	zoomedGroup,
 } from "./tree.ts";
 
-/** High-level rendering form of `PaneLayout`: single-pane chips on phone, resizable splits from 48rem up. */
+/** High-level rendering form of `PaneLayout`: single-pane chips on phone, resizable splits from 42rem up. */
 export type LayoutForm = "chips" | "split";
 
 /** Resolved responsive shell configuration for the pane layout. */
@@ -61,10 +61,10 @@ export function layoutShellFor(tier: ViewportTier, posture: ViewportSegmentsPost
 /**
  * Resolves whether the app shell renders the navigation rail as a collapsible overlay drawer or a docked sidebar.
  *
- * - `phone` (< 48rem): always a collapsible drawer.
+ * - `phone` (< 42rem): always a collapsible drawer.
  * - `dual-horizontal` (Chrome 138+ `horizontal-viewport-segments: 2`): always a collapsible overlay drawer so a docked
  *   sidebar can never push panes into the fold crease or collapse the left segment.
- * - `tablet` (48rem..72rem, e.g. unfolded Fold 8): collapsible drawer on touch/coarse-pointer devices so the full
+ * - `tablet` (42rem..72rem, e.g. unfolded Fold 8): collapsible drawer on touch/coarse-pointer devices so the full
  *   unfolded display is dedicated to a comfortable 2-pane split; docked sidebar on fine-pointer narrow desktop windows.
  * - `desktop` (>= 72rem, single segment): docked collapsible sidebar.
  */
@@ -96,7 +96,7 @@ function activePaneIn(group: PaneGroup, panes: ReadonlyMap<PaneId, unknown>): Pa
 }
 
 /**
- * Projects `tree` into a comfortable 2-pane horizontal split when `shell.maxColumns === 2` (`tablet` 48rem..72rem or
+ * Projects `tree` into a comfortable 2-pane horizontal split when `shell.maxColumns === 2` (`tablet` 42rem..72rem or
  * `dual-horizontal` Fold 8 posture) and the tree currently shows 3 or more groups, without mutating the host's stored
  * tree. Trees with 1 or 2 shown groups, zoomed trees, and desktop single-segment layouts are returned unchanged.
  */

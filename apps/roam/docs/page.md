@@ -826,7 +826,9 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   row (it inherits: on a screen's root it would make the content drag), `no-drag` on a part of a control that isn't
   the button or link itself (a tab's whole shape) (`plugins/coding/coding.module.css`, `.titleRow`;
   `plugins/layout/tab-bar.module.css`).
-- **The viewport picks the form**: `useNarrowViewport()`, below 48rem, a media query known before the first render.
+- **The viewport picks the form**: read `useNarrowViewport()` (below 42rem) or `useViewportTier()` (`phone` < 42rem,
+  `tablet` 42rem..72rem, `desktop` >= 72rem) in JS rather than copying a `matchMedia` query; it is backed by a media
+  query known before the first render.
   Never measure a container for it: a narrow desktop pane shows the desktop form, and a look that follows the pane
   uses `@container` (each pane's body is a query container).
 - **The main area scrolls, never the document** (`plugins/chrome/frame.module.css`): a view sits in a scroller from the
@@ -871,7 +873,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   pixels as `scrollTop` counts: from the content's top, or from its end, negative, in a `column-reverse` scroller), again as its layout changes, and drops it once
   `data-scroll-wanted` goes. The chrome scrolls there, so the list draws the row, and then places the row at its offset.
   Without an answer the chrome scrolls to the pixel position on the way, and a row not loaded leaves the list there.
-- Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, full-screen drawer below); every
+- Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 42rem, full-screen drawer below); every
   dismissal calls `onClose`, which is your `sheet.close()`. The full-screen phone frame's `[data-sheet-close]` is a
   labeled Close button (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's
   `Drawer` with `Drawer.Backdrop` and a drag handle. Use `useSheet` for Back and let the drawer handle outside presses,
@@ -912,7 +914,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
 - A sheet shown at one width only (a phone drawer) is closed with `sheet.close()` when the viewport crosses, so no
   invisible sheet keeps a history entry (`plugins/coding/app-frame.tsx`).
 - **A modal route draws its own frame by the viewport** ("Modal routes" below): the person's own
-  (`plugins/chrome/me-modal-route.tsx`) is a modal from 48rem (the person as its head, the groups of sections in
+  (`plugins/chrome/me-modal-route.tsx`) is a modal from 42rem (the person as its head, the groups of sections in
   Elanor's `SideNavigation` (`Group`, `GroupLabel`) at its start, Sign out at its foot over a hairline, the chosen
   section beside it under a one-line head, one size whatever the section: as wide as Elanor's sidebar beside a medium
   content column (`--semantic-dimension-size-sidebar` and `-max-width-content-medium`, 48rem, with the section's
@@ -923,7 +925,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   `--semantic-color-background-scrim`) and a sheet at the window's height below (`Drawer`, in pages: the head, the
   groups as rows and Sign out below them, then a section with Back at its bar's start, its title centred, the close
   button at the end, both 48 px targets, the bar clear of the window's controls as a `SheetFrame`'s drawer). A width
-  crossing 48rem swaps one for the other: its piece (the section) is in the address and stays; what it drew inside
+  crossing 42rem swaps one for the other: its piece (the section) is in the address and stays; what it drew inside
   goes with the frame it drew it in (a sign-in's open question closes, a section's scroll starts at the top).
 - **The person's settings draw the kit's rows**, as a Settings face does (Mario, 2026-12-20: one look for both): each
   group of a section is a `RowList` under its `RowHeading`. A preference's component draws its whole row from the

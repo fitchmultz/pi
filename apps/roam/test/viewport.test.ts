@@ -1,7 +1,7 @@
 // The viewport's form (`src/api/v1/web/viewport.ts`, `/v1/web`'s `useNarrowViewport`), in a browser on the base probe
 // (`test/plugins/base-probe/`): one media query for the page, made at its first use, read by every render and
 // listened on by every subscriber (renders that have nothing to do with the viewport make none); the form exact at
-// 48rem both ways; an unmounted reader's listener removed and collected. Skipped without `PI_ROAM_BROWSER_TESTS=1` and
+// 42rem both ways; an unmounted reader's listener removed and collected. Skipped without `PI_ROAM_BROWSER_TESTS=1` and
 // `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { BROWSER_SKIP, DESKTOP, ids, openPage } from "@earendil-works/pi-roam/v1/testing";
 
 /**
- * What the page runs before its own scripts: every `matchMedia` of the 48rem query counted, with weak references to
+ * What the page runs before its own scripts: every `matchMedia` of the 42rem query counted, with weak references to
  * its `change` listeners and the counts of adds and removes (`window.viewportQueries`).
  */
 const COUNT_QUERIES = `{
@@ -18,7 +18,7 @@ const COUNT_QUERIES = `{
 	const counts = (window.viewportQueries = { made: 0, added: 0, removed: 0, listeners: [] });
 	window.matchMedia = (text) => {
 		const query = native(text);
-		if (text !== "(width < 48rem)") return query;
+		if (text !== "(width < 42rem)") return query;
 		counts.made++;
 		const add = query.addEventListener.bind(query);
 		const remove = query.removeEventListener.bind(query);
@@ -43,13 +43,13 @@ const COUNTS = `({ made: viewportQueries.made, added: viewportQueries.added, rem
 
 describe("the viewport's form", { skip: BROWSER_SKIP }, () => {
 	// Astra and Opus, rw-1311v round 1: a new media query for every render.
-	it("one media query for the page, also over renders that change nothing; exact at 48rem; a reader gone is collected", async () => {
+	it("one media query for the page, also over renders that change nothing; exact at 42rem; a reader gone is collected", async () => {
 		const page = await openPage(
 			{
 				plugins: ["test/plugins/base-probe"],
 				leaveOut: ["chrome"],
 				as: { kind: "person", person: ids.person("anna"), name: "Anna" },
-				viewport: { ...DESKTOP, width: 767 },
+				viewport: { ...DESKTOP, width: 671 },
 			},
 			context,
 		);
@@ -63,9 +63,9 @@ describe("the viewport's form", { skip: BROWSER_SKIP }, () => {
 			);
 			await browser.wait(`document.querySelector('[data-count="80"]') !== null`);
 			assert.equal((await browser.evaluate<{ made: number }>(COUNTS)).made, 1, "one query, made once");
-			await browser.size({ ...DESKTOP, width: 768 });
+			await browser.size({ ...DESKTOP, width: 672 });
 			await browser.wait(`document.querySelector('[data-viewport="wide"]') !== null`);
-			await browser.size({ ...DESKTOP, width: 767 });
+			await browser.size({ ...DESKTOP, width: 671 });
 			await browser.wait(`document.querySelector('[data-viewport="phone"]') !== null`);
 			await browser.click("[data-viewport-unmount]");
 			await browser.wait("viewportQueries.added === viewportQueries.removed");

@@ -39,7 +39,7 @@
 }
 
 /* Only the steps view has room for a taller button: the list's top edge has a fixed height. */
-@media (width < 48rem) {
+@media (width < 42rem) {
 	:not(.edge) > .history {
 		min-block-size: var(--semantic-dimension-size-x-large);
 	}

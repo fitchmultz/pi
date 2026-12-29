@@ -1,6 +1,6 @@
 // The pane layout (`PaneLayout`, the layout plugin's component; target §21): the host's panes, placed by its tree.
-// Its form follows the 3-tier viewport shell (known before the first render): single-pane chips on `phone` (< 48rem),
-// a comfortable 2-pane split on `tablet` / unfolded Fold 8 (48rem..72rem), and the full split grid on `desktop`
+// Its form follows the 3-tier viewport shell (known before the first render): single-pane chips on `phone` (< 42rem),
+// a comfortable 2-pane split on `tablet` / unfolded Fold 8 (42rem..72rem), and the full split grid on `desktop`
 // (>= 72rem), with progressive-enhancement fold-crease alignment under Chrome 138+ `@media (horizontal-viewport-segments: 2)`.
 // Each layout's own id (`data-pane-layout`) scopes its drops to its own groups.
 

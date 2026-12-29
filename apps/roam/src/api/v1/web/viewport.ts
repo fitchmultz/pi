@@ -1,11 +1,11 @@
-// The page's viewport form (target §18): a 3-tier responsive shell (`phone` < 48rem, `tablet` 48rem..72rem,
-// `desktop` >= 72rem), the compatibility `useNarrowViewport()` predicate (< 48rem), and progressive-enhancement
+// The page's viewport form (target §18): a 3-tier responsive shell (`phone` < 42rem, `tablet` 42rem..72rem,
+// `desktop` >= 72rem), the compatibility `useNarrowViewport()` predicate (< 42rem), and progressive-enhancement
 // detection for the Chrome 138+ CSS Viewport Segments API (`horizontal-viewport-segments: 2`). The viewport needs no
 // measuring: its media queries answer synchronously before the first render, and nothing is drawn by a guess.
 
 import { useSyncExternalStore } from "react";
 
-/** The three responsive viewport tiers: phone (< 48rem), tablet / unfolded foldable (48rem..72rem), desktop (>= 72rem). */
+/** The three responsive viewport tiers: phone (< 42rem), tablet / unfolded foldable (42rem..72rem), desktop (>= 72rem). */
 export type ViewportTier = "phone" | "tablet" | "desktop";
 
 /** Whether the viewport is a single continuous surface or split horizontally across two hardware segments (e.g. Fold 8). */
@@ -13,24 +13,24 @@ export type ViewportSegmentsPosture = "single" | "dual-horizontal";
 
 /** Canonical media query strings for the 3-tier responsive shell, pointer coarseness, and Viewport Segments posture. */
 export const VIEWPORT_QUERIES = {
-	phone: "(width < 48rem)",
+	phone: "(width < 42rem)",
 	desktop: "(width >= 72rem)",
 	dualHorizontalSegments: "(horizontal-viewport-segments: 2)",
 	coarsePointer: "(pointer: coarse)",
 } as const;
 
-/** Derives the 3-tier viewport class from the `(width < 48rem)` and `(width >= 72rem)` query matches. */
+/** Derives the 3-tier viewport class from the `(width < 42rem)` and `(width >= 72rem)` query matches. */
 export function viewportTierFromMatches(narrow: boolean, desktop: boolean): ViewportTier {
 	if (narrow) return "phone";
 	return desktop ? "desktop" : "tablet";
 }
 
-/** Whether the viewport is narrower than 48rem now, following it as it crosses. */
+/** Whether the viewport is narrower than 42rem now, following it as it crosses. */
 export function useNarrowViewport(): boolean {
 	return useSyncExternalStore(subscribe, isNarrow);
 }
 
-/** The active 3-tier viewport class (`phone` < 48rem, `tablet` 48rem..72rem, `desktop` >= 72rem). */
+/** The active 3-tier viewport class (`phone` < 42rem, `tablet` 42rem..72rem, `desktop` >= 72rem). */
 export function useViewportTier(): ViewportTier {
 	return useSyncExternalStore(subscribeTier, currentTier);
 }
@@ -48,15 +48,15 @@ export function useCoarsePointer(): boolean {
 	return useSyncExternalStore(subscribeCoarsePointer, isCoarsePointer);
 }
 
-/** Below 48rem of the viewport. */
-const NARROW = "(width < 48rem)";
+/** Below 42rem of the viewport. */
+const NARROW = VIEWPORT_QUERIES.phone;
 
 /** Whether the viewport is narrow now. */
 function isNarrow(): boolean {
 	return narrowQuery().matches;
 }
 
-/** Subscribes `changed` to the viewport crossing 48rem. */
+/** Subscribes `changed` to the viewport crossing 42rem. */
 function subscribe(changed: () => void): () => void {
 	const list = narrowQuery();
 	list.addEventListener("change", changed);
@@ -68,7 +68,7 @@ function currentTier(): ViewportTier {
 	return viewportTierFromMatches(narrowQuery().matches, desktopQuery().matches);
 }
 
-/** Subscribes `changed` to the viewport crossing 48rem or 72rem. */
+/** Subscribes `changed` to the viewport crossing 42rem or 72rem. */
 function subscribeTier(changed: () => void): () => void {
 	const narrow = narrowQuery();
 	const desktop = desktopQuery();
@@ -105,7 +105,7 @@ function subscribeCoarsePointer(changed: () => void): () => void {
 }
 
 /**
- * The page's one query for 48rem, made on first use (never at import: `/v1/web` is imported in Node too), so a render
+ * The page's one query for 42rem, made on first use (never at import: `/v1/web` is imported in Node too), so a render
  * reads it without making another and every subscriber listens on the same one.
  */
 let query: MediaQueryList | undefined;

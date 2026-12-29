@@ -245,7 +245,7 @@
 }
 
 /* A control the editor draws itself, on a phone: a full touch target (48 px, Elanor's x-large size). */
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.touch {
 		min-block-size: var(--semantic-dimension-size-x-large);
 		min-inline-size: var(--semantic-dimension-size-x-large);

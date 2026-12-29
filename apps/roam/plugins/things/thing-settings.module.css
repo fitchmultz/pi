@@ -134,7 +134,7 @@
 	}
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.up,
 	.quiet {
 		min-block-size: var(--semantic-dimension-size-large);

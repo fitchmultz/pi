@@ -75,7 +75,7 @@
 	inset-block: 0 calc(-1 * var(--semantic-dimension-space-gap-small));
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.earlier,
 	.entry {
 		min-block-size: var(--semantic-dimension-size-x-large);

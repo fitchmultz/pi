@@ -137,7 +137,7 @@ export type PaneLayoutProps = {
 	/**
 	 * Ask to draw the top tab bands in the window's title bar. Only the page's top layout sets this, and only
 	 * when its app requests `extendIntoTitleBar: true` in `appView`. Without a shared row (`useTitleRow`,
-	 * `/v1/web/chrome`) the layout stays below the bar. From 48rem only: the chips ignore it.
+	 * `/v1/web/chrome`) the layout stays below the bar. From 42rem only: the chips ignore it.
 	 *
 	 * The bands rise together only if the row fits the tab height and each top group has one free span at least
 	 * five large controls wide (never less than 200 CSS px). Otherwise all stay below the row. Only geometry
@@ -149,7 +149,7 @@ export type PaneLayoutProps = {
 };
 
 /**
- * The pane layout (target §21): from 48rem of the viewport splits the person resizes and tab groups whose tabs
+ * The pane layout (target §21): from 42rem of the viewport splits the person resizes and tab groups whose tabs
  * they reorder, move and split by dragging; on a phone, one pane at a time under a row of chips, a swipe to the
  * neighbour. Both show the same tree. Layouts nest: each takes drops only on its own groups, and a swipe acts on the
  * innermost.
@@ -216,7 +216,7 @@ export type PaneTabProps = {
 };
 
 /**
- * A group's band of tabs in every pane layout from 48rem (on a phone the layout draws chips): the built-in one draws
+ * A group's band of tabs in every pane layout from 42rem (on a phone the layout draws chips): the built-in one draws
  * Elanor's tabs as a code editor's view tabs, each through `PaneTab`, with the host's end and `PaneTabMenu`.
  * A replacement spreads `band` on its root and each tab's `mark` on the tab's.
  */

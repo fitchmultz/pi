@@ -225,8 +225,8 @@
 	pointer-events: none;
 }
 
-/* Tablet / unfolded foldable (48rem..72rem): slightly tighter pane inset so 2-pane splits keep generous reading room. */
-@media (width >= 48rem) and (width < 72rem) {
+/* Tablet / unfolded foldable (42rem..72rem): slightly tighter pane inset so 2-pane splits keep generous reading room. */
+@media (width >= 42rem) and (width < 72rem) {
 	.group {
 		--pane-inset: var(--semantic-dimension-space-padding-large);
 	}

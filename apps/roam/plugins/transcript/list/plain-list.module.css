@@ -253,7 +253,7 @@
 	}
 }
 
-@media (pointer: coarse), (width < 48rem) {
+@media (pointer: coarse), (width < 42rem) {
 	.toEndPill {
 		min-block-size: 44px;
 		min-inline-size: 44px;

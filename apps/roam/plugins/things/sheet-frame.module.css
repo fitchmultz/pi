@@ -1,4 +1,4 @@
-/* The sheet frame (sheet-frame.tsx) uses a modal from 48rem of the viewport and a drawer below. In an
+/* The sheet frame (sheet-frame.tsx) uses a modal from 42rem of the viewport and a drawer below. In an
  * app (the host bridge's `--safe-area-inset-top` and `--titlebar-area-*`) the drawer keeps out of the top inset and
  * the titlebar area, so the window's own buttons never cover its title or its close button (ERNDL-1209). */
 

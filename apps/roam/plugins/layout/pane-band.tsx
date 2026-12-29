@@ -1,4 +1,4 @@
-// A tab group's band from 48rem (`pane-splits.tsx`): the group's tabs gathered into the model a band draws
+// A tab group's band from 42rem (`pane-splits.tsx`): the group's tabs gathered into the model a band draws
 // (`PaneTabBarProps`: each tab's `PaneTabModel`, the actions, the marks a drop and the title row read), drawn by the
 // `PaneTabBar` token (the built-in `tab-bar.tsx`, or a plugin's replacement).
 

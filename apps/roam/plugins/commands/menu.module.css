@@ -47,7 +47,7 @@
 	margin-inline-end: var(--semantic-dimension-space-gap-x-small);
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	/* Page, machine and folder chips can leave no room at all for the query. Wrap them above the search icon,
 	 * input and Close. Bound even a deep stack so the results stay reachable. */
 	.form {
@@ -63,7 +63,7 @@
 	}
 }
 
-@media (width >= 48rem) and (hover: hover) {
+@media (width >= 42rem) and (hover: hover) {
 	.line:not(:hover, :focus-within) .more:not([aria-expanded="true"]) {
 		opacity: 0;
 	}
