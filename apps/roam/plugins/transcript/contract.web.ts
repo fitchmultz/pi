@@ -811,7 +811,7 @@ export type ToolCardLineProps = {
 /** The host's one-line tool card. The host handles sizing, truncation, and formatting the duration. */
 export const ToolCardLine = transcriptWeb.component<ToolCardLineProps>("tool-card-line");
 
-/** Selectable tool output, with a localized disclosure when more than twelve lines fit in the preview. */
+/** Selectable tool output, with a localized disclosure when output exceeds twelve visual lines in the preview. */
 export type ToolCardPanelProps = Omit<ComponentProps<"section">, "children"> &
 	StepCode & {
 		readonly label: ReactNode;
