@@ -147,18 +147,74 @@ function macSuitesForPath(path) {
 	return suites;
 }
 
+const PR_MAC_OTHER_PATHS = new Set([
+	"packages/tui/src/native-platform.ts",
+	"packages/tui/src/wheel-scroll.ts",
+	"packages/tui/src/terminal.ts",
+	"packages/tui/src/alt-screen-search.ts",
+	"packages/env/scripts/build-daemon.mjs",
+	"packages/env/src/ssh.ts",
+]);
+const PR_MAC_CODING_AGENT_PATHS = new Set([
+	...MAC_CODING_AGENT_PATHS,
+	"packages/coding-agent/src/core/tools/local-shell.ts",
+	"packages/coding-agent/src/utils/shell.ts",
+	"packages/coding-agent/src/utils/clipboard.ts",
+	"packages/coding-agent/src/utils/fork-update.ts",
+	"packages/coding-agent/src/utils/open-browser.ts",
+	"packages/coding-agent/src/utils/paths.ts",
+	"packages/coding-agent/src/utils/tools-manager.ts",
+	"packages/coding-agent/src/extensions/restart/watch.ts",
+]);
+const PR_MAC_CHORD_PATHS = new Set([
+	"packages/chord/src/node/files/file-watcher.ts",
+	"packages/chord/src/node/workers/lock.ts",
+	"packages/chord/src/node/tui/actions.ts",
+]);
+
+/** @param {string} path */
+const isDurableNodeEnvPath = (path) =>
+	/^packages\/durable\/src\/env\/node[^/]*\.ts$/.test(path) ||
+	path === "packages/durable/src/testing/env-conformance.ts";
+
 /**
- * Select the subset of macOS suites needed for the changed files. Linux still runs
- * the full conservative suite list above for platform-independent packages and repo config.
+ * @param {string} path
+ * @returns {"all" | readonly string[]}
+ */
+function macSuitesForPullRequestPath(path) {
+	if (MAC_RUNNER_SCRIPTS.has(path)) {return "all";}
+	if (isDocsOnlyPath(path)) {return [];}
+	/** @type {string[]} */
+	const suites = [];
+	if (PR_MAC_CODING_AGENT_PATHS.has(path)) {suites.push("coding-agent");}
+	if (
+		PR_MAC_OTHER_PATHS.has(path) ||
+		path.startsWith("packages/tui/native/darwin/") ||
+		path.startsWith("packages/env/daemon/") ||
+		isDurableNodeEnvPath(path)
+	) {
+		suites.push("other");
+	}
+	if (isDurableNodeEnvPath(path)) {suites.push("durable");}
+	if (PR_MAC_CHORD_PATHS.has(path)) {suites.push("chord");}
+	return suites;
+}
+
+/**
+ * Select the subset of macOS suites needed for the changed files. Pull requests
+ * trigger macOS only for genuinely Darwin-sensitive paths; main pushes, schedules,
+ * and manual dispatches keep broad package-level macOS coverage.
  * @param {string[]} files
  * @param {readonly string[]} linuxSuites
+ * @param {string | undefined} event
  */
-function selectMacSuites(files, linuxSuites) {
+function selectMacSuites(files, linuxSuites, event) {
 	const linuxSet = new Set(linuxSuites);
+	const forPath = event === "pull_request" ? macSuitesForPullRequestPath : macSuitesForPath;
 	/** @type {Set<string>} */
 	const mac = new Set();
 	for (const path of files) {
-		const affected = macSuitesForPath(path);
+		const affected = forPath(path);
 		if (affected === "all") {
 			return allMacSuites.filter((suite) => linuxSet.has(suite));
 		}
@@ -287,28 +343,32 @@ function changedPaths({ workflow, event, base, head }) {
 
 /**
  * @param {string[]} files
- * @param {boolean} macOnly
+ * @param {string | undefined} event
  */
-function reportScope(files, macOnly) {
+function reportScope(files, event) {
+	const macOnly = event === "schedule";
 	const defaultLinuxSuites = macOnly ? [] : allSuites;
 	const suites = files.length > 0 ? selectSuites(files) : defaultLinuxSuites;
-	const macSuites = files.length > 0 ? selectMacSuites(files, suites) : allMacSuites;
+	const macSuites = files.length > 0 ? selectMacSuites(files, suites, event) : allMacSuites;
 	const docsOnly = suites.length === 0 && macSuites.length === 0;
 	const matrix = testMatrix(suites, macSuites);
 	const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
 	if (GITHUB_OUTPUT !== undefined && GITHUB_OUTPUT !== "") {
 		/** @param {string} os */
 		const platform = (os) => matrix.include.filter((lane) => lane.os === os);
+		const linux = platform("ubuntu-latest");
 		const mac = platform("macos-latest");
 		const runtime = suites.some((name) => name !== "roam");
-		const required = matrix.include.map((lane) => lane.label);
+		// Main pushes always run full macOS suites when mac-suites is non-empty, so
+		// PR merge-tree reuse only skips Linux lanes and MCP conformance.
+		const required = linux.map((lane) => lane.label);
 		if (runtime) {required.push("mcp-conformance");}
 		appendFileSync(GITHUB_OUTPUT, [
 			`docs-only=${docsOnly}`,
 			`skip-matrix=${suites.length === 0}`,
 			`runtime=${runtime}`,
 			`required-jobs=${JSON.stringify(required)}`,
-			`linux-matrix=${JSON.stringify({ include: platform("ubuntu-latest") })}`,
+			`linux-matrix=${JSON.stringify({ include: linux })}`,
 			`mac-matrix=${JSON.stringify({ include: mac })}`,
 			`mac-suites=${mac.map((lane) => lane.name).join(",")}`,
 		].join("\n") + "\n");
@@ -321,39 +381,73 @@ function reportScope(files, macOnly) {
 	console.log(JSON.stringify({ docsOnly, matrix, files }, null, 2));
 }
 
-const ENV_TEST_JOBS = [
+const ENV_LINUX_TEST_JOBS = [
 	"tests (ubuntu-latest)",
 	"tests (ubuntu-24.04-arm)",
-	"tests (macos-latest)",
 ];
-const ENV_DAEMON_JOBS = [
+const ENV_MAC_TEST_JOB = "tests (macos-latest)";
+const ENV_RELEASE_DAEMON_LINUX = [
+	{ os: "ubuntu-latest", name: "linux-x64" },
+	{ os: "ubuntu-24.04-arm", name: "linux-arm64" },
+];
+const ENV_RELEASE_DAEMON_DARWIN = { os: "macos-latest", name: "darwin-arm64" };
+const ENV_PR_DAEMON_JOBS = [
 	"check",
 	"release-daemons (ubuntu-latest, linux-x64)",
 	"release-daemons (ubuntu-24.04-arm, linux-arm64)",
+];
+const ENV_DAEMON_JOBS = [
+	...ENV_PR_DAEMON_JOBS,
 	"release-daemons (macos-latest, darwin-arm64)",
 ];
 
 /** @param {string} path */
-const isEnvDaemonPath = (path) =>
-	path.startsWith("packages/env/") ||
+const isEnvDaemonPrPath = (path) =>
+	path.startsWith("packages/env/daemon/") ||
+	path === "packages/env/scripts/build-daemon.mjs" ||
+	/^packages\/env\/Cargo\.[^/]+$/.test(path) ||
 	path === ".github/workflows/env.yml" ||
 	path === ".github/workflows/env-daemons.yml";
 
-/** @param {string[]} files */
-function reportEnvScope(files) {
-	const buildDaemons = files.length === 0 || files.some(isEnvDaemonPath);
-	const requiredJobs = buildDaemons ? [...ENV_TEST_JOBS, ...ENV_DAEMON_JOBS] : [...ENV_TEST_JOBS];
+/** @param {string} path */
+const isEnvMacPrPath = (path) =>
+	isEnvDaemonPrPath(path) ||
+	path === "packages/env/src/ssh.ts" ||
+	isDurableNodeEnvPath(path) ||
+	MAC_RUNNER_SCRIPTS.has(path);
+
+/** @param {string} path */
+const isEnvDaemonPath = (path) =>
+	isEnvDaemonPrPath(path) ||
+	path.startsWith("packages/env/");
+
+/**
+ * @param {string[]} files
+ * @param {string | undefined} event
+ */
+function reportEnvScope(files, event) {
+	const isPullRequest = event === "pull_request";
+	const buildDaemons = files.length === 0 || files.some(isPullRequest ? isEnvDaemonPrPath : isEnvDaemonPath);
+	const skipMac = isPullRequest && files.length > 0 && !files.some(isEnvMacPrPath);
+	const testJobs = skipMac ? [...ENV_LINUX_TEST_JOBS] : [...ENV_LINUX_TEST_JOBS, ENV_MAC_TEST_JOB];
+	const daemonJobs = isPullRequest ? ENV_PR_DAEMON_JOBS : ENV_DAEMON_JOBS;
+	const requiredJobs = buildDaemons ? [...testJobs, ...daemonJobs] : testJobs;
+	const releaseDaemonsMatrix = {
+		include: isPullRequest ? ENV_RELEASE_DAEMON_LINUX : [...ENV_RELEASE_DAEMON_LINUX, ENV_RELEASE_DAEMON_DARWIN],
+	};
 	const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
 	if (GITHUB_OUTPUT !== undefined && GITHUB_OUTPUT !== "") {
 		appendFileSync(GITHUB_OUTPUT, [
 			`build-daemons=${buildDaemons}`,
+			`skip-mac=${skipMac}`,
 			`required-jobs=${JSON.stringify(requiredJobs)}`,
+			`release-daemons-matrix=${JSON.stringify(releaseDaemonsMatrix)}`,
 		].join("\n") + "\n");
 	}
 	if (GITHUB_STEP_SUMMARY !== undefined && GITHUB_STEP_SUMMARY !== "") {
-		appendFileSync(GITHUB_STEP_SUMMARY, `Environment scope: build-daemons=${buildDaemons}\n`);
+		appendFileSync(GITHUB_STEP_SUMMARY, `Environment scope: build-daemons=${buildDaemons}, skip-mac=${skipMac}\n`);
 	}
-	console.log(JSON.stringify({ buildDaemons, requiredJobs, files }, null, 2));
+	console.log(JSON.stringify({ buildDaemons, skipMac, requiredJobs, releaseDaemonsMatrix, files }, null, 2));
 }
 
 try {
@@ -378,9 +472,9 @@ try {
 		}
 		const files = changedPaths({ ...values, workflow: values.workflow });
 		if (values.workflow === "env") {
-			reportEnvScope(files);
+			reportEnvScope(files, values.event);
 		} else {
-			reportScope(files, values.event === "schedule");
+			reportScope(files, values.event);
 		}
 	}
 } catch (error) {

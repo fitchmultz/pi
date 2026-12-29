@@ -94,12 +94,18 @@ case "$suite" in
 		exec ./test.sh -- env NODE_OPTIONS="--max-old-space-size=4096" scripts/test-suite.sh coding-agent remaining
 		;;
 	other)
+		if [[ "$pr_narrow" == 1 ]]; then
+			# env.yml covers pi-env daemon builds and tests on macOS for PRs touching
+			# packages/env or durable env paths; keep ci.yml's PR other lane focused on
+			# Darwin TUI native/terminal tests without redundant Rust builds.
+			exec ./test.sh -- node --test \
+				packages/tui/test/native-platform.test.ts \
+				packages/tui/test/wheel-scroll.test.ts \
+				packages/tui/test/terminal.test.ts \
+				packages/tui/test/alt-screen-search.test.ts
+		fi
 		node scripts/build.mjs ai
 		npm run build:daemon --workspace packages/env
-		if [[ "$pr_narrow" == 1 ]]; then
-			./test.sh -- node --test packages/tui/test/native-platform.test.ts
-			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run --project @earendil-works/pi-env
-		fi
 		;;
 	durable)
 		node scripts/build.mjs durable
