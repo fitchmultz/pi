@@ -216,7 +216,9 @@ describe("the owner's Plugins page", () => {
 		page.calls.refuse(ControlPlugins, "details", new Error("the disk is gone"));
 		page.calls.refuse(ControlPlugins, "details", new Error("the disk is gone"));
 		await page.user.click((await present('[data-chrome-plugin="polls"]')).closest("li")!.querySelector("a")!);
-		await page.user.click(await present("[data-chrome-plugin-retry]"));
+		const retry = await present("[data-chrome-plugin-retry]");
+		await page.loaded();
+		await page.user.click(retry);
 		await shows("readme", /Votes/);
 		await gone("[data-chrome-plugin-retry]");
 	});
