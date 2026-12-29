@@ -58,7 +58,7 @@ struct Holder {
     folder: PathBuf,
     file: String,
     scope: String,
-    claim: Mutex<File>,
+    claim: Mutex<jobs::ClaimHandle>,
     relinquished: AtomicBool,
     log_path: String,
     log: Option<Mutex<File>>,
@@ -661,7 +661,7 @@ impl Holder {
         self.ensure_claim_locked(&mut claim)
     }
 
-    fn ensure_claim_locked(&self, claim: &mut File) -> ClaimState {
+    fn ensure_claim_locked(&self, claim: &mut jobs::ClaimHandle) -> ClaimState {
         if self.relinquished.load(Ordering::SeqCst) {
             return ClaimState::Lost;
         }
@@ -1949,6 +1949,23 @@ mod tests {
         }
         assert!(holder.owns_claim());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_claim_unlocks_it_while_a_fork_still_holds_the_file() {
+        let scope = place::new_id();
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, "test");
+        let claim = jobs::claim(&folder, &file).unwrap().unwrap();
+        // Like a child between fork and exec, this duplicate shares the open file description.
+        let inherited = claim.try_clone().unwrap();
+        assert!(jobs::claim(&folder, &file).unwrap().is_none());
+        drop(claim);
+        let reclaimed = jobs::claim(&folder, &file).unwrap();
+        drop(inherited);
+        fs::remove_dir_all(folder).unwrap();
+        assert!(reclaimed.is_some());
     }
 
     #[cfg(unix)]

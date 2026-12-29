@@ -28,4 +28,4 @@
 - Kept jobs remain cancellable while draining inherited output, recover missing sockets and metadata, and stop waiting for stuck attachments on expiry.
 - Remote file operations honor cancellation while waiting for replies. A throwing event consumer no longer interrupts other requests, and HTTP redirect errors reject even without a `Location` header.
 - Fixed the daemon's macOS command watcher treating a shell stopped during cancellation as exited. It now waits for the real exit, so aborts and cleanup kill the step being forked before reporting completion instead of leaving it running.
-- Fixed a macOS race where a command could inherit another command's pipes and delay the end of its output.
+- Concurrent commands on macOS no longer inherit each other's pipes and delay output completion. On Unix, kept jobs now release their locks immediately so another process can recover them even during a concurrent command launch.
