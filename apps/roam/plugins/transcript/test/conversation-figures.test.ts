@@ -18,6 +18,8 @@ import {
 	byCost,
 	type ConversationSpend,
 	cacheHitRate,
+	contextSemantic,
+	contextThresholds,
 	promptOf,
 	promptsOf,
 	sessionCostsOf,
@@ -332,5 +334,77 @@ describe("the session's spend", () => {
 			["1"],
 			"the main conversation, also before it spent anything",
 		);
+	});
+});
+
+describe("rollover-aware context thresholds", () => {
+	const posthorse = {
+		enabled: true,
+		reserveTokens: 64_000,
+		keepRecentTokens: 20_000,
+		backgroundTokens: 0,
+		providerSummary: "auto" as const,
+		pruneSearchTools: true,
+	};
+	const defaultCompact = {
+		enabled: true,
+		reserveTokens: 16_384,
+		keepRecentTokens: 20_000,
+		backgroundTokens: 32_768,
+		providerSummary: "auto" as const,
+		pruneSearchTools: true,
+	};
+
+	it("matches Durable's exact rollover threshold and scales warning/danger against usable capacity", () => {
+		// Posthorse: 464k window with 64k reserve, backgroundTokens = 0 -> usable 400k, blocking rollover at 400,001.
+		const thresholds = contextThresholds(464_000, posthorse);
+		assert.deepEqual(thresholds, {
+			usable: 400_000,
+			rolloverAt: 400_001,
+			backgroundAt: undefined,
+		});
+		// Warning at 80% of usable (320,000), danger at 95% of usable (380,000) or at rolloverAt (400,001).
+		assert.equal(contextSemantic(319_999, 464_000, thresholds), "neutral");
+		assert.equal(contextSemantic(320_000, 464_000, thresholds), "warning");
+		assert.equal(contextSemantic(379_999, 464_000, thresholds), "warning");
+		assert.equal(contextSemantic(380_000, 464_000, thresholds), "negative");
+		assert.equal(contextSemantic(400_001, 464_000, thresholds), "negative");
+	});
+
+	it("matches Durable's exact background compaction trigger when backgroundTokens > 0", () => {
+		// Durable triggers background compaction when tokens > usable - backgroundTokens (i.e. >= usable - backgroundTokens + 1).
+		const thresholds = contextThresholds(128_000, defaultCompact);
+		assert.deepEqual(thresholds, {
+			usable: 111_616,
+			rolloverAt: 111_617,
+			backgroundAt: 78_849,
+		});
+		// Reaching backgroundAt enters warning even before 80% of usable (89,292.8).
+		assert.equal(contextSemantic(78_848, 128_000, thresholds), "neutral");
+		assert.equal(contextSemantic(78_849, 128_000, thresholds), "warning");
+		assert.equal(contextSemantic(106_036, 128_000, thresholds), "negative");
+	});
+
+	it("clamps backgroundAt to 1 on small windows where usable <= backgroundTokens, matching Durable", () => {
+		// 32k window with 16,384 reserve and 32,768 backgroundTokens: usable = 15,616, blocking - background = -17,152.
+		// Durable triggers background compaction on any positive token count (`tokens > -17,152`).
+		const thresholds = contextThresholds(32_000, defaultCompact);
+		assert.deepEqual(thresholds, {
+			usable: 15_616,
+			rolloverAt: 15_617,
+			backgroundAt: 1,
+		});
+		assert.equal(contextSemantic(1, 32_000, thresholds), "warning");
+	});
+
+	it("returns undefined thresholds when policy is unresolved, disabled, or reserve covers the window", () => {
+		assert.equal(contextThresholds(464_000, undefined), undefined);
+		assert.equal(contextThresholds(464_000, { ...posthorse, enabled: false }), undefined);
+		assert.equal(contextThresholds(64_000, posthorse), undefined);
+		assert.equal(contextThresholds(null, posthorse), undefined);
+		// Without resolved thresholds, falls back to honest window share (never hardcoded 16k/32k).
+		assert.equal(contextSemantic(320_000, 464_000, undefined), "neutral");
+		assert.equal(contextSemantic(371_200, 464_000, undefined), "warning");
+		assert.equal(contextSemantic(440_800, 464_000, undefined), "negative");
 	});
 });

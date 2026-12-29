@@ -9,15 +9,16 @@
 // (`handed-sends.tsx`), its held files uploaded into that session; a send waiting on its files says so above the field.
 
 import {
+	Button,
 	Composer,
 	type ComposerActions,
 	type ComposerAttachDetails,
 	type ComposerSubmitDetails,
 	Notice,
 } from "@earendil-works/elanor-react";
-import { type Context, checkValue, isChordError, type PersonId } from "@earendil-works/pi-roam/v1";
+import { type Context, checkValue, isChordError, type PersonId, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
-import type { SendPart, SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
+import { mentionsOwnAgent, type SendPart, type SendTo, type WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CloseIcon,
 	EditIcon,
@@ -78,6 +79,7 @@ import {
 	type ComposerProps,
 	type HandOver,
 } from "./contract.web.ts";
+import { DictateButton } from "./dictate-button.tsx";
 import { type DraftStore, type SendStart, type Unsent, useDraftStore } from "./draft.ts";
 import { handOver } from "./handed-sends.tsx";
 import { useKeyboardUp } from "./keyboard.ts";
@@ -100,7 +102,15 @@ import {
 } from "./uploads.ts";
 
 /** The slots a composer takes unless its placing view picks (`ComposerProps.slots`): all of them. */
-const ALL_SLOTS: readonly ComposerPart["slot"][] = ["controls", "footer", "below", "suggestions", "attach"];
+const ALL_SLOTS: readonly ComposerPart["slot"][] = [
+	"controls",
+	"voice",
+	"footer",
+	"status",
+	"below",
+	"suggestions",
+	"attach",
+];
 
 /** Where no `attach` part is (the slot dropped): no part attaches. */
 const NOWHERE: AttachPartNow = () => undefined;
@@ -314,16 +324,22 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				}
 				return;
 			}
+			// Only a definite model refusal is known not to have been admitted. Return it to an empty live prompt so the
+			// person can pick another model and resend immediately; keep it as a model-refused recovery card if a newer
+			// draft is already in the box or this was a retry. An unconfirmed disconnect while awaiting the model setter's
+			// reply keeps the pick on the pending send so Retry honors it.
+			if (modelRefused && !unconfirmed) {
+				if (returnToDraft && store.read().value.length === 0) {
+					store.refused(message, reason, start.number);
+					return;
+				}
+				store.unresolved(start.number, true);
+				store.failed(reason);
+				return;
+			}
 			const result = await overlap((ctx) => check({ requestId: start.requestId }, ctx));
 			if (result.kind === "done" && result.value) {
 				store.acknowledged(start.requestId);
-				return;
-			}
-			// Only a definite model refusal is marked as such and drops its pick. An unconfirmed disconnect while
-			// awaiting the model setter's reply keeps the pick on the pending send, so Retry honors it.
-			if (modelRefused && !unconfirmed) {
-				store.unresolved(start.number, true);
-				store.failed(reason);
 				return;
 			}
 			if (result.kind === "done" && returnToDraft && !unconfirmed) {
@@ -384,9 +400,13 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	const host = useHost();
 	// The mention the text at the open trigger names: a send makes it a chip.
 	const named = useRef<TriggerNamed | undefined>(undefined);
-	// How a send goes while Send's menu or a key submits it (`sendAs`); else a press of Send steers, to whom chat mode
-	// says.
-	const picked = useRef<{ readonly whenBusy: WhenBusy; readonly to: SendTo | undefined } | undefined>(undefined);
+	// How a send goes while Send's menu, Queue/Steer buttons, or a key submits it (`sendAs`); else a press of Send
+	// steers, to whom chat mode says.
+	const picked = useRef<
+		{ readonly whenBusy: WhenBusy; readonly to: SendTo | undefined; readonly fromClick?: boolean } | undefined
+	>(undefined);
+	// Incremented whenever a draft submits so built-in voice dictation cancels cleanly before the next message.
+	const [submitCount, setSubmitCount] = useState(0);
 	const onSubmit = useCallback(
 		(value: Message, details: ComposerSubmitDetails) => {
 			// A shortcut or form can submit even with Send disabled. Don't clear or queue this draft.
@@ -406,13 +426,14 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			// reload started: its notice says to wait or remove it.
 			const sending = uploads.sending(message);
 			if (sending.kind === "failed" || sending.kind === "stranded") return;
-			if (details.event?.type === "click") {
-				// A tap on Send closes a phone's keyboard (spec row). Pressed with a keyboard, Send turns disabled as the
+			if (details.event?.type === "click" || picked.current?.fromClick === true) {
+				// A tap on Send/Steer/Queue closes a phone's keyboard (spec row). Pressed with a keyboard, Send turns disabled as the
 				// field empties, so the focus goes back to the text.
 				if (touch) actions.current?.blur();
 				else actions.current?.focus({ at: "end" });
 			}
 			actions.current?.clearHistory();
+			setSubmitCount((count) => count + 1);
 			const recover =
 				latest.current.props.where.session !== undefined && latest.current.props.recovers?.(parts) !== false;
 			const expectedModel = latest.current.props.expectedModel?.(parts, how);
@@ -483,8 +504,8 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 		[store, uploads, touch, t, host, classifyFailure, attemptSend],
 	);
 	// Elanor's `submit` calls `onSubmit` at once, or not at all. `to` left out: to whom chat mode says.
-	const sendAs = useCallback((whenBusy: WhenBusy, to?: SendTo) => {
-		picked.current = { whenBusy, to };
+	const sendAs = useCallback((whenBusy: WhenBusy, to?: SendTo, fromClick?: boolean) => {
+		picked.current = { whenBusy, to, fromClick };
 		try {
 			actions.current?.submit();
 		} finally {
@@ -510,9 +531,10 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			const chat = latest.current.props.chat;
 			const queue = isQueue(native);
 			// Send and Queue first: a person who moved Send onto Send other's key sends with it.
+			// Queue always explicitly targets Pi (matching the visible Queue button and SendMenu), even in chat mode.
 			if (queue || (!touch && isSend(native))) {
 				event.preventDefault();
-				sendAs(queue ? "followUp" : "steer");
+				sendAs(queue ? "followUp" : "steer", queue ? "agent" : undefined);
 			} else if (chat !== undefined && isChatMode(native)) {
 				event.preventDefault();
 				chat.toggle();
@@ -599,8 +621,15 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 		latest.current.props.notice?.onClose();
 		focusText();
 	}, [focusText]);
+	const [dictateError, setDictateError] = useState<string | undefined>(undefined);
+	const closeDictateError = useCallback(() => {
+		setDictateError(undefined);
+		focusText();
+	}, [focusText]);
 	const controls = slots.includes("controls");
+	const voice = slots.includes("voice");
 	const footers = slots.includes("footer");
+	const statusSlot = slots.includes("status");
 	const belows = slots.includes("below");
 	const suggesting = slots.includes("suggestions");
 	// Steering or queueing means something only to a session's agent.
@@ -609,11 +638,21 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	const chatOn = chat?.on;
 	const chatToggle = chat?.toggle;
 	const parts = useRegistry(ComposerParts);
+	const hasVoicePart = useMemo(
+		() => voice && [...(parts?.values() ?? [])].some(({ value }) => value.slot === "voice"),
+		[voice, parts],
+	);
+	const hasStatusPart = useMemo(
+		() => statusSlot && [...(parts?.values() ?? [])].some(({ value }) => value.slot === "status"),
+		[statusSlot, parts],
+	);
 	// The row below the field shows only with something in it.
 	const footed = useMemo(
 		() =>
-			footer !== undefined || (footers && [...(parts?.values() ?? [])].some(({ value }) => value.slot === "footer")),
-		[footer, footers, parts],
+			footer !== undefined ||
+			hasStatusPart ||
+			(footers && [...(parts?.values() ?? [])].some(({ value }) => value.slot === "footer")),
+		[footer, footers, hasStatusPart, parts],
 	);
 	// The row under the frame shows only with a part of its slot registered.
 	const below = useMemo(
@@ -642,15 +681,41 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 						<ChatToggle on={chatOn} toggle={chatToggle} />
 					)}
 					{controls ? <ComposerButtons slot="controls" where={where} /> : null}
+					{voice ? (
+						hasVoicePart ? (
+							<ComposerButtons slot="voice" where={where} />
+						) : (
+							<DictateButton onError={setDictateError} submitCount={submitCount} />
+						)
+					) : null}
 					<SendOrStop
+						chatOn={chatOn === true}
 						other={chatOn === undefined ? undefined : otherTo(chatOn)}
 						sendAs={menu}
+						session={where.session}
 						stop={stoppable ? stop : undefined}
+						store={store}
 					/>
 				</Composer.Controls>
 			</Composer.InputGroup>
 		),
-		[t, stoppable, stop, where, controls, placeholder, attachable, menu, onPromptKey, chatOn, chatToggle],
+		[
+			t,
+			stoppable,
+			stop,
+			where,
+			controls,
+			voice,
+			hasVoicePart,
+			submitCount,
+			placeholder,
+			attachable,
+			menu,
+			onPromptKey,
+			chatOn,
+			chatToggle,
+			store,
+		],
 	);
 	// The completions look in the composer's place and in the places the draft's chips add.
 	const { location } = props;
@@ -689,6 +754,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 						/>
 						{header}
 						{noticeText === undefined ? null : <EventNotice onClose={closeNotice} text={noticeText} />}
+						{dictateError === undefined ? null : <EventNotice onClose={closeDictateError} text={dictateError} />}
 						<DraftNotices onClose={onClose} store={store} />
 						<UploadNotices focus={focusText} retry={retry} uploads={uploads} />
 					</Composer.Header>
@@ -697,6 +763,11 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 						<Composer.Footer data-composer-footer="">
 							{footers ? <ComposerButtons slot="footer" where={where} /> : null}
 							{footer}
+							{hasStatusPart ? (
+								<div data-composer-status="">
+									<ComposerButtons slot="status" where={where} />
+								</div>
+							) : null}
 						</Composer.Footer>
 					) : null}
 				</StoppingPanel>
@@ -714,10 +785,13 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			footer,
 			footed,
 			footers,
+			hasStatusPart,
 			below,
 			header,
 			noticeText,
 			closeNotice,
+			dictateError,
+			closeDictateError,
 			suggestions,
 			store,
 			stoppable,
@@ -879,33 +953,77 @@ function StoppingPanel({
 }
 
 /**
- * Stop while the agent works and nothing is written (a press meant for Stop never sends), else Send: with its menu
- * given `sendAs`.
+ * While the agent works (`stop !== undefined`), Stop stays always visible in a dedicated fixed slot at the end.
+ * When text or attachments are present while working, explicit Queue (always targeting Pi) and Steer/Send controls
+ * appear beside Stop. When chat mode is on and the draft doesn't mention Pi, the primary button stays `Send` (matching
+ * the room/people default recipient) instead of falsely claiming `Steer`. When idle, Send is unchanged.
  */
 function SendOrStop({
 	stop,
 	sendAs,
 	other,
+	chatOn,
+	session,
+	store,
 }: {
 	readonly stop: (() => void) | undefined;
-	readonly sendAs: ((whenBusy: WhenBusy, to?: SendTo) => void) | undefined;
+	readonly sendAs: ((whenBusy: WhenBusy, to?: SendTo, fromClick?: boolean) => void) | undefined;
 	/** Whom Send's menu offers to send to the other way, with chat mode (`ComposerProps.chat`). */
 	readonly other: SendTo | undefined;
+	readonly chatOn: boolean;
+	readonly session: SessionId | undefined;
+	readonly store: DraftStore;
 }) {
 	const { t } = useMessages(messages);
 	const { empty } = Composer.useStatus();
 	const disabled = useContext(ChatPending) || empty;
-	if (stop !== undefined && empty) {
-		// Stop owns the focus handoff but fixes its hierarchy to primary. Give its button Send's hierarchy instead.
+	// Boolean selector: React skips re-renders unless chat-mode targeting actually flips (inserting/removing @Pi).
+	const targetsAgent = useSyncExternalStore(
+		store.subscribe,
+		() => !chatOn || session === undefined || mentionsOwnAgent(toParts(store.read().value), session),
+	);
+	if (stop !== undefined) {
 		return (
-			<Composer.Stop
-				aria-label={t("stop")}
-				data-composer-stop=""
-				key="stop"
-				onClick={stop}
-				render={<button data-hierarchy="tertiary" type="button" />}
-				semantic="information"
-			/>
+			<div className={styles.workingActions} data-composer-working-actions="">
+				{!empty ? (
+					sendAs === undefined ? (
+						<Composer.Submit
+							aria-label={t("send")}
+							className={styles.workingSend}
+							data-composer-send=""
+							disabled={disabled}
+							key="send"
+						/>
+					) : (
+						<>
+							<Button
+								aria-label={t("queue")}
+								className={styles.queueAction}
+								data-composer-queue=""
+								density="compact"
+								disabled={disabled}
+								hierarchy="secondary"
+								key="queue"
+								onClick={() => sendAs("followUp", "agent", true)}
+								type="button"
+							>
+								{t("queue")}
+							</Button>
+							<SendMenu disabled={disabled} key="steer" other={other} sendAs={sendAs} working={targetsAgent} />
+						</>
+					)
+				) : null}
+				{/* Stop stays anchored in its dedicated rightmost slot for the entire run. */}
+				<Composer.Stop
+					aria-label={t("stop")}
+					className={styles.stopAction}
+					data-composer-stop=""
+					key="stop"
+					onClick={stop}
+					render={<button data-hierarchy="tertiary" type="button" />}
+					semantic="negative"
+				/>
+			</div>
 		);
 	}
 	return sendAs === undefined ? (

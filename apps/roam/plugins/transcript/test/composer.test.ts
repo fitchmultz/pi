@@ -485,9 +485,15 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					const send = await b.evaluate(buttonLook("send"));
 					await b.click("[data-composer-send]");
 					await w.world.shows("[data-composer-stop]:enabled");
-					// Move off the button after clicking Send so both are compared at rest.
+					// Move off the button after clicking Send so both are compared at rest: Stop keeps negative semantic styling.
 					await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
-					assert.deepEqual(await b.evaluate(buttonLook("stop")), send, "Stop looks like enabled Send");
+					const stop = await b.evaluate<string[]>(buttonLook("stop"));
+					assert.equal(
+						await b.evaluate(`document.querySelector("[data-composer-stop]")?.getAttribute("data-semantic")`),
+						"negative",
+						"Stop carries negative semantic styling",
+					);
+					assert.notDeepEqual(stop, send, "Stop is visually distinct from neutral Send");
 					// Ramiz's 0aadb2233 (p3): messages sent while the agent works are queued, faded, with no time; the last of
 					// a run queued the same way carries the run's note.
 					for (const text of ["queued one", "queued two"]) {

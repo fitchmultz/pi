@@ -238,7 +238,7 @@ and `/core`, its parser) and the Base UI parts Elanor is built on, Elanor's own 
 Elanor re-exports `mergeProps`, `useRender`, `CSPProvider` and `DirectionProvider` from that copy. A plugin's own
 copy of React DOM or Base UI would hold its own React contexts, which Elanor's components around it cannot reach (a Base
 UI part from a second copy inside Elanor's collapsible finds no root); and a built-in plugin has no packages of its own.
-Web facets import individual Elanor icons such as `InboxIcon` from `/v1/web` by name. Shipping the whole icon
+Web facets import individual Elanor icons such as `InboxIcon`, `MicIcon`, and `MicOffIcon` from `/v1/web` by name (every exported icon is mirrored in `PLUGIN_ICONS`, `pluginIcon`, and `schemas/pi-roam-plugin.schema.json`). Shipping the whole icon
 set as a host package would add 695 KB gzipped to every page.
 
 A plugin, a third party's too, uses the exact versions Pi Roam pins, and their types come with the installed Pi Roam

@@ -39,6 +39,7 @@ import {
 	useHost,
 	useMe,
 	useMessages,
+	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import {
 	ModelCommands,
@@ -67,11 +68,14 @@ import {
 } from "react";
 import { ChatPending, DecideChatMode, useChatMode, useOtherSender } from "./chat-mode.tsx";
 import { compactAsked } from "./compact-command.ts";
+import { ComposerButtons } from "./composer-buttons.tsx";
 import { ComposerFooterImpl } from "./composer-footer.tsx";
 import {
 	Composer,
 	ComposerFooterView,
 	type ComposerHandle,
+	type ComposerPart,
+	ComposerParts,
 	type ComposerProps,
 	type SendHow,
 	type SessionComposerHandle,
@@ -93,6 +97,16 @@ import { useSliceSubscribe } from "./transcript-context.ts";
 const NO_READ = [] as const;
 
 const CHOICE_READ = ["model", "applied", "persistent", "name", "archived"] as const;
+
+/** Slots handled directly by `Composer` inside `SessionComposerView`; `"status"` is hosted inside `ComposerFooterView`. */
+const SESSION_COMPOSER_SLOTS: readonly ComposerPart["slot"][] = [
+	"controls",
+	"voice",
+	"footer",
+	"below",
+	"suggestions",
+	"attach",
+];
 
 /** Only the pill ticks, and only while a persistent reasoning deadline is counting down. */
 export function PersistentCountdown({ status }: { readonly status: PersistentStatus }) {
@@ -214,6 +228,25 @@ function Wired(
 		pendingFill.current = undefined;
 		handle.fill(text);
 	}, []);
+	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
+	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while
+	// one is out reaches the worker, which refuses it. One function while Configure stays.
+	const host = useHost();
+	const compactor = feed.can.configure;
+	const { overlap: compacting } = useAction(compactor);
+	const compact = useMemo<Compacting | undefined>(
+		() => compactor && ((args) => compacting((ctx) => compactor.compact(args, ctx))),
+		[compactor, compacting],
+	);
+	// Compact context…'s and context-popover Compact now's refusal ("Nothing to compact yet"), said above the field as
+	// a refused pick is.
+	const [refused, setRefused] = useState<string>();
+	const where = useMemo<MentionWhere>(() => ({ workspace: session, session, conversation }), [session, conversation]);
+	const parts = useRegistry(ComposerParts);
+	const hasStatusPart = useMemo(
+		() => [...(parts?.values() ?? [])].some(({ value }) => value.slot === "status"),
+		[parts],
+	);
 	const size = contextWindow(shownModels, choice.chosen);
 	const footer = useMemo(
 		() => (
@@ -224,7 +257,14 @@ function Wired(
 						{known?.persistent && (
 							<PersistentCountdown key={known.persistent.deadlineAt} status={known.persistent} />
 						)}
-						<ConversationFigures conversation={conversation} model={model} session={session} size={size} />
+						<ConversationFigures
+							compact={compact}
+							conversation={conversation}
+							model={model}
+							onCompactRefused={setRefused}
+							session={session}
+							size={size}
+						/>
 					</>
 				}
 				location={<SessionLocation conversation={conversation} look="icon" session={session} />}
@@ -238,6 +278,7 @@ function Wired(
 						value={choice.chosen ?? null}
 					/>
 				}
+				status={hasStatusPart ? <ComposerButtons slot="status" where={where} /> : undefined}
 			/>
 		),
 		[
@@ -251,17 +292,10 @@ function Wired(
 			size,
 			known?.applied,
 			known?.persistent,
+			compact,
+			hasStatusPart,
+			where,
 		],
-	);
-	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
-	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while
-	// one is out reaches the worker, which refuses it. One function while Configure stays.
-	const host = useHost();
-	const compactor = feed.can.configure;
-	const { overlap: compacting } = useAction(compactor);
-	const compact = useMemo<Compacting | undefined>(
-		() => compactor && ((args) => compacting((ctx) => compactor.compact(args, ctx))),
-		[compactor, compacting],
 	);
 	const reader = useMe();
 	const person = reader?.kind === "person" ? reader.person : undefined;
@@ -413,12 +447,9 @@ function Wired(
 		() => checker && ((asked, ctx) => checker({ mentions: [...asked] }, ctx)),
 		[checker],
 	);
-	const where = useMemo<MentionWhere>(() => ({ workspace: session, session, conversation }), [session, conversation]);
 	// Stop's `abort`: the reference's own method, one function while Stop stays.
 	const stop = feed.can.stop?.abort;
 	useStopRun(busy ? stop : undefined);
-	// Compact context…'s refusal ("Nothing to compact yet"), said above the field as a refused pick is.
-	const [refused, setRefused] = useState<string>();
 	const notice = useMemo(
 		() => (refused === undefined ? choice.notice : { text: refused, onClose: () => setRefused(undefined) }),
 		[refused, choice.notice],
@@ -457,6 +488,7 @@ function Wired(
 				<Composer
 					draft={draft}
 					where={where}
+					slots={SESSION_COMPOSER_SLOTS}
 					send={send}
 					checkSent={checkSent}
 					recovers={recovers}

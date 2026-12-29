@@ -1,17 +1,18 @@
-// The figures below the composer: how full the context is, the newest request's cache hit rate, the session's cost.
+// The figures below the composer: how full the context is and the session's cost.
 // All from committed state: they render once per commit, never per streamed token, and the spend is summed once per
-// ledger. The cost is the session's, from its worker (`SessionSpend`: every conversation's spend, subagents' too), read
-// by the cost figure alone, so another conversation's response renders none of the others; its popover lists the
-// agents, and a press on one shows only its cost. The context's size is "–" while the reader's earlier messages aren't
-// loaded: Durable's measure is in an answer further back. A narrow composer (a phone's) shows the context's meter
-// without its figure and hides the cache hit rate, so the model picker beside them keeps room: the context's popover
-// then shows the cache's detail below its own.
+// ledger. Cache hit details live inside the context popover (never cluttering the footer with "CH –"). The cost is the
+// session's, from its worker (`SessionSpend`: every conversation's spend, subagents' too), read by the cost figure
+// alone, so another conversation's response renders none of the others; its popover lists the agents, and a press on
+// one shows only its cost. The context's size is "–" while the reader's earlier messages aren't loaded: Durable's
+// measure is in an answer further back. A narrow composer (a phone's) shows the context's meter without its figure, so
+// the model picker beside them keeps room.
 
-import { Meter, Skeleton } from "@earendil-works/elanor-react";
+import { Button, Meter, Skeleton } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { SessionSpend, type Spend } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	CompressIcon,
 	ErrorLine,
 	type Hold,
 	NotAvailable,
@@ -20,12 +21,15 @@ import {
 	useMessages,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
-import { type ReactNode, type RefObject, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import {
 	byCost,
+	type ContextThresholds,
 	type ConversationSpend,
 	type CostsShown,
 	cacheHitRate,
+	contextSemantic,
+	contextThresholds,
 	type Prompt,
 	promptOf,
 	promptsOf,
@@ -35,7 +39,9 @@ import {
 } from "./conversation-figures.ts";
 import type { ConversationModel } from "./conversation-model.ts";
 import styles from "./figures.module.css";
+import type { Compacting } from "./menu-commands.tsx";
 import { costFigure, messages } from "./messages.ts";
+import { useSliceSubscribe } from "./transcript-context.ts";
 
 /**
  * The figures of `model`'s conversation (`conversation` of `session`); `size`: its model's context window (`null`: no
@@ -46,35 +52,46 @@ export function ConversationFigures({
 	size,
 	session,
 	conversation,
+	compact,
+	onCompactRefused,
 }: {
 	readonly model: ConversationModel;
 	readonly size: number | null | undefined;
 	readonly session: SessionId;
 	readonly conversation: ConversationKey;
+	readonly compact?: Compacting | undefined;
+	readonly onCompactRefused?: ((error: string) => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const state = useSyncExternalStore(model.subscribe, () => model.state());
 	const items = useSyncExternalStore(model.subscribe, () => model.items());
 	const ledger = useSyncExternalStore(model.subscribe, () => model.ledger());
+	const policy = useSyncExternalStore(useSliceSubscribe(model.live, "policy"), () => model.live.get("policy"));
 	const { context, last } = useMemo(() => transcriptFigures(items), [items]);
 	const prompts = useMemo(() => (ledger === undefined ? undefined : promptsOf(ledger)), [ledger]);
+	const thresholds = useMemo(() => contextThresholds(size, policy), [size, policy]);
 	// What a view that isn't there or isn't current says is the transcript's: the figures wait for a current one.
 	const loading = state !== "ready";
-	const rate = last === undefined ? null : (cacheHitRate(last) ?? null);
 	const share = shareOf(context, size);
-	const semantic = share === undefined || share < 0.8 ? "neutral" : share < 0.95 ? "warning" : "negative";
-	const cacheTrigger = useRef<HTMLButtonElement>(null);
+	const semantic = contextSemantic(context, size, thresholds);
 	return (
 		<div className={styles.figures} data-composer-figures="">
 			<Figure
-				detail={
+				detail={(close) => (
 					<>
-						<ContextDetail context={context} size={size} />
-						<WhileHidden trigger={cacheTrigger}>
-							<CacheDetail heading="part" last={last} prompts={prompts} />
-						</WhileHidden>
+						<ContextDetail
+							compact={compact}
+							context={context}
+							model={model}
+							onClose={close}
+							onCompactRefused={onCompactRefused}
+							semantic={semantic}
+							size={size}
+							thresholds={thresholds}
+						/>
+						<CacheDetail last={last} prompts={prompts} />
 					</>
-				}
+				)}
 				kind="context"
 				name={
 					loading || size === undefined
@@ -85,8 +102,8 @@ export function ConversationFigures({
 				}
 			>
 				{/*
-				 * Near the window's end, where compaction comes: a warning from 80%, negative from 95%. Hidden from
-				 * assistive technology: the trigger's name says the value (else Elanor asks for an `aria-label` here).
+				 * Near the rollover line (or window's end when no policy is resolved yet): warning from 80%, negative from 95%.
+				 * Hidden from assistive technology: the trigger's name says the value (else Elanor asks for an `aria-label`).
 				 */}
 				<Meter.Root
 					aria-hidden
@@ -102,16 +119,6 @@ export function ConversationFigures({
 				<Shown loading={loading || size === undefined} sample="0.0K/000K">
 					{context === undefined ? t("noFigure") : t("tokenCount", context)}
 					{t("contextSize", size ?? null)}
-				</Shown>
-			</Figure>
-			<Figure
-				detail={<CacheDetail heading="title" last={last} prompts={prompts} />}
-				kind="cache"
-				name={loading ? t("cacheName") : t("cacheFigureName", rate)}
-				triggerRef={cacheTrigger}
-			>
-				<Shown loading={loading} sample="CH 00%">
-					{t("cacheFigure", rate)}
 				</Shown>
 			</Figure>
 			<CostFigure conversation={conversation} session={session} />
@@ -157,17 +164,6 @@ function shareOf(context: number | undefined, size: number | null | undefined): 
 	return size === null || size === undefined || context === undefined ? undefined : Math.min(context / size, 1);
 }
 
-/**
- * `children` while `trigger`'s figure is hidden (a narrow composer's cache figure, `figures.module.css`), judged once as
- * the popover holding them opens: the stylesheet's container query decides, and no second breakpoint in code can
- * disagree with it. A popover open while the composer crosses the width keeps what it opened with.
- */
-function WhileHidden({ trigger, children }: { trigger: RefObject<HTMLElement | null>; children: ReactNode }) {
-	// Read as the popup mounts, on its opening (the portal unmounts it on closing): the trigger is laid out by then.
-	const [hidden] = useState(() => trigger.current?.checkVisibility() === false);
-	return hidden ? children : null;
-}
-
 /** A figure's text, or a skeleton about as wide as the figure usually is while it loads. */
 function Shown({ loading, sample, children }: { loading: boolean; sample: string; children: ReactNode }) {
 	return loading ? (
@@ -181,30 +177,31 @@ function Shown({ loading, sample, children }: { loading: boolean; sample: string
 
 /**
  * One figure: a quiet control named `name` for assistive technology (what it is and says) that opens a popover above
- * it with `detail`; `triggerRef` receives the control. The popover closes on Back and Forward (`usePopup`), as the page's menus do.
+ * it with `detail`. The popover closes on Back and Forward (`usePopup`), as the page's menus do.
  */
 function Figure({
 	kind,
 	name,
 	detail,
 	children,
-	triggerRef,
 }: {
-	kind: "context" | "cache" | "cost";
+	kind: "context" | "cost";
 	name: string;
-	detail: ReactNode;
+	detail: ReactNode | ((close: () => void) => ReactNode);
 	children: ReactNode;
-	triggerRef?: RefObject<HTMLButtonElement | null>;
 }) {
 	const popup = usePopup();
+	const close = () => popup.onOpenChange(false);
 	return (
 		<Popover.Root popup={popup}>
-			<Popover.Trigger aria-label={name} className={styles.figure} data-figure={kind} ref={triggerRef}>
+			<Popover.Trigger aria-label={name} className={styles.figure} data-figure={kind}>
 				{children}
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner align="end" side="top" sideOffset={4}>
-					<Popover.Popup data-figure-detail={kind}>{detail}</Popover.Popup>
+					<Popover.Popup data-figure-detail={kind}>
+						{typeof detail === "function" ? detail(close) : detail}
+					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>
 		</Popover.Root>
@@ -217,24 +214,73 @@ type Part = { readonly key: PartKey; readonly label: string; readonly value: num
 /** The parts' keys: the context used; the prompt from the cache, written to it and not cached; the output. */
 type PartKey = "used" | "read" | "written" | "input" | "output";
 
+/** A threshold marker drawn along the progress bar (rollover or background compaction line). */
+type BarMarker = { readonly key: "rollover" | "background"; readonly ratio: number };
+
 /**
- * The context in detail: the part used and the room left of the model's window (`size`); `context` undefined: not
- * known until earlier messages load.
+ * The context in detail: the part used, the room left of the model's window (`size`), exact rollover and background
+ * compaction thresholds when resolved (`thresholds`), and a `Compact now` action when Configure is granted.
  */
-function ContextDetail({ context, size }: { context: number | undefined; size: number | null | undefined }) {
+function ContextDetail({
+	context,
+	size,
+	thresholds,
+	semantic,
+	compact,
+	onClose,
+	onCompactRefused,
+	model,
+}: {
+	readonly context: number | undefined;
+	readonly size: number | null | undefined;
+	readonly thresholds: ContextThresholds | undefined;
+	readonly semantic: "neutral" | "warning" | "negative";
+	readonly compact: Compacting | undefined;
+	readonly onClose: () => void;
+	readonly onCompactRefused: ((error: string) => void) | undefined;
+	readonly model: ConversationModel;
+}) {
 	const { t } = useMessages(messages);
-	const known = size !== null && size !== undefined;
+	const known = size !== null && size !== undefined && size > 0;
 	const share = shareOf(context, size);
 	const used = context === undefined ? t("noFigure") : t("tokenCount", context);
+	const markers: BarMarker[] = [];
+	if (known && thresholds !== undefined) {
+		if (thresholds.backgroundAt !== undefined) {
+			markers.push({ key: "background", ratio: Math.min(thresholds.backgroundAt / size, 1) });
+		}
+		markers.push({ key: "rollover", ratio: Math.min(thresholds.rolloverAt / size, 1) });
+	}
 	return (
 		<Section
+			after={
+				compact === undefined ? null : (
+					<CompactNowAction compact={compact} model={model} onClose={onClose} onRefused={onCompactRefused} />
+				)
+			}
+			barSemantic={semantic}
 			figure={share === undefined ? used : t("contextShare", share)}
 			foot={
-				<Foot label={t("contextFree")}>
-					{known && context !== undefined ? t("tokenCount", Math.max(size - context, 0)) : t("noFigure")}
-					{known ? <span className={styles.of}> {t("contextOf", size)}</span> : null}
-				</Foot>
+				<>
+					<Foot label={t("contextFree")}>
+						{known && context !== undefined ? t("tokenCount", Math.max(size - context, 0)) : t("noFigure")}
+						{known ? <span className={styles.of}> {t("contextOf", size)}</span> : null}
+					</Foot>
+					{thresholds === undefined ? null : (
+						<div data-context-rollover="">
+							<dt>{t("contextRollover")}</dt>
+							<dd>{t("tokenCount", thresholds.rolloverAt)}</dd>
+						</div>
+					)}
+					{thresholds?.backgroundAt === undefined ? null : (
+						<div data-context-background="">
+							<dt>{t("contextBackground")}</dt>
+							<dd>{t("tokenCount", thresholds.backgroundAt)}</dd>
+						</div>
+					)}
+				</>
 			}
+			markers={markers}
 			parts={[{ key: "used", label: t("contextUsed"), value: context ?? 0, shown: used }]}
 			title={<Popover.Title>{t("contextName")}</Popover.Title>}
 			whole={known ? size : (context ?? 0)}
@@ -243,19 +289,64 @@ function ContextDetail({ context, size }: { context: number | undefined; size: n
 }
 
 /**
- * The cache in detail: the newest request's prompt by where it came from (`last`), the conversation's rate (`prompts`);
- * `heading`: the popover's title (its own popover), or a section's heading below another figure's detail (a popover
- * names itself by one title only).
+ * `Compact now` action inside the context popover: triggers manual compaction via `SessionComposerView`'s existing
+ * `compact` action, tracks live compaction state from `model.live`, and routes refusals to the composer notice.
  */
-function CacheDetail({
-	heading,
-	last,
-	prompts,
+function CompactNowAction({
+	compact,
+	model,
+	onClose,
+	onRefused,
 }: {
-	heading: "title" | "part";
-	last: Usage | undefined;
-	prompts: Prompt | undefined;
+	readonly compact: Compacting;
+	readonly model: ConversationModel;
+	readonly onClose: () => void;
+	readonly onRefused: ((error: string) => void) | undefined;
 }) {
+	const { t } = useMessages(messages);
+	const compactions = useSyncExternalStore(useSliceSubscribe(model.live, "compactions"), () =>
+		model.live.get("compactions"),
+	);
+	const [pending, setPending] = useState(false);
+	const isCompacting = pending || (compactions?.length ?? 0) > 0;
+	const run = async () => {
+		if (isCompacting) return;
+		setPending(true);
+		try {
+			const result = await compact({});
+			if (result.kind === "failed") {
+				// Close the popover so the composer's refusal notice is immediately visible rather than hidden behind it.
+				onClose();
+				onRefused?.(result.error);
+			}
+		} finally {
+			setPending(false);
+		}
+	};
+	return (
+		<div className={styles.actions}>
+			<Button
+				className={styles.compactButton}
+				data-context-compact=""
+				density="compact"
+				disabled={isCompacting}
+				hierarchy="secondary"
+				iconStart={<CompressIcon />}
+				onClick={() => void run()}
+				pending={isCompacting}
+				type="button"
+			>
+				{isCompacting ? t("compacting") : t("compactNow")}
+			</Button>
+		</div>
+	);
+}
+
+/**
+ * The cache hit breakdown inside the context popover: newest request's prompt by cache origin (`last`), and the
+ * conversation's overall rate (`prompts`).
+ */
+function CacheDetail({ last, prompts }: { readonly last: Usage | undefined; readonly prompts: Prompt | undefined }) {
 	const { t } = useMessages(messages);
 	const rate = last === undefined ? undefined : cacheHitRate(last);
 	const overall = prompts === undefined ? undefined : cacheHitRate(prompts);
@@ -276,13 +367,7 @@ function CacheDetail({
 				part("written", t("cacheWritten"), last?.cacheWrite ?? 0),
 				part("input", t("cacheMissed"), last?.input ?? 0),
 			]}
-			title={
-				heading === "title" ? (
-					<Popover.Title>{t("cacheTitle")}</Popover.Title>
-				) : (
-					<h3 className={styles.heading}>{t("cacheTitle")}</h3>
-				)
-			}
+			title={<h3 className={styles.heading}>{t("cacheHit")}</h3>}
 			whole={last === undefined ? 0 : promptOf(last)}
 		/>
 	);
@@ -401,8 +486,8 @@ function AgentRow({
 }
 
 /**
- * A figure in detail: its `title` (a heading) and headline `figure`, a bar of its parts (of `whole`), a row per part,
- * `foot` last.
+ * A figure in detail: its `title` (a heading) and headline `figure`, a bar of its parts (of `whole`), optional
+ * threshold markers along the bar, a row per part, `foot`, and optional trailing `after` actions.
  */
 function Section({
 	title,
@@ -410,30 +495,46 @@ function Section({
 	parts,
 	whole,
 	foot,
+	markers,
+	barSemantic,
+	after,
 }: {
-	title: ReactNode;
-	figure: string;
-	parts: readonly Part[];
-	whole: number;
-	foot: ReactNode;
+	readonly title: ReactNode;
+	readonly figure: string;
+	readonly parts: readonly Part[];
+	readonly whole: number;
+	readonly foot: ReactNode;
+	readonly markers?: readonly BarMarker[];
+	readonly barSemantic?: "neutral" | "warning" | "negative";
+	readonly after?: ReactNode;
 }) {
 	return (
-		<section className={styles.section}>
+		<section className={styles.section} data-bar-semantic={barSemantic}>
 			<header className={styles.head}>
 				{title}
 				<span className={styles.headline} data-figure-headline="">
 					{figure}
 				</span>
 			</header>
-			<span aria-hidden className={styles.bar}>
-				{whole > 0
-					? parts.map((part) =>
-							part.value > 0 ? (
-								<span data-part={part.key} key={part.key} style={{ flexGrow: part.value / whole }} />
-							) : null,
-						)
-					: null}
-			</span>
+			<div aria-hidden className={styles.barWrap}>
+				<span className={styles.bar}>
+					{whole > 0
+						? parts.map((part) =>
+								part.value > 0 ? (
+									<span data-part={part.key} key={part.key} style={{ flexGrow: part.value / whole }} />
+								) : null,
+							)
+						: null}
+				</span>
+				{markers?.map((marker) => (
+					<span
+						className={styles.barMarker}
+						data-context-marker={marker.key}
+						key={marker.key}
+						style={{ insetInlineStart: `${marker.ratio * 100}%` }}
+					/>
+				))}
+			</div>
 			<dl className={styles.rows}>
 				{parts.map((part) => (
 					<div data-part={part.key} key={part.key}>
@@ -443,6 +544,7 @@ function Section({
 				))}
 				{foot}
 			</dl>
+			{after}
 		</section>
 	);
 }

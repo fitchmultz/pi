@@ -21,7 +21,7 @@ import { type ComposerButtonProps, type ComposerPart, ComposerParts } from "./co
 import { messages } from "./messages.ts";
 
 /** A button entry of `ComposerParts`. */
-type ButtonPart = Extract<ComposerPart, { readonly slot: "controls" | "footer" | "below" }>;
+type ButtonPart = Extract<ComposerPart, { readonly slot: "controls" | "voice" | "footer" | "status" | "below" }>;
 
 /** How many buttons of a slot a phone shows before the rest go into More. */
 const PHONE_BUTTONS = 2;
@@ -44,8 +44,9 @@ export function ComposerButtons(props: { readonly slot: ButtonPart["slot"]; read
 		[actions, where],
 	);
 	if (buttons.length === 0) return null;
-	// The row under the frame wraps instead: it has the column's width to itself.
-	const shown = narrow && slot !== "below" ? buttons.slice(0, PHONE_BUTTONS) : buttons;
+	// Voice, status-line, and below-frame parts stay inline at every width: only generic `controls` and `footer` overflow into More on phones.
+	const overflow = narrow && (slot === "controls" || slot === "footer");
+	const shown = overflow ? buttons.slice(0, PHONE_BUTTONS) : buttons;
 	const more = buttons.slice(shown.length);
 	return (
 		<>

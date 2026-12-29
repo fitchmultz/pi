@@ -135,8 +135,7 @@
 		align-self: stretch;
 	}
 
-	.figure[data-figure="context"] :is([data-figure-value], [data-figure-loading]),
-	.figure[data-figure="cache"] {
+	.figure[data-figure="context"] :is([data-figure-value], [data-figure-loading]) {
 		display: none;
 	}
 }
@@ -160,9 +159,17 @@
 	font-variant-numeric: tabular-nums;
 }
 
-/* The context used in the brand's blue, as the footer's meter. */
+/* The context used in the brand's blue, tinted warning/negative as it approaches rollover. */
 .section [data-part="used"] {
 	--part: var(--semantic-color-background-fill-primary);
+}
+
+.section[data-bar-semantic="warning"] [data-part="used"] {
+	--part: var(--semantic-color-border-warning);
+}
+
+.section[data-bar-semantic="negative"] [data-part="used"] {
+	--part: var(--semantic-color-border-negative);
 }
 
 .section [data-part="read"] {
@@ -208,9 +215,17 @@
 	font-variant-numeric: tabular-nums;
 }
 
+/* Wrapper for the progress bar and its threshold ticks (rollover / background compaction lines). */
+.barWrap {
+	position: relative;
+	display: flex;
+	align-items: center;
+}
+
 /* The parts side by side in one rounded bar, each in its colour; the room left is the track (Elanor's meter's). */
 .bar {
 	display: flex;
+	flex: 1;
 	gap: var(--semantic-dimension-space-gap-xx-small);
 	block-size: var(--semantic-dimension-size-xxx-small);
 	overflow: hidden;
@@ -224,6 +239,35 @@
 	background: var(--part);
 }
 
+/* Threshold ticks on the context bar: rollover line (stronger) and background compaction line (subtle). */
+.barMarker {
+	position: absolute;
+	inset-block: calc(-1 * var(--semantic-dimension-space-gap-xx-small));
+	inline-size: var(--semantic-dimension-border-width-large);
+	border-radius: var(--semantic-dimension-radius-full);
+	transform: translateX(-50%);
+	pointer-events: none;
+}
+
+.barMarker[data-context-marker="rollover"] {
+	background: var(--semantic-color-border-warning);
+}
+
+.barMarker[data-context-marker="background"] {
+	background: var(--semantic-color-text-secondary);
+	opacity: 0.7;
+}
+
+.actions {
+	display: flex;
+	margin-block-start: var(--semantic-dimension-space-gap-x-small);
+}
+
+.compactButton {
+	inline-size: 100%;
+	justify-content: center;
+}
+
 @media (forced-colors: active) {
 	.bar {
 		outline: var(--semantic-dimension-border-width-small) solid CanvasText;
@@ -231,6 +275,12 @@
 
 	.bar > span {
 		background: Highlight;
+		forced-color-adjust: none;
+	}
+
+	.barMarker[data-context-marker] {
+		background: CanvasText;
+		opacity: 1;
 		forced-color-adjust: none;
 	}
 }
