@@ -416,7 +416,6 @@ function StackView({
 		(file: WorkingFile) => {
 			if (place === undefined || stale) return;
 			setNavigating(false);
-			setOpened((now) => new Map(now).set(file.path, true));
 			setShown({
 				kind: "staged",
 				place,
@@ -1093,19 +1092,54 @@ function WorkingTreeControls({
 }) {
 	const { t } = useMessages(messages);
 	const [confirmingDiscard, setConfirmingDiscard] = useState<string>();
-	const { staged, unstaged, capabilities, cut: truncated } = workingTree;
+	const { staged, unstaged, capabilities, cut: truncated, mergeReady } = workingTree;
 	const hasStaged = staged.length > 0;
 	const hasUnstaged = unstaged.length > 0;
-	const canStageAll = hasUnstaged && capabilities.stage;
+	const canStageAll = capabilities.stage && unstaged.some((file) => !file.conflicted);
 	const canUnstageAll = hasStaged && capabilities.unstage;
-	const canCommit = hasStaged && capabilities.commit;
+	const canCommit = (hasStaged || mergeReady === true) && capabilities.commit;
 	if (
 		confirmingDiscard !== undefined &&
-		!unstaged.some((file) => file.path === confirmingDiscard && !file.untracked)
+		!unstaged.some((file) => file.path === confirmingDiscard && !file.untracked && !file.conflicted)
 	) {
 		setConfirmingDiscard(undefined);
 	}
-	if (!hasStaged && !hasUnstaged && error === undefined) return null;
+	if (!hasStaged && !hasUnstaged && !canCommit && error === undefined) return null;
+	const commitBar = canCommit ? (
+		<form
+			className={styles.commitBar}
+			data-vcs-commit-bar=""
+			onSubmit={(event) => {
+				event.preventDefault();
+				onCommit(commitMessage);
+			}}
+		>
+			<textarea
+				aria-label={t("commitMessage")}
+				className={styles.commitInput}
+				data-vcs-commit-message=""
+				disabled={stale || pending}
+				onChange={(event) => onCommitMessage(event.target.value)}
+				onKeyDown={(event) => {
+					if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+					if (event.shiftKey && !event.metaKey && !event.ctrlKey) return;
+					event.preventDefault();
+					if (!stale && !pending && commitMessage.trim() !== "") onCommit(commitMessage);
+				}}
+				placeholder={t("commitPlaceholder")}
+				rows={1}
+				value={commitMessage}
+			/>
+			<Button
+				data-vcs-commit=""
+				density="compact"
+				disabled={stale || pending || commitMessage.trim() === ""}
+				type="submit"
+			>
+				{t("commit")}
+			</Button>
+		</form>
+	) : null;
 	return (
 		<div className={styles.workingControls} data-vcs-working-controls="">
 			{hasStaged ? (
@@ -1162,41 +1196,11 @@ function WorkingTreeControls({
 							{t("filesCut")}
 						</Text>
 					) : null}
-					{canCommit ? (
-						<form
-							className={styles.commitBar}
-							data-vcs-commit-bar=""
-							onSubmit={(event) => {
-								event.preventDefault();
-								onCommit(commitMessage);
-							}}
-						>
-							<textarea
-								aria-label={t("commitMessage")}
-								className={styles.commitInput}
-								data-vcs-commit-message=""
-								disabled={stale || pending}
-								onChange={(event) => onCommitMessage(event.target.value)}
-								onKeyDown={(event) => {
-									if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-									if (event.shiftKey && !event.metaKey && !event.ctrlKey) return;
-									event.preventDefault();
-									if (!stale && !pending && commitMessage.trim() !== "") onCommit(commitMessage);
-								}}
-								placeholder={t("commitPlaceholder")}
-								rows={1}
-								value={commitMessage}
-							/>
-							<Button
-								data-vcs-commit=""
-								density="compact"
-								disabled={stale || pending || commitMessage.trim() === ""}
-								type="submit"
-							>
-								{t("commit")}
-							</Button>
-						</form>
-					) : null}
+					{commitBar}
+				</section>
+			) : commitBar !== null ? (
+				<section className={styles.stagedSection} data-vcs-merge-commit="">
+					{commitBar}
 				</section>
 			) : null}
 			{hasUnstaged ? (
@@ -1228,6 +1232,11 @@ function WorkingTreeControls({
 									<span className={styles.stagedPath} title={file.path}>
 										{file.path}
 									</span>
+									{file.conflicted ? (
+										<span className={styles.conflictBadge} data-vcs-conflict-badge="">
+											{t("conflictBadge")}
+										</span>
+									) : null}
 									{capabilities.stage ? (
 										<Button
 											className={styles.fileAction}

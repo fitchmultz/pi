@@ -100,6 +100,7 @@ export const messages = vcsPlugin.messages({
 		stagedHeading: (count: number) => `Staged (${formatNumber(count)})`,
 		unstagedHeading: (count: number) => `Unstaged (${formatNumber(count)})`,
 		stagedBadge: "Staged",
+		conflictBadge: "Conflict",
 		stage: "Stage",
 		unstage: "Unstage",
 		stageAll: "Stage all",

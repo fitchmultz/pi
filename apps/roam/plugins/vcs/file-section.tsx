@@ -201,6 +201,11 @@ export const FileSection = memo(function FileSection({
 							{t("stagedBadge")}
 						</span>
 					) : null}
+					{working?.info.conflicted ? (
+						<span className={styles.conflictBadge} data-vcs-conflict-badge="">
+							{t("conflictBadge")}
+						</span>
+					) : null}
 				</span>
 				<span className={styles.fileTools}>
 					{working?.info.unstaged && working.capabilities.stage ? (

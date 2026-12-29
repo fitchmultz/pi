@@ -63,14 +63,15 @@ const BASE_CANDIDATES = ["origin/main", "origin/master", "main", "master"];
 
 /** Repository `root`'s stack (see the file's head). */
 async function stackOf(git: Git, root: FolderPath, context: Context): Promise<Stack> {
-	const [branchOut, head, dirty] = await Promise.all([
+	const [branchOut, head, dirty, mergeHead] = await Promise.all([
 		git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], 4096, context),
 		git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096, context),
 		git.run(["status", "--porcelain", "-z", "--untracked-files=normal"], 1, context),
+		git.run(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], 4096, context),
 	]);
 	const branch = branchOut.exitCode === 0 ? branchOut.stdout.trim() : "";
 	const working: Revision[] =
-		dirty.stdout.length > 0
+		dirty.stdout.length > 0 || mergeHead.exitCode === 0
 			? [{ revision: WORKING, kind: "working", short: "", title: "", author: "", at: epochNow() }]
 			: [];
 	if (head.exitCode !== 0) return { root, backend: "git", branch, base: null, revisions: working, cut: false };
@@ -324,14 +325,26 @@ function assertRepoPaths(paths: readonly string[]): void {
 	}
 }
 
+/** True when a merge is in progress (`MERGE_HEAD` exists) and no unmerged conflict entries remain. */
+async function isMergeReady(git: Git, context: Context): Promise<boolean> {
+	const mergeHead = await git.run(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], 4096, context);
+	if (mergeHead.exitCode !== 0) return false;
+	const unmerged = await git.must(["ls-files", "-u", "-z"], 64 * 1024, context);
+	return unmerged.stdout === "";
+}
+
 /** Separated staged and unstaged working-tree entries from `git status --porcelain=v1 -z`. */
 async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus> {
-	const out = await git.must(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 8 * 1024 * 1024, context);
+	const [out, mergeReady] = await Promise.all([
+		git.must(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 8 * 1024 * 1024, context),
+		isMergeReady(git, context),
+	]);
 	const { staged, unstaged } = porcelainStatus(out.stdout);
 	return {
 		staged: staged.slice(0, FILES_MAX),
 		unstaged: unstaged.slice(0, FILES_MAX),
 		cut: out.cut || staged.length > FILES_MAX || unstaged.length > FILES_MAX,
+		...(mergeReady ? { mergeReady: true } : {}),
 	};
 }
 
@@ -468,7 +481,7 @@ async function commitStaged(git: Git, message: string, context: Context): Promis
 			message: messages.message("emptyCommitMessage"),
 		});
 	const staged = await git.run(["diff", "--cached", "--quiet"], 1, context);
-	if (staged.exitCode === 0)
+	if (staged.exitCode === 0 && !(await isMergeReady(git, context)))
 		throw invalid("args", "git: nothing staged to commit", { message: messages.message("nothingStaged") });
 	const created = await git.mustWrite(["commit", "-m", trimmed], 64 * 1024, context);
 	const fallback: CommitResult = { subject: (trimmed.split(/\r?\n/, 1)[0] ?? "").slice(0, 500) };

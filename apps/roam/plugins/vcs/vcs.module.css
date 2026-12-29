@@ -483,6 +483,15 @@
 	font: var(--semantic-typography-ui-tertiary);
 }
 
+.conflictBadge {
+	flex: none;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--semantic-color-background-fill-secondary-negative);
+	color: var(--semantic-color-text-on-secondary-fill-negative);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
 .discardConfirm {
 	display: inline-flex;
 	flex-wrap: wrap;

@@ -124,7 +124,13 @@ export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
 					};
 					if (backend.working === undefined) return { staged: [], unstaged: [], cut: false, capabilities };
 					const status = await backend.working(on.env, root, ctx);
-					return { staged: [...status.staged], unstaged: [...status.unstaged], cut: status.cut, capabilities };
+					return {
+						staged: [...status.staged],
+						unstaged: [...status.unstaged],
+						cut: status.cut,
+						...(status.mergeReady ? { mergeReady: true } : {}),
+						capabilities,
+					};
 				},
 				stage: async ({ at, paths, all }, ctx) => {
 					const target = workingTarget(paths, all);

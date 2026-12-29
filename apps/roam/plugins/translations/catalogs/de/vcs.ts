@@ -95,6 +95,7 @@ export const catalog = {
 		stagedHeading: (count: number) => `Vorgemerkt (${formatNumber(count)})`,
 		unstagedHeading: (count: number) => `Nicht vorgemerkt (${formatNumber(count)})`,
 		stagedBadge: "Vorgemerkt",
+		conflictBadge: "Konflikt",
 		stage: "Vormerken",
 		unstage: "Zurücknehmen",
 		stageAll: "Alle vormerken",

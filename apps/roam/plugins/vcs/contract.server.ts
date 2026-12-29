@@ -23,6 +23,7 @@ export type WorkingTreeStatus = {
 	readonly staged: readonly WorkingFile[];
 	readonly unstaged: readonly WorkingFile[];
 	readonly cut: boolean;
+	readonly mergeReady?: boolean;
 };
 
 /**

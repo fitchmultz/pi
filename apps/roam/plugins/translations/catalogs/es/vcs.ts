@@ -96,6 +96,7 @@ export const catalog = {
 		stagedHeading: (count: number) => `Preparados (${formatNumber(count)})`,
 		unstagedHeading: (count: number) => `Sin preparar (${formatNumber(count)})`,
 		stagedBadge: "Preparado",
+		conflictBadge: "Conflicto",
 		stage: "Preparar",
 		unstage: "Quitar",
 		stageAll: "Preparar todo",

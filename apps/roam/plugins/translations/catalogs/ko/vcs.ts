@@ -92,6 +92,7 @@ export const catalog = {
 		stagedHeading: (count: number) => `스테이징됨 (${formatNumber(count)})`,
 		unstagedHeading: (count: number) => `스테이징되지 않음 (${formatNumber(count)})`,
 		stagedBadge: "스테이징됨",
+		conflictBadge: "충돌",
 		stage: "스테이징",
 		unstage: "스테이징 해제",
 		stageAll: "모두 스테이징",

@@ -95,6 +95,7 @@ export const catalog = {
 		stagedHeading: (count: number) => `ステージ済み (${formatNumber(count)})`,
 		unstagedHeading: (count: number) => `未ステージ (${formatNumber(count)})`,
 		stagedBadge: "ステージ済み",
+		conflictBadge: "競合",
 		stage: "ステージ",
 		unstage: "アンステージ",
 		stageAll: "すべてステージ",

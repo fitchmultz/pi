@@ -403,11 +403,18 @@ describe("git working-tree quick actions", () => {
 			assert.match(unmerged, /\ba\.txt$/m);
 			assert.ok(git(dir, "rev-parse", "--verify", "MERGE_HEAD").trim().length > 0);
 
-			// Even after resolving the conflict, unstage-all (HEAD -- .) must preserve MERGE_HEAD.
-			await writeFile(join(dir, "a.txt"), "resolved\n");
+			// Even after resolving the conflict to match HEAD, unstage-all preserves MERGE_HEAD and mergeReady allows commit.
+			await writeFile(join(dir, "a.txt"), "main-branch\n");
 			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["a.txt"] }, context);
 			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
 			assert.ok(git(dir, "rev-parse", "--verify", "MERGE_HEAD").trim().length > 0);
+			const ready = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(ready.staged, []);
+			assert.equal(ready.mergeReady, true);
+			const merged = await GIT_BACKEND.commit!(env, dir, "Complete resolved merge", context);
+			assert.equal(merged.subject, "Complete resolved merge");
+			assert.ok(merged.revision !== undefined);
+			assert.throws(() => git(dir, "rev-parse", "--verify", "MERGE_HEAD"));
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}

@@ -99,6 +99,7 @@ export const catalog = {
 		stagedHeading: (count: number) => `Indexés (${formatNumber(count)})`,
 		unstagedHeading: (count: number) => `Non indexés (${formatNumber(count)})`,
 		stagedBadge: "Indexé",
+		conflictBadge: "Conflit",
 		stage: "Indexer",
 		unstage: "Désindexer",
 		stageAll: "Tout indexer",

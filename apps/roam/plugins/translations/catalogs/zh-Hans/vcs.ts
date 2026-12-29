@@ -92,6 +92,7 @@ export const catalog = {
 		stagedHeading: (count: number) => `已暂存 (${formatNumber(count)})`,
 		unstagedHeading: (count: number) => `未暂存 (${formatNumber(count)})`,
 		stagedBadge: "已暂存",
+		conflictBadge: "冲突",
 		stage: "暂存",
 		unstage: "取消暂存",
 		stageAll: "全部暂存",
