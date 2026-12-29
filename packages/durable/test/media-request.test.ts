@@ -4,6 +4,7 @@ import {
 	createModels,
 	fauxAssistantMessage,
 	fauxToolCall,
+	InMemoryCredentialStore,
 	lazyStream,
 	type Model,
 	type Provider,
@@ -12,6 +13,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { isRecord } from "@earendil-works/pi-ai/api/json-request";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import {
 	bindMediaProvider,
 	completeWithMedia,
@@ -130,6 +132,102 @@ describe("PIF-465: tool media completion", () => {
 		vi.stubGlobal("fetch", async () => {
 			throw new Error("Test requests must use the offline transport");
 		});
+	});
+
+	it.each([
+		["an explicit API key with an OAuth-cached model", "override"],
+		["a switched stored API key with an OAuth-cached model", "stored-key"],
+		["a ChatGPT sign-in token with an unfiltered model", "sign-in"],
+	] as const)("fits recordings for %s", async (_name, auth) => {
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify("openai", async () => ({
+			type: "oauth",
+			access: "fixture-chatgpt-access-token",
+			refresh: "fixture-refresh",
+			expires: Date.now() + 10 * 60_000,
+		}));
+		const models = createModels({ credentials });
+		const provider = openaiProvider();
+		const dispatch = vi.spyOn(provider, "streamSimple");
+		models.setProvider(provider);
+		const id = "gpt-6.3-astra";
+		const model =
+			auth === "sign-in"
+				? models.getModel("openai", id)
+				: (await models.getAvailable("openai")).find((entry) => entry.id === id);
+		if (!model) {
+			throw new Error(`Expected openai/${id}`);
+		}
+		const signIn = auth === "sign-in";
+		expect(model.input.includes("audio")).toBe(signIn);
+		expect(model.input.includes("video")).toBe(signIn);
+		const key = "sk-fixture";
+		if (auth === "stored-key") {
+			await credentials.modify("openai", async () => ({ type: "api_key", key }));
+		}
+
+		const media = new MemoryStorage().media;
+		const audioMimeType = "audio/mp4";
+		const audio = Buffer.from("\0\0\0\x14ftypM4A \0\0\0\0M4A ");
+		const video = recording();
+		const audioBlob = await media.put(audio, { mimeType: audioMimeType });
+		const videoBlob = await media.put(video, { mimeType });
+		const api = {
+			models,
+			media,
+			now: Date.now,
+			commit: () => Promise.reject(new Error("OpenAI does not need a Files ledger commit")),
+		};
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 400 }));
+		const text = { type: "text", text: question } as const;
+		await completeWithMedia(
+			api,
+			{
+				model,
+				messages: [
+					{
+						role: "user",
+						timestamp: 0,
+						content: [
+							text,
+							{
+								type: "audio",
+								mimeType: audioMimeType,
+								blobRef: audioBlob.ref,
+								size: audioBlob.size,
+								sha256: audioBlob.sha256,
+							},
+							{
+								type: "video",
+								mimeType,
+								blobRef: videoBlob.ref,
+								size: videoBlob.size,
+								sha256: videoBlob.sha256,
+							},
+						],
+					},
+				],
+				options: { ...(auth === "override" ? { apiKey: key } : {}), fetch, maxRetries: 0 },
+			},
+			context,
+		);
+
+		expect(dispatch).toHaveBeenCalledOnce();
+		expect(fetch).toHaveBeenCalledOnce();
+		// Inspect the Durable projection, before the OpenAI adapter does its own credential-based filtering.
+		expect(dispatch.mock.calls[0]?.[1].messages[0]?.content).toEqual(
+			signIn
+				? [
+						text,
+						{ type: "text", text: "(audio omitted: model does not support audio)" },
+						{ type: "text", text: "(video omitted: model does not support video)" },
+					]
+				: [
+						text,
+						{ type: "audio", mimeType: audioMimeType, data: audio.toString("base64") },
+						{ type: "video", mimeType, data: video.toString("base64") },
+					],
+		);
 	});
 
 	it.each(["direct", "held"] as const)(

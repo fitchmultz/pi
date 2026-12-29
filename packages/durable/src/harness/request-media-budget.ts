@@ -22,7 +22,12 @@ import {
 	googleVideoUnsupportedReason,
 } from "@earendil-works/pi-ai/utils/google-video";
 import { projectAudio, responsesAudioMaxBase64Chars } from "@earendil-works/pi-ai/utils/media";
-import { hasApi, supportsGoogleInteractionsMidConvoSystemMessages } from "@earendil-works/pi-ai/utils/model-operations";
+import {
+	chatGPTSignInModel,
+	chatGPTSignInRoute,
+	hasApi,
+	supportsGoogleInteractionsMidConvoSystemMessages,
+} from "@earendil-works/pi-ai/utils/model-operations";
 import {
 	DEFAULT_IMAGE_FIT_CACHE_MAX_BYTES,
 	type ImageSlot,
@@ -151,10 +156,22 @@ export async function prepareMediaDispatch(
 	context: Context,
 	models?: Models,
 ): Promise<{ readonly transcript: TranscriptContext; readonly googleFiles: GoogleFilesRuntime | undefined }> {
+	let fitModel = model;
+	if (model.provider === "openai" && model.api === "openai-responses") {
+		// The catalog may have been narrowed with a different credential from this request's.
+		const auth =
+			dispatch.apiKey === undefined
+				? (await models?.getAuth(model, { env: dispatch.env, signal: host.signal }))?.auth
+				: undefined;
+		const apiKey = dispatch.apiKey ?? auth?.apiKey;
+		if (apiKey !== undefined) {
+			fitModel = chatGPTSignInModel(model, chatGPTSignInRoute(apiKey, auth?.baseUrl)(model));
+		}
+	}
 	const googleFiles = hasGoogleFiles(model, messages)
 		? await requestGoogleFiles(model, dispatch, host, context, models)
 		: undefined;
-	const prepared = await prepareGenerationRequest(model, messages, {
+	const prepared = await prepareGenerationRequest(fitModel, messages, {
 		blobs: host.media,
 		disableContinuation: dispatch.disableContinuation,
 		images: host.images,

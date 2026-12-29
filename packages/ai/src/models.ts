@@ -47,7 +47,6 @@ import type {
 	ImagesContext,
 	ImagesOptions,
 	Model,
-	ModelInputModality,
 	ModelThinkingLevel,
 	ModelType,
 	ModelTypeMap,
@@ -79,8 +78,11 @@ export { ModelsError, type ModelsErrorCode } from "./auth/resolve.ts";
 export { AI_TELEMETRY_SCHEMA } from "./telemetry.ts";
 export {
 	calculateCost,
+	chatGPTSignInModel,
+	chatGPTSignInRoute,
 	getModelType,
 	hasApi,
+	isChatGPTSignIn,
 	isHostedPersistentReply,
 	isModelType,
 	OPENAI_PERSISTENT_BUDGET_MS,
@@ -1454,47 +1456,6 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	}
 
 	return provider;
-}
-
-/** Keep only the route decision for synchronous controls, never the credential. */
-export function chatGPTSignInRoute(apiKey: string | undefined, baseUrl?: string): (model: Model<Api>) => boolean {
-	const accessToken = apiKey !== undefined && !apiKey.startsWith("sk-");
-	return (model) =>
-		accessToken && model.provider === "openai" && (baseUrl || model.baseUrl) === "https://api.openai.com/v1";
-}
-
-/** Direct OpenAI requests with non-sk credentials use Sign in with ChatGPT. */
-export function isChatGPTSignIn(model: Model<Api>, apiKey: string | undefined): boolean {
-	return chatGPTSignInRoute(apiKey)(model);
-}
-
-const originalChatGPTSignInInputs = new WeakMap<
-	readonly ModelInputModality[],
-	{ original: ModelInputModality[]; projected: readonly ModelInputModality[] }
->();
-
-function isChatGPTSignInSupportedInput(modality: ModelInputModality): boolean {
-	return modality !== "audio" && modality !== "video";
-}
-
-/**
- * Strip input modalities rejected by Sign in with ChatGPT (`audio`, `video`), or restore the
- * original declared `input` when `signIn` is false for an unmodified array narrowed by this helper.
- * https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
- */
-export function chatGPTSignInModel<T extends AnyModel>(model: T, signIn = true): T {
-	if (signIn === false) {
-		const saved = originalChatGPTSignInInputs.get(model.input);
-		return saved &&
-			model.input.length === saved.projected.length &&
-			model.input.every((modality, index) => modality === saved.projected[index])
-			? { ...model, input: saved.original }
-			: model;
-	}
-	if (model.input.every(isChatGPTSignInSupportedInput)) return model;
-	const input = model.input.filter(isChatGPTSignInSupportedInput);
-	originalChatGPTSignInInputs.set(input, { original: model.input, projected: [...input] });
-	return { ...model, input };
 }
 
 /**
