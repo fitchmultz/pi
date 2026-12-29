@@ -26,6 +26,7 @@ jobs:
       linux-matrix: ${{ steps.scope.outputs.linux-matrix }}
       mac-matrix: ${{ steps.scope.outputs.mac-matrix }}
       mac-suites: ${{ steps.scope.outputs.mac-suites }}
+      mac-full: ${{ steps.scope.outputs.mac-full }}
       skip-runtime: ${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}
       skip-mac: ${{ steps.scope.outputs.mac-suites == '' }}
       skip-matrix: ${{ steps.scope.outputs.skip-matrix == 'true' || steps.reuse.outputs.verified == 'true' }}
@@ -393,7 +394,7 @@ jobs:
         run: brew install fd ripgrep tmux coreutils
 
       - name: Restore the pi-env daemon
-        if: runner.os == 'macOS' && matrix.name == 'other' && github.event_name != 'pull_request'
+        if: runner.os == 'macOS' && matrix.name == 'other' && (github.event_name != 'pull_request' || needs.scope.outputs.mac-full == 'true')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/pi-env-daemon
@@ -401,6 +402,8 @@ jobs:
 
       - name: Build and test
         if: runner.os == 'macOS'
+        env:
+          PI_MAC_FULL: ${{ needs.scope.outputs.mac-full == 'true' && '1' || '0' }}
         run: scripts/ci-mac.sh "${{ matrix.name }}"
 
   mcp-conformance:

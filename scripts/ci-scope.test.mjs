@@ -466,12 +466,9 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["packages/tui/src/wheel-scroll.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/terminal.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/alt-screen-search.ts", ["coding-agent", "other"], ["other"]],
-		["packages/env/daemon/src/main.rs", ["other", "roam"], ["other"]],
-		["packages/env/scripts/build-daemon.mjs", ["other", "roam"], ["other"]],
-		["packages/env/src/ssh.ts", ["other", "roam"], ["other"]],
-		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
-		["packages/durable/src/env/node-watch.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
-		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
+		["packages/durable/src/env/node-watch.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
+		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
 		["packages/coding-agent/src/core/tools/local-shell.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/shell.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/clipboard.ts", ["coding-agent"], ["coding-agent"]],
@@ -493,11 +490,20 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["scripts/build.mjs", all, allMac],
 		["test.sh", all, allMac],
 	];
+	const runnerScripts = new Set([
+		"scripts/ci-mac.sh",
+		"scripts/ci-mac-capacity.mjs",
+		"scripts/test-suite.sh",
+		"scripts/build.mjs",
+		"test.sh",
+	]);
 	for (const [path, linuxSuites, macSuites] of darwinPrCases) {
 		const f = createRepoFixture(t);
 		f.write(path, "changed\n");
 		const head = f.commit(`pr ${path}`);
-		assertPlanned(f.invoke(["--event", "pull_request", "--base", f.base, "--head", head]), linuxSuites, macSuites);
+		const result = f.invoke(["--event", "pull_request", "--base", f.base, "--head", head]);
+		assertPlanned(result, linuxSuites, macSuites);
+		assert.equal(parseOutputs(result.output)["mac-full"], String(runnerScripts.has(path)));
 	}
 
 	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
@@ -506,6 +512,10 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["packages/tui/src/tui.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
 		["packages/agent/src/agent.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
 		["packages/env/src/index.ts", ["other", "roam"], ["other"]],
+		// packages/env PR macOS coverage lives in env.yml so ci.yml does not queue an extra other lane.
+		["packages/env/daemon/src/main.rs", ["other", "roam"], ["other"]],
+		["packages/env/scripts/build-daemon.mjs", ["other", "roam"], ["other"]],
+		["packages/env/src/ssh.ts", ["other", "roam"], ["other"]],
 		["packages/durable/src/index.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
 		["packages/durable/src/env/decode.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
 		["packages/chord/src/index.ts", all, ["chord"]],
@@ -1033,8 +1043,8 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		);
 	}
 
-	// PRs touching Darwin-sensitive env SSH or durable conformance paths skip daemons but still run macOS tests.
-	for (const darwinNoDaemonPath of ["packages/env/src/ssh.ts", "packages/durable/src/testing/env-conformance.ts", "scripts/ci-mac.sh"]) {
+	// PRs touching Darwin-sensitive env SSH/paths or durable conformance paths skip daemons but still run macOS tests.
+	for (const darwinNoDaemonPath of ["packages/env/src/ssh.ts", "packages/env/src/paths.ts", "packages/durable/src/testing/env-conformance.ts", "scripts/ci-mac.sh"]) {
 		const isolated = createRepoFixture(t);
 		isolated.write(darwinNoDaemonPath, "changed\n");
 		const head = isolated.commit(`change ${darwinNoDaemonPath}`);
@@ -1044,11 +1054,12 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		);
 	}
 
-	// PRs touching daemon sources, build script, Cargo files, or workflow files build Linux/Android daemons (omitting darwin-arm64) and run macOS tests.
+	// PRs touching daemon sources, Cargo manifests, build script, env package.json, or workflow files build Linux/Android daemons (omitting darwin-arm64) and run macOS tests.
 	for (const daemonPath of [
 		"packages/env/daemon/src/main.rs",
+		"packages/env/daemon/Cargo.toml",
 		"packages/env/scripts/build-daemon.mjs",
-		"packages/env/Cargo.toml",
+		"packages/env/package.json",
 		".github/workflows/env.yml",
 		".github/workflows/env-daemons.yml",
 	]) {

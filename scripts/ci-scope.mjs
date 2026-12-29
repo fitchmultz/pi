@@ -152,8 +152,6 @@ const PR_MAC_OTHER_PATHS = new Set([
 	"packages/tui/src/wheel-scroll.ts",
 	"packages/tui/src/terminal.ts",
 	"packages/tui/src/alt-screen-search.ts",
-	"packages/env/scripts/build-daemon.mjs",
-	"packages/env/src/ssh.ts",
 ]);
 const PR_MAC_CODING_AGENT_PATHS = new Set([
 	...MAC_CODING_AGENT_PATHS,
@@ -187,12 +185,7 @@ function macSuitesForPullRequestPath(path) {
 	/** @type {string[]} */
 	const suites = [];
 	if (PR_MAC_CODING_AGENT_PATHS.has(path)) {suites.push("coding-agent");}
-	if (
-		PR_MAC_OTHER_PATHS.has(path) ||
-		path.startsWith("packages/tui/native/darwin/") ||
-		path.startsWith("packages/env/daemon/") ||
-		isDurableNodeEnvPath(path)
-	) {
+	if (PR_MAC_OTHER_PATHS.has(path) || path.startsWith("packages/tui/native/darwin/")) {
 		suites.push("other");
 	}
 	if (isDurableNodeEnvPath(path)) {suites.push("durable");}
@@ -350,6 +343,7 @@ function reportScope(files, event) {
 	const defaultLinuxSuites = macOnly ? [] : allSuites;
 	const suites = files.length > 0 ? selectSuites(files) : defaultLinuxSuites;
 	const macSuites = files.length > 0 ? selectMacSuites(files, suites, event) : allMacSuites;
+	const macFull = event !== "pull_request" || files.length === 0 || files.some((path) => MAC_RUNNER_SCRIPTS.has(path));
 	const docsOnly = suites.length === 0 && macSuites.length === 0;
 	const matrix = testMatrix(suites, macSuites);
 	const { GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = process.env;
@@ -371,6 +365,7 @@ function reportScope(files, event) {
 			`linux-matrix=${JSON.stringify({ include: linux })}`,
 			`mac-matrix=${JSON.stringify({ include: mac })}`,
 			`mac-suites=${mac.map((lane) => lane.name).join(",")}`,
+			`mac-full=${macFull}`,
 		].join("\n") + "\n");
 	}
 	if (GITHUB_STEP_SUMMARY !== undefined && GITHUB_STEP_SUMMARY !== "") {
@@ -404,7 +399,7 @@ const ENV_DAEMON_JOBS = [
 const isEnvDaemonPrPath = (path) =>
 	path.startsWith("packages/env/daemon/") ||
 	path === "packages/env/scripts/build-daemon.mjs" ||
-	/^packages\/env\/Cargo\.[^/]+$/.test(path) ||
+	path === "packages/env/package.json" ||
 	path === ".github/workflows/env.yml" ||
 	path === ".github/workflows/env-daemons.yml";
 
@@ -412,6 +407,7 @@ const isEnvDaemonPrPath = (path) =>
 const isEnvMacPrPath = (path) =>
 	isEnvDaemonPrPath(path) ||
 	path === "packages/env/src/ssh.ts" ||
+	path === "packages/env/src/paths.ts" ||
 	isDurableNodeEnvPath(path) ||
 	MAC_RUNNER_SCRIPTS.has(path);
 
@@ -428,6 +424,9 @@ function reportEnvScope(files, event) {
 	const isPullRequest = event === "pull_request";
 	const buildDaemons = files.length === 0 || files.some(isPullRequest ? isEnvDaemonPrPath : isEnvDaemonPath);
 	const skipMac = isPullRequest && files.length > 0 && !files.some(isEnvMacPrPath);
+	// Keeping release-daemons (macos-latest, darwin-arm64) in main's required-jobs when
+	// build-daemons is true is intentional fail-closed behavior so main builds and verifies
+	// the darwin-arm64 daemon artifact that PRs intentionally skip.
 	const daemonJobs = isPullRequest ? ENV_PR_DAEMON_JOBS : ENV_DAEMON_JOBS;
 	// Main pushes always run tests-mac independently of reuse, so PR reuse only requires Linux/daemon jobs.
 	const requiredJobs = buildDaemons ? [...ENV_LINUX_TEST_JOBS, ...daemonJobs] : [...ENV_LINUX_TEST_JOBS];
