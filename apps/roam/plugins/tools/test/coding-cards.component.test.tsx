@@ -2,10 +2,9 @@
 // tools plugin's real page facet), at a desktop's width, a command's (the widest card) at a phone's too, on calls written into the
 // session's conversation by its own worker as Durable writes them (`test/plugins/transcript-answer`, the calls of
 // `cards-page.ts`):
-// a failed call's step says what went wrong in the card's words, how it failed at the end of its title's line ("exit
-// 127", else "Failed"), and opens to its error without Durable's diagnostics block, nowhere on the page, its part
+// a failed call's title says "Failed" and opens to the reason and the tool's error, without Durable's diagnostics block,
 // followed by nothing, each error marked as one; a read cut short says so in a quiet line; a command's step is one
-// terminal block: the command once, its output's last ten lines until "Show all N lines" (and back), a timeout's reason
+// terminal block: the command once, its output's last twelve lines until "Show all" (and back), a timeout's reason
 // apart from its output, a spilled output's file in a quiet line, its word and time; its output as written (empty lines
 // and trailing spaces counted and kept); an edit's step shows its Changes as a diff (added and removed lines marked), a
 // write's its Content, neither the tool's sentence; a long diff's closed preview draws only the lines it shows. In a
@@ -92,6 +91,7 @@ function shown(index: number) {
 		toggle: text("[data-tools-code] > button[aria-expanded]"),
 		notes: [...item.querySelectorAll("[data-step-note]")].map((note) => note.textContent),
 		error: text("[data-tools-command-error]"),
+		failure: text("[data-step-error-summary]"),
 		spilled: text("[data-tools-command-spilled]"),
 	};
 }
@@ -110,13 +110,14 @@ async function commandSteps(viewport: typeof PHONE): Promise<void> {
 	await written(viewport, COMMANDS, "The build fails.");
 	await openSteps(COMMANDS.length);
 	const [build, listing, upload] = [0, 1, 2].map(shown);
-	assert.equal(build!.end, ", exit 1,  · 2.3s", "its exit code and time");
+	assert.equal(build!.end, ", Failed, 2.3s", "a failure and its time");
+	assert.equal(build!.failure, "exit 1", "the exit code inside the opened step");
 	assert.deepEqual(build!.labels, ["Terminal"], "no Input section");
 	assert.equal(build!.prompt, "$ npm run build 2>&1 | tail -40", "the command once");
-	assert.equal(build!.lines[0], BUILD_OUTPUT.split("\n").slice(-10).join("\n"), "its last ten lines");
-	assert.equal(build!.toggle, "Show all 38 lines", "Show all its lines");
+	assert.equal(build!.lines[0], BUILD_OUTPUT.split("\n").slice(-12).join("\n"), "its last twelve lines");
+	assert.equal(build!.toggle, "Show all", "Show all its lines");
 	assert.equal(listing!.end, ", 61ms", "a command that went well: its time");
-	assert.equal(listing!.toggle, "Show all 400 lines", "the listing's Show all");
+	assert.equal(listing!.toggle, "Show all", "the listing's Show all");
 	assert.equal(listing!.spilled, "The whole output is in /tmp/pi-bash-1a2b3c.log", "where the whole output is");
 	assert.equal(
 		document.querySelector<HTMLElement>(`${step(0)} section`)?.dataset.toolsCodeError,
@@ -124,39 +125,39 @@ async function commandSteps(viewport: typeof PHONE): Promise<void> {
 		"the failed command's block marked",
 	);
 	// Opus M1, Astra must 4: a timeout says why, apart from the output it printed before.
-	assert.match(upload!.button, /^Ran \.\/upload\.shCommand timed out after 30 seconds/, "the timeout's words");
-	assert.equal(upload!.end, ", timed out,  · 30s", "timed out");
+	assert.equal(upload!.button, "Ran ./upload.sh, Failed, 30s");
+	assert.equal(upload!.failure, "timed out");
 	assert.equal(upload!.lines[0], "uploading dist/app.js\nuploading dist/app.css", "its output");
 	assert.equal(upload!.error, "Command timed out after 30 seconds", "its reason, apart");
 	assert.equal(upload!.toggle, null, "two lines: nothing to open");
 	await toggle(0);
 	await waitFor(() => assert.equal(codeLines(0).split("\n").length, 38, "every line"));
-	assert.equal(shown(0).toggle, "Show the last 10 lines", "and back");
+	assert.equal(shown(0).toggle, "Show less", "and back");
 }
 
 describe("the coding tools' cards (desktop)", () => {
-	// The browser keeps the phone's run for the exit code whole at the end of the title's line.
+	// The browser also checks geometry at a phone's width.
 	it("a failed step says what went wrong in its words and opens to its error, never Durable's diagnostics block (desktop)", async () => {
 		await written(DESKTOP, FAILING, "Three things failed.");
 		await openSteps(FAILING.length);
 		const all = document.body.textContent ?? "";
 		assert.ok(!all.includes("<harness>") && !all.includes("[error]"), "no diagnostics block anywhere");
 		const [read, edit, bash] = [0, 1, 2].map(shown);
-		assert.match(read!.button, /^Read secrets\.jsonNo such file: server\/secrets\.json/, "the read's words");
+		assert.equal(read!.button, "Read secrets.json, Failed, 12ms");
 		// A failure without a card's word says Failed, as a step row does.
-		assert.equal(read!.end, ", Failed,  · 12ms", "Failed, and its time");
+		assert.equal(read!.end, ", Failed, 12ms", "Failed, and its time");
 		assert.deepEqual(read!.labels, ["Error"], "the read's error alone");
 		assert.equal(
 			read!.lines[0],
 			"ENOENT: no such file or directory, open '/home/kim/webshop/server/secrets.json'",
 			"the read's error",
 		);
-		assert.match(edit!.button, /^Edited package\.jsonCould not find the exact text in package\.json/, "the edit's");
+		assert.match(edit!.button, /^Edited package\.json, Failed/, "the edit's words");
 		assert.deepEqual(edit!.labels, ["Changes", "Error"], "what it asked for, then why it failed");
 		assert.equal(edit!.lines[0], '@@\n-"version": "9.9.9"\n+"version": "2.3.2"', "its changes");
 		assert.match(edit!.lines[1] ?? "", /^Could not find the exact text in package\.json/, "its error");
-		assert.match(bash!.button, /^Ran \.\/deploy\.sh --dry-run\/bin\/bash: line 1/, "the command's words");
-		assert.equal(bash!.end, ", exit 127,  · 240ms", "its exit code and time");
+		assert.equal(bash!.button, "Ran ./deploy.sh --dry-run, Failed, 240ms");
+		assert.equal(bash!.failure, "exit 127", "the exit code in the open panel");
 		assert.deepEqual(bash!.labels, ["Terminal"], "one terminal block");
 		assert.equal(bash!.prompt, "$ ./deploy.sh --dry-run", "the command once");
 		assert.equal(bash!.lines[0], "/bin/bash: line 1: ./deploy.sh: No such file or directory", "its output");
@@ -242,7 +243,7 @@ describe("the coding tools' cards (desktop)", () => {
 		await openSteps(1);
 		const count = () => document.querySelectorAll(`${step(0)} [data-diff]`).length;
 		assert.equal(count(), 12, "its first twelve lines");
-		assert.equal(shown(0).toggle, "Show all 2000 lines", "Show all its lines");
+		assert.equal(shown(0).toggle, "Show all", "Show all its lines");
 		await toggle(0);
 		await waitFor(() => assert.equal(count(), 2000, "every line"));
 	});
@@ -261,8 +262,7 @@ describe("a command's output", () => {
 		const output = `${Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n")}  \n\n\n`;
 		await written(DESKTOP, [{ tool: "bash", args: { command: "cat fixture" }, result: output }], "Printed.");
 		await openSteps(1);
-		assert.equal(shown(0).toggle, "Show all 12 lines", "twelve lines counted");
-		await toggle(0);
-		await waitFor(() => assert.equal(codeLines(0), output.slice(0, -1), "as written"));
+		assert.equal(shown(0).toggle, null, "twelve lines fit without a disclosure");
+		assert.equal(codeLines(0), output.slice(0, -1), "as written");
 	});
 });

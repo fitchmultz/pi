@@ -8,7 +8,7 @@ import { defineFacet, plugin, Translations } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
-import { CallWords } from "../call-words.tsx";
+import { CallTitle } from "../call-words.tsx";
 import type { CardCall, Label } from "../contract.web.ts";
 
 const messages = plugin("roam-words-probe").messages({
@@ -49,11 +49,11 @@ describe("a call's words", () => {
 		page = await componentPage({ builtIns: [], language, facets: [{ name: "roam-words-probe", facet: TEXTS }] });
 		page.render(
 			<p data-words="">
-				<CallWords card={{ describe: () => label }} call={CALL} />
+				<CallTitle card={{ describe: () => label }} call={CALL} />
 			</p>,
 		);
 		return await waitFor(() => {
-			const words = document.querySelector<HTMLElement>("[data-words]");
+			const words = document.querySelector<HTMLElement>("[data-tool-card-title]");
 			// The key shows until the language is followed.
 			assert.ok(words !== null && /[^a-z]/.test(words.textContent ?? ""));
 			return words;
@@ -96,6 +96,7 @@ describe("a call's words", () => {
 			extra: messages.message("calls", 3),
 		});
 		assert.equal(probed.querySelector("bdi")?.textContent, "pushups");
-		assert.match(probed.textContent ?? "", /^Probed pushups, 3 calls$/);
+		assert.equal(probed.textContent, "Probed pushups");
+		assert.equal(document.querySelector("[data-tool-card-summary]")?.textContent, ", 3 calls");
 	});
 });

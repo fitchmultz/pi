@@ -18,7 +18,15 @@ import { messages } from "./messages.ts";
 /** A coding tool's card's words, description, failure, file, input and its output's language. */
 export type CodingWords = Pick<
 	ToolCard,
-	"describe" | "running" | "description" | "failure" | "file" | "summary" | "input" | "outputLanguage"
+	| "describe"
+	| "running"
+	| "description"
+	| "failure"
+	| "file"
+	| "summary"
+	| "input"
+	| "outputLanguage"
+	| "resultSummary"
 >;
 
 /** Whether a call failed: an error, or cut by a restart. */
@@ -27,16 +35,12 @@ export function callFailed(status: CallStatus): boolean {
 }
 
 /**
- * bash's words: "Ran" a command, or "Searched" for a search command (`rg`, `grep`, `find` …); a failure described by why
- * it failed when its exit code doesn't say it (a timeout), else by its output's first line, and named by its exit code
- * or how it ended ("exit 1", "timed out", "aborted"). Its step is its terminal block (`command-detail.tsx`).
+ * bash's words: "Ran" a command, or "Searched" for a search command (`rg`, `grep`, `find` …). An opened failure says
+ * its exit code or how it ended ("exit 1", "timed out", "aborted"). The terminal block shows the output once.
  */
 export const bashWords: CodingWords = {
 	describe: (call) => commandLabel(commandOf(call), "cardRan", "cardSearched"),
 	running: (call) => commandLabel(firstLine(commandOf(call)) ?? "", "cardRunning", "cardSearching"),
-	// A failure's reason or first line says what went wrong; a success's last line is its result.
-	description: (call) =>
-		callFailed(call.status) ? (firstLine(commandErrors(call) ?? "") ?? failureLine(call)) : lastLine(call.output),
 	failure: (call) => {
 		const code =
 			EXITED.exec(call.diagnostics.find((each) => each.code === "exit_code")?.message ?? "")?.[1] ??
@@ -82,6 +86,7 @@ export const readWords: CodingWords = {
 	describe: (call) => fileLabel(readPath(call), "read", "cardRead", "cardReadNothing"),
 	running: (call) => fileLabel(readPath(call), "read", "cardReading", "cardReadingNothing"),
 	description: (call) => fileFailure(call, readPath(call)) ?? readRangeOf(call) ?? readPath(call),
+	resultSummary: readRangeOf,
 	file: readPath,
 	summary: (count, place) => ({ message: messages.message("readFiles", count, place), count }),
 	// Its path is its description, what it read its output.
@@ -277,14 +282,6 @@ function firstLine(text: string): string | undefined {
 	return text
 		.split("\n")
 		.find((line) => line.trim() !== "")
-		?.trim();
-}
-
-/** A text's last non-empty line, trimmed: a command's result. */
-function lastLine(text: string): string | undefined {
-	return text
-		.split("\n")
-		.findLast((line) => line.trim() !== "")
 		?.trim();
 }
 

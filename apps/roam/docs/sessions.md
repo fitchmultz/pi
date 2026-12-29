@@ -430,7 +430,7 @@ the turn's answer and its results (in-place ones join those after the answer); i
 on one line per turn, and the answer being written has no row (it may still turn out to be a note) until it is
 committed. 2: as described above. 3: each answer's thinking a closed `thought` row of its own
 (`rows/thought-row.tsx`), only runs of calls on lines. 4: thinking open, and each call a `step` row of its own
-(`rows/step-row.tsx`, a one-item Ticker, pressed it shows the call in the steps view); no lines but the one waiting
+(`rows/step-row.tsx`, a compact call line that opens the call in the steps view); no activity lines but the one waiting
 for a run's first step. The steps view builds its rows as at 2 (at 1 as at 1) and finds the run holding the step it
 was given, so a run shows whole, its thinking among its calls, at every level; a run further back than the loaded
 entries (its address opened again after a reload) offers Load earlier, and once the conversation's start is loaded and

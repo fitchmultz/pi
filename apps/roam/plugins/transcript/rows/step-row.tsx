@@ -1,18 +1,15 @@
-// A call as a row of its own (detail 4): its step's line as the steps view shows it, on a Ticker of one item; the same
-// line heads a `standalone` tool's call's row (`call-row.tsx`, `nested-row.tsx`).
+// A call as a row of its own (detail 4): the same compact title as the steps view and a `standalone` tool's row
+// (`call-row.tsx`, `nested-row.tsx`).
 
-import { Ticker } from "@earendil-works/elanor-react";
-import type { MessageData } from "@earendil-works/pi-roam/v1";
 import { ChevronRightIcon, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useMemo } from "react";
-import { CallIcon, CallWords, Extra, useCallStatusWord } from "../call-words.tsx";
-import { callFailed, cardCallOf, toolCallOf } from "../cards.ts";
-import { type CardCall, type ToolCard, ToolCards } from "../contract.web.ts";
+import { CallTitle } from "../call-words.tsx";
+import { toolCallOf } from "../cards.ts";
+import { type ToolCall, type ToolCard, ToolCards } from "../contract.web.ts";
 import type { CallRef } from "../rows.ts";
 import { useOpenSteps } from "../steps-sheet.tsx";
 import { useRunShown } from "../steps-shown.ts";
 import { useCallSlots, useCallStatus, useTranscript } from "../transcript-context.ts";
-import styles from "./rows.module.css";
 
 /** `call`'s line. */
 export function StepRow({ call }: { readonly call: CallRef }) {
@@ -22,60 +19,41 @@ export function StepRow({ call }: { readonly call: CallRef }) {
 	const cards = useRegistry(ToolCards);
 	// A call known only by its result has no arguments its tool's card could read: the generic words.
 	const card = call.kind === "call" ? cards?.get(call.name)?.value.card : undefined;
-	const cardCall = useMemo(() => cardCallOf(call, status, session), [call, status, session]);
-	const failure = status === "error" ? card?.failure?.(toolCallOf(call, slot, nested, status, session)) : undefined;
-	return <CallLine card={card} call={cardCall} failure={failure} step={call.toolCall} />;
+	const tool = useMemo(() => toolCallOf(call, slot, nested, status, session), [call, slot, nested, status, session]);
+	return <CallLine card={card} call={tool} step={call.toolCall} />;
 }
 
 /**
- * A call's line as the steps view shows it, on a Ticker of one item: its icon and words, how it failed (`failure`, its
- * card's word, else the generic), and a press opening the steps view at step `step` (a script's call: its script's).
+ * A call's compact title and result, opening the steps view at `step` (a nested call opens its script).
  * A step's row (detail 4) and a `standalone` tool's call, a row of its own, draw it.
  */
 export function CallLine({
 	card,
 	call,
-	failure,
 	step,
 }: {
 	readonly card: ToolCard | undefined;
-	readonly call: CardCall;
-	readonly failure: MessageData | undefined;
+	readonly call: ToolCall;
 	readonly step: string;
 }) {
 	const { session, conversation } = useTranscript();
 	const openSteps = useOpenSteps();
-	const active = call.status === "pending" || call.status === "running" || call.status === "parked";
-	const failed = callFailed(call.status);
-	const word = useCallStatusWord(call.status, failure);
 	// The steps view names the run by the step pressed; it finds the run holding it.
 	const open = useRunShown(session, conversation, step);
 	const press = openSteps === undefined ? undefined : () => openSteps({ conversation, run: step, step });
 	return (
-		<Ticker.Root active={active} live={false}>
-			<Ticker.Line
-				className={styles.line}
-				data-transcript-step-row={call.name}
-				data-status={call.status}
-				render={
-					press === undefined
-						? undefined
-						: (line) => <button {...line} type="button" aria-expanded={open} onClick={press} />
-				}
-			>
-				<Ticker.Viewport>
-					<Ticker.Item value={step} semantic={failed ? "negative" : "neutral"}>
-						<CallIcon card={card} call={call} />
-						<CallWords card={card} call={call} />
-						{word === undefined ? null : <Extra negative={failed || undefined}>{word}</Extra>}
-					</Ticker.Item>
-				</Ticker.Viewport>
-				{press === undefined ? null : (
-					<Ticker.End aria-hidden>
-						<ChevronRightIcon />
-					</Ticker.End>
-				)}
-			</Ticker.Line>
-		</Ticker.Root>
+		<CallTitle
+			card={card}
+			call={call}
+			tool={call}
+			end={press === undefined ? undefined : <ChevronRightIcon />}
+			render={
+				press === undefined ? (
+					<span data-transcript-step-row={call.name} />
+				) : (
+					<button type="button" data-transcript-step-row={call.name} aria-expanded={open} onClick={press} />
+				)
+			}
+		/>
 	);
 }

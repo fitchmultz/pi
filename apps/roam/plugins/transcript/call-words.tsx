@@ -18,10 +18,11 @@ import {
 	useMessageText,
 } from "@earendil-works/pi-roam/v1/web";
 import type { ComponentType } from "react";
-import { callLabel, shortArgument } from "./cards.ts";
-import type { CallStatus, CardCall, Label, ToolCard } from "./contract.web.ts";
+import { callLabel, callResultCount, shortArgument } from "./cards.ts";
+import type { CallStatus, CardCall, Label, ToolCall, ToolCard, ToolCardLineProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rows/rows.module.css";
+import { ToolCardLineView } from "./rows/tool-card-line.tsx";
 
 /** Each label kind's icon: a terminal for a command, a magnifier for a search, a page for a read, a pencil for an edit. */
 const ICONS: Record<Label["kind"], ComponentType> = {
@@ -38,48 +39,75 @@ const ICONS: Record<Label["kind"], ComponentType> = {
 /** The label kinds whose object is code (a command, a pattern): set in the code typeface. */
 const CODE: ReadonlySet<Label["kind"]> = new Set(["command", "search"]);
 
-/** `call`'s icon: its label's kind's, a wrench without a label. */
-export function CallIcon({ card, call }: { readonly card: ToolCard | undefined; readonly call: CardCall }) {
-	const Icon = ICONS[callLabel(card, call)?.kind ?? "tool"];
-	return <Icon />;
-}
-
 /** A thought's icon: sparkles. */
 export const ThoughtIcon = AutoAwesomeIcon;
 
-/** `call`'s words without its icon: its card's label (`callLabel`), else its tool's name and first short argument. */
-export function CallWords({ card, call }: { readonly card: ToolCard | undefined; readonly call: CardCall }) {
+/** A tool's shared collapsed title, including its result once known. */
+export function CallTitle({
+	card,
+	call,
+	tool,
+	...line
+}: Pick<ToolCardLineProps, "end" | "render"> & {
+	readonly card: ToolCard | undefined;
+	readonly call: CardCall;
+	readonly tool?: ToolCall | undefined;
+}) {
 	const text = useMessageText();
+	const { t } = useMessages(messages);
 	const label = callLabel(card, call);
+	const Icon = ICONS[label?.kind ?? "tool"];
+	const status = statusMessage(call.status);
+	let summary: string | undefined;
+	if (status !== undefined) {
+		summary = t(status);
+	} else {
+		const done = tool?.status === "done" ? tool : undefined;
+		const custom = (done === undefined ? undefined : card?.resultSummary?.(done)) ?? label?.extra;
+		if (custom !== undefined) {
+			summary = typeof custom === "string" ? custom : text(custom);
+		} else if (done !== undefined) {
+			const count = callResultCount(done);
+			summary = count === undefined ? t("statusDone") : t(count.kind, count.count);
+		}
+	}
+	return (
+		<ToolCardLineView {...line} icon={<Icon />} status={call.status} summary={summary} durationMs={tool?.durationMs}>
+			<CallWords label={label} call={call} />
+		</ToolCardLineView>
+	);
+}
+
+/** `call`'s words without its icon: its card's label (`callLabel`), else its tool's name and first short argument. */
+function CallWords({ label, call }: { readonly label: Label | undefined; readonly call: CardCall }) {
+	const text = useMessageText();
 	if (label === undefined) {
 		const argument = shortArgument(call);
 		return (
 			<>
-				<span className={styles.verb}>{call.name}</span>
-				{argument === undefined ? null : " "}
-				{argument === undefined ? null : <InlineCode variant="plain">{argument}</InlineCode>}
+				<span className={styles.verb}>{argument === undefined ? call.name : `${call.name} `}</span>
+				{argument === undefined ? null : (
+					<InlineCode className={styles.toolObject} variant="plain">
+						{argument}
+					</InlineCode>
+				)}
 			</>
 		);
 	}
-	const extra = label.extra === undefined ? null : <Extra>{text(label.extra)}</Extra>;
-	if (label.object === undefined)
-		return (
-			<>
-				<span className={styles.verb}>{text(label.verb)}</span>
-				{extra}
-			</>
-		);
+	if (label.object === undefined) return <span className={styles.verb}>{text(label.verb)}</span>;
 	const object = CODE.has(label.kind) ? (
-		<InlineCode variant="plain">{label.object}</InlineCode>
+		<InlineCode className={styles.toolObject} variant="plain">
+			{label.object}
+		</InlineCode>
 	) : (
-		<bdi>{label.object}</bdi>
+		<bdi className={styles.toolObject}>{label.object}</bdi>
 	);
 	const placed = placedObject(label.verb, label.object, text);
 	if (placed === undefined)
 		return (
 			<>
-				<span className={styles.verb}>{text(label.verb)}</span> {object}
-				{extra}
+				<span className={styles.verb}>{`${text(label.verb)} `}</span>
+				{object}
 			</>
 		);
 	return (
@@ -87,7 +115,6 @@ export function CallWords({ card, call }: { readonly card: ToolCard | undefined;
 			{placed.before === "" ? null : <span className={styles.verb}>{placed.before}</span>}
 			{object}
 			{placed.after === "" ? null : <span className={styles.verb}>{placed.after}</span>}
-			{extra}
 		</>
 	);
 }
@@ -131,21 +158,19 @@ export function NoteWords() {
 }
 
 /**
- * A call's standing in a word: how it failed (`cardWord`, "exit 1", else "Failed"), "Interrupted" for one a restart
- * cut, "Canceled" for one stopped, "Waiting" for one parked; none for pending, running or done.
+ * A call's standing in a word: "Failed", "Interrupted", "Canceled", or "Waiting".
+ * Failure specifics belong in the opened step.
  */
-export function useCallStatusWord(status: CallStatus, cardWord: MessageData | undefined): string | undefined {
-	const { t } = useMessages(messages);
-	const text = useMessageText();
+function statusMessage(status: CallStatus) {
 	switch (status) {
 		case "error":
-			return cardWord === undefined ? t("statusError") : text(cardWord);
+			return "statusError";
 		case "interrupted":
-			return t("statusInterrupted");
+			return "statusInterrupted";
 		case "cancelled":
-			return t("statusCancelled");
+			return "statusCancelled";
 		case "parked":
-			return t("statusParked");
+			return "statusParked";
 		default:
 			return undefined;
 	}

@@ -120,7 +120,7 @@ function shownCalls(): { readonly count: string; readonly lines: string[]; reado
 	const items = [...step.querySelectorAll("[data-transcript-nested]")];
 	return {
 		count: step.querySelector("[data-transcript-script-calls]")?.textContent ?? "",
-		lines: items.map((each) => each.querySelector("button > span > span:first-child")?.textContent ?? ""),
+		lines: items.map((each) => each.querySelector("[data-tool-card-title]")?.textContent ?? ""),
 		ends: items.map((each) =>
 			[...each.querySelectorAll("button [data-step-failure], button [data-step-ended], button [data-step-time]")]
 				.map((part) => part.textContent)
@@ -189,7 +189,7 @@ describe("code mode's step in the steps view", () => {
 		await script("await tools.read({ path: 'server/config.json' })", "ok", CALLS);
 		await openScript();
 		const failed = await openCall(1, "ENOENT");
-		assert.ok(failed.startsWith("Error"), failed);
+		assert.ok(failed.startsWith("server/secrets.jsonError"), failed);
 		assert.ok(failed.includes("ENOENT: no such file or directory, open 'server/secrets.json'"), failed);
 		// read's card has no input (its path is its description): the path, then that its output went as it ended.
 		assert.equal(await openCall(0, "server/config.json"), `server/config.json${NOT_KEPT}`);
@@ -223,7 +223,7 @@ describe("code mode's step in the steps view", () => {
 		await script("// review", "ok", CODING_CALLS);
 		await openScript();
 		await waitFor(() => assert.equal(shownCalls().ends.length, 4, "the script's four calls"));
-		assert.deepEqual(shownCalls().ends, ["", "", ", exit 42,  · 37ms", ", Canceled,  · 12ms"]);
+		assert.deepEqual(shownCalls().ends, ["", "", ", Failed, 37ms", ", Canceled, 12ms"]);
 		assert.ok(
 			document.querySelector(`${STEP} [data-transcript-nested="mystery"] [data-step-failure]`) === null,
 			"a stop is no failure",
@@ -233,6 +233,7 @@ describe("code mode's step in the steps view", () => {
 		const edit = await openCall(1, "42");
 		assert.ok(edit.includes("17") && edit.includes("42"), `an edit's changes: ${edit}`);
 		const command = await openCall(2, "exit 42");
+		assert.equal(document.querySelector(`${item(2)} [data-step-error-summary]`)?.textContent, "exit 42");
 		assert.ok(command.includes("Command exited with code 42"), `its error: ${command}`);
 	});
 

@@ -62,7 +62,7 @@ describe("the coding tools' code blocks", () => {
 	});
 
 	it("color a write's content in its file's language, plain for a name that names none and a command's output", async () => {
-		const page = await componentPage({ builtIns: [] });
+		const page = await componentPage({ builtIns: ["preferences", "transcript"] });
 		page.render(
 			<>
 				<div data-case="ts">
@@ -87,7 +87,7 @@ describe("the coding tools' code blocks", () => {
 	});
 
 	it("color an edit's diff after its signs and numbers, each side of the file apart", async () => {
-		const page = await componentPage({ builtIns: [] });
+		const page = await componentPage({ builtIns: ["preferences", "transcript"] });
 		// Durable's display diff: a template opened on the old line, none on the new one; a gap; the context after.
 		const diff = ["-1 const a = `", "+1 const a = 1;", " 2 const b = 2;", "   ...", " 9 const c = 3;"].join("\n");
 		const done = call("edit", { path: "src/a.ts", edits: [] }, { details: { diff } });
@@ -118,7 +118,7 @@ describe("the coding tools' code blocks", () => {
 	});
 
 	it("color the replacements an edit asked for, a replacement's head plain; a failure's error plain", async () => {
-		const page = await componentPage({ builtIns: [] });
+		const page = await componentPage({ builtIns: ["preferences", "transcript"] });
 		const failed = call(
 			"edit",
 			{ path: "a.py", edits: [{ oldText: "def a():", newText: "def b():" }] },
@@ -139,7 +139,7 @@ describe("the coding tools' code blocks", () => {
 	});
 
 	it("link a command's paths at a line and an edit's line numbers to the file's lines, the code as written", async () => {
-		const page = await componentPage({ builtIns: [] });
+		const page = await componentPage({ builtIns: ["preferences", "transcript"] });
 		const opened: [string, number | undefined][] = [];
 		// Links naming `src/a.ts` a file, nothing else.
 		const linking: FileLinking = {

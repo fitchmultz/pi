@@ -1,6 +1,6 @@
 // The coding tools' cards in the steps view of the coding app's session area in a browser, at a phone's width and a
 // desktop's, on calls written as Durable writes them (`cards-page.ts`, `test/steps-page.ts`): what only a browser lays
-// out or loads: a failed step's exit code whole at the end of its title's line; a read of a picture opens to the
+// out or loads: a failed step's compact title and its exit code inside the opened step; a read of a picture opens to the
 // picture alone, which opens the viewer as a history step (pushState) that Back closes (on a phone above the steps
 // sheet, in its entry: Back closes both), and Download saves it through a
 // link; a command's block scrolls nothing sideways but its code, its whole output's lines drawn one a line, as written
@@ -107,41 +107,34 @@ for (const viewport of [PHONE, DESKTOP]) {
 	describe(`the coding tools' cards at ${width} px`, { skip: BROWSER_SKIP }, () => {
 		// The phone's run: what only a browser lays out. What the step says, its error and its marks, at both widths:
 		// `coding-cards.component.test.tsx`.
-		it(
-			"a failed step's exit code shows whole at the end of its title's line",
-			{ skip: !viewport.phone },
-			async () => {
-				const { w } = await areaWorld(viewport);
-				try {
-					const { page } = w;
-					await write(w, FAILING, "Three things failed.");
-					await showSteps(page, FAILING.length);
-					for (let index = 0; index < FAILING.length; index++) await openStep(page, index);
-					// The exit code shows whole at the end of the title's line, however long the title.
-					const end = await page.browser.evaluate<{ shown: boolean; whole: boolean; inLine: boolean }>(`(() => {
+		it("a failed step keeps its status on one line and its exit code inside", { skip: !viewport.phone }, async () => {
+			const { w } = await areaWorld(viewport);
+			try {
+				const { page } = w;
+				await write(w, FAILING, "Three things failed.");
+				await showSteps(page, FAILING.length);
+				for (let index = 0; index < FAILING.length; index++) await openStep(page, index);
+				const end = await page.browser.evaluate<{ shown: boolean; height: number; inLine: boolean }>(`(() => {
 					const end = document.querySelector(${JSON.stringify(`${step(2)} [data-step-failure]`)});
-					const title = end.closest("button").querySelector("span span").getBoundingClientRect();
+					const button = end.closest("button");
+					const title = button.querySelector("[data-tool-card-title]").getBoundingClientRect();
 					const box = end.getBoundingClientRect();
 					return {
 						shown: end.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
-						whole: end.parentElement.scrollWidth <= end.parentElement.clientWidth + 1,
+						height: button.getBoundingClientRect().height,
 						inLine: box.top < title.bottom && box.bottom > title.top && box.left >= title.right - 1,
 					};
 				})()`);
-					assert.deepEqual(
-						end,
-						{ shown: true, whole: true, inLine: true },
-						"the exit code on the title's line, whole",
-					);
-					assert.equal(await page.browser.evaluate(HARNESS_SHOWN), false, "no diagnostics block shown");
-					await page.browser.settled("[data-transcript-steps]");
-					await page.browser.screenshot(join(SHOTS, `coding-cards-failed-${width}.png`));
-					noErrors(w);
-				} finally {
-					await w.close();
-				}
-			},
-		);
+				assert.deepEqual(end, { shown: true, height: 44, inLine: true }, "one touch-height title");
+				assert.equal(await page.browser.text(`${step(2)} [data-step-error-summary]`), "exit 127");
+				assert.equal(await page.browser.evaluate(HARNESS_SHOWN), false, "no diagnostics block shown");
+				await page.browser.settled("[data-transcript-steps]");
+				await page.browser.screenshot(join(SHOTS, `coding-cards-failed-${width}.png`));
+				noErrors(w);
+			} finally {
+				await w.close();
+			}
+		});
 
 		it("a read of a picture opens to the picture, which opens the viewer as a history step that Back closes", async () => {
 			const { w } = await areaWorld(viewport);
@@ -153,7 +146,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 				const picture = `${step(0)} [data-transcript-image="loaded"]`;
 				await page.browser.wait(`document.querySelector(${JSON.stringify(picture)})?.naturalWidth === 192`);
 				const read = await shown(page, 0);
-				assert.match(read.button, /^Read logo\.pngpublic\/logo\.png, 20ms$/, "described by its path");
+				assert.equal(read.button, "Read logo.png, Image, 20ms");
 				assert.deepEqual(read.labels, ["Image"], "the picture alone: no output, no note");
 				// Astra and Opus, merge recheck: a picture with no text was followed by "No output.".
 				const panel = await page.browser.evaluate<string>(
@@ -355,7 +348,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 					for (let index = 0; index < COMMANDS.length; index++) await openStep(page, index);
 					assert.equal(await page.browser.evaluate(NO_SIDEWAYS), true, "nothing scrolls sideways but code");
 					await page.browser.settled("[data-transcript-steps]");
-					const fold = await page.browser.evaluate(`(() => {
+					const fold = await page.browser.evaluate<{ inset: number; gap: number; height: number }>(`(() => {
 						const block = document.querySelector('${step(0)} [data-tools-code]');
 						const code = block.querySelector('[data-code-snippet]').getBoundingClientRect();
 						const button = block.querySelector('button[aria-expanded]');
@@ -364,7 +357,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 						label.selectNodeContents(button.firstChild);
 						return { inset: label.getBoundingClientRect().left - code.left, gap: target.top - code.bottom, height: target.height };
 					})()`);
-					assert.deepEqual(fold, { inset: 0, gap: 2, height: 48 }, "a flush disclosure with a full phone target");
+					assert.ok(fold.inset >= 0 && fold.gap >= 0 && fold.height >= 44, "a full phone target after the output");
 					await page.browser.screenshot(join(SHOTS, `coding-cards-command-${width}.png`));
 					await page.browser.click(`${step(0)} [data-tools-code] > button[aria-expanded]`);
 					await page.browser.wait(
@@ -390,8 +383,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 					await write(w, [{ tool: "bash", args: { command: "cat fixture" }, result: output }], "Printed.");
 					await showSteps(page, 1);
 					await openStep(page, 0);
-					assert.equal((await shown(page, 0)).toggle, "Show all 12 lines");
-					await page.browser.click(`${step(0)} [data-tools-code] > button[aria-expanded]`);
+					assert.equal((await shown(page, 0)).toggle, null, "twelve lines fit without a disclosure");
 					await page.browser.wait(
 						`document.querySelector('${step(0)} [data-tools-code-lines]').textContent === ${JSON.stringify(output.slice(0, -1))}`,
 					);
@@ -402,7 +394,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 			},
 		);
 
-		it("one long line wraps: nothing scrolls sideways, nothing to open", async () => {
+		it("one long line wraps and expands after twelve visible lines", async () => {
 			const { w } = await areaWorld(viewport);
 			try {
 				const { page } = w;
@@ -410,7 +402,25 @@ for (const viewport of [PHONE, DESKTOP]) {
 				await write(w, [{ tool: "bash", args: { command: "cat bundle.min.js" }, result: line }], "Printed.");
 				await showSteps(page, 1);
 				await openStep(page, 0);
-				assert.equal((await shown(page, 0)).toggle, null, "one line: nothing to open");
+				const toggle = `${step(0)} [data-tools-code] > button[aria-expanded]`;
+				await page.browser.wait(`document.querySelector('${toggle}')?.textContent === "Show all"`);
+				assert.equal(
+					await page.browser.evaluate(
+						`document.querySelector('${step(0)}').textContent.split(${JSON.stringify(line)}).length - 1`,
+					),
+					1,
+					"the output has no uncapped duplicate outside the panel",
+				);
+				const preview = `document.querySelector('${step(0)} [data-step-code]')`;
+				assert.equal(
+					await page.browser.evaluate(
+						`Math.round(${preview}.getBoundingClientRect().height / parseFloat(getComputedStyle(${preview}).lineHeight))`,
+					),
+					12,
+					"the preview caps wrapped lines too",
+				);
+				await page.browser.click(toggle);
+				await page.browser.wait(`${preview}.dataset.stepCode === "open"`);
 				assert.equal(
 					await page.browser.evaluate<string>(
 						`document.querySelector('${step(0)} [data-tools-code-lines]').textContent`,

@@ -65,8 +65,21 @@
 .row {
 	contain-intrinsic-block-size: auto 0px;
 	margin-inline: calc(-1 * var(--transcript-column-padding, 0px));
-	padding-block: var(--semantic-dimension-space-gap-small);
+	padding-block: var(--semantic-dimension-space-gap-x-small);
 	padding-inline: var(--transcript-column-padding, 0px);
+}
+
+/* Calls and continuation belong to the same turn. A new prompt starts a visibly separate turn. */
+.row:is([data-row-key^="act:"], [data-row-key^="c:"], [data-row-key^="n:"], [data-row-key^="s:"]) {
+	padding-block: 0;
+}
+
+.row:has(> [data-transcript-user]) {
+	padding-block-end: var(--semantic-dimension-space-gap-small);
+}
+
+.row:not([data-row-key="edge"]) + .row:has(> [data-transcript-user]) {
+	padding-block-start: var(--semantic-dimension-space-gap-x-large);
 }
 
 /* A plugin that draws nothing above a run (`RunHead` answering null) leaves no gap there. */

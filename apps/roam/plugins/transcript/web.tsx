@@ -36,6 +36,7 @@ import {
 	type EntryRendererEntry,
 	EntryRenderers,
 	MessageMention,
+	NoticeStrip,
 	PathChip,
 	RunLine,
 	SenderLine,
@@ -49,6 +50,8 @@ import {
 	sidePart,
 	ThingItem,
 	type ToolCardEntry,
+	ToolCardLine,
+	ToolCardPanel,
 	ToolCards,
 	Transcript,
 	TranscriptColumn,
@@ -69,13 +72,16 @@ import { MessageSenderLine } from "./message-sender.tsx";
 import { messages } from "./messages.ts";
 import { requestEntries } from "./request-entries.tsx";
 import { AnswerFootImpl } from "./rows/answer-foot.tsx";
+import { NoticeStripView } from "./rows/notice-strip.tsx";
 import { BuiltInRunLine } from "./rows/run-row.tsx";
+import { ToolCardLineView } from "./rows/tool-card-line.tsx";
 import { WorkingMarkView } from "./rows/working-mark.tsx";
 import { ScriptDetail } from "./script-detail.tsx";
 import { SessionCommandsView } from "./session-commands.tsx";
 import { SessionComposerView } from "./session-composer.tsx";
 import { composedSessionParts } from "./session-parts.ts";
 import { SessionScreen, sessionRoute } from "./session-view.tsx";
+import { ToolCardPanelView } from "./step-code.tsx";
 import { stepsRoute } from "./steps-route.ts";
 import { StepsView } from "./steps-view.tsx";
 import { ThingItemPart } from "./thing-item.tsx";
@@ -101,6 +107,9 @@ export default defineFacet((host, self) => {
 		componentOf(Composer, MessageComposer),
 		componentOf(ComposerFooterView, ComposerFooterImpl),
 		componentOf(AnswerFoot, AnswerFootImpl),
+		componentOf(NoticeStrip, NoticeStripView),
+		componentOf(ToolCardLine, ToolCardLineView),
+		componentOf(ToolCardPanel, ToolCardPanelView),
 		componentOf(TranscriptColumn, InColumn),
 		componentOf(TranscriptDock, TranscriptDockView),
 		componentOf(SenderLine, MessageSenderLine),

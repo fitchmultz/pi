@@ -39,13 +39,12 @@ export function LiveNestedRow({ parent, toolCall }: { readonly parent: string; r
 function NestedCard({ call, script }: { readonly call: NestedCall; readonly script: string }) {
 	const card = useRegistry(ToolCards)?.get(call.name)?.value.card;
 	const Item = card?.item;
-	const failure = call.status === "error" ? card?.failure?.(nestedToolCall(call)) : undefined;
 	return (
 		<div className={styles.card} data-status={call.status} data-transcript-shown={call.name}>
 			{Item !== undefined && call.status === "done" ? (
 				<Item call={call} />
 			) : (
-				<CallLine card={card} call={call} failure={failure} step={script} />
+				<CallLine card={card} call={nestedToolCall(call)} step={script} />
 			)}
 		</div>
 	);

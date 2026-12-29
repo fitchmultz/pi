@@ -173,6 +173,16 @@ export function callFailed(status: CallStatus): boolean {
 	return status === "error" || status === "interrupted";
 }
 
+/** The generic result's size, without exposing output paths, IDs, or diagnostics. */
+export function callResultCount(call: ToolCall): { kind: "resultImages" | "lines"; count: number } | undefined {
+	if (call.images.length > 0) return { kind: "resultImages", count: call.images.length };
+	const output = call.output.trimEnd();
+	if (output === "") return undefined;
+	let lines = 1;
+	for (let next = output.indexOf("\n"); next !== -1; next = output.indexOf("\n", next + 1)) lines++;
+	return { kind: "lines", count: lines };
+}
+
 /**
  * A run's summary of `calls`, in the order the tools were first called: each tool's summary (`cards`'), else the
  * generic words naming the tool with its count (`generic`: "Used web_fetch 3 times"), joined by `join` (the reader's

@@ -4292,14 +4292,16 @@ takes `place` (`first`, `later`) where its language writes it differently there 
   (without an error), `error` (it failed: its `output`, else its `diagnostics`, say why), `interrupted` (a restart cut
   it: count it as failed) and `cancelled` (stopped, no failure). `call.session` is the session, for `useThing` in a card.
 - The first card in plugin order wins a tool name; a second is reported.
+- `resultSummary(call)` supplies the short result of a successful call, for example “3 files updated”. The host draws
+  it next to the title and formats `durationMs`. Put full paths, IDs, and failure details in the opened step.
 - `hasResult` and `result` draw something made for the reader after the turn (a file, a forward with its link), never
   the tool's text answer, which the model reads. The transcript draws `result` and `detail` only when the call's
   activity row is open; keep them cheap.
 - An object names what the reader knows: never an id from the arguments.
-- A call people should see without opening anything: `standalone: true`. Its calls are then rows of their own, all
-  one look: the call's line as the steps view shows it (its words, how it failed, › to its step), and below it the
-  card's `item`, an item card (Elanor's `FileCard`): what the call made or acted on (the thing shown, the terminal, the
-  forward, the plugin, the server) and its Open. A script's call is that row right after the script's; a top-level call
+- A call people should see without opening anything: `standalone: true`. Its calls are then rows of their own:
+  the compact call line that opens its step, or, once done, the card's `item` if it supplies one. An item can open
+  what the call made or acted on (the thing shown, the terminal, the forward, the plugin, the server). A script's call
+  is that row right after the script's; a top-level call
   outside the activity. Its output stays its step's. A thing's item is the transcript's `ThingItem { session, thing,
   said, unseen }` (`/v1/web/transcript`): its kind's icon, its name as the reader sees it, `said` ("Made") and Open, or
   `unseen` ("Made something") and "Not available" for a reader not let in on it; a script's call finds the thing in its
@@ -4313,6 +4315,42 @@ takes `place` (`first`, `later`) where its language writes it differently there 
 
 Test: `apps/roam/plugins/transcript/test/transcript-view.test.ts`, "tool cards", with the probe's card
 (`apps/roam/test/plugins/transcript-probe/web.tsx`). See: target [§18](target-api.md#tool-cards).
+
+#### I want my tool output or custom row to look like the built-in cards
+
+The transcript web facet supplies these components. The standard card already uses them; import them when you draw
+your own `detail`, `item`, or entry renderer. If your plugin needs these components to draw its own UI, add
+`"pi.transcript"` to its manifest's `requires`. Pass the full output to `ToolCardPanel`; it wraps the code, previews
+up to twelve lines, and handles Show all, Show less, and Copy. Use `keep="end"` when the last lines are most useful.
+
+```tsx
+import { TerminalIcon } from "@earendil-works/pi-roam/v1/web";
+import { ToolCardLine, ToolCardPanel } from "@earendil-works/pi-roam/v1/web/transcript";
+
+function JobDetails({ output, label }: { output: string; label: string }) {
+  return <ToolCardPanel label={label} code={output} keep="end" />;
+}
+
+function JobLine({ verb, name, summary, durationMs, open }: {
+  verb: string; name: string; summary: string; durationMs?: number; open: () => void;
+}) {
+  return (
+    <ToolCardLine
+      icon={<TerminalIcon />}
+      render={<button type="button" onClick={open} />}
+      summary={summary}
+      durationMs={durationMs}
+    >
+      <strong>{verb}</strong> {name}
+    </ToolCardLine>
+  );
+}
+```
+
+For an entry that reports a status, render `<NoticeStrip text={status} tone="warning" />` from the same entry point.
+Leave out `tone` for information. A status takes at most one inline `action` (`key`, `label`, `onPress`).
+Use `blocked` with `detail` and `actions` only for an actual failure or blocked state. Test:
+`apps/roam/plugins/transcript/test/tool-card-primitives.test.tsx`.
 
 ### I want to draw my entry kind in the transcript
 

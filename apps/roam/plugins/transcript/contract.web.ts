@@ -4,7 +4,7 @@
 // is reported. Tokens, types and registrations only (and the few lines by which `sidePart` hosts an entry): each
 // importing plugin bundles a copy, its contexts shared through `namedContext`.
 
-import type { ComposerSuggestionTrigger } from "@earendil-works/elanor-react";
+import type { ComposerSuggestionTrigger, useRender } from "@earendil-works/elanor-react";
 import type { EntryId } from "@earendil-works/pi-durable";
 import type {
 	Context,
@@ -39,6 +39,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import type { Found, MentionChip } from "@earendil-works/pi-roam/v1/web/mentions";
 import {
+	type ComponentProps,
 	type ComponentType,
 	createElement,
 	type ReactNode,
@@ -734,6 +735,7 @@ export type ItemCall = CardCall & {
 	readonly output?: string;
 	readonly details?: JsonValue;
 	readonly error?: string;
+	readonly durationMs?: number;
 };
 
 /** A script's nested call, as its card shows it. */
@@ -793,6 +795,65 @@ export type Label = {
 /** Code in a step's detail: its text, and the language it is in (`bash`, `javascript`, `json`) when it is one. */
 export type StepCode = { readonly code: string; readonly language?: string };
 
+/** A compact tool title, its summary, and the elapsed time. Use `strong` for the verb in `children`. */
+export type ToolCardLineProps = {
+	readonly icon: ReactNode;
+	readonly children: ReactNode;
+	readonly summary?: string | undefined;
+	readonly durationMs?: number | undefined;
+	readonly status?: CallStatus | undefined;
+	/** An optional decorative disclosure indicator or navigation chevron. */
+	readonly end?: ReactNode;
+	/** Replaces the default span with a button, link, or disclosure, as an element or render function. */
+	readonly render?: useRender.RenderProp | undefined;
+};
+
+/** The host's one-line tool card. The host handles sizing, truncation, and formatting the duration. */
+export const ToolCardLine = transcriptWeb.component<ToolCardLineProps>("tool-card-line");
+
+/** Selectable tool output, with a localized disclosure when more than twelve lines fit in the preview. */
+export type ToolCardPanelProps = Omit<ComponentProps<"section">, "children"> &
+	StepCode & {
+		readonly label: ReactNode;
+		readonly error?: boolean | undefined;
+		/** Which end to preview. Defaults to the start; terminals generally keep the end. */
+		readonly keep?: "start" | "end" | undefined;
+		/** A prompt above the output, outside the line limit. */
+		readonly prompt?: ReactNode;
+		/** What Copy copies when it differs from `code`, such as a command followed by its output. */
+		readonly copy?: string | undefined;
+		/** Draws the visible source lines (for example as linked paths or a diff). Defaults to highlighted code. */
+		readonly renderCode?: ((lines: readonly string[]) => ReactNode) | undefined;
+	};
+
+/** The host's rail-surface panel for tool output. */
+export const ToolCardPanel = transcriptWeb.component<ToolCardPanelProps>("tool-card-panel");
+
+/** A button for a notice, e.g. Retry for a blocked run. */
+export type NoticeStripAction = { readonly key: string; readonly label: string; readonly onPress: () => void };
+
+/** A short status with one action, or a blocked state with details and recovery actions. */
+export type NoticeStripProps = Omit<ComponentProps<"div">, "children"> & {
+	readonly text: string;
+	readonly icon?: ReactNode;
+	readonly live?: boolean | undefined;
+} & (
+		| {
+				readonly blocked?: false | undefined;
+				readonly tone?: "information" | "warning";
+				readonly action?: NoticeStripAction;
+		  }
+		| {
+				readonly blocked: true;
+				readonly tone?: "warning" | "negative";
+				readonly detail?: ReactNode;
+				readonly actions?: readonly NoticeStripAction[];
+		  }
+	);
+
+/** The host's transcript notice. Reserve `blocked` for failures and states that prevent continuing. */
+export const NoticeStrip = transcriptWeb.component<NoticeStripProps>("notice-strip");
+
 /**
  * A tool's card in the transcript: its words on a run's line and in the steps view, its result for the reader, and what
  * its step shows opened in the steps view, each optional.
@@ -802,13 +863,15 @@ export type ToolCard = {
 	describe?(call: CardCall): Label;
 	/** Its words while it runs ("Running npm test"); left out: `describe`'s. */
 	running?(call: CardCall): Label;
+	/** The compact result of a successful call ("Lines 3–20"). Keep full paths, IDs and diagnostics in its detail. */
+	resultSummary?(call: ToolCall): MessageData | string | undefined;
 	/**
-	 * Its step's second line in the steps view: what came of it (a command's last line, why it failed) or what it was
+	 * The description inside its opened step: what came of it (a command's last line, why it failed) or what it was
 	 * given (a file's path). A string shows as it is (a path, an output line), a message in the reader's language
 	 * ("Image", "Lines 3–20"). Left out: why it failed, else its input's first line when the card gives the input.
 	 */
 	description?(call: ToolCall): MessageData | string | undefined;
-	/** A short word for how it failed: "exit 1". */
+	/** A short explanation inside its opened step: "exit 1". */
 	failure?(call: ToolCall): MessageData | undefined;
 	/**
 	 * The file the call acted on, as the tool was given it (full, or relative to where the conversation works; a read's,

@@ -63,13 +63,7 @@ export const catalog = {
 		changes: "Modifications",
 		content: "Contenu",
 		error: "Erreur",
-		copy: "Copier",
 		openLine: (line: number) => `Ouvrir la ligne ${formatNumber(line)}`,
-		showAllLines: (count: number) => (count <= 1 ? "Tout afficher" : `Afficher les ${formatNumber(count)} lignes`),
-		showFirstLines: (count: number) =>
-			count <= 1 ? "Afficher la première ligne" : `Afficher les ${formatNumber(count)} premières lignes`,
-		showLastLines: (count: number) =>
-			count <= 1 ? "Afficher la dernière ligne" : `Afficher les ${formatNumber(count)} dernières lignes`,
 		fullOutput: (path: string) => `La sortie complète se trouve dans ${path}`,
 		noSuchFile: (path: string) => `Fichier introuvable : ${path}`,
 		noPermission: (path: string) => `Permission refusée : ${path}`,
