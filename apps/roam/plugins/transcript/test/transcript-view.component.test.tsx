@@ -313,6 +313,12 @@ describe("the transcript", () => {
 			],
 			"each by a person the transcript does not know",
 		);
+		const [first, queued] = [...document.querySelectorAll("[data-transcript-user]")];
+		assert.equal(
+			getComputedStyle(queued!.parentElement!).paddingBlockStart,
+			getComputedStyle(first!.parentElement!).paddingBlockStart,
+			"the queued message has the ordinary spacing, not the gap that starts a new turn",
+		);
 	});
 
 	it("draws a drawn input as its author's message, its body by its kind's renderer, committed and queued", async () => {

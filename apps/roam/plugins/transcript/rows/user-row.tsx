@@ -163,6 +163,7 @@ export function UserMessage(props: {
 	);
 	return (
 		<Message.Root
+			className={styles.user}
 			align={own ? "end" : "start"}
 			// The reader's own has no sender line to name it; anyone else's is named by theirs.
 			aria-label={own ? labels.you : undefined}
@@ -196,8 +197,7 @@ function Foot({ entry, author }: Pick<MessageFootProps, "entry" | "author">) {
 }
 
 /**
- * `actions` under a bubble, at the footer line's start (Elanor's `Message.Actions` in `Message.Footer`): small icons,
- * dimmed until used, as an answer's Copy and Quote (rows.module.css), each named by its label, at every width.
+ * `actions` under a bubble: the same neutral icons and hover/touch treatment as an answer's actions.
  */
 function Actions({ actions }: { readonly actions: readonly MessageAction[] }) {
 	return (
@@ -205,6 +205,8 @@ function Actions({ actions }: { readonly actions: readonly MessageAction[] }) {
 			{actions.map((action) => (
 				<IconButton
 					aria-label={action.label}
+					hierarchy="tertiary"
+					semantic="neutral"
 					data-transcript-action={action.key}
 					disabled={action.disabled}
 					key={action.key}

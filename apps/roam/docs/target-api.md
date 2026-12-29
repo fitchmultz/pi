@@ -226,7 +226,7 @@ The contracts' names (each described in its section):
 | terminals | `messages`, `TerminalId` |  |  | `TerminalsPane` |
 | things | `messages` |  |  | `PublicAddressPart`, `PublicAddressParts`, `PublicAddressPartsAt`, `QrCode`, `SharePart`, `SharePartProps`, `ShareParts`, `SharePartsAt` |
 | tools | `CODING_TOOLS`, `CodingTool`, `CodingToolsId`, `CodingToolsKind`, `Disabled`, `messages` |  |  |  |
-| transcript | `messages`, `SessionView` |  |  | `AnswerFoot`, `AnswerFootProps`, `ArrivedCall`, `Attach`, `AttachDrop`, `AttachDropProps`, `AttacherProps`, `AttachReport`, `AttachResult`, `CallStatus`, `CardArgs`, `CardCall`, `Composer`, `ComposerButtonProps`, `ComposerFooterView`, `ComposerFooterViewProps`, `ComposerHandle`, `ComposerPart`, `composerPart`, `ComposerParts`, `ComposerProps`, `ComposerSegment`, `entryRenderer`, `EntryRendererEntry`, `EntryRendererProps`, `EntryRenderers`, `HandOver`, `Label`, `MessageFoot`, `MessageFootProps`, `MessageMention`, `MessageMentionProps`, `MessageSender`, `NestedCall`, `OpenConversation`, `OpenConversationProvider`, `PathChip`, `PathChipProps`, `preHoldSessionComposer`, `Quote`, `Run`, `RunHead`, `RunHeadProps`, `RunLine`, `RunLineProps`, `RunSource`, `RunStep`, `SenderLine`, `SenderLineProps`, `SessionComposer`, `SessionComposerHandle`, `SessionComposerProps`, `SessionPart`, `SessionPartProps`, `SessionParts`, `SessionSide`, `SessionSideProvider`, `ShownImage`, `SideOpenOptions`, `SideOpens`, `sidePart`, `SidePartProps`, `SidePlacement`, `SideTabNameProps`, `TextItem`, `TextSourceProps`, `ThingItem`, `ThingItemProps`, `ToolCall`, `ToolCard`, `toolCard`, `ToolCardEntry`, `ToolCards`, `ToolDiagnostic`, `Transcript`, `TranscriptProps`, `UploadFailure`, `useMarkRead`, `useOpenConversation`, `useSessionSide`, `WorkingMark`, `WorkingMarkProps` |
+| transcript | `messages`, `SessionView` |  |  | `AnswerFoot`, `AnswerFootProps`, `ArrivedCall`, `Attach`, `AttachDrop`, `AttachDropProps`, `AttacherProps`, `AttachReport`, `AttachResult`, `CallStatus`, `CardArgs`, `CardCall`, `Composer`, `ComposerButtonProps`, `ComposerFooterView`, `ComposerFooterViewProps`, `ComposerHandle`, `ComposerPart`, `composerPart`, `ComposerParts`, `ComposerProps`, `ComposerSegment`, `entryRenderer`, `EntryRendererEntry`, `EntryRendererProps`, `EntryRenderers`, `HandOver`, `Label`, `MessageFoot`, `MessageFootProps`, `MessageMention`, `MessageMentionProps`, `MessageSender`, `NestedCall`, `NoticeStrip`, `NoticeStripAction`, `NoticeStripProps`, `OpenConversation`, `OpenConversationProvider`, `PathChip`, `PathChipProps`, `preHoldSessionComposer`, `Quote`, `Run`, `RunHead`, `RunHeadProps`, `RunLine`, `RunLineProps`, `RunSource`, `RunStep`, `SenderLine`, `SenderLineProps`, `SessionComposer`, `SessionComposerHandle`, `SessionComposerProps`, `SessionPart`, `SessionPartProps`, `SessionParts`, `SessionSide`, `SessionSideProvider`, `ShownImage`, `SideOpenOptions`, `SideOpens`, `sidePart`, `SidePartProps`, `SidePlacement`, `SideTabNameProps`, `TextItem`, `TextSourceProps`, `ThingItem`, `ThingItemProps`, `ToolCall`, `ToolCard`, `toolCard`, `ToolCardEntry`, `ToolCardLine`, `ToolCardLineProps`, `ToolCardPanel`, `ToolCardPanelProps`, `ToolCards`, `ToolDiagnostic`, `Transcript`, `TranscriptProps`, `UploadFailure`, `useMarkRead`, `useOpenConversation`, `useSessionSide`, `WorkingMark`, `WorkingMarkProps` |
 
 **Host packages.** Besides the API's entry points, a facet imports the packages its kind's process hands it (`KINDS` in
 `apps/roam/src/app.ts`), one instance each; its build leaves them out. Server and worker facets get the API alone. A web
@@ -7261,9 +7261,9 @@ type StepCode = { code: string; language?: string };                 // `bash`, 
 type ToolCard = {
   describe?(call: CardCall): Label;                                 // "Ran npm test"
   running?(call: CardCall): Label;                                  // "Running npm test"
-  description?(call: ToolCall): MessageData | string | undefined;  // its step's second line: what came of it (a
-                                                                    // string as it is, a message translated)
-  failure?(call: ToolCall): MessageData | undefined;                // a short word: "exit 1"
+  resultSummary?(call: ToolCall): MessageData | string | undefined; // a compact result on a successful call's line
+  description?(call: ToolCall): MessageData | string | undefined;   // words in the opened step
+  failure?(call: ToolCall): MessageData | undefined;                // a short reason in the opened step: "exit 1"
   file?(call: ToolCall): string | undefined;                        // the file it acted on, as the tool was given it
                                                                     // (a read's, an edit's): its step's chip; its
                                                                     // images that file's
@@ -7302,18 +7302,17 @@ type ArrivedCall = { name: string; session: SessionId; args: JsonObject; details
   part is asked with its `place` (`first`, `later`) and its case is never changed: a language whose words change with
   the place (English capitalizes the first) says so in the part's message. Its steps are never rows of the transcript: pressed, the line shows the run in
   the steps view.
-- **The steps view** (`StepsPane`, the transcript plugin's own side entry of `SessionParts`): one run on a timeline,
-  each step its words (`running` while it runs, else `describe`), its title line ending, never cut, with how it failed
-  (its card's `failure` word, "exit 1", else Failed or Interrupted, as a step row says it) and, once it ran, how long it
-  took ("exit 1 · 2.3s"), and its `description` (left out: why it failed, else the first line of the card's `input`),
-  opening to its `input` (left out: the arguments as JSON) and its output (its text, in the card's `outputLanguage`
+  The individual call uses `ToolCardLine`: one line, 28px on desktop or 44px on touch, with its icon, bold verb,
+  object, concise result or status, and duration when known. It truncates the text before giving up space for the time.
+- **The steps view** (`StepsPane`, the transcript plugin's own side entry of `SessionParts`): one run on a timeline.
+  A tool step uses the same line as the transcript. Its `description`, paths, and failure specifics such as an exit
+  code show only when opened, alongside its `input` (left out: the arguments as JSON) and output (its text, in the card's `outputLanguage`
   when it gives one, or for a failure without text its error diagnostics' words; `detail` in its place where the card
-  has one; an image result as its images), as code with a copy button, its lines
-  wrapped where too long from 48rem of the viewport, whole below it (a long one scrolls sideways inside the block: wrapped
-  code is unreadable on a phone), the first 12 of longer code until Show more, code
-  in a language colored where it shows (`CodeText`; a failure's error and a command's output plain); under them
+  has one; an image result as its images). `ToolCardPanel` puts wrapped code on the rail surface, with Copy, and a
+  preview of up to twelve visible lines until Show all; code in a language is colored where it shows (`CodeText`;
+  a failure's error and a command's output plain). Under them
   Durable's warnings ("Output truncated…") and a read cut short ("Showing lines 1-2000 of 5000", an info note coded
-  `truncated`, its hint to the model left out), each a quiet line, its other info notes left out. A step whose card
+  `truncated`, its hint to the model left out) use the tinted one-line `NoticeStrip`; other info notes are left out. A step whose card
   names its `file` opens with the file's chip first, placed by the conversation's path reader (`PathChip`, the steps
   view reading paths as the transcript does: asked of the machine only when pressed). A picture (a result's, a message's) opens the transcript's viewer
   (Elanor's `ImageViewer`) as a sheet, Back closing it, stepping through all of that result's or message's pictures: a
@@ -7352,13 +7351,13 @@ type ArrivedCall = { name: string; session: SessionId; args: JsonObject; details
   (nothing after it), else while its arguments are whole its `detail` (a command's terminal, a write's content, an
   edit's changes), else its error or output (arguments kept only cut show as their text). A waiting call says it waits,
   whatever draws it; Durable keeps a call's output only while the call runs, so a call over without one says it isn't
-  kept, under its `detail` or the output part (never under a `callDetail`). A script's command that exited nonzero is
-  named by its code from the error code mode keeps ("exit 42"). Then the script's output, without the header code mode
+  kept, under its `detail` or the output part (never under a `callDetail`). In its opened panel a script's command that
+  exited nonzero shows the code mode error's exit code ("exit 42"). Then the script's output, without the header code mode
   writes for the model ("Script completed", the wall time, "Output:"), and its images.
 - **Built-in cards:** code mode's; read, write, edit and bash come with their tools' plugin (`plugins/tools`,
   `coding-cards.tsx`): their words by verb and file name ("Read build.mjs", "Ran npm test"), a file tool's failure in
-  its words with the path it named ("No such file: server/secrets.json"); bash's step one terminal block (`$ command`
-  once, the output's last 10 lines as written until "Show all N lines", why it failed when its exit code doesn't say it,
+  its opened detail with the path it named ("No such file: server/secrets.json"); bash's step one terminal block (`$ command`
+  once, up to the output's last twelve lines until "Show all", why it failed when its exit code doesn't say it,
   a spilled output's file in a quiet line; its word "exit 1", "timed out" or "aborted"); edit's step its Changes (once
   done Durable's `details.diff`, else the replacements it asked for, read as Durable's edit reads its arguments),
   write's its Content in the file's language, never the tool's sentence of success; a read's output in its file's

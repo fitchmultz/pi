@@ -4,6 +4,7 @@
 import { Accordion } from "@base-ui/react/accordion";
 import { ExpandMoreIcon } from "@earendil-works/pi-roam/v1/web";
 import type { ComponentProps, ReactNode } from "react";
+import { CallTitle } from "../call-words.tsx";
 import styles from "./timeline.module.css";
 
 /** The steps, one under the other (an accordion: several open at once); holds `Item`s. */
@@ -48,6 +49,15 @@ export function Trigger({
 /** The step's title: one line, cut short with an ellipsis. */
 export function Title({ className, ...props }: ComponentProps<"span">) {
 	return <span {...props} className={[styles.title, className].filter(Boolean).join(" ")} />;
+}
+
+/** A tool's one-line disclosure, shared with calls in the transcript. */
+export function ToolTrigger(props: Pick<ComponentProps<typeof CallTitle>, "card" | "call" | "tool">) {
+	return (
+		<Accordion.Header className={styles.toolHeader}>
+			<CallTitle {...props} render={<Accordion.Trigger className={styles.toolTrigger} />} end={<ExpandMoreIcon />} />
+		</Accordion.Header>
+	);
 }
 
 /** The step's quieter second line: what it was given or made. One line too. */

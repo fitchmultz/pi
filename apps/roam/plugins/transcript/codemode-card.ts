@@ -5,11 +5,22 @@ import type { CardCall, StepCode, ToolCall, ToolCard } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 
 /** Code mode's card's words, description and input. */
-export const codemodeWords: Pick<ToolCard, "describe" | "running" | "summary" | "description" | "input"> = {
+export const codemodeWords: Pick<
+	ToolCard,
+	"describe" | "running" | "summary" | "description" | "input" | "resultSummary"
+> = {
 	describe: () => ({ kind: "script", verb: messages.message("ranScript") }),
 	description: (call) => (call.status === "error" ? scriptError(call) : undefined) ?? purpose(call),
 	running: () => ({ kind: "script", verb: messages.message("runningScript") }),
 	summary: (count, place) => ({ message: messages.message("ranScripts", count, place), count }),
+	resultSummary: (call) =>
+		call.calls === undefined
+			? undefined
+			: messages.message(
+					"scriptCalls",
+					call.calls.length,
+					call.calls.filter((nested) => nested.status === "error").length,
+				),
 	input: (call) => {
 		const code = scriptOf(call);
 		return code === undefined ? null : { code, language: "javascript" };

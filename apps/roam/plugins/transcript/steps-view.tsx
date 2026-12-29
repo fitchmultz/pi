@@ -28,18 +28,10 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { KnownMentionsContext } from "./answer-chips.tsx";
-import { CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.tsx";
+import { CallParts, OUTPUT_PART } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
-import {
-	CallIcon,
-	CallWords,
-	NoteIcon,
-	NoteWords,
-	ThoughtIcon,
-	ThoughtWords,
-	useCallStatusWord,
-} from "./call-words.tsx";
-import { callFailed, cardCallOf, hiddenTools, toolCallOf } from "./cards.ts";
+import { NoteIcon, NoteWords, ThoughtIcon, ThoughtWords } from "./call-words.tsx";
+import { hiddenTools, toolCallOf } from "./cards.ts";
 import { sharedRows } from "./committed-rows.ts";
 import { answerOf, entryTime } from "./content.ts";
 import type { CardCall, SidePartProps, StepsSpot, ToolCall, ToolCard, ToolDiagnostic } from "./contract.web.ts";
@@ -58,6 +50,7 @@ import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
 import { plainText } from "./quote-text.ts";
 import { Reveals } from "./reveals.ts";
 import { LoadEarlier } from "./rows/edge-row.tsx";
+import { NoticeStripView } from "./rows/notice-strip.tsx";
 import { activityTarget, type CallRef, goingIndex, type Step, stepId } from "./rows.ts";
 import { ShownTracker } from "./shown.ts";
 import * as Timeline from "./stand-ins/timeline.tsx";
@@ -404,9 +397,8 @@ const CallStep = memo(function CallStep({ call }: { readonly call: CallRef }) {
 	const cards = useRegistry(ToolCards);
 	// A call known only by its result has no arguments its tool's card could read: the generic words.
 	const card = call.kind === "call" ? cards?.get(call.name)?.value.card : undefined;
-	const cardCall = useMemo(() => cardCallOf(call, status, session), [call, status, session]);
 	const tool = useMemo(() => toolCallOf(call, slot, nested, status, session), [call, slot, nested, status, session]);
-	return <CallItem id={call.toolCall} card={card} call={cardCall} tool={tool} />;
+	return <CallItem id={call.toolCall} card={card} tool={tool} />;
 });
 
 /** A call of the streaming answer, its arguments still streaming: running, its input from its arguments so far. */
@@ -419,7 +411,7 @@ const StreamingCallStep = memo(function StreamingCallStep({
 	// Its own part of the streaming answer: a token of another call's arguments renders nothing here.
 	const part = useLiveSelection("answer", (answer) => streamingCallPart(answer, step.at, step.toolCall));
 	const cards = useRegistry(ToolCards);
-	const calls = useMemo(() => {
+	const tool = useMemo(() => {
 		if (part === undefined) return undefined;
 		const call: CardCall = {
 			name: part.name,
@@ -427,34 +419,17 @@ const StreamingCallStep = memo(function StreamingCallStep({
 			status: "pending",
 			session,
 		};
-		const tool: ToolCall = { ...call, toolCall: step.toolCall, output: "", images: [], diagnostics: [] };
-		return { call, tool };
+		return { ...call, toolCall: step.toolCall, output: "", images: [], diagnostics: [] };
 	}, [part, session, step.toolCall]);
-	if (calls === undefined) return null;
-	return <CallItem id={step.toolCall} card={cards?.get(step.name)?.value.card} call={calls.call} tool={calls.tool} />;
+	if (tool === undefined) return null;
+	return <CallItem id={step.toolCall} card={cards?.get(step.name)?.value.card} tool={tool} />;
 });
 
 /** A call's step: its words and description, opening to its input and its output. */
-function CallItem(props: {
-	readonly id: string;
-	readonly card: ToolCard | undefined;
-	readonly call: CardCall;
-	readonly tool: ToolCall;
-}) {
-	const { id, card, call, tool } = props;
-	const failed = callFailed(call.status);
-	const word = useCallStatusWord(call.status, call.status === "error" ? card?.failure?.(tool) : undefined);
+function CallItem(props: { readonly id: string; readonly card: ToolCard | undefined; readonly tool: ToolCall }) {
+	const { id, card, tool } = props;
 	const input = stepInput(card, tool);
 	const output = stepOutput(card, tool);
-	// Its card's, else why it failed, else its input's first line when that is the tool's own (arguments as JSON say
-	// nothing in a line).
-	const description =
-		card?.description?.(tool) ??
-		(failed && output !== null
-			? firstLine(output.code)
-			: input === null || card?.input === undefined
-				? undefined
-				: firstLine(input.code));
 	const { detail: Detail, result: Result } = card ?? {};
 	const shownResult =
 		Detail === undefined &&
@@ -464,24 +439,8 @@ function CallItem(props: {
 			<Result call={tool} inline={false} />
 		) : null;
 	return (
-		<Timeline.Item value={id} data-step={id} data-transcript-step={call.name} status={timelineStatus(call.status)}>
-			<Timeline.Trigger
-				icon={<CallIcon card={card} call={call} />}
-				end={
-					word === undefined && tool.durationMs === undefined ? undefined : (
-						<StepEnd word={word} negative={failed} durationMs={tool.durationMs} />
-					)
-				}
-			>
-				<Timeline.Title>
-					<CallWords card={card} call={call} />
-				</Timeline.Title>
-				{description === undefined || description === "" ? null : (
-					<Timeline.Description>
-						<DescriptionWords description={description} />
-					</Timeline.Description>
-				)}
-			</Timeline.Trigger>
+		<Timeline.Item value={id} data-step={id} data-transcript-step={tool.name} status={timelineStatus(tool.status)}>
+			<Timeline.ToolTrigger card={card} call={tool} tool={tool} />
 			<Timeline.Panel>
 				<CallParts
 					place="run"
@@ -491,6 +450,8 @@ function CallItem(props: {
 					output={output}
 					part={Detail === undefined ? OUTPUT_PART : { kind: "own", node: <Detail call={tool} /> }}
 					result={shownResult}
+					description={card?.description?.(tool)}
+					failure={tool.status === "error" ? card?.failure?.(tool) : undefined}
 				/>
 				<StepNotes diagnostics={tool.diagnostics} />
 			</Timeline.Panel>
@@ -511,10 +472,13 @@ function StepNotes({ diagnostics }: { readonly diagnostics: readonly ToolDiagnos
 		(each) => each.severity === "warn" || (each.severity === "info" && each.code === "truncated"),
 	);
 	return notes.map((note, index) => (
-		// biome-ignore lint/suspicious/noArrayIndexKey: a call's diagnostics never move.
-		<Text key={index} className={styles.muted} data-step-note="">
-			{note.message.replace(MODEL_HINT, "")}
-		</Text>
+		<NoticeStripView
+			// biome-ignore lint/suspicious/noArrayIndexKey: a call's diagnostics never move.
+			key={index}
+			data-step-note=""
+			tone={note.severity === "warn" ? "warning" : "information"}
+			text={note.message.replace(MODEL_HINT, "")}
+		/>
 	));
 }
 

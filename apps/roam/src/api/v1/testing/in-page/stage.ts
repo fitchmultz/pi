@@ -66,7 +66,7 @@ export class Stage {
 	/** The document its server serves: the running case's file's. */
 	readonly #document: { html: string };
 	#viewport: Viewport = DESKTOP;
-	#scheme: "light" | "dark" = "light";
+	#scheme: "light" | "dark" | undefined;
 	/**
 	 * The case running now, or the last one: whether it runs, how many calls of its page this process still answers, and
 	 * its lease of the server; `over` once it passed and nothing of it is left at work.
