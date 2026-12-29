@@ -2,8 +2,8 @@
 // The words are a stored page slot (`DraftWords`): a reload of this plugin or the page finds them, two composers of one
 // draft (one transcript in two panes) show one value, kept in browser storage per person and device and given up last
 // when storage is full (`evict: "last"`: the person's own words outlast every layout and width); what storage couldn't
-// keep is said (`unsaved`). Every change is written at once: a 400 KB draft (a 5,000-line paste) takes 1 ms to write,
-// 2 ms with the CPU four times slower, well inside a frame, so no write is deferred and none is lost when the page goes.
+// keep is said (`unsaved`). Typing changes the shared draft at once, but writes only after a pause, on blur, or before
+// leaving the draft or page. A send and its recovery state are written synchronously.
 //
 // An upload's chip is never stored (a page load ends the upload): while a draft has one, the draft as the composer
 // holds it is page state beside the stored words. A send is written pending before it goes out, with its request id,
@@ -19,6 +19,7 @@ import { checkValue, type Host, type PersonId, type SessionId, uuidv7 } from "@e
 import { type ConversationKey, ModelChoice, sameModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import { type SlotHandle, slotOf, useHost } from "@earendil-works/pi-roam/v1/web";
+import { useLayoutEffect } from "react";
 import { isUpload, Message } from "./chips.tsx";
 import type { SendHow } from "./contract.web.ts";
 import { transcriptWeb } from "./web-plugin.ts";
@@ -74,6 +75,8 @@ export type DraftStore = {
 	readonly read: () => Draft;
 	readonly subscribe: (changed: () => void) => () => void;
 	readonly edit: (value: Message) => void;
+	/** Writes a buffered edit now. */
+	readonly flush: () => void;
 	/**
 	 * After a send: empties the draft, clears the failure and records `message` as pending with its own request id (a
 	 * single restored send sent unchanged keeps its own), for `beginSend`, `acknowledged`, `refused`, `returned` and
@@ -162,7 +165,9 @@ export function useDraftStore(person: PersonId, draft: string): DraftStore;
 export function useDraftStore(person: PersonId | undefined, draft: string): DraftStore | undefined;
 export function useDraftStore(person: PersonId | undefined, draft: string): DraftStore | undefined {
 	const host = useHost();
-	return person === undefined ? undefined : draftStoreOf(host, person, draft);
+	const store = person === undefined ? undefined : draftStoreOf(host, person, draft);
+	useLayoutEffect(() => store?.flush, [store]);
+	return store;
 }
 
 /** `person`'s draft `draft` on `host` (see `DraftStore`): one store per draft and running code. */
@@ -179,6 +184,7 @@ export function draftStoreOf(host: Host, person: PersonId, draft: string): Draft
 }
 
 const EMPTY: Message = [];
+const SAVE_PAUSE_MS = 200;
 
 /** An upload chip a stored send lost its page for: its name and place among the words. */
 type DraftAttachment = {
@@ -281,7 +287,9 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 	const retrying = new Set<number>();
 	/** The sends this page started, by number, until acknowledged or refused: their identity and how they went. */
 	const outgoing = new Map<number, SendRetry>();
-	/** A local change (active/retrying) that changes `read()` while the slots stay as they are. */
+	let edited: Message | undefined;
+	let save: ReturnType<typeof setTimeout> | undefined;
+	/** A local change (editing, active or retrying) that changes `read()` while the slots stay as they are. */
 	let localVersion = 0;
 	let shown:
 		| {
@@ -319,7 +327,7 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			});
 		}
 		const draft: Draft = {
-			value: now.live ?? withAttachments(data.words, data.lost),
+			value: edited ?? now.live ?? withAttachments(data.words, data.lost),
 			unsent,
 			unsaved: now.unsaved,
 			failure: now.failure,
@@ -359,6 +367,10 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 	};
 	/** Rewrites only the pending sends, keeping the draft's current words and live value. */
 	const setPending = (pending: readonly Pending[]) => {
+		if (edited !== undefined) {
+			write(edited, undefined, { pending });
+			return;
+		}
 		const data = partsOf(words.read());
 		const stored: Message | StoredDraft =
 			pending.length === 0 && data.lost.length === 0
@@ -376,6 +388,14 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 		next?: Partial<DraftState>,
 		override?: { readonly pending?: readonly Pending[]; readonly lost?: readonly DraftAttachment[] },
 	) => {
+		if (save !== undefined) {
+			clearTimeout(save);
+			save = undefined;
+			edited = undefined;
+			window.removeEventListener("pagehide", flush);
+			window.removeEventListener("beforeunload", flush);
+			document.removeEventListener("visibilitychange", saveWhenHidden);
+		}
 		const data = partsOf(words.read());
 		const pending = override?.pending ?? data.pending;
 		const lost = lostIn(value, override?.lost ?? data.lost);
@@ -399,6 +419,12 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 		const now = state.read();
 		if (next === undefined && now.unsaved === !kept && now.live === live) return;
 		change({ ...next, live, unsaved: !kept });
+	};
+	const flush = () => {
+		if (edited !== undefined) write(edited);
+	};
+	const saveWhenHidden = () => {
+		if (document.hidden) flush();
 	};
 	/**
 	 * The draft with `message` put back at its start, among the messages put back still whole there in the order they
@@ -463,8 +489,17 @@ function draftStore(words: SlotHandle<Message | StoredDraft>, state: SlotHandle<
 			};
 		},
 		edit: (value) => {
-			if (value !== read().value) write(value);
+			if (value === read().value) return;
+			edited = value;
+			if (save === undefined) {
+				window.addEventListener("pagehide", flush);
+				window.addEventListener("beforeunload", flush);
+				document.addEventListener("visibilitychange", saveWhenHidden);
+			} else clearTimeout(save);
+			save = setTimeout(flush, SAVE_PAUSE_MS);
+			bump();
 		},
+		flush,
 		lost: () => partsOf(words.read()).lost,
 		sent: (message, how, recover = true, expectedModel) => {
 			const now = state.read();

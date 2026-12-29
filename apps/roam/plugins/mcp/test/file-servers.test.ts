@@ -261,6 +261,24 @@ describe("a server of the machine's mcp.json", () => {
 		assert.equal((await running(1)).length, 1);
 	});
 
+	it("is ready while a slow machine still opens, then discovers and connects its server", async () => {
+		await machineFile({ fake: fake() });
+		const gate = Promise.withResolvers<void>();
+		holdEnvs = { after: 0, gate: gate.promise };
+		files.sync(locations);
+		try {
+			await files.ready({ ...context, abortSignal: AbortSignal.timeout(1_500) });
+			assert.ok(envs > 0);
+			assert.equal(files.places()[0]?.state.kind, "reading");
+			assert.deepEqual(files.runsAt(work), []);
+		} finally {
+			holdEnvs = undefined;
+			gate.resolve();
+		}
+		const run = await connected("fake");
+		assert.equal(textOf(await run.call("echo", { text: "hi" }, context)), "hi");
+	});
+
 	// FileServers.ready's real one-second wait for the first connect.
 	it("is ready while a server slow to start still connects, which lists its tools once it answers (slow)", async () => {
 		const hold = join(folder, "hold");

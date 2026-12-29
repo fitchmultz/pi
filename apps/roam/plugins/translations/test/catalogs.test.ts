@@ -27,7 +27,6 @@ import { PluginTexts, type PluginTextsEntry } from "@earendil-works/pi-roam/v1/w
 import { messages as chrome } from "@earendil-works/pi-roam/v1/web/chrome";
 import { languages } from "../languages.ts";
 import { sources, untranslated } from "../sources.ts";
-import translations from "../web.ts";
 
 for (const language of languages)
 	describe(language.name, () => {
@@ -98,7 +97,19 @@ it("contributes the catalogs' functions in each language, plurals and dates amon
 						}),
 					),
 				},
-				{ name: "translations", facet: translations },
+				{
+					name: "translations",
+					facet: defineFacet((_host, self) => {
+						self.contribute(
+							Translations,
+							languages.flatMap((language) => language.catalogs),
+						);
+						self.contribute(
+							PluginTexts,
+							languages.map((language) => language.pluginTexts),
+						);
+					}),
+				},
 				{
 					name: "english",
 					facet: defineFacet((_host, self) =>

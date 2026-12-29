@@ -47,6 +47,7 @@ import {
 	TOKEN_PROTOCOL,
 } from "../app.ts";
 import { thingsPageFacet } from "../things/page-registries.ts";
+import { catalogLoadersFacet } from "./catalog-loaders.ts";
 import { pageEngines } from "./engines.ts";
 import { NoRoot } from "./no-root.tsx";
 import { PageErrorCollector, sendOnHost } from "./page-errors.ts";
@@ -193,6 +194,7 @@ function start(token: string): void {
 		modules: WEB_MODULES,
 		core: [
 			{ name: "pi.page", facet: pageFacet(CONNECTION) },
+			{ name: "pi.catalog-loaders", facet: catalogLoadersFacet },
 			{ name: "pi.things", facet: thingsPageFacet },
 		],
 		themes: false,

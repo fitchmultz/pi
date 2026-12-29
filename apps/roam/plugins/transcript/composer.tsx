@@ -665,6 +665,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				<Composer.Prompt
 					aria-label={t("message")}
 					data-message=""
+					onBlur={store.flush}
 					onKeyDown={onPromptKey}
 					placeholder={placeholder ?? t("placeholder")}
 				/>

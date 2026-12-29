@@ -78,6 +78,48 @@ const MENTION: MentionChip = {
 const WITH_MENTION: Message = ["see ", MENTION];
 
 describe("a draft", () => {
+	it("shows consecutive edits at once and writes only the final one when typing pauses", async () => {
+		const { drafts, name } = await opened();
+		const write = Storage.prototype.setItem;
+		let writes = 0;
+		Storage.prototype.setItem = function (this: Storage, key, value) {
+			if (key === name) writes++;
+			write.call(this, key, value);
+		};
+		try {
+			drafts.edit(["a"]);
+			drafts.edit(["ab"]);
+			drafts.edit(["abc"]);
+			assert.deepEqual(drafts.read().value, ["abc"]);
+			assert.equal(writes, 0, "no synchronous storage on a keystroke");
+			await waitFor(() => assert.equal(writes, 1));
+			assertStored(name, ["abc"]);
+		} finally {
+			Storage.prototype.setItem = write;
+		}
+	});
+
+	it("flushes immediately at pagehide and beforeunload", async () => {
+		const { drafts, name } = await opened();
+		for (const event of ["pagehide", "beforeunload"]) {
+			drafts.edit([event]);
+			window.dispatchEvent(new Event(event));
+			assertStored(name, [event]);
+		}
+	});
+
+	it("keeps the submitted edit in its sync recovery record instead of writing it back later", async () => {
+		const { drafts, name } = await opened();
+		drafts.edit(["just typed"]);
+		const start = drafts.sent(drafts.read().value);
+		assert.deepEqual(JSON.parse(localStorage.getItem(name) ?? "null")?.value, {
+			words: [],
+			pending: [{ send: start.number, message: ["just typed"], requestId: start.requestId, how: start.how }],
+		});
+		window.dispatchEvent(new Event("pagehide"));
+		assert.deepEqual(drafts.read().value, []);
+	});
+
 	it("keeps its words and state in page slots, where a new declaration of them finds them", async () => {
 		const { page, drafts, name } = await opened();
 		drafts.edit(["first"]);
@@ -120,6 +162,7 @@ describe("a draft", () => {
 		const upload = { kind: "upload", id: "u1", label: "photo.png" } as const;
 		drafts.edit(["see ", upload, " here"]);
 		assert.deepEqual(drafts.read().value, ["see ", upload, " here"], "the draft shows the chip");
+		drafts.flush();
 		assert.deepEqual(
 			JSON.parse(localStorage.getItem(name) ?? "null")?.value,
 			["see ", " here"],
@@ -173,6 +216,7 @@ describe("a draft", () => {
 			// An upload alone, and as a paste leaves them in the browser: each chip with the space the editor puts after it.
 			for (const value of [[upload], [upload, " "], [upload, " ", second, " "]] satisfies Message[]) {
 				drafts.edit(value);
+				drafts.flush();
 				assert.deepEqual(drafts.read().value, value);
 				assert.equal(localStorage.getItem(other), words, "the other draft kept");
 				assert.equal(localStorage.getItem(name), null, "no record for the chips and their spaces");
@@ -181,6 +225,7 @@ describe("a draft", () => {
 		});
 		// Without a chip a space is the person's: stored as typed.
 		drafts.edit([" "]);
+		drafts.flush();
 		assert.deepEqual(JSON.parse(localStorage.getItem(name) ?? "null")?.value, [" "], "a typed space kept");
 	});
 
@@ -195,10 +240,12 @@ describe("a draft", () => {
 		const { drafts } = await opened();
 		const { thrown } = await withFullStorage(async () => {
 			drafts.edit(["words"]);
+			drafts.flush();
 			assert.equal(drafts.read().unsaved, true, "not saved while storage is full");
 		});
 		assert.equal(thrown.length, 0);
 		drafts.edit(["words", " more"]);
+		drafts.flush();
 		assert.equal(drafts.read().unsaved, false);
 	});
 
@@ -219,6 +266,7 @@ describe("a draft", () => {
 		Storage.prototype.setItem = storage.setItem.bind(storage);
 		try {
 			drafts.edit(["y".repeat(2_600_000)]);
+			drafts.flush();
 		} finally {
 			Storage.prototype.setItem = write;
 			frame.remove();
@@ -395,6 +443,7 @@ describe("a draft", () => {
 			"the lost file's chip returns with the words",
 		);
 		drafts.edit(["see ", " here"]);
+		drafts.flush();
 		assert.deepEqual(JSON.parse(localStorage.getItem(name) ?? "null")?.value, ["see ", " here"]);
 	});
 
@@ -484,6 +533,7 @@ describe("a draft", () => {
 	it("keeps a mention chip with a nested subject as it was, through storage", async () => {
 		const { drafts, name } = await opened();
 		drafts.edit(WITH_MENTION);
+		drafts.flush();
 		assertStored(name, WITH_MENTION);
 	});
 

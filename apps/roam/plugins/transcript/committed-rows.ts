@@ -9,7 +9,7 @@ import type { ToolCardEntry } from "./contract.web.ts";
 import type { ConversationModel } from "./conversation-model.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
 import { RowCache } from "./row-cache.ts";
-import { CallCache, committedRows, type Row } from "./rows.ts";
+import { CallCache, CommittedRowState, committedRows, type Row } from "./rows.ts";
 
 /**
  * What one detail level's rows were last built from, the rows, and the caches they are kept in. The cards are held
@@ -22,6 +22,7 @@ type Built = {
 	readonly session: SessionId;
 	readonly revealEntry: EntryId | undefined;
 	readonly rows: readonly Row[];
+	readonly state: CommittedRowState;
 	readonly caches: { readonly rows: RowCache<Row>; readonly calls: CallCache };
 };
 
@@ -55,15 +56,11 @@ export function sharedRows(
 		byDetail.set(detail, variants);
 	}
 	const last = variants[variant];
-	if (
-		last !== undefined &&
-		last.items === items &&
-		sameCards(last.cards, cards) &&
-		last.session === session &&
-		last.revealEntry === target
-	)
-		return last.rows;
+	const sameView =
+		last !== undefined && sameCards(last.cards, cards) && last.session === session && last.revealEntry === target;
+	if (sameView && last.items === items) return last.rows;
 	const caches = last?.caches ?? { rows: new RowCache<Row>(), calls: new CallCache() };
+	const state = sameView && model.appendedSince(last.items, items) ? last.state : new CommittedRowState();
 	const rows = committedRows(
 		items,
 		caches.rows,
@@ -73,6 +70,7 @@ export function sharedRows(
 		detail,
 		target,
 		hiddenTools(cards),
+		state,
 	);
 	variants[variant] = {
 		items,
@@ -80,6 +78,7 @@ export function sharedRows(
 		session,
 		revealEntry: target,
 		rows,
+		state,
 		caches,
 	};
 	return rows;

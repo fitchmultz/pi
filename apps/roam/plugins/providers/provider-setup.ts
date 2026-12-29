@@ -24,8 +24,7 @@ import {
 	keyedThingId,
 	Things,
 } from "@earendil-works/pi-roam/v1/server";
-import { ModelProviderTypes } from "./contract.server.ts";
-import { COMPATIBLE_TYPE, type ConfigRevision } from "./contract.ts";
+import type { ConfigRevision } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { ModelsFile } from "./models-file.ts";
 import type { ModelsFileValue } from "./models-file-schema.ts";
@@ -36,7 +35,6 @@ import {
 	ProviderSetup,
 	type StoredConfig,
 } from "./own.server.ts";
-import { apisOf } from "./provider-apis.ts";
 import { configRoute, routeOf } from "./provider-config.ts";
 import { sameJson } from "./same-json.ts";
 
@@ -47,7 +45,6 @@ export const NO_SETUP: EffectiveSetup = { kind: "none" };
 export function serveProviderSetup(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ProviderSetup, ({ provider }, self) => {
 		const store = self.get(ModelProviderStore, {});
-		const types = self.registry(ModelProviderTypes);
 		const things = self.get(Things, {});
 		const keeper = self.get(ModelsKeeper, {});
 		const config = self.liveQuery(store.configs.one, { provider }, { first: 1 });
@@ -55,16 +52,8 @@ export function serveProviderSetup(host: FacetHost<PiRoamPrincipal>): void {
 		// Who keeps the thing and the Pi's id (its kept id's workspace), read once before the object is live.
 		const opened = self.open(
 			async (context) => {
-				const kept = await things.keptOf({ thing: provider }, context);
-				const pi = await things.pi({}, context);
-				if (!kept) return { kept, pi };
-				const row = (await store.rows.one.page({ provider }, 1, context)).items[0];
-				const type =
-					row && row.providerType !== COMPATIBLE_TYPE ? types.value.get(row.providerType)?.value : undefined;
-				const loaded = await type?.load();
-				const defaultBaseUrl = loaded?.baseUrl;
-				const defaultApis = loaded === undefined ? undefined : [...apisOf(loaded)];
-				return { kept, pi, defaultBaseUrl, defaultApis };
+				const [kept, pi] = await Promise.all([things.keptOf({ thing: provider }, context), things.pi({}, context)]);
+				return { kept, pi };
 			},
 			() => {},
 		);
@@ -90,16 +79,7 @@ export function serveProviderSetup(host: FacetHost<PiRoamPrincipal>): void {
 			declarations: readonly KeptDeclaration[],
 		): EffectiveSetup => {
 			const next = keptSetup(provider, opened.value.pi, { now, settled, declarations }, lastFile);
-			if (next.kind === "file") {
-				lastFile = next;
-				if (opened.value.defaultBaseUrl !== undefined || opened.value.defaultApis !== undefined) {
-					return {
-						...next,
-						...(opened.value.defaultBaseUrl === undefined ? {} : { defaultBaseUrl: opened.value.defaultBaseUrl }),
-						...(opened.value.defaultApis === undefined ? {} : { defaultApis: opened.value.defaultApis }),
-					};
-				}
-			}
+			if (next.kind === "file") lastFile = next;
 			return next;
 		};
 		return {
@@ -142,6 +122,8 @@ export function keptSetup(
 	if (layer.kind !== "read" || !Object.hasOwn(layer.value.providers, declaration.key)) return PENDING;
 	// The keeper checked it against pi's entry (`checkConfig`) before it was declared: a JSON record.
 	const entry = layer.value.providers[declaration.key] as Record<string, unknown>;
+	// This declaration is from ModelsKeeper, which prepares the defaults with the entry.
+	const { defaultApis, defaultBaseUrl } = declaration.prepared as Pick<FileSetup, "defaultApis" | "defaultBaseUrl">;
 	const same = last !== undefined && last.layer === declaration.layer && sameJson(last.entry, entry);
 	return {
 		kind: "file",
@@ -149,6 +131,8 @@ export function keptSetup(
 		layer: declaration.layer,
 		generation: now.generation,
 		revision: same ? last.revision : (uuidv7() as ConfigRevision),
+		...(defaultApis === undefined ? {} : { defaultApis }),
+		...(defaultBaseUrl === undefined ? {} : { defaultBaseUrl }),
 		// Checked against pi's entry: its route's fields are strings.
 		route: routeOf(entry as Parameters<typeof routeOf>[0]),
 	};

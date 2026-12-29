@@ -33,9 +33,12 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
   with a literal `import("katex")`: Chord builds it as a chunk of its own, fetched at the first call, sharing the page's
   modules (one React). A fully dynamic `import(x)` fails the build, naming its file, also in a package the base
   imports. Report a failed load and keep no rejected promise, so the next use attempts the import again.
-  The browser decides whether to fetch the module again: Chromium keeps a module whose fetch failed until the page
-  reloads, so there the import fails again without a request.
+  Current browsers try the fetch again after a network failure. Older browsers can remember it until a reload; a
+  module that failed to evaluate is not fetched again.
   Plugins have no `import()`: they get such code from the base, through a host package or a registry.
+  The built-in translations plugin takes its locale loaders from the base this way. English needs no chunk, and only
+  the selected locale's catalog is fetched. Its load retries after a transient failure and when the browser reconnects.
+  Locale catalog edits need a server restart, like other base files.
 - Markdown: Elanor's `Markdown` (a host package) draws formulas, diagrams and code with the page's engines, which the
   base makes once (`src/web/engines.ts`) and gives every text through `MarkdownEnginesProvider` (`page.tsx`): KaTeX,
   Pele and Shiki in Elanor's code theme, each a lazy chunk fetched at the first formula, diagram or code block (Shiki

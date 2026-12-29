@@ -116,8 +116,8 @@ export type CarrierInput = {
 	readonly author: InputAuthor;
 	/** A spawn's task: submitted once A's registration is in the settings and applied. */
 	readonly first: boolean;
-	/** A script's waiting call's: answered, not reported; `reply`: a schema's, asked once more; `archive`: a one-shot. */
-	readonly waits?: { readonly reply: boolean; readonly archive: boolean };
+	/** A script's waiting call. An ended `waiter` no longer receives the answer, so it is reported instead. */
+	readonly waits?: { readonly reply: boolean; readonly archive: boolean; readonly waiter?: TaskId };
 	/** The subagent that sent it, which its report goes back to; absent: the main agent's (main as A names it then). */
 	readonly from?: ConversationId;
 };
@@ -131,7 +131,7 @@ export type CarrierState =
 	| { phase: "deliver" }
 	| { phase: "settled"; attempt: 1 | 2 }
 	| { phase: "ask" }
-	| { phase: "archive"; outcome: Outcome };
+	| { phase: "archive"; outcome: Outcome; attempt?: 1 | 2 };
 
 /** A carrier's runtime. */
 export type CarrierRuntime = TaskRuntime<CarrierInput, CarrierState, Outcome | null, object>;
@@ -184,17 +184,17 @@ export function carrier(sources: SubagentSources) {
 				const { to, waits } = task.input;
 				// A waiting call's: answered here, its answer marked delivered (no report repeats it); with a schema, a run
 				// that ended without `reply` is asked once more; a one-shot archived once it answered.
-				if (waits !== undefined)
+				if (waits !== undefined) {
+					const finish = await waitingReport(sources, runtime, task.input, context);
 					return runtime.commit(async (tx) => {
 						const outcome = await outcomeOf(tx, to, settled);
-						if (settled.type === "input" && settled.status === "done")
-							await markDelivered(tx, to, senderKey(task.input), settled.answer);
 						if (waits.reply && attempt === 1 && outcome.state === "answered" && outcome.reply === undefined)
 							return { status: "running", checkpoint: { phase: "ask" } };
-						return waits.archive
-							? { status: "running", checkpoint: { phase: "archive", outcome } }
-							: done(outcome);
+						if (waits.archive) return { status: "running", checkpoint: { phase: "archive", outcome, attempt } };
+						await finish(tx, outcome, settled);
+						return done(outcome);
 					}, context);
+				}
 				const quiet = (await runtime.readSignal(Quiet, QUIET, context)) !== undefined;
 				const back = await sender(sources, task.input, context);
 				const conversation = (await runtime.conversation(back.id, context))!;
@@ -218,7 +218,13 @@ export function carrier(sources: SubagentSources) {
 			},
 			archive: async (task, runtime, context) => {
 				await archived(sources, task.input.to, context);
-				return runtime.commit(() => done(task.state.checkpoint.outcome), context);
+				const { attempt, outcome } = task.state.checkpoint;
+				const settled = attempt === undefined ? undefined : await settlement(runtime, attempt, context);
+				const finish = await waitingReport(sources, runtime, task.input, context);
+				return runtime.commit(async (tx) => {
+					await finish(tx, outcome, settled);
+					return done(outcome);
+				}, context);
 			},
 		},
 		abort: (_task, runtime, context) =>
@@ -303,17 +309,51 @@ async function endUnsent(
 	context: PhaseContext,
 ): Promise<void> {
 	const { waits } = input;
-	if (waits !== undefined)
-		return runtime.commit(
-			() => (waits.archive ? { status: "running", checkpoint: { phase: "archive", outcome } } : done(outcome)),
-			context,
-		);
+	if (waits !== undefined) {
+		const finish = await waitingReport(sources, runtime, input, context);
+		return runtime.commit(async (tx) => {
+			if (waits.archive) return { status: "running", checkpoint: { phase: "archive", outcome } };
+			await finish(tx, outcome, undefined);
+			return done(outcome);
+		}, context);
+	}
 	const back = await sender(sources, input, context);
 	const conversation = (await runtime.conversation(back.id, context))!;
 	return runtime.commit(async (tx) => {
 		await conversation.admit(tx, delivered(report(input.to, input.name, outcome), back, runtime.now()));
 		return done(null);
 	}, context);
+}
+
+/** Delivers a waiting carrier's answer in its last commit, unless the caller is still there to receive it itself. */
+async function waitingReport(
+	sources: SubagentSources,
+	runtime: CarrierRuntime,
+	input: CarrierInput,
+	context: PhaseContext,
+) {
+	const waiter = input.waits?.waiter;
+	const back = waiter === undefined ? undefined : await sender(sources, input, context);
+	const conversation = back === undefined ? undefined : await runtime.conversation(back.id, context);
+	const quiet = waiter !== undefined && (await runtime.readSignal(Quiet, QUIET, context)) !== undefined;
+	return async (tx: Tx, outcome: Outcome, settled: SettledSubmissionRecord | undefined) => {
+		const waiting = waiter === undefined ? undefined : await tx.task(waiter);
+		if (
+			back !== undefined &&
+			(waiting === undefined || waiting.abortRequested || waiting.state.status === "terminal")
+		) {
+			const stopped = settled?.status === "unanswered" && settled.reason === "aborted";
+			const next =
+				quiet && stopped
+					? undefined
+					: settled === undefined
+						? outcome
+						: await news(tx, input.to, senderKey(input), settled);
+			if (next !== undefined)
+				await conversation!.admit(tx, delivered(report(input.to, input.name, next), back, runtime.now()));
+		} else if (settled?.type === "input" && settled.status === "done")
+			await markDelivered(tx, input.to, senderKey(input), settled.answer);
+	};
 }
 
 /**
