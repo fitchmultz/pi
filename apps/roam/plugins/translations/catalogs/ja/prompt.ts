@@ -45,6 +45,8 @@ export const catalog = {
 		skillsNowhere: "このセッションはどのマシンでも作業していません。",
 		skillsSession: "このセッションのスキル",
 		skillsNew: "新しいセッションのスキル",
+		skillsPlugins: "プラグインのスキル",
+		skillsPluginsFailed: "プラグインのスキルを読み取れませんでした。",
 		skillsSkipped: "スキップされたスキル",
 		skillMentionOnly: "@でメンションしたときのみ。",
 		skillNameUnusable: "名前が長すぎるため、@でメンションできません。",

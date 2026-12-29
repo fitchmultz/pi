@@ -7,16 +7,22 @@
 import {
 	arr,
 	bool,
+	evolve,
 	KindName,
 	lit,
 	obj,
 	oneOf,
+	opt,
+	PluginName,
+	PluginPath,
 	Server,
 	Session,
 	SessionId,
 	type Static,
 	str,
+	ThingId,
 	WorkspaceId,
+	whileFollowed,
 } from "@earendil-works/pi-roam/v1";
 import { ListedFolder, ListedMachine, LookWithin } from "./listed-location.ts";
 import { lookedOf } from "./looked.ts";
@@ -55,8 +61,36 @@ const SkillHint = obj({ name: str(), description: str() });
 
 export type SkillHint = Static<typeof SkillHint>;
 
-/** The session worker's plugin skills, including those only a person can invoke. */
-export const BundledSkills = promptPlugin.remote("bundled-skills", {
+/** What Settings may show of a bundled skill, without its body, companion files, or materialized path. */
+const PluginSkillInfo = obj({
+	plugin: PluginPath,
+	manifest: opt(obj({ name: PluginName, title: opt(str()) })),
+	id: str(),
+	name: str(),
+	description: str(),
+	disableModelInvocation: bool(),
+	takenBy: opt(PluginPath),
+});
+
+export type PluginSkillInfo = Static<typeof PluginSkillInfo>;
+
+/** Only Settings follows this metadata. */
+const PluginSkillInfos = whileFollowed(arr(PluginSkillInfo));
+
+const PluginTitle = obj({ name: PluginName, title: str() });
+export type PluginTitle = Static<typeof PluginTitle>;
+
+/** The installed catalog and the titles available to compare with a worker's, for a reader of the Skills thing. */
+export const InstalledPluginSkills = promptPlugin.remote("installed-plugin-skills", {
+	version: 1,
+	params: { workspace: WorkspaceId, thing: ThingId },
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { pluginSkills: PluginSkillInfos, workerTitles: whileFollowed(arr(PluginTitle)) },
+});
+
+/** The session composer's original names and descriptions. */
+export const BundledSkillsV1 = promptPlugin.remote("bundled-skills", {
 	version: 1,
 	params: { session: SessionId },
 	hostAddress: ({ session }) => Session({ session }),
@@ -64,6 +98,11 @@ export const BundledSkills = promptPlugin.remote("bundled-skills", {
 	state: { skills: arr(SkillHint) },
 	ticks: { read: { gives: ["skills"] } },
 });
+
+/** The session worker's plugin skills, including those only a person can invoke. */
+export const BundledSkills = evolve(BundledSkillsV1, (edit) =>
+	edit.addState("pluginSkills", PluginSkillInfos).changeTick("read", { gives: ["skills", "pluginSkills"] }),
+);
 
 /** A `SKILL.md` left out for having no description: its full path, its switch. */
 export const Skipped = obj({ path: str(), source: SkillSource });
@@ -85,7 +124,7 @@ export type FoundSkills = Static<typeof FoundSkills>;
  * Read, with `folder` in the place's folders) or a session's agents with Work there, else denied with the words of the
  * rule that refused.
  */
-export const SkillsList = promptPlugin.remote("skills-list", {
+export const SkillsListV3 = promptPlugin.remote("skills-list", {
 	// 3: before a session has a worker, the composer also reads the server's plugin hints.
 	version: 3,
 	params: { workspace: WorkspaceId, machine: ListedMachine, folder: ListedFolder },
@@ -94,3 +133,6 @@ export const SkillsList = promptPlugin.remote("skills-list", {
 	admission: obj({ kind: KindName, within: LookWithin }),
 	state: { looked: lookedOf(FoundSkills), bundled: arr(SkillHint) },
 });
+
+/** A location's filesystem skills and their read scope, plus the composer's plugin hints. */
+export const SkillsList = evolve(SkillsListV3, (edit) => edit.addState("within", LookWithin));

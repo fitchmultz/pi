@@ -13,7 +13,12 @@
 // Prompt templates: an empty part, so that the agents hold its things (no section: only a person uses a template).
 
 import { compareNames, contribute, defineFacet, untilAborted, withTicks } from "@earendil-works/pi-roam/v1";
-import { admitBySessionAccess, NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
+import {
+	admitBySessionAccess,
+	NodeExecutionEnv,
+	type PromptSection,
+	WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
 import { MachineUploads } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
 	type HeldThing,
@@ -28,7 +33,7 @@ import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./
 import { PluginSkills } from "./contract.worker.ts";
 import { AgentsLoads } from "./loads.ts";
 import { promptPlugin } from "./plugin.ts";
-import { bundledHints, pluginSkillsByPlugin } from "./plugin-skills.ts";
+import { PluginSkillCatalog, pluginSkillCatalogProvider } from "./plugin-skills.ts";
 import { projectContextSections } from "./project-context.ts";
 import { skillMentionWorker } from "./skill-expansion.ts";
 import { SkillsHeld } from "./skills-held.ts";
@@ -37,14 +42,25 @@ import { skillsSection } from "./skills-section.ts";
 import { templateRewrite } from "./template-fill.ts";
 
 export default defineFacet((host, self) => {
-	host.serve(PluginSkills, { compose: pluginSkillsByPlugin });
+	host.serve(PluginSkillCatalog, pluginSkillCatalogProvider);
 	host.serve(
 		BundledSkills,
 		(_params, _principal, _admitted, part) => {
-			const plugins = part.registry(PluginSkills);
-			return { skills: () => part.derive([plugins], ([registry]) => bundledHints(registry)) };
+			const plugins = part.registry(PluginSkillCatalog);
+			const identities = part.follow(part.registry(WorkerRuntime).value.pluginIdentities);
+			return {
+				skills: () => part.derive([plugins], ([{ hints }]) => hints),
+				pluginSkills: () =>
+					part.derive([plugins, identities], ([{ listed }, labels]) => {
+						const manifests = new Map(labels.map(({ plugin, manifest }) => [plugin, manifest]));
+						return listed.map((skill) => {
+							const manifest = manifests.get(skill.plugin);
+							return manifest === undefined ? skill : { ...skill, manifest };
+						});
+					}),
+			};
 		},
-		{ admit: admitBySessionAccess(BundledSkills) },
+		{ admit: admitBySessionAccess(BundledSkills), accepts: { 1: {} } },
 	);
 	// The facet's loads (a reload's facet has its own): the part reads them, an object of their own follows the open
 	// harness for them (a registry is read from an object's `self`).

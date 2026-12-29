@@ -45,6 +45,8 @@ export const catalog = {
 		skillsNowhere: "此会话不在任何机器上工作。",
 		skillsSession: "此会话的技能",
 		skillsNew: "新会话的技能",
+		skillsPlugins: "插件技能",
+		skillsPluginsFailed: "无法读取插件技能。",
 		skillsSkipped: "已跳过的技能",
 		skillMentionOnly: "仅在用 @ 提及时使用。",
 		skillNameUnusable: "名称太长，无法用 @ 提及。",

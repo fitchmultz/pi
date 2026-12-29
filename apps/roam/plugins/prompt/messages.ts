@@ -46,6 +46,8 @@ export const messages = promptPlugin.messages({
 		skillsNowhere: "This session works on no machine.",
 		skillsSession: "Skills for this session",
 		skillsNew: "Skills for new sessions",
+		skillsPlugins: "Plugin skills",
+		skillsPluginsFailed: "The plugin skills couldn't be read.",
 		skillsSkipped: "Skipped skills",
 		skillMentionOnly: "Only when mentioned with @.",
 		skillNameUnusable: "Its name is too long to mention with @.",
