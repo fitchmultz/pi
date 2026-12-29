@@ -43,16 +43,18 @@ export function computePluginAbsence(
 	const excluded = new Set(excludedNames(snapshot.rows));
 	const present = new Set<PluginName>(excluded);
 	const appliedByFolder = indexAppliedFolders(applied, present);
-	const { currentFolders, rootOrigins } = indexDiscoveredRoots(snapshot.rows);
+	const rootOrigins = indexDiscoveredRoots(snapshot.rows);
 	const obscured: Obscured = { builtIn: false, thirdParty: !snapshot.ownFoldersSearched };
 
 	for (const name of snapshot.claims.names) {
 		present.add(name);
 	}
+	const unclaimedFolders = new Set<string>();
 	for (const folder of snapshot.claims.unclaimed) {
+		unclaimedFolders.add(folderKey(folder.root, folder.dir));
 		markUnclaimed(folder.root, folder.dir, folder.origin, appliedByFolder, rememberedApplied, present, obscured);
 	}
-	pruneRemembered(rememberedApplied, currentFolders);
+	pruneRemembered(rememberedApplied, unclaimedFolders);
 	applyDiscoveryProblems(snapshot.problems, snapshot.rootOrigins, rootOrigins, obscured);
 
 	return {
@@ -100,14 +102,9 @@ function indexAppliedFolders(applied: AppliedIdentity, present: Set<PluginName>)
 	return byFolder;
 }
 
-function indexDiscoveredRoots(rows: readonly PluginRow[]): {
-	readonly currentFolders: Set<string>;
-	readonly rootOrigins: Map<string, Set<PluginOrigin>>;
-} {
-	const currentFolders = new Set<string>();
+function indexDiscoveredRoots(rows: readonly PluginRow[]): Map<string, Set<PluginOrigin>> {
 	const rootOrigins = new Map<string, Set<PluginOrigin>>();
 	for (const row of rows) {
-		currentFolders.add(folderKey(row.root, row.dir));
 		let origins = rootOrigins.get(row.root);
 		if (origins === undefined) {
 			origins = new Set<PluginOrigin>();
@@ -115,7 +112,7 @@ function indexDiscoveredRoots(rows: readonly PluginRow[]): {
 		}
 		origins.add(row.origin);
 	}
-	return { currentFolders, rootOrigins };
+	return rootOrigins;
 }
 
 function markUnclaimed(
@@ -143,13 +140,13 @@ function markUnclaimed(
 
 function pruneRemembered(
 	rememberedApplied: Map<string, PluginName> | undefined,
-	currentFolders: ReadonlySet<string>,
+	unclaimedFolders: ReadonlySet<string>,
 ): void {
 	if (rememberedApplied === undefined) {
 		return;
 	}
 	for (const key of rememberedApplied.keys()) {
-		if (!currentFolders.has(key)) {
+		if (!unclaimedFolders.has(key)) {
 			rememberedApplied.delete(key);
 		}
 	}

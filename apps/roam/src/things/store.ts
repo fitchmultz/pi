@@ -45,7 +45,6 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { type ConfigState, checkValue, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import type { AppliedIdentity } from "../applied-plugins.ts";
 import {
 	type AdminPiConfig,
 	type PiConfig,
@@ -53,13 +52,13 @@ import {
 	POLICY_REPORTER,
 	POLICY_VALUES_REPORTER,
 } from "../config/pi-config.ts";
+import { FollowedValue } from "../followed-value.ts";
 import {
 	computePluginAbsence,
 	isPluginAbsent,
 	type PluginAbsenceState,
 	samePluginAbsenceState,
 } from "../plugin-absence.ts";
-import type { PluginDiscoverySnapshot } from "../plugin-rows.ts";
 import type { Asks } from "./access-rules.ts";
 import { ArchiveWrites } from "./archive.ts";
 import { archivedRows } from "./archived-lists.ts";
@@ -615,34 +614,27 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		let detachPlugins: (() => void) | undefined;
 		let detachApplied: (() => void) | undefined;
 		// Authoritative plugin exclusion and permanent-absence state derived atomically from `pluginsView.rows().discovery`,
-		// memoized per `(discovery, applied)` pair so `PluginAbsence` readers share it without recomputing or mutating.
+		// scoped to the active store attempt. `absenceRevision` notifies `PluginAbsence` readers strictly after updates.
 		let hasDiscovery = false;
-		let cachedDiscovery: PluginDiscoverySnapshot | null | undefined;
-		let cachedApplied: AppliedIdentity | undefined;
 		let pluginAbsence: PluginAbsenceState | undefined;
+		let absenceRevision: FollowedValue<number> | undefined;
 		const rememberedApplied = new Map<string, PluginName>();
 		let discoveryGeneration = 0;
 		const resetDiscovery = (): void => {
 			discoveryGeneration++;
 			hasDiscovery = false;
-			cachedDiscovery = undefined;
-			cachedApplied = undefined;
 			pluginAbsence = undefined;
 			rememberedApplied.clear();
 		};
-		const readDiscovery = (pluginsView: ServerRuntime["plugins"]): PluginAbsenceState | undefined => {
-			const rows = pluginsView.rows();
-			const applied = rows.applied();
-			if (hasDiscovery && rows.discovery === cachedDiscovery && applied === cachedApplied) return pluginAbsence;
-			cachedDiscovery = rows.discovery;
-			cachedApplied = applied;
+		const readDiscovery = (pluginsView: ServerRuntime["plugins"]): void => {
 			hasDiscovery = true;
-			const next = computePluginAbsence(rows.discovery, applied, rememberedApplied);
+			const rows = pluginsView.rows();
+			const next = computePluginAbsence(rows.discovery, rows.applied(), rememberedApplied);
 			if (!samePluginAbsenceState(pluginAbsence, next)) {
 				pluginAbsence = next;
 				world?.excludedChanged();
+				absenceRevision?.set(absenceRevision.value + 1);
 			}
-			return pluginAbsence;
 		};
 		const uninstalledPlugin = (kind: KindName): boolean => {
 			if (kinds.value.has(kind)) return false;
@@ -687,6 +679,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				installConfig(attached.value, ctx);
 				// Minimal test hosts omit `runtime.value.plugins`; real servers and testServer provide live discovery.
 				resetDiscovery();
+				absenceRevision = new FollowedValue<number>(0);
 				const gen = discoveryGeneration;
 				const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
 				if (pluginsView !== undefined) {
@@ -754,6 +747,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				detachPlugins = undefined;
 				detachApplied?.();
 				detachApplied = undefined;
+				absenceRevision?.end({ kind: "failed", error: new Error("things: store closed") });
+				absenceRevision = undefined;
 				resetDiscovery();
 				opened.close();
 			},
@@ -763,11 +758,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			get open() {
 				return world?.open === true;
 			},
-			pluginAbsence: () => {
-				const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
-				if (pluginsView === undefined || !hasDiscovery) return undefined;
-				return readDiscovery(pluginsView);
-			},
+			pluginAbsence: () => pluginAbsence,
+			attachPluginAbsence: async (observer, ctx) => absenceRevision?.attach(observer, ctx),
 			mayRespondToRequest: (head, person) => world !== undefined && requests.mayRespond(head, person),
 			attach: async (workspace, caller, observer) => world?.attach(workspace, caller, observer),
 			answer: async (workspace, thing, caller) => world?.answerNow(workspace, thing, caller),

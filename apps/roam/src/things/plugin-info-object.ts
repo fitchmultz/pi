@@ -16,8 +16,8 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { excludedNames } from "../excluded-names.ts";
-import { computePluginAbsence, isPluginAbsent } from "../plugin-absence.ts";
-import { AccessHandles } from "./contract.server.ts";
+import { isPluginAbsent } from "../plugin-absence.ts";
+import { AccessHandles, attachToWorld } from "./contract.server.ts";
 import { manifestFields, OffPlugins, PluginAbsence, PluginInfo, type PluginInfoRow } from "./plugin-info.ts";
 
 /** Serves `PluginInfo` and `OffPlugins` on `host`. */
@@ -48,20 +48,12 @@ export function servePluginInfo(host: FacetHost<PiRoamPrincipal>): void {
 			const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
 			if (pluginsView === undefined) return { absent: constant(false) };
 			const access = self.registry(AccessHandles);
-			const discovery = self.follow((observer, ctx) => pluginsView.discovery(observer, ctx));
-			const applied = self.follow((observer, ctx) => pluginsView.applied(observer, ctx));
+			self.retryOn(access);
+			const revision = self.follow<number>((observer, ctx) =>
+				attachToWorld(access, (handle) => handle.attachPluginAbsence(observer, ctx), ctx),
+			);
 			return {
-				absent: self.derive([discovery, applied], () => {
-					const handle = access.value;
-					const state =
-						handle?.open && handle.pluginAbsence !== undefined
-							? handle.pluginAbsence()
-							: (() => {
-									const rows = pluginsView.rows();
-									return computePluginAbsence(rows.discovery, rows.applied());
-								})();
-					return isPluginAbsent(state, name);
-				}),
+				absent: self.derive([revision], () => isPluginAbsent(access.value?.pluginAbsence(), name)),
 			};
 		},
 		{ admit: admitPerson },

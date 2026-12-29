@@ -244,23 +244,33 @@ await it("hides disabled plugin fixed things and restores on re-enable; uninstal
 	);
 
 	// Permanently uninstall `acme.custom`: open ThingSettings for its fixed orphan.
+	// Active policy restriction in global-origin-server.ts marks unregistered kinds with `blocked.reason === "unregistered"`,
+	// which must not duplicate the dedicated "Plugin not installed" notice anywhere (top-level or under Manage).
 	await uninstallCustomPlugin();
 	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: customTools }} />);
 	await waitFor(() =>
 		assert.equal(document.querySelector("[data-things-uninstalled-plugin]")?.textContent, "Plugin not installed"),
 	);
 	assert.ok(absent("[data-things-fixed-line]"), "no generic fixed lock line on uninstalled orphan");
+	assert.ok(
+		absent('[data-things-blocked-line="unregistered"]'),
+		"no duplicate unregistered notice under Manage or top",
+	);
 	assert.ok(absent("[data-things-move-open]"), "no Move on uninstalled fixed orphan");
 	const del = await present("[data-things-delete]");
 	await page.user.click(del);
 	await page.user.click(await present("[data-things-confirm-delete] [data-things-confirm-go]"));
 	await waitFor(async () => assert.equal(await page.things.thing(customTools), undefined, "orphan deleted"));
 
-	// Non-fixed unregistered thing: Move is gated on row.available, while Delete + Plugin not installed remain.
+	// Non-fixed unregistered thing: Move is gated on row.available, while Delete + Plugin not installed remain without duplicate notice.
 	page.render(<Settings target={{ kind: "thing", workspace: page.pi, thing: customPlain }} />);
 	await waitFor(() =>
 		assert.equal(document.querySelector("[data-things-uninstalled-plugin]")?.textContent, "Plugin not installed"),
 	);
 	await present("[data-things-delete]");
+	assert.ok(
+		absent('[data-things-blocked-line="unregistered"]'),
+		"no duplicate unregistered notice on non-fixed orphan",
+	);
 	assert.ok(absent("[data-things-move-open]"), "Move gated on row.available for unregistered non-fixed thing");
 });

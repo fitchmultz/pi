@@ -1321,8 +1321,13 @@ export type AccessHandle = {
 	readonly open: boolean;
 	/** Whether a frozen recipient still has authority to respond. Changes follow `requestAccessRevision`. */
 	mayRespondToRequest(head: RequestHead, person: PersonId): boolean;
-	/** Store-derived plugin absence state for the active attempt (`undefined` before discovery or when closed). */
-	pluginAbsence?(): PluginAbsenceState | undefined;
+	/** Strictly read-only store-derived plugin absence state (`undefined` before discovery or when closed). */
+	pluginAbsence(): PluginAbsenceState | undefined;
+	/** Attaches to revisions of `pluginAbsence()` for this store attempt; `undefined` once closed. */
+	attachPluginAbsence(
+		observer: FollowObserver<unknown>,
+		context: Context,
+	): Promise<FollowAttachment<number> | undefined>;
 	attach(
 		workspace: WorkspaceId,
 		asker: Asker,

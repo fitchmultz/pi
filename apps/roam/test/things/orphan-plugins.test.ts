@@ -1018,6 +1018,87 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		);
 	});
 
+	await it("prunes remembered applied identity as soon as an unreadable folder is claimed by another plugin", () => {
+		const remembered = new Map<string, PluginName>();
+		const dir = "/own/slot";
+		const root = "/own";
+		const oldPlugin = ids.plugin("acme.old");
+		const newPlugin = ids.plugin("acme.new");
+		const brokenRow: PluginRow = {
+			...pluginRow({ kind: "refused", reason: "bad json" }, null),
+			plugin: ids.pluginPath("slot"),
+			root,
+			dir,
+			origin: "yours",
+			manifest: null,
+		};
+		const claimedNewRow: PluginRow = {
+			...pluginRow({ kind: "chosen" }),
+			plugin: ids.pluginPath("slot"),
+			root,
+			dir,
+			origin: "yours",
+			manifest: {
+				name: newPlugin,
+				version: "1.0.0",
+				title: "New",
+				description: "Replacement plugin.",
+				icon: null,
+				requires: [],
+				default: "on",
+			},
+		};
+		const appliedOld: AppliedIdentity = {
+			kinds: { server: [{ plugin: ids.pluginPath("slot"), root, dir, name: oldPlugin }] },
+		};
+
+		// Cold startup: broken folder identified via applied() -> remembered for acme.old.
+		const first = computePluginAbsence(
+			{
+				rows: [brokenRow],
+				problems: [],
+				claims: { names: new Set(), unclaimed: [{ root, dir, origin: "yours" }] },
+				ownFoldersSearched: true,
+				rootOrigins: new Map(),
+			},
+			appliedOld,
+			remembered,
+		);
+		assert.equal(isPluginAbsent(first, oldPlugin), false, "acme.old protected via applied identity");
+		assert.equal(remembered.size, 1);
+
+		// Folder replaced by readable acme.new: remembered entry for acme.old is pruned immediately.
+		const replaced = computePluginAbsence(
+			{
+				rows: [claimedNewRow],
+				problems: [],
+				claims: { names: new Set([newPlugin]), unclaimed: [] },
+				ownFoldersSearched: true,
+				rootOrigins: new Map(),
+			},
+			{ kinds: {} },
+			remembered,
+		);
+		assert.equal(remembered.size, 0, "remembered identity pruned once folder is claimed");
+		assert.equal(isPluginAbsent(replaced, oldPlugin), true, "acme.old is now confirmed absent");
+		assert.equal(isPluginAbsent(replaced, newPlugin), false, "acme.new is present");
+
+		// Folder later breaks again with no applied metadata: acme.old is NOT resurrected; folder obscures third-party.
+		const brokenAgain = computePluginAbsence(
+			{
+				rows: [brokenRow],
+				problems: [],
+				claims: { names: new Set(), unclaimed: [{ root, dir, origin: "yours" }] },
+				ownFoldersSearched: true,
+				rootOrigins: new Map(),
+			},
+			{ kinds: {} },
+			remembered,
+		);
+		assert.equal(brokenAgain?.present.has(oldPlugin), false, "stale acme.old identity was not resurrected");
+		assert.equal(isPluginAbsent(brokenAgain, newPlugin), false, "unidentified broken folder protects third-party");
+	});
+
 	await it("fails closed on idlePluginsView (discovery: null) and when runtime omits plugins", async () => {
 		const idle = idlePluginsView(new PluginFailures()).rows();
 		assert.equal(idle.discovery, null, "idle view has no completed discovery snapshot");

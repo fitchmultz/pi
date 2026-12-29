@@ -98,7 +98,12 @@ export async function server(): Promise<ComponentServer> {
 
 	return {
 		options: { sharedRoot },
-		policy: { "pi.json": { plugins: { sources: [installedDir, gitDir] } } },
+		policy: {
+			"pi.json": {
+				plugins: { sources: [installedDir, gitDir] },
+				kinds: { "acme.unrelated/dummy": { make: "none" } },
+			},
+		},
 		close: async () => {
 			customDir = undefined;
 			await rm(root, { recursive: true, force: true });

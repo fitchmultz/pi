@@ -176,11 +176,14 @@ function FaceRows({
 	const from = placeName(path, row.from ?? workspace, names);
 	const note = useThingRowNote({ workspace, row, from }, actions);
 	// Global and Session Settings use the compact quick menu for rows with actions; never render an empty Manage
-	// section over a fixed setting (Rename lives in the title, so fixed settings without Delete have no Manage rows).
+	// section over a fixed setting (Rename lives in the title, so fixed settings without Delete have no Manage rows),
+	// and suppress a duplicate "unregistered" block note when the dedicated uninstalled-plugin notice is already shown.
+	const redundantBlocked = pluginNotInstalled && note?.kind === "blocked" && note.reason === "unregistered";
 	const manageNote =
 		(navigation === "host" || path.length === 1) &&
 		Object.values(actions).includes(true) &&
 		note?.kind !== "fixed" &&
+		!redundantBlocked &&
 		(showsManage || !here)
 			? note
 			: undefined;

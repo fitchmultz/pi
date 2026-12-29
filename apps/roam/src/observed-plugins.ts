@@ -65,7 +65,7 @@ import { BaseCodeChanges } from "./base-code-changes.ts";
 import { FollowedValue } from "./followed-value.ts";
 import type { PluginFailures } from "./plugin-failures.ts";
 import { type PluginRows, pluginRows } from "./plugin-rows.ts";
-import { folderKey, type SelectionSnapshot } from "./plugin-selection.ts";
+import { type FolderVerdict, folderKey, type SelectionSnapshot } from "./plugin-selection.ts";
 
 /** The selection's hook as this component reads it (`SelectionHook`). */
 type Judgements = {
@@ -440,13 +440,18 @@ export class ObservedPlugins implements Plugins {
 		this.#take({ ...judged, discovery });
 	}
 
-	/** Takes `snapshot` as the rows, published when they differ from the last ones, field by field. */
+	/** Takes `snapshot` as the rows, published when rows or absence-relevant metadata differ from the last ones. */
 	#take(snapshot: SelectionSnapshot): void {
+		const previous = this.#snapshot;
 		this.#snapshot = snapshot;
 		this.#names = namesOf(snapshot);
 		const rows = rowsOf(snapshot);
 		const last = this.discoveryRows.value;
-		if (sameRows(rows.plugins, last.plugins, samePlugin) && sameRows(rows.problems, last.problems, sameProblem))
+		if (
+			sameRows(rows.plugins, last.plugins, samePlugin) &&
+			sameRows(rows.problems, last.problems, sameProblem) &&
+			sameSnapshotMeta(previous, snapshot)
+		)
 			return;
 		this.discoveryRows.set(rows);
 	}
@@ -480,6 +485,35 @@ function rowsOf(snapshot: SelectionSnapshot): DiscoveryRows {
 /** `a` against `b` by UTF-16 code unit, as Chord orders keys. */
 function compare(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Whether two snapshots have the same discovery completeness and per-folder claims (not reflected in `DiscoveryRows`). */
+function sameSnapshotMeta(a: SelectionSnapshot, b: SelectionSnapshot): boolean {
+	if (!sameCompleteness(a.completeness, b.completeness)) return false;
+	return sameVerdictClaims(a.verdicts, b.verdicts);
+}
+
+function sameCompleteness(a: SelectionSnapshot["completeness"], b: SelectionSnapshot["completeness"]): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	if (a.ownFoldersSearched !== b.ownFoldersSearched) return false;
+	if (a.rootOrigins.size !== b.rootOrigins.size) return false;
+	for (const [root, origin] of a.rootOrigins) {
+		if (b.rootOrigins.get(root) !== origin) return false;
+	}
+	return true;
+}
+
+function sameVerdictClaims(a: readonly FolderVerdict[], b: readonly FolderVerdict[]): boolean {
+	if (a.length !== b.length) return false;
+	const byFolder = new Map<string, PluginName | undefined>();
+	for (const { candidate, claim } of a) {
+		byFolder.set(folderKey(candidate.plugin.root, candidate.plugin.dir), claim);
+	}
+	for (const { candidate, claim } of b) {
+		const key = folderKey(candidate.plugin.root, candidate.plugin.dir);
+		if (!byFolder.has(key) || byFolder.get(key) !== claim) return false;
+	}
+	return true;
 }
 
 /** Whether `a` and `b` hold the same rows in the same order, compared by `same`. */
