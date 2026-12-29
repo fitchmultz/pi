@@ -1,27 +1,38 @@
 // The skills kind's page parts: its make form (`SkillsMake`) and its Settings part (`SkillsSettings`).
 // The skills listed under the switches are held as the person: the machine rule decides. One column, desktop and phone
-// alike.
+// alike. Each active skill also exposes a per-skill prompt visibility override (`Default` / `Auto` / `Mention only`).
 
-import { Stack } from "@earendil-works/elanor-react";
-import type { InputOf } from "@earendil-works/pi-roam/v1";
+import { SegmentedControl, Stack } from "@earendil-works/elanor-react";
+import type { Context, InputOf, ThingId } from "@earendil-works/pi-roam/v1";
 import {
+	ErrorLine,
 	type MakeProps,
 	RowHeading,
 	RowList,
 	RowNote,
 	TextRow,
 	type ThingSettingsProps,
+	useAction,
 	useHeld,
 	useMessages,
+	useOverriddenStart,
 } from "@earendil-works/pi-roam/v1/web";
 import { ManageSetting } from "@earendil-works/pi-roam/v1/web/harness";
 import { usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
-import { memo, useId, useMemo } from "react";
-import { type SkillsId, SkillsKind, type SkillsSwitches } from "./contract.ts";
+import { memo, useId, useLayoutEffect, useMemo, useRef } from "react";
+import {
+	type SkillExposure,
+	type SkillExposureMap,
+	type SkillsId,
+	SkillsKind,
+	type SkillsSwitches,
+} from "./contract.ts";
 import { messages } from "./messages.ts";
 import { offered } from "./offered.ts";
 import { type ListAt, type ListLine, type PlaceLine, PlaceList } from "./place-location.tsx";
+import { EMPTY_EXPOSURE, isSkillModelVisible } from "./skill-exposure.ts";
 import { isMentionable } from "./skill-mention.ts";
+import styles from "./skills-form.module.css";
 import {
 	BundledSkills,
 	type FoundSkills,
@@ -37,24 +48,71 @@ import { SWITCHES, type SwitchesLook, SwitchesMake, SwitchRows } from "./switche
 /** The skills' texts and data attributes in the shared switch parts. */
 const LOOK: SwitchesLook = { prefix: "skills", note: "skillsNote", labels: { user: "user", project: "project" } };
 
-/** The make form (`SwitchesMake`). */
+/** What a hold of `SkillsKind` reads for Settings: the filesystem switches and per-skill exposure overrides. */
+export const SKILLS_READ = [...SWITCHES, "exposure"] as const;
+
+/** Exposure-only read used when inheriting overrides in `SkillsMake`. */
+const EXPOSURE_ONLY = ["exposure"] as const;
+
+/** Saves one skill's exposure override (`null` clears it back to default). */
+type SaveExposure = (name: string, next: SkillExposure | null, context: Context) => Promise<unknown>;
+
+/** The make form (`SwitchesMake`), also carrying over any non-empty `exposure` overrides from an overridden thing. */
 export function SkillsMake(props: MakeProps<InputOf<typeof SkillsKind>>) {
-	return <SwitchesMake {...props} kind={SkillsKind} look={LOOK} />;
+	const { overrides } = props;
+	return overrides === undefined ? (
+		<SwitchesMake {...props} kind={SkillsKind} look={LOOK} />
+	) : (
+		<SkillsMakeOverriding {...props} overrides={overrides} />
+	);
+}
+
+/** `SkillsMake` when overriding an existing `SkillsKind` thing: inherits its non-empty `exposure` overrides. */
+function SkillsMakeOverriding(props: MakeProps<InputOf<typeof SkillsKind>> & { readonly overrides: ThingId }) {
+	const { overrides, prefill } = props;
+	const { start: inherited } = useOverriddenStart(
+		SkillsKind,
+		props.workspace,
+		overrides,
+		EXPOSURE_ONLY,
+		({ exposure }) => exposure,
+		EMPTY_EXPOSURE,
+	);
+	const mergedPrefill = useMemo(() => {
+		if (inherited === undefined || Object.keys(inherited).length === 0) return prefill;
+		return { ...prefill, exposure: prefill?.exposure ?? inherited };
+	}, [inherited, prefill]);
+	if (inherited === undefined) return null;
+	return <SwitchesMake {...props} kind={SkillsKind} look={LOOK} prefill={mergedPrefill} />;
 }
 
 /**
  * The Settings part: the note and the switches, turned with Edit where the part isn't read-only, then the skills they
- * give at the place shown; nothing without Read.
+ * give at the place shown with per-skill exposure controls; nothing without Read.
  */
 export function SkillsSettings({
 	workspace,
 	thing,
 	held,
 	readOnly,
-}: ThingSettingsProps<typeof SkillsKind, typeof SWITCHES>) {
+}: ThingSettingsProps<typeof SkillsKind, typeof SKILLS_READ>) {
 	const { t } = useMessages(messages);
-	const switches = held.data;
+	const { user, project, exposure } = held.data;
+	const switches = useMemo<SkillsSwitches>(() => ({ user, project }), [user, project]);
 	const set = readOnly ? undefined : held.can.edit?.set;
+	const setExposure = readOnly ? undefined : held.can.edit?.setExposure;
+	const setExposureRef = useRef(setExposure);
+	useLayoutEffect(() => {
+		setExposureRef.current = setExposure;
+	});
+	const canEditExposure = setExposure !== undefined;
+	const onExposure = useMemo<SaveExposure | undefined>(
+		() =>
+			canEditExposure
+				? (name, next, ctx) => setExposureRef.current?.({ changes: { [name]: next } }, ctx) ?? Promise.resolve(null)
+				: undefined,
+		[canEditExposure],
+	);
 	return (
 		<Stack gap="xxSmall">
 			<RowNote data={{ "data-skills-note": "" }}>{t("skillsNote")}</RowNote>
@@ -63,7 +121,7 @@ export function SkillsSettings({
 			<PlaceList
 				kind={SkillsKind}
 				Line={Skills}
-				list={(at) => <Skills {...at} switches={switches} />}
+				list={(at) => <Skills {...at} exposure={exposure} onExposure={onExposure} switches={switches} />}
 				thing={thing}
 				workspace={workspace}
 			/>
@@ -72,7 +130,15 @@ export function SkillsSettings({
 }
 
 /** The plugin skills and, when there's a location in effect, the filesystem skills and skipped files. */
-const Skills = memo(function Skills(props: (ListAt & { readonly switches: SkillsSwitches }) | ListLine) {
+const Skills = memo(function Skills(
+	props:
+		| (ListAt & {
+				readonly switches: SkillsSwitches;
+				readonly exposure: SkillExposureMap;
+				readonly onExposure: SaveExposure | undefined;
+		  })
+		| ListLine,
+) {
 	const { t } = useMessages(messages);
 	const { heading, session, thing, workspace } = props;
 	const installed = useHeld(
@@ -95,10 +161,13 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 	const effective = useHeld(
 		SkillsKind.contract,
 		nearer === undefined ? undefined : { workspace, thing: nearer.effectiveThing as SkillsId },
-		SWITCHES,
+		SKILLS_READ,
 	);
 	const at = props.kind === "at" ? props : nearer?.at;
 	const switches = props.kind === "at" ? props.switches : effective.kind === "ready" ? effective.held.data : undefined;
+	const exposure =
+		props.kind === "at" ? props.exposure : effective.kind === "ready" ? effective.held.data.exposure : EMPTY_EXPOSURE;
+	const onExposure = props.kind === "at" ? props.onExposure : undefined;
 	const hold = useHeld(
 		SkillsList,
 		at === undefined ? undefined : { workspace: at.workspace, machine: at.machine, folder: at.folder },
@@ -126,12 +195,22 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 		<>
 			<Line line={line === "found" ? undefined : line === "none" ? empty : line} />
 			{props.kind === "at" && files !== undefined && found !== undefined && switches !== undefined ? (
-				<FilesystemSkills empty={empty} files={files} found={found} heading={heading} switches={switches} />
+				<FilesystemSkills
+					empty={empty}
+					exposure={exposure}
+					files={files}
+					found={found}
+					heading={heading}
+					onExposure={onExposure}
+					switches={switches}
+				/>
 			) : null}
 			{hasPlugins ? (
 				<PluginSkillGroups
+					exposure={exposure}
 					filesystem={files?.offered}
 					filesystemKnown={filesystemKnown}
+					onExposure={onExposure}
 					skills={pluginSkills}
 					workerTitles={session === undefined ? undefined : workerTitles}
 				/>
@@ -144,15 +223,19 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 /** Shows the files the switches offer or leave out, independent of the bundled skills. */
 const FilesystemSkills = memo(function FilesystemSkills({
 	empty,
+	exposure,
 	files,
 	found,
 	heading,
+	onExposure,
 	switches,
 }: {
 	readonly empty: "reading" | "none" | undefined;
+	readonly exposure: SkillExposureMap;
 	readonly files: ReturnType<typeof offered<Skill>>;
 	readonly found: FoundSkills;
 	readonly heading: ListAt["heading"];
+	readonly onExposure: SaveExposure | undefined;
 	readonly switches: SkillsSwitches;
 }) {
 	const { t } = useMessages(messages);
@@ -182,8 +265,10 @@ const FilesystemSkills = memo(function FilesystemSkills({
 							<SkillRow
 								description={description}
 								key={path}
-								mentionOnly={disableModelInvocation}
+								mentionOnly={!isSkillModelVisible({ name, disableModelInvocation }, exposure)}
 								name={name}
+								onExposure={onExposure}
+								override={Object.hasOwn(exposure, name) ? exposure[name] : undefined}
 								path={path}
 								source={source}
 							/>
@@ -209,13 +294,17 @@ const FilesystemSkills = memo(function FilesystemSkills({
 
 /** Bundled skills in registry order, with a name kept by the filesystem or by its earliest plugin. */
 const PluginSkillGroups = memo(function PluginSkillGroups({
+	exposure,
 	filesystem,
 	filesystemKnown,
+	onExposure,
 	skills,
 	workerTitles,
 }: {
+	readonly exposure: SkillExposureMap;
 	readonly filesystem: readonly Skill[] | undefined;
 	readonly filesystemKnown: boolean;
+	readonly onExposure: SaveExposure | undefined;
 	readonly skills: readonly PluginSkillInfo[];
 	/** The installed comparison titles for a worker catalog; `undefined` for the installed catalog itself. */
 	readonly workerTitles: readonly PluginTitle[] | undefined;
@@ -267,8 +356,10 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 											description={description}
 											filesystemKnown={filesystemKnown}
 											key={`${identity}:${occurrence}`}
-											mentionOnly={disableModelInvocation}
+											mentionOnly={!isSkillModelVisible({ name, disableModelInvocation }, exposure)}
 											name={name}
+											onExposure={onExposure}
+											override={Object.hasOwn(exposure, name) ? exposure[name] : undefined}
 											why={why}
 										/>
 									);
@@ -282,18 +373,22 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 	);
 });
 
-/** A bundled skill's description and mention, or why it is not offered by name. */
+/** A bundled skill's description, mention, and exposure control, or why it is not offered by name. */
 const PluginSkillRow = memo(function PluginSkillRow({
 	filesystemKnown,
 	name,
 	description,
 	mentionOnly,
+	override,
+	onExposure,
 	why,
 }: {
 	readonly filesystemKnown: boolean;
 	readonly name: string;
 	readonly description: string;
 	readonly mentionOnly: boolean;
+	readonly override: SkillExposure | undefined;
+	readonly onExposure: SaveExposure | undefined;
 	readonly why: string | undefined;
 }) {
 	const { t } = useMessages(messages);
@@ -302,19 +397,30 @@ const PluginSkillRow = memo(function PluginSkillRow({
 	const lines = [active ? `@${name}` : name, description];
 	if (why !== undefined) lines.push(why);
 	else if (only) lines.push(t("skillMentionOnly"));
+	if (!active || (onExposure === undefined && override === undefined)) {
+		return (
+			<TextRow
+				data={{ "data-skills-plugin-skill": name, "data-skills-mention-only": only ? "" : undefined }}
+				empty=""
+				text={lines.join("\n")}
+				whole
+			/>
+		);
+	}
 	return (
-		<TextRow
+		<EditableSkillItem
 			data={{ "data-skills-plugin-skill": name, "data-skills-mention-only": only ? "" : undefined }}
-			empty=""
+			name={name}
+			onExposure={onExposure}
+			override={override}
 			text={lines.join("\n")}
-			whole
 		/>
 	);
 });
 
 /**
  * A skill's row, one line each: its mention and source, its description, its file, and for one the agent gets only when mentioned
- * (`mentionOnly`: left out of its list of skills) that it does.
+ * (`mentionOnly`: left out of its list of skills) that it does, beside its exposure control when editable or overridden.
  */
 const SkillRow = memo(function SkillRow({
 	name,
@@ -322,25 +428,98 @@ const SkillRow = memo(function SkillRow({
 	path,
 	source,
 	mentionOnly,
+	override,
+	onExposure,
 }: {
 	readonly name: string;
 	readonly description: string;
 	readonly path: string;
 	readonly source: SkillSource;
 	readonly mentionOnly: boolean;
+	readonly override: SkillExposure | undefined;
+	readonly onExposure: SaveExposure | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const title = `@${name} · ${t(LOOK.labels[source])}`;
 	const lines = mentionOnly ? [title, description, t("skillMentionOnly"), path] : [title, description, path];
+	if (onExposure === undefined && override === undefined) {
+		return (
+			<TextRow
+				data={{ "data-skills-skill": name, "data-skills-mention-only": mentionOnly ? "" : undefined }}
+				empty=""
+				text={lines.join("\n")}
+				whole
+			/>
+		);
+	}
 	return (
-		<TextRow
+		<EditableSkillItem
 			data={{ "data-skills-skill": name, "data-skills-mention-only": mentionOnly ? "" : undefined }}
-			empty=""
+			name={name}
+			onExposure={onExposure}
+			override={override}
 			text={lines.join("\n")}
-			whole
 		/>
 	);
 });
+
+type ExposureChoice = "default" | SkillExposure;
+
+const EXPOSURE_CHOICES: readonly ExposureChoice[] = ["default", "direct", "manual"];
+
+const EXPOSURE_LABELS = {
+	default: "skillExposureDefault",
+	direct: "skillExposureAuto",
+	manual: "skillExposureManual",
+} as const;
+
+/** A skill list item with its text and a compact `Default` / `Auto` / `Mention only` segmented control. */
+function EditableSkillItem({
+	data,
+	name,
+	override,
+	onExposure,
+	text,
+}: {
+	readonly data: Record<`data-${string}`, string | undefined>;
+	readonly name: string;
+	readonly override: SkillExposure | undefined;
+	readonly onExposure: SaveExposure | undefined;
+	readonly text: string;
+}) {
+	const { t } = useMessages(messages);
+	const action = useAction();
+	const choice: ExposureChoice = override ?? "default";
+	return (
+		<li className={styles.skillItem}>
+			<div className={styles.skillRow}>
+				<div {...data} className={styles.skillInfo}>
+					{text}
+				</div>
+				<div className={styles.skillExposure}>
+					<SegmentedControl.Root<ExposureChoice>
+						aria-label={t("skillExposureFor", name)}
+						data-skills-exposure={name}
+						density="compact"
+						disabled={action.pending || onExposure === undefined}
+						onValueChange={([next]) => {
+							if (next === undefined || next === choice || onExposure === undefined) return;
+							void action.run((ctx) => onExposure(name, next === "default" ? null : next, ctx));
+						}}
+						value={[choice]}
+					>
+						{EXPOSURE_CHOICES.map((each) => (
+							<SegmentedControl.Item data-skills-exposure-option={each} key={each} value={each}>
+								{t(EXPOSURE_LABELS[each])}
+							</SegmentedControl.Item>
+						))}
+					</SegmentedControl.Root>
+				</div>
+			</div>
+			{action.error === undefined ? null : <ErrorLine text={action.error} />}
+		</li>
+	);
+}
 
 /** A skill file left out: its source, path and reason. */
 const SkippedRow = memo(function SkippedRow({

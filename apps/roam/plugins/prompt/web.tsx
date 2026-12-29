@@ -23,7 +23,7 @@ import { InstructionsMake } from "./instructions-make.tsx";
 import { InstructionsSettings } from "./instructions-settings.tsx";
 import { messages } from "./messages.ts";
 import { skillMentionPage } from "./skill-mention-web.tsx";
-import { SkillsMake, SkillsSettings } from "./skills-form.tsx";
+import { SKILLS_READ, SkillsMake, SkillsSettings } from "./skills-form.tsx";
 import { SWITCHES } from "./switches-form.tsx";
 import { templateCompletion } from "./template-completion.tsx";
 import { TemplatesMake, TemplatesSettings } from "./templates-form.tsx";
@@ -52,7 +52,7 @@ export default defineFacet((_host, self) => {
 		views: [],
 		configuration: true,
 		make: { component: SkillsMake },
-		settings: { component: SkillsSettings, read: SWITCHES },
+		settings: { component: SkillsSettings, read: SKILLS_READ },
 		hiddenLine: messages.message("skillsHidden"),
 	});
 	thingPage(self, TemplatesKind, {

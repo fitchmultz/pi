@@ -1,0 +1,41 @@
+/*
+ * Per-skill rows in `SkillsSettings` (`skills-form.tsx`): the skill's text beside (or above on narrow screens) its
+ * exposure segmented control (`Default` / `Auto` / `Mention only`). Elanor's tokens only.
+ */
+
+.skillItem {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.skillItem:last-child {
+	border-block-end: 0;
+}
+
+.skillRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.skillInfo {
+	flex: 1 1 14rem;
+	min-inline-size: 0;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.skillExposure {
+	flex: none;
+	align-self: center;
+}

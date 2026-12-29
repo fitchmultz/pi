@@ -354,14 +354,14 @@
 }
 
 /* Compact review actions keep the button's focus ring and touch feedback. */
-:is(.allLines, .allFiles, .allCommits, .cancel) {
+:is(.allLines, .allFiles, .allCommits, .cancel, .fileAction) {
 	min-block-size: var(--semantic-dimension-size-small);
 	font: var(--semantic-typography-ui-secondary);
 	color: var(--semantic-color-text-secondary);
 }
 
 @media (hover: hover) {
-	:is(.allLines, .allFiles, .allCommits, .cancel):hover:not([data-disabled]) {
+	:is(.allLines, .allFiles, .allCommits, .cancel, .fileAction):hover:not([data-disabled]) {
 		color: var(--semantic-color-text-primary);
 		background: var(--semantic-color-background-fill-ghost-neutral-hover);
 	}
@@ -371,9 +371,138 @@
 	}
 }
 
-:is(.allLines, .allFiles, .allCommits, .cancel):active:not([data-disabled]) {
+:is(.allLines, .allFiles, .allCommits, .cancel, .fileAction):active:not([data-disabled]) {
 	color: var(--semantic-color-text-primary);
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+/* Working-tree quick actions: staged list, commit bar, and per-file staging controls. */
+.workingControls {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+}
+
+.stagedSection {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.workingHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.workingTitle {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	font-weight: 600;
+}
+
+.stagedList {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.stagedRow {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	font: var(--semantic-typography-code-secondary);
+}
+
+.stagedPathButton {
+	display: flex;
+	flex: 1 1 auto;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	padding: 2px var(--semantic-dimension-space-padding-xx-small);
+	border: none;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.stagedPathButton:hover {
+	background: var(--semantic-color-background-fill-secondary-hover);
+}
+
+.stagedPathButton[aria-current="true"] {
+	background: var(--semantic-color-background-fill-secondary-information);
+}
+
+.stagedPath {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.commitBar {
+	display: flex;
+	align-items: flex-end;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.commitInput {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	min-block-size: var(--semantic-dimension-size-small);
+	max-block-size: 8rem;
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	line-height: 1.4;
+	resize: vertical;
+	field-sizing: content;
+}
+
+.stagedBadge {
+	flex: none;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--semantic-color-background-fill-secondary-positive);
+	color: var(--semantic-color-text-on-secondary-fill-positive);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.conflictBadge {
+	flex: none;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--semantic-color-background-fill-secondary-negative);
+	color: var(--semantic-color-text-on-secondary-fill-negative);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.discardConfirm {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.discardConfirmButton {
+	min-block-size: var(--semantic-dimension-size-small);
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-negative);
 }
 
 /* Back from one file's diff to every file's. */

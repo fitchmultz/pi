@@ -32,11 +32,26 @@ export async function repository(base: Files) {
 	const folder = join(caseServer().home, "review");
 	await mkdir(folder);
 	git("init", "-q", "-b", "main");
+	git("config", "user.name", "Anna");
+	git("config", "user.email", "anna@example.com");
 	git("config", "core.autocrlf", "false");
 	git("config", "commit.gpgsign", "false");
 	await commit(base);
 	git("checkout", "-qb", "topic");
 	return ids.folder(await realpath(folder));
+}
+
+/** Writes changes in the working tree without staging them. */
+export async function writeWorktree(files: Files) {
+	const root = join(caseServer().home, "review");
+	for (const [path, value] of Object.entries(files)) {
+		const file = join(root, path);
+		if (value === null) await rm(file);
+		else {
+			await mkdir(dirname(file), { recursive: true });
+			await writeFile(file, typeof value === "number" ? "x\n".repeat(value) : value);
+		}
+	}
 }
 
 /** Writes and stages changes, including adds and removals (so git counts and detects renames). */

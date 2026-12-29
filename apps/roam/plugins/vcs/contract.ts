@@ -13,6 +13,7 @@ import {
 	bool,
 	Caller,
 	EpochMs,
+	evolve,
 	FolderPath,
 	int,
 	listOf,
@@ -241,6 +242,58 @@ export const NewAnchor = obj({
 /** A new thread's anchor (see `NewAnchor`). */
 export type NewAnchor = Static<typeof NewAnchor>;
 
+/** One file in the working tree's staged or unstaged list. */
+export const WorkingFile = obj({
+	path: RepoPath,
+	previous: opt(RepoPath),
+	status: FileStatus,
+	untracked: bool(),
+	conflicted: opt(bool()),
+	submodule: opt(bool()),
+	submoduleDirtyOnly: opt(bool()),
+});
+
+/** One file in the working tree's staged or unstaged list (see `WorkingFile`). */
+export type WorkingFile = Static<typeof WorkingFile>;
+
+/** Working-tree mutation capabilities available for the current repository and caller. */
+export const WorkingCapabilities = obj({
+	stage: bool(),
+	unstage: bool(),
+	discard: bool(),
+	commit: bool(),
+});
+
+/** Working-tree mutation capabilities (see `WorkingCapabilities`). */
+export type WorkingCapabilities = Static<typeof WorkingCapabilities>;
+
+/** Separated staged and unstaged working-tree changes, with the caller's available mutation capabilities. */
+export const WorkingTree = obj({
+	staged: arr(WorkingFile, { max: FILES_MAX }),
+	unstaged: arr(WorkingFile, { max: FILES_MAX }),
+	cut: bool(),
+	mergeReady: opt(bool()),
+	hasStageable: opt(bool()),
+	hasConflicts: opt(bool()),
+	capabilities: WorkingCapabilities,
+});
+
+/** Separated staged and unstaged working-tree changes (see `WorkingTree`). */
+export type WorkingTree = Static<typeof WorkingTree>;
+
+/** A commit message: non-empty text. */
+export const CommitMessage = str({ min: 1 });
+
+/** The commit created by `Vcs.commit` (`revision`/`short` omitted if unverified from commit output). */
+export const CommitResult = obj({
+	revision: opt(RevisionId),
+	short: opt(str({ max: 40 })),
+	subject: str({ max: 500 }),
+});
+
+/** The commit created by `Vcs.commit` (see `CommitResult`). */
+export type CommitResult = Static<typeof CommitResult>;
+
 /**
  * A session's review, for a person or an agent present in the session: `comments`, every comment of the session,
  * oldest first (whole: a review holds tens); a repository's stack, a range's files and a file's patch, read anew on the
@@ -248,7 +301,7 @@ export type NewAnchor = Static<typeof NewAnchor>;
  * comments. `at` is where the review looks (a conversation's location as typed: the server places it, finds the
  * repository holding it and answers its root).
  */
-export const Vcs = vcsPlugin.remote("review", {
+const VcsV1 = vcsPlugin.remote("review", {
 	version: 1,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
@@ -289,6 +342,36 @@ export const Vcs = vcsPlugin.remote("review", {
 		send: method(obj({ requestId: str({ min: 1, max: 100 }) }), obj({ sent: int({ min: 0 }) })),
 	},
 });
+
+/** `VcsV1`, version 2: adds separated staged/unstaged `working` status, staged diff preview, and working-tree mutations. */
+export const Vcs = evolve(VcsV1, (edit) =>
+	edit
+		.method(
+			"patch",
+			obj({
+				at: LocationInput,
+				range: VcsRange,
+				path: RepoPath,
+				previous: opt(RepoPath),
+				full: opt(bool()),
+				staged: opt(bool()),
+			}),
+			FilePatch,
+		)
+		.addMethod("working", obj({ at: LocationInput }), WorkingTree)
+		.addMethod(
+			"stage",
+			obj({ at: LocationInput, paths: opt(arr(RepoPath, { min: 1, max: FILES_MAX })), all: opt(bool()) }),
+			nul(),
+		)
+		.addMethod(
+			"unstage",
+			obj({ at: LocationInput, paths: opt(arr(RepoPath, { min: 1, max: FILES_MAX })), all: opt(bool()) }),
+			nul(),
+		)
+		.addMethod("discard", obj({ at: LocationInput, paths: arr(RepoPath, { min: 1, max: FILES_MAX }) }), nul())
+		.addMethod("commit", obj({ at: LocationInput, message: CommitMessage }), CommitResult),
+);
 
 /** A comment as the agent reads it in a person's sent comments: its place, its lines' text, what it says. */
 export type SentComment = {
