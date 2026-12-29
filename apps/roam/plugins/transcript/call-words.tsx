@@ -83,7 +83,7 @@ export function CallTitle({
 		if (custom !== undefined) {
 			summary = typeof custom === "string" ? custom : text(custom);
 		} else if (done !== undefined) {
-			const count = callResultCount(done);
+			const count = callResultCount(done, card);
 			summary = count === undefined ? t("statusDone") : t(count.kind, count.count);
 		}
 	}

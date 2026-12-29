@@ -260,9 +260,19 @@ describe("a command's output", () => {
 	// Astra should: trimming the output lost its empty lines and trailing spaces, and miscounted its lines.
 	it("shows as written: its empty lines and trailing spaces counted and kept (desktop)", async () => {
 		const output = `${Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n")}  \n\n\n`;
-		await written(DESKTOP, [{ tool: "bash", args: { command: "cat fixture" }, result: output }], "Printed.");
-		await openSteps(1);
+		await written(
+			DESKTOP,
+			[
+				{ tool: "bash", args: { command: "cat fixture" }, result: output },
+				{ tool: "lookup", args: {}, result: output },
+			],
+			"Printed.",
+		);
+		await openSteps(2);
+		assert.equal(shown(0).button, "Ran cat fixture, 12 lines", "the title counts the terminal's blank lines");
 		assert.equal(shown(0).toggle, null, "twelve lines fit without a disclosure");
 		assert.equal(codeLines(0), output.slice(0, -1), "as written");
+		assert.equal(shown(1).button, "lookup, 10 lines", "the default step counts its trimmed output");
+		assert.deepEqual(shown(1).lines, [output.trimEnd()]);
 	});
 });
