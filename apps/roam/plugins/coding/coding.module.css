@@ -316,7 +316,7 @@
 
 /* On a phone ☰ in the bar, also folded into ⋯, is a touch target, as the chrome's own (48 px, Elanor's x-large
  * size). */
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.railOpen {
 		inline-size: var(--semantic-dimension-size-x-large);
 		block-size: var(--semantic-dimension-size-x-large);
@@ -445,7 +445,7 @@
  * On a phone the session fills the width. A placed header keeps its own side padding. While the transcript's
  * dock shows, it keeps the room below the composer itself (`data-main-foot`), so the frame adds none.
  */
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.frame {
 		gap: var(--semantic-dimension-space-gap-small);
 		padding-block: var(--semantic-dimension-space-padding-x-large);
@@ -1159,7 +1159,7 @@
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.thingsButton {
 		min-block-size: var(--semantic-dimension-size-large);
 	}
@@ -1172,7 +1172,7 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.elevatedButton {
 		min-block-size: var(--semantic-dimension-size-large);
 	}
@@ -1289,7 +1289,7 @@
 	--chip-fill: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	/* In this row the subagent summary takes taps only inside its own edges. */
 	.dockStart [data-subagents-summary]::after {
 		content: none;

@@ -1,4 +1,4 @@
-// The pane layout from 48rem (`PaneLayout`): the host's whole tree, its splits side by side or stacked. A group none of
+// The pane layout from 42rem (`PaneLayout`): the host's whole tree, its splits side by side or stacked. A group none of
 // whose panes the host lists (or a split none of whose groups shows) takes no room, the shown children sharing the
 // split, so a divider always sits between two shown children of one of the host's splits and every key and path is the
 // host's.

@@ -251,8 +251,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the phone's title bar: ☰ is a touch target",
 		file: `${C}/coding.module.css`,
-		find: "@media (width < 48rem) {\n\t.railOpen {",
-		replace: "@media (width < 48rem) {\n\t.nothing {",
+		find: "@media (width < 42rem) {\n\t.railOpen {",
+		replace: "@media (width < 42rem) {\n\t.nothing {",
 		tests: [`${C}/test/app-frame.test.ts`],
 		fails: "touch targets in the phone's bar",
 	},

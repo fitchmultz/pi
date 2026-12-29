@@ -60,7 +60,7 @@
 }
 
 /* A finger's target around each compact control, with no overlap between links. */
-@media (width < 48rem), (pointer: coarse) {
+@media (width < 42rem), (pointer: coarse) {
 	/* In one row, make room above and below Elanor's fixed-height header for the targets. */
 	@container (inline-size >= 36rem) {
 		.card:has(.actions) {

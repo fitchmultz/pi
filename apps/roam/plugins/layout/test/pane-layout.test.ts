@@ -10,7 +10,7 @@
 // the focused pane's moves nothing). A drag changes the arrangement only: dragging the focused tab or another one to a
 // group's edge adds no history entry and keeps the focus (the address). A bar reads each pane a bounded number of
 // times, however many tabs it has. Its form is the viewport's: only ever chips on a phone and splits on a desktop, from
-// the first render (every form recorded), following the viewport across 48rem; a pane's body is the
+// the first render (every form recorded), following the viewport across 42rem; a pane's body is the
 // query container of the view in it (a view's `@container` rule follows its pane, in both forms). A tab's icon, its
 // close menu and a middle press, and the band's ⋯ closing through the host: `pane-layout.component.test.tsx`
 // (ERNDL-1768). Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
@@ -401,7 +401,7 @@ describe("the layout's form by the viewport", { skip: BROWSER_SKIP }, () => {
 		});
 	}
 
-	it("follows the viewport across 48rem: a desktop's splits turn to chips on a phone's width, and back", async () => {
+	it("follows the viewport across 42rem: a desktop's splits turn to chips on a phone's width, and back", async () => {
 		await paging("anna", async (page, { pi, A, C }) => {
 			await page.open(`/w/${pi}/${A}/${C}/-/p1?view=roam-test-app.items`);
 			await page.browser.wait(`document.querySelector('[data-items] [data-form="split"]') !== null`);

@@ -1,4 +1,4 @@
-// The built-in `PaneTabBar` and `PaneTab`: a tab group's band from 48rem over the model `pane-band.tsx` gathers, Elanor's
+// The built-in `PaneTabBar` and `PaneTab`: a tab group's band from 42rem over the model `pane-band.tsx` gathers, Elanor's
 // tabs, one per pane, a group of one pane too, drawn as a code editor's view tabs (the look in `tab-bar.module.css`),
 // each tab through the `PaneTab` token. Each tab is its pane's icon (`Pane.icon`, if it has one), its title (in italics
 // while the group's pending tab, `PaneGroup.pending`: a double-click keeps it, `keep`), its dot while unseen

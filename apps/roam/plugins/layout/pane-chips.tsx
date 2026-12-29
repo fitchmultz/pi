@@ -1,4 +1,4 @@
-// The pane layout below 48rem of the viewport (`PaneLayout`): one pane at a time under a row of Elanor chips, one per
+// The pane layout below 42rem of the viewport (`PaneLayout`): one pane at a time under a row of Elanor chips, one per
 // open pane in the tree's order (a new one with its dot), the shown one marked and scrolled into view; a tap on a chip
 // shows its pane (a focus change by its tab, `by: "tab"`: the host pushes it), a double tap on a pending pane's chip
 // (its title in italics) keeps it (the edit `keep`), its remove button closes it; after the chips, the host's end for

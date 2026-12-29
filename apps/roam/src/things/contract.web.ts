@@ -193,7 +193,7 @@ export type SheetFrameProps = {
 };
 
 /**
- * The frame every sheet and dialog draws in: Elanor's modal from 48rem of the viewport (40rem wide, growing with its
+ * The frame every sheet and dialog draws in: Elanor's modal from 42rem of the viewport (40rem wide, growing with its
  * content), a full-screen drawer below (target §18). Its owner opens and closes it through `useSheet` and renders it
  * while its sheet is open.
  */

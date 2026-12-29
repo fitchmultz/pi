@@ -129,7 +129,7 @@ describe("a plugin's parts of the transcript", () => {
 			});
 		assert.deepEqual(feet(), ["below end", "below end", "below start", "below start", "none"], "on a desktop");
 		await page.setViewport(PHONE);
-		await waitFor(() => assert.ok(matchMedia("(width < 48rem)").matches));
+		await waitFor(() => assert.ok(matchMedia("(width < 42rem)").matches));
 		assert.deepEqual(feet(), ["below end", "below end", "below start", "below start", "none"], "on a phone");
 	});
 
@@ -172,7 +172,7 @@ describe("a plugin's parts of the transcript", () => {
 		await write.say({ from: reader, text: "look" }, context);
 		show();
 		await page.setViewport(PHONE);
-		await waitFor(() => assert.ok(matchMedia("(width < 48rem)").matches));
+		await waitFor(() => assert.ok(matchMedia("(width < 42rem)").matches));
 		assert.ok((await present("[data-test-foot]")).getBoundingClientRect().left >= 0);
 	});
 

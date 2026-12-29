@@ -92,7 +92,7 @@ describe("the installable app", () => {
 		const html = await (await get("/")).text();
 		const head = html.slice(0, html.indexOf("</head>"));
 		for (const tag of [
-			'<link rel="manifest" href="/manifest.webmanifest?v=3">',
+			'<link rel="manifest" href="/manifest.webmanifest?v=4">',
 			'<link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">',
 			'<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">',
 			'<meta name="color-scheme" content="light dark">',

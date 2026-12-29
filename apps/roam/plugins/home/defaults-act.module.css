@@ -13,7 +13,7 @@
 	min-block-size: 2.5rem;
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.actions > button {
 		min-block-size: var(--semantic-dimension-size-x-large);
 	}

@@ -100,7 +100,7 @@
 }
 
 /* Beside Share on a small phone the anchor can be narrower than the list's controls. */
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.tray {
 		inline-size: max(11rem, var(--anchor-width));
 	}

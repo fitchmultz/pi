@@ -62,7 +62,7 @@ export async function installableFiles(): Promise<ReadonlyMap<string, PageAsset>
  * home screen.
  */
 export const INSTALLABLE_HEAD: readonly string[] = [
-	'<link rel="manifest" href="/manifest.webmanifest?v=3">',
+	'<link rel="manifest" href="/manifest.webmanifest?v=4">',
 	'<link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">',
 	'<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">',
 	'<meta name="color-scheme" content="light dark">',

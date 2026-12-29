@@ -431,7 +431,7 @@ describe("the tabs host", { skip: BROWSER_SKIP }, () => {
 		});
 	});
 
-	it("shows chips in a grid narrower than 48rem, on a phone", async () => {
+	it("shows chips in a grid narrower than 42rem, on a phone", async () => {
 		await paging(
 			"anna",
 			async (page, { pi, A, C }) => {

@@ -613,7 +613,7 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "every form the layout took",
 	},
 	{
-		rule: "ERNDL-1311 polish: the viewport's form follows the viewport across 48rem",
+		rule: "ERNDL-1311 polish: the viewport's form follows the viewport across 42rem",
 		file: "src/api/v1/web/viewport.ts",
 		find: 'list.addEventListener("change", changed);',
 		replace: "",

@@ -91,7 +91,7 @@
 	min-block-size: var(--semantic-dimension-size-medium);
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.headLine {
 		min-block-size: var(--semantic-dimension-size-x-large);
 		gap: var(--semantic-dimension-space-control-gap-medium);
@@ -809,7 +809,7 @@
 	margin: 0;
 }
 
-@media (width < 48rem) {
+@media (width < 42rem) {
 	.navigatorBar,
 	.revision,
 	.treeRow,
