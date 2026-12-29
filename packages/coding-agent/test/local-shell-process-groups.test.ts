@@ -548,4 +548,41 @@ describe.skipIf(process.platform === "win32")("foreground local shell process ow
 			createLocalBashOperations({ shellPath: directoryShell }).exec("true", cleanup.cwd, { onData: () => {} }),
 		).rejects.toMatchObject({ code: "EACCES" });
 	}, 15_000);
+
+	it("falls back to PATH shell on Android when PREFIX is unset", async () => {
+		const cleanup = registerCleanup("pi-local-shell-android-prefix-");
+		const fixture = join(cleanup.cwd, "android-owner.ts");
+		const bashSource = pathToFileURL(fileURLToPath(new URL("../src/core/tools/bash.ts", import.meta.url)));
+		writeFileSync(
+			fixture,
+			`Object.defineProperty(process, "platform", { configurable: true, value: "android" });
+const { createLocalBashOperations } = await import(${JSON.stringify(bashSource.href)});
+const chunks: Buffer[] = [];
+const result = await createLocalBashOperations().exec("printf ok", ${JSON.stringify(cleanup.cwd)}, {
+	onData: (chunk) => {
+		chunks.push(chunk);
+	},
+});
+process.stdout.write(JSON.stringify({ exitCode: result.exitCode, out: Buffer.concat(chunks).toString("utf8") }));
+`,
+		);
+		const resolver = fileURLToPath(new URL("../src/experimental/source-resolver.ts", import.meta.url));
+		const result = spawnSync(process.execPath, ["--import", resolver, fixture], {
+			cwd: cleanup.cwd,
+			encoding: "utf8",
+			env: { PATH: process.env.PATH ?? "", PI_OFFLINE: "1" },
+			timeout: 10_000,
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stdout)).toEqual({ exitCode: 0, out: "ok" });
+
+		const invalidPrefix = spawnSync(process.execPath, ["--import", resolver, fixture], {
+			cwd: cleanup.cwd,
+			encoding: "utf8",
+			env: { PATH: process.env.PATH ?? "", PREFIX: "relative/termux", PI_OFFLINE: "1" },
+			timeout: 10_000,
+		});
+		expect(invalidPrefix.status).not.toBe(0);
+		expect(invalidPrefix.stderr).toContain("Termux requires an absolute PREFIX");
+	}, 15_000);
 });
