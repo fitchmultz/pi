@@ -659,7 +659,7 @@ The handler is a question, not an action: answer from state the extension alread
 
 Background tool runs started with `ctx.runInBackground()` need no handler: the session lists them itself.
 
-Extensions with a session context can query the same report with `ctx.getBackgroundWork?.()`. A `background_work` handler's recursive query does not call other `background_work` handlers. Set `paused: true` on work that cannot wake on its own until an escalation is resolved, and include `escalationId` when available.
+Extensions with a session context can query the same report with `ctx.getBackgroundWork?.()`. A `background_work` handler's recursive query does not call other `background_work` handlers.
 
 #### session_usage
 
