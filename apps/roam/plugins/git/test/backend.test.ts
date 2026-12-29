@@ -767,12 +767,24 @@ describe("git working-tree quick actions", () => {
 			await assert.rejects(() => readFile(marker, "utf8"));
 
 			// Belt-and-suspenders: even bypassing backend preflight directly via Git.mustWrite, WRITE_HARDENED blocks
-			// every signing program hook across openpgp, ssh, and x509 without creating an unsigned commit.
+			// every signing program hook across openpgp, ssh (both defaultKeyCommand and explicit signingKey -> ssh.program),
+			// and x509 without creating an unsigned commit.
 			const runner = new Git(env, dir);
 			for (const format of ["openpgp", "ssh", "x509"]) {
 				git(dir, "config", "gpg.format", format);
 				await assert.rejects(() => runner.mustWrite(["commit", "-m", `Direct ${format}`], 64 * 1024, context));
 			}
+			git(dir, "config", "gpg.format", "ssh");
+			git(
+				dir,
+				"config",
+				"user.signingKey",
+				"key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForTestingOnly000000000000000000000000",
+			);
+			await assert.rejects(
+				() => runner.mustWrite(["commit", "-m", "Direct ssh with signingKey"], 64 * 1024, context),
+				(error) => isChordError(error) && /\/dev\/null/.test(error.message),
+			);
 			assert.equal(git(dir, "rev-parse", "HEAD").trim(), headBefore);
 			await assert.rejects(() => readFile(marker, "utf8"));
 
