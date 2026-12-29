@@ -3,6 +3,7 @@
 import { Buffer } from "node:buffer";
 import {
 	arr,
+	bool,
 	checkValue,
 	described,
 	int,
@@ -13,7 +14,7 @@ import {
 	type Static,
 	str,
 } from "@earendil-works/pi-roam/v1";
-import { HistoryEntryId } from "@earendil-works/pi-roam/v1/search";
+import { HistoryEntryId, HistoryItemId } from "@earendil-works/pi-roam/v1/search";
 import type { ConversationId, EntryId, EntryRecord, Tx } from "@earendil-works/pi-roam/v1/worker";
 import { READ_TOOL, SEARCH_TOOL } from "./own.ts";
 
@@ -21,7 +22,10 @@ import { READ_TOOL, SEARCH_TOOL } from "./own.ts";
 export const ReadParameters = obj({
 	mode: described(oneOf("items", "range", "tail"), "Read exact items, a range, or the tail before current context."),
 	entries: opt(
-		described(arr(HistoryEntryId, { max: 20 }), `Items mode: entry ids from ${SEARCH_TOOL} or ${READ_TOOL}.`),
+		described(
+			arr(HistoryItemId, { max: 20 }),
+			`Items mode: local entry ids or qualified cross-session ids from ${SEARCH_TOOL} or ${READ_TOOL}.`,
+		),
 	),
 	around: opt(described(int({ min: 0, max: 5 }), "Items mode: neighbors on each side, zero by default.")),
 	from: opt(described(HistoryEntryId, `Range mode: first entry id to include, from ${SEARCH_TOOL} or ${READ_TOOL}.`)),
@@ -29,9 +33,14 @@ export const ReadParameters = obj({
 	limit: opt(described(int({ min: 1, max: 50 }), "Range mode: maximum entries to scan, 20 by default.")),
 	cursor: opt(described(str({ max: 2000 }), "Range mode: pass next from the previous page.")),
 	count: opt(described(int({ min: 1, max: 20 }), "Tail mode: maximum entries before current context, 10 by default.")),
+	includeToolResults: opt(
+		described(bool(), "Include tool call arguments and tool result excerpts (false by default)."),
+	),
 });
 
-type ReadParameters = Static<typeof ReadParameters>;
+export type ReadParameters = Static<typeof ReadParameters>;
+
+type LocalReadParameters = Omit<ReadParameters, "entries"> & { readonly entries?: readonly EntryId[] };
 
 const RangeCursor = obj({ from: HistoryEntryId, to: opt(HistoryEntryId) });
 type RangeCursor = Static<typeof RangeCursor>;
@@ -45,7 +54,11 @@ type ReadPage = {
 };
 
 /** Returns original entries, oldest first, and the next range position when the scan has more. */
-export async function readEntries(tx: Tx, conversationId: ConversationId, args: ReadParameters): Promise<ReadPage> {
+export async function readEntries(
+	tx: Tx,
+	conversationId: ConversationId,
+	args: LocalReadParameters,
+): Promise<ReadPage> {
 	switch (args.mode) {
 		case "items":
 			return items(tx, conversationId, args);
@@ -71,7 +84,7 @@ export function rangeCursor(from: EntryId, to: EntryId | undefined): string {
 async function items(
 	tx: Tx,
 	conversationId: ConversationId,
-	{ entries, around = 0 }: ReadParameters,
+	{ entries, around = 0 }: LocalReadParameters,
 ): Promise<ReadPage> {
 	const requested = new Set(entries);
 	if (requested.size === 0) throw invalid("args", "context: items needs entries");
@@ -99,7 +112,7 @@ async function items(
 	};
 }
 
-async function range(tx: Tx, conversationId: ConversationId, args: ReadParameters): Promise<ReadPage> {
+async function range(tx: Tx, conversationId: ConversationId, args: LocalReadParameters): Promise<ReadPage> {
 	const cursor = args.cursor === undefined ? undefined : decodeCursor(args.cursor);
 	const from = cursor?.from ?? args.from;
 	if (from === undefined) throw invalid("args", "context: range needs from (or a cursor)");

@@ -556,3 +556,65 @@ it("retains archived hits, purges them on deletion, and refuses a late write", a
 		await h.close(context);
 	}
 });
+
+it("backfills pre-upgrade tool calls and results on restart when toolThrough lags behind through", async () => {
+	const t = await searchServer();
+	const h = await testHarness(t, { plugins: [SEARCH], settings: "agent thing" }, context);
+	try {
+		const session = h.session;
+		const conversation = conversationKey(ROOT_CONVERSATION_ID);
+		const index = await t.host.get(SearchIndex, {}, context);
+		h.respond([
+			fauxAssistantMessage([fauxToolCall("codemode", { code: 'return "backfill_tool_result_marker"' })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxText("Completed backfill check.")]),
+		]);
+		assert.equal((await h.ask("Remember the backfill_prose_marker", context)).status, "done");
+
+		const initial = await eventually(
+			() => index.bookmark({ session, conversation }, context),
+			(mark) => mark !== null && mark.through > 0 && mark.toolThrough === undefined,
+		);
+		assert.ok(initial);
+		const beforeHits = await index.history(
+			{ session, conversation, query: "backfill_tool_result_marker", limit: 10, includeToolResults: true },
+			context,
+		);
+		assert.ok(beforeHits.hits.length >= 1);
+
+		// Simulate a format 2 -> 3 upgrade where prose cursors (`through`) are already caught up while `toolThrough` is 0.
+		{
+			using db = new DatabaseSync(join(t.dataDir, "server", "search.sqlite"));
+			db.prepare("DELETE FROM tool_messages WHERE session = ?").run(session);
+			db.prepare("UPDATE cursors SET toolThrough = 0 WHERE session = ?").run(session);
+		}
+		const lagged = await index.bookmark({ session, conversation }, context);
+		assert.equal(lagged?.through, initial.through);
+		assert.equal(lagged?.toolThrough, 0);
+		const beforeRestart = await index.history(
+			{ session, conversation, query: "backfill_tool_result_marker", limit: 10, includeToolResults: true },
+			context,
+		);
+		assert.equal(beforeRestart.indexedThrough, 0);
+		assert.deepEqual(beforeRestart.hits, []);
+
+		await h.restart(context);
+		const caughtUp = await eventually(
+			() => index.bookmark({ session, conversation }, context),
+			(mark) => mark !== null && mark.through >= initial.through && mark.toolThrough === undefined,
+		);
+		assert.ok(caughtUp);
+		assert.equal(caughtUp.toolThrough, undefined);
+		const afterBackfill = await index.history(
+			{ session, conversation, query: "backfill_tool_result_marker", limit: 10, includeToolResults: true },
+			context,
+		);
+		assert.equal(afterBackfill.indexedThrough, caughtUp.through);
+		assert.ok(afterBackfill.hits.length >= 1);
+		const prose = await index.matches({ query: "backfill_prose_marker", offset: 0, limit: 10 }, context);
+		assert.equal(prose.length, 1, "backfilling tool entries must not duplicate prose rows");
+	} finally {
+		await h.close(context);
+	}
+});

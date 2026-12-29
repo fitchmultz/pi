@@ -260,6 +260,12 @@ const READ_SIZE = 32;
 // Keep common batches small without losing the tail of a single long message.
 const BATCH_BYTES = 256 * 1024;
 
+// Bound indexed tool arguments and tool results so large outputs keep head + tail without bloating the index.
+const TOOL_ARGS_INDEX_LIMIT = 4_000;
+const TOOL_TEXT_INDEX_LIMIT = 16_384;
+
+type ToolFeedMessage = NonNullable<FeedBatch["toolMessages"]>[number];
+
 async function catchUp(
 	feed: Reference<typeof SearchFeed>,
 	harness: Harness,
@@ -280,19 +286,55 @@ async function catchUp(
 		if (ack === null || ack.through > upper) throw new Error("search: the trim needs a fresh bookmark");
 		return;
 	}
-	while (Math.max(bookmark.through, inherited) < upper) {
+	// If a forked conversation's lagging tool watermark lies wholly inside its inherited prefix, advance it without scanning.
+	if (scanned(bookmark) < bookmark.through && Math.max(scanned(bookmark), inherited) >= bookmark.through) {
 		context.abortSignal?.throwIfAborted();
-		// Durable scans inclusive bounds; the next integer excludes the bookmark and the inherited prefix.
-		const minEntryId = (Math.max(bookmark.through, inherited) + 1) as EntryId;
+		const ack = await feed.index(
+			{
+				conversation,
+				generation: bookmark.generation,
+				after: scanned(bookmark),
+				through: bookmark.through,
+				messages: [],
+			},
+			context,
+		);
+		if (ack === null || scanned(ack) < bookmark.through) throw new Error("search: the batch needs a fresh bookmark");
+		bookmark = ack;
+	}
+	while (Math.max(scanned(bookmark), inherited) < upper) {
+		context.abortSignal?.throwIfAborted();
+		// Durable scans inclusive bounds; the next integer excludes the lagging cursor and the inherited prefix.
+		const minEntryId = (Math.max(scanned(bookmark), inherited) + 1) as EntryId;
 		const page = await transcript.entries(
 			{ minEntryId, maxEntryId: upper, order: "ascending" },
 			READ_SIZE,
 			undefined,
 			context,
 		);
-		if (page.items.length === 0) return;
+		if (page.items.length === 0) {
+			if (scanned(bookmark) < bookmark.through) {
+				const ack = await feed.index(
+					{
+						conversation,
+						generation: bookmark.generation,
+						after: scanned(bookmark),
+						through: bookmark.through,
+						messages: [],
+					},
+					context,
+				);
+				if (ack === null || scanned(ack) < bookmark.through)
+					throw new Error("search: the batch needs a fresh bookmark");
+			}
+			return;
+		}
 		bookmark = await indexPage(feed, conversation, bookmark, page.items, context);
 	}
+}
+
+function scanned(bookmark: Bookmark): Bookmark["through"] {
+	return bookmark.toolThrough ?? bookmark.through;
 }
 
 async function indexPage(
@@ -302,34 +344,54 @@ async function indexPage(
 	entries: readonly EntryRecord[],
 	context: Context,
 ): Promise<Bookmark> {
-	let through = bookmark.through;
+	let through = scanned(bookmark);
 	let bytes = 0;
 	let messages: FeedBatch["messages"][number][] = [];
+	let toolMessages: ToolFeedMessage[] = [];
 	const flush = async () => {
 		context.abortSignal?.throwIfAborted();
-		const { generation, through: after } = bookmark;
-		const ack = await feed.index({ conversation, generation, after, through, messages }, context);
+		const ack = await feed.index(
+			{
+				conversation,
+				generation: bookmark.generation,
+				after: scanned(bookmark),
+				through,
+				messages,
+				...(toolMessages.length === 0 ? {} : { toolMessages }),
+			},
+			context,
+		);
 		// On loss or replacement keep no page: the next attempt starts at SQLite's committed bookmark.
-		if (ack === null || ack.through < through) throw new Error("search: the batch needs a fresh bookmark");
+		if (ack === null || scanned(ack) < through) throw new Error("search: the batch needs a fresh bookmark");
 		bookmark = ack;
-		through = ack.through;
+		through = scanned(ack);
 		bytes = 0;
 		messages = [];
+		toolMessages = [];
 	};
 	for (const entry of entries) {
-		if (entry.id <= bookmark.through) continue;
-		const message = searchable(entry);
-		if (message !== undefined) {
-			const size = Buffer.byteLength(message.text);
-			if (bytes > 0 && bytes + size > BATCH_BYTES) await flush();
-			// A previous worker may have committed more of this page before we got its bookmark.
-			if (entry.id <= bookmark.through) continue;
-			messages.push(message);
-			bytes += size;
+		if (entry.id <= scanned(bookmark)) continue;
+		const message = entry.id > bookmark.through ? searchable(entry) : undefined;
+		const toolMessage = searchableTool(entry);
+		const size =
+			(message === undefined ? 0 : Buffer.byteLength(message.text)) +
+			(toolMessage === undefined ? 0 : Buffer.byteLength(toolMessage.text));
+		if (
+			size > 0 &&
+			((bytes > 0 && bytes + size > BATCH_BYTES) ||
+				(message !== undefined && messages.length >= BATCH_SIZE) ||
+				(toolMessage !== undefined && toolMessages.length >= BATCH_SIZE))
+		) {
+			await flush();
 		}
+		// A previous worker may have committed more of this page before we got its bookmark.
+		if (entry.id <= scanned(bookmark)) continue;
+		if (message !== undefined && entry.id > bookmark.through) messages.push(message);
+		if (toolMessage !== undefined) toolMessages.push(toolMessage);
+		bytes += size;
 		through = entry.id;
 	}
-	if (through > bookmark.through) await flush();
+	if (through > scanned(bookmark)) await flush();
 	return bookmark;
 }
 
@@ -349,4 +411,63 @@ function searchable(entry: EntryRecord): FeedBatch["messages"][number] | undefin
 	return text.trim() === ""
 		? undefined
 		: { entry: entry.id, role: message.role, messageAt: epochOf(message.timestamp), text };
+}
+
+function searchableTool(entry: EntryRecord): ToolFeedMessage | undefined {
+	const message = entry.model?.[0];
+	if (entry.kind === "pi.assistant" && message?.role === "assistant") {
+		const calls: string[] = [];
+		for (const part of message.content) {
+			if (part.type !== "toolCall") continue;
+			const args = boundedExcerpt(safeJsonStringify(part.arguments ?? {}), TOOL_ARGS_INDEX_LIMIT);
+			calls.push(`[tool: ${part.name}] ${args}`);
+		}
+		if (calls.length === 0) return undefined;
+		return {
+			entry: entry.id,
+			role: "assistant",
+			messageAt: epochOf(message.timestamp),
+			text: boundedExcerpt(calls.join("\n"), TOOL_TEXT_INDEX_LIMIT),
+		};
+	}
+	if (entry.kind === "pi.tool-result" && message?.role === "toolResult") {
+		const header = `[toolResult: ${message.toolName}, ${message.isError === true ? "failed" : "done"}]`;
+		const body = message.content
+			.flatMap((part) => (part.type === "text" ? [part.text] : part.type === "image" ? ["[image]"] : []))
+			.join("\n");
+		const remaining = Math.max(0, TOOL_TEXT_INDEX_LIMIT - header.length - 1);
+		const text = body.trim() === "" || remaining === 0 ? header : `${header}\n${boundedExcerpt(body, remaining)}`;
+		return {
+			entry: entry.id,
+			role: "toolResult",
+			messageAt: epochOf(message.timestamp),
+			text,
+		};
+	}
+	return undefined;
+}
+
+function safeJsonStringify(value: unknown): string {
+	try {
+		return JSON.stringify(value) ?? "{}";
+	} catch {
+		return String(value);
+	}
+}
+
+function codePointBoundary(text: string, index: number): number {
+	if (index <= 0 || index >= text.length) return index;
+	const previous = text.charCodeAt(index - 1);
+	const current = text.charCodeAt(index);
+	return previous >= 0xd800 && previous <= 0xdbff && current >= 0xdc00 && current <= 0xdfff ? index - 1 : index;
+}
+
+function boundedExcerpt(text: string, limit: number): string {
+	if (text.length <= limit) return text;
+	const marker = "\n… middle omitted …\n";
+	if (limit <= marker.length) return text.slice(0, codePointBoundary(text, limit));
+	const head = Math.floor((limit - marker.length) / 2);
+	const tail = text.length - (limit - marker.length - head);
+	const start = codePointBoundary(text, tail) === tail ? tail : tail + 1;
+	return `${text.slice(0, codePointBoundary(text, head))}${marker}${text.slice(start)}`;
 }

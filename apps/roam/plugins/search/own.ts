@@ -9,6 +9,7 @@ import {
 	nul,
 	obj,
 	oneOf,
+	opt,
 	Server,
 	SessionId,
 	type Static,
@@ -21,7 +22,7 @@ import { searchPlugin } from "./plugin.ts";
 const Through = int<EntryId | 0>({ min: 0 });
 const Generation = str({ min: 36, max: 36 });
 
-const Bookmark = obj({ generation: Generation, through: Through });
+const Bookmark = obj({ generation: Generation, through: Through, toolThrough: opt(Through) });
 
 /** A saved bookmark, or null when the index cannot accept the range. */
 export const AvailableBookmark = union([Bookmark, nul()]);
@@ -36,6 +37,13 @@ const Message = obj({
 	text: str(),
 });
 
+const ToolMessage = obj({
+	entry: int<EntryId>({ min: 1 }),
+	role: oneOf("assistant", "toolResult"),
+	messageAt: EpochMs,
+	text: str(),
+});
+
 /** The most messages one feed batch can report. */
 export const BATCH_SIZE = 200;
 
@@ -46,6 +54,7 @@ export const BatchFields = {
 	after: Through,
 	through: Through,
 	messages: arr(Message, { max: BATCH_SIZE }),
+	toolMessages: opt(arr(ToolMessage, { max: BATCH_SIZE })),
 };
 
 const FeedBatch = obj(BatchFields);

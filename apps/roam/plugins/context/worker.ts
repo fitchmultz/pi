@@ -5,7 +5,8 @@
 // switched off now), so a call the model emitted before the harness dropped a tool is refused; a call already running
 // finishes. No context tools thing held (a quiet place): no tools, the kind's own neither.
 
-import { type Context, defineFacet, forbidden, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { type Context, contribute, defineFacet, forbidden, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
 	againAll,
 	againWhen,
@@ -20,6 +21,7 @@ import { CONTEXT_SWITCHES, type ContextTool, type ContextToolsId, ContextToolsKi
 import { handoffTool } from "./handoff.ts";
 import { historyRead, historySearch, historySection } from "./history-tools.ts";
 import { HANDOFF_TOOL, READ_TOOL, SEARCH_TOOL } from "./own.ts";
+import { contextPlugin } from "./plugin.ts";
 
 /** A context tools thing the agent holds. */
 type Held = HeldThing<typeof ContextToolsKind>;
@@ -31,47 +33,53 @@ const SWITCHES: Readonly<Record<string, ContextTool>> = {
 	[HANDOFF_TOOL]: "handoff",
 };
 
-export default defineFacet((_host, self) => {
+export default defineFacet((host, self) => {
 	thingTools(self, ContextToolsKind, CONTEXT_TOOLS_DECLARATION);
-	// The section and the read and handoff tools don't depend on the thing: made once, so a part called again with an
-	// unchanged search limit installs nothing new.
-	const section = historySection();
-	const read = historyRead();
-	const handoff = handoffTool();
-	/** The search tool last made, with the hit count it was made with. */
-	let search: { readonly limit: number; readonly tool: HarnessTool } | undefined;
-	const searchWith = (limit: number): HarnessTool => {
-		if (search?.limit !== limit) search = { limit, tool: historySearch(limit) };
-		return search.tool;
-	};
-	// The thing the part was last given as the nearest: a nearer one made since (or none held any more) calls the part
-	// again, and a tool built from the one before refuses its call from then on.
-	let nearestNow: ContextToolsId | undefined;
-	const inEffect = (thing: ContextToolsId) => thing === nearestNow;
-	thingHarness(self, ContextToolsKind, (things) => {
-		const nearest = things.at(-1);
-		nearestNow = nearest?.thing;
-		const use = nearest === undefined ? undefined : withTicks(nearest.ref, "use");
-		if (nearest === undefined || use === undefined) return managedPart(undefined);
-		const disabled = use.disabled.value;
-		const tools = [searchWith(use.searchLimit.value), read, handoff].filter(
-			(tool) => !disabled.includes(SWITCHES[tool.name]!),
-		);
-		return {
-			tools: tools.map((tool) => guarded(tool, nearest, inEffect)),
-			prompt: [section],
-			// Without search and read (handoff is no script's) only the kind's own tools are left in its namespace.
-			...(disabled.includes("search") && disabled.includes("read")
-				? { description: "Context tools: settings only." }
-				: {}),
-			...managedPart(disabled),
-			again: againAll(
-				// The switches off (`manage` too) as one string in the kind's order, compared with `===`: an exception to the
-				// repo's no-serialized-compare rule (a rare flip; simple), as the coding tools' part does.
-				againWhen([use.disabled], (off) => CONTEXT_SWITCHES.filter((name) => off.includes(name)).join(",")),
-				againWhen([use.searchLimit], (limit) => limit),
-			),
+	// The part reads `WorkerRuntime`: a registry is read from an object's `self` (a facet's setup only contributes), so
+	// the part comes from a host-lifetime object of its own.
+	contribute(host, contextPlugin.id("part"), (part) => {
+		const runtime = part.registry(WorkerRuntime);
+		const ownSession = () => runtime.value.session;
+		// The section and the read and handoff tools don't depend on the thing: made once, so a part called again with an
+		// unchanged search limit installs nothing new.
+		const section = historySection();
+		const read = historyRead(ownSession);
+		const handoff = handoffTool();
+		/** The search tool last made, with the hit count it was made with. */
+		let search: { readonly limit: number; readonly tool: HarnessTool } | undefined;
+		const searchWith = (limit: number): HarnessTool => {
+			if (search?.limit !== limit) search = { limit, tool: historySearch(limit, ownSession) };
+			return search.tool;
 		};
+		// The thing the part was last given as the nearest: a nearer one made since (or none held any more) calls the part
+		// again, and a tool built from the one before refuses its call from then on.
+		let nearestNow: ContextToolsId | undefined;
+		const inEffect = (thing: ContextToolsId) => thing === nearestNow;
+		thingHarness(part, ContextToolsKind, (things) => {
+			const nearest = things.at(-1);
+			nearestNow = nearest?.thing;
+			const use = nearest === undefined ? undefined : withTicks(nearest.ref, "use");
+			if (nearest === undefined || use === undefined) return managedPart(undefined);
+			const disabled = use.disabled.value;
+			const tools = [searchWith(use.searchLimit.value), read, handoff].filter(
+				(tool) => !disabled.includes(SWITCHES[tool.name]!),
+			);
+			return {
+				tools: tools.map((tool) => guarded(tool, nearest, inEffect)),
+				prompt: [section],
+				// Without search and read (handoff is no script's) only the kind's own tools are left in its namespace.
+				...(disabled.includes("search") && disabled.includes("read")
+					? { description: "Context tools: settings only." }
+					: {}),
+				...managedPart(disabled),
+				again: againAll(
+					// The switches off (`manage` too) as one string in the kind's order, compared with `===`: an exception to the
+					// repo's no-serialized-compare rule (a rare flip; simple), as the coding tools' part does.
+					againWhen([use.disabled], (off) => CONTEXT_SWITCHES.filter((name) => off.includes(name)).join(",")),
+					againWhen([use.searchLimit], (limit) => limit),
+				),
+			};
+		});
 	});
 });
 

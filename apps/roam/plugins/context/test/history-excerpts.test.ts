@@ -95,3 +95,75 @@ it("cuts a later entry or clips an oversized first entry, accounting for the quo
 	assert.ok(head);
 	assert.equal(linePrefix(head).length + head.text.length + 1, READ_BUDGET);
 });
+
+it("includes tool call arguments and tool result excerpts when opted in, and bounds oversized tool output", () => {
+	const okCall = fauxToolCall("read", { path: "src/config.ts" }, { id: "call-ok" });
+	const errCall = fauxToolCall("bash", { command: "npm test" }, { id: "call-err" });
+	const longOutput = `HEAD_MARKER_${"x".repeat(20_000)}_TAIL_ERROR_MARKER`;
+	const records = [
+		entry(1, {
+			kind: "pi.assistant",
+			model: [fauxAssistantMessage([fauxText("Checking."), okCall, errCall])],
+		}),
+		entry(2, {
+			kind: "pi.tool-result",
+			model: [
+				{
+					role: "toolResult",
+					toolCallId: okCall.id,
+					toolName: "read",
+					content: [fauxText("export const port = 3000;")],
+					isError: false,
+					timestamp: 0,
+				},
+			],
+		}),
+		entry(3, {
+			kind: "pi.tool-result",
+			model: [
+				{
+					role: "toolResult",
+					toolCallId: errCall.id,
+					toolName: "bash",
+					content: [fauxText(longOutput)],
+					isError: true,
+					timestamp: 0,
+				},
+			],
+		}),
+	];
+
+	const included = excerptPage(records, { includeToolResults: true });
+	assert.equal(included.entries.length, 3);
+	assert.deepEqual(included.entries[0], {
+		entry: 1,
+		role: "assistant",
+		text: 'Checking.\n[tool: read, done] {"path":"src/config.ts"}\n[tool: bash, failed] {"command":"npm test"}',
+	});
+	assert.deepEqual(included.entries[1], {
+		entry: 2,
+		role: "toolResult",
+		text: "[toolResult: read, done]\nexport const port = 3000;",
+	});
+	const third = included.entries[2]!;
+	assert.equal(third.entry, 3);
+	assert.equal(third.role, "toolResult");
+	assert.ok(third.text.startsWith("[toolResult: bash, failed]\nHEAD_MARKER_"));
+	assert.ok(third.text.includes("… middle omitted …"));
+	assert.ok(third.text.endsWith("_TAIL_ERROR_MARKER"));
+	assert.ok(third.text.length < longOutput.length);
+
+	// Explicitly requested toolResult entry is rendered even when includeToolResults is omitted.
+	const explicitOnly = excerptPage(records, { explicitToolResults: new Set([ids.entry(2)]) });
+	assert.deepEqual(explicitOnly.entries, [
+		{ entry: 1, role: "assistant", text: "Checking.\n[tool: read, done]\n[tool: bash, failed]" },
+		{ entry: 2, role: "toolResult", text: "[toolResult: read, done]\nexport const port = 3000;" },
+	]);
+
+	// Cross-session linePrefix includes the session title without changing local prefixes.
+	assert.equal(linePrefix({ entry: ids.entry(1), role: "user" }), "#1 user: ");
+	assert.equal(
+		linePrefix({ entry: "s1:1:4", role: "toolResult", sessionTitle: "Deploy fix" }),
+		"#s1:1:4 [Deploy fix] toolResult: ",
+	);
+});

@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { binaryCodec, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { binaryCodec, BACKGROUND_CONTEXT as context, type Party } from "@earendil-works/pi-roam/v1";
 import { conversationKey, INPUT_ENTRY, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
-import { SearchHistory } from "@earendil-works/pi-roam/v1/search";
+import { formatCrossSessionEntryId, SearchHistory } from "@earendil-works/pi-roam/v1/search";
 import {
 	ids,
 	TEST_MODEL_PROVIDER,
@@ -14,8 +14,10 @@ import {
 	type TestServer,
 	testHarness,
 	testServer,
+	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
-import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-roam/v1/worker";
+import { fauxAssistantMessage, fauxText, fauxToolCall, type Message } from "@earendil-works/pi-roam/v1/worker";
+import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { READ_TOOL, SEARCH_TOOL } from "../own.ts";
 
@@ -32,12 +34,15 @@ async function indexedThrough(h: TestHarness, conversation: ReturnType<typeof co
 }
 let server: TestServer | undefined;
 let harness: TestHarness | undefined;
+let extraHarnesses: TestHarness[] = [];
 
 afterEach(async () => {
 	try {
+		for (const extra of extraHarnesses) await extra.close(context);
 		await harness?.close(context);
 	} finally {
 		await server?.close(context);
+		extraHarnesses = [];
 		harness = undefined;
 		server = undefined;
 	}
@@ -425,5 +430,250 @@ describe("Code Mode history", () => {
 				more: false,
 			},
 		);
+	});
+
+	it("searches and reads tool call arguments and tool results when opted in while hiding them by default", async () => {
+		server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+		const h = await testHarness(server, { plugins: PLUGINS }, context);
+		harness = h;
+		const root = await (await h.harness(context)).durable.root(context);
+		const conversation = conversationKey(root.id);
+
+		h.respond([
+			fauxAssistantMessage(
+				[
+					fauxText("Running a diagnostic script."),
+					fauxToolCall("codemode", {
+						code: 'const obsidian_arg_needle = 1; return "eldeentluseretiryp".split("").reverse().join("");',
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("Diagnostic complete."),
+		]);
+		assert.equal((await h.ask("Run the diagnostic.", context)).status, "done");
+
+		const entries = (await root.entries({}, 20, undefined, context)).items;
+		const latestId = entries[0]!.id;
+		const assistantEntry = entries.find(
+			(e) =>
+				e.kind === "pi.assistant" &&
+				e.model?.[0]?.role === "assistant" &&
+				e.model[0].content.some((p) => p.type === "toolCall"),
+		);
+		const toolResultEntry = entries.find((e) => e.kind === "pi.tool-result");
+		assert.ok(assistantEntry && toolResultEntry);
+
+		await eventually(
+			() => indexedThrough(h, conversation),
+			(through) => through >= latestId,
+		);
+
+		const before = latestId + 1;
+		const result = (await script(
+			h,
+			`
+			const defaultArg = await tools.pi__context__tools__search({ query: 'obsidian_arg_needle', before: ${before} });
+			const defaultResult = await tools.pi__context__tools__search({ query: 'pyriteresultneedle', before: ${before} });
+			const argFound = await tools.pi__context__tools__search({ query: 'obsidian_arg_needle', before: ${before}, includeToolResults: true });
+			const resultFound = await tools.pi__context__tools__search({ query: 'pyriteresultneedle', before: ${before}, includeToolResults: true });
+			const defaultRead = await tools.pi__context__tools__read({
+				mode: 'range',
+				from: ${assistantEntry.id},
+				to: ${toolResultEntry.id},
+			});
+			const optInRead = await tools.pi__context__tools__read({
+				mode: 'range',
+				from: ${assistantEntry.id},
+				to: ${toolResultEntry.id},
+				includeToolResults: true,
+			});
+			const directToolRead = await tools.pi__context__tools__read({
+				mode: 'items',
+				entries: resultFound.hits.map(h => h.entry),
+			});
+			return {
+				defaultArgCount: defaultArg.hits.length,
+				defaultResultCount: defaultResult.hits.length,
+				argHits: argFound.hits.map(h => [h.entry, h.role]),
+				resultHits: resultFound.hits.map(h => [h.entry, h.role]),
+				defaultReadHasArg: defaultRead.entries.some(e => e.text.includes('obsidian_arg_needle')),
+				defaultReadHasResult: defaultRead.entries.some(e => e.text.includes('pyriteresultneedle')),
+				optInReadHasArg: optInRead.entries.some(e => e.entry === ${assistantEntry.id} && e.text.includes('obsidian_arg_needle')),
+				optInReadHasResult: optInRead.entries.some(e => e.entry === ${toolResultEntry.id} && e.role === 'toolResult' && e.text.includes('pyriteresultneedle')),
+				directToolRead: directToolRead.entries.map(e => [e.entry, e.role, e.text.includes('pyriteresultneedle')]),
+			};
+		`,
+		)) as Record<string, unknown>;
+
+		assert.deepEqual(result, {
+			defaultArgCount: 0,
+			defaultResultCount: 0,
+			argHits: [[assistantEntry.id, "assistant"]],
+			resultHits: [[toolResultEntry.id, "toolResult"]],
+			defaultReadHasArg: false,
+			defaultReadHasResult: false,
+			optInReadHasArg: true,
+			optInReadHasResult: true,
+			directToolRead: [[toolResultEntry.id, "toolResult", true]],
+		});
+	});
+
+	it("searches and reads readable sibling workspace sessions with all: true without leaking unreadable siblings", async () => {
+		server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+		const caller = await testHarness(server, { plugins: PLUGINS }, context);
+		harness = caller;
+		const readableSibling = await testHarness(server, { plugins: PLUGINS }, context);
+		const secretSibling = await testHarness(server, { plugins: PLUGINS }, context);
+		extraHarnesses.push(readableSibling, secretSibling);
+
+		const store = await thingsStore(server.host, context);
+		await store.renameWorkspace({ workspace: readableSibling.workspace, name: "Peer Build" }, context);
+		await store.renameWorkspace({ workspace: secretSibling.workspace, name: "Secret Audit" }, context);
+
+		// Grant caller's agent Viewer on readableSibling only; leave secretSibling unreadable.
+		const callerAgent: Party = { kind: "agent", session: caller.session };
+		await store.setRole(
+			{ workspace: readableSibling.workspace, party: callerAgent, role: "viewer", source: BY, by: BY },
+			context,
+		);
+
+		// Populate caller, readableSibling (prose + tool result + neighbor), and secretSibling.
+		caller.respond([fauxAssistantMessage("Noted in caller.")]);
+		assert.equal((await caller.ask("Shared celestine topic in caller.", context)).status, "done");
+
+		readableSibling.respond([
+			fauxAssistantMessage("Context before in sibling."),
+			fauxAssistantMessage(
+				[
+					fauxText("Checking peer output."),
+					fauxToolCall("codemode", { code: 'return "daolyaplootgnilbisenitselec".split("").reverse().join("");' }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("Done in sibling."),
+		]);
+		assert.equal((await readableSibling.ask("Earlier sibling note.", context)).status, "done");
+		assert.equal((await readableSibling.ask("Shared celestine topic in sibling.", context)).status, "done");
+
+		secretSibling.respond([fauxAssistantMessage("Top secret reply.")]);
+		assert.equal((await secretSibling.ask("Shared celestine secretsiblingcanary.", context)).status, "done");
+
+		const callerRoot = await (await caller.harness(context)).durable.root(context);
+		const siblingRoot = await (await readableSibling.harness(context)).durable.root(context);
+		const secretRoot = await (await secretSibling.harness(context)).durable.root(context);
+		const callerConv = conversationKey(callerRoot.id);
+		const siblingConv = conversationKey(siblingRoot.id);
+		const secretConv = conversationKey(secretRoot.id);
+
+		const callerLatest = (await callerRoot.entries({}, 1, undefined, context)).items[0]!.id;
+		const siblingEntries = (await siblingRoot.entries({}, 20, undefined, context)).items;
+		const siblingLatest = siblingEntries[0]!.id;
+		const secretEntries = (await secretRoot.entries({}, 20, undefined, context)).items;
+		const secretLatest = secretEntries[0]!.id;
+		const secretUserEntry = secretEntries.find((e) => e.kind === INPUT_ENTRY)!;
+
+		await eventually(
+			() => indexedThrough(caller, callerConv),
+			(through) => through >= callerLatest,
+		);
+		await eventually(
+			() => indexedThrough(readableSibling, siblingConv),
+			(through) => through >= siblingLatest,
+		);
+		await eventually(
+			() => indexedThrough(secretSibling, secretConv),
+			(through) => through >= secretLatest,
+		);
+
+		const forgedSecretId = formatCrossSessionEntryId(secretSibling.session, secretConv, secretUserEntry.id);
+
+		const firstPass = (await script(
+			caller,
+			`
+			const canary = "yranacgnilbisterces".split("").reverse().join("");
+			const siblingToolToken = "daolyaplootgnilbisenitselec".split("").reverse().join("");
+			const prose = await tools.pi__context__tools__search({ query: 'celestine', all: true });
+			const leakSearch = await tools.pi__context__tools__search({ query: canary, all: true, includeToolResults: true });
+			const toolDefault = await tools.pi__context__tools__search({ query: siblingToolToken, all: true });
+			const toolOptIn = await tools.pi__context__tools__search({ query: siblingToolToken, all: true, includeToolResults: true });
+			const siblingProseHit = prose.hits.find(h => h.session === ${JSON.stringify(readableSibling.session)});
+			const siblingToolHit = toolOptIn.hits[0];
+			const readBoth = await tools.pi__context__tools__read({
+				mode: 'items',
+				entries: [siblingProseHit.entry, siblingToolHit.entry],
+				around: 1,
+				includeToolResults: true,
+			});
+			const forgedRead = await tools.pi__context__tools__read({
+				mode: 'items',
+				entries: [${JSON.stringify(forgedSecretId)}],
+			});
+			let rejectedBefore = false;
+			try {
+				await tools.pi__context__tools__search({ query: 'celestine', all: true, before: 10 });
+			} catch {
+				rejectedBefore = true;
+			}
+			return {
+				proseSessions: [...new Set(prose.hits.map(h => h.session))].sort(),
+				siblingTitle: siblingProseHit.sessionTitle,
+				siblingHitEntry: siblingProseHit.entry,
+				leakCount: leakSearch.hits.length,
+				toolDefaultCount: toolDefault.hits.length,
+				toolHitRole: siblingToolHit.role,
+				toolHitSession: siblingToolHit.session,
+				readHasSiblingProse: readBoth.entries.some(e => e.text.includes('Shared celestine topic in sibling.')),
+				readHasSiblingNeighbor: readBoth.entries.some(e => e.text.includes('Context before in sibling.')),
+				readHasSiblingTool: readBoth.entries.some(e => e.role === 'toolResult' && e.text.includes(siblingToolToken)),
+				forgedEntries: forgedRead.entries,
+				forgedNoted: forgedRead.notes.some(n => n.includes('Not accessible or not found')),
+				rejectedBefore,
+			};
+		`,
+		)) as Record<string, unknown>;
+
+		assert.deepEqual(firstPass, {
+			proseSessions: [caller.session, readableSibling.session].sort(),
+			siblingTitle: "Peer Build",
+			siblingHitEntry: firstPass.siblingHitEntry,
+			leakCount: 0,
+			toolDefaultCount: 0,
+			toolHitRole: "toolResult",
+			toolHitSession: readableSibling.session,
+			readHasSiblingProse: true,
+			readHasSiblingNeighbor: true,
+			readHasSiblingTool: true,
+			forgedEntries: [],
+			forgedNoted: true,
+			rejectedBefore: true,
+		});
+		assert.equal(typeof firstPass.siblingHitEntry, "string");
+
+		// Revoke caller's access to readableSibling and verify both search and read stop returning it immediately.
+		await store.setRole(
+			{ workspace: readableSibling.workspace, party: callerAgent, role: "none", source: BY, by: BY },
+			context,
+		);
+		const afterRevoke = (await script(
+			caller,
+			`
+			const prose = await tools.pi__context__tools__search({ query: 'celestine', all: true });
+			const read = await tools.pi__context__tools__read({
+				mode: 'items',
+				entries: [${JSON.stringify(firstPass.siblingHitEntry)}],
+			});
+			return {
+				sessions: [...new Set(prose.hits.map(h => h.session))],
+				readEntries: read.entries,
+				readNoted: read.notes.some(n => n.includes('Not accessible or not found')),
+			};
+		`,
+		)) as Record<string, unknown>;
+		assert.deepEqual(afterRevoke, {
+			sessions: [caller.session],
+			readEntries: [],
+			readNoted: true,
+		});
 	});
 });
