@@ -195,6 +195,12 @@ export const catalog = {
 		compactNow: "今すぐ圧縮",
 		compactWith: (instructions: string) => `次の指示で圧縮：${instructions}`,
 		commandsTitle: "コマンド",
+		forkHint: "最後に保存された時点から分岐する",
+		forkFromHere: "ここから分岐",
+		switchBranch: "ブランチを切り替え…",
+		branches: "セッションのブランチ",
+		originalBranch: "元のブランチ",
+		branchNumber: (key: string) => `ブランチ ${key}`,
 		compactHint: "[指示] · セッションのコンテキストを手動で圧縮",
 		close: "閉じる",
 		draftNotSaved:

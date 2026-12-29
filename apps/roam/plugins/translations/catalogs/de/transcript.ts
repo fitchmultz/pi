@@ -220,6 +220,12 @@ export const catalog = {
 		compactNow: "Jetzt zusammenfassen",
 		compactWith: (instructions: string) => `Zusammenfassen mit: ${instructions}`,
 		commandsTitle: "Befehle",
+		forkHint: "Einen Zweig ab der zuletzt gespeicherten Stelle erstellen",
+		forkFromHere: "Ab hier verzweigen",
+		switchBranch: "Zweig wechseln…",
+		branches: "Sitzungszweige",
+		originalBranch: "Ursprünglicher Zweig",
+		branchNumber: (key: string) => `Zweig ${key}`,
 		compactHint: "[Anweisungen] · Den Kontext der Sitzung von Hand zusammenfassen",
 		close: "Schließen",
 		draftNotSaved:

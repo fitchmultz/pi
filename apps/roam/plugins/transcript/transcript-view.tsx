@@ -19,6 +19,7 @@ import {
 	useWarmCodeColors,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import { useMainConversation, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	Fragment,
 	useCallback,
@@ -47,6 +48,7 @@ import {
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { type Detail, DetailLevel } from "./detail.ts";
+import { useBranchActions } from "./fork-command.ts";
 import { type HandedShown, useHandedSends } from "./handed-sends.tsx";
 import { WaitingLines } from "./in-place.ts";
 import { useKnownMentions } from "./known-mentions.ts";
@@ -63,6 +65,7 @@ import { openedTexts, Reveals } from "./reveals.ts";
 import { RowCache } from "./row-cache.ts";
 import { StartEdge } from "./rows/edge-row.tsx";
 import { HandedRow } from "./rows/handed-row.tsx";
+import { NoticeStripView } from "./rows/notice-strip.tsx";
 import { RowView } from "./rows/row-view.tsx";
 import {
 	type AnyRow,
@@ -448,6 +451,27 @@ function Conversation(
 	useEffect(() => shown.listen(), [shown]);
 	const quoting = props.onQuote !== undefined;
 	const quote = useMemo(() => (quoting ? (q: Quote) => host.current.onQuote?.(q) : undefined), [quoting]);
+	const active = useMainConversation(session);
+	const isMain = active.kind === "ready" && active.main === conversation;
+	const agent = useSessionAgent(session, []);
+	const { actions, pending: forking } = useBranchActions(
+		isMain ? props.feed.can.configure : undefined,
+		agent.kind === "ready" ? agent.held.can.configure : undefined,
+	);
+	const fork = actions?.fork;
+	const [forkError, setForkError] = useState<string>();
+	const forkAt = useMemo(
+		() =>
+			fork === undefined
+				? undefined
+				: (entry: EntryId) => {
+						setForkError(undefined);
+						void fork(entry).then((result) => {
+							if (result.kind === "failed") setForkError(result.error);
+						});
+					},
+		[fork],
+	);
 	const picking = props.onPickModel !== undefined;
 	const pickModel = useMemo(() => (picking ? () => host.current.onPickModel?.() : undefined), [picking]);
 	const retryDisabled = props.onRetry === null;
@@ -473,6 +497,8 @@ function Conversation(
 			reveals,
 			waiting,
 			quote,
+			forkAt,
+			forking,
 			pickModel,
 			retry,
 			withdraw,
@@ -490,6 +516,8 @@ function Conversation(
 			reveals,
 			waiting,
 			quote,
+			forkAt,
+			forking,
 			pickModel,
 			retry,
 			withdraw,
@@ -538,6 +566,9 @@ function Conversation(
 									onCopy={copyWithMentions}
 								>
 									{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
+									{forkError === undefined ? null : (
+										<NoticeStripView blocked live text={forkError} tone="negative" />
+									)}
 									<PlainList
 										rows={rows}
 										renderRow={renderRow}

@@ -48,7 +48,7 @@ their own entries and tool cards.
   "Chat" below them; mentioning @Pi, Mod+Enter or Send's menu's Send to Pi sends one to Pi, which then also reads what
   was said since it last heard. Off, Mod+Enter or Send to people sends one to the people. It starts on when someone
   else is in the session the first time you open it on a device, off when you are alone, and only you change it. Your queued messages have Edit and Cancel. `@` names
-  people, things and files; `/` offers prompt templates and `/compact`. The draft is kept per device across page
+  people, things and files; `/` offers prompt templates and session commands. The draft is kept per device across page
   loads.
 - **Files**: pasted, dropped on the conversation or picked with Attach, each uploads at once into the session's
   uploads folder on the conversation's machine and becomes a mention; files over 25 MB are left out.
@@ -61,6 +61,9 @@ their own entries and tool cards.
   back into your draft.
 - **Compact context**: `/compact [instructions]` as a message, or Compact context… in the command menu (Configure).
   A running compaction's marker has Cancel (Stop).
+- **Fork a session** (Configure): `/fork` branches from the latest saved point. **Fork from here** on a message
+  keeps the conversation through that message. **Switch branch…** in the command menu returns to the original or
+  opens another branch, without changing any transcript.
 - Quote an answer into the composer, copy an answer. A copied selection gives each file chip as its full path; pasted
   into a composer it gives the chips again.
 

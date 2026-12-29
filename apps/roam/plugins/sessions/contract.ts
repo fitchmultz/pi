@@ -904,6 +904,9 @@ export type Compact = Static<typeof Compact>;
  */
 export const COMPACT_COMMAND = "compact";
 
+/** The composer's `/fork` command, reserved ahead of prompt templates. */
+export const FORK_COMMAND = "fork";
+
 /**
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
@@ -915,7 +918,8 @@ export const COMPACT_COMMAND = "compact";
  * the caller's request id was already admitted, so a page load never retries a send Durable has), `withdraw` (Send: a queued message taken back, only
  * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
  * into a draft once, on any device), `abort` (Stop), `compact` (Configure: the earlier context summarized now, the
- * summary placed at once when idle, else at the run's next step) and `cancelCompaction` (Stop: one running compaction
+ * summary placed at once when idle, else at the run's next step), `fork` and `branches` (Configure: make an ownerless
+ * branch through a committed entry, or list the session's ownerless conversations) and `cancelCompaction` (Stop: one running compaction
  * stopped by its task, `compaction-cancel.ts`). Its ticks are named like the agent thing's, so
  * `admitBySessionAccess` grants each one the caller's answer on A carries (Send, Stop and Configure include Read).
  * Attachments travel as references (`MediaReference`), never as bytes: a window of screenshots would weigh megabytes. The
@@ -923,7 +927,7 @@ export const COMPACT_COMMAND = "compact";
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 5,
+	version: 6,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -941,6 +945,8 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
 		compact: method(Compact),
+		fork: method(obj({ at: opt(int<EntryId>({ min: 1 })) }), ConversationKey),
+		branches: method(obj({}), arr(ConversationKey)),
 		// A running compaction's task id, as the view's `pi.live` lists it.
 		cancelCompaction: method(obj({ task: int({ min: 1 }) })),
 	},
@@ -948,7 +954,7 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		read: { gives: ["view", "entries", "mediaInfo", "media"] },
 		send: { gives: ["submit", "continueRun", "sent", "withdraw", "returned", "take"] },
 		stop: { gives: ["abort", "cancelCompaction"] },
-		configure: { gives: ["compact"] },
+		configure: { gives: ["compact", "fork", "branches"] },
 	},
 });
 

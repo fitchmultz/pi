@@ -121,7 +121,7 @@ the agent's list but leaves it available through `@review`.
   and the agents look through it). Only Read's lists read the place's folders from `pi.files` (its `PlaceFoldersOf`),
   so only they wait while it is off; the owner's, Use's and the agents' never do, which is why `pi.prompt` does not
   require `pi.files`.
-- A template named `compact` is left out: `/compact` is the composer's own command. A name with a space is never
+- A template named `compact` or `fork` is left out: those are the composer's own commands. A name with a space is never
   offered. An unknown template, a file that can't be read or no machine: the text is sent as typed.
 - Not read: pi's `~/.pi/agent/skills` and `~/.pi/agent/prompts`, settings' paths, packages, ignore files.
 

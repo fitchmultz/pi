@@ -11,13 +11,16 @@
 // feed, which keeps the feed held while the compaction is out (10-60 s), so leaving the session meanwhile cuts nothing.
 
 import type { Context, FacetSelf } from "@earendil-works/pi-roam/v1";
+import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
-import type { Compact } from "@earendil-works/pi-roam/v1/sessions";
+import { type Compact, ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	CallSplitIcon,
 	CheckIcon,
 	type Command,
 	CompressIcon,
 	command,
+	ErrorLine,
 	type Result,
 	StopCircleIcon,
 	useAction,
@@ -27,7 +30,9 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/pi-roam/v1/web/commands";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import { useEffect, useState } from "react";
 import { type Detail, DetailLevel } from "./detail.ts";
+import type { BranchFeed } from "./fork-command.ts";
 import { messages } from "./messages.ts";
 import { transcriptPlugin } from "./plugin.ts";
 
@@ -52,11 +57,88 @@ export const CompactContext: Command = {
 	icon: CompressIcon,
 };
 
+const SwitchBranch: Command = {
+	id: transcriptPlugin.id("switch-branch"),
+	title: messages.message("switchBranch"),
+	icon: CallSplitIcon,
+};
+
 /** Declares the transcript's menu commands from its web facet. */
 export function menuCommands(self: FacetSelf): void {
 	command(self, StopRun);
 	command(self, ChangeDetail);
 	command(self, CompactContext);
+	command(self, SwitchBranch);
+}
+
+/** Switch back to the original or to another branch without changing either transcript. */
+export function useSwitchBranch(
+	feed: BranchFeed | undefined,
+	current: ConversationKey,
+	select: ((conversation: ConversationKey) => Promise<Result<null>>) | undefined,
+	refused: (error: string) => void,
+): void {
+	useCommand(
+		SwitchBranch,
+		feed === undefined || select === undefined
+			? undefined
+			: () => ({
+					page: (
+						<BranchesPage
+							current={current}
+							feed={feed}
+							onPick={(key) =>
+								void select(key).then((result) => {
+									if (result.kind === "failed") refused(result.error);
+								})
+							}
+						/>
+					),
+				}),
+	);
+}
+
+function BranchesPage({
+	feed,
+	current,
+	onPick,
+}: {
+	readonly feed: BranchFeed;
+	readonly current: ConversationKey;
+	readonly onPick: (key: ConversationKey) => void;
+}) {
+	const { t } = useMessages(messages);
+	const query = useCommandMenuQuery();
+	const { overlap, error } = useAction(feed);
+	const [keys, setKeys] = useState<readonly ConversationKey[]>();
+	useEffect(() => {
+		let closed = false;
+		void overlap((ctx) => feed.branches({}, ctx)).then((result) => {
+			if (!closed && result.kind === "done") setKeys(result.value);
+		});
+		return () => {
+			closed = true;
+		};
+	}, [feed, overlap]);
+	if (error !== undefined) return <ErrorLine text={error} />;
+	if (keys === undefined) return <CommandGroup title={messages.message("loading")}>{null}</CommandGroup>;
+	return (
+		<CommandGroup title={messages.message("branches")}>
+			{keys.map((key) => {
+				const label = key === ROOT_MAIN ? t("originalBranch") : t("branchNumber", key);
+				return rankLabel(query, label) > 0 ? (
+					<CommandItem
+						icon={key === current ? CheckIcon : CallSplitIcon}
+						key={key}
+						onPick={() => {
+							if (key !== current) onPick(key);
+						}}
+						title={label}
+					/>
+				) : null;
+			})}
+		</CommandGroup>
+	);
 }
 
 /**

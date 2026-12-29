@@ -178,7 +178,7 @@ describe("admission by the agent thing's ticks", () => {
 		await s.n.role(session, agent, person, "participant");
 		assert.deepEqual(await grantedTo(ann), writing);
 		await s.n.role(session, agent, person, "editor");
-		assert.deepEqual(await grantedTo(ann), [...writing, "compact", "configure"].sort());
+		assert.deepEqual(await grantedTo(ann), [...writing, "branches", "compact", "configure", "fork"].sort());
 	});
 
 	it("a None row cuts a held feed live; an archived session admits nobody", async () => {

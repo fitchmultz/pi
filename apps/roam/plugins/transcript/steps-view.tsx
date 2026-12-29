@@ -169,6 +169,8 @@ function Run(props: {
 			reveals,
 			waiting,
 			quote: undefined,
+			forkAt: undefined,
+			forking: false,
 			pickModel: undefined,
 			retry: undefined,
 			withdraw: undefined,
