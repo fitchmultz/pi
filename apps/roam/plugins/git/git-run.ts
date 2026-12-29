@@ -22,6 +22,15 @@ const GIT_TIMEOUT_SECONDS = 15;
 /** The stderr a failure's words keep. */
 const STDERR_MAX = 4 * 1024;
 
+/** Per-call options for `Git` commands. */
+export type GitCallOptions = {
+	/**
+	 * Allows pathspec magic (e.g. `:(exclude,literal)<path>`) instead of forcing global `--literal-pathspecs`.
+	 * Only for internal callers that wrap every user path in explicit `:(...,literal)` magic.
+	 */
+	readonly magicPathspecs?: boolean;
+};
+
 /** The environment every command runs with: nothing waits on a person, nothing reads the system's configuration. */
 const GIT_ENV: Record<string, string> = {
 	GIT_OPTIONAL_LOCKS: "0",
@@ -33,9 +42,19 @@ const GIT_ENV: Record<string, string> = {
 	LC_ALL: "C",
 };
 
+const GIT_MAGIC_ENV: Record<string, string> = {
+	...GIT_ENV,
+	GIT_LITERAL_PATHSPECS: "0",
+};
+
 /** The environment write commands run with: also disables interactive editors. */
 const GIT_WRITE_ENV: Record<string, string> = {
 	...GIT_ENV,
+	GIT_EDITOR: "false",
+};
+
+const GIT_WRITE_MAGIC_ENV: Record<string, string> = {
+	...GIT_MAGIC_ENV,
 	GIT_EDITOR: "false",
 };
 
@@ -54,14 +73,17 @@ export class Git {
 	}
 
 	/** Runs `git <args>` hardened, its stdout kept to `limit` characters. */
-	async run(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
+	async run(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
 		const filters = await this.#filterOverrides(context);
-		return this.#capture(["git", ...HARDENED, ...filters, ...args], limit, GIT_ENV, context);
+		const magic = options?.magicPathspecs === true;
+		const baseFlags = magic ? HARDENED_MAGIC : HARDENED;
+		const env = magic ? GIT_MAGIC_ENV : GIT_ENV;
+		return this.#capture(["git", ...baseFlags, ...filters, ...args], limit, env, context);
 	}
 
 	/** As `run`, refused in the command's words unless it exits 0. */
-	async must(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
-		const out = await this.run(args, limit, context);
+	async must(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
+		const out = await this.run(args, limit, context, options);
 		if (out.exitCode !== 0) throw failed(args, out.stderr, out.stdout);
 		return out;
 	}
@@ -70,19 +92,27 @@ export class Git {
 	 * Runs an allowlisted working-tree write command (`ALLOWED_WRITE_COMMANDS`), hardened against untrusted filters,
 	 * prompts, and editors. Refused if the subcommand is not in `ALLOWED_WRITE_COMMANDS`.
 	 */
-	async write(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
+	async write(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
 		const command = args[0] ?? "";
 		if (!ALLOWED_WRITE_COMMANDS.has(command))
 			throw invalid("args", `git: write command "${command}" is not allowed`, {
 				message: messages.message("disallowedWrite", command),
 			});
 		const filters = await this.#filterOverrides(context);
-		return this.#capture(["git", ...HARDENED, ...WRITE_HARDENED, ...filters, ...args], limit, GIT_WRITE_ENV, context);
+		const magic = options?.magicPathspecs === true;
+		const baseFlags = magic ? HARDENED_MAGIC : HARDENED;
+		const env = magic ? GIT_WRITE_MAGIC_ENV : GIT_WRITE_ENV;
+		return this.#capture(["git", ...baseFlags, ...WRITE_HARDENED, ...filters, ...args], limit, env, context);
 	}
 
 	/** As `write`, refused in the command's words unless it exits 0. */
-	async mustWrite(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
-		const out = await this.write(args, limit, context);
+	async mustWrite(
+		args: readonly string[],
+		limit: number,
+		context: Context,
+		options?: GitCallOptions,
+	): Promise<GitOutput> {
+		const out = await this.write(args, limit, context, options);
 		if (out.exitCode !== 0) throw failed(args, out.stderr, out.stdout);
 		return out;
 	}
@@ -162,10 +192,9 @@ export class Git {
 	}
 }
 
-/** The options every command runs with (see the file's head). */
-const HARDENED = [
+/** Hardening options shared by every command, without `--literal-pathspecs` (used with explicit `:(...,literal)` magic). */
+const HARDENED_MAGIC = [
 	"--no-optional-locks",
-	"--literal-pathspecs",
 	"-c",
 	"core.fsmonitor=false",
 	"-c",
@@ -182,8 +211,11 @@ const HARDENED = [
 	"color.ui=false",
 ];
 
-/** Extra hardening options for write commands: never spawn an interactive editor and always treat pathspecs literally. */
-const WRITE_HARDENED = ["--literal-pathspecs", "-c", "core.editor=false"];
+/** The options every command runs with by default (see the file's head): always treats pathspecs literally. */
+const HARDENED = ["--literal-pathspecs", ...HARDENED_MAGIC];
+
+/** Extra hardening options for write commands: never spawn an interactive editor. */
+const WRITE_HARDENED = ["-c", "core.editor=false"];
 
 /** The refusal of a command that failed: its first non-empty line of stderr, falling back to stdout. */
 function failed(args: readonly string[], stderr: string, stdout = "") {

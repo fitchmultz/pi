@@ -427,7 +427,7 @@ describe("git working-tree quick actions", () => {
 		}
 	});
 
-	it("marks dirty submodules and refuses to discard them", async () => {
+	it("distinguishes dirty-only vs commit-changed submodules and refuses to discard submodules", async () => {
 		const dir = await freshRepo();
 		const subSrc = await freshRepo();
 		try {
@@ -438,13 +438,23 @@ describe("git working-tree quick actions", () => {
 			git(dir, "clone", subSrc, join(dir, "sub"));
 			await writeFile(join(dir, "sub", "a.txt"), "dirty inside submodule\n");
 
-			const status = await GIT_BACKEND.working!(env, dir, context);
-			const subEntry = status.unstaged.find((entry) => entry.path === "sub");
-			assert.equal(subEntry?.submodule, true);
+			// Dirty-only submodule: marked both submodule and submoduleDirtyOnly, discard refused.
+			const dirtyStatus = await GIT_BACKEND.working!(env, dir, context);
+			const dirtyEntry = dirtyStatus.unstaged.find((entry) => entry.path === "sub");
+			assert.equal(dirtyEntry?.submodule, true);
+			assert.equal(dirtyEntry?.submoduleDirtyOnly, true);
 			await assert.rejects(
 				() => GIT_BACKEND.discard!(env, dir, ["sub"], context),
 				(error) => isChordError(error) && error.code === "invalid",
 			);
+
+			// Committing inside the submodule makes the gitlink commit change stageable (submoduleDirtyOnly unset).
+			git(join(dir, "sub"), "add", "a.txt");
+			git(join(dir, "sub"), "commit", "-m", "Submodule commit");
+			const commitStatus = await GIT_BACKEND.working!(env, dir, context);
+			const commitEntry = commitStatus.unstaged.find((entry) => entry.path === "sub");
+			assert.equal(commitEntry?.submodule, true);
+			assert.equal(commitEntry?.submoduleDirtyOnly, undefined);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 			await rm(subSrc, { recursive: true, force: true });

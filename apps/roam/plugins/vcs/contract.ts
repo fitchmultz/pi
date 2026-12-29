@@ -250,6 +250,7 @@ export const WorkingFile = obj({
 	untracked: bool(),
 	conflicted: opt(bool()),
 	submodule: opt(bool()),
+	submoduleDirtyOnly: opt(bool()),
 });
 
 /** One file in the working tree's staged or unstaged list (see `WorkingFile`). */

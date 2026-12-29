@@ -175,6 +175,31 @@ export function stageEntries(stdout: string): {
 }
 
 /**
+ * Parses `git status --porcelain=v2 -z` output and returns submodule paths whose only unstaged changes are internal
+ * modified/untracked files (`S.M.`, `S..U`, `S.MU`) rather than a changed commit (`SC..`) or deletion.
+ */
+export function dirtyOnlySubmodules(stdout: string): ReadonlySet<string> {
+	const dirtyOnly = new Set<string>();
+	const parts = stdout.split("\0");
+	for (let at = 0; at < parts.length; ) {
+		const record = parts[at++] ?? "";
+		if (record === "") continue;
+		const kind = record[0];
+		if (kind === "2") at++; // renamed/copied v2 record has an extra NUL-terminated origPath
+		if (kind !== "1" && kind !== "2") continue;
+		// Format: `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>` (or `2 <XY> <sub> ... <X><score> <path>`).
+		const fields = record.split(" ");
+		const sub = fields[2] ?? "";
+		if (sub.length !== 4 || sub[0] !== "S" || sub[1] !== ".") continue;
+		if (sub[2] !== "M" && sub[3] !== "U") continue;
+		const pathIndex = kind === "2" ? 9 : 8;
+		const path = fields.slice(pathIndex).join(" ");
+		if (path !== "") dirtyOnly.add(path);
+	}
+	return dirtyOnly;
+}
+
+/**
  * Extracts the created commit's short hash from `git commit` stdout (under `LC_ALL=C`), e.g.
  * `[main abc1234] Subject`, `[main (root-commit) abc1234] Subject`, or `[detached HEAD abc1234] Subject`.
  */

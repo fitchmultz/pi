@@ -62,6 +62,7 @@ export type FileWorkingInfo = {
 	readonly untracked: boolean;
 	readonly conflicted: boolean;
 	readonly submodule: boolean;
+	readonly submoduleDirtyOnly: boolean;
 };
 
 /** Optional quick actions rendered on an uncommitted file's section header. */
@@ -213,7 +214,7 @@ export const FileSection = memo(function FileSection({
 					) : null}
 				</span>
 				<span className={styles.fileTools}>
-					{working?.info.unstaged && working.capabilities.stage ? (
+					{working?.info.unstaged && !working.info.submoduleDirtyOnly && working.capabilities.stage ? (
 						<Button
 							className={styles.fileAction}
 							data-vcs-stage={path}

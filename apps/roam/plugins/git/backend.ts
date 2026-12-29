@@ -25,6 +25,7 @@ import {
 	changedFiles,
 	commitResult,
 	committedShortId,
+	dirtyOnlySubmodules,
 	LOG_FORMAT,
 	logRevisions,
 	nameStatus,
@@ -344,10 +345,20 @@ async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus>
 	const cappedUnstaged = unstaged.slice(0, FILES_MAX);
 	const trackedUnstaged = cappedUnstaged.filter((entry) => !entry.untracked).map((entry) => entry.path);
 	const submodules = await submodulePaths(git, trackedUnstaged, context);
+	const dirtyOnly =
+		submodules.size > 0 ? await dirtyOnlySubmodulePaths(git, [...submodules], context) : new Set<string>();
 	const annotatedUnstaged =
 		submodules.size === 0
 			? cappedUnstaged
-			: cappedUnstaged.map((entry) => (submodules.has(entry.path) ? { ...entry, submodule: true } : entry));
+			: cappedUnstaged.map((entry) =>
+					submodules.has(entry.path)
+						? {
+								...entry,
+								submodule: true,
+								...(dirtyOnly.has(entry.path) ? { submoduleDirtyOnly: true } : {}),
+							}
+						: entry,
+				);
 	return {
 		staged: staged.slice(0, FILES_MAX),
 		unstaged: annotatedUnstaged,
@@ -372,26 +383,56 @@ async function submodulePaths(git: Git, paths: readonly string[], context: Conte
 	return submodules;
 }
 
+/** Returns the subset of submodule `paths` whose only unstaged changes are internal dirty/untracked files. */
+async function dirtyOnlySubmodulePaths(
+	git: Git,
+	paths: readonly string[],
+	context: Context,
+): Promise<ReadonlySet<string>> {
+	const dirtyOnly = new Set<string>();
+	const BATCH = 200;
+	for (let at = 0; at < paths.length; at += BATCH) {
+		const out = await git.must(
+			["status", "--porcelain=v2", "-z", "--untracked-files=no", "--", ...paths.slice(at, at + BATCH)],
+			8 * 1024 * 1024,
+			context,
+		);
+		for (const path of dirtyOnlySubmodules(out.stdout)) dirtyOnly.add(path);
+	}
+	return dirtyOnly;
+}
+
+/** Wraps repository-relative paths in Git's native `:(exclude,literal)` exclude pathspec syntax. */
+function excludePathspecs(paths: ReadonlySet<string>): string[] {
+	return [...paths].map((path) => `:(exclude,literal)${path}`);
+}
+
 /**
  * Stages `target` (selected paths or the entire working tree) into the index. During an unresolved merge conflict,
- * `all` stages only non-conflicted paths so conflict markers are never silently marked resolved.
+ * `all` uses native exclude pathspecs on `diff-files` and `ls-files --others` so conflict markers are never silently
+ * marked resolved (Git's `git add -A -- . :(exclude)...` still resolves unmerged entries).
  */
 async function stageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
 	switch (target.kind) {
 		case "all": {
-			const unmerged = await git.must(["ls-files", "-u", "-z"], 64 * 1024, context);
-			if (unmerged.stdout !== "") {
-				const out = await git.must(
-					["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-					8 * 1024 * 1024,
-					context,
-				);
-				const { unstaged } = porcelainStatus(out.stdout);
+			const unmergedOut = await git.must(["ls-files", "-u", "-z"], 8 * 1024 * 1024, context);
+			const unmerged = stageEntries(unmergedOut.stdout).tracked;
+			if (unmerged.size > 0) {
+				const excludes = excludePathspecs(unmerged);
+				const [modified, untracked] = await Promise.all([
+					git.must(["diff-files", "--name-only", "-z", "--", ".", ...excludes], 8 * 1024 * 1024, context, {
+						magicPathspecs: true,
+					}),
+					git.must(
+						["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ...excludes],
+						8 * 1024 * 1024,
+						context,
+						{ magicPathspecs: true },
+					),
+				]);
 				const paths = new Set<string>();
-				for (const entry of unstaged) {
-					if (entry.conflicted === true) continue;
-					paths.add(entry.path);
-					if (entry.previous !== undefined) paths.add(entry.previous);
+				for (const path of `${modified.stdout}\0${untracked.stdout}`.split("\0")) {
+					if (path !== "" && !unmerged.has(path)) paths.add(path);
 				}
 				const list = [...paths];
 				if (list.length === 0) return;
@@ -416,30 +457,29 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 /**
  * Unstages `target` from the index, handling unborn branches (no HEAD commit yet), unresolved merge conflicts, and
  * staged renames cleanly. Always uses pathspec-scoped index resets (`HEAD -- ...`) so `MERGE_HEAD` is never cleared.
- * During a merge conflict, `all` unstages only non-unmerged staged paths and `paths` rejects unmerged paths so
- * conflict stages stay intact.
+ * During a merge conflict, `all` uses native `:(exclude,literal)` pathspecs to leave unmerged entries intact, and
+ * `paths` rejects unmerged paths so conflict stages stay intact.
  */
 async function unstageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
 	const head = await git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096, context);
 	const hasHead = head.exitCode === 0;
 	switch (target.kind) {
 		case "all": {
-			const unmerged = await git.must(["ls-files", "-u", "-z"], 64 * 1024, context);
-			if (unmerged.stdout !== "") {
-				const out = await git.must(
-					["status", "--porcelain=v1", "-z", "--untracked-files=no"],
-					8 * 1024 * 1024,
-					context,
-				);
-				const { staged } = porcelainStatus(out.stdout);
-				const paths = new Set<string>();
-				for (const entry of staged) {
-					paths.add(entry.path);
-					if (entry.previous !== undefined) paths.add(entry.previous);
-				}
-				const list = [...paths];
-				if (list.length === 0) return;
-				await unstageLiteralPaths(git, hasHead, list, context);
+			const unmergedOut = await git.must(["ls-files", "-u", "-z"], 8 * 1024 * 1024, context);
+			const unmerged = stageEntries(unmergedOut.stdout).tracked;
+			if (unmerged.size > 0) {
+				const excludes = excludePathspecs(unmerged);
+				if (hasHead)
+					await git.mustWrite(["reset", "-q", "HEAD", "--", ".", ...excludes], 64 * 1024, context, {
+						magicPathspecs: true,
+					});
+				else
+					await git.mustWrite(
+						["rm", "-r", "--cached", "-f", "-q", "--ignore-unmatch", "--", ".", ...excludes],
+						64 * 1024,
+						context,
+						{ magicPathspecs: true },
+					);
 				return;
 			}
 			if (hasHead) await git.mustWrite(["reset", "-q", "HEAD", "--", "."], 64 * 1024, context);
@@ -483,7 +523,7 @@ async function unstageLiteralPaths(
 	}
 }
 
-/** Expands `paths` with the source (`previous`) path of any rename/copy matching a requested path in `side`. */
+/** Expands `paths` with the source (`previous`) path of any rename (never copy) matching a requested path in `side`. */
 async function withRenamedPeers(
 	git: Git,
 	paths: readonly string[],
@@ -495,7 +535,11 @@ async function withRenamedPeers(
 	const entries = side === "staged" ? status.staged : status.unstaged;
 	const result = new Set(paths);
 	for (const entry of entries) {
-		if (entry.previous !== undefined && (result.has(entry.path) || result.has(entry.previous))) {
+		if (
+			entry.status === "renamed" &&
+			entry.previous !== undefined &&
+			(result.has(entry.path) || result.has(entry.previous))
+		) {
 			result.add(entry.path);
 			result.add(entry.previous);
 		}

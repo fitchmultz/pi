@@ -7,6 +7,7 @@ import {
 	changedFiles,
 	commitResult,
 	committedShortId,
+	dirtyOnlySubmodules,
 	logRevisions,
 	nameStatus,
 	numStats,
@@ -115,6 +116,13 @@ describe("git's output read", () => {
 		);
 		assert.deepEqual([...entries.tracked], ["a.txt", "sub/mod"]);
 		assert.deepEqual([...entries.submodules], ["sub/mod"]);
+		const dirty = dirtyOnlySubmodules(
+			"1 .M S.M. 160000 160000 160000 aaa aaa dirty-mod\0" +
+				"1 .M S..U 160000 160000 160000 aaa aaa untracked-mod\0" +
+				"1 .M SC.. 160000 160000 160000 aaa aaa commit-mod\0" +
+				"1 .D S... 160000 160000 000000 aaa 000 deleted-mod\0",
+		);
+		assert.deepEqual([...dirty], ["dirty-mod", "untracked-mod"]);
 	});
 
 	it("extracts created commit short hashes from git commit stdout", () => {

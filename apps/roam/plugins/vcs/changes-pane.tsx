@@ -1050,7 +1050,14 @@ function workingInfoByFile(workingTree: WorkingTree | undefined): ReadonlyMap<st
 	const map = new Map<string, FileWorkingInfo>();
 	if (workingTree === undefined) return map;
 	for (const file of workingTree.staged) {
-		map.set(file.path, { staged: true, unstaged: false, untracked: false, conflicted: false, submodule: false });
+		map.set(file.path, {
+			staged: true,
+			unstaged: false,
+			untracked: false,
+			conflicted: false,
+			submodule: false,
+			submoduleDirtyOnly: false,
+		});
 	}
 	for (const file of workingTree.unstaged) {
 		const prev = map.get(file.path);
@@ -1060,6 +1067,7 @@ function workingInfoByFile(workingTree: WorkingTree | undefined): ReadonlyMap<st
 			untracked: file.untracked,
 			conflicted: file.conflicted === true,
 			submodule: file.submodule === true,
+			submoduleDirtyOnly: file.submoduleDirtyOnly === true,
 		});
 	}
 	return map;
@@ -1102,7 +1110,7 @@ function WorkingTreeControls({
 	const { staged, unstaged, capabilities, cut: truncated, mergeReady } = workingTree;
 	const hasStaged = staged.length > 0;
 	const hasUnstaged = unstaged.length > 0;
-	const canStageAll = capabilities.stage && unstaged.some((file) => !file.conflicted);
+	const canStageAll = capabilities.stage && unstaged.some((file) => !file.conflicted && !file.submoduleDirtyOnly);
 	const canUnstageAll = hasStaged && capabilities.unstage;
 	const canCommit = (hasStaged || mergeReady === true) && capabilities.commit;
 	if (
@@ -1192,7 +1200,9 @@ function WorkingTreeControls({
 										density="compact"
 										disabled={stale || pending}
 										hierarchy="tertiary"
-										onClick={() => onUnstageFile(file.path, file.previous)}
+										onClick={() =>
+											onUnstageFile(file.path, file.status === "renamed" ? file.previous : undefined)
+										}
 									>
 										{t("unstage")}
 									</Button>
@@ -1246,14 +1256,16 @@ function WorkingTreeControls({
 											{t("conflictBadge")}
 										</span>
 									) : null}
-									{capabilities.stage ? (
+									{capabilities.stage && !file.submoduleDirtyOnly ? (
 										<Button
 											className={styles.fileAction}
 											data-vcs-stage-item={file.path}
 											density="compact"
 											disabled={stale || pending}
 											hierarchy="tertiary"
-											onClick={() => onStageFile(file.path, file.previous)}
+											onClick={() =>
+												onStageFile(file.path, file.status === "renamed" ? file.previous : undefined)
+											}
 										>
 											{t("stage")}
 										</Button>
