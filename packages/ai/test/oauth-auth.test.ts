@@ -58,23 +58,20 @@ describe("OAuthAuth adapters", { concurrent: false }, () => {
 		});
 	});
 
-	it("offers Astra video only with an API key, even after switching credentials", async () => {
+	it("offers Astra audio and video only with an API key, even after switching credentials", async () => {
 		const credentials = new InMemoryCredentialStore();
 		const models = createModels({ credentials });
 		models.setProvider(openaiProvider());
 		await credentials.modify("openai", async () => ({ type: "oauth", access: "t", refresh: "r", expires: Infinity }));
 		for (const catalog of [await models.getAvailable("openai"), await models.getAllAvailable("openai")]) {
-			expect(catalog.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual([
-				"text",
-				"image",
-				"audio",
-				"document",
-			]);
+			expect(catalog.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual(["text", "image", "document"]);
 			expect(catalog.some((model) => model.type === "classifier")).toBe(false);
 		}
 		await credentials.modify("openai", async () => ({ type: "api_key", key: "test" }));
 		for (const catalog of [await models.getAvailable("openai"), await models.getAllAvailable("openai")]) {
-			expect(catalog.find((model) => model.id === "gpt-6.3-astra")?.input).toContain("video");
+			const input = catalog.find((model) => model.id === "gpt-6.3-astra")?.input;
+			expect(input).toContain("audio");
+			expect(input).toContain("video");
 		}
 	});
 

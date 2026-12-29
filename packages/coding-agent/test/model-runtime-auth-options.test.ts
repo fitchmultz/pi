@@ -587,4 +587,65 @@ describe("ModelRuntime auth options", () => {
 			method: { name: "Extension subscription", isSubscription: true },
 		});
 	});
+
+	it("PIF-465: preserves audio before ModelRuntime downgrade when reusing an OAuth-cached OpenAI model with an API key", async () => {
+		const credentials = AuthStorage.inMemory({
+			openai: {
+				type: "oauth",
+				access: "chatgpt-access-token",
+				refresh: "refresh",
+				expires: Date.now() + 60 * 60_000,
+			},
+		});
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+		const cached = (await runtime.getAvailable("openai")).find((entry) => entry.id === "gpt-6.3-astra")!;
+		expect(cached.input).toEqual(["text", "image", "document"]);
+
+		const audioContext = {
+			messages: [
+				{
+					role: "user" as const,
+					content: [
+						{ type: "text" as const, text: "Listen" },
+						{ type: "audio" as const, mimeType: "audio/mp4", data: "YQ==" },
+					],
+					timestamp: 0,
+				},
+			],
+		};
+		const send = async (target: typeof cached, apiKey?: string) => {
+			let body: Record<string, unknown> | undefined;
+			await runtime.completeSimple(target, audioContext, {
+				...(apiKey ? { apiKey } : {}),
+				maxRetries: 0,
+				fetch: async (_, init) => {
+					if (typeof init?.body === "string") body = JSON.parse(init.body) as Record<string, unknown>;
+					return new Response(null, { status: 500 });
+				},
+			});
+			return body;
+		};
+
+		// Explicit per-request API key restores audio before ModelRuntime.prepareStreamContext downgrades media.
+		expect((await send(cached, "sk-fake"))?.input).toMatchObject([
+			{
+				role: "user",
+				content: [{ type: "input_text" }, { type: "input_audio", audio_url: "data:audio/mp4;base64,YQ==" }],
+			},
+		]);
+		// Stored OAuth, caller input overrides, and in-place mutations still omit audio.
+		const omitted = [
+			{
+				role: "user",
+				content: [
+					{ type: "input_text" },
+					{ type: "input_text", text: "(audio omitted: model does not support audio)" },
+				],
+			},
+		];
+		expect((await send(cached))?.input).toMatchObject(omitted);
+		expect((await send({ ...cached, input: ["text"] }, "sk-fake"))?.input).toMatchObject(omitted);
+		cached.input.splice(1);
+		expect((await send(cached, "sk-fake"))?.input).toMatchObject(omitted);
+	});
 });

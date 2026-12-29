@@ -21,6 +21,9 @@ export const PluginManifest = obj({
 /** A plugin's manifest (see `PluginManifest`). */
 export type PluginManifest = Static<typeof PluginManifest>;
 
+/** A loaded plugin's display identity, even if its manifest has no readable title. */
+export type PluginManifestIdentity = Readonly<Pick<PluginManifest, "name"> & Partial<Pick<PluginManifest, "title">>>;
+
 /**
  * The manifest's bounds: the file (and the maker beside it) 16 KiB, read before anything is trusted, for every folder of
  * every root; a name 128 characters (every name a plugin makes is `<name>.<short>`, and a view id is at most 256); a

@@ -69,7 +69,7 @@ async function accepted(tops: readonly (readonly Plugin[])[]) {
 			for (const sharers of tops) verdicts.push(await accept(sharers[0]!.package!.top, sharers, ctx));
 		},
 	};
-	const left = await acceptInstalls(plugins, context);
+	const { left } = await acceptInstalls(plugins, context);
 	return { verdicts, left };
 }
 

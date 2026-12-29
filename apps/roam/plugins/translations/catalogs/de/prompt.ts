@@ -46,6 +46,8 @@ export const catalog = {
 		skillsNowhere: "Diese Sitzung arbeitet auf keinem Rechner.",
 		skillsSession: "Skills für diese Sitzung",
 		skillsNew: "Skills für neue Sitzungen",
+		skillsPlugins: "Plugin-Skills",
+		skillsPluginsFailed: "Die Plugin-Skills konnten nicht gelesen werden.",
 		skillsSkipped: "Übersprungene Skills",
 		skillMentionOnly: "Nur bei Erwähnung mit @.",
 		skillNameUnusable: "Sein Name ist zu lang, um ihn mit @ zu erwähnen.",

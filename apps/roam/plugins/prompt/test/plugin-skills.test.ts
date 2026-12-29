@@ -63,7 +63,7 @@ import { eventually } from "../../../test/until.ts";
 import { SkillsKind } from "../contract.ts";
 import { type PluginSkill, PluginSkills } from "../contract.worker.ts";
 import { offered } from "../offered.ts";
-import { pluginSkillsByPlugin } from "../plugin-skills.ts";
+import { composePluginSkills } from "../plugin-skills.ts";
 import { skillMentionWorker } from "../skill-expansion.ts";
 import { SkillMention } from "../skill-mention.ts";
 import { skillOfText } from "../skills-found.ts";
@@ -82,7 +82,7 @@ function skillDoc(frontmatter: string, body = "Follow these instructions.\n"): s
 	return `---\n${frontmatter}\n---\n${body}`;
 }
 
-/** An issue reported by `pluginSkillsByPlugin`. */
+/** An issue reported by the plugin skills composer. */
 type ReportedIssue = Parameters<ComposeContext["report"]>[0];
 
 /** `NodeExecutionEnv` with a configurable machine `id` and counters for remote read/write calls. */
@@ -118,7 +118,7 @@ await describe("PluginSkills", async () => {
 			const report = (issue: ReportedIssue) => {
 				issues.push(issue);
 			};
-			const composed = pluginSkillsByPlugin(
+			const composed = composePluginSkills(
 				[
 					{
 						plugin: "alpha.plugin",
@@ -136,7 +136,8 @@ await describe("PluginSkills", async () => {
 						plugin: "beta.plugin",
 						version: 1,
 						value: [
-							{ id: "shared-b", text: skillDoc("name: shared\ndescription: Beta's duplicate name.") },
+							{ id: "shadowed", text: skillDoc("name: shared\ndescription: Beta's duplicate name.") },
+							{ id: "shadowed", text: skillDoc("name: duplicate-id\ndescription: Must not replace it.") },
 							{ id: "second", text: skillDoc("description: Second skill.") },
 						],
 					},
@@ -145,18 +146,33 @@ await describe("PluginSkills", async () => {
 			);
 
 			assert.deepEqual(
-				[...composed.entries()].map(([plugin, item]) => [plugin, item.value.map((s) => s.id)]),
+				[...composed.active].map(([plugin, item]) => [plugin, item.value.map((s) => s.id)]),
 				[
 					["alpha.plugin", ["first", "no-desc", "shared-a"]],
 					["beta.plugin", ["second"]],
 				],
 			);
-			assert.equal(issues.length, 4);
+			assert.deepEqual(
+				composed.hints.map(({ name }) => name),
+				["first", "shared", "second"],
+			);
+			assert.deepEqual(
+				composed.listed.map(({ plugin, id, name, takenBy }) => [plugin, id, name, takenBy ?? null]),
+				[
+					["alpha.plugin", "first", "first", null],
+					["alpha.plugin", "shared-a", "shared", null],
+					["beta.plugin", "shadowed", "shared", "alpha.plugin"],
+					["beta.plugin", "second", "second", null],
+				],
+			);
+			assert.equal(issues.length, 5);
 			assert.match(issues[0]?.message ?? "", /Bad_Slug.*invalid/);
 			assert.match(issues[1]?.message ?? "", /\.\.\/escape.*invalid/);
 			assert.match(issues[2]?.message ?? "", /id "first" is contributed twice/);
 			assert.match(issues[3]?.message ?? "", /skill "shared" is contributed twice/);
 			assert.deepEqual(issues[3]?.plugins, ["alpha.plugin", "beta.plugin"]);
+			assert.match(issues[4]?.message ?? "", /id "shadowed" is contributed twice/);
+			assert.deepEqual(issues[4]?.plugins, ["beta.plugin", "beta.plugin"]);
 		}),
 
 		it("rejects unsafe or conflicting companion paths before claiming a skill's name or id", () => {
@@ -181,14 +197,48 @@ await describe("PluginSkills", async () => {
 				const issues: ReportedIssue[] = [];
 				const good = { id: "guide", text: skillDoc("description: Valid.") };
 				const bad = { ...good, files: paths.map((path) => ({ path, content: "x" })) };
-				const registry = pluginSkillsByPlugin([{ plugin: "acme", version: 1, value: [bad, good] }], {
+				const registry = composePluginSkills([{ plugin: "acme", version: 1, value: [bad, good] }], {
 					report: (issue) => issues.push(issue),
 				});
-				assert.deepEqual(registry.get("acme")?.value, [good], `invalid paths: ${paths.join(", ")}`);
+				assert.deepEqual(registry.active.get("acme")?.value, [good], `invalid paths: ${paths.join(", ")}`);
 				assert.equal(issues.length, 1);
 				assert.deepEqual(issues[0]?.plugins, ["acme"]);
 				assert.match(issues[0]?.message ?? "", /path/);
 			}
+		}),
+
+		it("keeps interleaved contributions in registry order without changing active order or name winners", () => {
+			const { active, hints, listed } = composePluginSkills(
+				[
+					{ plugin: "earlier", version: 1, value: [{ id: "seed", text: skillDoc("description: Seed.") }] },
+					{ plugin: "alpha", version: 1, value: [{ id: "seed", text: skillDoc("description: Shadowed seed.") }] },
+					{ plugin: "beta", version: 1, value: [{ id: "shared", text: skillDoc("description: Beta wins.") }] },
+					{
+						plugin: "alpha",
+						version: 1,
+						value: [
+							{ id: "shared", text: skillDoc("description: Shadowed shared.") },
+							{ id: "unique", text: skillDoc("description: Alpha's active skill.") },
+						],
+					},
+				],
+				{ report: () => {} },
+			);
+			assert.deepEqual([...active.keys()], ["earlier", "beta", "alpha"]);
+			assert.deepEqual(
+				hints.map(({ name }) => name),
+				["seed", "shared", "unique"],
+			);
+			assert.deepEqual(
+				listed.map(({ plugin, id, takenBy }) => [plugin, id, takenBy ?? null]),
+				[
+					["earlier", "seed", null],
+					["alpha", "seed", "earlier"],
+					["beta", "shared", null],
+					["alpha", "shared", "beta"],
+					["alpha", "unique", null],
+				],
+			);
 		}),
 
 		it("publishes complete companion trees before SKILL.md, preserving bytes across races and cache hits", async (t) => {

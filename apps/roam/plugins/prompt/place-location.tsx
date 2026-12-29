@@ -110,13 +110,20 @@ function usePlaced(machine: MachineId | undefined, folder: string | undefined): 
 /** A kind whose Settings part lists what a location gives. */
 type ListedKind = typeof AgentsFilesKind | typeof SkillsKind | typeof TemplatesKind;
 
-/** What `PlaceList` shows the list with: where, and under which heading (a session's agent, or new sessions here). */
-export type ListAt = {
+/** The location a list reads. */
+type ListLocation = {
 	readonly workspace: WorkspaceId;
 	readonly machine: MachineId;
 	readonly folder: string;
-	readonly heading: "session" | "new";
 };
+
+/** What `PlaceList` shows the list with: where, and under which heading (a session's agent, or new sessions here). */
+export type ListAt = { readonly kind: "at"; readonly thing: ThingId } & ListLocation & ListScope;
+
+/** What the list is for: a session's own agent, or new sessions at the place. */
+type ListScope =
+	| { readonly heading: "session"; readonly session: SessionId }
+	| { readonly heading: "new"; readonly session?: never };
 
 /**
  * A line instead of the list: not known yet, nowhere, not the reader's, not known for a failure, a nearer thing
@@ -124,12 +131,19 @@ export type ListAt = {
  */
 export type PlaceLine = "reading" | "nowhere" | "denied" | "failed" | "other" | "none";
 
+/** Why the location's list isn't drawn, and (for name conflicts) where a nearer thing applies. */
+export type ListLine = { readonly kind: "line"; readonly workspace: WorkspaceId; readonly thing: ThingId } & ListScope &
+	(
+		| { readonly line: Exclude<PlaceLine, "other"> }
+		| { readonly line: "other"; readonly at: ListLocation; readonly effectiveThing: ThingId }
+	);
+
 /** What `PlaceList` takes: the part's place, thing and kind, and how its kind draws a line and its list. */
 type PlaceListProps = {
 	readonly workspace: WorkspaceId;
 	readonly thing: ThingId;
 	readonly kind: ListedKind;
-	readonly Line: ComponentType<{ readonly line: PlaceLine }>;
+	readonly Line: ComponentType<ListLine>;
 	readonly list: (at: ListAt) => ReactNode;
 };
 
@@ -152,12 +166,18 @@ function useSessionHere(workspace: WorkspaceId, thing: ThingId): SessionId | und
 
 /** In a session: what its main conversation's agent gets, where it works now. */
 function SessionList({ session, ...props }: PlaceListProps & { readonly session: SessionId }) {
-	return <InEffectList {...props} heading="session" location={useConversationHere(session, undefined)} />;
+	return (
+		<InEffectList
+			{...props}
+			scope={{ heading: "session", session }}
+			location={useConversationHere(session, undefined)}
+		/>
+	);
 }
 
 /** At a project or Global: what new sessions there get, where they start. */
 function NewSessionsList(props: PlaceListProps) {
-	return <InEffectList {...props} heading="new" location={useNewSessionHere(props.workspace)} />;
+	return <InEffectList {...props} scope={{ heading: "new" }} location={useNewSessionHere(props.workspace)} />;
 }
 
 /**
@@ -193,7 +213,7 @@ const LOADING = { kind: "loading" } as const;
 const NONE_IN_EFFECT = { kind: "ready", row: null } as const;
 
 /**
- * The list at `location` under `heading`, when the thing shown is the one in effect at the place as the reader sees it;
+ * The list at `location` for `scope`, when the thing shown is the one in effect at the place as the reader sees it;
  * else one line.
  */
 function InEffectList({
@@ -202,16 +222,27 @@ function InEffectList({
 	kind,
 	Line,
 	list,
-	heading,
+	scope,
 	location,
-}: PlaceListProps & { readonly heading: ListAt["heading"]; readonly location: PlaceLocation }) {
+}: PlaceListProps & { readonly scope: ListScope; readonly location: PlaceLocation }) {
 	const inEffect = useInEffect(workspace, kind);
-	if (location.kind !== "at") return <Line line={location.kind} />;
-	if (inEffect.kind === "loading") return <Line line="reading" />;
-	if (inEffect.kind === "failed") return <Line line="failed" />;
-	// A nearer thing of the kind applies here: what it gives is not this thing's to show (nor held for nothing).
-	if (inEffect.row !== null && inEffect.row.thing !== thing) return <Line line="other" />;
+	const shown = { workspace, thing, ...scope };
+	if (location.kind !== "at") return <Line {...shown} kind="line" line={location.kind} />;
+	if (inEffect.kind === "loading") return <Line {...shown} kind="line" line="reading" />;
+	if (inEffect.kind === "failed") return <Line {...shown} kind="line" line="failed" />;
+	// A nearer thing of the kind applies here: don't draw its list under this thing.
+	if (inEffect.row !== null && inEffect.row.thing !== thing) {
+		return (
+			<Line
+				{...shown}
+				kind="line"
+				line="other"
+				at={{ workspace, ...location }}
+				effectiveThing={inEffect.row.thing}
+			/>
+		);
+	}
 	// None applies (this thing is disabled here, or not let in on): its list isn't what any agent here gets.
-	if (inEffect.row === null) return <Line line="none" />;
-	return list({ workspace, machine: location.machine, folder: location.folder, heading });
+	if (inEffect.row === null) return <Line {...shown} kind="line" line="none" />;
+	return list({ ...location, ...shown });
 }

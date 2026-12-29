@@ -72,6 +72,34 @@ export const ApplyScope = union([
 /** What a targeted apply rolled out (see `ApplyScope`). */
 export type ApplyScope = Static<typeof ApplyScope>;
 
+const SOURCE_REASONS = ["source", "sourceRemoved"] as const;
+const SourceApplyWhy = oneOf(...SOURCE_REASONS);
+
+/** A source's link was published or removed. */
+export type SourceApplyWhy = Static<typeof SourceApplyWhy>;
+
+/** Why an apply takes a plugin: changed files, dependencies, an on/off switch, or a source linked or removed. */
+export const ApplyWhy = oneOf("files", "install", "on", "off", ...SOURCE_REASONS);
+export type ApplyWhy = Static<typeof ApplyWhy>;
+
+/**
+ * One change taken by an apply: a plugin folder (with its declared name when known), a switch owed by name alone, or
+ * a source with no plugin folders taken by the apply. A record can keep the manifest title even if the plugin is later
+ * removed.
+ */
+export const AppliedChange = union([
+	obj({
+		kind: lit("plugin"),
+		plugin: PluginPath,
+		name: union([nul(), PluginName]),
+		title: opt(str()),
+		why: arr(ApplyWhy),
+	}),
+	obj({ kind: lit("named"), name: PluginName, why: arr(ApplyWhy) }),
+	obj({ kind: lit("repository"), repository: str(), source: PluginSourceKey, why: opt(SourceApplyWhy) }),
+]);
+export type AppliedChange = Static<typeof AppliedChange>;
+
 /**
  * One settled apply, as the base's one apply path records it (the Apply button, `pi-roam apply`, an agent's shell
  * alike): its number (rising across restarts), when it settled, each step's hosts (the server, each worker, the page's
@@ -81,7 +109,8 @@ export type ApplyScope = Static<typeof ApplyScope>;
  * compared, what it rolled out when it was targeted (`scope`; absent: Apply, every pending edit; a record from before
  * scopes reads so), and the folder plugins' installs Apply left marked (`installs`, by Chord name: `waiting` for the
  * author's `npm install`, which npm's lockfiles don't show yet; `restart`, which only a restart of Pi loads, their
- * install top listing `chord.external` packages; absent for a targeted apply, which accepts no install).
+ * install top listing `chord.external` packages; absent for a targeted apply, which accepts no install). `changes`
+ * lists the plugins and sources taken by the rollout, whether or not they reached every host; absent on older records.
  */
 export const ApplyRecord = obj({
 	seq: int(),
@@ -92,6 +121,7 @@ export const ApplyRecord = obj({
 	comparison: BaseComparison,
 	scope: opt(ApplyScope),
 	installs: opt(obj({ waiting: arr(PluginPath), restart: arr(PluginPath) })),
+	changes: opt(arr(AppliedChange)),
 });
 
 /** One settled apply (see `ApplyRecord`). */

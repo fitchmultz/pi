@@ -36,11 +36,18 @@ import {
 import type { ApplyRecord, PluginPath } from "@earendil-works/pi-roam/v1";
 import { installedLockPath, type LockedPackage, notInstalled, npmLockAt } from "./npm-lock.ts";
 
-/** The installs an Apply left marked, by Chord name: those `npm install` has not shown yet, those only a restart loads. */
-export type InstallsLeft = NonNullable<ApplyRecord["installs"]>;
+/** What Apply accepted and what it left marked, by Chord name. */
+export type InstallAcceptance = {
+	readonly accepted: PluginPath[];
+	readonly left: NonNullable<ApplyRecord["installs"]>;
+};
 
-/** Accepts through `plugins` (Chord's) the installs the evidence shows (see the file's head); answers what it left. */
-export async function acceptInstalls(plugins: Pick<Plugins, "acceptInstall">, context: Context): Promise<InstallsLeft> {
+/** Accepts through `plugins` (Chord's) the installs the evidence shows (see the file's head). */
+export async function acceptInstalls(
+	plugins: Pick<Plugins, "acceptInstall">,
+	context: Context,
+): Promise<InstallAcceptance> {
+	const accepted: PluginPath[] = [];
 	const waiting: PluginPath[] = [];
 	const restart: PluginPath[] = [];
 	// Chord's sharers are the discovery's plugins: a plugin's name enters Pi Roam here.
@@ -50,12 +57,15 @@ export async function acceptInstalls(plugins: Pick<Plugins, "acceptInstall">, co
 			restart.push(...names(sharers));
 			return false;
 		}
-		if (await installedAsRead(top, sharers, ctx)) return true;
+		if (await installedAsRead(top, sharers, ctx)) {
+			accepted.push(...names(sharers));
+			return true;
+		}
 		waiting.push(...names(sharers));
 		return false;
 	};
 	await plugins.acceptInstall(judge, context);
-	return { waiting: waiting.sort(), restart: restart.sort() };
+	return { accepted, left: { waiting: waiting.sort(), restart: restart.sort() } };
 }
 
 /**

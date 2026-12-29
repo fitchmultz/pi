@@ -97,6 +97,9 @@ the agent's list but leaves it available through `@review`.
   or templates for this session (where its main conversation works now) or for new sessions (where they start at a
   project or Global). Each file has its full path. Skills and templates show their source and list skipped files
   separately with the reason (no description, a name taken, a name `/` can't type).
+- **Plugin skills** lists skills by plugin title even with both filesystem switches off. It shows which are
+  mention-only and explains when a name is unusable or already taken. In a session it reads the worker's
+  contributions, even without a filesystem location.
 - In the composer, `@` lists the skills where the agent works; `/` at the very start of a message lists the prompt
   templates, a pick inserting `/name ` with its arguments typed after it.
 - Disable here on AGENTS.md files, Skills or Prompt templates stops those files at that place and below. Bundled

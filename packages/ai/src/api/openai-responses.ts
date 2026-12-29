@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { APIConnectionError, APIError } from "openai/error";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
-import { clampThinkingLevel, getMidConvoToolSupport, isChatGPTSignIn } from "../models.ts";
+import { chatGPTSignInModel, clampThinkingLevel, getMidConvoToolSupport, isChatGPTSignIn } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -172,7 +172,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				interleavedToolOutputs,
 				finalizePayload,
 			} = buildParams(
-				model,
+				chatGPTSignInModel(model, signIn),
 				normalizedContext,
 				options,
 				compat,

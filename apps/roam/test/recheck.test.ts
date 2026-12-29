@@ -14,6 +14,7 @@ import { after, before, describe, it } from "node:test";
 import type { Context } from "@earendil-works/chord/context";
 import { discoverPlugins } from "@earendil-works/chord/plugins";
 import { BACKGROUND_CONTEXT as context, type PluginName, type PluginPath } from "@earendil-works/pi-roam/v1";
+import type { OwedState } from "@earendil-works/pi-roam/v1/server";
 import type { AppliedIdentity } from "../src/applied-plugins.ts";
 import type { AppliedRollout } from "../src/applying.ts";
 import { CaptureMoved, capturedIn, changedIdentity, targetWords } from "../src/captured-identity.ts";
@@ -31,7 +32,7 @@ const NO_INPUTS: SelectionInputs = { denied: new Map(), file: { off: new Map(), 
 const X = "acme.x" as PluginName;
 
 /** What the stand-in apply path saw: the scope recorded, the Chord names taken, the moved target on `next`. */
-type Seen = { scope?: unknown; taken?: string[]; captured?: string | undefined };
+type Seen = { scope?: unknown; taken?: string[]; captured?: string | undefined; owed?: OwedState | undefined };
 
 /**
  * The queue's view of `folders` judged now, `applied` running, and an apply path whose discovery judges `next` (the
@@ -45,9 +46,10 @@ function loadedOf(folders: readonly Folder[], applied: AppliedIdentity, seen: Se
 	return {
 		applying: {
 			apply: () => assert.fail("no full apply"),
-			applyOnly: async (scope, taken, ctx: Context): Promise<AppliedRollout> => {
+			applyOnly: async (scope, taken, ctx: Context, owed): Promise<AppliedRollout> => {
 				seen.scope = scope;
 				seen.taken = all.filter(taken);
+				seen.owed = owed;
 				// As the selection's hook judges the capture: the fresh discovery against what ran at the capture.
 				const identity = capturedIn(ctx);
 				const changed = identity === undefined ? undefined : changedIdentity(identity, later);
@@ -78,26 +80,37 @@ describe("Check again", () => {
 			key("a"),
 			loadedOf([{ name: "a", root: "/own", claims: X }], running(), seen),
 			context,
+			{ [X]: "on", "acme.other": "off" },
 		);
 		assert.deepEqual(answer, { kind: "applied", seq: 7 });
 		assert.deepEqual(seen.scope, { kind: "recheck", plugins: [X] });
 		assert.deepEqual(seen.taken, ["a"]);
+		assert.deepEqual(seen.owed, { plugins: { [X]: "on" }, repositories: [] });
 		assert.equal(seen.captured, undefined, "nothing moved");
 	});
 
 	it("takes a folder claiming no name alone, recorded with no name", async () => {
 		const seen: Seen = {};
 		const folders: Folder[] = [{ name: "a", root: "/own", claims: undefined }];
-		const { answer } = await recheck(key("a"), loadedOf(folders, running(), seen), context);
+		const { answer } = await recheck(key("a"), loadedOf(folders, running(), seen), context, {});
 		assert.equal(answer.kind, "applied");
 		assert.deepEqual(seen.scope, { kind: "recheck", plugins: [] });
 		assert.deepEqual(seen.taken, ["a"]);
 	});
 
+	it("doesn't take an inherited object property as a plugin's owed switch", async () => {
+		const seen: Seen = {};
+		const folders: Folder[] = [{ name: "a", root: "/own", claims: "constructor" as PluginName }];
+		const { answer } = await recheck(key("a"), loadedOf(folders, running(), seen), context, {});
+		assert.equal(answer.kind, "applied");
+		assert.deepEqual(seen.scope, { kind: "recheck", plugins: ["constructor"] });
+		assert.equal(seen.owed, undefined);
+	});
+
 	it("refuses a folder no longer listed, a shadowed copy, a moved name and two claimants, nothing applied", async () => {
 		const seen: Seen = {};
 		const said = async (folders: Folder[], applied: AppliedIdentity, at = key("a")) =>
-			(await recheck(at, loadedOf(folders, applied, seen), context)).answer;
+			(await recheck(at, loadedOf(folders, applied, seen), context, {})).answer;
 		assert.deepEqual(await said([], running()), { kind: "refused", why: "gone", plugins: ["a"] });
 		const layered: Folder[] = [
 			{ name: "o", root: "/own", claims: X, layer: "own" },
@@ -125,7 +138,7 @@ describe("Check again", () => {
 			{ name: "b", root: "/own", claims: X },
 		];
 		const loaded = loadedOf([{ name: "a", root: "/own", claims: X }], running(), seen, moved);
-		const { answer, rollout } = await recheck(key("a"), loaded, context);
+		const { answer, rollout } = await recheck(key("a"), loaded, context, {});
 		assert.deepEqual(answer, { kind: "refused", why: "moved", plugins: ["a"] });
 		assert.equal(rollout, undefined);
 		assert.equal(seen.captured, "acme.x", "the target that moved");
@@ -174,7 +187,7 @@ describe("Check again on real folders", () => {
 			selection: { inputs: NO_INPUTS, switched: () => {}, filed: () => {} },
 			write: async () => {},
 		};
-		const { answer } = await recheck({ plugin: "a" as PluginPath, root }, loaded, context);
+		const { answer } = await recheck({ plugin: "a" as PluginPath, root }, loaded, context, {});
 		assert.deepEqual(answer, { kind: "refused", why: "moved", plugins: ["a"] });
 		assert.equal(built, false, "the discovery was refused before anything was built");
 	});

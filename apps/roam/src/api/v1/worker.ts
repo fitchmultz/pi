@@ -2,7 +2,7 @@
 // the packages it pins. One instance per worker, a plugin inlines none of them: the harness must share the worker's one
 // Durable.
 
-import { type ChordStore, defineRegistry, type Host } from "@earendil-works/chord";
+import { type ChordStore, defineRegistry, type FollowAttach, type Host } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import { markTransportFetch } from "@earendil-works/pi-ai";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
@@ -10,7 +10,8 @@ import type { Dispatcher } from "undici";
 import type { PiRoamPrincipal } from "../../app.ts";
 // Load `/v1` before the things contracts below, including when a plugin imports only `/v1/worker`.
 import "./index.ts";
-import type { SessionId } from "./shared/ids.ts";
+import type { PluginPath, SessionId } from "./shared/ids.ts";
+import type { PluginManifestIdentity } from "./shared/plugin-manifest.ts";
 
 // Chord's `uuidv7`, `/v1`'s: it takes the place of pi-ai's (its root is re-exported whole below), so every `/v1*` entry
 // gives the same function, one generator for the ids Pi Roam and its plugins mint (pi-ai and Durable keep their own).
@@ -130,6 +131,12 @@ export {
 } from "./worker/request-raise.ts";
 export { promptSecretAsAgents } from "./worker/secret-prompt-raise.ts";
 
+/** One loaded worker facet's folder key and manifest identity. No absolute path leaves the worker. */
+export type WorkerPluginIdentity = {
+	readonly plugin: PluginPath;
+	readonly manifest: PluginManifestIdentity;
+};
+
 /** A session worker's process values, for plugins: what only the base has. */
 export type WorkerRuntime = {
 	/** The session's id. */
@@ -140,6 +147,8 @@ export type WorkerRuntime = {
 	readonly dir: string;
 	/** This device's home, placed by the server (`ServerRuntime.home`). */
 	readonly home: string;
+	/** The loaded worker facets' display identities, followed through each reload. */
+	readonly pluginIdentities: FollowAttach<readonly WorkerPluginIdentity[]>;
 	/** How long the worker may idle before it stops itself (the runner's choice, from its start). */
 	readonly idleMs: number;
 	/**

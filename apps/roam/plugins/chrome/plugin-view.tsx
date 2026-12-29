@@ -43,6 +43,7 @@ import {
 	RowHeading,
 	RowList,
 	RowNote,
+	type TargetNamesAnswer,
 	useAction,
 	useHeld,
 	useKindIcon,
@@ -51,6 +52,7 @@ import {
 	useMessages,
 	useNames,
 	useRegistry,
+	useTargetNames,
 	useThings,
 	useWorkspace,
 	ValueRow,
@@ -208,6 +210,9 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 	const topics = docs === undefined ? [] : [...docs.topics, ...(extra?.topics ?? [])];
 	const topicsLeft = extra?.more ?? docs?.moreTopics ?? false;
 	const failed = useFailing(row);
+	const names = useTargetNames({
+		workspaces: failed.flatMap(({ host }) => (host.kind === "session" ? [host.session] : [])),
+	});
 	const pageErrors = usePageErrors(row);
 	const id = idOfRow(row);
 	return (
@@ -238,7 +243,7 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 			{docs === undefined ? null : <Needs details={docs.details} />}
 			{failed.map(({ host, hostKey, lines }) => (
 				<Stack gap="xSmall" key={hostKey}>
-					<RowHeading>{failsOn(host, t)}</RowHeading>
+					<RowHeading>{failsOn(host, names.workspaces, t)}</RowHeading>
 					<Lines lines={lines} />
 				</Stack>
 			))}
@@ -743,8 +748,15 @@ function originWords(origin: PluginOrigin, t: ChromeWords): string {
 }
 
 /** The heading over a host's failure lines, by its kind. */
-function failsOn(host: RunningHost, t: ChromeWords): string {
-	return host.kind === "server" ? t("failsOnServer") : host.kind === "web" ? t("failsOnPage") : t("failsOnSession");
+function failsOn(host: RunningHost, names: TargetNamesAnswer["workspaces"], t: ChromeWords): string {
+	switch (host.kind) {
+		case "server":
+			return t("failsOnServer");
+		case "web":
+			return t("failsOnPage");
+		case "session":
+			return t("failsOnSession", names.get(host.session)?.name ?? host.session.slice(0, 8));
+	}
 }
 
 /** Lines as given (Chord's failure lines, names), each on its own, wrapping. */

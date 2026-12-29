@@ -5,6 +5,7 @@
 // Every field of a row is bounded: a plugin's warnings, requirements, files and topics come per plugin on demand.
 
 import {
+	AppliedChange,
 	ApplyRecord,
 	Artifact,
 	arr,
@@ -230,29 +231,8 @@ export const PluginsStatus = union([
 /** What the owner's chip says (see `PluginsStatus`). */
 export type PluginsStatus = Static<typeof PluginsStatus>;
 
-/**
- * Why a plugin is among an Apply's changes: its files changed since it was built (`files`), its dependencies are to
- * install (`install`), a switch on or off not delivered everywhere yet (`on`, `off`), its source installed or updated
- * and not rolled out yet (`source`).
- */
-export const ApplyWhy = oneOf("files", "install", "on", "off", "source");
-
-/** Why a plugin is among an Apply's changes (see `ApplyWhy`). */
-export type ApplyWhy = Static<typeof ApplyWhy>;
-
-/**
- * One change an Apply would take now (`toApplyOf` counts them): a plugin folder by its Chord name (its declared name
- * when a chosen row has one) and why; a plugin owed by its name alone, no row showing it; a source's repository
- * published with no plugin folder under it yet.
- */
-export const ApplyChange = union([
-	obj({ kind: lit("plugin"), plugin: PluginPath, name: union([nul(), PluginName]), why: arr(ApplyWhy) }),
-	obj({ kind: lit("named"), name: PluginName, why: arr(ApplyWhy) }),
-	obj({ kind: lit("repository"), repository: str(), source: PluginSourceKey }),
-]);
-
-/** One change an Apply would take now (see `ApplyChange`). */
-export type ApplyChange = Static<typeof ApplyChange>;
+/** One change an Apply would take now, in the same shape the apply record uses. */
+export { AppliedChange as ApplyChange, ApplyWhy } from "@earendil-works/pi-roam/v1";
 
 /**
  * The lists' orders: plugins by Chord name then root, problems by path, failures by plugin then host, page errors by
@@ -494,7 +474,7 @@ export const ControlPlugins = controlPlugin.remote("plugins", {
 		setAutomatic: SOURCE_METHODS.setAutomatic,
 		recheck: method(PluginRowKey, RecheckAnswer),
 		cancel: SOURCE_METHODS.cancel,
-		changes: method(obj({}), arr(ApplyChange)),
+		changes: method(obj({}), arr(AppliedChange)),
 	},
 });
 

@@ -13,14 +13,24 @@ import {
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { memo } from "react";
-import { SkillsKind, type SkillsSwitches } from "./contract.ts";
+import { usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
+import { memo, useId, useMemo } from "react";
+import { type SkillsId, SkillsKind, type SkillsSwitches } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { offered } from "./offered.ts";
-import { type ListAt, type PlaceLine, PlaceList } from "./place-location.tsx";
+import { type ListAt, type ListLine, type PlaceLine, PlaceList } from "./place-location.tsx";
 import { isMentionable } from "./skill-mention.ts";
-import { type SkillSource, SkillsList } from "./skills-list.ts";
-import { type SWITCHES, type SwitchesLook, SwitchesMake, SwitchRows } from "./switches-form.tsx";
+import {
+	BundledSkills,
+	type FoundSkills,
+	InstalledPluginSkills,
+	type PluginSkillInfo,
+	type PluginTitle,
+	type Skill,
+	type SkillSource,
+	SkillsList,
+} from "./skills-list.ts";
+import { SWITCHES, type SwitchesLook, SwitchesMake, SwitchRows } from "./switches-form.tsx";
 
 /** The skills' texts and data attributes in the shared switch parts. */
 const LOOK: SwitchesLook = { prefix: "skills", note: "skillsNote", labels: { user: "user", project: "project" } };
@@ -49,7 +59,7 @@ export function SkillsSettings({
 			<SwitchRows held={held} look={LOOK} set={set} values={switches} />
 			<PlaceList
 				kind={SkillsKind}
-				Line={Line}
+				Line={Skills}
 				list={(at) => <Skills {...at} switches={switches} />}
 				thing={thing}
 				workspace={workspace}
@@ -58,33 +68,99 @@ export function SkillsSettings({
 	);
 }
 
-/**
- * The skills the switches shown offer at the location, and the files left out. Memoized, as its rows by their fields:
- * the Settings part's own changes (a call pending, its refusal) draw none of it again, and a new list (new objects with
- * every change) draws only the rows that changed.
- */
-const Skills = memo(function Skills({
-	workspace,
-	machine,
-	folder,
-	switches,
-	heading,
-}: ListAt & { readonly switches: SkillsSwitches }) {
+/** The plugin skills and, when there's a location in effect, the filesystem skills and skipped files. */
+const Skills = memo(function Skills(props: (ListAt & { readonly switches: SkillsSwitches }) | ListLine) {
 	const { t } = useMessages(messages);
-	const hold = useHeld(SkillsList, { workspace, machine, folder }, LOOKED);
-	if (hold.kind === "unavailable") return <Line line="denied" />;
-	if (hold.kind === "failed") return <Line line="failed" />;
-	if (hold.kind === "loading") return <Line line="reading" />;
-	const { looked } = hold.held.data;
-	if (looked.kind !== "found") return <Line line={looked.kind} />;
-	const { offered: kept, taken } = offered(looked.skills, switches);
+	const { heading, session, thing, workspace } = props;
+	const installed = useHeld(
+		InstalledPluginSkills,
+		session === undefined ? { workspace, thing } : undefined,
+		PLUGIN_SKILLS,
+	);
+	const worker = useHeld(BundledSkills, session === undefined ? undefined : { session }, PLUGIN_SKILLS);
+	const installedTitles = useHeld(
+		InstalledPluginSkills,
+		session === undefined ? undefined : { workspace, thing },
+		WORKER_TITLES,
+	);
+	const workerTitles = installedTitles.kind === "ready" ? installedTitles.held.data.workerTitles : NO_WORKER_TITLES;
+	const plugins = session === undefined ? installed : worker;
+	const pluginSkills = plugins.kind === "ready" ? plugins.held.data.pluginSkills : undefined;
+	const hasPlugins = pluginSkills !== undefined && pluginSkills.length > 0;
+	// For a nearer thing, check its files for name conflicts without drawing them under this thing.
+	const nearer = props.kind === "line" && props.line === "other" && hasPlugins ? props : undefined;
+	const effective = useHeld(
+		SkillsKind.contract,
+		nearer === undefined ? undefined : { workspace, thing: nearer.effectiveThing as SkillsId },
+		SWITCHES,
+	);
+	const at = props.kind === "at" ? props : nearer?.at;
+	const switches = props.kind === "at" ? props.switches : effective.kind === "ready" ? effective.held.data : undefined;
+	const hold = useHeld(
+		SkillsList,
+		at === undefined ? undefined : { workspace: at.workspace, machine: at.machine, folder: at.folder },
+		LOOKED,
+	);
+	const pluginFailed = plugins.kind === "failed" || plugins.kind === "unavailable";
+	const empty = pluginFailed || hasPlugins ? undefined : plugins.kind === "loading" ? "reading" : "none";
+	const looked =
+		hold.kind === "ready"
+			? hold.held.data.looked
+			: ({ kind: hold.kind === "loading" ? "reading" : hold.kind === "unavailable" ? "denied" : "failed" } as const);
+	const line = props.kind === "line" ? props.line : looked.kind;
+	const found = looked.kind === "found" ? looked : undefined;
+	const files = useMemo(
+		() => (found !== undefined && switches !== undefined ? offered(found.skills, switches) : undefined),
+		[found, switches],
+	);
+	// An expansion needs a machine, and a place-scoped look can miss home and parent project skills.
+	const filesystemKnown =
+		line !== "nowhere" &&
+		((hold.kind === "ready" && hold.held.data.within === "machine" && files !== undefined) ||
+			line === "none" ||
+			(switches !== undefined && !switches.user && !switches.project));
+	return (
+		<>
+			<Line line={line === "found" ? undefined : line === "none" ? empty : line} />
+			{props.kind === "at" && files !== undefined && found !== undefined && switches !== undefined ? (
+				<FilesystemSkills empty={empty} files={files} found={found} heading={heading} switches={switches} />
+			) : null}
+			{hasPlugins ? (
+				<PluginSkillGroups
+					filesystem={files?.offered}
+					filesystemKnown={filesystemKnown}
+					skills={pluginSkills}
+					workerTitles={session === undefined ? undefined : workerTitles}
+				/>
+			) : null}
+			{pluginFailed ? <RowNote>{t("skillsPluginsFailed")}</RowNote> : null}
+		</>
+	);
+});
+
+/** Shows the files the switches offer or leave out, independent of the bundled skills. */
+const FilesystemSkills = memo(function FilesystemSkills({
+	empty,
+	files,
+	found,
+	heading,
+	switches,
+}: {
+	readonly empty: "reading" | "none" | undefined;
+	readonly files: ReturnType<typeof offered<Skill>>;
+	readonly found: FoundSkills;
+	readonly heading: ListAt["heading"];
+	readonly switches: SkillsSwitches;
+}) {
+	const { t } = useMessages(messages);
+	const { offered: kept, taken } = files;
 	// A name a mention can't take is no skill a person can name: left out, saying why.
 	const skills = kept.filter(({ name }) => isMentionable(name));
 	const skipped = [
 		...kept
 			.filter(({ name }) => !isMentionable(name))
 			.map(({ path, source }) => ({ path, source, why: t("skillNameUnusable") })),
-		...looked.skipped
+		...found.skipped
 			.filter((file) => switches[file.source])
 			.map(({ path, source }) => ({ path, source, why: t("noDescription") })),
 		...taken.map(({ path, source, by }) => ({ path, source, why: t("nameTaken", by) })),
@@ -92,7 +168,7 @@ const Skills = memo(function Skills({
 	return (
 		<>
 			{skills.length === 0 ? (
-				<Line line="none" />
+				<Line line={empty} />
 			) : (
 				<>
 					<RowHeading>
@@ -125,6 +201,111 @@ const Skills = memo(function Skills({
 				</>
 			)}
 		</>
+	);
+});
+
+/** Bundled skills in registry order, with a name kept by the filesystem or by its earliest plugin. */
+const PluginSkillGroups = memo(function PluginSkillGroups({
+	filesystem,
+	filesystemKnown,
+	skills,
+	workerTitles,
+}: {
+	readonly filesystem: readonly Skill[] | undefined;
+	readonly filesystemKnown: boolean;
+	readonly skills: readonly PluginSkillInfo[];
+	/** The installed comparison titles for a worker catalog; `undefined` for the installed catalog itself. */
+	readonly workerTitles: readonly PluginTitle[] | undefined;
+}) {
+	const { t } = useMessages(messages);
+	const heading = useId();
+	const groups = useMemo(() => [...Map.groupBy(skills, ({ plugin }) => plugin)], [skills]);
+	const discovery = new Map(workerTitles?.map(({ name, title }) => [name, title] as const));
+	const words = usePluginWords();
+	const files = new Map(filesystem?.map(({ name, path }) => [name, path] as const));
+	const titles = new Map(
+		groups.map(([plugin, [first]]) => {
+			const manifest = first?.manifest;
+			if (manifest === undefined) return [plugin, plugin];
+			const { name, title } = manifest;
+			if (title === undefined) return [plugin, name];
+			// Don't apply the installed plugin's words to a different title loaded by the worker.
+			const matches = workerTitles === undefined || discovery.get(name) === title;
+			return [plugin, matches ? words({ name, title, description: "" }).title : title];
+		}),
+	);
+	return (
+		<section aria-labelledby={heading}>
+			<Stack gap="xxSmall">
+				<RowHeading>
+					<span id={heading}>{t("skillsPlugins")}</span>
+				</RowHeading>
+				{groups.map(([plugin, rows]) => {
+					const title = titles.get(plugin) ?? plugin;
+					// A worker that's still running older code may list the same skill ID twice.
+					const occurrences = new Map<string, number>();
+					return (
+						<section aria-label={title} key={plugin}>
+							<RowNote>{title}</RowNote>
+							<RowList>
+								{rows.map(({ id, name, description, disableModelInvocation, takenBy }) => {
+									const identity = `${id}:${name}`;
+									const occurrence = occurrences.get(identity) ?? 0;
+									occurrences.set(identity, occurrence + 1);
+									const by =
+										files.get(name) ?? (takenBy === undefined ? undefined : (titles.get(takenBy) ?? takenBy));
+									const why = !isMentionable(name)
+										? t("skillNameUnusable")
+										: by === undefined
+											? undefined
+											: t("nameTaken", by);
+									return (
+										<PluginSkillRow
+											description={description}
+											filesystemKnown={filesystemKnown}
+											key={`${identity}:${occurrence}`}
+											mentionOnly={disableModelInvocation}
+											name={name}
+											why={why}
+										/>
+									);
+								})}
+							</RowList>
+						</section>
+					);
+				})}
+			</Stack>
+		</section>
+	);
+});
+
+/** A bundled skill's description and mention, or why it is not offered by name. */
+const PluginSkillRow = memo(function PluginSkillRow({
+	filesystemKnown,
+	name,
+	description,
+	mentionOnly,
+	why,
+}: {
+	readonly filesystemKnown: boolean;
+	readonly name: string;
+	readonly description: string;
+	readonly mentionOnly: boolean;
+	readonly why: string | undefined;
+}) {
+	const { t } = useMessages(messages);
+	const active = why === undefined && filesystemKnown;
+	const only = active && mentionOnly;
+	const lines = [active ? `@${name}` : name, description];
+	if (why !== undefined) lines.push(why);
+	else if (only) lines.push(t("skillMentionOnly"));
+	return (
+		<TextRow
+			data={{ "data-skills-plugin-skill": name, "data-skills-mention-only": only ? "" : undefined }}
+			empty=""
+			text={lines.join("\n")}
+			whole
+		/>
 	);
 });
 
@@ -179,8 +360,11 @@ const SkippedRow = memo(function SkippedRow({
 	);
 });
 
-/** What `Skills` reads of the list: its look. */
-const LOOKED = ["looked"] as const;
+/** The files found at a location and their coverage, and (held independently) the plugin catalog. */
+const LOOKED = ["looked", "within"] as const;
+const PLUGIN_SKILLS = ["pluginSkills"] as const;
+const WORKER_TITLES = ["workerTitles"] as const;
+const NO_WORKER_TITLES: readonly PluginTitle[] = [];
 
 /** Each heading's text. */
 const HEADINGS = { session: "skillsSession", new: "skillsNew" } as const;
@@ -196,7 +380,7 @@ const LINES = {
 } as const;
 
 /** One line under the switches instead of the skills. */
-function Line({ line }: { readonly line: PlaceLine }) {
+function Line({ line }: { readonly line: PlaceLine | undefined }) {
 	const { t } = useMessages(messages);
-	return <RowNote data={{ "data-skills-state": line }}>{t(LINES[line])}</RowNote>;
+	return line === undefined ? null : <RowNote data={{ "data-skills-state": line }}>{t(LINES[line])}</RowNote>;
 }

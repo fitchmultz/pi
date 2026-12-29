@@ -5,11 +5,14 @@
 import { MANIFEST_BOUNDS, type PluginManifest, type PluginName, type PluginOrigin } from "@earendil-works/pi-roam/v1";
 import { arr, obj, oneOf, opt, type Schema, str } from "@earendil-works/pi-schema";
 import { kebabPart, pluginNameProblem } from "./api/v1/shared/plugin.ts";
+import type { PluginManifestIdentity } from "./api/v1/shared/plugin-manifest.ts";
+
+type RefusedManifest = { readonly kind: "refused"; readonly error: string; readonly name: PluginName | undefined };
 
 /** A manifest's text as read: its manifest with warnings, or why it is refused and the name it says, if any. */
 export type ManifestRead =
 	| { readonly kind: "read"; readonly manifest: PluginManifest; readonly warnings: readonly string[] }
-	| { readonly kind: "refused"; readonly error: string; readonly name: PluginName | undefined };
+	| RefusedManifest;
 
 /** What the name check of a maker found: the name it declares, or why it isn't judged. */
 export type MakerName =
@@ -23,6 +26,31 @@ export type MakerName =
  * version.
  */
 export function readManifest(text: string, origin: PluginOrigin, piRoamVersion: string): ManifestRead {
+	const named = namedManifest(text);
+	if (named.kind === "refused") return named;
+	const { name, fields } = named;
+	const warnings: string[] = [];
+	const read = readFields(fields, origin, piRoamVersion, warnings);
+	if (read.kind === "refused") return refused(read.error, name);
+	for (const key of Object.keys(fields)) if (!KNOWN_FIELDS.has(key)) warnings.push(`unknown field ${quoted(key)}`);
+	if (fields.$schema !== undefined && typeof fields.$schema !== "string") warnings.push("$schema: not a string");
+	return { kind: "read", manifest: { name, ...read.fields }, warnings };
+}
+
+/** What a loaded plugin is called, without judging whether the folder could be selected again. */
+export function readManifestIdentity(text: string): PluginManifestIdentity | undefined {
+	const named = namedManifest(text);
+	if (named.kind === "refused") return undefined;
+	const title = boundedText(named.fields.title, "title", MANIFEST_BOUNDS.title);
+	return title.kind === "value" ? { name: named.name, title: title.value } : { name: named.name };
+}
+
+/** A manifest's object and its name, which is judged before its remaining fields. */
+function namedManifest(
+	text: string,
+):
+	| { readonly kind: "named"; readonly name: PluginName; readonly fields: Readonly<Record<string, unknown>> }
+	| RefusedManifest {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(text);
@@ -38,13 +66,7 @@ export function readManifest(text: string, origin: PluginOrigin, piRoamVersion: 
 	const nameProblem = pluginNameProblem(name);
 	if (nameProblem !== undefined) return refused(`name: ${quoted(name)}: ${nameProblem}`, undefined);
 	// The check above made it a plugin name.
-	const pluginName = name as PluginName;
-	const warnings: string[] = [];
-	const read = readFields(fields, origin, piRoamVersion, warnings);
-	if (read.kind === "refused") return refused(read.error, pluginName);
-	for (const key of Object.keys(fields)) if (!KNOWN_FIELDS.has(key)) warnings.push(`unknown field ${quoted(key)}`);
-	if (fields.$schema !== undefined && typeof fields.$schema !== "string") warnings.push("$schema: not a string");
-	return { kind: "read", manifest: { name: pluginName, ...read.fields }, warnings };
+	return { kind: "named", name: name as PluginName, fields };
 }
 
 /** The fields a manifest may hold; any other is a warning, never a refusal. */
@@ -68,7 +90,7 @@ export function quoted(value: string): string {
 }
 
 /** A manifest's refusal: its text (`plugin.json: <why>`) and the name it says, if it says one. */
-function refused(why: string, name: PluginName | undefined): ManifestRead {
+function refused(why: string, name: PluginName | undefined): RefusedManifest {
 	return { kind: "refused", error: `plugin.json: ${why}`, name };
 }
 

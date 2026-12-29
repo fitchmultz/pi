@@ -49,7 +49,7 @@ export const GoogleFilesLedgerDoc = defineDoc<Ledger>({
 	checkpointWhen: (_ledger, _ops, info) => info.deltasSinceBase >= 64,
 });
 
-type Host = {
+export type GoogleFilesHost = {
 	readonly signal: AbortSignal;
 	readonly now: () => number;
 	readonly commit: (change: (tx: Tx) => Promise<undefined>, context: Context) => Promise<void>;
@@ -118,10 +118,10 @@ export function hasGoogleFiles(model: Model<Api>, messages: readonly PersistedMe
 }
 
 /** Resolve the effective Files endpoint and credentials only for Google requests carrying local attachments. */
-export async function generationGoogleFiles(
+export async function requestGoogleFiles(
 	model: Model<Api>,
 	options: StreamOptions,
-	runtime: Host,
+	runtime: GoogleFilesHost,
 	context: Context,
 	models?: Models,
 ): Promise<GoogleFilesRuntime | undefined> {
@@ -136,7 +136,7 @@ export async function generationGoogleFiles(
 /** Denials stay request-local until classification. Successful uploads are immediately reusable. */
 export class GoogleFilesRuntime {
 	private readonly route: GoogleFilesRoute;
-	private readonly host: Host;
+	private readonly host: GoogleFilesHost;
 	private readonly context: Context;
 	private readonly referenced = new Set<string>();
 	private readonly files = new Map<string, { uri: string; expiresAt: number }>();
@@ -154,7 +154,7 @@ export class GoogleFilesRuntime {
 		return this.version;
 	}
 
-	constructor(route: GoogleFilesRoute, host: Host, context: Context) {
+	constructor(route: GoogleFilesRoute, host: GoogleFilesHost, context: Context) {
 		this.route = route;
 		this.host = host;
 		this.context = context;
@@ -219,7 +219,7 @@ export class GoogleFilesRuntime {
 		return true;
 	}
 
-	async commit(tx: Tx): Promise<void> {
+	async commit(tx: Tx): Promise<undefined> {
 		if (this.denied.size === 0) {
 			return;
 		}
@@ -235,6 +235,13 @@ export class GoogleFilesRuntime {
 			if (this.denied.has(entry.uri)) {
 				entry.state = "denied";
 			}
+		}
+	}
+
+	/** Persist denials when there is no generation settlement to commit them with. */
+	async commitDenials(): Promise<void> {
+		if (this.denied.size > 0) {
+			await this.host.commit((tx) => this.commit(tx), this.context);
 		}
 	}
 

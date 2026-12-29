@@ -17,9 +17,9 @@ import type {
 	PluginsPolicy,
 	PluginVerdict,
 } from "@earendil-works/pi-roam/v1";
-import type { OwedState } from "@earendil-works/pi-roam/v1/server";
+import { applyChangesOf, type OwedState } from "@earendil-works/pi-roam/v1/server";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { applyChangesOf, entryRows, entryState, failingPlugins, pluginsStatus, toApplyOf } from "../plugin-states.ts";
+import { entryRows, entryState, failingPlugins, pluginsStatus, toApplyOf } from "../plugin-states.ts";
 
 /** Nothing owed. */
 const NO_DEBT: OwedState = { plugins: {}, repositories: [] };
@@ -200,8 +200,8 @@ describe("the chip's status", () => {
 		const owed: OwedState = {
 			plugins: { "acme.a": "on", "acme.gone": "off" },
 			repositories: [
-				{ repository: "npm-polls", source: "npm:polls" as PluginSourceKey },
-				{ repository: "npm-new", source: "npm:new" as PluginSourceKey },
+				{ repository: "npm-polls", source: "npm:polls" as PluginSourceKey, why: "source" },
+				{ repository: "npm-new", source: "npm:new" as PluginSourceKey, why: "source" },
 			],
 		};
 		const rows = [
@@ -217,8 +217,8 @@ describe("the chip's status", () => {
 		const owed: OwedState = {
 			plugins: { "acme.a": "on", "acme.gone": "off" },
 			repositories: [
-				{ repository: "npm-polls", source: "npm:polls" as PluginSourceKey },
-				{ repository: "npm-new", source: "npm:new" as PluginSourceKey },
+				{ repository: "npm-polls", source: "npm:polls" as PluginSourceKey, why: "source" },
+				{ repository: "npm-gone", source: "npm:gone" as PluginSourceKey, why: "sourceRemoved" },
 			],
 		};
 		const rows = [folder("a", "/own", { kind: "chosen" }), folder("npm-polls/polls", "/links", { kind: "chosen" })];
@@ -229,7 +229,7 @@ describe("the chip's status", () => {
 			{ kind: "plugin", plugin: ids.pluginPath("loose"), name: null, why: ["files"] },
 			{ kind: "named", name: "acme.gone", why: ["off"] },
 			{ kind: "plugin", plugin: ids.pluginPath("npm-polls/polls"), name: "acme.npm-polls/polls", why: ["source"] },
-			{ kind: "repository", repository: "npm-new", source: "npm:new" },
+			{ kind: "repository", repository: "npm-gone", source: "npm:gone", why: "sourceRemoved" },
 		]);
 		assert.equal(toApplyOf(rows, marks, owed), changes.length);
 	});

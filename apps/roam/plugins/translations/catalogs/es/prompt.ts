@@ -45,6 +45,8 @@ export const catalog = {
 		skillsNowhere: "Esta sesión no trabaja en ningún equipo.",
 		skillsSession: "Habilidades de esta sesión",
 		skillsNew: "Habilidades para las sesiones nuevas",
+		skillsPlugins: "Habilidades de complementos",
+		skillsPluginsFailed: "No se pudieron leer las habilidades de complementos.",
 		skillsSkipped: "Habilidades omitidas",
 		skillMentionOnly: "Solo al mencionarla con @.",
 		skillNameUnusable: "Su nombre es demasiado largo para mencionarla con @.",

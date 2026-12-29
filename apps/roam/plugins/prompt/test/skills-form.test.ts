@@ -17,6 +17,7 @@ import { makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/serv
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	BROWSER_SKIP,
+	DESKTOP,
 	ids,
 	type OpenedPage,
 	openPage,
@@ -28,6 +29,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
 import { type SkillsId, SkillsKind } from "../contract.ts";
+import { writeContributorPlugin } from "./skill-contributor.ts";
 
 /** A page on a Pi whose project's session works in `work`, with a project skill there and a user one in the home. */
 type SkillsWorld = {
@@ -51,14 +53,14 @@ async function put(path: string, text: string): Promise<string> {
 }
 
 /** The world at `viewport`, signed in as the owner. */
-async function skillsWorld(viewport: Viewport): Promise<SkillsWorld> {
+async function skillsWorld(viewport: Viewport, plugins: readonly string[] = []): Promise<SkillsWorld> {
 	const work = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-skills-form-")));
 	const review = await put(join(work, ".pi/skills/review/SKILL.md"), "---\ndescription: Reviews code.\n---\n");
 	const bare = await put(join(work, ".pi/skills/bare/SKILL.md"), "# No description\n");
 	const made = { path: [] as WorkspaceId[] };
 	const page = await openPage(
 		{
-			plugins: [TEST_MODEL_PROVIDER],
+			plugins: [TEST_MODEL_PROVIDER, ...plugins],
 			viewport,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
@@ -175,6 +177,44 @@ function noErrors(w: SkillsWorld): void {
 }
 
 describe("the skills a place's Settings list", { skip: BROWSER_SKIP }, () => {
+	it("keeps a skill shadowed by an earlier plugin visible under its own plugin title", async (t) => {
+		const dir = await mkdtemp(join(tmpdir(), "pi-roam-plugin-conflict-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const first = join(dir, "first");
+		const later = join(dir, "later");
+		await writeContributorPlugin(first, [{ id: "shared", text: "---\ndescription: First skill.\n---\n" }], {
+			name: "test.first",
+			title: "First Plugin",
+		});
+		await writeContributorPlugin(
+			later,
+			[{ id: "shared", text: "---\ndescription: Later skill.\ndisable-model-invocation: true\n---\n" }],
+			{ name: "test.later", title: "Later Plugin" },
+		);
+		const w = await skillsWorld(DESKTOP, [later, first]);
+		try {
+			await openFromSettings(w, 0);
+			const skill = '[data-skills-plugin-skill="shared"]';
+			const winner = `[aria-label="First Plugin"] ${skill}`;
+			await w.page.browser.wait(
+				`document.querySelector(${JSON.stringify(winner)})?.textContent.startsWith("@shared\\n") === true`,
+			);
+			assert.deepEqual(await rowLines(w, winner), ["@shared", "First skill."]);
+			assert.deepEqual(await rowLines(w, `[aria-label="Later Plugin"] ${skill}`), [
+				"shared",
+				"Later skill.",
+				"Its name is taken by First Plugin.",
+			]);
+			assert.deepEqual(w.page.browser.errors, []);
+			assert.deepEqual(
+				w.page.server.errors.map((error) => (error.kind === "host" ? error.error.kind : error.kind)),
+				["registry_conflict"],
+			);
+		} finally {
+			await w.close();
+		}
+	});
+
 	// One run, the phone's, as the real server finds the files: the desktop's and the other places' are
 	// `skills-form.component.test.tsx`'s (ERNDL-1768).
 	for (const [form, viewport] of [["phone", PHONE]] as const) {

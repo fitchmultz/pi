@@ -21,16 +21,13 @@ import {
 	type RunningHost,
 	switchedOff,
 } from "@earendil-works/pi-roam/v1";
-import type { AppliedIdentity, OwedState, SwitchProjection } from "@earendil-works/pi-roam/v1/server";
-import type {
-	ApplyChange,
-	ApplyWhy,
-	FailingPlugin,
-	PluginEntry,
-	PluginEntryState,
-	PluginState,
-	PluginsStatus,
-} from "./contract.ts";
+import {
+	type AppliedIdentity,
+	applyChangesOf,
+	type OwedState,
+	type SwitchProjection,
+} from "@earendil-works/pi-roam/v1/server";
+import type { FailingPlugin, PluginEntry, PluginEntryState, PluginState, PluginsStatus } from "./contract.ts";
 
 /**
  * What a row's state is worked out from: the marks, each running host's failures, which folder each kind runs, what
@@ -250,55 +247,6 @@ export function pluginsStatus(
 /** How many changes an Apply would take now, over every row (never only the rows a page loaded; see `applyChangesOf`). */
 export function toApplyOf(rows: readonly PluginRow[], marks: PluginMarks, owed: OwedState): number {
 	return applyChangesOf(rows, marks, owed).length;
-}
-
-/**
- * The changes an Apply would take now, over every row: each plugin changed or needing an install an Apply takes (its
- * Chord name, by the marks: a failed build Chord keeps changed among them; an install only a restart loads is none), each plugin a committed change still owes (its row's Chord
- * name; by its name when no row shows it), and each owed repository (its rows' Chord names; the repository itself when
- * no row is under it: a source published and never installed). Each counted once, with every reason it has.
- */
-export function applyChangesOf(rows: readonly PluginRow[], marks: PluginMarks, owed: OwedState): ApplyChange[] {
-	const nameOf = new Map<string, PluginName>();
-	const byName = new Map<string, PluginRow>();
-	for (const row of rows)
-		if (row.verdict.kind === "chosen" && row.manifest !== null) {
-			byName.set(row.manifest.name, row);
-			nameOf.set(row.plugin, row.manifest.name);
-		}
-	// Each change by its key (a Chord name, `name:` an owed name, `repository:` a repository), in the order first met.
-	const changes = new Map<string, ApplyChange>();
-	const add = (key: string, change: ApplyChange, why: ApplyWhy) => {
-		const known = changes.get(key);
-		if (known === undefined) changes.set(key, change);
-		else if (known.kind !== "repository" && !known.why.includes(why)) known.why.push(why);
-	};
-	const folder = (plugin: PluginPath, why: ApplyWhy) =>
-		add(plugin, { kind: "plugin", plugin, name: nameOf.get(plugin) ?? null, why: [why] }, why);
-	for (const plugin of marks.dirty) folder(plugin, "files");
-	const restart = new Set(marks.restart);
-	for (const plugin of marks.install) if (!restart.has(plugin)) folder(plugin, "install");
-	for (const [name, on] of Object.entries(owed.plugins)) {
-		const row = byName.get(name);
-		if (row !== undefined) folder(row.plugin, on);
-		// An owed plugin's key is its declared name (`OwedState`), a plain string in its JSON.
-		else add(`name:${name}`, { kind: "named", name: name as PluginName, why: [on] }, on);
-	}
-	if (owed.repositories.length === 0) return [...changes.values()];
-	// Each row by its repository, its Chord name's first part (a repository's plugins are `<repository>/…`), once.
-	const byRepository = new Map<string, PluginPath[]>();
-	for (const { plugin } of rows) {
-		const repository = plugin.split("/", 1)[0]!;
-		const under = byRepository.get(repository);
-		if (under === undefined) byRepository.set(repository, [plugin]);
-		else under.push(plugin);
-	}
-	for (const { repository, source } of owed.repositories) {
-		const under = byRepository.get(repository) ?? [];
-		if (under.length === 0) add(`repository:${repository}`, { kind: "repository", repository, source }, "source");
-		for (const plugin of under) folder(plugin, "source");
-	}
-	return [...changes.values()];
 }
 
 // One object per status without data.

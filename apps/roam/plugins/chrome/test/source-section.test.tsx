@@ -33,6 +33,7 @@ import {
 	serverAnswers,
 	sourceAdded,
 	sourceFailed,
+	sourcePluginGone,
 } from "./plugins-case.node.ts";
 import { manifest, SERVER } from "./plugins-root-files.ts";
 import { piJson } from "./policy-page.component.node.ts";
@@ -66,9 +67,15 @@ async function opened({
 }: {
 	readonly address?: string;
 	readonly moves?: Readonly<Record<string, string>>;
-} = {}): Promise<{ readonly page: ComponentPage; readonly source: string; readonly next: string }> {
+} = {}): Promise<{
+	readonly page: ComponentPage;
+	readonly source: string;
+	readonly from: string;
+	readonly next: string;
+}> {
 	const source = await repository(QUIZ);
 	await sourceAdded(source);
+	const from = (await commitOf(source)).slice(0, 7);
 	const next = moves === undefined ? "" : await repositoryMoves(source, moves);
 	const page = await pluginsApp({ address: LIST });
 	await present("[data-chrome-plugins-check] button");
@@ -90,7 +97,7 @@ async function opened({
 		await page.user.click(row.querySelector("a")!);
 		await present("[data-chrome-source]");
 	}
-	return { page, source, next };
+	return { page, source, from, next };
 }
 
 describe("the Plugins page's plugin sources", () => {
@@ -259,9 +266,15 @@ describe("the Plugins page's plugin sources", () => {
 	});
 
 	it("offers Update all while updates exist, and says what it couldn't do", async () => {
-		const { page, source } = await opened({ moves: quiz("1.3.0"), address: LIST });
+		const { page, source, from, next } = await opened({ moves: quiz("1.3.0"), address: LIST });
 		const all = "[data-chrome-plugins-update-all]";
+		const preview = `[data-chrome-plugins-sources] [data-chrome-source-update-preview="${source}"]`;
+		await says(preview, `Git · ${source.slice("git:".length)}`);
+		await says(preview, `${from} → ${next}`);
+		await says(preview, "Bundled plugins: Quiz and Stats");
+		await page.screen.findByText("1 source update", { selector: "[data-chrome-plugins-status]" });
 		assert.equal((await present(all)).textContent, "Update all (1)");
+		assert.deepEqual(callsOf(page, "update"), [], "the source and both plugin titles are visible before updating");
 		await repositoryGone(source);
 		await page.loaded();
 		await page.user.click(await present(all));
@@ -273,6 +286,42 @@ describe("the Plugins page's plugin sources", () => {
 		await gone(all);
 		await page.loaded();
 		await sourceFailed(source, "git clone of", "git ls-remote");
+	});
+
+	it("shows a pluginless source's update on its own row and names the source in Last apply after removal", async () => {
+		const source = await repository({
+			"package.json": JSON.stringify({ chord: { plugins: ["quiz"] } }),
+			...quiz(),
+			"quiz/server.ts": "SERVER",
+		});
+		await sourceAdded(source);
+		const repositoryName = await sourcePluginGone(source, "quiz");
+		const next = await repositoryMoves(source, quiz("1.3.0"));
+		const page = await pluginsApp();
+		const row = `[data-chrome-source-row="${source}"]`;
+		const last = "[data-chrome-plugins-last-apply]";
+		const previous = (await present(last)).getAttribute("data-chrome-plugins-last-apply");
+		await present(row);
+		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugins-check] button"));
+		await says(row, `Update available: ${next}`);
+		await page.loaded();
+		await page.user.click(await present(row));
+		await present(`[data-chrome-source="${source}"]`);
+		await page.loaded();
+		await page.user.click(await present('[data-chrome-source-act="remove"]'));
+		await present(`[data-chrome-source-remove-confirm="${source}"]`);
+		await page.user.click(await present("[data-things-confirm-go]"));
+		await gone(row);
+		await waitFor(async () =>
+			assert.notEqual((await present(last)).getAttribute("data-chrome-plugins-last-apply"), previous),
+		);
+		await page.loaded();
+		await page.user.click(await present(last));
+		await says(
+			`[data-chrome-plugins-last-apply-sheet] [data-chrome-plugins-change="repository:${repositoryName}"]`,
+			`${repositoryName}source removed`,
+		);
 	});
 
 	it("keeps a failed check above the automatic switch and clears it on retry", async () => {

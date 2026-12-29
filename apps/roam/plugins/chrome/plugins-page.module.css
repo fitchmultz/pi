@@ -55,6 +55,11 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
+.sourceTitle {
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+
 /* The Plugins app: the page below the title bar, as home's, inset from the window's sides (a phone's too). */
 .app {
 	padding-block: var(--semantic-dimension-space-padding-large);

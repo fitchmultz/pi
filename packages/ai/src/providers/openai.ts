@@ -3,19 +3,14 @@ import { openAIResponsesApi } from "../api/openai-responses.lazy.ts";
 import { envApiKeyAuth, lazyOAuth } from "../auth/helpers.ts";
 import { loadOpenAIChatGPTOAuth } from "../auth/oauth/load.ts";
 import type { Credential } from "../auth/types.ts";
-import { createProvider, isModelType, type Provider } from "../models.ts";
+import { chatGPTSignInModel, createProvider, isModelType, type Provider } from "../models.ts";
 import type { AnyModel, ClassifierModel } from "../types.ts";
 import { OPENAI_CLASSIFIER_MODELS, OPENAI_MODELS } from "./openai.models.ts";
 
-// Sign in with ChatGPT rejects Decisions and Responses video_read. Keep the API-key catalog intact.
-// https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+// Sign in with ChatGPT rejects Decisions and audio/video input. Keep the API-key catalog intact.
 function availableModels<T extends AnyModel>(models: readonly T[], credential: Credential | undefined): readonly T[] {
 	if (credential?.type !== "oauth") return models;
-	return models
-		.filter((model) => !isModelType(model, "classifier"))
-		.map((model) =>
-			model.input.includes("video") ? { ...model, input: model.input.filter((input) => input !== "video") } : model,
-		);
+	return models.filter((model) => !isModelType(model, "classifier")).map((model) => chatGPTSignInModel(model));
 }
 
 export function openaiProvider(): Provider<"openai-responses"> {

@@ -42,6 +42,7 @@ import type {
 	PluginsPolicy,
 	ProblemRow,
 	RecheckAnswer,
+	SourceApplyWhy,
 	SourceOutcomeEntry,
 	SwitchRequest,
 } from "./shared/plugin-state.ts";
@@ -232,6 +233,7 @@ export { completeStaged, type FailedStart, stagedDir, unmarkStaged } from "../..
 // The one minting point of a placed folder (`FolderPath`): a typed path as its machine spells it, through its env.
 export { placedFolder } from "../../placed-folder.ts";
 // The plugins' rows as server code looks them up (`ServerRuntime.plugins.rows()`), and which folder each kind runs.
+export { applyChangesOf } from "../../plugin-rows.ts";
 export type { AppliedFolder, AppliedIdentity, NameScope, PageErrorsView, PluginRows };
 // Where Pi Roam's code is on this machine (the built-in plugins, the API, Chord's, Durable's and pi-ai's types), for
 // the docs plugin.
@@ -614,8 +616,8 @@ export type ApplyResult = RolloutResult & {
  * A change of what runs, through `ServerRuntime.plugins.change`: plugins switched on or off, or a plugin source's
  * publication (an install, update, removal or retry). A switch is checked whole at its turn and refused with why
  * (nothing written), or written. A publication's `publish` writes it at its turn, in the server's context: its checks,
- * one transaction over the sources' tables, the links flipped. It answers the repositories it published (only those are
- * owed) and each source's outcome. Every change refused: it throws before any commit (nothing written, nothing owed);
+ * one transaction over the sources' tables, the links flipped. It answers the repositories it linked or unlinked (only
+ * those are owed) and each source's outcome. Every change refused: it throws before any commit (nothing owed);
  * nothing to change: it answers `published: []`.
  */
 export type PluginChange =
@@ -633,20 +635,23 @@ export type PublishChange = Extract<PluginChange, { readonly kind: "source" }>;
 /** The answer of a change that is never refused: a source change's (it throws instead, nothing written). */
 export type SettledAnswer = Exclude<ChangeAnswer, { readonly kind: "refused" }>;
 
-/** What a source change's `publish` did: the repositories it published, and each source's outcome. */
+/** A link changed by a source publication, with the reason the repository is now owed. */
+type PublishedRepository = { readonly repository: string; readonly why: SourceApplyWhy };
+
+/** What a source change's `publish` did: the repositories it published or removed, and each source's outcome. */
 export type SourcePublished = {
-	readonly published: readonly string[];
+	readonly published: readonly PublishedRepository[];
 	// A plain array: answered as it is in the change's answer, never copied.
 	readonly outcomes: SourceOutcomeEntry[];
 };
 
 /**
  * What committed changes still owe, as JSON: plugins by name (each owed on or off), repositories (a published one,
- * by its Chord-name prefix, with its source) until a rollout delivers every plugin under it.
+ * by its Chord-name prefix, with its source and direction) until a rollout delivers every plugin under it.
  */
 export type OwedState = {
 	readonly plugins: { readonly [plugin: string]: "on" | "off" };
-	readonly repositories: { readonly repository: string; readonly source: PluginSourceKey }[];
+	readonly repositories: (PublishedRepository & { readonly source: PluginSourceKey })[];
 };
 
 /** Each listed plugin's switch now, by its name (see `PluginsView.projection`), as JSON. */

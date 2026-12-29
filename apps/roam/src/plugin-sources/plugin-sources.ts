@@ -516,7 +516,9 @@ export class SourcesBase implements PluginSources {
 	 * The start's plan for the list now (judged on the `pi.json` generation it read), the sources root made to match it:
 	 * answers the plan and the links it changed.
 	 */
-	async #startPlan(context: Context): Promise<{ readonly plan: StartupPlan; readonly changed: readonly string[] }> {
+	async #startPlan(
+		context: Context,
+	): Promise<{ readonly plan: StartupPlan; readonly changed: SourcePublished["published"] }> {
 		const { root, copies } = this.#options;
 		this.#list = this.#effective();
 		const generation = this.#file.generation;
@@ -542,7 +544,11 @@ export class SourcesBase implements PluginSources {
 			const view = this.#list.byLink(link);
 			if (view !== undefined) await this.#readPeer(view.source, target);
 		}
-		return { plan: { ...planned, links, changes, generation }, changed: converged.changed };
+		const changed = converged.changed.map<SourcePublished["published"][number]>((repository) => ({
+			repository,
+			why: links.has(repository) ? "source" : "sourceRemoved",
+		}));
+		return { plan: { ...planned, links, changes, generation }, changed };
 	}
 
 	/**
@@ -940,7 +946,7 @@ export class SourcesBase implements PluginSources {
 	async #startupCommit(own: Context): Promise<SourcePublished> {
 		let plan = this.#plan;
 		this.#plan = undefined;
-		const published = new Set<string>();
+		const published = new Map<string, SourcePublished["published"][number]>();
 		try {
 			const store = this.#bound().store;
 			for (;;) {
@@ -955,7 +961,7 @@ export class SourcesBase implements PluginSources {
 					if (!(error instanceof PiConfigMoved)) throw error;
 					const again = await this.#startPlan(own);
 					plan = again.plan;
-					for (const link of again.changed) published.add(link);
+					for (const entry of again.changed) published.set(entry.repository, entry);
 				}
 			}
 			// Kept: the copies being staged, and every copy a record names (a running copy or a target whose link is
@@ -976,12 +982,12 @@ export class SourcesBase implements PluginSources {
 			this.#log(
 				`plugin sources: the startup commit failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
-			return { published: [...published], outcomes: [] };
+			return { published: [...published.values()], outcomes: [] };
 		}
 		this.#list = this.#effective();
 		this.#publishListing();
 		this.#report();
-		return { published: [...published], outcomes: [] };
+		return { published: [...published.values()], outcomes: [] };
 	}
 
 	/** Commits `plan`'s record changes over `records` (none: nothing written); answers the records after. */
@@ -1349,12 +1355,16 @@ export class SourcesBase implements PluginSources {
 		const { stored, passing } = judged;
 		const outcomes = [...judged.outcomes];
 		let restartNeeded = false;
-		const published: string[] = [];
+		const published: SourcePublished["published"][number][] = [];
 		const flipFailed: Omit<SourceRecord, "revision">[] = [];
 		for (const planned of passing) {
 			const flipped = await this.#flip(planned);
 			if (flipped.kind === "flipped") {
-				if (flipped.changed) published.push(planned.link);
+				if (flipped.changed)
+					published.push({
+						repository: planned.link,
+						why: planned.action.kind === "remove" ? "sourceRemoved" : "source",
+					});
 				outcomes.push({ source: planned.source, label: planned.label, outcome: planned.outcome });
 				this.#settled(planned, committed);
 				if (planned.restartNeeded) restartNeeded = true;

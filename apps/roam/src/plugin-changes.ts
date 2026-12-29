@@ -165,7 +165,7 @@ export class PluginChanges {
 	apply(context: Context): Promise<ApplyResult> {
 		return awaitWithContext(
 			this.#turn(async (loaded) => {
-				const applied = await loaded.applying.apply(context);
+				const applied = await loaded.applying.apply(context, this.owed.value);
 				this.#delivered(applied);
 				this.#pay(applied, loaded, ALL_OWED);
 				// The evidence is the base's: plugin code gets the result alone.
@@ -194,7 +194,7 @@ export class PluginChanges {
 	recheck(key: PluginRowKey, context: Context): Promise<RecheckAnswer> {
 		return awaitWithContext(
 			this.#turn(async (loaded) => {
-				const { answer, rollout, name } = await recheck(key, loaded, this.#own);
+				const { answer, rollout, name } = await recheck(key, loaded, this.#own, this.owed.value.plugins);
 				if (rollout !== undefined) {
 					this.#delivered(rollout);
 					// Only what it took: the rechecked plugin's own debt, never another's or a repository's.
@@ -237,10 +237,10 @@ export class PluginChanges {
 		const { published, outcomes } = await change.publish(this.#own);
 		const sources = new Map(change.sources.map(({ repository, source }) => [repository, source]));
 		this.#owe(
-			published.map((repository) => ({
-				repository,
+			published.map((entry) => ({
+				...entry,
 				// `publish` answers a subset of the change's repositories (its contract).
-				source: sources.get(repository) as PluginSourceKey,
+				source: sources.get(entry.repository) as PluginSourceKey,
 			})),
 		);
 		return this.#settle({ switched: [], sources: outcomes }, "source", loaded);
@@ -347,7 +347,8 @@ export class PluginChanges {
 	 * delivered: `delivered` once nothing is owed, else `owed` with the rollout's record and why.
 	 */
 	async #settle(answered: Answered, kind: "switch" | "config" | "source", loaded: Loaded): Promise<SettledAnswer> {
-		const { plugins, repositories } = this.owed.value;
+		const owed = this.owed.value;
+		const { plugins, repositories } = owed;
 		const names = Object.keys(plugins) as PluginName[];
 		if (repositories.length === 0 && names.length === 0) return { kind: "delivered", ...answered, record: null };
 		const scope: ApplyScope =
@@ -372,6 +373,7 @@ export class PluginChanges {
 				scope,
 				this.#owedScope(loaded),
 				withCaptured(identity.identity, this.#own),
+				owed,
 			);
 		} catch (error) {
 			return {
@@ -432,7 +434,7 @@ export class PluginChanges {
 			else this.#undelivered.add(plugin);
 	}
 
-	/** Owes `repositories` (one entry per repository: the latest source wins). */
+	/** Owes `repositories` (one entry per repository: the latest change wins). */
 	#owe(repositories: OwedState["repositories"]): void {
 		if (repositories.length === 0) return;
 		const added = new Set(repositories.map(({ repository }) => repository));

@@ -43,14 +43,16 @@ Pi saves a reference to each local document. If the file is missing, changed or 
 Run `pi --list-models` and look for `yes` in the `audio` column. Pass a recording with `@file` on the command line:
 
 ```sh
-pi --model openai/gpt-6.3-astra @meeting.wav "What did we agree to do next?"
+pi --model openai-codex/gpt-6.3-astra @meeting.wav "What did we agree to do next?"
 ```
 
 In the editor, `@` inserts only the path. Ask Pi to read the file. Both command-line `@file` and the `read` tool recognize WAV, MP3, M4A, Ogg audio, audio-only WebM, FLAC, AIFF/AIFC and ADTS AAC by their headers. [Codemode](codemode.md#read-files) and [MCP](mcp.md) tools can also return audio.
 
-Pi sends audio inline. It doesn't record from a microphone, transcribe the file first or upload it separately. Models without audio input receive a text placeholder; the recording stays in the session.
+Pi sends audio inline. It doesn't record from a microphone, transcribe the file first or upload it separately. If the selected model doesn't accept audio, Pi sends a text notice instead. The recording stays in the session, so you can switch models and ask about it without attaching it again.
 
-Check provider formats and limits for [OpenAI Responses](https://developers.openai.com/api/docs/guides/audio-understanding) (GPT-6.3 Astra) or [Gemini](https://aistudio.google.com/docs/audio) (for example, Gemini 4 via Interactions or GenerateContent, including Vertex AI).
+With the `openai` provider, [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) doesn't accept audio or video. GPT-6.3 Astra accepts audio through `openai-codex`, through Cloudflare or with an OpenAI API key.
+
+Check provider formats and limits for [OpenAI Responses](https://developers.openai.com/api/docs/guides/audio-understanding) or [Gemini](https://aistudio.google.com/docs/audio) (for example, Gemini 4 via Interactions or GenerateContent, including Vertex AI).
 
 ## Ask about video
 
