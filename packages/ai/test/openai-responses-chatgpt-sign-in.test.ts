@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
-import type { Model } from "../src/types.ts";
+import { createModels, hasApi } from "../src/models.ts";
+import { openaiProvider } from "../src/providers/openai.ts";
+import type { AudioContent, Model, TranscriptContext, VideoContent } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const model: Model<"openai-responses"> = {
@@ -25,9 +27,11 @@ const context = normalizeContext({
 async function capturePayload(
 	apiKey: string,
 	requestModel: Model<"openai-responses"> = model,
+	requestContext: TranscriptContext = context,
 ): Promise<Record<string, unknown>> {
 	let payload: Record<string, unknown> | undefined;
-	await streamOpenAIResponses(requestModel, context, {
+	let wireBody: Record<string, unknown> | undefined;
+	await streamOpenAIResponses(requestModel, requestContext, {
 		apiKey,
 		maxTokens: 1000,
 		temperature: 0.5,
@@ -35,9 +39,13 @@ async function capturePayload(
 		onPayload: (params) => {
 			payload = params as Record<string, unknown>;
 		},
-		fetch: async () => new Response(null, { status: 500 }),
+		fetch: async (_, init) => {
+			if (typeof init?.body === "string") wireBody = JSON.parse(init.body) as Record<string, unknown>;
+			return new Response(null, { status: 500 });
+		},
 	}).result();
 	if (!payload) throw new Error("Request payload was not captured");
+	expect(wireBody).toEqual(payload);
 	return payload;
 }
 
@@ -73,5 +81,106 @@ describe("OpenAI Responses with Sign in with ChatGPT", () => {
 		expect(payload.max_output_tokens).toBe(1000);
 		expect(payload.temperature).toBe(0.5);
 		expect(payload.prompt_cache_retention).toBe("24h");
+	});
+
+	it("PIF-465: omits audio and video on SIWC even for unfiltered getModel() while keeping API-key media intact", async () => {
+		const models = createModels();
+		models.setProvider(openaiProvider());
+		const unfiltered = models.getModel("openai", "gpt-6.3-astra");
+		if (!unfiltered || !hasApi(unfiltered, "openai-responses")) throw new Error("Expected openai/gpt-6.3-astra");
+		expect(unfiltered.input).toContain("audio");
+		expect(unfiltered.input).toContain("video");
+
+		const userAudio: AudioContent = { type: "audio", mimeType: "audio/mp4", data: "YQ==" };
+		const toolAudio: AudioContent = { type: "audio", mimeType: "audio/mp4", data: "Yg==" };
+		const video: VideoContent = { type: "video", mimeType: "video/mp4", source: { kind: "client", videoId: "clip" } };
+		const mediaContext = normalizeContext({
+			messages: [
+				{
+					role: "user",
+					content: [
+						{ type: "text", text: "Check" },
+						userAudio,
+						video,
+						{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+						{ type: "document", filename: "doc.pdf", mimeType: "application/pdf", data: "JVBERg==" },
+					],
+					timestamp: 0,
+				},
+				{
+					role: "assistant",
+					api: "openai-responses",
+					provider: "openai",
+					model: "gpt-6.3-astra",
+					content: [{ type: "toolCall", id: "call_read|fc_read", name: "read", arguments: { path: "clip.m4a" } }],
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "toolUse",
+					timestamp: 1,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "call_read|fc_read",
+					toolName: "read",
+					content: [{ type: "text", text: "Read audio" }, toolAudio],
+					isError: false,
+					timestamp: 2,
+				},
+			],
+		});
+
+		const signInPayload = await capturePayload("chatgpt-access-token", unfiltered, mediaContext);
+		expect(signInPayload.tools).toBeUndefined();
+		expect(signInPayload.input).toMatchObject([
+			{
+				role: "user",
+				content: [
+					{ type: "input_text", text: "Check" },
+					{ type: "input_text", text: "(audio omitted: model does not support audio)" },
+					{ type: "input_text", text: "(video omitted: model does not support video)" },
+					{ type: "input_image", image_url: "data:image/png;base64,aW1hZ2U=" },
+					{ type: "input_file", filename: "doc.pdf", file_data: "data:application/pdf;base64,JVBERg==" },
+				],
+			},
+			{ type: "function_call", call_id: "call_read" },
+			{
+				type: "function_call_output",
+				call_id: "call_read",
+				output: "Read audio\n(tool audio omitted: model does not support audio)",
+			},
+		]);
+
+		const apiKeyPayload = await capturePayload("sk-proj-test", unfiltered, mediaContext);
+		expect(apiKeyPayload.tools).toEqual([{ type: "video_read", execution: "client" }]);
+		expect(apiKeyPayload.input).toMatchObject([
+			{
+				role: "user",
+				content: [
+					{ type: "input_text", text: "Check" },
+					{ type: "input_audio", audio_url: "data:audio/mp4;base64,YQ==" },
+					{ type: "input_video_reference", execution: "client", video_id: "clip" },
+					{ type: "input_image", image_url: "data:image/png;base64,aW1hZ2U=" },
+					{ type: "input_file", filename: "doc.pdf", file_data: "data:application/pdf;base64,JVBERg==" },
+				],
+			},
+			{ type: "function_call", call_id: "call_read" },
+			{
+				type: "function_call_output",
+				call_id: "call_read",
+				output: [
+					{ type: "input_text", text: "Read audio" },
+					{ type: "input_audio", audio_url: "data:audio/mp4;base64,Yg==" },
+				],
+			},
+		]);
+		expect(mediaContext.messages[0].content).toContainEqual(userAudio);
+		expect(mediaContext.messages[0].content).toContainEqual(video);
+		expect(mediaContext.messages[2].content).toContainEqual(toolAudio);
 	});
 });

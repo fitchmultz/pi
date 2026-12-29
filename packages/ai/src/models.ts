@@ -1468,6 +1468,15 @@ export function isChatGPTSignIn(model: Model<Api>, apiKey: string | undefined): 
 }
 
 /**
+ * Strip input modalities rejected by Sign in with ChatGPT (`audio`, `video`).
+ * https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+ */
+export function chatGPTSignInModel<T extends AnyModel>(model: T): T {
+	if (!model.input.includes("audio") && !model.input.includes("video")) return model;
+	return { ...model, input: model.input.filter((input) => input !== "audio" && input !== "video") };
+}
+
+/**
  * How a chat model accepts mid-conversation tool changes without rewriting the leading
  * request-level tool list and invalidating the prompt prefix cache:
  * - `"changes"`: supports adding, updating, and removing tools inline in the transcript.
