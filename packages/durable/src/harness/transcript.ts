@@ -201,7 +201,8 @@ export class ConversationTranscript {
 		const fresh = added.filter((entry) => !this.#ids.has(entry.id));
 		for (const entry of fresh) this.#ids.add(entry.id);
 		const held = this.#entries;
-		const wasEmpty = held.length === 0;
+		const firstHeld = held[0]?.entry.id;
+		const wasEmpty = firstHeld === undefined;
 		const pastHeld = fresh.length === 0 || wasEmpty || fresh[0]!.id > held.at(-1)!.entry.id;
 		const items = fresh.map((entry): EntryItem => ({ kind: "entry", entry }));
 		if (pastHeld) for (const item of items) held.push(item);
@@ -227,7 +228,7 @@ export class ConversationTranscript {
 			rebuild = true;
 		} else if (hi < this.#low) {
 			// Below the oldest known ID: entries up to it are missing.
-			this.#gaps = [missing(hi, this.#low, held[0]?.entry.id ?? this.#low + 1), ...this.#gaps];
+			this.#gaps = [missing(hi, this.#low, firstHeld ?? this.#low + 1), ...this.#gaps];
 			this.#low = lo;
 			rebuild = true;
 		} else {

@@ -16,7 +16,6 @@ import {
 	Server,
 	type Translation,
 	Translations,
-	thingsMessages,
 	translationsFacet,
 	until,
 } from "@earendil-works/pi-roam/v1";
@@ -28,8 +27,7 @@ import { messages as thingsPage } from "@earendil-works/pi-roam/v1/things";
 import { messages as transcript } from "@earendil-works/pi-roam/v1/transcript";
 import { PluginTexts } from "@earendil-works/pi-roam/v1/web";
 import { messages as chrome } from "@earendil-works/pi-roam/v1/web/chrome";
-import { thingsPageFacet } from "../../../src/things/page-registries.ts";
-import { catalogLoadersFacet } from "../../../src/web/catalog-loaders.ts";
+import { catalogLoadersFacet } from "../catalog-facet.ts";
 import { languages } from "../languages.ts";
 import { sources, untranslated } from "../sources.ts";
 import translations from "../web.ts";
@@ -87,15 +85,27 @@ it("loads only the document's selected catalog and renders its functions and plu
 		const loaded = await host.load(
 			[
 				{ name: "chord.translations", facet: translationsFacet() },
-				{ name: "pi.things", facet: thingsPageFacet },
-				{ name: "pi.catalog-loaders", facet: catalogLoadersFacet },
+				catalogLoadersFacet,
+				{
+					name: "test.plugin-texts",
+					facet: defineFacet((host) =>
+						host.serve(PluginTexts, {
+							compose: (table) =>
+								new Map(
+									table.flatMap(({ value }) =>
+										value.map(({ locale, plugins }) => [locale, new Map(Object.entries(plugins))]),
+									),
+								),
+						}),
+					),
+				},
 				{ name: "pi.translations", facet: translations },
 				{
 					name: "test.english",
 					facet: defineFacet((_host, self) =>
 						self.contribute(
 							Translations,
-							sources.flatMap(({ messages }) => (messages === thingsMessages ? [] : messages.translations)),
+							sources.flatMap(({ messages }) => messages.translations),
 						),
 					),
 				},

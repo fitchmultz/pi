@@ -36,9 +36,9 @@ import { type ComponentEntry, PageHolds } from "@earendil-works/pi-roam/v1/web/k
 import { type BoundFunctions, getQueriesForElement, type queries, waitFor } from "@testing-library/dom";
 import { type ReactNode, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { catalogLoadersFacet } from "../../../../../plugins/translations/catalog-facet.ts";
 import { callerKey, LINK_PROTOCOL, SERVER, TOKEN_PROTOCOL } from "../../../../app.ts";
 import { thingsPageFacet } from "../../../../things/page-registries.ts";
-import { catalogLoadersFacet } from "../../../../web/catalog-loaders.ts";
 import { pageEngines } from "../../../../web/engines.ts";
 import { pageFacet } from "../../../../web/page-facet.ts";
 import { CodeTokenizerContext } from "../../web/code-colors.ts";
@@ -230,7 +230,7 @@ async function started(options: ComponentPageOptions, closers: Closers): Promise
 		[
 			{ name: "chord.translations", facet: translationsFacet<PiRoamPrincipal>() },
 			{ name: "pi.page", facet: pageFacet({ now: () => "connected", follow: () => {} }) },
-			{ name: "pi.catalog-loaders", facet: catalogLoadersFacet },
+			catalogLoadersFacet,
 			{ name: "pi.things", facet: thingsPageFacet },
 			...builtIns,
 			...own,

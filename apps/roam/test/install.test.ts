@@ -24,7 +24,7 @@ describe("Pi Roam's files", () => {
 		const source = filesOf(join(root, "src", "install.ts"));
 		assert.deepEqual(
 			[source.root, source.checkout === undefined, source.plugins, source.worker.entry, source.web],
-			[root, false, join(root, "plugins"), join(root, "src", "worker.ts"), join(root, "src", "web", "page.tsx")],
+			[root, false, join(root, "plugins"), join(root, "src", "worker.ts"), join(root, "entries", "page.ts")],
 		);
 		assert.equal(source.command.at(-1), join(root, "src", "bin.ts"));
 		// What a restart checks first: the command's, the workers' and the supervisor's entries.
@@ -50,7 +50,7 @@ describe("Pi Roam's files", () => {
 					true,
 					join(root, "plugins"),
 					join(dist, "worker.js"),
-					join(dist, "src", "web", "page.js"),
+					join(dist, "entries", "page.js"),
 					[join(dist, "pi-roam.js")],
 					[join(dist, "supervisor.js")],
 				],

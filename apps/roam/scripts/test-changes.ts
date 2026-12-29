@@ -44,6 +44,7 @@ export function changedFiles(range: string | undefined): string[] {
 
 /** Every ordinary browser file uses the base, Chord, Durable, the browser harness and the runner. */
 const EVERYTHING = [
+	/^apps\/roam\/entries\//,
 	/^apps\/roam\/src\//,
 	/^apps\/roam\/test\/browser[^/]*\.ts$/,
 	/^apps\/roam\/scripts\/test(-changes|-plan|-temp)?\.ts$/,
