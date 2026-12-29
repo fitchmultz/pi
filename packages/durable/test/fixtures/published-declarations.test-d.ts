@@ -9,6 +9,7 @@ import {
 	type LiveRun,
 	type LiveState,
 } from "@earendil-works/pi-durable";
+import type { DocumentShape } from "../../src/types.ts";
 
 type Assert<T extends true> = T;
 type PolicySnapshot = NonNullable<LiveRun["policy"]>;
@@ -52,3 +53,6 @@ declare const invalidDefinition: {
 
 // @ts-expect-error Inference must reject a required field that may contain undefined as well.
 export const invalidInferredDocument = defineDoc(invalidDefinition);
+
+// @ts-expect-error A present optional document field must still have a JSON-compatible value.
+export const bad: DocumentShape<{ note?: string | undefined }> = { note: () => "draft" };

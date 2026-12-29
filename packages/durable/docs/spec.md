@@ -1195,9 +1195,13 @@ Stored values, including `initial()` and `migrate()` results, must still be
 strict JSON: leave missing properties out.
 
 ```ts
-type DocumentShape<T> =
-  | JsonObject
-  | { [key: string]: InvalidDocumentVariant<T> extends never ? unknown : never };
+type DocumentShape<T> = JsonObject | ValidatedDocumentObject<T>;
+
+type ValidatedDocumentObject<T> = [T] extends [Record<string, unknown>]
+  ? InvalidDocumentVariant<T> extends never
+    ? DocumentObjectFields<T>
+    : never
+  : never;
 
 type DocumentValue<T> = InvalidDocumentVariant<T> extends never ? T : never;
 type InvalidDocumentVariant<T> = T extends JsonValue ? never : T extends DocumentFields<T> ? never : T;
@@ -1205,12 +1209,14 @@ type InvalidDocumentVariant<T> = T extends JsonValue ? never : T extends Documen
 type DocumentFields<T> = T extends unknown[]
   ? { [K in keyof T]-?: DocumentValue<T[K]> }
   : T extends Record<string, unknown>
-    ? {
-        [K in keyof T]: T extends Record<K, unknown>
-          ? DocumentValue<T[K]>
-          : DocumentValue<Exclude<T[K], undefined>> | undefined;
-      }
+    ? DocumentObjectFields<T>
     : never;
+
+type DocumentObjectFields<T> = {
+  [K in keyof T]: T extends Record<K, unknown>
+    ? DocumentValue<T[K]>
+    : DocumentValue<Exclude<T[K], undefined>> | undefined;
+};
 
 type LatestConversationSemantics = {
   readonly scope: "conversation";

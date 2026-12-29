@@ -22,9 +22,13 @@ import type { ImageProcessor } from "./tools/image-processor.ts";
 export type JsonObject = { [key: string]: JsonValue };
 
 /** A document type admits `undefined` only in optional object fields. */
-export type DocumentShape<T> =
-	| JsonObject
-	| { [key: string]: InvalidDocumentVariant<T> extends never ? unknown : never };
+export type DocumentShape<T> = JsonObject | ValidatedDocumentObject<T>;
+
+type ValidatedDocumentObject<T> = [T] extends [Record<string, unknown>]
+	? InvalidDocumentVariant<T> extends never
+		? DocumentObjectFields<T>
+		: never
+	: never;
 
 type DocumentValue<T> = InvalidDocumentVariant<T> extends never ? T : never;
 
@@ -34,12 +38,14 @@ type InvalidDocumentVariant<T> = T extends JsonValue ? never : T extends Documen
 type DocumentFields<T> = T extends unknown[]
 	? { [K in keyof T]-?: DocumentValue<T[K]> }
 	: T extends Record<string, unknown>
-		? {
-				[K in keyof T]: T extends Record<K, unknown>
-					? DocumentValue<T[K]>
-					: DocumentValue<Exclude<T[K], undefined>> | undefined;
-			}
+		? DocumentObjectFields<T>
 		: never;
+
+type DocumentObjectFields<T> = {
+	[K in keyof T]: T extends Record<K, unknown>
+		? DocumentValue<T[K]>
+		: DocumentValue<Exclude<T[K], undefined>> | undefined;
+};
 
 declare const idBrand: unique symbol;
 
