@@ -17,6 +17,7 @@ import {
 	DockToRightIcon,
 	MenuIcon,
 	type Sheet,
+	useCoarsePointer,
 	useMessages,
 	usePageSlot,
 	useViewportSegmentsPosture,
@@ -34,7 +35,6 @@ import {
 	useLayoutEffect,
 	useMemo,
 	useRef,
-	useSyncExternalStore,
 } from "react";
 import styles from "./coding.module.css";
 import { RailOpenItem } from "./contract.web.ts";
@@ -367,26 +367,4 @@ export function BelowTitleRow({ children }: { readonly children: ReactNode }) {
  */
 function TitleRowSpacer() {
 	return <div className={styles.titleRow} data-coding-title-row="" />;
-}
-
-/** Lazy singleton media query for coarse-pointer touch devices (phones, tablets, unfolded foldables). */
-let coarseMedia: MediaQueryList | undefined;
-
-function coarseQuery(): MediaQueryList {
-	coarseMedia ??= matchMedia("(pointer: coarse)");
-	return coarseMedia;
-}
-
-function subscribeCoarse(changed: () => void): () => void {
-	const media = coarseQuery();
-	media.addEventListener("change", changed);
-	return () => media.removeEventListener("change", changed);
-}
-
-function isCoarse(): boolean {
-	return coarseQuery().matches;
-}
-
-function useCoarsePointer(): boolean {
-	return useSyncExternalStore(subscribeCoarse, isCoarse);
 }

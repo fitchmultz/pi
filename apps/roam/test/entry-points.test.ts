@@ -897,6 +897,7 @@ describe("the entry points", () => {
 				"thingPage",
 				"useAction",
 				"useArchived",
+				"useCoarsePointer",
 				"useCodeColors",
 				"useCollabText",
 				"useCommand",

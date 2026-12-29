@@ -6,6 +6,8 @@
 import type { ViewportSegmentsPosture, ViewportTier } from "@earendil-works/pi-roam/v1/web";
 import {
 	groupsOf,
+	neighbourOf,
+	type PaneDirection,
 	type PaneGroup,
 	type PaneGroupId,
 	type PaneId,
@@ -194,4 +196,34 @@ export function isPassiveDivider(
 		return true;
 	}
 	return foldAligned && isFoldAlignedSplit(path, split, shownCount, zoomed);
+}
+
+/**
+ * Resolves the directional neighbour for `focused` under `shell`:
+ * - When `visibleTree === tree` (not projected), delegates directly to `neighbourOf(drawn, focused, direction)`.
+ * - When `visibleTree !== tree` (3+ groups projected into a 2-pane horizontal strip), Left/Right step through adjacent
+ *   shown groups in the full ordered list (`focusedIndex - 1` / `focusedIndex + 1`) so keyboard focus can walk back and
+ *   forth across every group (`A <-> B <-> C`) while shifting the visible pair, and Up/Down return `undefined`.
+ */
+export function projectedNeighbourOf(
+	tree: PaneNode,
+	visibleTree: PaneNode,
+	drawn: PaneNode,
+	panes: ReadonlyMap<PaneId, unknown>,
+	focused: PaneId,
+	direction: PaneDirection,
+): PaneGroup | undefined {
+	if (visibleTree === tree) {
+		return neighbourOf(drawn, focused, direction);
+	}
+	if (direction === "up" || direction === "down") {
+		return undefined;
+	}
+	const shownGroups = groupsOf(tree).filter((group) => groupShows(group, panes));
+	const focusedIndex = shownGroups.findIndex((group) => group.tabs.includes(focused));
+	if (focusedIndex === -1) {
+		return undefined;
+	}
+	const targetIndex = direction === "left" ? focusedIndex - 1 : focusedIndex + 1;
+	return targetIndex >= 0 && targetIndex < shownGroups.length ? shownGroups.at(targetIndex) : undefined;
 }

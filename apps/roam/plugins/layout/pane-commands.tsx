@@ -35,12 +35,11 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
 import type { Pane, PaneLayoutProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { layoutPlugin } from "./plugin.ts";
-import { type LayoutShell, projectTreeForShell } from "./responsive.ts";
+import { type LayoutShell, projectedNeighbourOf, projectTreeForShell } from "./responsive.ts";
 import {
 	groupOf,
 	groupsOf,
 	keepPanes,
-	neighbourOf,
 	type PaneDirection,
 	type PaneEdge,
 	type PaneGroup,
@@ -216,6 +215,8 @@ export function bodyOf(root: HTMLDivElement, pane: PaneId): HTMLElement | undefi
 /** What a command acts on: the layout's focused pane and the groups it draws; none while it focuses none of them. */
 type Focused = {
 	readonly pane: PaneId;
+	readonly tree: PaneNode;
+	readonly visibleTree: PaneNode;
 	readonly drawn: PaneNode;
 	readonly group: PaneGroup;
 	readonly panes: ReadonlyMap<PaneId, Pane>;
@@ -229,7 +230,9 @@ function focusedOf(props: PaneLayoutProps, shell: LayoutShell): Focused | undefi
 	const visibleTree = projectTreeForShell(props.tree, panes, focused, shell);
 	const drawn = keepPanes(visibleTree, (pane) => panes.has(pane));
 	const group = drawn === null ? undefined : groupOf(drawn, focused);
-	return drawn === null || group === undefined ? undefined : { pane: focused, drawn, group, panes };
+	return drawn === null || group === undefined
+		? undefined
+		: { pane: focused, tree: props.tree, visibleTree, drawn, group, panes };
 }
 
 /** The pane a group shows: its active one where drawn, else its first tab. */
@@ -268,11 +271,13 @@ export function usePaneCommands(
 	});
 	const at = narrow ? undefined : focusedOf(props, shell);
 	// Each direction's neighbouring group, read once per render (a layout renders on its host's changes only).
+	const neighbour = (direction: PaneDirection) =>
+		at && projectedNeighbourOf(at.tree, at.visibleTree, at.drawn, at.panes, at.pane, direction);
 	const neighbours = {
-		left: at && neighbourOf(at.drawn, at.pane, "left"),
-		right: at && neighbourOf(at.drawn, at.pane, "right"),
-		up: at && neighbourOf(at.drawn, at.pane, "up"),
-		down: at && neighbourOf(at.drawn, at.pane, "down"),
+		left: neighbour("left"),
+		right: neighbour("right"),
+		up: neighbour("up"),
+		down: neighbour("down"),
 	};
 	const show = (pane: PaneId) => {
 		props.onChange({ kind: "activate", pane });

@@ -26,6 +26,7 @@ export {
 	type LayoutForm,
 	type LayoutShell,
 	layoutShellFor,
+	projectedNeighbourOf,
 	projectTreeForShell,
 	type RailPresentation,
 	railPresentationFor,

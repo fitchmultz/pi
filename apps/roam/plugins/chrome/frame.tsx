@@ -19,6 +19,7 @@ import {
 	PageConnection,
 	PageView,
 	PiMark,
+	useCoarsePointer,
 	useLinkHref,
 	useMessages,
 	usePageCommands,
@@ -35,7 +36,7 @@ import {
 	useMainCommandScope,
 	useRoute,
 } from "@earendil-works/pi-roam/v1/web/kit";
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ChromeChoice } from "./chrome-choice.ts";
 import { PageCommands } from "./commands.tsx";
 import { ConnectionStatus } from "./connection.tsx";
@@ -244,28 +245,6 @@ function codeOf(page: PageShown): unknown {
 	if (page.kind === "app") return page.app;
 	if (page.kind !== "target") return undefined;
 	return page.content.kind === "view" ? page.content.shown.entry : undefined;
-}
-
-/** Lazy singleton media query for coarse-pointer touch devices (phones, tablets, unfolded foldables). */
-let coarseMedia: MediaQueryList | undefined;
-
-function coarseQuery(): MediaQueryList {
-	coarseMedia ??= matchMedia("(pointer: coarse)");
-	return coarseMedia;
-}
-
-function subscribeCoarse(changed: () => void): () => void {
-	const media = coarseQuery();
-	media.addEventListener("change", changed);
-	return () => media.removeEventListener("change", changed);
-}
-
-function isCoarse(): boolean {
-	return coarseQuery().matches;
-}
-
-function useCoarsePointer(): boolean {
-	return useSyncExternalStore(subscribeCoarse, isCoarse);
 }
 
 /**

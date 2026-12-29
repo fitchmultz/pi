@@ -17,11 +17,12 @@ export const VIEWPORT_BREAKPOINTS = {
 	desktopRem: 72,
 } as const;
 
-/** Canonical media query strings for the 3-tier responsive shell and Chrome 138 Viewport Segments posture. */
+/** Canonical media query strings for the 3-tier responsive shell, pointer coarseness, and Viewport Segments posture. */
 export const VIEWPORT_QUERIES = {
 	phone: "(width < 48rem)",
 	desktop: "(width >= 72rem)",
 	dualHorizontalSegments: "(horizontal-viewport-segments: 2)",
+	coarsePointer: "(pointer: coarse)",
 } as const;
 
 /** CSS media queries always resolve `rem` against the browser's initial 16px font size, never the page's root scale. */
@@ -60,6 +61,11 @@ export function useViewportTier(): ViewportTier {
  */
 export function useViewportSegmentsPosture(): ViewportSegmentsPosture {
 	return useSyncExternalStore(subscribeSegments, currentSegmentsPosture);
+}
+
+/** Whether the primary pointing device is coarse (touch on phones, tablets, and unfolded foldables). */
+export function useCoarsePointer(): boolean {
+	return useSyncExternalStore(subscribeCoarsePointer, isCoarsePointer);
 }
 
 /** Below 48rem of the viewport. */
@@ -106,6 +112,18 @@ function subscribeSegments(changed: () => void): () => void {
 	return () => segments.removeEventListener("change", changed);
 }
 
+/** Whether the primary pointing device is coarse now. */
+function isCoarsePointer(): boolean {
+	return coarsePointerQuery().matches;
+}
+
+/** Subscribes `changed` to coarse-pointer capability changes. */
+function subscribeCoarsePointer(changed: () => void): () => void {
+	const pointer = coarsePointerQuery();
+	pointer.addEventListener("change", changed);
+	return () => pointer.removeEventListener("change", changed);
+}
+
 /**
  * The page's one query for 48rem, made on first use (never at import: `/v1/web` is imported in Node too), so a render
  * reads it without making another and every subscriber listens on the same one.
@@ -132,4 +150,12 @@ let dualSegmentsMedia: MediaQueryList | undefined;
 function dualHorizontalSegmentsQuery(): MediaQueryList {
 	dualSegmentsMedia ??= matchMedia(VIEWPORT_QUERIES.dualHorizontalSegments);
 	return dualSegmentsMedia;
+}
+
+/** The page's one query for coarse-pointer touch input, made on first use. */
+let coarsePointerMedia: MediaQueryList | undefined;
+
+function coarsePointerQuery(): MediaQueryList {
+	coarsePointerMedia ??= matchMedia(VIEWPORT_QUERIES.coarsePointer);
+	return coarsePointerMedia;
 }

@@ -8,20 +8,12 @@ import {
 	isFoldAlignedSplit,
 	isPassiveDivider,
 	layoutShellFor,
+	projectedNeighbourOf,
 	projectTreeForShell,
 	railPresentationFor,
 	shownActivePanes,
 } from "../responsive.ts";
-import {
-	groupsOf,
-	neighbourOf,
-	type PaneId,
-	type PaneNode,
-	type PaneSplit,
-	panesOf,
-	paneTree,
-	parsePaneTree,
-} from "../tree.ts";
+import { groupsOf, type PaneId, type PaneNode, type PaneSplit, panesOf, paneTree, parsePaneTree } from "../tree.ts";
 
 /** Parses a fixture pane tree through `parsePaneTree` (the real trust boundary) without unsafe casts. */
 function fixtureTree(raw: unknown): PaneNode {
@@ -202,15 +194,45 @@ await describe("layout responsive shell", async () => {
 
 			// 2x2 grid projects to a clean 2-pane row on dual-horizontal fold posture; directional focus matches screen.
 			const dual = layoutShellFor("tablet", "dual-horizontal");
-			const projectedGrid = projectTreeForShell(GRID_2X2, panesMap([P1, P2, P3, P4]), P4, dual);
+			const allFour = panesMap([P1, P2, P3, P4]);
+			const projectedGrid = projectTreeForShell(GRID_2X2, allFour, P4, dual);
 			assert.equal(projectedGrid.kind, "split");
 			assert.equal(projectedGrid.direction, "row");
 			assert.deepEqual(
 				groupsOf(projectedGrid).map((each) => each.paneGroup),
 				[G3, G4],
 			);
-			assert.equal(neighbourOf(projectedGrid, P4, "left")?.paneGroup, G3);
-			assert.equal(neighbourOf(projectedGrid, P4, "up"), undefined);
+			assert.equal(projectedNeighbourOf(GRID_2X2, projectedGrid, projectedGrid, allFour, P4, "left")?.paneGroup, G3);
+			assert.equal(projectedNeighbourOf(GRID_2X2, projectedGrid, projectedGrid, allFour, P4, "up"), undefined);
+		});
+
+		await it("walks keyboard focus back and forth across projected groups (A -> B -> Left returns to A)", () => {
+			const tablet = layoutShellFor("tablet", "single");
+			const allThree = panesMap([P1, P2, P3]);
+
+			// Start on A (P1): visible pair is [G1, G2], Right reaches B (G2).
+			const visibleAtA = projectTreeForShell(THREE_COLUMNS, allThree, P1, tablet);
+			assert.equal(projectedNeighbourOf(THREE_COLUMNS, visibleAtA, visibleAtA, allThree, P1, "left"), undefined);
+			const nextB = projectedNeighbourOf(THREE_COLUMNS, visibleAtA, visibleAtA, allThree, P1, "right");
+			assert.equal(nextB?.paneGroup, G2);
+
+			// Move to B (P2): visible pair shifts to [G2, G3], yet Left STILL returns to A (G1) and Right reaches C (G3).
+			const visibleAtB = projectTreeForShell(THREE_COLUMNS, allThree, P2, tablet);
+			assert.deepEqual(
+				groupsOf(visibleAtB).map((each) => each.paneGroup),
+				[G2, G3],
+			);
+			const backToA = projectedNeighbourOf(THREE_COLUMNS, visibleAtB, visibleAtB, allThree, P2, "left");
+			assert.equal(backToA?.paneGroup, G1);
+			const nextC = projectedNeighbourOf(THREE_COLUMNS, visibleAtB, visibleAtB, allThree, P2, "right");
+			assert.equal(nextC?.paneGroup, G3);
+
+			// Move to C (P3): Left returns to B (G2), Right is undefined, Up/Down are undefined.
+			const visibleAtC = projectTreeForShell(THREE_COLUMNS, allThree, P3, tablet);
+			assert.equal(projectedNeighbourOf(THREE_COLUMNS, visibleAtC, visibleAtC, allThree, P3, "left")?.paneGroup, G2);
+			assert.equal(projectedNeighbourOf(THREE_COLUMNS, visibleAtC, visibleAtC, allThree, P3, "right"), undefined);
+			assert.equal(projectedNeighbourOf(THREE_COLUMNS, visibleAtC, visibleAtC, allThree, P3, "up"), undefined);
+			assert.equal(projectedNeighbourOf(THREE_COLUMNS, visibleAtC, visibleAtC, allThree, P3, "down"), undefined);
 		});
 
 		await it("preserves zoomed trees and ignores hidden groups when counting visible panes", () => {

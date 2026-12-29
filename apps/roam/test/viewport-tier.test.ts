@@ -17,6 +17,7 @@ await describe("3-tier viewport breakpoints", async () => {
 			phone: "(width < 48rem)",
 			desktop: "(width >= 72rem)",
 			dualHorizontalSegments: "(horizontal-viewport-segments: 2)",
+			coarsePointer: "(pointer: coarse)",
 		});
 	});
 
