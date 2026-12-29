@@ -17,9 +17,9 @@ export function useAttentionSessions(workspace: WorkspaceId): SessionPages {
 	return useAllPages(AttentionSessions, workspace, CodingApp, true);
 }
 
-/** Read beyond the initial recent page only for an explicit search, so host matches find older sessions too. */
-export function useRecentSessions(workspace: WorkspaceId, searching: boolean): SessionPages {
-	return useAllPages(RecentSessions, workspace, useScreenId(), searching);
+/** Recents are one page. Typed searches ask the server for a bounded set of matches instead. */
+export function useRecentSessions(workspace: WorkspaceId): SessionPages {
+	return useAllPages(RecentSessions, workspace, useScreenId(), false);
 }
 
 export function hostOf(summary: SelectionRow["summary"]): string | undefined {

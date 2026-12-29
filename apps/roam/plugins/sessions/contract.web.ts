@@ -33,6 +33,7 @@ export {
 	useMainConversation,
 	useSessionAgent,
 } from "./session-agent.ts";
+export { useSessionSearch } from "./session-mention-web.ts";
 export { askOf, markOf, type RowStatus, reasonOf, type SessionStatus } from "./status.ts";
 /** How long ago something happened, as session lists show it (`time-ago.ts`). */
 export { TimeAgo } from "./time-ago.ts";

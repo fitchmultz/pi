@@ -429,7 +429,8 @@ function RootPage(
 		},
 		[query],
 	);
-	const destinations = Source === undefined ? null : <Source action={action} query={query} report={report} />;
+	const destinations =
+		Source === undefined ? null : <Source action={action} focusedWorkspace={focus} query={query} report={report} />;
 	const current = Source !== undefined && reported?.query === query ? reported : undefined;
 	const offered = useMemo(() => {
 		const found: Offered[] = [];
@@ -665,23 +666,25 @@ function Results({
 	for (const group of shown?.groups ?? []) {
 		for (const [at, item] of group.items.entries()) {
 			const stale = shown?.asked.query !== query || at >= group.found;
-			const workspace = item.target.workspace;
-			const enriched =
-				enrichedType === item.type && item.target.kind === "workspace" ? contributions.get(workspace) : undefined;
+			const workspace =
+				enrichedType === item.type && item.target.kind === "workspace" ? item.target.workspace : undefined;
+			const key = workspace ?? item.key;
+			const enriched = workspace === undefined ? undefined : contributions.get(workspace);
 			if (enriched !== undefined) {
 				const hint = item.hint;
 				rows.push({
 					...enriched,
 					row: hint === undefined ? enriched.row : (enriched.withHint?.(hint) ?? enriched.row),
 				});
-				contributions.delete(workspace);
+				contributions.delete(key);
 				continue;
 			}
 			rows.push({
-				key: item.key,
+				key,
 				score: stale ? 0 : item.score,
+				stale,
 				title: group.title,
-				row: <GoToRow item={item} key={item.key} stale={stale} />,
+				row: <GoToRow item={item} key={key} name={key} stale={stale} />,
 			});
 		}
 	}
@@ -722,7 +725,9 @@ function Results({
 					<ErrorLine text={group.error} />
 				</CommandGroupPart>
 			))}
-			{!ranked.some(({ score }) => score > 0) && errors.length === 0 && !destinationsFailed ? (
+			{!ranked.some(({ score, stale }) => score > 0 || stale === true) &&
+			errors.length === 0 &&
+			!destinationsFailed ? (
 				<SearchDialog.Message data-command-empty="">
 					{text(messages.message(done && !destinationsPending ? "nothingFound" : "searching"))}
 				</SearchDialog.Message>
@@ -731,7 +736,7 @@ function Results({
 	);
 }
 
-type RankedResult = PaletteMatch;
+type RankedResult = PaletteMatch & { readonly stale?: boolean };
 
 type ResultSection = {
 	readonly key: string;
@@ -773,7 +778,7 @@ function pinSearch(rows: RankedResult[]): RankedResult[] {
 }
 
 /** A row of Go to: a pick opens what it names, unless it is `stale`. */
-function GoToRow({ item, stale }: { readonly item: GoToItem; readonly stale: boolean }) {
+function GoToRow({ item, name, stale }: { readonly item: GoToItem; readonly name: string; readonly stale: boolean }) {
 	const links = useLinks();
 	return (
 		<MenuRow
@@ -781,7 +786,7 @@ function GoToRow({ item, stale }: { readonly item: GoToItem; readonly stale: boo
 			href={links.href(item.target, item.to)}
 			hint={item.hint}
 			icon={item.icon}
-			name={item.key}
+			name={name}
 			onPick={() => links.open(item.target, item.to)}
 			title={item.label}
 		>

@@ -17,6 +17,7 @@ import { openRail, showFiles } from "./rail-page.tsx";
 
 const FIELD = "[data-coding-rename]";
 const lineOf = (workspace: string) => `[data-coding-row='${workspace}']`;
+const nameOf = (workspace: string) => `${lineOf(workspace)} [data-coding-row-name]`;
 
 /** Every rename the page asked for. */
 const writes = (page: ComponentPage) =>
@@ -136,17 +137,17 @@ describe("a name edited in its row", () => {
 		await page.user.dblClick(link);
 		await present(FIELD);
 		await page.things.renameWorkspace({ workspace: p3, name: "Changed elsewhere" });
-		await waitFor(() => assert.equal(link.textContent, "Changed elsewhere"));
+		await waitFor(() => assert.equal(document.querySelector(nameOf(p3))?.textContent, "Changed elsewhere"));
 		await page.user.keyboard("{Enter}");
 		// The very name someone else gives it meanwhile is no write either.
 		await page.user.dblClick(link);
 		await present(FIELD);
 		await page.things.renameWorkspace({ workspace: p3, name: "Agreed" });
-		await waitFor(() => assert.equal(link.textContent, "Agreed"));
+		await waitFor(() => assert.equal(document.querySelector(nameOf(p3))?.textContent, "Agreed"));
 		await page.user.keyboard("Agreed{Enter}");
 		assert.ok(document.activeElement === link);
 		await page.things.renameWorkspace({ workspace: p3, name: "Changed elsewhere" });
-		await waitFor(() => assert.equal(link.textContent, "Changed elsewhere"));
+		await waitFor(() => assert.equal(document.querySelector(nameOf(p3))?.textContent, "Changed elsewhere"));
 		for (const value of ["   ", " Changed elsewhere "]) {
 			await page.user.dblClick(link);
 			await present(FIELD);
@@ -183,7 +184,7 @@ describe("a name edited in its row", () => {
 		other.focus();
 		await waitFor(() => assert.ok(!input.isConnected));
 		assert.ok(document.activeElement === other);
-		await waitFor(() => assert.equal(document.querySelector(lineOf(p3))?.textContent, "Corrected"));
+		await waitFor(() => assert.equal(document.querySelector(nameOf(p3))?.textContent, "Corrected"));
 		assert.deepEqual(
 			writes(page).map(({ args }) => args),
 			[[{ name: "Proposed" }], [{ name: "Corrected" }]],

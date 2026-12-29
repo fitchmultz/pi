@@ -1,6 +1,13 @@
 // Session and request destinations in the command palette, searchable by session name or machine.
 
-import { PI_WORKSPACE, type SessionId, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	type EpochMs,
+	PI_WORKSPACE,
+	type RolePlaceMatch,
+	type SessionId,
+	sessionOf,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import { SessionMention, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -19,7 +26,7 @@ import {
 	type PaletteSourceProps,
 	useCommandMenuQuery,
 } from "@earendil-works/pi-roam/v1/web/commands";
-import { askOf, TimeAgo } from "@earendil-works/pi-roam/v1/web/sessions";
+import { askOf, TimeAgo, useSessionSearch } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ReactElement, useCallback, useLayoutEffect, useMemo } from "react";
 import { useInbox, useInboxPage, useWaitingRequests, waitingRequestsPending } from "./inbox-data.ts";
 import { messages } from "./messages.ts";
@@ -48,7 +55,13 @@ export function SessionPalette(props: PaletteSourceProps): ReactElement | null {
 	return pi.kind === "ready" ? <Destinations {...props} root={pi.held.data.info.workspace} /> : null;
 }
 
-function Destinations({ root, query, action, report }: PaletteSourceProps & { readonly root: WorkspaceId }) {
+function Destinations({
+	root,
+	query,
+	focusedWorkspace,
+	action,
+	report,
+}: PaletteSourceProps & { readonly root: WorkspaceId }) {
 	const links = useLinks();
 	const { t } = useMessages(messages);
 	const {
@@ -58,36 +71,53 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 		error: waitingError,
 	} = usePaletteRequests(query);
 	const { list: attention, pending: attentionPending, next: moreAttention } = useAttentionSessions(root);
-	const { list: recent, pending: recentPending, next } = useRecentSessions(root, query !== "");
+	const { list: recent, pending: recentPending, next } = useRecentSessions(root);
+	const search = useSessionSearch(query);
+	const matches = search.kind === "ready" ? search.held.data.matches : undefined;
 	const asked = attention.kind === "ready" ? attention.rows : EMPTY;
 	const recentRows = recent.kind === "ready" ? recent.rows : EMPTY;
 	const split = useMemo(() => action(OpenSessionSplit), [action]);
-	const { needs, matches } = useMemo(() => {
-		const inNeed = new Set(asked.map(({ row }) => row));
-		return {
-			needs: filterSessions(asked, query),
-			matches:
-				query === ""
-					? recentRows.filter(({ row }) => !inNeed.has(row)).slice(0, RECENT)
-					: filterSessions(recentRows, query).filter(({ row }) => !inNeed.has(row)),
-		};
-	}, [asked, recentRows, query]);
-	const pending = recentPending || attentionPending || waitingPending;
+	const pending = waitingPending || (query === "" ? recentPending || attentionPending : search.kind === "loading");
 	const attentionError = attention.kind === "unavailable" ? (attention.why ?? t("notAvailable")) : moreAttention.error;
-	const failed = [waitingError, next.error, attentionError].some((error) => error !== undefined);
+	const failed = [waitingError, query === "" ? next.error : undefined, attentionError].some(
+		(error) => error !== undefined,
+	);
 	const open = useCallback((id: SessionId) => links.open({ kind: "workspace", workspace: id }), [links]);
 	const needsTitle = messages.message("needsYou");
-	const sessionsTitle = messages.message(query === "" ? "recentSessions" : "sessionResults");
+	const recentTitle = messages.message("recentSessions");
 	const results = useMemo(() => {
-		const urgent: PaletteMatch[] = needs.map((row) => ({
-			key: row.row,
-			title: messages.message("needsYou"),
-			score: scoreSession(row, query),
-			row: <SessionChoice row={row} attention key={row.row} open={open} split={split} />,
-			withHint: (project) => (
-				<SessionChoice row={row} attention key={row.row} open={open} project={project} split={split} />
-			),
-		}));
+		const urgent: PaletteMatch[] = [];
+		const sessions: PaletteMatch[] = [];
+		const addSession = (choice: Choice, score: number) => {
+			const { session } = choice;
+			const group = choice.attention ? urgent : sessions;
+			group.push({
+				key: session,
+				title: messages.message(choice.attention ? "needsYou" : "sessionResults"),
+				score,
+				row: (
+					<SessionChoice
+						choice={choice}
+						key={session}
+						open={open}
+						split={session === focusedWorkspace ? undefined : split}
+					/>
+				),
+			});
+		};
+		if (query === "") {
+			const inNeed = new Set(asked.map(({ row }) => row));
+			for (const row of asked) {
+				addSession(listedSession(row, true), 1);
+			}
+			for (const row of recentRows.filter((each) => !inNeed.has(each.row)).slice(0, RECENT)) {
+				addSession(listedSession(row, false, row.touchedAt), 1);
+			}
+		} else {
+			for (const [at, { place, score }] of (matches ?? []).entries()) {
+				addSession(matchedSession(place), score - at / 1_000);
+			}
+		}
 		for (const request of matchingRequests) {
 			const prompt = requestPrompt(request);
 			urgent.push({
@@ -107,15 +137,8 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 				),
 			});
 		}
-		const sessions: PaletteMatch[] = matches.map((row) => ({
-			key: row.row,
-			title: messages.message("sessionResults"),
-			score: scoreSession(row, query),
-			row: <SessionChoice row={row} key={row.row} open={open} recent={query === ""} split={split} />,
-			withHint: (project) => <SessionChoice row={row} key={row.row} open={open} project={project} split={split} />,
-		}));
 		return { urgent, sessions, matches: query === "" ? undefined : [...urgent, ...sessions] };
-	}, [needs, matchingRequests, matches, query, open, split, links, root]);
+	}, [asked, recentRows, focusedWorkspace, matchingRequests, matches, query, open, split, links, root]);
 	useLayoutEffect(
 		() => report({ ...SESSION_PALETTE, matches: results.matches, pending, failed }),
 		[report, results.matches, pending, failed],
@@ -126,10 +149,10 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 				<CommandGroup title={needsTitle}>{results.urgent.map(({ row }) => row)}</CommandGroup>
 			) : null}
 			{query === "" && results.sessions.length > 0 ? (
-				<CommandGroup title={sessionsTitle}>{results.sessions.map(({ row }) => row)}</CommandGroup>
+				<CommandGroup title={recentTitle}>{results.sessions.map(({ row }) => row)}</CommandGroup>
 			) : null}
 			<SearchRetry error={waitingError} label={t("inboxRetry")} retry={retryWaiting} />
-			<SearchRetry {...next} />
+			{query === "" ? <SearchRetry {...next} /> : null}
 			<SearchRetry error={attentionError} retry={moreAttention.retry} />
 		</>
 	);
@@ -178,25 +201,24 @@ export function SplitPicker({
 }): ReactElement {
 	const query = useCommandMenuQuery().trim();
 	const { t } = useMessages(messages);
-	const { list: recent, pending, next } = useRecentSessions(root, query !== "");
-	const rows = useMemo(
-		() =>
-			recent.kind === "ready"
-				? filterSessions(
-						recent.rows.filter(({ row }) => row !== except),
-						query,
-					)
-				: [],
-		[recent, except, query],
-	);
-	const retry = next.error === undefined ? null : <SearchRetry {...next} />;
+	const { list: recent, pending: recentPending, next } = useRecentSessions(root);
+	const search = useSessionSearch(query, except);
+	const recentRows = recent.kind === "ready" ? recent.rows : EMPTY;
+	const matches = search.kind === "ready" ? search.held.data.matches : [];
+	const pending = query === "" ? recentPending : search.kind === "loading";
+	const rows =
+		query === ""
+			? recentRows.filter(({ row }) => row !== except).map((row) => listedSession(row, false))
+			: matches.map(({ place }) => matchedSession(place));
+	const searchError = search.kind === "failed" ? search.error : undefined;
+	const error = query === "" ? next.error : searchError;
 	return (
 		<CommandGroup title={messages.message(query === "" ? "recentSessions" : "sessionResults")}>
-			{rows.map((row) => (
-				<SessionChoice row={row} key={row.row} open={open} />
+			{rows.map((choice) => (
+				<SessionChoice choice={choice} key={choice.session} open={open} />
 			))}
-			{retry}
-			{retry === null && rows.length === 0 ? <p>{t(pending ? "loading" : "noSplitSessions")}</p> : null}
+			<SearchRetry error={error} retry={query === "" ? next.retry : undefined} />
+			{error === undefined && rows.length === 0 ? <p>{t(pending ? "loading" : "noSplitSessions")}</p> : null}
 		</CommandGroup>
 	);
 }
@@ -219,59 +241,60 @@ function SearchRetry({
 	);
 }
 
+type Choice = {
+	readonly session: SessionId;
+	readonly name: string;
+	readonly attention: boolean;
+	readonly hint: string;
+	readonly recent?: EpochMs | undefined;
+};
+
+function listedSession(row: MarkedRow, attention: boolean, recent?: EpochMs): Choice {
+	return {
+		session: sessionOf(row.row),
+		name: row.name,
+		attention,
+		hint: [attention ? askOf(row) : undefined, hostOf(row.summary)].filter(Boolean).join(" · "),
+		recent,
+	};
+}
+
+function matchedSession(place: RolePlaceMatch["place"]): Choice {
+	const attention = place.activity?.attention === "needs-you";
+	const project = place.path.length > 2 ? place.path.at(-2)?.name : undefined;
+	return {
+		session: sessionOf(place.workspace),
+		name: place.name,
+		attention,
+		hint: [attention ? place.terms?.ask : undefined, project, place.terms?.host].filter(Boolean).join(" · "),
+	};
+}
+
 function SessionChoice({
-	row,
-	attention,
+	choice,
 	open,
-	project,
-	recent = false,
 	split,
 }: {
-	readonly row: MarkedRow;
-	readonly attention?: true;
+	readonly choice: Choice;
 	readonly open: (session: SessionId) => void;
-	readonly project?: string;
-	readonly recent?: boolean;
 	readonly split?: ((session: SessionId) => unknown) | undefined;
 }) {
-	const hint = [attention ? askOf(row) : undefined, project, hostOf(row.summary)].filter(Boolean).join(" · ");
+	const { session, name, hint, attention, recent } = choice;
 	return (
 		<CommandItem
 			icon={attention ? InboxIcon : ChatBubbleIcon}
-			itemId={row.row}
-			title={row.name}
+			itemId={session}
+			title={name}
 			hint={hint === "" ? undefined : hint}
-			detail={recent ? <TimeAgo at={row.touchedAt} /> : undefined}
-			onPick={() => open(sessionOf(row.row))}
+			detail={recent === undefined ? undefined : <TimeAgo at={recent} />}
+			onPick={() => open(session)}
 			onSplit={
 				split === undefined
 					? undefined
 					: () => {
-							split(sessionOf(row.row));
+							split(session);
 						}
 			}
 		/>
-	);
-}
-
-function filterSessions(rows: readonly MarkedRow[], query: string): readonly MarkedRow[] {
-	if (query === "") {
-		return rows;
-	}
-	return rows
-		.map((row) => ({
-			row,
-			score: scoreSession(row, query),
-		}))
-		.filter(({ score }) => score > 0)
-		.sort((a, b) => b.score - a.score)
-		.map(({ row }) => row);
-}
-
-function scoreSession(row: MarkedRow, query: string): number {
-	return Math.max(
-		rankLabel(query, row.name),
-		rankLabel(query, hostOf(row.summary) ?? ""),
-		rankLabel(query, askOf(row) ?? ""),
 	);
 }

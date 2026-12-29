@@ -586,7 +586,9 @@ for (const viewport of [DESKTOP, PHONE]) {
 			await page.user.clear(field);
 			await page.user.type(field, "Renamed loose");
 			await page.user.keyboard("{Enter}");
-			await waitFor(() => assert.equal(document.querySelector(row(loose))?.textContent, "Renamed loose"));
+			await waitFor(() =>
+				assert.equal(document.querySelector(`${row(loose)} [data-coding-row-name]`)?.textContent, "Renamed loose"),
+			);
 			assert.deepEqual(
 				page.calls.log
 					.filter(({ contract }) => contract !== RequestInbox.name)

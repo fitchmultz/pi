@@ -230,8 +230,10 @@ await it("shows the actual layout preset and can equalize a custom vertical spli
 	await gone("[data-coding-layout-popup]");
 	await page.user.click(await present(`[data-coding-item="${loose}"] [data-coding-more]`));
 	await page.user.click(await present('[data-coding-action="pi.coding.split-bottom"]'));
+	await present(`[data-coding-row="${loose}"][data-active]`);
+	await page.loaded();
 	await page.user.click(await present(layout(loose)));
-	const columns = await present('[data-coding-layout-preset="columns"]');
+	const columns = await present('[data-coding-layout-popup][data-open] [data-coding-layout-preset="columns"]');
 	assert.equal(columns.getAttribute("aria-checked"), "false", "Open below is not Side by side");
 	assert.notEqual((await present(equalize)).getAttribute("aria-disabled"), "true");
 	await page.user.click(columns);

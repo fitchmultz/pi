@@ -5,7 +5,7 @@
 // (`useCommandMenuChip`), how a control elsewhere opens the menu on a page (`useOpenCommandMenu`, through
 // `CommandMenuOpener`), and the menu's button for whoever places it (`CommandMenuButton`).
 
-import type { EpochMs, KindName, MessageData } from "@earendil-works/pi-roam/v1";
+import type { EpochMs, KindName, MessageData, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { type Command, type CommandResult, SearchIcon, StepsIcon, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { type ComponentType, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { messages } from "./messages.ts";
@@ -43,6 +43,7 @@ export type PaletteMatch = {
 
 export type PaletteSourceProps = {
 	readonly query: string;
+	readonly focusedWorkspace: WorkspaceId | undefined;
 	readonly action: <A>(command: Command<A>) => ((args: A) => CommandResult) | undefined;
 	readonly report: (result: {
 		readonly pending: boolean;
