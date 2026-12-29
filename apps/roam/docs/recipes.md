@@ -4110,7 +4110,7 @@ See: target [§18](target-api.md#18-reusing-built-ins), [§21 "The chrome"](targ
 
 ### I want a sheet that Back closes
 
-`useSheet()` owns one history entry for the stack of sheets, and `SheetFrame` draws a sheet as a modal from 48rem and
+`useSheet()` owns one history entry for the stack of sheets, and `SheetFrame` draws a sheet as a modal from 42rem and
 a drawer below; the rules are [`page.md`](page.md)'s. `NewDocument` ([make a thing from the
 page](#i-want-to-make-a-thing-from-the-page)) opens its sheet with `sheet.open("new-document")`, draws it while
 `sheet.isOpen("new-document")`, and navigates to the new document before `sheet.close()`. The control that opens the
