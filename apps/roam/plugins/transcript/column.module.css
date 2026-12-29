@@ -30,8 +30,10 @@
 	padding-inline: var(--transcript-column-padding);
 }
 
-/* Prose blocks clamp to the 42rem reading measure on the start keyline; wide code blocks, tables, and diffs use 56rem. */
-.column :where([data-transcript-markdown]) :where(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, hr) {
+/* Prose blocks clamp to the 42rem reading measure on the start keyline; wide code blocks, tables, and diffs use 56rem,
+ * including inside lists and blockquotes. */
+.column :where([data-transcript-markdown])
+	:where(p, h1, h2, h3, h4, h5, h6, hr, :where(ul, ol, blockquote):not(:has(pre, table))) {
 	max-inline-size: var(--roam-measure-prose);
 }
 
