@@ -3,6 +3,7 @@
 // is its result's, following nothing live.
 
 import type { ImageViewerHandle } from "@earendil-works/elanor-react";
+import type { EntryId } from "@earendil-works/pi-durable";
 import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { type AgentConversation, SessionMedia } from "@earendil-works/pi-roam/v1/sessions";
@@ -36,6 +37,9 @@ export type TranscriptShared = {
 	readonly waiting: WaitingLines;
 	/** Quotes into the host's composer (`TranscriptProps.onQuote`); none when the host gave none. */
 	readonly quote: ((quote: Quote) => void) | undefined;
+	/** Fork a committed message in the session's main conversation, if the reader has Configure. */
+	readonly forkAt: ((entry: EntryId) => void) | undefined;
+	readonly forking: boolean;
 	/** Opens the host's model picker (`TranscriptProps.onPickModel`); none when the host gave none. */
 	readonly pickModel: (() => void) | undefined;
 	/**

@@ -9,7 +9,7 @@ import type { EpochMs } from "@earendil-works/pi-roam/v1";
 import type { InputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import type { MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
-import { type EntryRecord, useComponent } from "@earendil-works/pi-roam/v1/web";
+import { CallSplitIcon, type EntryRecord, useComponent, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { Fragment, type ReactNode, use, useCallback, useMemo } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { type ShownMention, saidOf, sentAtOf, textOf } from "../content.ts";
@@ -17,6 +17,7 @@ import { MessageFoot, type MessageFootProps, SenderLine } from "../contract.web.
 import { MentionChipView } from "../mention-chip.tsx";
 import { useMessageLabels } from "../message-labels.ts";
 import { useMessageTime } from "../message-time.ts";
+import { messages } from "../messages.ts";
 import { messageParts, plainText, type QuotedLine } from "../quote-text.ts";
 import { type Sender, SendersContext, senderOf } from "../senders.ts";
 import { TranscriptContext } from "../transcript-context.ts";
@@ -29,12 +30,28 @@ import styles from "./rows.module.css";
  */
 export function UserRow({ entry, expand }: { readonly entry: EntryRecord; readonly expand?: object | undefined }) {
 	const senders = use(SendersContext);
+	const transcript = use(TranscriptContext);
+	const { t } = useMessages(messages);
 	const labels = useMessageLabels();
 	const { author, content, mentions } = saidOf(entry, entry.model?.[0]?.content);
 	const sender = senderOf(author, senders);
+	const forkAt = transcript?.forkAt;
 	return (
 		<UserMessage
 			expand={expand}
+			actions={
+				forkAt === undefined
+					? undefined
+					: [
+							{
+								key: "fork",
+								label: t("forkFromHere"),
+								icon: <CallSplitIcon />,
+								disabled: transcript?.forking === true,
+								onPress: () => forkAt(entry.id),
+							},
+						]
+			}
 			footer={entry.kind === ChatEntry.kind ? labels.chat : undefined}
 			sender={sender}
 			text={textOf(content)}
@@ -220,7 +237,7 @@ function Foot({ entry, author }: Pick<MessageFootProps, "entry" | "author">) {
 	const isFilled = useComponent(MessageFoot) !== undefined;
 	if (shared === undefined || !isFilled) return null;
 	return (
-		<div className={styles.messageFoot}>
+		<div className={styles.messageFoot} data-transcript-message-foot="">
 			<MessageFoot session={shared.session} conversation={shared.conversation} entry={entry} author={author} />
 		</div>
 	);

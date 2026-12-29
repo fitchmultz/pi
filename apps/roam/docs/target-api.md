@@ -4117,11 +4117,12 @@ implement: ({ thing, workspace, caller, self }) => {               // A's one wo
 
 ### Who is main
 
-Problem: a switch of the session's tree or an edit and resend (not built yet:
-[ERNDL-1632 Forks and the session tree](https://linear.app/earendil/issue/ERNDL-1632)) makes a Durable fork of the main conversation, which gets
-a new id, so "main" moves off conversation 1. Rule: the main conversation is a choice on the agent thing, like a
+Problem: `/fork` and **Fork and switch everyone here** make a Durable fork of the main conversation, which gets a new
+id, so "main" moves off conversation 1 for everyone in the session. The full session tree and edit-and-resend remain planned
+([ERNDL-1632](https://linear.app/earendil/issue/ERNDL-1632)). Rule: the main conversation is a choice on the agent thing, like a
 conversation's model or location: A's `main` (stored on A's row, the server the one writer; Durable's root at the
-session's make, and for sessions stored without it), changed with `setMain` (Configure; the tree's switch of ERNDL-1632 is to call it).
+session's make, and for sessions stored without it), changed with `setMain` (Configure; a fork or
+**Switch branch for everyone…** calls it).
 Nothing stores another id for it, and nothing reads conversation 1 as main.
 
 ```ts
@@ -7147,8 +7148,8 @@ as the skills' does: `TemplatesList { workspace, machine, folder }` (`pi.prompt.
 as the skills' is: `looked` as the skills', found with `templates`, each template in the order found (name,
 description, argument hint when given, full path, source), several of one name too; never a template's text, which is
 read from its file when a send fills it in. A name `/` can't type (a
-space in it, or none: `review all.md`) is never offered, nor one named `compact` (the composer's own `/compact`, which
-wins as pi's built-ins do), and Settings lists either under "Skipped templates" saying why.
+space in it, or none: `review all.md`) is never offered, nor one named `compact` or `fork`: the composer's own commands
+win as pi's built-ins do. Settings lists skipped templates and says why.
 Behind it one server-local `TemplatesAt { machine, kind, folder }` per location, following it as `SkillsAt` does, the
 two folders watched (their entries, not below), and the files their links reach. The session's worker holds no list of templates; a send holds the
 one it needs (below). At

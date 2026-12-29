@@ -205,6 +205,12 @@ export const catalog = {
 		compactNow: "Compactar ahora",
 		compactWith: (instructions: string) => `Compactar con: ${instructions}`,
 		commandsTitle: "Comandos",
+		forkHint: "Abrir para todos una rama desde el último punto guardado",
+		forkFromHere: "Crear una rama aquí y abrirla para todos",
+		switchBranch: "Cambiar de rama para todos…",
+		branches: "Ramas de la sesión",
+		originalBranch: "Rama original",
+		branchNumber: (key: string) => `Rama ${key}`,
 		compactHint: "[instrucciones] · Compactar manualmente el contexto de la sesión",
 		close: "Cerrar",
 		draftNotSaved:

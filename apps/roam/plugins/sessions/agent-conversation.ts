@@ -7,7 +7,7 @@
 // a running one's cancel `compaction-cancel.ts`'s. A send to the people (chat mode) and the chat the agent hears with
 // the next input are `chat.ts`'s.
 
-import type { EntryId, InboxItem, InboxState, SubmissionId } from "@earendil-works/pi-durable";
+import type { Cursor, EntryId, InboxItem, InboxState, SubmissionId } from "@earendil-works/pi-durable";
 import {
 	type Context,
 	epochNow,
@@ -23,6 +23,7 @@ import {
 import {
 	ConversationKey,
 	conversationId,
+	conversationKey,
 	type InputAuthor,
 	inputAuthor,
 	type PlacedMention,
@@ -280,6 +281,35 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 					const { harness: found, conversation: opened } = await open(ctx);
 					await compactByHand(found, opened, ctx, instructions);
 					return null;
+				},
+				fork: async ({ at }, ctx) => {
+					const { harness, conversation: opened } = await open(ctx);
+					const record = await harness.durable.commit((tx) => tx.conversation(id), ctx);
+					if (record?.owner !== undefined)
+						throw invalid("args", "sessions: can't fork a subagent", {
+							message: messages.message("forkSubagent"),
+						});
+					const query = at === undefined ? {} : { minEntryId: at, maxEntryId: at };
+					const [entry] = (await opened.entries(query, 1, undefined, ctx)).items;
+					if (entry === undefined)
+						throw invalid("args", "sessions: no entry at the fork point", {
+							message: messages.message(at === undefined ? "nothingToFork" : "forkEntryMissing"),
+						});
+					const branch = await opened.fork(entry.id, { ownership: { kind: "ownerless" } }, ctx);
+					return conversationKey(branch.id);
+				},
+				branches: async (_args, ctx) => {
+					const { harness } = await open(ctx);
+					return harness.durable.commit(async (tx) => {
+						const keys: ConversationKey[] = [];
+						let cursor: Cursor | undefined;
+						do {
+							const page = await tx.scanConversations({ order: "descending" }, 100, cursor);
+							for (const row of page.items) if (row.owner === undefined) keys.push(conversationKey(row.id));
+							cursor = page.next;
+						} while (cursor !== undefined);
+						return keys;
+					}, ctx);
 				},
 				// A blocking compaction's cancel is a Stop of the conversation, answered as a Stop is; any other's once marked.
 				cancelCompaction: async ({ task }, ctx) => {

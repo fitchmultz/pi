@@ -209,7 +209,7 @@ export const ComposerFooterView = transcriptWeb.component<ComposerFooterViewProp
  * `dateTime` for a `<time>` and `label` in the reader's words, `null` where an entry has none; `quote`: quotes it into
  * the host's composer, `null` where the host offers no quoting; `arrived`: it was written in while it showed, so the
  * built-in foot fades in after its last letter), the built-in pieces drawn from that data (`copy`, Elanor's copy button
- * with its tooltip; `quoteButton`; `timeNode`), and `BuiltIn`, the built-in foot. The foot's element, its spacing
+ * with its tooltip; `quoteButton`; `forkButton` when the reader can fork; `timeNode`), and `BuiltIn`, the built-in foot. The foot's element, its spacing
  * from the text above and its layout are its own: nothing around it adds any.
  */
 export type AnswerFootProps = {
@@ -219,6 +219,7 @@ export type AnswerFootProps = {
 	readonly arrived: boolean;
 	readonly copy: ReactNode;
 	readonly quoteButton: ReactNode | null;
+	readonly forkButton?: ReactNode;
 	readonly timeNode: ReactNode | null;
 	readonly BuiltIn: ComponentType<AnswerFootProps>;
 };

@@ -232,6 +232,12 @@ export const messages = transcriptPlugin.messages({
 		commandsTitle: "Commands",
 		// pi's own words for `/compact` in its `/` list.
 		compactHint: "[instructions] · Manually compact the session context",
+		forkHint: "Switch everyone to a fork of the latest saved point",
+		forkFromHere: "Fork and switch everyone here",
+		switchBranch: "Switch branch for everyone…",
+		branches: "Session branches",
+		originalBranch: "Original branch",
+		branchNumber: (key: string) => `Branch ${key}`,
 		close: "Close",
 		draftNotSaved: "This draft can't be saved on this device: the browser's storage is full or turned off.",
 		suggestions: "Suggestions",

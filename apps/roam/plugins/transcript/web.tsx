@@ -19,7 +19,7 @@ import { AttachDropZone } from "./attach-drop.tsx";
 import { CODEMODE_TOOL } from "./cards.ts";
 import { codemodeWords } from "./codemode-card.ts";
 import { InColumn } from "./column.tsx";
-import { compactCompletion } from "./compact-completion.tsx";
+import { commandCompletions } from "./command-completions.tsx";
 import { MessageComposer } from "./composer.tsx";
 import { ComposerFooterImpl } from "./composer-footer.tsx";
 import { composerKeys } from "./composer-keys.ts";
@@ -171,7 +171,7 @@ export default defineFacet((host, self) => {
 	self.contribute(Translations, messages.translations);
 	composerKeys(self);
 	menuCommands(self);
-	compactCompletion(self);
+	commandCompletions(self);
 	pageHold(self, DetailCommandHold);
 	// The sends handed over to the sessions they made, sent by the page: a send goes on when its composer goes.
 	pageHold(self, HandedSendsHold);

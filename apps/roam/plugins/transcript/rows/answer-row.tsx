@@ -4,8 +4,15 @@
 // re-renders per frame. The row under a finished answer is the `AnswerFoot` token's (the built-in `answer-foot.tsx`).
 
 import { CopyButton, IconButton, TextReveal, Tooltip } from "@earendil-works/elanor-react";
+import type { EntryId } from "@earendil-works/pi-durable";
 import { type EpochMs, epochOf } from "@earendil-works/pi-roam/v1";
-import { type AssistantMessage, ReplyIcon, useMessages, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
+import {
+	type AssistantMessage,
+	CallSplitIcon,
+	ReplyIcon,
+	useMessages,
+	useNarrowViewport,
+} from "@earendil-works/pi-roam/v1/web";
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { answerOf } from "../content.ts";
@@ -45,6 +52,7 @@ export function AnswerRow({ row }: { readonly row: AnswerRowOf }) {
 			writing={!committed}
 			answeredAt={answerTime(message.timestamp)}
 			final={committed && row.final}
+			entry={committed ? row.entry.id : undefined}
 			reveal={reveal}
 			alone={row.alone}
 			onQuote={!committed || quote === undefined ? undefined : () => quote({ kind: "answer", key, markdown: text })}
@@ -84,6 +92,7 @@ function Answer(props: {
 	readonly writing: boolean;
 	readonly answeredAt: EpochMs;
 	readonly final: boolean;
+	readonly entry: EntryId | undefined;
 	readonly reveal: Reveal | undefined;
 	readonly alone: string | undefined;
 	/** Quotes the answer into the host's composer (a finished answer's footer action). */
@@ -122,7 +131,14 @@ function Answer(props: {
 				</WrittenIn>
 			)}
 			{props.final && !revealing ? (
-				<Foot id={props.id} arrived={reveal !== undefined} onQuote={props.onQuote} text={props.text} time={time} />
+				<Foot
+					id={props.id}
+					entry={props.entry}
+					arrived={reveal !== undefined}
+					onQuote={props.onQuote}
+					text={props.text}
+					time={time}
+				/>
 			) : null}
 		</article>
 	);
@@ -134,13 +150,15 @@ function Answer(props: {
  */
 function Foot(props: {
 	readonly id: string;
+	readonly entry: EntryId | undefined;
 	readonly text: string;
 	readonly time: MessageTime | undefined;
 	readonly arrived: boolean;
 	readonly onQuote: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
-	const { id, text, time, arrived, onQuote } = props;
+	const { id, entry, text, time, arrived, onQuote } = props;
+	const { forkAt, forking } = useTranscript();
 	const answer = useMemo(() => ({ key: id, markdown: text }), [id, text]);
 	return (
 		<AnswerFoot
@@ -160,6 +178,22 @@ function Foot(props: {
 				</ActionTip>
 			}
 			quote={onQuote ?? null}
+			forkButton={
+				entry === undefined || forkAt === undefined ? null : (
+					<ActionTip label={t("forkFromHere")}>
+						<IconButton
+							aria-label={t("forkFromHere")}
+							hierarchy="tertiary"
+							semantic="neutral"
+							data-transcript-fork={entry}
+							disabled={forking}
+							onClick={() => forkAt(entry)}
+						>
+							<CallSplitIcon />
+						</IconButton>
+					</ActionTip>
+				)
+			}
 			quoteButton={
 				onQuote === undefined ? null : (
 					<ActionTip label={t("quote")}>

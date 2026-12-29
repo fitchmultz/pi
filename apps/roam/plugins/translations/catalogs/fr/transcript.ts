@@ -206,6 +206,12 @@ export const catalog = {
 		compactNow: "Compacter maintenant",
 		compactWith: (instructions: string) => `Compacter avec : ${instructions}`,
 		commandsTitle: "Commandes",
+		forkHint: "Basculer tout le monde vers une branche créée au dernier point enregistré",
+		forkFromHere: "Créer une branche ici et y basculer tout le monde",
+		switchBranch: "Changer de branche pour tout le monde…",
+		branches: "Branches de la session",
+		originalBranch: "Branche d’origine",
+		branchNumber: (key: string) => `Branche ${key}`,
 		compactHint: "[instructions] · Compacter manuellement le contexte de la session",
 		close: "Fermer",
 		draftNotSaved:

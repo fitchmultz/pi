@@ -52,6 +52,7 @@ import {
 	LocationCommand,
 	MakeDefaultCommand,
 	SessionLocation,
+	useMainConversation,
 	useSessionAgent,
 } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
@@ -86,8 +87,9 @@ import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { conversationDraft, draftStoreOf, useDraftStore } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
+import { forkAsked, useBranchActions } from "./fork-command.ts";
 import { handedOut } from "./handed-sends.tsx";
-import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
+import { type Compacting, useCompactContext, useStopRun, useSwitchBranch } from "./menu-commands.tsx";
 import { messages } from "./messages.ts";
 import { ModelRefused, type ModelSetter, useModelChoice } from "./model-choice.ts";
 import { useTakenBack } from "./taken-back.ts";
@@ -242,6 +244,11 @@ function Wired(
 	// Compact context…'s and context-popover Compact now's refusal ("Nothing to compact yet"), said above the field as
 	// a refused pick is.
 	const [refused, setRefused] = useState<string>();
+	const active = useMainConversation(session);
+	const branchFeed = active.kind === "ready" && active.main === conversation ? compactor : undefined;
+	const { actions: branches } = useBranchActions(branchFeed, configure);
+	const fork = branches?.fork;
+	useSwitchBranch(branchFeed, conversation, branches?.select, setRefused);
 	const where = useMemo<MentionWhere>(() => ({ workspace: session, session, conversation }), [session, conversation]);
 	const parts = useRegistry(ComposerParts);
 	const hasStatusPart = useMemo(
@@ -326,6 +333,11 @@ function Wired(
 		) => {
 			// A replacement Composer may submit even while the built-in one disables Send.
 			if (pending) throw new Error(t("loading"));
+			if (recovery !== true && fork !== undefined && forkAsked(parts)) {
+				const result = await fork();
+				if (result.kind === "failed") throw new Error(result.error);
+				return;
+			}
 			// Without Configure the text goes to the agent as typed. A recovered retry always submits its literal text:
 			// the original send was not intercepted, even if Configure was granted since.
 			const asked = recovery === true ? undefined : compactAsked(parts);
@@ -381,6 +393,7 @@ function Wired(
 			restore,
 			conversation,
 			compact,
+			fork,
 			host,
 			session,
 			pending,
@@ -394,8 +407,9 @@ function Wired(
 		],
 	);
 	const recovers = useCallback(
-		(parts: readonly SendPart[]) => compact === undefined || compactAsked(parts) === undefined,
-		[compact],
+		(parts: readonly SendPart[]) =>
+			(compact === undefined || compactAsked(parts) === undefined) && (fork === undefined || !forkAsked(parts)),
+		[compact, fork],
 	);
 	const expectedModelAtSubmit = useCallback(
 		(parts: readonly SendPart[], how: SendHow) =>
