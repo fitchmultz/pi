@@ -810,6 +810,8 @@ mod tests {
     const READY_FILE_ENV: &str = "PI_ENV_TEST_READY_FILE";
     #[cfg(unix)]
     const DETACHED_READY_ENV: &str = "PI_ENV_TEST_DETACHED_READY";
+    #[cfg(unix)]
+    const STEADY_READY_ENV: &str = "PI_ENV_TEST_STEADY_READY";
 
     #[cfg(unix)]
     #[test]
@@ -1152,24 +1154,60 @@ mod tests {
         assert_eq!(stdout, "hello from daemon stdin\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "started by a_timeout_after_the_process_exited_reports_its_exit_code_and_run_time"]
+    fn steady_writer() {
+        let Ok(ready) = std::env::var(STEADY_READY_ENV) else {
+            return;
+        };
+        let mut ready = OpenOptions::new().write(true).open(ready).unwrap();
+        let _ = ready.write_all(b"1\n");
+        drop(ready);
+        let mut stdout = std::io::stdout();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if stdout.write_all(b"tick\n").is_err() || stdout.flush().is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     // pi #11613: a timeout after the process exited, while what it left running kept writing, keeps its exit code.
     #[cfg(unix)]
     #[test]
     fn a_timeout_after_the_process_exited_reports_its_exit_code_and_run_time() {
-        let script = "(while :; do echo tick; sleep 0.02; done) & sleep 0.2; exit 3";
-        let timeout = Some(Duration::from_secs(1));
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-steady-");
+        let folder = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let ready = Path::new(&folder)
+            .join("ready.fifo")
+            .to_string_lossy()
+            .into_owned();
+        let fifo = std::ffi::CString::new(ready.as_str()).unwrap();
+        // SAFETY: `fifo` is a valid NUL-terminated path in our temp directory.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let helper = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        // Synchronize on a FIFO and write from this binary rather than forking `/bin/sleep` in a loop so macOS
+        // scheduling jitter cannot stall stdout past `EXIT_STDIO_GRACE`.
+        let script = r#"PI_ENV_TEST_STEADY_READY="$2" "$1" --ignored --exact exec::tests::steady_writer & read _ < "$2"; sleep 0.2; exit 3"#;
+        let timeout = Some(Duration::from_millis(1500));
         let (result, _) = exec(
-            &["sh", "-c", script],
-            &sys::tmpdir(),
+            &["sh", "-c", script, "sh", &helper, &ready],
+            &folder,
             timeout,
             &Control::default(),
         );
+        let _ = std::fs::remove_dir_all(&folder);
         let failure = result.unwrap_err().to_json();
         assert_eq!(failure["code"], "timeout");
         assert_eq!(failure["exitCode"], 3);
         let after = failure["exitedAfterMs"].as_u64().unwrap();
         // From 100: the shell already runs while `spawn` returns, and the clock starts after that.
-        assert!((100..1000).contains(&after), "exited after {after} ms");
+        assert!((100..1500).contains(&after), "exited after {after} ms");
     }
 
     #[cfg(unix)]

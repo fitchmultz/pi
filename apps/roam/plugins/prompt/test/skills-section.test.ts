@@ -186,6 +186,31 @@ describe("the skills in the agent's prompt with project skills alone", () => {
 		assert.doesNotMatch(now.get("skills")!, /deploy/);
 	});
 
+	it("applies exact and wildcard skill exposure overrides in both directions", async () => {
+		await putSkill(work, ".pi/skills", "review", "description: Reviews code.");
+		await putSkill(work, ".pi/skills", "deploy-prod", "description: Deploys prod.");
+		await putSkill(
+			work,
+			".pi/skills",
+			"deploy-staging",
+			"description: Deploys staging.\ndisable-model-invocation: true",
+		);
+		await sections((now) => now.get("skills")?.includes("<name>review</name>") === true);
+		const store = await t!.host.get(SkillsStore, {}, context);
+		const thing = await pis();
+		await store.setExposure(
+			{ thing, changes: { review: "manual", "deploy-*": "manual", "deploy-staging": "direct" } },
+			context,
+		);
+		const overridden = await sections(
+			(now) =>
+				now.get("skills")?.includes("<name>deploy-staging</name>") === true &&
+				now.get("skills")?.includes("<name>review</name>") === false,
+		);
+		assert.doesNotMatch(overridden.get("skills")!, /<name>deploy-prod<\/name>/);
+		await store.setExposure({ thing, changes: { review: null, "deploy-*": null, "deploy-staging": null } }, context);
+	});
+
 	it("comes after the AGENTS.md files and the instructions", async () => {
 		await writeFile(join(work, "AGENTS.md"), "Use npm.");
 		await putSkill(work, ".pi/skills", "review", "description: Reviews code.");

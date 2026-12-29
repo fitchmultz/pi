@@ -23,12 +23,16 @@ export interface GoogleVertexOptions extends GoogleOptions {
 const API_VERSION = "v1";
 const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
 
-export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
+export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (model, context, options) =>
+	streamVertex(model, context, options, options?.maxTokens !== undefined);
+
+function streamVertex(
 	model: Model<"google-vertex">,
 	context: TranscriptContext,
-	options?: GoogleVertexOptions,
-): AssistantMessageEventStream =>
-	streamGoogle("google-vertex", model, context, options, (fetch) => {
+	options: GoogleVertexOptions | undefined,
+	hasExplicitMaxTokens: boolean,
+): AssistantMessageEventStream {
+	return streamGoogle("google-vertex", model, context, options, hasExplicitMaxTokens, (fetch) => {
 		const apiKey = resolveApiKey(options);
 		// Create the client using either a Vertex API key, if provided, or ADC with project and location
 		return apiKey
@@ -43,6 +47,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 					fetch,
 				);
 	});
+}
 
 export const streamSimple: StreamFunction<"google-vertex", SimpleStreamOptions> = (
 	model: Model<"google-vertex">,
@@ -53,15 +58,20 @@ export const streamSimple: StreamFunction<"google-vertex", SimpleStreamOptions> 
 		...buildBaseOptions(model, context, options, undefined),
 		toolChoice: options?.toolChoice,
 	} satisfies GoogleVertexOptions;
-	return stream(model, context, {
-		...base,
-		thinking: resolveGoogleSimpleThinking(
-			model,
-			options?.reasoning,
-			(level) => getGoogleBudget(model, level, options?.thinkingBudgets),
-			options?.thinkingDisplay,
-		),
-	} satisfies GoogleVertexOptions);
+	return streamVertex(
+		model,
+		context,
+		{
+			...base,
+			thinking: resolveGoogleSimpleThinking(
+				model,
+				options?.reasoning,
+				(level) => getGoogleBudget(model, level, options?.thinkingBudgets),
+				options?.thinkingDisplay,
+			),
+		},
+		options?.maxTokens !== undefined,
+	);
 };
 
 function createClient(

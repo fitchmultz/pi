@@ -3,17 +3,17 @@
 // withholds Edit; each store write sets the switches given and hands the lock check what it changes. A switch's file
 // form is its stored one (a boolean), so nothing is converted.
 
-import type { Ctx, PiRoamPrincipal, Schema, ThingId } from "@earendil-works/pi-roam/v1";
+import type { Ctx, JsonValue, PiRoamPrincipal, Schema, ThingId } from "@earendil-works/pi-roam/v1";
 import type { Applied, FieldValues, PolicyHooks } from "@earendil-works/pi-roam/v1/server";
 
 /** A switch a store write changes: what it held and what it is set to (`checkLocks`' change). */
-export type SwitchChange = { readonly field: string; readonly from: boolean; readonly to: boolean };
+export type SwitchChange = { readonly field: string; readonly from: JsonValue; readonly to: JsonValue };
 
 /**
- * The policy part of a switch kind whose things' switches are `fields`: `read` answers a thing's switches as stored now,
+ * The policy part of a switch kind whose things' fields are `fields`: `read` answers a thing's values as stored now,
  * `apply` writes those given in one store write (`write`, which checks the lock in its commit).
  */
-export function switchesPolicy<T extends ThingId, F extends Record<string, Schema<boolean>>>(
+export function switchesPolicy<T extends ThingId, F extends Record<string, Schema<JsonValue>>>(
 	fields: F,
 	read: (thing: T, ctx: Ctx<PiRoamPrincipal>) => Promise<FieldValues<F>>,
 	write: (thing: T, switches: Partial<FieldValues<F>>, ctx: Ctx<PiRoamPrincipal>) => Promise<unknown>,

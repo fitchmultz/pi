@@ -160,6 +160,7 @@ describe("the pane commands", () => {
 		page = opening;
 		await opening.user.click(await drawn("[data-text='p1']"));
 		await waitFor(() => assert.equal(focusedBody(), P1, "the press focused p1's body"));
+		await opening.loaded();
 		return opening;
 	}
 

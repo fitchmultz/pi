@@ -198,6 +198,11 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// which Gemini 4 can emit mid-stream on transient server failures; see `readInteraction`
 	// in google-interactions.ts.
 	"google interactions stream ended with status: failed(?![a-z0-9_])",
+	// The Google line-break guard can trip on a chunk that carries a finish reason.
+	"more than 512 consecutive line breaks",
+	// Google sent a terminal event, but generation ran out of tokens in a loop or without a reply.
+	'^Google (?:Interactions ended with status "incomplete"|stream ended with finish reason MAX_TOKENS) after repeating a degenerate whitespace/control loop\\.',
+	'^Google Interactions ended with status "incomplete" after exhausting \\d+ output tokens \\(\\d+ reasoning\\) without usable output\\.',
 	// OpenRouter: "Provider returned an empty response", and its wrapper for a provider that
 	// gave up, e.g. "Upstream error from Relace: The model stopped before completing the response."
 	"returned an empty response",

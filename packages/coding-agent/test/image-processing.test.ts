@@ -183,12 +183,17 @@ it("multiplexes concurrent display encodes on one worker, handles corrupt input,
 		expect(invalidSixel).toBeNull();
 		expect(posts.mock.calls).toHaveLength(3);
 		expect(new Set(posts.mock.contexts).size).toBe(1);
-		expect(terminate.mock.contexts).toEqual([posts.mock.contexts[0]]);
+		// Filter to this test's display workers: a shared Vitest worker may retire an earlier resize test's idleDecoder.
+		const firstWorker = posts.mock.contexts[0];
+		expect(terminate.mock.contexts.filter((worker) => worker === firstWorker)).toEqual([firstWorker]);
 		expect(await encodeDisplayImageInWorker({ op: "encode-sixel", ...source, widthPx: 12, heightPx: 24 })).toBe(
 			sixel,
 		);
-		expect(posts.mock.contexts.at(-1)).not.toBe(posts.mock.contexts[0]);
-		await terminate.mock.results.at(-1)!.value;
+		const secondWorker = posts.mock.contexts.at(-1);
+		expect(secondWorker).not.toBe(firstWorker);
+		const secondTerminateIndex = terminate.mock.contexts.lastIndexOf(secondWorker);
+		expect(secondTerminateIndex).toBeGreaterThanOrEqual(0);
+		await terminate.mock.results[secondTerminateIndex]!.value;
 	} finally {
 		vi.restoreAllMocks();
 	}

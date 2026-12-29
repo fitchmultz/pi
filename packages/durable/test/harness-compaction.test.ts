@@ -2861,10 +2861,21 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 		await chat.harness.close(context);
 	});
 
-	for (const [name, response] of [
-		["a stop whose input exceeds the window", answer("fine")],
-		["a length stop short of the requested output", fauxAssistantMessage("partial", { stopReason: "length" })],
-		["a length stop that fills the window without output", fauxAssistantMessage("", { stopReason: "length" })],
+	for (const [name, response, expectedError] of [
+		["a stop whose input exceeds the window", answer("fine"), "Context overflow"],
+		[
+			"a length stop short of the requested output",
+			{
+				...fauxAssistantMessage("partial", { stopReason: "length" }),
+				rawStopReason: "MAX_TOKENS",
+			},
+			"Response reached the output token limit (2 output tokens used).",
+		],
+		[
+			"a length stop that fills the window without output",
+			fauxAssistantMessage("", { stopReason: "length" }),
+			"Context overflow",
+		],
 	] as const) {
 		it(`compacts and retries once for ${name}`, async () => {
 			const chat = await open({ contextWindow: 300 });
@@ -2883,7 +2894,14 @@ describe("compaction pinning, silent overflow, and late policy changes", () => {
 			expect(chat.faux.summaryRequests).toHaveLength(1);
 			expect(chat.faux.agentRequests).toHaveLength(5);
 			expect(chat.faux.agentRequests.at(-1)?.messages.at(-1)).toMatchObject({ role: "user", content: "go" });
-			expect((await kinds(chat.root)).filter((kind) => kind === "pi.compaction")).toHaveLength(1);
+			const { items: entries } = await chat.root.entries({}, 100, undefined, context);
+			expect(entries.filter((entry) => entry.kind === "pi.compaction")).toHaveLength(1);
+			const replaced = entries.find(
+				(entry) =>
+					entry.kind === "pi.assistant" &&
+					(entry.model?.[0] as { stopReason?: string } | undefined)?.stopReason === "error",
+			);
+			expect((replaced?.model?.[0] as { errorMessage?: string } | undefined)?.errorMessage).toBe(expectedError);
 			await chat.harness.close(context);
 		});
 	}
