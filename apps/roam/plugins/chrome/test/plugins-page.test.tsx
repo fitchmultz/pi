@@ -251,14 +251,27 @@ describe("the owner's Plugins page", () => {
 			}),
 		);
 		await startWorker(session);
-		await rootFiles({ "polls/worker.ts": 'throw new Error("Polls worker failed to load");\nexport default {};\n' });
-		// Apply discovers the new facet even when the file watcher hasn't marked it.
-		await applied();
-		const last = await present("[data-chrome-plugins-last-apply]");
+		await hookOf("polls");
 		await page.loaded();
-		await page.user.click(last);
+		// A source whose build failed leaves a real pending change, even before the file watcher sees the new facet.
+		const repository = await unbuiltRepository();
+		await waitFor(() => assert.equal(applyOffered(), "Apply 1 change"));
+		const last = "[data-chrome-plugins-last-apply]";
+		const previous = (await present(last)).dataset.chromePluginsLastApply;
+		await rootFiles({ "polls/worker.ts": 'throw new Error("Polls worker failed to load");\nexport default {};\n' });
+		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugins-apply]"));
+		await waitFor(async () => assert.notEqual((await present(last)).dataset.chromePluginsLastApply, previous));
+		assert.deepEqual(callsOf(page, "apply"), [{ method: "apply", args: {} }]);
+		await page.loaded();
+		await page.user.click(await present(last));
 		const sheet = await present("[data-chrome-plugins-last-apply-sheet]");
-		await waitFor(() => assert.deepEqual(changes(), [["polls", "Pollsfiles changed"]]));
+		await waitFor(() =>
+			assert.deepEqual(changes(), [
+				[repository, "acme.unbuiltfiles changed · new version installed"],
+				["polls", "Pollsfiles changed"],
+			]),
+		);
 		await waitFor(() => assert.match(sheet.textContent ?? "", /Session worker · Release notes · reloaded/));
 		assert.ok(!sheet.textContent?.includes(session), "the full ID is not shown");
 		await page.user.click(await page.screen.findByRole("button", { name: "Close" }));
