@@ -395,35 +395,40 @@ export function historyRead(ownSession: () => SessionId): CodeModeTool {
 				}
 
 				if (remoteItems.length > 0) {
-					const remote = await readRemoteOrNone(
-						{
-							items: remoteItems,
-							...(args.around === undefined ? {} : { around: args.around }),
-							...(includeToolResults ? { includeToolResults: true } : {}),
-						},
-						context,
-					);
-					if (remote === undefined) {
-						if (localIds.length === 0) return remoteReadUnavailable();
-						notes.push("Cross-session entries could not be read because the search index is unavailable.");
+					if (remaining <= 0) {
+						truncated = true;
 					} else {
-						const remoteExcerpts: HistoryExcerpt[] = remote.entries.map((item) => ({
-							entry: formatCrossSessionEntryId(item.session, item.conversation, item.entry),
-							role: item.role,
-							session: item.session,
-							sessionTitle: item.sessionTitle,
-							conversation: item.conversation,
-							text: item.text,
-						}));
-						const budgeted = budgetExcerpts(remoteExcerpts, remaining, entries.length > 0);
-						entries = [...entries, ...budgeted.entries];
-						truncated = truncated || budgeted.truncated;
-						if (remote.missing.length > 0) {
-							notes.push(
-								`Not accessible or not found: ${remote.missing
-									.map((m) => `#${formatCrossSessionEntryId(m.session, m.conversation, m.entry)}`)
-									.join(", ")}.`,
-							);
+						const remote = await readRemoteOrNone(
+							{
+								items: remoteItems,
+								...(args.around === undefined ? {} : { around: args.around }),
+								...(includeToolResults ? { includeToolResults: true } : {}),
+								budget: remaining,
+							},
+							context,
+						);
+						if (remote === undefined) {
+							if (localIds.length === 0) return remoteReadUnavailable();
+							notes.push("Cross-session entries could not be read because the search index is unavailable.");
+						} else {
+							const remoteExcerpts: HistoryExcerpt[] = remote.entries.map((item) => ({
+								entry: formatCrossSessionEntryId(item.session, item.conversation, item.entry),
+								role: item.role,
+								session: item.session,
+								sessionTitle: item.sessionTitle,
+								conversation: item.conversation,
+								text: item.text,
+							}));
+							const budgeted = budgetExcerpts(remoteExcerpts, remaining, entries.length > 0);
+							entries = [...entries, ...budgeted.entries];
+							truncated = truncated || remote.truncated === true || budgeted.truncated;
+							if (remote.missing.length > 0) {
+								notes.push(
+									`Not accessible or not found: ${remote.missing
+										.map((m) => `#${formatCrossSessionEntryId(m.session, m.conversation, m.entry)}`)
+										.join(", ")}.`,
+								);
+							}
 						}
 					}
 				}

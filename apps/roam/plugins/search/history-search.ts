@@ -96,8 +96,11 @@ async function searchHistory(
 		throw invalid("args", "search: before cannot be used with all: true");
 	}
 
-	const indexedThrough =
-		(await index.bookmark({ session: callerSession, conversation: query.conversation }, ctx))?.through ?? 0;
+	const saved = await index.bookmark({ session: callerSession, conversation: query.conversation }, ctx);
+	let indexedThrough: HistoryMatches["indexedThrough"] = 0;
+	if (saved !== null) {
+		indexedThrough = query.includeToolResults === true ? (saved.toolThrough ?? saved.through) : saved.through;
+	}
 	return serverHost.root(async (serverCtx) => {
 		const callerPlace = await locateSessionWorkspace(callerSession, undefined, serverCtx);
 		const scope: CallerScope = { session: callerSession, parent: callerPlace?.parent, title: callerPlace?.title };
@@ -190,6 +193,7 @@ async function readHistory(
 				items: authorized,
 				...(query.around === undefined ? {} : { around: query.around }),
 				...(query.includeToolResults === undefined ? {} : { includeToolResults: query.includeToolResults }),
+				...(query.budget === undefined ? {} : { budget: query.budget }),
 			},
 			serverCtx,
 		);
@@ -222,7 +226,7 @@ async function readHistory(
 				missing.push(item);
 			}
 		}
-		return { entries, missing };
+		return { entries, missing, ...(stored.truncated === true ? { truncated: true } : {}) };
 	}, ctx);
 }
 

@@ -91,6 +91,7 @@ export type HistoryStoredEntry = Static<typeof HistoryStoredEntry>;
 const HistoryStoredRead = obj({
 	entries: arr(HistoryStoredEntry),
 	missing: arr(HistoryReadItem),
+	truncated: opt(bool()),
 });
 
 /** Stored entries and missing targets from an index history read (see `HistoryStoredRead`). */

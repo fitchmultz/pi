@@ -184,11 +184,15 @@ export const HistoryReadItem = obj({
 /** One target of a cross-session history read (see `HistoryReadItem`). */
 export type HistoryReadItem = Static<typeof HistoryReadItem>;
 
+/** Default maximum quoted characters returned by a single cross-session history read. */
+export const HISTORY_READ_BUDGET = 50_000;
+
 /** Requests indexed entries from other conversations or readable sibling sessions in the same workspace. */
 export const HistoryReadQuery = obj({
 	items: arr(HistoryReadItem, { min: 1, max: 20 }),
 	around: opt(int({ min: 0, max: 5 })),
 	includeToolResults: opt(bool()),
+	budget: opt(int({ min: 1, max: HISTORY_READ_BUDGET })),
 });
 
 /** A cross-session history read request (see `HistoryReadQuery`). */
@@ -211,6 +215,7 @@ export type HistoryReadEntry = Static<typeof HistoryReadEntry>;
 export const HistoryReadResult = obj({
 	entries: arr(HistoryReadEntry),
 	missing: arr(HistoryReadItem),
+	truncated: opt(bool()),
 });
 
 /** A cross-session history read answer (see `HistoryReadResult`). */

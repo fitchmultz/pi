@@ -528,21 +528,22 @@ describe("search index", () => {
 		);
 	});
 
+	const fill = (
+		session: Batch["session"],
+		conversation: Batch["conversation"],
+		messages: Batch["messages"],
+		toolMessages: NonNullable<Batch["toolMessages"]> = [],
+	) => {
+		const start = db.bookmark(session, conversation);
+		assert.ok(start);
+		const through = Math.max(
+			...messages.map((m) => m.entry),
+			...toolMessages.map((t) => t.entry),
+		) as Batch["through"];
+		db.index({ session, conversation, generation: start.generation, after: 0, through, messages, toolMessages });
+	};
+
 	it("searches and reads across authorized sessions, unsplit CJK text, and respects around and includeToolResults", () => {
-		const fill = (
-			session: Batch["session"],
-			conversation: Batch["conversation"],
-			messages: Batch["messages"],
-			toolMessages: NonNullable<Batch["toolMessages"]> = [],
-		) => {
-			const start = db.bookmark(session, conversation);
-			assert.ok(start);
-			const through = Math.max(
-				...messages.map((m) => m.entry),
-				...toolMessages.map((t) => t.entry),
-			) as Batch["through"];
-			db.index({ session, conversation, generation: start.generation, after: 0, through, messages, toolMessages });
-		};
 		fill(
 			SESSION,
 			MAIN,
@@ -631,8 +632,77 @@ describe("search index", () => {
 		assert.deepEqual(directTool.missing, [{ session: OTHER, conversation: BRANCH, entry: 99 }]);
 	});
 
+	it("redacts tool arguments on call-only assistant entries unless includeToolResults is true", () => {
+		fill(
+			SESSION,
+			MAIN,
+			[{ entry: ids.entry(1), role: "user", messageAt: epochOf(10), text: "Run secret lookup" }],
+			[
+				{
+					entry: ids.entry(2),
+					role: "assistant",
+					messageAt: epochOf(11),
+					text: '[tool: read] {"path":"secret_arg_token"}\n[tool: bash] {"command":"echo hidden"}',
+				},
+			],
+		);
+
+		const withoutOptIn = db.historyRead({
+			items: [{ session: SESSION, conversation: MAIN, entry: ids.entry(2) }],
+		});
+		assert.deepEqual(withoutOptIn.missing, []);
+		assert.deepEqual(withoutOptIn.entries, [
+			{ session: SESSION, conversation: MAIN, entry: 2, role: "assistant", text: "[tool: read]\n[tool: bash]" },
+		]);
+		assert.ok(!withoutOptIn.entries[0]?.text.includes("secret_arg_token"));
+
+		const withOptIn = db.historyRead({
+			items: [{ session: SESSION, conversation: MAIN, entry: ids.entry(2) }],
+			includeToolResults: true,
+		});
+		assert.deepEqual(withOptIn.entries, [
+			{
+				session: SESSION,
+				conversation: MAIN,
+				entry: 2,
+				role: "assistant",
+				text: '[tool: read] {"path":"secret_arg_token"}\n[tool: bash] {"command":"echo hidden"}',
+			},
+		]);
+	});
+
+	it("bounds historyRead text server-side to budget and reports truncated", () => {
+		fill(SESSION, MAIN, [
+			{ entry: ids.entry(1), role: "user", messageAt: epochOf(10), text: "A".repeat(200) },
+			{ entry: ids.entry(2), role: "assistant", messageAt: epochOf(11), text: "B".repeat(200) },
+			{ entry: ids.entry(3), role: "user", messageAt: epochOf(12), text: "C".repeat(200) },
+		]);
+
+		// Budget fits entry 1 + overhead (~280 chars) but not entry 2.
+		const multi = db.historyRead({
+			items: [{ session: SESSION, conversation: MAIN, entry: ids.entry(2) }],
+			around: 1,
+			budget: 350,
+		});
+		assert.equal(multi.truncated, true);
+		assert.equal(multi.entries.length, 1);
+		assert.equal(multi.entries[0]?.entry, 1);
+		assert.equal(multi.entries[0]?.text, "A".repeat(200));
+
+		// Budget smaller than the first entry clips on a UTF-16 code-point boundary and marks truncated.
+		fill(OTHER, MAIN, [{ entry: ids.entry(1), role: "user", messageAt: epochOf(20), text: "😀".repeat(60) }]);
+		const clipped = db.historyRead({
+			items: [{ session: OTHER, conversation: MAIN, entry: ids.entry(1) }],
+			budget: 100,
+		});
+		assert.equal(clipped.truncated, true);
+		assert.equal(clipped.entries.length, 1);
+		assert.ok((clipped.entries[0]?.text.length ?? 0) < 100);
+		assert.equal(clipped.entries[0]?.text.isWellFormed(), true);
+	});
+
 	for (const phase of ["startup", "running"] as const) {
-		it(`upgrades a format 2 index in place at ${phase}, keeping messages, cursors and deletions`, () => {
+		it(`upgrades a format 2 index in place at ${phase}, tracks toolThrough at 0 until backfilled, and preserves deletions`, () => {
 			db.close();
 			rmSync(path);
 			{
@@ -645,15 +715,34 @@ describe("search index", () => {
 				old.prepare("INSERT INTO deleted_sessions VALUES (?)").run(OTHER);
 			}
 			db = new SearchDatabase(path, phase);
-			assert.equal(db.bookmark(SESSION, MAIN)?.through, 5);
+			const upgraded = db.bookmark(SESSION, MAIN);
+			assert.equal(upgraded?.through, 5);
+			assert.equal(upgraded?.toolThrough, 0);
 			assert.equal(db.bookmark(OTHER, MAIN), null);
 			assert.equal(db.matches({ ...PAGE, query: "existing" }).length, 1);
-			const bookmark = db.bookmark(SESSION, MAIN)!;
-			db.index({
+
+			// Before backfill, prose history is indexed through 5 while includeToolResults reports indexedThrough 0.
+			assert.equal(
+				db.history({ session: SESSION, conversation: MAIN, query: "existing", limit: 10 }).indexedThrough,
+				5,
+			);
+			assert.equal(
+				db.history({
+					session: SESSION,
+					conversation: MAIN,
+					query: "existing",
+					limit: 10,
+					includeToolResults: true,
+				}).indexedThrough,
+				0,
+			);
+
+			// A normal forward batch advances through without falsely claiming pre-upgrade entries 1..5 were backfilled.
+			const afterForward = db.index({
 				session: SESSION,
 				conversation: MAIN,
-				generation: bookmark.generation,
-				after: bookmark.through,
+				generation: upgraded!.generation,
+				after: upgraded!.through,
 				through: ids.entry(6),
 				messages: [],
 				toolMessages: [
@@ -665,16 +754,62 @@ describe("search index", () => {
 					},
 				],
 			});
-			assert.equal(
-				db.history({
-					session: SESSION,
-					conversation: MAIN,
-					query: "upgraded_tool_hit",
-					limit: 10,
-					includeToolResults: true,
-				}).hits.length,
-				1,
-			);
+			assert.equal(afterForward?.through, 6);
+			assert.equal(afterForward?.toolThrough, 0);
+
+			// Backfill replays pre-upgrade tool entries 1..6 cleanly without duplicating entry 6.
+			const afterBackfill = db.index({
+				session: SESSION,
+				conversation: MAIN,
+				generation: afterForward!.generation,
+				after: 0,
+				through: ids.entry(6),
+				messages: [],
+				toolMessages: [
+					{
+						entry: ids.entry(2),
+						role: "assistant",
+						messageAt: epochOf(110),
+						text: '[tool: read] {"path":"pre_upgrade_arg.ts"}',
+					},
+					{
+						entry: ids.entry(3),
+						role: "toolResult",
+						messageAt: epochOf(120),
+						text: "[toolResult: read, done]\npre_upgrade_result",
+					},
+					{
+						entry: ids.entry(6),
+						role: "toolResult",
+						messageAt: epochOf(200),
+						text: "[toolResult: bash, done]\nupgraded_tool_hit",
+					},
+				],
+				backfillTools: true,
+			});
+			assert.equal(afterBackfill?.through, 6);
+			assert.equal(afterBackfill?.toolThrough, undefined);
+
+			const preHit = db.history({
+				session: SESSION,
+				conversation: MAIN,
+				query: "pre_upgrade_result",
+				limit: 10,
+				includeToolResults: true,
+			});
+			assert.equal(preHit.indexedThrough, 6);
+			assert.equal(preHit.hits.length, 1);
+			assert.equal(preHit.hits[0]?.entry, 3);
+
+			const postHit = db.history({
+				session: SESSION,
+				conversation: MAIN,
+				query: "upgraded_tool_hit",
+				limit: 10,
+				includeToolResults: true,
+			});
+			assert.equal(postHit.hits.length, 1);
+			assert.equal(postHit.hits[0]?.entry, 6);
 		});
 	}
 

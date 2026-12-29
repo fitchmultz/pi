@@ -3,6 +3,7 @@
 import type { EntryId } from "@earendil-works/pi-durable";
 import {
 	arr,
+	bool,
 	EpochMs,
 	int,
 	method,
@@ -22,7 +23,7 @@ import { searchPlugin } from "./plugin.ts";
 const Through = int<EntryId | 0>({ min: 0 });
 const Generation = str({ min: 36, max: 36 });
 
-const Bookmark = obj({ generation: Generation, through: Through });
+const Bookmark = obj({ generation: Generation, through: Through, toolThrough: opt(Through) });
 
 /** A saved bookmark, or null when the index cannot accept the range. */
 export const AvailableBookmark = union([Bookmark, nul()]);
@@ -55,6 +56,7 @@ export const BatchFields = {
 	through: Through,
 	messages: arr(Message, { max: BATCH_SIZE }),
 	toolMessages: opt(arr(ToolMessage, { max: BATCH_SIZE })),
+	backfillTools: opt(bool()),
 };
 
 const FeedBatch = obj(BatchFields);
