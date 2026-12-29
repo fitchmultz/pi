@@ -4,9 +4,52 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseDocument } from "yaml";
 import { codingAgentName, tuiPackageName, tuiPrebuildRelativePath, tuiPrebuildSmokeLines } from "./coding-agent-smoke.mjs";
-import { execNpmSync } from "./npm-command.mjs";
+import { spawnNpmSync } from "./npm-command.mjs";
 
 const dependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
+const transientNpmInstallPattern =
+	/\b(?:ETARGET|ECONNRESET|EAI_AGAIN|E50[234])\b|\b50[234]\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout)\b/i;
+const defaultNpmRetryDelaysMs = [2_000, 4_000];
+
+function sleepSync(milliseconds) {
+	if (milliseconds <= 0) return;
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+function outputText(value) {
+	if (typeof value === "string") return value;
+	return Buffer.isBuffer(value) ? value.toString("utf8") : "";
+}
+
+function runNpmInstall(args, directory, retryDelaysMs) {
+	const totalAttempts = retryDelaysMs.length + 1;
+	for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+		const result = spawnNpmSync(args, { cwd: directory, encoding: "utf8", stdio: "pipe", timeout: 300_000 });
+		const stdout = outputText(result.stdout);
+		const stderr = outputText(result.stderr);
+		if (!result.error && result.status === 0) {
+			if (stdout) process.stdout.write(stdout);
+			if (stderr) process.stderr.write(stderr);
+			return;
+		}
+		const delayMs = retryDelaysMs[attempt];
+		if (!result.error && delayMs !== undefined && transientNpmInstallPattern.test(`${stdout}\n${stderr}`)) {
+			process.stderr.write(
+				`Transient npm registry error during install (attempt ${attempt + 1}/${totalAttempts}), retrying in ${delayMs}ms...\n`,
+			);
+			rmSync(join(directory, "node_modules"), { force: true, recursive: true });
+			rmSync(join(directory, "package-lock.json"), { force: true });
+			sleepSync(delayMs);
+			continue;
+		}
+		if (stdout) process.stdout.write(stdout);
+		if (stderr) process.stderr.write(stderr);
+		if (result.error) throw result.error;
+		throw new Error(
+			`npm ${args.join(" ")} failed with ${result.signal ? `signal ${result.signal}` : `status ${String(result.status)}`}`,
+		);
+	}
+}
 
 // npm resolves a relative `file:` specifier from its working directory's real path, so the path between the two is
 // taken from real paths: a consumer under a linked folder (macOS's `/var/folders`, behind `/var` -> `/private/var`)
@@ -149,7 +192,13 @@ export function wireConsumer({ artifactSet, consumerDirectory, packageNames, pac
 	return manifest;
 }
 
-export function installConsumer({ artifactSet, directory, packageNames, packageManager = "npm" }) {
+export function installConsumer({
+	artifactSet,
+	directory,
+	packageNames,
+	packageManager = "npm",
+	retryDelaysMs = defaultNpmRetryDelaysMs,
+}) {
 	if (packageManager !== "npm" && packageManager !== "bun") throw new Error(`Unsupported package manager: ${packageManager}`);
 	if (packageNames.length === 0) throw new Error("At least one package is required");
 	for (const packageName of packageNames) artifactSet.getPackage(packageName);
@@ -158,9 +207,8 @@ export function installConsumer({ artifactSet, directory, packageNames, packageM
 	wireConsumer({ artifactSet, consumerDirectory: directory, packageNames });
 	const installArgs = packageManager === "bun" ? ["--production"] : ["--omit=dev", "--no-audit", "--no-fund"];
 	const args = ["install", "--ignore-scripts", ...installArgs];
-	const options = { cwd: directory, stdio: "inherit", timeout: 300_000 };
-	if (packageManager === "npm") execNpmSync(args, options);
-	else execFileSync(packageManager, args, options);
+	if (packageManager === "npm") runNpmInstall(args, directory, retryDelaysMs);
+	else execFileSync(packageManager, args, { cwd: directory, stdio: "inherit", timeout: 300_000 });
 }
 
 export function smokeTestNpmConsumer({ directory, artifactSet, packageName }) {

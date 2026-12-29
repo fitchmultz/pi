@@ -166,14 +166,24 @@ async function aimed(element: Element): Promise<Point> {
 			const { x, y } = middleOf(element);
 			const hit = document.elementFromPoint(x, y);
 			const now = `${x},${y}`;
-			if ((element as HTMLButtonElement).disabled) why = "it is disabled";
-			else if (box.width === 0 || hit === null) why = `it is not in view (${now}, ${box.width}x${box.height})`;
-			else if (hit !== element && !element.contains(hit)) why = `${tagOf(hit)} is over it`;
-			else if (slides(element)) why = "it is animated";
-			// The same place twice: no script moves it either.
-			else if (now === last) return { x, y };
-			else why = "it moves";
-			last = now;
+			if ((element as HTMLButtonElement).disabled) {
+				why = "it is disabled";
+				last = "";
+			} else if (box.width === 0 || hit === null) {
+				why = `it is not in view (${now}, ${box.width}x${box.height})`;
+				last = "";
+			} else if (hit !== element && !element.contains(hit)) {
+				why = `${tagOf(hit)} is over it`;
+				last = "";
+			} else if (slides(element)) {
+				why = "it is animated";
+				last = "";
+			} else if (now === last) return { x, y };
+			else {
+				// The same ready place twice: no script moves it either.
+				why = "it moves";
+				last = now;
+			}
 			await new Promise((resolve) => requestAnimationFrame(resolve));
 		}
 	} finally {

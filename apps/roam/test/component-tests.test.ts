@@ -240,6 +240,8 @@ describe("the Chromium of a page test", () => {
 			await made(".cache/ms-playwright/chromium-990/chrome-linux64/chrome");
 			const newest = await made(".cache/ms-playwright/chromium-1260/chrome-linux64/chrome");
 			assert.equal(found({ PATH: join(home, "bin") }), newest);
+			const newestArm64 = await made(".cache/ms-playwright/chromium-1270/chrome-linux-arm64/chrome");
+			assert.equal(found({ PATH: join(home, "bin") }), newestArm64);
 			const onPath = await made("bin/google-chrome");
 			assert.equal(found({ PATH: join(home, "bin") }), onPath);
 			assert.equal(found({ PATH: join(home, "bin"), CHROMIUM_BIN: "/opt/chrome" }), "/opt/chrome");
