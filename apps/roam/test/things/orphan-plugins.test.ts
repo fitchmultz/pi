@@ -12,6 +12,7 @@ import { afterEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
+	type FollowObserver,
 	isChordError,
 	type KindName,
 	NO_KIND,
@@ -583,6 +584,93 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 			},
 			context,
 			{ principal: asOwner },
+		);
+	});
+
+	await it("refreshes an already-open orphan row and enables Delete on the unknown -> first confirmed discovery transition", async () => {
+		let observer: FollowObserver<unknown> | undefined;
+		const basePlugins = idlePluginsView(new PluginFailures());
+		const baseRows = basePlugins.rows();
+		const runtime = runtimeFacet(standInConfig(), undefined, {
+			...basePlugins,
+			// Return `undefined` on initial attach so `ThingsStore` opens with unknown discovery (`knownPlugins === undefined`),
+			// then deliver the first confirmed (empty) discovery snapshot while `ManagedThingsList` is already open.
+			discovery: async (obs) => {
+				observer = obs;
+			},
+			rows: () => ({ ...baseRows, all: [] }),
+		});
+		const w = await world(context, [runtime, WIDGETS_ACTIVE]);
+		active = w;
+		const store = await w.host.get(ThingsStore, {}, context);
+		const piRow = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items.at(0);
+		if (piRow === undefined) {
+			throw new Error("Pi workspace missing");
+		}
+		const pi = piRow.workspace;
+		const owner = await store.machineOwner({}, context);
+		const asOwner: PiRoamPrincipal = { kind: "person", person: owner.person, name: owner.name };
+		let fixed: ThingId | undefined;
+		for (let i = 0; i < 40 && fixed === undefined; i++) {
+			const row = w.rows("things").find((r) => r.kind === FixedKind.name);
+			if (row !== undefined) {
+				fixed = ids.thing(String(row.thing));
+			} else {
+				await sleep(25);
+			}
+		}
+		assert.ok(fixed !== undefined, "seed created");
+		assert.ok(observer !== undefined, "discovery observer registered");
+
+		// Unload its facet so its kind is unregistered while discovery is still unknown.
+		await w.reload(acme.folder, context, EMPTY_FACET);
+
+		await w.host.root(
+			async (ctx) => {
+				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
+				(await managed.list.watch(ctx)).start(async () => {});
+				await until(
+					managed.list,
+					(l) => l.rows.find((r) => r.thing === fixed)?.available === false,
+					within("listed unavailable while discovery is unknown", ctx),
+				);
+				assert.equal(
+					managed.list.value.rows.find((r) => r.thing === fixed)?.uninstalled,
+					undefined,
+					"uninstalled is unset while discovery state is unknown",
+				);
+				assert.equal(
+					await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
+					"invalid fixedStays",
+					"delete refused while discovery state is unknown",
+				);
+
+				// First confirmed discovery snapshot arrives (empty plugins, identical excluded set) -> World must refresh!
+				observer?.advance(
+					{ kind: "value", value: { plugins: [], problems: [] }, ops: [], retired: false },
+					context,
+				);
+
+				await until(
+					managed.list,
+					(l) => l.rows.find((r) => r.thing === fixed)?.uninstalled === true,
+					within("already-open orphan row refreshes to uninstalled: true on first confirmed discovery", ctx),
+				);
+				const ws = await ctx.get(Workspace, { workspace: pi }, { readyTimeout: 500 });
+				await until(ws.state, () => ws.removeThing !== undefined, within("Move in Pi", ctx));
+				const removeThing = ws.removeThing;
+				if (removeThing === undefined) {
+					throw new Error("removeThing unavailable");
+				}
+				await removeThing({ thing: fixed }, ctx);
+			},
+			context,
+			{ principal: asOwner },
+		);
+		assert.equal(
+			w.rows("things").some((r) => r.thing === fixed),
+			false,
+			"fixed orphan deleted once first confirmed discovery arrived",
 		);
 	});
 

@@ -623,6 +623,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		let unidentifiedBuiltIn = false;
 		let unidentifiedThirdParty = false;
 		const rememberedByDir = new Map<string, PluginName>();
+		let discoveryGeneration = 0;
+		const resetDiscovery = (): void => {
+			discoveryGeneration++;
+			excludedPlugins = NO_PLUGINS;
+			knownPlugins = undefined;
+			unidentifiedBuiltIn = false;
+			unidentifiedThirdParty = false;
+			rememberedByDir.clear();
+		};
 		const readDiscovery = (
 			rows: readonly PluginRow[],
 			applied?: ReturnType<ServerRuntime["plugins"]["rows"]>["applied"],
@@ -714,12 +723,14 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				detachConfig = attached.detach;
 				installConfig(attached.value, ctx);
 				// Minimal test hosts omit `runtime.value.plugins`; real servers and testServer provide live discovery.
+				resetDiscovery();
+				const gen = discoveryGeneration;
 				const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
 				if (pluginsView !== undefined) {
 					const attachedPlugins = await pluginsView.discovery(
 						{
 							advance: (call) => {
-								if (call.kind !== "value") return;
+								if (call.kind !== "value" || gen !== discoveryGeneration) return;
 								const pluginRows = pluginsView.rows();
 								readDiscovery(pluginRows.all ?? (call.value as DiscoveryRows).plugins, pluginRows.applied);
 							},
@@ -763,7 +774,10 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			},
 			(opened) => {
 				detachConfig?.();
+				detachConfig = undefined;
 				detachPlugins?.();
+				detachPlugins = undefined;
+				resetDiscovery();
 				opened.close();
 			},
 		);
