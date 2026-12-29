@@ -63,11 +63,9 @@ function searchCandidates(agent: Agent, declared: ReadonlySet<string>) {
 		}
 	}
 	const unsearchable = new Map<string, DiscoveryTool>();
-	for (const extension of agent.extensions) {
-		for (const { name } of extension.tools ?? []) {
-			if (!tools.has(name) && !name.startsWith(CODEMODE_INTERNAL_PREFIX)) {
-				unsearchable.set(name, { name, namespace: namespaces.get(name)?.name });
-			}
+	for (const { name } of [...agent.tools, ...agent.callable]) {
+		if (!tools.has(name) && !name.startsWith(CODEMODE_INTERNAL_PREFIX)) {
+			unsearchable.set(name, { name, namespace: namespaces.get(name)?.name });
 		}
 	}
 	return {

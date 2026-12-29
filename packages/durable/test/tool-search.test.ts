@@ -285,6 +285,25 @@ describe("deferred tools and tool_search", () => {
 		},
 	);
 
+	it("loads a granted suffix match without exposing an excluded exact name", async () => {
+		const chat = setup();
+		const excluded = tool("read", "Read a local file");
+		const allowed = tool("mcp__docs__read", "Read a document", { deferred: true });
+		chat.registry.install(defineExtension({ name: "readers", tools: [excluded, allowed] }));
+		chat.faux.setResponses([call("tool_search", { query: "read" }), DONE]);
+		const { harness, root } = await openChat(new MemoryStorage(), chat);
+		try {
+			await root.configure({ tools: { remove: [excluded] } }, context);
+			await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+			expect(toolResultTexts(await allEntries(root))).toEqual([
+				"Loaded 1 tool. They are available from your next call:\n- mcp__docs__read: Read a document",
+			]);
+			expect(await offered(root)).toContain("mcp__docs__read");
+		} finally {
+			await harness.close(context);
+		}
+	});
+
 	it.each([true, false])(
 		"inlines callable matches when model tool changes are unsupported (codemode: %s)",
 		async (codemode) => {
