@@ -180,8 +180,11 @@ function watchPaths(
 			// with their package, the home directory, and OS roots.
 			if (
 				parent === dirname(parent) ||
-				(origin !== undefined && (isPathWithin(parent, home) || dirname(parent) === parse(parent).root)) ||
-				(path !== first && (origin === undefined || isPathWithin(parent, dirname(origin))))
+				(path !== first &&
+					(origin === undefined ||
+						isPathWithin(parent, dirname(origin)) ||
+						isPathWithin(parent, home) ||
+						dirname(parent) === parse(parent).root))
 			) {
 				break;
 			}

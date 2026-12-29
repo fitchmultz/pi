@@ -1,4 +1,4 @@
-import { existsSync, type FSWatcher } from "node:fs";
+import { type BigIntStats, existsSync, type FSWatcher, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 import { type BackgroundCommandJob, backgroundCommandControlDirectory } from "./jobs.ts";
@@ -6,6 +6,15 @@ import { type BackgroundCommandJob, backgroundCommandControlDirectory } from "./
 // Check for missed events and workers that die without writing state, and retry unavailable watches.
 // Match half of the delivery lease's stale period.
 const RECOVERY_MS = 5_000;
+
+function directoryIdentity(path: string): BigIntStats | undefined {
+	try {
+		return statSync(path, { bigint: true, throwIfNoEntry: false });
+	} catch {
+		// The watch's own error handler handles inaccessible directories.
+		return undefined;
+	}
+}
 
 /** Watch durable job creation and state changes, polling only for recovery. */
 export class BackgroundCommandWatch {
@@ -117,9 +126,24 @@ export class BackgroundCommandWatch {
 		if (this.watchers.has(path)) {
 			return false;
 		}
-		const watcher = watchWithErrorHandler(
+		const identity = directoryIdentity(path);
+		const watcher: FSWatcher | null = watchWithErrorHandler(
 			path,
 			(_event, name) => {
+				if (this.watchers.get(path) !== watcher) {
+					return;
+				}
+				// A self-rename is reported under the directory's own name (a change on macOS).
+				// The path can already exist again while the watch is still on the old inode.
+				if (name === null || name === "" || name === basename(path)) {
+					const current = directoryIdentity(path);
+					if (!current || current.dev !== identity?.dev || current.ino !== identity.ino) {
+						this.watchers.delete(path);
+						closeWatcher(watcher);
+						this.changed();
+						return;
+					}
+				}
 				if (name === null || name === "" || matches(name)) {
 					this.changed();
 				}

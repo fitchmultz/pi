@@ -7,6 +7,7 @@ import fs, {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmdirSync,
 	rmSync,
 	statSync,
@@ -315,6 +316,30 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 
 		// Leave intervals frozen. Only the real filesystem event can discover the new directory.
 		h.setResponses([fauxAssistantMessage("External job consumed")]);
+		const job = seedRunningJob(h);
+		job.finish();
+		await expect.poll(() => notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+		await h.session.waitForIdle();
+	});
+
+	it.each(["rename", "delete"])("rediscovers a missing job root after ancestor %s", async (action) => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-moved-")));
+		roots.push(directory);
+		const owner = SessionManager.create(directory, join(directory, "sessions"));
+		const parent = dirname(backgroundCommandDirectory(owner));
+		mkdirSync(parent, { recursive: true });
+		const h = await harness(owner);
+		await waitForWatchStartup();
+		if (action === "rename") {
+			renameSync(parent, join(directory, "previous"));
+		} else {
+			rmdirSync(parent);
+		}
+		mkdirSync(parent);
+		// Reattachment gets just one guard. The new job must then arrive with intervals frozen.
+		await waitForWatchStartup();
+		h.setResponses([fauxAssistantMessage("Replacement job consumed")]);
 		const job = seedRunningJob(h);
 		job.finish();
 		await expect.poll(() => notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
