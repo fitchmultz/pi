@@ -556,24 +556,46 @@ describe("git working-tree quick actions", () => {
 	it("preserves file/directory merge conflicts across unstage-all and stage-all", async () => {
 		const dir = await freshRepo();
 		try {
-			await writeFile(join(dir, "entry"), "file-in-base\n");
+			// HEAD holds file `entry`, index deletes `entry` and holds unmerged `entry/child.txt` (stages 2 & 3).
+			await writeFile(join(dir, "entry"), "file-in-head\n");
 			git(dir, "add", "entry");
 			git(dir, "commit", "-m", "Add entry file");
-			git(dir, "checkout", "-b", "other");
-			git(dir, "rm", "entry");
+			const ours = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+				cwd: dir,
+				input: "ours\n",
+				encoding: "utf8",
+			}).trim();
+			const theirs = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+				cwd: dir,
+				input: "theirs\n",
+				encoding: "utf8",
+			}).trim();
+			git(dir, "rm", "-q", "entry");
 			await mkdir(join(dir, "entry"), { recursive: true });
-			await writeFile(join(dir, "entry", "child.txt"), "dir-in-other\n");
-			git(dir, "add", "-A");
-			git(dir, "commit", "-m", "Replace entry with directory");
-			git(dir, "checkout", "main");
-			await writeFile(join(dir, "entry"), "file-in-main\n");
-			git(dir, "add", "entry");
-			git(dir, "commit", "-m", "Edit entry file on main");
-			assert.throws(() => git(dir, "merge", "other"));
+			await writeFile(join(dir, "entry", "child.txt"), "conflict\n");
+			execFileSync("git", ["update-index", "--index-info"], {
+				cwd: dir,
+				input: `100644 ${ours} 2\tentry/child.txt\n100644 ${theirs} 3\tentry/child.txt\n`,
+				encoding: "utf8",
+			});
+			// Pre-condition: `diff-index` lists exact `entry`, while `ls-files -u` lists ONLY `entry/child.txt`.
+			const diffIndexPaths = git(dir, "diff-index", "--cached", "--name-only", "HEAD").trim().split("\n");
+			assert.ok(diffIndexPaths.includes("entry"));
+			const unmergedBefore = git(dir, "ls-files", "-u").trim().split("\n");
+			assert.ok(unmergedBefore.every((line) => line.endsWith("\tentry/child.txt")));
+
 			await writeFile(join(dir, "regular.txt"), "regular\n");
 			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			const staged = await GIT_BACKEND.working!(env, dir, context);
+			assert.ok(staged.staged.some((f) => f.path === "regular.txt"));
+			// Without ancestor/descendant filtering, `unstage all` passes `entry` to `git reset HEAD -- entry`,
+			// which matches directory prefix `entry` and destroys `entry/child.txt`'s unmerged stages.
 			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
-			assert.match(git(dir, "ls-files", "-u"), /\bentry\b/);
+			const after = await GIT_BACKEND.working!(env, dir, context);
+			assert.ok(!after.staged.some((f) => f.path === "regular.txt"));
+			const unmergedAfter = git(dir, "ls-files", "-u").trim().split("\n");
+			assert.equal(unmergedAfter.length, 2);
+			assert.ok(unmergedAfter.every((line) => line.endsWith("\tentry/child.txt")));
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
