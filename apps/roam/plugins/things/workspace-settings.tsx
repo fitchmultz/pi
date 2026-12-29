@@ -356,7 +356,12 @@ function Face({
 							showHiddenPending={showHiddenAction.pending}
 							workspace={workspace}
 						/>
-						{newHere === null ? null : <RowList>{newHere}</RowList>}
+						{newHere === null ||
+						activeTopic !== "all" ||
+						query.trim() !== "" ||
+						pluginFilter !== undefined ? null : (
+							<RowList>{newHere}</RowList>
+						)}
 					</>
 				)}
 			</div>

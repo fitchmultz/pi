@@ -1011,7 +1011,6 @@ function PluginRow({
 		"data-chrome-plugin-state": state.kind,
 		"data-chrome-plugin-page-errors": String(pageErrors),
 	};
-	const update = pageErrors > 0 ? t("pageErrorsCount", pageErrors) : available;
 	const settingsMore: More | undefined =
 		onOpenSettings === undefined || row.manifest === null
 			? undefined
@@ -1028,7 +1027,9 @@ function PluginRow({
 			<ValueRow
 				data={data}
 				description={
-					state.kind === "loaded" ? listed.description || undefined : (update ?? (listed.description || undefined))
+					state.kind === "loaded"
+						? [listed.description, errorLine].filter(Boolean).join(" · ") || undefined
+						: [listed.description, available, errorLine].filter(Boolean).join(" · ") || undefined
 				}
 				href={href}
 				Icon={Icon}
@@ -1041,7 +1042,13 @@ function PluginRow({
 		return (
 			<ValueRow
 				data={data}
-				description={lineOf(listed, current, errorLine, t, titleOf)}
+				description={lineOf(
+					listed,
+					current,
+					errorLine === undefined ? undefined : [listed.description, errorLine].filter(Boolean).join(" · "),
+					t,
+					titleOf,
+				)}
 				href={href}
 				Icon={Icon}
 				label={title}
@@ -1049,6 +1056,10 @@ function PluginRow({
 				value={available}
 			/>
 		);
+	const switchedLine =
+		available === undefined && errorLine === undefined
+			? undefined
+			: [listed.description, available, errorLine].filter(Boolean).join(" · ");
 	return (
 		<SwitchedRow
 			current={current}
@@ -1059,7 +1070,7 @@ function PluginRow({
 			more={settingsMore}
 			name={row.manifest.name}
 			titleOf={titleOf}
-			update={update}
+			update={switchedLine}
 		/>
 	);
 }
