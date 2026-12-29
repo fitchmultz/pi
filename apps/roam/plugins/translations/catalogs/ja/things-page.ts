@@ -147,6 +147,11 @@ export const catalog = {
 					? `組織のポリシーの既定値：${LIST.format(fields)}`
 					: `デバイスポリシーの既定値：${LIST.format(fields)}`,
 		notAvailable: "利用できません",
+		pluginNotInstalled: "プラグインがインストールされていません",
+		pluginBuiltIn: "組み込み",
+		pluginInstalled: "インストール済み",
+		pluginYours: "自作",
+		pluginOriginDetail: (first: string, second: string) => `${first}（${second}）`,
 		appCannotShow: (app: string, place: string) => `${app}では${place}を表示できません。`,
 		openDefault: "既定のビューで開く",
 		orOpenIn: "または次で開く：",

@@ -2,7 +2,7 @@
 // plugin's own catalog, apart from the base's `messages.ts` (which `/v1` exports), so a live apply of the things
 // plugin changes them with the components.
 
-import { formatNumber, formatTime, type Rung } from "@earendil-works/pi-roam/v1";
+import { formatNumber, formatTime, type PluginOrigin, type Rung } from "@earendil-works/pi-roam/v1";
 import { thingsPlugin } from "./plugin.ts";
 
 /** How `linkUntil` shows a link's expiry: one options object, so Chord keeps one formatter per reader's language. */
@@ -166,6 +166,11 @@ export const page = thingsPlugin.messages(
 						? `Default from your organization's policy: ${LIST.format(fields)}`
 						: `Default from device policy: ${LIST.format(fields)}`,
 			notAvailable: "Not available",
+			pluginNotInstalled: "Plugin not installed",
+			pluginBuiltIn: "Built-in",
+			pluginInstalled: "Installed",
+			pluginYours: "Your own",
+			pluginOriginDetail: (first: string, second: string) => `${first} (${second})`,
 			// An app drawing a place it can't show (`app-cannot-show.tsx`): its line and the ways on.
 			appCannotShow: (app: string, place: string) => `${app} can't show ${place}.`,
 			openDefault: "Open with its default",
@@ -522,3 +527,10 @@ export const RUNG_WORD = {
 	editor: "roleEditor",
 	admin: "roleAdmin",
 } as const satisfies Record<Rung, string>;
+
+/** The page's word for each plugin origin (`page`'s keys). */
+export const ORIGIN_WORD = {
+	earendil: "pluginBuiltIn",
+	installed: "pluginInstalled",
+	yours: "pluginYours",
+} as const satisfies Record<PluginOrigin, string>;

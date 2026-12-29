@@ -21,6 +21,7 @@ import type {
 	ManagedByKey,
 	PartyKey,
 	PersonId,
+	PluginName,
 	Schema,
 	ThingId,
 	ThingOrWorkspaceId,
@@ -30,7 +31,16 @@ import { type AccessRules, type GroupMeeting, placeShortfall, type Who } from ".
 import { type AllGroupsSource, allGroups } from "./all-groups.ts";
 import { type AllPeopleSource, allPeople, type PersonRolesSource, personRoles } from "./all-people.ts";
 import type { Caches, ElevationLine, GroupLine, PersonLine, RoleLine, ThingLine } from "./caches.ts";
-import { asWorkspace, type Caller, NO_KIND, type Party, partyKey, partyOf, type Source } from "./contract.ts";
+import {
+	asWorkspace,
+	type Caller,
+	NO_KIND,
+	type Party,
+	partyKey,
+	partyOf,
+	pluginOfName,
+	type Source,
+} from "./contract.ts";
 import {
 	type AllLinksSource,
 	allInviteLinks,
@@ -97,6 +107,10 @@ export type ListReads = {
 	readonly machineOwner: () => PersonId;
 	/** Pi's id (an owner's share row is their row there). */
 	readonly pi: () => WorkspaceId;
+	/** The plugins excluded on purpose (off, denied). */
+	readonly excluded: () => ReadonlySet<PluginName>;
+	/** Whether `kind` is an unregistered kind whose plugin is confirmed permanently uninstalled. */
+	readonly uninstalledPlugin?: (kind: KindName) => boolean;
 };
 
 /** Which things a list shows: of a kind or an interface (`NO_KIND`: any), from here, from above, or both (`""`). */
@@ -170,6 +184,14 @@ export type ThingAt = {
 export const EVERY_THING: ThingsFilter = { kind: NO_KIND, from: "" };
 
 /**
+ * Whether `row` is a fixed thing of an unregistered kind whose plugin is disabled/excluded on purpose: hidden from
+ * listings while the plugin is off, without deleting its stored data.
+ */
+function excludedFixed(r: ListReads, row: ThingLine): boolean {
+	return row.fixed && r.kinds().versionOf(row.kind) === 0 && r.excluded().has(pluginOfName(row.kind));
+}
+
+/**
  * Thing `thing` as the caller's workspace has it (see `ThingAt`), by key, when `filter` shows it and the caller is let
  * in on it: available there, or hidden there for a Hide holder; `undefined` where no list of theirs has it.
  */
@@ -177,7 +199,7 @@ export function thingAt(r: ListReads, here: Here, thing: ThingId, filter: Things
 	const given = here.access.things.get(thing);
 	if (given === undefined) return hiddenOf(r, here)?.at(thing, filter);
 	const row = r.c.things.get({ thing });
-	if (row === undefined || !shows(r, here, filter, row.kind, given.at)) return undefined;
+	if (row === undefined || excludedFixed(r, row) || !shows(r, here, filter, row.kind, given.at)) return undefined;
 	// Listing only: a thing of a kind no plugin registers stays listed, unavailable (target §7).
 	const answer = r.rules.listedThingAnswer(here.workspace, thing, given, here.depths, here.who);
 	return answer === undefined ? undefined : { row, at: given.at, hidden: false, answer };
@@ -203,7 +225,8 @@ function hiddenOf(
 			const given = above.things.get(thing);
 			if (given === undefined || here.access.things.has(thing)) return undefined;
 			const row = r.c.things.get({ thing });
-			if (row === undefined || !shows(r, here, filter, row.kind, given.at)) return undefined;
+			if (row === undefined || excludedFixed(r, row) || !shows(r, here, filter, row.kind, given.at))
+				return undefined;
 			// Its answer as it would be here shown: the caller's role on it seen from here.
 			const answer = r.rules.listedThingAnswer(here.workspace, thing, given, here.depths, here.who);
 			return answer === undefined ? undefined : { row, at: given.at, hidden: true, answer };
@@ -251,6 +274,7 @@ export function thingRow(
 		level: here.depths.size - 1 - here.depths.get(at)!,
 		hidden,
 		available: kinds.versionOf(row.kind) > 0,
+		...(r.uninstalledPlugin?.(row.kind) === true ? { uninstalled: true } : {}),
 		letIn: true,
 		fixed: row.fixed,
 		kept: keptFromColumns(row),
@@ -331,13 +355,18 @@ function bareAt(
 	const hidden = shown === undefined;
 	if (hidden && !here.own.ticks.includes("hide")) return undefined;
 	const row = r.c.things.get({ thing });
-	if (row === undefined || !shows(r, here, filter, row.kind, given.at)) return undefined;
+	if (row === undefined || excludedFixed(r, row) || !shows(r, here, filter, row.kind, given.at)) return undefined;
 	const table = r.kinds().tableOf(row.kind);
 	if (table.rungs.people.admin.size === 0 && table.rungs.agents.admin.size === 0) return undefined;
 	const ticks = here.own.ticks;
 	const places = placesHere(r, here, row.kind);
+	const removableFixed = row.fixed && r.uninstalledPlugin?.(row.kind) === true;
 	const move =
-		places && given.at === here.workspace && !row.fixed && row.keptBy === NOT_KEPT && ticks.includes("move");
+		places &&
+		given.at === here.workspace &&
+		(!row.fixed || removableFixed) &&
+		row.keptBy === NOT_KEPT &&
+		ticks.includes("move");
 	const hide = places && given.at !== here.workspace && ticks.includes("hide");
 	const share = !move && !hide && !hidden && sharesThing(r, here, thing, given);
 	return move || hide || share ? { row, at: given.at, hidden, places } : undefined;

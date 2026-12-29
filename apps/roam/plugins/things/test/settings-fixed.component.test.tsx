@@ -10,10 +10,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { waitFor } from "@testing-library/dom";
-import { Bare, Crew } from "../../../test/plugins/fixed-probe/contract.ts";
+import { BadgeKind, Bare, Crew, HelpersKind } from "../../../test/plugins/fixed-probe/contract.ts";
 import fixedProbe from "../../../test/plugins/fixed-probe/web.tsx";
+import { BY } from "../../../test/world-page.tsx";
+import { ThingSettings } from "../thing-settings.tsx";
 import { FACE } from "./share-selectors.ts";
-import { present, thingsPage } from "./things-page.tsx";
+import { absent, present, thingsPage } from "./things-page.tsx";
 
 /** The fixed line's words. */
 const line = () => document.querySelector("[data-things-fixed-line]")?.textContent ?? "";
@@ -77,4 +79,71 @@ describe("a fixed thing's Settings", () => {
 			);
 		});
 	}
+
+	it("omits the generic fixed lock banner and never renders an empty Manage heading on Global fixed things", async () => {
+		const { go, helpers } = await thingsPage(
+			{ as: "owner", viewport: DESKTOP, facets: [{ name: "fixed-probe", facet: fixedProbe }] },
+			async ({ pi, things }) => {
+				const globalBadge = await things.make({
+					kind: BadgeKind.name,
+					workspace: pi,
+					name: "Global badge",
+					fixed: true,
+					input: {},
+					by: BY,
+				});
+				const helpers = (await things.placesIn(pi)).find(({ kind }) => kind === HelpersKind.name)!.thing;
+				return { probe: "settings-thing", w: pi, params: { t: globalBadge }, globalBadge, helpers };
+			},
+		);
+		// Renameable Global fixed thing: Rename works, no generic fixed lock banner, no empty Manage section.
+		await present("[data-things-head] [data-things-rename-open]");
+		assert.ok(absent("[data-things-fixed-line]"), "no generic fixed banner in Global");
+		assert.ok(absent("[data-things-manage]"), "no Manage list");
+		assert.doesNotMatch(
+			document.querySelector("[data-things-thing-settings]")?.textContent ?? "",
+			/\bManage\b/,
+			"no empty Manage heading over a fixed lock line",
+		);
+		// Global fixed thing nobody is let in on (Helpers): head only, no fixed banner, no Manage heading.
+		await go({ probe: "settings-thing", w: undefined, params: { t: helpers } });
+		await waitFor(() =>
+			assert.equal(document.querySelector("[data-things-head] [data-things-name]")?.textContent, "Helpers"),
+		);
+		assert.ok(absent("[data-things-fixed-line]"), "no generic fixed banner on Global Helpers");
+		assert.doesNotMatch(
+			document.querySelector("[data-things-thing-settings]")?.textContent ?? "",
+			/\bManage\b/,
+			"no empty Manage heading on Global Helpers",
+		);
+	});
+
+	it("keeps a custom workspace fixedLine without an empty Manage heading in hosted settings", async () => {
+		const { page, crew } = await thingsPage(
+			{ as: "editor", viewport: DESKTOP, facets: [{ name: "fixed-probe", facet: fixedProbe }] },
+			async ({ pi, things, place, role }) => {
+				const w = await place("Crew", pi, Crew);
+				await role(w, "editor");
+				const [badge] = await things.placesIn(w);
+				return { probe: "settings-thing", w, params: { t: badge!.thing }, crew: { w, badge: badge!.thing } };
+			},
+		);
+		page.render(
+			<ThingSettings
+				manage={["opensWith", "move", "delete"]}
+				navigation="host"
+				thing={crew.badge}
+				workspace={crew.w}
+			/>,
+		);
+		await waitFor(() =>
+			assert.equal(line(), "Part of this crew: it can't be removed or moved.", "custom fixedLine preserved"),
+		);
+		assert.ok(absent("[data-things-manage]"), "no Manage list");
+		assert.doesNotMatch(
+			document.querySelector("[data-things-thing-settings]")?.textContent ?? "",
+			/\bManage\b/,
+			"no empty Manage heading when hosted",
+		);
+	});
 });

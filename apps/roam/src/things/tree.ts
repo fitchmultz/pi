@@ -830,17 +830,19 @@ export function switchRefusal(
 }
 
 /**
- * Throws why `thing` may not be removed from `workspace` by `caller`: it doesn't live there, it is fixed there, or a
- * person or an agent asks for a kept one (only server code removes a kept thing, as `permitted` splits callers).
+ * Throws why `thing` may not be removed from `workspace` by `caller`: it doesn't live there, it is fixed there
+ * (unless `uninstalledPlugin` confirms its kind is unregistered and its plugin is permanently uninstalled), or a person
+ * or an agent asks for a kept one (only server code removes a kept thing, as `permitted` splits callers).
  */
 export function removeRefusal(
 	c: Reads,
 	{ workspace, thing }: { workspace: WorkspaceId; thing: ThingId },
 	caller: Caller | undefined,
+	uninstalledPlugin?: (kind: KindName) => boolean,
 ): void {
 	const row = c.things.get({ thing });
 	if (row === undefined || !livesAt(c, workspace, thing)) throw notHere(thing, workspace);
-	if (row.fixed) throw fixedStays(thing);
+	if (row.fixed && uninstalledPlugin?.(row.kind) !== true) throw fixedStays(thing);
 	const kept = keptFromColumns(row);
 	if (kept !== null && caller !== undefined && caller.kind !== "server") throw keptStays(thing, kept);
 }

@@ -106,11 +106,16 @@ describe("a fixed thing's Settings", { skip: BROWSER_SKIP }, () => {
 				assert.ok(await w.gone(`[data-things-row-more="${tools}"]`), "no ⋯ over an empty sheet");
 				await press(w, row);
 				await w.page.browser.wait(`location.pathname.endsWith(${JSON.stringify(`/t/${tools}/settings`)})`);
-				// Its face: the head (its name, where it lives) and the 🔒 line; no part, Share or Manage.
+				// Its face in Global: the head alone, without the redundant generic fixed banner, Share, or Manage.
 				await w.probe("settings-thing", { w: w.pi, t: tools });
-				await w.shows("[data-things-thing-settings]:not([data-drawing]) [data-things-fixed-line]");
+				await w.shows("[data-things-thing-settings]:not([data-drawing]) [data-things-head]");
 				assert.equal(await w.page.browser.text("[data-things-head] [data-things-name]"), "Helpers");
-				for (const absent of ["[data-things-share]", "[data-things-manage]", "[data-things-rename-open]"])
+				for (const absent of [
+					"[data-things-fixed-line]",
+					"[data-things-share]",
+					"[data-things-manage]",
+					"[data-things-rename-open]",
+				])
 					assert.ok(await w.gone(absent), absent);
 				await w.page.browser.screenshot(join(SHOTS, `settings-not-let-in-${look.replace(", ", "-")}.png`));
 				assert.deepEqual(w.page.browser.errors, []);

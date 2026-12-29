@@ -12,6 +12,7 @@ import {
 	type KindView,
 	type ManagedRow,
 	type OpensWith,
+	type PluginOrigin,
 	type ThingId,
 	ThingKindsView,
 	type WorkspaceId,
@@ -82,7 +83,7 @@ import type { WorkspaceSettingsPane } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
 import { type LockedSeeds, useLockedSeeds } from "./file-policy-lines.tsx";
 import { OpensWithRow, useOpensWithChoices } from "./opens-with-choice.tsx";
-import { page } from "./page-messages.ts";
+import { ORIGIN_WORD, page } from "./page-messages.ts";
 import { AllGroupsRow, AllLinksRow, AllPeopleRow } from "./pi-overviews.tsx";
 import { thingsPlugin } from "./plugin.ts";
 import { useSheetActions } from "./row-actions.ts";
@@ -349,10 +350,12 @@ const SESSION_SETTINGS = new Set([
 	TemplatesKind.name,
 ]);
 
+type PluginSource = { readonly title: string; readonly origin: PluginOrigin };
+
 type GlobalList = {
 	readonly query: string;
 	readonly loading: boolean;
-	readonly source: (row: ManagedRow) => string | undefined;
+	readonly source: (row: ManagedRow) => PluginSource | undefined;
 	readonly section: (row: ManagedRow) => (typeof SECTIONS)[number];
 };
 
@@ -378,7 +381,8 @@ const GlobalGroups = memo(function GlobalGroups({
 		loading: plugins === undefined,
 		source: (row) => {
 			const name = kinds[row.kind]?.plugin;
-			return name === undefined ? undefined : plugins?.get(name)?.title;
+			const shown = name === undefined ? undefined : plugins?.get(name);
+			return shown === undefined ? undefined : { title: shown.title, origin: shown.info.origin };
 		},
 		section: (row) => {
 			if (SESSION_SETTINGS.has(row.kind)) return "sessionsAndPrompts";
@@ -520,12 +524,14 @@ const KindGroups = memo(function KindGroups({
 			? groupRows(rows, kindOfRow, grouping)
 			: rows.flatMap((row) => {
 					const group = grouping.groupOf(row.kind);
+					const source = global.source(row);
 					const terms = [
 						names.thing(row.kind, row.name),
 						names.kind(row.kind),
 						group.title,
 						t(global.section(row)),
-						global.source(row),
+						source?.title,
+						source === undefined ? undefined : t(ORIGIN_WORD[source.origin]),
 						description(row),
 						group.key === AgentTools.name ? t("agentToolsLine") : undefined,
 					];
@@ -543,11 +549,22 @@ const KindGroups = memo(function KindGroups({
 	const kindAside = (row: ManagedRow, name: string, group?: KindGroup) => {
 		const kind = names.kind(row.kind);
 		const showKind = group === undefined ? shared.has(name.toLocaleLowerCase()) : group.kind === "interface";
-		if (showKind && kind !== name) return kind;
+		const kindLabel = showKind && kind !== name ? kind : undefined;
 		const source = global?.source(row);
-		if (source === undefined || foldName(name).includes(foldName(source)) || source === group?.title)
-			return undefined;
-		return source;
+		if (source === undefined) return kindLabel;
+		if (source.origin === "earendil") {
+			if (kindLabel !== undefined) return kindLabel;
+			if (foldName(name).includes(foldName(source.title)) || source.title === group?.title) return undefined;
+			return source.title;
+		}
+		const origin = t(ORIGIN_WORD[source.origin]);
+		const showSource = !foldName(name).includes(foldName(source.title)) && source.title !== group?.title;
+		if (kindLabel !== undefined) {
+			if (!showSource || foldName(kindLabel).includes(foldName(source.title))) return `${kindLabel} · ${origin}`;
+			if (foldName(source.title).includes(foldName(kindLabel))) return `${source.title} · ${origin}`;
+			return `${kindLabel} · ${source.title} · ${origin}`;
+		}
+		return showSource ? `${source.title} · ${origin}` : origin;
 	};
 	const renderGroup = ({ group, rows: things, name }: (typeof ordered)[number]) => (
 		<GroupRows

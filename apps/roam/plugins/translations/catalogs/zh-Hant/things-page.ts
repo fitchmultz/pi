@@ -144,6 +144,11 @@ export const catalog = {
 					? `來自您組織原則的預設值：${LIST.format(fields)}`
 					: `來自裝置原則的預設值：${LIST.format(fields)}`,
 		notAvailable: "無法使用",
+		pluginNotInstalled: "未安裝外掛",
+		pluginBuiltIn: "內建",
+		pluginInstalled: "已安裝",
+		pluginYours: "您自己的",
+		pluginOriginDetail: (first: string, second: string) => `${first}（${second}）`,
 		appCannotShow: (app: string, place: string) => `${beforeHan(app)}無法顯示${afterHan(place)}。`,
 		openDefault: "以預設方式開啟",
 		orOpenIn: "或改用以下方式開啟：",

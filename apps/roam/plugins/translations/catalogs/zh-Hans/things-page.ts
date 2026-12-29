@@ -143,6 +143,11 @@ export const catalog = {
 					? `来自你的组织策略的默认值：${LIST.format(fields)}`
 					: `来自设备策略的默认值：${LIST.format(fields)}`,
 		notAvailable: "不可用",
+		pluginNotInstalled: "未安装插件",
+		pluginBuiltIn: "内置",
+		pluginInstalled: "已安装",
+		pluginYours: "你自己的",
+		pluginOriginDetail: (first: string, second: string) => `${first}（${second}）`,
 		appCannotShow: (app: string, place: string) => `${beforeHan(app)}无法显示“${place}”。`,
 		openDefault: "以默认方式打开",
 		orOpenIn: "或在以下应用中打开：",

@@ -158,6 +158,11 @@ export const catalog = {
 					? `Valor predeterminado de la política de tu organización: ${LIST.format(fields)}`
 					: `Valor predeterminado de la política del dispositivo: ${LIST.format(fields)}`,
 		notAvailable: "No disponible",
+		pluginNotInstalled: "Plugin no instalado",
+		pluginBuiltIn: "Integrado",
+		pluginInstalled: "Instalado",
+		pluginYours: "Tuyo",
+		pluginOriginDetail: (first: string, second: string) => `${first} (${second})`,
 		appCannotShow: (app: string, place: string) => `${app} no puede mostrar ${place}.`,
 		openDefault: "Abrir con su vista predeterminada",
 		orOpenIn: "O ábrelo en:",

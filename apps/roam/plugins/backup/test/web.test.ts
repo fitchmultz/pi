@@ -85,8 +85,9 @@ describe("the backup plugin's page side", { skip: BROWSER_SKIP }, () => {
 			const store = await w.page.server.host.get(BackupStore, {}, context);
 			await w.probe("settings-thing", { w: w.pi, t: backup });
 			await w.shows("[data-backup-settings]");
-			// A fixed thing of Pi: no Remove or Delete in its Settings, the things layer's line saying why.
-			await w.shows("[data-things-fixed-line]");
+			// A fixed thing of Global: no generic fixed lock banner, no Remove or Delete in its Settings.
+			assert.equal(await w.gone("[data-things-fixed-line]"), true);
+			assert.equal(await w.gone("[data-things-manage]"), true);
 			assert.equal(await w.gone("[data-things-delete]"), true);
 			// Coming soon: the switch read only while off, saying why.
 			await browser.wait(`document.querySelector("[data-backup-enabled]")?.hasAttribute("data-disabled") === true`);

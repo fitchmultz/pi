@@ -160,6 +160,11 @@ export const catalog = {
 					? `Valeurs par défaut de la stratégie de votre organisation : ${LIST.format(fields)}`
 					: `Valeurs par défaut de la stratégie de l’appareil : ${LIST.format(fields)}`,
 		notAvailable: "Non disponible",
+		pluginNotInstalled: "Plugin non installé",
+		pluginBuiltIn: "Intégré",
+		pluginInstalled: "Installé",
+		pluginYours: "Le vôtre",
+		pluginOriginDetail: (first: string, second: string) => `${first} (${second})`,
 		appCannotShow: (app: string, place: string) => `${app} ne peut pas afficher ${place}.`,
 		openDefault: "Ouvrir avec la vue par défaut",
 		orOpenIn: "Ou l’ouvrir dans :",

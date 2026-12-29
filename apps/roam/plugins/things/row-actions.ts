@@ -50,13 +50,23 @@ export function useSheetActions(
 	return useCallback(
 		(row: ManagedRow): SheetActions => {
 			const here = row.from === null;
+			const removableFixed = row.fixed && row.uninstalled === true;
 			return {
 				open: row.letIn && (destination === "view" || (pages?.get(row.kind)?.value.views.length ?? 0) > 0),
 				rename: here && row.letIn && rename,
-				// A move changes who gets the thing: only who may share it moves it (`moveThing`'s check).
-				move: here && !row.fixed && row.kept === null && row.letIn && row.shares && move && row.places,
+				// A move changes who gets the thing: only who may share it moves it (`moveThing`'s check), and only
+				// while its kind is registered (`row.available`).
+				move:
+					here &&
+					row.available &&
+					!row.fixed &&
+					row.kept === null &&
+					row.letIn &&
+					row.shares &&
+					move &&
+					row.places,
 				override: overridable(row, kinds) && makes !== undefined && mayMake(makes, { name: row.kind }),
-				remove: here && !row.fixed && row.kept === null && move && row.places,
+				remove: here && (!row.fixed || removableFixed) && row.kept === null && move && row.places,
 				hide: !here && hide && row.places && locked !== "loading" && !locked.has(row.thing),
 			};
 		},

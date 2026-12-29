@@ -23,6 +23,7 @@ import {
 	openStore,
 	type Party,
 	type PiRoamPrincipal,
+	type PluginName,
 	plugin,
 	prefix,
 	type Role,
@@ -91,6 +92,8 @@ export type ProbeKinds = {
 	readonly declared: ReadonlyMap<KindName, SummaryDeclaration | undefined>;
 	/** The registered World views, by name: a test registers and removes them here, then tells the World. */
 	readonly selections: Map<string, TableItem<Selection>>;
+	/** The plugins excluded on purpose (`WorldSources.excluded`); empty when omitted. */
+	readonly excluded?: () => ReadonlySet<PluginName>;
 };
 
 /**
@@ -116,6 +119,7 @@ function sourcesOf(
 		archived,
 		clock,
 		machineOwner: () => PROBE_MACHINE_OWNER,
+		...(read.excluded === undefined ? {} : { excluded: read.excluded }),
 	};
 }
 

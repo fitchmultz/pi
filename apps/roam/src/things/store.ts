@@ -31,6 +31,7 @@ import {
 	type PersonId,
 	type PiRoamPrincipal,
 	type PluginName,
+	type PluginRow,
 	type Problem,
 	query,
 	reportError,
@@ -44,7 +45,7 @@ import {
 	uuidv7,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { type ConfigState, checkValue, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { type ConfigState, checkValue, type DiscoveryRows, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import {
 	type AdminPiConfig,
 	type PiConfig,
@@ -52,6 +53,7 @@ import {
 	POLICY_REPORTER,
 	POLICY_VALUES_REPORTER,
 } from "../config/pi-config.ts";
+import { excludedNames } from "../excluded-names.ts";
 import type { Asks } from "./access-rules.ts";
 import { ArchiveWrites } from "./archive.ts";
 import { archivedRows } from "./archived-lists.ts";
@@ -245,6 +247,14 @@ type PiConfigState = ConfigState<PiConfig, AdminPiConfig>;
 
 /** The key of the install's default app's one row (`pi.things.home`). */
 const HOME = "home";
+
+const NO_PLUGINS: ReadonlySet<PluginName> = new Set();
+
+function samePluginSet(a: ReadonlySet<PluginName>, b: ReadonlySet<PluginName>): boolean {
+	if (a.size !== b.size) return false;
+	for (const name of a) if (!b.has(name)) return false;
+	return true;
+}
 
 /** Server code asking, as the rules name it (a report asked with no caller). */
 const SERVER_CALLER = { kind: "server" } as const;
@@ -600,8 +610,70 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		// writes it again. It is no cache of the owner flag, which several persons may have and which changes: that is
 		// always read from the persons rows.
 		let machineOwner: PersonId | undefined;
-		// Ends the store attempt's follow of `pi.json`'s state.
+		// Ends the store attempt's follow of `pi.json`'s state and plugin discovery.
 		let detachConfig: (() => void) | undefined;
+		let detachPlugins: (() => void) | undefined;
+		// Plugins excluded on purpose (off, denied) and all discovered plugin names, kept live from plugin discovery.
+		// Last-seen plugin names by folder path (`row.dir`) and applied folder metadata protect a plugin's fixed things
+		// if its manifest becomes temporarily unreadable (`manifest === null`); on cold startup, an unidentified
+		// `manifest === null` row scopes its protection to its origin namespace (`pi.*` vs third-party) instead of
+		// blocking unrelated uninstalled orphans globally.
+		let excludedPlugins: ReadonlySet<PluginName> = NO_PLUGINS;
+		let knownPlugins: ReadonlySet<PluginName> | undefined;
+		let unidentifiedBuiltIn = false;
+		let unidentifiedThirdParty = false;
+		const rememberedByDir = new Map<string, PluginName>();
+		const readDiscovery = (
+			rows: readonly PluginRow[],
+			applied?: ReturnType<ServerRuntime["plugins"]["rows"]>["applied"],
+		): void => {
+			const nextExcluded = new Set(excludedNames(rows));
+			const currentDirs = new Set<string>();
+			const nextKnown = new Set<PluginName>();
+			let nextUnidentifiedBuiltIn = false;
+			let nextUnidentifiedThirdParty = false;
+			const appliedByDir = new Map<string, PluginName>();
+			if (applied !== undefined) {
+				for (const folders of Object.values(applied().kinds))
+					for (const folder of folders) if (folder.name !== null) appliedByDir.set(folder.dir, folder.name);
+			}
+			for (const row of rows) {
+				currentDirs.add(row.dir);
+				if (row.manifest !== null) {
+					rememberedByDir.set(row.dir, row.manifest.name);
+					nextKnown.add(row.manifest.name);
+				} else {
+					const identified = rememberedByDir.get(row.dir) ?? appliedByDir.get(row.dir);
+					if (identified !== undefined) nextKnown.add(identified);
+					else if (row.origin === "earendil") nextUnidentifiedBuiltIn = true;
+					else nextUnidentifiedThirdParty = true;
+				}
+			}
+			for (const dir of rememberedByDir.keys()) if (!currentDirs.has(dir)) rememberedByDir.delete(dir);
+			const knownChanged =
+				knownPlugins === undefined ||
+				!samePluginSet(knownPlugins, nextKnown) ||
+				unidentifiedBuiltIn !== nextUnidentifiedBuiltIn ||
+				unidentifiedThirdParty !== nextUnidentifiedThirdParty;
+			const changed = !samePluginSet(excludedPlugins, nextExcluded) || knownChanged;
+			excludedPlugins = nextExcluded;
+			knownPlugins = nextKnown;
+			unidentifiedBuiltIn = nextUnidentifiedBuiltIn;
+			unidentifiedThirdParty = nextUnidentifiedThirdParty;
+			if (changed) world?.excludedChanged();
+		};
+		const uninstalledPlugin = (kind: KindName): boolean => {
+			if (kinds.value.has(kind)) return false;
+			const plugin = pluginOfName(kind);
+			if (excludedPlugins.has(plugin)) return false;
+			// Require confirmed plugin absence from discovery: unknown discovery state never permits deleting fixed things.
+			if (knownPlugins === undefined || knownPlugins.has(plugin)) return false;
+			// On cold startup, an unidentified unreadable manifest row protects only plugins that could belong to its
+			// origin namespace (`pi.*` for `earendil`, non-`pi.*` for `installed`/`yours`).
+			const isBuiltIn = plugin.startsWith("pi.");
+			if (isBuiltIn ? unidentifiedBuiltIn : unidentifiedThirdParty) return false;
+			return true;
+		};
 		// Opened before the store goes live (its caches loaded): Pi and the owner's person are made once. The World
 		// works under the attempt's own context. Closed with the attempt: its watchers attach to the next World.
 		self.open(
@@ -639,6 +711,26 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				if (attached === undefined) throw new Error("things: pi.json's state can't be followed");
 				detachConfig = attached.detach;
 				installConfig(attached.value, ctx);
+				// Minimal test hosts omit `runtime.value.plugins`; real servers and testServer provide live discovery.
+				const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
+				if (pluginsView !== undefined) {
+					const attachedPlugins = await pluginsView.discovery(
+						{
+							advance: (call) => {
+								if (call.kind !== "value") return;
+								const pluginRows = pluginsView.rows();
+								readDiscovery(pluginRows.all ?? (call.value as DiscoveryRows).plugins, pluginRows.applied);
+							},
+							end: () => {},
+						},
+						ctx,
+					);
+					if (attachedPlugins !== undefined) {
+						detachPlugins = attachedPlugins.detach;
+						const pluginRows = pluginsView.rows();
+						readDiscovery(pluginRows.all ?? attachedPlugins.value.plugins, pluginRows.applied);
+					}
+				}
 				const catalog = () => catalogOf(kindTable(), workspaceKinds.value, policy.now!);
 				world = new World(
 					caches,
@@ -660,6 +752,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							}, ctx),
 						clock: SYSTEM_CLOCK,
 						machineOwner: () => machineOwner!,
+						excluded: () => excludedPlugins,
+						uninstalledPlugin,
 					},
 					ctx,
 				);
@@ -667,6 +761,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			},
 			(opened) => {
 				detachConfig?.();
+				detachPlugins?.();
 				opened.close();
 			},
 		);
@@ -1297,7 +1392,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 									throw keptChanged(args.thing);
 								if (!makeStore.configCurrent(kept.file, kept.generation)) throw staleConfig(kept.file);
 							}
-							removeRefusal(asks.reads, args, caller);
+							removeRefusal(asks.reads, args, caller, uninstalledPlugin);
 							// Every removal, server code's too: a thing a locked switch keeps stays (target §4, "Policy").
 							const held = keptRefusal(policy.now!, args.thing, "thing");
 							if (held !== undefined) throw held;

@@ -79,7 +79,7 @@ export function useThingRowNote(
 	if (row.blocked !== null)
 		return { kind: "blocked", reason: row.blocked.reason, text: text(blockedLine(row.blocked)) };
 	if (row.from === null) {
-		if (row.fixed)
+		if (row.fixed && !shows.remove)
 			return fixed === undefined ? undefined : { kind: "fixed", workspaceKind: fixed.kind, text: fixed.line };
 		if (row.kept !== null) return { kind: "kept", layer: row.kept.layer, text: text(keptLine(row.kept)) };
 		return shows.remove ? { kind: "delete", text: t("deleteNote") } : undefined;
@@ -362,7 +362,9 @@ function ThingRowDialog({
  * one, with that kind; `undefined` until the kind is known, so the line never changes its words. The row sheet's note
  * and the thing's Settings face both say it so.
  */
-export function useFixedLine(workspace: WorkspaceId): { readonly kind: KindName; readonly line: string } | undefined {
+export function useFixedLine(
+	workspace: WorkspaceId,
+): { readonly kind: KindName; readonly line: string; readonly custom: boolean } | undefined {
 	const { t } = useMessages(page);
 	const text = useMessageText();
 	const pages = useRegistry(WorkspacePages);
@@ -370,7 +372,7 @@ export function useFixedLine(workspace: WorkspaceId): { readonly kind: KindName;
 	const info = held.kind === "ready" ? held.held.data.info : undefined;
 	if (info === undefined || pages === undefined) return undefined;
 	const line = pages.get(info.kind)?.value.fixedLine;
-	return { kind: info.kind, line: line === undefined ? t("fixedLine") : text(line) };
+	return { kind: info.kind, line: line === undefined ? t("fixedLine") : text(line), custom: line !== undefined };
 }
 
 /**

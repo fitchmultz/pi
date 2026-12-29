@@ -3040,7 +3040,7 @@ const SHARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503 step 3: a managed thing's face offers Delete only to a Move holder of a thing living here",
 		file: "plugins/things/thing-settings.tsx",
-		find: 'const moves = row.letIn && row.shares && offers("move");',
+		find: 'const moves = row.available && !row.fixed && row.letIn && row.shares && offers("move");',
 		replace: 'const moves = offers("move");',
 		tests: ["plugins/things/test/settings-face.component.test.tsx"],
 		fails: "[data-things-move-open]",
@@ -3905,7 +3905,7 @@ const PEOPLE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1592 a fixed thing's row sheet offers no Delete",
 		file: "plugins/things/row-actions.ts",
-		find: "remove: here && !row.fixed && row.kept === null && move && row.places,",
+		find: "remove: here && (!row.fixed || removableFixed) && row.kept === null && move && row.places,",
 		replace: "remove: here && row.kept === null && move && row.places,",
 		tests: ["plugins/things/test/settings-fixed.component.test.tsx"],
 		fails: "[data-things-row-delete]",
@@ -4603,8 +4603,8 @@ const KEPT: readonly Mutation[] = [
 	{
 		rule: "a kept thing has no bare row: no Move",
 		file: "src/things/list-rows.ts",
-		find: " && row.keptBy === NOT_KEPT && ",
-		replace: " && ",
+		find: "\t\trow.keptBy === NOT_KEPT &&\n",
+		replace: "",
 		tests: [KEPT_TEST],
 		fails: "a kept one offers no Move",
 	},
@@ -9553,8 +9553,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the security review: a thing's Settings offers Move only to who may share it",
 		file: "plugins/things/thing-settings.tsx",
-		find: 'const moves = row.letIn && row.shares && offers("move");',
-		replace: 'const moves = row.letIn && offers("move");',
+		find: 'const moves = row.available && !row.fixed && row.letIn && row.shares && offers("move");',
+		replace: 'const moves = row.available && !row.fixed && row.letIn && offers("move");',
 		tests: ["plugins/things/test/settings-face.component.test.tsx"],
 		fails: "no Move without Share's check",
 	},
@@ -9642,8 +9642,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "placeAtLeast: no Delete on a row below the rung its kind asks at the place",
 		file: "plugins/things/row-actions.ts",
-		find: "remove: here && !row.fixed && row.kept === null && move && row.places,",
-		replace: "remove: here && !row.fixed && row.kept === null && move,",
+		find: "remove: here && (!row.fixed || removableFixed) && row.kept === null && move && row.places,",
+		replace: "remove: here && (!row.fixed || removableFixed) && row.kept === null && move,",
 		tests: ["plugins/things/test/settings-place-at-least.test.tsx"],
 		fails: "no Delete for an Editor",
 	},
@@ -9705,8 +9705,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "placeAtLeast: a bare row offers Move only where the caller reaches its kind's rung",
 		file: "src/things/list-rows.ts",
-		find: "places && given.at === here.workspace && !row.fixed",
-		replace: "given.at === here.workspace && !row.fixed",
+		find: "\t\tplaces &&\n\t\tgiven.at === here.workspace &&\n\t\t(!row.fixed || removableFixed)",
+		replace: "\t\tgiven.at === here.workspace &&\n\t\t(!row.fixed || removableFixed)",
 		tests: [WORKSPACE_OBJECT],
 		fails: "an Editor: neither opened nor managed, no row",
 	},
