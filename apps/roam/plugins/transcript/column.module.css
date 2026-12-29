@@ -14,22 +14,40 @@
 }
 
 /*
- * The column: at most the prose reading measure (42rem) plus its padding at each side (736px), centred, padded 12px in
- * a narrow view and 32px in a wide one. What reaches past a text in it (a run line's fill, a touch target) reads its
- * padding, `--transcript-column-padding`, and stays inside it: the list never scrolls sideways.
+ * The column: grows up to the 56rem wide measure plus its padding at each side (960px), centred, padded 12px in a
+ * narrow view and 32px in a wide one, so in-flow code blocks, tables, and diffs can use 56rem while prose blocks and
+ * the composer clamp to the 42rem reading measure along the start keyline. What reaches past a text in it (a run
+ * line's fill, a touch target) reads its padding, `--transcript-column-padding`, and stays inside it: the list never
+ * scrolls sideways.
  */
 .column {
 	--transcript-column-padding: var(--semantic-dimension-space-padding-large);
 
 	box-sizing: border-box;
 	inline-size: 100%;
-	max-inline-size: calc(
-		var(--semantic-dimension-size-max-width-text) +
-		2 *
-		var(--semantic-dimension-space-padding-xxx-large)
-	);
+	max-inline-size: calc(var(--roam-measure-wide) + 2 * var(--semantic-dimension-space-padding-xxx-large));
 	margin-inline: auto;
 	padding-inline: var(--transcript-column-padding);
+}
+
+/* Prose blocks clamp to the 42rem reading measure on the start keyline; wide code blocks, tables, and diffs use 56rem. */
+.column :where([data-transcript-markdown]) :where(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, hr) {
+	max-inline-size: var(--roam-measure-prose);
+}
+
+/* Keep the composer (and its dock wrapper) on the 42rem reading measure while letting the hung field align its text
+ * flush with the start keyline. */
+.column > :where(:has([data-composer])) {
+	max-inline-size: var(--roam-measure-prose);
+}
+
+.column > :where([data-composer]) {
+	max-inline-size: calc(
+		var(--roam-measure-prose) +
+		2 *
+		var(--transcript-composer-hang, 0) *
+		var(--transcript-composer-hang-inset, 0px)
+	);
 }
 
 /*

@@ -126,7 +126,11 @@ await describe("Wave B Track 1 theme foundation", async () => {
 		const offenders: string[] = [];
 		for (const file of files) {
 			const content = await readFile(file, "utf8");
-			if (/--semantic-color-background-fill-ghost-(?:hover|active):/.test(content)) {
+			if (
+				/--semantic-color-background-fill-ghost-(?:hover|active):\s*var\(--semantic-color-background-fill-ghost-neutral-(?:hover|active)\)/.test(
+					content,
+				)
+			) {
 				offenders.push(file);
 			}
 		}

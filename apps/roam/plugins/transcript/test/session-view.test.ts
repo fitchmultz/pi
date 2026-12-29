@@ -1,6 +1,6 @@
 // The session's own view (ERNDL-1267 tests 12 and 13): a session opens in `pi.transcript.session`
 // (`?view=pi.transcript.session`, with the chrome): its transcript above its composer, the composer in the
-// conversation's dock (on the rows' keylines, hung on a desktop, the column 736px wide there; its room to the window's
+// conversation's dock (on the rows' keylines, hung on a desktop, the column 960px wide there with a 42rem prose/dock
 // bottom edge with no padding of the chrome's, an app's host's bottom safe area too, and 6px above a phone's on-screen
 // keyboard, back as the keyboard goes down, also with the focus kept in the field as Android's Back leaves it), an answer's Quote into it for a reader who may write and none for
 // one who may not, nor a composer, a swapped one included, also after a live revocation and a reload. In component tests
@@ -348,18 +348,20 @@ describe("the conversation's dock", { skip: BROWSER_SKIP }, () => {
 					);
 					assert.equal(m.belowFooter, 24);
 				} else {
-					// Wide: the column's content the prose reading measure (736px with its 32px padding); the field hangs 16px
-					// out of the dock's padding, so its text and the footer's stand on the keylines, the answer's text's;
-					// 16px below the composer (the dock's padding.bottom).
+					// Wide: the column grows up to the 56rem wide measure (896px content, 960px with 32px padding) so code,
+					// tables, and diffs can span 56rem, while prose and the composer dock clamp to the 42rem reading measure
+					// (672px) on the start keyline; the field hangs 16px out of the dock on each side so its text and footer
+					// stand on the keylines; 16px below the composer (the dock's padding.bottom).
+					const proseEnd = m.start + 672;
 					assert.deepEqual(
 						[
 							gap(m.end, m.start),
 							gap(m.start, m.frame.left),
-							gap(m.frame.right, m.end),
+							gap(m.frame.right, proseEnd),
 							gap(m.prompt, m.answer),
-							gap(m.end, m.footerEnd),
+							gap(proseEnd, m.footerEnd),
 						],
-						[672, 16, 16, 0, 0],
+						[896, 16, 16, 0, 0],
 						JSON.stringify(m),
 					);
 					assert.equal(m.belowFooter, 16);
