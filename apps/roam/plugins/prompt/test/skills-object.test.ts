@@ -32,7 +32,7 @@ import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { PluginSkills } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
-import { type FoundSkills, InstalledPluginSkills, SkillsList } from "../skills-list.ts";
+import { type FoundSkills, InstalledPluginSkills, SkillsList, SkillsListV3 } from "../skills-list.ts";
 
 /** One case's world: the server, the project and a session in it, This device, the owner's client, the folders. */
 type World = {
@@ -157,7 +157,7 @@ async function listed(ref: Reference<typeof SkillsList>, done: (found: FoundSkil
 const names = (found: FoundSkills) => found.skills.map(({ name }) => name);
 
 describe("the skills a location gives", () => {
-	it("keeps plugin skill metadata separate from empty filesystem results and legacy mention hints", async () => {
+	it("returns the same plugin metadata with a location or without, and keeps the composer hints", async () => {
 		const ref = held();
 		const found = await listed(ref, () => true, "the empty filesystem look");
 		assert.deepEqual(found, { kind: "found", skills: [], skipped: [] });
@@ -165,6 +165,13 @@ describe("the skills a location gives", () => {
 			{ name: "lyrics", description: "Write lyrics." },
 			{ name: "guide", description: "Read the guide." },
 		]);
+		const legacy = w!.client.hold(
+			SkillsListV3,
+			{ workspace: w!.project, machine: w!.machine, folder: w!.work as FolderPath },
+			context,
+		);
+		await until(legacy.state, (state) => state.kind === "live", within("the v3 list live", context));
+		assert.deepEqual(legacy.bundled.value, ref.bundled.value);
 		const installed = w!.client.hold(InstalledPluginSkills, {}, context);
 		await until(installed.state, (state) => state.kind === "live", within("the plugin catalog live", context));
 		const skills = await installed.pluginSkills.watch(context);
@@ -192,6 +199,12 @@ describe("the skills a location gives", () => {
 					disableModelInvocation: false,
 				},
 			]);
+			const located = await ref.pluginSkills.watch(context);
+			try {
+				assert.deepEqual(located.value, skills.value);
+			} finally {
+				await located.stop();
+			}
 		} finally {
 			await skills.stop();
 		}

@@ -15,7 +15,7 @@ import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component
 import { useThing } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
 import { asAgent } from "../../../test/component-world.node.ts";
-import { gone, present } from "../../../test/world-page.tsx";
+import { BY, gone, present } from "../../../test/world-page.tsx";
 import { useSwitchesInEffect } from "../composer-place.tsx";
 import { type SkillsId, SkillsKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
@@ -223,6 +223,24 @@ describe("plugin skills in Settings", () => {
 		);
 		assert.deepEqual(listedAt(page, SkillsList), [], "no filesystem location to hold");
 		assert.ok(page.screen.queryByText("No skills apply here.") === null);
+	});
+
+	it("shows plugin skills without confirming mentions when filesystem access is lost", async () => {
+		const { page, pi } = await promptPage({ as: "outsider" });
+		const skills = await seeded(page, SkillsKind);
+		await showAt(page, pi);
+		const lyrics = '[data-skills-plugin-skill="lyrics"]';
+		await reads(lyrics, "@lyrics\nWrite lyrics.\nOnly when mentioned with @.");
+
+		const party = { kind: "person", person: page.person } as const;
+		await page.things.setRole({ workspace: pi, thing: skills, party, role: "viewer", source: BY, by: BY });
+		await page.things.setRole({ workspace: pi, party, role: "viewer", source: BY, by: BY });
+		assert.ok((await page.screen.findByText("The skills couldn't be read.")).checkVisibility());
+		assert.deepEqual(await rowLines(lyrics), ["lyrics", "Write lyrics."]);
+
+		await page.things.unsetRole({ workspace: pi, party });
+		assert.ok((await page.screen.findByText("The skills on this machine can't be shown.")).checkVisibility());
+		assert.deepEqual(await rowLines(lyrics), ["lyrics", "Write lyrics."]);
 	});
 
 	it("reports a refused plugin skills read instead of claiming the session has no skills", async () => {

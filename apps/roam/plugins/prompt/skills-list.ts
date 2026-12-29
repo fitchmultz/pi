@@ -129,7 +129,7 @@ export type FoundSkills = Static<typeof FoundSkills>;
  * Read, with `folder` in the place's folders) or a session's agents with Work there, else denied with the words of the
  * rule that refused.
  */
-export const SkillsList = promptPlugin.remote("skills-list", {
+export const SkillsListV3 = promptPlugin.remote("skills-list", {
 	// 3: before a session has a worker, the composer also reads the server's plugin hints.
 	version: 3,
 	params: { workspace: WorkspaceId, machine: ListedMachine, folder: ListedFolder },
@@ -138,3 +138,6 @@ export const SkillsList = promptPlugin.remote("skills-list", {
 	admission: obj({ kind: KindName, within: LookWithin }),
 	state: { looked: lookedOf(FoundSkills), bundled: arr(SkillHint) },
 });
+
+/** A location's filesystem skills and its server's structured plugin skill catalog. */
+export const SkillsList = evolve(SkillsListV3, (edit) => edit.addState("pluginSkills", PluginSkillInfos));

@@ -65,10 +65,12 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 			return {
 				looked: at.looked,
 				bundled: self.derive([plugins], ([{ hints }]) => hints),
+				pluginSkills: self.derive([plugins], ([{ listed }]) => listed),
 			};
 		},
 		{
 			admit: (params, principal, self) => admitPartiesByMachineRule(params, principal, self, NOT_A_PARTY),
+			accepts: { 3: {} },
 		},
 	);
 	host.serve(

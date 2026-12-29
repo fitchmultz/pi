@@ -99,13 +99,17 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 			? hold.held.data.looked
 			: ({ kind: hold.kind === "loading" ? "reading" : hold.kind === "unavailable" ? "denied" : "failed" } as const);
 	const line = props.kind === "line" ? props.line : looked.kind;
-	const checkingFiles =
-		line === "reading" || (nearer !== undefined && (looked.kind === "reading" || effective.kind === "loading"));
 	const found = looked.kind === "found" ? looked : undefined;
 	const files = useMemo(
 		() => (found !== undefined && switches !== undefined ? offered(found.skills, switches) : undefined),
 		[found, switches],
 	);
+	// A failed or refused look isn't evidence that no file shadows a plugin.
+	const filesystemKnown =
+		files !== undefined ||
+		line === "none" ||
+		line === "nowhere" ||
+		(switches !== undefined && !switches.user && !switches.project);
 	return (
 		<>
 			<Line line={line === "found" ? undefined : line === "none" ? empty : line} />
@@ -113,7 +117,7 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 				<FilesystemSkills empty={empty} files={files} found={found} heading={heading} switches={switches} />
 			) : null}
 			{hasPlugins ? (
-				<PluginSkillGroups checkingFiles={checkingFiles} filesystem={files?.offered} skills={pluginSkills} />
+				<PluginSkillGroups filesystem={files?.offered} filesystemKnown={filesystemKnown} skills={pluginSkills} />
 			) : null}
 			{pluginFailed ? <RowNote>{t("skillsPluginsFailed")}</RowNote> : null}
 		</>
@@ -188,12 +192,12 @@ const FilesystemSkills = memo(function FilesystemSkills({
 
 /** Bundled skills in registry order, with a name kept by the filesystem or by its earliest plugin. */
 const PluginSkillGroups = memo(function PluginSkillGroups({
-	checkingFiles,
 	filesystem,
+	filesystemKnown,
 	skills,
 }: {
-	readonly checkingFiles: boolean;
 	readonly filesystem: readonly Skill[] | undefined;
+	readonly filesystemKnown: boolean;
 	readonly skills: readonly PluginSkillInfo[];
 }) {
 	const { t } = useMessages(messages);
@@ -239,8 +243,8 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 												: t("nameTaken", by);
 										return (
 											<PluginSkillRow
-												checkingFiles={checkingFiles}
 												description={description}
+												filesystemKnown={filesystemKnown}
 												key={id}
 												mentionOnly={disableModelInvocation}
 												name={name}
@@ -260,21 +264,20 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 
 /** A bundled skill's description and mention, or why it is not offered by name. */
 const PluginSkillRow = memo(function PluginSkillRow({
-	checkingFiles,
+	filesystemKnown,
 	name,
 	description,
 	mentionOnly,
 	why,
 }: {
-	readonly checkingFiles: boolean;
+	readonly filesystemKnown: boolean;
 	readonly name: string;
 	readonly description: string;
 	readonly mentionOnly: boolean;
 	readonly why: string | undefined;
 }) {
 	const { t } = useMessages(messages);
-	// While the filesystem could still claim the name, show the contribution without promising its mention.
-	const active = why === undefined && !checkingFiles;
+	const active = why === undefined && filesystemKnown;
 	const only = active && mentionOnly;
 	const lines = [active ? `@${name}` : name, description];
 	if (why !== undefined) lines.push(why);
