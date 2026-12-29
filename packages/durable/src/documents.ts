@@ -81,15 +81,15 @@ export function defineDocFamily<T extends DocumentShape<T>, I extends JsonValue>
 
 /** Erased definition shape used by the Session after overload resolution. */
 export type AnyDocDefinition = DocumentSemantics &
-	DocDefinitionFields<object> & {
+	DocDefinitionFields<JsonObject> & {
 		readonly family?: true;
-		initial(seed?: JsonValue): object;
+		initial(seed?: JsonValue): JsonObject;
 	};
 
 /** Erased singleton or family token. */
 export type AnyDocToken = { readonly definition: AnyDocDefinition };
 
-function validateDefinition(definition: AnyDocDefinition): void {
+function validateDefinition(definition: Pick<AnyDocDefinition, "kind" | "version">): void {
 	checkIdentity("Document kind", definition.kind);
 	if (!Number.isSafeInteger(definition.version) || definition.version < 1) {
 		throw new TypeError(`Document ${definition.kind} version must be a positive integer`);
