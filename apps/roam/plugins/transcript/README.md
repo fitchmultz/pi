@@ -61,9 +61,9 @@ their own entries and tool cards.
   back into your draft.
 - **Compact context**: `/compact [instructions]` as a message, or Compact context… in the command menu (Configure).
   A running compaction's marker has Cancel (Stop).
-- **Fork a session** (Configure): `/fork` branches from the latest saved point. **Fork from here** on a message
-  keeps the conversation through that message. **Switch branch…** in the command menu returns to the original or
-  opens another branch, without changing any transcript.
+- **Fork a session** (Configure): `/fork` branches from the latest saved point. **Fork and switch everyone here**
+  on a message keeps the conversation through that message. Both switch everyone in the session to the new branch.
+  **Switch branch for everyone…** returns to the original or opens another branch without changing any transcript.
 - Quote an answer into the composer, copy an answer. A copied selection gives each file chip as its full path; pasted
   into a composer it gives the chips again.
 

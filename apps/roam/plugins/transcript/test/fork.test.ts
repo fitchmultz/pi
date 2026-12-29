@@ -42,7 +42,9 @@ await describe("session forks", { skip: BROWSER_SKIP }, async () => {
 				await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
 				const root = `[data-transcript="${ROOT_MAIN}"]`;
 				await browser.wait(`document.querySelector('${root}')?.textContent.includes("Only in the original.")`);
-				await browser.click("article[data-transcript-answer]:has([data-transcript-fork]) [data-transcript-fork]");
+				const forkHere = '[aria-label="Fork and switch everyone here"]';
+				await browser.wait(`document.querySelector('[data-transcript-user] ${forkHere}') !== null`);
+				await browser.click(`article[data-transcript-answer] ${forkHere}`);
 				const other = `[data-transcript]:not(${root})`;
 				await browser.wait(`document.querySelector('${other}')?.textContent.includes("Keep this answer.")`);
 				const branch = await browser.evaluate<ConversationKey>(
@@ -67,12 +69,15 @@ await describe("session forks", { skip: BROWSER_SKIP }, async () => {
 				} else {
 					await browser.click("[data-command-menu-button]");
 				}
-				await browser.click('[data-command-row="Switch branch…"]');
+				await browser.click('[data-command-row="Switch branch for everyone…"]');
 				await browser.click('[data-command-row="Original branch"]');
 				await browser.wait(`document.querySelector('${root}')?.textContent.includes("Only in the original.")`);
 
 				// The slash command forks the current tip, rather than submitting a message to the model.
 				await browser.type("[data-message]", "/for");
+				await browser.wait(
+					`document.querySelector('[data-suggestion="fork"]')?.textContent.includes("Switch everyone to a fork of the latest saved point")`,
+				);
 				await browser.click('[data-suggestion="fork"]');
 				await browser.click("[data-composer-send]");
 				const latest = `${other}:not([data-transcript="${branch}"])`;

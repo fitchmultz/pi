@@ -4117,11 +4117,12 @@ implement: ({ thing, workspace, caller, self }) => {               // A's one wo
 
 ### Who is main
 
-Problem: `/fork` and **Fork from here** make a Durable fork of the main conversation, which gets a new id, so "main"
-moves off conversation 1. The full session tree and edit-and-resend remain planned
+Problem: `/fork` and **Fork and switch everyone here** make a Durable fork of the main conversation, which gets a new
+id, so "main" moves off conversation 1 for everyone in the session. The full session tree and edit-and-resend remain planned
 ([ERNDL-1632](https://linear.app/earendil/issue/ERNDL-1632)). Rule: the main conversation is a choice on the agent thing, like a
 conversation's model or location: A's `main` (stored on A's row, the server the one writer; Durable's root at the
-session's make, and for sessions stored without it), changed with `setMain` (Configure; a fork or **Switch branch…** calls it).
+session's make, and for sessions stored without it), changed with `setMain` (Configure; a fork or
+**Switch branch for everyone…** calls it).
 Nothing stores another id for it, and nothing reads conversation 1 as main.
 
 ```ts

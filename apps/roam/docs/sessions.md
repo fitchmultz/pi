@@ -25,9 +25,10 @@ conversation). Never compare a key with the root's
 to ask "is it main"; a "main only" check is the calling conversation's record (`topLevel`, `/v1/worker/harness`).
 
 **Branches:** with Configure, `/fork` starts a branch at the main conversation's latest committed entry, and
-**Fork from here** starts one through the selected message, inclusive. `AgentConversation.fork({ at? })` creates the
-ownerless Durable conversation and returns its key; the page calls `setMain` to show it. Inputs still queued and work
-still running belong to the original branch. **Switch branch…** lists the ownerless conversations
+**Fork and switch everyone here** starts one through the selected message, inclusive. `AgentConversation.fork({ at? })`
+creates the ownerless Durable conversation and returns its key; the page calls `setMain` to show it to everyone in the
+session. Inputs still queued and work still running belong to the original branch.
+**Switch branch for everyone…** lists the ownerless conversations
 (`AgentConversation.branches({})`) and uses the same `setMain` to return to any of them.
 
 ### The session workspace
