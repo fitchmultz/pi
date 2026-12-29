@@ -5,11 +5,11 @@
 
 import { githubTags, repairOpenEnd } from "@earendil-works/elanor-markdown/core";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { type EpochMs, epochOf, type JsonObject } from "@earendil-works/pi-roam/v1";
+import { type EpochMs, epochOf, type JsonObject, SilentTurnEntry } from "@earendil-works/pi-roam/v1";
 import { drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
-import { isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
+import { hiddenTools, isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
 import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
@@ -93,7 +93,7 @@ export type Row =
 	/** A message to the agent. */
 	| { readonly kind: "user"; readonly key: string; readonly entry: EntryRecord }
 	/**
-	 * An answer's text (its thinking is its run's); `final` when its turn is over (no calls follow), with its foot.
+	 * An answer's text (its thinking is its run's); `final` when its turn is over, with its foot.
 	 * `alone`: it stands where its run's line waited (`inPlaceOf`), that line's key.
 	 */
 	| {
@@ -103,6 +103,8 @@ export type Row =
 			readonly streamingKey: string;
 			readonly entry: EntryRecord;
 			readonly final: boolean;
+			/** A silent answer's run can have more tool steps until this settlement entry. */
+			readonly silenceEnd?: EntryId;
 			readonly alone: string | undefined;
 	  }
 	/**
@@ -241,6 +243,7 @@ const KNOWN = {
 	user: "pi.user",
 	assistant: "pi.assistant",
 	toolResult: "pi.tool-result",
+	silentTurn: SilentTurnEntry.kind,
 	compaction: "pi.compaction",
 	reset: "pi.reset",
 	system: "pi.system",
@@ -285,16 +288,18 @@ export function committedRows(
 	placement: ResultPlacement,
 	detail: Detail,
 	revealEntry?: EntryId,
+	hidden: ReadonlySet<string> = hiddenTools(undefined),
 ): readonly Row[] {
 	const results = new Map<string, EntryRecord>();
 	const called = new Set<string>();
 	const answerTimes = new Set<number>();
 	const duplicateAnswerTimes = new Set<number>();
+	const silentAnswers = new Map<EntryId, EntryId>();
 	for (const item of items) {
 		if (item.kind !== "entry") continue;
+		const message = item.entry.model?.[0];
 		if (item.entry.kind === KNOWN.assistant) {
-			const message = item.entry.model?.[0] as AssistantMessage | undefined;
-			if (message === undefined) continue;
+			if (message?.role !== "assistant") continue;
 			if (answerTimes.has(message.timestamp)) duplicateAnswerTimes.add(message.timestamp);
 			else answerTimes.add(message.timestamp);
 			for (const part of message.content) {
@@ -303,11 +308,13 @@ export function committedRows(
 		} else if (item.entry.kind === KNOWN.toolResult) {
 			const id = (item.entry.model?.[0] as { toolCallId?: string } | undefined)?.toolCallId;
 			if (id !== undefined) results.set(id, item.entry);
+		} else if (SilentTurnEntry.is(item.entry) && item.entry.data.reply !== null) {
+			silentAnswers.set(item.entry.data.reply, item.entry.id);
 		}
 	}
 	const rows: Row[] = [];
 	let hasRequests = false;
-	const activity = new Activity(rows, cache, standalone, placement, detail);
+	const activity = new Activity(rows, cache, standalone, placement, detail, hidden);
 	rows.push(
 		cache.row("edge", [items[0]?.kind === "earlier"], () => ({
 			kind: "edge",
@@ -326,14 +333,33 @@ export function committedRows(
 		const entry = item.entry;
 		switch (entry.kind) {
 			case KNOWN.toolResult: {
-				const id = (entry.model?.[0] as { toolCallId?: string } | undefined)?.toolCallId;
-				if (id !== undefined && !called.has(id)) activity.call(calls.ofResult(entry, id));
+				const result = entry.model?.[0] as { toolCallId?: string; toolName?: string } | undefined;
+				if (
+					result?.toolCallId !== undefined &&
+					!called.has(result.toolCallId) &&
+					!hidden.has(result.toolName ?? "")
+				) {
+					activity.call(calls.ofResult(entry, result.toolCallId));
+				}
 				break;
 			}
 			case KNOWN.system:
 				break;
+			case KNOWN.silentTurn:
+				activity.endTurn();
+				break;
 			case KNOWN.assistant:
-				assistantRows(entry, results, activity, rows, cache, calls, duplicateAnswerTimes, revealEntry);
+				assistantRows(
+					entry,
+					results,
+					activity,
+					rows,
+					cache,
+					calls,
+					duplicateAnswerTimes,
+					revealEntry,
+					silentAnswers.get(entry.id),
+				);
 				break;
 			case KNOWN.input:
 			case KNOWN.user:
@@ -433,32 +459,41 @@ function assistantRows(
 	calls: CallCache,
 	duplicateAnswerTimes: ReadonlySet<number>,
 	revealEntry: EntryId | undefined,
+	silenceEnd: EntryId | undefined,
 ): void {
 	const message = entry.model?.[0] as AssistantMessage | undefined;
 	if (message === undefined) return;
 	const parts = message.content;
 	const text = parts.some((part) => part.type === "text" && part.text.trim() !== "");
 	const thinking = parts.some((part) => part.type === "thinking" && part.thinking.trim() !== "");
-	const called = parts.filter((part) => part.type === "toolCall");
-	const onlyThinking = thinking && !text && called.length === 0;
+	const toolCalls = parts.filter((part) => part.type === "toolCall");
+	const called = toolCalls.filter((part) => !activity.hidden.has(part.name));
+	const final = toolCalls.length === 0 || silenceEnd !== undefined;
+	const onlyThinking = thinking && !text && toolCalls.length === 0;
 	if (thinking) activity.thought(entry, onlyThinking ? epochOf(message.timestamp) : undefined);
 	// A referenced answer must be readable even at the detail level that groups it under Steps.
-	if (text && activity.notes && called.length > 0 && entry.id !== revealEntry) activity.note(entry);
+	if (text && activity.notes && !final && entry.id !== revealEntry) activity.note(entry);
 	else if (text) {
 		activity.flush();
 		const stream = answerKey(message);
 		// Usually the committed row takes over the live row. When timestamps collide, each committed answer keeps
 		// an independent row, height and scroll anchor.
 		const key = duplicateAnswerTimes.has(message.timestamp) ? `${stream}:${entry.id}` : stream;
-		const final = called.length === 0;
 		const alone = inPlaceOf(rows.at(-1)!);
 		rows.push(
-			cache.row(key, [entry, alone], () => ({ kind: "answer", key, streamingKey: stream, entry, final, alone })),
+			cache.row(key, [entry, alone, final, silenceEnd], () => ({
+				kind: "answer",
+				key,
+				streamingKey: stream,
+				entry,
+				final,
+				...(silenceEnd === undefined ? {} : { silenceEnd }),
+				alone,
+			})),
 		);
 	}
 	for (const part of called) activity.call(calls.of(part, entry, results.get(part.id)));
-	// A turn ends with its answer (no calls), a stop or a failure.
-	const ended = called.length === 0 || message.stopReason === "aborted" || message.stopReason === "error";
+	const ended = toolCalls.length === 0 || message.stopReason === "aborted" || message.stopReason === "error";
 	if (message.stopReason === "aborted") {
 		activity.flush();
 		const key = `stop:${entry.id}`;
@@ -481,17 +516,26 @@ class Activity {
 	readonly #standalone: Standalone;
 	readonly #placement: ResultPlacement;
 	readonly #detail: Detail;
+	readonly hidden: ReadonlySet<string>;
 	#steps: Step[] = [];
 	/** What the row's cache compares: each step's call or entry. */
 	#inputs: (CallRef | EntryRecord)[] = [];
 	#answeredAt: EpochMs | undefined;
 
-	constructor(rows: Row[], cache: RowCache<Row>, standalone: Standalone, placement: ResultPlacement, detail: Detail) {
+	constructor(
+		rows: Row[],
+		cache: RowCache<Row>,
+		standalone: Standalone,
+		placement: ResultPlacement,
+		detail: Detail,
+		hidden: ReadonlySet<string>,
+	) {
 		this.#rows = rows;
 		this.#cache = cache;
 		this.#standalone = standalone;
 		this.#placement = placement;
 		this.#detail = detail;
+		this.hidden = hidden;
 	}
 
 	/** Whether texts that calls follow are the run's notes (detail 1), not answers of their own. */
@@ -507,6 +551,7 @@ class Activity {
 	 * waits for the turn's end.
 	 */
 	call(call: CallRef): void {
+		if (this.hidden.has(call.name)) return;
 		if (
 			call.kind === "call" &&
 			isStandalone(this.#standalone, call.name, () => ({ kind: "object", value: call.args }))
@@ -656,14 +701,17 @@ export class CallCache {
 export type StreamingParts = { readonly text: boolean; readonly thinking: boolean; readonly calls: number };
 
 /** What a streaming answer has so far (`LiveSlices.answer`), as far as rows place it. */
-export function streamingParts(answer: NonNullable<LiveSlices["answer"]>): StreamingParts {
+export function streamingParts(
+	answer: NonNullable<LiveSlices["answer"]>,
+	hidden: ReadonlySet<string> = hiddenTools(undefined),
+): StreamingParts {
 	let text = false;
 	let thinking = false;
 	let calls = 0;
 	for (const part of answer.content) {
 		if (part.type === "text") text ||= part.text.trim() !== "";
 		else if (part.type === "thinking") thinking ||= part.thinking.trim() !== "";
-		else if (part.type === "toolCall") calls++;
+		else if (part.type === "toolCall" && !hidden.has(part.name)) calls++;
 	}
 	return { text, thinking, calls };
 }
@@ -755,6 +803,7 @@ export function tailRows(
 	standalone: Standalone,
 	detail: Detail,
 	previous: readonly TailRow[],
+	hidden: ReadonlySet<string> = hiddenTools(undefined),
 ): readonly TailRow[] {
 	const rows: TailRow[] = [];
 	if (standalone.size > 0) {
@@ -762,7 +811,7 @@ export function tailRows(
 			for (const slot of group) {
 				const key = nestedKey(slot.callId);
 				const args = () => ({ kind: "object", value: slot.arguments as JsonObject }) as const;
-				if (isStandalone(standalone, slot.name, args) && !committed.has(key))
+				if (!hidden.has(slot.name) && isStandalone(standalone, slot.name, args) && !committed.has(key))
 					rows.push({ kind: "live-nested", key, parent, toolCall: slot.callId });
 			}
 		}
@@ -779,7 +828,7 @@ export function tailRows(
 	const answer = slices.answer;
 	// Committed already when the last row is its own (the slices lag the entries by a frame).
 	const fresh = answer !== undefined && responseOf(last) !== answer.timestamp;
-	const parts = answer === undefined || !fresh ? undefined : streamingParts(answer);
+	const parts = answer === undefined || !fresh ? undefined : streamingParts(answer, hidden);
 	const shown = answer !== undefined && showsWords(answer, previous);
 	// An answer that begins with its words stands where the run's line waited, with no line before it.
 	const line = afterKey("act", last.key);
@@ -833,11 +882,17 @@ function showsWords(answer: NonNullable<LiveSlices["answer"]>, previous: readonl
  */
 export function withRunHeads(rows: readonly AnyRow[], cache: RowCache<RunHeadRow>): readonly AnyRow[] {
 	const all: AnyRow[] = [];
-	let start: { readonly after: EntryId | undefined } | undefined;
+	let start: { readonly after: EntryId | undefined; readonly until?: EntryId } | undefined;
 	for (const row of rows) {
-		// A stop's or failure's row is of the answer it cut off, whose words are the row before it.
+		// A cutoff or a quiet answer's trailing tool rows still belong to that answer's run.
 		const isCutOff = (row.kind === "marker" && row.marks === "stopped") || row.kind === "failed";
-		if (start !== undefined && isAgents(row) && !(isCutOff && row.entry.id === start.after)) {
+		const owner = isCutOff ? row.entry.id : (messageEntry(row) ?? toolRoundEntry(row));
+		if (start?.until !== undefined && owner !== undefined && owner < start.until) {
+			all.push(row);
+			continue;
+		}
+		const belongsToPrevious = isCutOff && row.entry.id === start?.after;
+		if (start !== undefined && isAgents(row) && !belongsToPrevious) {
 			const { after } = start;
 			const key = `head:${after ?? "start"}`;
 			all.push(cache.row(key, [after], () => ({ kind: "run-head", key, after })));
@@ -849,11 +904,32 @@ export function withRunHeads(rows: readonly AnyRow[], cache: RowCache<RunHeadRow
 		else if (row.kind === "gap" || isCutOff) start = undefined;
 		else {
 			const after = runBoundary(row);
-			if (after !== undefined) start = { after };
+			if (after !== undefined) {
+				start =
+					row.kind === "answer" && row.silenceEnd !== undefined ? { after, until: row.silenceEnd } : { after };
+			}
 		}
 	}
 	cache.sweep();
 	return all;
+}
+
+/** The assistant entry that owns a committed tool row. */
+function toolRoundEntry(row: AnyRow): EntryId | undefined {
+	switch (row.kind) {
+		case "activity": {
+			const first = row.steps[0];
+			return first === undefined ? undefined : entryOf(first).id;
+		}
+		case "call":
+		case "nested":
+		case "step":
+			return row.call.entry.id;
+		case "results":
+			return row.results[0]?.call.entry.id;
+		default:
+			return undefined;
+	}
 }
 
 /** Whether `row` is the agent's own: its steps, its words, or how its run ended. */

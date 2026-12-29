@@ -91,6 +91,48 @@ interface ImageBlockSlot {
 	assetIndex: number;
 }
 
+/** Remove hidden calls from the viewer's copy and link through results without losing branch ancestry. */
+export function projectHtmlToolPresentation(
+	entries: readonly SessionEntry[],
+	leafId: string | null,
+	isHiddenTool: (name: string) => boolean,
+): { entries: SessionEntry[]; leafId: string | null } {
+	const removed = new Map<string | null, string | null>();
+	const visible: SessionEntry[] = [];
+	const resolveParent = (id: string | null) => (removed.has(id) ? (removed.get(id) ?? null) : id);
+
+	for (const entry of entries) {
+		const parentId = resolveParent(entry.parentId);
+		if (entry.type === "message") {
+			const message = entry.message;
+			if (message.role === "toolResult" && isHiddenTool(message.toolName)) {
+				removed.set(entry.id, parentId);
+				continue;
+			}
+			if (message.role === "assistant") {
+				const content = message.content.filter((block) => block.type !== "toolCall" || !isHiddenTool(block.name));
+				if (content.length !== message.content.length) {
+					visible.push({ ...entry, parentId, message: { ...message, content } });
+					continue;
+				}
+			}
+			if (message.role === "system") {
+				const toolsAdded = message.toolsAdded?.filter((tool) => !isHiddenTool(tool.name));
+				const toolsRemoved = message.toolsRemoved?.filter((tool) => !isHiddenTool(tool.name));
+				if (
+					toolsAdded?.length !== message.toolsAdded?.length ||
+					toolsRemoved?.length !== message.toolsRemoved?.length
+				) {
+					visible.push({ ...entry, parentId, message: { ...message, toolsAdded, toolsRemoved } });
+					continue;
+				}
+			}
+		}
+		visible.push(parentId === entry.parentId ? entry : { ...entry, parentId });
+	}
+	return { entries: visible, leafId: resolveParent(leafId) };
+}
+
 const EXPORT_SHRINK_TIERS: readonly ImageResizeOptions[] = [
 	{ maxWidth: 2000, maxHeight: 2000, jpegQuality: 85, maxBytes: 1024 * 1024 },
 	{ maxWidth: 1600, maxHeight: 1600, jpegQuality: 80, maxBytes: 512 * 1024 },

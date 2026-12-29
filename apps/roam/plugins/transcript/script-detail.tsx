@@ -5,7 +5,7 @@ import { useMessages, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { memo, useMemo } from "react";
 import { CallImages, type CallPart, CallParts, OUTPUT_PART } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
-import { nestedToolCall } from "./cards.ts";
+import { hiddenTools, nestedToolCall } from "./cards.ts";
 import { scriptOutput } from "./codemode-card.ts";
 import { type NestedCall, type ToolCall, type ToolCard, ToolCards } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -17,9 +17,10 @@ import { CodeSection } from "./step-code.tsx";
 /** The script's detail: its calls, then its output and images. */
 export function ScriptDetail({ call }: { readonly call: ToolCall }) {
 	const { t } = useMessages(messages);
-	const calls = call.calls ?? NO_CALLS;
-	const failed = calls.filter((nested) => nested.status === "error").length;
 	const cards = useRegistry(ToolCards);
+	const hidden = hiddenTools(cards);
+	const calls = (call.calls ?? NO_CALLS).filter((nested) => !hidden.has(nested.name));
+	const failed = calls.filter((nested) => nested.status === "error").length;
 	const output = scriptOutput(call);
 	return (
 		<div className={styles.script} data-transcript-script="">

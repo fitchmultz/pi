@@ -859,6 +859,8 @@ export const NoticeStrip = transcriptWeb.component<NoticeStripProps>("notice-str
  * its step shows opened in the steps view, each optional.
  */
 export type ToolCard = {
+	/** Omit the call and its result from the transcript and Steps. */
+	readonly hidden?: true;
 	/** The call's words in the past tense ("Ran npm test"). */
 	describe?(call: CardCall): Label;
 	/** Its words while it runs ("Running npm test"); left out: `describe`'s. */

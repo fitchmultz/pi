@@ -166,6 +166,7 @@ import {
 	theme,
 } from "../../core/theme/theme.ts";
 import { getEditorTheme, getMarkdownTheme } from "../../core/theme/widgets.ts";
+import { isHiddenTranscriptTool } from "../../core/tool-presentation.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -3021,6 +3022,9 @@ export class InteractiveMode {
 		);
 	}
 
+	private readonly isHiddenTool = (name: string) =>
+		isHiddenTranscriptTool(name, this.getRegisteredToolDefinition(name));
+
 	private getMarkdownTransformers(): MarkdownTransformer[] {
 		return [this.mermaidMarkdownTransformer, ...this.session.extensionRunner.getMarkdownTransformers()];
 	}
@@ -4425,6 +4429,7 @@ export class InteractiveMode {
 						!!this.compactView,
 						this.getMessageImageOptions(),
 						this.session.extensionRunner.getMarkdownRenderDecorators(),
+						this.isHiddenTool,
 					);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
@@ -4450,6 +4455,8 @@ export class InteractiveMode {
 					for (const content of this.streamingMessage.content) {
 						if (content.type === "toolCall") {
 							if (!this.pendingTools.has(content.id)) {
+								const definition = this.getRegisteredToolDefinition(content.name);
+								if (isHiddenTranscriptTool(content.name, definition)) continue;
 								const component = new ToolExecutionComponent(
 									content.name,
 									content.id,
@@ -4460,7 +4467,7 @@ export class InteractiveMode {
 										compactView: !!this.compactView,
 										outputPad: this.outputPad,
 									},
-									this.getRegisteredToolDefinition(content.name),
+									definition,
 									this.ui,
 									this.sessionManager.getCwd(),
 								);
@@ -4565,6 +4572,8 @@ export class InteractiveMode {
 				if (event.parentToolCallId) break;
 				let component = this.pendingTools.get(event.toolCallId);
 				if (!component) {
+					const definition = this.getRegisteredToolDefinition(event.toolName);
+					if (isHiddenTranscriptTool(event.toolName, definition)) break;
 					component = new ToolExecutionComponent(
 						event.toolName,
 						event.toolCallId,
@@ -4575,7 +4584,7 @@ export class InteractiveMode {
 							compactView: !!this.compactView,
 							outputPad: this.outputPad,
 						},
-						this.getRegisteredToolDefinition(event.toolName),
+						definition,
 						this.ui,
 						this.sessionManager.getCwd(),
 					);
@@ -4991,6 +5000,7 @@ export class InteractiveMode {
 					!!this.compactView,
 					this.getMessageImageOptions(),
 					this.session.extensionRunner.getMarkdownRenderDecorators(),
+					this.isHiddenTool,
 				);
 				this.chatContainer.addChild(assistantComponent);
 				break;
@@ -5049,6 +5059,8 @@ export class InteractiveMode {
 				// Render tool call components
 				for (const content of message.content) {
 					if (content.type === "toolCall") {
+						const definition = this.getRegisteredToolDefinition(content.name);
+						if (isHiddenTranscriptTool(content.name, definition)) continue;
 						// A live row keeps its partial output, timer and unsaved result; history only places it.
 						const liveComponent = this.pendingTools.get(content.id);
 						if (liveComponent) {
@@ -5065,7 +5077,7 @@ export class InteractiveMode {
 								compactView: !!this.compactView,
 								outputPad: this.outputPad,
 							},
-							this.getRegisteredToolDefinition(content.name),
+							definition,
 							this.ui,
 							this.sessionManager.getCwd(),
 						);
@@ -5192,12 +5204,16 @@ export class InteractiveMode {
 	}
 
 	private deferredAssistantPresentation(message: AssistantMessage) {
-		return assistantPresentation(message, {
-			kind: "deferred",
-			hideThinking: this.hideThinkingBlock,
-			label: this.hiddenThinkingLabel,
-			compact: !!this.compactView,
-		});
+		return assistantPresentation(
+			message,
+			{
+				kind: "deferred",
+				hideThinking: this.hideThinkingBlock,
+				label: this.hiddenThinkingLabel,
+				compact: !!this.compactView,
+			},
+			this.isHiddenTool,
+		);
 	}
 
 	/** Registered cards can produce a row. Only their actual render can tell us they didn't. */
@@ -7342,6 +7358,7 @@ export class InteractiveMode {
 				},
 				initialSelectedId,
 				initialFilterMode,
+				this.isHiddenTool,
 			);
 			selector.onCopy = async (text) => {
 				if (!text) {

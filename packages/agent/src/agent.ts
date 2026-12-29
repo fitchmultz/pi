@@ -33,7 +33,6 @@ import type {
 	PrepareRequest,
 	QueueMode,
 	StreamFn,
-	ToolExecutionMode,
 } from "./types.ts";
 
 export type { QueueMode } from "./types.ts";
@@ -143,7 +142,7 @@ export interface AgentOptions {
 	thinkingBudgets?: ThinkingBudgets;
 	transport?: Transport;
 	maxRetryDelayMs?: number;
-	toolExecution?: ToolExecutionMode;
+	toolExecution?: AgentLoopConfig["toolExecution"];
 	/**
 	 * How requests identify the app to providers, merged field by field over `DEFAULT_AGENT_IDENTITY`
 	 * (`{ attribution: PI_ATTRIBUTION, client: "pi-agent-core" }`). Pass `{ attribution: null }` to send no attribution
@@ -292,7 +291,7 @@ export class Agent {
 	/** Optional cap for provider-requested retry delays. */
 	public maxRetryDelayMs?: number;
 	/** Tool execution strategy for assistant messages that contain multiple tool calls. */
-	public toolExecution: ToolExecutionMode;
+	public toolExecution: NonNullable<AgentLoopConfig["toolExecution"]>;
 	/** Request identity forwarded to the stream function, over `DEFAULT_AGENT_IDENTITY`. */
 	public identity?: ClientIdentity;
 

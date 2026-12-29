@@ -31,7 +31,7 @@ import { KnownMentionsContext } from "./answer-chips.tsx";
 import { CallParts, OUTPUT_PART } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
 import { NoteIcon, NoteWords, ThoughtIcon, ThoughtWords } from "./call-words.tsx";
-import { toolCallOf } from "./cards.ts";
+import { hiddenTools, toolCallOf } from "./cards.ts";
 import { sharedRows } from "./committed-rows.ts";
 import { answerOf, entryTime } from "./content.ts";
 import type { CardCall, SidePartProps, StepsSpot, ToolCall, ToolCard, ToolDiagnostic } from "./contract.web.ts";
@@ -237,6 +237,7 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 			? { kind: "route", step: liveStep, fallback, detail: runs }
 			: undefined,
 		committedAt,
+		hiddenTools(cards),
 	);
 	// After-text steps in a split run do not extend the preceding activity.
 	const row = live === undefined ? target?.row : live.side === "before" ? current : undefined;

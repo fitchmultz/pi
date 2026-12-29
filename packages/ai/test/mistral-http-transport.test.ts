@@ -320,6 +320,51 @@ describe("Mistral HTTP transport", () => {
 		]);
 	});
 
+	it.each([true, false])(
+		"renders system updates after a tool result as user input (follow-up: %s)",
+		async (followUp) => {
+			const base = getModel("mistral", "mistral-large-latest");
+			const model = { ...base, compat: { ...base.compat, supportsMidConvoSystemMessages: true } };
+			const context = normalizeContext({
+				systemPrompt: "Base prompt",
+				messages: [
+					{ role: "user", content: "Start", timestamp: 1 },
+					{
+						...fauxAssistantMessage(fauxToolCall("lookup", {}, { id: "abc123456" }), { stopReason: "toolUse" }),
+						api: model.api,
+						provider: model.provider,
+						model: model.id,
+					},
+					{
+						role: "toolResult",
+						toolCallId: "abc123456",
+						toolName: "lookup",
+						content: [{ type: "text", text: "found" }],
+						isError: false,
+						timestamp: 3,
+					},
+					{ role: "system", content: "Updated prompt", timestamp: 4 },
+					...(followUp ? [{ role: "user" as const, content: "Continue", timestamp: 5 }] : []),
+				],
+			});
+			let messages: unknown[] | undefined;
+			const result = await streamMistral(model, context, {
+				apiKey: "test",
+				fetch: async (_input, init) => {
+					messages = (JSON.parse(String(init?.body)) as { messages: unknown[] }).messages;
+					return createSseResponse([createTerminalEvent()]);
+				},
+			}).result();
+
+			expect(result.stopReason).toBe("stop");
+			expect(messages?.slice(3)).toEqual([
+				{ role: "tool", tool_call_id: "abc123456", name: "lookup", content: [{ type: "text", text: "found" }] },
+				{ role: "user", content: "<system_update>\nUpdated prompt\n</system_update>" },
+				...(followUp ? [{ role: "user", content: "Continue" }] : []),
+			]);
+		},
+	);
+
 	it("parses native thinking, text, fragmented tool calls, and cached-token usage", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
 		const context = normalizeContext({

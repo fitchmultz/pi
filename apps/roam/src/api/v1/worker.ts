@@ -52,8 +52,10 @@ export { createFitImagesExtension, fitImages } from "@earendil-works/pi-durable/
 export { StoreStorage } from "@earendil-works/pi-durable/storage/store";
 export {
 	createCodingTools,
+	createStaySilentTool,
 	type ImageProcessor,
 	imageLimits,
+	type StaySilentDecision,
 	withFileMutationQueue,
 	withFileMutationQueues,
 } from "@earendil-works/pi-durable/tools";
