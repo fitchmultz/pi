@@ -10,6 +10,7 @@
 
 ### Added
 
+- Durable tools can run after their siblings and quietly end a successful batch. Roam's built-in `stay_silent` uses this to skip unnecessary replies on automated wakes without hiding a direct user's answer.
 - Roam reads live defaults from `preferences.json` and `pi.json`’s `startApp`, while keeping personal and owner choices. The server machine uses its hostname unless `kinds["pi.environments.this-device"].value.name` sets a label.
 - Durable prompt sections receive the resolved model. Compaction supports automatic native summary selection and one reminder near rollover, between working turns.
 - Roam validates stream and retry settings and applies HTTP idle limits per session. Set `images.autoResize` to `false` to retain original image dimensions before provider limits are applied.

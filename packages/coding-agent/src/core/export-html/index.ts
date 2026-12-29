@@ -17,6 +17,7 @@ import {
 	optimizeEntriesImagesLossless,
 	parseExportedSessionFileAsync,
 	parseExportTarget,
+	projectHtmlToolPresentation,
 	validateExportDestination,
 	writeExportStream,
 } from "../session-export.ts";
@@ -25,6 +26,7 @@ import { type CollectedSessionUsage, type SessionUsageReport, sessionUsageReport
 import { setCodeRenderer } from "../theme/code.ts";
 import { syntaxRenderer } from "../theme/highlight.ts";
 import { getResolvedThemeColors, getThemeExportColors } from "../theme/theme.ts";
+import { isHiddenTranscriptTool } from "../tool-presentation.ts";
 import { documentLabel } from "../tools/render-utils.ts";
 import type { ToolHtmlRenderer } from "./tool-renderer.ts";
 
@@ -428,16 +430,24 @@ async function writeHtmlExportFile(
 	sourcePath: string,
 ): Promise<void> {
 	const target = parseExportTarget(outputPath);
+	const isHiddenTool = (name: string) =>
+		isHiddenTranscriptTool(name) || options.toolRenderer?.isHiddenTool?.(name) === true;
+	const visible = projectHtmlToolPresentation(sessionData.entries, sessionData.leafId, isHiddenTool);
 	// Strip document payloads and source locations before rendering tools or packing the viewer data.
-	const optimized = await optimizeEntriesImagesLossless(sessionData.entries);
+	const optimized = await optimizeEntriesImagesLossless(visible.entries);
 	let hasDocuments = false;
 	const entries = optimized.toHtmlEntries(({ filename, options }) => {
 		hasDocuments = true;
 		return documentLabel(filename, options);
 	});
-	const refSessionData: SessionData = { ...sessionData, entries };
+	const refSessionData: SessionData = {
+		...sessionData,
+		leafId: visible.leafId,
+		tools: sessionData.tools?.filter((tool) => !isHiddenTool(tool.name)),
+		entries,
+	};
 	if (options.toolRenderer) {
-		const renderedTools = preRenderCustomTools(sessionData.entries, options.toolRenderer, hasDocuments);
+		const renderedTools = preRenderCustomTools(visible.entries, options.toolRenderer, hasDocuments);
 		if (Object.keys(renderedTools).length) refSessionData.renderedTools = renderedTools;
 	}
 

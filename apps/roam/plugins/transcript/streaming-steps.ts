@@ -46,6 +46,7 @@ export function useStreamingRun(
 	live: LiveStore,
 	selection: Selection | undefined,
 	committedAt: ReadonlySet<number>,
+	hidden: ReadonlySet<string>,
 ): StreamingRun | undefined {
 	const kept = useRef<StreamingRun | undefined>(undefined);
 	const streams = selection !== undefined;
@@ -54,7 +55,8 @@ export function useStreamingRun(
 		[live, streams],
 	);
 	return useSyncExternalStore(subscribe, () => {
-		const next = selection === undefined ? undefined : streamingRunOf(live.get("answer"), selection, committedAt);
+		const next =
+			selection === undefined ? undefined : streamingRunOf(live.get("answer"), selection, committedAt, hidden);
 		const before = kept.current;
 		if (
 			next !== undefined &&
@@ -99,18 +101,19 @@ export function streamingRunOf(
 	answer: LiveSlices["answer"],
 	selection: Selection,
 	committedAt: ReadonlySet<number>,
+	hidden: ReadonlySet<string>,
 ): StreamingRun | undefined {
 	if (answer === undefined || committedAt.has(answer.timestamp)) return undefined;
-	const parts = streamingParts(answer);
-	if (selection.kind !== "route") return projectRun(answer, parts, selection.kind);
+	const parts = streamingParts(answer, hidden);
+	if (selection.kind !== "route") return projectRun(answer, parts, selection.kind, hidden);
 	const { step, fallback, detail } = selection;
 	const anchor = fallback?.kind === "anchor" ? fallback.step : undefined;
 	const match = { step, anchor };
-	const before = projectRun(answer, parts, detail === 1 ? "whole" : "before", match);
+	const before = projectRun(answer, parts, detail === 1 ? "whole" : "before", hidden, match);
 	if (before?.selected !== undefined) return before;
 	const after =
 		detail !== 1 && parts.text && (step !== undefined || (anchor !== undefined && before?.anchor === undefined))
-			? projectRun(answer, parts, "after", match)
+			? projectRun(answer, parts, "after", hidden, match)
 			: undefined;
 	if (after?.selected !== undefined) return after;
 	if (fallback?.kind === "before") return before;
@@ -123,6 +126,7 @@ function projectRun(
 	answer: NonNullable<LiveSlices["answer"]>,
 	parts: StreamingParts,
 	placement: StreamingPlacement,
+	hidden: ReadonlySet<string>,
 	match?: { readonly step: string | undefined; readonly anchor: string | undefined },
 ): StreamingRun | undefined {
 	const steps: StreamingStep[] = [];
@@ -138,7 +142,7 @@ function projectRun(
 	}
 	if (placement === "whole" || (parts.text ? "after" : "before") === placement) {
 		for (const part of answer.content) {
-			if (part.type !== "toolCall") continue;
+			if (part.type !== "toolCall" || hidden.has(part.name)) continue;
 			steps.push({ kind: "call", at, toolCall: part.id, name: part.name });
 			if (part.id === match?.step) selected = part.id;
 			if (part.id === match?.anchor) anchor = part.id;

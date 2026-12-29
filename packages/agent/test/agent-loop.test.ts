@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import {
 	type AssistantMessage,
 	createAssistantMessageEventStream,
@@ -21,6 +22,7 @@ import type {
 	AgentMessage,
 	AgentTool,
 	AgentToolCall,
+	AgentToolResult,
 } from "../src/types.ts";
 
 function createUsage() {
@@ -2208,6 +2210,183 @@ describe("agentLoop with AgentMessage", () => {
 		}
 
 		expect(llmCalls).toBe(1);
+	});
+});
+
+describe("after-batch tools", () => {
+	const ok: AgentToolResult<undefined> = { content: [{ type: "text", text: "ok" }], details: undefined };
+
+	function tool(name: string, execute: AgentTool["execute"], executionMode?: AgentTool["executionMode"]): AgentTool {
+		return { name, label: name, description: name, parameters: obj({}), execute, executionMode };
+	}
+
+	async function batch(
+		tools: AgentTool[],
+		config: Partial<AgentLoopConfig> = {},
+		onEvent?: (event: AgentEvent) => void,
+	) {
+		const faux = fauxProvider();
+		const models = createModels();
+		models.setProvider(faux.provider);
+		faux.setResponses([
+			fauxAssistantMessage(
+				tools.map(({ name }) => fauxToolCall(name, {}, { id: name })),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("reply"),
+			fauxAssistantMessage("follow-up reply"),
+		]);
+		const messages = await runAgentLoop(
+			[createUserMessage("go")],
+			{ messages: [], tools },
+			{ model: faux.getModel(), convertToLlm: identityConverter, ...config },
+			onEvent ?? (() => {}),
+			undefined,
+			models.streamSimple.bind(models),
+		);
+		return { messages, calls: faux.state.callCount };
+	}
+
+	it("emits a sequential tool result before starting the next call", async () => {
+		const trace: string[] = [];
+		await batch(
+			[tool("first", async () => ok), tool("second", async () => ok)],
+			{ toolExecution: "sequential" },
+			(event) => {
+				if (event.type === "tool_execution_start") trace.push(`start:${event.toolName}`);
+				if (event.type === "message_end" && event.message.role === "toolResult") {
+					trace.push(`result:${event.message.toolName}`);
+				}
+			},
+		);
+		expect(trace).toEqual(["start:first", "result:first", "start:second", "result:second"]);
+	});
+
+	it.each(["parallel", "sequential"] as const)(
+		"defers the lifecycle and keeps %s siblings in their normal mode",
+		async (mode) => {
+			const trace: string[] = [];
+			const work = (name: string, executionMode?: AgentTool["executionMode"]) =>
+				tool(
+					name,
+					async () => {
+						trace.push(`execute:${name}`);
+						if (name === "regular-1") await setImmediate();
+						return name === "stay_silent" ? { ...ok, silent: true } : ok;
+					},
+					executionMode,
+				);
+			const { messages, calls } = await batch(
+				[
+					work("stay_silent", "after-batch"),
+					work("regular-1", mode),
+					work("check", "after-batch"),
+					work("regular-2"),
+				],
+				{
+					beforeToolCall: async ({ toolCall }) => {
+						trace.push(`prepare:${toolCall.name}`);
+						return undefined;
+					},
+					afterToolCall: async ({ toolCall }) => {
+						trace.push(`finalize:${toolCall.name}`);
+						return { details: {} };
+					},
+				},
+				(event) => {
+					if (event.type === "tool_execution_start") trace.push(`start:${event.toolName}`);
+					if (event.type === "tool_execution_end") trace.push(`end:${event.toolName}`);
+					if (event.type === "message_end" && event.message.role === "toolResult") {
+						trace.push(`result:${event.message.toolName}`);
+					}
+				},
+			);
+			expect(calls).toBe(1);
+			const lifecycle = (name: string) =>
+				["start", "prepare", "execute", "finalize", "end"].map((phase) => `${phase}:${name}`);
+			expect(trace).toEqual([
+				...(mode === "sequential"
+					? [...lifecycle("regular-1"), ...lifecycle("regular-2")]
+					: [
+							"start:regular-1",
+							"prepare:regular-1",
+							"start:regular-2",
+							"prepare:regular-2",
+							"execute:regular-1",
+							"execute:regular-2",
+							"finalize:regular-2",
+							"end:regular-2",
+							"finalize:regular-1",
+							"end:regular-1",
+						]),
+				...lifecycle("stay_silent"),
+				...(mode === "sequential" ? ["result:stay_silent", "result:regular-1"] : []),
+				...lifecycle("check"),
+				...(mode === "parallel" ? ["result:stay_silent", "result:regular-1"] : []),
+				"result:check",
+				"result:regular-2",
+			]);
+			for (const result of messages.filter((message) => message.role === "toolResult")) {
+				expect(result).not.toHaveProperty("silent");
+			}
+		},
+	);
+
+	it.each(["flag", "throw"] as const)("continues when a regular sibling fails by %s", async (failure) => {
+		const { messages, calls } = await batch([
+			tool("stay_silent", async () => ({ ...ok, silent: true }), "after-batch"),
+			tool("fails", async () => {
+				if (failure === "throw") throw new Error("failed");
+				return { ...ok, isError: true, terminate: true };
+			}),
+		]);
+		expect(calls).toBe(2);
+		expect(messages.filter((message) => message.role === "toolResult").map((message) => message.isError)).toEqual([
+			false,
+			true,
+		]);
+	});
+
+	it("continues if an after-tool hook marks a lone silence request as an error", async () => {
+		const { messages, calls } = await batch(
+			[tool("stay_silent", async () => ({ ...ok, silent: true }), "after-batch")],
+			{ afterToolCall: async () => ({ isError: true }) },
+		);
+		expect(calls).toBe(2);
+		expect(messages.find((message) => message.role === "toolResult")?.isError).toBe(true);
+	});
+
+	it("drains steering and follow-up even when an after-tool hook requests silence", async () => {
+		let steering = false;
+		let followUp = true;
+		const { messages, calls } = await batch(
+			[
+				tool("stay_silent", async () => ok, "after-batch"),
+				tool("start_work", async () => {
+					steering = true;
+					return ok;
+				}),
+			],
+			{
+				afterToolCall: async ({ toolCall }) => (toolCall.name === "stay_silent" ? { silent: true } : undefined),
+				getSteeringMessages: async () => {
+					if (!steering) return [];
+					steering = false;
+					return [createUserMessage("steer")];
+				},
+				getFollowUpMessages: async () => {
+					if (!followUp) return [];
+					followUp = false;
+					return [createUserMessage("follow up")];
+				},
+			},
+		);
+		expect(calls).toBe(3);
+		expect(messages.filter((message) => message.role === "user").map((message) => message.content)).toEqual([
+			"go",
+			"steer",
+			"follow up",
+		]);
 	});
 });
 
