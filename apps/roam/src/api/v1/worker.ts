@@ -6,7 +6,7 @@ import { type ChordStore, defineRegistry, type Host } from "@earendil-works/chor
 import type { Context } from "@earendil-works/chord/context";
 import { markTransportFetch } from "@earendil-works/pi-ai";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
-import { getGlobalDispatcher } from "undici";
+import type { Dispatcher } from "undici";
 import type { PiRoamPrincipal } from "../../app.ts";
 // Load `/v1` before the things contracts below, including when a plugin imports only `/v1/worker`.
 import "./index.ts";
@@ -179,12 +179,15 @@ export type WorkerRuntime = {
 
 /** Apply the session's HTTP idle limit without owning a pool or replacing the process dispatcher. */
 export function httpIdleFetch(timeoutMs: number): typeof fetch {
-	const dispatcher = getGlobalDispatcher().compose(
-		(dispatch) => (options, handler) =>
-			dispatch({ ...options, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }, handler),
-	);
-	return markTransportFetch((input, init) => {
-		const request = { ...init, dispatcher };
+	let dispatcher: Promise<Dispatcher> | undefined;
+	return markTransportFetch(async (input, init) => {
+		dispatcher ??= import("./worker/http-idle-dispatcher.ts")
+			.then(({ createHttpIdleDispatcher }) => createHttpIdleDispatcher(timeoutMs))
+			.catch((error: unknown) => {
+				dispatcher = undefined;
+				throw error;
+			});
+		const request = { ...init, dispatcher: await dispatcher };
 		return fetch(input, request);
 	});
 }
