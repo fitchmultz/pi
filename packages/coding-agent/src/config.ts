@@ -673,6 +673,14 @@ export interface DetectInstallChangeOptions {
 const installVersionCache = new StatFileCache<string | undefined>();
 const forkCommitCache = new StatFileCache<string | undefined>();
 
+/** Include the installed package itself: npm can replace the whole directory around its manifest. */
+export function getInstallChangePaths(): string[] {
+	if (isBunBinary || !startupPackageJsonPath) return [];
+	const files = [startupPackageJsonPath, dirname(startupPackageJsonPath)];
+	if (startupForkCommit && forkReleasePath) files.push(forkReleasePath);
+	return files;
+}
+
 /**
  * Detect that the package this process runs from changed on disk, for example after `pi update`,
  * `pi update --fork`, or an in-place install in another terminal. Code loaded on demand can then

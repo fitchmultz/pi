@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -18,6 +18,7 @@ import {
 } from "../src/extensions/background-command/jobs.ts";
 import { backgroundCommandOutputTail } from "../src/extensions/background-command/output-tail.ts";
 import { BackgroundCommandWatch } from "../src/extensions/background-command/watch.ts";
+import * as fsWatch from "../src/utils/fs-watch.ts";
 import { getShellEnv } from "../src/utils/shell.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -58,9 +59,35 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			watch.watchJobs(watch.watchStorage(), [], false);
 			vi.advanceTimersByTime(5000);
 			expect(changed).toHaveBeenCalledOnce();
+			watch.watchJobs(watch.watchStorage(), [], false);
+			expect(vi.getTimerCount()).toBe(0);
 		} finally {
 			watch.close();
 			vi.useRealTimers();
+		}
+	});
+
+	it("rebinds on a self-rename even when the directory inode number is unchanged", () => {
+		const attached = vi.spyOn(fsWatch, "watchWithErrorHandler");
+		const changed = vi.fn<() => void>();
+		const watch = new BackgroundCommandWatch(jobs, changed);
+		try {
+			watch.watchJobs(watch.watchStorage(), [], false);
+			const result = attached.mock.results[attached.mock.calls.findIndex(([path]) => path === root)];
+			if (result.type !== "return" || !result.value) {
+				throw new Error("Missing ancestor watch");
+			}
+			// Darwin reports the initial attachment as change. Linux can recycle the inode
+			// by the time the self-rename notification reaches the listener.
+			result.value.emit("change", "change", basename(root));
+			expect(changed).not.toHaveBeenCalled();
+			result.value.emit("change", "rename", basename(root));
+			expect(changed).toHaveBeenCalledOnce();
+			watch.watchJobs(watch.watchStorage(), [], false);
+			expect(attached.mock.calls.filter(([path]) => path === root)).toHaveLength(2);
+		} finally {
+			watch.close();
+			attached.mockRestore();
 		}
 	});
 

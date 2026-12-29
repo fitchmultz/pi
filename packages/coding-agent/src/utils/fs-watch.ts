@@ -1,4 +1,4 @@
-import { type FSWatcher, type WatchListener, watch } from "node:fs";
+import { type FSWatcher, type WatchListener, type WatchOptionsWithStringEncoding, watch } from "node:fs";
 
 export const FS_WATCH_RETRY_DELAY_MS = 5000;
 
@@ -18,9 +18,10 @@ export function watchWithErrorHandler(
 	path: string,
 	listener: WatchListener<string>,
 	onError: (error: unknown) => void,
+	options?: WatchOptionsWithStringEncoding,
 ): FSWatcher | null {
 	try {
-		const watcher = watch(path, listener);
+		const watcher = options ? watch(path, options, listener) : watch(path, listener);
 		watcher.on("error", onError);
 		return watcher;
 	} catch (error) {

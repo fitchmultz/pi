@@ -1,4 +1,4 @@
-import { existsSync, type FSWatcher } from "node:fs";
+import { type BigIntStats, existsSync, type FSWatcher, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 import { type BackgroundCommandJob, backgroundCommandControlDirectory } from "./jobs.ts";
@@ -6,6 +6,15 @@ import { type BackgroundCommandJob, backgroundCommandControlDirectory } from "./
 // Check for missed events and workers that die without writing state, and retry unavailable watches.
 // Match half of the delivery lease's stale period.
 const RECOVERY_MS = 5_000;
+
+function directoryIdentity(path: string): BigIntStats | undefined {
+	try {
+		return statSync(path, { bigint: true, throwIfNoEntry: false });
+	} catch {
+		// The watch's own error handler handles inaccessible directories.
+		return undefined;
+	}
+}
 
 /** Watch durable job creation and state changes, polling only for recovery. */
 export class BackgroundCommandWatch {
@@ -39,11 +48,14 @@ export class BackgroundCommandWatch {
 				break;
 			}
 			const isParent = directory === parent;
-			this.watch(directory, (name) => name === segment || (isParent && name === `${segment}.lock`));
+			const attached = this.watch(directory, (name) => name === segment || (isParent && name === `${segment}.lock`));
 			const next = join(directory, segment);
 			if (!existsSync(next)) {
-				// A non-recursive ancestor watch can miss creation and never see the jobs below it.
-				this.rootScanPending = true;
+				// Cover creation during attachment once, then rely on the healthy ancestor.
+				if (attached) {
+					this.rootScanPending = true;
+					this.recovery?.refresh();
+				}
 				return new Set([directory]);
 			}
 			directory = next;
@@ -99,7 +111,7 @@ export class BackgroundCommandWatch {
 	private updateRecovery(outstanding: boolean): void {
 		if (outstanding || this.unavailable.size > 0 || this.rootScanPending) {
 			this.recovery ??= setInterval(() => {
-				if (this.watchers.has(this.root)) {
+				if (this.unavailable.size === 0) {
 					this.rootScanPending = false;
 				}
 				this.changed();
@@ -114,9 +126,25 @@ export class BackgroundCommandWatch {
 		if (this.watchers.has(path)) {
 			return false;
 		}
-		const watcher = watchWithErrorHandler(
+		const identity = directoryIdentity(path);
+		const watcher: FSWatcher | null = watchWithErrorHandler(
 			path,
-			(_event, name) => {
+			(event, name) => {
+				if (this.watchers.get(path) !== watcher) {
+					return;
+				}
+				// Trust an explicit self-rename even if Linux has already recycled the inode.
+				// macOS also reports a change on initial attachment, so verify that case.
+				const self = name === basename(path);
+				if (name === null || name === "" || self) {
+					const current = self && event === "rename" ? undefined : directoryIdentity(path);
+					if (!current || current.dev !== identity?.dev || current.ino !== identity.ino) {
+						this.watchers.delete(path);
+						closeWatcher(watcher);
+						this.changed();
+						return;
+					}
+				}
 				if (name === null || name === "" || matches(name)) {
 					this.changed();
 				}
