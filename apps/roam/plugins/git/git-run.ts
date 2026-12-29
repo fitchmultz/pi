@@ -29,6 +29,11 @@ export type GitCallOptions = {
 	 * Only for internal callers that wrap every user path in explicit `:(...,literal)` magic.
 	 */
 	readonly magicPathspecs?: boolean;
+	/**
+	 * Streams stdout chunks incrementally instead of buffering up to `limit` and stopping early.
+	 * The process runs to completion with its real exit code.
+	 */
+	readonly onStdout?: (chunk: string) => void;
 };
 
 /** The environment every command runs with: nothing waits on a person, nothing reads the system's configuration. */
@@ -72,13 +77,16 @@ export class Git {
 		this.#cwd = cwd;
 	}
 
-	/** Runs `git <args>` hardened, its stdout kept to `limit` characters. */
+	/** Runs `git <args>` hardened, its stdout kept to `limit` characters (or streamed when `options.onStdout` is set). */
 	async run(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
 		const filters = await this.#filterOverrides(context);
 		const magic = options?.magicPathspecs === true;
 		const baseFlags = magic ? HARDENED_MAGIC : HARDENED;
 		const env = magic ? GIT_MAGIC_ENV : GIT_ENV;
-		return this.#capture(["git", ...baseFlags, ...filters, ...args], limit, env, context);
+		return this.#capture(["git", ...baseFlags, ...filters, ...args], limit, env, context, {
+			cancelOnCut: options?.onStdout === undefined,
+			onStdout: options?.onStdout,
+		});
 	}
 
 	/** As `run`, refused in the command's words unless it exits 0. */
@@ -91,6 +99,7 @@ export class Git {
 	/**
 	 * Runs an allowlisted working-tree write command (`ALLOWED_WRITE_COMMANDS`), hardened against untrusted filters,
 	 * prompts, and editors. Refused if the subcommand is not in `ALLOWED_WRITE_COMMANDS`.
+	 * Never cancels a mutating command mid-flight when stdout exceeds `limit`; drains remaining output until exit.
 	 */
 	async write(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
 		const command = args[0] ?? "";
@@ -102,7 +111,10 @@ export class Git {
 		const magic = options?.magicPathspecs === true;
 		const baseFlags = magic ? HARDENED_MAGIC : HARDENED;
 		const env = magic ? GIT_WRITE_MAGIC_ENV : GIT_WRITE_ENV;
-		return this.#capture(["git", ...baseFlags, ...WRITE_HARDENED, ...filters, ...args], limit, env, context);
+		return this.#capture(["git", ...baseFlags, ...WRITE_HARDENED, ...filters, ...args], limit, env, context, {
+			cancelOnCut: false,
+			onStdout: options?.onStdout,
+		});
 	}
 
 	/** As `write`, refused in the command's words unless it exits 0. */
@@ -127,6 +139,7 @@ export class Git {
 			64 * 1024,
 			GIT_ENV,
 			context,
+			{ cancelOnCut: true },
 		).then((out) => {
 			const drivers = new Set<string>();
 			for (const line of out.stdout.split("\n")) {
@@ -152,6 +165,7 @@ export class Git {
 		limit: number,
 		env: Record<string, string>,
 		context: Context,
+		options: { readonly cancelOnCut: boolean; readonly onStdout?: ((chunk: string) => void) | undefined },
 	): Promise<GitOutput> {
 		const run = withCancel(context);
 		let stdout = "";
@@ -168,19 +182,23 @@ export class Git {
 						if (stderr.length < STDERR_MAX) stderr += text;
 						return;
 					}
+					if (options.onStdout !== undefined) {
+						options.onStdout(text);
+						return;
+					}
 					if (cut) return;
 					stdout += text;
 					if (stdout.length > limit) {
 						stdout = stdout.slice(0, limit);
 						cut = true;
-						run.cancel(new Error("git: output bound reached"));
+						if (options.cancelOnCut) run.cancel(new Error("git: output bound reached"));
 					}
 				},
 			},
 			run.context,
 		);
 		if (result.ok) return { exitCode: result.value.exitCode, stdout, stderr: stderr.slice(0, STDERR_MAX), cut };
-		if (cut) return { exitCode: 0, stdout, stderr: "", cut };
+		if (cut && options.cancelOnCut) return { exitCode: 0, stdout, stderr: "", cut };
 		context.abortSignal?.throwIfAborted();
 		const words =
 			result.error.code === "timeout"

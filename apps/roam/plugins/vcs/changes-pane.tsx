@@ -365,7 +365,9 @@ function StackView({
 	);
 	const listing = files.kind === "ready" ? files.value : undefined;
 	const changed = listing?.changed;
-	const stale = refreshing || (files.kind === "ready" && files.stale);
+	const workingStale =
+		uncommitted && (workingRead.kind === "loading" || (workingRead.kind === "ready" && workingRead.stale));
+	const stale = refreshing || (files.kind === "ready" && files.stale) || workingStale;
 	const many = changed !== undefined && changed.files.length > MANY_FILES;
 	if (shown !== undefined && !stale && shown.place !== place) {
 		if (shown.kind === "staged") {
@@ -714,9 +716,9 @@ function Diffs({
 				readonly byFile: ReadonlyMap<string, FileWorkingInfo>;
 				readonly capabilities: WorkingCapabilities;
 				readonly pending: boolean;
-				readonly onStage: (path: string) => void;
-				readonly onUnstage: (path: string) => void;
-				readonly onDiscard: (path: string) => void;
+				readonly onStage: (path: string, previous?: string) => void;
+				readonly onUnstage: (path: string, previous?: string) => void;
+				readonly onDiscard: (path: string, previous?: string) => void;
 		  }
 		| undefined;
 }) {

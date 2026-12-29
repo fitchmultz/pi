@@ -29,7 +29,9 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { eventually } from "../../../test/until.ts";
-import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "../contract.ts";
+import { AgentsFilesKind, InstructionsKind, type SkillsId, SkillsKind, TemplatesKind } from "../contract.ts";
+import { resolveSkillExposure } from "../skill-exposure.ts";
+import { SkillsStore } from "../switches-store.ts";
 
 /** The prompt worker and the worker serving its machine uploads registry. */
 const PROMPT = fileURLToPath(new URL("../", import.meta.url));
@@ -167,6 +169,33 @@ describe("skills", () => {
 			exposure: { deploy: "direct" },
 			manage: true,
 		});
+	});
+
+	it("orders explicit wildcard exposure patterns ahead of inherited wildcards on make", async () => {
+		const raw = await t.host.root(async (ctx) => {
+			const things = await ctx.get(ThingsList, { workspace: h.workspace, kind: SkillsKind.name, from: "above" });
+			const listed = await things.list.watch(ctx);
+			const row = listed.value.rows[0]?.thing;
+			await listed.stop();
+			return row;
+		}, context);
+		assert.ok(raw !== undefined);
+		const inherited = raw as SkillsId;
+		const skillsStore = await t.host.get(SkillsStore, {}, context);
+		await skillsStore.setExposure({ thing: inherited, changes: { "*": "manual" } }, context);
+		try {
+			const { skills: child } = await script(
+				`return await tools.pi__prompt__skills__make({ exposure: { "deploy-*": "direct" } });`,
+			);
+			const cfg = (await script(
+				`return await tools.pi__prompt__skills__config({ skills: ${JSON.stringify(child)} });`,
+			)) as { readonly exposure: Record<string, "direct" | "manual"> };
+			assert.deepEqual(Object.keys(cfg.exposure), ["deploy-*", "*"]);
+			assert.equal(resolveSkillExposure(cfg.exposure, "deploy-prod"), "direct");
+			assert.equal(resolveSkillExposure(cfg.exposure, "review"), "manual");
+		} finally {
+			await skillsStore.setExposure({ thing: inherited, changes: { "*": null } }, context);
+		}
 	});
 });
 

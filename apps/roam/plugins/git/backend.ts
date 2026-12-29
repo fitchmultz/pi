@@ -283,7 +283,18 @@ async function patchOf(
 	if (file.staged === true) {
 		const head = await git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096, context);
 		const ref = head.exitCode === 0 ? ["HEAD"] : [];
-		const out = await git.must(["diff", "--cached", ...flags, ...ref, "--", ...paths], PATCH_MAX, context);
+		let stagedPaths: readonly string[] = paths;
+		if (file.previous !== undefined) {
+			// If `previous` still exists in the index, it is a copy (not a rename deletion); omit it so its own staged
+			// hunks aren't prepended to `file.path`'s preview.
+			const prevInIndex = await git.must(["ls-files", "--cached", "-z", "--", file.previous], 4096, context);
+			if (prevInIndex.stdout !== "") stagedPaths = [file.path];
+		}
+		const out = await git.must(
+			["diff", "--cached", ...flags, "-C", ...ref, "--", ...stagedPaths],
+			PATCH_MAX,
+			context,
+		);
 		return { text: out.cut ? out.stdout.slice(0, out.stdout.lastIndexOf("\n") + 1) : out.stdout, cut: out.cut };
 	}
 	const { before, after } = await endsOf(git, range, context);
@@ -377,13 +388,29 @@ async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus>
 	};
 }
 
+/** Streams `git ls-files -u -z` incrementally into a Set of all unmerged conflict paths (no output cap). */
+async function unmergedPaths(git: Git, context: Context): Promise<ReadonlySet<string>> {
+	const paths = new Set<string>();
+	let tail = "";
+	await git.must(["ls-files", "-u", "-z"], 0, context, {
+		onStdout: (chunk) => {
+			const combined = tail + chunk;
+			const parts = combined.split("\0");
+			tail = parts.pop() ?? "";
+			for (const record of parts) {
+				const tab = record.indexOf("\t");
+				if (tab === -1) continue;
+				const path = record.slice(tab + 1);
+				if (path !== "") paths.add(path);
+			}
+		},
+	});
+	return paths;
+}
+
 /** Checks across the full repository whether any non-conflicted, non-dirty-only-submodule unstaged change exists. */
 async function hasAnyStageableUnstaged(git: Git, hasConflicts: boolean, context: Context): Promise<boolean> {
-	const excludes = hasConflicts
-		? excludePathspecs(
-				stageEntries((await git.must(["ls-files", "-u", "-z"], 8 * 1024 * 1024, context)).stdout).tracked,
-			)
-		: [];
+	const excludes = hasConflicts ? excludePathspecs(await unmergedPaths(git, context)) : [];
 	const [modified, untracked] = await Promise.all([
 		git.must(["diff-files", "--ignore-submodules=dirty", "--name-only", "-z", "--", ".", ...excludes], 1, context, {
 			magicPathspecs: excludes.length > 0,
@@ -443,8 +470,7 @@ function excludePathspecs(paths: ReadonlySet<string>): string[] {
 async function stageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
 	switch (target.kind) {
 		case "all": {
-			const unmergedOut = await git.must(["ls-files", "-u", "-z"], 8 * 1024 * 1024, context);
-			const unmerged = stageEntries(unmergedOut.stdout).tracked;
+			const unmerged = await unmergedPaths(git, context);
 			if (unmerged.size > 0) {
 				const skipped = new Set<string>(unmerged);
 				const seen = new Set<string>(unmerged);
@@ -512,8 +538,7 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 	const hasHead = head.exitCode === 0;
 	switch (target.kind) {
 		case "all": {
-			const unmergedOut = await git.must(["ls-files", "-u", "-z"], 8 * 1024 * 1024, context);
-			const unmerged = stageEntries(unmergedOut.stdout).tracked;
+			const unmerged = await unmergedPaths(git, context);
 			if (unmerged.size > 0) {
 				const excludes = excludePathspecs(unmerged);
 				if (hasHead)
@@ -600,8 +625,11 @@ async function withRenamedPeers(
  */
 async function discardPaths(git: Git, paths: readonly string[], context: Context): Promise<void> {
 	assertRepoPaths(paths);
+	// Run without pathspec filtering so Git pairs unstaged intent-to-add renames (` R dst\0src\0`) even when only the
+	// destination path is passed; if the repo-wide capture is cut, also check the exact requested paths for standalone
+	// intent-to-add (` A`) entries.
 	const statusOut = await git.must(
-		["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ...paths],
+		["status", "--porcelain=v1", "-z", "--untracked-files=no"],
 		8 * 1024 * 1024,
 		context,
 	);
@@ -628,7 +656,15 @@ async function discardPaths(git: Git, paths: readonly string[], context: Context
 		if (!handled.has(path)) restoreTargets.add(path);
 	}
 	const toRestore = [...restoreTargets];
-	const intentToAdd = unstaged.find((entry) => entry.untracked && restoreTargets.has(entry.path));
+	let intentToAdd = unstaged.find((entry) => entry.untracked && restoreTargets.has(entry.path));
+	if (intentToAdd === undefined && statusOut.cut && toRestore.length > 0) {
+		const scopedOut = await git.must(
+			["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ...toRestore],
+			8 * 1024 * 1024,
+			context,
+		);
+		intentToAdd = porcelainStatus(scopedOut.stdout).unstaged.find((entry) => entry.untracked);
+	}
 	if (intentToAdd !== undefined)
 		throw invalid("args", `git: cannot discard untracked path: ${intentToAdd.path}`, {
 			message: messages.message("cannotDiscardUntracked", intentToAdd.path),

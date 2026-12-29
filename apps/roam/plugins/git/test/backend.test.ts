@@ -513,13 +513,54 @@ describe("git working-tree quick actions", () => {
 				{ path: "keep.txt", status: "added", untracked: true },
 			]);
 
-			await GIT_BACKEND.discard!(env, dir, ["b.txt", "a.txt"], context);
+			await GIT_BACKEND.discard!(env, dir, ["b.txt"], context);
 			const after = await GIT_BACKEND.working!(env, dir, context);
 			assert.deepEqual(after.staged, []);
 			assert.deepEqual(after.unstaged, [{ path: "keep.txt", status: "added", untracked: true }]);
 			assert.equal(await readFile(join(dir, "a.txt"), "utf8"), "line 1\nline 2\nline 3\nline 4\nline 5\n");
 			assert.equal(await readFile(join(dir, "keep.txt"), "utf8"), "untouched\n");
 			await assert.rejects(() => readFile(join(dir, "b.txt"), "utf8"));
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("never kills a mutating git write command when stdout exceeds the capture limit", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "big.txt"), "hello\n");
+			git(dir, "add", "big.txt");
+			const runner = new Git(env, dir);
+			// Tiny 16-byte capture limit: commit prints far more than 16 bytes, yet must run to completion.
+			const out = await runner.mustWrite(["commit", "-m", "A commit with long stdout summary"], 16, context);
+			assert.equal(out.exitCode, 0);
+			assert.equal(out.cut, true);
+			assert.equal(out.stdout.length, 16);
+			assert.equal(git(dir, "log", "-1", "--format=%s").trim(), "A commit with long stdout summary");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("omits a staged copy source's unrelated staged edits from staged patch preview", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "src.txt"), "line 1\nline 2\nline 3\nline 4\nline 5\n");
+			git(dir, "add", "src.txt");
+			git(dir, "commit", "-m", "Add src");
+			await writeFile(join(dir, "dst.txt"), "line 1\nline 2\nline 3\nline 4\nline 5\n");
+			await writeFile(join(dir, "src.txt"), "line 1\nline 2\nline 3\nline 4\nline 5\nsrc-only-edit\n");
+			git(dir, "add", "-A");
+			const patch = await GIT_BACKEND.patch(
+				env,
+				dir,
+				{ from: WORKING, to: WORKING },
+				{ path: "dst.txt", previous: "src.txt", staged: true },
+				false,
+				context,
+			);
+			assert.match(patch.text, /\+line 1/);
+			assert.doesNotMatch(patch.text, /src-only-edit/);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}

@@ -70,9 +70,9 @@ export type FileWorkingActions = {
 	readonly info: FileWorkingInfo;
 	readonly capabilities: WorkingCapabilities;
 	readonly pending: boolean;
-	readonly onStage: (path: string) => void;
-	readonly onUnstage: (path: string) => void;
-	readonly onDiscard: (path: string) => void;
+	readonly onStage: (path: string, previous?: string) => void;
+	readonly onUnstage: (path: string, previous?: string) => void;
+	readonly onDiscard: (path: string, previous?: string) => void;
 };
 
 /** One changed file (see the file's head). */
@@ -113,6 +113,7 @@ export const FileSection = memo(function FileSection({
 	const side = useSessionSide();
 	const commentCount = threads.reduce((sum, thread) => sum + 1 + thread.replies.length, 0);
 	const { path, previous } = file;
+	const renameSource = file.status === "renamed" ? previous : undefined;
 	const canDiscard = Boolean(
 		!staged &&
 			working?.info.unstaged &&
@@ -222,7 +223,7 @@ export const FileSection = memo(function FileSection({
 							density="compact"
 							disabled={stale || working.pending}
 							hierarchy="tertiary"
-							onClick={() => working.onStage(path)}
+							onClick={() => working.onStage(path, renameSource)}
 						>
 							{t("stage")}
 						</Button>
@@ -234,7 +235,7 @@ export const FileSection = memo(function FileSection({
 							density="compact"
 							disabled={stale || working.pending}
 							hierarchy="tertiary"
-							onClick={() => working.onUnstage(path)}
+							onClick={() => working.onUnstage(path, renameSource)}
 						>
 							{t("unstage")}
 						</Button>
@@ -251,7 +252,7 @@ export const FileSection = memo(function FileSection({
 									hierarchy="secondary"
 									onClick={() => {
 										setConfirmDiscard(false);
-										working.onDiscard(path);
+										working.onDiscard(path, renameSource);
 									}}
 								>
 									{t("discardConfirmButton")}

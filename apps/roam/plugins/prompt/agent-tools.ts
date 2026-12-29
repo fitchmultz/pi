@@ -308,7 +308,7 @@ function makeSkills(here: SessionObjects["here"]) {
 							? inheritedExposure !== undefined && Object.keys(inheritedExposure).length > 0
 								? inheritedExposure
 								: undefined
-							: { ...inheritedExposure, ...exposure };
+							: { ...exposure, ...inheritedExposure, ...exposure };
 					// None in effect: the switches left out start on (the kind's input).
 					const input = {
 						...(read === undefined ? {} : userProject(read)),
