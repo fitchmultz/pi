@@ -5,7 +5,7 @@
 
 import { githubTags, repairOpenEnd } from "@earendil-works/elanor-markdown/core";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { type EpochMs, epochOf, type JsonObject } from "@earendil-works/pi-roam/v1";
+import { type EpochMs, epochOf, type JsonObject, STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
@@ -92,7 +92,7 @@ export type Row =
 	/** A message to the agent. */
 	| { readonly kind: "user"; readonly key: string; readonly entry: EntryRecord }
 	/**
-	 * An answer's text (its thinking is its run's); `final` when its turn is over (no calls follow), with its foot.
+	 * An answer's text (its thinking is its run's); `final` when its turn is over, with its foot.
 	 * `alone`: it stands where its run's line waited (`inPlaceOf`), that line's key.
 	 */
 	| {
@@ -283,19 +283,35 @@ export function committedRows(
 	const called = new Set<string>();
 	const answerTimes = new Set<number>();
 	const duplicateAnswerTimes = new Set<number>();
+	// A later assistant before the next input continues the turn. A gap cannot prove it ended silently either.
+	const possibleSilentAnswers = new Set<EntryId>();
+	let quietBatch: EntryId | undefined;
 	for (const item of items) {
+		if (item.kind === "gap" && quietBatch !== undefined) {
+			possibleSilentAnswers.delete(quietBatch);
+			quietBatch = undefined;
+		}
 		if (item.kind !== "entry") continue;
+		const message = item.entry.model?.[0];
 		if (item.entry.kind === KNOWN.assistant) {
-			const message = item.entry.model?.[0] as AssistantMessage | undefined;
-			if (message === undefined) continue;
+			if (message?.role !== "assistant") continue;
+			if (quietBatch !== undefined) possibleSilentAnswers.delete(quietBatch);
+			quietBatch = undefined;
 			if (answerTimes.has(message.timestamp)) duplicateAnswerTimes.add(message.timestamp);
 			else answerTimes.add(message.timestamp);
 			for (const part of message.content) {
-				if (part.type === "toolCall") called.add(part.id);
+				if (part.type !== "toolCall") continue;
+				called.add(part.id);
+				if (message.stopReason === "toolUse" && part.name === STAY_SILENT_TOOL_NAME) {
+					quietBatch = item.entry.id;
+					possibleSilentAnswers.add(quietBatch);
+				}
 			}
 		} else if (item.entry.kind === KNOWN.toolResult) {
 			const id = (item.entry.model?.[0] as { toolCallId?: string } | undefined)?.toolCallId;
 			if (id !== undefined) results.set(id, item.entry);
+		} else if (message?.role === "user" || item.entry.kind === KNOWN.reset) {
+			quietBatch = undefined;
 		}
 	}
 	const rows: Row[] = [];
@@ -332,7 +348,17 @@ export function committedRows(
 			case KNOWN.system:
 				break;
 			case KNOWN.assistant:
-				assistantRows(entry, results, activity, rows, cache, calls, duplicateAnswerTimes, revealEntry);
+				assistantRows(
+					entry,
+					results,
+					activity,
+					rows,
+					cache,
+					calls,
+					duplicateAnswerTimes,
+					revealEntry,
+					possibleSilentAnswers.has(entry.id),
+				);
 				break;
 			case KNOWN.input:
 			case KNOWN.user:
@@ -432,6 +458,7 @@ function assistantRows(
 	calls: CallCache,
 	duplicateAnswerTimes: ReadonlySet<number>,
 	revealEntry: EntryId | undefined,
+	possibleSilentAnswer: boolean,
 ): void {
 	const message = entry.model?.[0] as AssistantMessage | undefined;
 	if (message === undefined) return;
@@ -440,25 +467,37 @@ function assistantRows(
 	const thinking = parts.some((part) => part.type === "thinking" && part.thinking.trim() !== "");
 	const toolCalls = parts.filter((part) => part.type === "toolCall");
 	const called = toolCalls.filter((part) => !activity.hidden.has(part.name));
+	const final =
+		called.length === 0 ||
+		(possibleSilentAnswer &&
+			toolCalls.every((call) => {
+				const result = results.get(call.id)?.model?.[0];
+				return result?.role === "toolResult" && result.toolName === call.name && !result.isError;
+			}));
 	const onlyThinking = thinking && !text && toolCalls.length === 0;
 	if (thinking) activity.thought(entry, onlyThinking ? epochOf(message.timestamp) : undefined);
 	// A referenced answer must be readable even at the detail level that groups it under Steps.
-	if (text && activity.notes && called.length > 0 && entry.id !== revealEntry) activity.note(entry);
+	if (text && activity.notes && !final && entry.id !== revealEntry) activity.note(entry);
 	else if (text) {
 		activity.flush();
 		const stream = answerKey(message);
 		// Usually the committed row takes over the live row. When timestamps collide, each committed answer keeps
 		// an independent row, height and scroll anchor.
 		const key = duplicateAnswerTimes.has(message.timestamp) ? `${stream}:${entry.id}` : stream;
-		const final = called.length === 0;
 		const alone = inPlaceOf(rows.at(-1)!);
 		rows.push(
-			cache.row(key, [entry, alone], () => ({ kind: "answer", key, streamingKey: stream, entry, final, alone })),
+			cache.row(key, [entry, alone, final], () => ({
+				kind: "answer",
+				key,
+				streamingKey: stream,
+				entry,
+				final,
+				alone,
+			})),
 		);
 	}
 	for (const part of called) activity.call(calls.of(part, entry, results.get(part.id)));
-	// A turn ends with its answer (no calls), a stop or a failure.
-	const ended = called.length === 0 || message.stopReason === "aborted" || message.stopReason === "error";
+	const ended = final || message.stopReason === "aborted" || message.stopReason === "error";
 	if (message.stopReason === "aborted") {
 		activity.flush();
 		const key = `stop:${entry.id}`;

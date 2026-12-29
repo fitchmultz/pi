@@ -36,6 +36,7 @@ import {
 	type Reference,
 	type RegistryValue,
 	reportError,
+	STAY_SILENT_TOOL_NAME,
 	untilAborted,
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
@@ -74,7 +75,7 @@ import type {
 	RunState,
 	Spend,
 } from "./contract.ts";
-import { finalAnswerOf, silentAnswerEndingAt, successfulToolResult } from "./final-answer.ts";
+import { finalAnswerOf, silentAnswerCalls, silentAnswerEndingAt, toolResultOf } from "./final-answer.ts";
 import { MAIN_NAME, OwnAgent, type Report } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import { ConversationSpending, NO_OPS, SpendPublisher, Spent, type ViewOps } from "./spend.ts";
@@ -375,7 +376,15 @@ export class Reporter {
 		this.#followed.set(key, followed);
 		// Whether a change came before the attachment answered: it carries the newer view (Durable §9.1).
 		let advanced = false;
+		let pendingSilent: Set<string> | undefined;
+		const verify = (entry: EntryRecord) => {
+			// The observer runs inside the publishing commit; the batch read must run off that line.
+			queueMicrotask(() => {
+				if (!detached) void this.#readSilentAnswer(harness, seen, entry);
+			});
+		};
 		const record = (value: ConversationView, ops: ViewOps) => {
+			const first = !seen.observed;
 			this.#record(seen, value, ops);
 			const added =
 				ops.length === 0
@@ -385,9 +394,32 @@ export class Reporter {
 								? (op[4] as unknown as readonly EntryRecord[])
 								: [],
 						);
-			for (const entry of added.filter(successfulToolResult)) {
-				// The observer runs inside the publishing commit; the batch read must run off that line.
-				queueMicrotask(() => void this.#readSilentAnswer(harness, seen, entry));
+			let verified = false;
+			for (const entry of added) {
+				const result = toolResultOf(entry);
+				if (result === undefined) {
+					pendingSilent = silentAnswerCalls(entry);
+				} else if (result.isError) {
+					pendingSilent = undefined;
+				} else if (pendingSilent?.delete(result.toolCallId) && pendingSilent.size === 0) {
+					pendingSilent = undefined;
+					verified = true;
+					verify(entry);
+				}
+			}
+			if (!first || verified || pendingSilent !== undefined) return;
+			const last = value.entries.at(-1);
+			if (last === undefined || toolResultOf(last)?.isError !== false) return;
+			// A cold view can start mid-batch. Live slots say which receipts are still outstanding; without slots,
+			// the newest receipt may already have settled the turn. In either case do one lookback when complete.
+			const live = value.docs[LiveDoc.definition.kind] as Readonly<LiveState> | undefined;
+			const slots = live?.tools;
+			if (slots === undefined) {
+				verify(last);
+			} else if (slots.some((slot) => slot.name === STAY_SILENT_TOOL_NAME)) {
+				const outstanding = slots.filter((slot) => slot.entry === undefined);
+				if (outstanding.length > 0) pendingSilent = new Set(outstanding.map((slot) => slot.callId));
+				else verify(last);
 			}
 		};
 		// The observer only records (Durable §9.1); the report is sent outside the commit.

@@ -212,7 +212,7 @@ function readTurn(
 		if (message.role === "user") {
 			turn.direct = true;
 		} else if (message.role === "assistant" && (message.stopReason === "stop" || message.stopReason === "toolUse")) {
-			if (visibleAssistantText(message) !== "") {
+			if (!turn.direct && visibleAssistantText(message) !== "") {
 				return;
 			}
 			if (currentCall(message.content, callId)) {

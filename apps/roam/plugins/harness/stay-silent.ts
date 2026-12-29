@@ -9,6 +9,7 @@ import {
 	type Extension,
 	type Harness,
 	LiveDoc,
+	type SubmissionId,
 	type ToolExecutionApi,
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -25,13 +26,19 @@ export function staySilent(durable: Harness): Extension {
 	});
 }
 
-async function hasVisibleReply(tx: Tx, conversationId: ConversationId, first: EntryId): Promise<boolean> {
+async function hasVisibleReply(
+	tx: Tx,
+	conversationId: ConversationId,
+	first: EntryId,
+	after: EntryId | undefined,
+): Promise<boolean> {
 	let cursor: Cursor | undefined;
 	do {
 		const page = await tx.scanEntries({ conversationId, minEntryId: first }, 32, cursor);
 		for (const entry of page.items) {
 			const message = entry.model?.[0];
 			if (
+				(after === undefined || entry.id > after) &&
 				message?.role === "assistant" &&
 				(message.stopReason === "stop" || message.stopReason === "toolUse") &&
 				message.content.some((part) => part.type === "text" && part.text.trim() !== "")
@@ -44,31 +51,43 @@ async function hasVisibleReply(tx: Tx, conversationId: ConversationId, first: En
 	return false;
 }
 
-type Turn = "answered" | "person" | "completion" | "wake" | "none";
+type Trigger = "completion" | "wake" | "none";
+type Turn = "answered" | "person" | Trigger;
+
+async function classifyInputs(
+	tx: Tx,
+	inputs: readonly SubmissionId[],
+): Promise<{ latestDirectEntry: EntryId | undefined; trigger: Trigger }> {
+	let latestDirectEntry: EntryId | undefined;
+	let trigger: Trigger = "none";
+	for (const input of inputs) {
+		const submission = await tx.submission(input);
+		if (submission?.type !== "input" || submission.status !== "placed") {
+			continue;
+		}
+		const author = inputAuthor(await tx.entry(submission.entry));
+		if (author === undefined || author.kind === "person") {
+			if (latestDirectEntry === undefined || submission.entry > latestDirectEntry) {
+				latestDirectEntry = submission.entry;
+			}
+		} else if (author.kind === "subagent") {
+			trigger = "completion";
+		} else if (trigger === "none") {
+			trigger = "wake";
+		}
+	}
+	return { latestDirectEntry, trigger };
+}
 
 async function refusal(durable: Harness, api: ToolExecutionApi, context: Context): Promise<string | undefined> {
 	const turn = await api.commit(async (tx): Promise<Turn> => {
 		const { run } = await tx.doc(LiveDoc, api.conversationId);
-		if (run?.first !== undefined && (await hasVisibleReply(tx, api.conversationId, run.first))) {
+		const { latestDirectEntry, trigger } = await classifyInputs(tx, run?.inputs ?? []);
+		const first = latestDirectEntry ?? run?.first;
+		if (first !== undefined && (await hasVisibleReply(tx, api.conversationId, first, latestDirectEntry))) {
 			return "answered";
 		}
-		let trigger: Turn = "none";
-		for (const input of run?.inputs ?? []) {
-			const submission = await tx.submission(input);
-			if (submission?.type !== "input" || submission.status !== "placed") {
-				continue;
-			}
-			const author = inputAuthor(await tx.entry(submission.entry));
-			if (author === undefined || author.kind === "person") {
-				return "person";
-			}
-			if (author.kind === "subagent") {
-				trigger = "completion";
-			} else if (trigger === "none") {
-				trigger = "wake";
-			}
-		}
-		return trigger;
+		return latestDirectEntry === undefined ? trigger : "person";
 	}, context);
 	if (turn === "answered" || turn === "wake") {
 		return;

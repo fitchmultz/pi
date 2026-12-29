@@ -47,13 +47,13 @@ const user = (text: string) => entry("pi.user", { role: "user", content: text, t
 const assistant = (content: object[], stopReason = "stop") =>
 	entry("pi.assistant", { role: "assistant", content, stopReason, timestamp: 1000 + id });
 const call = (callId: string, name = "bash") => ({ type: "toolCall", id: callId, name, arguments: { command: "ls" } });
-const result = (callId: string) =>
+const result = (callId: string, toolName = "bash", isError = false) =>
 	entry("pi.tool-result", {
 		role: "toolResult",
 		toolCallId: callId,
-		toolName: "bash",
+		toolName,
 		content: [{ type: "text", text: "ok" }],
-		isError: false,
+		isError,
 	});
 
 /** A fixture: a question, a note with two calls, a step of thinking with a third, the answer, markers, another kind. */
@@ -85,6 +85,43 @@ const NO_RESULTS: ResultPlacement = { of: () => false, nested: () => [] };
 const kinds = (rows: readonly Row[]) => rows.map((row) => row.kind);
 
 describe("committed rows", () => {
+	it("shows the reply of a successfully settled silent batch outside Steps", () => {
+		const ask = user("Start the job");
+		const reply = assistant(
+			[{ type: "text", text: "I started the job." }, call("start"), call("quiet", STAY_SILENT_TOOL_NAME)],
+			"toolUse",
+		);
+		const quiet = result("quiet", STAY_SILENT_TOOL_NAME);
+		const successful = [ask, reply, result("start")];
+		for (const detail of [1, 2] as const) {
+			const cache = new RowCache<Row>();
+			const calls = new CallCache();
+			const before = committedRows(successful, cache, calls, NONE, NO_RESULTS, detail);
+			assert.equal(before.find((row) => row.kind === "answer")?.final, detail === 2 ? false : undefined);
+			const settled = committedRows([...successful, quiet], cache, calls, NONE, NO_RESULTS, detail);
+			assert.deepEqual(kinds(settled), ["edge", "user", "answer", "activity"]);
+			assert.equal(settled.find((row) => row.kind === "answer")?.final, true);
+			const steps = settled.find((row) => row.kind === "activity")?.steps;
+			assert.deepEqual(
+				steps?.map((step) => (step.kind === "call" ? step.call.toolCall : step.kind)),
+				["start"],
+			);
+		}
+
+		const vetoed = [ask, reply, result("start", "bash", true), quiet];
+		const ordinary = [
+			ask,
+			assistant([{ type: "text", text: "I started the job." }, call("start")], "toolUse"),
+			result("start"),
+		];
+		const continued = [...successful, quiet, assistant([{ type: "text", text: "The job is done." }])];
+		for (const items of [vetoed, ordinary, continued]) {
+			const rows = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 1);
+			assert.equal(rows.filter((row) => row.kind === "answer").length, items === continued ? 1 : 0);
+			assert.equal(rows.find((row) => row.kind === "activity")?.steps[0]?.kind, "note");
+		}
+	});
+
 	it("omits stay_silent from the assistant steps and from result-only history", () => {
 		const hidden = entry("pi.tool-result", {
 			role: "toolResult",

@@ -820,6 +820,67 @@ describe("the always-installed extensions", () => {
 			if (record.kind === Sleeper.definition.name) await harness.durable.abortTask(record.id, context);
 	});
 
+	it("stay_silent requires a new visible reply after a direct steer during a tool round", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const check = defineTool({
+			name: "check_status",
+			direct: true,
+			description: "Check work in progress",
+			parameters: obj({}),
+			async execute() {
+				entered.resolve();
+				await release.promise;
+				return { output: [{ type: "text", text: "The build is green." }] };
+			},
+		});
+		const facet = defineFacet((_host, self) =>
+			self.contribute(HarnessPlugins, [defineExtension({ name: "test.steer", tools: [check] })]),
+		);
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [{ name: "test.steer", facet }],
+		});
+		const harness = await world.harness(context);
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxText("I'm checking the build."), fauxToolCall(check.name, {})], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxToolCall(STAY_SILENT_TOOL_NAME, {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage("Yes, the build passed."),
+		]);
+		const first = await harness.submit(
+			undefined,
+			{ text: "Check the build.", requestId: "first", author: SENDER },
+			context,
+		);
+		try {
+			await entered.promise;
+			const steer = await harness.submit(
+				undefined,
+				{
+					text: "Did it pass?",
+					requestId: "steer",
+					author: SENDER,
+					whenBusy: "steer",
+				},
+				context,
+			);
+			release.resolve();
+			assert.equal(await settled(harness, steer), "done");
+		} finally {
+			release.resolve();
+		}
+		assert.equal(await settled(harness, first), "done");
+		const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
+		const refused = (await root.context(context)).messages.find(
+			(message) => message.role === "toolResult" && message.toolName === STAY_SILENT_TOOL_NAME,
+		);
+		assert.ok(refused?.role === "toolResult" && refused.isError);
+		assert.equal((await transcript(harness)).answers.at(-1), "Yes, the build passed.");
+	});
+
 	it("use the contribution published by a part on the first request and drop its tools and hooks on withdrawal", async () => {
 		const configured = defineExtension({ name: "test.policy", tools: [deployBash], hooks: GUARD_HOOKS });
 		const facet = defineFacet((host) =>

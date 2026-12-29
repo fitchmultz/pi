@@ -34,14 +34,21 @@ function visibleAnswer(message: Assistant): FinalAnswer | undefined {
 	return text.trim() === "" ? undefined : { text, timestamp: message.timestamp };
 }
 
-function toolResultOf(entry: EntryRecord): Result | undefined {
+export function toolResultOf(entry: EntryRecord): Result | undefined {
 	const result = entry.model?.[0];
 	return ToolResultEntry.is(entry) && result?.role === "toolResult" ? result : undefined;
 }
 
-/** Any successful result could finish a round, including an after-batch tool after stay_silent. */
-export function successfulToolResult(entry: EntryRecord): boolean {
-	return toolResultOf(entry)?.isError === false;
+/** The receipts to wait for when an observed assistant message might be a visible silent answer. */
+export function silentAnswerCalls(entry: EntryRecord): Set<string> | undefined {
+	const message = entry.model?.[0];
+	if (!AssistantEntry.is(entry) || message?.role !== "assistant" || message.stopReason !== "toolUse") {
+		return;
+	}
+	const calls = message.content.filter((part) => part.type === "toolCall");
+	if (calls.some((call) => call.name === STAY_SILENT_TOOL_NAME) && visibleAnswer(message) !== undefined) {
+		return new Set(calls.map((call) => call.id));
+	}
 }
 
 type SilentAnswer = { kind: "answered"; answer: FinalAnswer } | { kind: "settling"; generation: TaskId };
@@ -55,7 +62,7 @@ export async function silentAnswerEndingAt(
 	conversationId: ConversationId,
 	last: EntryRecord,
 ): Promise<SilentAnswer | undefined> {
-	if (!successfulToolResult(last)) {
+	if (toolResultOf(last)?.isError !== false) {
 		return;
 	}
 	const results = new Map<string, { message: Result; taskId: TaskId | undefined }>();

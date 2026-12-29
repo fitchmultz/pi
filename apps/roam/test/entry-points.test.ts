@@ -70,6 +70,7 @@ describe("the entry points", () => {
 		assert.deepEqual(missing(v1, schema), []);
 		// Chord's names target §2 promises by name (re-exported, not Pi Roam's own): times in the reader's language.
 		assert.equal(typeof v1.formatTime, "function");
+		assert.equal(v1.STAY_SILENT_TOOL_NAME, durable.STAY_SILENT_TOOL_NAME);
 		assert.deepEqual(own(v1, chord, schema), [
 			"ATTENTION",
 			"AgentElevation",
@@ -228,6 +229,7 @@ describe("the entry points", () => {
 			"SIGN_IN_STORAGE",
 			"SIGN_OUT_PATH",
 			"SOURCE_TEXT_MAX",
+			"STAY_SILENT_TOOL_NAME",
 			"SecretPromptInbox",
 			"SelectionList",
 			"SelectionRow",
@@ -594,6 +596,7 @@ describe("the entry points", () => {
 
 	it("`/v1/worker`: Durable's and pi-ai's roots, and Pi Roam's own names", () => {
 		for (const surface of [ai, durable]) assert.deepEqual(missing(worker, surface), []);
+		assert.equal(worker.createStaySilentTool, tools.createStaySilentTool);
 		assert.equal(worker.withFileMutationQueue, tools.withFileMutationQueue);
 		assert.equal(worker.withFileMutationQueues, tools.withFileMutationQueues);
 		assert.deepEqual(own(worker, ai, durable), [
@@ -636,6 +639,7 @@ describe("the entry points", () => {
 			"createFitImagesExtension",
 			"createMcpResultSchema",
 			"createMcpToolName",
+			"createStaySilentTool",
 			"envPathsOn",
 			"fitImages",
 			"googleGenerativeAIApi",

@@ -13,8 +13,10 @@ import { setImmediate } from "node:timers/promises";
 import {
 	type Context,
 	BACKGROUND_CONTEXT as context,
+	type JsonValue,
 	type Reference,
 	type RegistryValue,
+	STAY_SILENT_TOOL_NAME,
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
@@ -66,6 +68,7 @@ function started(
 	const reports: Report[] = [];
 	const reads: ConversationKey[] = [];
 	const readBack: number[] = [];
+	const silentReads: number[] = [];
 	const observers = new Map<number, Observer>();
 	let committed: (() => void) | undefined;
 	let inside = false;
@@ -143,6 +146,10 @@ function started(
 				return { value: options.first?.(id) ?? viewOf(options.initial?.(id) ?? IDLE, owner), detach() {} };
 			},
 			conversation: async (id: number) => ({
+				commit: async () => {
+					if (inside) readsInside++;
+					silentReads.push(id);
+				},
 				// Pages of `limit` entries, newest first, the cursor the next page's start.
 				entries: async (_query: object, limit: number, cursor: number | undefined) => {
 					readBack.push(id);
@@ -167,6 +174,7 @@ function started(
 		spends,
 		observers,
 		readBack,
+		silentReads,
 		harness,
 		advance,
 		readsInside: () => readsInside,
@@ -191,6 +199,90 @@ async function settle(): Promise<void> {
 }
 
 describe("the reporter's observations", () => {
+	it("verifies only the last receipt of a visible silent batch", async (t) => {
+		const { observers, reporter, silentReads } = started({ subagents: false });
+		t.after(() => reporter.close());
+		await settle();
+		let id = 0;
+		const append = (kind: string, message: JsonValue) => {
+			const entry = { id: ++id, conversationId: 1, kind, model: [message] };
+			observers.get(1)!.advance({
+				kind: "value",
+				value: { ...viewOf(BUSY), entries: [entry] } as unknown as ConversationView,
+				ops: [["p", ["entries"], 0, 0, [entry]]],
+				retired: false,
+			});
+		};
+		const calls = (...names: string[]) =>
+			append("pi.assistant", {
+				role: "assistant",
+				timestamp: 1,
+				stopReason: "toolUse",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+				content: [
+					{ type: "text", text: "I started the job." },
+					...names.map((name) => ({ type: "toolCall", id: name, name })),
+				],
+			});
+		const result = (name: string, isError = false) =>
+			append("pi.tool-result", {
+				role: "toolResult",
+				toolCallId: name,
+				toolName: name,
+				isError,
+			});
+		calls("one", "two", "three");
+		result("one");
+		result("two");
+		result("three");
+		calls("fails", STAY_SILENT_TOOL_NAME);
+		result("fails", true);
+		result(STAY_SILENT_TOOL_NAME);
+		calls("starts", STAY_SILENT_TOOL_NAME, "last");
+		result("starts");
+		result(STAY_SILENT_TOOL_NAME);
+		await settle();
+		assert.deepEqual(silentReads, [], "normal, vetoed, and unfinished batches need no transcript read");
+		result("last");
+		await settle();
+		assert.deepEqual(silentReads, [1]);
+	});
+
+	it("backfills once when attaching mid-batch and the last receipt arrives", async (t) => {
+		const receipt = (id: number, toolName: string) => ({
+			id,
+			conversationId: 1,
+			kind: "pi.tool-result",
+			model: [{ role: "toolResult", toolCallId: toolName, toolName, isError: false }],
+		});
+		const initial = {
+			...viewOf(BUSY),
+			entries: [receipt(2, STAY_SILENT_TOOL_NAME)],
+			docs: {
+				"pi.live": {
+					run: BUSY.run,
+					tools: [
+						{ callId: STAY_SILENT_TOOL_NAME, name: STAY_SILENT_TOOL_NAME, entry: 2, status: "done" },
+						{ callId: "last", name: "last", status: "running" },
+					],
+				},
+			},
+		} as unknown as ConversationView;
+		const { observers, reporter, silentReads } = started({ subagents: false, first: () => initial });
+		t.after(() => reporter.close());
+		await settle();
+		assert.deepEqual(silentReads, []);
+		const last = receipt(3, "last");
+		observers.get(1)!.advance({
+			kind: "value",
+			value: { ...initial, entries: [last] } as unknown as ConversationView,
+			ops: [["p", ["entries"], 1, 0, [last]]],
+			retired: false,
+		});
+		await settle();
+		assert.deepEqual(silentReads, [1]);
+	});
+
 	// Page audit round 2 (sessions-subagents-1 R1): it reported idle, then busy.
 	it("reports an already busy main conversation busy in its first report, never an idle stand-in first", async () => {
 		const { reports } = started({ initial: (key) => (key === 1 ? BUSY : IDLE) });

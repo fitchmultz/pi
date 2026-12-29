@@ -129,6 +129,44 @@ describe("stay_silent", () => {
 		},
 	);
 
+	it("requires a new visible reply after a direct steer during a tool round", async () => {
+		const entered = Promise.withResolvers<undefined>();
+		const release = Promise.withResolvers<undefined>();
+		const harness = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "check_status",
+						label: "Check status",
+						description: "Check work in progress",
+						parameters: Type.Object({}),
+						async execute() {
+							entered.resolve(undefined);
+							await release.promise;
+							return { content: [{ type: "text", text: "The build is green." }], details: undefined };
+						},
+					});
+				},
+			],
+		});
+		await harness.session.bindExtensions({ mode: "tui" });
+		harness.setResponses([
+			round(fauxText("I'm checking the build."), call("check_status")),
+			round(call()),
+			fauxAssistantMessage("Yes, the build passed."),
+		]);
+		const turn = harness.session.prompt("Check the build.");
+		try {
+			await entered.promise;
+			await harness.session.prompt("Did it pass?", { streamingBehavior: "steer" });
+		} finally {
+			release.resolve(undefined);
+			await turn;
+		}
+		expect(getToolResult(harness, NAME).isError).toBe(true);
+		expect(harness.faux.state.callCount).toBe(3);
+	});
+
 	it.each(["error", "continue", "settled"] as const)(
 		"only treats an actually settled historical batch as a boundary (%s)",
 		async (outcome) => {
