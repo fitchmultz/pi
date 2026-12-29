@@ -48,9 +48,30 @@ await it("ranks recent projects by latest session activity before alphabetical o
 		return { zephyr: activeProject };
 	});
 	page.render(<Launchpad onOpenCoding={() => {}} pi={page.pi} />);
-	await present(`[data-home-project="${zephyr}"]`);
+	await waitFor(() => {
+		const shownProjects = [...document.querySelectorAll<HTMLElement>("[data-home-project]")].map(
+			(el) => el.textContent,
+		);
+		assert.equal(shownProjects.length, 5, "shows top 5 projects");
+		assert.equal(
+			shownProjects[0],
+			"Zephyr",
+			"most recently active project ranks ahead of alphabetical-only projects",
+		);
+		assert.deepEqual(shownProjects.slice(1), ["Alpha", "Bravo", "Charlie", "Delta"]);
+	});
+	assert.ok(document.querySelector(`[data-home-project="${zephyr}"]`) !== null);
+});
+
+await it("includes nested recent projects from session activity", async () => {
+	const { page, nested } = await worldPage({ as: "owner", builtIns: ["things"] }, async (tree) => {
+		const org = await tree.place("Work", tree.pi);
+		const sub = await tree.place("Payments", org);
+		await tree.place("Stripe webhook", sub, SessionWorkspace);
+		return { nested: sub };
+	});
+	page.render(<Launchpad onOpenCoding={() => {}} pi={page.pi} />);
+	await present(`[data-home-project="${nested}"]`);
 	const shownProjects = [...document.querySelectorAll<HTMLElement>("[data-home-project]")].map((el) => el.textContent);
-	assert.equal(shownProjects.length, 5, "shows top 5 projects");
-	assert.equal(shownProjects[0], "Zephyr", "most recently active project ranks ahead of alphabetical-only projects");
-	assert.deepEqual(shownProjects.slice(1), ["Alpha", "Bravo", "Charlie", "Delta"]);
+	assert.equal(shownProjects[0], "Payments", "nested project with recent session ranks first");
 });

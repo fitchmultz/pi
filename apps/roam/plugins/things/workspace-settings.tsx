@@ -289,64 +289,50 @@ function Face({
 			{presentSteps.length > 0 ? (
 				<ScopeSwitch active={workspace} onChoose={setSelectedScope} steps={presentSteps} />
 			) : null}
-			{shown === undefined || kinds === undefined ? (
-				<>
-					{/* Keep account and project basics reachable even if settings or kinds fail to load. */}
-					{pi && me?.kind === "person" ? (
-						<section data-things-topic="accountsAndSecrets">
-							<RowHeading>{t(TOPIC_MESSAGE.accountsAndSecrets)}</RowHeading>
-							<AccountRows />
-						</section>
-					) : null}
-					{error}
-					{face.share ? <ShareRows workspace={workspace} /> : null}
-					{generalControls}
-				</>
-			) : (
-				<>
-					<TopicNav active={activeTopic} onChoose={setActiveTopic} />
-					<div data-things-list="">
-						<SearchField
-							autoFocus={false}
-							clearLabel={t("clearSettingsSearch")}
-							placeholder={t("searchSettings")}
-							onChange={handleQueryChange}
-							value={query}
-						/>
-						<HubGroups
-							activeTopic={activeTopic}
-							desktopMenus={pi || host === "pane"}
-							generalControls={generalControls}
-							hiddenRows={hidden}
-							kinds={kinds}
-							locked={locked}
-							onReset={onReset}
-							onShowHidden={onShowHidden}
-							origins={origins}
-							owner={Boolean(pi && owner)}
-							personName={me?.kind === "person" ? me.name : undefined}
-							pi={pi}
-							place={place}
-							pluginFilter={pluginFilter}
-							query={query}
-							resetPending={resetAction.pending}
-							session={session}
-							showHiddenPending={showHiddenAction.pending}
-							workspace={workspace}
-							{...shown}
-						/>
-						{newHere === null ? null : <RowList>{newHere}</RowList>}
-					</div>
-					{hidden.length === 0 ||
-					activeTopic !== "all" ||
-					query.trim() !== "" ||
-					pluginFilter !== undefined ? null : (
-						<HiddenHere origins={origins} rows={hidden} session={session} workspace={workspace} />
-					)}
-					{error}
-					{face.share ? <ShareRows workspace={workspace} /> : null}
-				</>
+			<TopicNav active={activeTopic} onChoose={setActiveTopic} />
+			<div data-things-list="">
+				<SearchField
+					autoFocus={false}
+					clearLabel={t("clearSettingsSearch")}
+					placeholder={t("searchSettings")}
+					onChange={handleQueryChange}
+					value={query}
+				/>
+				{error}
+				<HubGroups
+					activeTopic={activeTopic}
+					desktopMenus={pi || host === "pane"}
+					generalControls={generalControls}
+					hiddenRows={hidden}
+					idle={shown?.idle ?? EMPTY_THING_IDS}
+					kinds={kinds ?? EMPTY_KINDS}
+					locked={locked}
+					onReset={onReset}
+					onShowHidden={onShowHidden}
+					origins={origins}
+					overridden={shown?.overridden ?? EMPTY_THING_IDS}
+					owner={Boolean(pi && owner)}
+					personName={me?.kind === "person" ? me.name : undefined}
+					pi={pi}
+					place={place}
+					pluginFilter={pluginFilter}
+					query={query}
+					resetPending={resetAction.pending}
+					rows={shown?.rows ?? NO_ROWS}
+					rowsLoading={
+						(managed.kind !== "ready" && managed.kind !== "failed") ||
+						(kindsView.kind !== "ready" && kindsView.kind !== "failed")
+					}
+					session={session}
+					showHiddenPending={showHiddenAction.pending}
+					workspace={workspace}
+				/>
+				{newHere === null ? null : <RowList>{newHere}</RowList>}
+			</div>
+			{hidden.length === 0 || activeTopic !== "all" || query.trim() !== "" || pluginFilter !== undefined ? null : (
+				<HiddenHere origins={origins} rows={hidden} session={session} workspace={workspace} />
 			)}
+			{face.share ? <ShareRows workspace={workspace} /> : null}
 			{add}
 		</div>
 	);
@@ -553,6 +539,7 @@ const HubGroups = memo(function HubGroups({
 	session,
 	generalControls,
 	hiddenRows,
+	rowsLoading,
 	onReset,
 	resetPending,
 	onShowHidden,
@@ -569,6 +556,7 @@ const HubGroups = memo(function HubGroups({
 	readonly session: boolean;
 	readonly generalControls: ReactNode;
 	readonly hiddenRows: readonly ManagedRow[];
+	readonly rowsLoading: boolean;
 	readonly desktopMenus: boolean;
 	readonly rows: readonly ManagedRow[];
 	readonly idle: ReadonlySet<ThingId>;
@@ -599,7 +587,7 @@ const HubGroups = memo(function HubGroups({
 		activeTopic,
 		pluginFilter,
 		query,
-		loading: plugins === undefined,
+		loading: plugins === undefined || rowsLoading,
 		owner,
 		personName,
 		pi,
@@ -627,6 +615,8 @@ const HubGroups = memo(function HubGroups({
 });
 
 const NO_PI_SETTINGS: readonly PiSetting[] = [];
+const EMPTY_KINDS: Readonly<Record<string, KindView>> = {};
+const EMPTY_THING_IDS: ReadonlySet<ThingId> = new Set();
 
 /**
  * `rows` in groups (`groupRows`), each a kind or, for kinds implementing an interface with a heading, that interface.

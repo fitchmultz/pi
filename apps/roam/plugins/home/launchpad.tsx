@@ -68,26 +68,51 @@ export function Launchpad({
 
 	const childRows = piHold.kind === "ready" ? piHold.held.data.children.rows : undefined;
 	const projects = useMemo(() => {
-		if (childRows === undefined) {
-			return [];
+		const candidates = new Map<
+			WorkspaceId,
+			{ readonly workspace: WorkspaceId; readonly name: string; readonly touchedAt: number; readonly depth: number }
+		>();
+		if (childRows !== undefined) {
+			for (const row of childRows) {
+				if (row.kind === SessionWorkspace.name || row.presence.kind !== "present" || row.name === "") {
+					continue;
+				}
+				candidates.set(row.workspace, { workspace: row.workspace, name: row.name, touchedAt: -1, depth: 1 });
+			}
 		}
-		const latestByProject = new Map<WorkspaceId, number>();
 		if (sessionRows !== undefined) {
 			for (const session of sessionRows) {
 				const touchedAt = session.activity?.touchedAt ?? NO_TIME;
-				for (const step of session.path) {
-					const previous = latestByProject.get(step.workspace);
-					if (previous === undefined || touchedAt > previous) {
-						latestByProject.set(step.workspace, touchedAt);
+				// Walk project steps between Pi (index 0) and the session itself (last index), so nested projects
+				// with recent session activity are included alongside top-level projects.
+				const steps = session.path.slice(1, -1);
+				for (const [index, step] of steps.entries()) {
+					if (step.name === "") {
+						continue;
+					}
+					const depth = index + 1;
+					const existing = candidates.get(step.workspace);
+					if (existing === undefined || touchedAt > existing.touchedAt) {
+						candidates.set(step.workspace, {
+							workspace: step.workspace,
+							name: step.name,
+							touchedAt,
+							depth,
+						});
 					}
 				}
 			}
 		}
-		return childRows
-			.filter((row) => row.kind !== SessionWorkspace.name && row.presence.kind === "present" && row.name !== "")
+		return [...candidates.values()]
 			.sort((a, b) => {
-				const byActivity = (latestByProject.get(b.workspace) ?? -1) - (latestByProject.get(a.workspace) ?? -1);
-				return byActivity !== 0 ? byActivity : compareNames(a, b);
+				const byActivity = b.touchedAt - a.touchedAt;
+				if (byActivity !== 0) {
+					return byActivity;
+				}
+				// When two projects share the same session timestamp (e.g. a nested project and its parent), prefer the
+				// more specific nested project first.
+				const byDepth = b.depth - a.depth;
+				return byDepth !== 0 ? byDepth : compareNames(a, b);
 			})
 			.slice(0, MAX_RECENT);
 	}, [childRows, sessionRows]);
