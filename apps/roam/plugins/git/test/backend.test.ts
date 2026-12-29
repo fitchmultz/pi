@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -529,27 +529,51 @@ describe("git working-tree quick actions", () => {
 		const dir = await freshRepo();
 		try {
 			await writeFile(join(dir, "big.txt"), "hello\n");
-			git(dir, "add", "big.txt");
-			const hookPath = join(dir, ".git", "hooks", "pre-commit");
-			// Print >16 bytes to stdout, then exit 1: cancelling on stdout cut would falsely report exitCode 0!
-			await writeFile(hookPath, '#!/bin/sh\necho "012345678901234567890123456789"\nexit 1\n');
-			await chmod(hookPath, 0o755);
 			const runner = new Git(env, dir);
-			const beforeHead = git(dir, "rev-parse", "HEAD").trim();
+			// `git commit` with nothing staged prints >100 bytes directly to stdout before exiting 1:
+			// cancelling on stdout cut at 16 bytes would falsely report exitCode 0!
+			const failed = await runner.write(["commit", "-m", "Nothing staged"], 16, context);
+			assert.equal(failed.exitCode, 1);
+			assert.equal(failed.cut, true);
+			assert.equal(failed.stdout.length, 16);
 			await assert.rejects(
-				() => runner.mustWrite(["commit", "-m", "Blocked by failing hook"], 16, context),
+				() => runner.mustWrite(["commit", "-m", "Nothing staged"], 16, context),
 				(error) => isChordError(error) && error.code === "invalid",
 			);
-			assert.equal(git(dir, "rev-parse", "HEAD").trim(), beforeHead);
 
-			// Once the hook succeeds (still printing >16 bytes), the commit completes cleanly with cut: true.
-			await writeFile(hookPath, '#!/bin/sh\necho "012345678901234567890123456789"\nexit 0\n');
-			await chmod(hookPath, 0o755);
+			// A succeeding commit printing >16 bytes to stdout also runs cleanly to completion.
+			git(dir, "add", "big.txt");
 			const out = await runner.mustWrite(["commit", "-m", "A commit with long stdout summary"], 16, context);
 			assert.equal(out.exitCode, 0);
 			assert.equal(out.cut, true);
 			assert.equal(out.stdout.length, 16);
 			assert.equal(git(dir, "log", "-1", "--format=%s").trim(), "A commit with long stdout summary");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("preserves file/directory merge conflicts across unstage-all and stage-all", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "entry"), "file-in-base\n");
+			git(dir, "add", "entry");
+			git(dir, "commit", "-m", "Add entry file");
+			git(dir, "checkout", "-b", "other");
+			git(dir, "rm", "entry");
+			await mkdir(join(dir, "entry"), { recursive: true });
+			await writeFile(join(dir, "entry", "child.txt"), "dir-in-other\n");
+			git(dir, "add", "-A");
+			git(dir, "commit", "-m", "Replace entry with directory");
+			git(dir, "checkout", "main");
+			await writeFile(join(dir, "entry"), "file-in-main\n");
+			git(dir, "add", "entry");
+			git(dir, "commit", "-m", "Edit entry file on main");
+			assert.throws(() => git(dir, "merge", "other"));
+			await writeFile(join(dir, "regular.txt"), "regular\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
+			assert.match(git(dir, "ls-files", "-u"), /\bentry\b/);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}

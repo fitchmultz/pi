@@ -424,6 +424,26 @@ async function unmergedPaths(git: Git, context: Context): Promise<ReadonlySet<st
 	return paths;
 }
 
+/**
+ * Builds an O(depth) predicate matching any path that equals an unmerged conflict path or overlaps one as a
+ * directory-prefix ancestor/descendant (protecting file/directory conflicts like `foo` vs `foo/bar`).
+ */
+function buildConflictMatcher(unmerged: ReadonlySet<string>): (path: string) => boolean {
+	const ancestors = new Set<string>();
+	for (const path of unmerged) {
+		for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+			ancestors.add(path.slice(0, slash));
+		}
+	}
+	return (path: string) => {
+		if (unmerged.has(path) || ancestors.has(path)) return true;
+		for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+			if (unmerged.has(path.slice(0, slash))) return true;
+		}
+		return false;
+	};
+}
+
 /** Checks across the full repository whether any non-conflicted, non-dirty-only-submodule unstaged change exists. */
 async function hasAnyStageableUnstaged(git: Git, hasConflicts: boolean, context: Context): Promise<boolean> {
 	if (!hasConflicts) {
@@ -433,10 +453,10 @@ async function hasAnyStageableUnstaged(git: Git, hasConflicts: boolean, context:
 		]);
 		return modified.stdout.length > 0 || untracked.stdout.length > 0;
 	}
-	const unmerged = await unmergedPaths(git, context);
+	const isConflicted = buildConflictMatcher(await unmergedPaths(git, context));
 	let found = false;
 	const check = (path: string) => {
-		if (!unmerged.has(path)) found = true;
+		if (!isConflicted(path)) found = true;
 	};
 	await streamNulRecords(git, ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"], check, context);
 	if (found) return true;
@@ -489,9 +509,10 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 		case "all": {
 			const unmerged = await unmergedPaths(git, context);
 			if (unmerged.size > 0) {
+				const isConflicted = buildConflictMatcher(unmerged);
 				const toStage = new Set<string>();
 				const collect = (path: string) => {
-					if (!unmerged.has(path)) toStage.add(path);
+					if (!isConflicted(path)) toStage.add(path);
 				};
 				await Promise.all([
 					streamNulRecords(
@@ -534,12 +555,13 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 		case "all": {
 			const unmerged = await unmergedPaths(git, context);
 			if (unmerged.size > 0) {
+				const isConflicted = buildConflictMatcher(unmerged);
 				const toUnstage = new Set<string>();
 				await streamNulRecords(
 					git,
 					hasHead ? ["diff-index", "--cached", "--name-only", "-z", "HEAD"] : ["ls-files", "--cached", "-z"],
 					(path) => {
-						if (!unmerged.has(path)) toUnstage.add(path);
+						if (!isConflicted(path)) toUnstage.add(path);
 					},
 					context,
 				);
