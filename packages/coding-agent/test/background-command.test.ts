@@ -58,6 +58,8 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			watch.watchJobs(watch.watchStorage(), [], false);
 			vi.advanceTimersByTime(5000);
 			expect(changed).toHaveBeenCalledOnce();
+			watch.watchJobs(watch.watchStorage(), [], false);
+			expect(vi.getTimerCount()).toBe(0);
 		} finally {
 			watch.close();
 			vi.useRealTimers();

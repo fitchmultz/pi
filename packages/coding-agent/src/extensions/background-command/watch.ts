@@ -39,11 +39,14 @@ export class BackgroundCommandWatch {
 				break;
 			}
 			const isParent = directory === parent;
-			this.watch(directory, (name) => name === segment || (isParent && name === `${segment}.lock`));
+			const attached = this.watch(directory, (name) => name === segment || (isParent && name === `${segment}.lock`));
 			const next = join(directory, segment);
 			if (!existsSync(next)) {
-				// A non-recursive ancestor watch can miss creation and never see the jobs below it.
-				this.rootScanPending = true;
+				// Cover creation during attachment once, then rely on the healthy ancestor.
+				if (attached) {
+					this.rootScanPending = true;
+					this.recovery?.refresh();
+				}
 				return new Set([directory]);
 			}
 			directory = next;
@@ -99,7 +102,7 @@ export class BackgroundCommandWatch {
 	private updateRecovery(outstanding: boolean): void {
 		if (outstanding || this.unavailable.size > 0 || this.rootScanPending) {
 			this.recovery ??= setInterval(() => {
-				if (this.watchers.has(this.root)) {
+				if (this.unavailable.size === 0) {
 					this.rootScanPending = false;
 				}
 				this.changed();

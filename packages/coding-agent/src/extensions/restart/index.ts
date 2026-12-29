@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import chalk from "chalk";
 import { getCliWorkerPath, getRestartRuntimeWorker } from "../../cli/launcher.ts";
 import {
@@ -20,18 +21,16 @@ import {
 	type RestartSession,
 	type RestartWorkerMessage,
 } from "../../cli/restart-protocol.ts";
-import { detectInstallChange } from "../../config.ts";
+import { detectInstallChange, getInstallChangePaths } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionAPI, ExtensionContext, ManagedHost, ShutdownDisposition } from "../../core/extensions/types.ts";
-import type { StaleSource } from "../../core/loaded-sources.ts";
+import { getLoadedCodeSources, type StaleSource } from "../../core/loaded-sources.ts";
 import { getGitUpdateMarkerPath } from "../../core/package-resolver.ts";
 import { type WorkingSession, writeWorkingSession } from "../../core/working-session.ts";
+import { type StaleWatch, watchStaleSources } from "./watch.ts";
 
 const guidance =
 	'Use /reload to apply changed extension source and resources. For core/runtime or clean-process changes, use bash: pi restart --message "what to continue after restarting". Keep the working runtime and extension files intact; activate staged paths for rollback. Run pi restart --help for options. Restart waits for final idle and does not replay completed commands.';
-
-/** An idle session notices a change within a minute. Active sessions also check after every agent run. */
-const STALE_CHECK_INTERVAL_MS = 60_000;
 
 /**
  * How long loaded code must have been stale, with nothing changing further, before a session restarts
@@ -289,9 +288,9 @@ export function createManagedRestart(
 	let pending: RestartIntent | undefined;
 	let workingSession: string | undefined;
 	let timer: NodeJS.Timeout | undefined;
-	let staleTimer: NodeJS.Timeout | undefined;
+	let staleWatch: StaleWatch | undefined;
 	/** The stale code on disk as last seen, and since when it has been the same. */
-	let staleSince: { key: string; at: number } | undefined;
+	let staleSince: { sources: StaleSource[]; runtime: string | undefined; at: number } | undefined;
 	let server: Server | undefined;
 	let directory: string | undefined;
 	let socketPath: string | undefined;
@@ -326,7 +325,8 @@ export function createManagedRestart(
 	const cleanup = () => {
 		startupWarning = undefined;
 		clearTimeout(timer);
-		clearTimeout(staleTimer);
+		staleWatch?.close();
+		staleWatch = undefined;
 		for (const socket of sockets) {
 			socket.destroy();
 		}
@@ -413,12 +413,8 @@ export function createManagedRestart(
 		return context.ui.getEditorText().length > 0;
 	};
 	const staleQuietRemaining = (stale: StaleSource[], staleRuntimeKey: string | undefined): number | undefined => {
-		const key = JSON.stringify({
-			extensions: stale.map((source) => [source.path, source.current]),
-			runtime: staleRuntimeKey ?? null,
-		});
-		if (staleSince?.key !== key) {
-			staleSince = { key, at: Date.now() };
+		if (!staleSince || staleSince.runtime !== staleRuntimeKey || !isDeepStrictEqual(staleSince.sources, stale)) {
+			staleSince = { sources: stale, runtime: staleRuntimeKey, at: Date.now() };
 		}
 		const quietFor = Date.now() - staleSince.at;
 		if (quietFor < STALE_QUIET_MS) {
@@ -440,6 +436,7 @@ export function createManagedRestart(
 		current: AgentSession,
 		stale: StaleSource[],
 		staleRuntimeKey: string | undefined,
+		isCurrent: () => boolean,
 	): Promise<number> => {
 		const postponeFor = staleQuietRemaining(stale, staleRuntimeKey);
 		if (postponeFor !== undefined) {
@@ -449,7 +446,7 @@ export function createManagedRestart(
 		if ((await current.getBackgroundWork()).some((item) => item.survivesRestart !== true)) {
 			return STALE_QUIET_MS;
 		}
-		if (hasSyncAutoRestartBlocker(context)) {
+		if (!isCurrent() || hasSyncAutoRestartBlocker(context)) {
 			return STALE_QUIET_MS;
 		}
 		const status = readiness(context);
@@ -471,37 +468,18 @@ export function createManagedRestart(
 			"warning",
 		);
 	};
-	const computeStaleWait = async (
-		context: ExtensionContext,
-		current: AgentSession,
-		stale: StaleSource[],
-		staleRuntimeKey: string | undefined,
-	): Promise<number> => {
-		const autoRestartRuntimeKey =
-			staleRuntimeKey !== undefined && staleRuntimeKey !== suppressedFallbackRuntimeKey
-				? staleRuntimeKey
-				: undefined;
-		if (stale.length === 0 && autoRestartRuntimeKey === undefined) {
-			staleSince = undefined;
-			return STALE_CHECK_INTERVAL_MS;
-		}
-		if (!current.settingsManager.getRestartWhenStale()) {
-			return STALE_CHECK_INTERVAL_MS;
-		}
-		return restartWhenQuiet(context, current, stale, autoRestartRuntimeKey);
-	};
 	/**
 	 * Show in the footer whether loaded extension code or the installed Pi runtime has changed on disk,
-	 * restart for it when the user's `restartWhenStale` setting asks for that, and look again later.
+	 * and request a retry only while an automatic restart is pending.
 	 */
-	const checkStale = async (): Promise<void> => {
-		const context = ctx;
-		if (!context || !session) {
-			return;
-		}
-		const current = session();
+	const checkStale = async (
+		context: ExtensionContext,
+		current: AgentSession,
+		isCurrent: () => boolean,
+	): Promise<number | undefined> => {
 		const stale = await current.getStaleSources();
-		// The session was replaced or shut down meanwhile; its successor runs its own check.
+		// A replacement session owns its own footer. While edits continue, show completed
+		// snapshots but only consider restarting once a scan catches up to the latest event.
 		if (ctx !== context) {
 			return;
 		}
@@ -511,16 +489,14 @@ export function createManagedRestart(
 			"restart",
 			statusLabel !== undefined ? context.ui.theme.fg("warning", statusLabel) : undefined,
 		);
-		const wait = await computeStaleWait(context, current, stale, staleRuntimeKey);
-		if (ctx !== context) {
+		const autoRestartRuntimeKey = staleRuntimeKey === suppressedFallbackRuntimeKey ? undefined : staleRuntimeKey;
+		if (stale.length === 0 && autoRestartRuntimeKey === undefined) {
+			staleSince = undefined;
 			return;
 		}
-		clearTimeout(staleTimer);
-		staleTimer = setTimeout(() => {
-			checkStale().catch(reportStaleError);
-		}, wait);
-		// The check must not keep a process alive that is otherwise done.
-		staleTimer.unref();
+		if (current.settingsManager.getRestartWhenStale()) {
+			return restartWhenQuiet(context, current, stale, autoRestartRuntimeKey, isCurrent);
+		}
 	};
 	const queue = (value: unknown, source: NonNullable<WorkingSession["restartMessageSource"]>): string => {
 		const request = parseRestartRequest(value);
@@ -620,10 +596,22 @@ export function createManagedRestart(
 				}
 			}
 			// A new session's footer starts without statuses, also when this process already ran stale code.
-			checkStale().catch(reportStaleError);
+			if (ctx === context && session) {
+				const current = session();
+				const runtimeFiles =
+					isNonEmptyString(managedInvocation) && isNonEmptyString(managedWorker)
+						? [managedInvocation, managedWorker, ...getInstallChangePaths()]
+						: [];
+				staleWatch = watchStaleSources(
+					getLoadedCodeSources(current.resourceLoader.getExtensions().extensions),
+					runtimeFiles,
+					(isCurrent) => checkStale(context, current, isCurrent),
+					reportStaleError,
+				);
+			}
 		});
 		pi.on("agent_settled", () => {
-			checkStale().catch(reportStaleError);
+			staleWatch?.settled();
 		});
 		pi.on("message_end", (event) => {
 			if (event.message.role === "assistant" && event.message.stopReason === "aborted") {

@@ -297,6 +297,30 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(false));
 	});
 
+	async function waitForWatchStartup() {
+		await expect.poll(() => vi.getTimerCount()).toBe(1);
+		// FSEvents attaches asynchronously. Don't fake away the very interval that covers that race
+		// before requiring the next job to arrive through the filesystem alone.
+		vi.setTimerTickMode("interval");
+		await until(() => vi.getTimerCount() === 0);
+		vi.setTimerTickMode("manual");
+	}
+
+	it("stops recovery with no jobs directory and delivers a later job through the ancestor watch", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const h = await harness();
+		const root = backgroundCommandDirectory(h.sessionManager);
+		await waitForWatchStartup();
+		expect(existsSync(dirname(root))).toBe(false);
+
+		// Leave intervals frozen. Only the real filesystem event can discover the new directory.
+		h.setResponses([fauxAssistantMessage("External job consumed")]);
+		const job = seedRunningJob(h);
+		job.finish();
+		await expect.poll(() => notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+		await h.session.waitForIdle();
+	});
+
 	it("stops polling after watch startup and only changes the footer when the running count changes", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const h = await harness();
@@ -313,14 +337,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			}),
 			"rpc",
 		);
-		await new Promise<void>((resolve) => {
-			setImmediate(resolve);
-		});
-		expect(vi.getTimerCount()).toBe(1);
-		await vi.advanceTimersByTimeAsync(5000);
-		await new Promise<void>((resolve) => {
-			setImmediate(resolve);
-		});
+		await waitForWatchStartup();
 		expect(vi.getTimerCount()).toBe(0);
 		expect(lockfile.checkSync(root, { realpath: false })).toBe(false);
 		expect(statuses).toEqual([]);

@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import {
 	chmodSync,
 	existsSync,
@@ -5,6 +6,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -48,6 +50,7 @@ import { SessionManager } from "../src/core/session-manager.ts";
 import { type Settings, SettingsManager } from "../src/core/settings-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import restartExtension, { createManagedRestart } from "../src/extensions/restart/index.ts";
+import * as fsWatch from "../src/utils/fs-watch.ts";
 import { createTestUiContext } from "./suite/harness.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -647,7 +650,7 @@ describe("stale extension code in a managed session", () => {
 	 * A managed, idle session that loaded one package from disk. The clock is fake but runs, so the
 	 * session works as usual and a test can skip the waits between two looks at the disk.
 	 */
-	async function staleFixture(settings: Partial<Settings> = {}) {
+	async function staleFixture(settings: Partial<Settings> = {}, prepare?: (packageDir: string) => void) {
 		// The status is colored, as the interactive mode's theme colors it.
 		initTheme("dark");
 		vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -666,6 +669,7 @@ describe("stale extension code in a managed session", () => {
 			);
 		setVersion("1.0.0");
 		writeFileSync(join(packageDir, "extension.ts"), "export default function () {}\n");
+		prepare?.(packageDir);
 		const seen: {
 			/** Latest `restart` footer status, and how often it was set: once per look at the disk. */
 			status: string | undefined;
@@ -716,7 +720,7 @@ describe("stale extension code in a managed session", () => {
 			f.faux.setResponses([f.response()]);
 			await f.h.session.prompt(text);
 		};
-		/** Change the package on disk and let the session notice it, as it does after every agent run. */
+		/** Change the package during a session and let the session notice it. */
 		const makeStale = async () => {
 			setVersion("1.0.1");
 			await prompt("After the change");
@@ -724,6 +728,446 @@ describe("stale extension code in a managed session", () => {
 		};
 		return { ...f, prompt, makeStale, seen, state, packageDir };
 	}
+
+	it.runIf(process.platform === "darwin")(
+		"covers a missed FSEvents startup edit once, then stops scanning",
+		async () => {
+			let root: string | undefined;
+			const nativeWatch = fsWatch.watchWithErrorHandler;
+			vi.spyOn(fsWatch, "watchWithErrorHandler").mockImplementation((path, listener, onError, options) => {
+				if (path === root && options?.recursive === true) {
+					setTimeout(
+						() => writeFileSync(join(path, "extension.ts"), "export default function () { return 7; }\n"),
+						200,
+					);
+					return nativeWatch(path, () => undefined, onError, options);
+				}
+				return nativeWatch(path, listener, onError, options);
+			});
+			const f = await staleFixture({}, (dir) => {
+				root = realpathSync(dir);
+			});
+			await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+			const scans = vi.spyOn(f.h.session, "getStaleSources");
+			await vi.advanceTimersByTimeAsync(3 * 60_000);
+			expect(scans).not.toHaveBeenCalled();
+		},
+	);
+
+	it("does not scan unchanged packages while idle", async () => {
+		const f = await staleFixture({ restartWhenStale: true });
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const scan = vi.spyOn(f.h.session, "getStaleSources");
+		await vi.advanceTimersByTimeAsync(3 * 60_000);
+		expect(scan).not.toHaveBeenCalled();
+	});
+
+	it("recovers a dropped filesystem event at the next settled turn", async () => {
+		const nativeWatch = fsWatch.watchWithErrorHandler;
+		vi.spyOn(fsWatch, "watchWithErrorHandler").mockImplementation((path, _listener, onError, options) =>
+			nativeWatch(path, () => undefined, onError, options),
+		);
+		const f = await staleFixture();
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 9; }\n");
+		await f.prompt("Check after this turn");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it("keeps a direct parent watch for a package nested inside another loaded package", async () => {
+		const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
+		const settings: Partial<Settings> = {};
+		const f = await staleFixture(settings, (dir) => {
+			const outer = realpathSync(dir);
+			const inner = join(outer, "inner");
+			mkdirSync(inner);
+			writeFileSync(
+				join(inner, "package.json"),
+				JSON.stringify({ name: "inner", pi: { extensions: ["./index.ts"] } }),
+			);
+			writeFileSync(join(inner, "index.ts"), "export default function () {}\n");
+			settings.packages = [outer, inner];
+		});
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const outer = realpathSync(f.packageDir);
+		expect(watch.mock.calls.some(([path, , , options]) => path === outer && options?.recursive !== true)).toBe(true);
+	});
+
+	it("waits for a removed package to reappear without polling and resumes watching its files", async () => {
+		const f = await staleFixture();
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const removed = join(dirname(f.packageDir), "removed");
+		renameSync(f.packageDir, removed);
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		const scans = vi.spyOn(f.h.session, "getStaleSources");
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(scans).not.toHaveBeenCalled();
+		renameSync(removed, f.packageDir);
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 4; }\n");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it.each(["directory", "symlink"])("notices an idle package %s swap and follows nested edits", async (kind) => {
+		const f = await staleFixture({}, (dir) => {
+			if (kind === "symlink") {
+				renameSync(dir, join(dirname(dir), "original"));
+				symlinkSync("original", dir);
+			}
+		});
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const original = join(dirname(f.packageDir), "original");
+		const replacement = join(dirname(f.packageDir), "replacement");
+		mkdirSync(join(replacement, "src"), { recursive: true });
+		for (const file of ["extension.ts", "package.json"]) {
+			writeFileSync(join(replacement, file), readFileSync(join(f.packageDir, file)));
+		}
+		writeFileSync(join(replacement, "src", "helper.ts"), "// new code");
+		if (kind === "directory") {
+			renameSync(f.packageDir, original);
+			renameSync(replacement, f.packageDir);
+		} else {
+			const next = join(dirname(f.packageDir), "next");
+			symlinkSync("replacement", next);
+			renameSync(next, f.packageDir);
+		}
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		unlinkSync(join(f.packageDir, "src", "helper.ts"));
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 1; }\n");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	function prepareAlias(dir: string) {
+		const nested = join(dir, "node_modules", "shared", "nested");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(join(nested, "helper.ts"), "// original");
+		symlinkSync("node_modules/shared", join(dir, "lib"));
+	}
+
+	it("notices nested helper edits through an alias into an otherwise ignored directory", async () => {
+		const f = await staleFixture({}, prepareAlias);
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		writeFileSync(join(f.packageDir, "node_modules", "shared", "nested", "helper.ts"), "// changed");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	function linkedHelper(path: string) {
+		return staleFixture({}, (dir) => {
+			const shared = join(dir, "node_modules", "shared");
+			mkdirSync(join(shared, "nested", "child"), { recursive: true });
+			writeFileSync(join(shared, "nested", "helper.ts"), "// original");
+			symlinkSync("nested/child", join(shared, "alias"));
+			symlinkSync(`node_modules/shared/${path}/helper.ts`, join(dir, "helper.ts"));
+		});
+	}
+
+	it.each(["nested", "alias/.."])("notices edits to a file linked inside node_modules/shared/%s", async (path) => {
+		const f = await linkedHelper(path);
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		writeFileSync(join(f.packageDir, "node_modules", "shared", "nested", "helper.ts"), "// changed");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it("notices an intermediate symlink swap before .. in a linked helper's path", async () => {
+		const f = await linkedHelper("alias/..");
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const shared = join(f.packageDir, "node_modules", "shared");
+		mkdirSync(join(shared, "other", "child"), { recursive: true });
+		writeFileSync(join(shared, "other", "helper.ts"), "// different");
+		const next = join(shared, "next");
+		symlinkSync("other/child", next);
+		renameSync(next, join(shared, "alias"));
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it.each(["creation", "removal"])("notices %s of a directory before .. in a linked helper's path", async (change) => {
+		const f = await staleFixture({}, (dir) => {
+			const shared = join(dir, "node_modules", "shared");
+			mkdirSync(shared, { recursive: true });
+			if (change === "removal") {
+				mkdirSync(join(shared, "missing"));
+			}
+			writeFileSync(join(shared, "helper.ts"), "// newly reachable");
+			symlinkSync("node_modules/shared/missing/../helper.ts", join(dir, "helper.ts"));
+		});
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const directory = join(f.packageDir, "node_modules", "shared", "missing");
+		if (change === "creation") {
+			mkdirSync(directory);
+		} else {
+			rmSync(directory, { recursive: true });
+		}
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it("watches a file blocking a linked helper's directory until a directory replaces it", async () => {
+		const f = await watchedFixture((dir) => {
+			mkdirSync(join(dir, "node_modules"));
+			writeFileSync(join(dir, "node_modules", "shared"), "not yet a directory");
+			symlinkSync("node_modules/shared/nested/helper.ts", join(dir, "helper.ts"));
+		});
+		const scan = vi.spyOn(f.h.session, "getStaleSources");
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(scan).not.toHaveBeenCalled();
+		const shared = join(f.packageDir, "node_modules", "shared");
+		unlinkSync(shared);
+		mkdirSync(join(shared, "nested"), { recursive: true });
+		writeFileSync(join(shared, "nested", "helper.ts"), "// now reachable");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it("notices an ignored selector retargeted from outside the package to an internal directory", async () => {
+		const f = await staleFixture({}, (dir) => {
+			const modules = join(dir, "node_modules");
+			const outside = join(dirname(dir), "outside");
+			mkdirSync(outside);
+			mkdirSync(join(modules, "shared"), { recursive: true });
+			writeFileSync(join(modules, "shared", "helper.ts"), "// newly reachable");
+			symlinkSync(outside, join(modules, "selector"));
+			symlinkSync("node_modules/selector", join(dir, "lib"));
+		});
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const modules = join(f.packageDir, "node_modules");
+		symlinkSync("shared", join(modules, "next"));
+		renameSync(join(modules, "next"), join(modules, "selector"));
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it.each(["shared", "node_modules"])("follows a dangling package alias when %s is recreated", async (removed) => {
+		const f = await staleFixture({}, prepareAlias);
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const modules = join(f.packageDir, "node_modules");
+		const nested = join(modules, "shared", "nested");
+		rmSync(removed === "shared" ? join(modules, "shared") : modules, { recursive: true });
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		// Let the post-attachment check finish so it cannot discover the recreation for us.
+		await vi.waitFor(() => expect(f.seen.looks).toBeGreaterThanOrEqual(3));
+		const scans = vi.spyOn(f.h.session, "getStaleSources");
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(scans).not.toHaveBeenCalled();
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(join(nested, "helper.ts"), "// original");
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+	});
+
+	it("notices edits to external code linked into a package, including after retargeting", async () => {
+		const f = await staleFixture({}, (dir) => {
+			const external = join(dirname(dir), "external");
+			mkdirSync(external);
+			writeFileSync(join(external, "a.ts"), "// original");
+			writeFileSync(join(external, "b.ts"), "// original");
+			symlinkSync("../external/a.ts", join(dir, "helper.ts"));
+		});
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const external = join(dirname(f.packageDir), "external");
+		writeFileSync(join(external, "a.ts"), "// changed outside");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		const next = join(f.packageDir, "next");
+		symlinkSync("../external/b.ts", next);
+		renameSync(next, join(f.packageDir, "helper.ts"));
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		writeFileSync(join(external, "b.ts"), "// changed new target");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it("follows a replaced ancestor of a deeply nested external helper", async () => {
+		const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
+		const deps = realpathSync(mkdtempSync(join(tmpdir(), "pi-external-deps-")));
+		cleanups.push(async () => rmSync(deps, { recursive: true, force: true }));
+		const helper = join("src", "nested", "helper.ts");
+		const f = await staleFixture({}, (dir) => {
+			for (const generation of ["live", "next"]) {
+				const path = join(deps, generation, helper);
+				mkdirSync(dirname(path), { recursive: true });
+				writeFileSync(path, `// ${generation}`);
+			}
+			symlinkSync(join(deps, "live", helper), join(dir, "helper.ts"));
+		});
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		// FSEvents streams at or above the common ancestor would wake Pi for unrelated siblings.
+		const paths = watch.mock.calls.map(([path]) => realpathSync(path));
+		expect(paths).not.toContain(dirname(deps));
+		expect(paths).not.toContain(dirname(dirname(deps)));
+		renameSync(join(deps, "live"), join(deps, "previous"));
+		renameSync(join(deps, "next"), join(deps, "live"));
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		expect(paths).toContain(deps);
+		writeFileSync(join(deps, "live", helper), "// live");
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+	});
+
+	it("updates the watched selectors when a new link chain reaches the same code", async () => {
+		const f = await staleFixture({}, (dir) => {
+			const modules = join(dir, "node_modules");
+			for (const name of ["shared", "other"]) {
+				mkdirSync(join(modules, name), { recursive: true });
+				writeFileSync(join(modules, name, "helper.ts"), `// ${name}`);
+			}
+			symlinkSync("shared", join(modules, "first"));
+			symlinkSync("shared", join(modules, "second"));
+			symlinkSync("node_modules/first", join(dir, "lib"));
+		});
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const modules = join(f.packageDir, "node_modules");
+		const next = join(f.packageDir, "next");
+		symlinkSync("node_modules/second", next);
+		renameSync(next, join(f.packageDir, "lib"));
+		await vi.waitFor(() => expect(f.seen.looks).toBeGreaterThan(1));
+		expect(f.seen.status).toBeUndefined();
+		symlinkSync("other", join(modules, "next"));
+		renameSync(join(modules, "next"), join(modules, "second"));
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+		{ mode: 0o100, writable: false },
+		{ mode: 0o300, writable: true },
+	])(
+		"handles a denied ancestor watch according to whether its children can be replaced ($writable)",
+		async ({ mode, writable }) => {
+			let blocked: string | undefined;
+			const nativeWatch = fsWatch.watchWithErrorHandler;
+			const watch = vi
+				.spyOn(fsWatch, "watchWithErrorHandler")
+				.mockImplementation((path, listener, onError, options) => {
+					if (path === blocked) {
+						onError(Object.assign(new Error("permission denied"), { code: "EACCES" }));
+						return null;
+					}
+					return nativeWatch(path, listener, onError, options);
+				});
+			const f = await staleFixture({}, (dir) => {
+				const deps = join(realpathSync(dirname(dir)), "deps");
+				for (const name of ["live", "next"]) {
+					mkdirSync(join(deps, name), { recursive: true });
+					writeFileSync(join(deps, name, "helper.ts"), `// ${name}`);
+				}
+				symlinkSync("../deps/live/helper.ts", join(dir, "helper.ts"));
+				chmodSync(deps, mode);
+				cleanups.push(async () => chmodSync(deps, 0o700));
+				blocked = deps;
+			});
+			await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+			expect(watch.mock.calls.some(([path]) => path === blocked)).toBe(true);
+			const scans = vi.spyOn(f.h.session, "getStaleSources");
+			if (writable) {
+				const deps = join(dirname(f.packageDir), "deps");
+				renameSync(join(deps, "live"), join(deps, "previous"));
+				renameSync(join(deps, "next"), join(deps, "live"));
+			}
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(scans.mock.calls.length > 0).toBe(writable);
+			if (!writable) {
+				writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 3; }\n");
+			}
+			await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		},
+	);
+
+	it("falls back to timed scans when watches fail and stops polling after recovery", async () => {
+		const watch = vi.spyOn(fsWatch, "watchWithErrorHandler").mockImplementation((_path, _listener, onError) => {
+			onError(Object.assign(new Error("watch limit reached"), { code: "ENOSPC" }));
+			return null;
+		});
+		const f = await staleFixture();
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const packageRoot = realpathSync(f.packageDir);
+		expect(watch.mock.calls.some(([path]) => path === packageRoot)).toBe(true);
+		watch.mockRestore();
+		writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 2; }\n");
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		expect(f.seen.looks).toBe(2);
+	});
+
+	async function watchedFixture(prepare?: (dir: string) => void) {
+		const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
+		const f = await staleFixture({}, prepare);
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		const root = realpathSync(f.packageDir);
+		const packageWatcher = () => {
+			const index = watch.mock.calls.findLastIndex(([path]) => path === root);
+			const result = watch.mock.results[index];
+			if (index < 0 || result.type !== "return" || !result.value) {
+				throw new Error("Missing package watch");
+			}
+			return result.value;
+		};
+		const write = async (name: string, body: string) => {
+			const event = once(packageWatcher(), "change");
+			writeFileSync(join(f.packageDir, name), body);
+			await event;
+		};
+		// FSEvents can replay fixture creation after startup. Observe a complete batch before
+		// attributing a scan to a specific write (or the absence of one).
+		const before = f.seen.looks;
+		await write("extension.ts", "export default function () {}\n");
+		await vi.waitFor(() => expect(f.seen.looks).toBeGreaterThan(before));
+		return { ...f, packageWatcher, write };
+	}
+
+	it("ignores writes outside the package hash but notices moving an entire directory of code", async () => {
+		const f = await watchedFixture();
+		const scan = vi.spyOn(f.h.session, "getStaleSources");
+		for (const name of ["debug.log", "session.jsonl", "README.md", "types.d.ts", "tsconfig.json"]) {
+			await f.write(name, "new contents");
+		}
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(scan).not.toHaveBeenCalled();
+		const stage = join(dirname(f.packageDir), "stage");
+		mkdirSync(stage);
+		writeFileSync(join(stage, "helper.ts"), "// new code");
+		const src = join(f.packageDir, "src");
+		renameSync(stage, src);
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+		renameSync(src, stage);
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+	});
+
+	it("checks a sustained stream of changes within one batch from the first event", async () => {
+		const f = await watchedFixture();
+		vi.setTimerTickMode("manual");
+		const scan = vi.spyOn(f.h.session, "getStaleSources");
+		for (let i = 0; i < 3; i++) {
+			await f.write("extension.ts", `export default function () { return ${i}; }`);
+			await vi.advanceTimersByTimeAsync(200);
+		}
+		expect(scan).toHaveBeenCalledOnce();
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
+	});
+
+	it("ignores dependency writes even when the filesystem watcher does not filter subtrees", async () => {
+		const nativeWatch = fsWatch.watchWithErrorHandler;
+		vi.spyOn(fsWatch, "watchWithErrorHandler").mockImplementation((path, listener, onError, options) =>
+			nativeWatch(
+				path,
+				listener,
+				onError,
+				options?.recursive === true ? { recursive: true, persistent: false } : options,
+			),
+		);
+		const f = await watchedFixture((dir) => mkdirSync(join(dir, "node_modules")));
+		const scan = vi.spyOn(f.h.session, "getStaleSources");
+		await f.write(join("node_modules", "unused.js"), "// dependency update");
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(scan).not.toHaveBeenCalled();
+	});
+
+	it("recovers a watch that fails after startup and closes its replacement on shutdown", async () => {
+		const f = await watchedFixture();
+		const first = f.packageWatcher();
+		const looks = f.seen.looks;
+		first.emit("error", new Error("watch failed"));
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.waitFor(() => expect(f.seen.looks).toBe(looks + 1));
+		const replacement = f.packageWatcher();
+		expect(replacement).not.toBe(first);
+		const close = vi.spyOn(replacement, "close");
+		await f.close();
+		expect(close).toHaveBeenCalledOnce();
+	});
 
 	it("shows a footer status once loaded code changed on disk, clears it on reload, and sends the model nothing", async () => {
 		const f = await staleFixture();
@@ -746,16 +1190,31 @@ describe("stale extension code in a managed session", () => {
 		const f = await staleFixture();
 		await f.makeStale();
 		const looks = f.seen.looks;
-		// Past the quiet period and the next regular look at the disk.
+		// Only automatic restart needs a retry timer.
 		await vi.advanceTimersByTimeAsync(2 * 60_000);
-		await vi.waitFor(() => expect(f.seen.looks).toBeGreaterThan(looks));
+		expect(f.seen.looks).toBe(looks);
 		expect(f.seen).toMatchObject({ editorReads: 0, workAsks: 0, notices: [] });
 		expect(f.shutdownRequested()).toBe(false);
 	});
 
+	it("reconsiders known stale code when automatic restarts are enabled before the next turn settles", async () => {
+		const f = await staleFixture();
+		await f.makeStale();
+		f.h.session.settingsManager.applyOverrides({ restartWhenStale: true });
+		const looks = f.seen.looks;
+		await f.prompt("Use the new setting");
+		await vi.waitFor(() => expect(f.seen.looks).toBeGreaterThan(looks));
+		expect(f.shutdownRequested()).toBe(false);
+		await vi.advanceTimersByTimeAsync(30_000);
+		await vi.waitFor(() => expect(f.shutdownRequested()).toBe(true));
+	});
+
 	it("restarts an idle stale session through the managed restart, after the quiet period", async () => {
 		const f = await staleFixture({ restartWhenStale: true });
-		await f.makeStale();
+		await f.prompt("Save the journal");
+		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
+		writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 42; }\n");
+		await vi.waitFor(() => expect(f.seen.status).toContain("extensions changed on disk: /restart"));
 		const looks = f.seen.looks;
 		await vi.advanceTimersByTimeAsync(29_000);
 		expect(f.seen.looks).toBe(looks);
@@ -867,19 +1326,22 @@ describe("stale extension code in a managed session", () => {
 		};
 		const runtimeA = makeRuntime("A");
 		const runtimeB = makeRuntime("B");
-		const selector = join(runtimeRoot, "pi");
-		symlinkSync(join(runtimeA, "dist", "bundle", "cli.js"), selector);
-
-		vi.stubEnv(MANAGED_INVOCATION_ENV, selector);
+		const selector = join(runtimeRoot, "package");
+		symlinkSync(runtimeA, selector);
+		const bin = join(runtimeRoot, "bin");
+		mkdirSync(bin);
+		const invocation = join(bin, "pi");
+		symlinkSync("../package/dist/bundle/cli.js", invocation);
+		vi.stubEnv(MANAGED_INVOCATION_ENV, invocation);
 		vi.stubEnv(MANAGED_WORKER_ENV, getRestartRuntimeWorker(runtimeA));
 		const f = await staleFixture({ restartWhenStale: true });
 
 		await f.prompt("Before runtime update");
 		await vi.waitFor(() => expect(f.seen.status).toBeUndefined());
 
-		unlinkSync(selector);
-		symlinkSync(join(runtimeB, "dist", "bundle", "cli.js"), selector);
-		await f.prompt("After runtime update");
+		const next = join(runtimeRoot, "next");
+		symlinkSync(runtimeB, next);
+		renameSync(next, selector);
 		await vi.waitFor(() => expect(f.seen.status).toContain("pi changed on disk: /restart"));
 
 		await vi.advanceTimersByTimeAsync(30_000);

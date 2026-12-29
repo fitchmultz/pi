@@ -6,8 +6,8 @@
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { limitFunction } from "p-limit";
 import { isPathWithin, StatFileCache } from "../utils/paths.ts";
 import type { Extension } from "./extensions/types.ts";
@@ -44,6 +44,12 @@ export interface StaleSource extends CodeSource {
 /** Identity of each source right before its code was first imported, for as long as the extension cache keeps that code. */
 const loadedSources = new Map<string, SourceIdentity>();
 const packageEntryDirectories = new Map<string, Set<string>>();
+interface PackageLinks {
+	paths: Set<string>;
+	directories: Map<string, string>;
+	scannedDirectories: Set<string>;
+}
+const packageLinks = new Map<string, PackageLinks>();
 const extensionSha256Cache = new StatFileCache<string>();
 const packageVersionCache = new StatFileCache<string | undefined>();
 let readGitHead = createGitHeadReader();
@@ -109,6 +115,7 @@ export function forgetLoadedSources(): void {
 	loadedSources.clear();
 	primedHeads.clear();
 	packageEntryDirectories.clear();
+	packageLinks.clear();
 	extensionSha256Cache.clear();
 	packageVersionCache.clear();
 	readGitHead = createGitHeadReader();
@@ -128,26 +135,28 @@ export async function describeLoadedSource(source: CodeSource): Promise<SourceId
 	return provenance;
 }
 
-/** The sources of `extensions` whose code on disk differs from what this process imported, each listed once. */
-export async function findStaleSources(extensions: Extension[]): Promise<StaleSource[]> {
-	const compared = new Map<string, Promise<StaleSource[]>>();
+/** The disk inputs shared by the stale check and its filesystem watches, once per loaded source. */
+export function getLoadedCodeSources(extensions: Extension[]): Omit<StaleSource, "current">[] {
+	const sources = new Map<string, Omit<StaleSource, "current">>();
 	for (const { resolvedPath, sourceInfo } of extensions) {
 		const source = getCodeSource(sourceInfo, resolvedPath);
 		const loaded = loadedSources.get(source.path);
 		// Extensions built from a factory were never imported from disk.
-		if (!loaded || compared.has(source.path)) {
+		if (!loaded || isSyntheticPath(source.path) || sources.has(source.path)) {
 			continue;
 		}
-		compared.set(
-			source.path,
-			readSourceIdentity(source).then((current) =>
-				loaded.sha256 === current.sha256
-					? []
-					: [{ ...source, source: sourceInfo.source, scope: sourceInfo.scope, loaded, current }],
-			),
-		);
+		sources.set(source.path, { ...source, source: sourceInfo.source, scope: sourceInfo.scope, loaded });
 	}
-	return (await Promise.all(compared.values())).flat();
+	return [...sources.values()];
+}
+
+/** The sources of `extensions` whose code on disk differs from what this process imported, each listed once. */
+export async function findStaleSources(extensions: Extension[]): Promise<StaleSource[]> {
+	const compared = getLoadedCodeSources(extensions).map(async (source) => {
+		const current = await readSourceIdentity(source);
+		return source.loaded.sha256 === current.sha256 ? [] : [{ ...source, current }];
+	});
+	return (await Promise.all(compared)).flat();
 }
 
 async function readSourceIdentity({ kind, path }: CodeSource): Promise<SourceIdentity> {
@@ -182,6 +191,36 @@ const nonCodeDirectories = new Set([".git", "node_modules", "skills", "test", "t
 const developmentConfig = /^(?:renovate|\.oxlintrc|\.oxfmtrc|tsconfig.*|biome)\.json$/;
 const packageCodeFile = /(?:\.(?:[cm]?[jt]sx?|json|node|wasm)|^pnpm-lock\.yaml|^bun\.lockb?|^yarn\.lock)$/i;
 
+function isPackageCodeFile(logicalPath: string, name = basename(logicalPath)): boolean {
+	return (
+		packageCodeFile.test(name) &&
+		!/\.d\.[cm]?ts$/i.test(name) &&
+		(logicalPath !== name || !developmentConfig.test(name))
+	);
+}
+
+/** A rename away can remove a whole previously scanned subtree, even when it no longer exists to stat. */
+export function isPackageCodeInput(root: string, logicalPath: string): boolean {
+	return isPackageCodeFile(logicalPath) || packageLinks.get(root)?.scannedDirectories.has(logicalPath) === true;
+}
+
+/** Skip the same subtrees when walking a package and when installing recursive watches. */
+export function ignorePackageDirectory(root: string, logicalPath: string, name = basename(logicalPath)): boolean {
+	return nonCodeDirectories.has(name) && packageEntryDirectories.get(root)?.has(logicalPath) !== true;
+}
+
+/** Links followed by the last hash, including directories reachable only through a package alias. */
+export function getPackageLinks(sources: CodeSource[]): Map<string, PackageLinks> {
+	const result = new Map<string, PackageLinks>();
+	for (const source of sources) {
+		const links = packageLinks.get(source.path);
+		if (links) {
+			result.set(source.path, links);
+		}
+	}
+	return result;
+}
+
 // Helpers may live outside extensions/ or load lazily. Compare package-relative names and contents,
 // not timestamps or generation paths: a skill-only update also swaps the entire Git checkout.
 async function packageCodeHash(root: string): Promise<string | undefined> {
@@ -189,9 +228,10 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 	try {
 		realRoot = realpathSync.native(root);
 	} catch {
+		packageLinks.delete(root);
 		return undefined; // The package was removed.
 	}
-	const entryDirs = packageEntryDirectories.get(root);
+	const links: PackageLinks = { paths: new Set(), directories: new Map(), scannedDirectories: new Set() };
 	const parts: string[] = [];
 	async function visitDirectory(
 		path: string,
@@ -201,16 +241,23 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 	): Promise<void> {
 		const target = symlink ? await realpath(path).catch(() => undefined) : path;
 		if (target !== undefined && isPathWithin(realRoot, target)) {
+			if (symlink && !visited.has(target)) {
+				links.paths.add(target);
+				links.directories.set(logicalPath, target);
+			}
 			await visit(logicalPath, target, visited);
 		}
 	}
 
-	async function visitFile(path: string, logicalPath: string, logicalDir: string, name: string): Promise<void> {
-		if (!packageCodeFile.test(name) || /\.d\.[cm]?ts$/i.test(name)) {
+	async function visitFile(path: string, logicalPath: string, name: string, symlink: boolean): Promise<void> {
+		if (!isPackageCodeFile(logicalPath, name)) {
 			return;
 		}
-		if (logicalDir === "" && developmentConfig.test(name)) {
-			return;
+		if (symlink) {
+			const target = await realpath(path).catch(() => undefined);
+			if (target !== undefined) {
+				links.paths.add(target);
+			}
 		}
 		const digest = await fileHash(path);
 		if (digest !== undefined) {
@@ -223,27 +270,39 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 		if (ancestors.has(realDir)) {
 			return;
 		}
+		links.scannedDirectories.add(logicalDir);
 		const visited = new Set(ancestors).add(realDir);
 		const entries = await readdir(realDir, { withFileTypes: true }).catch(() => []);
 		await Promise.all(
 			entries.map(async (entry) => {
 				const { name } = entry;
 				const logicalPath = join(logicalDir, name);
-				if (nonCodeDirectories.has(name) && entryDirs?.has(logicalPath) !== true) {
+				if (ignorePackageDirectory(root, logicalPath, name)) {
 					return;
 				}
 				const path = join(realDir, name);
 				const symlink = entry.isSymbolicLink();
+				if (symlink) {
+					// A link currently pointing outside the package can be retargeted into it.
+					links.paths.add(path);
+				}
 				const type = symlink ? await stat(path).catch(() => undefined) : entry;
-				if (type?.isDirectory() === true) {
+				if (type === undefined) {
+					// A dangling link without a code suffix can still be an entire source directory.
+					const target = await readlink(path).catch(() => undefined);
+					if (target !== undefined) {
+						links.paths.add(resolve(realDir, target));
+					}
+				} else if (type.isDirectory()) {
 					await visitDirectory(path, logicalPath, symlink, visited);
-				} else if (type?.isFile() === true) {
-					await visitFile(path, logicalPath, logicalDir, name);
+				} else if (type.isFile()) {
+					await visitFile(path, logicalPath, name, symlink);
 				}
 			}),
 		);
 	}
 	await visit("", realRoot, new Set());
+	packageLinks.set(root, links);
 	return createHash("sha256").update(parts.sort().join("")).digest("hex");
 }
 

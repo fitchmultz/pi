@@ -365,6 +365,7 @@
 - Gemini 4 Neon now stops at Japanese as well as English user headers instead of inventing follow-up messages and tool calls.
 - Fullscreen tool cards now toggle on a single click anywhere on the card background, including the padding. Pointer movement within one terminal cell no longer cancels clicks.
 - Polling a Google background request now returns only the current response, without replaying earlier text or tool calls.
+- Idle sessions no longer poll for a missing background job directory or rescan installed code every minute when filesystem watches are healthy. The restart footer now responds to disk changes within about half a second.
 
 ### Removed
 
