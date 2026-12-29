@@ -235,6 +235,27 @@ await describe("layout responsive shell", async () => {
 			assert.equal(projectedNeighbourOf(THREE_COLUMNS, visibleAtC, visibleAtC, allThree, P3, "down"), undefined);
 		});
 
+		await it("prunes hidden active tabs in projected neighbours via keepPanes", () => {
+			const tablet = layoutShellFor("tablet", "single");
+			const treeWithHiddenActive = fixtureSplit({
+				kind: "split",
+				direction: "row",
+				children: [
+					{ kind: "group", paneGroup: "g1", tabs: ["hidden", "p1"], active: "hidden", pending: null },
+					{ kind: "group", paneGroup: "g2", tabs: ["p2"], active: "p2", pending: null },
+					{ kind: "group", paneGroup: "g3", tabs: ["p3"], active: "p3", pending: null },
+				],
+				sizes: [0.33, 0.34, 0.33],
+			});
+			const visiblePanes = panesMap([P1, P2, P3]);
+			const visibleAtB = projectTreeForShell(treeWithHiddenActive, visiblePanes, P2, tablet);
+			const leftGroup = projectedNeighbourOf(treeWithHiddenActive, visibleAtB, visibleAtB, visiblePanes, P2, "left");
+			assert.ok(leftGroup !== undefined, "expected pruned left group");
+			assert.equal(leftGroup.paneGroup, G1);
+			assert.deepEqual(leftGroup.tabs, [P1]);
+			assert.equal(leftGroup.active, P1, "hidden active tab replaced by first retained visible tab");
+		});
+
 		await it("preserves zoomed trees and ignores hidden groups when counting visible panes", () => {
 			const tablet = layoutShellFor("tablet", "single");
 			const zoomedTree = fixtureTree({

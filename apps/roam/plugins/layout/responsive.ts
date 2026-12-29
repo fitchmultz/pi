@@ -6,6 +6,7 @@
 import type { ViewportSegmentsPosture, ViewportTier } from "@earendil-works/pi-roam/v1/web";
 import {
 	groupsOf,
+	keepPanes,
 	neighbourOf,
 	type PaneDirection,
 	type PaneGroup,
@@ -219,7 +220,11 @@ export function projectedNeighbourOf(
 	if (direction === "up" || direction === "down") {
 		return undefined;
 	}
-	const shownGroups = groupsOf(tree).filter((group) => groupShows(group, panes));
+	const pruned = keepPanes(tree, (pane) => panes.has(pane));
+	if (pruned === null) {
+		return undefined;
+	}
+	const shownGroups = groupsOf(pruned);
 	const focusedIndex = shownGroups.findIndex((group) => group.tabs.includes(focused));
 	if (focusedIndex === -1) {
 		return undefined;

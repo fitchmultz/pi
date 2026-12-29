@@ -25,24 +25,10 @@ export const VIEWPORT_QUERIES = {
 	coarsePointer: "(pointer: coarse)",
 } as const;
 
-/** CSS media queries always resolve `rem` against the browser's initial 16px font size, never the page's root scale. */
-const MEDIA_QUERY_REM_PX = 16;
-
 /** Derives the 3-tier viewport class from the `(width < 48rem)` and `(width >= 72rem)` query matches. */
 export function viewportTierFromMatches(narrow: boolean, desktop: boolean): ViewportTier {
 	if (narrow) return "phone";
 	return desktop ? "desktop" : "tablet";
-}
-
-/**
- * Classifies a viewport width in CSS pixels against the 48rem / 72rem media-query boundaries (`rem` in CSS media
- * queries always uses the browser's initial 16px basis, matching `useViewportTier()` even when text size scales).
- */
-export function viewportTierForWidth(widthPx: number): ViewportTier {
-	const rem = widthPx / MEDIA_QUERY_REM_PX;
-	if (rem < VIEWPORT_BREAKPOINTS.tabletRem) return "phone";
-	if (rem < VIEWPORT_BREAKPOINTS.desktopRem) return "tablet";
-	return "desktop";
 }
 
 /** Whether the viewport is narrower than 48rem now, following it as it crosses. */

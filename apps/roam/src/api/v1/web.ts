@@ -297,7 +297,6 @@ export {
 	VIEWPORT_QUERIES,
 	type ViewportSegmentsPosture,
 	type ViewportTier,
-	viewportTierForWidth,
 	viewportTierFromMatches,
 } from "./web/viewport.ts";
 

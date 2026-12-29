@@ -944,7 +944,6 @@ describe("the entry points", () => {
 				"useViewportTier",
 				"useWarmCodeColors",
 				"useWorkspace",
-				"viewportTierForWidth",
 				"viewportTierFromMatches",
 				"workspacePage",
 				"workspaceView",
