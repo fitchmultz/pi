@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { type ApplyRecord, BACKGROUND_CONTEXT as context, type PluginSourceKey } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { ApplyRecords } from "../src/apply-records.ts";
+import { applyChangesOf } from "../src/plugin-rows.ts";
+import { snapshotOf } from "./judged-rows.ts";
 import { recording } from "./observer.ts";
 
 let dataDir: string;
@@ -82,6 +84,20 @@ describe("the apply records", () => {
 		const again = await open();
 		assert.deepEqual(again.followed.value, record);
 		assert.equal(again.next(), 2);
+	});
+
+	it("records a source with only unbuilt folders as a repository change", () => {
+		const repository = "npm-retired";
+		const source = "npm:@acme/retired" as PluginSourceKey;
+		const { rows } = snapshotOf([{ name: `${repository}/plugin`, root: "/sources", claims: "acme.retired" }]);
+		const marks = { dirty: [], install: [], restart: [] };
+		const changes = applyChangesOf(
+			rows,
+			marks,
+			{ plugins: {}, repositories: [{ repository, source, why: "sourceRemoved" }] },
+			new Set([ids.pluginPath("unrelated")]),
+		);
+		assert.deepEqual(changes, [{ kind: "repository", repository, source, why: "sourceRemoved" }]);
 	});
 
 	it("reads an older record without a changes field and continues its numbering", async () => {

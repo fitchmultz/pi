@@ -61,7 +61,8 @@ also gives the page its theme, language and text size.
     `pi-roam start`) restarts it after base files or device policy changed. "What changed" and "Restart needed" open
     one sheet listing each plugin an Apply would take and why (files changed, dependencies to install, turning on or
     off, a new source version installed, or a source removed), and the base files or device policy change a restart loads.
-    Last apply lists the plugins that were built or removed, along with the outcome for each host.
+    Last apply lists the plugins that were built or removed and the outcome for each host. A source with no plugins
+    affected, such as one removed while all its plugins are off, is listed on its own.
   - Add and update (Add plugin, the update checks, Update all) comes before the groups: Yours (your folders and what
     was installed from npm or git, its line naming the source) and Earendil, failed first. Before Update all, the page
     shows each source's current and available versions, any newer version that requires a newer Pi Roam, and the plugins

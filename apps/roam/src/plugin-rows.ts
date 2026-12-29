@@ -234,7 +234,7 @@ function refused(why: "ambiguous" | "moved" | "shadowed", plugins: readonly Plug
 
 /**
  * The changes an Apply would take over every row, or what a rollout took (`built`: the folders it built or removed).
- * Records attribute reasons to actual folders. A source with no discovered folders is listed on its own.
+ * Records attribute reasons to actual folders. A source with no folders taken is listed on its own.
  */
 export function applyChangesOf(
 	rows: readonly PluginRow[],
@@ -270,7 +270,7 @@ export function applyChangesOf(
 	if (owed.repositories.length === 0) return [...changes.values()];
 	// A repository's plugins are named `<repository>` or `<repository>/…`.
 	const byRepository = new Map<string, Set<PluginPath>>();
-	for (const plugin of [...rows.map((row) => row.plugin), ...(built ?? [])]) {
+	for (const plugin of built ?? rows.map((row) => row.plugin)) {
 		const repository = plugin.split("/", 1)[0]!;
 		const under = byRepository.get(repository);
 		if (under === undefined) byRepository.set(repository, new Set([plugin]));

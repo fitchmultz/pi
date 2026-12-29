@@ -84,7 +84,8 @@ export type ApplyWhy = Static<typeof ApplyWhy>;
 
 /**
  * One change taken by an apply: a plugin folder (with its declared name when known), a switch owed by name alone, or
- * a source with no listed plugin folders. A record can keep the manifest title even if the plugin is later removed.
+ * a source with no plugin folders taken by the apply. A record can keep the manifest title even if the plugin is later
+ * removed.
  */
 export const AppliedChange = union([
 	obj({
