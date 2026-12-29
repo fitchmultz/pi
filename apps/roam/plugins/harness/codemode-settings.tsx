@@ -3,7 +3,7 @@
 // transaction, so another person's change meanwhile stays. One column, desktop and phone alike.
 
 import { Stack } from "@earendil-works/elanor-react";
-import type { ThingId } from "@earendil-works/pi-roam/v1";
+import type { Static, ThingId } from "@earendil-works/pi-roam/v1";
 import {
 	CheckRow,
 	ErrorLine,
@@ -19,7 +19,7 @@ import {
 	useWatch,
 } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
-import { CodemodeKind, FIRST_CODEMODE } from "./codemode-kind.ts";
+import { CodemodeKind, type CodemodeState, type CodemodeSwitch, FIRST_CODEMODE, MODELS } from "./codemode-kind.ts";
 import { LimitRow } from "./limit-row.tsx";
 import { ManageRow } from "./manage-row.tsx";
 import { messages } from "./messages.ts";
@@ -29,11 +29,7 @@ import { MANAGE } from "./tool-switches.ts";
 const BUDGETS = [2_000, 5_000, 6_000, 10_000, 20_000, 50_000] as const;
 
 /** Code mode's switch, budget and switches off, as the form edits them. */
-type Fields = {
-	readonly enabled: boolean;
-	readonly maxOutputTokens: number;
-	readonly disabled: (typeof MANAGE)[];
-};
+type Fields = Readonly<Static<typeof CodemodeState>>;
 
 /** What the make form hands over. */
 type Props = MakeProps<Fields>;
@@ -66,13 +62,20 @@ function FromThing({ thing, ...props }: Props & { readonly thing: ThingId }) {
 /** The make form over `start`, each change telling the frame. */
 function MakeForm({ blocked, onState, prefill, start }: Props & { readonly start: Fields }) {
 	const [fields, setFields] = useState<Fields>({ ...start, ...prefill });
+	const switchTool = (tool: Static<typeof CodemodeSwitch>, on: boolean) => {
+		setFields((current) => ({
+			...current,
+			disabled: on ? current.disabled.filter((name) => name !== tool) : [...new Set([...current.disabled, tool])],
+		}));
+	};
 	useMakeState(onState, () => ({ kind: "ready", input: fields }), [fields]);
 	return (
 		<CodemodeRows
 			fields={fields}
 			pending={blocked}
 			onBudget={(maxOutputTokens) => setFields({ ...fields, maxOutputTokens })}
-			onManage={blocked ? undefined : (on) => setFields({ ...fields, disabled: on ? [] : [MANAGE] })}
+			onManage={blocked ? undefined : (on) => switchTool(MANAGE, on)}
+			onModels={blocked ? undefined : (on) => switchTool(MODELS, on)}
 			onSwitch={blocked ? undefined : (enabled) => setFields({ ...fields, enabled })}
 			row={CheckRow}
 		/>
@@ -86,15 +89,21 @@ export function CodemodeSettings({ held, readOnly }: ThingSettingsProps<typeof C
 	const disabled = useWatch(held.can.read?.disabled);
 	const edit = readOnly ? undefined : held.can.edit;
 	const scripts = useAction(held);
+	const models = useAction(held);
 	const manage = useAction(held);
 	const budget = useAction(held);
 	if (enabled === undefined || maxOutputTokens === undefined || disabled === undefined) return null;
 	return (
-		<Stack aria-busy={scripts.pending || manage.pending || budget.pending} data-codemode-settings gap="xxSmall">
+		<Stack
+			aria-busy={scripts.pending || models.pending || manage.pending || budget.pending}
+			data-codemode-settings
+			gap="xxSmall"
+		>
 			<CodemodeRows
 				fields={{ enabled, maxOutputTokens, disabled }}
 				pending={budget.pending}
 				switchError={scripts.error}
+				modelsError={models.error}
 				manageError={manage.error}
 				budgetError={budget.error}
 				onBudget={
@@ -107,6 +116,11 @@ export function CodemodeSettings({ held, readOnly }: ThingSettingsProps<typeof C
 						? undefined
 						: (on) => manage.run((ctx) => edit.switchTool({ tool: MANAGE, on }, ctx))
 				}
+				onModels={
+					edit === undefined || models.pending
+						? undefined
+						: (on) => models.run((ctx) => edit.switchTool({ tool: MODELS, on }, ctx))
+				}
 				onSwitch={
 					edit === undefined || scripts.pending
 						? undefined
@@ -117,26 +131,30 @@ export function CodemodeSettings({ held, readOnly }: ThingSettingsProps<typeof C
 	);
 }
 
-/** The note, the two switches and the budget; read only without the handlers. */
+/** The note, the switches, and the budget; read only without the handlers. */
 function CodemodeRows({
 	fields,
 	switchError,
+	modelsError,
 	manageError,
 	budgetError,
 	onSwitch,
 	onBudget,
 	pending,
 	onManage,
+	onModels,
 	row: Row = SwitchRow,
 }: {
 	readonly fields: Fields;
 	readonly switchError?: string;
+	readonly modelsError?: string;
 	readonly manageError?: string;
 	readonly budgetError?: string;
 	readonly onSwitch: ((on: boolean) => void) | undefined;
 	readonly pending: boolean;
 	readonly onBudget: ((budget: number) => void) | undefined;
 	readonly onManage: ((on: boolean) => void) | undefined;
+	readonly onModels: ((on: boolean) => void) | undefined;
 	readonly row?: typeof CheckRow;
 }) {
 	const { t } = useMessages(messages);
@@ -154,6 +172,18 @@ function CodemodeRows({
 				{switchError === undefined ? null : (
 					<li>
 						<ErrorLine text={switchError} />
+					</li>
+				)}
+				<Row
+					checked={!fields.disabled.includes(MODELS)}
+					data={{ "data-codemode-models": "" }}
+					description={t("codemodeModelsLine")}
+					label={t("codemodeModels")}
+					onChange={onModels}
+				/>
+				{modelsError === undefined ? null : (
+					<li>
+						<ErrorLine text={modelsError} />
 					</li>
 				)}
 				<ManageRow row={Row} off={fields.disabled} onSwitch={onManage} />

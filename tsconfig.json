@@ -40,6 +40,7 @@
 			"@earendil-works/pi-codemode/discovery": ["./packages/codemode/src/discovery.ts"],
 			"@earendil-works/pi-codemode/portable": ["./packages/codemode/src/portable.ts"],
 			"@earendil-works/pi-codemode/source": ["./packages/codemode/src/source.ts"],
+			"@earendil-works/pi-codemode/store-limits": ["./packages/codemode/src/store-limits.ts"],
 			"@earendil-works/pi-codemode/worker": ["./packages/codemode/src/runtime/worker.ts"],
 			"@earendil-works/pi-schema": ["./packages/schema/src/index.ts"],
 			"@earendil-works/pi-schema/formats": ["./packages/schema/src/formats/index.ts"],

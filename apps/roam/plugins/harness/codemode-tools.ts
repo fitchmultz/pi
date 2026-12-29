@@ -27,6 +27,7 @@ import {
 	CodemodeDisabled,
 	CodemodeId,
 	CodemodeKind,
+	CodemodeSwitch,
 	CodemodeValues,
 	FIRST_CODEMODE,
 	MaxOutputTokens,
@@ -36,7 +37,6 @@ import { answered, defineTool, type GivenAnswer, type SessionObjects } from "./h
 import { managedHeld, managedTools } from "./managed-tools.ts";
 import { thingHarness } from "./thing-harness.ts";
 import { type KindToolsDeclaration, thingTools } from "./thing-tools.ts";
-import { MANAGE } from "./tool-switches.ts";
 
 /** Where a make applies for the agent that made it (see the file's head). */
 const Applies = oneOf("in-effect", "overridden", "not-yet", "elsewhere");
@@ -82,8 +82,8 @@ function make({ here, given }: SessionObjects) {
 			`Makes a set of Code mode for a place: in your session, or in \`workspace\` (${WORKSPACE_FROM}; needs Admin there: your session's own ` +
 			"agents are Editor of it, so give a `workspace` where you are Admin; one place holds one: if one lives there, " +
 			"switch or configure it instead), starting from the one in effect there; `enabled`, `maxOutputTokens` " +
-			'(a script\'s output budget when it sets none) and `disabled` (`["manage"]`: the agents there lose these ' +
-			"tools) replace its values. Answers `{ thing, applies }`: " +
+			"(a script's output budget when it sets none) and `disabled` (which of `models` and `manage` to turn off) " +
+			"replace its values. Answers `{ thing, applies }`: " +
 			"`in-effect` (your next request has it), `overridden` (a nearer one applies to you), `not-yet` (it applies " +
 			`at a later request, or is hidden in your session) or \`elsewhere\` (not on your session's path). ${MAKER_NOTE}`,
 		parameters: obj({
@@ -122,8 +122,8 @@ function config() {
 	return defineTool({
 		name: "config",
 		description:
-			`Reads whether code mode is on, a script's default output budget and \`disabled\` (\`["manage"]\`: the ` +
-			`agents there lack these tools) (${CODEMODE_FROM}).`,
+			`Reads whether code mode is on, a script's default output budget and which of \`models\` or \`manage\` ` +
+			`are disabled (${CODEMODE_FROM}).`,
 		parameters: obj({ thing: CodemodeId }),
 		structuredOutputSchema: Config,
 		replay: "safe",
@@ -141,16 +141,16 @@ function config() {
 	});
 }
 
-/** `switch`: code mode on or off, or with `tool: "manage"` its `manage` switch (in its value's transaction). */
+/** `switch`: code mode on or off, or one of its switches (in its value's transaction). */
 function switchOne() {
 	return defineTool({
 		name: "switch",
 		description:
 			`Switches code mode on (\`on: true\`) or off where you may edit it (${CODEMODE_FROM}). Off, the agents there ` +
 			"lose scripts and every tool behind them, these included: only a person switches it on again. Answers " +
-			'`{ enabled }`. With `tool: "manage"` it switches whether the agents there get these tools instead, ' +
-			"answering `{ disabled }`: the switches off now.",
-		parameters: obj({ thing: CodemodeId, tool: opt(oneOf(MANAGE)), on: bool() }),
+			'`{ enabled }`. With `tool: "models"` it switches access to `models.*` in scripts, or with `tool: "manage"` ' +
+			"it switches these management tools. Answers `{ disabled }` for either switch.",
+		parameters: obj({ thing: CodemodeId, tool: opt(CodemodeSwitch), on: bool() }),
 		structuredOutputSchema: obj({ enabled: opt(bool()), disabled: opt(CodemodeDisabled) }),
 		execute: async ({ thing, tool, on }, _api, context) =>
 			chord(async (ctx) => {

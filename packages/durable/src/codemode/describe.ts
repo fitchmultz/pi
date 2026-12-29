@@ -26,6 +26,7 @@ import { DEFAULT_MAX_OUTPUT_TOKENS } from "./output.ts";
  * tool names, and scripts look up APIs with `api()`.
  */
 export const DEFAULT_CODEMODE_INLINE_BUDGET = 0;
+export const CODEMODE_TOOL_NAME = "codemode";
 
 const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
 

@@ -16,6 +16,7 @@ import {
 import { type CodemodeId, CodemodeKind } from "@earendil-works/pi-roam/v1/harness";
 import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
 import {
+	builtInPlugin,
 	owner as machineOwner,
 	TEST_MODEL_PROVIDER,
 	type TestHarness,
@@ -34,7 +35,7 @@ let own: CodemodeId;
 
 before(async () => {
 	t = await testServer({ plugins: [TEST_MODEL_PROVIDER], leaveOut: harnessBuiltIns() }, context);
-	h = await testHarness(t, { plugins: [] }, context);
+	h = await testHarness(t, { plugins: [builtInPlugin("providers")] }, context);
 });
 
 after(async () => {
@@ -95,6 +96,25 @@ async function script(code: string): Promise<{ readonly text: string; readonly i
 describe("the code mode kind's own tools", () => {
 	it("are given by Pi's seeded code mode", async () => {
 		assert.deepEqual(await eventually(managing, (tools) => tools.length === 4), OWN_TOOLS);
+	});
+
+	it("runs classifiers and image models through the session's provider", async () => {
+		const { text, isError } = await script(`
+			const [classifier] = await models.getAvailableOfType("classifier");
+			const [imageModel] = await models.getAvailableOfType("image");
+			const full = await models.getModelOfType("classifier", classifier.provider, classifier.id);
+			const missing = await models.getModelOfType("image", imageModel.provider, "missing-image");
+			const classified = await models.classify(classifier, {
+				state: { text: "hello" },
+				questions: {
+					greeting: { type: "bool", instructions: "Is this a greeting?", criteria: { true: "yes", false: "no" } }
+				}
+			});
+			const generated = await models.generateImages(imageModel, { input: [{ type: "text", text: "A dot." }] });
+			return [full.api, missing === undefined, classified.answers.greeting.probability, generated.output[0].mimeType];
+		`);
+		assert.equal(isError, false, text);
+		assert.match(text, /\["faux-classify",true,1,"image\/png"\]/);
 	});
 
 	it("start a made one's value from its input, and are withheld with its `manage` off, a call refused", async () => {

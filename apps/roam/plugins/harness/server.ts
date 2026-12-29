@@ -2,10 +2,10 @@
 // target §7), the code mode kind served (`thingServer`, target §4) over its value per thing, and the places and things
 // tools (`places-tools.ts`, their switches a value per thing).
 
-import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type Static } from "@earendil-works/pi-roam/v1";
 import { thingInterface, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { AgentTools } from "./agent-tools-interface.ts";
-import { CodemodeKind, CodemodeState, FIRST_CODEMODE } from "./codemode-kind.ts";
+import { type CodemodeDisabled, CodemodeKind, CodemodeState, FIRST_CODEMODE } from "./codemode-kind.ts";
 import { servePlacesTools } from "./places-tools.ts";
 import { harnessPlugin } from "./plugin.ts";
 import { MANAGE } from "./tool-switches.ts";
@@ -16,13 +16,15 @@ import { MANAGE } from "./tool-switches.ts";
  * Not `codemode`: that name, `pi.harness.codemode`, is the kind's own.
  */
 const CodemodeValue = harnessPlugin.thingValue(CodemodeKind, "settings", {
-	version: 1,
+	version: 2,
 	schema: CodemodeState,
 	empty: FIRST_CODEMODE,
+	// Old values have no `models` entry, so model calls default to on.
+	migrate: (old) => old as Static<typeof CodemodeState>,
 });
 
-/** Code mode's switches off of `names` as the kind reads them: `manage`, the only one, once. */
-function offOf(names: readonly string[]): (typeof MANAGE)[] {
+/** The older contract only knows the `manage` switch. */
+function manageOff(names: readonly string[]): (typeof MANAGE)[] {
 	return names.includes(MANAGE) ? [MANAGE] : [];
 }
 
@@ -31,13 +33,16 @@ export default defineFacet((host) => {
 	servePlacesTools(host);
 	thingServer(host, CodemodeKind, {
 		values: [CodemodeValue],
+		accepts: {
+			1: { state: { disabled: manageOff }, methods: { switchTool: { args: (old) => old, result: manageOff } } },
+		},
 		implement: ({ thing, self }) => {
 			const value = CodemodeValue.at(self, thing);
 			const stored = value.value;
 			return {
 				enabled: () => self.derive([stored], ([{ enabled }]) => enabled),
 				maxOutputTokens: () => self.derive([stored], ([{ maxOutputTokens }]) => maxOutputTokens),
-				disabled: () => self.derive([stored], ([{ disabled }]) => offOf(disabled)),
+				disabled: () => self.derive([stored], ([{ disabled }]) => disabled),
 				switchCodemode: async ({ on }, ctx) => {
 					await value.update((now) => {
 						now.enabled = on;
@@ -55,14 +60,17 @@ export default defineFacet((host) => {
 					}, ctx);
 					return { maxOutputTokens: written };
 				},
-				switchTool: async ({ on }, ctx) => {
-					// `manage` is the only switch: the flip decides the switches off whole.
-					const off = offOf(on ? [] : [MANAGE]);
+				switchTool: async ({ tool, on }, ctx) => {
+					let written: Static<typeof CodemodeDisabled> = [];
 					await value.update((now) => {
-						now.disabled = [...off];
+						const off = new Set(now.disabled);
+						if (on) off.delete(tool);
+						else off.add(tool);
+						written = [...off];
+						now.disabled = written;
 						return now;
 					}, ctx);
-					return off;
+					return written;
 				},
 			};
 		},
@@ -72,7 +80,7 @@ export default defineFacet((host) => {
 				{
 					enabled: input.enabled ?? FIRST_CODEMODE.enabled,
 					maxOutputTokens: input.maxOutputTokens ?? FIRST_CODEMODE.maxOutputTokens,
-					disabled: offOf(input.disabled ?? []),
+					disabled: [...new Set(input.disabled)],
 				},
 				ctx,
 			);

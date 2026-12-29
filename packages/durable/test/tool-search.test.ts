@@ -1,4 +1,12 @@
-import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	fauxAssistantMessage,
+	fauxText,
+	fauxToolCall,
+	type Model,
+	type MutableModels,
+} from "@earendil-works/pi-ai";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	AgentDoc,
 	type Conversation,
@@ -11,6 +19,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { num, obj, opt } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
+import { createCodemodeExtension } from "../src/codemode/index.ts";
 import { createToolSearchExtension } from "../src/tool-search/index.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat } from "./chat-support.ts";
 import { addTool } from "./harness-support.ts";
@@ -33,8 +42,20 @@ function call(name: string, args: JsonObject = {}, id = "c1"): AssistantMessage 
 }
 
 /** `alpha`, the deferred `github_get_issue` and `github_list_repos`, then `omega`, and `tool_search` last. */
-function setup(): ChatSetup {
-	const chat = chatSetup();
+function setup(loads = true): ChatSetup {
+	const chat = chatSetup(loads ? { api: "openai-responses" } : {});
+	if (loads) {
+		const model: Model<"openai-responses"> = {
+			...chat.faux.getModel(),
+			api: "openai-responses",
+			compat: { supportsToolSearch: true },
+		};
+		(chat.models as MutableModels).setProvider({
+			...chat.faux.provider,
+			getModels: () => [model],
+			getAllModels: () => [model],
+		});
+	}
 	addTool(chat.registry, tool("alpha", "Alpha tool"));
 	addTool(chat.registry, tool("github_get_issue", "Get a GitHub issue by number", { deferred: true }));
 	addTool(chat.registry, tool("github_list_repos", "List the repositories of a user", { deferred: true }));
@@ -182,6 +203,153 @@ describe("deferred tools and tool_search", () => {
 		await harness.close(context);
 	});
 
+	it("uses scoped, exact, and required names without opening a neighboring server's tool", async () => {
+		const chat = setup();
+		for (const server of ["dev-docs", "prod-docs"]) {
+			chat.registry.install(
+				defineExtension({
+					name: server,
+					namespace: { name: `mcp__${server}`, description: "Document archive" },
+					tools: [tool(`mcp__${server}__read_record`, "Read the archive record.", { deferred: true })],
+				}),
+			);
+		}
+		chat.faux.setResponses([
+			call("tool_search", { query: "+dev archive record", namespace: "prod-docs" }),
+			call("tool_search", { query: "mcp__dev-docs__missing_record" }, "missing"),
+			call("tool_search", { query: "+prod archive record", namespace: "prod-docs" }, "load"),
+			call("tool_search", { query: "mcp__prod_docs__read_record" }, "active"),
+			DONE,
+		]);
+		const { harness, root } = await openChat(new MemoryStorage(), chat);
+		try {
+			await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+			const [wrongScope, unknown, loaded, active] = toolResultTexts(await allEntries(root));
+			expect(wrongScope).toContain("No tool or server in this session has dev");
+			expect(unknown).toContain("No tool or server in this session has mcp__dev-docs__missing_record");
+			expect(loaded).toContain("Loaded 1 tool");
+			expect(active).toBe("mcp__prod-docs__read_record is already declared; call directly.");
+			expect((await harness.snapshot(AgentDoc, root.id, context))?.modelTools).toEqual({
+				add: ["mcp__prod-docs__read_record"],
+			});
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("lists weak matches and diagnoses already-active and unavailable names without loading substitutes", async () => {
+		const chat = setup();
+		addTool(chat.registry, tool("weather", "Local weather", { callers: ["tools"] }));
+		addTool(chat.registry, tool("backup", "Alpha tool; backs up archives", { deferred: true }));
+		chat.faux.setResponses([
+			call("tool_search", { query: "alpha" }),
+			call("tool_search", { query: "weather" }, "unavailable"),
+			call("tool_search", { query: "issue forecast tomorrow" }, "weak"),
+			DONE,
+		]);
+		const { harness, root } = await openChat(new MemoryStorage(), chat);
+		try {
+			await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+			const [active, unavailable, weak] = toolResultTexts(await allEntries(root));
+			expect(active).toBe("alpha is already declared; call directly.");
+			expect(unavailable).toBe("weather is not available in this session; tool_search cannot load it.");
+			expect(weak).toContain(
+				'No tool was loaded. To use one of these, call `tool_search({ query: "github_get_issue" })`',
+			);
+			expect((await harness.snapshot(AgentDoc, root.id, context))?.modelTools).toBeUndefined();
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it.each(["active", "unavailable"] as const)(
+		"does not load a suffix alias when the exact named tool is %s",
+		async (state) => {
+			const chat = setup();
+			addTool(chat.registry, tool("read", "Read a local file", state === "active" ? {} : { callers: ["tools"] }));
+			addTool(chat.registry, tool("mcp__docs__read", "Read a document", { deferred: true }));
+			chat.faux.setResponses([call("tool_search", { query: "read" }), DONE]);
+			const { harness, root } = await openChat(new MemoryStorage(), chat);
+			try {
+				await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+				expect(toolResultTexts(await allEntries(root))).toEqual([
+					state === "active"
+						? "read is already declared; call directly."
+						: "read is not available in this session; tool_search cannot load it.",
+				]);
+				expect(await offered(root)).not.toContain("mcp__docs__read");
+				expect((await harness.snapshot(AgentDoc, root.id, context))?.modelTools).toBeUndefined();
+			} finally {
+				await harness.close(context);
+			}
+		},
+	);
+
+	it("loads a granted suffix match without exposing an excluded exact name", async () => {
+		const chat = setup();
+		const excluded = tool("read", "Read a local file");
+		const allowed = tool("mcp__docs__read", "Read a document", { deferred: true });
+		chat.registry.install(defineExtension({ name: "readers", tools: [excluded, allowed] }));
+		chat.faux.setResponses([call("tool_search", { query: "read" }), DONE]);
+		const { harness, root } = await openChat(new MemoryStorage(), chat);
+		try {
+			await root.configure({ tools: { remove: [excluded] } }, context);
+			await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+			expect(toolResultTexts(await allEntries(root))).toEqual([
+				"Loaded 1 tool. They are available from your next call:\n- mcp__docs__read: Read a document",
+			]);
+			expect(await offered(root)).toContain("mcp__docs__read");
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it.each([true, false])(
+		"inlines callable matches when model tool changes are unsupported (codemode: %s)",
+		async (codemode) => {
+			const chat = setup(false);
+			const sandbox = new CodemodeSandbox({});
+			if (codemode) chat.registry.install(createCodemodeExtension({ sandbox, models: false }));
+			addTool(chat.registry, tool("private_lookup", "Look up a private reference.", { callers: ["tools"] }));
+			addTool(
+				chat.registry,
+				tool("model_lookup", "Look up a model reference.", { callers: ["model"], deferred: true }),
+			);
+			chat.faux.setResponses([
+				call("tool_search", { query: "github_get_issue" }),
+				call("tool_search", { query: "private_lookup" }, "script-only"),
+				call("tool_search", { query: "model_lookup" }, "direct-only"),
+				call("tool_search", { query: "model reference tomorrow forecast" }, "weak-no-route"),
+				...(codemode ? [call("codemode", { code: "return await tools.private_lookup({});" }, "use-inline")] : []),
+				DONE,
+			]);
+			const { harness, root } = await openChat(new MemoryStorage(), chat);
+			try {
+				const before = await offered(root);
+				await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+				const [regular, scriptOnly, directOnly, weak, result] = toolResultTexts(await allEntries(root));
+				if (codemode) {
+					expect(regular).toContain("top-level tool declarations were not modified");
+					expect(regular).toContain("tools.github_get_issue");
+					expect(scriptOnly).toContain("return await tools.private_lookup");
+					expect(scriptOnly).toContain("number?: number");
+					expect(result).toContain("private_lookup ran");
+				} else {
+					expect(regular).toBe("github_get_issue cannot be loaded for this model or called through codemode.");
+					expect(scriptOnly).toContain("private_lookup is not available in this session");
+					expect(weak).toContain("no additional tools available for this model");
+				}
+				expect(directOnly).toBe("model_lookup cannot be loaded for this model or called through codemode.");
+				expect(weak).not.toContain('query: "model_lookup"');
+				expect(await offered(root)).toEqual(before);
+				expect((await harness.snapshot(AgentDoc, root.id, context))?.modelTools).toBeUndefined();
+			} finally {
+				await harness.close(context);
+				await sandbox.close();
+			}
+		},
+	);
+
 	it("records loads by name: unknown and non-deferred names change nothing, remove wins, and a load lifts it", async () => {
 		const chat = setup();
 		const grow = defineTool({
@@ -284,7 +452,7 @@ describe("deferred tools and tool_search", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), chat);
 		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
 		expect(toolResultTexts(await allEntries(root))).toEqual([
-			"No matching tools found.",
+			"No tool or server in this session has forecast in its name.",
 			"Loaded 1 tool. They are available from your next call:\n- ledger_inspect: Inspect records",
 		]);
 		await harness.close(context);

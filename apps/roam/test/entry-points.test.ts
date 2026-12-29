@@ -650,6 +650,7 @@ describe("the entry points", () => {
 			"imageLimits",
 			"isMcpServerOverride",
 			"loadProvider",
+			"loadToolSearchExtension",
 			"mcpNamespace",
 			"mcpServerSummary",
 			"mistralConversationsApi",

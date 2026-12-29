@@ -1,6 +1,6 @@
 // The code mode kind (`pi.harness.codemode`, target §6): whether the agents at and below its place get code mode (the
 // `codemode` tool, its section and every tool behind it) and the token budget of a script's output when the script
-// sets none, and its `manage` switch (whether the agents get the kind's own tools). One per place (`override`); the
+// sets none, and its `models` and `manage` switches. One per place (`override`); the
 // nearest held with Use decides, none held or no Use: no code mode. Switched with Edit: people at Editor, agents only at
 // Admin (it changes what agents may do). Data only: every facet imports it.
 
@@ -22,7 +22,7 @@ import {
 import { AgentTools } from "./agent-tools-interface.ts";
 import { messages } from "./messages.ts";
 import { harnessPlugin } from "./plugin.ts";
-import { MANAGE } from "./tool-switches.ts";
+import { MANAGE, switchSchemas } from "./tool-switches.ts";
 
 /** A script's output budget when it sets none: Durable's own default (a test pins it). */
 export const DEFAULT_MAX_OUTPUT_TOKENS = 6_000;
@@ -42,17 +42,17 @@ export const CODEMODE_CHANGE_FIELDS = { maxOutputTokens: opt(MaxOutputTokens) };
 /** A change of code mode's values: each field given replaces its own. */
 export const CodemodeChange = obj(CODEMODE_CHANGE_FIELDS);
 
-/** Code mode's switches off: only `manage` (the kind's own tools for the agents) is switched this way. */
-export const CodemodeDisabled = arr(oneOf(MANAGE));
+export const MODELS = "models";
 
-/** A code mode thing's switch, values and switches off, as its value per thing keeps them. */
+const { Tool: CodemodeSwitch, Disabled: CodemodeDisabled } = switchSchemas([MODELS]);
+export { CodemodeDisabled, CodemodeSwitch };
+
+const ManageOnly = arr(oneOf(MANAGE));
+export const CodemodeStateV1 = obj({ enabled: bool(), maxOutputTokens: MaxOutputTokens, disabled: ManageOnly });
 export const CodemodeState = obj({ enabled: bool(), maxOutputTokens: MaxOutputTokens, disabled: CodemodeDisabled });
 
-/** A code mode thing's state (see `CodemodeState`). */
-export type CodemodeState = Static<typeof CodemodeState>;
-
 /** The kind's first state: on, Durable's budget, nothing switched off. */
-export const FIRST_CODEMODE: CodemodeState = {
+export const FIRST_CODEMODE: Static<typeof CodemodeState> = {
 	enabled: true,
 	maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
 	disabled: [],
@@ -69,21 +69,20 @@ export const CodemodeInput = obj({
  * Code mode: whether it is on, its default output budget and its switches off (state), switched with Edit; Use gives it
  * to agents.
  */
-export const CodemodeKind = harnessPlugin.thing("codemode", {
+export const CodemodeKindV1 = harnessPlugin.thing("codemode", {
 	implements: AgentTools,
 	version: 1,
 	// Override here: people at Editor make one nearer, agents only at Admin (it changes what agents may do).
 	make: { atLeast: { people: editor, agents: admin } },
 	placeAtLeast: { people: editor, agents: admin },
 	override: true,
-	state: { enabled: bool(), maxOutputTokens: int(), disabled: CodemodeDisabled },
+	state: { enabled: bool(), maxOutputTokens: int(), disabled: ManageOnly },
 	methods: {
 		// The switch flipped in its value's transaction. Answers whether code mode is on then.
 		switchCodemode: method(obj({ on: bool() }), bool()),
 		// The values given changed in its value's transaction, the others kept. Answers the values then.
 		configure: method(CodemodeChange, CodemodeValues),
-		// One switch flipped in its value's transaction (`manage`, the only one). Answers the switches off then.
-		switchTool: method(obj({ tool: oneOf(MANAGE), on: bool() }), CodemodeDisabled),
+		switchTool: method(obj({ tool: oneOf(MANAGE), on: bool() }), ManageOnly),
 	},
 	ticks: {
 		read: {
@@ -99,9 +98,18 @@ export const CodemodeKind = harnessPlugin.thing("codemode", {
 			atLeast: { people: editor, agents: admin },
 		},
 	},
-	input: CodemodeInput,
+	input: obj({ enabled: opt(bool()), maxOutputTokens: opt(MaxOutputTokens), disabled: opt(ManageOnly) }),
 	seed: { name: "Code mode", input: {} },
 });
+
+/** Version 2 adds the place's `models` switch alongside `manage`. */
+export const CodemodeKind = CodemodeKindV1.evolve(
+	(e) =>
+		e
+			.state("disabled", CodemodeDisabled)
+			.method("switchTool", obj({ tool: CodemodeSwitch, on: bool() }), CodemodeDisabled),
+	{ input: CodemodeInput },
+);
 
 /** A code mode thing's id. */
 export type CodemodeId = IdOf<typeof CodemodeKind>;

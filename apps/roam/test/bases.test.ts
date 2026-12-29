@@ -40,6 +40,14 @@ describe("the bases", () => {
 	it("the page's base bundle reads the base's files only", async () => {
 		const base = await buildBase(WEB_ENTRY, "browser", WEB_PREFIX, {}, context);
 		assertBase(ownFiles(base.inputs));
+		const ai = fileURLToPath(new URL("../../../packages/ai/", import.meta.url));
+		assert.deepEqual(
+			[...base.inputs.keys()]
+				.map((file) => relative(ai, file))
+				.filter((file) => /^(src|dist)[/\\]auth[/\\]/.test(file)),
+			[],
+			"no pi-ai auth modules in the page's build",
+		);
 	});
 
 	it("the session workers' base reads the base's files only", async () => {

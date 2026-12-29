@@ -148,6 +148,15 @@ async function run(chat: ReturnType<typeof modelsChat>, code: string, env?: Exec
 }
 
 describe("code mode models.*", () => {
+	it("returns portable usage guidance from models.docs without making a model request", async () => {
+		const chat = modelsChat();
+		const { text } = await run(chat, "return await models.docs();");
+		expect(text).toContain('models.getAvailableOfType("classifier")');
+		expect(text).toContain("models.classify(model,");
+		expect(text).toContain("models.generateImages(model,");
+		expect(chat.calls).toMatchObject({ classify: 0, images: 0 });
+	});
+
 	it("reads the model catalog without credentials in headers", async () => {
 		const chat = modelsChat();
 		const { text } = await run(

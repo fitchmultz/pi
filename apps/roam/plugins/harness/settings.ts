@@ -52,7 +52,7 @@ import {
 } from "./contract.ts";
 import type { KnownSettings, RunAgentSettings, RunSettings, SessionSettings } from "./contract.worker.ts";
 import { isReplyExtension, replyExtension } from "./reply.ts";
-import { allowedTools } from "./tool-allowlist.ts";
+import { allowedTools, deferredForModel } from "./tool-allowlist.ts";
 import { Completion } from "./waits.ts";
 
 /**
@@ -65,6 +65,7 @@ export type SettingsSources = {
 	readonly models: () => Models;
 	readonly installed: () => RegistrySnapshot;
 	readonly codemode: () => Extension;
+	readonly toolSearch?: Extension;
 	/** Durable's registry, where the one-shot subagents' reply extensions are installed (`reply.ts`). */
 	readonly registry: Registry;
 	readonly durable: () => Harness;
@@ -599,7 +600,10 @@ export class ConversationSettings {
 		const offered = model !== undefined && resolvedModel !== undefined;
 		const codemode = this.#sources.codemode();
 		const allowlist = allowlistOf(own);
-		const allowed = allowlist === undefined ? undefined : allowedTools(allowlist, from.installed, codemode);
+		const allowed =
+			allowlist === undefined
+				? undefined
+				: allowedTools(allowlist, from.installed, codemode, this.#sources.toolSearch);
 		const reply = this.#replies.get(key);
 		const runAgent = from.run?.agent;
 		const maxTurns =
@@ -706,14 +710,20 @@ export class ConversationSettings {
 	 * The extensions every conversation selects by default (Durable's base selection): every installed one but the
 	 * conversations' own reply extensions, which only their conversation adds, and code mode's while it is off
 	 * (`codemode`): then no conversation has it, a subagent whose allowlist names it neither (its edit of the selection
-	 * only removes). The same array while `installed` and `codemode` are.
+	 * only removes). Tool search can still load explicitly deferred direct tools without code mode. The same array
+	 * while `installed` and `codemode` are.
 	 */
 	selection(installed: RegistrySnapshot, codemode: boolean): readonly Extension[] {
 		let selections = this.#selected.get(installed);
 		if (selections === undefined) {
 			const all = installed.installed().filter(({ name }) => !isReplyExtension(name));
 			const name = this.#sources.codemode().name;
-			selections = { on: all, off: all.filter((extension) => extension.name !== name) };
+			const search = this.#sources.toolSearch?.name;
+			const deferred = installed.tools().some(({ tool }) => deferredForModel(tool));
+			selections = {
+				on: all,
+				off: all.filter(({ name: extension }) => extension !== name && (deferred || extension !== search)),
+			};
 			this.#selected.set(installed, selections);
 		}
 		return codemode ? selections.on : selections.off;

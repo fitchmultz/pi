@@ -89,6 +89,8 @@ export const catalog = {
 		codemodeSwitch: "スクリプトでツールを使用",
 		codemodeSwitchLine:
 			"ほとんどのツールにはコードモードが必要です。オフにすると、エージェントが直接呼び出せるツールだけが残ります。",
+		codemodeModels: "スクリプトでモデルを使う",
+		codemodeModelsLine: "ここで利用できるモデルプロバイダーを使って、スクリプトで入力の分類や画像の生成ができます。",
 		codemodeBudget: "既定の出力上限",
 		codemodeBudgetLine: "エージェントはスクリプトごとに別の上限をリクエストできます。",
 		tokens: (count: number) => `${formatNumber(count)}トークン`,
