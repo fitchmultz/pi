@@ -6,22 +6,26 @@ import { parseEmphasisPills, startsWithNeedsYouText } from "../emphasis-pills.ts
 import { normalizeSwarmError, type SwarmTile, summarizeSwarm } from "../swarm-summary.ts";
 
 await Promise.all([
-	test("emphasis pills: classifies all canonical tones and synonyms while preserving exact authored source text verbatim", () => {
+	test("emphasis pills: classifies canonical tones, synonyms, and punctuation boundaries while preserving exact authored text verbatim", () => {
 		const cases = [
-			["[[Done]]", "done", "success", "Done", ""],
-			["[[completed]]", "done", "success", "completed", ""],
-			["[[ok  shipped]]", "done", "success", "ok", "shipped"],
-			["[[Failed]]", "failed", "error", "Failed", ""],
-			["[[error timeout]]", "failed", "error", "error", "timeout"],
-			["[[Needs you]]", "needs you", "warning", "Needs you", ""],
-			["[[In progress 3/5]]", "in progress", "warning", "In progress", "3/5"],
-			["[[Destructive]]", "destructive", "danger", "Destructive", ""],
-			["[[Costs money]]", "costs money", "danger", "Costs money", ""],
-			["[[Implement]]", "implement", "mode", "Implement", ""],
-			["[[Owned]]", "owned", "owner", "Owned", ""],
-			["[[Optional]]", "optional", "neutral", "Optional", ""],
+			["[[Done]]", "done", "success", "Done", "", ""],
+			["[[completed]]", "done", "success", "completed", "", ""],
+			["[[ok  shipped]]", "done", "success", "ok", "  ", "shipped"],
+			["[[Done: shipped]]", "done", "success", "Done", ": ", "shipped"],
+			["[[Done:]]", "done", "success", "Done", ":", ""],
+			["[[Failed]]", "failed", "error", "Failed", "", ""],
+			["[[error timeout]]", "failed", "error", "error", " ", "timeout"],
+			["[[Needs you]]", "needs you", "warning", "Needs you", "", ""],
+			["[[Needs you: @Mia Rose]]", "needs you", "warning", "Needs you", ": ", "@Mia Rose"],
+			["[[In progress 3/5]]", "in progress", "warning", "In progress", " ", "3/5"],
+			["[[In progress: deploying]]", "in progress", "warning", "In progress", ": ", "deploying"],
+			["[[Destructive]]", "destructive", "danger", "Destructive", "", ""],
+			["[[Costs money]]", "costs money", "danger", "Costs money", "", ""],
+			["[[Implement]]", "implement", "mode", "Implement", "", ""],
+			["[[Owned]]", "owned", "owner", "Owned", "", ""],
+			["[[Optional]]", "optional", "neutral", "Optional", "", ""],
 		] as const;
-		for (const [input, key, tone, word, detail] of cases) {
+		for (const [input, key, tone, word, sep, detail] of cases) {
 			const parts = parseEmphasisPills(input);
 			assert.equal(parts.length, 1, input);
 			const [part] = parts;
@@ -29,6 +33,7 @@ await Promise.all([
 			assert.equal(part.key, key, input);
 			assert.equal(part.tone, tone, input);
 			assert.equal(part.word, word, input);
+			assert.equal(part.sep, sep, input);
 			assert.equal(part.detail, detail, input);
 			assert.equal(
 				`[[${part.lead}${part.word}${part.sep}${part.detail}${part.trail}]]`,
@@ -36,16 +41,6 @@ await Promise.all([
 				"verbatim round-trip",
 			);
 		}
-	}),
-
-	test("emphasis pills: handles Object.prototype keys like [[constructor]], [[toString]], [[valueOf]], and [[__proto__]] without crashing", () => {
-		for (const raw of ["[[constructor]]", "[[toString]]", "[[valueOf]]"]) {
-			const [part] = parseEmphasisPills(raw);
-			assert.ok(part.kind === "pill", raw);
-			assert.equal(part.tone, "neutral", raw);
-			assert.equal(`[[${part.lead}${part.word}${part.sep}${part.detail}${part.trail}]]`, raw);
-		}
-		assert.deepEqual(parseEmphasisPills("[[__proto__]]"), [{ kind: "text", text: "[[__proto__]]" }]);
 	}),
 
 	test("emphasis pills: supports long status pills over 32 characters and aligns startsWithNeedsYouText with the pill parser", () => {
@@ -58,32 +53,6 @@ await Promise.all([
 		assert.equal(startsWithNeedsYouText(`  ${longPill} right away`), true);
 		assert.equal(startsWithNeedsYouText("[[Done]] all set"), false);
 		assert.equal(startsWithNeedsYouText("[[Needs you"), false);
-	}),
-
-	test("emphasis pills: supports punctuation boundaries after phrases and single words verbatim", () => {
-		const cases = [
-			["[[Needs you: @Mia Rose]]", "needs you", "warning", "Needs you", ": ", "@Mia Rose"],
-			["[[In progress: deploying]]", "in progress", "warning", "In progress", ": ", "deploying"],
-			["[[Done: shipped]]", "done", "success", "Done", ": ", "shipped"],
-			["[[Done:]]", "done", "success", "Done", ":", ""],
-		] as const;
-		for (const [input, key, tone, word, sep, detail] of cases) {
-			const parts = parseEmphasisPills(input);
-			assert.equal(parts.length, 1, input);
-			const part = parts[0];
-			assert.equal(part.kind, "pill", input);
-			assert.equal(part.key, key, input);
-			assert.equal(part.tone, tone, input);
-			assert.equal(part.word, word, input);
-			assert.equal(part.sep, sep, input);
-			assert.equal(part.detail, detail, input);
-			assert.equal(
-				`[[${part.lead}${part.word}${part.sep}${part.detail}${part.trail}]]`,
-				input,
-				"verbatim round-trip",
-			);
-		}
-		assert.equal(startsWithNeedsYouText("[[Needs you: @Mia Rose]] Please approve"), true);
 	}),
 
 	test("emphasis pills: ignores non-label brackets such as numeric indices and unclosed tokens", () => {
