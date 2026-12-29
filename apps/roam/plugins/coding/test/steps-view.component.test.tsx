@@ -198,9 +198,9 @@ for (const viewport of [PHONE, DESKTOP]) {
 			const [passed, failed] = (await stepsShown(2)).map((step) => step.id);
 			const item = (id: string | undefined) => `[data-transcript-steps] [data-step="${id}"]`;
 			const text = (selector: string) => document.querySelector(selector)?.textContent ?? "";
-			// A tool without a card: its name and first short argument; a failure described by its first line.
-			assert.match(text(`${item(passed)} button`), /^lookup npm test$/);
-			assert.match(text(`${item(failed)} button`), /^lookup npm run lint\s*lint: 3 problems, Failed$/);
+			// A tool without a card: its name and first short argument, then a compact result or status.
+			assert.equal(text(`${item(passed)} button`), "lookup npm test, 2 lines");
+			assert.equal(text(`${item(failed)} button`), "lookup npm run lint, Failed");
 			assert.equal(document.querySelector<HTMLElement>(item(failed))?.dataset.status, "failed");
 			await press(page, `${item(passed)} button`);
 			await stepsStand();

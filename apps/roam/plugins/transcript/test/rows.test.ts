@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { SilentTurnEntry, STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
@@ -50,13 +51,13 @@ const user = (text: string) => entry("pi.user", { role: "user", content: text, t
 const assistant = (content: object[], stopReason = "stop") =>
 	entry("pi.assistant", { role: "assistant", content, stopReason, timestamp: 1000 + id });
 const call = (callId: string, name = "bash") => ({ type: "toolCall", id: callId, name, arguments: { command: "ls" } });
-const result = (callId: string) =>
+const result = (callId: string, toolName = "bash", isError = false) =>
 	entry("pi.tool-result", {
 		role: "toolResult",
 		toolCallId: callId,
-		toolName: "bash",
+		toolName,
 		content: [{ type: "text", text: "ok" }],
-		isError: false,
+		isError,
 	});
 
 /** A fixture: a question, a note with two calls, a step of thinking with a third, the answer, markers, another kind. */
@@ -88,6 +89,135 @@ const NO_RESULTS: ResultPlacement = { of: () => false, nested: () => [] };
 const kinds = (rows: readonly Row[]) => rows.map((row) => row.kind);
 
 describe("committed rows", () => {
+	it("keeps a reply calling only refused stay_silent under Steps", () => {
+		const ask = user("Start the job");
+		const reply = assistant(
+			[{ type: "text", text: "I'm starting it." }, call("quiet", STAY_SILENT_TOOL_NAME)],
+			"toolUse",
+		);
+		for (const receipts of [[], [result("quiet", STAY_SILENT_TOOL_NAME, true)]]) {
+			const rows = committedRows([ask, reply, ...receipts], new RowCache(), new CallCache(), NONE, NO_RESULTS, 1);
+			assert.deepEqual(kinds(rows), ["edge", "user", "activity"]);
+			assert.equal(rows.find((row) => row.kind === "activity")?.steps[0]?.kind, "note");
+		}
+	});
+
+	it("shows the reply of a successfully settled silent batch outside Steps", () => {
+		const ask = user("Start the job");
+		const reply = assistant(
+			[{ type: "text", text: "I started the job." }, call("start"), call("quiet", STAY_SILENT_TOOL_NAME)],
+			"toolUse",
+		);
+		const quiet = result("quiet", STAY_SILENT_TOOL_NAME);
+		assert.ok(reply.kind === "entry");
+		const successful = [ask, reply, result("start"), quiet];
+		for (const detail of [1, 2] as const) {
+			const cache = new RowCache<Row>();
+			const calls = new CallCache();
+			const before = committedRows(successful, cache, calls, NONE, NO_RESULTS, detail);
+			assert.equal(before.find((row) => row.kind === "answer")?.final, detail === 2 ? false : undefined);
+			const settled = committedRows(
+				[...successful, entry(SilentTurnEntry.kind, undefined, { reply: reply.entry.id })],
+				cache,
+				calls,
+				NONE,
+				NO_RESULTS,
+				detail,
+			);
+			assert.deepEqual(kinds(settled), ["edge", "user", "answer", "activity"]);
+			assert.equal(settled.find((row) => row.kind === "answer")?.final, true);
+			assert.deepEqual(
+				withRunHeads(settled, new RowCache<RunHeadRow>()).map((row) => row.kind),
+				["edge", "user", "run-head", "answer", "activity"],
+			);
+			const steps = settled.find((row) => row.kind === "activity")?.steps;
+			assert.deepEqual(
+				steps?.map((step) => (step.kind === "call" ? step.call.toolCall : step.kind)),
+				["start"],
+			);
+		}
+
+		const vetoed = [ask, reply, result("start", "bash", true), quiet];
+		const ordinary = [
+			ask,
+			assistant([{ type: "text", text: "I started the job." }, call("start")], "toolUse"),
+			result("start"),
+		];
+		const continued = [...successful, assistant([{ type: "text", text: "The job is done." }])];
+		for (const items of [vetoed, ordinary, continued]) {
+			const rows = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 1);
+			assert.equal(rows.filter((row) => row.kind === "answer").length, items === continued ? 1 : 0);
+			assert.equal(rows.find((row) => row.kind === "activity")?.steps[0]?.kind, "note");
+		}
+	});
+
+	it("promotes the nominated earlier reply and keeps the later Steps in the same run", () => {
+		const reply = assistant([{ type: "text", text: "I started the job." }, call("start")], "toolUse");
+		assert.ok(reply.kind === "entry");
+		const items = [
+			user("Start the job"),
+			reply,
+			result("start"),
+			assistant([call("check")], "toolUse"),
+			result("check"),
+			assistant([call("quiet", STAY_SILENT_TOOL_NAME)], "toolUse"),
+			result("quiet", STAY_SILENT_TOOL_NAME),
+		];
+		assert.deepEqual(kinds(committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 1)), [
+			"edge",
+			"user",
+			"activity",
+		]);
+		const rows = committedRows(
+			[
+				...items,
+				entry(SilentTurnEntry.kind, undefined, { reply: reply.entry.id }),
+				user("Another job finished"),
+				assistant([call("again", STAY_SILENT_TOOL_NAME)], "toolUse"),
+				result("again", STAY_SILENT_TOOL_NAME),
+				entry(SilentTurnEntry.kind, undefined, { reply: null }),
+			],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			1,
+		);
+		assert.deepEqual(kinds(rows), ["edge", "user", "answer", "activity", "user"]);
+		assert.deepEqual(
+			rows.flatMap((row) => (row.kind === "answer" ? [row.entry.id] : [])),
+			[reply.entry.id],
+		);
+		const steps = rows.find((row) => row.kind === "activity")?.steps;
+		assert.deepEqual(
+			steps?.flatMap((step) => (step.kind === "call" ? [step.call.toolCall] : [])),
+			["start", "check"],
+		);
+		assert.equal(withRunHeads(rows, new RowCache<RunHeadRow>()).filter((row) => row.kind === "run-head").length, 1);
+	});
+
+	it("omits stay_silent from the assistant steps and from result-only history", () => {
+		const hidden = entry("pi.tool-result", {
+			role: "toolResult",
+			toolCallId: "quiet",
+			toolName: STAY_SILENT_TOOL_NAME,
+		});
+		const answer = assistant([call("quiet", STAY_SILENT_TOOL_NAME), call("shown")], "toolUse");
+		const rows = committedRows(
+			[user("go"), answer, hidden, result("shown")],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			4,
+		);
+		assert.deepEqual(
+			rows.flatMap((row) => (row.kind === "step" ? [row.call.toolCall] : [])),
+			["shown"],
+		);
+		assert.deepEqual(kinds(committedRows([hidden], new RowCache(), new CallCache(), NONE, NO_RESULTS, 4)), ["edge"]);
+	});
+
 	it("keeps the same Question row as its issuing nested call pages into view at any detail", () => {
 		const script = assistant([call("script", CODEMODE_TOOL)], "toolUse");
 		const scriptResult = entry("pi.tool-result", {
@@ -479,6 +609,14 @@ describe("the live tail", () => {
 		const rows = tailRows(slices(note), new Set(), ASKED, NONE, 2, []);
 		assert.deepEqual(keys(rows), [answerKey({ timestamp: 5 }), afterKey("act", answerKey({ timestamp: 5 }))]);
 		assert.equal((rows[1] as Extract<TailRow, { kind: "working" }>).after, true);
+	});
+
+	it("does not open an after-text work row for a streaming stay_silent call", () => {
+		const answer = streaming([
+			{ type: "text", text: "Already reported." },
+			{ type: "toolCall", id: "quiet", name: STAY_SILENT_TOOL_NAME, arguments: {} },
+		]);
+		assert.deepEqual(keys(tailRows(slices(answer), new Set(), ASKED, NONE, 2, [])), [answerKey(answer)]);
 	});
 
 	it("keys a compaction running as its marker will be, none once that marker is committed", () => {
@@ -996,6 +1134,80 @@ describe("the heads of runs", () => {
 		assert.deepEqual(headsOf([asked, cut, on]), ["edge", "user", "run after 1", "answer", "marker", "answer"]);
 		const failed = assistant([], "error");
 		assert.deepEqual(headsOf([asked, failed]), ["edge", "user", "run after 1", "failed"]);
+		const truncated = assistant([{ type: "text", text: "cut short" }], "length");
+		assert.deepEqual(headsOf([asked, truncated, on]), [
+			"edge",
+			"user",
+			"run after 1",
+			"answer",
+			"truncated",
+			"answer",
+		]);
+		const truncatedCalls = assistant([{ type: "text", text: "calling" }, call("c1")], "length");
+		assert.deepEqual(headsOf([asked, truncatedCalls]), [
+			"edge",
+			"user",
+			"run after 1",
+			"answer",
+			"activity",
+			"truncated",
+		]);
+	});
+
+	it("ends the turn on a length truncation and drops stale live working rows", () => {
+		id = 0;
+		const items = [user("one"), assistant([{ type: "text", text: "partial" }, call("c1")], "length")];
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		assert.deepEqual(
+			rows.map((row) => row.kind),
+			["edge", "user", "answer", "activity", "truncated"],
+		);
+		const activity = rows[3] as Extract<Row, { kind: "activity" }>;
+		assert.equal(activity.state, "settled");
+		const slices = {
+			answer: undefined,
+			busy: true,
+			failure: undefined,
+			compactions: undefined,
+			queued: [],
+			nested: new Map(),
+		};
+		const tail = tailRows(slices, new Set(rows.map((row) => row.key)), rows.at(-1)!, NONE, 2, []);
+		assert.deepEqual(tail, []);
+	});
+
+	it("does not emit a truncated row or hide working state for a persistent deadline stop during auto-renewal", () => {
+		const slices = {
+			answer: undefined,
+			busy: true,
+			failure: undefined,
+			compactions: undefined,
+			queued: [],
+			nested: new Map(),
+		};
+
+		for (const content of [[], [{ type: "text", text: "partial before deadline" }]] as const) {
+			id = 0;
+			const expired = entry("pi.assistant", {
+				role: "assistant",
+				content,
+				stopReason: "length",
+				rawStopReason: "incomplete.reasoning_deadline_exceeded",
+				timestamp: 1000 + id + 1,
+			});
+			const rows = committedRows([user("one"), expired], new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+			assert.equal(
+				rows.some((row) => row.kind === "truncated"),
+				false,
+				"persistent deadline must not emit a truncated row",
+			);
+			const tail = tailRows(slices, new Set(rows.map((row) => row.key)), rows.at(-1)!, NONE, 2, []);
+			assert.deepEqual(
+				tail.map((row) => row.kind),
+				["working"],
+				"automatic deadline renewal keeps the working indicator visible while busy",
+			);
+		}
 	});
 
 	it("has none for a run whose start isn't loaded", () => {

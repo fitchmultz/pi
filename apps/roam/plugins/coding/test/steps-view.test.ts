@@ -1,7 +1,7 @@
 // The steps view in the coding app's session area (`plugins/transcript/steps-view.tsx`, opened by a run's line,
 // `rows/activity-row.tsx`; Max's Ticker spec, "Opening the steps"), at a phone's width (a sheet over the transcript) and a
 // desktop's (a pane beside the conversation), on a call `test/plugins/transcript-answer` writes as Durable would: a long
-// output wraps at both widths, scrolling nothing sideways, cut to its first 12 lines until Show more
+// output wraps at both widths, scrolling nothing sideways, cut to twelve lines until Show all
 // opens it. A call after streaming answer text shows before it is committed; saved steps links work across detail
 // levels. The line's press, its steps, a step's sections and a run going on:
 // `steps-view.component.test.tsx` (ERNDL-1768). Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
@@ -121,7 +121,7 @@ for (const { name, viewport, phone } of LOOKS) {
 	}
 
 	describe(`the steps view at ${name} px`, { skip: BROWSER_SKIP }, () => {
-		it("a long output wraps, scrolling nothing sideways, its first 12 lines until Show more", async () => {
+		it("a long output wraps, scrolling nothing sideways, and previews twelve lines until Show all", async () => {
 			const { w } = await areaWorld(viewport);
 			try {
 				const { page } = w;
@@ -135,17 +135,18 @@ for (const { name, viewport, phone } of LOOKS) {
 				await page.browser.click(`${item} button`);
 				const output = `${item} section:last-of-type`;
 				await page.browser.wait(`document.querySelector('${output} [data-step-code="cut"]') !== null`);
-				// The step's panel opened for good: while it grows, Show more moves under the click.
-				await page.browser.wait(
-					`document.querySelector("[data-transcript-steps]").getAnimations({ subtree: true }).length === 0`,
-				);
+				// The toggle moves while the accordion resizes, both when the step opens and when Show all expands it.
+				const panelSettled = `document.querySelector('${item}').getAnimations({ subtree: true }).length === 0`;
+				await page.browser.wait(panelSettled);
 				// Nothing scrolls sideways, on a phone neither: the wide line takes several rows.
 				const sideways = `[...document.querySelectorAll('${output} *')].filter((e) => e.scrollWidth > e.clientWidth + 1 && !["visible", "hidden", "clip"].includes(getComputedStyle(e).overflowX))`;
 				const code = `document.querySelector('${output} code')`;
+				const box = `document.querySelector('${output} [data-step-code]')`;
+				const content = `${box}.firstElementChild`;
 				assert.equal(await page.browser.evaluate(`${sideways}.length`), 0, "nothing scrolls sideways");
 				assert.ok(
 					await page.browser.evaluate(
-						`${code}.getBoundingClientRect().height > 12 * parseFloat(getComputedStyle(${code}).lineHeight)`,
+						`${content}.getBoundingClientRect().height > 12 * parseFloat(getComputedStyle(${code}).lineHeight)`,
 					),
 					"the long line wraps",
 				);
@@ -153,13 +154,20 @@ for (const { name, viewport, phone } of LOOKS) {
 				assert.equal(await page.browser.evaluate(down), false, "nothing scrolls down in the output");
 				const drawn = `${code}.textContent.split("\\n").length`;
 				assert.equal(await page.browser.evaluate(drawn), 12, "its first lines only");
-				const box = `document.querySelector('${output} [data-step-code]')`;
+				assert.equal(
+					await page.browser.evaluate(
+						`Math.round(${box}.getBoundingClientRect().height / parseFloat(getComputedStyle(${code}).lineHeight))`,
+					),
+					12,
+					"twelve visual lines even when source lines wrap",
+				);
 				const toggle = `${output} button[aria-expanded]`;
-				assert.equal(await page.browser.text(toggle), "Show more");
+				assert.equal(await page.browser.text(toggle), "Show all");
 				await page.browser.click(toggle);
 				await page.browser.wait(`${box}.dataset.stepCode === "open"`);
 				assert.equal(await page.browser.evaluate(drawn), 41, "opened, all of it");
 				assert.equal(await page.browser.text(toggle), "Show less");
+				await page.browser.wait(panelSettled);
 				await page.browser.click(toggle);
 				await page.browser.wait(`${box}.dataset.stepCode === "cut"`);
 				noErrors(w);

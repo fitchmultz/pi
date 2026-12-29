@@ -69,6 +69,7 @@ function model<T extends "google-generative-ai" | "google-vertex">(api: T): Mode
 }
 
 const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 0 }] });
+const neonStopSequences = ["\nuser\n", "\nユーザー\n", "\n\u0000", "\n \n \n \n ", "\r\r"];
 
 function respond(chunks: unknown[]) {
 	const fetch = vi.fn<FetchFunction>(
@@ -400,12 +401,15 @@ describe("Google SDK streaming protocol", () => {
 			events.push(event.type);
 		}
 		expect(events).toEqual(["start", "text_start", "text_delta", "error"]);
-		expect(await stream.result()).toMatchObject({
+		const result = await stream.result();
+		expect(result).toMatchObject({
 			content: [{ type: "text", text: "partial" }],
 			stopReason: "error",
 			errorMessage: "stream disconnected",
+			streamTiming: { terminal: "interrupted" },
 			usage: { input: 4, output: 2, totalTokens: 6 },
 		});
+		expect(result.streamTiming?.lastEventMs).toBeGreaterThanOrEqual(0);
 		expect(fetch).toHaveBeenCalledOnce();
 	});
 
@@ -485,9 +489,9 @@ describe("Google SDK streaming protocol", () => {
 	});
 
 	it.each([
-		{ api: "google-generative-ai" as const, id: "gemini-4-neon", expected: ["\nuser\n", "\nユーザー\n"] },
-		{ api: "google-generative-ai" as const, id: "vendor-gemini-4-neon", expected: ["\nuser\n", "\nユーザー\n"] },
-		{ api: "google-vertex" as const, id: "gemini-4-neon", expected: ["\nuser\n", "\nユーザー\n"] },
+		{ api: "google-generative-ai" as const, id: "gemini-4-neon", expected: neonStopSequences },
+		{ api: "google-generative-ai" as const, id: "vendor-gemini-4-neon", expected: neonStopSequences },
+		{ api: "google-vertex" as const, id: "gemini-4-neon", expected: neonStopSequences },
 		{ api: "google-generative-ai" as const, id: "gemini-4-carbon", expected: undefined },
 		{ api: "google-generative-ai" as const, id: "gemini-4-hydrogen", expected: undefined },
 	])("sets stopSequences=$expected for $api/$id", async ({ api, id, expected }) => {
@@ -1007,7 +1011,7 @@ describe("Google SDK streaming protocol", () => {
 			},
 		]);
 
-		// Tool result immediately followed by a system update stays in one user turn.
+		// A system update starts a new user Content, even without a following user message.
 		const afterTool = normalizeContext({
 			systemPrompt: "base prompt",
 			messages: [
@@ -1030,14 +1034,23 @@ describe("Google SDK streaming protocol", () => {
 		});
 		const payloadAfterTool = await captureGooglePayload(neon, afterTool);
 		expect(payloadAfterTool.config?.systemInstruction).toBe("base prompt");
-		expect(payloadAfterTool.contents).toHaveLength(3);
-		expect(payloadAfterTool.contents?.[2]).toMatchObject({
+		const response = {
 			role: "user",
-			parts: [
-				{ functionResponse: { id: "c1", name: "change_dir", response: { output: "ok" } } },
-				{ text: '<system_update>\nUpdated system prompt section "cwd":\n\n/new/dir\n</system_update>' },
-			],
-		});
+			parts: [{ functionResponse: { id: "c1", name: "change_dir", response: { output: "ok" } } }],
+		};
+		const update = { text: '<system_update>\nUpdated system prompt section "cwd":\n\n/new/dir\n</system_update>' };
+		expect(payloadAfterTool.contents?.slice(2)).toEqual([response, { role: "user", parts: [update] }]);
+
+		const payloadAfterUser = await captureGooglePayload(
+			neon,
+			normalizeContext({
+				messages: [...afterTool.messages, { role: "user", content: "step 2", timestamp: 5 }],
+			}),
+		);
+		expect(payloadAfterUser.contents?.slice(2)).toEqual([
+			response,
+			{ role: "user", parts: [update, { text: "step 2" }] },
+		]);
 
 		// compat.supportsMidConvoSystemMessages overrides model ID detection both ways.
 		const neonDisabled = await captureGooglePayload(

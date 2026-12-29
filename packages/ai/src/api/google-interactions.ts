@@ -29,6 +29,7 @@ import {
 	createGoogleClient,
 	createGoogleFetch,
 	createGoogleLineBreakGuard,
+	hasDegenerateWhitespaceLoopTail,
 	resolveGoogleApiKey,
 	retryGoogleRequest,
 } from "./google-client.ts";
@@ -78,6 +79,7 @@ type SseEvent = Interactions.InteractionSSEEvent;
 // https://aistudio.google.com/docs/long-decode bounds the whole decode at 1,048,576 tokens minus input.
 const MAX_LONG_DECODE_TOKENS = 1_048_576;
 const MAX_FOREGROUND_HOPS = MAX_LONG_DECODE_TOKENS / 65_536;
+const MAX_CHECKPOINT_RETRIES = 3;
 
 /** Google Interactions options. Use `store: false` to opt out of Google-side history. */
 export interface GoogleInteractionsOptions extends StreamOptions {
@@ -101,10 +103,15 @@ function streamInteractions(
 	callerExplicitMaxOutput: number | undefined,
 ): AssistantMessageEventStream {
 	return runStream(model, options?.signal, async (events, output) => {
+		const controller = new AbortController();
+		const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
 		if (model.provider === "google-ai-ultra") {
-			const source = await openPlanStream(model, context, output, events, options);
+			const source = await openPlanStream(model, context, output, events, signal, options);
 			events.push({ type: "start", partial: output });
-			const { reason, steps } = await readInteraction(source, model, events, output, options);
+			const { reason, steps } = await readInteraction(source, model, events, output, options, {
+				controller,
+				signal,
+			});
 			output.stopReason = reason;
 			output.googleInteractionsReplay = replayMetadata(output, steps);
 			return;
@@ -416,15 +423,17 @@ function streamInteractions(
 		// Pi's shared rate-limit retry policy. Open each hop through request.send.
 		let started = false;
 		const readHop = async (params: Request, baseUsage?: Usage, onModelStepStart?: () => void) => {
-			const source = await request.send((client, opts) =>
-				client.interactions.create(
-					{
-						...params,
-						stream: true,
-						automatic_continuation: params.background ? undefined : false,
-					},
-					opts,
-				),
+			const source = await request.send(
+				(client, opts) =>
+					client.interactions.create(
+						{
+							...params,
+							stream: true,
+							automatic_continuation: params.background ? undefined : false,
+						},
+						opts,
+					),
+				signal,
 			);
 			reading = true;
 			// HTTP auth failures must be the first event for command credential refresh.
@@ -433,6 +442,8 @@ function streamInteractions(
 				events.push({ type: "start", partial: output });
 			}
 			return readInteraction(source, model, events, output, options, {
+				controller,
+				signal,
 				responseTier: request.serviceTier(),
 				hopBaseUsage: baseUsage,
 				onModelStepStart,
@@ -452,11 +463,13 @@ function streamInteractions(
 				? payloadMaxOutput
 				: undefined;
 		const explicitMaxOutput = hookChangedMaxOutput ? currentMaxOutput : callerExplicitMaxOutput;
+		let intendedMaxOutput = explicitMaxOutput ?? model.maxTokens;
 		const nativeSteps: GoogleInteractionsReplay["steps"] = [];
 		const seenTokens = new Set<string>();
 		let hopBaseUsage: Usage | undefined;
 		let initialInputTokens: number | undefined;
 		let extendedDefaultCap = false;
+		let checkpointRetries = 0;
 
 		const finishTurn = async (
 			finalStatus: string | undefined,
@@ -465,7 +478,16 @@ function streamInteractions(
 		) => {
 			output.stopReason = finalReason;
 			output.responseId = finalId;
-			let thread: GoogleInteractionsThreadAnchor | undefined;
+			if (
+				finalStatus === "incomplete" &&
+				currentMaxOutput !== undefined &&
+				currentMaxOutput < intendedMaxOutput &&
+				!output.errorMessage
+			) {
+				output.errorMessage = `Response was truncated because available context limited output to ${currentMaxOutput.toLocaleString("en-US")} tokens.`;
+			}
+			const replay = replayMetadata(output, nativeSteps);
+			if (!replay) return;
 			const canPersistAnchor =
 				finalPayload.store &&
 				!options?.disableContinuation &&
@@ -478,7 +500,11 @@ function streamInteractions(
 				const { compact, steps } = await getPrefix();
 				const history = (compact ?? steps).concat(nativeSteps);
 				const prefixHash = await hashPrefix(wire.chained ? state.original : finalPayload, history, owner);
-				thread = { prefixCount: history.length, prefixHash, ...(handoff && { handoff }) };
+				const thread: GoogleInteractionsThreadAnchor = {
+					prefixCount: history.length,
+					prefixHash,
+					...(handoff && { handoff }),
+				};
 				if (wire.chained && previous?.filesExpireAt !== undefined) thread.filesExpireAt = previous.filesExpireAt;
 				if (options?.googleFiles) {
 					// usesProjectedInput guarantees step input, including any admitted function-result media.
@@ -491,8 +517,9 @@ function streamInteractions(
 					if (uris.size) options.googleFiles.onStored(thread, uris);
 				}
 				setThreadEntry(key, { kind: "anchor", sessionId, id: finalId, model: model.id, ...thread });
+				replay.thread = thread;
 			}
-			output.googleInteractionsReplay = replayMetadata(output, nativeSteps, thread);
+			output.googleInteractionsReplay = replay;
 		};
 
 		for (let hop = 1; ; ) {
@@ -509,6 +536,7 @@ function streamInteractions(
 				seenTokens.has(token) ||
 				(finalPayload.store && !id) ||
 				(hopResult.kind === "terminal" && hop >= MAX_FOREGROUND_HOPS) ||
+				(hopResult.kind === "checkpoint" && checkpointRetries >= MAX_CHECKPOINT_RETRIES) ||
 				options?.disableContinuation ||
 				options?.cacheWarm
 			) {
@@ -518,7 +546,7 @@ function streamInteractions(
 			}
 			let nextMaxOutput: number | undefined;
 			let isIncompleteRecovery = false;
-			if (status === "incomplete" && !hasVisibleReply(output.content)) {
+			if (status === "incomplete" && !hasEmittedReply(output.content)) {
 				const recovery = planIncompleteRecovery({
 					model,
 					initialInputTokens,
@@ -526,9 +554,11 @@ function streamInteractions(
 					explicitMaxOutput,
 					extendedDefaultCap,
 					outputTokens: output.usage.output,
+					reasoningTokens: output.usage.reasoning ?? 0,
 				});
 				if (recovery) {
 					nextMaxOutput = recovery.nextMaxOutput;
+					intendedMaxOutput = recovery.intendedMaxOutput;
 					if (recovery.usesDefaultExtension) extendedDefaultCap = true;
 					isIncompleteRecovery = true;
 				}
@@ -539,6 +569,9 @@ function streamInteractions(
 					return;
 				}
 				hop++;
+				checkpointRetries = 0;
+			} else {
+				checkpointRetries++;
 			}
 			seenTokens.add(token);
 			if (usage) hopBaseUsage = output.usage;
@@ -556,22 +589,27 @@ function streamInteractions(
 				finalPayload.store && id
 					? { ...nextSettings, continuation_token: token, previous_interaction_id: id }
 					: { ...nextSettings, input, continuation_token: token };
-			const { responseModel, usage: previousUsage } = output;
+			const { responseModel, usage: previousUsage, errorMessage: previousErrorMessage } = output;
 			const contentLength = output.content.length;
 			let hopStartedModelStep = false;
+			output.rawStopReason = undefined;
+			output.errorMessage = undefined;
 			try {
 				hopResult = await readHop(nextParams, hopBaseUsage, () => {
 					hopStartedModelStep = true;
 				});
 			} catch (error) {
+				if (!isIncompleteRecovery) throw error;
+				const errorMessage = formatProviderError(normalizeProviderError(error));
 				if (
-					!isIncompleteRecovery ||
-					!canFallbackIncompleteRecovery(error, options?.signal, output, contentLength, hopStartedModelStep)
+					!canFallbackIncompleteRecovery(errorMessage, options?.signal, output, contentLength, hopStartedModelStep)
 				)
 					throw error;
 				output.rawStopReason = status;
 				output.responseModel = responseModel;
 				output.usage = previousUsage;
+				const recoveryError = `Could not resume the incomplete response: ${errorMessage}`;
+				output.errorMessage = previousErrorMessage ? `${previousErrorMessage} ${recoveryError}` : recoveryError;
 				delete output.recoveryDurationMs;
 				await finishTurn(status, reason, id);
 				return;
@@ -620,6 +658,7 @@ async function openPlanStream(
 	context: TranscriptContext,
 	output: AssistantMessage,
 	events: AssistantMessageEventStream,
+	signal: AbortSignal,
 	options?: GoogleInteractionsOptions,
 ): Promise<AsyncIterable<SseEvent>> {
 	const headers = new Headers(
@@ -671,7 +710,7 @@ async function openPlanStream(
 		try {
 			const response = await retryProviderRequest(
 				async () => {
-					const response = await googleFetch(url, { method: "POST", headers, body, signal: options?.signal });
+					const response = await googleFetch(url, { method: "POST", headers, body, signal });
 					if (response.ok) return response;
 					const { status, headers: responseHeaders } = response;
 					const error = classifyGoogleInteractionsError({
@@ -692,7 +731,7 @@ async function openPlanStream(
 				},
 			);
 			if (!response.body) throw new Error(`${model.provider} response has no body`);
-			return readPlanSse(response.body, options?.signal);
+			return readPlanSse(response.body, signal);
 		} catch (error) {
 			if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 			preferred = false;
@@ -764,11 +803,15 @@ async function readInteraction(
 	output: AssistantMessage,
 	options: GoogleInteractionsOptions | undefined,
 	{
+		controller,
+		signal,
 		responseTier,
 		hopBaseUsage,
 		onModelStepStart,
 		stored,
 	}: {
+		controller: AbortController;
+		signal: AbortSignal;
 		responseTier?: string;
 		hopBaseUsage?: Usage;
 		onModelStepStart?: () => void;
@@ -777,7 +820,7 @@ async function readInteraction(
 			request: ReturnType<typeof createInteractionClient>;
 			input: Request["input"];
 		};
-	} = {},
+	},
 ) {
 	const steps = new InteractionSteps(events, output);
 	const plan = model.provider === "google-ai-ultra";
@@ -796,7 +839,7 @@ async function readInteraction(
 	let token: string | undefined;
 	let id: string | undefined;
 	let tier: string | undefined;
-	const checkLineBreaks = createGoogleLineBreakGuard();
+	const checkLineBreaks = createGoogleLineBreakGuard(controller);
 	let iterator = source[Symbol.asyncIterator]();
 	try {
 		for (;;) {
@@ -819,8 +862,9 @@ async function readInteraction(
 					resumedFrom = position;
 					const job = id;
 					try {
-						const remaining = await background.send((client, opts) =>
-							client.interactions.get(job, position, opts),
+						const remaining = await background.send(
+							(client, opts) => client.interactions.get(job, position, opts),
+							signal,
 						);
 						iterator = remaining[Symbol.asyncIterator]();
 					} catch {
@@ -1005,9 +1049,8 @@ async function readInteraction(
 			output.usage = buildUsage(model, usage, interaction.service_tier ?? tier ?? responseTier, hopBaseUsage);
 		}
 	}
-	const reason = stopReason(status);
 	output.rawStopReason = status;
-	if (reason === "error") {
+	if (stopReason(status) === "error") {
 		throwFailedInteraction(
 			output,
 			interaction,
@@ -1019,7 +1062,9 @@ async function readInteraction(
 		throw new Error(`Google Interactions stream ended with status: ${status}`);
 	}
 	const finished = restored ?? steps.finish(interaction?.steps);
-	if (reason === "toolUse" && !finished.some((step) => step.type === "function_call")) {
+	if (status === "incomplete") reportIncompleteInteraction(output, interaction);
+	const reason = stopReason(status, finished);
+	if (status === "requires_action" && !finished.some((step) => step.type === "function_call")) {
 		throw new Error("Google Interactions requires action but returned no function call");
 	}
 	return { kind: "terminal" as const, status, reason, id, token, usage, steps: finished };
@@ -1046,16 +1091,18 @@ export function fetchDeferred(
 		if (interaction.usage) {
 			output.usage = buildUsage(model, interaction.usage, interaction.service_tier ?? request.serviceTier());
 		}
-		const reason = stopReason(interaction.status);
-		if (reason === "error")
-			throwFailedInteraction(output, interaction, interaction.status, `Google Interactions: ${interaction.status}`);
 		// The GET response can echo submitted steps, including historical replayed model steps.
 		// Only the model suffix after the last client input is new to this poll.
 		const returnedSteps = interaction.steps ?? [];
 		const lastClientStep = returnedSteps.findLastIndex((step) => !isModelStep(step));
 		const currentSteps = lastClientStep === -1 ? returnedSteps : returnedSteps.slice(lastClientStep + 1);
+		const reason = stopReason(interaction.status, currentSteps);
+		if (reason === "error")
+			throwFailedInteraction(output, interaction, interaction.status, `Google Interactions: ${interaction.status}`);
 		const steps = new InteractionSteps(events, output);
-		output.googleInteractionsReplay = replayMetadata(output, steps.finish(currentSteps));
+		const finished = steps.finish(currentSteps);
+		if (interaction.status === "incomplete") reportIncompleteInteraction(output, interaction);
+		output.googleInteractionsReplay = replayMetadata(output, finished);
 		output.stopReason = reason;
 	});
 }
@@ -1112,6 +1159,16 @@ function runStream(
 			const reason = output.stopReason;
 			if (reason === "pending" || reason === "aborted" || reason === "error")
 				throw new Error("Google Interactions did not finish");
+			if (reason === "length" && output.rawStopReason === "incomplete" && !hasEmittedReply(output.content)) {
+				const { output: outputTokens, reasoning: reasoningTokens = 0 } = output.usage;
+				if (outputTokens >= 4096 && outputTokens - reasoningTokens >= 4096) {
+					delete output.googleInteractionsReplay;
+					throw incompleteResponseError(
+						output,
+						`exhausting ${outputTokens} output tokens (${reasoningTokens} reasoning) without usable output`,
+					);
+				}
+			}
 			events.push({ type: "done", reason, message: output });
 		} catch (error) {
 			output.stopReason = signal?.aborted ? "aborted" : "error";
@@ -1258,18 +1315,39 @@ function isBackgroundPending(status: string): boolean {
 	return status === "queued" || status === "in_progress";
 }
 
-function stopReason(status: string | undefined): "toolUse" | "stop" | "length" | "error" {
+function stopReason(
+	status: string | undefined,
+	steps?: readonly Interactions.Step[],
+): "toolUse" | "stop" | "length" | "error" {
 	switch (status) {
 		case "requires_action":
 			return "toolUse";
 		case "completed":
-			return "stop";
+			return steps?.some((step) => step.type === "function_call") ? "toolUse" : "stop";
 		case "incomplete":
 		case "requires_continuation":
 			return "length";
 		default:
 			return "error";
 	}
+}
+
+function reportIncompleteInteraction(output: AssistantMessage, interaction: Lifecycle | undefined): void {
+	const error = interaction?.errors?.[0];
+	if (error) {
+		output.errorMessage =
+			error.message?.trim() || (error.code ? `Google Interactions error: ${error.code}` : undefined);
+	}
+	if (hasDegenerateWhitespaceLoopTail(output)) {
+		throw incompleteResponseError(output, "repeating a degenerate whitespace/control loop");
+	}
+}
+
+function incompleteResponseError(output: AssistantMessage, detail: string): Error {
+	const providerDetail = output.errorMessage ? ` (${output.errorMessage})` : "";
+	return new Error(
+		`Google Interactions ended with status "incomplete" after ${detail}. Retry the request.${providerDetail}`,
+	);
 }
 
 function throwFailedInteraction(
@@ -1330,8 +1408,8 @@ function buildUsage(
 	};
 }
 
-function hasVisibleReply(content: readonly AssistantMessage["content"][number][]): boolean {
-	return content.some((block) => (block.type === "text" && block.text.length > 0) || block.type === "toolCall");
+function hasEmittedReply(content: readonly AssistantMessage["content"][number][]): boolean {
+	return content.some((block) => block.type === "toolCall" || (block.type === "text" && block.text.length > 0));
 }
 
 function planIncompleteRecovery(params: {
@@ -1341,17 +1419,26 @@ function planIncompleteRecovery(params: {
 	explicitMaxOutput: number | undefined;
 	extendedDefaultCap: boolean;
 	outputTokens: number;
-}): { nextMaxOutput: number; usesDefaultExtension: boolean } | undefined {
-	const { model, initialInputTokens, currentMaxOutput, explicitMaxOutput, extendedDefaultCap, outputTokens } = params;
+	reasoningTokens: number;
+}): { nextMaxOutput: number; intendedMaxOutput: number; usesDefaultExtension: boolean } | undefined {
+	const {
+		model,
+		initialInputTokens,
+		currentMaxOutput,
+		explicitMaxOutput,
+		extendedDefaultCap,
+		outputTokens,
+		reasoningTokens,
+	} = params;
 	if (initialInputTokens === undefined || currentMaxOutput === undefined) return undefined;
-	let allowedMaxOutput: number;
+	let intendedMaxOutput: number;
 	let usesDefaultExtension = false;
 	if (explicitMaxOutput !== undefined) {
-		allowedMaxOutput = explicitMaxOutput;
+		intendedMaxOutput = explicitMaxOutput;
 	} else if (currentMaxOutput < model.maxTokens) {
-		allowedMaxOutput = model.maxTokens;
-	} else if (!extendedDefaultCap) {
-		allowedMaxOutput = model.maxTokens * 2;
+		intendedMaxOutput = model.maxTokens;
+	} else if (!extendedDefaultCap && reasoningTokens > 0 && reasoningTokens >= Math.floor(outputTokens * 0.5)) {
+		intendedMaxOutput = model.maxTokens * 2;
 		usesDefaultExtension = true;
 	} else {
 		return undefined;
@@ -1359,20 +1446,19 @@ function planIncompleteRecovery(params: {
 	const windowLimit =
 		model.contextWindow > 0 ? Math.min(model.contextWindow, MAX_LONG_DECODE_TOKENS) : MAX_LONG_DECODE_TOKENS;
 	const exactContextRoom = Math.max(0, windowLimit - initialInputTokens);
-	const nextMaxOutput = Math.min(allowedMaxOutput, exactContextRoom);
+	const nextMaxOutput = Math.min(intendedMaxOutput, exactContextRoom);
 	if (nextMaxOutput <= Math.max(currentMaxOutput, outputTokens)) return undefined;
-	return { nextMaxOutput, usesDefaultExtension };
+	return { nextMaxOutput, intendedMaxOutput, usesDefaultExtension };
 }
 
 function canFallbackIncompleteRecovery(
-	error: unknown,
+	errorMessage: string,
 	signal: AbortSignal | undefined,
 	output: AssistantMessage,
 	contentLength: number,
 	hopStartedModelStep: boolean,
 ): boolean {
 	if (signal?.aborted || hopStartedModelStep || output.content.length > contentLength) return false;
-	const errorMessage = formatProviderError(normalizeProviderError(error));
 	return !isContextOverflow({ ...output, stopReason: "error", errorMessage });
 }
 

@@ -1,6 +1,5 @@
 // The live tail's rows besides the streaming answer: a queued input, a run ended without an answer, a failed answer.
 
-import { Notice } from "@earendil-works/elanor-react";
 import type { PersonId } from "@earendil-works/pi-roam/v1";
 import { drawnInput, inputAuthor, type SentMention } from "@earendil-works/pi-roam/v1/harness";
 import {
@@ -15,6 +14,7 @@ import {
 	CloseIcon,
 	EditIcon,
 	type EntryRecord,
+	formatTruncatedResponseNotice,
 	useAction,
 	useHeld,
 	useLinks,
@@ -28,7 +28,7 @@ import { useFailureWords, useSessionAgent } from "@earendil-works/pi-roam/v1/web
 import { type ComponentProps, use } from "react";
 import { saidValue } from "../chips.tsx";
 import { saidOf, textOf } from "../content.ts";
-import { EntryRenderers, useSessionSide } from "../contract.web.ts";
+import { EntryRenderers, type NoticeStripAction, useSessionSide } from "../contract.web.ts";
 import { conversationDraft, useDraftStore } from "../draft.ts";
 import { type QueuedInput, showsQueuedInput } from "../live-store.ts";
 import { useMessageLabels } from "../message-labels.ts";
@@ -37,7 +37,7 @@ import { SendersContext, SOMEONE, sameAuthor, senderOf } from "../senders.ts";
 import { type TranscriptShared, useLiveSelection, useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { DrawnBody } from "./entry-row.tsx";
 import { Media } from "./media.tsx";
-import styles from "./rows.module.css";
+import { NoticeStripView } from "./notice-strip.tsx";
 import { type MessageAction, UserMessage } from "./user-row.tsx";
 
 /**
@@ -201,13 +201,21 @@ export function FailedRow({ entry, latest = false }: { readonly entry: EntryReco
 			: signIn.providerName === undefined
 				? t("signInFailed")
 				: t("signInProviderFailed", signIn.providerName);
-	return <FailureNotice actions={NO_ACTIONS} detail={shown} text={t("answerFailed")} />;
+	return <FailureNotice detail={shown} text={t("answerFailed")} />;
 }
 
-/** A recovery action rendered in `Notice.Actions`. */
-type NoticeActionItem = { readonly key: string; readonly label: string; readonly onPress: () => void };
-
-const NO_ACTIONS: readonly NoticeActionItem[] = [];
+/** An answer cut off before completion: its warning notice from pi-ai's shared formatter. */
+export function TruncatedRow({ entry }: { readonly entry: EntryRecord }) {
+	const message = entry.model![0] as AssistantMessage;
+	return (
+		<NoticeStripView
+			data-transcript-truncated=""
+			live={false}
+			text={formatTruncatedResponseNotice(message)}
+			tone="warning"
+		/>
+	);
+}
 const NO_READ = [] as const;
 const CHOICE_MODEL = ["model"] as const;
 const PROVIDER_READ = ["info", "source"] as const;
@@ -328,7 +336,7 @@ function ActiveFailure({
 				: providerName === undefined
 					? t("signInAgainDetail")
 					: t("signInProviderAgain", providerName);
-	const actions: NoticeActionItem[] = [];
+	const actions: NoticeStripAction[] = [];
 	if (reason === "no_model") {
 		if (chosen !== undefined && chosen !== null && onRetry !== undefined)
 			actions.push({ key: "retry", label: t("retry"), onPress: onRetry });
@@ -365,27 +373,21 @@ function FailureNotice({
 	readonly text: string;
 	readonly detail: string | undefined;
 	readonly retryError?: string | undefined;
-	readonly actions: readonly NoticeActionItem[];
+	readonly actions?: readonly NoticeStripAction[] | undefined;
 }) {
 	return (
-		<Notice.Root className={styles.failure} data-notice="negative" defaultOpen live={false} semantic="negative">
-			<Notice.Icon />
-			<Notice.Title>{text}</Notice.Title>
-			{actions.length === 0 ? null : (
-				<Notice.Actions>
-					{actions.map((action) => (
-						<Notice.Action key={action.key} data-notice-action={action.key} onClick={action.onPress}>
-							{action.label}
-						</Notice.Action>
-					))}
-				</Notice.Actions>
-			)}
-			{detail === undefined && retryError === undefined ? null : (
-				<Notice.Detail>
-					{detail === undefined ? null : <div>{detail}</div>}
-					{retryError === undefined ? null : <div data-notice-error="">{retryError}</div>}
-				</Notice.Detail>
-			)}
-		</Notice.Root>
+		<NoticeStripView
+			blocked
+			text={text}
+			actions={actions}
+			detail={
+				detail === undefined && retryError === undefined ? undefined : (
+					<>
+						{detail === undefined ? null : <div>{detail}</div>}
+						{retryError === undefined ? null : <div data-notice-error="">{retryError}</div>}
+					</>
+				)
+			}
+		/>
 	);
 }

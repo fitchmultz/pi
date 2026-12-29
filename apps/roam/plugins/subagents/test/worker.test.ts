@@ -9,6 +9,9 @@
 // own world: it drives the settings and the parts' readiness).
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AssistantMessage, FauxResponseFactory } from "@earendil-works/pi-ai";
@@ -31,7 +34,12 @@ import {
 	type InputAuthor,
 	inputAuthor,
 } from "@earendil-works/pi-roam/v1/harness";
-import { type AgentKind, ChatEntry, type ConversationInfo } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	type AgentKind,
+	ChatEntry,
+	type ConversationInfo,
+	type ConversationSetting,
+} from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ids,
 	owner,
@@ -43,6 +51,8 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import {
+	type Agent,
+	type Conversation,
 	type ConversationId,
 	type EntryRecord,
 	fauxAssistantMessage,
@@ -64,6 +74,7 @@ import {
 	SETTINGS,
 } from "../../../test/harness-world.ts";
 import { asAgents } from "../../../test/sessions-server.ts";
+import { pluginFile } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { type SubagentAction, subagentTool } from "../names.ts";
 import { Anchor, carrier } from "../tasks.ts";
@@ -767,6 +778,93 @@ describe("tools allowlists", () => {
 		return agent.tools.map(({ name: tool }) => tool).sort();
 	};
 
+	it("passes deferred names and namespaces through spawn to the subagent's tool search", async () => {
+		const root = await mkdtemp(join(tmpdir(), "pi-roam-subagent-deferred-"));
+		let server: TestServer | undefined;
+		let session: TestHarness | undefined;
+		try {
+			const fixture = await pluginFile(root, "test.deferred", "worker.ts");
+			await writeFile(
+				fixture,
+				`import { contribute, defineFacet, obj } from "@earendil-works/pi-roam/v1";
+				import { defineExtension, defineTool } from "@earendil-works/pi-roam/v1/worker";
+				import { HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
+				const book = (server, callers) => defineTool({
+					name: "mcp__" + server + "__find",
+					namespace: { name: "mcp__" + server, description: server },
+					description: "Find a record.",
+					toolExposure: "deferred",
+					callers,
+					parameters: obj({}),
+					execute: async () => ({ output: [] }),
+				});
+				export default defineFacet((host) => {
+					contribute(host, "test.deferred", (object) => {
+						object.contribute(HarnessPlugins, [defineExtension({
+							name: "test.deferred",
+							tools: [book("books"), book("reviews", ["model"])],
+						})]);
+					});
+				});`,
+			);
+			const dir = dirname(fixture);
+			server = await testServer({ plugins: [TEST_MODEL_PROVIDER, dir] }, context);
+			session = await testHarness(server, { plugins: [SUBAGENTS, dir], settings: "agent thing" }, context);
+			const { durable } = await session.harness(context);
+			for (const [name, selector, expected] of [
+				["reader", "mcp__books__find", "mcp__books__find"],
+				["reviewer", "mcp__reviews", "mcp__reviews__find"],
+			]) {
+				const byName = selector === expected;
+				session.respond([
+					subagent("spawn", { name, task: "Find a record", tools: [selector], wait: true }),
+					...(byName ? [call("tool_search", { query: expected })] : []),
+					say("Child done")(),
+					say("Parent done")(),
+				]);
+				assert.equal((await session.ask(`Spawn ${name}`, context)).status, "done");
+				const row: ConversationSetting | undefined = await asAgents(
+					server.host,
+					session.session,
+					async (a, ctx) => (await until(a.settings, () => true, ctx)).rows.find((row) => row.name === name),
+					context,
+				);
+				assert.ok(row);
+				assert.deepEqual(row.tools, [selector]);
+				const child: Conversation | undefined = await durable.conversation(
+					conversationId(row.conversation),
+					context,
+				);
+				assert.ok(child);
+				const agent: Agent = await child.agent(context);
+				assert.ok(agent.tools.some(({ name }) => name === "tool_search"));
+				assert.deepEqual(
+					agent.deferred.map(({ name }) => name),
+					[expected],
+				);
+				if (byName) {
+					const result = (await child.context(context)).messages.find(
+						(message) => message.role === "toolResult" && message.toolName === "tool_search",
+					);
+					assert.ok(result?.role === "toolResult" && !result.isError);
+					assert.ok(
+						result.content.some((part) => part.type === "text" && part.text.includes(`tools.${expected}`)),
+					);
+				}
+			}
+		} finally {
+			try {
+				await session?.close(context);
+			} finally {
+				try {
+					await server?.close(context);
+				} finally {
+					await rm(root, { recursive: true, force: true });
+				}
+			}
+		}
+	});
+
 	it("code mode with send, answer and list beside what it names, nothing when empty; each answer says exactly what the subagent got", async () => {
 		const offered = await (async () => {
 			routed([[/what can I give/, () => subagent("list", {})]]);
@@ -781,8 +879,8 @@ describe("tools allowlists", () => {
 			).tools.map(({ name }) => name);
 		})();
 		// Direct tools first, then Code Mode, then its namespaces (the subagent tools' is implicit).
-		assert.deepEqual(offered.slice(0, 1), ["codemode"]);
-		const namespace = offered[1]!;
+		assert.deepEqual(offered.slice(0, 2), ["tool_search", "codemode"]);
+		const namespace = offered[2]!;
 		routed([
 			[/spawn a scripter/, () => subagent("spawn", { name: "scripter", task: "Script", tools: ["codemode"] })],
 			[/spawn a namer/, () => subagent("spawn", { name: "namer", task: "Name", tools: [namespace] })],

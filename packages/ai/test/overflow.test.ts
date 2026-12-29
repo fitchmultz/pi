@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AssistantMessage } from "../src/types.ts";
-import { isContextOverflow, isRecoverableLength } from "../src/utils/overflow.ts";
+import { formatTruncatedResponseNotice, isContextOverflow, isRecoverableLength } from "../src/utils/overflow.ts";
 
 function createErrorMessage(errorMessage: string, provider = "ollama"): AssistantMessage {
 	return {
@@ -229,6 +229,40 @@ describe("isContextOverflow", () => {
 		expect(isContextOverflow(message, 1048576)).toBe(true);
 	});
 
+	it("detects empty length stops with up to 16 output tokens at the context boundary", () => {
+		for (const output of [1, 16, 17]) {
+			const message = createLengthStopMessage({ input: 80, cacheRead: 910, output });
+			expect(isContextOverflow(message, 1000)).toBe(output <= 16);
+			expect(isContextOverflow(message, 1001)).toBe(false);
+		}
+	});
+
+	it.each([0, 1])("detects overflow when empty text or thinking are present with %i output tokens", (output) => {
+		const message = createLengthStopMessage({
+			input: 80,
+			cacheRead: 910,
+			output,
+			api: "google-generative-ai",
+			provider: "google",
+		});
+		const emptyBlocks: AssistantMessage["content"] = [
+			{ type: "text", text: "" },
+			{ type: "text", text: "", textSignature: "signature" },
+			{ type: "thinking", thinking: "", thinkingSignature: "signature" },
+		];
+		for (const block of emptyBlocks) {
+			expect(isContextOverflow({ ...message, content: [block] }, 1000)).toBe(true);
+		}
+	});
+
+	it("does not treat a one-token reply or an expired persistent deadline as empty context overflow", () => {
+		const message = createLengthStopMessage({ input: 1000, cacheRead: 0, output: 1 });
+		expect(isContextOverflow({ ...message, content: [{ type: "text", text: "No" }] }, 1000)).toBe(false);
+		expect(isContextOverflow({ ...message, rawStopReason: "incomplete.reasoning_deadline_exceeded" }, 1000)).toBe(
+			false,
+		);
+	});
+
 	it("treats a length stop below the desired output limit as recoverable", () => {
 		const message = createLengthStopMessage({
 			input: 3,
@@ -275,5 +309,62 @@ describe("isContextOverflow", () => {
 			rawStopReason: "CONTINUATION",
 		};
 		expect(isRecoverableLength(message, 262144)).toBe(false);
+	});
+});
+
+describe("formatTruncatedResponseNotice", () => {
+	const report = (rawStopReason?: string, output = 1234, errorMessage?: string): string =>
+		formatTruncatedResponseNotice({
+			rawStopReason,
+			errorMessage,
+			usage: { output },
+		});
+
+	it("handles missing or null usage on legacy assistant entries", () => {
+		expect(formatTruncatedResponseNotice({ rawStopReason: "MAX_TOKENS" })).toBe(
+			"Response reached the output token limit.",
+		);
+		expect(formatTruncatedResponseNotice({ rawStopReason: "MAX_TOKENS", usage: null })).toBe(
+			"Response reached the output token limit.",
+		);
+	});
+
+	it("prefers deadline renewal, then a nonblank explicit diagnostic", () => {
+		expect(report("incomplete.reasoning_deadline_exceeded", 1234, " provider detail ")).toBe(
+			"Persistent deadline reached. Run /persistent renew to continue.",
+		);
+		expect(report("CONTINUATION", 1234, "  provider detail \n")).toBe("provider detail");
+	});
+
+	it.each(["CONTINUATION", "requires_continuation"])("names the continuation stop %s", (reason) => {
+		expect(report(reason, 1234, " \t ")).toBe(`Response stopped before continuation completed (${reason}).`);
+	});
+
+	it.each(["MAX_TOKENS", "max_tokens", "incomplete.max_output_tokens"])(
+		"identifies output exhaustion for %s",
+		(reason) => {
+			expect(report(reason)).toBe("Response reached the output token limit (1,234 output tokens used).");
+			expect(report(reason, 0)).toBe("Response reached the output token limit.");
+		},
+	);
+
+	it.each(["model_context_window_exceeded", "MODEL_CONTEXT_WINDOW_EXCEEDED"])(
+		"identifies context exhaustion for %s",
+		(reason) => {
+			expect(report(reason)).toBe(
+				"Response stopped because the model context window was exceeded (1,234 output tokens used).",
+			);
+			expect(report(reason, 0)).toBe("Response stopped because the model context window was exceeded.");
+		},
+	);
+
+	it("does not attribute generic truncation to a token limit", () => {
+		expect(report("incomplete")).toBe(
+			"Response was truncated before completion (incomplete, 1,234 output tokens used).",
+		);
+		expect(report("length")).toBe("Response was truncated before completion (length, 1,234 output tokens used).");
+		expect(report()).toBe("Response was truncated before completion (1,234 output tokens used).");
+		expect(report("incomplete", 0)).toBe("Response was truncated before completion.");
+		expect(report(undefined, 0)).toBe("Response was truncated before completion.");
 	});
 });

@@ -22,15 +22,36 @@ const GIT_TIMEOUT_SECONDS = 15;
 /** The stderr a failure's words keep. */
 const STDERR_MAX = 4 * 1024;
 
+/** Per-call options for `Git` commands. */
+export type GitCallOptions = {
+	/**
+	 * Streams stdout chunks incrementally instead of buffering up to `limit` and stopping early.
+	 * The process runs to completion with its real exit code.
+	 */
+	readonly onStdout?: (chunk: string) => void;
+	/** Text or bytes fed to standard input followed by EOF (e.g. for `--pathspec-from-file=-`). */
+	readonly stdin?: string | Uint8Array;
+};
+
 /** The environment every command runs with: nothing waits on a person, nothing reads the system's configuration. */
 const GIT_ENV: Record<string, string> = {
 	GIT_OPTIONAL_LOCKS: "0",
 	GIT_NO_LAZY_FETCH: "1",
 	GIT_TERMINAL_PROMPT: "0",
 	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_LITERAL_PATHSPECS: "1",
 	GIT_PAGER: "cat",
 	LC_ALL: "C",
 };
+
+/** The environment write commands run with: also disables interactive editors. */
+const GIT_WRITE_ENV: Record<string, string> = {
+	...GIT_ENV,
+	GIT_EDITOR: "false",
+};
+
+/** Explicit allowlist of git subcommands permitted through `Git.write` / `Git.mustWrite`. */
+export const ALLOWED_WRITE_COMMANDS: ReadonlySet<string> = new Set(["add", "reset", "restore", "rm", "commit"]);
 
 /** A repository's git: its commands run in `cwd`, each with the filter overrides read once for it. */
 export class Git {
@@ -43,16 +64,57 @@ export class Git {
 		this.#cwd = cwd;
 	}
 
-	/** Runs `git <args>` hardened, its stdout kept to `limit` characters. */
-	async run(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
+	/** Runs `git <args>` hardened, its stdout kept to `limit` characters (or streamed when `options.onStdout` is set). */
+	async run(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
 		const filters = await this.#filterOverrides(context);
-		return this.#capture(["git", ...HARDENED, ...filters, ...args], limit, context);
+		return this.#capture(["git", ...HARDENED, ...filters, ...args], limit, GIT_ENV, context, {
+			cancelOnCut: options?.onStdout === undefined,
+			onStdout: options?.onStdout,
+			stdin: options?.stdin,
+		});
 	}
 
 	/** As `run`, refused in the command's words unless it exits 0. */
-	async must(args: readonly string[], limit: number, context: Context): Promise<GitOutput> {
-		const out = await this.run(args, limit, context);
-		if (out.exitCode !== 0) throw failed(args, out.stderr);
+	async must(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
+		const out = await this.run(args, limit, context, options);
+		if (out.exitCode !== 0) throw failed(args, out.stderr, out.stdout);
+		return out;
+	}
+
+	/**
+	 * Runs an allowlisted working-tree write command (`ALLOWED_WRITE_COMMANDS`), hardened against untrusted filters,
+	 * prompts, and editors. Refused if the subcommand is not in `ALLOWED_WRITE_COMMANDS`.
+	 * Never cancels a mutating command mid-flight when stdout exceeds `limit`; drains remaining output until exit.
+	 */
+	async write(args: readonly string[], limit: number, context: Context, options?: GitCallOptions): Promise<GitOutput> {
+		const command = args[0] ?? "";
+		if (!ALLOWED_WRITE_COMMANDS.has(command))
+			throw invalid("args", `git: write command "${command}" is not allowed`, {
+				message: messages.message("disallowedWrite", command),
+			});
+		const filters = await this.#filterOverrides(context);
+		return this.#capture(
+			["git", ...HARDENED, ...WRITE_HARDENED, ...filters, ...args],
+			limit,
+			GIT_WRITE_ENV,
+			context,
+			{
+				cancelOnCut: false,
+				onStdout: options?.onStdout,
+				stdin: options?.stdin,
+			},
+		);
+	}
+
+	/** As `write`, refused in the command's words unless it exits 0. */
+	async mustWrite(
+		args: readonly string[],
+		limit: number,
+		context: Context,
+		options?: GitCallOptions,
+	): Promise<GitOutput> {
+		const out = await this.write(args, limit, context, options);
+		if (out.exitCode !== 0) throw failed(args, out.stderr, out.stdout);
 		return out;
 	}
 
@@ -64,7 +126,9 @@ export class Git {
 		this.#filters ??= this.#capture(
 			["git", ...HARDENED, "config", "--name-only", "--get-regexp", "^filter\\."],
 			64 * 1024,
+			GIT_ENV,
 			context,
+			{ cancelOnCut: true },
 		).then((out) => {
 			const drivers = new Set<string>();
 			for (const line of out.stdout.split("\n")) {
@@ -85,7 +149,17 @@ export class Git {
 		return this.#filters;
 	}
 
-	async #capture(argv: readonly string[], limit: number, context: Context): Promise<GitOutput> {
+	async #capture(
+		argv: readonly string[],
+		limit: number,
+		env: Record<string, string>,
+		context: Context,
+		options: {
+			readonly cancelOnCut: boolean;
+			readonly onStdout?: ((chunk: string) => void) | undefined;
+			readonly stdin?: string | Uint8Array | undefined;
+		},
+	): Promise<GitOutput> {
 		const run = withCancel(context);
 		let stdout = "";
 		let stderr = "";
@@ -95,10 +169,15 @@ export class Git {
 			{
 				cwd: this.#cwd,
 				timeout: GIT_TIMEOUT_SECONDS,
-				env: GIT_ENV,
+				env,
+				...(options.stdin === undefined ? {} : { stdin: options.stdin }),
 				onOutput: (text, _context, info) => {
 					if (info.stream === "stderr") {
 						if (stderr.length < STDERR_MAX) stderr += text;
+						return;
+					}
+					if (options.onStdout !== undefined) {
+						options.onStdout(text);
 						return;
 					}
 					if (cut) return;
@@ -106,14 +185,14 @@ export class Git {
 					if (stdout.length > limit) {
 						stdout = stdout.slice(0, limit);
 						cut = true;
-						run.cancel(new Error("git: output bound reached"));
+						if (options.cancelOnCut) run.cancel(new Error("git: output bound reached"));
 					}
 				},
 			},
 			run.context,
 		);
 		if (result.ok) return { exitCode: result.value.exitCode, stdout, stderr: stderr.slice(0, STDERR_MAX), cut };
-		if (cut) return { exitCode: 0, stdout, stderr: "", cut };
+		if (cut && options.cancelOnCut) return { exitCode: 0, stdout, stderr: "", cut };
 		context.abortSignal?.throwIfAborted();
 		const words =
 			result.error.code === "timeout"
@@ -125,7 +204,7 @@ export class Git {
 	}
 }
 
-/** The options every command runs with (see the file's head). */
+/** The options every command runs with (see the file's head): always treats pathspecs literally. */
 const HARDENED = [
 	"--no-optional-locks",
 	"--literal-pathspecs",
@@ -145,8 +224,30 @@ const HARDENED = [
 	"color.ui=false",
 ];
 
-/** The refusal of a command that failed: its first line of stderr. */
-function failed(args: readonly string[], stderr: string) {
-	const words = stderr.trim().split("\n")[0] ?? "";
+/**
+ * Extra hardening options for write commands: never spawn an interactive editor, run repository hooks, or execute
+ * repository-configured signing programs (even if `commit.gpgSign` flips true after preflight checks).
+ */
+const WRITE_HARDENED = [
+	"-c",
+	"core.editor=false",
+	"-c",
+	"core.hooksPath=/dev/null",
+	"-c",
+	"gpg.program=/dev/null",
+	"-c",
+	"gpg.openpgp.program=/dev/null",
+	"-c",
+	"gpg.ssh.program=/dev/null",
+	"-c",
+	"gpg.ssh.defaultKeyCommand=",
+	"-c",
+	"gpg.x509.program=/dev/null",
+];
+
+/** The refusal of a command that failed: its first non-empty line of stderr, falling back to stdout. */
+function failed(args: readonly string[], stderr: string, stdout = "") {
+	const text = stderr.trim() !== "" ? stderr.trim() : stdout.trim();
+	const words = text.split("\n")[0] ?? "";
 	return invalid("args", `git ${args[0] ?? ""}: ${words}`, { message: messages.message("failed", words) });
 }

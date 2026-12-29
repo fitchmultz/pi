@@ -83,7 +83,7 @@ for (const viewport of [PHONE, DESKTOP])
 			assert.ok(error.textContent?.includes("Could not open terminal\nNo window 2 in this workspace."));
 		});
 
-		it("shows a terminal read as labelled output with Show more in Steps", async () => {
+		it("shows a terminal read as labelled output with Show all in Steps", async () => {
 			const { page, writes } = await opened();
 			const lines = Array.from({ length: 16 }, (_, line) => `line ${line + 1}`);
 			await writes.call(
@@ -115,7 +115,7 @@ for (const viewport of [PHONE, DESKTOP])
 			assert.ok(!section.textContent?.includes("line 13"));
 			const more = section.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
 			assert.ok(more !== null);
-			assert.ok(more.textContent?.includes("Show more"));
+			assert.ok(more.textContent?.includes("Show all"));
 			await page.user.click(more);
 			await waitFor(() => {
 				assert.ok(section.querySelector("[data-step-code='open']") !== null);

@@ -32,7 +32,7 @@ import {
 } from "react";
 import { KnownMentionsContext } from "./answer-chips.tsx";
 import { Arrivals } from "./arrivals.ts";
-import { type Standalone, standaloneTools } from "./cards.ts";
+import { hiddenTools, type Standalone, standaloneTools } from "./cards.ts";
 import column from "./column.module.css";
 import { InColumn } from "./column.tsx";
 import { sharedRows } from "./committed-rows.ts";
@@ -402,7 +402,7 @@ function Conversation(
 	}, [committed]);
 	// The edge row at least.
 	const last = committed.at(-1)!;
-	const tail = useTail(model.live, keys, last, standalone, detail);
+	const tail = useTail(model.live, keys, last, standalone, detail, hiddenTools(cards));
 	useArrivals(model, session, committed, cards);
 	const busy = useSyncExternalStore(useSliceSubscribe(model.live, "busy"), () => model.live.get("busy"));
 	// Whether the streaming answer has words: a boolean, so a token renders nothing here.
@@ -623,6 +623,7 @@ function useTail(
 	last: Row,
 	standalone: Standalone,
 	detail: Detail,
+	hidden: ReadonlySet<string>,
 ): readonly TailRow[] {
 	const previous = useRef<readonly TailRow[]>([]);
 	const subscribe = useCallback(
@@ -653,6 +654,7 @@ function useTail(
 			standalone,
 			detail,
 			previous.current,
+			hidden,
 		);
 		previous.current = rows;
 		return rows;

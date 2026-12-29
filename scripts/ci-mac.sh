@@ -71,6 +71,16 @@ if ! restore_cached_node_modules; then
 	npm ci --ignore-scripts
 fi
 
+if [[ -z "${PI_MAC_FULL:-}" && "${GITHUB_EVENT_NAME:-}" == "pull_request" ]] && git rev-parse --verify --quiet HEAD^1 >/dev/null 2>&1; then
+	runner_scripts=()
+	while IFS= read -r path; do
+		[[ -n "$path" ]] && runner_scripts+=("$path")
+	done < <(node -e 'import("./scripts/ci-scope.mjs").then(({ MAC_RUNNER_SCRIPTS }) => { for (const p of MAC_RUNNER_SCRIPTS) console.log(p); })')
+	if (( ${#runner_scripts[@]} > 0 )) && ! git diff --quiet HEAD^1 HEAD -- "${runner_scripts[@]}"; then
+		PI_MAC_FULL=1
+	fi
+fi
+
 pr_narrow=0
 if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" && "${PI_MAC_FULL:-0}" != "1" ]]; then
 	pr_narrow=1
@@ -86,6 +96,19 @@ case "$suite" in
 		./test.sh -- node scripts/smoke-test-background-command-bundle.mjs packages/coding-agent/dist/bundle/cli.js
 		./test.sh -- gtimeout --kill-after=30s 30m scripts/test-suite.sh coding-agent processes
 		if [[ "$pr_narrow" == 1 ]]; then
+			./test.sh -- node node_modules/vitest/dist/cli.js --run \
+				--project @earendil-works/pi-coding-agent --project pi-coding-agent-isolated \
+				packages/coding-agent/test/fork-update.test.ts \
+				packages/coding-agent/test/clipboard.test.ts \
+				packages/coding-agent/test/clipboard-command.test.ts \
+				packages/coding-agent/test/clipboard-image.test.ts \
+				packages/coding-agent/test/clipboard-image-native-errors.test.ts \
+				packages/coding-agent/test/clipboard-paste-file-paths.test.ts \
+				packages/coding-agent/test/paths.test.ts \
+				packages/coding-agent/test/tools-manager.test.ts \
+				packages/coding-agent/test/shell-config-cache.test.ts \
+				packages/coding-agent/test/shell-kill-process-tree.test.ts \
+				packages/coding-agent/test/shell-path-exists.test.ts
 			exec ./test.sh -- node --test scripts/test-runner.test.mjs scripts/workspace-build.test.mjs
 		fi
 
@@ -94,22 +117,21 @@ case "$suite" in
 		exec ./test.sh -- env NODE_OPTIONS="--max-old-space-size=4096" scripts/test-suite.sh coding-agent remaining
 		;;
 	other)
+		if [[ "$pr_narrow" == 1 ]]; then
+			# env.yml covers pi-env daemon builds and tests on macOS for PRs touching
+			# packages/env or durable env paths; keep ci.yml's PR other lane focused on
+			# Darwin TUI native/terminal tests without redundant Rust builds.
+			exec ./test.sh -- node --test \
+				packages/tui/test/native-platform.test.ts \
+				packages/tui/test/wheel-scroll.test.ts \
+				packages/tui/test/terminal.test.ts \
+				packages/tui/test/alt-screen-search.test.ts
+		fi
 		node scripts/build.mjs ai
 		npm run build:daemon --workspace packages/env
-		if [[ "$pr_narrow" == 1 ]]; then
-			./test.sh -- node --test packages/tui/test/native-platform.test.ts
-			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run --project @earendil-works/pi-env
-		fi
 		;;
 	durable)
 		node scripts/build.mjs durable
-		if [[ "$pr_narrow" == 1 ]]; then
-			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run \
-				--project @earendil-works/pi-durable --project durable-isolated \
-				packages/durable/test/env-node.test.ts packages/durable/test/env-node-spill.test.ts \
-				packages/durable/test/env-node-conformance.test.ts packages/durable/test/env-line-scan.test.ts \
-				packages/durable/test/tools.test.ts packages/durable/test/tools-read-differential.test.ts
-		fi
 		;;
 	chord)
 		node scripts/build.mjs chord
@@ -117,7 +139,8 @@ case "$suite" in
 			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run \
 				--project @earendil-works/chord --project chord-isolated \
 				packages/chord/test/node/files/file-watcher.test.ts \
-				packages/chord/test/node/workers/lock.test.ts
+				packages/chord/test/node/workers/lock.test.ts \
+				packages/chord/test/node/tui/actions.test.ts
 		fi
 		;;
 	env)
@@ -128,11 +151,12 @@ case "$suite" in
 			CARGO_BUILD_WARNINGS=deny CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --locked
 		)
 		npm run build:daemon --workspace packages/env
-		node scripts/build.mjs ai
+		node scripts/build.mjs ai durable
 		./test.sh -- node node_modules/vitest/dist/cli.js --run \
 			--project @earendil-works/pi-durable --project durable-isolated \
 			packages/durable/test/env-node.test.ts packages/durable/test/env-node-spill.test.ts \
-			packages/durable/test/env-node-conformance.test.ts packages/durable/test/env-line-scan.test.ts \
+			packages/durable/test/env-node-conformance.test.ts packages/durable/test/env-node-watch-fallback.test.ts \
+			packages/durable/test/env-line-scan.test.ts \
 			packages/durable/test/tools.test.ts packages/durable/test/tools-read-differential.test.ts
 		(cd packages/env && npx vitest --run)
 		exit 0

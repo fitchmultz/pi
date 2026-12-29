@@ -10,7 +10,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	BACKGROUND_CONTEXT as context,
+	defineFacet,
 	isChordError,
+	method,
+	obj,
 	type PiRoamPrincipal,
 	until,
 	Workspace,
@@ -21,7 +24,8 @@ import { ids, type KindServer, kindServer, within } from "@earendil-works/pi-roa
 import { valueHooksOf } from "../../../test/things/kind-server.ts";
 import { world } from "../../../test/things/world.ts";
 import { eventually } from "../../../test/until.ts";
-import { type SkillsId, SkillsKind } from "../contract.ts";
+import { SkillsId, SkillsKind, SkillsSwitches, SomeSkillsSwitches } from "../contract.ts";
+import { promptPlugin } from "../plugin.ts";
 import promptServer from "../server.ts";
 import { SkillsStore } from "../switches-store.ts";
 
@@ -34,8 +38,8 @@ const PROMPT = ids.plugin("pi.prompt");
 /** The session's agent of workspace `s1`. */
 const AGENT: PiRoamPrincipal = { kind: "worker", session: ids.session("s1") };
 
-/** What Read grants: the tick and the switches it gives. */
-const READ = ["disabled", "project", "read", "user"];
+/** What Read grants: the tick and the switches/exposure it gives. */
+const READ = ["disabled", "exposure", "project", "read", "user"];
 
 let n: KindServer<typeof SkillsKind>;
 
@@ -99,7 +103,31 @@ describe("the skills kind", () => {
 
 	it("starts with the switches given when made, the other on", async () => {
 		const sandbox = await n.thingIn(await n.workspace(ids.session("s1")), "Sandbox", { user: false });
-		assert.deepEqual(await stored(sandbox), { user: false, project: true });
+		assert.deepEqual(await stored(sandbox), { user: false, project: true, exposure: {} });
+	});
+
+	it("starts with exposure overrides given when made and persists them across restart", async () => {
+		const sandbox = await n.thingIn(await n.workspace(ids.session("s1")), "Sandbox", {
+			project: false,
+			exposure: { review: "manual", "deploy-*": "direct" },
+		});
+		assert.deepEqual(await stored(sandbox), {
+			user: true,
+			project: false,
+			exposure: { review: "manual", "deploy-*": "direct" },
+		});
+		await n.world.stop(context);
+		const again = await world(context, [{ name: PROMPT, facet: promptServer }], { at: n.world.path });
+		try {
+			const store = await again.host.get(SkillsStore, {}, context);
+			assert.deepEqual(await store.switches.get(sandbox, context), {
+				user: true,
+				project: false,
+				exposure: { review: "manual", "deploy-*": "direct" },
+			});
+		} finally {
+			await again.stop(context);
+		}
 	});
 
 	it("deleting a nearer one deletes its switches", async () => {
@@ -118,7 +146,7 @@ describe("the skills kind", () => {
 		const again = await world(context, [{ name: PROMPT, facet: promptServer }], { at: n.world.path });
 		try {
 			const store = await again.host.get(SkillsStore, {}, context);
-			assert.deepEqual(await store.switches.get(sandbox, context), { user: true, project: false });
+			assert.deepEqual(await store.switches.get(sandbox, context), { user: true, project: false, exposure: {} });
 		} finally {
 			await again.stop(context);
 		}
@@ -139,7 +167,7 @@ describe("who gets what in skills", () => {
 		const s1 = await n.workspace(ids.session("s1"));
 		const ann = await n.person("Ann", s1);
 		const skills = await n.thingIn(s1);
-		assert.deepEqual(await n.granted(ann, s1, skills), [...READ, "edit", "set", "switchTool"].sort());
+		assert.deepEqual(await n.granted(ann, s1, skills), [...READ, "edit", "set", "setExposure", "switchTool"].sort());
 	});
 });
 
@@ -156,7 +184,36 @@ describe("the skills switches", () => {
 		} finally {
 			await holders.release();
 		}
-		assert.deepEqual(await stored(skills), { user: false, project: true });
+		assert.deepEqual(await stored(skills), { user: false, project: true, exposure: {} });
+	});
+
+	it("applies partial exposure patches concurrently, ignores empty keys, clears with null, and reaches holders live", async () => {
+		const s1 = await n.workspace(ids.session("s1"));
+		const ann = await n.person("Ann", s1);
+		const skills: SkillsId = await n.thingIn(s1);
+		const holders = await n.holders([ann, AGENT], s1, skills);
+		try {
+			const [anns, agents] = holders.held;
+			await Promise.all([
+				anns!.ref.setExposure!({ changes: { review: "manual", "": "direct", "  ": "manual" } }, anns!.ctx),
+				anns!.ref.setExposure!({ changes: { deploy: "direct" } }, anns!.ctx),
+			]);
+			await until(
+				agents!.ref.exposure!,
+				(value) => value.review === "manual" && value.deploy === "direct",
+				within("the agent's exposure", context),
+			);
+			const afterClear = await anns!.ref.setExposure!({ changes: { review: null } }, anns!.ctx);
+			assert.deepEqual(afterClear, { deploy: "direct" });
+			await until(
+				agents!.ref.exposure!,
+				(value) => value.review === undefined && value.deploy === "direct",
+				within("the cleared exposure", context),
+			);
+		} finally {
+			await holders.release();
+		}
+		assert.deepEqual(await stored(skills), { user: true, project: true, exposure: { deploy: "direct" } });
 	});
 });
 
@@ -164,8 +221,75 @@ describe("Pi's skills switches from the files", () => {
 	it("read as stored; a write of one answers it and keeps the other", async () => {
 		const skills = await pis();
 		const hooks = await valueHooksOf(n.host, SkillsKind.name);
-		assert.deepEqual(await hooks.read(skills), { user: true, project: true });
-		assert.deepEqual(await hooks.apply(skills, { project: false }), { project: { kind: "written" } });
-		assert.deepEqual(await hooks.read(skills), { user: true, project: false });
+		assert.deepEqual(await hooks.read(skills), { user: true, project: true, exposure: {} });
+		assert.deepEqual(await hooks.apply(skills, { project: false, exposure: { deploy: "direct" } }), {
+			project: { kind: "written" },
+			exposure: { kind: "written" },
+		});
+		assert.deepEqual(await hooks.read(skills), { user: true, project: false, exposure: { deploy: "direct" } });
+	});
+});
+
+describe("skills store migration (v1 -> v2)", () => {
+	const SkillsDocumentV1 = promptPlugin.document("skills", {
+		schema: SkillsSwitches,
+		version: 1,
+		keyed: true,
+		persist: true,
+		initial: () => ({ user: true, project: true }),
+		checkpointWhen: () => true,
+	});
+	const OldSkillsStore = promptPlugin.local("skills-store", {
+		version: 1,
+		params: {},
+		members: {
+			set: method(obj({ thing: SkillsId, switches: SomeSkillsSwitches })),
+		},
+	});
+	const oldFacet = defineFacet((host) => {
+		host.serve(OldSkillsStore, (_params, self) => {
+			const documents = self.document(SkillsDocumentV1);
+			return {
+				set: ({ thing, switches }, ctx) =>
+					self.tx(async (tx) => {
+						const draft = await tx.draft(documents, thing);
+						if (switches.user !== undefined) draft.user = switches.user;
+						if (switches.project !== undefined) draft.project = switches.project;
+						return null;
+					}, ctx),
+			};
+		});
+	});
+
+	it("migrates v1 skills documents to v2 with an empty exposure map and supports new exposure writes", async () => {
+		const skills = ids.thing("legacy-skills", SkillsKind);
+		const oldWorld = await world(context, [{ name: PROMPT, facet: oldFacet }]);
+		const storePath = oldWorld.path;
+		try {
+			await (await oldWorld.host.get(OldSkillsStore, {}, context)).set(
+				{ thing: skills, switches: { user: false, project: true } },
+				context,
+			);
+		} finally {
+			await oldWorld.stop(context);
+		}
+		const migratedWorld = await world(context, [{ name: PROMPT, facet: promptServer }], { at: storePath });
+		try {
+			const store = await migratedWorld.host.get(SkillsStore, {}, context);
+			assert.deepEqual(await store.switches.get(skills, context), {
+				user: false,
+				project: true,
+				exposure: {},
+			});
+			const updated = await store.setExposure({ thing: skills, changes: { deploy: "direct" } }, context);
+			assert.deepEqual(updated, { deploy: "direct" });
+			assert.deepEqual(await store.switches.get(skills, context), {
+				user: false,
+				project: true,
+				exposure: { deploy: "direct" },
+			});
+		} finally {
+			await migratedWorld.stop(context);
+		}
 	});
 });

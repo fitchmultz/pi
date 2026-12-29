@@ -125,6 +125,7 @@ export { WarningIcon } from "@earendil-works/elanor-icons-react/warning";
 // The shapes of a conversation as Durable and pi-ai give them, for views of a transcript (types only: nothing loads).
 // pi-ai's `ToolCall` is left out: target-api.md §18 gives that name to a tool card's call.
 export type { AssistantMessage } from "@earendil-works/pi-ai";
+export { formatTruncatedResponseNotice, isPersistentDeadlineExceeded } from "@earendil-works/pi-ai/utils/overflow";
 export type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-durable";
 // Durable's client-side transcript (run time: a page facet can't import Durable): what a page holds of a conversation,
 // every view merged into it and earlier pages and gaps loaded through it (the transcript plugin's rows read its items).

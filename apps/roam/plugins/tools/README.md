@@ -52,8 +52,8 @@ const { disabled } = await tools.pi__tools__coding__switch({ thing: id, tool: "b
 
 ## For people
 
-Open a call in Steps to see its code. Long blocks show the first 12 lines, or the last 10 for command output.
-**Show all** expands the block; the same button returns to the first or last lines. Copy always takes the full block.
+Open a call in Steps to see its code. Long blocks wrap and show up to 12 lines, starting from the end for command output.
+**Show all** expands the block, and **Show less** returns to the preview. Copy always takes the full block.
 
 Coding tools show in a place's Settings: a short note and one switch per tool ("Read files",
 "Write files", "Edit files", "Run commands", the last noting it can also change files), then "Agents in here can

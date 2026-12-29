@@ -44,8 +44,11 @@ type FakeRuntimeHost = {
 function createAssistantMessage(options?: {
 	text?: string;
 	stopReason?: AssistantMessage["stopReason"];
+	rawStopReason?: string;
+	outputTokens?: number;
 	errorMessage?: string;
 }): AssistantMessage {
+	const output = options?.outputTokens ?? 0;
 	return {
 		role: "assistant",
 		content: options?.text ? [{ type: "text", text: options.text }] : [],
@@ -54,13 +57,14 @@ function createAssistantMessage(options?: {
 		model: "gpt-4o-mini",
 		usage: {
 			input: 0,
-			output: 0,
+			output,
 			cacheRead: 0,
 			cacheWrite: 0,
-			totalTokens: 0,
+			totalTokens: output,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		},
 		stopReason: options?.stopReason ?? "stop",
+		...(options?.rawStopReason !== undefined ? { rawStopReason: options.rawStopReason } : {}),
 		errorMessage: options?.errorMessage,
 		timestamp: Date.now(),
 	};
@@ -236,7 +240,26 @@ describe("runPrintMode", () => {
 		});
 
 		expect(exitCode).toBe(1);
-		expect(errorSpy).toHaveBeenCalled();
+		expect(errorSpy).toHaveBeenCalledWith("Response was truncated before completion.");
+	});
+
+	it("reports confirmed output token limit details on stderr for length stops", async () => {
+		const runtimeHost = createRuntimeHost(
+			createAssistantMessage({
+				stopReason: "length",
+				rawStopReason: "MAX_TOKENS",
+				outputTokens: 1234,
+			}),
+		);
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		const exitCode = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+			mode: "text",
+			initialMessage: "go",
+		});
+
+		expect(exitCode).toBe(1);
+		expect(errorSpy).toHaveBeenCalledWith("Response reached the output token limit (1,234 output tokens used).");
 	});
 
 	it("reports an expired deadline even when a rejected tool call ends the transcript", async () => {

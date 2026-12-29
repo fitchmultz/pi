@@ -360,6 +360,10 @@
         return '';
       }
 
+      function getTruncatedNotice(entry, msg) {
+        return (typeof entry.truncatedNotice === 'string' && entry.truncatedNotice) || (typeof msg.errorMessage === 'string' && msg.errorMessage.trim()) || 'Response was truncated before completion.';
+      }
+
       function renderAttachments(content) {
         if (!Array.isArray(content)) return '';
         return content.filter(c => c.type === 'audio' || c.type === 'video' || c.type === 'document').map(clip => {
@@ -489,6 +493,9 @@
               break;
             }
             if (msg.content) parts.push(extractContent(msg.content));
+            if (msg.role === 'assistant' && msg.stopReason === 'length') {
+              parts.push(getTruncatedNotice(entry, msg));
+            }
             if (msg.role === 'bashExecution' && msg.command) parts.push(msg.command);
             break;
           }
@@ -525,12 +532,15 @@
         const filtered = flatNodes.filter(flatNode => {
           const entry = flatNode.node.entry;
           const label = flatNode.node.label;
+          // A tool-only turn can have no blocks after transcript-hidden calls were stripped.
+          if (entry.type === 'message' && entry.message.role === 'assistant' &&
+              entry.message.stopReason === 'toolUse' && entry.message.content.length === 0) return false;
           const isCurrentLeaf = entry.id === currentLeafId;
 
           // Always show current leaf, unless it is a custom entry: those have nothing to show in the transcript.
           if (isCurrentLeaf && entry.type !== 'custom') return true;
 
-          // Hide assistant messages with only tool calls (no text) unless error/aborted
+          // Hide assistant messages with only tool calls (no text) unless error/aborted/length
           if (entry.type === 'message' && entry.message.role === 'assistant') {
             const msg = entry.message;
             const hasText = msg.content.some(block => block.type === 'text');
@@ -809,6 +819,9 @@
               }
               if (msg.stopReason === 'aborted') {
                 return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-muted">(aborted)</span>`;
+              }
+              if (msg.stopReason === 'length') {
+                return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-error">${escapeHtml(truncate(getTruncatedNotice(entry, msg)))}</span>`;
               }
               if (msg.errorMessage) {
                 return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-error">${escapeHtml(truncate(msg.errorMessage))}</span>`;
@@ -1419,7 +1432,7 @@
 
           if (msg.role === 'assistant') {
             // The exporter has already removed invisible text and thinking blocks.
-            if (!msg.content.length && msg.stopReason !== 'aborted' && msg.stopReason !== 'error') return '';
+            if (!msg.content.length && msg.stopReason !== 'aborted' && msg.stopReason !== 'error' && msg.stopReason !== 'length') return '';
             let html = `<div class="assistant-message" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
 
             for (const block of msg.content) {
@@ -1443,6 +1456,8 @@
               html += '<div class="error-text">Aborted</div>';
             } else if (msg.stopReason === 'error') {
               html += `<div class="error-text">Error: ${escapeHtml(msg.errorMessage || 'Unknown error')}</div>`;
+            } else if (msg.stopReason === 'length') {
+              html += `<div class="error-text">${escapeHtml(getTruncatedNotice(entry, msg))}</div>`;
             }
 
             html += '</div>';

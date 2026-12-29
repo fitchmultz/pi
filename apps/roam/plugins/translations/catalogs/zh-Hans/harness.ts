@@ -86,6 +86,8 @@ export const catalog = {
 		codemodeNote: "Agent 编写脚本，在一步中使用多个工具，并只返回所需的结果。",
 		codemodeSwitch: "在脚本中使用工具",
 		codemodeSwitchLine: "大多数工具需要代码模式。关闭后只保留 Agent 可以直接调用的工具。",
+		codemodeModels: "在脚本中使用模型",
+		codemodeModelsLine: "脚本可通过此处可用的模型提供商对输入进行分类并生成图像。",
 		codemodeBudget: "默认输出上限",
 		codemodeBudgetLine: "Agent 可以为每个脚本指定不同的上限。",
 		tokens: (count: number) => `${formatNumber(count)} 个 Token`,

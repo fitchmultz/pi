@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { ManageDraft } from "@earendil-works/pi-roam/v1/web/harness";
 import { useState } from "react";
-import type { SkillsKind, TemplatesKind } from "./contract.ts";
+import type { SkillExposureMap, SkillsKind, TemplatesKind } from "./contract.ts";
 import { messages } from "./messages.ts";
 import type { Switches } from "./offered.ts";
 
@@ -45,8 +45,11 @@ const MAKE_READ = [...SWITCHES, "disabled"] as const;
 /** What a new thing starts with when it overrides none: both switches on. */
 const ALL_ON = { user: true, project: true, disabled: [] as ManageOff };
 
-/** What the make form hands over: the switches, and whether agents in the place can change them (`MANAGED`). */
-type MakeInput = Switches & { readonly disabled?: ManageOff | undefined };
+/** What the make form hands over: the switches, optional exposure overrides, and whether agents can change them (`MANAGED`). */
+type MakeInput = Switches & {
+	readonly disabled?: ManageOff | undefined;
+	readonly exposure?: SkillExposureMap | undefined;
+};
 
 /** What the make form takes: the sheet's props, the kind and its look. */
 type MakeFormProps = MakeProps<MakeInput> & {
@@ -76,7 +79,7 @@ function FromThing({ thing, ...props }: MakeFormProps & { readonly thing: ThingI
 /** The make form over the switches `start`: the note and the switches, each turn telling the frame. */
 function MakeForm({ blocked, onState, start, look, prefill }: MakeFormProps & { readonly start: typeof ALL_ON }) {
 	const { t } = useMessages(messages);
-	const [shown, setShown] = useState(() => ({ ...start, ...prefill }));
+	const [shown, setShown] = useState<MakeInput>(() => ({ ...start, ...prefill }));
 	useMakeState(onState, () => ({ kind: "ready", input: shown }), [shown]);
 	return (
 		<div {...{ [`data-${look.prefix}-make`]: "" }}>

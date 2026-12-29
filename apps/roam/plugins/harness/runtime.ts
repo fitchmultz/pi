@@ -50,6 +50,7 @@ import {
 	type ImageProcessor,
 	imageLimits,
 	isStoredMedia,
+	loadToolSearchExtension,
 	type MediaBlobStore,
 	type PersistedContent,
 	StoreStorage,
@@ -58,6 +59,7 @@ import {
 	WorkerRuntime,
 	withChordHost,
 } from "@earendil-works/pi-roam/v1/worker";
+import { TypedModels } from "@earendil-works/pi-roam/v1/worker/providers";
 import { AgentParts, type Owners, type Plugins, type Tables } from "./agent-parts.ts";
 import { sessionCodemode, workerSandbox } from "./codemode.ts";
 import { type CodemodeChoice, codemodeIn } from "./codemode-choice.ts";
@@ -90,6 +92,7 @@ import { harnessPlugin } from "./plugin.ts";
 import { REPLIES } from "./reply.ts";
 import { SENDERS } from "./senders.ts";
 import { ConversationSettings, locationsOf } from "./settings.ts";
+import { staySilent } from "./stay-silent.ts";
 import { InterfaceHarnessParts, ThingHarnessParts } from "./thing-harness.ts";
 import { KindTools } from "./thing-tools.ts";
 import { Wakeups } from "./wakeups.ts";
@@ -634,6 +637,7 @@ type Sources = {
  * inherits it.
  */
 async function open(runtime: WorkerRuntime, sources: Sources, opening: Context): Promise<Opened> {
+	const toolSearch = await loadToolSearchExtension();
 	// Chord gives every opener's context a signal (aborted when the object closes).
 	const { context, cancel } = withCancel(
 		withChordHost(runtime.host, withAbortSignal(opening.abortSignal!, BACKGROUND_CONTEXT)),
@@ -648,6 +652,12 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 			const now = sources.codemode();
 			return now.kind === "on" ? now.maxOutputTokens : undefined;
 		},
+		() => {
+			const now = sources.codemode();
+			return now.kind === "on" && now.models && parts.models.getProviders().length > 0;
+		},
+		// The providers plugin is optional and can connect or reload independently of this harness.
+		() => runtime.host.usableRegistry(TypedModels)?.value,
 	);
 	// Both need the open Durable and are assigned right after its open returns. Nothing its open awaits ends a run or
 	// makes a conversation (the reconcile pass it schedules publishes only after it returns), so it asks for the models,
@@ -664,6 +674,7 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		models: () => parts.models,
 		installed: () => registry.snapshot(),
 		codemode: () => codemode,
+		toolSearch,
 		registry,
 		durable: () => durable,
 	});
@@ -729,7 +740,10 @@ async function open(runtime: WorkerRuntime, sources: Sources, opening: Context):
 		// Held with the harness's context, released at its close: an interface's namespace takes its owner's description.
 		follow(hold(ThingKindsView, {}, context).interfaces, sources.owners, context);
 		// Code mode first, so its section leads the prompt; the senders section right after it, before every part's.
-		const own = { before: [codemode, SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images)] };
+		const own = {
+			before: [codemode, toolSearch, SENDERS, staySilent(durable)],
+			after: [REPLIES, createFitImagesExtension(runtime.images)],
+		};
 		parts = new AgentParts(
 			{
 				registry,

@@ -26,17 +26,8 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import {
-	CallIcon,
-	CallWords,
-	Extra,
-	NoteIcon,
-	NoteWords,
-	ThoughtIcon,
-	ThoughtWords,
-	useCallStatusWord,
-} from "../call-words.tsx";
-import { activityWords, callFailed, callStatus, cardCallOf } from "../cards.ts";
+import { CallTitle, Extra, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords } from "../call-words.tsx";
+import { activityWords, callFailed, callStatus, cardCallOf, hiddenTools, toolCallOf } from "../cards.ts";
 import { answerOf, entryTime, thoughtWords } from "../content.ts";
 import { type CallStatus, type CardCall, type ToolCard, type ToolCardEntry, ToolCards } from "../contract.web.ts";
 import type { LiveStore } from "../live-store.ts";
@@ -90,8 +81,12 @@ export function ActivityRow(props: ActivityRowProps) {
 	const statuses = useStatuses(model.live, calls);
 	const committedAt = useMemo(() => new Set(steps.map((step) => entryTime(entryOf(step)))), [steps]);
 	const streaming =
-		useStreamingRun(model.live, state === "settled" ? undefined : { kind: props.placement }, committedAt)?.steps ??
-		NO_STREAMING;
+		useStreamingRun(
+			model.live,
+			state === "settled" ? undefined : { kind: props.placement },
+			committedAt,
+			hiddenTools(cards),
+		)?.steps ?? NO_STREAMING;
 	// Whether this element saw its run going on: only then are its new steps and its end happening before the reader.
 	// State set during render, React's way (a ref written here would keep what a dropped render saw).
 	const [watched, setWatched] = useState(false);
@@ -169,7 +164,7 @@ export function ActivityRow(props: ActivityRowProps) {
 	return (
 		<Ticker.Root ref={root} active={going} live={watched}>
 			<Ticker.Line
-				className={styles.line}
+				className={`${styles.line} ${styles.activityLine} ${styles.toolLineSize}`}
 				data-transcript-activity=""
 				render={
 					press === undefined
@@ -187,7 +182,7 @@ export function ActivityRow(props: ActivityRowProps) {
 				<Ticker.Viewport>{items}</Ticker.Viewport>
 				<Ticker.End aria-hidden>
 					<RunTime from={startOf(steps, streaming)} to={going ? undefined : endOf(steps, streaming)} />
-					{press === undefined ? null : <ChevronRightIcon />}
+					{press === undefined ? null : <ChevronRightIcon data-tool-disclosure="" />}
 				</Ticker.End>
 			</Ticker.Line>
 			{thought === undefined ? null : (
@@ -283,15 +278,12 @@ const CallParts = memo(function CallParts(props: {
 	readonly session: SessionId;
 }) {
 	const { card, call, status, session } = props;
-	const input = useMemo(() => cardCallOf(call, status, session), [call, status, session]);
-	const word = useCallStatusWord(status, undefined);
-	return (
-		<>
-			<CallIcon card={card} call={input} />
-			<CallWords card={card} call={input} />
-			{word === undefined ? null : <Extra negative={callFailed(status) || undefined}>{word}</Extra>}
-		</>
+	const tool = useMemo(
+		() => (call.result === undefined ? undefined : toolCallOf(call, undefined, undefined, status, session)),
+		[call, status, session],
 	);
+	const input = useMemo(() => tool ?? cardCallOf(call, status, session), [tool, call, status, session]);
+	return <CallTitle card={card} call={input} tool={tool} />;
 });
 
 /** A streaming step's item, valued as its committed item will be. */
@@ -369,12 +361,7 @@ function StreamingCallWords(props: {
 		[part, session],
 	);
 	if (call === undefined) return null;
-	return (
-		<>
-			<CallIcon card={props.card} call={call} />
-			<CallWords card={props.card} call={call} />
-		</>
-	);
+	return <CallTitle card={props.card} call={call} />;
 }
 
 /**
@@ -426,7 +413,11 @@ function RunTime({ from, to }: { readonly from: number | undefined; readonly to:
 		const timer = setInterval(write, 1000);
 		return () => clearInterval(timer);
 	}, [start, to, t]);
-	return <span ref={element}>{to === undefined ? null : t("elapsed", seconds(to - start))}</span>;
+	return (
+		<span ref={element} data-transcript-run-time="">
+			{to === undefined ? null : t("elapsed", seconds(to - start))}
+		</span>
+	);
 }
 
 /** Whole seconds in `ms`, never below 0 (the worker's clock and the page's may differ). */

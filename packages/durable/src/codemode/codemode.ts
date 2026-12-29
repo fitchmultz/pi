@@ -59,6 +59,7 @@ import type {
 	CodemodeResult,
 	CodemodeRun,
 	CodemodeSandboxBase,
+	CodemodeStoreWrites,
 } from "@earendil-works/pi-codemode/portable";
 import {
 	CODEMODE_SOURCE_GRAMMAR,
@@ -66,6 +67,7 @@ import {
 	type CodemodeSourceOptions,
 	parseCodemodeSource,
 } from "@earendil-works/pi-codemode/source";
+import { MAX_STORE_TOTAL_CHARS } from "@earendil-works/pi-codemode/store-limits";
 import { obj, type Static, str } from "@earendil-works/pi-schema";
 import { defineDoc } from "../documents.ts";
 import type { ExecutionEnv } from "../env/index.ts";
@@ -100,6 +102,7 @@ import { readStructuredOutputSchema } from "../tools/read-output.ts";
 import type { JsonObject, NextTaskState, Task, TaskId, TaskOptions, TaskRuntime } from "../types.ts";
 import { CodemodeDeadlineTask, DEADLINE_KEY, disarmDeadline } from "./deadline.ts";
 import {
+	CODEMODE_TOOL_NAME,
 	codemodeDescription,
 	codemodeSection,
 	DEFAULT_CODEMODE_INLINE_BUDGET,
@@ -110,6 +113,7 @@ import {
 import {
 	CATALOG_GLOBALS,
 	CODEMODE_INTERNAL_PREFIX,
+	type CodemodeModelCatalog,
 	catalogCall,
 	createModelTools,
 	GENERATE_IMAGES_TOOL,
@@ -129,14 +133,14 @@ import {
 } from "./output.ts";
 
 export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRecord, CodemodeAttachmentSummary };
+export { CODEMODE_TOOL_NAME };
 
 /**
- * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
- * start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
+ * Bump for changes that affect replaying a recorded run, such as interpreting results or start data differently.
+ * New globals, such as `models.docs`, do not affect replay: a run starts the VM with its saved list of globals.
  */
 export const CODEMODE_MODULE_VERSION = 7;
 
-export const CODEMODE_TOOL_NAME = "codemode";
 export const CODEMODE_BACKGROUND_TASK_NAME = "pi.codemode.background";
 
 const REPAIR_PREFIX = "// @repair:";
@@ -329,8 +333,13 @@ export type CodemodeToolOptions = {
 	readonly sandbox: CodemodeSandboxBase;
 	/** Estimated tokens the tool declarations in the `codemode` section may use. Default 0: namespaces and names only. */
 	readonly inlineBudget?: number;
-	/** Give scripts `models.*`: the model catalog, classifiers, and image generation. Default true. */
-	readonly models?: boolean;
+	/**
+	 * Give scripts `models.*`: the model catalog, classifiers, and image generation. Default true. A function
+	 * is read when describing codemode and when each new script starts; replays keep the original globals.
+	 */
+	readonly models?: boolean | (() => boolean);
+	/** Typed models resolved through the host rather than preloaded in the harness's `Models`. */
+	readonly modelCatalog?: () => CodemodeModelCatalog | undefined;
 	/**
 	 * The token budget of a script's output when its options line sets no `max_output_tokens`; default
 	 * `DEFAULT_MAX_OUTPUT_TOKENS`. Read when a script starts (a getter may change it between scripts); a rerun keeps the
@@ -385,6 +394,10 @@ const SEARCH_TOOL = {
 		"`await tools.tool_search({ query, limit?, namespace? })` finds callable tools without loading them. Returns `{ name, description }[]`.",
 };
 
+function modelsEnabled(models: CodemodeToolOptions["models"]): boolean {
+	return typeof models === "function" ? models() : models !== false;
+}
+
 /** Adapt the nested tool call to the shared search global without changing its journal identity. */
 function searchFromScript(catalog: DiscoveryCatalog, input: unknown): unknown {
 	if (typeof input !== "object" || input === null || Array.isArray(input)) {
@@ -402,7 +415,9 @@ function searchFromScript(catalog: DiscoveryCatalog, input: unknown): unknown {
 export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistration<typeof codemodeSchema> {
 	return defineTool({
 		name: CODEMODE_TOOL_NAME,
-		description: codemodeDescription(options.models !== false),
+		get description() {
+			return codemodeDescription(modelsEnabled(options.models));
+		},
 		parameters: codemodeSchema,
 		outputLimits: OUTPUT_LIMITS,
 		// Capable models write the script as raw text instead of a JSON-escaped string; pi-ai applies it only for them.
@@ -420,7 +435,7 @@ export function createCodemodeTool(options: CodemodeToolOptions): ToolRegistrati
 export function createCodemodeExtension(options: CodemodeToolOptions): Extension {
 	return defineExtension({
 		name: "codemode",
-		tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools())],
+		tools: [createCodemodeTool(options), ...(options.models === false ? [] : createModelTools(options.modelCatalog))],
 		// The timer of a parked script with `timeout_ms`, plus background script execution (`// @options: {"background": true}`).
 		tasks: [CodemodeDeadlineTask, createCodemodeBackgroundTask(options)],
 		hooks: [hook(ToolTask, { afterTool: scriptOnlyHint })],
@@ -776,6 +791,44 @@ function errorResult(message: string): ToolExecutionResult {
 	return { output: [{ type: "text", text: message }], isError: true };
 }
 
+/** Recheck the live store before publishing any writes: other scripts may have finished since this one started. */
+function applyStoreWrites(current: Record<string, JsonValue>, writes: CodemodeStoreWrites): string | undefined {
+	const deleted = new Set(writes.delete);
+	const sizes = Object.entries(current).map(([key, value]) => ({
+		key,
+		size: key.length + JSON.stringify(value).length,
+	}));
+	let used = 0;
+	let retained = 0;
+	for (const { key, size } of sizes) {
+		used += size;
+		if (!deleted.has(key) && !Object.hasOwn(writes.set, key)) retained += size;
+	}
+	const entries = Object.entries(writes.set);
+	let write = 0;
+	for (const [key, value] of entries) {
+		try {
+			const json = JSON.stringify(value);
+			if (json === undefined) return `store(${JSON.stringify(key.slice(0, 100))}) value is not JSON-serializable.`;
+			write += key.length + json.length;
+		} catch (error) {
+			return `store(${JSON.stringify(key.slice(0, 100))}) value could not be serialized (${errorMessage(error)}). Flatten deeply nested values before storing.`;
+		}
+	}
+	const next = retained + write;
+	if (next > MAX_STORE_TOTAL_CHARS) {
+		const largest = sizes
+			.sort((a, b) => b.size - a.size)
+			.slice(0, 10)
+			.map(({ key, size }) => `${JSON.stringify(key.slice(0, 100))}: ${size}`)
+			.join(", ");
+		return `store is full: ${used}/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: ${write}; would use: ${next}. Largest keys (key + JSON): ${largest}. Delete keys with store(key, undefined).`;
+	}
+	for (const key of deleted) delete current[key];
+	for (const [key, value] of entries) current[key] = value as JsonValue;
+	return undefined;
+}
+
 /** Explain only tools known to this agent, using its resolved registration before extension defaults. */
 function nonCallableTools(agent: Agent): CodemodeNonCallableTool[] {
 	const known = new Map<string, ToolRegistration>();
@@ -1118,7 +1171,10 @@ class CodemodeCall {
 		this.scriptOptions = sourceOptions;
 		const { api, context } = this;
 		const agent = await api.agent(context);
-		const callable = agent.callable.filter((tool) => !isSearchIdentifier(tool.name));
+		const hasModels = modelsEnabled(this.options.models);
+		const callable = agent.callable.filter(
+			(tool) => !isSearchIdentifier(tool.name) && (hasModels || !tool.name.startsWith(CODEMODE_INTERNAL_PREFIX)),
+		);
 		this.readTool = callable.find((tool) => tool.structuredOutputSchema === readStructuredOutputSchema)?.name;
 		const tools: DeclaredTool[] = callable.map((tool) => ({
 			name: tool.name,
@@ -1127,7 +1183,7 @@ class CodemodeCall {
 			...(tool.name.startsWith(CODEMODE_INTERNAL_PREFIX) ? { hidden: true as const } : {}),
 		}));
 		const pending = pendingNamespaces(agent.extensions);
-		const models = this.options.models === false ? [] : [...CATALOG_GLOBALS, ...Object.keys(MODEL_CALLS)];
+		const models = hasModels ? [...CATALOG_GLOBALS, ...Object.keys(MODEL_CALLS)] : [];
 		const customGlobals = this.options.globals ?? [];
 		const hasCustomSaveOutput = customGlobals.some((global) => global.name === SAVE_OUTPUT_GLOBAL);
 		const globals = [
@@ -1524,8 +1580,30 @@ class CodemodeCall {
 				}
 			}
 			if (run.result !== undefined) return run.result as ToolExecutionResult;
+			let outcome = tool;
+			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
+				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);
+				const error = applyStoreWrites(store.values, writes);
+				if (error !== undefined) {
+					outcome = {
+						...tool,
+						isError: true,
+						output: [
+							...finalContent.map((item, index) =>
+								index === 0 && item.type === "text"
+									? { ...item, text: item.text.replace(/^Script completed\n/, "Script failed\n") }
+									: item,
+							),
+							{
+								type: "text",
+								text: `\nScript error:\n${error}\nStore writes were not saved. Do not repeat completed tool effects; retry only the store changes.`,
+							},
+						],
+					};
+				}
+			}
 			tx.claimMedia(mediaRefsInContent(finalContent), this.api.taskId);
-			run.result = copyJson(tool as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			run.result = copyJson(outcome as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
 			if (parseRepairId !== undefined) {
 				const repair = await tx.doc(CodemodeRepairDoc, this.api.conversationId);
 				repair.id = parseRepairId;
@@ -1533,12 +1611,7 @@ class CodemodeCall {
 				repair.options = toStoredSourceOptions(this.scriptOptions);
 				delete repair.raw;
 			}
-			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
-				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);
-				for (const key of writes.delete) delete store.values[key];
-				for (const [key, value] of Object.entries(writes.set)) store.values[key] = value as JsonValue;
-			}
-			return tool;
+			return outcome;
 		}, this.context);
 	}
 
@@ -2035,7 +2108,7 @@ class CodemodeCall {
 				return { ok: true, value };
 			}
 			const value = catalog
-				? await catalogCall(call.name, call.args, this.api.models, this.context)
+				? await catalogCall(call.name, call.args, this.api.models, this.context, this.options.modelCatalog?.())
 				: await global!.execute(call.args, this.globalApi(call.id), this.context);
 			return { ok: true, value };
 		} catch (error) {

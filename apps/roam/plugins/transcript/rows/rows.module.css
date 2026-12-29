@@ -52,7 +52,8 @@
 	margin-inline-end: calc(var(--semantic-dimension-space-gap-small) - var(--semantic-dimension-space-gap-medium));
 }
 
-.working + * :where([data-semantic]) > svg {
+.working + * :where([data-semantic]) > svg,
+.working + * :where([data-semantic]) [data-tool-card-icon] {
 	display: none;
 }
 
@@ -67,6 +68,164 @@
 
 .line::before {
 	inset-inline: calc(-1 * min(var(--semantic-dimension-space-padding-x-large), var(--line-reach)));
+}
+
+.toolLineSize {
+	--tool-line-size: 28px;
+}
+
+@media (pointer: coarse) {
+	.toolLineSize {
+		--tool-line-size: 44px;
+	}
+}
+
+/* Keep the Ticker's item height, track offset, and drag distance in agreement. */
+.activityLine {
+	--semantic-dimension-size-small: var(--tool-line-size);
+	--semantic-dimension-size-medium: var(--tool-line-size);
+	--semantic-dimension-size-large: var(--tool-line-size);
+}
+
+.activityLine:has([data-semantic]:not([aria-hidden]) [data-step-time]) [data-transcript-run-time] {
+	display: none;
+}
+
+.toolLine {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	box-sizing: border-box;
+	inline-size: 100%;
+	min-inline-size: 0;
+	min-block-size: var(--tool-line-size);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+}
+
+.toolLine:is(button, a) {
+	padding: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: inherit;
+	text-decoration: none;
+	cursor: pointer;
+}
+
+@media (hover: hover) {
+	.toolLine:is(button, a):hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.toolLine:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+.toolLine:is(button, a):is(:active, [aria-expanded="true"]) {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+.toolIcon,
+.toolEnd {
+	display: flex;
+	flex: none;
+	color: var(--semantic-color-icon-secondary);
+}
+
+:is(.toolIcon, .toolEnd) > svg {
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+}
+
+.toolLine:is([data-status="error"], [data-status="interrupted"]) > .toolIcon {
+	color: var(--semantic-color-icon-negative);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.toolLine:is([data-status="running"], [data-status="pending"], [data-status="parked"]) > .toolIcon {
+		animation: toolPulse var(--semantic-transition-pulse-duration) var(--semantic-transition-pulse-timing-function)
+			infinite alternate;
+	}
+}
+
+@keyframes toolPulse {
+	to {
+		opacity: var(--semantic-number-opacity-disabled);
+	}
+}
+
+.toolTitle,
+.toolSummary {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.toolTitle strong {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.toolTitle:has(> .toolObject) {
+	display: flex;
+	align-items: baseline;
+}
+
+:where(.toolTitle) > .verb {
+	flex: none;
+	white-space: pre;
+}
+
+.toolObject {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.toolSummary {
+	flex: 0 0 auto;
+	max-inline-size: min(42%, 24ch);
+	color: var(--semantic-color-text-secondary);
+}
+
+.toolSummary::before {
+	content: "· " / "";
+}
+
+.toolSummary[data-step-failure] {
+	color: var(--semantic-color-text-negative);
+}
+
+.toolTime {
+	flex: none;
+	margin-inline-start: auto;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.toolEnd {
+	margin-inline-start: auto;
+}
+
+.toolTime + .toolEnd {
+	margin-inline-start: 0;
+}
+
+.toolLine[data-panel-open] > .toolEnd {
+	transform: rotate(180deg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.toolLine:not(:hover, :focus-within) > .toolEnd,
+	.activityLine:not(:hover, :focus-within) [data-tool-disclosure] {
+		opacity: 0.55;
+	}
 }
 
 /* A step's verb is stressed, as in Elanor's agent-activity example. */
@@ -171,9 +330,114 @@
 	user-select: text;
 }
 
-.failure {
+.noticeStrip,
+.noticeBox {
 	-webkit-user-select: text;
 	user-select: text;
+}
+
+.noticeBox {
+	border-radius: 12px;
+}
+
+.noticeStrip {
+	--notice-tint: var(--semantic-color-icon-information);
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+	min-block-size: 28px;
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: color-mix(in oklab, var(--notice-tint) 8%, var(--semantic-color-background-canvas));
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.noticeStrip[data-notice="warning"] {
+	--notice-tint: var(--semantic-color-icon-warning);
+}
+
+.noticeIcon {
+	display: flex;
+	flex: none;
+	color: var(--notice-tint);
+}
+
+.noticeIcon > svg {
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+}
+
+.noticeText {
+	min-inline-size: 0;
+	padding-block: var(--semantic-dimension-space-gap-xx-small);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.noticeText[data-open] {
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+
+.noticeTextToggle {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	min-block-size: 28px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.noticeTextToggle > svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-x-small);
+	block-size: var(--semantic-dimension-size-x-small);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.noticeTextToggle[aria-expanded="true"] > svg {
+	transform: rotate(180deg);
+}
+
+.noticeAction {
+	flex: none;
+	min-block-size: 28px;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-weight: var(--semantic-font-weight-ui-selected);
+	cursor: pointer;
+}
+
+@media (hover: hover) {
+	.noticeAction:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+:is(.noticeAction, .noticeTextToggle):focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+}
+
+@media (pointer: coarse), (hover: none) {
+	.noticeTextToggle,
+	.noticeAction {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
 }
 
 /* No press travel on a message's bubble while a press opens nothing (Ramiz's, p3: the message menu is a later step). */
@@ -237,11 +501,11 @@
  */
 .alone {
 	position: relative;
-	min-block-size: var(--semantic-dimension-size-large);
+	min-block-size: var(--tool-line-size);
 }
 
 .alone [data-transcript-markdown] > :first-child {
-	padding-block-start: calc((var(--semantic-dimension-size-large) - 1lh) / 2);
+	padding-block-start: max(0px, calc((var(--tool-line-size) - 1lh) / 2));
 }
 
 /* The answer fades in over a copy of its waiting line fading out (`Handover`). Its foot has its own fade. */
@@ -272,15 +536,13 @@
 }
 
 /*
- * Below a finished answer, tight under its last line, at every width: Copy and Quote, small and dimmed until a pointer,
- * a press or the focus is on one, the first icon starting where the text does, then the time; every two the same room
+ * Below a finished answer, tight under its last line: Copy and Quote, then the time; every two the same room
  * apart (icon to icon, the last icon to the time). After an answer written in, it appears once the last letter shows
  * (`data-arrived`). A queued message's Edit and Cancel under its bubble (user-row.tsx) look the same.
  */
 .answerFoot,
 .messageActions {
-	/* The room between two buttons: none on a desktop (the room around each icon in its button is enough), 8px on a
-	 * touch screen, where the icons are Elanor's own size (Mario: never 48px squares, which read huge). */
+	--action-inline-size: var(--semantic-dimension-size-small);
 	--action-gap: 0px;
 	color: var(--semantic-color-icon-secondary);
 }
@@ -292,10 +554,13 @@
 	}
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (hover: none) {
 	.answerFoot,
 	.messageActions {
-		--action-gap: var(--semantic-dimension-space-gap-small);
+		--action-gap: max(
+			var(--semantic-dimension-space-gap-small),
+			calc(var(--semantic-dimension-size-x-large) - var(--action-inline-size))
+		);
 	}
 }
 
@@ -303,7 +568,7 @@
 .answerFoot {
 	display: flex;
 	align-items: center;
-	gap: calc(var(--action-gap) + (var(--semantic-dimension-size-small) - var(--semantic-dimension-size-icon)) / 2);
+	gap: calc(var(--action-gap) + (var(--action-inline-size) - var(--semantic-dimension-size-icon)) / 2);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -323,7 +588,7 @@
 }
 
 .answerActions {
-	margin-inline-start: calc((var(--semantic-dimension-size-icon) - var(--semantic-dimension-size-small)) / 2);
+	margin-inline-start: calc((var(--semantic-dimension-size-icon) - var(--action-inline-size)) / 2);
 }
 
 /*
@@ -335,7 +600,7 @@
 }
 
 .messageActions {
-	margin-inline-end: calc((var(--semantic-dimension-size-icon) - var(--semantic-dimension-size-small)) / 2);
+	margin-inline-end: calc((var(--semantic-dimension-size-icon) - var(--action-inline-size)) / 2);
 }
 
 /* Every icon at the row's size: Copy's sit inside spans of their own, out of reach of the icon button's own sizing. */
@@ -347,20 +612,19 @@
 :is(.answerActions, .messageActions) > * {
 	inline-size: auto;
 	block-size: auto;
-	min-inline-size: var(--semantic-dimension-size-small);
+	min-inline-size: var(--action-inline-size);
 	min-block-size: var(--semantic-dimension-size-small);
 	margin: 0;
 	transition: opacity var(--semantic-transition-fade-content-duration)
 		var(--semantic-transition-fade-content-timing-function);
 }
 
-/* Elanor's 60%: dimmed, still read as live (its disabled 40%, which a disabled one keeps, reads as off). */
-:is(.answerActions, .messageActions) > :not(:disabled) {
-	opacity: var(--semantic-number-opacity-message-pending);
-}
-
-:is(.answerActions, .messageActions) > :not(:disabled):is(:hover, :focus-visible, :active) {
-	opacity: 1;
+/* Keyboard focus reveals the same controls as hover. Touch users never have to tap to discover an action. */
+@media (hover: hover) and (pointer: fine) {
+	.answer:not(:hover, :focus-within) .answerActions > *,
+	.user:not(:hover, :focus-within) .messageActions > * {
+		opacity: 0;
+	}
 }
 
 .answerTime {
@@ -371,10 +635,10 @@
 
 /*
  * On a touch screen each action is a finger's target through an unseen area around it (page.md, "Phone and desktop"):
- * 48px tall, and as wide as the room to its neighbour, so targets never overlap. The row keeps room above and below for
- * the targets' halves: the text above stays the text's to press, and a row clips what reaches past its end.
+ * 48px tall and wide. Each target takes half of the gap on either side so they never overlap. The row keeps room above
+ * and below for the targets' halves: the text above stays the text's to press.
  */
-@media (pointer: coarse) {
+@media (pointer: coarse), (hover: none) {
 	.answerFoot {
 		margin-block-start: calc((var(--semantic-dimension-size-x-large) - var(--semantic-dimension-size-small)) / 2);
 		padding-block-end: calc((var(--semantic-dimension-size-x-large) - var(--semantic-dimension-size-small)) / 2);

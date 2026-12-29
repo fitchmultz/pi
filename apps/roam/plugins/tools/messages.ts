@@ -68,12 +68,8 @@ export const messages = toolsPlugin.messages({
 		changes: "Changes",
 		content: "Content",
 		error: "Error",
-		copy: "Copy",
 		// A diff's line number, a link to that line of the file.
 		openLine: (line: number) => `Open line ${formatNumber(line)}`,
-		showAllLines: (count: number) => (count === 1 ? "Show all" : `Show all ${count} lines`),
-		showFirstLines: (count: number) => `Show the first ${count} lines`,
-		showLastLines: (count: number) => `Show the last ${count} lines`,
 		fullOutput: (path: string) => `The whole output is in ${path}`,
 		// A file tool that failed, with the path it named.
 		noSuchFile: (path: string) => `No such file: ${path}`,

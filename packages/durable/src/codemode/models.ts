@@ -34,8 +34,9 @@ export const MODEL_CALLS: Readonly<Record<string, string>> = {
 	"models.generateImages": GENERATE_IMAGES_TOOL,
 };
 
-/** The catalog functions, host globals of the `models` namespace. */
+/** Model docs and catalog functions, host globals of the `models` namespace. */
 export const CATALOG_GLOBALS = [
+	"models.docs",
 	"models.getModelsOfType",
 	"models.getAvailableOfType",
 	"models.getModelOfType",
@@ -46,13 +47,40 @@ export const MAX_CONCURRENT_MODEL_CALLS = 4;
 
 const MODEL_TYPES: ReadonlySet<string> = new Set<ModelType>(["chat", "image", "classifier"]);
 
-export const MODELS_DESCRIPTION = [
-	"`models` (all functions return promises):",
+type TypedModel = "classifier" | "image";
+
+type ModelSummary = {
+	readonly type: TypedModel;
+	readonly provider: string;
+	readonly id: string;
+	readonly name: string;
+	readonly input: readonly string[];
+	readonly output?: readonly string[];
+};
+
+/** For hosts whose typed model catalog lists summaries and loads authorized definitions for individual requests. */
+export type CodemodeModelCatalog = {
+	list(type: TypedModel, provider: string | undefined, context: Context): Promise<readonly ModelSummary[]>;
+	model<T extends TypedModel>(
+		type: T,
+		provider: string,
+		id: string,
+		context: Context,
+	): Promise<ModelTypeMap[T] | undefined>;
+};
+
+const MODELS_DOCS = [
+	"Use the models available to this conversation. All functions return promises.",
 	'- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is "chat", "image", or "classifier".',
+	'  For example, `const [model] = await models.getAvailableOfType("classifier")` selects the first available classifier.',
+	"Some hosts list summaries; use `models.getModelOfType(type, provider, id)` for a full definition.",
 	'- `models.classify(model, { state: { ... }, images?: [{ type: "image", data, mimeType }], questions: { <id>: { type: "choice", instructions, criteria: { <label>: <meaning> } } | { type: "score", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: "bool", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.',
 	'- `models.generateImages(model, { input: [{ type: "text", text: <prompt> }, ...optional { type: "image", data, mimeType }] }, options?)` with optional `{ aspectRatio?, size? }` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.',
 	`At most ${MAX_CONCURRENT_MODEL_CALLS} classify/generateImages calls run at once; more wait.`,
 ].join("\n");
+
+export const MODELS_DESCRIPTION =
+	"`models`: model catalog, classifiers and image generation. `await models.docs()` returns usage and signatures.";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -87,7 +115,7 @@ function toProvider(value: unknown): string | undefined {
 }
 
 /** Catalog entry for scripts. `headers` is dropped because configured headers can carry credentials. */
-function toModelInfo(model: AnyModel): JsonValue {
+function toModelInfo(model: AnyModel | ModelSummary): JsonValue {
 	const info: Record<string, unknown> = { ...model };
 	delete info.headers;
 	return JSON.parse(JSON.stringify(info)) as JsonValue;
@@ -99,23 +127,48 @@ export async function catalogCall(
 	args: unknown,
 	models: Models,
 	context: Context,
+	catalog?: CodemodeModelCatalog,
 ): Promise<JsonValue | undefined> {
+	if (name === "models.docs") return MODELS_DOCS;
 	const list = Array.isArray(args) ? args : [];
-	const [type, provider, id] = list;
-	if (name === "models.getModelsOfType")
-		return models.getModelsOfType(toModelType(type), toProvider(provider)).map(toModelInfo);
-	if (name === "models.getAvailableOfType") {
-		const available = await models.getAvailableOfType(toModelType(type), toProvider(provider), {
-			...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
-		});
-		return available.map(toModelInfo);
+	const [rawType, provider, id] = list;
+	if (name === "models.getModelsOfType" || name === "models.getAvailableOfType") {
+		const type = toModelType(rawType);
+		const selected = toProvider(provider);
+		const available = name === "models.getAvailableOfType";
+		const options = context.abortSignal === undefined ? {} : { signal: context.abortSignal };
+		if (catalog !== undefined && type !== "chat") {
+			const rows = await catalog.list(type, selected, context);
+			if (!available || rows.length === 0) return rows.map(toModelInfo);
+			if (selected !== undefined) {
+				return (await models.checkAuth(selected, options)) === undefined ? [] : rows.map(toModelInfo);
+			}
+			const providers = [...new Set(rows.map((row) => row.provider))];
+			const checks = await Promise.allSettled(providers.map((providerId) => models.checkAuth(providerId, options)));
+			context.abortSignal?.throwIfAborted();
+			const authenticated = new Set(
+				providers.filter((_, index) => {
+					const check = checks[index];
+					return check?.status === "fulfilled" && check.value !== undefined;
+				}),
+			);
+			return rows.filter((row) => authenticated.has(row.provider)).map(toModelInfo);
+		}
+		const found = available
+			? await models.getAvailableOfType(type, selected, options)
+			: models.getModelsOfType(type, selected);
+		return found.map(toModelInfo);
 	}
 	if (typeof provider !== "string" || typeof id !== "string") {
 		throw new Error(
 			`models.getModelOfType(type, provider, id) expects three strings, got (${list.map(describeValue).join(", ")}). The provider and the id are separate arguments, for example models.getModelOfType("classifier", "typesafe", "jev-latest").`,
 		);
 	}
-	const model = models.getModelOfType(toModelType(type), provider, id);
+	const type = toModelType(rawType);
+	const model =
+		catalog !== undefined && type !== "chat"
+			? await catalog.model(type, provider, id, context)
+			: models.getModelOfType(type, provider, id);
 	return model === undefined ? undefined : toModelInfo(model);
 }
 
@@ -230,12 +283,14 @@ function checkImagesOptions(options: unknown): CodemodeImagesOptions | undefined
  * Resolve the script's model by provider and id only, so a script-supplied baseUrl or headers never receive the
  * credentials, with errors that say what to do.
  */
-function resolveModel<TType extends "classifier" | "image">(
+async function resolveModel<TType extends TypedModel>(
 	name: string,
 	type: TType,
 	model: unknown,
 	models: Models,
-): ModelTypeMap[TType] {
+	context: Context,
+	catalog?: CodemodeModelCatalog,
+): Promise<ModelTypeMap[TType]> {
 	const listHint = `List the ${type} models you can use with models.getAvailableOfType("${type}").`;
 	if (!isRecord(model) || typeof model.provider !== "string" || typeof model.id !== "string") {
 		const undefinedHint =
@@ -247,7 +302,10 @@ function resolveModel<TType extends "classifier" | "image">(
 		);
 	}
 	const { provider, id } = model;
-	const resolved = models.getModelOfType(type, provider, id);
+	const resolved =
+		catalog === undefined
+			? models.getModelOfType(type, provider, id)
+			: await catalog.model(type, provider, id, context);
 	if (resolved !== undefined) return resolved;
 	const actualType = [...MODEL_TYPES].find(
 		(other) => other !== type && models.getModelOfType(other as ModelType, provider, id) !== undefined,
@@ -282,7 +340,7 @@ function modelResult(
 }
 
 /** The internal tools behind `models.classify()` and `models.generateImages()`. */
-export function createModelTools(): ToolRegistration[] {
+export function createModelTools(modelCatalog?: () => CodemodeModelCatalog | undefined): ToolRegistration[] {
 	const classify = defineTool({
 		name: CLASSIFY_TOOL,
 		description: "models.classify() of code mode scripts.",
@@ -290,8 +348,15 @@ export function createModelTools(): ToolRegistration[] {
 		structuredOutputSchema: unknown(),
 		callers: ["tools"],
 		execute: async (args, api, context) => {
-			const model = resolveModel("models.classify", "classifier", args.model, api.models);
 			const checked = checkClassifierContext(args.context);
+			const model = await resolveModel(
+				"models.classify",
+				"classifier",
+				args.model,
+				api.models,
+				context,
+				modelCatalog?.(),
+			);
 			const result = await api.models.classify(model, checked, {
 				telemetry: context.telemetry,
 				...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
@@ -306,9 +371,16 @@ export function createModelTools(): ToolRegistration[] {
 		structuredOutputSchema: unknown(),
 		callers: ["tools"],
 		execute: async (args, api, context) => {
-			const model = resolveModel("models.generateImages", "image", args.model, api.models);
 			const checked = checkImagesContext(args.context);
 			const options = checkImagesOptions(args.options);
+			const model = await resolveModel(
+				"models.generateImages",
+				"image",
+				args.model,
+				api.models,
+				context,
+				modelCatalog?.(),
+			);
 			const result = await api.models.generateImages(model, checked, {
 				...(options ?? {}),
 				telemetry: context.telemetry,

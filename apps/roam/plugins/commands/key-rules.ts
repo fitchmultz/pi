@@ -22,25 +22,34 @@ export function contributeKeyRules(host: FacetHost<PiRoamPrincipal>): void {
 			const pi = await file.keys.watch(ctx);
 			const admin = await file.admin.watch(ctx);
 			ctx.abortSignal?.throwIfAborted();
-			let now: KeyRulesValue = {
-				admin: changesOf(admin.value),
-				pi: changesOf(pi.value),
-				person: changesOf(readPreferenceValue(Keys, person.value)),
-			};
-			rules.set(now);
+			const initialAdmin = changesOf(admin.value);
+			const initialPi = changesOf(pi.value);
+			const initialPerson = changesOf(readPreferenceValue(Keys, person.value));
+			let now: KeyRulesValue =
+				initialAdmin.size === 0 && initialPi.size === 0 && initialPerson.size === 0
+					? NO_RULES
+					: { admin: initialAdmin, pi: initialPi, person: initialPerson };
+			// Keep `NO_RULES`' identity when nothing is customized so initial hydration never cancels a chord in flight.
+			if (now !== NO_RULES) rules.set(now);
 			person.start(async (call) => {
 				if (call.kind !== "value") return;
-				now = { ...now, person: changesOf(readPreferenceValue(Keys, call.value)) };
+				const next = changesOf(readPreferenceValue(Keys, call.value));
+				if (next.size === 0 && now.person.size === 0) return;
+				now = { ...now, person: next };
 				rules.set(now);
 			});
 			pi.start(async (call) => {
 				if (call.kind !== "value") return;
-				now = { ...now, pi: changesOf(call.value) };
+				const next = changesOf(call.value);
+				if (next.size === 0 && now.pi.size === 0) return;
+				now = { ...now, pi: next };
 				rules.set(now);
 			});
 			admin.start(async (call) => {
 				if (call.kind !== "value") return;
-				now = { ...now, admin: changesOf(call.value) };
+				const next = changesOf(call.value);
+				if (next.size === 0 && now.admin.size === 0) return;
+				now = { ...now, admin: next };
 				rules.set(now);
 			});
 			const end = await Promise.race([person.closed, pi.closed, admin.closed]);

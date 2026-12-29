@@ -55,6 +55,7 @@ describe("the things plugin's reads, refused or failed", () => {
 			</>,
 		);
 		await present('[data-sibling="failed"]');
+		await page.loaded();
 		await page.user.click(await present(`[data-things-share-row="${key}"]`));
 		await present("[data-things-party-role]");
 		await waitFor(() =>
@@ -176,7 +177,9 @@ describe("the things plugin's reads, refused or failed", () => {
 		page.render(
 			<MoveDialog kind={Place.name} moving="workspace" onClose={() => {}} parent={from} workspace={moved} />,
 		);
+		await page.loaded();
 		await page.user.click(await present("[data-things-move-up]"));
+		await page.loaded();
 		await page.user.click(await present(`[data-things-move-here="${up}"]`));
 		await waitFor(() =>
 			assert.ok(
@@ -210,6 +213,7 @@ describe("the things plugin's reads, refused or failed", () => {
 		}
 		page.render(<Picker />);
 		await present(`[data-things-pick="${key}"]`);
+		await page.loaded();
 		await page.user.click(await present('[data-things-recipient-tab="agents"]'));
 		// A search over every session: the read asked for with the tabs still there.
 		await page.user.type(await present("[data-things-picker-query]"), "Deploy");
@@ -233,6 +237,7 @@ describe("the things plugin's reads, refused or failed", () => {
 			return share === undefined ? null : <PrivateSwitch share={share} workspace={team} />;
 		}
 		page.render(<Switch />);
+		await page.loaded();
 		await page.user.click(await present("[data-things-private]"));
 		await waitFor(() =>
 			assert.ok(document.body.textContent?.includes("Could not ask."), "Private's question failed, in words"),

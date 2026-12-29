@@ -92,6 +92,9 @@ export const catalog = {
 		codemodeSwitch: "Usar herramientas en scripts",
 		codemodeSwitchLine:
 			"La mayoría de las herramientas requieren el modo código. Desactívalo para quedarte solo con las herramientas que los agentes pueden llamar directamente.",
+		codemodeModels: "Usar modelos en los scripts",
+		codemodeModelsLine:
+			"Los scripts pueden clasificar entradas y generar imágenes con los proveedores de modelos disponibles aquí.",
 		codemodeBudget: "Límite de salida predeterminado",
 		codemodeBudgetLine: "Los agentes pueden pedir un límite distinto para cada script.",
 		tokens: (count: number) => `${formatNumber(count)} tokens`,

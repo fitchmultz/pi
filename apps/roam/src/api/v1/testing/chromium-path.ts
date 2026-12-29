@@ -9,11 +9,18 @@ import { delimiter, join } from "node:path";
 /** The names a Chrome or Chromium has on the `PATH`. */
 const NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"];
 
-/** Where Playwright keeps the browsers it downloads, by platform, and a browser's binary in one's folder. */
-const PLAYWRIGHT: Readonly<Record<string, readonly [cache: string, binary: string]>> = {
-	linux: [".cache/ms-playwright", "chrome-linux64/chrome"],
-	darwin: ["Library/Caches/ms-playwright", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"],
-	win32: ["AppData/Local/ms-playwright", "chrome-win/chrome.exe"],
+/** Where Playwright keeps the browsers it downloads, by platform, and the candidate binaries in one's folder. */
+const PLAYWRIGHT: Readonly<Record<string, readonly [cache: string, binaries: readonly string[]]>> = {
+	linux: [".cache/ms-playwright", ["chrome-linux64/chrome", "chrome-linux-arm64/chrome", "chrome-linux/chrome"]],
+	darwin: [
+		"Library/Caches/ms-playwright",
+		[
+			"chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+			"chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+			"chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+		],
+	],
+	win32: ["AppData/Local/ms-playwright", ["chrome-win64/chrome.exe", "chrome-win/chrome.exe"]],
 };
 
 /** The machine's Chromium, or `undefined` where it has none (`NO_CHROMIUM` says what to do). */
@@ -44,8 +51,9 @@ function installed(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] 
 }
 
 function downloaded(platform: NodeJS.Platform, home: string): string[] {
-	const [cache, binary] = PLAYWRIGHT[platform] ?? [];
-	if (cache === undefined) return [];
+	const entry = PLAYWRIGHT[platform];
+	if (entry === undefined) return [];
+	const [cache, binaries] = entry;
 	let folders: string[];
 	try {
 		folders = readdirSync(join(home, cache));
@@ -54,7 +62,7 @@ function downloaded(platform: NodeJS.Platform, home: string): string[] {
 	}
 	const revision = (folder: string) => Number(folder.slice("chromium-".length));
 	const found = folders.filter((folder) => /^chromium-\d+$/.test(folder)).sort((a, b) => revision(b) - revision(a));
-	return found.map((folder) => join(home, cache, folder, binary!));
+	return found.flatMap((folder) => binaries.map((binary) => join(home, cache, folder, binary)));
 }
 
 function runs(path: string): boolean {

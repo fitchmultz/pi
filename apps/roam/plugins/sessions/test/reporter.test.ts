@@ -13,8 +13,11 @@ import { setImmediate } from "node:timers/promises";
 import {
 	type Context,
 	BACKGROUND_CONTEXT as context,
+	type JsonValue,
 	type Reference,
 	type RegistryValue,
+	SilentTurnEntry,
+	STAY_SILENT_TOOL_NAME,
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
@@ -66,6 +69,7 @@ function started(
 	const reports: Report[] = [];
 	const reads: ConversationKey[] = [];
 	const readBack: number[] = [];
+	const silentReads: number[] = [];
 	const observers = new Map<number, Observer>();
 	let committed: (() => void) | undefined;
 	let inside = false;
@@ -144,6 +148,10 @@ function started(
 				return { value: options.first?.(id) ?? viewOf(options.initial?.(id) ?? IDLE, owner), detach() {} };
 			},
 			conversation: async (id: number) => ({
+				commit: async () => {
+					if (inside) readsInside++;
+					silentReads.push(id);
+				},
 				// Pages of `limit` entries, newest first, the cursor the next page's start.
 				entries: async (_query: object, limit: number, cursor: number | undefined) => {
 					readBack.push(id);
@@ -168,6 +176,7 @@ function started(
 		spends,
 		observers,
 		readBack,
+		silentReads,
 		harness,
 		advance,
 		readsInside: () => readsInside,
@@ -192,6 +201,34 @@ async function settle(): Promise<void> {
 }
 
 describe("the reporter's observations", () => {
+	it("reads a silent reply only after the settlement entry, not after accepted receipts", async (t) => {
+		const { observers, reporter, silentReads } = started({ subagents: false });
+		t.after(() => reporter.close());
+		await settle();
+		let id = 0;
+		const append = (kind: string, fields: Record<string, JsonValue>) => {
+			const entry = { id: ++id, conversationId: 1, kind, ...fields };
+			observers.get(1)!.advance({
+				kind: "value",
+				value: { ...viewOf(BUSY), entries: [entry] } as unknown as ConversationView,
+				ops: [["p", ["entries"], 0, 0, [entry]]],
+				retired: false,
+			});
+		};
+		append("pi.tool-result", {
+			model: [{ role: "toolResult", toolCallId: "work", toolName: "work", isError: false }],
+		});
+		append("pi.tool-result", {
+			model: [{ role: "toolResult", toolCallId: "quiet", toolName: STAY_SILENT_TOOL_NAME, isError: false }],
+		});
+		append(SilentTurnEntry.kind, { data: { reply: null } });
+		await settle();
+		assert.deepEqual(silentReads, [], "accepted receipts and textless settlements need no reply read");
+		append(SilentTurnEntry.kind, { data: { reply: 1 } });
+		await settle();
+		assert.deepEqual(silentReads, [1]);
+	});
+
 	// Page audit round 2 (sessions-subagents-1 R1): it reported idle, then busy.
 	it("reports an already busy main conversation busy in its first report, never an idle stand-in first", async () => {
 		const { reports } = started({ initial: (key) => (key === 1 ? BUSY : IDLE) });

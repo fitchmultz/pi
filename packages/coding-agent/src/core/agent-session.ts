@@ -35,6 +35,7 @@ import {
 } from "@earendil-works/pi-agent-core";
 import {
 	contentText,
+	formatTruncatedResponseNotice,
 	getCurrentSystemMessage,
 	getCurrentTools,
 	getProviderSummaryScope,
@@ -2409,12 +2410,14 @@ export class AgentSession {
 	}
 
 	private async _emitAgentSettled(): Promise<void> {
-		this._cacheWarmer?.onAgentSettled();
 		const aborted = this._agentRunAbortRequested;
 		const runner = this._extensionRunner;
 		this._agentRunAbortController = undefined;
 		this._isEmittingAgentSettled = true;
 		try {
+			this._flushPendingBashMessages();
+			this._flushPendingCustomMessages();
+			this._cacheWarmer?.onAgentSettled();
 			await runner.emit({ type: "agent_settled", aborted });
 			this._emit({ type: "agent_settled", aborted });
 		} finally {
@@ -2542,7 +2545,21 @@ export class AgentSession {
 				// This prevents accumulation across multiple LLM calls within a turn
 				if (assistantMsg.stopReason === "aborted") {
 					this._finishCancelledRetry();
-				} else if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
+				} else if (assistantMsg.stopReason === "length" && isPersistentDeadlineExceeded(assistantMsg)) {
+					if (this._retryAttempt > 0) {
+						this._emit({
+							type: "auto_retry_end",
+							success: false,
+							attempt: this._retryAttempt,
+							finalError: formatTruncatedResponseNotice(assistantMsg),
+						});
+						this._retryAttempt = 0;
+					}
+				} else if (
+					assistantMsg.stopReason !== "error" &&
+					assistantMsg.stopReason !== "length" &&
+					this._retryAttempt > 0
+				) {
 					this._emit({
 						type: "auto_retry_end",
 						success: true,
@@ -3848,7 +3865,16 @@ export class AgentSession {
 					continue;
 				}
 				if (this._agentRunAbortRequested) break;
-				const mode = await this._runBeforeSettleBoundary(expired ? "expired" : "active");
+				const decision = await this._runBeforeSettleBoundary(expired ? "expired" : "active");
+				// Input admitted while the boundary promise resolved still belongs to this run.
+				// There is no await between this final queue check and entering settlement.
+				const mode =
+					decision ??
+					(!expired &&
+					this.agent.hasQueuedMessages() &&
+					this._buildBoundaryContext([], "agent_before_settle").canContinue
+						? "queued"
+						: undefined);
 				if (!mode || this._agentRunAbortRequested) break;
 				await this.agent.continue(mode);
 			}
@@ -3859,8 +3885,6 @@ export class AgentSession {
 			this._runContextFilesReplaced = false;
 			this._runPersistentClockMode = "none";
 			this._persistentPromptOverridden = false;
-			this._flushPendingBashMessages();
-			this._flushPendingCustomMessages();
 			await this._emitAgentSettled();
 			restoreForeground();
 		}
@@ -3970,6 +3994,16 @@ export class AgentSession {
 
 		if (await this._checkCompaction(message)) {
 			return !this._agentRunAbortRequested;
+		}
+
+		if (message.stopReason === "length" && this._retryAttempt > 0 && !this._agentRunAbortRequested) {
+			this._emit({
+				type: "auto_retry_end",
+				success: false,
+				attempt: this._retryAttempt,
+				finalError: formatTruncatedResponseNotice(message),
+			});
+			this._retryAttempt = 0;
 		}
 
 		// The low-level loop drains both queues before agent_end. Messages queued by
@@ -6131,6 +6165,7 @@ export class AgentSession {
 					void this.abort();
 				},
 				hasPendingMessages: () => this.hasPendingMessages,
+				getBackgroundWork: () => this.getBackgroundWork(),
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},

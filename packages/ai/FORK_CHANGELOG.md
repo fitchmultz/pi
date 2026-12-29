@@ -51,6 +51,11 @@
 
 ### Fixed
 
+- Gemini retries token-exhausted responses that end in a long, exact whitespace loop, and Neon sends all five stop sequences to cut off common loops and fabricated turns. Interactions also retries empty non-reasoning exhaustion and cancels the HTTP stream immediately when the existing consecutive line-break guard trips.
+- Gemini recovery preserves provider diagnostics, bounds consecutive checkpoint retries per hop, and leaves answer room below an explicit Gemini 2.5 output cap. GenerateContent and Vertex now distinguish provider completion, provider errors, early EOF, and interrupted streams in timing data.
+- Empty or reasoning-only truncated turns stay in the session journal but no longer enter model history. Interactions preserves valid tool calls on completed turns and does not save native replay metadata for malformed tool arguments.
+- Truncation notices distinguish output limits, context exhaustion, and interrupted continuations without guessing why an otherwise unexplained response stopped.
+- System updates and new prompts replay correctly after a tool-only turn on Gemini, compatible OpenAI Completions, Bedrock, and Mistral Conversations routes.
 - OpenAI Responses keeps listening for live corrections after a failed offer and re-offers only when the steering queue genuinely changes. Responses and Codex WebSocket upgrades and Bedrock requests now carry payload hook headers. Google tool prompts count toward cost and total tokens.
 - Shared remote `pi.dev` catalog normalization and baseline overlay restoration across `pi-ai`, `pi-coding-agent`, and Pi Roam via `normalizeCatalogModel()` and `mergeRemoteCatalogModels()`, preserving Google Interactions routing, native `audio`/`video`/`document` inputs, shipped `maxRequestBytes` limits, and omitted `compat.supportsPersistentMode` / `compat.supportsTemperature` defaults without overriding explicit compat settings.
 - Added `durationSec` to `VideoContentSchema` and `pageCount` and `resolution` to `DocumentAttachmentSchema` so validated video and document attachments preserve those metadata fields.

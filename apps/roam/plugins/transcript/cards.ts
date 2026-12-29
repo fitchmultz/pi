@@ -1,7 +1,14 @@
 // A tool call as its card sees it (target §18, "Tool cards"): from Durable's live slot while it runs, then its result.
 // How it ended comes from the result's last diagnostic: `interrupted` (a restart cut it) counts as an error.
 
-import type { JsonObject, JsonValue, MessageData, SessionId, TableItem } from "@earendil-works/pi-roam/v1";
+import {
+	type JsonObject,
+	type JsonValue,
+	type MessageData,
+	type SessionId,
+	STAY_SILENT_TOOL_NAME,
+	type TableItem,
+} from "@earendil-works/pi-roam/v1";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { attachmentsOf, type Content, imagesOf } from "./content.ts";
 import type {
@@ -173,6 +180,21 @@ export function callFailed(status: CallStatus): boolean {
 	return status === "error" || status === "interrupted";
 }
 
+/** Count images, or lines when the default step displays the result's text. */
+export function callResultCount(
+	call: ToolCall,
+	card: ToolCard | undefined,
+): { kind: "resultImages" | "lines"; count: number } | undefined {
+	if (call.images.length > 0) return { kind: "resultImages", count: call.images.length };
+	if (card?.detail !== undefined) return undefined;
+	const output = shownOutput(call);
+	if (output === "") return undefined;
+	// Like the code panel, count a final LF as the end of a line, not the start of another one.
+	let lines = output.endsWith("\n") ? 0 : 1;
+	for (let next = output.indexOf("\n"); next !== -1; next = output.indexOf("\n", next + 1)) lines++;
+	return { kind: "lines", count: lines };
+}
+
 /**
  * A run's summary of `calls`, in the order the tools were first called: each tool's summary (`cards`'), else the
  * generic words naming the tool with its count (`generic`: "Used web_fetch 3 times"), joined by `join` (the reader's
@@ -328,9 +350,35 @@ export type Standalone = ReadonlyMap<string, true | ((args: CardArgs) => boolean
 /** No standalone tools. */
 const NO_TOOLS: Standalone = new Map();
 
+const BUILTIN_HIDDEN: ReadonlySet<string> = new Set([STAY_SILENT_TOOL_NAME]);
+const hiddenByCardMap = new WeakMap<ReadonlyMap<string, TableItem<ToolCardEntry>>, ReadonlySet<string>>();
+
+/** Tools omitted from the transcript, kept per card registry value for the live path. */
+export function hiddenTools(cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined): ReadonlySet<string> {
+	if (cards === undefined) return BUILTIN_HIDDEN;
+	const kept = hiddenByCardMap.get(cards);
+	if (kept !== undefined) return kept;
+	const hidden = new Set(BUILTIN_HIDDEN);
+	for (const { value } of cards.values()) if (value.card.hidden) hidden.add(value.tool);
+	hiddenByCardMap.set(cards, hidden);
+	return hidden;
+}
+
+/** The nested calls counted in a script's title and listed in its detail. */
+export function visibleNestedCalls(
+	calls: readonly NestedCall[],
+	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
+): readonly NestedCall[] {
+	const hidden = hiddenTools(cards);
+	return calls.filter((call) => !hidden.has(call.name));
+}
+
 /** The tools whose cards are `standalone` (see `Standalone`). */
 export function standaloneTools(cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined): Standalone {
-	const shown = [...(cards?.values() ?? [])].filter((item) => item.value.card.standalone !== undefined);
+	const hidden = hiddenTools(cards);
+	const shown = [...(cards?.values() ?? [])].filter(
+		(item) => item.value.card.standalone !== undefined && !hidden.has(item.value.tool),
+	);
 	return shown.length === 0 ? NO_TOOLS : new Map(shown.map((item) => [item.value.tool, item.value.card.standalone!]));
 }
 
@@ -357,8 +405,10 @@ export function resultPlacement(
 	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
 	session: SessionId,
 ): ResultPlacement {
+	const hidden = hiddenTools(cards);
 	return {
 		of: (call) => {
+			if (hidden.has(call.name)) return false;
 			const card = cards?.get(call.name)?.value.card;
 			if (card?.result === undefined) return false;
 			if (card.hasResult === undefined) return true;
@@ -371,6 +421,7 @@ export function resultPlacement(
 			const script = { session };
 			const shown: NestedCall[] = [];
 			for (const each of listed) {
+				if (hidden.has(each.name)) continue;
 				// The cards first: only a call of a tool with a result is made a call to ask.
 				const card = cards?.get(each.name)?.value.card;
 				if (card?.result === undefined) continue;

@@ -16,15 +16,13 @@ export interface GoogleInteractionsReplay {
 	thread?: GoogleInteractionsThreadAnchor;
 }
 
-export function replayMetadata(
-	output: AssistantMessage,
-	steps: ModelStep[],
-	thread?: GoogleInteractionsThreadAnchor,
-): GoogleInteractionsReplay {
+export function replayMetadata(output: AssistantMessage, steps: ModelStep[]): GoogleInteractionsReplay | undefined {
+	if (output.content.some((block) => block.type === "toolCall" && block.argumentsError !== undefined)) {
+		return undefined;
+	}
 	return {
 		contentHash: shortHash(JSON.stringify(output.content)),
 		steps,
-		...(thread ? { thread } : {}),
 	};
 }
 

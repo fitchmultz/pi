@@ -14,6 +14,7 @@ export {
 	defineEntry,
 	type ProviderSummaryBlock,
 	ResetEntry,
+	SilentTurnEntry,
 	SystemEntry,
 	ToolResultEntry,
 	UserEntry,
@@ -34,6 +35,7 @@ export {
 	DEFAULT_PROGRESS_POLICY,
 	DEFAULT_RESTART_LIMIT,
 	DEFAULT_RETRY_POLICY,
+	effectiveToolExposure,
 	requiresHostedPersistence,
 	resolveCompactionPolicy,
 	softReminderBandError,
@@ -193,6 +195,7 @@ export {
 } from "./signals.ts";
 export { MemoryStorage } from "./storage/memory.ts";
 export { defineTask } from "./tasks.ts";
+export { STAY_SILENT_TOOL_NAME } from "./tools/stay-silent.ts";
 export type {
 	CheckpointInfo,
 	CommitChange,

@@ -166,6 +166,7 @@ import {
 	theme,
 } from "../../core/theme/theme.ts";
 import { getEditorTheme, getMarkdownTheme } from "../../core/theme/widgets.ts";
+import { isHiddenTranscriptTool } from "../../core/tool-presentation.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -545,7 +546,7 @@ interface TranscriptIndex {
 
 function indexTranscript(entries: readonly SessionEntry[], paged = false): TranscriptIndex {
 	let lastAssistantIndex = -1;
-	const latestEdits = new Map<string, ContextEditEntry>();
+	const latestEdits = new Map<string, { entry: ContextEditEntry; index: number }>();
 	const omitted = new Set<string>();
 	const calls = new Map<string, number>();
 	const unitEnds = new Map<number, number>();
@@ -559,7 +560,7 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 			// Never materialize hidden extension payloads, including deferred images.
 			omitted.add(entry.id);
 		} else if (entry.type === "context_edit") {
-			latestEdits.set(entry.targetId, entry);
+			latestEdits.set(entry.targetId, { entry, index: i });
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			lastAssistantIndex = i;
 			if (!paged) continue;
@@ -585,12 +586,14 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 		if (i > end) start = i;
 		else unitOffsets.set(entry, i - start);
 		end = Math.max(end, unitEnds.get(i) ?? -1);
+		const latestEdit = latestEdits.get(entry.id);
 		if (
-			i < lastAssistantIndex &&
 			entry.type === "message" &&
 			entry.message.role === "assistant" &&
-			entry.message.stopReason === "error" &&
-			latestEdits.get(entry.id)?.replacement === null
+			latestEdit?.entry.replacement === null &&
+			((entry.message.stopReason === "error" && i < lastAssistantIndex) ||
+				(entry.message.stopReason === "length" &&
+					hasSameTurnCompactedLengthReplacement(entries, i, latestEdit.index)))
 		) {
 			omitted.add(entry.id);
 			for (const id of journalToolCallIds(entry.message)) omittedToolCallIds.add(id);
@@ -598,12 +601,48 @@ function indexTranscript(entries: readonly SessionEntry[], paged = false): Trans
 			entry.type === "message" &&
 			entry.message.role === "toolResult" &&
 			omittedToolCallIds.has(entry.message.toolCallId) &&
-			latestEdits.get(entry.id)?.replacement === null
+			latestEdit?.entry.replacement === null
 		) {
 			omitted.add(entry.id);
 		}
 	}
 	return { omitted, unitOffsets };
+}
+
+function hasSameTurnCompactedLengthReplacement(
+	entries: readonly SessionEntry[],
+	assistantIndex: number,
+	editIndex: number,
+): boolean {
+	if (editIndex <= assistantIndex) return false;
+	for (let j = assistantIndex + 1; j < editIndex; j++) {
+		const between = entries[j]!;
+		if (between.type === "message" && (between.message.role === "user" || between.message.role === "bashExecution")) {
+			return false;
+		}
+	}
+	let compactIndex = -1;
+	for (let j = editIndex + 1; j < entries.length; j++) {
+		const next = entries[j]!;
+		if (next.type === "compaction") {
+			compactIndex = j;
+			break;
+		}
+		if (next.type === "message" && (next.message.role === "user" || next.message.role === "bashExecution")) {
+			return false;
+		}
+	}
+	if (compactIndex < 0) return false;
+	for (let j = compactIndex + 1; j < entries.length; j++) {
+		const next = entries[j]!;
+		if (next.type === "custom_message") return false;
+		if (next.type !== "message") continue;
+		if (next.message.role === "user" || next.message.role === "bashExecution" || next.message.role === "custom") {
+			return false;
+		}
+		if (next.message.role === "assistant") return true;
+	}
+	return false;
 }
 
 function projectSessionEntriesToRenderItems(
@@ -3021,6 +3060,9 @@ export class InteractiveMode {
 		);
 	}
 
+	private readonly isHiddenTool = (name: string) =>
+		isHiddenTranscriptTool(name, this.getRegisteredToolDefinition(name));
+
 	private getMarkdownTransformers(): MarkdownTransformer[] {
 		return [this.mermaidMarkdownTransformer, ...this.session.extensionRunner.getMarkdownTransformers()];
 	}
@@ -4425,6 +4467,7 @@ export class InteractiveMode {
 						!!this.compactView,
 						this.getMessageImageOptions(),
 						this.session.extensionRunner.getMarkdownRenderDecorators(),
+						this.isHiddenTool,
 					);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
@@ -4450,6 +4493,8 @@ export class InteractiveMode {
 					for (const content of this.streamingMessage.content) {
 						if (content.type === "toolCall") {
 							if (!this.pendingTools.has(content.id)) {
+								const definition = this.getRegisteredToolDefinition(content.name);
+								if (isHiddenTranscriptTool(content.name, definition)) continue;
 								const component = new ToolExecutionComponent(
 									content.name,
 									content.id,
@@ -4460,7 +4505,7 @@ export class InteractiveMode {
 										compactView: !!this.compactView,
 										outputPad: this.outputPad,
 									},
-									this.getRegisteredToolDefinition(content.name),
+									definition,
 									this.ui,
 									this.sessionManager.getCwd(),
 								);
@@ -4529,7 +4574,10 @@ export class InteractiveMode {
 						disposePendingTools(this.pendingTools);
 						this.maybeSuggestBugReport(this.streamingMessage);
 					} else {
-						this.lastFailedTurnComponents = [];
+						this.lastFailedTurnComponents =
+							this.streamingMessage.stopReason === "length"
+								? [this.streamingComponent, ...this.pendingTools.values()]
+								: [];
 						// Args are now complete - trigger diff computation for edit tools
 						const survivingToolCallIds = new Set(
 							this.streamingMessage.content
@@ -4565,6 +4613,8 @@ export class InteractiveMode {
 				if (event.parentToolCallId) break;
 				let component = this.pendingTools.get(event.toolCallId);
 				if (!component) {
+					const definition = this.getRegisteredToolDefinition(event.toolName);
+					if (isHiddenTranscriptTool(event.toolName, definition)) break;
 					component = new ToolExecutionComponent(
 						event.toolName,
 						event.toolCallId,
@@ -4575,7 +4625,7 @@ export class InteractiveMode {
 							compactView: !!this.compactView,
 							outputPad: this.outputPad,
 						},
-						this.getRegisteredToolDefinition(event.toolName),
+						definition,
 						this.ui,
 						this.sessionManager.getCwd(),
 					);
@@ -4683,6 +4733,12 @@ export class InteractiveMode {
 							),
 						);
 					}
+				}
+				if (event.willRetry && this.lastFailedTurnComponents.length > 0) {
+					for (const component of this.lastFailedTurnComponents) {
+						this.chatContainer.removeChild(component);
+					}
+					this.lastFailedTurnComponents = [];
 				}
 				void this.flushCompactionQueue({ willRetry: event.willRetry });
 				this.ui.requestRender();
@@ -4991,6 +5047,7 @@ export class InteractiveMode {
 					!!this.compactView,
 					this.getMessageImageOptions(),
 					this.session.extensionRunner.getMarkdownRenderDecorators(),
+					this.isHiddenTool,
 				);
 				this.chatContainer.addChild(assistantComponent);
 				break;
@@ -5049,6 +5106,8 @@ export class InteractiveMode {
 				// Render tool call components
 				for (const content of message.content) {
 					if (content.type === "toolCall") {
+						const definition = this.getRegisteredToolDefinition(content.name);
+						if (isHiddenTranscriptTool(content.name, definition)) continue;
 						// A live row keeps its partial output, timer and unsaved result; history only places it.
 						const liveComponent = this.pendingTools.get(content.id);
 						if (liveComponent) {
@@ -5065,7 +5124,7 @@ export class InteractiveMode {
 								compactView: !!this.compactView,
 								outputPad: this.outputPad,
 							},
-							this.getRegisteredToolDefinition(content.name),
+							definition,
 							this.ui,
 							this.sessionManager.getCwd(),
 						);
@@ -5192,12 +5251,16 @@ export class InteractiveMode {
 	}
 
 	private deferredAssistantPresentation(message: AssistantMessage) {
-		return assistantPresentation(message, {
-			kind: "deferred",
-			hideThinking: this.hideThinkingBlock,
-			label: this.hiddenThinkingLabel,
-			compact: !!this.compactView,
-		});
+		return assistantPresentation(
+			message,
+			{
+				kind: "deferred",
+				hideThinking: this.hideThinkingBlock,
+				label: this.hiddenThinkingLabel,
+				compact: !!this.compactView,
+			},
+			this.isHiddenTool,
+		);
 	}
 
 	/** Registered cards can produce a row. Only their actual render can tell us they didn't. */
@@ -7342,6 +7405,7 @@ export class InteractiveMode {
 				},
 				initialSelectedId,
 				initialFilterMode,
+				this.isHiddenTool,
 			);
 			selector.onCopy = async (text) => {
 				if (!text) {

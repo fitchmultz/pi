@@ -108,7 +108,7 @@ function Answer(props: {
 	return (
 		<article
 			ref={root}
-			className={alone === undefined ? styles.answer : `${styles.answer} ${styles.alone}`}
+			className={alone === undefined ? styles.answer : `${styles.answer} ${styles.alone} ${styles.toolLineSize}`}
 			data-transcript-answer={props.final ? "final" : "note"}
 			data-transcript-alone={alone === undefined ? undefined : ""}
 			data-handover={handover === undefined ? undefined : ""}
@@ -153,6 +153,7 @@ function Foot(props: {
 						value={text}
 						aria-label={t("copyAnswer")}
 						copiedLabel={t("copied")}
+						hierarchy="tertiary"
 						onPointerDown={keepFocus}
 						onMouseDown={keepFocus}
 					/>
@@ -164,6 +165,8 @@ function Foot(props: {
 					<ActionTip label={t("quote")}>
 						<IconButton
 							aria-label={t("quote")}
+							hierarchy="tertiary"
+							semantic="neutral"
 							data-transcript-quote=""
 							onPointerDown={keepFocus}
 							onMouseDown={keepFocus}

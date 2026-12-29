@@ -1417,7 +1417,7 @@ export function convertMessages(
 			continue;
 		}
 
-		lastRole = msg.role;
+		if (msg.role !== "system") lastRole = msg.role;
 	}
 
 	return params;

@@ -7,9 +7,3 @@
 	min-block-size: 0;
 	gap: var(--semantic-dimension-space-gap-small);
 }
-
-/* A refused read mark's notice above the transcript: its words select. */
-.notice {
-	-webkit-user-select: text;
-	user-select: text;
-}

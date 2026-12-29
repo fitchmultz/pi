@@ -9,6 +9,7 @@ import type { PromptSection } from "@earendil-works/pi-roam/v1/worker";
 import type { HeldThing } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { SkillsKind } from "./contract.ts";
 import { offered, type Switches } from "./offered.ts";
+import { EMPTY_EXPOSURE, isSkillModelVisible } from "./skill-exposure.ts";
 import type { SkillsHeld } from "./skills-held.ts";
 import type { OfferedSkill } from "./skills-list.ts";
 
@@ -24,6 +25,7 @@ export function skillsSection(nearest: HeldThing<typeof SkillsKind> | undefined,
 			if (conversationId === undefined) return undefined;
 			const read = nearest === undefined ? undefined : withTicks(nearest.ref, "read");
 			const switches = read === undefined ? ALL_OFF : { user: read.user.value, project: read.project.value };
+			const exposure = read === undefined ? EMPTY_EXPOSURE : read.exposure.value;
 			const location =
 				read === undefined ? undefined : await held.location(conversationKey(conversationId), context);
 			const found =
@@ -32,7 +34,7 @@ export function skillsSection(nearest: HeldThing<typeof SkillsKind> | undefined,
 					: env !== undefined
 						? await held.bundled(env, context)
 						: undefined;
-			const listed = offered(found ?? [], switches).offered.filter((skill) => !skill.disableModelInvocation);
+			const listed = offered(found ?? [], switches).offered.filter((skill) => isSkillModelVisible(skill, exposure));
 			return listed.length === 0 ? undefined : skillsText(listed);
 		},
 	};

@@ -393,7 +393,9 @@ The streaming answer's row comes with its first words that show: a code fence's 
 which the Markdown holds back while it is written, adds no empty row (`tailRows`). A code block in the block still
 being written stays plain to avoid running the highlighter on each delta. A closed fence takes its colors once the
 block settles; if the answer ends without a closing fence, the last line can remain plain. An answer of only thinking
-has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. Where the conversation changed, a `marker` row
+has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. An answer cut
+off with `stopReason: "length"` flushes its run, ends the turn, and appends a `truncated` warning row rendered with
+pi-ai's `formatTruncatedResponseNotice` (`rows/live-rows.tsx`, `TruncatedRow`). Where the conversation changed, a `marker` row
 (Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
 A `pi.reset` entry with a note marks “Context handed off”, one without it “New context” (`rows/marker-row.tsx`).
 The transcript never prints the note or a compaction summary. A completed compaction's or a handoff's marker is
@@ -430,7 +432,7 @@ the turn's answer and its results (in-place ones join those after the answer); i
 on one line per turn, and the answer being written has no row (it may still turn out to be a note) until it is
 committed. 2: as described above. 3: each answer's thinking a closed `thought` row of its own
 (`rows/thought-row.tsx`), only runs of calls on lines. 4: thinking open, and each call a `step` row of its own
-(`rows/step-row.tsx`, a one-item Ticker, pressed it shows the call in the steps view); no lines but the one waiting
+(`rows/step-row.tsx`, a compact call line that opens the call in the steps view); no activity lines but the one waiting
 for a run's first step. The steps view builds its rows as at 2 (at 1 as at 1) and finds the run holding the step it
 was given, so a run shows whole, its thinking among its calls, at every level; a run further back than the loaded
 entries (its address opened again after a reload) offers Load earlier, and once the conversation's start is loaded and
@@ -466,13 +468,16 @@ line's thought keeps its room while the run goes on (it only grows, within its o
 `rows/activity-row.tsx`, `onlyGrows`), so a shorter thought after a longer one moves nothing below; the room goes with
 the thought once the run is over. Room held at the list's end for every row that shrank (a call's output folding, a
 card settling) would stand as blank below the rows for the rest of the turn. A turn's answer with nothing before it (`alone`, the key of the line it replaces:
-`tailRows`, `inPlaceOf` in `committedRows`) stands where its "Working…" line waited, at least its 40 px with its first
-line in their middle; arriving while that line was on screen it fades in over a copy of the line fading out
+`tailRows`, `inPlaceOf` in `committedRows`) stands where its "Working…" line waited, at least as tall as that line
+(28px with a mouse or 44px on touch), with its first line centered in that space. Arriving while the working line was
+on screen, it fades in over a copy of the line fading out
 (`in-place.ts`, `WaitingLines`: the line shows itself there, the answer copies its element as it mounts).
 
 **The list** (`list/plain-list.tsx`, Max's [Transcript](https://radius.earendil.com/artifact/01m987bf1afxj88zqbbexn6k25)
-spec): a fade at its top (rows scrolling up fade out under it; the column starts its height lower), its rows 16px
-apart (8px above and below each) in the conversation's column (`column.module.css`: at most 832px with its padding,
+spec): a fade at its top (rows scrolling up fade out under it; the column starts its height lower), compact spacing
+within each turn, and no added row padding around tool steps. A new committed prompt gets extra space above it;
+queued steers and follow-ups keep the active turn's spacing. Rows sit in the conversation's column
+(`column.module.css`: at most 832px with its padding,
 32px at each side in a view wider than 42rem, 12px in a narrower one), and over its lower edge the to-end button, an
 Elanor `IconButton` (secondary, "Scroll to the end"), always mounted so it fades and scales in and out
 (`[data-transcript-to-end][data-shown]` while it shows, out of the tab order while hidden). It shows while the reader

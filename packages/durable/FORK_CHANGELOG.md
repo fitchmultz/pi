@@ -10,6 +10,7 @@
 
 ### Added
 
+- Durable tools can run after their siblings and quietly end a successful batch. Roam's built-in `stay_silent` uses this to skip unnecessary replies on automated wakes without hiding a direct user's answer.
 - Roam reads live defaults from `preferences.json` and `pi.json`’s `startApp`, while keeping personal and owner choices. The server machine uses its hostname unless `kinds["pi.environments.this-device"].value.name` sets a label.
 - Durable prompt sections receive the resolved model. Compaction supports automatic native summary selection and one reminder near rollover, between working turns.
 - Roam validates stream and retry settings and applies HTTP idle limits per session. Set `images.autoResize` to `false` to retain original image dimensions before provider limits are applied.
@@ -35,6 +36,7 @@
 
 ### Fixed
 
+- Durable recoverable-length compaction now records the shared `formatTruncatedResponseNotice` diagnostic instead of `"Context overflow"` when the turn was truncated short of a context overflow, and Pi Roam transcripts end the turn and render a warning `truncated` notice row for `stopReason: "length"` answers (including truncated tool calls).
 - Live steering now runs request hooks and fits attachments before sending. Compaction preserves pending tool media, accounts for replay signatures, falls back to text when native summaries fail, and keeps summaries readable after switching models.
 - Background codemode calls keep distinct keys across restarts, and returned inline images display as images after validating their base64 and image format.
 - Durable and Roam reject malformed `softReminder.band` settings instead of silently disabling the passive reminder.

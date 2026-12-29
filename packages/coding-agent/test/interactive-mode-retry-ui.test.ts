@@ -210,4 +210,217 @@ describe("InteractiveMode auto-retry error cleanup", () => {
 			harness.cleanup();
 		}
 	});
+
+	test("hides same-turn compacted length attempts while preserving earlier-turn length attempts across later user or custom turns", async () => {
+		const sessionDir = mkdtempSync(join(tmpdir(), "pi-length-omit-ui-"));
+		const sessionManager = SessionManager.create(sessionDir, sessionDir);
+		const harness = await createHarness({ sessionManager });
+		try {
+			const view = await createTestInteractiveView(harness);
+
+			// Turn 1: same-turn recovery with a non-triggering custom_message before context_edit(null) + compaction + replacement assistant.
+			const firstUserId = sessionManager.appendMessage({
+				role: "user",
+				content: "first prompt",
+				timestamp: 1,
+			});
+			const omittedId = sessionManager.appendMessage({
+				...fauxAssistantMessage("superseded partial output", { stopReason: "length" }),
+				rawStopReason: "MAX_TOKENS",
+			});
+			sessionManager.appendCustomMessageEntry("notice", "turn-end telemetry", true);
+			sessionManager.appendContextEdit(omittedId, null);
+			sessionManager.appendCompaction("compacted summary", firstUserId, 100);
+			sessionManager.appendMessage(fauxAssistantMessage("Recovered after compaction"));
+
+			// Turn 2: unrecovered omitted length attempt (no compaction) followed by a triggerTurn custom_message + assistant reply.
+			sessionManager.appendMessage({
+				role: "user",
+				content: "second prompt",
+				timestamp: 2,
+			});
+			const noCompactionLengthId = sessionManager.appendMessage({
+				...fauxAssistantMessage("uncompacted custom-turn length output", { stopReason: "length" }),
+				rawStopReason: "MAX_TOKENS",
+			});
+			sessionManager.appendContextEdit(noCompactionLengthId, null);
+			sessionManager.appendCustomMessageEntry("trigger", "extension triggered new turn", true);
+			sessionManager.appendMessage(fauxAssistantMessage("Custom turn reply one"));
+
+			// Turn 3: omitted length attempt + compaction followed by a triggerTurn custom_message before the new assistant reply.
+			const thirdUserId = sessionManager.appendMessage({
+				role: "user",
+				content: "third prompt",
+				timestamp: 3,
+			});
+			const postCompactionCustomLengthId = sessionManager.appendMessage({
+				...fauxAssistantMessage("post-compaction custom-turn length output", { stopReason: "length" }),
+				rawStopReason: "MAX_TOKENS",
+			});
+			sessionManager.appendContextEdit(postCompactionCustomLengthId, null);
+			sessionManager.appendCompaction("another summary", thirdUserId, 100);
+			sessionManager.appendCustomMessageEntry("trigger", "extension triggered after compaction", true);
+			sessionManager.appendMessage(fauxAssistantMessage("Custom turn reply two"));
+
+			// Turn 4: omitted length attempt followed by a new user prompt + its assistant reply.
+			sessionManager.appendMessage({
+				role: "user",
+				content: "fourth prompt",
+				timestamp: 4,
+			});
+			const crossTurnLengthId = sessionManager.appendMessage({
+				...fauxAssistantMessage("earlier turn truncated output", { stopReason: "length" }),
+				rawStopReason: "MAX_TOKENS",
+			});
+			sessionManager.appendContextEdit(crossTurnLengthId, null);
+
+			sessionManager.appendMessage({
+				role: "user",
+				content: "fifth prompt",
+				timestamp: 5,
+			});
+			sessionManager.appendMessage(fauxAssistantMessage("Fifth turn final answer"));
+
+			renderInitialMessages(view.view);
+			expect(view.text()).not.toContain("superseded partial output");
+			expect(view.text()).toContain("Recovered after compaction");
+			expect(view.text()).toContain("uncompacted custom-turn length output");
+			expect(view.text()).toContain("post-compaction custom-turn length output");
+			expect(view.text()).toContain("earlier turn truncated output");
+			expect(view.text()).toContain("Response reached the output token limit");
+			expect(view.text()).toContain("Fifth turn final answer");
+
+			await rebuildViaNoticesSetting(view);
+			expect(view.text()).not.toContain("superseded partial output");
+			expect(view.text()).toContain("Recovered after compaction");
+			expect(view.text()).toContain("uncompacted custom-turn length output");
+			expect(view.text()).toContain("post-compaction custom-turn length output");
+			expect(view.text()).toContain("earlier turn truncated output");
+			expect(view.text()).toContain("Fifth turn final answer");
+
+			// Turn 6: unsuperseded leaf length attempt also remains visible on resume.
+			sessionManager.appendMessage({
+				role: "user",
+				content: "sixth prompt",
+				timestamp: 6,
+			});
+			const leafLengthId = sessionManager.appendMessage({
+				...fauxAssistantMessage("leaf truncated output", { stopReason: "length" }),
+				rawStopReason: "MAX_TOKENS",
+			});
+			sessionManager.appendContextEdit(leafLengthId, null);
+
+			const sessionFile = sessionManager.getSessionFile();
+			if (sessionFile === undefined || sessionFile === "") {
+				throw new Error("Expected session file");
+			}
+			const resumedHarness = await createHarness({
+				sessionManager: SessionManager.open(sessionFile, sessionDir),
+			});
+			try {
+				const resumedView = await createTestInteractiveView(resumedHarness);
+				renderInitialMessages(resumedView.view);
+				expect(resumedView.text()).not.toContain("superseded partial output");
+				expect(resumedView.text()).toContain("Recovered after compaction");
+				expect(resumedView.text()).toContain("uncompacted custom-turn length output");
+				expect(resumedView.text()).toContain("post-compaction custom-turn length output");
+				expect(resumedView.text()).toContain("earlier turn truncated output");
+				expect(resumedView.text()).toContain("Fifth turn final answer");
+				expect(resumedView.text()).toContain("leaf truncated output");
+			} finally {
+				resumedHarness.cleanup();
+			}
+		} finally {
+			harness.cleanup();
+			rmSync(sessionDir, { recursive: true, force: true });
+		}
+	});
+
+	test("removes superseded attempt-1 error and attempt-2 partial length rows when compaction recovers cleanly", async () => {
+		const harness = await createHarness({
+			models: [{ id: "faux-1", contextWindow: 100_000, maxTokens: 1_000 }],
+			settings: {
+				retry: { enabled: true, maxRetries: 3, baseDelayMs: 1, maxAgentDelayMs: 5 },
+				compaction: { enabled: true, keepRecentTokens: 1 },
+			},
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", (event) => ({
+						compaction: {
+							summary: "recovery summary",
+							firstKeptEntryId: event.preparation.firstKeptEntryId,
+							tokensBefore: event.preparation.tokensBefore,
+						},
+					}));
+				},
+			],
+		});
+		try {
+			const view = await createTestInteractiveView(harness);
+			harness.setResponses([fauxAssistantMessage("earlier reply ".repeat(40))]);
+			await harness.session.prompt("earlier prompt ".repeat(40));
+			await harness.session.waitForIdle();
+
+			harness.setResponses([
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Provider stopped with: MALFORMED_FUNCTION_CALL",
+				}),
+				{
+					...fauxAssistantMessage("superseded partial retry output", { stopReason: "length" }),
+					rawStopReason: "MAX_TOKENS",
+				},
+				fauxAssistantMessage("Recovered cleanly after compaction"),
+			]);
+
+			await harness.session.prompt("hello");
+			await harness.session.waitForIdle();
+
+			const rendered = view.text();
+			expect(rendered).not.toContain("MALFORMED_FUNCTION_CALL");
+			expect(rendered).not.toContain("superseded partial retry output");
+			expect(rendered).not.toContain("Retry failed");
+			expect(rendered).toContain("Recovered cleanly after compaction");
+
+			await rebuildViaNoticesSetting(view);
+			const rebuilt = view.text();
+			expect(rebuilt).not.toContain("MALFORMED_FUNCTION_CALL");
+			expect(rebuilt).not.toContain("superseded partial retry output");
+			expect(rebuilt).toContain("Recovered cleanly after compaction");
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("removes superseded attempt-1 error row when a retry finishes with stopReason length", async () => {
+		const harness = await createHarness({
+			settings: {
+				retry: { enabled: true, maxRetries: 3, baseDelayMs: 1, maxAgentDelayMs: 5 },
+				compaction: { enabled: false },
+			},
+		});
+		try {
+			const view = await createTestInteractiveView(harness);
+			harness.setResponses([
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Provider stopped with: MALFORMED_FUNCTION_CALL",
+				}),
+				{
+					...fauxAssistantMessage("truncated retry response", { stopReason: "length" }),
+					rawStopReason: "MAX_TOKENS",
+				},
+			]);
+
+			await harness.session.prompt("hello");
+			await harness.session.waitForIdle();
+
+			const rendered = view.text();
+			expect(rendered).not.toContain("MALFORMED_FUNCTION_CALL");
+			expect(rendered).toContain("truncated retry response");
+			expect(rendered).toContain("Response reached the output token limit");
+		} finally {
+			harness.cleanup();
+		}
+	});
 });

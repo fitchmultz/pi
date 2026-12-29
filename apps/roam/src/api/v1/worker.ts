@@ -52,8 +52,10 @@ export { createFitImagesExtension, fitImages } from "@earendil-works/pi-durable/
 export { StoreStorage } from "@earendil-works/pi-durable/storage/store";
 export {
 	createCodingTools,
+	createStaySilentTool,
 	type ImageProcessor,
 	imageLimits,
+	type StaySilentDecision,
 	withFileMutationQueue,
 	withFileMutationQueues,
 } from "@earendil-works/pi-durable/tools";
@@ -130,6 +132,13 @@ export {
 	withRequestInvocation,
 } from "./worker/request-raise.ts";
 export { promptSecretAsAgents } from "./worker/secret-prompt-raise.ts";
+
+const toolSearchModule = () => import("@earendil-works/pi-durable/tool-search");
+
+/** Load tool search in the worker, keeping its provider dependencies out of the page's Durable imports. */
+export async function loadToolSearchExtension() {
+	return (await toolSearchModule()).createToolSearchExtension();
+}
 
 /** One loaded worker facet's folder key and manifest identity. No absolute path leaves the worker. */
 export type WorkerPluginIdentity = {
