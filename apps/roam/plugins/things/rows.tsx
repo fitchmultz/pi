@@ -196,11 +196,10 @@ export function SwitchRow({ label, description, checked, onChange, disabled, mor
 				as="link"
 				href={href}
 				Icon={Icon}
+				more={more}
 			>
 				<Label description={description} id={id} label={label} />
-				<span className={styles.end}>
-					<ChevronRightIcon />
-				</span>
+				<span className={styles.end}>{more === undefined ? <ChevronRightIcon /> : null}</span>
 			</Item>
 		);
 	return (
@@ -658,11 +657,13 @@ export function ChoiceRow({
 	depth,
 	disabled,
 	more,
+	aside,
 	data,
-}: Omit<ChoiceRowProps, "more"> & { readonly more?: RowAct }) {
+}: Omit<ChoiceRowProps, "more"> & { readonly more?: RowAct; readonly aside?: ReactNode }) {
 	return (
 		<Item
 			as={href === undefined ? "button" : "link"}
+			aside={aside}
 			current={current}
 			data={data}
 			depth={depth}

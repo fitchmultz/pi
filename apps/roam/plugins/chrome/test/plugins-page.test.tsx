@@ -284,6 +284,7 @@ describe("the owner's Plugins page", () => {
 		await present("[data-chrome-plugins]");
 		await page.things.setArchived({ workspace: session, parent: page.pi, archived: true });
 		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugins-details] button"));
 		await page.user.click(await present("[data-chrome-plugins-last-apply]"));
 		const archived = await present("[data-chrome-plugins-last-apply-sheet]");
 		await page.loaded();

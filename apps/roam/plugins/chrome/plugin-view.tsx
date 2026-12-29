@@ -11,7 +11,7 @@
 // plugin's viewer).
 
 import { Markdown } from "@earendil-works/elanor-markdown/react";
-import { Button, ButtonLink, Heading, InlineCode, Link, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, ButtonLink, Collapsible, Heading, InlineCode, Link, Stack, Text } from "@earendil-works/elanor-react";
 import {
 	appendedPath,
 	type Context,
@@ -39,6 +39,8 @@ import type {
 import {
 	ChevronLeftIcon,
 	ErrorLine,
+	ExpandLessIcon,
+	ExpandMoreIcon,
 	type Held,
 	RowHeading,
 	RowList,
@@ -215,6 +217,13 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 	});
 	const pageErrors = usePageErrors(row);
 	const id = idOfRow(row);
+	const hasDiagnostics =
+		row.state.kind === "failed" ||
+		row.state.kind === "refused" ||
+		row.state.kind === "refused_running" ||
+		failed.length > 0 ||
+		pageErrors.length > 0 ||
+		read.error !== undefined;
 	return (
 		<div className={styles.page} data-chrome-plugin-view={row.plugin} data-chrome-plugin-root={row.root}>
 			<Up href={href(pluginsPath(LIST))} label={t("plugins")} />
@@ -230,83 +239,124 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 				</div>
 			</div>
 			<PluginSwitchFacts held={held} row={row} title={title} />
-			<RowList data={{ "data-chrome-plugin-facts": "" }}>
-				<ValueRow label={t("pluginState")} value={<StateWord state={row.state} />} />
-				{row.manifest === null ? null : <ValueRow label={t("pluginVersion")} value={row.manifest.version} />}
-				<ValueRow label={t("pluginOrigin")} value={originWords(row.origin, t)} />
-			</RowList>
-			<Standing row={row} />
-			{row.state.kind === "shadowed" ? null : <CheckAgain held={held} onApplied={read.retry} row={row} />}
+			{id.kind === "plugin" && !switchedOff(row.switch) ? <PluginSettings plugin={id.name} /> : null}
 			{row.manifest === null || !holdsName(row) ? null : (
 				<PluginSource changelog={docs?.changelog} plugin={row.manifest.name} />
 			)}
-			{docs === undefined ? null : <Needs details={docs.details} />}
-			{failed.map(({ host, hostKey, lines }) => (
-				<Stack gap="xSmall" key={hostKey}>
-					<RowHeading>{failsOn(host, names.workspaces, t)}</RowHeading>
-					<Lines lines={lines} />
-				</Stack>
-			))}
-			<PageErrors errors={pageErrors} />
-			<SourceDisclosure label={t("pluginFolder")}>
-				<Text className={styles.root}>
-					<InlineCode>{appendedPath(row.root, row.plugin)}</InlineCode>
-				</Text>
-			</SourceDisclosure>
-			<Failure error={read.error} retry={read.retry} />
-			{id.kind === "plugin" && !switchedOff(row.switch) ? <PluginSettings plugin={id.name} /> : null}
-			{docs === undefined ? null : (
-				<>
-					<Shown data="readme" text={docs.readme} />
-					{docs.changelog.kind === "none" ? null : (
-						<>
-							<RowHeading>{t("changelog")}</RowHeading>
-							<Shown data="changelog" text={docs.changelog} />
-						</>
-					)}
-					{topics.length === 0 ? null : (
-						<>
-							<RowHeading>{t("topics")}</RowHeading>
-							<RowList data={{ "data-chrome-plugin-topics": "" }}>
-								{topics.map((each) => (
-									<ValueRow
-										data={{ "data-chrome-plugin-topic": each.topic }}
-										href={href(pluginsPath({ kind: "topic", id, topic: each.topic }))}
-										key={each.topic}
-										label={inWords(each.topic)}
-										value={each.unshown === null ? undefined : unshownWords(each.unshown, each.bytes, t)}
-									/>
-								))}
-							</RowList>
-						</>
-					)}
-					{topicsLeft ? (
-						<div className={styles.apply}>
-							<Button
-								data-chrome-plugin-more-topics=""
-								disabled={moreTopics.pending}
-								hierarchy="tertiary"
-								onClick={() => {
-									const after = topics.at(-1)?.topic ?? null;
-									void moreTopics
-										.run((ctx) => held.plain.topics({ plugin: row.plugin, root: row.root, after }, ctx))
-										.then((result) => {
-											if (result.kind !== "done") return;
-											setLater({
-												docs,
-												topics: [...(extra?.topics ?? []), ...result.value.topics],
-												more: result.value.more,
+			<Standing row={row} />
+			<PluginDetailsSection defaultOpen={hasDiagnostics} label={t("details")}>
+				<RowList data={{ "data-chrome-plugin-facts": "" }}>
+					<ValueRow label={t("pluginState")} value={<StateWord state={row.state} />} />
+					{row.manifest === null ? null : <ValueRow label={t("pluginVersion")} value={row.manifest.version} />}
+					<ValueRow label={t("pluginOrigin")} value={originWords(row.origin, t)} />
+				</RowList>
+				{row.state.kind === "shadowed" ? null : <CheckAgain held={held} onApplied={read.retry} row={row} />}
+				{docs === undefined ? null : <Needs details={docs.details} />}
+				{failed.map(({ host, hostKey, lines }) => (
+					<Stack gap="xSmall" key={hostKey}>
+						<RowHeading>{failsOn(host, names.workspaces, t)}</RowHeading>
+						<Lines lines={lines} />
+					</Stack>
+				))}
+				<PageErrors errors={pageErrors} />
+				<SourceDisclosure label={t("pluginFolder")}>
+					<Text className={styles.root}>
+						<InlineCode>{appendedPath(row.root, row.plugin)}</InlineCode>
+					</Text>
+				</SourceDisclosure>
+				<Failure error={read.error} retry={read.retry} />
+				{docs === undefined ? null : (
+					<>
+						<Shown data="readme" text={docs.readme} />
+						{docs.changelog.kind === "none" ? null : (
+							<>
+								<RowHeading>{t("changelog")}</RowHeading>
+								<Shown data="changelog" text={docs.changelog} />
+							</>
+						)}
+						{topics.length === 0 ? null : (
+							<>
+								<RowHeading>{t("topics")}</RowHeading>
+								<RowList data={{ "data-chrome-plugin-topics": "" }}>
+									{topics.map((each) => (
+										<ValueRow
+											data={{ "data-chrome-plugin-topic": each.topic }}
+											href={href(pluginsPath({ kind: "topic", id, topic: each.topic }))}
+											key={each.topic}
+											label={inWords(each.topic)}
+											value={each.unshown === null ? undefined : unshownWords(each.unshown, each.bytes, t)}
+										/>
+									))}
+								</RowList>
+							</>
+						)}
+						{topicsLeft ? (
+							<div className={styles.apply}>
+								<Button
+									data-chrome-plugin-more-topics=""
+									disabled={moreTopics.pending}
+									hierarchy="tertiary"
+									onClick={() => {
+										const after = topics.at(-1)?.topic ?? null;
+										void moreTopics
+											.run((ctx) => held.plain.topics({ plugin: row.plugin, root: row.root, after }, ctx))
+											.then((result) => {
+												if (result.kind !== "done") return;
+												setLater({
+													docs,
+													topics: [...(extra?.topics ?? []), ...result.value.topics],
+													more: result.value.more,
+												});
 											});
-										});
-								}}
-							>
-								{t("moreTopics")}
-							</Button>
-							<ErrorLine text={moreTopics.error} />
-						</div>
-					) : null}
-				</>
-			)}
+									}}
+								>
+									{t("moreTopics")}
+								</Button>
+								<ErrorLine text={moreTopics.error} />
+							</div>
+						) : null}
+					</>
+				)}
+			</PluginDetailsSection>
+		</div>
+	);
+}
+
+/** Dedicated collapsible Details section separating runtime state, version, docs, and diagnostics from the overview. */
+function PluginDetailsSection({
+	label,
+	defaultOpen,
+	children,
+}: {
+	readonly label: string;
+	readonly defaultOpen: boolean;
+	readonly children: ReactNode;
+}) {
+	const [open, setOpen] = useState(defaultOpen);
+	// Auto-expand when diagnostics arrive after initial mount (e.g., an async read failure or host failure).
+	useEffect(() => {
+		if (defaultOpen) setOpen(true);
+	}, [defaultOpen]);
+	return (
+		<div data-chrome-plugin-details="">
+			<Collapsible.Root onOpenChange={setOpen} open={open}>
+				<Collapsible.Trigger
+					render={
+						<Button
+							data-chrome-plugin-details-trigger=""
+							hierarchy="tertiary"
+							iconEnd={open ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+						/>
+					}
+				>
+					{label}
+				</Collapsible.Trigger>
+				<Collapsible.Panel>
+					<Stack align="stretch" gap="xSmall">
+						{children}
+					</Stack>
+				</Collapsible.Panel>
+			</Collapsible.Root>
 		</div>
 	);
 }

@@ -18,6 +18,7 @@ import {
 	type ThingId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ActionRow,
 	AddThing,
@@ -205,7 +206,10 @@ function FaceRows({
 					<Status awaits={page?.status !== undefined} row={row} workspace={workspace} />
 				) : null
 			) : (
-				<Head awaits={page?.status !== undefined} path={path} plugin={pluginInfo} row={row} workspace={workspace} />
+				<>
+					<Head awaits={page?.status !== undefined} path={path} row={row} workspace={workspace} />
+					{pluginInfo === undefined ? null : <PluginSourceLine plugin={pluginInfo} row={row} />}
+				</>
 			)}
 			{here && row.fixed && !removableFixed ? <FixedLine global={path.length === 1} workspace={workspace} /> : null}
 			{pluginNotInstalled ? <PluginNotInstalledLine /> : null}
@@ -281,13 +285,11 @@ function Head({
 	row,
 	path,
 	awaits,
-	plugin,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly row: ManagedRow;
 	readonly path: readonly PathRow[];
 	readonly awaits: boolean;
-	readonly plugin: ShownPlugin | undefined;
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
@@ -297,7 +299,7 @@ function Head({
 	const thingName = names.thing(row.kind, row.name);
 	// A name that is its kind's title says the kind already: the line says only where.
 	const named = thingName !== kind;
-	const baseLine =
+	const subtitle =
 		row.from === null
 			? named
 				? t("kindIn", kind, place)
@@ -305,23 +307,30 @@ function Head({
 			: named
 				? t("kindFrom", kind, place)
 				: t("fromPlace", place);
-	let subtitle = baseLine;
-	if (plugin !== undefined) {
-		const origin = t(ORIGIN_WORD[plugin.info.origin]);
-		const foldedPlugin = foldName(plugin.title);
-		const repeats = foldName(thingName) === foldedPlugin || (named && foldName(kind) === foldedPlugin);
-		const source = repeats
-			? origin
-			: plugin.info.origin === "earendil"
-				? t("pluginOriginDetail", origin, plugin.title)
-				: t("pluginOriginDetail", plugin.title, origin);
-		subtitle = `${baseLine} · ${source}`;
-	}
 	return (
 		<PageHeader Icon={Icon} title={<Name row={row} workspace={workspace} />} subtitle={subtitle}>
 			{row.letIn ? <Status awaits={awaits} row={row} workspace={workspace} /> : null}
 		</PageHeader>
 	);
+}
+
+/** Subtle "From <plugin>" attribution line shown below the detail head rather than cluttering the header subtitle. */
+function PluginSourceLine({ plugin, row }: { readonly plugin: ShownPlugin; readonly row: ManagedRow }) {
+	const { t } = useMessages(page);
+	const names = useNames();
+	const kind = names.kind(row.kind);
+	const thingName = names.thing(row.kind, row.name);
+	const origin = t(ORIGIN_WORD[plugin.info.origin]);
+	const foldedPlugin = foldName(plugin.title);
+	const repeats = foldName(thingName) === foldedPlugin || foldName(kind) === foldedPlugin;
+	if (plugin.info.origin === "earendil" && repeats) return null;
+	const text =
+		plugin.info.origin === "earendil"
+			? t("fromPlugin", plugin.title)
+			: repeats
+				? origin
+				: t("fromPluginOrigin", plugin.title, origin);
+	return <RowNote data={{ "data-things-plugin-source": plugin.info.origin }}>{text}</RowNote>;
 }
 
 /** The kind's status line (`awaits`: the kind has one, the face waits for it). */
@@ -377,6 +386,7 @@ function FromLine({
 	const [overriding, setOverriding] = useState(false);
 	const kind = kinds?.[row.kind];
 	if (kind === undefined || row.from === null) return null;
+	const session = path.at(-1)?.kind === SessionWorkspace.name;
 	const place = placeName(path, row.from, names);
 	// Override here only where `makes` offers the kind (none in a session for session defaults, `appliesOnlyBelow`).
 	const offered = !row.hidden && makes !== undefined && mayMake(makes, { name: row.kind });
@@ -423,7 +433,11 @@ function FromLine({
 						checked={row.hidden}
 						data={{ "data-things-hide": row.thing }}
 						disabled={action.pending}
-						label={overrideLine ? t("hideHere") : t("hideFrom", place)}
+						label={
+							overrideLine
+								? t(session ? "hideHereSession" : "hideHere")
+								: t(session ? "hideFromSession" : "hideFrom", place)
+						}
 						onChange={(hidden) => action.run((ctx) => hide.hideThing({ thing: row.thing, shown: !hidden }, ctx))}
 					/>
 				</RowList>

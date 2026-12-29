@@ -103,7 +103,12 @@ export const CheckRow = thingsWeb.component<CheckRowProps>("check-row");
  * A row's ⋯: its one sheet (or menu), a button of its own at the row's end beside the row's own press, named by
  * `label` ("Actions for Plan").
  */
-export type More = { readonly label: string; readonly onChoose: () => void; readonly data?: RowData };
+export type More = {
+	readonly label: string;
+	readonly onChoose: () => void;
+	readonly Icon?: ComponentType;
+	readonly data?: RowData;
+};
 
 /** What a `ValueRow` takes. */
 export type ValueRowProps = (

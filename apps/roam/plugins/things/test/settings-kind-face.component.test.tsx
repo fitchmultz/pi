@@ -88,10 +88,14 @@ describe("a Settings face by its kind and its host", () => {
 		await present(`${FACE} [data-things-inherit] ${toggle}`);
 		assert.match(
 			document.querySelector(FACE)?.textContent ?? "",
-			/Things.*Pi plan.*Inherit things/,
+			/Tools.*Pi plan.*Inherit settings/,
 			"after the list",
 		);
-		assert.equal(document.querySelector("[data-things-inherit]")?.textContent, "Inherit things", "Inherit things");
+		assert.equal(
+			document.querySelector("[data-things-inherit]")?.textContent,
+			"Inherit settings",
+			"Inherit settings",
+		);
 		await present(`${FACE} [data-things-manage] [data-things-opens-with]`);
 		for (const gone of ["[data-things-move-open]", "[data-things-archive]", "[data-things-delete-place]"])
 			assert.ok(absent(gone), `no ${gone}`);
@@ -100,7 +104,7 @@ describe("a Settings face by its kind and its host", () => {
 		await waitFor(() =>
 			assert.match(
 				document.querySelector("[data-things-inherit]")?.textContent ?? "",
-				/Off: nothing from Global/,
+				/Off: nothing from Everywhere/,
 				"says it is off",
 			),
 		);
@@ -125,7 +129,7 @@ describe("a Settings face by its kind and its host", () => {
 		);
 		await go({ probe: "settings" });
 		const top = await present(`[data-things-settings-up="${page.pi}"]`);
-		assert.equal(top.textContent, "Global Settings", "the root is Global");
+		assert.equal(top.textContent, "Everywhere Settings", "the root is Everywhere");
 		await go({ probe: "settings", w: page.pi });
 		await present(`${FACE} [data-things-top-fixed]`);
 		assert.ok(absent("[data-things-settings-up]"), "nothing above Pi");

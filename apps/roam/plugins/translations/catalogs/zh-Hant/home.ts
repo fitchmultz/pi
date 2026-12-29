@@ -70,5 +70,9 @@ export const catalog = {
 		backToModels: "返回模型",
 		guestLead: "在應用程式中開啟與您共用的內容",
 		guestNothing: "此 Pi 上還沒有與您共用的內容。",
+		newSession: "新增工作階段",
+		recentSessions: "最近的工作階段",
+		projects: "專案",
+		openSettings: "設定",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

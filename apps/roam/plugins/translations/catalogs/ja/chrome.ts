@@ -338,5 +338,10 @@ export const catalog = {
 		signOutHere: "このブラウザーからサインアウト",
 		signOutHereAsk: "このブラウザーからサインアウトしますか？",
 		signOutHereWhat: "このブラウザーでもう一度サインインが必要になります。",
+		openSettings: "設定を開く",
+		updateAvailableShort: "アップデートあり",
+		reconnectNow: "今すぐ再接続",
+		reloadView: "ビューを再読み込み",
+		goHome: "ホームへ移動",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

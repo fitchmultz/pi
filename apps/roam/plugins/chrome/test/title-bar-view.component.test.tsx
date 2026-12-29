@@ -81,10 +81,37 @@ describe("the connection", () => {
 				assert.ok(actual === status, "the same live region announces each change");
 				assert.equal(status.getAttribute("aria-live"), "polite");
 				assert.equal(status.dataset.connection, value);
-				assert.equal(status.textContent, label);
 				assert.equal(status.querySelector("svg")?.outerHTML, renderToStaticMarkup(<Icon />));
 				assert.equal(status.tabIndex, -1);
 				assert.ok(status.closest("a,button,[role=button],[role=link]") === null);
+				if (value === "waiting") {
+					assert.equal(status.hasAttribute("data-connection-interactive"), true);
+					const reconnect = status.querySelector<HTMLButtonElement>("[data-connection-reconnect]");
+					assert.ok(reconnect !== null, "offers Reconnect now button while offline");
+					assert.equal(reconnect.textContent, "Reconnect now");
+					// Chord's pageEnvironment listens on `window` `"online"` to wake `keepConnected()` from backoff
+					// immediately (`packages/chord/src/web/environment.ts` -> `connection.ts#wake()` -> `connect()`).
+					const onWake = () => {
+						connect("connecting");
+					};
+					window.addEventListener("online", onWake);
+					try {
+						await page.user.click(reconnect);
+						await waitFor(() => {
+							assert.equal(
+								status.dataset.connection,
+								"connecting",
+								"Reconnect now wakes retry loop immediately",
+							);
+							assert.ok(status.querySelector("[data-connection-reconnect]") === null);
+						});
+					} finally {
+						window.removeEventListener("online", onWake);
+					}
+				} else {
+					assert.equal(status.textContent, label);
+					assert.ok(status.querySelector("[data-connection-reconnect]") === null);
+				}
 			}
 			connect("connected");
 			await waitFor(() => assert.ok(status.matches(":empty:not([data-connection],[aria-label])")));

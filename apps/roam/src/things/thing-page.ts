@@ -35,6 +35,7 @@ import type { InterfaceIdentity, ThingInterface } from "./interface.ts";
 import type { AnyKind, IdOf, InputOf, KindInfo } from "./kind.ts";
 import { ThingKindsView } from "./kinds-view.ts";
 import { thingsPlugin } from "./plugin.ts";
+import type { SettingsTopic } from "./settings-topic.ts";
 import {
 	drawn,
 	entryOf,
@@ -170,7 +171,8 @@ export type ThingPageParts<
 	 * through its place (no Share of its own by default, `thingFaceOf`) and a workspace kind's "+ New" may fold it
 	 * (`WorkspacePageParts`' `configuration`: a session's).
 	 */
-	readonly configuration?: true;
+	readonly configuration?: true /** Optional fixed Settings hub topic for this kind; omitted, falls back to the kind's `topic` or automatic classification. */;
+	readonly topic?: SettingsTopic;
 };
 
 /** A row of a Settings face's Manage a host may offer (`Settings`' `manage`), Opens with among them. */
@@ -276,6 +278,7 @@ export type ThingPage = {
 	readonly face?: ThingFace;
 	/** Whether it is configuration (`ThingPageParts`' `configuration`, `false` when left out). */
 	readonly configuration: boolean;
+	readonly topic?: SettingsTopic;
 };
 
 /** Every kind's page entry, by kind name (the first by plugin name wins a kind; a second is reported). */
@@ -295,6 +298,7 @@ export function thingPage<
 	const SR extends Read<K["contract"]> = readonly [],
 	const TR extends Read<K["contract"]> = readonly [],
 >(self: FacetSelf, Kind: K, parts?: ThingPageParts<K, Vs, SR, TR>): void {
+	const topic = parts?.topic ?? Kind.info.topic;
 	if (parts === undefined) {
 		collect(self, ThingPages, [
 			{
@@ -304,6 +308,7 @@ export function thingPage<
 				reads: NO_READS,
 				views: [],
 				configuration: false,
+				...(topic === undefined ? {} : { topic }),
 			},
 		]);
 		return;
@@ -330,6 +335,7 @@ export function thingPage<
 		...(hiddenLine === undefined ? {} : { hiddenLine }),
 		...(face === undefined ? {} : { face }),
 		configuration: configuration ?? false,
+		...(topic === undefined ? {} : { topic }),
 	};
 	collect(self, ThingPages, [entry]);
 }

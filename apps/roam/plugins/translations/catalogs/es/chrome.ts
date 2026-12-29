@@ -350,5 +350,10 @@ export const catalog = {
 		signOutHere: "Cerrar sesión en este navegador",
 		signOutHereAsk: "¿Cerrar sesión en este navegador?",
 		signOutHereWhat: "Este navegador tendrá que volver a iniciar sesión.",
+		openSettings: "Abrir configuración",
+		updateAvailableShort: "Actualización disponible",
+		reconnectNow: "Reconectar ahora",
+		reloadView: "Recargar vista",
+		goHome: "Ir al inicio",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

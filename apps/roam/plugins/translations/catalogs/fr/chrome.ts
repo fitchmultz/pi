@@ -359,5 +359,10 @@ export const catalog = {
 		signOutHere: "Se déconnecter de ce navigateur",
 		signOutHereAsk: "Se déconnecter de ce navigateur ?",
 		signOutHereWhat: "Ce navigateur devra se connecter à nouveau.",
+		openSettings: "Ouvrir les réglages",
+		updateAvailableShort: "Mise à jour disponible",
+		reconnectNow: "Reconnecter maintenant",
+		reloadView: "Recharger la vue",
+		goHome: "Aller à l’accueil",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

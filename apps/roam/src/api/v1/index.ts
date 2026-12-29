@@ -721,6 +721,7 @@ export {
 	touchedWithin,
 	unread,
 } from "../../things/selection-spec.ts";
+export { SETTINGS_TOPICS, type SettingsTopic } from "../../things/settings-topic.ts";
 export {
 	type DefinedSummary,
 	defineSummary,

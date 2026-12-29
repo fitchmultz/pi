@@ -160,7 +160,7 @@ for (const [form, viewport] of [
 				await w.page.browser.screenshot(`${SHOTS}/settings-machines-mixed-${viewport.width}.png`);
 				await press(w, `[data-things-kind-item]:has([data-things-from="${w.pi}"]) ~ [data-things-row-more]`);
 				await w.shows("[data-things-thing-sheet] [data-things-row-hide]");
-				assert.match(await w.page.browser.text("[data-things-thing-sheet]"), /from Global/);
+				assert.match(await w.page.browser.text("[data-things-thing-sheet]"), /from Everywhere/);
 				assert.deepEqual(w.page.browser.errors, []);
 			} finally {
 				await w.close();

@@ -175,7 +175,7 @@ describe("the onboarding app's shell", () => {
 	it("steps with Next and Back, and records each step reached on the server", async () => {
 		const { page, before } = await opened(at("coding", "places"), { left: "places" });
 		await shows("places", "goes");
-		assert.equal(shown().sentence, "Things live in places. Global is your first.");
+		assert.equal(shown().sentence, "Organize your work in projects. Settings apply everywhere by default.");
 		await page.loaded();
 		const moves = page.moves.length;
 		await page.user.click(await present("[data-tour-next]"));

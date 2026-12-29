@@ -71,5 +71,9 @@ export const catalog = {
 		backToModels: "Zurück zu „Modelle“",
 		guestLead: "Öffne in einer App, was mit dir geteilt wurde",
 		guestNothing: "Auf diesem Pi wurde noch nichts mit dir geteilt.",
+		newSession: "Neue Sitzung",
+		recentSessions: "Letzte Sitzungen",
+		projects: "Projekte",
+		openSettings: "Einstellungen",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

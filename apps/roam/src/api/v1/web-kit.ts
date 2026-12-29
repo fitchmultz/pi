@@ -36,6 +36,7 @@ export {
 	type RegisteredModalRoute,
 	type RegisteredModalRouteProps,
 	type RowSheetProps,
+	SettingsInitialQuery,
 	type SheetFrameProps,
 	type Shown,
 	type TitleRowProps,

@@ -347,5 +347,10 @@ export const catalog = {
 		signOutHere: "In diesem Browser abmelden",
 		signOutHereAsk: "In diesem Browser abmelden?",
 		signOutHereWhat: "Hier musst du dich danach erneut anmelden.",
+		openSettings: "Einstellungen öffnen",
+		updateAvailableShort: "Update verfügbar",
+		reconnectNow: "Jetzt neu verbinden",
+		reloadView: "Ansicht neu laden",
+		goHome: "Zur Startseite",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

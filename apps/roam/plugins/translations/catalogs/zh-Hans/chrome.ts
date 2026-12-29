@@ -326,5 +326,10 @@ export const catalog = {
 		signOutHere: "在此浏览器上退出登录",
 		signOutHereAsk: "在此浏览器上退出登录？",
 		signOutHereWhat: "此浏览器需要重新登录。",
+		openSettings: "打开设置",
+		updateAvailableShort: "有可用更新",
+		reconnectNow: "立即重新连接",
+		reloadView: "重新加载视图",
+		goHome: "返回首页",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

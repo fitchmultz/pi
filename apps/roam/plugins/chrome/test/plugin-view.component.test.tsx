@@ -61,6 +61,11 @@ describe("the owner's Plugins page", () => {
 		const at = viewAt(POLLS);
 		await waitFor(() => assert.equal(here(), at));
 		assert.deepEqual(page.moves.slice(moves), [{ kind: "push", to: at }], "one push");
+		assert.ok(
+			document.querySelector('[data-chrome-plugin-text="readme"]') === null,
+			"overview keeps README and version diagnostics tucked under Details by default",
+		);
+		await page.user.click(await present("[data-chrome-plugin-details-trigger]"));
 		await shows("changelog", /Faster/);
 		assert.equal(
 			document.querySelector('[data-chrome-plugin-text="readme"] em')?.textContent,
@@ -95,11 +100,11 @@ describe("the owner's Plugins page", () => {
 			});
 			const note = await present("[data-chrome-plugin-settings-loading]");
 			await waitFor(() => assert.ok(page.frames.held().length > 0));
-			assert.equal(note.textContent, "Loading Global settings…");
+			assert.equal(note.textContent, "Loading settings…");
 			assert.ok(document.querySelector("[data-chrome-plugin-settings]") === null, "no settings link yet");
 			page.frames.release();
 			const link = await present("[data-chrome-plugin-settings]");
-			assert.match(link.textContent ?? "", /Global settings/);
+			assert.match(link.textContent ?? "", /Settings/);
 			assert.ok(document.querySelector("[data-chrome-plugin-settings-loading]") === null);
 			await page.loaded();
 		});
@@ -112,6 +117,8 @@ describe("the owner's Plugins page", () => {
 			assert.deepEqual(reads(page), ["file polls votes"], "only the topic read");
 			await page.user.click(await present("[data-chrome-plugin-up]"));
 			await waitFor(() => assert.equal(here(), viewAt(POLLS)));
+			await page.loaded();
+			await page.user.click(await present("[data-chrome-plugin-details-trigger]"));
 			await shows("readme", /Votes in a workspace/);
 			await page.loaded();
 			await page.user.click(await present("[data-chrome-plugin-up]"));
@@ -133,6 +140,8 @@ describe("the owner's Plugins page", () => {
 
 	it("says a plugin that moved can't be checked alone, with Apply", async () => {
 		const page = await pluginsApp({ address: viewAt(pluginNamed("acme.tally")) });
+		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugin-details-trigger]"));
 		await present("[data-chrome-plugin-check-again]");
 		await page.loaded();
 		// Its folder moved since it was applied.
@@ -174,6 +183,8 @@ describe("the owner's Plugins page", () => {
 	// Astra, final review of ERNDL-1838: the aborted read's error stood beside the new README.
 	it("shows no failure of a read a row's change superseded", async () => {
 		const page = await pluginsApp({ address: viewAt(POLLS) });
+		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugin-details-trigger]"));
 		await shows("readme", /Votes/);
 		await page.loaded();
 		// The row changes twice: the read the first change asks for is out as the second comes.
@@ -190,6 +201,8 @@ describe("the owner's Plugins page", () => {
 
 	it("reads the texts again when its row changes, dropping an answer it no longer waits for", async () => {
 		const page = await pluginsApp({ address: viewAt(POLLS) });
+		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugin-details-trigger]"));
 		await shows("readme", /Votes/);
 		await page.loaded();
 		const before = callsOf(page, "details", "file", "topics").length;
@@ -232,6 +245,8 @@ describe("the owner's Plugins page", () => {
 		});
 		await outsideText("polls/docs/z.md");
 		const page = await pluginsApp({ address: viewAt(POLLS) });
+		await page.loaded();
+		await page.user.click(await present("[data-chrome-plugin-details-trigger]"));
 		assert.equal(
 			(await present('[data-chrome-plugin-unshown="readme"]')).textContent,
 			"Too large to show here (1.4 MB)",

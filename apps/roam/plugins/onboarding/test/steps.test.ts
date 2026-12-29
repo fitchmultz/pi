@@ -103,7 +103,12 @@ describe("a step's state", () => {
 describe("the wizard", () => {
 	it("keeps Next waiting on a gated step until its facts hold, or while they are read", () => {
 		assert.equal(nextWaits("provider", facts(["provider"])), true);
-		assert.equal(nextWaits("provider", facts(["defaultsModel"])), true, "a provider and no model");
+		assert.equal(
+			nextWaits("provider", facts(["defaultsModel"])),
+			false,
+			"a provider alone unlocks progress without a mandatory defaults detour",
+		);
+		assert.equal(nextWaits("defaults", facts(["defaultsModel"])), false, "defaults is optional");
 		assert.equal(nextWaits("provider", facts([], ["provider"])), true, "still read");
 		assert.equal(nextWaits("provider", facts()), false);
 		assert.equal(nextWaits("session", facts(["session"])), true);
@@ -112,7 +117,8 @@ describe("the wizard", () => {
 	});
 
 	it("sends a step past a gate that doesn't hold back to the first such step", () => {
-		assert.equal(blockedBefore("tools", facts(["defaultsModel"])), "provider");
+		assert.equal(blockedBefore("tools", facts(["provider"])), "provider");
+		assert.equal(blockedBefore("tools", facts(["defaultsModel"])), undefined, "defaults no longer blocks progress");
 		assert.equal(blockedBefore("make", facts(["session", "agent"])), "session");
 		assert.equal(blockedBefore("make", facts(["agent"])), "agent");
 		assert.equal(blockedBefore("provider", facts(["provider"])), undefined, "the gated step itself stays");

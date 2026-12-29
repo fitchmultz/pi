@@ -331,5 +331,10 @@ export const catalog = {
 		signOutHere: "登出這個瀏覽器",
 		signOutHereAsk: "要登出這個瀏覽器嗎？",
 		signOutHereWhat: "這個瀏覽器必須重新登入。",
+		openSettings: "開啟設定",
+		updateAvailableShort: "有可用更新",
+		reconnectNow: "立即重新連線",
+		reloadView: "重新載入檢視",
+		goHome: "返回首頁",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

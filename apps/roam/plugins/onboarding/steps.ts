@@ -89,12 +89,13 @@ export const STEPS: StepTable = {
 /**
  * What each step's Next waits for: the facts that must hold before the walk goes on (none: Next goes at once). The walk
  * is a wizard: a step is reached only through the ones before it, each gate holding (`blockedBefore`).
+ * Picking a model provider unlocks progress directly without trapping users behind a mandatory defaults detour.
  */
 export const GATES: { readonly [S in TourStep]: readonly FactKey[] } = {
 	things: [],
-	provider: ["provider", "defaultsModel"],
+	provider: ["provider"],
 	machine: [],
-	defaults: ["defaultsModel"],
+	defaults: [],
 	tools: [],
 	agents: [],
 	skills: [],

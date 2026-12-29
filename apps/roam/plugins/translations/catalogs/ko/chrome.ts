@@ -333,5 +333,10 @@ export const catalog = {
 		signOutHere: "이 브라우저에서 로그아웃",
 		signOutHereAsk: "이 브라우저에서 로그아웃할까요?",
 		signOutHereWhat: "이 브라우저에서 다시 로그인해야 합니다.",
+		openSettings: "설정 열기",
+		updateAvailableShort: "업데이트 가능",
+		reconnectNow: "지금 다시 연결",
+		reloadView: "보기 새로고침",
+		goHome: "홈으로 이동",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

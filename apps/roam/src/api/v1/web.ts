@@ -238,6 +238,7 @@ export { locatedThing } from "../../things/locate.ts";
 export { inEffectOf, overrideStateOf } from "../../things/override-state.ts";
 export { usePerson } from "../../things/people-page.ts";
 export { CheckRow } from "../../things/row-tokens.ts";
+export { SETTINGS_TOPICS, type SettingsTopic } from "../../things/settings-topic.ts";
 // Other languages' titles and descriptions of plugins, which a translation plugin contributes.
 export { PluginTexts, type PluginTextsEntry } from "../../things/shown-plugins.ts";
 export type { InterfaceHeading, InterfaceOffer, InterfaceSortKey } from "../../things/thing-page.ts";

@@ -242,8 +242,8 @@ describe("Settings' things", () => {
 		search.focus();
 		await page.user.keyboard("Sternenwerkstatt");
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-things-row]").length, 0));
-		assert.equal((await present("[data-things-settings-loading]")).textContent, "Loading tools and plugin settings…");
-		assert.equal(document.body.textContent?.includes("No matching tools or plugin settings."), false);
+		assert.equal((await present("[data-things-settings-loading]")).textContent, "Loading settings…");
+		assert.equal(document.body.textContent?.includes("No matching settings."), false);
 		page.frames.release();
 		await gone("[data-things-settings-loading]");
 		await page.loaded();
@@ -314,7 +314,7 @@ describe("Settings' rows sharing a name", () => {
 		/** Row `id`'s text: its name, then what its end shows. */
 		const text = (id: string) => document.querySelector(`[data-things-row="${id}"]`)?.textContent ?? "";
 		await waitFor(() => assert.equal(text(notes), "PlanDocument"));
-		assert.equal(text(plan), "planA thing", "the other one too, though they differ only in case");
+		assert.equal(text(plan), "planAn item", "the other one too, though they differ only in case");
 		assert.equal(text(lamp), "Ideas", "a name no other row has: no kind");
 	});
 });
@@ -394,5 +394,44 @@ describe("a place's Archive, a row's Hide here", () => {
 		// Hidden, the sheet closes: every call it sent was made by then.
 		await gone("[data-things-thing-sheet]");
 		assert.equal(calls(page, "hideThing").length, 1);
+	});
+});
+describe("unified 8-topic Settings hub and scope switch", () => {
+	it("shows all 8 fixed topics, switches scope between Everywhere and This project, and filters by topic", async () => {
+		const { page, plan } = await worldPage(
+			{ as: "owner", builtIns: ["things", "preferences", "transcript", "model-tools"] },
+			async ({ pi, thing }) => ({
+				plan: await thing(DocumentKind, "Plan", pi),
+			}),
+		);
+		page.render(<Settings target={{ kind: "workspace", workspace: page.team }} />);
+		await present(`[data-things-row="${plan}"]`);
+		const topics = [...document.querySelectorAll("[data-things-topic-tab]")].map((el) =>
+			el.getAttribute("data-things-topic-tab"),
+		);
+		assert.deepEqual(topics, [
+			"all",
+			"general",
+			"models",
+			"sessions",
+			"notificationsAndVoice",
+			"tools",
+			"computers",
+			"accountsAndSecrets",
+			"plugins",
+		]);
+		const scopes = [...document.querySelectorAll("[data-things-scope]")].map((el) => el.textContent);
+		assert.deepEqual(scopes, ["Everywhere", "This project"]);
+		await page.user.click(await present('[data-things-topic-tab="models"]'));
+		assert.equal(document.querySelector('[data-things-topic-tab="models"]')?.getAttribute("aria-pressed"), "true");
+		await page.user.click(await present(`[data-things-scope="${page.pi}"]`));
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector(`[data-things-scope="${page.pi}"]`)?.getAttribute("aria-pressed"),
+				"true",
+				"scope switch activates Everywhere in place",
+			),
+		);
+		await present(`[data-things-workspace-settings="${page.pi}"]`);
 	});
 });

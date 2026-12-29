@@ -25,15 +25,32 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 					await page.server.stop(context);
 					await browser.wait(`${STATUS} !== null`);
 					const icon = await browser.box("[data-connection] svg");
-					const status = await browser.box("[data-connection]");
 					const account = await browser.box("[data-title-bar] [data-account]");
 					assert.equal(icon.width, 20);
 					assert.equal(icon.height, 20);
 					assert.equal(icon.y + icon.height / 2, account.y + account.height / 2);
-					assert.equal(status.width === icon.width, viewport.phone);
-					assert.equal(await browser.evaluate(`getComputedStyle(${STATUS}).pointerEvents`), "none");
+					const interactive = await browser.evaluate(`${STATUS}.dataset.connection === "waiting"`);
 					assert.equal(
-						await browser.evaluate(`${STATUS}.textContent === ${STATUS}.getAttribute("aria-label")`),
+						await browser.evaluate(`getComputedStyle(${STATUS}).pointerEvents`),
+						interactive ? "auto" : "none",
+						"disconnected waiting status is interactive",
+					);
+					if (interactive) {
+						assert.equal(
+							await browser.evaluate(`document.querySelector("[data-connection-reconnect]") !== null`),
+							true,
+							"shows Reconnect now button while offline",
+						);
+						// Clicking Reconnect now wakes Chord's real connection loop immediately without waiting out backoff.
+						await browser.evaluate(`document.querySelector("[data-connection-reconnect]").click()`);
+						await browser.wait(
+							`${STATUS}?.dataset.connection === "connecting" || ${STATUS}?.dataset.connection === "waiting"`,
+						);
+					}
+					assert.equal(
+						await browser.evaluate(
+							`${STATUS}.getAttribute("aria-label") === "Offline" || ${STATUS}.getAttribute("aria-label") === "Connecting…"`,
+						),
 						true,
 					);
 					// Astra, ERNDL-1271 round 1, should 8: a status names itself only by its label, not by its text.

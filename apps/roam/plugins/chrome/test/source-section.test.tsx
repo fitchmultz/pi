@@ -103,7 +103,12 @@ async function opened({
 describe("the Plugins page's plugin sources", () => {
 	it("says a plugin's update on its row, and its source, version, listing and other plugins in its section", async () => {
 		const { page, source, next } = await opened({ moves: quiz("1.3.0"), address: LIST });
-		await says('li:has([data-chrome-plugin$="/quiz"])', `Update available: ${next}`);
+		await says('li:has([data-chrome-plugin$="/quiz"])', "Update available");
+		assert.doesNotMatch(
+			document.querySelector('li:has([data-chrome-plugin$="/quiz"])')?.textContent ?? "",
+			new RegExp(next),
+			"main plugin list hides exact version strings",
+		);
 		await page.loaded();
 		await page.user.click((await present('[data-chrome-plugin$="/quiz"]')).closest("li")!.querySelector("a")!);
 		const section = await present("[data-chrome-source]");
@@ -124,6 +129,7 @@ describe("the Plugins page's plugin sources", () => {
 		await gone('[data-chrome-source-act="update"]');
 		assert.deepEqual(callsOf(page, "update"), [{ method: "update", args: { source } }]);
 		await says("[data-chrome-source-label]", next);
+		await page.user.click(await present("[data-chrome-plugin-details-trigger]"));
 		await says("[data-chrome-plugin-view]", "1.3.0");
 		const sourceList = document.querySelector("[data-chrome-source] > ul[data-chrome-source-only]");
 		assert.ok(sourceList !== null);
@@ -300,6 +306,7 @@ describe("the Plugins page's plugin sources", () => {
 		const page = await pluginsApp();
 		const row = `[data-chrome-source-row="${source}"]`;
 		const last = "[data-chrome-plugins-last-apply]";
+		await page.user.click(await present("[data-chrome-plugins-details] button"));
 		const previous = (await present(last)).getAttribute("data-chrome-plugins-last-apply");
 		await present(row);
 		await page.loaded();

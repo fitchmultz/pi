@@ -70,5 +70,9 @@ export const catalog = {
 		backToModels: "모델로 돌아가기",
 		guestLead: "공유받은 항목을 앱에서 열기",
 		guestNothing: "이 Pi에서 아직 공유받은 항목이 없습니다.",
+		newSession: "새 세션",
+		recentSessions: "최근 세션",
+		projects: "프로젝트",
+		openSettings: "설정",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;
