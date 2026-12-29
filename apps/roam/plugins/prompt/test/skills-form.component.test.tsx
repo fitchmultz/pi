@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
 import { defineFacet, PluginInfo, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { PluginTexts, useThing } from "@earendil-works/pi-roam/v1/web";
+import { PluginTexts, ThingPart, useThing } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
 import { asAgent } from "../../../test/component-world.node.ts";
 import { BY, gone, present } from "../../../test/world-page.tsx";
@@ -301,11 +301,35 @@ describe("plugin skills in Settings", () => {
 		assert.ok(contributor.getByText("Open the field guide.", { exact: false }).checkVisibility());
 	});
 
-	it("uses the localized plugin title when discovery agrees with the session's worker", async () => {
-		const { page, session } = await promptPage(GERMAN_TITLES);
-		await showAt(page, session);
-		const contributor = within(await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" }));
-		assert.ok(contributor.getByText("Walk through the session.", { exact: false }).checkVisibility());
+	it("shows worker skills before the installed titles arrive, then localizes matching titles", async () => {
+		const { page, session } = await promptPage({
+			...GERMAN_TITLES,
+			builtIns: [...GERMAN_TITLES.builtIns, "preferences", "transcript", "mentions", "prompt"],
+		});
+		const skills = await seeded(page, SkillsKind);
+		page.frames.gate(InstalledPluginSkills.name);
+		let walkthrough: HTMLElement;
+		try {
+			page.render(<ThingPart part="Settings" readOnly thing={skills} workspace={session} />);
+			await waitFor(() =>
+				assert.ok(
+					page.frames
+						.held()
+						.some((frame) => frame.kind === "hold" && frame.contract === InstalledPluginSkills.name),
+					"the installed-title hold is pending",
+				),
+			);
+			const sessionTools = within(await page.screen.findByRole("region", { name: "Session Tools" }));
+			walkthrough = sessionTools.getByText(/Walk through the session\./);
+			assert.ok(walkthrough.checkVisibility());
+			const bundled = within(page.screen.getByRole("region", { name: "Bundled Skills" }));
+			assert.ok(bundled.getByText(/Read the guide\./).checkVisibility());
+		} finally {
+			page.frames.release();
+		}
+		const translated = await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" });
+		assert.ok(translated.contains(walkthrough) && walkthrough.checkVisibility());
+		assert.ok((await page.screen.findByRole("region", { name: "Mitgelieferte Werkzeuge" })).checkVisibility());
 		assert.deepEqual(listedAt(page, PluginInfo), [], "no per-plugin title holds");
 		assert.equal(listedAt(page, InstalledPluginSkills).length, 1, "one server hold for all worker titles");
 	});
