@@ -4,13 +4,6 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { catalog as deDebug } from "../../translations/catalogs/de/debug.ts";
-import { catalog as esDebug } from "../../translations/catalogs/es/debug.ts";
-import { catalog as frDebug } from "../../translations/catalogs/fr/debug.ts";
-import { catalog as jaDebug } from "../../translations/catalogs/ja/debug.ts";
-import { catalog as koDebug } from "../../translations/catalogs/ko/debug.ts";
-import { catalog as zhHansDebug } from "../../translations/catalogs/zh-Hans/debug.ts";
-import { catalog as zhHantDebug } from "../../translations/catalogs/zh-Hant/debug.ts";
 import { messages as debugMessages } from "../messages.ts";
 import { stepOf } from "../steps.ts";
 import { traceOf } from "../trace.ts";
@@ -89,24 +82,12 @@ describe("the trace", () => {
 		);
 	});
 
-	it("never formats rounded durations as 60 seconds across English and all 7 translation catalogs", () => {
-		const en = debugMessages.in(undefined);
-		const formatters = [
-			["en", (ms: number) => en("duration", ms)],
-			["de", deDebug.messages.duration],
-			["es", esDebug.messages.duration],
-			["fr", frDebug.messages.duration],
-			["ja", jaDebug.messages.duration],
-			["ko", koDebug.messages.duration],
-			["zh-Hans", zhHansDebug.messages.duration],
-			["zh-Hant", zhHantDebug.messages.duration],
-		] as const;
-		for (const [locale, format] of formatters) {
-			assert.doesNotMatch(format(299_600), /\b60\b/, `${locale}: 299.6s carries to 5 min 0 s`);
-			assert.match(format(299_600), /5.*0/, `${locale}: 299.6s -> 5m 0s`);
-			assert.doesNotMatch(format(59_960), /\b60\b/, `${locale}: 59.96s carries to 1 min 0 s`);
-			assert.match(format(59_960), /1.*0/, `${locale}: 59.96s -> 1m 0s`);
-			assert.doesNotMatch(format(999.6), /1[,.]?000/, `${locale}: 999.6ms carries to 1 s`);
-		}
+	it("never formats rounded durations as 60 seconds", () => {
+		const format = (ms: number) => debugMessages.in(undefined)("duration", ms);
+		assert.doesNotMatch(format(299_600), /\b60\b/, "299.6s carries to 5 min 0 s");
+		assert.match(format(299_600), /5.*0/, "299.6s -> 5m 0s");
+		assert.doesNotMatch(format(59_960), /\b60\b/, "59.96s carries to 1 min 0 s");
+		assert.match(format(59_960), /1.*0/, "59.96s -> 1m 0s");
+		assert.doesNotMatch(format(999.6), /1[,.]?000/, "999.6ms carries to 1 s");
 	});
 });

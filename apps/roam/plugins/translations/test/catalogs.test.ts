@@ -57,6 +57,17 @@ for (const language of languages)
 					name,
 				);
 		});
+
+		it("never formats rounded debug durations as 60 seconds", () => {
+			const debugCatalog = language.catalogs.find((catalog) => catalog.namespace === "pi.debug");
+			assert.ok(debugCatalog !== undefined, `${language.name}: missing pi.debug catalog`);
+			const duration = debugCatalog.messages.duration as (ms: number) => string;
+			assert.doesNotMatch(duration(299_600), /\b60\b/, `${language.locale}: 299.6s carries to 5 min 0 s`);
+			assert.match(duration(299_600), /5.*0/, `${language.locale}: 299.6s -> 5m 0s`);
+			assert.doesNotMatch(duration(59_960), /\b60\b/, `${language.locale}: 59.96s carries to 1 min 0 s`);
+			assert.match(duration(59_960), /1.*0/, `${language.locale}: 59.96s -> 1m 0s`);
+			assert.doesNotMatch(duration(999.6), /1[,.]?000/, `${language.locale}: 999.6ms carries to 1 s`);
+		});
 	});
 
 it("lists every catalog of the built-in plugins among the sources", () => {
