@@ -4,7 +4,7 @@
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { SessionId, TableItem } from "@earendil-works/pi-roam/v1";
 import type { TranscriptItem } from "@earendil-works/pi-roam/v1/web";
-import { resultPlacement, standaloneTools } from "./cards.ts";
+import { hiddenTools, resultPlacement, standaloneTools } from "./cards.ts";
 import type { ToolCardEntry } from "./contract.web.ts";
 import type { ConversationModel } from "./conversation-model.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
@@ -72,6 +72,7 @@ export function sharedRows(
 		resultPlacement(cards, session),
 		detail,
 		target,
+		hiddenTools(cards),
 	);
 	variants[variant] = {
 		items,

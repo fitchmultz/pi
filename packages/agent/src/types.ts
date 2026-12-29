@@ -44,8 +44,10 @@ export type StreamFn = (
  * - "parallel": tool calls are prepared sequentially, then allowed tools execute concurrently.
  *   `tool_execution_end` is emitted in tool completion order after each tool is finalized,
  *   while tool-result message artifacts are emitted later in assistant source order.
+ * - "after-batch": this tool's entire lifecycle runs after regular tools have settled.
+ *   After-batch calls run one at a time in assistant source order.
  */
-export type ToolExecutionMode = "sequential" | "parallel";
+export type ToolExecutionMode = "sequential" | "parallel" | "after-batch";
 
 /**
  * Controls how many queued user messages are injected when the agent loop reaches a queue drain point.
@@ -83,6 +85,7 @@ export interface BeforeToolCallResult {
  * - `isError`: if provided, replaces the tool result error flag
  * - `usage`: if provided, replaces the tool result usage
  * - `terminate`: if provided, replaces the early-termination hint
+ * - `silent`: if provided, replaces the error-safe batch termination hint
  * - `structuredContent`: if provided, replaces the structured content. If `content` is provided
  *   without it, the structured content is dropped, because it may no longer match the content.
  *   Return it along with `content` to keep it.
@@ -102,6 +105,8 @@ export interface AfterToolCallResult {
 	 * Early termination only happens when every finalized tool result in the batch sets this to true.
 	 */
 	terminate?: boolean;
+	/** End the turn if this call and all its siblings succeed. */
+	silent?: boolean;
 }
 
 /** Context passed to `beforeToolCall`. */
@@ -336,7 +341,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 *
 	 * Default: "parallel"
 	 */
-	toolExecution?: ToolExecutionMode;
+	toolExecution?: Exclude<ToolExecutionMode, "after-batch">;
 
 	/**
 	 * Resolve provider-native calls before looking up a declared function by name.
@@ -363,6 +368,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 * - `isError` replaces the error flag
 	 * - `usage` replaces the tool result usage
 	 * - `terminate` replaces the early-termination hint
+	 * - `silent` replaces the error-safe batch termination hint
 	 *
 	 * Any omitted fields keep their original values. No deep merge is performed.
 	 * The hook receives the agent abort signal and is responsible for honoring it.
@@ -480,6 +486,8 @@ export interface AgentToolResult<T = JsonValue | undefined> {
 	 * Early termination only happens when every finalized tool result in the batch sets this to true.
 	 */
 	terminate?: boolean;
+	/** End the turn if this call and all its siblings succeed. Not recorded in tool-result messages. */
+	silent?: boolean;
 }
 
 /** Final outcome of a tool call after hooks ran. */
@@ -541,6 +549,7 @@ export interface AgentTool<TParameters extends object = object, TDetails = any> 
 	 * Per-tool execution mode override.
 	 * - "sequential": this tool must execute one at a time with other tool calls.
 	 * - "parallel": this tool can execute concurrently with other tool calls.
+	 * - "after-batch": this tool runs after all regular calls, without changing their execution mode.
 	 *
 	 * If omitted, the default execution mode applies.
 	 */

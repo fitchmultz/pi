@@ -48,6 +48,12 @@
 			"import": "./dist/tools/edit-diff.js",
 			"default": "./dist/tools/edit-diff.js"
 		},
+		"./tools/stay-silent": {
+			"source": "./src/tools/stay-silent.ts",
+			"types": "./dist/tools/stay-silent.d.ts",
+			"import": "./dist/tools/stay-silent.js",
+			"default": "./dist/tools/stay-silent.js"
+		},
 		"./images": {
 			"source": "./src/images/index.ts",
 			"types": "./dist/images/index.d.ts",

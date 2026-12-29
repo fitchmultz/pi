@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { streamSimple } from "../src/compat.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
-import type { Api, Context, DocumentAttachment, InputContent, Model } from "../src/types.ts";
+import type { Api, Context, DocumentAttachment, InputContent, Message, Model } from "../src/types.ts";
 import { DOCUMENT_MIME_TYPES } from "../src/utils/document.ts";
 
 const direct = getBuiltinModel("anthropic", "claude-sonnet-4-6");
@@ -17,7 +17,13 @@ const pdf: DocumentAttachment = {
 const image: InputContent = { type: "image", mimeType: "image/png", data: "AP8=" };
 const note: InputContent = { type: "text", text: "Compare" };
 
-async function capture(model: Model<Api>, user: InputContent[], tool?: InputContent[], error?: InputContent[]) {
+async function capture(
+	model: Model<Api>,
+	user: InputContent[],
+	tool?: InputContent[],
+	error?: InputContent[],
+	replay?: (messages: Message[]) => void,
+) {
 	const context: Context = { messages: [{ role: "user", content: user, timestamp: 1 }] };
 	if (tool) {
 		const replies = error ? [error, tool] : [tool];
@@ -49,6 +55,7 @@ async function capture(model: Model<Api>, user: InputContent[], tool?: InputCont
 			});
 		}
 	}
+	replay?.(context.messages);
 	const original = structuredClone(context);
 	let payload: unknown;
 	const result = await streamSimple(model, context, {
@@ -96,8 +103,11 @@ describe("Anthropic Messages documents", () => {
 describe("Converse documents", () => {
 	const bytes = Uint8Array.from(Buffer.from(pdf.data, "base64"));
 
-	it("names PDFs across the request and keeps the cache point after Claude error attachments", async () => {
-		const body = await capture(claude, [pdf], [note, pdf], [pdf, image]);
+	it("keeps Claude's sibling results together across a system update before bridging to error attachments", async () => {
+		const body = await capture(claude, [pdf], [note, pdf], [pdf, image], (messages) => {
+			messages.splice(3, 0, { role: "system", content: "Updated prompt", timestamp: 4 });
+			messages.push({ role: "user", content: "Continue", timestamp: 6 });
+		});
 		const documentText: unknown = expect.stringContaining("document");
 		const anyString: unknown = expect.any(String);
 		const callZeroText: unknown = expect.stringContaining("call-0");
@@ -114,9 +124,13 @@ describe("Converse documents", () => {
 					content: [{ text: "Compare" }, { document: { name: "Document 2", format: "pdf", source: { bytes } } }],
 				},
 			},
+		]);
+		expect(body).toHaveProperty("messages.3", { role: "assistant", content: [{ text: "." }] });
+		expect(body).toHaveProperty("messages.4.content", [
 			{ text: callZeroText },
 			{ document: { name: "Document 3", format: "pdf", source: { bytes } } },
 			{ image: { format: "png", source: { bytes: Uint8Array.of(0, 255) } } },
+			{ text: "Continue" },
 			{ cachePoint: { type: "default" } },
 		]);
 	});

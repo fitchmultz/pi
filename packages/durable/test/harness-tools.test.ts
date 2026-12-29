@@ -34,7 +34,13 @@ import {
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
 import { NodeExecutionEnv } from "../src/env/node.ts";
-import { createBashTool, createEditTool, createReadTool } from "../src/tools/index.ts";
+import {
+	createBashTool,
+	createEditTool,
+	createReadTool,
+	createStaySilentTool,
+	STAY_SILENT_TOOL_NAME,
+} from "../src/tools/index.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf } from "./chat-support.ts";
 import { addHooks, addTask, addTool, type Installed } from "./harness-support.ts";
 import { context } from "./session-support.ts";
@@ -343,6 +349,118 @@ describe("tool round", () => {
 		expect(events).toEqual(["a", "b"]);
 		await result.harness.close(context);
 	});
+});
+
+describe("after-batch tools", () => {
+	const SILENT = STAY_SILENT_TOOL_NAME;
+
+	it.each(["parallel", "sequential"] as const)(
+		"waits for %s regular siblings and then runs after-batch calls in source order",
+		async (mode) => {
+			const setup = chatSetup();
+			const trace: string[] = [];
+			const started = deferred();
+			addTool(
+				setup.registry,
+				createStaySilentTool(() => {
+					trace.push("silent");
+					return undefined;
+				}),
+			);
+			addTool(
+				setup.registry,
+				tool(
+					"regular_a",
+					async () => {
+						trace.push("start a");
+						if (mode === "parallel") await started.promise;
+						trace.push("end a");
+						return {};
+					},
+					{ executionMode: mode },
+				),
+			);
+			addTool(
+				setup.registry,
+				tool("regular_b", async () => {
+					trace.push("regular b");
+					started.resolve();
+					return {};
+				}),
+			);
+			addTool(
+				setup.registry,
+				tool(
+					"last",
+					async () => {
+						trace.push("last");
+						return {};
+					},
+					{ executionMode: "after-batch" },
+				),
+			);
+			addHooks(setup.registry, ToolTask, {
+				beforeTool: (call) => {
+					if (call.name === SILENT) trace.push("preflight silent");
+				},
+			});
+			const { harness, root, status } = await run(setup, [
+				calls([SILENT, {}, "c1"], ["regular_a", {}, "c2"], ["last", {}, "c3"], ["regular_b", {}, "c4"]),
+				DONE,
+			]);
+			try {
+				expect(status).toBe("done");
+				expect(setup.faux.state.callCount).toBe(1);
+				expect(trace).toEqual([
+					...(mode === "parallel" ? ["start a", "regular b", "end a"] : ["start a", "end a", "regular b"]),
+					"preflight silent",
+					"silent",
+					"last",
+				]);
+				const { messages } = await root.context(context);
+				expect(
+					messages.filter((message) => message.role === "toolResult").map((message) => message.toolCallId),
+				).toEqual(["c1", "c2", "c3", "c4"]);
+			} finally {
+				await harness.close(context);
+			}
+		},
+	);
+
+	it.each(["none", "flag", "throw"] as const)(
+		"ends quietly only when there's no sibling failure (%s)",
+		async (failure) => {
+			const setup = chatSetup();
+			addTool(
+				setup.registry,
+				createStaySilentTool(() => undefined),
+			);
+			addTool(
+				setup.registry,
+				tool("fail", async () => {
+					if (failure === "throw") throw new Error("Tool failed");
+					return { isError: true };
+				}),
+			);
+			const silent = [SILENT, {}, "c1"] as const;
+			const response = failure === "none" ? calls(silent) : calls(silent, ["fail", {}, "c2"]);
+			const { harness, entries, status } = await run(setup, [response, DONE]);
+			try {
+				expect(status).toBe("done");
+				expect(setup.faux.state.callCount).toBe(failure === "none" ? 1 : 2);
+				expect(results(entries).map(({ toolName, isError }) => [toolName, isError])).toEqual(
+					failure === "none"
+						? [[SILENT, false]]
+						: [
+								["fail", true],
+								[SILENT, false],
+							],
+				);
+			} finally {
+				await harness.close(context);
+			}
+		},
+	);
 });
 
 describe("tool results", () => {

@@ -9,7 +9,7 @@ import { type EpochMs, epochOf, type JsonObject } from "@earendil-works/pi-roam/
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
-import { isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
+import { hiddenTools, isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
 import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
@@ -277,6 +277,7 @@ export function committedRows(
 	placement: ResultPlacement,
 	detail: Detail,
 	revealEntry?: EntryId,
+	hidden: ReadonlySet<string> = hiddenTools(undefined),
 ): readonly Row[] {
 	const results = new Map<string, EntryRecord>();
 	const called = new Set<string>();
@@ -299,7 +300,7 @@ export function committedRows(
 	}
 	const rows: Row[] = [];
 	let hasRequests = false;
-	const activity = new Activity(rows, cache, standalone, placement, detail);
+	const activity = new Activity(rows, cache, standalone, placement, detail, hidden);
 	rows.push(
 		cache.row("edge", [items[0]?.kind === "earlier"], () => ({
 			kind: "edge",
@@ -318,8 +319,14 @@ export function committedRows(
 		const entry = item.entry;
 		switch (entry.kind) {
 			case KNOWN.toolResult: {
-				const id = (entry.model?.[0] as { toolCallId?: string } | undefined)?.toolCallId;
-				if (id !== undefined && !called.has(id)) activity.call(calls.ofResult(entry, id));
+				const result = entry.model?.[0] as { toolCallId?: string; toolName?: string } | undefined;
+				if (
+					result?.toolCallId !== undefined &&
+					!called.has(result.toolCallId) &&
+					!hidden.has(result.toolName ?? "")
+				) {
+					activity.call(calls.ofResult(entry, result.toolCallId));
+				}
 				break;
 			}
 			case KNOWN.system:
@@ -431,8 +438,9 @@ function assistantRows(
 	const parts = message.content;
 	const text = parts.some((part) => part.type === "text" && part.text.trim() !== "");
 	const thinking = parts.some((part) => part.type === "thinking" && part.thinking.trim() !== "");
-	const called = parts.filter((part) => part.type === "toolCall");
-	const onlyThinking = thinking && !text && called.length === 0;
+	const toolCalls = parts.filter((part) => part.type === "toolCall");
+	const called = toolCalls.filter((part) => !activity.hidden.has(part.name));
+	const onlyThinking = thinking && !text && toolCalls.length === 0;
 	if (thinking) activity.thought(entry, onlyThinking ? epochOf(message.timestamp) : undefined);
 	// A referenced answer must be readable even at the detail level that groups it under Steps.
 	if (text && activity.notes && called.length > 0 && entry.id !== revealEntry) activity.note(entry);
@@ -473,17 +481,26 @@ class Activity {
 	readonly #standalone: Standalone;
 	readonly #placement: ResultPlacement;
 	readonly #detail: Detail;
+	readonly hidden: ReadonlySet<string>;
 	#steps: Step[] = [];
 	/** What the row's cache compares: each step's call or entry. */
 	#inputs: (CallRef | EntryRecord)[] = [];
 	#answeredAt: EpochMs | undefined;
 
-	constructor(rows: Row[], cache: RowCache<Row>, standalone: Standalone, placement: ResultPlacement, detail: Detail) {
+	constructor(
+		rows: Row[],
+		cache: RowCache<Row>,
+		standalone: Standalone,
+		placement: ResultPlacement,
+		detail: Detail,
+		hidden: ReadonlySet<string>,
+	) {
 		this.#rows = rows;
 		this.#cache = cache;
 		this.#standalone = standalone;
 		this.#placement = placement;
 		this.#detail = detail;
+		this.hidden = hidden;
 	}
 
 	/** Whether texts that calls follow are the run's notes (detail 1), not answers of their own. */
@@ -499,6 +516,7 @@ class Activity {
 	 * waits for the turn's end.
 	 */
 	call(call: CallRef): void {
+		if (this.hidden.has(call.name)) return;
 		if (
 			call.kind === "call" &&
 			isStandalone(this.#standalone, call.name, () => ({ kind: "object", value: call.args }))
@@ -648,14 +666,17 @@ export class CallCache {
 export type StreamingParts = { readonly text: boolean; readonly thinking: boolean; readonly calls: number };
 
 /** What a streaming answer has so far (`LiveSlices.answer`), as far as rows place it. */
-export function streamingParts(answer: NonNullable<LiveSlices["answer"]>): StreamingParts {
+export function streamingParts(
+	answer: NonNullable<LiveSlices["answer"]>,
+	hidden: ReadonlySet<string> = hiddenTools(undefined),
+): StreamingParts {
 	let text = false;
 	let thinking = false;
 	let calls = 0;
 	for (const part of answer.content) {
 		if (part.type === "text") text ||= part.text.trim() !== "";
 		else if (part.type === "thinking") thinking ||= part.thinking.trim() !== "";
-		else if (part.type === "toolCall") calls++;
+		else if (part.type === "toolCall" && !hidden.has(part.name)) calls++;
 	}
 	return { text, thinking, calls };
 }
@@ -747,6 +768,7 @@ export function tailRows(
 	standalone: Standalone,
 	detail: Detail,
 	previous: readonly TailRow[],
+	hidden: ReadonlySet<string> = hiddenTools(undefined),
 ): readonly TailRow[] {
 	const rows: TailRow[] = [];
 	if (standalone.size > 0) {
@@ -754,7 +776,7 @@ export function tailRows(
 			for (const slot of group) {
 				const key = nestedKey(slot.callId);
 				const args = () => ({ kind: "object", value: slot.arguments as JsonObject }) as const;
-				if (isStandalone(standalone, slot.name, args) && !committed.has(key))
+				if (!hidden.has(slot.name) && isStandalone(standalone, slot.name, args) && !committed.has(key))
 					rows.push({ kind: "live-nested", key, parent, toolCall: slot.callId });
 			}
 		}
@@ -771,7 +793,7 @@ export function tailRows(
 	const answer = slices.answer;
 	// Committed already when the last row is its own (the slices lag the entries by a frame).
 	const fresh = answer !== undefined && responseOf(last) !== answer.timestamp;
-	const parts = answer === undefined || !fresh ? undefined : streamingParts(answer);
+	const parts = answer === undefined || !fresh ? undefined : streamingParts(answer, hidden);
 	const shown = answer !== undefined && showsWords(answer, previous);
 	// An answer that begins with its words stands where the run's line waited, with no line before it.
 	const line = afterKey("act", last.key);

@@ -808,13 +808,22 @@ function inputChunks(content: InputContent[], role: "user" | "toolResult"): Mist
 
 function toChatMessages(messages: Message[]): MistralChatMessage[] {
 	const result: MistralChatMessage[] = [];
+	let leading = true;
 
 	for (const [index, msg] of messages.entries()) {
 		if (msg.role === "system") {
 			const text = index === 0 ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg);
-			if (text.length > 0) result.push({ role: "system", content: sanitizeSurrogates(text) });
+			if (text.length > 0) {
+				const content = sanitizeSurrogates(text);
+				result.push(
+					leading
+						? { role: "system", content }
+						: { role: "user", content: `<system_update>\n${content}\n</system_update>` },
+				);
+			}
 			continue;
 		}
+		leading = false;
 
 		if (msg.role === "user") {
 			if (typeof msg.content === "string") {

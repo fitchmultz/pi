@@ -39,7 +39,7 @@ import {
 	ThoughtWords,
 	useCallStatusWord,
 } from "./call-words.tsx";
-import { callFailed, cardCallOf, toolCallOf } from "./cards.ts";
+import { callFailed, cardCallOf, hiddenTools, toolCallOf } from "./cards.ts";
 import { sharedRows } from "./committed-rows.ts";
 import { answerOf, entryTime } from "./content.ts";
 import type { CardCall, SidePartProps, StepsSpot, ToolCall, ToolCard, ToolDiagnostic } from "./contract.web.ts";
@@ -244,6 +244,7 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 			? { kind: "route", step: liveStep, fallback, detail: runs }
 			: undefined,
 		committedAt,
+		hiddenTools(cards),
 	);
 	// After-text steps in a split run do not extend the preceding activity.
 	const row = live === undefined ? target?.row : live.side === "before" ? current : undefined;

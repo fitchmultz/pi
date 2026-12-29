@@ -2,6 +2,7 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import {
@@ -501,6 +502,8 @@ export class ExtensionRunner {
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () =>
 		normalizeBuildSystemPromptOptions({ cwd: this.cwd });
 	private getEffectiveSystemPromptOptionsFn: ExtensionContextActions["getEffectiveSystemPromptOptions"];
+	private getBackgroundWorkFn: ExtensionContextActions["getBackgroundWork"];
+	private readonly backgroundWorkQuery = new AsyncLocalStorage<true>();
 	private getContextFilesForDirectoryFn: ExtensionContextActions["getContextFilesForDirectory"];
 	private executeToolFn: ExtensionContextActions["executeTool"];
 	private runInBackgroundFn: ExtensionContextActions["runInBackground"];
@@ -625,6 +628,7 @@ export class ExtensionRunner {
 		this.getSignalFn = contextActions.getSignal;
 		this.abortFn = contextActions.abort;
 		this.hasPendingMessagesFn = contextActions.hasPendingMessages;
+		this.getBackgroundWorkFn = contextActions.getBackgroundWork;
 		this.shutdownHandler = contextActions.shutdown;
 		this.getContextUsageFn = contextActions.getContextUsage;
 		this.compactFn = contextActions.compact;
@@ -1356,31 +1360,33 @@ export class ExtensionRunner {
 	 * Handlers run outside the working-session gate: asking must not invalidate a save or count as activity.
 	 */
 	async emitBackgroundWork(): Promise<BackgroundWork[]> {
-		if (!this.hasHandlers("background_work")) return [];
-		const event: BackgroundWorkEvent = { type: "background_work" };
-		const work: BackgroundWork[] = [];
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
-			for (const handler of handlers) {
-				try {
-					const result = (await invokeHandler(
-						ext,
-						handler,
-						event,
-						this.scopeContext(this.createContext(), ext.path),
-						(error) => this.emitError(error),
-					)) as BackgroundWorkEventResult | undefined;
-					if (result) work.push(...result.work);
-				} catch (err) {
-					this.emitError({
-						extensionPath: ext.path,
-						event: event.type,
-						error: err instanceof Error ? err.message : String(err),
-						stack: err instanceof Error ? err.stack : undefined,
-					});
+		if (this.backgroundWorkQuery.getStore() || !this.hasHandlers("background_work")) return [];
+		return this.backgroundWorkQuery.run(true, async () => {
+			const event: BackgroundWorkEvent = { type: "background_work" };
+			const work: BackgroundWork[] = [];
+			for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
+				for (const handler of handlers) {
+					try {
+						const result = (await invokeHandler(
+							ext,
+							handler,
+							event,
+							this.scopeContext(this.createContext(), ext.path),
+							(error) => this.emitError(error),
+						)) as BackgroundWorkEventResult | undefined;
+						if (result) work.push(...result.work);
+					} catch (err) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: event.type,
+							error: err instanceof Error ? err.message : String(err),
+							stack: err instanceof Error ? err.stack : undefined,
+						});
+					}
 				}
 			}
-		}
-		return work;
+			return work;
+		});
 	}
 
 	/** A read-only query outside the working-session gate, like background_work. */
@@ -1456,6 +1462,7 @@ export class ExtensionRunner {
 		const runner = this;
 		const getModel = this.getModel;
 		const getScopedModels = this.getScopedModels;
+		const getBackgroundWork = this.getBackgroundWorkFn;
 		const sessionId = this.tryShutdownIfIdle ? this.sessionManager.getSessionId() : undefined;
 		return {
 			get ui() {
@@ -1534,6 +1541,12 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.hasPendingMessagesFn();
 			},
+			getBackgroundWork: getBackgroundWork
+				? () => {
+						runner.assertActive();
+						return getBackgroundWork();
+					}
+				: undefined,
 			getPendingTools: () => {
 				runner.assertActive();
 				return runner.getPendingTools();

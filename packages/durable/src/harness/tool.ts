@@ -134,7 +134,9 @@ export type ToolTaskCheckpoint =
  * already holding its outcome as `completing` when the Harness upgraded finishes with a version 1 result,
  * `{ entryId, control? }` without `kind`; treat a result without `kind` as a model-issued call's.
  */
-export type ToolTaskResult = { kind: "model"; entryId: EntryId; control?: ToolControl } | { kind: "nested" };
+export type ToolTaskResult =
+	| { kind: "model"; entryId: EntryId; control?: ToolControl; isError?: true }
+	| { kind: "nested" };
 
 /**
  * Memo of a tool task that made a nested call, in any attempt, committed before the first admission of each attempt:
@@ -1393,7 +1395,13 @@ async function settle(
 				result.control === undefined || ending.status !== "completed"
 					? {}
 					: { control: copyJson(result.control as JsonValue, { omitUndefinedProperties: true }) as ToolControl };
-			settled = { kind: "model", entryId: entry.id, ...control };
+			const message = entry.model?.[0];
+			settled = {
+				kind: "model",
+				entryId: entry.id,
+				...control,
+				...(message?.role === "toolResult" && message.isError ? { isError: true } : {}),
+			};
 		}
 		// A call that made no nested calls, in any attempt, has no slots below it; skipping the scan keeps many leaves
 		// linear. Committed before the read: no nested call is admitted after `ended`.

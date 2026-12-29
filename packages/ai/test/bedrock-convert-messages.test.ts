@@ -167,6 +167,61 @@ describe("Bedrock message roles", () => {
 			{ role: "user", content: [{ text: "Continue" }] },
 		]);
 	});
+
+	it.each(["us.meta.llama3-3-70b-instruct-v1:0", "us.mistral.pixtral-large-2502-v1:0"])(
+		"keeps a batch of tool results together and isolated from the next user input on %s",
+		async (id) => {
+			const payload = await capturePayload(
+				{
+					messages: [
+						{ role: "user", content: "Start", timestamp: 1 },
+						assistant([
+							{ type: "toolCall", name: "lookup", id: "call-1", arguments: {} },
+							{ type: "toolCall", name: "lookup", id: "call-2", arguments: {} },
+						]),
+						{
+							role: "toolResult",
+							toolName: "lookup",
+							toolCallId: "call-1",
+							content: [{ type: "text", text: "found" }],
+							isError: false,
+							timestamp: 3,
+						},
+						{ role: "system", content: "New context", timestamp: 4 },
+						{
+							role: "toolResult",
+							toolName: "lookup",
+							toolCallId: "call-2",
+							content: [{ type: "text", text: "found again" }],
+							isError: false,
+							timestamp: 5,
+						},
+						{ role: "user", content: "Continue", timestamp: 6 },
+					],
+				},
+				{ ...novaModel, id },
+			);
+			expect(payload).toHaveProperty("messages", [
+				{ role: "user", content: [{ text: "Start" }] },
+				{
+					role: "assistant",
+					content: [
+						{ toolUse: { toolUseId: "call-1", name: "lookup", input: {} } },
+						{ toolUse: { toolUseId: "call-2", name: "lookup", input: {} } },
+					],
+				},
+				{
+					role: "user",
+					content: [
+						{ toolResult: { toolUseId: "call-1", status: "success", content: [{ text: "found" }] } },
+						{ toolResult: { toolUseId: "call-2", status: "success", content: [{ text: "found again" }] } },
+					],
+				},
+				{ role: "assistant", content: [{ text: "." }] },
+				{ role: "user", content: [{ text: "Continue" }] },
+			]);
+		},
+	);
 });
 
 describe("Bedrock constrained sampling", () => {

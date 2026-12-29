@@ -53,9 +53,9 @@ import {
 	type CommitObserver,
 	type ConversationView,
 	type Cursor,
+	type EntryRecord,
 	LiveDoc,
 	type LiveState,
-	type PersistedMessage,
 	requiresHostedPersistence,
 	type WatchCall,
 	WorkerRuntime,
@@ -74,6 +74,7 @@ import type {
 	RunState,
 	Spend,
 } from "./contract.ts";
+import { finalAnswerOf, silentAnswerEndingAt, successfulToolResult } from "./final-answer.ts";
 import { MAIN_NAME, OwnAgent, type Report } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import { ConversationSpending, NO_OPS, SpendPublisher, Spent, type ViewOps } from "./spend.ts";
@@ -374,11 +375,26 @@ export class Reporter {
 		this.#followed.set(key, followed);
 		// Whether a change came before the attachment answered: it carries the newer view (Durable §9.1).
 		let advanced = false;
+		const record = (value: ConversationView, ops: ViewOps) => {
+			this.#record(seen, value, ops);
+			const added =
+				ops.length === 0
+					? value.entries
+					: ops.flatMap((op) =>
+							op[0] === "p" && op[1].length === 1 && op[1][0] === "entries"
+								? (op[4] as unknown as readonly EntryRecord[])
+								: [],
+						);
+			for (const entry of added.filter(successfulToolResult)) {
+				// The observer runs inside the publishing commit; the batch read must run off that line.
+				queueMicrotask(() => void this.#readSilentAnswer(harness, seen, entry));
+			}
+		};
 		// The observer only records (Durable §9.1); the report is sent outside the commit.
 		const advance = (call: WatchCall<ConversationView>) => {
 			if (call.kind !== "value" || detached) return;
 			advanced = true;
-			this.#record(seen, call.value, call.ops);
+			record(call.value, call.ops);
 		};
 		harness.durable
 			.observeConversation(
@@ -393,7 +409,7 @@ export class Reporter {
 					// Detached while attaching: let go of what the attachment gave.
 					if (detached) return watched.detach();
 					detachView = watched.detach;
-					if (!advanced) this.#record(seen, watched.value, NO_OPS);
+					if (!advanced) record(watched.value, NO_OPS);
 					// Its first view held no answer and doesn't start the transcript: its newest is read back once, outside the
 					// observer.
 					if (!seen.spending.known) {
@@ -433,7 +449,7 @@ export class Reporter {
 			if (at === undefined) continue;
 			lastActivityAt = latest(lastActivityAt, at);
 			if (entry.kind === INPUT_ENTRY) lastMessageAt = latest(lastMessageAt, at);
-			else if (entry.kind === "pi.assistant" && finalAnswer(entry.model)) {
+			else if (entry.kind === "pi.assistant" && finalAnswerOf(entry.model)) {
 				answeredAt = latest(answeredAt, at);
 				lastMessageAt = latest(lastMessageAt, at);
 			}
@@ -457,6 +473,28 @@ export class Reporter {
 		if (!samePersistentNow || !sameRunNow || !seen.observed) seen.persistent = persistent;
 		Object.assign(seen, { observed: true, topLevel, lastActivityAt, lastMessageAt, answeredAt, info: undefined });
 		if (seen.name !== undefined) this.changed();
+	}
+
+	async #readSilentAnswer(harness: OpenHarness, seen: Seen, entry: EntryRecord): Promise<void> {
+		try {
+			const found = await harness.durable.conversation(conversationId(seen.key), this.#context);
+			if (found === undefined) return;
+			const read = () => found.commit((tx) => silentAnswerEndingAt(tx, found.id, entry), this.#context);
+			let answer = await read();
+			if (answer?.kind === "settling") {
+				await harness.durable.waitForTask(answer.generation, this.#context);
+				answer = await read();
+			}
+			if (answer?.kind !== "answered" || this.#followed.get(seen.key)?.seen !== seen) return;
+			const at = epochOf(answer.answer.timestamp);
+			if (at <= seen.answeredAt) return;
+			seen.answeredAt = at;
+			seen.lastMessageAt = latest(seen.lastMessageAt, at);
+			seen.info = undefined;
+			this.changed();
+		} catch (error) {
+			if (!harness.closing) this.#failed(`conversation ${seen.key}'s silent answer`, error);
+		}
 	}
 
 	/** What a conversation spent, or which conversations there are, may have changed: the session's spend is due. */
@@ -791,26 +829,6 @@ function timeOf(messages: readonly { readonly timestamp?: number }[] | undefined
 		if (message.timestamp !== undefined) at = Math.max(at ?? 0, message.timestamp);
 	}
 	return at === undefined ? undefined : epochOf(at);
-}
-
-/**
- * Whether an assistant entry's messages are a final answer: no tool call (its turn is over, nothing follows from it)
- * and words or thinking to read, the transcript's answer row with its foot. A step of a run (a tool call, a note
- * before one) is none, so a run under way never makes its session unread, and the answer that sets `answeredAt` is one
- * the transcript shows, which marks it read.
- */
-function finalAnswer(messages: readonly PersistedMessage[] | undefined): boolean {
-	const message = messages?.[0];
-	if (message?.role !== "assistant") return false;
-	const parts = message.content;
-	return (
-		!parts.some((part) => part.type === "toolCall") &&
-		parts.some(
-			(part) =>
-				(part.type === "text" && part.text.trim() !== "") ||
-				(part.type === "thinking" && part.thinking.trim() !== ""),
-		)
-	);
 }
 
 /** The later of two times. */

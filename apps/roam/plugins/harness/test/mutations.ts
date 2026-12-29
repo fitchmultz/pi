@@ -1100,8 +1100,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "code mode: installed first, before the always-installed extensions",
 		file: `${H}/runtime.ts`,
-		find: "before: [codemode, SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images)]",
-		replace: "before: [SENDERS], after: [REPLIES, createFitImagesExtension(runtime.images), codemode]",
+		find: "before: [codemode, SENDERS, staySilent(durable)],\n\t\t\tafter: [REPLIES, createFitImagesExtension(runtime.images)]",
+		replace:
+			"before: [SENDERS, staySilent(durable)],\n\t\t\tafter: [REPLIES, createFitImagesExtension(runtime.images), codemode]",
 		tests: RUNTIME,
 	},
 	{
@@ -1267,8 +1268,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: the senders section is installed right after code mode's",
 		file: `${H}/runtime.ts`,
-		find: "before: [codemode, SENDERS]",
-		replace: "before: [codemode]",
+		find: "before: [codemode, SENDERS, staySilent(durable)]",
+		replace: "before: [codemode, staySilent(durable)]",
 		tests: [...SENDERS, ...RUNTIME],
 		fails: "code mode's section, then the senders section, then a part's",
 	},

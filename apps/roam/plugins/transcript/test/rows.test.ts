@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
@@ -84,6 +85,28 @@ const NO_RESULTS: ResultPlacement = { of: () => false, nested: () => [] };
 const kinds = (rows: readonly Row[]) => rows.map((row) => row.kind);
 
 describe("committed rows", () => {
+	it("omits stay_silent from the assistant steps and from result-only history", () => {
+		const hidden = entry("pi.tool-result", {
+			role: "toolResult",
+			toolCallId: "quiet",
+			toolName: STAY_SILENT_TOOL_NAME,
+		});
+		const answer = assistant([call("quiet", STAY_SILENT_TOOL_NAME), call("shown")], "toolUse");
+		const rows = committedRows(
+			[user("go"), answer, hidden, result("shown")],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			4,
+		);
+		assert.deepEqual(
+			rows.flatMap((row) => (row.kind === "step" ? [row.call.toolCall] : [])),
+			["shown"],
+		);
+		assert.deepEqual(kinds(committedRows([hidden], new RowCache(), new CallCache(), NONE, NO_RESULTS, 4)), ["edge"]);
+	});
+
 	it("keeps the same Question row as its issuing nested call pages into view at any detail", () => {
 		const script = assistant([call("script", CODEMODE_TOOL)], "toolUse");
 		const scriptResult = entry("pi.tool-result", {
@@ -475,6 +498,14 @@ describe("the live tail", () => {
 		const rows = tailRows(slices(note), new Set(), ASKED, NONE, 2, []);
 		assert.deepEqual(keys(rows), [answerKey({ timestamp: 5 }), afterKey("act", answerKey({ timestamp: 5 }))]);
 		assert.equal((rows[1] as Extract<TailRow, { kind: "working" }>).after, true);
+	});
+
+	it("does not open an after-text work row for a streaming stay_silent call", () => {
+		const answer = streaming([
+			{ type: "text", text: "Already reported." },
+			{ type: "toolCall", id: "quiet", name: STAY_SILENT_TOOL_NAME, arguments: {} },
+		]);
+		assert.deepEqual(keys(tailRows(slices(answer), new Set(), ASKED, NONE, 2, [])), [answerKey(answer)]);
 	});
 
 	it("keys a compaction running as its marker will be, none once that marker is committed", () => {

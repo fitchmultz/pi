@@ -211,6 +211,8 @@ export type ToolControl = {
 	readonly addTools?: readonly string[];
 	/** End the run without another model request when every result of the round sets it to `true`; `false` is a no-op. */
 	readonly terminate?: boolean;
+	/** End the run without another model request if this call and all its siblings succeed. */
+	readonly silent?: boolean;
 	/**
 	 * Start a new context with this text as its user message, as `reset(handoff)` writes, and continue the run there.
 	 * The last handoff in call order wins.
@@ -312,8 +314,8 @@ export type ToolPark<C extends JsonValue = JsonValue> = NoResultFields &
 /** A park carries no result field, so code reading a result's fields reads none from a park. */
 type NoResultFields = { readonly [K in Exclude<keyof ToolExecutionResult, "kind">]?: never };
 
-/** Whether the tools of one round run at once or one after another in call order. */
-export type ToolExecutionMode = "parallel" | "sequential";
+/** Regular calls run concurrently or serially; after-batch calls run serially after regular calls settle. */
+export type ToolExecutionMode = "parallel" | "sequential" | "after-batch";
 
 /** How many queued items of one mode a boundary places: the first, or all of them. */
 export type QueueMode = "all" | "one-at-a-time";
@@ -507,7 +509,7 @@ export type ToolRegistration<
 	readonly namespace?: ToolNamespace;
 	/** Whether an interrupted execution may rerun on recovery. Default `unsafe`. */
 	readonly replay?: "safe" | "unsafe";
-	/** Default: the settings' `toolExecution`. One sequential call makes its whole round sequential. */
+	/** Default: the settings' `toolExecution`. One sequential call makes the regular phase sequential. */
 	readonly executionMode?: ToolExecutionMode;
 	/**
 	 * Repair arguments models commonly get wrong before validation, such as a JSON string where an array belongs. Must be
@@ -912,7 +914,7 @@ export type HarnessSettings = {
 	readonly retry?: Partial<ConversationRetryPolicy>;
 	readonly compaction?: CompactionSettings & { readonly softReminder?: CompactionSoftReminderConfig };
 	readonly progress?: Partial<ProgressPolicy>;
-	readonly toolExecution?: ToolExecutionMode;
+	readonly toolExecution?: Exclude<ToolExecutionMode, "after-batch">;
 	readonly steeringMode?: QueueMode;
 	readonly followUpMode?: QueueMode;
 	/**
@@ -963,7 +965,7 @@ export type Settings = {
 	/** Harness-wide policy over the defaults; per-model overrides apply where the model is known. */
 	readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">;
 	readonly progress: ProgressPolicy;
-	readonly toolExecution: ToolExecutionMode;
+	readonly toolExecution: NonNullable<HarnessSettings["toolExecution"]>;
 	readonly steeringMode: QueueMode;
 	readonly followUpMode: QueueMode;
 	readonly contextRetentionMs: number;

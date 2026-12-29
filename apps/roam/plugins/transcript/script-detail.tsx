@@ -7,7 +7,7 @@ import { memo, useMemo } from "react";
 import { CallImages, type CallPart, CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.tsx";
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
 import { CallIcon, CallWords, useCallStatusWord } from "./call-words.tsx";
-import { callFailed, nestedToolCall } from "./cards.ts";
+import { callFailed, hiddenTools, nestedToolCall } from "./cards.ts";
 import { scriptOutput } from "./codemode-card.ts";
 import { type NestedCall, type ToolCall, type ToolCard, ToolCards } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -20,9 +20,10 @@ import stepStyles from "./steps-view.module.css";
 /** The script's detail: its calls, then its output and images. */
 export function ScriptDetail({ call }: { readonly call: ToolCall }) {
 	const { t } = useMessages(messages);
-	const calls = call.calls ?? NO_CALLS;
-	const failed = calls.filter((nested) => nested.status === "error").length;
 	const cards = useRegistry(ToolCards);
+	const hidden = hiddenTools(cards);
+	const calls = (call.calls ?? NO_CALLS).filter((nested) => !hidden.has(nested.name));
+	const failed = calls.filter((nested) => nested.status === "error").length;
 	const output = scriptOutput(call);
 	return (
 		<div className={styles.script} data-transcript-script="">
