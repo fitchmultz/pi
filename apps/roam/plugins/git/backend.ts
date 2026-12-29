@@ -517,10 +517,6 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 			const candidates = [...toStage];
 			if (candidates.length === 0) return;
 			const filtered = await findFilteredPaths(git, candidates, context);
-			if (filtered.size === 0 && unmerged.size === 0) {
-				await git.mustWrite(["add", "-A"], 64 * 1024, context);
-				return;
-			}
 			const blocked = new Set<string>(filtered);
 			if (filtered.size > 0) {
 				const overlapsFiltered = buildPathOverlapMatcher(filtered);

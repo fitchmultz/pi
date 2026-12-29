@@ -11,7 +11,6 @@ import {
 	logRevisions,
 	nameStatus,
 	numStats,
-	porcelainStatus,
 	porcelainStatusV2,
 	stageEntries,
 } from "../git-parse.ts";
@@ -67,15 +66,15 @@ describe("git's output read", () => {
 		]);
 	});
 
-	it("separates porcelain v1 -z entries into staged, unstaged, untracked, and renames", () => {
+	it("separates porcelain v2 -z entries into staged, unstaged, untracked, and renames", () => {
 		const out =
-			"M  staged.ts\0" +
-			" M unstaged.ts\0" +
-			"MM both.ts\0" +
-			"R  new.ts\0old.ts\0" +
-			"?? fresh.ts\0" +
-			"!! ignored.ts\0";
-		assert.deepEqual(porcelainStatus(out), {
+			"1 M. N... 100644 100644 100644 aaa bbb staged.ts\0" +
+			"1 .M N... 100644 100644 100644 aaa bbb unstaged.ts\0" +
+			"1 MM N... 100644 100644 100644 aaa bbb both.ts\0" +
+			"2 R. N... 100644 100644 100644 aaa bbb R100 new.ts\0old.ts\0" +
+			"? fresh.ts\0" +
+			"! ignored.ts\0";
+		assert.deepEqual(porcelainStatusV2(out), {
 			staged: [
 				{ path: "both.ts", status: "modified", untracked: false },
 				{ path: "new.ts", previous: "old.ts", status: "renamed", untracked: false },
@@ -89,10 +88,16 @@ describe("git's output read", () => {
 		});
 	});
 
-	it("keeps unmerged conflict pairs out of staged and marks them conflicted", () => {
+	it("keeps unmerged conflict entries out of staged and marks them conflicted", () => {
 		const out =
-			"UU both.ts\0AA added.ts\0DU deleted-us.ts\0DD deleted-both.ts\0AU add-us.ts\0UD del-them.ts\0UA add-them.ts\0";
-		assert.deepEqual(porcelainStatus(out), {
+			"u UU N... 100644 100644 100644 100644 a b c both.ts\0" +
+			"u AA N... 000000 100644 100644 100644 a b c added.ts\0" +
+			"u DU N... 100644 000000 100644 100644 a b c deleted-us.ts\0" +
+			"u DD N... 100644 000000 000000 000000 a b c deleted-both.ts\0" +
+			"u AU N... 000000 100644 000000 100644 a b c add-us.ts\0" +
+			"u UD N... 100644 100644 000000 100644 a b c del-them.ts\0" +
+			"u UA N... 000000 000000 100644 100644 a b c add-them.ts\0";
+		assert.deepEqual(porcelainStatusV2(out), {
 			staged: [],
 			unstaged: [
 				{ path: "add-them.ts", status: "modified", untracked: false, conflicted: true },
@@ -106,8 +111,8 @@ describe("git's output read", () => {
 		});
 	});
 
-	it("preserves previous path on worktree renames and parses ls-files stage entries", () => {
-		assert.deepEqual(porcelainStatus(" R dst.ts\0src.ts\0"), {
+	it("preserves worktree renames, submodules, ls-files stage entries, and filter attributes", () => {
+		assert.deepEqual(porcelainStatusV2("2 .R N... 100644 100644 100644 aaa bbb R100 dst.ts\0src.ts\0"), {
 			staged: [],
 			unstaged: [{ path: "dst.ts", previous: "src.ts", status: "renamed", untracked: false }],
 		});
@@ -144,19 +149,20 @@ describe("git's output read", () => {
 	});
 
 	it("discards unterminated trailing records and truncated renames missing their previous path", () => {
-		assert.deepEqual(porcelainStatus("M  ok.ts\0 M cut-off.ts"), {
+		const ok = "1 M. N... 100644 100644 100644 aaa bbb ok.ts\0";
+		assert.deepEqual(porcelainStatusV2(`${ok}1 .M N... 100644 100644 100644 aaa bbb cut-off.ts`), {
 			staged: [{ path: "ok.ts", status: "modified", untracked: false }],
 			unstaged: [],
 		});
-		assert.deepEqual(porcelainStatus("M  ok.ts\0R  dst.ts\0src-cut"), {
+		assert.deepEqual(porcelainStatusV2(`${ok}2 R. N... 100644 100644 100644 aaa bbb R100 dst.ts\0src-cut`), {
 			staged: [{ path: "ok.ts", status: "modified", untracked: false }],
 			unstaged: [],
 		});
-		assert.deepEqual(porcelainStatus("M  ok.ts\0R  dst.ts\0"), {
+		assert.deepEqual(porcelainStatusV2(`${ok}2 R. N... 100644 100644 100644 aaa bbb R100 dst.ts\0`), {
 			staged: [{ path: "ok.ts", status: "modified", untracked: false }],
 			unstaged: [],
 		});
-		assert.deepEqual(porcelainStatus(" A intent.ts\0"), {
+		assert.deepEqual(porcelainStatusV2("1 .A N... 000000 000000 100644 000 000 intent.ts\0"), {
 			staged: [],
 			unstaged: [{ path: "intent.ts", status: "added", untracked: true }],
 		});

@@ -103,63 +103,6 @@ export function changedFiles(statuses: readonly NameStatus[], counts: ReadonlyMa
 		.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-/** Porcelain v1 XY pairs representing unmerged merge-conflict entries (must never be treated as staged). */
-const UNMERGED_PAIRS: ReadonlySet<string> = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
-
-/**
- * Separates `git status --porcelain=v1 -z` output into staged (index vs HEAD) and unstaged (worktree vs index, plus
- * untracked) file lists, each sorted by path. Unmerged conflict pairs are never classified as staged, and any
- * unterminated trailing fragment or truncated rename/copy record missing its NUL-terminated source path is discarded.
- */
-export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[]; readonly unstaged: WorkingFile[] } {
-	const end = stdout.lastIndexOf("\0");
-	if (end === -1) return { staged: [], unstaged: [] };
-	const parts = stdout.slice(0, end).split("\0");
-	const staged: WorkingFile[] = [];
-	const unstaged: WorkingFile[] = [];
-	for (let at = 0; at < parts.length; ) {
-		const record = parts[at++] ?? "";
-		if (record.length < 4) continue;
-		const x = record[0] ?? " ";
-		const y = record[1] ?? " ";
-		const xy = `${x}${y}`;
-		const path = record.slice(3);
-		if (path === "") continue;
-		if (xy === "??" || xy === " A") {
-			unstaged.push({ path, status: "added", untracked: true });
-			continue;
-		}
-		if (xy === "!!") continue;
-		if (UNMERGED_PAIRS.has(xy)) {
-			unstaged.push({ path, status: xy === "DD" ? "deleted" : "modified", untracked: false, conflicted: true });
-			continue;
-		}
-		const hasPrevious = x === "R" || x === "C" || y === "R" || y === "C";
-		if (hasPrevious && at >= parts.length) break;
-		const previous = hasPrevious ? (parts[at++] ?? "") : "";
-		if (x !== " " && x !== "?") {
-			const status = STATUS_OF[x] ?? "modified";
-			staged.push(
-				previous !== "" && (x === "R" || x === "C")
-					? { path, previous, status, untracked: false }
-					: { path, status, untracked: false },
-			);
-		}
-		if (y !== " " && y !== "?") {
-			const status = STATUS_OF[y] ?? "modified";
-			unstaged.push(
-				previous !== "" && (y === "R" || y === "C")
-					? { path, previous, status, untracked: false }
-					: { path, status, untracked: false },
-			);
-		}
-	}
-	const byPath = (a: WorkingFile, b: WorkingFile) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-	staged.sort(byPath);
-	unstaged.sort(byPath);
-	return { staged, unstaged };
-}
-
 /** Parses `git ls-files --stage -z` or `git ls-files -u -z` output into tracked and submodule (`160000`) path sets. */
 export function stageEntries(stdout: string): {
 	readonly tracked: ReadonlySet<string>;
