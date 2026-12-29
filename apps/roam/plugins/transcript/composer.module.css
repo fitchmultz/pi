@@ -80,6 +80,8 @@
 .workingActions {
 	display: inline-flex;
 	flex: none;
+	flex-wrap: wrap;
+	justify-content: flex-end;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
 	max-inline-size: 100%;
