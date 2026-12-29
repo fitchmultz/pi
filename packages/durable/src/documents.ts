@@ -1,8 +1,6 @@
-import type { Op } from "@earendil-works/chord/delta";
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
 import { checkIdentity, idFromNumber } from "./ids.ts";
 import type {
-	CheckpointInfo,
 	CommonDocDefinition,
 	ConversationDocFamilyToken,
 	ConversationDocToken,
@@ -16,6 +14,7 @@ import type {
 	DocumentId,
 	DocumentRecord,
 	DocumentSemantics,
+	DocumentShape,
 	Id,
 	JsonObject,
 	LatestConversationSemantics,
@@ -30,49 +29,49 @@ import type {
 	TaskId,
 } from "./types.ts";
 
-type FamilyInput<T extends JsonObject, I extends JsonValue> = Omit<CommonDocDefinition<T>, "initial"> & {
+type FamilyInput<T extends DocumentShape, I extends JsonValue> = Omit<CommonDocDefinition<T>, "initial"> & {
 	readonly family: true;
 	initial(seed: I): T;
 };
 
 /** Define a Session-scoped singleton document. */
-export function defineDoc<T extends JsonObject>(
+export function defineDoc<T extends DocumentShape>(
 	definition: CommonDocDefinition<T> & { readonly scope: "session" },
 ): SessionDocToken<T>;
 /** Define a latest-only conversation singleton document. */
-export function defineDoc<T extends JsonObject>(
+export function defineDoc<T extends DocumentShape>(
 	definition: CommonDocDefinition<T> & LatestConversationSemantics,
 ): ConversationDocToken<T>;
 /** Define a rewindable conversation singleton document. */
-export function defineDoc<T extends JsonObject>(
+export function defineDoc<T extends DocumentShape>(
 	definition: CommonDocDefinition<T> & RewindableConversationSemantics,
 ): RewindableConversationDocToken<T>;
 /** Define a task-scoped singleton document. */
-export function defineDoc<T extends JsonObject>(
+export function defineDoc<T extends DocumentShape>(
 	definition: CommonDocDefinition<T> & { readonly scope: "task" },
 ): TaskDocToken<T>;
-export function defineDoc<T extends JsonObject>(definition: DocDefinition<T>): DocToken<T, DocDefinition<T>> {
+export function defineDoc<T extends DocumentShape>(definition: DocDefinition<T>): DocToken<T, DocDefinition<T>> {
 	validateDefinition(definition);
 	return { definition };
 }
 
 /** Define a Session-scoped document family. */
-export function defineDocFamily<T extends JsonObject, I extends JsonValue>(
+export function defineDocFamily<T extends DocumentShape, I extends JsonValue>(
 	definition: FamilyInput<T, I> & { readonly scope: "session" },
 ): SessionDocFamilyToken<T, I>;
 /** Define a latest-only conversation document family. */
-export function defineDocFamily<T extends JsonObject, I extends JsonValue>(
+export function defineDocFamily<T extends DocumentShape, I extends JsonValue>(
 	definition: FamilyInput<T, I> & LatestConversationSemantics,
 ): ConversationDocFamilyToken<T, I>;
 /** Define a rewindable conversation document family. */
-export function defineDocFamily<T extends JsonObject, I extends JsonValue>(
+export function defineDocFamily<T extends DocumentShape, I extends JsonValue>(
 	definition: FamilyInput<T, I> & RewindableConversationSemantics,
 ): RewindableConversationDocFamilyToken<T, I>;
 /** Define a task-scoped document family. */
-export function defineDocFamily<T extends JsonObject, I extends JsonValue>(
+export function defineDocFamily<T extends DocumentShape, I extends JsonValue>(
 	definition: FamilyInput<T, I> & { readonly scope: "task" },
 ): TaskDocFamilyToken<T, I>;
-export function defineDocFamily<T extends JsonObject, I extends JsonValue>(
+export function defineDocFamily<T extends DocumentShape, I extends JsonValue>(
 	definition: DocFamilyDefinition<T, I>,
 ): DocFamilyToken<T, I, DocFamilyDefinition<T, I>> {
 	validateDefinition(definition);
@@ -80,14 +79,11 @@ export function defineDocFamily<T extends JsonObject, I extends JsonValue>(
 }
 
 /** Erased definition shape used by the Session after overload resolution. */
-export type AnyDocDefinition = DocumentSemantics & {
-	readonly kind: string;
-	readonly version: number;
-	readonly family?: true;
-	initial(seed?: JsonValue): JsonObject;
-	migrate?(value: JsonObject, fromVersion: number): JsonObject;
-	checkpointWhen(value: Readonly<JsonObject>, ops: readonly Op[], info: CheckpointInfo): boolean;
-};
+export type AnyDocDefinition = DocumentSemantics &
+	Omit<CommonDocDefinition<DocumentShape>, "initial"> & {
+		readonly family?: true;
+		initial(seed?: JsonValue): DocumentShape;
+	};
 
 /** Erased singleton or family token. */
 export type AnyDocToken = { readonly definition: AnyDocDefinition };

@@ -34,6 +34,7 @@ import type {
 	DocumentPoint,
 	DocumentQuery,
 	DocumentRecord,
+	DocumentShape,
 	DocumentWatch,
 	EntryId,
 	EntryQuery,
@@ -571,29 +572,29 @@ export class SessionImpl implements Session {
 		return { record: loaded.record, version: loaded.valueVersion, value: loaded.tracker.value };
 	}
 
-	snapshot<T extends JsonObject>(token: SessionDocToken<T>, context: Context): Promise<Readonly<T> | undefined>;
-	snapshot<T extends JsonObject>(
+	snapshot<T extends DocumentShape>(token: SessionDocToken<T>, context: Context): Promise<Readonly<T> | undefined>;
+	snapshot<T extends DocumentShape>(
 		token: ConversationDocToken<T>,
 		conversationId: ConversationId,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends JsonObject>(
+	snapshot<T extends DocumentShape>(
 		token: TaskDocToken<T>,
 		taskId: TaskId,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends JsonObject, I extends JsonValue>(
+	snapshot<T extends DocumentShape, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends JsonObject, I extends JsonValue>(
+	snapshot<T extends DocumentShape, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshot<T extends JsonObject, I extends JsonValue>(
+	snapshot<T extends DocumentShape, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
@@ -619,29 +620,32 @@ export class SessionImpl implements Session {
 		return loaded.tracker.value;
 	}
 
-	watchDoc<T extends JsonObject>(token: SessionDocToken<T>, context: Context): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends JsonObject>(
+	watchDoc<T extends DocumentShape>(
+		token: SessionDocToken<T>,
+		context: Context,
+	): Promise<DocumentWatch<T> | undefined>;
+	watchDoc<T extends DocumentShape>(
 		token: ConversationDocToken<T>,
 		conversationId: ConversationId,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends JsonObject>(
+	watchDoc<T extends DocumentShape>(
 		token: TaskDocToken<T>,
 		taskId: TaskId,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends JsonObject, I extends JsonValue>(
+	watchDoc<T extends DocumentShape, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends JsonObject, I extends JsonValue>(
+	watchDoc<T extends DocumentShape, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		context: Context,
 	): Promise<DocumentWatch<T> | undefined>;
-	watchDoc<T extends JsonObject, I extends JsonValue>(
+	watchDoc<T extends DocumentShape, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
@@ -671,37 +675,37 @@ export class SessionImpl implements Session {
 		}
 	}
 
-	observeDoc<T extends JsonObject>(
+	observeDoc<T extends DocumentShape>(
 		token: SessionDocToken<T>,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends JsonObject>(
+	observeDoc<T extends DocumentShape>(
 		token: ConversationDocToken<T>,
 		conversationId: ConversationId,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends JsonObject>(
+	observeDoc<T extends DocumentShape>(
 		token: TaskDocToken<T>,
 		taskId: TaskId,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends JsonObject, I extends JsonValue>(
+	observeDoc<T extends DocumentShape, I extends JsonValue>(
 		token: SessionDocFamilyToken<T, I>,
 		key: string,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends JsonObject, I extends JsonValue>(
+	observeDoc<T extends DocumentShape, I extends JsonValue>(
 		token: ConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,
 		observer: Observer<Readonly<T>>,
 		context: Context,
 	): Promise<Observation<Readonly<T>> | undefined>;
-	observeDoc<T extends JsonObject, I extends JsonValue>(
+	observeDoc<T extends DocumentShape, I extends JsonValue>(
 		token: TaskDocFamilyToken<T, I>,
 		taskId: TaskId,
 		key: string,
@@ -736,13 +740,13 @@ export class SessionImpl implements Session {
 		}
 	}
 
-	snapshotAsOf<T extends JsonObject>(
+	snapshotAsOf<T extends DocumentShape>(
 		token: RewindableConversationDocToken<T>,
 		conversationId: ConversationId,
 		at: EntryId,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	snapshotAsOf<T extends JsonObject, I extends JsonValue>(
+	snapshotAsOf<T extends DocumentShape, I extends JsonValue>(
 		token: RewindableConversationDocFamilyToken<T, I>,
 		conversationId: ConversationId,
 		key: string,

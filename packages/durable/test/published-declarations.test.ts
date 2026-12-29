@@ -22,8 +22,7 @@ it("checks the published Chord and Durable types with exact optional properties"
 			"false",
 			"--exactOptionalPropertyTypes",
 			"true",
-			fileURLToPath(new URL("../../chord/dist/index.d.ts", import.meta.url)),
-			fileURLToPath(new URL("../dist/index.d.ts", import.meta.url)),
+			fileURLToPath(new URL("./fixtures/published-declarations.ts", import.meta.url)),
 		],
 		{ encoding: "utf8" },
 	);
