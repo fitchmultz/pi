@@ -393,7 +393,7 @@ async function dirtyOnlySubmodulePaths(
 	const BATCH = 200;
 	for (let at = 0; at < paths.length; at += BATCH) {
 		const out = await git.must(
-			["status", "--porcelain=v2", "-z", "--untracked-files=no", "--", ...paths.slice(at, at + BATCH)],
+			["status", "--porcelain=v2", "-z", "--", ...paths.slice(at, at + BATCH)],
 			8 * 1024 * 1024,
 			context,
 		);

@@ -374,7 +374,9 @@ function StackView({
 							place,
 							file: {
 								path: stillStaged.path,
-								...(stillStaged.previous === undefined ? {} : { previous: stillStaged.previous }),
+								...(stillStaged.status === "renamed" && stillStaged.previous !== undefined
+									? { previous: stillStaged.previous }
+									: {}),
 								status: stillStaged.status,
 								additions: 0,
 								deletions: 0,
@@ -427,7 +429,7 @@ function StackView({
 				place,
 				file: {
 					path: file.path,
-					...(file.previous === undefined ? {} : { previous: file.previous }),
+					...(file.status === "renamed" && file.previous !== undefined ? { previous: file.previous } : {}),
 					status: file.status,
 					additions: 0,
 					deletions: 0,

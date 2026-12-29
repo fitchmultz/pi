@@ -436,9 +436,17 @@ describe("git working-tree quick actions", () => {
 			git(dir, "update-index", "--add", "--cacheinfo", `160000,${subHead},sub`);
 			git(dir, "commit", "-m", "Add submodule");
 			git(dir, "clone", subSrc, join(dir, "sub"));
+			// Untracked-only dirty submodule (S..U): still marked submoduleDirtyOnly.
+			await writeFile(join(dir, "sub", "untracked.txt"), "untracked inside submodule\n");
+			const untrackedStatus = await GIT_BACKEND.working!(env, dir, context);
+			const untrackedEntry = untrackedStatus.unstaged.find((entry) => entry.path === "sub");
+			assert.equal(untrackedEntry?.submodule, true);
+			assert.equal(untrackedEntry?.submoduleDirtyOnly, true);
+			await rm(join(dir, "sub", "untracked.txt"));
+
 			await writeFile(join(dir, "sub", "a.txt"), "dirty inside submodule\n");
 
-			// Dirty-only submodule: marked both submodule and submoduleDirtyOnly, discard refused.
+			// Modified-only dirty submodule (S.M.): marked both submodule and submoduleDirtyOnly, discard refused.
 			const dirtyStatus = await GIT_BACKEND.working!(env, dir, context);
 			const dirtyEntry = dirtyStatus.unstaged.find((entry) => entry.path === "sub");
 			assert.equal(dirtyEntry?.submodule, true);
