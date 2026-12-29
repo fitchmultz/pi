@@ -66,5 +66,6 @@ export const catalog = {
 		listed: "Subagentes listados",
 		openAgent: (name: string) => `Abrir la transcripción de ${name}`,
 		stopRunning: "Detener en ejecución",
+		stopRevoked: "Ya no tienes permiso para detener este subagente.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

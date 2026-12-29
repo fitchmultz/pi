@@ -66,5 +66,6 @@ export const catalog = {
 		openSubagent: "Subagent öffnen…",
 		openAgent: (name: string) => `Unterhaltung von ${name} öffnen`,
 		stopRunning: "Laufende stoppen",
+		stopRevoked: "Du hast keine Berechtigung mehr, diesen Subagenten zu stoppen.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;
