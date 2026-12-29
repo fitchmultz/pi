@@ -624,13 +624,19 @@ function activeModelOf(
 	const info = models
 		?.find(({ provider }) => provider === choice.provider)
 		?.models.find((each) => each.model === choice.model);
+	const provider = info?.provider;
 	const api =
-		info?.googleApi === "interactions"
+		info?.api ??
+		(info?.googleApi === "interactions"
 			? "google-interactions"
 			: info?.googleApi === "generate-content"
 				? "google-generative-ai"
-				: undefined;
-	return api === undefined ? { model: choice.model } : { model: choice.model, api };
+				: undefined);
+	return {
+		model: choice.model,
+		...(provider === undefined ? {} : { provider }),
+		...(api === undefined ? {} : { api }),
+	};
 }
 
 /**

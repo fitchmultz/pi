@@ -462,6 +462,15 @@ describe("Durable rollover context parity", () => {
 			}).context,
 			2,
 		);
+		// Same model ID and API served by a different provider also excludes incompatible usage and signatures.
+		assert.equal(
+			transcriptFigures(items, {
+				provider: "google-vertex",
+				api: "google-generative-ai",
+				model: "gemini",
+			}).context,
+			2,
+		);
 	});
 
 	it("applies entry.edits (omit and replace) when present and returns undefined if kept history is interrupted by a gap", () => {
