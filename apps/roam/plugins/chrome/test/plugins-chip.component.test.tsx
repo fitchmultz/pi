@@ -24,7 +24,7 @@ describe("the Plugins status", () => {
 			const page = await componentPage({ builtIns: CHROME });
 			const compact = form === "phone";
 			for (const [state, Icon, text, count] of [
-				[{ kind: "updates", count: 2 }, ShapesIcon, "2 plugin updates", "2"],
+				[{ kind: "updates", count: 2 }, ShapesIcon, "2 source updates", "2"],
 				[{ kind: "changed", count: 25 }, PublishedWithChangesIcon, "25 plugins changed", "9+"],
 				[{ kind: "restart" }, RestartAltIcon, "Restart needed", ""],
 				[{ kind: "failed", count: 3 }, ErrorIcon, "3 plugins failed", ""],

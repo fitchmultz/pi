@@ -41,6 +41,7 @@ import {
 	type RolloutStep,
 } from "@earendil-works/chord/plugins";
 import {
+	type AppliedChange,
 	type AppliedHost,
 	type ApplyRecord,
 	type ApplyScope,
@@ -49,9 +50,10 @@ import {
 	epochNow,
 	type FailedPlugin,
 	type PluginPath,
+	type PluginRow,
 } from "@earendil-works/pi-roam/v1";
-import type { ApplyResult } from "@earendil-works/pi-roam/v1/server";
-import type { InstallsLeft } from "./accepted-installs.ts";
+import type { ApplyResult, OwedState } from "@earendil-works/pi-roam/v1/server";
+import type { InstallAcceptance } from "./accepted-installs.ts";
 import type { ApplyRecords } from "./apply-records.ts";
 import type { Bases } from "./base-code.ts";
 import { type Delivery, deliveryOf } from "./delivery.ts";
@@ -59,11 +61,12 @@ import { failedPlugins, failureLines } from "./failure-lines.ts";
 import type { ObservedPlugins } from "./observed-plugins.ts";
 import type { PageErrorsStore } from "./page-errors-store.ts";
 import type { PluginFailures } from "./plugin-failures.ts";
+import { applyChangesOf } from "./plugin-rows.ts";
 import { TARGETED_APPLY } from "./selection-hook.ts";
 
 /** What the apply path works with. */
 export type ApplyingOptions = {
-	readonly plugins: Pick<ObservedPlugins, "apply" | "applyOnly" | "changedBaseNow" | "current">;
+	readonly plugins: Pick<ObservedPlugins, "apply" | "applyInputs" | "applyOnly" | "changedBaseNow" | "current">;
 	readonly bases: Bases;
 	/**
 	 * The rollout's steps, in order: the server's, the runner's (the running workers), the page's publish; made for each
@@ -81,10 +84,10 @@ export type ApplyingOptions = {
 	prepare(context: Context): Promise<void>;
 	/**
 	 * What runs before Apply builds, after `prepare`, never before a targeted apply (it would publish what is outside its
-	 * scope): the installs the folder plugins' authors ran accepted (`acceptInstalls`), answering those it left, which
-	 * the record keeps; a rejection stops the apply with its reason.
+	 * scope): the installs the folder plugins' authors ran accepted (`acceptInstalls`). The record keeps what the build
+	 * took of those accepted and what was left; a rejection stops the apply with its reason.
 	 */
-	acceptInstalls(context: Context): Promise<InstallsLeft>;
+	acceptInstalls(context: Context): Promise<InstallAcceptance>;
 	/**
 	 * Told once per rollout what it delivered, each step read from what it shipped, the one reading of its outcome: the
 	 * applied record takes it.
@@ -123,6 +126,8 @@ export const PAGE_BASE_CHANGED = "base code changed: restart first";
 /** How often an apply in flight tells what it waits on. */
 const TELL_MS = 60_000;
 
+const NO_DEBTS: OwedState = { plugins: {}, repositories: [] };
+
 /** The base's one apply path. */
 export class Applying {
 	readonly #options: ApplyingOptions;
@@ -149,8 +154,8 @@ export class Applying {
 	 * wait for the rollout's first step; from then on the rollout runs to its end, whatever `requester` does. Who waits
 	 * for it with a context of its own waits through `PluginChanges`, the one caller.
 	 */
-	apply(requester: Context): Promise<AppliedRollout> {
-		return this.#run(undefined, (steps, context) => this.#options.plugins.apply(steps, context), requester);
+	apply(requester: Context, owed: OwedState = NO_DEBTS): Promise<AppliedRollout> {
+		return this.#run(undefined, (steps, context) => this.#options.plugins.apply(steps, context), requester, owed);
 	}
 
 	/**
@@ -158,12 +163,18 @@ export class Applying {
 	 * stands now, no other plugin's edit), recorded with `scope`, as `apply` does otherwise. Its discovery runs with
 	 * `taken` in its context (`TARGETED_APPLY`): the required set refuses it when requiredness changes outside it.
 	 */
-	applyOnly(scope: ApplyScope, taken: (name: string) => boolean, requester: Context): Promise<AppliedRollout> {
+	applyOnly(
+		scope: ApplyScope,
+		taken: (name: string) => boolean,
+		requester: Context,
+		owed: OwedState = NO_DEBTS,
+	): Promise<AppliedRollout> {
 		return this.#run(
 			scope,
 			(steps, context) =>
 				this.#options.plugins.applyOnly(taken, steps, withContextValue(TARGETED_APPLY, taken, context)),
 			requester,
+			owed,
 		);
 	}
 
@@ -175,6 +186,7 @@ export class Applying {
 		scope: ApplyScope | undefined,
 		roll: (steps: readonly RolloutStep[], context: Context) => Promise<AppliedChanges>,
 		requester: Context,
+		owed: OwedState,
 	): Promise<AppliedRollout> {
 		const { plugins, bases, onWaiting } = this.#options;
 		const waits = (on: string) => {
@@ -188,9 +200,11 @@ export class Applying {
 			this.#waiting = undefined;
 		};
 		waits("reading the config files");
-		let installs: InstallsLeft | undefined;
+		let installs: InstallAcceptance | undefined;
+		let snapshot: ReturnType<ObservedPlugins["applyInputs"]>;
 		try {
 			await this.#options.prepare(requester);
+			snapshot = plugins.applyInputs();
 			if (scope === undefined) {
 				waits("accepting installs");
 				installs = await this.#options.acceptInstalls(requester);
@@ -280,6 +294,8 @@ export class Applying {
 				const first = shipped.get(steps.server.name);
 				const evidence: RolloutEvidence | undefined =
 					first === undefined ? undefined : { delivery, built: first, kinds };
+				const changes =
+					first === undefined ? [] : recordedChanges(snapshot, plugins.applyInputs().rows, owed, first, installs);
 				const restartNeeded = compared ?? (await plugins.changedBaseNow());
 				const applied = { ...rolled, restartNeeded };
 				await before;
@@ -288,7 +304,8 @@ export class Applying {
 					recordedSteps(rolled, { shipped, made, kinds, web: web.name, loads }),
 					comparison,
 					scope,
-					installs,
+					installs?.left,
+					changes,
 				);
 				return { ...applied, comparison, record, evidence };
 			} finally {
@@ -328,14 +345,15 @@ export class Applying {
 
 	/**
 	 * Records `applied` with its `steps` as the record keeps them, `comparison` (and `scope`, a targeted apply's, or the
-	 * `installs` Apply left) as the next apply: its number, then the record and its file.
+	 * `installs` Apply left) and the changes it took as the next apply: its number, then the record and its file.
 	 */
 	#record(
 		applied: AppliedChanges,
 		steps: ApplyRecord["steps"],
 		comparison: BaseComparison,
 		scope: ApplyScope | undefined,
-		installs: InstallsLeft | undefined,
+		installs: ApplyRecord["installs"],
+		changes: AppliedChange[],
 	): ApplyRecord {
 		const { records } = this.#options;
 		const record: ApplyRecord = {
@@ -348,12 +366,47 @@ export class Applying {
 					: { step: applied.stopped.step, lines: failureLines(applied.stopped.error) },
 			restartNeeded: [...applied.restartNeeded],
 			comparison,
+			changes,
 			...(scope === undefined ? {} : { scope }),
 			...(installs === undefined ? {} : { installs }),
 		};
 		records.record(record);
 		return record;
 	}
+}
+
+/**
+ * Report the rollout's build and the debts it took, not another plugin's pending files or a dependency install
+ * it left waiting. Chord's build also catches new edits and folders not marked before the apply.
+ */
+function recordedChanges(
+	snapshot: ReturnType<ObservedPlugins["applyInputs"]>,
+	latest: readonly PluginRow[],
+	owed: OwedState,
+	built: Built,
+	installs: InstallAcceptance | undefined,
+): AppliedChange[] {
+	// Chord's build names plugin folders, the same paths as the marks and rows.
+	const builtPaths = new Set([...Object.keys(built.plugins), ...built.removed] as PluginPath[]);
+	const rows = [...snapshot.rows, ...latest];
+	const marks = {
+		dirty: snapshot.dirty,
+		install: installs?.accepted ?? [],
+		restart: installs?.left.restart ?? [],
+	};
+	const changes = applyChangesOf(rows, marks, owed, builtPaths);
+	const manifests = new Map(
+		rows.flatMap(({ plugin, manifest, verdict }) =>
+			verdict.kind === "chosen" && manifest !== null ? [[plugin, manifest] as const] : [],
+		),
+	);
+	for (const change of changes) if (change.kind === "plugin") builtPaths.delete(change.plugin);
+	for (const plugin of builtPaths)
+		changes.push({ kind: "plugin", plugin, name: manifests.get(plugin)?.name ?? null, why: ["files"] });
+	return changes.map((change) => {
+		const title = change.kind === "plugin" ? manifests.get(change.plugin)?.title : undefined;
+		return title === undefined ? change : { ...change, title };
+	});
 }
 
 /**

@@ -19,22 +19,24 @@
 // no plugin to show it (installing, failed, missing, refused, needing another Pi Roam version) has a row of its own at
 // the top of Yours, opening its Source section; Add plugin, Check
 // for updates and the switch "Check automatically" (read only while the Pi's pi.json sets it) are Add and update,
-// above the groups, Update all (while updates exist) below them; what a source change
+// above the groups with the available source updates and which plugins they affect; what a source change
 // couldn't do stays above the list until dismissed (`SourceNotice`).
 
 import { Button, Heading, InlineCode, Stack, Text } from "@earendil-works/elanor-react";
 import {
+	type AppliedChange,
 	type ApplyRecord,
+	type ApplyWhy,
 	type Context,
 	NO_TIME,
 	type PageError,
 	type PluginMarks,
 	type PluginName,
 	type PluginOrigin,
+	type SessionId,
+	shownVersion,
 } from "@earendil-works/pi-roam/v1";
 import type {
-	ApplyChange,
-	ApplyWhy,
 	ControlPlugins,
 	PluginEntryState,
 	PluginsStatus,
@@ -63,10 +65,11 @@ import {
 	useMessages,
 	usePageSlot,
 	useSheet,
+	useTargetNames,
 	ValueRow,
 	WarningIcon,
 } from "@earendil-works/pi-roam/v1/web";
-import { pluginIcon, useDialog, usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
+import { pluginIcon, useDialog, usePluginInfo, usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useState } from "react";
 import { AddPluginRow } from "./add-plugin.tsx";
 import { type ChromeWords, messages } from "./messages.ts";
@@ -85,6 +88,7 @@ import {
 	sourceStateText,
 	sourceTitle,
 	updateLine,
+	updateText,
 } from "./source-section.tsx";
 import { StateWord } from "./state-word.tsx";
 
@@ -235,7 +239,6 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 	const restartNeeded = marks.base.length > 0 || marks.restart.length > 0 || change.kind === "changed";
 	const said = statusText(status, marks, t);
 	const pluginless = sources.rows.filter((source) => source.plugins.length === 0);
-	const updatable = sources.rows.filter((source) => source.update?.result.kind === "available").length;
 	// A plugin's title by its declared name (a proposal's names), its name where no loaded row has it.
 	const byName = new Map<string, string>();
 	for (const { row, title } of listed) if (row.manifest !== null) byName.set(row.manifest.name, title);
@@ -244,6 +247,7 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 	const byPlugin = new Map<string, string>();
 	for (const { row, title } of listed) byPlugin.set(row.plugin, title);
 	const titleOfPlugin = (plugin: string) => byPlugin.get(plugin);
+	const titles = { plugin: titleOfPlugin, name: titleOf };
 	// The last apply's row ends the top's rows, with Restart needed and What changed while they show.
 	const lastApplyRow =
 		lastApply === null ? null : (
@@ -293,7 +297,7 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 							: undefined
 					}
 					restartNeeded={restartNeeded}
-					titles={{ plugin: titleOfPlugin, name: titleOf }}
+					titles={titles}
 				>
 					{lastApplyRow}
 				</Pending>
@@ -304,8 +308,7 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 				</RowNote>
 			)}
 			<RowHeading>{t("addAndUpdate")}</RowHeading>
-			<SourcesRows plugins={held.plain} updates={updates} />
-			{updatable === 0 ? null : <UpdateAll count={updatable} plugins={held.plain} />}
+			<SourcesRows plugins={held.plain} rows={sources.rows} updates={updates} />
 			{GROUPS.map((origin) => {
 				const group = listed.filter(({ row }) => groupOf(row.origin) === origin);
 				// A source with no plugin to show it is the owner's: from npm, git or a folder.
@@ -368,7 +371,7 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 			)}
 			{sheet.isOpen(LAST_APPLY) && lastApply !== null ? (
 				<SheetFrame onClose={sheet.close} title={t("lastApply", lastApply.seq)}>
-					<LastApply record={lastApply} />
+					<LastApply record={lastApply} sources={sources.rows} titles={titles} />
 				</SheetFrame>
 			) : null}
 		</div>
@@ -426,11 +429,13 @@ function SourceListRow({ row, plugins }: { readonly row: SourceRow; readonly plu
 	const [open, setOpen] = useState(false);
 	const close = useCallback(() => setOpen(false), []);
 	const said = sourceStateText(row.state, row.label, t);
+	const update = row.update?.result;
+	const description = [said, update?.kind === "available" ? updateText(update, t) : ""].filter(Boolean).join(" · ");
 	return (
 		<>
 			<ValueRow
 				data={{ "data-chrome-source-row": row.source, "data-chrome-source-row-state": row.state.kind }}
-				description={said === "" ? undefined : said}
+				description={description || undefined}
 				Icon={row.state.kind === "working" || row.state.kind === "ready" ? ShapesIcon : WarningIcon}
 				label={row.label}
 				onChoose={() => setOpen(true)}
@@ -459,13 +464,25 @@ function SourceDialog({
 	);
 }
 
-/** Add and update's rows: Add plugin, Check for updates (its last run, or under way) and Check automatically. */
-function SourcesRows({ plugins, updates }: { readonly plugins: Sources; readonly updates: UpdatesState }) {
+/** Add and update's rows: the check (its last run, or under way), its available updates, and the automatic switch. */
+function SourcesRows({
+	plugins,
+	rows,
+	updates,
+}: {
+	readonly plugins: Sources;
+	readonly rows: readonly SourceRow[];
+	readonly updates: UpdatesState;
+}) {
 	const { t } = useMessages(messages);
 	const check = useAction(plugins);
 	// The switch's own action: a check out never makes it busy.
 	const automatic = useAction(plugins);
 	const checking = updates.running || check.pending;
+	const available = rows.flatMap((row) => {
+		const update = row.update?.result;
+		return update?.kind === "available" ? [{ row, update }] : [];
+	});
 	return (
 		<div data-chrome-plugins-sources="">
 			<RowList>
@@ -488,6 +505,7 @@ function SourcesRows({ plugins, updates }: { readonly plugins: Sources; readonly
 				/>
 			</RowList>
 			<ErrorLine text={check.error} />
+			{available.length === 0 ? null : <SourceUpdates available={available} plugins={plugins} />}
 			<RowList>
 				<SwitchRow
 					checked={updates.automatic}
@@ -504,6 +522,58 @@ function SourcesRows({ plugins, updates }: { readonly plugins: Sources; readonly
 			</RowList>
 			<ErrorLine text={automatic.error} />
 		</div>
+	);
+}
+
+/** What Update all would update: each source's versions and the plugins bundled in it. */
+function SourceUpdates({
+	available,
+	plugins,
+}: {
+	readonly available: readonly {
+		readonly row: SourceRow;
+		readonly update: Extract<NonNullable<SourceRow["update"]>["result"], { kind: "available" }>;
+	}[];
+	readonly plugins: Sources;
+}) {
+	const { t } = useMessages(messages);
+	const info = usePluginInfo([...new Set(available.flatMap(({ row }) => row.plugins))]);
+	return (
+		<Stack align="stretch" gap="xSmall">
+			<RowHeading>{t("updatesAvailable", available.length)}</RowHeading>
+			<RowList>
+				{available.map(({ row, update: { to, blocked } }) => {
+					const from = row.running === null ? "" : shownVersion(row.running);
+					const versions = from === "" ? shownVersion(to) : `${from} → ${shownVersion(to)}`;
+					const titles = row.plugins.map((name) => info?.get(name)?.title ?? name);
+					return (
+						<ValueRow
+							data={{ "data-chrome-source-update-preview": row.source }}
+							description={
+								<>
+									{versions}
+									{blocked === null ? null : (
+										<>
+											<br />
+											{t("updateBlocked", shownVersion(blocked.to), blocked.needs)}
+										</>
+									)}
+									{titles.length === 0 ? null : (
+										<>
+											<br />
+											{t("bundledPlugins", titles)}
+										</>
+									)}
+								</>
+							}
+							key={row.source}
+							label={<span className={styles.sourceTitle}>{sourceTitle(row, t)}</span>}
+						/>
+					);
+				})}
+			</RowList>
+			<UpdateAll count={available.length} plugins={plugins} />
+		</Stack>
 	);
 }
 
@@ -637,7 +707,7 @@ function ApplyChanges({
 	const { t } = useMessages(messages);
 	const { toApply, marks, plugins, sources } = held.data;
 	const action = useAction(held);
-	const [changes, setChanges] = useState<readonly ApplyChange[]>();
+	const [changes, setChanges] = useState<readonly AppliedChange[]>();
 	const ask = useEffectEvent(action.overlap);
 	const read = useEffectEvent((ctx: Context) => held.plain.changes({}, ctx));
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each of these says what an Apply would take changed.
@@ -650,39 +720,54 @@ function ApplyChanges({
 			current = false;
 		};
 	}, [toApply, marks, plugins.rows]);
-	const labelOf = (source: string) => sources.rows.find((row) => row.source === source)?.label;
 	return (
 		<Stack align="stretch" data-chrome-plugins-changes="" gap="xSmall">
 			<RowHeading>{t("toApplyHeading")}</RowHeading>
 			<ErrorLine text={action.error} />
-			{changes === undefined ? null : (
-				<RowList>
-					{changes.map((each) => {
-						const key = changeKey(each);
-						const label =
-							each.kind === "plugin"
-								? (titles.plugin(each.plugin) ?? (each.name === null ? each.plugin : titles.name(each.name)))
-								: each.kind === "named"
-									? titles.name(each.name)
-									: (labelOf(each.source) ?? each.repository);
-						const why = each.kind === "repository" ? [WHY_WORDS.source] : each.why.map((one) => WHY_WORDS[one]);
-						return (
-							<ValueRow
-								data={{ "data-chrome-plugins-change": key }}
-								description={why.map((word) => t(word)).join(" · ")}
-								key={key}
-								label={label}
-							/>
-						);
-					})}
-				</RowList>
-			)}
+			{changes === undefined ? null : <ChangeRows changes={changes} sources={sources.rows} titles={titles} />}
 		</Stack>
 	);
 }
 
+/** The same names and reasons for pending and recorded changes. */
+function ChangeRows({
+	changes,
+	sources,
+	titles,
+}: {
+	readonly changes: readonly AppliedChange[];
+	readonly sources: readonly SourceRow[];
+	readonly titles: ChangeTitles;
+}) {
+	const { t } = useMessages(messages);
+	return (
+		<RowList>
+			{changes.map((each) => {
+				const key = changeKey(each);
+				const label =
+					each.kind === "plugin"
+						? (each.title ??
+							titles.plugin(each.plugin) ??
+							(each.name === null ? each.plugin : titles.name(each.name)))
+						: each.kind === "named"
+							? titles.name(each.name)
+							: (sources.find((row) => row.source === each.source)?.label ?? each.repository);
+				const why = each.kind === "repository" ? [each.why ?? "source"] : each.why;
+				return (
+					<ValueRow
+						data={{ "data-chrome-plugins-change": key }}
+						description={why.map((reason) => t(WHY_WORDS[reason])).join(" · ")}
+						key={key}
+						label={label}
+					/>
+				);
+			})}
+		</RowList>
+	);
+}
+
 /** A change's key, the server's: a plugin folder's Chord name, `name:` an owed name, `repository:` a repository. */
-function changeKey(change: ApplyChange): string {
+function changeKey(change: AppliedChange): string {
 	switch (change.kind) {
 		case "plugin":
 			return change.plugin;
@@ -700,6 +785,7 @@ const WHY_WORDS = {
 	on: "whyOn",
 	off: "whyOff",
 	source: "whySource",
+	sourceRemoved: "whySourceRemoved",
 } as const satisfies Record<ApplyWhy, string>;
 
 /** Restart, asking first in the one confirm; "Restarting…" once it answered, until the server back sends new marks. */
@@ -848,20 +934,43 @@ function restartWhy(marks: PluginMarks, t: ChromeWords): string {
 
 /**
  * The last apply as recorded: each step's hosts and their outcome, the step that stopped it, what needs a restart, the
- * installs it left.
+ * installs it left, and the changes it took.
  */
-function LastApply({ record }: { readonly record: ApplyRecord }) {
+function LastApply({
+	record,
+	sources,
+	titles,
+}: {
+	readonly record: ApplyRecord;
+	readonly sources: readonly SourceRow[];
+	readonly titles: ChangeTitles;
+}) {
 	const { t } = useMessages(messages);
 	const { waiting = [], restart = [] } = record.installs ?? {};
+	// The runner names worker hosts by their session IDs.
+	const workspaces = record.steps.find(({ name }) => name === "workers")?.hosts.map(({ host }) => host as SessionId);
+	const names = useTargetNames({ workspaces });
 	return (
 		<Stack data-chrome-plugins-last-apply-sheet={record.seq} gap="small">
+			{record.changes === undefined || record.changes.length === 0 ? null : (
+				<Stack align="stretch" gap="xSmall">
+					<RowHeading>{t("whatChanged")}</RowHeading>
+					<ChangeRows changes={record.changes} sources={sources} titles={titles} />
+				</Stack>
+			)}
 			{record.steps.map((step) => (
 				<Stack gap="xSmall" key={step.name}>
 					<RowHeading>{step.name}</RowHeading>
 					{step.hosts.map((host) => (
 						<Stack gap="xSmall" key={host.host}>
 							<Text>
-								{host.host} ·{" "}
+								{step.name === "workers"
+									? t(
+											"sessionWorker",
+											names.workspaces.get(host.host as SessionId)?.name ?? host.host.slice(0, 8),
+										)
+									: host.host}{" "}
+								·{" "}
 								{host.kind === "reloaded"
 									? t("hostReloaded")
 									: host.kind === "stopped"

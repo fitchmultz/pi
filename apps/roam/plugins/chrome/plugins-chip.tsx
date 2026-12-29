@@ -117,7 +117,7 @@ export function chipShort(state: Exclude<PluginsStatus, { readonly kind: "none" 
 		case "changed":
 			return t("changesShort", state.count);
 		case "updates":
-			return t("updatesShort", state.count);
+			return t("updatesAvailable", state.count);
 	}
 }
 

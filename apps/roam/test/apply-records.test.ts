@@ -8,9 +8,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { type ApplyRecord, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { type ApplyRecord, BACKGROUND_CONTEXT as context, type PluginSourceKey } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { ApplyRecords } from "../src/apply-records.ts";
+import { applyChangesOf } from "../src/plugin-rows.ts";
+import { snapshotOf } from "./judged-rows.ts";
 import { recording } from "./observer.ts";
 
 let dataDir: string;
@@ -56,7 +58,25 @@ describe("the apply records", () => {
 		const records = await open();
 		const observer = recording<ApplyRecord | null>();
 		await records.followed.attach(observer, context);
-		const record = recordOf(records.next());
+		const record: ApplyRecord = {
+			...recordOf(records.next()),
+			changes: [
+				{
+					kind: "plugin",
+					plugin: ids.pluginPath("polls"),
+					name: ids.plugin("acme.polls"),
+					title: "Polls",
+					why: ["files", "on"],
+				},
+				{ kind: "named", name: ids.plugin("acme.gone"), why: ["off"] },
+				{
+					kind: "repository",
+					repository: "npm-retired",
+					source: "npm:@acme/retired" as PluginSourceKey,
+					why: "sourceRemoved",
+				},
+			],
+		};
 		records.record(record);
 		assert.deepEqual(observer.values, [record]);
 		await records.written();
@@ -64,6 +84,29 @@ describe("the apply records", () => {
 		const again = await open();
 		assert.deepEqual(again.followed.value, record);
 		assert.equal(again.next(), 2);
+	});
+
+	it("records a source with only unbuilt folders as a repository change", () => {
+		const repository = "npm-retired";
+		const source = "npm:@acme/retired" as PluginSourceKey;
+		const { rows } = snapshotOf([{ name: `${repository}/plugin`, root: "/sources", claims: "acme.retired" }]);
+		const marks = { dirty: [], install: [], restart: [] };
+		const changes = applyChangesOf(
+			rows,
+			marks,
+			{ plugins: {}, repositories: [{ repository, source, why: "sourceRemoved" }] },
+			new Set([ids.pluginPath("unrelated")]),
+		);
+		assert.deepEqual(changes, [{ kind: "repository", repository, source, why: "sourceRemoved" }]);
+	});
+
+	it("reads an older record without a changes field and continues its numbering", async () => {
+		const legacy = recordOf(4);
+		await writeFile(join(dataDir, "server", "last-apply.json"), JSON.stringify(legacy));
+		const reopened = await open();
+		assert.deepEqual(reopened.followed.value, legacy);
+		assert.equal(reopened.next(), 5);
+		assert.deepEqual(reported, []);
 	});
 
 	it("keep the newest record when two are taken before the first write ends", async () => {

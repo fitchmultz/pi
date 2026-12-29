@@ -9,9 +9,10 @@ import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { mock } from "node:test";
-import { BACKGROUND_CONTEXT as context, type PluginPath } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type PluginPath, type SessionId } from "@earendil-works/pi-roam/v1";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
 import { caseServer, owner } from "@earendil-works/pi-roam/v1/testing";
 import { pageBuilt } from "../../../test/component-world.node.ts";
 import { publishedFrame, reportPageError } from "../../../test/page-errors-report.ts";
@@ -40,6 +41,11 @@ export async function rootFileMoved(from: string, to: string): Promise<void> {
 /** Applies the changes there are, as the owner's Apply does. */
 export async function applied(): Promise<void> {
 	await caseServer().apply(context);
+}
+
+/** Starts the session's worker through a real hold, kept until the server closes. */
+export async function startWorker(session: SessionId): Promise<void> {
+	await caseServer().host.get(SessionControl, { session }, context);
 }
 
 /** Copies plugin folder `folder` of the root to the Pi's own root, which comes first: the root's is shadowed at the next apply. */
@@ -234,6 +240,19 @@ export async function sourceAdded(source: string): Promise<void> {
 	const sources = (await caseServer().host.registry(ServerRuntime, context)).value.plugins.sources;
 	const one = staged(await sources.stage(source, undefined, context));
 	await sources.submit([{ kind: "add", staged: one, turnOn: [] }], context);
+}
+
+/** Takes a plugin folder out of the case's installed copy, leaving the source listed at its current version. */
+export async function sourcePluginGone(source: string, folder: string): Promise<string> {
+	const server = caseServer();
+	const sources = (await server.host.registry(ServerRuntime, context)).value.plugins.sources;
+	const listed = await listing(sources, (list) =>
+		list.sources.some((each) => each.source === source && each.repository !== null),
+	);
+	const repository = listed.sources.find((each) => each.source === source)!.repository!;
+	await rm(join(server.dataDir, "plugin-sources", repository, folder), { recursive: true });
+	await applied();
+	return repository;
 }
 
 /** Installs a plugin from a git repository, as Add plugin does; its folder's Chord name. */

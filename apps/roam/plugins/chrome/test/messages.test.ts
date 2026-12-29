@@ -16,6 +16,7 @@ it("has a text for every key, and a second catalog renders in its place", () => 
 		alsoOnRow: plugins,
 		alsoFrom: plugins,
 		removeWhat: plugins,
+		bundledPlugins: plugins,
 		groupNames: [["Kids", "Parents"]],
 	});
 });

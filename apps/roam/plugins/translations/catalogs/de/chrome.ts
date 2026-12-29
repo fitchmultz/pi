@@ -26,8 +26,8 @@ export const catalog = {
 		restartShort: "Neustart",
 		policyProblem: "Problem mit der Geräterichtlinie",
 		policyShort: "Richtlinie",
-		updatesAvailable: (count: number) => (count === 1 ? "1 Plugin-Update" : `${formatNumber(count)} Plugin-Updates`),
-		updatesShort: (count: number) => (count === 1 ? "1 Update" : `${formatNumber(count)} Updates`),
+		updatesAvailable: (count: number) =>
+			count === 1 ? "1 Quellen-Update" : `${formatNumber(count)} Quellen-Updates`,
 		plugins: "Plugins",
 		policyTitle: "Richtlinie",
 		policyAllApplied: "Alle Einstellungen angewendet",
@@ -79,6 +79,7 @@ export const catalog = {
 		whyOn: "wird eingeschaltet",
 		whyOff: "wird ausgeschaltet",
 		whySource: "neue Version installiert",
+		whySourceRemoved: "Quelle entfernt",
 		restartFileCount: (count: number) => (count === 1 ? "1 Datei" : `${formatNumber(count)} Dateien`),
 		restartInstallsWhy: (count: number) =>
 			count === 1
@@ -189,7 +190,7 @@ export const catalog = {
 		recheckGone: "Dieser Ordner ist nicht mehr aufgeführt.",
 		failsOnServer: "Fehler auf dem Server",
 		failsOnPage: "Fehler auf der Seite",
-		failsOnSession: "Fehler in einer Sitzung",
+		failsOnSession: (name: string) => `Fehler in Sitzung: ${name}`,
 		pageErrorsCount: (count: number) => (count === 1 ? "1 Seitenfehler" : `${formatNumber(count)} Seitenfehler`),
 		pageErrors: "Seitenfehler",
 		pageErrorAt: (component: string, where: string) =>
@@ -228,6 +229,7 @@ export const catalog = {
 		listedAdmin: "Von der Geräterichtlinie verlangt",
 		alsoAddedHere: "auch hier hinzugefügt",
 		alsoFrom: (names: readonly string[]) => `Auch aus dieser Quelle: ${LIST.format(names)}`,
+		bundledPlugins: (names: readonly string[]) => `Enthaltene Plugins: ${LIST.format(names)}`,
 		requested: (wanted: string) => `Angefordert: ${wanted}`,
 		requestedRunning: (wanted: string, running: string) => `Angefordert: ${wanted}, läuft: ${running}`,
 		stepLooking: "Wird nachgeschlagen…",
@@ -269,6 +271,7 @@ export const catalog = {
 		whatsNew: "Neuigkeiten",
 		updatedFrom: (version: string) => `Aktualisiert von Version ${version}`,
 		earlierUnmarked: "Frühere Versionen sind in seinem Änderungsprotokoll nicht markiert.",
+		sessionWorker: (name: string) => `Sitzungs-Worker · ${name}`,
 		hostReloaded: "neu geladen",
 		hostStopped: "angehalten",
 		hostFailed: "fehlgeschlagen",
