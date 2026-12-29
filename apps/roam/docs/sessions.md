@@ -585,8 +585,7 @@ left to keep them by.
   scrolling past eight and a half rows; a press on an agent shows only its cost and its newest answer's, "Session" the
   session's again. The context's split into system prompt and tools needs estimates only the worker can make (the
   prompt sections and tool definitions a request sends): not shown.
-- `Composer`: the field alone, its parts from `ComposerParts` (buttons beside Send and below, chips in a centred row
-  under its frame, `below`, completions at their triggers; target §18). `send(parts, whenBusy, ctx, files?)` says how the message reaches an agent that works: Send and
+- `Composer`: the field alone, its parts from `ComposerParts` (buttons beside Send in `controls` and dedicated `voice` — which ships a built-in Web Speech API dictation control using `MicIcon`/`MicOffIcon` from `/v1/web` when no plugin fills `voice` — plus `footer`, fixed-height `status` for read-aloud or pane status with 0px layout jump, chips in a centred row under its frame in `below`, completions at their triggers; target §18). While an agent is working, Stop stays permanently anchored in the action row (`semantic="negative"`) with explicit Queue and Steer actions beside it when text or attachments are ready. `send(parts, whenBusy, ctx, files?)` says how the message reaches an agent that works: Send and
   Enter steer (taken at its next step), Alt+Enter queues it until the run ended (`followUp`); in a session
   (`where.session`) a right click or a long press on Send opens its menu (`send-menu.tsx`, Max's Composer spec), Steer
   and Queue with their keys, just above Send. Its `draft` key (`<session>/<conversation>`) keeps the draft per person

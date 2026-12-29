@@ -755,9 +755,8 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				await releaseFrames(w.world.page);
 				await w.world.shows('[data-composer] [data-notice="negative"]');
 				assert.match(await w.world.page.browser.text('[data-composer] [data-notice="negative"]'), /faux-thinking/);
-				await w.world.shows("[data-composer-unsent]");
-				assert.match(await w.world.page.browser.text("[data-composer-unsent]"), /Keep this draft/);
-				assert.equal(await w.world.gone("[data-transcript-scroller] [data-transcript-user]"), true);
+				assert.equal((await field(w.world)).trim(), "Keep this draft");
+				assert.equal(await w.world.gone("[data-transcript-user]"), true);
 				// The previous choice shows again (as text: with the provider gone there is nothing left to pick).
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer]")?.textContent.includes("faux-1") && !document.querySelector("[data-composer-footer]").textContent.includes("faux-thinking")`,

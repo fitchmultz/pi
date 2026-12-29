@@ -324,16 +324,22 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 				}
 				return;
 			}
+			// Only a definite model refusal is known not to have been admitted. Return it to an empty live prompt so the
+			// person can pick another model and resend immediately; keep it as a model-refused recovery card if a newer
+			// draft is already in the box or this was a retry. An unconfirmed disconnect while awaiting the model setter's
+			// reply keeps the pick on the pending send so Retry honors it.
+			if (modelRefused && !unconfirmed) {
+				if (returnToDraft && store.read().value.length === 0) {
+					store.refused(message, reason, start.number);
+					return;
+				}
+				store.unresolved(start.number, true);
+				store.failed(reason);
+				return;
+			}
 			const result = await overlap((ctx) => check({ requestId: start.requestId }, ctx));
 			if (result.kind === "done" && result.value) {
 				store.acknowledged(start.requestId);
-				return;
-			}
-			// Only a definite model refusal is marked as such and drops its pick. An unconfirmed disconnect while
-			// awaiting the model setter's reply keeps the pick on the pending send, so Retry honors it.
-			if (modelRefused && !unconfirmed) {
-				store.unresolved(start.number, true);
-				store.failed(reason);
 				return;
 			}
 			if (result.kind === "done" && returnToDraft && !unconfirmed) {

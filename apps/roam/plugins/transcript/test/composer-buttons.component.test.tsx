@@ -254,10 +254,9 @@ describe("the composer's buttons", () => {
 			});
 			instances[0]!.target.dispatchEvent(lateResult);
 			await waitFor(() => assert.ok(document.querySelector("[data-message]")?.textContent?.includes("final words")));
-			// A second click while draining immediately aborts instead of deadlocking if `end` never arrives.
-			await opened.user.click(dictate);
-			assert.equal(instances[0]!.aborted, 1, "second click during drain forces abort");
+			instances[0]!.target.dispatchEvent(new Event("end"));
 			await waitFor(() => assert.equal(dictate.getAttribute("aria-pressed"), "false"));
+			assert.equal(instances[0]!.aborted, 0, "normal drain completes on end without aborting");
 			// Actionable recognition errors surface a clear notice above the composer.
 			await opened.user.click(dictate);
 			assert.equal(instances.length, 2);
@@ -282,6 +281,51 @@ describe("the composer's buttons", () => {
 				false,
 				"starting clears prior error and aborted stays quiet",
 			);
+		} finally {
+			if (hadStandard) Reflect.set(window, "SpeechRecognition", origStandard);
+			else Reflect.deleteProperty(window, "SpeechRecognition");
+			if (hadPrefixed) Reflect.set(window, "webkitSpeechRecognition", origPrefixed);
+			else Reflect.deleteProperty(window, "webkitSpeechRecognition");
+		}
+	});
+
+	it("aborts draining dictation immediately on a second click when end never arrives", async () => {
+		const hadStandard = "SpeechRecognition" in window;
+		const hadPrefixed = "webkitSpeechRecognition" in window;
+		const origStandard = Reflect.get(window, "SpeechRecognition");
+		const origPrefixed = Reflect.get(window, "webkitSpeechRecognition");
+		try {
+			const instances: { stopped: number; aborted: number }[] = [];
+			class MockSpeechRecognition extends EventTarget {
+				continuous = false;
+				interimResults = false;
+				lang = "";
+				#rec = { stopped: 0, aborted: 0 };
+				constructor() {
+					super();
+					instances.push(this.#rec);
+				}
+				start() {}
+				stop() {
+					this.#rec.stopped++;
+				}
+				abort() {
+					this.#rec.aborted++;
+				}
+			}
+			Reflect.set(window, "SpeechRecognition", MockSpeechRecognition);
+			const opened = await composer(PHONE, true);
+			const dictate = await present("[data-composer-field] [data-composer-dictate]");
+			await opened.user.click(dictate);
+			await waitFor(() => assert.equal(dictate.getAttribute("aria-pressed"), "true"));
+			// First click asks Web Speech to stop and enters draining without an `end` event arriving.
+			await opened.user.click(dictate);
+			assert.equal(instances[0]!.stopped, 1);
+			assert.equal(dictate.getAttribute("aria-pressed"), "true", "draining stays announced as active");
+			// Second click while draining immediately aborts instead of deadlocking when `end` never arrives.
+			await opened.user.click(dictate);
+			assert.equal(instances[0]!.aborted, 1, "second click during drain forces abort");
+			await waitFor(() => assert.equal(dictate.getAttribute("aria-pressed"), "false"));
 		} finally {
 			if (hadStandard) Reflect.set(window, "SpeechRecognition", origStandard);
 			else Reflect.deleteProperty(window, "SpeechRecognition");
@@ -319,7 +363,7 @@ describe("the composer's buttons", () => {
 			assert.equal(targets.length, 1);
 			// Focus on the Dictate button itself must NOT be stolen into the prompt on `result` (prevents Enter submitting).
 			dictate.focus();
-			assert.equal(document.activeElement, dictate);
+			assert.ok(document.activeElement === dictate);
 			const buttonFocused = new Event("result");
 			Object.assign(buttonFocused, {
 				resultIndex: 0,
@@ -329,10 +373,10 @@ describe("the composer's buttons", () => {
 			await waitFor(() =>
 				assert.ok(document.querySelector("[data-message]")?.textContent?.includes("while button focused")),
 			);
-			assert.equal(document.activeElement, dictate, "result must not steal focus away from Dictate button");
+			assert.ok(document.activeElement === dictate, "result must not steal focus away from Dictate button");
 			// Move focus outside the composer (simulating clicking another pane) before a delayed result arrives.
 			outside.focus();
-			assert.equal(document.activeElement, outside);
+			assert.ok(document.activeElement === outside);
 			const delayed = new Event("result");
 			Object.assign(delayed, {
 				resultIndex: 0,
@@ -342,9 +386,8 @@ describe("the composer's buttons", () => {
 			await waitFor(() =>
 				assert.ok(document.querySelector("[data-message]")?.textContent?.includes("background phrase")),
 			);
-			assert.equal(
-				document.activeElement,
-				outside,
+			assert.ok(
+				document.activeElement === outside,
 				"delayed dictation result must not steal focus from another pane",
 			);
 		} finally {
@@ -386,7 +429,7 @@ describe("the composer's buttons", () => {
 		// Room message without @Pi: primary button stays Send (not Steer), while Stop & Queue stay visible.
 		await present("[data-composer-stop]");
 		const sendButton = await present("[data-composer-send]");
-		assert.equal(document.querySelector("[data-composer-steer]"), null, "no Steer label when posting to people");
+		assert.ok(document.querySelector("[data-composer-steer]") === null, "no Steer label when posting to people");
 		assert.equal(sendButton.getAttribute("aria-label"), "Send");
 		// Clicking Queue explicitly targets Pi as a follow-up even in chat mode.
 		await page.user.click(await present("[data-composer-queue]"));
