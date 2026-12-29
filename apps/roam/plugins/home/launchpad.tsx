@@ -17,7 +17,6 @@ import {
 	useHeld,
 	useLinks,
 	useMessages,
-	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import { StartComposer } from "@earendil-works/pi-roam/v1/web/coding";
 import { type ReactElement, useMemo, useState } from "react";
@@ -35,8 +34,15 @@ const SESSION_PLACES = {
 	activity: true,
 } as const;
 
+const PROJECT_PLACES = {
+	under: PI_WORKSPACE,
+	kind: "",
+	containers: true,
+	makes: "",
+	activity: false,
+} as const;
+
 const LIST = ["list"] as const;
-const CHILDREN = ["children"] as const;
 
 /** Returning Home Launchpad: primary New session CTA, quick Settings link, Recent sessions, and Projects. */
 export function Launchpad({
@@ -53,7 +59,7 @@ export function Launchpad({
 	const [starting, setStarting] = useState(false);
 
 	const sessionsHold = useHeld(RolePlaces, SESSION_PLACES, LIST);
-	const piHold = useWorkspace(pi, CHILDREN);
+	const projectsHold = useHeld(RolePlaces, PROJECT_PLACES, LIST);
 
 	const sessionRows = sessionsHold.kind === "ready" ? sessionsHold.held.data.list.rows : undefined;
 	const recentSessions = useMemo(() => {
@@ -66,48 +72,31 @@ export function Launchpad({
 			.slice(0, MAX_RECENT);
 	}, [sessionRows]);
 
-	const childRows = piHold.kind === "ready" ? piHold.held.data.children.rows : undefined;
+	const projectRows = projectsHold.kind === "ready" ? projectsHold.held.data.list.rows : undefined;
 	const projects = useMemo(() => {
-		const candidates = new Map<
-			WorkspaceId,
-			{ readonly workspace: WorkspaceId; readonly name: string; readonly touchedAt: number }
-		>();
-		if (childRows !== undefined) {
-			for (const row of childRows) {
-				if (row.kind === SessionWorkspace.name || row.presence.kind !== "present" || row.name === "") {
-					continue;
-				}
-				candidates.set(row.workspace, { workspace: row.workspace, name: row.name, touchedAt: -1 });
-			}
+		if (projectRows === undefined) {
+			return [];
 		}
+		const latestByProject = new Map<WorkspaceId, number>();
 		if (sessionRows !== undefined) {
 			for (const session of sessionRows) {
 				const touchedAt = session.activity?.touchedAt ?? NO_TIME;
-				// Walk project steps between Pi (index 0) and the session itself (last index), so nested projects
-				// with recent session activity are included alongside top-level projects.
-				const steps = session.path.slice(1, -1);
-				for (const step of steps) {
-					if (step.name === "") {
-						continue;
-					}
-					const existing = candidates.get(step.workspace);
-					if (existing === undefined || touchedAt > existing.touchedAt) {
-						candidates.set(step.workspace, {
-							workspace: step.workspace,
-							name: step.name,
-							touchedAt,
-						});
+				for (const step of session.path.slice(1, -1)) {
+					const previous = latestByProject.get(step.workspace);
+					if (previous === undefined || touchedAt > previous) {
+						latestByProject.set(step.workspace, touchedAt);
 					}
 				}
 			}
 		}
-		return [...candidates.values()]
+		return projectRows
+			.filter((row) => row.workspace !== pi && row.kind !== SessionWorkspace.name && row.name !== "")
 			.sort((a, b) => {
-				const byActivity = b.touchedAt - a.touchedAt;
+				const byActivity = (latestByProject.get(b.workspace) ?? -1) - (latestByProject.get(a.workspace) ?? -1);
 				return byActivity !== 0 ? byActivity : compareNames(a, b);
 			})
 			.slice(0, MAX_RECENT);
-	}, [childRows, sessionRows]);
+	}, [pi, projectRows, sessionRows]);
 
 	const startNewSession = (): void => {
 		if (composer !== undefined) {
@@ -151,8 +140,8 @@ export function Launchpad({
 	}
 
 	let projectsSection: ReactElement | null = null;
-	if (piHold.kind === "failed") {
-		projectsSection = <ErrorLine text={errorText(piHold.error)} />;
+	if (projectsHold.kind === "failed") {
+		projectsSection = <ErrorLine text={errorText(projectsHold.error)} />;
 	} else if (projects.length > 0) {
 		projectsSection = (
 			<section className={styles.section} data-home-projects="">
