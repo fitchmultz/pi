@@ -224,8 +224,26 @@ const HARDENED = [
 	"color.ui=false",
 ];
 
-/** Extra hardening options for write commands: never spawn an interactive editor or run repository hooks. */
-const WRITE_HARDENED = ["-c", "core.editor=false", "-c", "core.hooksPath=/dev/null"];
+/**
+ * Extra hardening options for write commands: never spawn an interactive editor, run repository hooks, or execute
+ * repository-configured signing programs (even if `commit.gpgSign` flips true after preflight checks).
+ */
+const WRITE_HARDENED = [
+	"-c",
+	"core.editor=false",
+	"-c",
+	"core.hooksPath=/dev/null",
+	"-c",
+	"gpg.program=/dev/null",
+	"-c",
+	"gpg.openpgp.program=/dev/null",
+	"-c",
+	"gpg.ssh.program=/dev/null",
+	"-c",
+	"gpg.ssh.defaultKeyCommand=",
+	"-c",
+	"gpg.x509.program=/dev/null",
+];
 
 /** The refusal of a command that failed: its first non-empty line of stderr, falling back to stdout. */
 function failed(args: readonly string[], stderr: string, stdout = "") {

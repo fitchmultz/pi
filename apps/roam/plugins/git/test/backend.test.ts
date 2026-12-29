@@ -752,6 +752,10 @@ describe("git working-tree quick actions", () => {
 			// When commit.gpgSign=true, commit must fail cleanly without invoking gpg.program or committing unsigned.
 			git(dir, "config", "commit.gpgSign", "true");
 			git(dir, "config", "gpg.program", fakeGpg);
+			git(dir, "config", "gpg.openpgp.program", fakeGpg);
+			git(dir, "config", "gpg.ssh.program", fakeGpg);
+			git(dir, "config", "gpg.ssh.defaultKeyCommand", fakeGpg);
+			git(dir, "config", "gpg.x509.program", fakeGpg);
 			await writeFile(join(dir, "h.txt"), "signed-change\n");
 			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["h.txt"] }, context);
 			const headBefore = git(dir, "rev-parse", "HEAD").trim();
@@ -759,6 +763,16 @@ describe("git working-tree quick actions", () => {
 				() => GIT_BACKEND.commit!(env, dir, "Should fail cleanly when signing enabled", context),
 				(error) => isChordError(error) && error.code === "invalid",
 			);
+			assert.equal(git(dir, "rev-parse", "HEAD").trim(), headBefore);
+			await assert.rejects(() => readFile(marker, "utf8"));
+
+			// Belt-and-suspenders: even bypassing backend preflight directly via Git.mustWrite, WRITE_HARDENED blocks
+			// every signing program hook across openpgp, ssh, and x509 without creating an unsigned commit.
+			const runner = new Git(env, dir);
+			for (const format of ["openpgp", "ssh", "x509"]) {
+				git(dir, "config", "gpg.format", format);
+				await assert.rejects(() => runner.mustWrite(["commit", "-m", `Direct ${format}`], 64 * 1024, context));
+			}
 			assert.equal(git(dir, "rev-parse", "HEAD").trim(), headBefore);
 			await assert.rejects(() => readFile(marker, "utf8"));
 		} finally {
