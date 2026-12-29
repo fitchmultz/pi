@@ -15,24 +15,24 @@ import {
 	type Static,
 	str,
 } from "@earendil-works/pi-roam/v1";
+import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { RadiusAccess, type RadiusAccessValue } from "@earendil-works/pi-roam/v1/server/radius";
 import { BackupDevice } from "./device.ts";
 import { messages } from "./messages.ts";
 import type { DeviceId } from "./own.ts";
-import { backupPlugin } from "./plugin.ts";
 import { RadiusSyncRemote } from "./radius-remote.ts";
 import { BackupTargets, type BackupTargetType, type Opened } from "./targets.ts";
 
-/** Contributes the Radius target type on `host`, through the owner's Radius access, its slots named with this Pi. */
-export function serveRadiusTarget(host: FacetHost<PiRoamPrincipal>): void {
-	contribute(host, backupPlugin.id("radius-target"), (self) => {
+/** Called by the facet serving Radius access, so its target leaves with that facet and Folder backup is independent. */
+export function contributeRadiusTarget(host: FacetHost<PiRoamPrincipal>, name: string): void {
+	contribute(host, name, (self) => {
 		const access = self.registry(RadiusAccess);
-		const device = self.get(BackupDevice, {});
+		const runtime = self.registry(ServerRuntime);
 		self.contribute(
 			BackupTargets,
 			radiusTarget(
 				() => access.value,
-				async () => device.device.value,
+				(ctx) => runtime.value.host.root(async (call) => (await call.get(BackupDevice, {})).device.value, ctx),
 			),
 		);
 	});
@@ -48,7 +48,7 @@ const RadiusSettings = obj({ organization: opt(str({ min: 1, max: 200 })) });
 /** The Radius target type, through the access `access` gives now, naming slots with this Pi's device (`device`). */
 export function radiusTarget(
 	access: () => RadiusAccessValue | undefined,
-	device: () => Promise<DeviceId>,
+	device: (context: Context) => Promise<DeviceId>,
 ): BackupTargetType {
 	return {
 		type: "radius",
@@ -66,8 +66,8 @@ export function radiusTarget(
 async function openRadius(
 	settings: Static<typeof RadiusSettings>,
 	access: () => RadiusAccessValue | undefined,
-	device: () => Promise<DeviceId>,
-	_context: Context,
+	device: (context: Context) => Promise<DeviceId>,
+	context: Context,
 ): Promise<Opened> {
 	const signedIn = access();
 	if (signedIn === undefined) return { kind: "unreachable", message: messages.message("radiusSignedOut") };
@@ -75,7 +75,7 @@ async function openRadius(
 	if (signedIn.organization !== organization) {
 		return { kind: "invalid", message: messages.message("radiusOtherOrganization") };
 	}
-	const serverId = await device();
+	const serverId = await device(context);
 	// The access is read at each request: a sign-out stops the uploads, a refreshed token is used at once.
 	const remote = new RadiusSyncRemote(async (ctx) => {
 		const now = access();

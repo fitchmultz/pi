@@ -11,6 +11,9 @@ location, and gives places Session defaults, what new sessions made below them s
   agents making one get no role on it; one made Private needs their Admin there), its own agents Editor.
   Shared, or Private (`shared: false`: rows from above stop at it, an Admin's still pass). A field its make leaves
   out comes from the nearest Session defaults.
+- **Session tools** (kind `pi.sessions.session-tools`) in a place's Settings under Agent tools: one switch per tool
+  the agents get over sessions. Pi has one at Global with every tool on; a place overrides or disables it. People's
+  own ways, the automatic naming and other plugins' server code need none of them.
 - **Agent** (thing kind `pi.sessions.agent`): one per session, made with it and fixed there (it can't be removed or
   moved). It holds the session's default model and location, the main conversation, each conversation's own choices
   and the subagents. Its ticks:
@@ -44,7 +47,8 @@ location, and gives places Session defaults, what new sessions made below them s
 
 ## For agents
 
-`pi__sessions__session`, sessions:
+`pi__sessions__session`, sessions, each tool given while its switch is on in the session tools in effect, the set's own
+`pi__sessions__session_tools__make`, `__config` and `__switch` beside them:
 - `make({ workspace, name, model?, location?, shared? })`: a session in a place (Make there, Editor). `shared: false`
   makes it Private; left out, `shared`, `model` and `location` follow the nearest Session defaults. `location` is
   `{ kind: "folder", location: { machine, folder } }` or `{ kind: "scratch", machine }` (a new empty folder made for
@@ -68,7 +72,10 @@ location, and gives places Session defaults, what new sessions made below them s
 - `make({ workspace, name?, model?, location?, shared?, opensWith? })`: Session defaults at a place (Admin there),
   starting from those in effect there; never in a session; one per place.
 - `config({ defaults })`: their values (Viewer).
-- `configure({ defaults, ... })`: changes the fields given, keeps the others (Admin).
+- `configure({ defaults, ..., manage? })`: changes the fields given, keeps the others (Admin).
+
+These three are given where the nearest session defaults, those a new session made at your session's place would start
+with, have **Agents in here can change this** (`manage`) on, as they do unless set; where none are in effect they are gone.
 
 Finding sessions, renaming, moving, archiving and removing them are the things tools (`pi__things__workspace`, the
 harness plugin's); archiving your own session is `archive` above.

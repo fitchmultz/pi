@@ -3,6 +3,7 @@
 // alike.
 
 import { Stack } from "@earendil-works/elanor-react";
+import type { InputOf } from "@earendil-works/pi-roam/v1";
 import {
 	type MakeProps,
 	RowHeading,
@@ -13,6 +14,7 @@ import {
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
+import { ManageSetting } from "@earendil-works/pi-roam/v1/web/harness";
 import { usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
 import { memo, useId, useMemo } from "react";
 import { type SkillsId, SkillsKind, type SkillsSwitches } from "./contract.ts";
@@ -36,7 +38,7 @@ import { SWITCHES, type SwitchesLook, SwitchesMake, SwitchRows } from "./switche
 const LOOK: SwitchesLook = { prefix: "skills", note: "skillsNote", labels: { user: "user", project: "project" } };
 
 /** The make form (`SwitchesMake`). */
-export function SkillsMake(props: MakeProps<SkillsSwitches>) {
+export function SkillsMake(props: MakeProps<InputOf<typeof SkillsKind>>) {
 	return <SwitchesMake {...props} kind={SkillsKind} look={LOOK} />;
 }
 
@@ -57,6 +59,7 @@ export function SkillsSettings({
 		<Stack gap="xxSmall">
 			<RowNote data={{ "data-skills-note": "" }}>{t("skillsNote")}</RowNote>
 			<SwitchRows held={held} look={LOOK} set={set} values={switches} />
+			<ManageSetting held={held} readOnly={readOnly} />
 			<PlaceList
 				kind={SkillsKind}
 				Line={Skills}

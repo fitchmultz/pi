@@ -54,7 +54,16 @@ export { messages } from "./messages.ts";
 // The places and things tools: which tools of `pi__things__workspace` the agents get.
 export { PLACES_SWITCHES, type PlacesToolsId, PlacesToolsKind } from "./places-kind.ts";
 // The declaration of an agent tools kind that only switches tools on and off.
-export { MANAGE, switchesValue, switchOf, switchSchemas, toolSwitches } from "./tool-switches.ts";
+export {
+	MANAGE,
+	MANAGED,
+	ManageOff,
+	manageValue,
+	switchesValue,
+	switchOf,
+	switchSchemas,
+	toolSwitches,
+} from "./tool-switches.ts";
 // Pure token estimators from Durable, browser- and worker-safe (Posthorse / context budgeting seam).
 export { calculateContextTokens, estimateContentTokens, estimateMessageTokens };
 
@@ -223,7 +232,7 @@ export const MODEL_CHOICE_FIELDS = {
  * A model choice: the model provider (its thing's id: a provider is registered under it), the model's id there,
  * the thinking level, and optional reasoning persistence settings.
  */
-export const ModelChoice = obj(MODEL_CHOICE_FIELDS);
+export const ModelChoice = obj(MODEL_CHOICE_FIELDS, { title: "ModelChoice" });
 
 /** A model choice (see `ModelChoice`). */
 export type ModelChoice = Static<typeof ModelChoice>;

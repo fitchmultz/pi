@@ -29,24 +29,30 @@ import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	createMcpToolName,
 	defineExtension,
+	type Extension,
 	type ToolExecutionApi,
 	type ToolNamespace,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import { MachineFetches, MachineProcesses } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
+	againAll,
 	againWhen,
 	type CodeModeTool,
 	type HarnessPart,
 	HarnessPlugins,
 	type HeldThing,
 	HeldThings,
+	type Holding,
+	managedHeld,
 	type OpenHarness,
 	SessionHarness,
+	switchedTools,
+	switchesTools,
 	thingHarness,
 	thingTools,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { AGENT_TOOLS } from "./agent-tools.ts";
+import { SERVERS, serverTools } from "./agent-tools.ts";
 import {
 	answerOf,
 	hashedPart,
@@ -62,7 +68,7 @@ import {
 	saveMcpOutputTool,
 	toolShape,
 } from "./code-mode-tools.ts";
-import { McpServerKind, type McpTool } from "./contract.ts";
+import { MCP_SERVER_SWITCHES, McpServerKind, McpServerToolsKind, type McpTool } from "./contract.ts";
 import { McpFileAuth } from "./file-auth.ts";
 import { serveFileReport } from "./file-report.ts";
 import type { FileServerRun } from "./file-server.ts";
@@ -84,6 +90,10 @@ type Server = {
 	readonly part: string;
 };
 
+const ResourceTools = mcpPlugin.registry<Holding | null | undefined, readonly Extension[]>("resource-tools", {
+	version: 1,
+});
+
 export default defineFacet((host, self) => {
 	// The facet's file servers (a reload's facet has its own): the parts read them, an object of their own follows the
 	// open harness for them (a registry is read from an object's `self`).
@@ -94,7 +104,7 @@ export default defineFacet((host, self) => {
 	const resolveResourceServers = (api: ToolExecutionApi, context: Context, targetServer?: string) =>
 		resourceServersOf(heldServers, files, api, context, targetServer);
 
-	self.contribute(HarnessPlugins, [
+	const resources = [
 		defineExtension({
 			name: mcpPlugin.id("resources"),
 			namespace: {
@@ -108,7 +118,17 @@ export default defineFacet((host, self) => {
 				readMcpResourceTool(resolveResourceServers),
 			],
 		}),
-	]);
+	];
+	const noResources: readonly Extension[] = [];
+	// Compose with the holding so the first request sees the helpers without waiting for the file servers' watches.
+	host.serve(ResourceTools, {
+		compose: ([holding]) => {
+			const things = holding?.value?.things;
+			const server = things?.get(McpServerKind.name)?.some(({ granted }) => granted.has("use")) === true;
+			const config = things?.get(McpFilesKind.name)?.at(-1)?.granted.has("read") === true;
+			return server || config ? resources : noResources;
+		},
+	});
 
 	thingHarness(self, McpServerKind, (things) => {
 		const servers = serversOf(things);
@@ -156,9 +176,15 @@ export default defineFacet((host, self) => {
 		const namespaces = [...servers.flatMap(pendingNamespace), ...fromFiles.pending];
 		return { tools, namespaces, again, ready: (context) => files.ready(context) };
 	});
-	// The kinds' own tools: the server's (make, read, configure, reconnect, ask_sign_in) beside its servers' tools, the
-	// mcp.json switches' (make, read, set).
-	thingTools(self, McpServerKind, AGENT_TOOLS);
+	// The tools that set servers up, through the MCP server tools in effect (the servers' own tools, above, don't go with
+	// them), and the mcp.json switches' (make, read, set).
+	switchedTools(self, McpServerToolsKind, serverTools, SERVERS);
+	switchesTools(self, McpServerToolsKind, {
+		namespace: SERVERS,
+		makes: "a server",
+		names: MCP_SERVER_SWITCHES,
+		seed: "MCP server tools",
+	});
 	thingTools(self, McpFilesKind, FILES_TOOLS);
 	thingHarness(self, McpFilesKind, (things) => {
 		// An `override` kind: the nearest held applies (held nearest last), the ones above it don't.
@@ -173,11 +199,10 @@ export default defineFacet((host, self) => {
 						signIns: read.signIns.value,
 					},
 		);
-		return read === undefined
-			? {}
-			: {
-					again: againWhen<unknown, unknown>([read.machineFile, read.projectFile, read.signIns], (value) => value),
-				};
+		const managed = managedHeld(things);
+		if (read === undefined || managed.again === undefined) return managed;
+		const changed = againWhen<unknown, unknown>([read.machineFile, read.projectFile, read.signIns], (value) => value);
+		return { ...managed, again: againAll(managed.again, changed) };
 	});
 	serveFileReport(host, files);
 	// The machine part's starter from an object of its own: a worker without the environments plugin (a test's) still
@@ -231,6 +256,8 @@ export default defineFacet((host, self) => {
 	contribute(host, mcpPlugin.id("file-servers"), (part) => {
 		const harnesses = part.registry(SessionHarness);
 		const held = part.registry(HeldThings);
+		part.contribute(ResourceTools, held);
+		part.contribute(HarnessPlugins, part.registry(ResourceTools));
 		part.onLive(async (ctx) => {
 			let stop: (() => Promise<unknown>) | undefined;
 			// Each harness the worker opens (a reload's new one): its locations followed, the earlier one's let go.
@@ -247,11 +274,12 @@ export default defineFacet((host, self) => {
 				});
 			};
 			const opened = await harnesses.watch(ctx);
-			// What the agents hold changed: a machine's Work given or taken back changes where programs may run.
 			const holding = await held.watch(ctx);
 			try {
 				opened.start(async () => follow(harnesses.value));
+				// A machine's Work given or taken back changes where programs may run.
 				holding.start(async () => files.refresh());
+				files.refresh();
 				await follow(harnesses.value);
 				await untilAborted(ctx);
 			} finally {

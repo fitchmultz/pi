@@ -12,7 +12,8 @@ import { basename, dirname, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { openPrivateStore, privateDirectory, stagedDir, writePrivate } from "../files.ts";
-import { askServer } from "../local-socket.ts";
+import { askServer, askSupervisor } from "../local-socket.ts";
+import { preRenameHeld } from "../pre-rename.ts";
 import { checkStore } from "./check-store.ts";
 import { convertStore, type Manifests, Refusal } from "./convert-store.ts";
 import { PRERESET } from "./prereset.ts";
@@ -109,8 +110,12 @@ async function refuseUnmigratable(dataDir: string): Promise<void> {
 	}
 	if ((await lstat(dataDir)).isSymbolicLink()) throw new Refusal([`${dataDir} is a symbolic link`]);
 	await refuseLinkedStorePaths(dataDir);
-	const reply = await askServer(dataDir, { kind: "status" }, ASK_MS);
-	if (reply.kind !== "none") throw new Refusal([`a server holds ${dataDir}: stop it first (pi-roam stop)`]);
+	const server = await askServer(dataDir, { kind: "status" }, ASK_MS);
+	const supervisor = await askSupervisor(dataDir, { kind: "status" }, ASK_MS);
+	// A pre-rename build's server (Windows) answers on pipes of its own: copied while it writes, the swap would fail.
+	if (server.kind !== "none" || supervisor.kind !== "none" || (await preRenameHeld(dataDir))) {
+		throw new Refusal([`a server holds ${dataDir}: stop it first (pi-roam stop)`]);
+	}
 	if (await exists(stagedDir(dataDir))) {
 		throw new Refusal([
 			`${dataDir} holds data staged by a restore: start the pre-reset build once to take it, or remove ${stagedDir(dataDir)}`,

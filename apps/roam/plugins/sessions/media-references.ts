@@ -1,9 +1,10 @@
 // Media as references on the feed (a window of 50 entries with screenshots in it weighs 38 MB).
-// An entry with no media and no context edits is sent as the same object; one with media is mapped once per entry, so
+// An entry with nothing to redact or reference is sent as the same object; other entries are mapped once, so
 // a commit costs one identity comparison per unchanged entry, and a view whose entries or queue didn't change reuses
 // their last mapping whole. What is never drawn stays off the feed: context edits are left out, a queued write goes as
 // its id and mode, and mentions' expansions (up to 200 KB per input) go as empty blocks that keep their place
 // (`saidParts` reads by position) and say what they held, so the page's context estimate counts what the model got.
+// System prompts are visible only with Configure in Session Info; the transcript carries their character count instead.
 
 import { invalid } from "@earendil-works/pi-roam/v1";
 import { inputMentions } from "@earendil-works/pi-roam/v1/harness";
@@ -11,6 +12,7 @@ import {
 	type ConversationView,
 	CorruptMediaError,
 	type EntryRecord,
+	getSystemMessageText,
 	isStoredMedia,
 	type LiveState,
 	type MediaBlobRef,
@@ -189,20 +191,21 @@ function shownInbox(inbox: Inbox, aliases: Aliases): Inbox {
 }
 
 /**
- * `entry` with its media as references, its mentions' expansions emptied and no context edits: `entry` itself when it
- * has none of them.
+ * `entry` with its media as references, its mentions' expansions and system prompts emptied, and no context edits:
+ * `entry` itself when it has none of them.
  */
 export function shownEntry(entry: EntryRecord, aliases?: Aliases, queuedAs?: number): object {
 	const blocks = expansions(entry);
-	const media = entry.model?.some((message) => hasMedia(message.content, message.role)) === true;
-	if (!media && blocks === 0 && entry.edits === undefined) {
+	const messages = withoutPrompts(entry.model);
+	const media = messages?.some((message) => hasMedia(message.content, message.role)) === true;
+	if (!media && blocks === 0 && messages === entry.model && entry.edits === undefined) {
 		return entry;
 	}
 	const { edits: _edits, ...kept } = entry;
-	if (entry.model === undefined) {
+	if (messages === undefined) {
 		return kept;
 	}
-	const model = entry.model.map((message, index) => {
+	const model = messages.map((message, index) => {
 		const content = message.content;
 		if (typeof content === "string" || (!hasMedia(content, message.role) && (index !== 0 || blocks === 0))) {
 			return message;
@@ -234,15 +237,30 @@ function expansions(entry: { readonly kind: string; readonly data?: unknown } | 
 	return blocks;
 }
 
-/**
- * A mention's expansion block as the feed sends it: empty text in its place, with what it held for the page's context
- * estimate (the transcript's `conversation-figures.ts` reads `emptied`): a text's characters, or media hints.
- */
+/** The character count in place of a system prompt or a text expansion. */
+type EmptiedText = { readonly type: "text"; readonly chars: number };
+
+/** A mention's expansion block as the feed sends it: empty text with its former length or media estimation hints. */
 type Emptied = {
 	readonly type: "text";
 	readonly text: "";
-	readonly emptied: { readonly type: "text"; readonly chars: number } | Omit<MediaReference, "ref">;
+	readonly emptied: EmptiedText | Omit<MediaReference, "ref">;
 };
+
+/** Redact system content and sections of every entry kind, keeping its tools and the length the model sees. */
+function withoutPrompts(model: EntryRecord["model"]): EntryRecord["model"] {
+	if (model?.some((message) => message.role === "system") !== true) {
+		return model;
+	}
+	return model.map((message) => {
+		if (message.role !== "system") {
+			return message;
+		}
+		const { content: _content, sections: _sections, ...kept } = message;
+		const count: EmptiedText = { type: "text", chars: getSystemMessageText(message).length };
+		return { ...kept, content: "", emptied: count };
+	});
+}
 
 /** `part`, an expansion block, emptied (see `Emptied`). */
 function emptied(part: Part): Emptied {
