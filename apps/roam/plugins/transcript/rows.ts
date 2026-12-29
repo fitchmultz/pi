@@ -468,7 +468,7 @@ function assistantRows(
 	const toolCalls = parts.filter((part) => part.type === "toolCall");
 	const called = toolCalls.filter((part) => !activity.hidden.has(part.name));
 	const final =
-		called.length === 0 ||
+		toolCalls.length === 0 ||
 		(possibleSilentAnswer &&
 			toolCalls.every((call) => {
 				const result = results.get(call.id)?.model?.[0];

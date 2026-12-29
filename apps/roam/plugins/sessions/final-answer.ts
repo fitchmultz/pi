@@ -3,6 +3,7 @@ import { AssistantEntry, type JsonValue, STAY_SILENT_TOOL_NAME, ToolResultEntry 
 import {
 	type ConversationId,
 	type Cursor,
+	type EntryId,
 	type EntryQuery,
 	type EntryRecord,
 	LiveDoc,
@@ -15,7 +16,8 @@ import {
 type FinalAnswer = { text: string; timestamp: number };
 type Assistant = Extract<PersistedMessage, { role: "assistant" }>;
 type Result = Extract<PersistedMessage, { role: "toolResult" }>;
-type Receipts = ReadonlyMap<string, { message: Result; taskId: TaskId | undefined }>;
+type Receipt = { message: Result; taskId: TaskId | undefined };
+type Receipts = ReadonlyMap<string, Receipt>;
 
 /** A completed assistant reply with visible words, not a tool round or private reasoning. */
 export function finalAnswerOf(messages: readonly PersistedMessage[] | undefined): FinalAnswer | undefined {
@@ -39,8 +41,7 @@ export function toolResultOf(entry: EntryRecord): Result | undefined {
 	return ToolResultEntry.is(entry) && result?.role === "toolResult" ? result : undefined;
 }
 
-/** The receipts to wait for when an observed assistant message might be a visible silent answer. */
-export function silentAnswerCalls(entry: EntryRecord): Set<string> | undefined {
+function silentAnswerCalls(entry: EntryRecord): Set<string> | undefined {
 	const message = entry.model?.[0];
 	if (!AssistantEntry.is(entry) || message?.role !== "assistant" || message.stopReason !== "toolUse") {
 		return;
@@ -51,7 +52,111 @@ export function silentAnswerCalls(entry: EntryRecord): Set<string> | undefined {
 	}
 }
 
+type CompletedBatch =
+	| { kind: "observed"; assistant: EntryRecord; receipts: Map<string, Receipt> }
+	| { kind: "lookback" };
+
+/** Track only visible silence candidates, in committed entry order. */
+export class SilentBatchTracker {
+	#pending: { outstanding: Set<string>; batch: CompletedBatch } | undefined;
+
+	get pending(): boolean {
+		return this.#pending !== undefined;
+	}
+
+	/** A live attachment that missed the assistant can still wait for its outstanding result IDs. */
+	resume(outstanding: Set<string>): void {
+		this.#pending = { outstanding, batch: { kind: "lookback" } };
+	}
+
+	record(entry: EntryRecord): CompletedBatch | undefined {
+		const result = toolResultOf(entry);
+		if (result === undefined) {
+			const outstanding = silentAnswerCalls(entry);
+			this.#pending =
+				outstanding === undefined
+					? undefined
+					: { outstanding, batch: { kind: "observed", assistant: entry, receipts: new Map() } };
+			return;
+		}
+		if (result.isError) {
+			this.#pending = undefined;
+			return;
+		}
+		const pending = this.#pending;
+		if (pending?.outstanding.delete(result.toolCallId) !== true) {
+			return;
+		}
+		if (pending.batch.kind === "observed") {
+			pending.batch.receipts.set(result.toolCallId, { message: result, taskId: entry.byTaskId });
+		}
+		if (pending.outstanding.size === 0) {
+			this.#pending = undefined;
+			return pending.batch;
+		}
+	}
+}
+
 type SilentAnswer = { kind: "answered"; answer: FinalAnswer } | { kind: "settling"; generation: TaskId };
+
+/** Read completed silent rounds from the loaded window; only its leading partial round needs a lookback. */
+export async function silentAnswersInWindow(
+	tx: Tx,
+	conversationId: ConversationId,
+	newestFirst: readonly EntryRecord[],
+	hasEarlier: boolean,
+): Promise<ReadonlyMap<EntryId, FinalAnswer>> {
+	const answers = new Map<EntryId, FinalAnswer>();
+	const endings = possibleSilentEndings(newestFirst);
+	if (endings.size === 0) {
+		return answers;
+	}
+	const keepAnswer = (id: EntryId, result: SilentAnswer | undefined) => {
+		if (result?.kind === "answered") {
+			answers.set(id, result.answer);
+		}
+	};
+	const tracker = new SilentBatchTracker();
+	let leading = hasEarlier;
+	let lookback: EntryRecord | undefined;
+	for (const entry of newestFirst.toReversed()) {
+		const role = entry.model?.[0]?.role;
+		if (role === "assistant" || role === "user") {
+			leading = false;
+		}
+		const batch = tracker.record(entry);
+		if (!endings.has(entry.id)) {
+			continue;
+		}
+		if (leading) {
+			lookback = entry;
+		} else if (batch?.kind === "observed") {
+			keepAnswer(entry.id, await resolvedSilentAnswer(tx, conversationId, batch.assistant, batch.receipts));
+		}
+	}
+	if (lookback !== undefined) {
+		keepAnswer(lookback.id, await silentAnswerEndingAt(tx, conversationId, lookback));
+	}
+	return answers;
+}
+
+/** With the tail already loaded, find results with no later model continuation before the next input. */
+function possibleSilentEndings(newestFirst: readonly EntryRecord[]): ReadonlySet<EntryId> {
+	const endings = new Set<EntryId>();
+	let continued = false;
+	for (const entry of newestFirst) {
+		const role = entry.model?.[0]?.role;
+		if (role === "toolResult") {
+			if (!continued && toolResultOf(entry)?.isError === false) {
+				endings.add(entry.id);
+			}
+			continued = true;
+		} else if (role === "assistant" || role === "user") {
+			continued = role === "assistant";
+		}
+	}
+	return endings;
+}
 
 /**
  * The visible reply whose successful tool batch ends at `last`. Previous rounds and partial batches do not count.
@@ -65,7 +170,7 @@ export async function silentAnswerEndingAt(
 	if (toolResultOf(last)?.isError !== false) {
 		return;
 	}
-	const results = new Map<string, { message: Result; taskId: TaskId | undefined }>();
+	const results = new Map<string, Receipt>();
 	for await (const entry of scanEntries(tx, { conversationId, maxEntryId: last.id, order: "descending" })) {
 		const result = toolResultOf(entry);
 		if (result !== undefined) {
@@ -74,11 +179,7 @@ export async function silentAnswerEndingAt(
 			}
 			results.set(result.toolCallId, { message: result, taskId: entry.byTaskId });
 		} else if (AssistantEntry.is(entry)) {
-			const message = entry.model?.[0];
-			if (message?.role !== "assistant" || message.stopReason !== "toolUse" || entry.byTaskId === undefined) {
-				return;
-			}
-			return resolvedSilentAnswer(tx, conversationId, entry.id, entry.byTaskId, message, last, results);
+			return resolvedSilentAnswer(tx, conversationId, entry, results, last);
 		} else if (entry.model?.[0]?.role === "user") {
 			return;
 		}
@@ -88,20 +189,32 @@ export async function silentAnswerEndingAt(
 async function resolvedSilentAnswer(
 	tx: Tx,
 	conversationId: ConversationId,
-	assistantId: EntryRecord["id"],
-	generation: TaskId,
-	message: Assistant,
-	last: EntryRecord,
+	assistant: EntryRecord,
 	results: Receipts,
+	lastForLookback?: EntryRecord,
 ): Promise<SilentAnswer | undefined> {
+	const message = assistant.model?.[0];
+	const generation = assistant.byTaskId;
+	if (message?.role !== "assistant" || message.stopReason !== "toolUse" || generation === undefined) {
+		return;
+	}
 	const answer = visibleAnswer(message);
 	if (answer === undefined || !(await successfulSilentBatch(tx, message, results))) {
 		return;
 	}
-	if (await continuedAfter(tx, conversationId, last)) {
+	if (lastForLookback !== undefined && (await continuedAfter(tx, conversationId, lastForLookback))) {
 		return;
 	}
+	return afterGeneration(tx, conversationId, generation, assistant.id, answer);
+}
 
+async function afterGeneration(
+	tx: Tx,
+	conversationId: ConversationId,
+	generation: TaskId,
+	assistantId: EntryId,
+	answer: FinalAnswer,
+): Promise<SilentAnswer | undefined> {
 	const task = await tx.task(generation);
 	if (task?.state.status === "terminal") {
 		return task.state.outcome.status === "completed" ? { kind: "answered", answer } : undefined;

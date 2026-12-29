@@ -85,6 +85,19 @@ const NO_RESULTS: ResultPlacement = { of: () => false, nested: () => [] };
 const kinds = (rows: readonly Row[]) => rows.map((row) => row.kind);
 
 describe("committed rows", () => {
+	it("keeps a reply calling only refused stay_silent under Steps", () => {
+		const ask = user("Start the job");
+		const reply = assistant(
+			[{ type: "text", text: "I'm starting it." }, call("quiet", STAY_SILENT_TOOL_NAME)],
+			"toolUse",
+		);
+		for (const receipts of [[], [result("quiet", STAY_SILENT_TOOL_NAME, true)]]) {
+			const rows = committedRows([ask, reply, ...receipts], new RowCache(), new CallCache(), NONE, NO_RESULTS, 1);
+			assert.deepEqual(kinds(rows), ["edge", "user", "activity"]);
+			assert.equal(rows.find((row) => row.kind === "activity")?.steps[0]?.kind, "note");
+		}
+	});
+
 	it("shows the reply of a successfully settled silent batch outside Steps", () => {
 		const ask = user("Start the job");
 		const reply = assistant(

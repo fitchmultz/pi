@@ -33,7 +33,7 @@ import {
 import { type Conversation, type ConversationId, LiveDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SessionControl } from "./contract.ts";
-import { finalAnswerOf, silentAnswerEndingAt } from "./final-answer.ts";
+import { finalAnswerOf, silentAnswersInWindow } from "./final-answer.ts";
 import { stopConversation, workEnded } from "./stop.ts";
 
 /** Serves `SessionControl` on a session's worker `host`. */
@@ -82,7 +82,7 @@ export function serveSessionControl(host: FacetHost<PiRoamPrincipal>): void {
 						const live = await tx.doc(LiveDoc, found.id);
 						const query = { conversationId: found.id, order: "descending" } as const;
 						const page = await tx.scanEntries(query, entries ?? 1);
-						const answers = await withAuthors(tx, found.id, page.items);
+						const answers = await withAuthors(tx, found.id, page.items, page.next !== undefined);
 						// An answer older than every input read: the input it followed is further back.
 						if (answers.unmatched.length > 0) {
 							const author = await authorBefore(
@@ -157,7 +157,9 @@ async function withAuthors(
 	tx: Tx,
 	conversationId: ConversationId,
 	newestFirst: readonly EntryRecord[],
+	hasEarlier: boolean,
 ): Promise<{ all: Answer[]; unmatched: Answer[] }> {
+	const silent = await silentAnswersInWindow(tx, conversationId, newestFirst, hasEarlier);
 	const all: Answer[] = [];
 	let waiting: Answer[] = [];
 	for (const entry of newestFirst) {
@@ -167,12 +169,7 @@ async function withAuthors(
 			waiting = [];
 			continue;
 		}
-		const silent = await silentAnswerEndingAt(tx, conversationId, entry);
-		const message = AssistantEntry.is(entry)
-			? finalAnswerOf(entry.model)
-			: silent?.kind === "answered"
-				? silent.answer
-				: undefined;
+		const message = AssistantEntry.is(entry) ? finalAnswerOf(entry.model) : silent.get(entry.id);
 		if (message === undefined) continue;
 		const answer = { text: message.text, at: epochOf(message.timestamp), author: null };
 		all.push(answer);

@@ -75,7 +75,7 @@ import type {
 	RunState,
 	Spend,
 } from "./contract.ts";
-import { finalAnswerOf, silentAnswerCalls, silentAnswerEndingAt, toolResultOf } from "./final-answer.ts";
+import { finalAnswerOf, SilentBatchTracker, silentAnswerEndingAt, toolResultOf } from "./final-answer.ts";
 import { MAIN_NAME, OwnAgent, type Report } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import { ConversationSpending, NO_OPS, SpendPublisher, Spent, type ViewOps } from "./spend.ts";
@@ -376,7 +376,7 @@ export class Reporter {
 		this.#followed.set(key, followed);
 		// Whether a change came before the attachment answered: it carries the newer view (Durable §9.1).
 		let advanced = false;
-		let pendingSilent: Set<string> | undefined;
+		const silent = new SilentBatchTracker();
 		const verify = (entry: EntryRecord) => {
 			// The observer runs inside the publishing commit; the batch read must run off that line.
 			queueMicrotask(() => {
@@ -396,18 +396,12 @@ export class Reporter {
 						);
 			let verified = false;
 			for (const entry of added) {
-				const result = toolResultOf(entry);
-				if (result === undefined) {
-					pendingSilent = silentAnswerCalls(entry);
-				} else if (result.isError) {
-					pendingSilent = undefined;
-				} else if (pendingSilent?.delete(result.toolCallId) && pendingSilent.size === 0) {
-					pendingSilent = undefined;
+				if (silent.record(entry) !== undefined) {
 					verified = true;
 					verify(entry);
 				}
 			}
-			if (!first || verified || pendingSilent !== undefined) return;
+			if (!first || verified || silent.pending) return;
 			const last = value.entries.at(-1);
 			if (last === undefined || toolResultOf(last)?.isError !== false) return;
 			// A cold view can start mid-batch. Live slots say which receipts are still outstanding; without slots,
@@ -418,7 +412,7 @@ export class Reporter {
 				verify(last);
 			} else if (slots.some((slot) => slot.name === STAY_SILENT_TOOL_NAME)) {
 				const outstanding = slots.filter((slot) => slot.entry === undefined);
-				if (outstanding.length > 0) pendingSilent = new Set(outstanding.map((slot) => slot.callId));
+				if (outstanding.length > 0) silent.resume(new Set(outstanding.map((slot) => slot.callId)));
 				else verify(last);
 			}
 		};

@@ -24,6 +24,7 @@ import {
 	type PiRoamPrincipal,
 	plugin,
 	type RequestId,
+	STAY_SILENT_TOOL_NAME,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
 import {
@@ -37,7 +38,9 @@ import { ids, refused } from "@earendil-works/pi-roam/v1/testing";
 import {
 	defineExtension,
 	defineSignal,
+	type EntryQuery,
 	fauxAssistantMessage,
+	fauxText,
 	fauxThinking,
 	fauxToolCall,
 	GenerationTask,
@@ -46,6 +49,7 @@ import {
 	LiveDoc,
 	ROOT_CONVERSATION_ID,
 	ToolTask,
+	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins, type OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
@@ -246,6 +250,51 @@ describe("send", () => {
 });
 
 describe("answer", () => {
+	it("uses the loaded window for tool batches and looks before it only for a leading receipt", async (t) => {
+		const harness = await world.harness(context);
+		const job = () => fauxToolCall("codemode", { code: "return 1;" });
+		FAUX.setResponses([
+			fauxAssistantMessage([job(), job(), job()], { stopReason: "toolUse" }),
+			fauxAssistantMessage("The checks passed."),
+			fauxAssistantMessage([fauxText("The job started."), job(), fauxToolCall(STAY_SILENT_TOOL_NAME, {})], {
+				stopReason: "toolUse",
+			}),
+		]);
+		await sendAll(harness, ["check", "start"]);
+		const receipts = await entriesOf(harness, "pi.tool-result");
+		assert.equal(receipts.length, 5);
+		assert.ok(receipts.every((entry) => entry.model?.[0]?.role === "toolResult" && !entry.model[0].isError));
+
+		const root = await harness.durable.root(context);
+		const scans: EntryQuery[] = [];
+		const commit = root.commit.bind(root);
+		t.mock.method(root, "commit", <T>(change: (tx: Tx) => T | Promise<T>, ctx: typeof context) =>
+			commit((tx) => {
+				const scan = tx.scanEntries.bind(tx);
+				t.mock.method(tx, "scanEntries", (...args: Parameters<Tx["scanEntries"]>) => {
+					scans.push(args[0]);
+					return scan(...args);
+				});
+				return change(tx);
+			}, ctx),
+		);
+		t.mock.method(harness.durable, "conversation", async () => root);
+		await controlling(async (control, ctx) => {
+			assert.deepEqual(
+				(await control.answer({ entries: 20 }, ctx)).answers.map(({ text }) => text),
+				["The checks passed.", "The job started."],
+			);
+			assert.equal(scans.length, 1, "loaded batches do not scan the transcript again");
+
+			scans.length = 0;
+			assert.deepEqual(
+				(await control.answer({}, ctx)).answers.map(({ text }) => text),
+				["The job started."],
+			);
+			assert.equal(scans.filter((scan) => scan.maxEntryId !== undefined).length, 1);
+		});
+	});
+
 	it("reads the newest entry by default", async () => {
 		const harness = await world.harness(context);
 		FAUX.setResponses([fauxAssistantMessage("first answer"), fauxAssistantMessage("second answer")]);
