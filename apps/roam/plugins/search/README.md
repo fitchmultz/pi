@@ -11,15 +11,20 @@ committed user and assistant text, kept beside the Pi's data.
   to open the exact entry. Without a provider, the command stays hidden and history search still works.
 - **Session search** (`SessionSearch`, `@earendil-works/pi-roam/v1/search`) finds message text across the sessions a
   person may read. Only the command's results page queries it. No session worker needs to open.
-- **History search** (`SearchHistory`, `@earendil-works/pi-roam/v1/search`): a session's worker's search of one of its
-  own conversations, which the context tools' `search` (`pi.context`) answers from.
-- **The index** (`server/search.sqlite` in the Pi's data folder): committed user and assistant text, written by each
-  session's worker while it is open and read only by this plugin's server code.
+- **History search** (`SearchHistory`, `@earendil-works/pi-roam/v1/search`): a session's worker's search and
+  cross-session read over indexed history, which the context tools (`pi.context`) answer from. Supports single-conversation
+  search, opt-in tool call arguments and tool results (`includeToolResults`), and `all: true` search/read across
+  caller-readable sibling sessions in the same workspace without waking any sibling worker.
+- **The index** (`server/search.sqlite` in the Pi's data folder): committed user and assistant prose (`messages`) plus
+  bounded tool call arguments and tool result excerpts (`tool_messages`), written by each session's worker while it is
+  open and read only by this plugin's server code.
 
 ## For agents
 
-The agents search their own conversation's earlier messages through the context tools (`pi.context`):
-`pi__context__tools__search` searches this index, and `__read` reads the entries it finds from the conversation itself.
+The agents search earlier messages through the context tools (`pi.context`): `pi__context__tools__search` searches this
+index (optionally including tool call arguments/results or readable sibling sessions in the same workspace), and `__read`
+reads local entries from the conversation itself and cross-session entries from the index after re-checking live
+permissions.
 
 ## For people
 
@@ -32,8 +37,11 @@ If the page's link drops while a search is running, it runs again when the page 
 
 - A person sees a match only in a session where they have Read; access and the session's name and path are read anew
   at each search and checked again for the sessions in the results. Only people may hold `SessionSearch`.
-- A session's worker reports and searches only its own session (`SearchHistory` admits a worker alone, for its own
-  session); the index is never served raw to a person or a worker.
+- A session's worker writes only its own session (`SearchFeed` admits a worker alone, for its own session). For
+  `SearchHistory`, single-conversation searches read only the worker's own session; `all: true` searches and
+  cross-session reads filter strictly to sessions in the same parent workspace where the calling session's agent holds
+  live Read (`SessionAccess`), re-checked before returning results and without waking sibling workers. The index is
+  never served raw to a person or a worker.
 - Indexing runs only while a session's worker is open: it never starts a worker or restores a session, so messages
   not indexed before the worker closed show up once the session opens again. A conversation another made (a
   subagent's) is indexed once it has a name or is archived; the main conversation always.

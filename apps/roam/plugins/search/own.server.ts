@@ -1,8 +1,16 @@
 // The server-local index contract. Raw candidates are never served to a person or a worker.
 
-import { arr, int, method, obj, QUERY_MAX, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, method, obj, opt, QUERY_MAX, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { HistoryMatches, HistoryQueryFields, MatchFields } from "./contract.ts";
+import {
+	HistoryEntryId,
+	HistoryMatches,
+	HistoryQueryFields,
+	HistoryReadItem,
+	HistoryReadQuery,
+	HistoryRole,
+	MatchFields,
+} from "./contract.ts";
 import { AvailableBookmark, BatchFields, TrimFields } from "./own.ts";
 import { searchPlugin } from "./plugin.ts";
 
@@ -38,6 +46,56 @@ const HistoryQuery = obj({ session: SessionId, ...HistoryQueryFields });
 /** A bounded history search of the session and conversation chosen by the worker. */
 export type HistoryQuery = Static<typeof HistoryQuery>;
 
+const HistorySessionQuery = obj({ query: str({ min: 1, max: 500 }), includeToolResults: opt(bool()) });
+
+/** Finds sessions with history entries matching a history query (with optional tool messages). */
+export type HistorySessionQuery = Static<typeof HistorySessionQuery>;
+
+const HistoryAcrossQuery = obj({
+	query: str({ min: 1, max: 500 }),
+	sessions: arr(SessionId),
+	limit: int({ min: 1, max: 20 }),
+	includeToolResults: opt(bool()),
+});
+
+/** A bounded ranked history search restricted to caller-authorized sessions in the same workspace. */
+export type HistoryAcrossQuery = Static<typeof HistoryAcrossQuery>;
+
+const HistoryAcrossHit = obj({
+	session: SessionId,
+	conversation: ConversationKey,
+	entry: HistoryEntryId,
+	role: HistoryRole,
+	snippet: str(),
+});
+
+const HistoryAcrossMatches = obj({
+	hits: arr(HistoryAcrossHit, { max: 20 }),
+	more: bool(),
+});
+
+/** Ranked cross-session history hits across authorized sessions (see `HistoryAcrossMatches`). */
+export type HistoryAcrossMatches = Static<typeof HistoryAcrossMatches>;
+
+const HistoryStoredEntry = obj({
+	session: SessionId,
+	conversation: ConversationKey,
+	entry: HistoryEntryId,
+	role: HistoryRole,
+	text: str(),
+});
+
+/** One stored entry read from the index for an authorized cross-session history read. */
+export type HistoryStoredEntry = Static<typeof HistoryStoredEntry>;
+
+const HistoryStoredRead = obj({
+	entries: arr(HistoryStoredEntry),
+	missing: arr(HistoryReadItem),
+});
+
+/** Stored entries and missing targets from an index history read (see `HistoryStoredRead`). */
+export type HistoryStoredRead = Static<typeof HistoryStoredRead>;
+
 /** The Pi's derived transcript index. Only the search facet's server code holds it. */
 export const SearchIndex = searchPlugin.local("index", {
 	version: 1,
@@ -59,5 +117,11 @@ export const SearchIndex = searchPlugin.local("index", {
 		visibleMatches: method(VisibleMatchQuery, arr(Candidate)),
 		/** Ranks earlier matches in one conversation and reports its acknowledged scan bound. */
 		history: method(HistoryQuery, HistoryMatches),
+		/** Finds which sessions have history entries matching the query (optionally including tool messages). */
+		matchingHistorySessions: method(HistorySessionQuery, arr(SessionId)),
+		/** Ranks history matches across authorized sessions only. */
+		historyAcross: method(HistoryAcrossQuery, HistoryAcrossMatches),
+		/** Reads stored history entries and optional neighbors for authorized cross-session targets. */
+		historyRead: method(HistoryReadQuery, HistoryStoredRead),
 	},
 });

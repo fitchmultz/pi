@@ -23,6 +23,11 @@ export function splitCjk(text: string): string {
 	return text.replace(BEFORE_GAP, TOKEN_BREAK + GAP_TOKEN).replace(BESIDE_CJK, TOKEN_BREAK);
 }
 
+/** Removes the artificial separators `splitCjk` inserted for FTS5 indexing, restoring the original text. */
+export function unsplitCjk(text: string): string {
+	return text.replaceAll(GAP_TOKEN, "").replaceAll(TOKEN_BREAK, "");
+}
+
 /** In the original text, an empty match at a real gap stands for GAP_TOKEN without changing highlight offsets. */
 export const TOKEN = new RegExp(
 	`${CJK.source}|${BEFORE_GAP.source}|(?!${CJK.source})[\\p{L}\\p{N}](?:(?!${CJK.source})[\\p{L}\\p{N}\\p{M}])*`,

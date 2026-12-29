@@ -9,6 +9,7 @@ import {
 	nul,
 	obj,
 	oneOf,
+	opt,
 	Server,
 	SessionId,
 	type Static,
@@ -36,6 +37,13 @@ const Message = obj({
 	text: str(),
 });
 
+const ToolMessage = obj({
+	entry: int<EntryId>({ min: 1 }),
+	role: oneOf("assistant", "toolResult"),
+	messageAt: EpochMs,
+	text: str(),
+});
+
 /** The most messages one feed batch can report. */
 export const BATCH_SIZE = 200;
 
@@ -46,6 +54,7 @@ export const BatchFields = {
 	after: Through,
 	through: Through,
 	messages: arr(Message, { max: BATCH_SIZE }),
+	toolMessages: opt(arr(ToolMessage, { max: BATCH_SIZE })),
 };
 
 const FeedBatch = obj(BatchFields);

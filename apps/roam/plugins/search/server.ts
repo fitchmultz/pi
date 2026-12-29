@@ -4,14 +4,15 @@ import { join } from "node:path";
 import { allow, constant, defineFacet, deny, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { SessionRemoved } from "@earendil-works/pi-roam/v1/server/sessions";
-import { SearchHistory } from "./contract.ts";
 import { SearchDatabase } from "./database.ts";
+import { serveHistorySearch } from "./history-search.ts";
 import { SearchIndex } from "./own.server.ts";
 import { SearchFeed } from "./own.ts";
 import { serveSessionSearch } from "./session-search.ts";
 
 export default defineFacet((host, self) => {
 	serveSessionSearch(host);
+	serveHistorySearch(host);
 	self.contribute(SessionRemoved, async (session, ctx) => {
 		await (await ctx.get(SearchIndex, {})).remove({ session }, ctx);
 	});
@@ -24,14 +25,6 @@ export default defineFacet((host, self) => {
 				index: (batch, ctx) => index.index({ ...batch, session }, ctx),
 				trim: (args, ctx) => index.trim({ ...args, session }, ctx),
 			};
-		},
-		{ admit: workerOnly },
-	);
-	host.serve(
-		SearchHistory,
-		(_params, _principal, { session }, self) => {
-			const index = self.get(SearchIndex, {});
-			return { search: (query, ctx) => index.history({ ...query, session }, ctx) };
 		},
 		{ admit: workerOnly },
 	);
@@ -63,6 +56,9 @@ export default defineFacet((host, self) => {
 				matchingSessions: async ({ query }) => database.value.matchingSessions(query),
 				visibleMatches: async (query) => database.value.visibleMatches(query),
 				history: async (query) => database.value.history(query),
+				matchingHistorySessions: async (query) => database.value.matchingHistorySessions(query),
+				historyAcross: async (query) => database.value.historyAcross(query),
+				historyRead: async (query) => database.value.historyRead(query),
 			};
 		},
 		// Feed calls already have spans; don't add a second method span for each indexed batch.
