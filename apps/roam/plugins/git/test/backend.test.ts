@@ -644,6 +644,20 @@ describe("git working-tree quick actions", () => {
 				afterBulkStage.unstaged.map((f) => f.path),
 				["asset.lfs"],
 			);
+
+			// Replacing a tracked file `foo` with a directory containing filtered `foo/child.lfs` blocks staging `foo`.
+			await writeFile(join(dir, "foo"), "tracked-file\n");
+			git(dir, "add", "foo");
+			git(dir, "commit", "-m", "Add foo file");
+			await rm(join(dir, "foo"));
+			await mkdir(join(dir, "foo"), { recursive: true });
+			await writeFile(join(dir, "foo", "child.lfs"), "binary-under-dir\n");
+			await assert.rejects(
+				() => GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["foo"] }, context),
+				(error) => isChordError(error) && error.code === "invalid" && /foo\/child\.lfs/.test(error.message),
+			);
+			const afterDirStage = await GIT_BACKEND.working!(env, dir, context);
+			assert.ok(!afterDirStage.staged.some((f) => f.path === "foo/child.lfs"));
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}

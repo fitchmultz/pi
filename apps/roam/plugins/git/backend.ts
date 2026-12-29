@@ -547,7 +547,29 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 		case "paths": {
 			assertRepoPaths(target.paths);
 			const { paths: expanded, pairs } = await withRenamedPeers(git, target.paths, "unstaged", context);
-			const filtered = await findFilteredPaths(git, expanded, context);
+			const toCheck = new Set<string>(expanded);
+			const collectDescendant = (path: string) => {
+				toCheck.add(path);
+			};
+			const BATCH = 200;
+			for (let at = 0; at < expanded.length; at += BATCH) {
+				const chunk = expanded.slice(at, at + BATCH);
+				await Promise.all([
+					streamNulRecords(
+						git,
+						["diff-files", "--ignore-submodules=dirty", "--name-only", "-z", "--", ...chunk],
+						collectDescendant,
+						context,
+					),
+					streamNulRecords(
+						git,
+						["ls-files", "--others", "--exclude-standard", "-z", "--", ...chunk],
+						collectDescendant,
+						context,
+					),
+				]);
+			}
+			const filtered = await findFilteredPaths(git, [...toCheck], context);
 			const blocked = new Set<string>(filtered);
 			if (filtered.size > 0) {
 				const overlapsFiltered = buildPathOverlapMatcher(filtered);
@@ -561,7 +583,6 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 			const isBlocked = buildPathOverlapMatcher(blocked);
 			const eligible = expanded.filter((path) => !isBlocked(path));
 			if (eligible.length > 0) {
-				const BATCH = 200;
 				for (let at = 0; at < eligible.length; at += BATCH) {
 					await git.mustWrite(["add", "--", ...eligible.slice(at, at + BATCH)], 64 * 1024, context);
 				}
