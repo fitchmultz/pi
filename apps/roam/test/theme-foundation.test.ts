@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { BROWSER_SKIP, DESKTOP, openPage, owner } from "@earendil-works/pi-roam/v1/testing";
-import { THEME_COLORS } from "../plugins/chrome/theme-head.ts";
 import { ROOT } from "../src/install.ts";
 import { INSTALLABLE_HEAD } from "../src/installable.ts";
 
@@ -170,7 +169,6 @@ type TokenSnapshot = {
 
 await describe("Wave B Track 1 theme foundation", async () => {
 	await it("aligns head theme-color metadata with the canvas surface tokens", () => {
-		assert.deepEqual(THEME_COLORS, { light: "#fcfcfc", dark: "#1b1b1b" });
 		assert.ok(
 			INSTALLABLE_HEAD.includes('<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfc">'),
 		);
@@ -204,6 +202,17 @@ await describe("Wave B Track 1 theme foundation", async () => {
 			try {
 				await page.open("/");
 				await page.browser.wait('document.querySelector("[data-frame]") !== null');
+				const themeMetas = await page.browser.evaluate<readonly { media: string; content: string }[]>(
+					`[...document.head.querySelectorAll('meta[name="theme-color"]')].map((m) => ({ media: m.getAttribute("media") ?? "", content: m.getAttribute("content") ?? "" }))`,
+				);
+				assert.ok(
+					themeMetas.some((m) => m.media.includes("light") && m.content === "#fcfcfc"),
+					`expected light theme-color meta #fcfcfc, got ${JSON.stringify(themeMetas)}`,
+				);
+				assert.ok(
+					themeMetas.some((m) => m.media.includes("dark") && m.content === "#1b1b1b"),
+					`expected dark theme-color meta #1b1b1b, got ${JSON.stringify(themeMetas)}`,
+				);
 
 				const assertCommon = (snap: TokenSnapshot, label: string) => {
 					assert.notEqual(
