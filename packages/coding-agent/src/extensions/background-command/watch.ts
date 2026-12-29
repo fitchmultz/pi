@@ -129,14 +129,15 @@ export class BackgroundCommandWatch {
 		const identity = directoryIdentity(path);
 		const watcher: FSWatcher | null = watchWithErrorHandler(
 			path,
-			(_event, name) => {
+			(event, name) => {
 				if (this.watchers.get(path) !== watcher) {
 					return;
 				}
-				// A self-rename is reported under the directory's own name (a change on macOS).
-				// The path can already exist again while the watch is still on the old inode.
-				if (name === null || name === "" || name === basename(path)) {
-					const current = directoryIdentity(path);
+				// Trust an explicit self-rename even if Linux has already recycled the inode.
+				// macOS also reports a change on initial attachment, so verify that case.
+				const self = name === basename(path);
+				if (name === null || name === "" || self) {
+					const current = self && event === "rename" ? undefined : directoryIdentity(path);
 					if (!current || current.dev !== identity?.dev || current.ino !== identity.ino) {
 						this.watchers.delete(path);
 						closeWatcher(watcher);
