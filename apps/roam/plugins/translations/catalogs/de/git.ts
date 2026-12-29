@@ -13,6 +13,8 @@ export const catalog = {
 		noPaths: "Wähle mindestens eine Datei aus.",
 		invalidPath: (path: string) => `${path} ist kein gültiger Pfad in diesem Repository.`,
 		cannotDiscardUntracked: (path: string) => `Unversionierte Datei ${path} kann nicht verworfen werden.`,
+		cannotDiscardSubmodule: (path: string) => `Geändertes Submodul ${path} kann nicht verworfen werden.`,
+		cannotUnstageConflicted: (path: string) => `Konfliktdatei ${path} kann nicht aus dem Index entfernt werden.`,
 		emptyCommitMessage: "Schreibe vor dem Committen eine Commit-Nachricht.",
 		nothingStaged: "Es gibt keine vorgemerkten Änderungen zum Committen.",
 	} satisfies Partial<MessagesOf<typeof messages>>,

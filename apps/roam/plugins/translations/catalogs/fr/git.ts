@@ -13,6 +13,8 @@ export const catalog = {
 		noPaths: "Sélectionnez au moins un fichier.",
 		invalidPath: (path: string) => `${path} n’est pas un chemin valide dans ce dépôt.`,
 		cannotDiscardUntracked: (path: string) => `Impossible d’annuler le fichier non suivi ${path}.`,
+		cannotDiscardSubmodule: (path: string) => `Impossible d’annuler le sous-module modifié ${path}.`,
+		cannotUnstageConflicted: (path: string) => `Impossible de désindexer le fichier en conflit ${path}.`,
 		emptyCommitMessage: "Saisissez un message de commit avant de valider.",
 		nothingStaged: "Aucune modification indexée à valider.",
 	} satisfies Partial<MessagesOf<typeof messages>>,

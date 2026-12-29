@@ -307,7 +307,13 @@ function StackView({
 		},
 		[workingAction, review, location, onRefresh],
 	);
-	const onStageFile = useCallback((path: string) => onStagePaths([path]), [onStagePaths]);
+	const onStageFile = useCallback(
+		(path: string, previous?: string) => {
+			const paths = previous !== undefined && previous !== path ? [path, previous] : [path];
+			onStagePaths(paths);
+		},
+		[onStagePaths],
+	);
 	const onUnstageFile = useCallback(
 		(path: string, previous?: string) => {
 			const paths = previous !== undefined && previous !== path ? [path, previous] : [path];
@@ -1044,7 +1050,7 @@ function workingInfoByFile(workingTree: WorkingTree | undefined): ReadonlyMap<st
 	const map = new Map<string, FileWorkingInfo>();
 	if (workingTree === undefined) return map;
 	for (const file of workingTree.staged) {
-		map.set(file.path, { staged: true, unstaged: false, untracked: false, conflicted: false });
+		map.set(file.path, { staged: true, unstaged: false, untracked: false, conflicted: false, submodule: false });
 	}
 	for (const file of workingTree.unstaged) {
 		const prev = map.get(file.path);
@@ -1053,6 +1059,7 @@ function workingInfoByFile(workingTree: WorkingTree | undefined): ReadonlyMap<st
 			unstaged: true,
 			untracked: file.untracked,
 			conflicted: file.conflicted === true,
+			submodule: file.submodule === true,
 		});
 	}
 	return map;
@@ -1081,7 +1088,7 @@ function WorkingTreeControls({
 	readonly onCommit: (message: string) => void;
 	readonly onPreviewStaged: (file: WorkingFile) => void;
 	readonly onStageAll: () => void;
-	readonly onStageFile: (path: string) => void;
+	readonly onStageFile: (path: string, previous?: string) => void;
 	readonly onUnstageAll: () => void;
 	readonly onUnstageFile: (path: string, previous?: string) => void;
 	readonly onDiscardFile: (path: string) => void;
@@ -1100,7 +1107,9 @@ function WorkingTreeControls({
 	const canCommit = (hasStaged || mergeReady === true) && capabilities.commit;
 	if (
 		confirmingDiscard !== undefined &&
-		!unstaged.some((file) => file.path === confirmingDiscard && !file.untracked && !file.conflicted)
+		!unstaged.some(
+			(file) => file.path === confirmingDiscard && !file.untracked && !file.conflicted && !file.submodule,
+		)
 	) {
 		setConfirmingDiscard(undefined);
 	}
@@ -1224,7 +1233,7 @@ function WorkingTreeControls({
 					</div>
 					<ul className={styles.stagedList} data-vcs-unstaged-list="">
 						{unstaged.map((file) => {
-							const canDiscard = !file.untracked && !file.conflicted && capabilities.discard;
+							const canDiscard = !file.untracked && !file.conflicted && !file.submodule && capabilities.discard;
 							const confirming = confirmingDiscard === file.path;
 							return (
 								<li className={styles.stagedRow} data-vcs-unstaged-file={file.path} key={file.path}>
@@ -1244,7 +1253,7 @@ function WorkingTreeControls({
 											density="compact"
 											disabled={stale || pending}
 											hierarchy="tertiary"
-											onClick={() => onStageFile(file.path)}
+											onClick={() => onStageFile(file.path, file.previous)}
 										>
 											{t("stage")}
 										</Button>

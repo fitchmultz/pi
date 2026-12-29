@@ -13,6 +13,8 @@ export const catalog = {
 		noPaths: "Elige al menos un archivo.",
 		invalidPath: (path: string) => `${path} no es una ruta válida dentro de este repositorio.`,
 		cannotDiscardUntracked: (path: string) => `No se puede descartar el archivo sin seguimiento ${path}.`,
+		cannotDiscardSubmodule: (path: string) => `No se puede descartar el submódulo modificado ${path}.`,
+		cannotUnstageConflicted: (path: string) => `No se puede desmarcar el archivo con conflicto ${path}.`,
 		emptyCommitMessage: "Escribe un mensaje de commit antes de confirmar.",
 		nothingStaged: "No hay cambios preparados para confirmar.",
 	} satisfies Partial<MessagesOf<typeof messages>>,

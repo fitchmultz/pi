@@ -143,13 +143,35 @@ export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[
 		}
 		if (y !== " " && y !== "?") {
 			const status = STATUS_OF[y] ?? "modified";
-			unstaged.push({ path, status, untracked: false });
+			unstaged.push(
+				previous !== "" && (y === "R" || y === "C")
+					? { path, previous, status, untracked: false }
+					: { path, status, untracked: false },
+			);
 		}
 	}
 	const byPath = (a: WorkingFile, b: WorkingFile) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 	staged.sort(byPath);
 	unstaged.sort(byPath);
 	return { staged, unstaged };
+}
+
+/** Parses `git ls-files --stage -z` or `git ls-files -u -z` output into tracked and submodule (`160000`) path sets. */
+export function stageEntries(stdout: string): {
+	readonly tracked: ReadonlySet<string>;
+	readonly submodules: ReadonlySet<string>;
+} {
+	const tracked = new Set<string>();
+	const submodules = new Set<string>();
+	for (const record of stdout.split("\0")) {
+		const tab = record.indexOf("\t");
+		if (tab === -1) continue;
+		const path = record.slice(tab + 1);
+		if (path === "") continue;
+		tracked.add(path);
+		if (record.startsWith("160000 ")) submodules.add(path);
+	}
+	return { tracked, submodules };
 }
 
 /**

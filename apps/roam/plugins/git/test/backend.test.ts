@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type FolderPath } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type FolderPath, isChordError } from "@earendil-works/pi-roam/v1";
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import { NEW_FOLDER_FILES } from "@earendil-works/pi-roam/v1/vcs";
 import { GIT_BACKEND, WORKING } from "../backend.ts";
@@ -394,6 +394,13 @@ describe("git working-tree quick actions", () => {
 			const conflictEntry = stagedState.unstaged.find((f) => f.path === "a.txt");
 			assert.equal(conflictEntry?.conflicted, true);
 
+			// Per-file unstage on an unmerged conflict path is rejected and keeps conflict stages intact.
+			await assert.rejects(
+				() => GIT_BACKEND.unstage!(env, dir, { kind: "paths", paths: ["a.txt"] }, context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+			assert.match(git(dir, "ls-files", "-u"), /\ba\.txt$/m);
+
 			// Unstage all must unstage regular.txt without destroying a.txt's unmerged conflict stages or MERGE_HEAD.
 			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
 			const after = await GIT_BACKEND.working!(env, dir, context);
@@ -417,6 +424,30 @@ describe("git working-tree quick actions", () => {
 			assert.throws(() => git(dir, "rev-parse", "--verify", "MERGE_HEAD"));
 		} finally {
 			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("marks dirty submodules and refuses to discard them", async () => {
+		const dir = await freshRepo();
+		const subSrc = await freshRepo();
+		try {
+			const subHead = git(subSrc, "rev-parse", "HEAD").trim();
+			// Register a real gitlink (mode 160000) submodule entry and check out a dirty child repo at `sub`.
+			git(dir, "update-index", "--add", "--cacheinfo", `160000,${subHead},sub`);
+			git(dir, "commit", "-m", "Add submodule");
+			git(dir, "clone", subSrc, join(dir, "sub"));
+			await writeFile(join(dir, "sub", "a.txt"), "dirty inside submodule\n");
+
+			const status = await GIT_BACKEND.working!(env, dir, context);
+			const subEntry = status.unstaged.find((entry) => entry.path === "sub");
+			assert.equal(subEntry?.submodule, true);
+			await assert.rejects(
+				() => GIT_BACKEND.discard!(env, dir, ["sub"], context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+			await rm(subSrc, { recursive: true, force: true });
 		}
 	});
 });

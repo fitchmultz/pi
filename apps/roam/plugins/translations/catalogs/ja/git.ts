@@ -13,6 +13,8 @@ export const catalog = {
 		noPaths: "少なくとも1つのファイルを選んでください。",
 		invalidPath: (path: string) => `${path} はこのリポジトリ内の有効なパスではありません。`,
 		cannotDiscardUntracked: (path: string) => `未追跡ファイル ${path} は破棄できません。`,
+		cannotDiscardSubmodule: (path: string) => `変更のあるサブモジュール ${path} は破棄できません。`,
+		cannotUnstageConflicted: (path: string) => `競合中のファイル ${path} はステージ解除できません。`,
 		emptyCommitMessage: "コミットする前にメッセージを入力してください。",
 		nothingStaged: "コミット対象のステージ済み変更がありません。",
 	} satisfies Partial<MessagesOf<typeof messages>>,

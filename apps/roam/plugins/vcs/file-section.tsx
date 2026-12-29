@@ -61,6 +61,7 @@ export type FileWorkingInfo = {
 	readonly unstaged: boolean;
 	readonly untracked: boolean;
 	readonly conflicted: boolean;
+	readonly submodule: boolean;
 };
 
 /** Optional quick actions rendered on an uncommitted file's section header. */
@@ -112,7 +113,11 @@ export const FileSection = memo(function FileSection({
 	const commentCount = threads.reduce((sum, thread) => sum + 1 + thread.replies.length, 0);
 	const { path, previous } = file;
 	const canDiscard = Boolean(
-		working?.info.unstaged && !working.info.untracked && !working.info.conflicted && working.capabilities.discard,
+		working?.info.unstaged &&
+			!working.info.untracked &&
+			!working.info.conflicted &&
+			!working.info.submodule &&
+			working.capabilities.discard,
 	);
 	if (confirmDiscard && !canDiscard) setConfirmDiscard(false);
 	const request = useMemo(() => ({ place, path, previous, whole, staged }), [place, path, previous, whole, staged]);

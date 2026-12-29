@@ -11,6 +11,8 @@ export const messages = gitPlugin.messages({
 		noPaths: "Pick at least one file.",
 		invalidPath: (path: string) => `${path} isn't a valid path inside this repository.`,
 		cannotDiscardUntracked: (path: string) => `Can't discard untracked file ${path}.`,
+		cannotDiscardSubmodule: (path: string) => `Can't discard dirty submodule ${path}.`,
+		cannotUnstageConflicted: (path: string) => `Can't unstage conflicted file ${path}.`,
 		emptyCommitMessage: "Write a commit message before committing.",
 		nothingStaged: "There are no staged changes to commit.",
 	},

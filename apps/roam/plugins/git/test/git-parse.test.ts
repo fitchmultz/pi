@@ -11,6 +11,7 @@ import {
 	nameStatus,
 	numStats,
 	porcelainStatus,
+	stageEntries,
 } from "../git-parse.ts";
 
 describe("git's output read", () => {
@@ -101,6 +102,19 @@ describe("git's output read", () => {
 				{ path: "deleted-us.ts", status: "modified", untracked: false, conflicted: true },
 			],
 		});
+	});
+
+	it("preserves previous path on worktree renames and parses ls-files stage entries", () => {
+		assert.deepEqual(porcelainStatus(" R dst.ts\0src.ts\0"), {
+			staged: [],
+			unstaged: [{ path: "dst.ts", previous: "src.ts", status: "renamed", untracked: false }],
+		});
+		const entries = stageEntries(
+			"100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0\ta.txt\0" +
+				"160000 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 0\tsub/mod\0",
+		);
+		assert.deepEqual([...entries.tracked], ["a.txt", "sub/mod"]);
+		assert.deepEqual([...entries.submodules], ["sub/mod"]);
 	});
 
 	it("extracts created commit short hashes from git commit stdout", () => {

@@ -249,6 +249,7 @@ export const WorkingFile = obj({
 	status: FileStatus,
 	untracked: bool(),
 	conflicted: opt(bool()),
+	submodule: opt(bool()),
 });
 
 /** One file in the working tree's staged or unstaged list (see `WorkingFile`). */

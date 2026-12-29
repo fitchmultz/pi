@@ -13,6 +13,8 @@ export const catalog = {
 		noPaths: "請至少選擇一個檔案。",
 		invalidPath: (path: string) => `${path} 不是此存放庫內的有效路徑。`,
 		cannotDiscardUntracked: (path: string) => `無法捨棄未追蹤的檔案 ${path}。`,
+		cannotDiscardSubmodule: (path: string) => `無法捨棄已修改的子模組 ${path}。`,
+		cannotUnstageConflicted: (path: string) => `無法取消暫存衝突檔案 ${path}。`,
 		emptyCommitMessage: "提交前請輸入提交訊息。",
 		nothingStaged: "沒有已暫存的變更可提交。",
 	} satisfies Partial<MessagesOf<typeof messages>>,

@@ -13,6 +13,8 @@ export const catalog = {
 		noPaths: "请至少选择一个文件。",
 		invalidPath: (path: string) => `${path} 不是此仓库内的有效路径。`,
 		cannotDiscardUntracked: (path: string) => `无法丢弃未跟踪的文件 ${path}。`,
+		cannotDiscardSubmodule: (path: string) => `无法丢弃已修改的子模块 ${path}。`,
+		cannotUnstageConflicted: (path: string) => `无法取消暂存冲突文件 ${path}。`,
 		emptyCommitMessage: "提交前请填写提交信息。",
 		nothingStaged: "没有已暂存的更改可提交。",
 	} satisfies Partial<MessagesOf<typeof messages>>,
