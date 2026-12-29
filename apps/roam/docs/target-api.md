@@ -4224,13 +4224,14 @@ tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools
   run to end (a person's message keeps the composer's choice). A subagent's message to an archived sibling is refused; only the main
   agent's send restores one (and a person's, below). `main` names the main agent in a send: no subagent takes it.
 - **Tools:** a subagent's allowlist (`setTools`, the main agent's only: people are refused) is its Durable tools filter,
-  made by the harness from the tools installed now: the direct tools it names, a named namespace's tools, and with any of
+  made by the harness from the tools installed now: the model-callable tools it names, a named namespace's script-only
+  and deferred tools, and with any of
   them code mode (its tool and section) with the subagent tools it may call (`send`, `answer`, `list`), so it can message
   (`["read"]`: read, code mode and the subagent tools; `["read", "pi__markdown_documents__document"]`: those and the
   namespace), and a one-shot's `reply` always; `[]`: no tools at all, no code mode and no messages, only its answer (for a
-  subagent that reads text from strangers); none: everything the main agent has. Namespaces are granted whole, a tool set's own
-  `make`, `config` and `switch` listed there with them: a member's own name grants nothing (an exact name matches only a
-  tool the model calls). `spawn` and `update` store only the names that select something the main agent offers, so what
+  subagent that reads text from strangers); none: everything the main agent has. A namespace includes a tool set's own
+  `make`, `config`, and `switch` listed with its tools. A model-callable deferred tool granted by name or namespace
+  brings `tool_search`. `spawn` and `update` store only the names that select something the main agent offers, so what
   they answer is what applies: exactly what each subagent got (`tools: ["read", "codemode", "pi__subagents__tools__send", …]`), as `list` says it to
   the main agent, and `list` offers `codemode` among the tools to give; a subagent's `list` says each allowlist as
   given (`null`: none, everything the main agent has). A tool kept to the main conversation (`scope: "main"`: the
@@ -10768,7 +10769,7 @@ What is still to decide, with whom, and the problem each decision solves.
 | `serveThing` + a separate store object | `thingServer` + the plugin's store object (the store stays); members a tick gives as builders |
 | `ThingParts`, `Views`, `PluginTitles`, `MeSections` contributions | `thingPage`, `workspacePage`, `interfaceHeading`, `personView`, `groupView`, `preferenceView`; a plugin's title and icon in its `plugin.json` |
 | `thingHarnessPart` + `ThingHarnessParts` | `thingHarness` for shaping kinds (`description`, `instructions`, `hooks` while held); `thingTools` / `workspaceTools` for acting kinds (never held, hooks with the tools) |
-| no code mode in main's harness | code mode installed (`models: false`); kind tools deferred, `structuredOutputSchema` |
+| no code mode in main's harness | code mode with `tool_search` and optional `models.*` access; kind tools deferred, `structuredOutputSchema` |
 | `HarnessSession` (`session.make`, `session.things`, `session.hold`); `notes_list`/`notes_read`/`notes_write`; tool names `<noun>_<verb>`; `models_list` | `SessionObjects` (`here`, `agent`, `given`), `getThing`/`getThingWith`, `makeAsAgents`, `hold`; the document kind's `pi__markdown_documents__document__make`, `__read`, `__write`, `__edit`; a kind's tools under its agent form, `<agent form>__<verb>`; `pi__providers__model_provider__models` (section 6) |
 | `settings`, `configure` hook, `settingsOf`, `ThingSettingValues`, `Workspace.configure` | gone: state, methods and ticks; `Workspace.renameThing`, `setView` (a workspace's own `setName`, `setOpensWith`) |
 | `@open`, the Access column, `noAccessForAll` | gone: a role lets in (section 11); each kind gives people the tick that means something (machines Use, logins Manage) at the rung that expects it |

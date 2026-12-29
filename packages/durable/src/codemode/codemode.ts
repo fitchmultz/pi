@@ -52,13 +52,15 @@ import {
 	discover,
 } from "@earendil-works/pi-codemode/discovery";
 import { pendingNamespaceOf } from "@earendil-works/pi-codemode/names";
-import type {
-	CodemodeHostCall,
-	CodemodeNonCallableTool,
-	CodemodeOutcome,
-	CodemodeResult,
-	CodemodeRun,
-	CodemodeSandboxBase,
+import {
+	type CodemodeHostCall,
+	type CodemodeNonCallableTool,
+	type CodemodeOutcome,
+	type CodemodeResult,
+	type CodemodeRun,
+	type CodemodeSandboxBase,
+	type CodemodeStoreWrites,
+	MAX_STORE_TOTAL_CHARS,
 } from "@earendil-works/pi-codemode/portable";
 import {
 	CODEMODE_SOURCE_GRAMMAR,
@@ -134,8 +136,8 @@ export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRe
 export { CODEMODE_TOOL_NAME };
 
 /**
- * Version of everything in this module that turns stored results into what a script sees: result mapping, globals,
- * start data. Bump it when that changes, so a call started before an upgrade is not replayed by different code.
+ * Bump for changes that affect replaying a recorded run, such as interpreting results or start data differently.
+ * New globals, such as `models.docs`, do not affect replay: a run starts the VM with its saved list of globals.
  */
 export const CODEMODE_MODULE_VERSION = 7;
 
@@ -787,6 +789,44 @@ function isText(item: unknown): item is TextContent {
 
 function errorResult(message: string): ToolExecutionResult {
 	return { output: [{ type: "text", text: message }], isError: true };
+}
+
+/** Recheck the live store before publishing any writes: other scripts may have finished since this one started. */
+function applyStoreWrites(current: Record<string, JsonValue>, writes: CodemodeStoreWrites): string | undefined {
+	const deleted = new Set(writes.delete);
+	const sizes = Object.entries(current).map(([key, value]) => ({
+		key,
+		size: key.length + JSON.stringify(value).length,
+	}));
+	let used = 0;
+	let retained = 0;
+	for (const { key, size } of sizes) {
+		used += size;
+		if (!deleted.has(key) && !Object.hasOwn(writes.set, key)) retained += size;
+	}
+	const entries = Object.entries(writes.set);
+	let write = 0;
+	for (const [key, value] of entries) {
+		try {
+			const json = JSON.stringify(value);
+			if (json === undefined) return `store(${JSON.stringify(key.slice(0, 100))}) value is not JSON-serializable.`;
+			write += key.length + json.length;
+		} catch (error) {
+			return `store(${JSON.stringify(key.slice(0, 100))}) value could not be serialized (${errorMessage(error)}). Flatten deeply nested values before storing.`;
+		}
+	}
+	const next = retained + write;
+	if (next > MAX_STORE_TOTAL_CHARS) {
+		const largest = sizes
+			.sort((a, b) => b.size - a.size)
+			.slice(0, 10)
+			.map(({ key, size }) => `${JSON.stringify(key.slice(0, 100))}: ${size}`)
+			.join(", ");
+		return `store is full: ${used}/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: ${write}; would use: ${next}. Largest keys (key + JSON): ${largest}. Delete keys with store(key, undefined).`;
+	}
+	for (const key of deleted) delete current[key];
+	for (const [key, value] of entries) current[key] = value as JsonValue;
+	return undefined;
 }
 
 /** Explain only tools known to this agent, using its resolved registration before extension defaults. */
@@ -1540,8 +1580,30 @@ class CodemodeCall {
 				}
 			}
 			if (run.result !== undefined) return run.result as ToolExecutionResult;
+			let outcome = tool;
+			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
+				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);
+				const error = applyStoreWrites(store.values, writes);
+				if (error !== undefined) {
+					outcome = {
+						...tool,
+						isError: true,
+						output: [
+							...finalContent.map((item, index) =>
+								index === 0 && item.type === "text"
+									? { ...item, text: item.text.replace(/^Script completed\n/, "Script failed\n") }
+									: item,
+							),
+							{
+								type: "text",
+								text: `\nScript error:\n${error}\nStore writes were not saved. Do not repeat completed tool effects; retry only the store changes.`,
+							},
+						],
+					};
+				}
+			}
 			tx.claimMedia(mediaRefsInContent(finalContent), this.api.taskId);
-			run.result = copyJson(tool as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			run.result = copyJson(outcome as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
 			if (parseRepairId !== undefined) {
 				const repair = await tx.doc(CodemodeRepairDoc, this.api.conversationId);
 				repair.id = parseRepairId;
@@ -1549,12 +1611,7 @@ class CodemodeCall {
 				repair.options = toStoredSourceOptions(this.scriptOptions);
 				delete repair.raw;
 			}
-			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
-				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);
-				for (const key of writes.delete) delete store.values[key];
-				for (const [key, value] of Object.entries(writes.set)) store.values[key] = value as JsonValue;
-			}
-			return tool;
+			return outcome;
 		}, this.context);
 	}
 

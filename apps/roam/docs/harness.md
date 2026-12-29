@@ -622,8 +622,13 @@ too.
 
 ### Code mode
 
-The harness installs Durable's code mode first, with `models: false` (models come only through the session's model
-providers) and no `tool_search`. Whether the agents get it is the nearest code mode thing's (`pi.harness.codemode`, one
+The harness installs Durable's code mode first. Scripts use the session's model providers through `models.*` unless
+**Use models in scripts** is switched off; `await models.docs()` explains the catalog, classifiers, and image
+generation. The harness offers `tool_search` while code mode is on or when it has model-callable deferred tools.
+Search can load deferred tools for models that support mid-conversation additions or return declarations for
+tools callable through code mode.
+
+Whether the agents get code mode is the nearest code mode thing's (`pi.harness.codemode`, one
 of the agent tools, seeded on in Pi): on while that thing switches it on and the agents hold it with Use; off (or none
 held, a quiet place) it is left out of Durable's base selection (`settings.ts` `selection`), so no conversation has it,
 a subagent whose allowlist names it neither, and every tool behind it is out of reach with it, the code mode kind's own
@@ -635,7 +640,7 @@ line, the model looks up its tools with `api("pi__markdown_documents__document")
 Often only a description's first sentence shows (larger namespaces, search results), so write it to stand alone, and
 word errors so they say the fix (`invalid(...)`).
 
-- Each script runs in its own worker thread with a QuickJS VM capped at 64 MiB (`CODEMODE_HEAP_BYTES`); past it the
+- Each script runs in its own worker thread with a QuickJS VM capped at 256 MiB (`CODEMODE_HEAP_BYTES`); past it the
   script fails, the worker goes on. No CPU limit beyond the script's `timeout_ms`; Stop ends the thread.
 - The sandbox starts at the first script: a session that never runs one loads no wasm.
 - A script survives a restart by replay: it runs again with the results it got, finished calls are not run again.
@@ -750,12 +755,13 @@ there is refused ("one lives there already").
 ### Subagents' tools and one-shot replies
 
 A subagent's tools allowlist (`SessionSettings.conversations[key].tools`, the main agent's choice on A) becomes the
-conversation's Durable tools filter (`tool-allowlist.ts`), made from the tools installed now and again when they change
-(a namespace's tools only by its name, whole: an exact name selects only a tool the model calls, never a namespace's
-member; with any tool given, the subagent tools a subagent may call, `pi__subagents__tools__send`, `__answer` and
-`__list`, with code mode and its section, so it can message the main agent and its siblings; an empty allowlist gives
-nothing, no code mode either, so what a subagent reads reaches others only through its answer). A namespace's tools
-are all of them: with the tools a set switches come the set's own `make`, `config` and `switch` listed beside them
+conversation's Durable tools filter (`tool-allowlist.ts`), made from the tools installed now and again when they change.
+An exact name selects a model-callable tool; a namespace grants its script-only and deferred tools. A model-callable
+deferred tool granted either way brings `tool_search` with it. With any tool given, the subagent keeps
+`pi__subagents__tools__send`, `__answer`, and `__list` with code mode and its section, so it can message the main
+agent and its siblings; an empty allowlist gives
+nothing, no code mode either, so what a subagent reads reaches others only through its answer. With the tools a set
+switches come the set's own `make`, `config` and `switch` listed beside them
 (while its `manage` is on; making and switching need Admin, as they do for the main agent). No allowlist (`null`) is
 every tool the main agent has. Either way
 a tool kept to the main conversation (`scope: "main"`: the subagents' spawn, update and stop, the agent to agent tools,

@@ -25,16 +25,19 @@ type NameWord = { readonly text: string; readonly terms: readonly string[]; read
 const NAME_EDGES = /^[^\p{L}\p{M}\p{N}_$]+|[^\p{L}\p{M}\p{N}_$]+$/gu;
 const SERVER_EDGES = /^[^\p{L}\p{M}\p{N}_$-]+|[^\p{L}\p{M}\p{N}_$-]+$/gu;
 const SEPARATOR_NAME = /^(?:mcp__)?([-_]+)$/i;
+// Pi accepts separator-only MCP aliases, e.g. `---` becomes `mcp_____` in generated names.
+const SEPARATOR_MCP_PREFIX = /^mcp__([-_]+)__./i;
 
-function nameTerms(name: string): string[] {
+function nameTerms(name: string, inferNamespace = false): string[] {
 	const terms = tokenize(name, "name");
-	const separators = SEPARATOR_NAME.exec(name)?.[1];
+	const separators =
+		SEPARATOR_NAME.exec(name)?.[1] ?? (inferNamespace ? SEPARATOR_MCP_PREFIX.exec(name)?.[1] : undefined);
 	if (separators !== undefined) terms.push(separators.replaceAll("-", "_"));
 	return terms;
 }
 
 function nameTermsOf({ name, namespaceName }: SearchName): ReadonlySet<string> {
-	return new Set([...nameTerms(name), ...nameTerms(namespaceName ?? "")]);
+	return new Set([...nameTerms(name, namespaceName === undefined), ...nameTerms(namespaceName ?? "")]);
 }
 
 export function searchQuery(query: string) {
@@ -71,9 +74,9 @@ export function searchQuery(query: string) {
 	};
 }
 
-/** Names the query explicitly refers to. Literal identity outranks normalized full names, then suffixes. */
+/** Names the query explicitly refers to. Exact spellings outrank normalized aliases, with full names before suffixes. */
 export function namedByQuery(query: ReturnType<typeof searchQuery>, tools: readonly SearchName[]): string[] {
-	const normalized = new Set([...query.wanted].map(normalizeName));
+	if (query.wanted.size === 0) return [];
 	const eligible =
 		query.required.length === 0
 			? tools
@@ -81,21 +84,28 @@ export function namedByQuery(query: ReturnType<typeof searchQuery>, tools: reado
 					const terms = nameTermsOf(tool);
 					return query.required.every((term) => terms.has(term));
 				});
-	const entries = eligible.map(({ name }) => ({
-		name,
-		literal: query.wanted.has(name.toLowerCase()),
-		full: normalizeName(name),
-	}));
-	const literal = new Set(entries.filter((entry) => entry.literal).map((entry) => entry.full));
-	const full = new Set(entries.filter((entry) => normalized.has(entry.full)).map((entry) => entry.full));
-	const aliases = new Set([...normalized].filter((name) => !full.has(name)));
-	return entries
-		.filter((entry) => {
-			if (entry.literal) return true;
-			if (!literal.has(entry.full) && full.has(entry.full)) return true;
-			return nameSuffixes(entry.name).some((suffix) => aliases.has(suffix));
-		})
-		.map((entry) => entry.name);
+	const entries = eligible.map(({ name }) => {
+		const spelling = name.toLowerCase();
+		const suffixes = nameSuffixes(spelling);
+		return { name, spelling, suffixes, full: normalizeName(spelling), aliases: suffixes.map(normalizeName) };
+	});
+	const named = new Set<string>();
+	for (const spelling of query.wanted) {
+		const normalized = normalizeName(spelling);
+		const tiers: ((entry: (typeof entries)[number]) => boolean)[] = [
+			(entry) => entry.spelling === spelling,
+			(entry) => entry.suffixes.includes(spelling),
+			(entry) => entry.full === normalized,
+			(entry) => entry.aliases.includes(normalized),
+		];
+		for (const tier of tiers) {
+			const matches = entries.filter(tier);
+			if (matches.length === 0) continue;
+			for (const { name } of matches) named.add(name);
+			break;
+		}
+	}
+	return entries.filter(({ name }) => named.has(name)).map(({ name }) => name);
 }
 
 export function unknownQueryNames(
@@ -210,7 +220,7 @@ export function rankSearch(
 		const local = document.localNameTerms;
 		if (local.length > 0 && local.every((term) => queryTerms.has(term))) score += fullNameBonus;
 		const exactName = exact.has(document.name);
-		const most = own === queryTerms.size || (hasNameMatch && own * 2 > queryTerms.size);
+		const most = own === relevance.size || (hasNameMatch && own * 2 > relevance.size);
 		matches.push({
 			name: document.name,
 			score,
@@ -295,7 +305,7 @@ function indexDocument(
 		namespaceNameTerms = new Set(nameTerms(namespaceName));
 		namespaceNames.set(namespaceName, namespaceNameTerms);
 	}
-	const terms = nameTerms(document.name);
+	const terms = nameTerms(document.name, document.namespaceName === undefined);
 	const local = document.name.split("__").at(-1)!;
 	const indexed = {
 		name: document.name,
@@ -500,7 +510,7 @@ function normalizeName(name: string): string {
 /** `thread_read`, `app__thread_read`, and `app thread read` all name `mcp__app__thread_read`. */
 function nameSuffixes(name: string): string[] {
 	const segments = name.split("__");
-	return segments.map((_, index) => normalizeName(segments.slice(index).join("__")));
+	return segments.slice(1).map((_, index) => segments.slice(index + 1).join("__"));
 }
 
 /**

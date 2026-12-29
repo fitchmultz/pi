@@ -52,7 +52,7 @@ import {
 } from "./contract.ts";
 import type { KnownSettings, RunAgentSettings, RunSettings, SessionSettings } from "./contract.worker.ts";
 import { isReplyExtension, replyExtension } from "./reply.ts";
-import { allowedTools } from "./tool-allowlist.ts";
+import { allowedTools, deferredForModel } from "./tool-allowlist.ts";
 import { Completion } from "./waits.ts";
 
 /**
@@ -600,7 +600,10 @@ export class ConversationSettings {
 		const offered = model !== undefined && resolvedModel !== undefined;
 		const codemode = this.#sources.codemode();
 		const allowlist = allowlistOf(own);
-		const allowed = allowlist === undefined ? undefined : allowedTools(allowlist, from.installed, codemode);
+		const allowed =
+			allowlist === undefined
+				? undefined
+				: allowedTools(allowlist, from.installed, codemode, this.#sources.toolSearch);
 		const reply = this.#replies.get(key);
 		const runAgent = from.run?.agent;
 		const maxTurns =
@@ -716,12 +719,7 @@ export class ConversationSettings {
 			const all = installed.installed().filter(({ name }) => !isReplyExtension(name));
 			const name = this.#sources.codemode().name;
 			const search = this.#sources.toolSearch?.name;
-			const deferred = installed
-				.tools()
-				.some(
-					({ tool }) =>
-						tool.toolExposure === "deferred" && (tool.callers === undefined || tool.callers.includes("model")),
-				);
+			const deferred = installed.tools().some(({ tool }) => deferredForModel(tool));
 			selections = {
 				on: all,
 				off: all.filter(({ name: extension }) => extension !== name && (deferred || extension !== search)),

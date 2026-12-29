@@ -20,6 +20,7 @@ import {
 	createModels,
 	createRegistry,
 	fauxProvider,
+	loadToolSearchExtension,
 	type Models,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -69,6 +70,7 @@ afterEach(async () => {
 
 /** A stand-in for the harness's code-mode extension (its name is what an allowlist's change unselects). */
 const CODEMODE = defineExtension({ name: "test.codemode" });
+const TOOL_SEARCH = await loadToolSearchExtension();
 
 /** Settings the test changes, the models (empty until `compose`), and a Durable harness on them. */
 async function opened(initial: KnownSettings | undefined | null, initialRun?: RunSettings) {
@@ -80,6 +82,7 @@ async function opened(initial: KnownSettings | undefined | null, initialRun?: Ru
 		models: () => state.models,
 		installed: () => registry.snapshot(),
 		codemode: () => CODEMODE,
+		toolSearch: TOOL_SEARCH,
 		registry,
 		durable: () => durable!,
 	});
@@ -804,6 +807,67 @@ describe("a subagent's tools allowlist (`tool-allowlist.ts`)", () => {
 		t.state.settings = own(["pi__context__tools", "handoff"]);
 		await t.settings.follow(context);
 		assert.ok((await offered()).includes("handoff"), "handoff by its own name");
+	});
+
+	it("grants search with a deferred tool named on its own or by its namespace", async () => {
+		const t = await opened(settingsOf(null));
+		const namespace = { name: "mcp__books", description: "Books." };
+		const find = "mcp__books__find";
+		const browse = "mcp__books__browse";
+		t.registry.install(TOOL_SEARCH);
+		t.registry.install(
+			defineExtension({
+				name: "test.books",
+				namespace,
+				tools: [
+					{ ...tool(find), toolExposure: "deferred" },
+					{ ...tool(browse), deferred: true },
+					tool("books_help"),
+				],
+			}),
+		);
+		t.registry.install(
+			defineExtension({
+				name: "test.unrelated",
+				tools: [{ ...tool("mcp__other__find"), toolExposure: "deferred" }],
+			}),
+		);
+		await t.durable.root(context);
+		const sub = await subagentOf(t.durable);
+		for (const [allowlist, expected] of [
+			[[find], [find]],
+			[[namespace.name], [browse, find]],
+			[[], []],
+		]) {
+			t.state.settings = settingsOf(null, new Map([[conversationKey(sub), { tools: allowlist }]]));
+			await t.settings.follow(context);
+			const { tools, deferred } = await t.fullAgent(sub);
+			assert.deepEqual(
+				tools.map(({ name }) => name),
+				expected.length > 0 ? ["tool_search"] : [],
+			);
+			assert.deepEqual(deferred.map(({ name }) => name).sort(), expected);
+		}
+	});
+
+	it("keeps tool search with code mode off for legacy model-callable deferred tools only", async () => {
+		const t = await opened(settingsOf(null));
+		t.registry.install(TOOL_SEARCH);
+		t.registry.install(
+			defineExtension({
+				name: "test.script-only",
+				tools: [{ ...member("script_only"), deferred: true }],
+			}),
+		);
+		const withoutCodemode = () => t.settings.selection(t.registry.snapshot(), false);
+		assert.ok(!withoutCodemode().includes(TOOL_SEARCH));
+		t.registry.install(
+			defineExtension({
+				name: "test.legacy-deferred",
+				tools: [{ ...tool("mcp__books__find"), deferred: true }],
+			}),
+		);
+		assert.ok(withoutCodemode().includes(TOOL_SEARCH));
 	});
 
 	it('never grants a tool kept to the main conversation (`scope: "main"`), its namespace named or not', async () => {

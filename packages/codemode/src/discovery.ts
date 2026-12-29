@@ -335,6 +335,42 @@ export function searchToolCatalog(
 	return { matches, named, unknown };
 }
 
+function isMcpToolName(name: string): boolean {
+	// A shortened name can lose the separator after its server part.
+	return (
+		/^mcp__[a-z0-9_-]+__[a-z0-9_-]+$/i.test(name) ||
+		(name.length === 64 && /^mcp__[a-z0-9_-]+_[0-9a-f]{8}$/i.test(name))
+	);
+}
+
+/** A literal key wins. If only case agrees, keep every matching candidate rather than picking by catalog order. */
+function exactMcpTools(name: string, tools: readonly DiscoveryTool[]): readonly DiscoveryTool[] {
+	const direct = tools.find((tool) => tool.name === name);
+	if (direct !== undefined) return [direct];
+	const entries = tools.map((tool) => ({
+		tool,
+		qualified:
+			tool.namespace !== undefined &&
+			/^mcp__/i.test(tool.namespace) &&
+			!tool.name.toLowerCase().startsWith(`${tool.namespace.toLowerCase()}__`)
+				? `${tool.namespace}__${tool.name}`
+				: tool.name,
+	}));
+	const qualified = entries.filter((entry) => entry.qualified === name);
+	if (qualified.length > 0) return qualified.map(({ tool }) => tool);
+	const folded = name.toLowerCase();
+	const caseMatches = entries.filter(
+		({ tool, qualified }) => tool.name.toLowerCase() === folded || qualified.toLowerCase() === folded,
+	);
+	if (caseMatches.length > 0) return caseMatches.map(({ tool }) => tool);
+	const identifier = toCodemodeIdentifier(name);
+	const aliases = entries.filter(
+		({ tool, qualified }) =>
+			toCodemodeIdentifier(tool.name) === identifier || toCodemodeIdentifier(qualified) === identifier,
+	);
+	return aliases.length === 1 ? aliases.map(({ tool }) => tool) : [];
+}
+
 function rankCatalog(
 	catalog: DiscoveryCatalog,
 	query: string,
@@ -354,18 +390,10 @@ function rankCatalog(
 	// An exact MCP name asks for only that tool, even when a server hasn't registered it. An identifier
 	// spelling is unambiguous only if a single tool normalizes to it.
 	const name = query.trim().replace(/^[^\p{L}\p{M}\p{N}_$-]+|[^\p{L}\p{M}\p{N}_$-]+$/gu, "");
-	if (
-		/^mcp__[a-z0-9_-]+__[a-z0-9_-]+$/i.test(name) ||
-		(name.length === 64 && /^mcp__[a-z0-9_-]+_[0-9a-f]{8}$/i.test(name))
-	) {
-		const all = [...pool, ...others];
-		const literal =
-			all.find((tool) => tool.name === name) ?? all.find((tool) => tool.name.toLowerCase() === name.toLowerCase());
-		const identifier = toCodemodeIdentifier(name);
-		const aliases = literal === undefined ? all.filter((tool) => toCodemodeIdentifier(tool.name) === identifier) : [];
-		const exact = literal ?? (aliases.length === 1 ? aliases[0] : undefined);
-		pool = pool.filter((tool) => tool === exact);
-		others = others.filter((tool) => tool === exact);
+	const mcp = isMcpToolName(name) ? new Set(exactMcpTools(name, [...pool, ...others])) : undefined;
+	if (mcp !== undefined) {
+		pool = pool.filter((tool) => mcp.has(tool));
+		others = others.filter((tool) => mcp.has(tool));
 	}
 	const documents =
 		within === undefined
@@ -374,7 +402,13 @@ function rankCatalog(
 	const parsed = searchQuery(query);
 	const diagnosticNames = others.map(({ name, namespace }) => ({ name, namespaceName: namespace }));
 	const exact =
-		otherTools === undefined ? undefined : new Set(namedByQuery(parsed, [...documents, ...diagnosticNames]));
+		otherTools === undefined
+			? undefined
+			: new Set(
+					mcp === undefined
+						? namedByQuery(parsed, [...documents, ...diagnosticNames])
+						: [...mcp].map(({ name }) => name),
+				);
 	const byName = new Map(pool.map((tool) => [tool.name, tool]));
 	const matches: (SearchMatch & { tool: DiscoveryTool })[] = rankSearch(parsed, documents, limit, exact).map(
 		(match) => ({ ...match, tool: byName.get(match.name)! }),

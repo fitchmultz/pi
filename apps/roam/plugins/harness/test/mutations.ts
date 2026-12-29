@@ -124,9 +124,9 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "direct tools alone: the subagent tools bring code mode",
 	},
 	{
-		rule: "subagents: namespaces are granted whole: a member's own name grants nothing",
+		rule: "subagents: a script-only tool's own name grants nothing",
 		file: `${H}/tool-allowlist.ts`,
-		find: "(names.has(tool.name) && direct(tool))",
+		find: "(names.has(tool.name) && modelCallable)",
 		replace: "names.has(tool.name)",
 		tests: SETTINGS,
 		fails: "whole namespaces only",

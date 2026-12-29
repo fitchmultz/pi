@@ -133,6 +133,63 @@ describe("discover", () => {
 		expect(searchToolCatalog(browser, "recorded", []).matches).toEqual([]);
 	});
 
+	it.each([
+		["navigate navigation", "Plan navigation routes."],
+		["list all listings", "List all collections."],
+	])("counts distinct stems in both matched terms and the query (%s)", (query, description) => {
+		const tool = { name: "mcp__portal__browse", description };
+		expect(searchToolCatalog({ tools: [tool], namespaces: [] }, query, []).matches).toEqual([
+			{ name: tool.name, tool, strong: true },
+		]);
+	});
+
+	it.each([
+		["foo__bar", "mcp__github__foo__bar"],
+		["+github foo_bar", "mcp__github__foo_bar"],
+	])("prefers the literal suffix to normalized aliases for %s", (query, expected) => {
+		const namespace = "mcp__github";
+		const tools = ["mcp__github__foo__bar", "mcp__github__foo_bar"].map((name) => ({ name, namespace }));
+		const namespaces = [{ name: namespace }];
+		const { matches } = searchToolCatalog({ tools, namespaces }, query, []);
+		expect(matches.filter(({ strong }) => strong).map(({ name }) => name)).toEqual([expected]);
+		expect(searchToolCatalog({ tools: [], namespaces }, query, tools).named).toEqual([expected]);
+	});
+
+	it("keeps case-distinct MCP names unless a literal spelling selects one", () => {
+		const names = ["mcp__App__Read", "mcp__app__read"];
+		const tools = [...names, "mcp__app__read_all"].map((name) => ({ name }));
+		const catalog = { tools, namespaces: [] };
+		for (const name of names) {
+			expect(searchToolCatalog(catalog, name, []).matches.map((match) => match.name)).toEqual([name]);
+		}
+		expect(searchToolCatalog(catalog, "MCP__APP__READ", []).matches.map(({ name }) => name)).toEqual(names);
+	});
+
+	it.each([
+		["read_page", "mcp__docs"],
+		["mcp__github__read", "mcp__proxy"],
+	])("finds %s by its fully qualified name in %s", (name, namespace) => {
+		const tool = { name, namespace };
+		const namespaces = [{ name: namespace }];
+		const query = `${namespace}__${name}`;
+		expect(searchToolCatalog({ tools: [tool], namespaces }, query, [])).toEqual({
+			matches: [{ name, tool, strong: true }],
+			named: [],
+			unknown: [],
+		});
+		expect(searchToolCatalog({ tools: [], namespaces }, query, [tool]).named).toEqual([name]);
+	});
+
+	it.each(["---", "___"])("matches a separator-only MCP server (%s) without a separate namespace", (server) => {
+		const tool = { name: `mcp__${server}__list` };
+		const other = { name: "mcp__docs__list" };
+		expect(searchToolCatalog({ tools: [tool, other], namespaces: [] }, "+--- list", [])).toEqual({
+			matches: [{ name: tool.name, tool, strong: true }],
+			named: [],
+			unknown: [],
+		});
+	});
+
 	it("prefers literal names over another tool whose separators normalize the same way", () => {
 		const tools = [{ name: "test__shelf__list" }, { name: "test_shelf_list" }];
 		const shelf = { tools, namespaces: [] };
