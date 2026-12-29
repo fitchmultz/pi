@@ -121,9 +121,10 @@ export function SourceDisclosure({
 }: {
 	readonly label: string;
 	readonly children: ReactNode;
-	readonly open?: boolean;
-	readonly onOpenChange?: (open: boolean) => void;
-}) {
+} & (
+	| { readonly open?: undefined; readonly onOpenChange?: undefined }
+	| { readonly open: boolean; readonly onOpenChange: (open: boolean) => void }
+)) {
 	const [uncontrolled, setUncontrolled] = useState(false);
 	const expanded = open ?? uncontrolled;
 	const setExpanded = onOpenChange ?? setUncontrolled;
