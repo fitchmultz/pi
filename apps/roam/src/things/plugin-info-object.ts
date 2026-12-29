@@ -52,9 +52,15 @@ export function servePluginInfo(host: FacetHost<PiRoamPrincipal>): void {
 			const applied = self.follow((observer, ctx) => pluginsView.applied(observer, ctx));
 			return {
 				absent: self.derive([discovery, applied], () => {
-					const remembered = access.value?.open ? access.value.rememberedApplied : undefined;
-					const rows = pluginsView.rows();
-					return isPluginAbsent(computePluginAbsence(rows.discovery, rows.applied(), remembered), name);
+					const handle = access.value;
+					const state =
+						handle?.open && handle.pluginAbsence !== undefined
+							? handle.pluginAbsence()
+							: (() => {
+									const rows = pluginsView.rows();
+									return computePluginAbsence(rows.discovery, rows.applied());
+								})();
+					return isPluginAbsent(state, name);
 				}),
 			};
 		},

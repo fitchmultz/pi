@@ -64,6 +64,7 @@ import {
 	WorkspacePath,
 } from "@earendil-works/pi-roam/v1";
 import type { KeptDeclaration } from "@earendil-works/pi-roam/v1/server";
+import type { PluginAbsenceState } from "../plugin-absence.ts";
 import type { ArchivedSource } from "./archived-lists.ts";
 import { BlockSchema } from "./block.ts";
 import type { Asker } from "./callers.ts";
@@ -1320,8 +1321,8 @@ export type AccessHandle = {
 	readonly open: boolean;
 	/** Whether a frozen recipient still has authority to respond. Changes follow `requestAccessRevision`. */
 	mayRespondToRequest(head: RequestHead, person: PersonId): boolean;
-	/** Attempt-scoped applied-folder identity memory for unreadable cold-startup plugin folders (`plugin-absence.ts`). */
-	readonly rememberedApplied?: Map<string, PluginName>;
+	/** Store-derived plugin absence state for the active attempt (`undefined` before discovery or when closed). */
+	pluginAbsence?(): PluginAbsenceState | undefined;
 	attach(
 		workspace: WorkspaceId,
 		asker: Asker,
