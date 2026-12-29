@@ -136,7 +136,8 @@ await describe("PluginSkills", async () => {
 						plugin: "beta.plugin",
 						version: 1,
 						value: [
-							{ id: "second", text: skillDoc("name: shared\ndescription: Beta's duplicate name.") },
+							{ id: "shadowed", text: skillDoc("name: shared\ndescription: Beta's duplicate name.") },
+							{ id: "shadowed", text: skillDoc("name: duplicate-id\ndescription: Must not replace it.") },
 							{ id: "second", text: skillDoc("description: Second skill.") },
 						],
 					},
@@ -160,16 +161,18 @@ await describe("PluginSkills", async () => {
 				[
 					["alpha.plugin", "first", "first", null],
 					["alpha.plugin", "shared-a", "shared", null],
-					["beta.plugin", "second", "shared", "alpha.plugin"],
+					["beta.plugin", "shadowed", "shared", "alpha.plugin"],
 					["beta.plugin", "second", "second", null],
 				],
 			);
-			assert.equal(issues.length, 4);
+			assert.equal(issues.length, 5);
 			assert.match(issues[0]?.message ?? "", /Bad_Slug.*invalid/);
 			assert.match(issues[1]?.message ?? "", /\.\.\/escape.*invalid/);
 			assert.match(issues[2]?.message ?? "", /id "first" is contributed twice/);
 			assert.match(issues[3]?.message ?? "", /skill "shared" is contributed twice/);
 			assert.deepEqual(issues[3]?.plugins, ["alpha.plugin", "beta.plugin"]);
+			assert.match(issues[4]?.message ?? "", /id "shadowed" is contributed twice/);
+			assert.deepEqual(issues[4]?.plugins, ["beta.plugin", "beta.plugin"]);
 		}),
 
 		it("rejects unsafe or conflicting companion paths before claiming a skill's name or id", () => {

@@ -118,7 +118,7 @@ type ListLocation = {
 };
 
 /** What `PlaceList` shows the list with: where, and under which heading (a session's agent, or new sessions here). */
-export type ListAt = { readonly kind: "at" } & ListLocation & ListScope;
+export type ListAt = { readonly kind: "at"; readonly thing: ThingId } & ListLocation & ListScope;
 
 /** What the list is for: a session's own agent, or new sessions at the place. */
 type ListScope =
@@ -132,10 +132,10 @@ type ListScope =
 export type PlaceLine = "reading" | "nowhere" | "denied" | "failed" | "other" | "none";
 
 /** Why the location's list isn't drawn, and (for name conflicts) where a nearer thing applies. */
-export type ListLine = { readonly kind: "line" } & ListScope &
+export type ListLine = { readonly kind: "line"; readonly workspace: WorkspaceId; readonly thing: ThingId } & ListScope &
 	(
 		| { readonly line: Exclude<PlaceLine, "other"> }
-		| { readonly line: "other"; readonly at: ListLocation; readonly thing: ThingId }
+		| { readonly line: "other"; readonly at: ListLocation; readonly effectiveThing: ThingId }
 	);
 
 /** What `PlaceList` takes: the part's place, thing and kind, and how its kind draws a line and its list. */
@@ -226,14 +226,23 @@ function InEffectList({
 	location,
 }: PlaceListProps & { readonly scope: ListScope; readonly location: PlaceLocation }) {
 	const inEffect = useInEffect(workspace, kind);
-	if (location.kind !== "at") return <Line {...scope} kind="line" line={location.kind} />;
-	if (inEffect.kind === "loading") return <Line {...scope} kind="line" line="reading" />;
-	if (inEffect.kind === "failed") return <Line {...scope} kind="line" line="failed" />;
+	const shown = { workspace, thing, ...scope };
+	if (location.kind !== "at") return <Line {...shown} kind="line" line={location.kind} />;
+	if (inEffect.kind === "loading") return <Line {...shown} kind="line" line="reading" />;
+	if (inEffect.kind === "failed") return <Line {...shown} kind="line" line="failed" />;
 	// A nearer thing of the kind applies here: don't draw its list under this thing.
 	if (inEffect.row !== null && inEffect.row.thing !== thing) {
-		return <Line {...scope} kind="line" line="other" at={{ workspace, ...location }} thing={inEffect.row.thing} />;
+		return (
+			<Line
+				{...shown}
+				kind="line"
+				line="other"
+				at={{ workspace, ...location }}
+				effectiveThing={inEffect.row.thing}
+			/>
+		);
 	}
 	// None applies (this thing is disabled here, or not let in on): its list isn't what any agent here gets.
-	if (inEffect.row === null) return <Line {...scope} kind="line" line="none" />;
-	return list({ workspace, ...location, ...scope });
+	if (inEffect.row === null) return <Line {...shown} kind="line" line="none" />;
+	return list({ ...location, ...shown });
 }

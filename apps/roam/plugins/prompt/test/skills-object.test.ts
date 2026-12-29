@@ -12,7 +12,6 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
-	defineFacet,
 	type FolderPath,
 	type Host,
 	type PiRoamPrincipal,
@@ -21,6 +20,7 @@ import {
 	until,
 	viewer,
 	type WorkspaceId,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -30,13 +30,22 @@ import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, owner, person, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
-import { PluginSkills } from "../contract.ts";
+import { type SkillsId, SkillsKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
-import { type FoundSkills, InstalledPluginSkills, SkillsList, SkillsListV3 } from "../skills-list.ts";
+import {
+	BundledSkills,
+	BundledSkillsV1,
+	type FoundSkills,
+	InstalledPluginSkills,
+	SkillsList,
+	SkillsListV3,
+} from "../skills-list.ts";
+import { writeContributorPlugin } from "./skill-contributor.ts";
 
 /** One case's world: the server, the project and a session in it, This device, the owner's client, the folders. */
 type World = {
 	readonly t: TestServer;
+	readonly skills: SkillsId;
 	readonly project: WorkspaceId;
 	readonly session: WorkspaceId;
 	readonly machine: MachineId;
@@ -51,45 +60,46 @@ let w: World | undefined;
 const LONG_SKILL_NAME = "x".repeat(201);
 const FIRST_PLUGIN = ids.pluginPath("test-skill-first");
 const SECOND_PLUGIN = ids.pluginPath("test-skill-second");
+const FIRST_MANIFEST = { name: "acme.first-skills", title: "First Skills" };
+const SECOND_MANIFEST = { name: "acme.second-skills", title: "Second Skills" };
+const HINTS = [
+	{ name: "lyrics", description: "Write lyrics." },
+	{ name: "guide", description: "Read the guide." },
+];
 
 beforeEach(async () => {
 	const folder = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-skills-list-")));
 	const work = join(folder, "work");
 	await mkdir(work);
-	const t = await testServer(
-		{
-			plugins: [],
-			recording: "recorded",
-			facets: [
-				{
-					name: SECOND_PLUGIN,
-					facet: defineFacet((_host, self) => {
-						self.contribute(PluginSkills, [
-							{ id: "guide", text: "---\ndescription: Read the guide.\n---\nFull guide." },
-						]);
-					}),
-				},
-				{
-					name: FIRST_PLUGIN,
-					facet: defineFacet((_host, self) => {
-						self.contribute(PluginSkills, [
-							{
-								id: "song",
-								text: "---\nname: lyrics\ndescription: Write lyrics.\ndisable-model-invocation: true\n---\nWrite a song.",
-								files: [{ path: "notes.txt", content: "Writing notes." }],
-							},
-							{ id: "bare", text: "---\nname: bare\n---\nNo description." },
-							{ id: "long", text: `---\nname: ${LONG_SKILL_NAME}\ndescription: A long name.\n---\n` },
-						]);
-					}),
-				},
-			],
-		},
-		context,
+	const first = join(folder, FIRST_PLUGIN);
+	const second = join(folder, SECOND_PLUGIN);
+	await writeContributorPlugin(
+		first,
+		[
+			{
+				id: "song",
+				text: "---\nname: lyrics\ndescription: Write lyrics.\ndisable-model-invocation: true\n---\nWrite a song.",
+				files: [{ path: "notes.txt", content: "Writing notes." }],
+			},
+			{ id: "bare", text: "---\nname: bare\n---\nNo description." },
+			{ id: "long", text: `---\nname: ${LONG_SKILL_NAME}\ndescription: A long name.\n---\n` },
+		],
+		FIRST_MANIFEST,
 	);
-	const { project, session, machine } = await t.host.root(async (ctx) => {
+	await writeContributorPlugin(
+		second,
+		[{ id: "guide", text: "---\ndescription: Read the guide.\n---\nFull guide." }],
+		SECOND_MANIFEST,
+	);
+	const t = await testServer({ plugins: [second, first], recording: "recorded" }, context);
+	const { skills, project, session, machine } = await t.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const pi = await things.pi({}, ctx);
+		const seeded = await ctx.get(OneThing, { kind: SkillsKind.name });
+		const skills = ids.thing(
+			await until(seeded.thing, (thing) => thing !== "", within("Pi's skills", ctx)),
+			SkillsKind,
+		);
 		const one = await ctx.get(OneThing, { kind: ThisDevice.name });
 		// This device's one thing is a machine.
 		const machine = (await until(one.thing, (thing) => thing !== "", within("This device", ctx))) as MachineId;
@@ -114,10 +124,10 @@ beforeEach(async () => {
 				ctx,
 			)
 		).workspace;
-		return { project, session, machine };
+		return { skills, project, session, machine };
 	}, context);
 	const anna = await owner(t, context);
-	w = { t, project, session, machine, client: await t.client(anna, context), folder, work };
+	w = { t, skills, project, session, machine, client: await t.client(anna, context), folder, work };
 });
 
 afterEach(async () => {
@@ -161,10 +171,7 @@ describe("the skills a location gives", () => {
 		const ref = held();
 		const found = await listed(ref, () => true, "the empty filesystem look");
 		assert.deepEqual(found, { kind: "found", skills: [], skipped: [] });
-		assert.deepEqual(ref.bundled.value, [
-			{ name: "lyrics", description: "Write lyrics." },
-			{ name: "guide", description: "Read the guide." },
-		]);
+		assert.deepEqual(ref.bundled.value, HINTS);
 		const legacy = w!.client.hold(
 			SkillsListV3,
 			{ workspace: w!.project, machine: w!.machine, folder: w!.work as FolderPath },
@@ -172,13 +179,14 @@ describe("the skills a location gives", () => {
 		);
 		await until(legacy.state, (state) => state.kind === "live", within("the v3 list live", context));
 		assert.deepEqual(legacy.bundled.value, ref.bundled.value);
-		const installed = w!.client.hold(InstalledPluginSkills, {}, context);
+		const installed = w!.client.hold(InstalledPluginSkills, { workspace: w!.project, thing: w!.skills }, context);
 		await until(installed.state, (state) => state.kind === "live", within("the plugin catalog live", context));
 		const skills = await installed.pluginSkills.watch(context);
 		try {
 			assert.deepEqual(skills.value, [
 				{
 					plugin: FIRST_PLUGIN,
+					manifest: FIRST_MANIFEST,
 					id: "song",
 					name: "lyrics",
 					description: "Write lyrics.",
@@ -186,6 +194,7 @@ describe("the skills a location gives", () => {
 				},
 				{
 					plugin: FIRST_PLUGIN,
+					manifest: FIRST_MANIFEST,
 					id: "long",
 					name: LONG_SKILL_NAME,
 					description: "A long name.",
@@ -193,6 +202,7 @@ describe("the skills a location gives", () => {
 				},
 				{
 					plugin: SECOND_PLUGIN,
+					manifest: SECOND_MANIFEST,
 					id: "guide",
 					name: "guide",
 					description: "Read the guide.",
@@ -207,6 +217,20 @@ describe("the skills a location gives", () => {
 			}
 		} finally {
 			await skills.stop();
+		}
+	});
+
+	it("serves a v1 BundledSkills hold from the v2 worker", async () => {
+		const params = { session: sessionOf(w!.session) };
+		const legacy = await w!.client.get(BundledSkillsV1, params, within("the v1 bundled skills", context));
+		const current = await w!.client.get(BundledSkills, params, within("the v2 bundled skills", context));
+		try {
+			const oldHints = withTicks(legacy, "read")?.skills.value;
+			assert.deepEqual(oldHints, HINTS);
+			assert.deepEqual(withTicks(current, "read")?.skills.value, oldHints);
+		} finally {
+			legacy.release();
+			current.release();
 		}
 	});
 
@@ -348,6 +372,18 @@ async function nothingFor(ref: Reference<typeof SkillsList>, what: string): Prom
 }
 
 describe("who may see the skills a location gives", () => {
+	it("denies the installed catalog without Read on the skills thing", async () => {
+		const mia = await person(w!.t, { name: "Mia" }, context);
+		const client = await w!.t.client(mia, context);
+		const ref = client.hold(InstalledPluginSkills, { workspace: w!.project, thing: w!.skills }, context);
+		const state = await until(
+			ref.state,
+			({ kind }) => kind === "live" || kind === "failed",
+			within("catalog", context),
+		);
+		assert.ok(state.kind === "failed" && state.cause.kind === "denied", "denied");
+	});
+
 	it("denies a person let in on nothing of the machine", async () => {
 		const mia = await person(w!.t, { name: "Mia" }, context);
 		const ref = held(undefined, await w!.t.client(mia, context));

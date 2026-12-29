@@ -10,7 +10,6 @@ import {
 	evolve,
 	KindName,
 	lit,
-	nul,
 	obj,
 	oneOf,
 	opt,
@@ -21,7 +20,7 @@ import {
 	SessionId,
 	type Static,
 	str,
-	union,
+	ThingId,
 	WorkspaceId,
 	whileFollowed,
 } from "@earendil-works/pi-roam/v1";
@@ -78,16 +77,17 @@ export type PluginSkillInfo = Static<typeof PluginSkillInfo>;
 /** Only Settings follows this metadata. */
 const PluginSkillInfos = whileFollowed(arr(PluginSkillInfo));
 
-/** The server's plugin skills for new sessions, regardless of their filesystem settings or location. */
+/** The server's plugin skills for a reader of the Skills thing, regardless of their filesystem access. */
 export const InstalledPluginSkills = promptPlugin.remote("installed-plugin-skills", {
 	version: 1,
-	params: {},
+	params: { workspace: WorkspaceId, thing: ThingId },
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: { pluginSkills: PluginSkillInfos },
 });
 
-const BundledSkillsV1 = promptPlugin.remote("bundled-skills", {
+/** The session composer's original names and descriptions. */
+export const BundledSkillsV1 = promptPlugin.remote("bundled-skills", {
 	version: 1,
 	params: { session: SessionId },
 	hostAddress: ({ session }) => Session({ session }),
@@ -100,15 +100,6 @@ const BundledSkillsV1 = promptPlugin.remote("bundled-skills", {
 export const BundledSkills = evolve(BundledSkillsV1, (edit) =>
 	edit.addState("pluginSkills", PluginSkillInfos).changeTick("read", { gives: ["skills", "pluginSkills"] }),
 );
-
-/** The manifest name of a registry contributor (Chord identifies it by its plugin folder). */
-export const SkillPluginName = promptPlugin.remote("skill-plugin-name", {
-	version: 1,
-	params: { plugin: PluginPath },
-	hostAddress: () => Server(),
-	admission: obj({}),
-	state: { name: union([PluginName, nul()]) },
-});
 
 /** A `SKILL.md` left out for having no description: its full path, its switch. */
 export const Skipped = obj({ path: str(), source: SkillSource });

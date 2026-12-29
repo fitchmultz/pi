@@ -4,16 +4,19 @@
 
 import {
 	type Admission,
+	type Admit,
 	allow,
 	constant,
 	deny,
 	type FacetHost,
 	KindName,
 	type PiRoamPrincipal,
+	type Self,
 } from "@earendil-works/pi-roam/v1";
-import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { callerKey, Gives, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { inFolders } from "@earendil-works/pi-roam/v1/server/files";
+import { SkillsKind } from "./contract.ts";
 import { ListedFolder, ListedMachine, ListedPlace } from "./listed-location.ts";
 import {
 	admitPartiesByMachineRule,
@@ -30,7 +33,7 @@ import type { Where } from "./machine-paths.ts";
 import { promptPlugin } from "./plugin.ts";
 import { PluginSkillCatalog } from "./plugin-skills.ts";
 import { coversSkills, type FoundSkillsAt, foundSkills, skillsWatchTargets } from "./skills-found.ts";
-import { FoundSkills, InstalledPluginSkills, SkillPluginName, SkillsList } from "./skills-list.ts";
+import { FoundSkills, InstalledPluginSkills, SkillsList } from "./skills-list.ts";
 
 /** The skills at one location, found once for every holder (see the file's head). Server only. */
 export const SkillsAt = promptPlugin.local("skills-at", {
@@ -61,12 +64,12 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 		SkillsList,
 		({ workspace, machine, folder }, _principal, { kind, within }, self) => {
 			const at = self.get(SkillsAt, { machine, kind, folder, place: listedPlace(within, workspace) });
-			const plugins = self.registry(PluginSkillCatalog);
+			const { catalog, pluginSkills } = installedCatalog(self);
 			return {
 				looked: at.looked,
 				within: constant(within),
-				bundled: self.derive([plugins], ([{ hints }]) => hints),
-				pluginSkills: self.derive([plugins], ([{ listed }]) => listed),
+				bundled: self.derive([catalog], ([{ hints }]) => hints),
+				pluginSkills,
 			};
 		},
 		{
@@ -77,31 +80,48 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(
 		InstalledPluginSkills,
 		(_params, _principal, _admitted, self) => {
-			const plugins = self.registry(PluginSkillCatalog);
-			return { pluginSkills: self.derive([plugins], ([{ listed }]) => listed) };
+			const { pluginSkills } = installedCatalog(self);
+			return { pluginSkills };
 		},
-		{ admit: admitPluginInfo },
-	);
-	host.serve(
-		SkillPluginName,
-		({ plugin }, _principal, _admitted, self) => {
-			const runtime = self.registry(ServerRuntime);
-			const discovery = self.follow((observer, ctx) => runtime.value.plugins.discovery(observer, ctx));
-			return {
-				name: self.derive([discovery], () => runtime.value.plugins.rows().byPath(plugin)?.manifest?.name ?? null),
-			};
-		},
-		{ admit: admitPluginInfo },
+		{ admit: admitInstalled },
 	);
 }
 
-const PERSON = allow({});
-const NOT_A_PERSON = deny("prompt: plugin metadata on the Skills page is for people");
-
-/** Like PluginInfo: a signed-in person can see installed plugin metadata. */
-function admitPluginInfo(_params: unknown, principal: PiRoamPrincipal) {
-	return constant(principal.kind === "person" ? PERSON : NOT_A_PERSON);
+/** Only listed contributors get a display identity, and only from a chosen discovery row. */
+function installedCatalog(self: Self<PiRoamPrincipal>) {
+	const catalog = self.registry(PluginSkillCatalog);
+	const runtime = self.registry(ServerRuntime);
+	const discovery = self.follow((observer, ctx) => runtime.value.plugins.discovery(observer, ctx));
+	return {
+		catalog,
+		pluginSkills: self.derive([catalog, discovery], ([{ listed }]) => {
+			const rows = runtime.value.plugins.rows();
+			return listed.map((skill) => {
+				const row = rows.byPath(skill.plugin);
+				if (row?.verdict.kind !== "chosen" || row.manifest === null) return skill;
+				const { name, title } = row.manifest;
+				return { ...skill, manifest: { name, title } };
+			});
+		}),
+	};
 }
+
+const READ_SKILLS = allow({});
+const NO_SKILLS_READ = deny("prompt: no access to the skills thing here");
+
+/** The same live Read grant the person needs to see the Skills settings here. */
+const admitInstalled: Admit<typeof InstalledPluginSkills, PiRoamPrincipal> = (
+	{ workspace, thing },
+	principal,
+	self,
+) => {
+	if (principal.kind !== "person") return constant(NO_SKILLS_READ);
+	const { answers } = self.get(Gives, { workspace, callerKey: callerKey(principal) });
+	return self.derive([answers], ([given]) => {
+		const answer = Object.hasOwn(given, thing) ? given[thing] : undefined;
+		return answer?.kind === SkillsKind.name && answer.ticks.includes("read") ? READ_SKILLS : NO_SKILLS_READ;
+	});
+};
 
 /** How the skills at a location are looked at: on its machine alone. */
 const SKILLS_LOOK: Look<FoundSkillsAt> = {

@@ -38,7 +38,7 @@ const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
  */
 export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>, context: ComposeContext): Catalog {
 	const active = new Map<string, TableItem<PluginSkill[]>>();
-	const activeIds = new Map<string, PluginSkillInfo | undefined>();
+	const seenIds = new Map<string, PluginSkillInfo | undefined>();
 	const listed: PluginSkillInfo[] = [];
 	const seenNames = new Map<string, PluginPath>();
 	for (const item of table) {
@@ -46,7 +46,7 @@ export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>
 		const path = pluginPathOf(item);
 		for (const skill of value) {
 			const key = skillKey(plugin, skill.id);
-			if (!validSkill(skill, plugin, activeIds.has(key), context)) {
+			if (!validSkill(skill, plugin, seenIds.has(key), context)) {
 				continue;
 			}
 			const { name = skill.id, description, disableModelInvocation } = skillFile(skill.text);
@@ -61,6 +61,7 @@ export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>
 					plugins: [takenBy, plugin],
 				});
 				listed.push({ ...info, takenBy });
+				seenIds.set(key, undefined);
 				continue;
 			}
 			if (info !== undefined) {
@@ -73,10 +74,10 @@ export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>
 			} else {
 				skills.push(skill);
 			}
-			activeIds.set(key, info);
+			seenIds.set(key, info);
 		}
 	}
-	return { active, hints: activeHints(active, activeIds), listed };
+	return { active, hints: activeHints(active, seenIds), listed };
 }
 
 /** An ID is a slug, so it cannot include the separator after the plugin path. */
@@ -85,14 +86,11 @@ function skillKey(plugin: string, id: string): string {
 }
 
 /** Composer hints follow the active map, independently of the listing order. */
-function activeHints(
-	active: PluginSkillsMap,
-	activeIds: ReadonlyMap<string, PluginSkillInfo | undefined>,
-): SkillHint[] {
+function activeHints(active: PluginSkillsMap, seenIds: ReadonlyMap<string, PluginSkillInfo | undefined>): SkillHint[] {
 	const hints: SkillHint[] = [];
 	for (const [plugin, { value }] of active) {
 		for (const { id } of value) {
-			const skill = activeIds.get(skillKey(plugin, id));
+			const skill = seenIds.get(skillKey(plugin, id));
 			if (skill !== undefined && isMentionable(skill.name)) {
 				hints.push({ name: skill.name, description: skill.description });
 			}
@@ -112,7 +110,7 @@ export const pluginSkillCatalogProvider = {
 	},
 };
 
-/** Rejects bad paths and active IDs before the contribution can claim a name. */
+/** Rejects bad paths and duplicate IDs before the contribution can claim a name. */
 function validSkill(skill: PluginSkill, plugin: string, idTaken: boolean, context: ComposeContext): boolean {
 	if (!SKILL_ID.test(skill.id)) {
 		context.report({

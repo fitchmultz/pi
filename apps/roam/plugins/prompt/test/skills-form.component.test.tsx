@@ -9,10 +9,16 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, PluginInfo, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT as context,
+	defineFacet,
+	PluginInfo,
+	sessionOf,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { useThing } from "@earendil-works/pi-roam/v1/web";
+import { PluginTexts, useThing } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
 import { asAgent } from "../../../test/component-world.node.ts";
 import { BY, gone, present } from "../../../test/world-page.tsx";
@@ -20,7 +26,7 @@ import { useSwitchesInEffect } from "../composer-place.tsx";
 import { type SkillsId, SkillsKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
 import { SkillsSettings } from "../skills-form.tsx";
-import { BundledSkills, SkillPluginName, SkillsList } from "../skills-list.ts";
+import { BundledSkills, SkillsList } from "../skills-list.ts";
 import { SWITCHES } from "../switches-form.tsx";
 import { retitleContributor, shipWorkerOnlySkill, write } from "./prompt-case.node.ts";
 import {
@@ -144,6 +150,26 @@ const REVIEW = `${WORK}/.pi/skills/review/SKILL.md`;
 const BARE = `${WORK}/.pi/skills/bare/SKILL.md`;
 const COMMIT = ".config/pi/skills/commit/SKILL.md";
 const FILES = { [REVIEW]: skill("Reviews code."), [BARE]: skill(), [COMMIT]: skill("Writes commits.") };
+const GERMAN_TITLES = {
+	language: "de",
+	builtIns: ["things", "translations"],
+	facets: [
+		{
+			name: "test-skill-titles",
+			facet: defineFacet((_host, self) => {
+				self.contribute(PluginTexts, [
+					{
+						locale: "de",
+						plugins: {
+							"acme.bundled-skills": { title: "Mitgelieferte Werkzeuge" },
+							"acme.session-skills": { title: "Sitzungswerkzeuge" },
+						},
+					},
+				]);
+			}),
+		},
+	],
+};
 
 describe("plugin skills in Settings", () => {
 	it("shows installed plugin skills by plugin title at Global with no filesystem skills", async () => {
@@ -175,6 +201,14 @@ describe("plugin skills in Settings", () => {
 			mentionOnly.closest("[data-skills-plugin-skill]")?.getAttribute("data-skills-plugin-skill"),
 			"lyrics",
 		);
+	});
+
+	it("localizes installed titles without per-plugin holds", async () => {
+		const { page, pi } = await promptPage(GERMAN_TITLES);
+		await showAt(page, pi);
+		const contributor = within(await page.screen.findByRole("region", { name: "Mitgelieferte Werkzeuge" }));
+		assert.ok(contributor.getByText(/Read the guide\./).checkVisibility());
+		assert.deepEqual(listedAt(page, PluginInfo), []);
 	});
 
 	it("shows why a plugin skill cannot be mentioned without offering its name", async () => {
@@ -215,12 +249,11 @@ describe("plugin skills in Settings", () => {
 		await asAgent(sessionOf(session), "moveLocation", { location: null });
 		await showAt(page, session);
 		assert.ok(page.screen.getByText("This session works on no machine.").checkVisibility());
-		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
-		assert.ok(
-			within(plugins.getByRole("region", { name: "Session Tools" }))
-				.getByText(/^@walkthrough /)
-				.checkVisibility(),
-		);
+		const sessionSkill = '[data-skills-plugin-skill="walkthrough"]';
+		const mentionOnly = '[data-skills-plugin-skill="lyrics"]';
+		assert.deepEqual(await rowLines(sessionSkill), ["walkthrough", "Walk through the session."]);
+		assert.deepEqual(await rowLines(mentionOnly), ["lyrics", "Write lyrics."]);
+		assert.ok(!(await present(mentionOnly)).hasAttribute("data-skills-mention-only"));
 		assert.deepEqual(listedAt(page, SkillsList), [], "no filesystem location to hold");
 		assert.ok(page.screen.queryByText("No skills apply here.") === null);
 	});
@@ -270,52 +303,63 @@ describe("plugin skills in Settings", () => {
 		await showAt(page, session);
 		const skills = within(page.screen.getByRole("region", { name: "Plugin skills" }));
 		await present('[data-skills-plugin-skill="field-guide"]');
-		const contributor = within(skills.getByRole("region", { name: "Worker-Only Tools" }));
+		const contributor = within(await skills.findByRole("region", { name: "Worker-Only Tools" }));
 		assert.ok(contributor.getByText("Open the field guide.", { exact: false }).checkVisibility());
+	});
+
+	it("uses the localized plugin title when discovery agrees with the session's worker", async () => {
+		const { page, session } = await promptPage(GERMAN_TITLES);
+		await showAt(page, session);
+		const contributor = within(await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" }));
+		assert.ok(contributor.getByText("Walk through the session.", { exact: false }).checkVisibility());
 	});
 
 	it("keeps the loaded worker's title when discovery applies a different one", async () => {
 		const name = ids.plugin("acme.session-skills");
-		const { page, session } = await promptPage();
+		const { page, session } = await promptPage(GERMAN_TITLES);
 		await showAt(page, session);
-		const skills = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" });
 		const discovered = await page.host.get(PluginInfo, { name }, context);
 		try {
 			await retitleContributor(name, "Installed Session Tools");
 			await waitFor(() => assert.equal(discovered.info.value?.title, "Installed Session Tools"));
 			await page.loaded();
-			const contributor = within(skills.getByRole("region", { name: "Session Tools" }));
+			const contributor = within(page.screen.getByRole("region", { name: "Session Tools" }));
 			assert.ok(contributor.getByText("Walk through the session.", { exact: false }).checkVisibility());
 		} finally {
 			discovered.release();
 		}
 	});
 
-	for (const [label, contract] of [
-		["contributor names", SkillPluginName.name],
-		["plugin titles", PluginInfo.name],
-	] as const) {
-		it(`shows skill rows while looking up ${label}`, async () => {
-			const { page, pi } = await promptPage();
-			const skills = await seeded(page, SkillsKind);
-			page.frames.gate(contract);
-			let guide: HTMLElement;
-			try {
-				page.render(<PartAt pi={pi} place={pi} skills={skills} />);
-				await waitFor(() =>
-					assert.ok(page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === contract)),
-				);
-				const row = document.querySelector<HTMLElement>('[data-skills-plugin-skill="guide"]');
-				assert.ok(row, "the skill is rendered while its label is outstanding");
-				assert.ok(row.checkVisibility());
-				guide = row;
-			} finally {
-				page.frames.release();
-			}
-			const titled = await page.screen.findByRole("region", { name: "Bundled Skills" });
-			assert.ok(titled.contains(guide), "the same row gains the contributor's title");
-		});
-	}
+	it("keeps known translations and shows new skill rows while another plugin's title is checked", async () => {
+		const { page, pi, session } = await promptPage(GERMAN_TITLES);
+		const skills = await seeded(page, SkillsKind);
+		page.frames.gate("acme.session-skills");
+		let walkthrough: HTMLElement;
+		try {
+			page.render(<PartAt pi={pi} place={session} skills={skills} />);
+			await waitFor(() =>
+				assert.ok(
+					page.frames
+						.held()
+						.some(
+							(frame) =>
+								frame.kind === "hold" &&
+								frame.contract === PluginInfo.name &&
+								frame.params.includes("acme.session-skills"),
+						),
+				),
+			);
+			assert.ok((await page.screen.findByRole("region", { name: "Mitgelieferte Werkzeuge" })).checkVisibility());
+			const untranslated = page.screen.getByRole("region", { name: "Session Tools" });
+			walkthrough = within(untranslated).getByText(/Walk through the session\./);
+			assert.ok(walkthrough.checkVisibility());
+		} finally {
+			page.frames.release();
+		}
+		const translated = await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" });
+		assert.ok(translated.contains(walkthrough), "the same row gains the contributor's translated title");
+	});
 });
 
 // The browser's `skills-form.test.ts` keeps the session's list on a phone.
@@ -355,11 +399,8 @@ describe("the skills a place's Settings list, at each place", () => {
 			"where the session works",
 		);
 		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
-		assert.ok(
-			within(plugins.getByRole("region", { name: "Bundled Skills" }))
-				.getByText(/^@guide /)
-				.checkVisibility(),
-		);
+		const bundled = within(await plugins.findByRole("region", { name: "Bundled Skills" }));
+		assert.ok(bundled.getByText(/^@guide /).checkVisibility());
 		assert.deepEqual(await rowLines('[data-skills-plugin-skill="review"]'), [
 			"review",
 			"Plugin review.",
@@ -370,7 +411,7 @@ describe("the skills a place's Settings list, at each place", () => {
 			"Plugin commit.",
 			`Its name is taken by ${full(COMMIT)}.`,
 		]);
-		const worker = within(plugins.getByRole("region", { name: "Session Tools" }));
+		const worker = within(await plugins.findByRole("region", { name: "Session Tools" }));
 		assert.ok(worker.getByText(/^@walkthrough /).checkVisibility());
 	});
 

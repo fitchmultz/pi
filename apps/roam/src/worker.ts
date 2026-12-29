@@ -194,30 +194,38 @@ function runWorker(): void {
 }
 
 /** Names from the loaded facets' own manifests. A refused reload keeps the running facet's identity. */
-function workerPluginIdentities() {
+export function workerPluginIdentities() {
 	const followed = new FollowedValue<readonly WorkerPluginIdentity[]>([]);
 	type Runs = ReturnType<PluginRuntime["runs"]>;
-	let previous: Runs = new Map();
+	type LoadedIdentity = { readonly dir: string; readonly digest: string; readonly identity: WorkerPluginIdentity };
+	let previous: ReadonlyMap<string, LoadedIdentity> = new Map();
 	return {
 		attach: followed.attach,
 		async take(runs: Runs): Promise<void> {
-			const known = new Map(followed.value.map((entry) => [entry.plugin, entry]));
 			const entries = await Promise.all(
 				[...runs].map(async ([plugin, { dir, digest }]) => {
 					if (dir === undefined) return undefined;
-					const key = plugin as PluginPath;
 					const last = previous.get(plugin);
-					if (last?.dir === dir && last.digest === digest) return known.get(key);
+					if (last?.dir === dir && last.digest === digest) return last;
 					// A display identity is optional. Its file cannot prevent the worker starting or reloading.
 					const file = await readPluginFile(folderLocation(dir), { kind: "manifest" }, context).catch(
 						() => undefined,
 					);
 					const manifest = file?.kind === "text" ? readManifestIdentity(file.text) : undefined;
-					return manifest === undefined ? undefined : { plugin: key, manifest };
+					return manifest === undefined
+						? undefined
+						: { dir, digest, identity: { plugin: plugin as PluginPath, manifest } };
 				}),
 			);
-			previous = runs;
-			followed.set(entries.filter((entry) => entry !== undefined));
+			const known = entries.filter((entry) => entry !== undefined);
+			const changed =
+				known.length !== previous.size ||
+				known.some(({ identity: { plugin, manifest } }) => {
+					const last = previous.get(plugin)?.identity.manifest;
+					return last?.name !== manifest.name || last.title !== manifest.title;
+				});
+			previous = new Map(known.map((entry) => [entry.identity.plugin, entry]));
+			if (changed) followed.set(known.map(({ identity }) => identity));
 		},
 	};
 }
