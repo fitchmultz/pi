@@ -44,7 +44,7 @@ import { CodingApp, codingPlugin } from "./plugin.ts";
 import { useReported } from "./session-area.tsx";
 import { FrameCommands, RoutedSessionFrame } from "./session-frame.tsx";
 import styles from "./session-grid.module.css";
-import { equalize, rememberClosed, reopenClosed, setLayout } from "./session-layout.ts";
+import { equalize, layoutPreset, rememberClosed, reopenClosed, setLayout } from "./session-layout.ts";
 import { hostOf } from "./session-list-data.ts";
 import { SessionSplits } from "./session-splits.ts";
 import { codingWeb } from "./web-plugin.ts";
@@ -233,6 +233,7 @@ function Desktop({ root, session, route }: GridProps) {
 		setStored(remaining.length > 1 ? next.tree : null);
 	}
 	const groupCount = groupsOf(tree).length;
+	const selectedLayout = layoutPreset(tree);
 	const reopen = closedPanes.some((closed) => groupOf(tree, paneOf(closed)) === undefined)
 		? () => {
 				const next = reopenClosed(tree, focused, closedPanes.map(paneOf));
@@ -249,7 +250,8 @@ function Desktop({ root, session, route }: GridProps) {
 		return {
 			root,
 			reserveTitleRow: !multiple,
-			splits: Math.min(2, groupCount - 1),
+			preset: selectedLayout,
+			canEqualize: groupCount > 1,
 			paneCount: ids.length,
 			close: () => close([pane]),
 			split: (other) => split(other, pane, "right"),

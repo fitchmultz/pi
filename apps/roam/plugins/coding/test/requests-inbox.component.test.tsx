@@ -802,6 +802,48 @@ describe("requests in Needs you", () => {
 		await present('[data-command-row="Lilac release signoff?"]');
 	});
 
+	it("retries first and later request pages without closing the palette or losing results", async () => {
+		const { page } = await inboxPage({}, async ({ pi, p3 }) => {
+			await question(p3, "Lilac archive signoff?");
+			for (let n = 0; n < 24; n++) await question(p3, `Question ${n}?`);
+			await question(p3, "Lilac release signoff?");
+			return { address: `/w/${pi}/settings` };
+		});
+		await page.loaded();
+		const initial = page.calls.hold(RequestInbox, "actionablePage");
+		const mod = /^(Mac|iPhone|iPad|iPod)/u.test(navigator.platform) ? "Meta" : "Control";
+		await page.user.keyboard(`{${mod}>}k{/${mod}}`);
+		const palette = within(await present("[data-command-menu]"));
+		await page.user.type(await present("[data-command-menu] input"), "lilac");
+		await initial.made;
+		initial.refuse(new Error("First page failed"));
+		await page.loaded();
+		await palette.findByText("Couldn't load the Inbox.");
+		assert.equal(palette.queryByText("Nothing found"), null);
+
+		const first = page.calls.holdAnswer(RequestInbox, "actionablePage");
+		try {
+			await page.user.click(await present('[data-command-row="Retry"]'));
+			await first.answered;
+			page.calls.refuse(RequestInbox, "actionablePage", new Error("Next page failed"));
+		} finally {
+			first.release();
+		}
+		await palette.findByText("Couldn't load the Inbox.");
+		await palette.findByText("Lilac release signoff?");
+		assert.equal(palette.queryByText("Lilac archive signoff?"), null);
+		await page.user.click(await present('[data-command-row="Retry"]'));
+		await palette.findByText("Lilac archive signoff?");
+		assert.ok(palette.getByText("Lilac release signoff?"));
+		const calls = reads(page, "actionablePage");
+		assert.equal(calls.length, 4, "one read for each page and retry");
+		const [start, firstRetried, failed, retried] = calls;
+		assert.deepEqual(start, { limit: 25 });
+		assert.deepEqual(firstRetried, start);
+		assert.notDeepEqual(failed, start);
+		assert.deepEqual(retried, failed, "retry resumes at the failed cursor");
+	});
+
 	it("shows that requests are unavailable until the connection returns", async () => {
 		const changed: { set?: (state: ConnectionState) => void } = {};
 		const facet = defineFacet((host) =>

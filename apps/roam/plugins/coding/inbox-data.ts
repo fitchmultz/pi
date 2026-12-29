@@ -157,7 +157,13 @@ export function useInboxPage(load: InboxData["load"], tab: InboxTab, activeTab: 
 			active = false;
 		};
 	}, [activeTab, tab, current, read]);
-	return { current, read };
+	const retry =
+		current?.kind === "failed"
+			? () => read()
+			: current?.kind === "ready" && current.more === "failed"
+				? () => read(current.page)
+				: undefined;
+	return { current, read, retry };
 }
 
 const NO_REQUESTS: readonly RequestView[] = [];

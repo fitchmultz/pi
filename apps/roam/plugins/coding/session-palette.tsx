@@ -50,14 +50,8 @@ export function SessionPalette(props: PaletteSourceProps): ReactElement | null {
 
 function Destinations({ root, query, action, report }: PaletteSourceProps & { readonly root: WorkspaceId }) {
 	const links = useLinks();
-	const me = useMe();
-	const inbox = useInbox(me?.kind === "person" ? me.person : undefined, false);
-	const waiting = useInboxPage(
-		inbox.load,
-		"waiting",
-		inbox.hold.kind === "ready" && inbox.connected ? "waiting" : undefined,
-	);
-	const requests = useWaitingRequests(waiting, inbox, true);
+	const { t } = useMessages(messages);
+	const { matches: matchingRequests, pending: waitingPending, retry: retryWaiting } = usePaletteRequests(query);
 	const { list: attention, next: moreAttention } = useAttentionSessions(root);
 	const { list: recent, pending: recentPending, next } = useRecentSessions(root, query !== "");
 	const asked = attention.kind === "ready" ? attention.rows : EMPTY;
@@ -73,16 +67,10 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 					: filterSessions(recentRows, query).filter(({ row }) => !inNeed.has(row)),
 		};
 	}, [asked, recentRows, query]);
-	const matchingRequests = useMemo(
-		() =>
-			query === ""
-				? requests
-				: requests.filter(
-						(request) => rankLabel(query, `${requestPrompt(request)} ${request.asker} ${request.place}`) > 0,
-					),
-		[query, requests],
-	);
-	const pending = recentPending || attention.kind === "loading" || waitingRequestsPending(inbox, waiting);
+	const pending = recentPending || attention.kind === "loading" || waitingPending;
+	const failed =
+		retryWaiting !== undefined ||
+		[next, moreAttention].some(({ error, retry }) => error !== undefined && retry !== undefined);
 	const open = useCallback((id: SessionId) => links.open({ kind: "workspace", workspace: id }), [links]);
 	const needsTitle = messages.message("needsYou");
 	const sessionsTitle = messages.message(query === "" ? "recentSessions" : "sessionResults");
@@ -125,8 +113,8 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 		return { urgent, sessions, matches: query === "" ? undefined : [...urgent, ...sessions] };
 	}, [needs, matchingRequests, matches, query, open, split, links, root]);
 	useLayoutEffect(
-		() => report({ ...SESSION_PALETTE, matches: results.matches, pending }),
-		[report, results.matches, pending],
+		() => report({ ...SESSION_PALETTE, matches: results.matches, pending, failed }),
+		[report, results.matches, pending, failed],
 	);
 	return (
 		<>
@@ -136,10 +124,36 @@ function Destinations({ root, query, action, report }: PaletteSourceProps & { re
 			{query === "" && results.sessions.length > 0 ? (
 				<CommandGroup title={sessionsTitle}>{results.sessions.map(({ row }) => row)}</CommandGroup>
 			) : null}
+			<SearchRetry error={t("inboxLoadFailed")} label={t("inboxRetry")} retry={retryWaiting} />
 			<SearchRetry {...next} />
 			<SearchRetry {...moreAttention} />
 		</>
 	);
+}
+
+function usePaletteRequests(query: string) {
+	const me = useMe();
+	const inbox = useInbox(me?.kind === "person" ? me.person : undefined, false);
+	const waiting = useInboxPage(
+		inbox.load,
+		"waiting",
+		inbox.hold.kind === "ready" && inbox.connected ? "waiting" : undefined,
+	);
+	const requests = useWaitingRequests(waiting, inbox, true);
+	const matches = useMemo(
+		() =>
+			query === ""
+				? requests
+				: requests.filter(
+						(request) => rankLabel(query, `${requestPrompt(request)} ${request.asker} ${request.place}`) > 0,
+					),
+		[query, requests],
+	);
+	return {
+		matches,
+		pending: waitingRequestsPending(inbox, waiting),
+		retry: inbox.hold.kind === "failed" ? inbox.retake : waiting.retry,
+	};
 }
 
 /** The same search used by a pane header's explicit Split button. */
@@ -182,16 +196,18 @@ export function SplitPicker({
 
 function SearchRetry({
 	error,
+	label,
 	retry,
 }: {
 	readonly error: string | undefined;
+	readonly label?: string;
 	readonly retry: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
 	return error === undefined || retry === undefined ? null : (
 		<>
 			<ErrorLine text={error} />
-			<CommandItem title={t("retrySearch")} onContinue={retry} />
+			<CommandItem title={label ?? t("retrySearch")} onContinue={retry} />
 		</>
 	);
 }

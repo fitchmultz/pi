@@ -155,6 +155,31 @@ await it("reopens the last closed session directly from Start", async () => {
 	assert.deepEqual(page.errors, []);
 });
 
+await it("shows the actual layout preset and can equalize a custom vertical split", async () => {
+	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+	}));
+	const layout = (session: string) => `[data-coding-pane-header="${session}"] [data-coding-layout]`;
+	const equalize = "[data-coding-layout-equalize]";
+	await page.loaded();
+	await page.user.click(await present(layout(deployFix)));
+	await present('[data-coding-layout-preset="single"] svg');
+	assert.equal((await present(equalize)).getAttribute("aria-disabled"), "true");
+	await page.user.keyboard("{Escape}");
+	await gone("[data-coding-layout-popup]");
+	await page.user.click(await present(`[data-coding-item="${loose}"] [data-coding-more]`));
+	await page.user.click(await present('[data-coding-action="pi.coding.split-bottom"]'));
+	await page.user.click(await present(layout(loose)));
+	const columns = await present('[data-coding-layout-preset="columns"]');
+	assert.equal(columns.querySelector("svg"), null, "Open below is not Side by side");
+	assert.notEqual((await present(equalize)).getAttribute("aria-disabled"), "true");
+	await page.user.click(columns);
+	await gone("[data-coding-layout-popup]");
+	await page.user.click(await present(layout(loose)));
+	await present('[data-coding-layout-preset="columns"] svg');
+	assert.deepEqual(page.errors, []);
+});
+
 await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in single-pane layout", async () => {
 	const { page, deployFix, loose, third, fourth } = await codingPage({ viewport: DESKTOP }, async (world) => ({
 		address: at([world.pi, world.p3, world.deployFix]),
@@ -169,6 +194,13 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 		await page.user.click(split);
 		await present(`${item} [data-coding-row][data-active]`);
 		await page.loaded();
+		if (session === third) {
+			await page.user.click(await present(`[data-coding-pane-header="${third}"] [data-coding-layout]`));
+			const grid = await present('[data-coding-layout-preset="grid"]');
+			assert.equal(grid.querySelector("svg"), null, "three panes in a row are not a grid");
+			await page.user.keyboard("{Escape}");
+			await gone("[data-coding-layout-popup]");
+		}
 	}
 	const layout = `[data-coding-pane-header="${fourth}"] [data-coding-layout]`;
 	await page.user.click(await present(layout));
@@ -183,6 +215,7 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 		assert.equal(new Set(boxes.map((box) => Math.round(box.y))).size, 2, "two rows");
 	});
 	await page.user.click(await present(layout));
+	await present('[data-coding-layout-preset="grid"] svg');
 	await page.user.click(await present('[data-coding-layout-preset="single"]'));
 	await waitFor(() => {
 		const groups = [deployFix, loose, third, fourth].map((session) =>

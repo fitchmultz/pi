@@ -30,7 +30,8 @@ import { SessionStatusMark } from "./session-status.tsx";
 export type PaneControls = {
 	readonly root: WorkspaceId;
 	readonly reserveTitleRow: boolean;
-	readonly splits: number;
+	readonly preset: LayoutPreset | undefined;
+	readonly canEqualize: boolean;
 	readonly paneCount: number;
 	readonly close: () => void;
 	readonly split: (session: SessionId) => void;
@@ -110,10 +111,10 @@ export function PaneHeader({
 				<Menu.Portal>
 					<Menu.Positioner align="end" sideOffset={4}>
 						<Menu.Popup data-coding-layout-popup="">
-							{PRESETS.map(([preset, label, required], index) => (
+							{PRESETS.map(([preset, label, required]) => (
 								<Menu.Item
 									disabled={controls.paneCount < required}
-									icon={controls.splits === index ? <CheckIcon /> : undefined}
+									icon={controls.preset === preset ? <CheckIcon /> : undefined}
 									key={preset}
 									onClick={() => controls.layout(preset)}
 									data-coding-layout-preset={preset}
@@ -123,7 +124,7 @@ export function PaneHeader({
 							))}
 							<Menu.Separator />
 							<Menu.Item
-								disabled={controls.splits === 0}
+								disabled={!controls.canEqualize}
 								onClick={controls.equalize}
 								data-coding-layout-equalize=""
 							>

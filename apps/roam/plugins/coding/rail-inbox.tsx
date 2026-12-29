@@ -129,7 +129,7 @@ export function NeedsYou({
 	const next = items[(items.findIndex(({ id }) => id === shown) + 1) % items.length];
 	const count = (sessionRows?.length ?? 0) + (inbox.count ?? requests.length);
 	const requestPage = waiting.current;
-	const failed = requestPage?.kind === "failed" || (requestPage?.kind === "ready" && requestPage.more === "failed");
+	const retryRequests = inbox.hold.kind === "failed" ? inbox.retake : waiting.retry;
 	const unavailable = !inbox.connected || inbox.hold.kind === "unavailable";
 	const pending =
 		((inbox.count !== 0 || requestPage !== undefined) && waitingRequestsPending(inbox, waiting)) ||
@@ -172,19 +172,12 @@ export function NeedsYou({
 							)}
 							{unavailable ? (
 								<li className={styles.quiet}>{t("inboxUnavailable")}</li>
-							) : failed || inbox.hold.kind === "failed" ? (
+							) : retryRequests !== undefined ? (
 								<>
 									<li>
 										<ErrorLine text={t("inboxLoadFailed")} />
 									</li>
-									<ActionRow
-										label={t("inboxRetry")}
-										onChoose={
-											inbox.hold.kind === "failed"
-												? inbox.retake
-												: () => waiting.read(requestPage?.kind === "ready" ? requestPage.page : undefined)
-										}
-									/>
+									<ActionRow label={t("inboxRetry")} onChoose={retryRequests} />
 								</>
 							) : items.length === 0 ? (
 								<li className={styles.quiet}>{t(pending ? "loading" : "nothingNeedsYou")}</li>

@@ -9,12 +9,42 @@ import {
 	type PaneGroup,
 	type PaneId,
 	type PaneNode,
+	type PaneSplit,
 	panesOf,
 	paneTree,
 	zoomPane,
 } from "@earendil-works/pi-roam/v1/web/layout";
 
 export type LayoutPreset = "single" | "columns" | "grid";
+
+/** Match the arrangement of groups, independently of the divider positions. */
+export function layoutPreset(tree: PaneNode): LayoutPreset | undefined {
+	if (tree.kind === "group") {
+		return "single";
+	}
+	if (isPair(tree, "row")) {
+		return "columns";
+	}
+	if (tree.children.length !== 2) {
+		return undefined;
+	}
+	const across = tree.direction === "row" ? "column" : "row";
+	if (tree.children.every((child) => isPair(child, across))) {
+		return "grid";
+	}
+	// With three sessions, the Grid preset has two above one full-width pane.
+	const [top, bottom] = tree.children;
+	return tree.direction === "column" && isPair(top, "row") && bottom.kind === "group" ? "grid" : undefined;
+}
+
+function isPair(tree: PaneNode, direction: PaneSplit["direction"]): boolean {
+	return (
+		tree.kind === "split" &&
+		tree.direction === direction &&
+		tree.children.length === 2 &&
+		tree.children.every((child) => child.kind === "group")
+	);
+}
 
 /** Equalize every divider, keeping the tabs, focus and pane identities as they are. */
 export function equalize(tree: PaneNode): PaneNode {

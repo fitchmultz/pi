@@ -46,6 +46,8 @@ export type PaletteSourceProps = {
 	readonly action: <A>(command: Command<A>) => ((args: A) => CommandResult) | undefined;
 	readonly report: (result: {
 		readonly pending: boolean;
+		/** The source shows its own error; an empty search is not a completed search. */
+		readonly failed?: boolean;
 		readonly matches?: readonly PaletteMatch[];
 		/** A Go to type enriched when this source can see the same destination. */
 		readonly enriches: string;

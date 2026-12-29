@@ -416,7 +416,10 @@ function RootPage(
 	const report = useCallback<PaletteSourceProps["report"]>(
 		(next) => {
 			setReported((before) =>
-				before?.query === query && before.matches === next.matches && before.pending === next.pending
+				before?.query === query &&
+				before.matches === next.matches &&
+				before.pending === next.pending &&
+				before.failed === next.failed
 					? before
 					: { ...next, query },
 			);
@@ -443,24 +446,24 @@ function RootPage(
 		// An empty query keeps the walk's order (the nearest scope's first); a typed one ranks.
 		return query === "" ? found : found.sort(byRank);
 	}, [handled, declared, query, text]);
-	if (query !== "")
-		return (
-			<Results
-				destinations={destinations}
-				matches={current?.matches ?? []}
-				destinationsPending={Source !== undefined && (current === undefined || current.pending)}
-				enrichedType={Source === undefined ? undefined : reported?.enriches}
-				query={query}
-				offered={offered}
-				order={props.order}
-				fixed={props.fixed}
-			/>
-		);
 	const session = kind !== undefined && Source !== undefined && reported?.actionsFor === kind;
 	return (
 		<>
+			{query === "" ? null : (
+				<Results
+					matches={current?.matches ?? []}
+					destinationsPending={Source !== undefined && (current === undefined || current.pending)}
+					destinationsFailed={current?.failed ?? false}
+					enrichedType={Source === undefined ? undefined : reported?.enriches}
+					query={query}
+					offered={offered}
+					order={props.order}
+					fixed={props.fixed}
+				/>
+			)}
+			{/* Keep the source mounted when typing or clearing a query, including its in-flight reads and retries. */}
 			{destinations}
-			{offered.length === 0 ? null : (
+			{query !== "" || offered.length === 0 ? null : (
 				<CommandGroupPart title={messages.message(session ? "actionsForSession" : "commands")}>
 					{offered.map((each) => (
 						<CommandRow key={each.handled.command} offered={each} />
@@ -598,16 +601,16 @@ function Results({
 	query,
 	order,
 	fixed,
-	destinations,
 	matches,
 	destinationsPending,
+	destinationsFailed,
 	enrichedType,
 }: Ranking & {
 	readonly offered: readonly Offered[];
 	readonly query: string;
-	readonly destinations: ReactNode;
 	readonly matches: readonly PaletteMatch[];
 	readonly destinationsPending: boolean;
+	readonly destinationsFailed: boolean;
 	readonly enrichedType: string | undefined;
 }) {
 	const text = useMessageText();
@@ -713,13 +716,12 @@ function Results({
 							{section.rows}
 						</CommandGroupPart>
 					))}
-			{destinations}
 			{errors.map((group) => (
 				<CommandGroupPart key={group.key} title={group.title}>
 					<ErrorLine text={group.error} />
 				</CommandGroupPart>
 			))}
-			{!ranked.some(({ score }) => score > 0) && errors.length === 0 ? (
+			{!ranked.some(({ score }) => score > 0) && errors.length === 0 && !destinationsFailed ? (
 				<SearchDialog.Message data-command-empty="">
 					{text(messages.message(done && !destinationsPending ? "nothingFound" : "searching"))}
 				</SearchDialog.Message>
