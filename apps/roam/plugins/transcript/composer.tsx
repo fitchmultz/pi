@@ -16,9 +16,9 @@ import {
 	type ComposerSubmitDetails,
 	Notice,
 } from "@earendil-works/elanor-react";
-import { type Context, checkValue, isChordError, type PersonId } from "@earendil-works/pi-roam/v1";
+import { type Context, checkValue, isChordError, type PersonId, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
-import type { SendPart, SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
+import { mentionsOwnAgent, type SendPart, type SendTo, type WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CloseIcon,
 	EditIcon,
@@ -682,9 +682,12 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 						)
 					) : null}
 					<SendOrStop
+						chatOn={chatOn === true}
 						other={chatOn === undefined ? undefined : otherTo(chatOn)}
 						sendAs={menu}
+						session={where.session}
 						stop={stoppable ? stop : undefined}
+						store={store}
 					/>
 				</Composer.Controls>
 			</Composer.InputGroup>
@@ -704,6 +707,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			onPromptKey,
 			chatOn,
 			chatToggle,
+			store,
 		],
 	);
 	// The completions look in the composer's place and in the places the draft's chips add.
@@ -943,22 +947,34 @@ function StoppingPanel({
 
 /**
  * While the agent works (`stop !== undefined`), Stop stays always visible in a dedicated fixed slot at the end.
- * When text or attachments are present while working, explicit Queue and Steer controls appear beside Stop so users
- * never lose Stop while typing or hunt for Steer/Queue in a hidden menu. When idle, Send is unchanged.
+ * When text or attachments are present while working, explicit Queue (always targeting Pi) and Steer/Send controls
+ * appear beside Stop. When chat mode is on and the draft doesn't mention Pi, the primary button stays `Send` (matching
+ * the room/people default recipient) instead of falsely claiming `Steer`. When idle, Send is unchanged.
  */
 function SendOrStop({
 	stop,
 	sendAs,
 	other,
+	chatOn,
+	session,
+	store,
 }: {
 	readonly stop: (() => void) | undefined;
 	readonly sendAs: ((whenBusy: WhenBusy, to?: SendTo, fromClick?: boolean) => void) | undefined;
 	/** Whom Send's menu offers to send to the other way, with chat mode (`ComposerProps.chat`). */
 	readonly other: SendTo | undefined;
+	readonly chatOn: boolean;
+	readonly session: SessionId | undefined;
+	readonly store: DraftStore;
 }) {
 	const { t } = useMessages(messages);
 	const { empty } = Composer.useStatus();
 	const disabled = useContext(ChatPending) || empty;
+	// Boolean selector: React skips re-renders unless chat-mode targeting actually flips (inserting/removing @Pi).
+	const targetsAgent = useSyncExternalStore(
+		store.subscribe,
+		() => !chatOn || session === undefined || mentionsOwnAgent(toParts(store.read().value), session),
+	);
 	if (stop !== undefined) {
 		return (
 			<div className={styles.workingActions} data-composer-working-actions="">
@@ -981,12 +997,12 @@ function SendOrStop({
 								disabled={disabled}
 								hierarchy="secondary"
 								key="queue"
-								onClick={() => sendAs("followUp", undefined, true)}
+								onClick={() => sendAs("followUp", "agent", true)}
 								type="button"
 							>
 								{t("queue")}
 							</Button>
-							<SendMenu disabled={disabled} key="steer" other={other} sendAs={sendAs} working />
+							<SendMenu disabled={disabled} key="steer" other={other} sendAs={sendAs} working={targetsAgent} />
 						</>
 					)
 				) : null}

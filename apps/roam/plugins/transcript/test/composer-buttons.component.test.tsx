@@ -339,4 +339,48 @@ describe("the composer's buttons", () => {
 			else Reflect.deleteProperty(window, "webkitSpeechRecognition");
 		}
 	});
+
+	it("keeps Send (not Steer) for room messages in chat mode while Queue explicitly targets Pi", async () => {
+		const sent: { readonly whenBusy: string; readonly to: string }[] = [];
+		const { page, workspace } = await worldPage(
+			{
+				viewport: DESKTOP,
+				builtIns: ["things", "preferences", "transcript", "mentions", "providers"],
+				facets: [],
+			},
+			async ({ team, place }) => ({ workspace: await place("Deploy fix", team, SessionWorkspace) }),
+		);
+		const session = sessionOf(workspace);
+		page.render(
+			<Composer
+				chat={{ on: true, toggle: () => {} }}
+				check={async (mentions) => mentions.map(() => "readable")}
+				draft="chat-working"
+				send={async (_parts, how) => {
+					sent.push({ whenBusy: how.whenBusy, to: how.to });
+					return null;
+				}}
+				stop={async () => {}}
+				where={{ workspace, session }}
+			/>,
+		);
+		const field = await present("[data-message]");
+		await page.user.click(field);
+		await page.user.keyboard("hey everyone");
+		// Room message without @Pi: primary button stays Send (not Steer), while Stop & Queue stay visible.
+		await present("[data-composer-stop]");
+		const sendButton = await present("[data-composer-send]");
+		assert.equal(document.querySelector("[data-composer-steer]"), null, "no Steer label when posting to people");
+		assert.equal(sendButton.getAttribute("aria-label"), "Send");
+		// Clicking Queue explicitly targets Pi as a follow-up even in chat mode.
+		await page.user.click(await present("[data-composer-queue]"));
+		await waitFor(() => assert.equal(sent.length, 1));
+		assert.deepEqual(sent[0], { whenBusy: "followUp", to: "agent" });
+		// Clicking Send posts to people.
+		await page.user.click(field);
+		await page.user.keyboard("room update");
+		await page.user.click(await present("[data-composer-send]"));
+		await waitFor(() => assert.equal(sent.length, 2));
+		assert.deepEqual(sent[1], { whenBusy: "steer", to: "people" });
+	});
 });
