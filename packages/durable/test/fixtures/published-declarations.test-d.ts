@@ -26,12 +26,17 @@ export type PublishedDeclarations = [
 	typeof defineDoc<{ label?: string | undefined }>,
 	typeof defineDocFamily<{ items: { label?: string | undefined }[] }, string>,
 	typeof defineDoc<{ pair: [string, number] }>,
+	typeof defineDoc<{ item: { id: string; note?: string | undefined } | { id: string; count: number } }>,
 	// @ts-expect-error A required document field cannot include undefined.
 	typeof defineDoc<{ label: string | undefined }>,
 	// @ts-expect-error A required field in a nested document object cannot include undefined.
 	typeof defineDocFamily<{ items: { label: string | undefined }[] }, string>,
 	// @ts-expect-error A JSON array cannot have an optional tuple element that may be undefined.
 	typeof defineDoc<{ pair: [string, number?] }>,
+	// @ts-expect-error Every variant of a nested document union must be JSON-compatible.
+	typeof defineDoc<{ item: { id: string; note?: string | undefined } | { id: string; bad: undefined } }>,
+	// @ts-expect-error Every variant of a top-level document union must be JSON-compatible too.
+	typeof defineDoc<{ id: string; note?: string | undefined } | { id: string; bad: undefined }>,
 	Assert<{ reminderBand: undefined } extends Pick<PolicySnapshot, "reminderBand"> ? true : false>,
 	Assert<{ startPage: undefined } extends Pick<DocumentOptions, "startPage"> ? true : false>,
 	Assert<JsonObject extends JsonValue ? true : false>,
@@ -41,8 +46,8 @@ declare const invalidDefinition: {
 	kind: string;
 	version: number;
 	scope: "session";
-	initial(): { label: string | undefined };
-	checkpointWhen(): boolean;
+	initial: () => { label: string | undefined };
+	checkpointWhen: () => boolean;
 };
 
 // @ts-expect-error Inference must reject a required field that may contain undefined as well.

@@ -24,17 +24,22 @@ export type JsonObject = { [key: string]: JsonValue };
 /** A document type admits `undefined` only in optional object fields. */
 export type DocumentShape<T> =
 	| JsonObject
-	| (Record<string, unknown> & {
-			[K in keyof T]: DocumentValue<T[K]> | (T extends Record<K, unknown> ? never : undefined);
-	  });
+	| { [key: string]: InvalidDocumentVariant<T> extends never ? unknown : never };
 
-type DocumentValue<T> = T extends JsonValue
-	? T
-	: T extends unknown[]
-		? { [K in keyof T]-?: DocumentValue<T[K]> }
-		: T extends Record<string, unknown>
-			? DocumentShape<T>
-			: never;
+type DocumentValue<T> = InvalidDocumentVariant<T> extends never ? T : never;
+
+/** Test each variant against its own fields before combining the invalid variants. */
+type InvalidDocumentVariant<T> = T extends JsonValue ? never : T extends DocumentFields<T> ? never : T;
+
+type DocumentFields<T> = T extends unknown[]
+	? { [K in keyof T]-?: DocumentValue<T[K]> }
+	: T extends Record<string, unknown>
+		? {
+				[K in keyof T]: T extends Record<K, unknown>
+					? DocumentValue<T[K]>
+					: DocumentValue<Exclude<T[K], undefined>> | undefined;
+			}
+		: never;
 
 declare const idBrand: unique symbol;
 

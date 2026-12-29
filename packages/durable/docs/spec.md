@@ -1190,23 +1190,27 @@ Scope directly determines document ownership and lifetime. Only conversation
 documents declare history and fork behavior.
 
 Document types can include `undefined` only in optional object fields,
-including nested objects. Stored values, including `initial()` and `migrate()`
-results, must still be strict JSON: leave missing properties out.
+including nested objects. Every variant of a union must satisfy this rule.
+Stored values, including `initial()` and `migrate()` results, must still be
+strict JSON: leave missing properties out.
 
 ```ts
 type DocumentShape<T> =
   | JsonObject
-  | (Record<string, unknown> & {
-      [K in keyof T]: DocumentValue<T[K]> | (T extends Record<K, unknown> ? never : undefined);
-    });
+  | { [key: string]: InvalidDocumentVariant<T> extends never ? unknown : never };
 
-type DocumentValue<T> = T extends JsonValue
-  ? T
-  : T extends unknown[]
-    ? { [K in keyof T]-?: DocumentValue<T[K]> }
-    : T extends Record<string, unknown>
-      ? DocumentShape<T>
-      : never;
+type DocumentValue<T> = InvalidDocumentVariant<T> extends never ? T : never;
+type InvalidDocumentVariant<T> = T extends JsonValue ? never : T extends DocumentFields<T> ? never : T;
+
+type DocumentFields<T> = T extends unknown[]
+  ? { [K in keyof T]-?: DocumentValue<T[K]> }
+  : T extends Record<string, unknown>
+    ? {
+        [K in keyof T]: T extends Record<K, unknown>
+          ? DocumentValue<T[K]>
+          : DocumentValue<Exclude<T[K], undefined>> | undefined;
+      }
+    : never;
 
 type LatestConversationSemantics = {
   readonly scope: "conversation";
