@@ -45,7 +45,9 @@ export function ToolCardPanelView(props: ToolCardPanelProps) {
 		if (cut || element === null) return;
 		const resize = new ResizeObserver(([entry]) => {
 			const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
-			setWrapped(entry!.contentRect.height > PREVIEW_LINES * lineHeight + 0.5);
+			const nextWrapped = entry!.contentRect.height > PREVIEW_LINES * lineHeight + 0.5;
+			setWrapped(nextWrapped);
+			if (!nextWrapped) setOpen(false);
 		});
 		resize.observe(element);
 		return () => resize.disconnect();
