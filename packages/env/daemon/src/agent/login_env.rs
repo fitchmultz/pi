@@ -188,11 +188,11 @@ mod tests {
     #[test]
     fn closes_the_reader_even_when_a_background_job_holds_stdout()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::io::{ErrorKind, Write, pipe};
+        use std::io::{ErrorKind, Write};
         use std::os::fd::OwnedFd;
 
         // Hold a copy of the shell's stdout as a job started by `.profile` would.
-        let (reader, mut writer) = pipe()?;
+        let (reader, mut writer) = crate::sys::pipe()?;
         let mut child = {
             let _spawn = crate::sys::spawn_guard();
             Command::new("/bin/sh")
@@ -204,6 +204,9 @@ mod tests {
         let started = Instant::now();
         assert_eq!(read_output(child)?, b"hello");
         assert!(started.elapsed() < Duration::from_secs(5));
+        // A concurrent fork can still hold the closed reader until exec, even with FD_CLOEXEC.
+        // Wait for those spawns to finish before checking that no reader survived.
+        drop(crate::sys::fd_guard());
         assert_eq!(
             writer.write(b"x").unwrap_err().kind(),
             ErrorKind::BrokenPipe

@@ -1640,6 +1640,19 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn dead_pid() -> u32 {
+        let mut child = {
+            let _spawn = sys::spawn_guard();
+            std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap()
+        };
+        child.wait().unwrap();
+        child.id()
+    }
+
+    #[cfg(unix)]
     #[test]
     fn reclaim_rejects_a_dead_foreign_holder_record() {
         let scope = place::new_id();
@@ -1648,13 +1661,7 @@ mod tests {
         let claim_path = place::claim(&folder, &file);
         let metadata_path = place::metadata(&folder, &file);
         fs::remove_file(&claim_path).unwrap();
-        let mut dead = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("exit 0")
-            .spawn()
-            .unwrap();
-        let dead_pid = dead.id();
-        dead.wait().unwrap();
+        let dead_pid = dead_pid();
         fs::write(&claim_path, format!("{dead_pid}\n")).unwrap();
         let record = json!({
             "id": id,
@@ -1689,13 +1696,7 @@ mod tests {
         let claim_path = place::claim(&folder, &file);
         let metadata_path = place::metadata(&folder, &file);
         fs::remove_file(&claim_path).unwrap();
-        let mut dead = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("exit 0")
-            .spawn()
-            .unwrap();
-        let dead_pid = dead.id();
-        dead.wait().unwrap();
+        let dead_pid = dead_pid();
         let replacement = OpenOptions::new()
             .read(true)
             .write(true)
@@ -2025,7 +2026,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn slow_log_write_does_not_discard_buffered_bytes_after_exit() {
-        let (read, mut write) = io::pipe().unwrap();
+        let (read, mut write) = sys::pipe().unwrap();
         write.write_all(b"first").unwrap();
         let exited = AtomicBool::new(false);
         let mut output = Vec::new();
