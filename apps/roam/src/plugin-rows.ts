@@ -29,6 +29,18 @@ export type PluginClaims = {
 	readonly unclaimed: readonly UnclaimedPluginFolder[];
 };
 
+/**
+ * Atomic, complete discovery snapshot from a real `PluginSelection.judge(...)` pass (`null` when no real discovery
+ * pass has completed, such as `idlePluginsView` or before initial sync). Every field comes from the same pass.
+ */
+export type PluginDiscoverySnapshot = {
+	readonly rows: readonly PluginRow[];
+	readonly problems: readonly ProblemRow[];
+	readonly claims: PluginClaims;
+	readonly ownFoldersSearched: boolean;
+	readonly rootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin">;
+};
+
 /** What a by-name action takes, with its capture (`winner` and the other `claimants`), or why it is refused. */
 export type NameScope =
 	| {
@@ -61,14 +73,8 @@ export type PluginRows = {
 	scopeOf(name: PluginName): NameScope;
 	/** The capture of one folder (Check again on a folder without a name), or `undefined` when it isn't listed. */
 	folderScope(plugin: PluginPath, root: string): NameScope | undefined;
-	/** Authoritative folder claims and unclaimed unreadable folders from `PluginSelection`. */
-	readonly claims?: PluginClaims;
-	/** Discovery problems reported by the same discovery snapshot that produced `all`. */
-	readonly problems?: readonly ProblemRow[];
-	/** Whether owner plugin roots (`policy.ownFolder.on`) were searched in the discovery snapshot that produced these rows. */
-	readonly ownFoldersSearched?: boolean;
-	/** Configured origin of each resolved plugin root path searched in the discovery snapshot. */
-	readonly rootOrigins?: ReadonlyMap<string, PluginOrigin | "per_plugin">;
+	/** Atomic discovery snapshot for absence evaluation (`null` until a real `PluginSelection.judge` pass runs). */
+	readonly discovery: PluginDiscoverySnapshot | null;
 };
 
 /** `snapshot`'s rows with their lookups, `applied` the identity they answer by-name actions with. */
@@ -89,10 +95,7 @@ export function pluginRows(snapshot: SelectionSnapshot, applied: AppliedIdentity
 			const found = at(index, plugin, root);
 			return found === undefined ? undefined : folderScope(index, applied, found);
 		},
-		claims: index.pluginClaims,
-		problems: index.problems,
-		ownFoldersSearched: snapshot.ownFoldersSearched,
-		rootOrigins: snapshot.rootOrigins,
+		discovery: index.discovery,
 	};
 }
 
@@ -106,8 +109,7 @@ type Index = {
 	/** Each claimed name's folders, by position. */
 	readonly claims: ReadonlyMap<PluginName, readonly number[]>;
 	readonly neededBy: ReadonlyMap<PluginName, readonly PluginName[]>;
-	readonly pluginClaims: PluginClaims;
-	readonly problems: readonly ProblemRow[];
+	readonly discovery: PluginDiscoverySnapshot | null;
 };
 
 /** The lookups of each snapshot: a snapshot's own, gone with it. */
@@ -150,6 +152,16 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 	});
 	for (const dependents of neededBy.values()) dependents.sort();
 	const problems: ProblemRow[] = snapshot.discovery.problems.map(({ path, root, error }) => ({ path, root, error }));
+	const discovery: PluginDiscoverySnapshot | null =
+		snapshot.completeness === undefined
+			? null
+			: {
+					rows: snapshot.rows,
+					problems,
+					claims: { names: claimedNames, unclaimed },
+					ownFoldersSearched: snapshot.completeness.ownFoldersSearched,
+					rootOrigins: snapshot.completeness.rootOrigins,
+				};
 	const index: Index = {
 		rows: snapshot.rows,
 		verdicts: snapshot.verdicts,
@@ -157,8 +169,7 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 		byPath,
 		claims,
 		neededBy,
-		pluginClaims: { names: claimedNames, unclaimed },
-		problems,
+		discovery,
 	};
 	INDEXES.set(snapshot, index);
 	return index;

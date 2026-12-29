@@ -1484,6 +1484,7 @@ function rowsOf(rows: readonly PluginRow[]): PluginRows {
 				: { kind: "scope", winner: folder(row), claimants: [] };
 		},
 		folderScope: () => undefined,
+		discovery: null,
 	};
 }
 

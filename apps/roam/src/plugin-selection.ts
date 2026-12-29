@@ -89,10 +89,16 @@ export type SelectionSnapshot = {
 	readonly verdicts: readonly FolderVerdict[];
 	readonly rows: readonly PluginRow[];
 	readonly locations: ReadonlyMap<Plugin, PluginLocation>;
-	/** Whether owner plugin roots (`policy.ownFolder.on`) were included in this discovery pass. */
-	readonly ownFoldersSearched?: boolean;
-	/** Configured origin of each resolved plugin root path searched in this discovery pass. */
-	readonly rootOrigins?: ReadonlyMap<string, PluginOrigin | "per_plugin">;
+	/**
+	 * Present on snapshots produced by a real `PluginSelection.judge(...)` pass (`undefined` on unjudged placeholders
+	 * such as `idlePluginsView` or `ObservedPlugins` before its first discovery sync).
+	 */
+	readonly completeness?: {
+		/** Whether owner plugin roots (`policy.ownFolder.on`) were included in this discovery pass. */
+		readonly ownFoldersSearched: boolean;
+		/** Configured origin of each resolved plugin root path searched in this discovery pass. */
+		readonly rootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin">;
+	};
 };
 
 /**
@@ -159,8 +165,10 @@ export class PluginSelection {
 			verdicts,
 			rows: verdicts.map(rowOf),
 			locations,
-			ownFoldersSearched: this.#ownFoldersSearched,
-			rootOrigins: new Map(roots.map((root) => [root.path, root.origin])),
+			completeness: {
+				ownFoldersSearched: this.#ownFoldersSearched,
+				rootOrigins: new Map(roots.map((root) => [root.path, root.origin])),
+			},
 		};
 	}
 

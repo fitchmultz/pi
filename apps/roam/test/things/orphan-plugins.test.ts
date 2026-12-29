@@ -45,8 +45,16 @@ import { runtimeFacet } from "../../src/api/v1/testing/things-host.ts";
 import type { AppliedIdentity } from "../../src/applied-plugins.ts";
 import { FollowedValue } from "../../src/followed-value.ts";
 import { idlePluginsView } from "../../src/idle-plugins-view.ts";
+import { computePluginAbsence, isPluginAbsent } from "../../src/plugin-absence.ts";
 import { PluginFailures } from "../../src/plugin-failures.ts";
-import { type PluginClaims, type PluginRows, pluginRows } from "../../src/plugin-rows.ts";
+import { reservedName } from "../../src/plugin-manifest.ts";
+import {
+	type PluginClaims,
+	type PluginDiscoverySnapshot,
+	type PluginRows,
+	pluginRows,
+	type UnclaimedPluginFolder,
+} from "../../src/plugin-rows.ts";
 import { PluginSelection } from "../../src/plugin-selection.ts";
 import { ThingsStore } from "../../src/things/contract.server.ts";
 import { ManagedThingsList, ThingsList } from "../../src/things/lists.ts";
@@ -165,6 +173,36 @@ type SetupOptions = {
 	readonly rootOrigins?: ReadonlyMap<string, PluginOrigin | "per_plugin">;
 };
 
+function claimsOf(rows: readonly PluginRow[]): PluginClaims {
+	const names = new Set<PluginName>();
+	const unclaimed: UnclaimedPluginFolder[] = [];
+	for (const row of rows) {
+		if (row.manifest !== null) {
+			if (row.origin === "earendil" || !reservedName(row.manifest.name)) {
+				names.add(row.manifest.name);
+			}
+		} else {
+			unclaimed.push({ root: row.root, dir: row.dir, origin: row.origin });
+		}
+	}
+	return { names, unclaimed };
+}
+
+function discoverySnapshot(
+	discovery: DiscoveryRows,
+	ownFoldersSearched: boolean,
+	rootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin">,
+	claims?: PluginClaims,
+): PluginDiscoverySnapshot {
+	return {
+		rows: discovery.plugins,
+		problems: discovery.problems,
+		claims: claims ?? claimsOf(discovery.plugins),
+		ownFoldersSearched,
+		rootOrigins,
+	};
+}
+
 async function setupWithDiscovery(options: SetupOptions) {
 	const discovery = new FollowedValue<DiscoveryRows>({
 		plugins: [...options.initial],
@@ -176,7 +214,8 @@ async function setupWithDiscovery(options: SetupOptions) {
 	});
 	const appliedFollow = new FollowedValue<AppliedIdentity>(options.applied ?? { kinds: {} });
 	let currentClaims: PluginClaims | undefined = options.claims;
-	let currentOwnFoldersSearched: boolean | undefined = options.ownFolderOn ?? true;
+	let currentOwnFoldersSearched = options.ownFolderOn ?? true;
+	const rootOrigins = options.rootOrigins ?? new Map<string, PluginOrigin | "per_plugin">();
 	const basePlugins = idlePluginsView(new PluginFailures());
 	const baseRows = basePlugins.rows();
 	const runtime = runtimeFacet(standInConfig(), undefined, {
@@ -187,11 +226,8 @@ async function setupWithDiscovery(options: SetupOptions) {
 		rows: () => ({
 			...baseRows,
 			all: discovery.value.plugins,
-			problems: discovery.value.problems,
 			applied: () => appliedFollow.value,
-			...(currentClaims === undefined ? { claims: undefined } : { claims: currentClaims }),
-			ownFoldersSearched: currentOwnFoldersSearched,
-			rootOrigins: options.rootOrigins,
+			discovery: discoverySnapshot(discovery.value, currentOwnFoldersSearched, rootOrigins, currentClaims),
 			byName: (name: PluginName) =>
 				discovery.value.plugins.find((each) => each.verdict.kind === "chosen" && each.manifest?.name === name),
 		}),
@@ -241,7 +277,7 @@ async function setupWithDiscovery(options: SetupOptions) {
 		setClaims: (next: PluginClaims | undefined) => {
 			currentClaims = next;
 		},
-		setOwnFoldersSearched: (next: boolean | undefined) => {
+		setOwnFoldersSearched: (next: boolean) => {
 			currentOwnFoldersSearched = next;
 		},
 	};
@@ -896,7 +932,11 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 				discoveryObserver = obs;
 			},
 			policy: policy.attach,
-			rows: () => ({ ...baseRows, all: [], ownFoldersSearched: true }),
+			rows: () => ({
+				...baseRows,
+				all: [],
+				discovery: discoverySnapshot({ plugins: [], problems: [] }, true, new Map()),
+			}),
 		});
 		const w = await world(context, [runtime, WIDGETS_ACTIVE]);
 		active = w;
@@ -984,7 +1024,21 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		);
 	});
 
-	await it("fails closed when policy has not been observed yet or runtime omits plugins", async () => {
+	await it("fails closed on idlePluginsView (discovery: null) and when runtime omits plugins", async () => {
+		const idle = idlePluginsView(new PluginFailures()).rows();
+		assert.equal(idle.discovery, null, "idle view has no completed discovery snapshot");
+		const idleAbsence = computePluginAbsence(idle.discovery, idle.applied());
+		assert.equal(
+			isPluginAbsent(idleAbsence, ids.plugin("pi.gone")),
+			false,
+			"idle view protects built-in plugins until real discovery runs",
+		);
+		assert.equal(
+			isPluginAbsent(idleAbsence, acme.plugin),
+			false,
+			"idle view protects third-party plugins until real discovery runs",
+		);
+
 		// Default `world()` omits `runtime.value.plugins` -> discovery and policy are unknown.
 		const w = await world(context, [WIDGETS_ACTIVE]);
 		active = w;

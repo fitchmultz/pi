@@ -44,7 +44,7 @@ import {
 	uuidv7,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { type ConfigState, checkValue, type DiscoveryRows, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { type ConfigState, checkValue, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import {
 	type AdminPiConfig,
 	type PiConfig,
@@ -612,8 +612,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		let detachConfig: (() => void) | undefined;
 		let detachPlugins: (() => void) | undefined;
 		let detachApplied: (() => void) | undefined;
-		// Authoritative plugin exclusion and permanent-absence state derived atomically from one `pluginsView.rows()`
-		// snapshot (`all`, `problems`, `claims`, `rootOrigins`, `ownFoldersSearched`, `applied()`), scoped to the attempt.
+		// Authoritative plugin exclusion and permanent-absence state derived atomically from `pluginsView.rows().discovery`,
+		// scoped to the active store attempt.
 		let hasDiscovery = false;
 		let pluginAbsence: PluginAbsenceState | undefined;
 		const rememberedApplied = new Map<string, PluginName>();
@@ -624,9 +624,10 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			pluginAbsence = undefined;
 			rememberedApplied.clear();
 		};
-		const readDiscovery = (pluginsView: ServerRuntime["plugins"], fallback?: DiscoveryRows): void => {
+		const readDiscovery = (pluginsView: ServerRuntime["plugins"]): void => {
 			hasDiscovery = true;
-			const next = computePluginAbsence(fallback, pluginsView.rows(), rememberedApplied);
+			const rows = pluginsView.rows();
+			const next = computePluginAbsence(rows.discovery, rows.applied(), rememberedApplied);
 			if (!samePluginAbsenceState(pluginAbsence, next)) {
 				pluginAbsence = next;
 				world?.excludedChanged();
@@ -682,7 +683,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						{
 							advance: (call) => {
 								if (call.kind !== "value" || gen !== discoveryGeneration) return;
-								readDiscovery(pluginsView, call.value as DiscoveryRows);
+								readDiscovery(pluginsView);
 							},
 							end: () => {},
 						},
@@ -690,7 +691,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					);
 					if (attachedPlugins !== undefined) {
 						detachPlugins = attachedPlugins.detach;
-						readDiscovery(pluginsView, attachedPlugins.value);
+						readDiscovery(pluginsView);
 					}
 					const attachedApplied = await pluginsView.applied(
 						{

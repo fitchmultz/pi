@@ -78,6 +78,8 @@ const RUNTIME: PluginFacet<PiRoamPrincipal> = {
 						discovery: discovery.attach,
 						applied: applied.attach,
 						rows: () => ({
+							applied: () => applied.value,
+							discovery: null,
 							byName: (name: PluginName) =>
 								discovery.value.plugins.find(
 									(each) => each.verdict.kind === "chosen" && each.manifest?.name === name,

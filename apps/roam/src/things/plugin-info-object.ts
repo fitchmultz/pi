@@ -51,11 +51,10 @@ export function servePluginInfo(host: FacetHost<PiRoamPrincipal>): void {
 			const discovery = self.follow((observer, ctx) => pluginsView.discovery(observer, ctx));
 			const applied = self.follow((observer, ctx) => pluginsView.applied(observer, ctx));
 			return {
-				absent: self.derive([discovery, applied], ([rows]) => {
+				absent: self.derive([discovery, applied], () => {
 					const remembered = access.value?.open ? access.value.rememberedApplied : undefined;
-					// `pluginsView.rows()` bundles `all`, `problems`, `claims`, `rootOrigins`, `ownFoldersSearched`, and
-					// `applied()` from one atomic discovery snapshot; `rows` is only a fallback for minimal test doubles.
-					return isPluginAbsent(computePluginAbsence(rows, pluginsView.rows(), remembered), name);
+					const rows = pluginsView.rows();
+					return isPluginAbsent(computePluginAbsence(rows.discovery, rows.applied(), remembered), name);
 				}),
 			};
 		},

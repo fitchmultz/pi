@@ -3,11 +3,10 @@
 // loss during temporary disablement, broken manifests, discovery problems, or suppressed plugin roots.
 
 import type { PluginName, PluginOrigin, PluginRow, ProblemRow } from "@earendil-works/pi-roam/v1";
-import type { DiscoveryRows } from "@earendil-works/pi-roam/v1/server";
 import type { AppliedIdentity } from "./applied-plugins.ts";
 import { excludedNames } from "./excluded-names.ts";
 import { reservedName } from "./plugin-manifest.ts";
-import type { PluginRows } from "./plugin-rows.ts";
+import type { PluginDiscoverySnapshot } from "./plugin-rows.ts";
 import { folderKey } from "./plugin-selection.ts";
 
 /** Snapshot of plugin presence and discovery completeness used to decide permanent absence. */
@@ -22,39 +21,39 @@ export type PluginAbsenceState = {
 	readonly obscureThirdParty: boolean;
 };
 
-/** Subset of `PluginRows` read when computing absence (minimal test doubles may omit optional fields). */
-export type AbsencePluginRows = Partial<
-	Pick<PluginRows, "all" | "applied" | "claims" | "problems" | "ownFoldersSearched" | "rootOrigins">
->;
-
 type Obscured = {
 	builtIn: boolean;
 	thirdParty: boolean;
 };
 
 /**
- * Computes `PluginAbsenceState` atomically from one `PluginRows` snapshot (`all`, `problems`, `claims`, `rootOrigins`,
- * `ownFoldersSearched`, and `applied()`), falling back to `discovery` only for minimal test doubles that omit fields on
- * `rows()`. Optional `rememberedApplied` retains applied-metadata identity for cold-startup unreadable folders while
- * those folders remain in discovery, even if `applied()` later drops them.
+ * Computes `PluginAbsenceState` atomically from one complete `PluginDiscoverySnapshot` (`null` when no real discovery
+ * pass has completed, returning `undefined` so both built-in and third-party plugins stay protected) and `applied`.
+ * Optional `rememberedApplied` retains applied-metadata identity for cold-startup unreadable folders while those
+ * folders remain in discovery, even if `applied()` later drops them.
  */
 export function computePluginAbsence(
-	discovery: DiscoveryRows | undefined,
-	pluginRows: AbsencePluginRows | undefined,
+	snapshot: PluginDiscoverySnapshot | null,
+	applied: AppliedIdentity,
 	rememberedApplied?: Map<string, PluginName>,
-): PluginAbsenceState {
-	const rows: readonly PluginRow[] = pluginRows?.all ?? discovery?.plugins ?? [];
-	const problems: readonly ProblemRow[] = pluginRows?.problems ?? discovery?.problems ?? [];
-	const excluded = new Set(excludedNames(rows));
+): PluginAbsenceState | undefined {
+	if (snapshot === null) {
+		return undefined;
+	}
+	const excluded = new Set(excludedNames(snapshot.rows));
 	const present = new Set<PluginName>(excluded);
-	const appliedByFolder = indexAppliedFolders(pluginRows?.applied?.(), present);
-	const { currentFolders, rootOrigins } = indexDiscoveredRoots(rows);
-	// Fail closed for third-party plugins unless this discovery snapshot explicitly confirms owner roots were searched.
-	const obscured: Obscured = { builtIn: false, thirdParty: pluginRows?.ownFoldersSearched !== true };
+	const appliedByFolder = indexAppliedFolders(applied, present);
+	const { currentFolders, rootOrigins } = indexDiscoveredRoots(snapshot.rows);
+	const obscured: Obscured = { builtIn: false, thirdParty: !snapshot.ownFoldersSearched };
 
-	collectClaimsOrRows(rows, pluginRows?.claims, appliedByFolder, rememberedApplied, present, obscured);
+	for (const name of snapshot.claims.names) {
+		present.add(name);
+	}
+	for (const folder of snapshot.claims.unclaimed) {
+		markUnclaimed(folder.root, folder.dir, folder.origin, appliedByFolder, rememberedApplied, present, obscured);
+	}
 	pruneRemembered(rememberedApplied, currentFolders);
-	applyDiscoveryProblems(problems, pluginRows?.rootOrigins, rootOrigins, obscured);
+	applyDiscoveryProblems(snapshot.problems, snapshot.rootOrigins, rootOrigins, obscured);
 
 	return {
 		excluded,
@@ -76,9 +75,9 @@ export function isPluginAbsent(state: PluginAbsenceState | undefined, plugin: Pl
 }
 
 /** Whether two `PluginAbsenceState` snapshots produce identical exclusion and absence answers. */
-export function samePluginAbsenceState(a: PluginAbsenceState | undefined, b: PluginAbsenceState): boolean {
-	if (a === undefined) {
-		return false;
+export function samePluginAbsenceState(a: PluginAbsenceState | undefined, b: PluginAbsenceState | undefined): boolean {
+	if (a === undefined || b === undefined) {
+		return a === b;
 	}
 	return (
 		a.obscureBuiltIn === b.obscureBuiltIn &&
@@ -88,11 +87,8 @@ export function samePluginAbsenceState(a: PluginAbsenceState | undefined, b: Plu
 	);
 }
 
-function indexAppliedFolders(applied: AppliedIdentity | undefined, present: Set<PluginName>): Map<string, PluginName> {
+function indexAppliedFolders(applied: AppliedIdentity, present: Set<PluginName>): Map<string, PluginName> {
 	const byFolder = new Map<string, PluginName>();
-	if (applied === undefined) {
-		return byFolder;
-	}
 	for (const folders of Object.values(applied.kinds)) {
 		for (const folder of folders) {
 			if (folder.name !== null) {
@@ -145,34 +141,6 @@ function markUnclaimed(
 	}
 }
 
-function collectClaimsOrRows(
-	rows: readonly PluginRow[],
-	claims: PluginRows["claims"],
-	appliedByFolder: ReadonlyMap<string, PluginName>,
-	rememberedApplied: Map<string, PluginName> | undefined,
-	present: Set<PluginName>,
-	obscured: Obscured,
-): void {
-	if (claims !== undefined) {
-		for (const name of claims.names) {
-			present.add(name);
-		}
-		for (const folder of claims.unclaimed) {
-			markUnclaimed(folder.root, folder.dir, folder.origin, appliedByFolder, rememberedApplied, present, obscured);
-		}
-		return;
-	}
-	for (const row of rows) {
-		if (row.manifest !== null) {
-			if (row.origin === "earendil" || !reservedName(row.manifest.name)) {
-				present.add(row.manifest.name);
-			}
-		} else {
-			markUnclaimed(row.root, row.dir, row.origin, appliedByFolder, rememberedApplied, present, obscured);
-		}
-	}
-}
-
 function pruneRemembered(
 	rememberedApplied: Map<string, PluginName> | undefined,
 	currentFolders: ReadonlySet<string>,
@@ -189,7 +157,7 @@ function pruneRemembered(
 
 function applyDiscoveryProblems(
 	problems: readonly ProblemRow[],
-	configuredRootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin"> | undefined,
+	configuredRootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin">,
 	inferredRootOrigins: ReadonlyMap<string, ReadonlySet<PluginOrigin>>,
 	obscured: Obscured,
 ): void {
@@ -197,7 +165,7 @@ function applyDiscoveryProblems(
 	// incomplete: classify from the configured root's origin first (so an empty third-party root only obscures
 	// third-party plugins without blocking unrelated built-in orphans), falling back to inferred origins or both.
 	for (const problem of problems) {
-		const configured = configuredRootOrigins?.get(problem.root);
+		const configured = configuredRootOrigins.get(problem.root);
 		if (configured !== undefined) {
 			if (configured === "earendil") {
 				obscured.builtIn = true;
