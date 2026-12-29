@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -51,6 +52,39 @@ describe("AgentSession bash and persistence characterization", () => {
 		expect(harness.session.hasPendingBashMessages).toBe(false);
 		expect(harness.session.messages[harness.session.messages.length - 1]?.role).toBe("bashExecution");
 		expect(getEntryTypes(harness)).toContain("message");
+	});
+
+	it("declines an immediate save during bash and wakes a waiting save when bash has recorded its result", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const invocations: ControlledBashInvocation[] = [];
+		const bash = h.session.executeBash("controlled", undefined, {
+			operations: createControlledBashOperations(invocations),
+		});
+		const immediate = h.session.acquireWorkingSession({ requireIdle: true }).then(
+			async (hold) => {
+				await hold.release();
+				return undefined;
+			},
+			(error: unknown) => error,
+		);
+		try {
+			expect(await Promise.race([immediate, waitForImmediate()])).toEqual(
+				expect.objectContaining({ message: expect.stringContaining("still has admitted work") }),
+			);
+			const save = h.session.acquireWorkingSession({ entries: "inline" });
+			invocations[0].finish();
+			await bash;
+			const hold = await save;
+			await hold.release();
+			expect(hold.state.entries).toContainEqual(
+				expect.objectContaining({ type: "message", message: expect.objectContaining({ role: "bashExecution" }) }),
+			);
+		} finally {
+			invocations[0].finish();
+			await bash;
+			await immediate;
+		}
 	});
 
 	it("defers bash results while streaming and flushes them before the next prompt", async () => {

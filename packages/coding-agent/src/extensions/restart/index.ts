@@ -460,8 +460,14 @@ export function createManagedRestart(
 		}
 		return STALE_QUIET_MS;
 	};
-	// If this worker started as a one-shot startup fallback, avoid auto-restarting into the same failed runtime.
-	const suppressedFallbackRuntimeKey = isNonEmptyString(handoff?.failure) ? getStaleRuntimeKey() : undefined;
+	// A fallback may be looking at the failed runtime, stale extension code, or both.
+	const suppressFailedTarget = isNonEmptyString(handoff?.failure);
+	let fallbackTarget:
+		| {
+				runtime: string | undefined;
+				sources: Array<Pick<StaleSource, "kind" | "path"> & { digest: string | undefined }>;
+		  }
+		| undefined;
 	const reportStaleError = (error: unknown): void => {
 		ctx?.ui.notify(
 			`Restart staleness check failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -489,13 +495,23 @@ export function createManagedRestart(
 			"restart",
 			statusLabel !== undefined ? context.ui.theme.fg("warning", statusLabel) : undefined,
 		);
-		const autoRestartRuntimeKey = staleRuntimeKey === suppressedFallbackRuntimeKey ? undefined : staleRuntimeKey;
-		if (stale.length === 0 && autoRestartRuntimeKey === undefined) {
+		if (suppressFailedTarget) {
+			const target = {
+				runtime: staleRuntimeKey,
+				sources: stale.map(({ kind, path, current: { sha256 } }) => ({ kind, path, digest: sha256 })),
+			};
+			fallbackTarget ??= target;
+			if (isDeepStrictEqual(fallbackTarget, target)) {
+				staleSince = undefined;
+				return;
+			}
+		}
+		if (stale.length === 0 && staleRuntimeKey === undefined) {
 			staleSince = undefined;
 			return;
 		}
 		if (current.settingsManager.getRestartWhenStale()) {
-			return restartWhenQuiet(context, current, stale, autoRestartRuntimeKey, isCurrent);
+			return restartWhenQuiet(context, current, stale, staleRuntimeKey, isCurrent);
 		}
 	};
 	const queue = (value: unknown, source: NonNullable<WorkingSession["restartMessageSource"]>): string => {
@@ -777,15 +793,7 @@ export function createManagedRestart(
 			if (shutdown?.restarting !== true) {
 				return false;
 			}
-			if (
-				!activeSession.workingSessionReady ||
-				!activeSession.isIdle ||
-				activeSession.isSettling ||
-				activeSession.workingSessionGate.busy
-			) {
-				throw new Error("Managed restart still has admitted work");
-			}
-			const hold = await activeSession.acquireWorkingSession();
+			const hold = await activeSession.acquireWorkingSession({ requireIdle: true });
 			try {
 				// A real quit can supersede the handoff while a save hook is running.
 				if (!isRestarting()) {

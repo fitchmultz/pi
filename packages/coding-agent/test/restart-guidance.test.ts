@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import {
 	fauxAssistantMessage,
 	fauxProvider,
@@ -50,6 +51,7 @@ import { SessionManager } from "../src/core/session-manager.ts";
 import { type Settings, SettingsManager } from "../src/core/settings-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import restartExtension, { createManagedRestart } from "../src/extensions/restart/index.ts";
+import * as staleSourceWatch from "../src/extensions/restart/watch.ts";
 import * as fsWatch from "../src/utils/fs-watch.ts";
 import { createTestUiContext } from "./suite/harness.ts";
 
@@ -650,7 +652,11 @@ describe("stale extension code in a managed session", () => {
 	 * A managed, idle session that loaded one package from disk. The clock is fake but runs, so the
 	 * session works as usual and a test can skip the waits between two looks at the disk.
 	 */
-	async function staleFixture(settings: Partial<Settings> = {}, prepare?: (packageDir: string) => void) {
+	async function staleFixture(
+		settings: Partial<Settings> = {},
+		prepare?: (packageDir: string) => void,
+		onStart?: (packageDir: string) => void,
+	) {
 		// The status is colored, as the interactive mode's theme colors it.
 		initTheme("dark");
 		vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -691,6 +697,7 @@ describe("stale extension code in a managed session", () => {
 			settings: { packages: [packageDir], ...settings },
 			extensions: [
 				(pi) => {
+					pi.on("session_start", () => onStart?.(packageDir));
 					pi.on("background_work", () => {
 						seen.workAsks++;
 						return { work: state.work };
@@ -1110,6 +1117,69 @@ describe("stale extension code in a managed session", () => {
 		expect(f.seen.looks).toBe(2);
 	});
 
+	it("keeps healthy watches through a failed selector scan and replaces only the changed target", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-watch-selector-")));
+		cleanups.push(async () => {
+			vi.useRealTimers();
+			rmSync(root, { recursive: true, force: true });
+		});
+		const selector = join(root, "package");
+		const original = join(root, "original");
+		const replacement = join(root, "replacement");
+		mkdirSync(original);
+		mkdirSync(replacement);
+		symlinkSync(original, selector);
+		const nativeWatch = fsWatch.watchWithErrorHandler;
+		const watch = vi
+			.spyOn(fsWatch, "watchWithErrorHandler")
+			.mockImplementation((path, _listener, onError, options) =>
+				nativeWatch(path, () => undefined, onError, options),
+			);
+		const check = vi.fn<() => Promise<undefined>>().mockResolvedValue(undefined);
+		const active = staleSourceWatch.watchStaleSources(
+			[{ kind: "package", path: selector }],
+			[],
+			check,
+			() => undefined,
+		);
+		cleanups.push(async () => active.close());
+		await vi.advanceTimersByTimeAsync(500);
+		const parentIndex = watch.mock.calls.findIndex(([path]) => path === root);
+		const originalIndex = watch.mock.calls.findIndex(([path]) => path === original);
+		const parent = watch.mock.results[parentIndex];
+		const originalWatch = watch.mock.results[originalIndex];
+		if (
+			parentIndex < 0 ||
+			parent.type !== "return" ||
+			!parent.value ||
+			originalIndex < 0 ||
+			originalWatch.type !== "return" ||
+			!originalWatch.value
+		) {
+			throw new Error("Missing selector or target watch");
+		}
+		const listener = watch.mock.calls[parentIndex][1];
+		const closeParent = vi.spyOn(parent.value, "close");
+		const closeOriginal = vi.spyOn(originalWatch.value, "close");
+		unlinkSync(selector);
+		symlinkSync(selector, selector);
+		listener("rename", "package");
+		await waitForImmediate();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(closeParent).not.toHaveBeenCalled();
+		expect(closeOriginal).not.toHaveBeenCalled();
+
+		// No second event is needed: recovering from the failed plan uses the bounded fallback scan.
+		unlinkSync(selector);
+		symlinkSync(replacement, selector);
+		await vi.advanceTimersByTimeAsync(61_000);
+		expect(watch.mock.calls.map(([path]) => path)).toEqual([root, original, replacement]);
+		expect(closeParent).not.toHaveBeenCalled();
+		expect(closeOriginal).toHaveBeenCalledOnce();
+		expect(check).toHaveBeenCalledTimes(3);
+	});
+
 	async function watchedFixture(prepare?: (dir: string) => void) {
 		const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
 		const f = await staleFixture({}, prepare);
@@ -1439,59 +1509,83 @@ describe("stale extension code in a managed session", () => {
 		expect(f.seen.notices).toEqual([]);
 	});
 
-	it("does not loop auto-restart after a startup fallback into the same failed runtime until the selector changes again", async () => {
-		const runtimeRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-runtime-fallback-")));
-		cleanups.push(async () => rmSync(runtimeRoot, { recursive: true, force: true }));
-		const makeRuntime = (name: string) => {
-			const bundle = join(runtimeRoot, name, "dist", "bundle");
-			mkdirSync(bundle, { recursive: true });
-			writeFileSync(join(bundle, "cli.js"), "");
-			writeFileSync(join(bundle, "cli-worker.js"), "");
-			return join(runtimeRoot, name);
-		};
-		const runtimeA = makeRuntime("A");
-		const runtimeB = makeRuntime("B");
-		const runtimeC = makeRuntime("C");
-		const selector = join(runtimeRoot, "pi");
-		// Selector already points at failed candidate B while the rolled-back worker runs A.
-		symlinkSync(join(runtimeB, "dist", "bundle", "cli.js"), selector);
+	it.each(["runtime", "extension", "manual"])(
+		"suppresses the same failed fallback target until a %s change or request",
+		async (change) => {
+			const runtimeRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-runtime-fallback-")));
+			cleanups.push(async () => rmSync(runtimeRoot, { recursive: true, force: true }));
+			const makeRuntime = (name: string) => {
+				const bundle = join(runtimeRoot, name, "dist", "bundle");
+				mkdirSync(bundle, { recursive: true });
+				writeFileSync(join(bundle, "cli.js"), "");
+				writeFileSync(join(bundle, "cli-worker.js"), "");
+				return join(runtimeRoot, name);
+			};
+			const runtimeA = makeRuntime("A");
+			const runtimeB = makeRuntime("B");
+			const runtimeC = makeRuntime("C");
+			const selector = join(runtimeRoot, "pi");
+			// Selector already points at failed candidate B while the rolled-back worker runs A.
+			symlinkSync(join(runtimeB, "dist", "bundle", "cli.js"), selector);
 
-		const seedSession = SessionManager.create(runtimeRoot, runtimeRoot);
-		seedSession.appendMessage({ role: "user", content: "seed", timestamp: 1 });
-		const workingSession = join(runtimeRoot, "fallback-working-session.json");
-		writeFileSync(workingSession, JSON.stringify({ header: seedSession.getHeader(), entries: [] }));
+			const seedSession = SessionManager.create(runtimeRoot, runtimeRoot);
+			seedSession.appendMessage({ role: "user", content: "seed", timestamp: 1 });
+			const workingSession = join(runtimeRoot, "fallback-working-session.json");
+			writeFileSync(workingSession, JSON.stringify({ header: seedSession.getHeader(), entries: [] }));
 
-		vi.stubEnv(MANAGED_INVOCATION_ENV, selector);
-		vi.stubEnv(MANAGED_WORKER_ENV, getRestartRuntimeWorker(runtimeA));
-		vi.stubEnv(
-			RESTART_HANDOFF_ENV,
-			JSON.stringify({
-				sessionId: seedSession.getSessionId(),
-				sessionFile: requireSessionFile(seedSession),
-				workingSession,
-				failure: "Candidate runtime failed readiness check",
-			}),
-		);
-		const f = await staleFixture({ restartWhenStale: true });
+			vi.stubEnv(MANAGED_INVOCATION_ENV, change === "extension" ? undefined : selector);
+			vi.stubEnv(MANAGED_WORKER_ENV, change === "extension" ? undefined : getRestartRuntimeWorker(runtimeA));
+			vi.stubEnv(
+				RESTART_HANDOFF_ENV,
+				JSON.stringify({
+					sessionId: seedSession.getSessionId(),
+					sessionFile: requireSessionFile(seedSession),
+					workingSession,
+					failure: "Candidate runtime failed readiness check",
+				}),
+			);
+			// Drive completed watch callbacks against real files without racing kernel delivery or hash I/O.
+			const scan = Promise.withResolvers<Parameters<typeof staleSourceWatch.watchStaleSources>[2]>();
+			vi.spyOn(staleSourceWatch, "watchStaleSources").mockImplementation((_sources, _files, check) => {
+				scan.resolve(check);
+				return { settled: () => undefined, close: () => undefined };
+			});
+			const f = await staleFixture({ restartWhenStale: true }, undefined, (dir) => {
+				writeFileSync(join(dir, "extension.ts"), "export default function () { return 1; }\n");
+			});
 
-		await f.prompt("After rollback");
-		await vi.waitFor(() => expect(f.seen.status).toContain("pi changed on disk: /restart"));
+			await f.prompt("After rollback");
+			const check = await scan.promise;
+			const isCurrent = () => true;
+			expect(await check(isCurrent)).toBeUndefined();
+			const badge = change === "extension" ? "extensions" : "pi and extensions";
+			expect(f.seen.status).toContain(`${badge} changed on disk: /restart`);
 
-		await vi.advanceTimersByTimeAsync(60_000);
-		expect(f.shutdownRequested()).toBe(false);
-		expect(f.seen.notices).toEqual(["Candidate runtime failed readiness check"]);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(await check(isCurrent)).toBeUndefined();
+			expect(f.seen.workAsks).toBe(0);
+			expect(f.shutdownRequested()).toBe(false);
+			expect(f.seen.notices).toEqual(["Candidate runtime failed readiness check"]);
 
-		// Updating the selector to a newer runtime C resumes automatic restart.
-		const before = f.seen.looks;
-		unlinkSync(selector);
-		symlinkSync(join(runtimeC, "dist", "bundle", "cli.js"), selector);
-		await f.prompt("After fixed release C");
-		await vi.waitFor(() => expect(f.seen.looks).toBeGreaterThan(before));
-		await vi.advanceTimersByTimeAsync(30_000);
-		await vi.waitFor(() => expect(f.shutdownRequested()).toBe(true));
-		expect(f.seen.notices).toEqual([
-			"Candidate runtime failed readiness check",
-			"Pi changed on disk; restarting Pi on the same saved session.",
-		]);
-	});
+			if (change === "manual") {
+				await f.h.session.prompt("/restart");
+			} else {
+				if (change === "runtime") {
+					unlinkSync(selector);
+					symlinkSync(join(runtimeC, "dist", "bundle", "cli.js"), selector);
+				} else {
+					writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 2; }\n");
+				}
+				await check(isCurrent);
+				await vi.advanceTimersByTimeAsync(30_000);
+				await check(isCurrent);
+			}
+			await vi.waitFor(() => expect(f.shutdownRequested()).toBe(true));
+			expect(f.seen.notices.at(-1)).toBe(
+				change === "manual"
+					? "Restarting Pi; resuming the same saved session."
+					: `${change === "runtime" ? "Pi and extensions" : "Extensions"} changed on disk; restarting Pi on the same saved session.`,
+			);
+		},
+	);
 });

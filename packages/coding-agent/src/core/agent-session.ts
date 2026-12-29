@@ -114,6 +114,7 @@ import {
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
 import { captureHtmlSession, loadHtmlExport } from "./export-html.lazy.ts";
+import { compatibleFlagValues, registeredFlagTypes } from "./extensions/flags.ts";
 import {
 	type AgentActivityOutcome,
 	type BackgroundToolMessageDetails,
@@ -690,7 +691,7 @@ export class AgentSession {
 	private _failedResponse: AssistantMessage | undefined;
 
 	// Bash execution state
-	private readonly _bashAbortControllers = new Set<AbortController>();
+	private readonly _bashRuns = new Map<AbortController, Promise<void>>();
 	private _pendingBashMessages: BashExecutionMessage[] = [];
 
 	// Extension system
@@ -859,7 +860,7 @@ export class AgentSession {
 		this.agent.onTurnBoundary = () => this._grantWorkingSession("turn");
 		this.workingSessionGate.onIdle = () => {
 			this._flushBackgroundRuns();
-			if (this.isIdle && !this.isSettling) void this._grantWorkingSession("settled");
+			this._resolveIdleWaitIfIdle();
 		};
 		this.agent.onIdle = this.workingSessionGate.onIdle;
 	}
@@ -878,7 +879,7 @@ export class AgentSession {
 	setWorkingSessionReady(ready: boolean): void {
 		this.workingSessionGate.beforeMutation();
 		this._workingSessionReady = ready;
-		if (ready && this.isIdle && !this.isSettling) void this._grantWorkingSession("settled");
+		if (ready) void this._grantWorkingSession("settled");
 	}
 
 	get workingSessionReady(): boolean {
@@ -893,6 +894,8 @@ export class AgentSession {
 	async acquireWorkingSession(
 		options: {
 			boundary?: WorkingSessionBoundary;
+			/** Take a settled cut now or refuse; never wait for new idle during final exit. */
+			requireIdle?: boolean;
 			/** Persisted sessions use their journal by default. Request inline entries for a portable snapshot. */
 			entries?: "inline" | "journal";
 			signal?: AbortSignal;
@@ -904,6 +907,8 @@ export class AgentSession {
 			throw new Error("Cannot acquire a working session from an active native callback");
 		if (this._workingSessionRequest || this.workingSessionGate.reserved)
 			throw new Error("Native working session acquisition already active");
+		if (options.requireIdle && !this._canGrantWorkingSession("settled"))
+			throw new Error("Native working session is not ready or still has admitted work");
 		if (!this._resourceLoader.getWorkingSessionResources)
 			throw new Error("Native working-session capture requires ResourceLoader persistence support");
 		if (!this.workingSessionLaunch)
@@ -938,22 +943,26 @@ export class AgentSession {
 				},
 				onInvalidate: options.onInvalidate,
 			};
-			if (this.isIdle && !this.isSettling) void this._grantWorkingSession("settled");
+			void this._grantWorkingSession("settled");
 		});
+	}
+
+	private _canGrantWorkingSession(boundary: WorkingSessionBoundary): boolean {
+		if (
+			!this._workingSessionReady ||
+			this.workingSessionGate.reserved ||
+			this.workingSessionGate.busy ||
+			this.isBashRunning
+		) {
+			return false;
+		}
+		return boundary === "settled" ? this.isIdle && !this.isSettling : !this.isCompacting && !this.isRetrying;
 	}
 
 	private async _grantWorkingSession(boundary: WorkingSessionBoundary): Promise<void> {
 		const request = this._workingSessionRequest;
-		if (
-			!request ||
-			!this._workingSessionReady ||
-			this.workingSessionGate.reserved ||
-			this.workingSessionGate.busy ||
-			(boundary === "turn" && request.boundary !== "turn")
-		)
+		if (!request || (boundary === "turn" && request.boundary !== "turn") || !this._canGrantWorkingSession(boundary))
 			return;
-		if (boundary === "settled" && this.agent.state.isStreaming) return;
-		if (this.isBashRunning || this.isCompacting || this.isRetrying) return;
 		this._workingSessionRequest = undefined;
 		const reservation = this.workingSessionGate.reserve(request.onInvalidate);
 		this._cacheWarmer?.cancel();
@@ -2400,13 +2409,14 @@ export class AgentSession {
 	}
 
 	private _resolveIdleWaitIfIdle(): void {
-		if (!this.isIdle || !this._resolveIdleWait) {
-			return;
+		if (!this.isIdle) return;
+		if (this._resolveIdleWait) {
+			const resolve = this._resolveIdleWait;
+			this._idleWaitPromise = undefined;
+			this._resolveIdleWait = undefined;
+			resolve();
 		}
-		const resolve = this._resolveIdleWait;
-		this._idleWaitPromise = undefined;
-		this._resolveIdleWait = undefined;
-		resolve();
+		void this._grantWorkingSession("settled");
 	}
 
 	private async _emitAgentSettled(): Promise<void> {
@@ -3127,7 +3137,13 @@ export class AgentSession {
 
 	/** Whether the session has no active agent run, compaction, branch summary, retry, or queued continuation. */
 	get isIdle(): boolean {
-		return !this._isAgentRunActive && !this.isCompacting && this._compactionFlushAbortController === undefined;
+		return (
+			!this._isAgentRunActive &&
+			!this.agent.state.isStreaming &&
+			!this.isRetrying &&
+			!this.isCompacting &&
+			this._compactionFlushAbortController === undefined
+		);
 	}
 
 	/** Settled handlers and their deferred prompts may still be awaiting work while isIdle is true. */
@@ -4814,6 +4830,10 @@ export class AgentSession {
 	 */
 	async abort(reclaimSteering?: (prompts: QueuedPrompt[]) => void): Promise<void> {
 		const submitted = reclaimSteering && this.agent.submittedSteering;
+		// Bash is cancelled separately. If it was cancelled too, join its result before returning.
+		const cancelledBash = [...this._bashRuns].flatMap(([controller, settled]) =>
+			controller.signal.aborted ? [settled] : [],
+		);
 		this._abortForeground();
 		const background = this._cancelBackgroundRuns("Session aborted");
 		if (reclaimSteering && submitted?.length) {
@@ -4827,7 +4847,7 @@ export class AgentSession {
 				this._emitQueueUpdate();
 			}
 		}
-		await background;
+		await Promise.all([background, ...cancelledBash]);
 		await this.waitForIdle();
 	}
 
@@ -6475,7 +6495,8 @@ export class AgentSession {
 		extensionsResult.runtime.runWorkingSessionActivity = (action, lifetime) =>
 			this.workingSessionGate.run(action, lifetime);
 		if (options.flagValues) {
-			for (const [name, value] of options.flagValues) {
+			const types = registeredFlagTypes(extensionsResult.extensions);
+			for (const [name, value] of compatibleFlagValues(options.flagValues, types)) {
 				extensionsResult.runtime.flagValues.set(name, value);
 			}
 		}
@@ -6682,12 +6703,9 @@ export class AgentSession {
 		} finally {
 			this._retryAbortController = undefined;
 		}
-		if (controller.signal.aborted) {
-			this._finishCancelledRetry();
-			return false;
-		}
-
-		return true;
+		if (controller.signal.aborted) this._finishCancelledRetry();
+		this._resolveIdleWaitIfIdle();
+		return !controller.signal.aborted;
 	}
 
 	/**
@@ -6732,46 +6750,51 @@ export class AgentSession {
 		onChunk?: (chunk: string) => void,
 		options?: { excludeFromContext?: boolean; id?: string; operations?: BashOperations },
 	): Promise<BashResult> {
-		return this.workingSessionGate.run(() => this._executeBash(command, onChunk, options));
+		const controller = new AbortController();
+		const settled = Promise.withResolvers<void>();
+		try {
+			return await this.workingSessionGate.run(() => {
+				this._bashRuns.set(controller, settled.promise);
+				return this._executeBash(command, controller.signal, onChunk, options);
+			});
+		} finally {
+			this._bashRuns.delete(controller);
+			settled.resolve();
+			void this._grantWorkingSession("settled");
+		}
 	}
 
 	private async _executeBash(
 		command: string,
+		signal: AbortSignal,
 		onChunk?: (chunk: string) => void,
 		options?: { excludeFromContext?: boolean; id?: string; operations?: BashOperations },
 	): Promise<BashResult> {
-		const abortController = new AbortController();
-		this._bashAbortControllers.add(abortController);
-
 		// Apply command prefix if configured (e.g., "shopt -s expand_aliases" for alias support)
 		const prefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
 		const resolvedCommand = prefix ? `${prefix}\n${command}` : command;
 
-		try {
-			// Custom BashOperations (such as an earlier `user_bash` remote/sandbox handler) own their
-			// directory semantics; default local execution follows the active session directory.
-			const activeCwd = options?.operations
-				? this._cwd
-				: resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
-			const result = await executeBashWithOperations(
-				resolvedCommand,
-				activeCwd,
-				options?.operations ?? createLocalBashOperations({ shellPath }),
-				{
-					onChunk: (delta) => {
-						onChunk?.(delta);
-						this._emit({ type: "bash_execution_update", id: options?.id, delta });
-					},
-					signal: abortController.signal,
+		// Custom BashOperations (such as an earlier `user_bash` remote/sandbox handler) own their
+		// directory semantics; default local execution follows the active session directory.
+		const activeCwd = options?.operations
+			? this._cwd
+			: resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
+		const result = await executeBashWithOperations(
+			resolvedCommand,
+			activeCwd,
+			options?.operations ?? createLocalBashOperations({ shellPath }),
+			{
+				onChunk: (delta) => {
+					onChunk?.(delta);
+					this._emit({ type: "bash_execution_update", id: options?.id, delta });
 				},
-			);
+				signal,
+			},
+		);
 
-			this.recordBashResult(command, result, options);
-			return result;
-		} finally {
-			this._bashAbortControllers.delete(abortController);
-		}
+		this.recordBashResult(command, result, options);
+		return result;
 	}
 
 	/**
@@ -6807,14 +6830,14 @@ export class AgentSession {
 	 * Cancel running bash command.
 	 */
 	abortBash(): void {
-		for (const abortController of [...this._bashAbortControllers]) {
+		for (const abortController of [...this._bashRuns.keys()]) {
 			abortController.abort();
 		}
 	}
 
 	/** Whether a bash command is currently running */
 	get isBashRunning(): boolean {
-		return this._bashAbortControllers.size > 0;
+		return this._bashRuns.size > 0;
 	}
 
 	/** Whether there are pending bash messages waiting to be flushed */

@@ -282,23 +282,27 @@ export default function(pi) {
 			}
 			state.model = { provider: model.provider, id: model.id };
 			const observation = join(h.tempDir, "commands.json");
+			const factoryLoads = join(h.tempDir, "factory-loads");
 			const extension = join(h.tempDir, "observe.ts");
 			writeFileSync(
 				extension,
-				`import {existsSync, readFileSync, writeFileSync} from "node:fs";
+				`import {appendFileSync, existsSync, readFileSync, writeFileSync} from "node:fs";
 export default function(pi) {
+	appendFileSync(${JSON.stringify(factoryLoads)}, "load\\n");
 	const path = ${JSON.stringify(observation)};
 	pi.on("session_start", (event) => {
 		const observed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
 		observed.push({
 			event,
 			mcp: pi.getCommands().some(command => command.name === "mcp"),
-			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"), offline: process.env.PI_OFFLINE
+			flag: pi.getFlag("saved-choice"), enabled: pi.getFlag("saved-toggle"),
+			retyped: pi.getFlag("retyped"), offline: process.env.PI_OFFLINE
 		});
 		writeFileSync(path, JSON.stringify(observed));
 	});
 	pi.registerFlag("saved-choice", {type: "string", default: "new default"});
 	pi.registerFlag("saved-toggle", {type: "boolean", default: ${disabled}});
+	pi.registerFlag("retyped", {type: "boolean", default: true});
 	pi.registerCommand("replace", {handler: async (_args, ctx) => {await ctx.newSession();}});
 }`,
 			);
@@ -308,6 +312,8 @@ export default function(pi) {
 			state.flags = [
 				["saved-choice", "saved selection"],
 				["saved-toggle", !disabled],
+				["removed-flag", true],
+				["retyped", "off"],
 			];
 			if (disabled) {
 				launch.disabledBuiltinExtensions = ["mcp"];
@@ -318,25 +324,29 @@ export default function(pi) {
 			state.sessionFile = join(h.tempDir, "empty-native.jsonl");
 			const statePath = join(h.tempDir, "working-session.json");
 			writeFileSync(statePath, JSON.stringify(state));
+			const handoff = disabled
+				? JSON.stringify({ sessionId: state.header.id, sessionFile: state.sessionFile, workingSession: statePath })
+				: undefined;
 			const result = await runCli(
-				["--working-session", statePath, "--print", ...(disabled ? [] : ["--no-mcp"]), "/replace"],
+				["--working-session", statePath, "--print", disabled ? "--removed-flag=true" : "--no-mcp", "/replace"],
 				h.tempDir,
-				{ ...process.env, [ENV_AGENT_DIR]: h.tempDir, PI_OFFLINE: "1" },
+				{ ...process.env, [ENV_AGENT_DIR]: h.tempDir, [RESTART_HANDOFF_ENV]: handoff, PI_OFFLINE: "1" },
 			);
 			expect(result.signal).toBeNull();
 			expect(result.code, result.stderr).toBe(0);
-			const flags = { mcp: !disabled, flag: "saved selection", enabled: !disabled, offline: "1" };
+			const flags = { mcp: !disabled, flag: "saved selection", enabled: !disabled, retyped: true, offline: "1" };
 			expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual([
 				{ ...flags, event: { type: "session_start", reason: "startup", restoredFromWorkingSession: true } },
 				{ ...flags, event: { type: "session_start", reason: "new", previousSessionFile: state.sessionFile } },
 			]);
+			expect(readFileSync(factoryLoads, "utf8")).toBe("load\nload\n");
 			expect(readFileSync(state.sessionFile, "utf8")).toBe(`${JSON.stringify(state.header)}\n`);
 		} finally {
 			h.cleanup();
 		}
 	});
 
-	it("does not replay a consumed launch flag on /new (PIF-362)", async () => {
+	it.each([false, true])("does not replay a consumed launch flag on /new; restored=%s (PIF-362)", async (restore) => {
 		const h = await createHarness();
 		try {
 			const extension = join(h.tempDir, "once.ts");
@@ -346,20 +356,75 @@ export default function(pi) {
 				`import { appendFileSync } from "node:fs";
 export default function(pi) {
 	pi.registerFlag("once", {type: "boolean", default: false});
-	pi.on("session_start", () => appendFileSync(${JSON.stringify(observations)}, String(pi.getFlag("once")) + "\\n"));
+	pi.registerFlag("restored-only", {type: "boolean", default: false});
+	pi.on("session_start", () => appendFileSync(${JSON.stringify(observations)}, pi.getFlag("once") + " " + pi.getFlag("restored-only") + "\\n"));
 	pi.registerCommand("replace", {handler: async (_args, ctx) => {
 		pi.resetFlag("once");
+		pi.resetFlag("restored-only");
 		await ctx.newSession();
 	}});
 }`,
 			);
-			const result = await runCli(["-e", extension, "--once", "--print", "/replace"], h.tempDir, {
+			let args = ["-e", extension];
+			if (restore) {
+				const hold = await h.session.acquireWorkingSession({ entries: "inline" });
+				const { state } = hold;
+				await hold.release();
+				requireDefined(state.launch, "launch descriptor").extensions = [extension];
+				const model = requireDefined(h.session.modelRuntime.getModel("anthropic", "claude-haiku-5-5"), "CLI model");
+				state.model = { provider: model.provider, id: model.id };
+				state.flags = [
+					["once", false],
+					["restored-only", true],
+				];
+				state.sessionFile = join(h.tempDir, "native.jsonl");
+				const path = join(h.tempDir, "working-session.json");
+				writeFileSync(path, JSON.stringify(state));
+				args = ["--working-session", path];
+			}
+			const result = await runCli([...args, "--once", "--print", "/replace"], h.tempDir, {
 				...process.env,
 				[ENV_AGENT_DIR]: h.tempDir,
 				PI_OFFLINE: "1",
 			});
 			expect(result.code, result.stderr).toBe(0);
-			expect(readFileSync(observations, "utf8")).toBe("true\nfalse\n");
+			expect(readFileSync(observations, "utf8")).toBe(`true ${restore}\nfalse false\n`);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("still rejects an unregistered fresh CLI flag", async () => {
+		const h = await createHarness();
+		try {
+			const result = await runCli(["--nonexistent", "--print"], h.tempDir, {
+				...process.env,
+				[ENV_AGENT_DIR]: h.tempDir,
+				PI_OFFLINE: "1",
+			});
+			expect(result.code).toBe(1);
+			expect(result.stderr).toContain("Unknown option: --nonexistent");
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("interprets CLI values using the first duplicate flag registration", async () => {
+		const h = await createHarness();
+		try {
+			const services = await createAgentSessionServices({
+				cwd: h.tempDir,
+				agentDir: h.tempDir,
+				modelRuntime: h.session.modelRuntime,
+				resourceLoaderOptions: {
+					extensionFactories: [
+						(pi) => pi.registerFlag("shared", { type: "boolean", default: false }),
+						(pi) => pi.registerFlag("shared", { type: "string", default: "later" }),
+					],
+				},
+				extensionFlagValues: new Map([["shared", "off"]]),
+			});
+			expect(services.resourceLoader.getExtensions().runtime.flagValues.get("shared")).toBe(false);
 		} finally {
 			h.cleanup();
 		}

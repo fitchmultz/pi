@@ -465,6 +465,71 @@ describe("AgentSessionRuntime characterization", () => {
 		await promptPromise;
 	});
 
+	it("keeps compatible flag values and drops removed or retyped values on reload", async () => {
+		let updated = false;
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.registerFlag("keep", { type: "string", default: "default" });
+			if (updated) {
+				pi.registerFlag("retyped", { type: "boolean", default: false });
+			} else {
+				pi.registerFlag("removed", { type: "boolean", default: true });
+				pi.registerFlag("retyped", { type: "string", default: "old" });
+			}
+		});
+		const { session } = runtime;
+		session.extensionRunner.setFlagValue("keep", "selected");
+		updated = true;
+		await session.reload();
+		const hold = await session.acquireWorkingSession();
+		await hold.release();
+		expect(Object.fromEntries(hold.state.flags)).toEqual({ keep: "selected", retyped: false });
+	});
+
+	it("aborts and joins bash before running shutdown handlers and capturing a handoff", async () => {
+		const release = Promise.withResolvers<{ exitCode: number | null }>();
+		const started = Promise.withResolvers<AbortSignal | undefined>();
+		const order: string[] = [];
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", (event) => {
+				order.push(`shutdown:${event.disposition}`);
+			});
+		});
+		runtime.setFinalization(async (session) => {
+			order.push("capture");
+			expect(session.sessionManager.getEntries()).toContainEqual(
+				expect.objectContaining({ type: "message", message: expect.objectContaining({ role: "bashExecution" }) }),
+			);
+		});
+		const bash = runtime.session.executeBash("held bash", undefined, {
+			operations: {
+				exec: async (_command, _cwd, options) => {
+					started.resolve(options.signal);
+					return release.promise;
+				},
+			},
+		});
+		const signal = await started.promise;
+		expect(signal).toBeDefined();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const closing = runtime.dispose({ disposition: () => "handoff" });
+		// Attach a rejection observer before advancing. The old path can reach finalization early.
+		const completion = Promise.allSettled([closing, bash]);
+		try {
+			await vi.advanceTimersByTimeAsync(501);
+			expect(signal?.aborted).toBe(true);
+			expect(order).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+			release.resolve({ exitCode: null });
+			await completion;
+		}
+		expect(await completion).toEqual([
+			{ status: "fulfilled", value: undefined },
+			{ status: "fulfilled", value: expect.objectContaining({ cancelled: true }) },
+		]);
+		expect(order).toEqual(["shutdown:handoff", "capture"]);
+	});
+
 	it("saves the result of a tool that a shutdown handler ends during ordinary dispose", async () => {
 		// Such a tool ignores the abort itself; it ends when the handler stops the work it waits on. The
 		// handlers run while the aborted turn settles, so the result arrives before the session disconnects.

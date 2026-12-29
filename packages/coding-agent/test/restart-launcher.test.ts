@@ -94,6 +94,7 @@ function parseHandoff(raw: unknown): Receipt["handoff"] {
 		workingSession: requireStringField(record, "workingSession"),
 		message: optionalStringField(record, "message"),
 		failure: optionalStringField(record, "failure"),
+		extensions: record.extensions === undefined ? undefined : requireStringArrayField(record, "extensions"),
 	};
 }
 
@@ -131,7 +132,7 @@ interface Receipt {
 	compileCacheDir?: string;
 	managedInvocation?: string;
 	managedWorker?: string;
-	handoff?: { sessionId: string; workingSession: string; message?: string; failure?: string };
+	handoff?: { sessionId: string; workingSession: string; message?: string; failure?: string; extensions?: string[] };
 }
 
 async function fixture() {
@@ -555,6 +556,18 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		expect(await f.run(a)).toBe(0);
 		expect(f.read().map((r) => r.runtime)).toEqual(["A", "B", "B"]);
 		expect(f.read()[2].args).toContain(join(f.root, "v1.ts"));
+	});
+	it("keeps the previous extensions when the updated runtime cannot be selected", async () => {
+		const f = await fixture();
+		const request = { ...f.request, runtime: join(f.root, "vanished") };
+		const a = f.release("A", `if (!handoff) restart(${JSON.stringify(request)}); else ready();`);
+		f.select(a);
+		expect(await f.run(a)).toBe(0);
+		const receipts = f.read();
+		expect(receipts.map((receipt) => receipt.runtime)).toEqual(["A", "A"]);
+		expect(receipts[1].args).toContain(join(f.root, "v1.ts"));
+		expect(receipts[1].handoff?.extensions).toBeUndefined();
+		expect(receipts[1].handoff?.failure).toContain("Could not select the updated runtime");
 	});
 	it.each([
 		"process.exit(17);",

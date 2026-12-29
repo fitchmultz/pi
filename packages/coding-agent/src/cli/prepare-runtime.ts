@@ -181,7 +181,6 @@ function restoreArgs(parsed: Args, saved: WorkingSession, launch: WorkingSession
 		systemPrompt: launch.systemPrompt,
 		appendSystemPrompt: launch.appendSystemPrompt,
 		projectTrustOverride: launch.trustProject,
-		unknownFlags: new Map(saved.flags),
 		tools: saved.defaultToolModifiers.length > 0 ? saved.defaultToolModifiers : saved.allowedTools,
 		excludeTools: saved.excludedTools,
 		noTools,
@@ -237,7 +236,9 @@ function admitWorkingSession(parsed: Args, agentDir: string | undefined) {
 		launch.extensions = handoff.extensions;
 	}
 	return {
-		parsed: restoreArgs(parsed, saved, launch),
+		// The launcher forwards its original argv. Those extension overrides are already represented
+		// by the worker's saved flags, including resets, and are not fresh input to the replacement.
+		parsed: restoreArgs(handoff ? { ...parsed, unknownFlags: new Map() } : parsed, saved, launch),
 		saved,
 		savedManager,
 		handoff,
@@ -683,6 +684,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions): 
 		agentDir,
 		appMode,
 		parsed,
+		restoredExtensionFlagValues: saved ? new Map(saved.flags) : undefined,
 		extensionFactories,
 		settings: startupSettingsManager,
 		settingsDiagnostics: startupSettingsDiagnostics,

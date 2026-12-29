@@ -3,8 +3,10 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
+import { compatibleFlagValues, registeredFlagTypes } from "./extensions/flags.ts";
 import type { SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import { applyProviderRegistrations } from "./extensions/provider-registrations.ts";
+import type { ExtensionFlag, LoadExtensionsResult } from "./extensions/types.ts";
 import { ModelRuntime } from "./model-runtime.ts";
 import {
 	DefaultResourceLoader,
@@ -51,6 +53,8 @@ export interface CreateAgentSessionServicesOptions {
 	/** @internal CLI selection can proceed while unrelated credential commands run. */
 	startupProvider?: string;
 	extensionFlagValues?: Map<string, boolean | string>;
+	/** @internal CLI restore values are best-effort and are distinct from fresh arguments. */
+	restoredExtensionFlagValues?: ReadonlyMap<string, boolean | string>;
 	resourceLoaderOptions?: Omit<DefaultResourceLoaderOptions, "cwd" | "agentDir" | "settingsManager">;
 	resourceLoaderReloadOptions?: ResourceLoaderReloadOptions;
 }
@@ -96,38 +100,31 @@ export interface AgentSessionServices {
 }
 
 function applyExtensionFlagValues(
-	resourceLoader: ResourceLoader,
-	extensionFlagValues: Map<string, boolean | string> | undefined,
+	{ runtime }: LoadExtensionsResult,
+	flags: ReadonlyMap<string, ExtensionFlag["type"]>,
+	extensionFlagValues: ReadonlyMap<string, boolean | string> | undefined,
 ): AgentSessionRuntimeDiagnostic[] {
 	if (!extensionFlagValues) {
 		return [];
 	}
 
 	const diagnostics: AgentSessionRuntimeDiagnostic[] = [];
-	const extensionsResult = resourceLoader.getExtensions();
-	const registeredFlags = new Map<string, { type: "boolean" | "string" }>();
-	for (const extension of extensionsResult.extensions) {
-		for (const [name, flag] of extension.flags) {
-			registeredFlags.set(name, { type: flag.type });
-		}
-	}
-
 	const unknownFlags: string[] = [];
 	for (const [name, value] of extensionFlagValues) {
-		const flag = registeredFlags.get(name);
-		if (!flag) {
+		const type = flags.get(name);
+		if (!type) {
 			unknownFlags.push(name);
 			continue;
 		}
-		if (flag.type === "boolean") {
+		if (type === "boolean") {
 			// The CLI collects extension values before it knows which flags are switches.
 			const enabled =
 				typeof value === "boolean" ? value : !["", "0", "false", "no", "off"].includes(value.trim().toLowerCase());
-			extensionsResult.runtime.flagValues.set(name, enabled);
+			runtime.flagValues.set(name, enabled);
 			continue;
 		}
 		if (typeof value === "string") {
-			extensionsResult.runtime.flagValues.set(name, value);
+			runtime.flagValues.set(name, value);
 			continue;
 		}
 		diagnostics.push({
@@ -206,7 +203,14 @@ export async function createAgentSessionServices(
 	if (modelsJsonError) {
 		diagnostics.push({ type: "warning", message: `models.json error: ${modelsJsonError}` });
 	}
-	diagnostics.push(...applyExtensionFlagValues(resourceLoader, options.extensionFlagValues));
+	const flagTypes = registeredFlagTypes(extensionsResult.extensions);
+	const restoredFlags =
+		options.restoredExtensionFlagValues &&
+		compatibleFlagValues(options.restoredExtensionFlagValues, flagTypes).filter(
+			([name]) => !options.extensionFlagValues?.has(name),
+		);
+	for (const [name, value] of restoredFlags ?? []) extensionsResult.runtime.flagValues.set(name, value);
+	diagnostics.push(...applyExtensionFlagValues(extensionsResult, flagTypes, options.extensionFlagValues));
 
 	const prepared = reloadOptions?.workingSession ?? reloadOptions?.workingSessionPolicy;
 	return {
@@ -223,7 +227,7 @@ export async function createAgentSessionServices(
 					launch: prepared.launch,
 					settings: prepared.settings,
 					settingsLayers: prepared.settingsLayers,
-					flags: prepared.flags,
+					flags: restoredFlags ?? prepared.flags,
 				}
 			: undefined,
 	};
