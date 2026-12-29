@@ -99,6 +99,22 @@ async function checkShare(w: CodingWorld, viewport: Viewport, state: "alone" | "
 	assert.match(look.shadow, /^(none|rgba\(0, 0, 0, 0\) [^,]+)$/, "no painted chip edge");
 }
 
+/** Hit-test either side of each edge on the dock's phone subagent summary bar, without touch correction. */
+async function checkPhoneDockTarget(w: CodingWorld) {
+	const hits = await w.page.browser.evaluate(`(() => {
+		const buttons = document.querySelectorAll("[data-subagents-summary]");
+		return matchMedia("(pointer: coarse)").matches && buttons.length > 0 && [...buttons].every((button) => {
+			const { left, right, top, bottom } = button.getBoundingClientRect();
+			const x = (left + right) / 2;
+			const y = (top + bottom) / 2;
+			const hit = (px, py) => button.contains(document.elementFromPoint(px, py));
+			return hit(left + 1, y) && hit(right - 1, y) && hit(x, top + 1) && hit(x, bottom - 1) &&
+				!hit(left - 2, y) && !hit(right + 2, y) && !hit(x, top - 2) && !hit(x, bottom + 2);
+		});
+	})()`);
+	assert.equal(hits, true, "the subagent summary takes taps cleanly inside its edges and not outside");
+}
+
 /** With reduced motion the dot stays lit. Otherwise sample the pulse through the next cycle without waiting. */
 async function checkPulse(w: CodingWorld) {
 	const { browser } = w.page;
@@ -593,7 +609,10 @@ async function checkDock(w: CodingWorld, viewport: Viewport) {
 		ellipsis: true,
 		whole: true,
 	});
-	if (viewport.phone) await checkShare(w, viewport, "here");
+	if (viewport.phone) {
+		await checkShare(w, viewport, "here");
+		await checkPhoneDockTarget(w);
+	}
 }
 
 for (const { viewport } of LOOKS) {

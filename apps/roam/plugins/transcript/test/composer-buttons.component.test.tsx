@@ -286,4 +286,57 @@ describe("the composer's buttons", () => {
 			else Reflect.deleteProperty(window, "webkitSpeechRecognition");
 		}
 	});
+
+	it("does not steal desktop focus when a delayed dictation result arrives after focus leaves the composer", async () => {
+		const hadStandard = "SpeechRecognition" in window;
+		const hadPrefixed = "webkitSpeechRecognition" in window;
+		const origStandard = Reflect.get(window, "SpeechRecognition");
+		const origPrefixed = Reflect.get(window, "webkitSpeechRecognition");
+		const outside = document.createElement("input");
+		outside.type = "text";
+		document.body.append(outside);
+		try {
+			const targets: EventTarget[] = [];
+			class MockSpeechRecognition extends EventTarget {
+				continuous = false;
+				interimResults = false;
+				lang = "";
+				constructor() {
+					super();
+					targets.push(this);
+				}
+				start() {}
+				stop() {}
+				abort() {}
+			}
+			Reflect.set(window, "SpeechRecognition", MockSpeechRecognition);
+			const opened = await composer(DESKTOP, true);
+			const dictate = await present("[data-composer-field] [data-composer-dictate]");
+			await opened.user.click(dictate);
+			assert.equal(targets.length, 1);
+			// Move focus outside the composer (simulating clicking another pane) before a delayed result arrives.
+			outside.focus();
+			assert.equal(document.activeElement, outside);
+			const delayed = new Event("result");
+			Object.assign(delayed, {
+				resultIndex: 0,
+				results: [{ isFinal: true, 0: { transcript: "background phrase" } }],
+			});
+			targets[0]!.dispatchEvent(delayed);
+			await waitFor(() =>
+				assert.ok(document.querySelector("[data-message]")?.textContent?.includes("background phrase")),
+			);
+			assert.equal(
+				document.activeElement,
+				outside,
+				"delayed dictation result must not steal focus from another pane",
+			);
+		} finally {
+			outside.remove();
+			if (hadStandard) Reflect.set(window, "SpeechRecognition", origStandard);
+			else Reflect.deleteProperty(window, "SpeechRecognition");
+			if (hadPrefixed) Reflect.set(window, "webkitSpeechRecognition", origPrefixed);
+			else Reflect.deleteProperty(window, "webkitSpeechRecognition");
+		}
+	});
 });

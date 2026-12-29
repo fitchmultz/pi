@@ -84,6 +84,34 @@ function dictationLanguage(): string {
 	return "en-US";
 }
 
+/** Extracts finalized spoken text from a Web Speech API `result` event, or `undefined` when empty. */
+function finalTranscript(event: SpeechResultEventLike): string | undefined {
+	const results = event.results;
+	if (results === undefined) {
+		return undefined;
+	}
+	const startIndex = event.resultIndex ?? 0;
+	const chunks: string[] = [];
+	for (let index = startIndex; index < results.length; index++) {
+		const result = results[index];
+		if (result === undefined || !result.isFinal) {
+			continue;
+		}
+		const transcript = result[0]?.transcript?.trim();
+		if (transcript !== undefined && transcript !== "") {
+			chunks.push(transcript);
+		}
+	}
+	return chunks.length === 0 ? undefined : chunks.join(" ");
+}
+
+/** Returns whether keyboard focus currently lives inside the composer containing `button`. */
+function isFocusInComposer(button: HTMLButtonElement | null): boolean {
+	const panel = button?.closest("[data-composer]");
+	const focused = document.activeElement;
+	return panel !== null && panel !== undefined && focused !== null && panel.contains(focused);
+}
+
 /** Maps a Web Speech API error code to a message key, or `undefined` for quiet/expected endings. */
 function dictationErrorKey(
 	code: string | undefined,
@@ -120,6 +148,7 @@ export function DictateButton({
 	const actions = Composer.useActions<MessageChip>();
 	const touch = useTouch();
 	const [phase, setPhase] = useState<"idle" | "listening" | "draining">("idle");
+	const buttonRef = useRef<HTMLButtonElement>(null);
 	const activeRef = useRef<ActiveRecognition | null>(null);
 	const lastSubmitRef = useRef(submitCount);
 	const ctor = speechRecognitionCtor();
@@ -188,27 +217,13 @@ export function DictateButton({
 		recognition.lang = dictationLanguage();
 
 		const onResult = (event: SpeechResultEventLike): void => {
-			const results = event.results;
-			if (results === undefined) {
+			const spoken = finalTranscript(event);
+			if (spoken === undefined) {
 				return;
 			}
-			const startIndex = event.resultIndex ?? 0;
-			const chunks: string[] = [];
-			for (let index = startIndex; index < results.length; index++) {
-				const result = results[index];
-				if (result === undefined || !result.isFinal) {
-					continue;
-				}
-				const transcript = result[0]?.transcript?.trim();
-				if (transcript !== undefined && transcript !== "") {
-					chunks.push(transcript);
-				}
-			}
-			if (chunks.length === 0) {
-				return;
-			}
-			actions.insert(chunks.join(" "), { space: true });
-			if (!touch) {
+			actions.insert(spoken, { space: true });
+			// Only restore caret focus when keyboard focus is still inside this composer; never steal focus from another pane.
+			if (!touch && isFocusInComposer(buttonRef.current)) {
 				actions.focus({ at: "caret" });
 			}
 		};
@@ -262,6 +277,7 @@ export function DictateButton({
 			disabled={phase === "draining"}
 			hierarchy="tertiary"
 			onClick={toggle}
+			ref={buttonRef}
 			semantic={listening ? "negative" : "neutral"}
 			title={listening ? t("dictateListening") : t("dictate")}
 			type="button"

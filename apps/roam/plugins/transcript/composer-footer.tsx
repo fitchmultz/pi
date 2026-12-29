@@ -14,11 +14,7 @@ export function ComposerFooterImpl({ pickers, location, figures, status }: Compo
 				{location}
 				{figures}
 			</div>
-			{status === undefined ? null : (
-				<div className={styles.status} data-composer-status="">
-					{status}
-				</div>
-			)}
+			{status === undefined ? null : <div data-composer-status="">{status}</div>}
 		</>
 	);
 }

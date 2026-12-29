@@ -106,12 +106,14 @@
 	}
 }
 
-/* Always-reserved fixed-height status-line row for standalone composers hosting `slot: "status"` parts (e.g. read-aloud). */
-[data-composer-footer]:has(> .statusSlot) {
+/* Always-reserved fixed-height status-line row shared by both standalone and session composers (`[data-composer-status]`).
+ * Occupies a dedicated full-width row at fixed height whenever mounted (whether populated or empty on unfocused panes),
+ * guaranteeing 0px composer height jump across pane focus changes at every viewport and narrow split-pane width. */
+[data-composer-footer]:has(> [data-composer-status]) {
 	flex-wrap: wrap;
 }
 
-.statusSlot {
+[data-composer-footer] > [data-composer-status] {
 	order: 2;
 	display: flex;
 	flex: 1 0 100%;

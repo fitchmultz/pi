@@ -753,7 +753,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 							{footers ? <ComposerButtons slot="footer" where={where} /> : null}
 							{footer}
 							{hasStatusPart ? (
-								<div className={styles.statusSlot} data-composer-status="">
+								<div data-composer-status="">
 									<ComposerButtons slot="status" where={where} />
 								</div>
 							) : null}
