@@ -20,6 +20,17 @@ describe("the German catalogs", { skip: BROWSER_SKIP }, () => {
 		const page = await openPage({ plugins: [], as: owner, viewport: PHONE }, context);
 		try {
 			const { browser } = page;
+			const catalogs = async () =>
+				browser.evaluate<string[]>(
+					`performance.getEntriesByType("resource").map(({name}) => new URL(name).pathname)
+						.filter((path) => /\\/lazy\\/(de|es|fr|ja|ko|zh-Hans|zh-Hant)\\.[A-Z0-9]+\\.js$/.test(path))
+						.map((path) => path.split("/").at(-1).split(".")[0])`,
+				);
+			await page.open(meOver("/", "sign-ins"));
+			await browser.wait(
+				'document.querySelector("[data-sign-in-group=\'here\'] h3")?.textContent === "This browser"',
+			);
+			assert.deepEqual(await catalogs(), [], "English does not load any catalog");
 			await browser.call("Page.addScriptToEvaluateOnNewDocument", {
 				source: 'Object.defineProperty(Navigator.prototype, "languages", { get: () => ["de-DE"] })',
 			});
@@ -27,6 +38,7 @@ describe("the German catalogs", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(
 				'document.querySelector("[data-sign-in-group=\'here\'] h3")?.textContent === "Dieser Browser"',
 			);
+			assert.deepEqual(await catalogs(), ["de"], "the browser fetches only the active locale");
 			await page.open(meOver("/", "preferences"));
 			// A choice's row: its title first, the chosen value at its end (the end's first part).
 			const row = (name: string) => `document.querySelector('[data-preference-choice="${name}"]')`;

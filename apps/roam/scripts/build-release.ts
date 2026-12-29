@@ -5,7 +5,7 @@
 // base, Chord and `ws` inlined where used, so no process loads TypeScript, and a worker or the supervisor none of the
 // server's code), the launcher `pi-roam.js`, and the API modules compiled one by one with their declarations
 // (`api/v1/`, and what they import of the base), which import Chord from the package's dependency: what a plugin's type
-// check and editor resolve. The page's entry (`src/web/page.js`) is compiled with them, so an install's page imports
+// check and editor resolve. The page's entry (`entries/page.js`) is compiled with them, so an install's page imports
 // the same compiled modules `/v1/web` does: one copy of each in the page. `package.json` names the rest that ships
 // (`files`).
 // Run: npm run build (in apps/roam)

@@ -98,6 +98,41 @@ describe("the @ list's own sources", () => {
 		);
 	});
 
+	it("allows an 80 ms typing pause before contacting the search source", async () => {
+		const page = await opened();
+		const after = window.setTimeout;
+		const delays: (number | undefined)[] = [];
+		const searched = Promise.withResolvers<string>();
+		let scheduling = false;
+		const search = async (query: string) => {
+			searched.resolve(query);
+			return [];
+		};
+		const report = (found: Found<JsonValue>) => {
+			if (!found.done) scheduling = true;
+		};
+		function Searching() {
+			useMentionSearch({ query: "notes", report }, search);
+			return null;
+		}
+		const schedule = (handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+			if (scheduling) {
+				delays.push(timeout);
+				scheduling = false;
+			}
+			return after(handler, timeout, ...args);
+		};
+		Object.defineProperty(window, "setTimeout", { value: schedule });
+		try {
+			page.render(<Searching />);
+			assert.equal(await searched.promise, "notes");
+			assert.ok(delays.length > 0);
+			assert.deepEqual([...new Set(delays)], [80]);
+		} finally {
+			Object.defineProperty(window, "setTimeout", { value: after });
+		}
+	});
+
 	it("a search that starts over says nothing found yet before the page's effects", async () => {
 		const page = await opened();
 		// What happened, in order: a report of the search's, or the effects of a part drawn before it.

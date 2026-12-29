@@ -396,7 +396,7 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>) {
 			text: task,
 			author,
 			first: true,
-			...(waits ? { waits: { reply: schema !== undefined, archive: once === true } } : {}),
+			...(waits ? { waits: { reply: schema !== undefined, archive: once === true, waiter: api.taskId } } : {}),
 		};
 		const carrier = await tx.createTask(call.Carrier, first, ownership);
 		return { anchor, carrier, conversation: child.id, at };
@@ -552,7 +552,10 @@ async function send(call: Call, { to, message, wait }: Static<typeof SendArgs>) 
 	// A subagent sender's answer comes back to it (and is marked delivered to it).
 	const from = self === undefined ? {} : { from: api.conversationId };
 	if (waits) {
-		const carried = await startCarrier(call, conversationId(key), to, message, author, { waits: NOT_ONCE, ...from });
+		const carried = await startCarrier(call, conversationId(key), to, message, author, {
+			waits: { reply: false, archive: false, waiter: api.taskId },
+			...from,
+		});
 		return { value: await waitFor(call, carried, false), conversation: key };
 	}
 	if (to === MAIN_NAME) {
@@ -561,9 +564,6 @@ async function send(call: Call, { to, message, wait }: Static<typeof SendArgs>) 
 	} else await startCarrier(call, conversationId(key), to, message, author, from);
 	return { value: { sent: true as const }, conversation: key };
 }
-
-/** A send's waiting carrier: no reply schema, nothing archived. */
-const NOT_ONCE = { reply: false, archive: false } as const;
 
 /** What `answer` gives: a subagent's state, its latest answer's text, and a one-shot's reply. */
 type Answer = {

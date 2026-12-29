@@ -9,8 +9,10 @@ import { describe, it } from "node:test";
 import type { JsonValue } from "@earendil-works/pi-roam/v1";
 import { type ConfigState, type KeptDeclaration, keyedThingId } from "@earendil-works/pi-roam/v1/server";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
+import type { ProviderTypeId } from "../contract.ts";
 import type { ModelsFileValue } from "../models-file-schema.ts";
 import { type FileSetup, keptSetup } from "../provider-setup.ts";
+import { canShare } from "../shared-credential.ts";
 
 const PI = ids.workspace("pi");
 const KIND = ids.kind("pi.providers.anthropic");
@@ -55,6 +57,19 @@ function file(setup: ReturnType<typeof keptSetup>): FileSetup {
 }
 
 describe("a kept provider's setup", () => {
+	it("uses the keeper's native API and base URL even when the file entry did not change", () => {
+		const type = "anthropic" as ProviderTypeId;
+		const entry = { api: "anthropic-messages", baseUrl: "https://api.anthropic.com" };
+		const now = state(1, { anthropic: entry });
+		const settled = [THING];
+		const first = file(keptSetup(THING, PI, { now, settled, declarations: [declared()] }, undefined));
+		assert.equal(canShare(type, first), false);
+		const prepared = { defaultBaseUrl: entry.baseUrl, defaultApis: [entry.api] };
+		const next = file(keptSetup(THING, PI, { now, settled, declarations: [{ ...declared(), prepared }] }, first));
+		assert.equal(canShare(type, next), true);
+		assert.equal(next.revision, first.revision);
+	});
+
 	it("is its entry while settled, pending while its declaration is in force but its writes haven't succeeded", () => {
 		const inputs = { now: state(1, { anthropic: ENTRY }), declarations: [declared()] };
 		assert.equal(keptSetup(THING, PI, { ...inputs, settled: [] }, undefined).kind, "pending", "not settled: pending");

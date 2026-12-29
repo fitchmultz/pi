@@ -36,6 +36,7 @@ import { type ComponentEntry, PageHolds } from "@earendil-works/pi-roam/v1/web/k
 import { type BoundFunctions, getQueriesForElement, type queries, waitFor } from "@testing-library/dom";
 import { type ReactNode, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { catalogLoadersFacet } from "../../../../../plugins/translations/catalog-facet.ts";
 import { callerKey, LINK_PROTOCOL, SERVER, TOKEN_PROTOCOL } from "../../../../app.ts";
 import { thingsPageFacet } from "../../../../things/page-registries.ts";
 import { pageEngines } from "../../../../web/engines.ts";
@@ -229,6 +230,7 @@ async function started(options: ComponentPageOptions, closers: Closers): Promise
 		[
 			{ name: "chord.translations", facet: translationsFacet<PiRoamPrincipal>() },
 			{ name: "pi.page", facet: pageFacet({ now: () => "connected", follow: () => {} }) },
+			catalogLoadersFacet,
 			{ name: "pi.things", facet: thingsPageFacet },
 			...builtIns,
 			...own,
@@ -244,7 +246,16 @@ async function started(options: ComponentPageOptions, closers: Closers): Promise
 		throw new Error(`plugins failed to load: ${failed.map(({ plugin }) => plugin).join(", ")}`, {
 			cause: failed[0]!.error,
 		});
-	const language = await followActiveLanguage(host, [options.language ?? "en"], () => {}, report, BACKGROUND_CONTEXT);
+	const language = await followActiveLanguage(
+		host,
+		[options.language ?? "en"],
+		({ locale, dir }) => {
+			document.documentElement.lang = locale;
+			document.documentElement.dir = dir;
+		},
+		report,
+		BACKGROUND_CONTEXT,
+	);
 	closers.add(() => language.stop());
 	const container = document.createElement("div");
 	container.id = "root";

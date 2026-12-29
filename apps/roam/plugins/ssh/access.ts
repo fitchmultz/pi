@@ -50,6 +50,7 @@ import {
 	piEnvDaemons,
 	ServerRuntime,
 } from "@earendil-works/pi-roam/v1/server";
+import { reconnectMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	MAX_SECRET_VALUE_BYTES,
 	Secrets,
@@ -243,7 +244,15 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>): void {
 			(opened) => opened.close(),
 		);
 		const runtime = self.open(
-			() => HostRuntime.start(serverRuntime.value.dataDir),
+			() =>
+				HostRuntime.start(serverRuntime.value.dataDir, (machine, controlPath) =>
+					locked(machine, async () => {
+						// A worker can already have prepared a new master. Only drop a server connection using this one.
+						if (served.get(machine)?.controlPath !== controlPath) return;
+						const ctx = await live.promise;
+						if (ctx.abortSignal?.aborted !== true) await reconnectMachine(machine, ctx);
+					}),
+				),
 			(opened) => opened.close(),
 		);
 		const staging = new Staging();
@@ -266,7 +275,7 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>): void {
 		const trusted = new Map<SshHostId, readonly string[]>();
 		// The revision each host's server connection was last prepared at (`prepareServed`), in memory: a restart
 		// holds no connection.
-		const served = new Map<SshHostId, number>();
+		const served = new Map<SshHostId, Pick<SshTarget, "revision" | "controlPath">>();
 		const routed = new Map<SshHostId, SshAddress>();
 		/** Host `machine`'s route file for `address`, written again for each new address: its path. */
 		const route = async (machine: SshHostId, address: SshAddress, auth: RouteAuth): Promise<string> => {
@@ -603,14 +612,16 @@ export function serveAccess(host: FacetHost<PiRoamPrincipal>): void {
 			prepareServed: ({ machine }, ctx) =>
 				locked(machine, async () => {
 					const found = await hostOf(machine, ctx);
-					served.set(machine, found.revision);
-					return recorded(machine, found, ctx);
+					served.set(machine, { revision: found.revision });
+					const target = await recorded(machine, found, ctx);
+					served.set(machine, target);
+					return target;
 				}),
 			stale: ({ machine }, ctx) =>
 				locked(machine, async () => {
 					const at = served.get(machine);
 					const stored = await store.hosts.get(machine, ctx);
-					return at !== undefined && stored !== undefined && at < stored.revision;
+					return at !== undefined && stored !== undefined && at.revision < stored.revision;
 				}),
 			report: ({ machine, revision, problem }, ctx) =>
 				locked(machine, async () => {
