@@ -216,7 +216,9 @@ await it("hides disabled plugin fixed things and restores on re-enable; uninstal
 
 	// Render Global Settings and open Agent tools fold.
 	page.render(<Settings target={{ kind: "workspace", workspace: page.pi }} />);
-	await page.user.click(await present(`[data-things-interface-group="${AgentTools.name}"]`));
+	const fold = await present(`[data-things-interface-group="${AgentTools.name}"]`);
+	await page.loaded();
+	await page.user.click(fold);
 	await present(`[data-things-kind-item="${customTools}"]`);
 
 	// Disable `acme.custom`: fixed thing disappears from Global Settings without deleting DB record.
