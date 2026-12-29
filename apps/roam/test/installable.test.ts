@@ -48,11 +48,12 @@ describe("the installable app", () => {
 		);
 	});
 
-	it("names the app in its manifest, with icons and shortcuts that load", async () => {
+	it("names the app in its manifest, with icons, launch handler and shortcuts that load", async () => {
 		const manifest = (await (await get("/manifest.webmanifest")).json()) as {
 			name: string;
 			start_url: string;
 			display: string;
+			launch_handler?: { client_mode: string };
 			icons: { src: string; sizes: string; type: string; purpose: string }[];
 			shortcuts?: {
 				name: string;
@@ -65,6 +66,7 @@ describe("the installable app", () => {
 		assert.equal(manifest.name, "Pi Roam");
 		assert.equal(manifest.start_url, "/");
 		assert.equal(manifest.display, "standalone");
+		assert.equal(manifest.launch_handler?.client_mode, "focus-existing");
 		assert.deepEqual(
 			manifest.icons.map((icon) => icon.purpose),
 			["any", "any", "maskable"],
