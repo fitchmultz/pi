@@ -78,7 +78,7 @@
 	padding-block-end: var(--semantic-dimension-space-gap-small);
 }
 
-.row:not([data-row-key="edge"]) + .row:has(> [data-transcript-user]) {
+.row:not([data-row-key="edge"]) + .row:has(> [data-transcript-user]:not([data-pending])) {
 	padding-block-start: var(--semantic-dimension-space-gap-x-large);
 }
 

@@ -466,13 +466,16 @@ line's thought keeps its room while the run goes on (it only grows, within its o
 `rows/activity-row.tsx`, `onlyGrows`), so a shorter thought after a longer one moves nothing below; the room goes with
 the thought once the run is over. Room held at the list's end for every row that shrank (a call's output folding, a
 card settling) would stand as blank below the rows for the rest of the turn. A turn's answer with nothing before it (`alone`, the key of the line it replaces:
-`tailRows`, `inPlaceOf` in `committedRows`) stands where its "Working…" line waited, at least its 40 px with its first
-line in their middle; arriving while that line was on screen it fades in over a copy of the line fading out
+`tailRows`, `inPlaceOf` in `committedRows`) stands where its "Working…" line waited, at least as tall as that line
+(28px with a mouse or 44px on touch), with its first line centered in that space. Arriving while the working line was
+on screen, it fades in over a copy of the line fading out
 (`in-place.ts`, `WaitingLines`: the line shows itself there, the answer copies its element as it mounts).
 
 **The list** (`list/plain-list.tsx`, Max's [Transcript](https://radius.earendil.com/artifact/01m987bf1afxj88zqbbexn6k25)
-spec): a fade at its top (rows scrolling up fade out under it; the column starts its height lower), its rows 16px
-apart (8px above and below each) in the conversation's column (`column.module.css`: at most 832px with its padding,
+spec): a fade at its top (rows scrolling up fade out under it; the column starts its height lower), compact spacing
+within each turn, and no added row padding around tool steps. A new committed prompt gets extra space above it;
+queued steers and follow-ups keep the active turn's spacing. Rows sit in the conversation's column
+(`column.module.css`: at most 832px with its padding,
 32px at each side in a view wider than 42rem, 12px in a narrower one), and over its lower edge the to-end button, an
 Elanor `IconButton` (secondary, "Scroll to the end"), always mounted so it fades and scales in and out
 (`[data-transcript-to-end][data-shown]` while it shows, out of the tab order while hidden). It shows while the reader

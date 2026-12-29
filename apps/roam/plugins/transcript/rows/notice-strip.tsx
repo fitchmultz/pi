@@ -21,7 +21,7 @@ export function NoticeStripView(props: NoticeStripProps): ReactElement {
 			<span className={styles.noticeIcon} aria-hidden="true">
 				{icon ?? (tone === "warning" ? <WarningIcon /> : <InfoIcon />)}
 			</span>
-			<NoticeText text={text} />
+			<NoticeText key={text} text={text} />
 			{action === undefined ? null : (
 				<button
 					type="button"
@@ -81,7 +81,7 @@ function NoticeText({ text }: { readonly text: string }) {
 		return () => resize.disconnect();
 	}, [label, open]);
 	const words = (
-		<span key={text} id={id} ref={setLabel} className={styles.noticeText} data-open={open || undefined}>
+		<span id={id} ref={setLabel} className={styles.noticeText} data-open={open || undefined}>
 			{text}
 		</span>
 	);

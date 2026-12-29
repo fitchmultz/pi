@@ -146,7 +146,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 				const picture = `${step(0)} [data-transcript-image="loaded"]`;
 				await page.browser.wait(`document.querySelector(${JSON.stringify(picture)})?.naturalWidth === 192`);
 				const read = await shown(page, 0);
-				assert.equal(read.button, "Read logo.png, Image, 20ms");
+				assert.equal(read.button, "Read logo.png, 1 image, 20ms");
 				assert.deepEqual(read.labels, ["Image"], "the picture alone: no output, no note");
 				// Astra and Opus, merge recheck: a picture with no text was followed by "No output.".
 				const panel = await page.browser.evaluate<string>(

@@ -16,10 +16,19 @@ import {
 	TerminalIcon,
 	useMessages,
 	useMessageText,
+	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import type { ComponentType } from "react";
-import { callLabel, callResultCount, shortArgument } from "./cards.ts";
-import type { CallStatus, CardCall, Label, ToolCall, ToolCard, ToolCardLineProps } from "./contract.web.ts";
+import { callLabel, callResultCount, shortArgument, visibleNestedCalls } from "./cards.ts";
+import {
+	type CallStatus,
+	type CardCall,
+	type Label,
+	type ToolCall,
+	type ToolCard,
+	type ToolCardLineProps,
+	ToolCards,
+} from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rows/rows.module.css";
 import { ToolCardLineView } from "./rows/tool-card-line.tsx";
@@ -55,6 +64,7 @@ export function CallTitle({
 }) {
 	const text = useMessageText();
 	const { t } = useMessages(messages);
+	const cards = useRegistry(ToolCards);
 	const label = callLabel(card, call);
 	const Icon = ICONS[label?.kind ?? "tool"];
 	const status = statusMessage(call.status);
@@ -63,7 +73,13 @@ export function CallTitle({
 		summary = t(status);
 	} else {
 		const done = tool?.status === "done" ? tool : undefined;
-		const custom = label?.extra ?? (done === undefined ? undefined : card?.resultSummary?.(done));
+		const custom =
+			label?.extra ??
+			(done === undefined
+				? undefined
+				: card?.resultSummary?.(
+						done.calls === undefined ? done : { ...done, calls: visibleNestedCalls(done.calls, cards) },
+					));
 		if (custom !== undefined) {
 			summary = typeof custom === "string" ? custom : text(custom);
 		} else if (done !== undefined) {

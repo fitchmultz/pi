@@ -41,7 +41,6 @@
 
 .snippet code {
 	font: var(--semantic-typography-code-secondary);
-	font-size: 14px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }

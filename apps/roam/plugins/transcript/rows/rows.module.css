@@ -422,8 +422,10 @@
 	cursor: pointer;
 }
 
-.noticeAction:hover {
-	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+@media (hover: hover) {
+	.noticeAction:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
 }
 
 :is(.noticeAction, .noticeTextToggle):focus-visible {

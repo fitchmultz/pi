@@ -359,6 +359,15 @@ export function hiddenTools(cards: ReadonlyMap<string, TableItem<ToolCardEntry>>
 	return hidden;
 }
 
+/** The nested calls counted in a script's title and listed in its detail. */
+export function visibleNestedCalls(
+	calls: readonly NestedCall[],
+	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
+): readonly NestedCall[] {
+	const hidden = hiddenTools(cards);
+	return calls.filter((call) => !hidden.has(call.name));
+}
+
 /** The tools whose cards are `standalone` (see `Standalone`). */
 export function standaloneTools(cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined): Standalone {
 	const hidden = hiddenTools(cards);

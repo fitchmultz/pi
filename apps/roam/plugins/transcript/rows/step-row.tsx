@@ -49,9 +49,15 @@ export function CallLine({
 			end={press === undefined ? undefined : <ChevronRightIcon />}
 			render={
 				press === undefined ? (
-					<span data-transcript-step-row={call.name} />
+					<span data-transcript-step-row={call.name} data-value={step} />
 				) : (
-					<button type="button" data-transcript-step-row={call.name} aria-expanded={open} onClick={press} />
+					<button
+						type="button"
+						data-transcript-step-row={call.name}
+						data-value={step}
+						aria-expanded={open}
+						onClick={press}
+					/>
 				)
 			}
 		/>

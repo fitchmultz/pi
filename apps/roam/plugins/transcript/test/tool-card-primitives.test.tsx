@@ -94,6 +94,10 @@ for (const [width, height, phone, colorScheme] of [
 		assert.equal(preview.textContent, output);
 		await page.user.keyboard("{Enter}");
 		await page.screen.findByRole("button", { name: "Show all" });
+		if (!phone) {
+			document.documentElement.style.fontSize = "125%";
+			assert.equal(getComputedStyle(code).fontSize, "17.5px", "the code scales with the reader's text size");
+		}
 		assert.deepEqual(page.errors, []);
 	});
 }
@@ -107,22 +111,24 @@ await it("keeps a warning to one line and lets touch and keyboard readers unfold
 		.repeat(4)
 		.trimEnd();
 	const pressed: string[] = [];
-	page.render(
-		<>
-			<NoticeStrip text="Ready" />
-			<NoticeStrip
-				text={warning}
-				tone="warning"
-				action={{ key: "inspect", label: "Inspect", onPress: () => pressed.push("inspect") }}
-			/>
-			<NoticeStrip
-				blocked
-				text="Unable to continue"
-				detail="The provider disconnected."
-				actions={[{ key: "retry", label: "Retry", onPress: () => pressed.push("retry") }]}
-			/>
-		</>,
-	);
+	const show = (text: string) =>
+		page.render(
+			<>
+				<NoticeStrip text="Ready" />
+				<NoticeStrip
+					text={text}
+					tone="warning"
+					action={{ key: "inspect", label: "Inspect", onPress: () => pressed.push("inspect") }}
+				/>
+				<NoticeStrip
+					blocked
+					text="Unable to continue"
+					detail="The provider disconnected."
+					actions={[{ key: "retry", label: "Retry", onPress: () => pressed.push("retry") }]}
+				/>
+			</>,
+		);
+	show(warning);
 	const strip = present((await page.screen.findByRole("button", { name: warning })).closest("[data-notice-strip]"));
 	const compact = strip.getBoundingClientRect().height;
 	assert.equal(compact, 44, "one line with a touch-size action");
@@ -137,7 +143,16 @@ await it("keeps a warning to one line and lets touch and keyboard readers unfold
 	await page.user.keyboard("{Enter}");
 	await page.screen.findByRole("button", { name: warning, expanded: false });
 	assert.equal(strip.getBoundingClientRect().height, compact);
-	await page.user.click(page.screen.getByRole("button", { name: "Inspect" }));
+	await page.user.click(toggle);
+	await page.screen.findByRole("button", { name: warning, expanded: true });
+	show("Recovered.");
+	await page.screen.findByText("Recovered.");
+	assert.equal(page.screen.queryByRole("button", { name: "Recovered." }), null, "a short replacement needs no toggle");
+	assert.equal(strip.getBoundingClientRect().height, compact);
+	const inspect = page.screen.getByRole("button", { name: "Inspect" });
+	const background = getComputedStyle(inspect).backgroundColor;
+	await page.user.click(inspect);
+	assert.equal(getComputedStyle(inspect).backgroundColor, background, "no sticky hover after pressing the action");
 	await page.user.click(page.screen.getByRole("button", { name: "Retry" }));
 	assert.deepEqual(pressed, ["inspect", "retry"]);
 	assert.equal(
