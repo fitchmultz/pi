@@ -252,7 +252,7 @@ export const FileSection = memo(function FileSection({
 									hierarchy="secondary"
 									onClick={() => {
 										setConfirmDiscard(false);
-										working.onDiscard(path, renameSource);
+										working.onDiscard(path);
 									}}
 								>
 									{t("discardConfirmButton")}
