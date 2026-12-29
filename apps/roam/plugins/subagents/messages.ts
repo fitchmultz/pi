@@ -34,6 +34,7 @@ export const messages = subagentsPlugin.messages({
 		groupRunning: "Running",
 		groupDone: "Done",
 		stopRunning: "Stop running",
+		stopRevoked: "You no longer have permission to stop this subagent.",
 		archiveDone: "Archive all",
 		archived: "Archived",
 		noArchived: "No archived subagents",

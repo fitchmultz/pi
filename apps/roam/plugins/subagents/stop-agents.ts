@@ -1,7 +1,15 @@
 // The list's Stop running action: one person's Stop per running child, with no holds before the press.
 
-import { type Context, type Host, type PiRoamPrincipal, type SessionId, withTicks } from "@earendil-works/pi-roam/v1";
+import {
+	type Context,
+	forbidden,
+	type Host,
+	type PiRoamPrincipal,
+	type SessionId,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
 import { AgentConversation, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
+import { messages } from "./messages.ts";
 
 /** Attempts each running child's Stop independently, then reports the first refusal. */
 export async function stopAgents(
@@ -14,7 +22,11 @@ export async function stopAgents(
 		running.map(async ({ conversation }) => {
 			const child = await host.get(AgentConversation, { session, conversation }, ctx);
 			try {
-				await withTicks(child, "stop")?.abort(ctx);
+				const stoppable = withTicks(child, "stop");
+				if (stoppable === undefined) {
+					throw forbidden("subagents: no Stop on the conversation", { message: messages.message("stopRevoked") });
+				}
+				await stoppable.abort(ctx);
 			} finally {
 				child.release();
 			}
