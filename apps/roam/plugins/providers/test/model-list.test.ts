@@ -63,6 +63,7 @@ describe("listedProviders", () => {
 		const opus = LISTED[0]!.models[0]!;
 		assert.equal(opus.nameText, "claude opus 4 1");
 		assert.equal(opus.idText, "opus 4 1");
+		assert.equal(opus.literalId, "opus-4-1");
 		assert.equal(LISTED[3]!.providerText, "openrouter");
 	});
 
@@ -248,24 +249,83 @@ describe("rankedModels", () => {
 		assert.equal(rankedModels(google, "helium")?.length, 2);
 	});
 
-	it("keeps provider order before an exact id breaks a tie across providers", () => {
+	it("leads with literal and qualified exact ids while keeping display-name ties in provider order", () => {
 		const listed = listedProviders([
 			{
 				provider: provider("bedrock"),
 				name: "Amazon Bedrock",
 				providerName: "Bedrock",
+				providerKey: "amazon-bedrock",
 				models: [model("us.anthropic.claude-opus-4-6-v1", "Claude Opus 4.6")],
 			},
 			{
 				provider: provider("anthropic"),
 				name: "Anthropic",
 				providerName: "Anthropic",
+				providerKey: "anthropic",
 				models: [model("claude-opus-4-6", "Claude Opus 4.6")],
 			},
 		]);
+		const ids = (query: string) => rankedModels(listed, query)?.map((each) => each.info.model);
 		assert.deepEqual(
-			rankedModels(listed, "Claude Opus 4.6")?.map((each) => each.info.model),
+			ids("Claude Opus 4.6"),
 			["us.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"],
+			"display-name ties keep provider order",
+		);
+		assert.equal(ids("claude-opus-4-6")?.[0], "claude-opus-4-6", "a literal model id beats a display-name tie");
+		assert.equal(
+			ids("anthropic/claude-opus-4-6")?.[0],
+			"claude-opus-4-6",
+			"a provider-qualified id picks its provider",
+		);
+	});
+
+	it("gives a qualified id priority over another provider's bare slash id and keeps shared exact ids in provider order", () => {
+		const xai = provider("xai");
+		const gateway = provider("gateway");
+		const listed = listedProviders([
+			{
+				provider: gateway,
+				name: "Gateway",
+				providerName: "Gateway",
+				providerKey: "gateway",
+				models: [model("xai/grok", "xai Grok")],
+			},
+			{
+				provider: xai,
+				name: "xAI",
+				providerName: "xAI",
+				providerKey: "xai",
+				models: [model("grok", "Grok")],
+			},
+		]);
+		const ids = (query: string) => rankedModels(listed, query)?.map((each) => each.info.model);
+		assert.equal(ids("xai/grok")?.[0], "grok", "the qualified id wins");
+		const shared = listedProviders([
+			{
+				provider: gateway,
+				name: "Gateway",
+				providerName: "Gateway",
+				providerKey: "gateway",
+				models: [model("shared-2.5-pro", "Shared 2.5 Pro")],
+			},
+			{
+				provider: xai,
+				name: "xAI",
+				providerName: "xAI",
+				providerKey: "xai",
+				models: [model("shared-2.5-pro", "Shared 2.5 Pro")],
+			},
+		]);
+		assert.deepEqual(
+			rankedModels(shared, "shared-2.5-pro")?.map((each) => each.provider),
+			[gateway, xai],
+			"a shared exact id keeps provider order",
+		);
+		assert.equal(
+			rankedModels(shared, "xai/shared-2.5-pro")?.[0]?.provider,
+			xai,
+			"a qualified shared id picks its provider",
 		);
 	});
 

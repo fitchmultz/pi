@@ -847,7 +847,15 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "a.score - b.score || a.order - b.order",
 		replace: "a.score - b.score || b.order - a.order",
 		tests: [`${P}/test/model-list.test.ts`],
-		fails: "✖ keeps provider order before an exact id breaks a tie across providers",
+		fails: "display-name ties keep provider order",
+	},
+	{
+		rule: "a literal or qualified exact id leads equal matches",
+		file: `${P}/model-list.ts`,
+		find: "b.exact - a.exact ||",
+		replace: "0 ||",
+		tests: [`${P}/test/model-list.test.ts`],
+		fails: "a literal model id beats a display-name tie",
 	},
 	{
 		rule: "pi-ai's OAuth refusal outside a refresh asks for a sign-in again",

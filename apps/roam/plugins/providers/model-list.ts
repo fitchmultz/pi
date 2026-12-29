@@ -12,7 +12,8 @@ import { levelRunAt } from "./thinking-levels.ts";
 /**
  * A model the picker lists: its model provider (the thing), the provider's name as people know it (`providerLabel`, its
  * row's `name`), the model, its `label` (its name, with its id when another of its provider has the same name), its
- * folded name and id, and `key`, the provider and the model's id (its React key: two providers may offer one model id).
+ * literal model id and its folded name and id, and `key`, the provider and the model's id (its React key: two providers
+ * may offer one model id).
  * One object for as long as the model's row (the list keeps an unchanged model's), its provider's name and its label
  * stay (`listedProviders`' `before`), so a memoized row renders only for its own change.
  */
@@ -22,6 +23,7 @@ export type ListedModel = {
 	readonly provider: ProviderId;
 	readonly providerLabel: string;
 	readonly info: ModelInfo;
+	readonly literalId: string;
 	readonly label: string;
 	readonly nameText: string;
 	readonly idText: string;
@@ -80,6 +82,7 @@ export function listedProviders(
 					provider,
 					providerLabel,
 					info,
+					literalId: info.model.toLowerCase(),
 					label,
 					nameText: folded(info.name),
 					idText: folded(info.model),
@@ -194,6 +197,7 @@ function folded(text: string): string {
  * Spaces and slashes separate terms, not dots: the two digits in "5.5" cannot both match the 5 in "4.5".
  */
 export function rankedModels(groups: readonly ModelGroup[], query: string): readonly ListedModel[] | undefined {
+	const literal = query.trim().toLowerCase();
 	const words = query
 		.split(/[\s/]+/)
 		.map(folded)
@@ -201,7 +205,7 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 	if (words.length === 0) return undefined;
 	const phrase = words.join(" ");
 	const terms = words.map(searchTerm);
-	const found: { model: ListedModel; rank: number; score: number; order: number; exactId: boolean }[] = [];
+	const found: { model: ListedModel; rank: number; score: number; order: number; exact: number }[] = [];
 	for (const [order, group] of groups.entries()) {
 		const provider = terms.map(({ word }) => {
 			const account = scoreOf(word, group.accountText);
@@ -223,17 +227,25 @@ export function rankedModels(groups: readonly ModelGroup[], query: string): read
 			}
 			if (score === Infinity) continue;
 			const rank = model.nameText.startsWith(phrase) || named ? 0 : 1;
-			const exactId =
-				model.idText === phrase || phrase.endsWith(` ${model.idText}`) || phrase.startsWith(`${model.idText} `);
-			found.push({ model, rank, score, order, exactId });
+			const exact = exactMatch(literal, group, model);
+			found.push({ model, rank, score, order, exact });
 		}
 	}
-	// An exact model id breaks an equal name match only within one provider; provider order breaks ties first, and the
-	// stable sort keeps model name order after that.
-	found.sort(
-		(a, b) => a.rank - b.rank || a.score - b.score || a.order - b.order || Number(b.exactId) - Number(a.exactId),
-	);
+	// A literal or provider-qualified exact model id wins over equal matches, then provider order breaks ties; the stable
+	// sort keeps model name order after that.
+	found.sort((a, b) => b.exact - a.exact || a.rank - b.rank || a.score - b.score || a.order - b.order);
 	return found.map(({ model }) => model);
+}
+
+/**
+ * How a literal query names `model`: its provider-qualified id (2), its bare id (1), or neither (0). The model id is
+ * compared as typed (case aside), never folded as a display name; the provider prefix may be its name, key or account.
+ */
+function exactMatch(literal: string, group: ModelGroup, model: ListedModel): number {
+	if (literal === model.literalId) return 1;
+	if (!literal.endsWith(`/${model.literalId}`)) return 0;
+	const provider = folded(literal.slice(0, -(model.literalId.length + 1)));
+	return provider === group.keyText || provider === group.providerText || provider === group.accountText ? 2 : 0;
 }
 
 type SearchWord = { readonly text: string; readonly stem?: string };
