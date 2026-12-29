@@ -28,7 +28,12 @@ jobs:
       mac-suites: ${{ steps.scope.outputs.mac-suites }}
       skip-runtime: ${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}
       skip-mac: ${{ steps.scope.outputs.mac-suites == '' }}
-      skip-matrix: ${{ steps.scope.outputs.docs-only == 'true' || steps.reuse.outputs.verified == 'true' }}
+      skip-matrix: ${{ steps.scope.outputs.skip-matrix == 'true' || steps.reuse.outputs.verified == 'true' }}
+      mac-vm-eligible: >-
+        ${{ vars.PI_MACOS_VM == 'true' && github.repository == 'fitchmultz/pi' && github.actor == 'fitchmultz' &&
+            ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
+              github.event.pull_request.user.login == 'fitchmultz' && github.event.pull_request.head.repo.full_name == github.repository) ||
+             ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) }}
     steps:
       - name: Checkout ${{ github.sha }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,6 +66,7 @@ jobs:
         run: node scripts/ci-reuse.mjs
 
   build-check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -117,6 +123,7 @@ jobs:
         run: npm run check:released-changelogs
 
   type-check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -138,6 +145,7 @@ jobs:
         run: npm run check -- --group=types
 
   package-install-check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -314,19 +322,17 @@ jobs:
   mac-capacity:
     name: macOS capacity ${{ github.sha }}
     needs: scope
+    # Nightly runs require an explicit route, including hosted-only retries.
     if: >-
-      needs.scope.outputs.skip-mac == 'false' && vars.PI_MACOS_VM == 'true' &&
-      github.repository == 'fitchmultz/pi' && github.actor == 'fitchmultz' && github.run_attempt == '1' &&
-      ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
-        github.event.pull_request.user.login == 'fitchmultz' && github.event.pull_request.head.repo.full_name == github.repository) ||
-       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'))
+      needs.scope.outputs.skip-mac == 'false' &&
+      (github.event_name == 'schedule' || (needs.scope.outputs.mac-vm-eligible == 'true' && github.run_attempt == '1'))
     runs-on: ubuntu-latest
     timeout-minutes: 65
     permissions:
       contents: read
       statuses: read
     outputs:
-      route: ${{ steps.capacity.outputs.route }}
+      route: ${{ steps.capacity.outcome == 'skipped' && 'hosted' || steps.capacity.outputs.route }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -340,6 +346,7 @@ jobs:
 
       - name: 'Check isolated macOS capacity: ${{ needs.scope.outputs.mac-suites }}'
         id: capacity
+        if: needs.scope.outputs.mac-vm-eligible == 'true' && github.run_attempt == '1'
         env:
           MAC_SUITES: ${{ needs.scope.outputs.mac-suites }}
           GH_TOKEN: ${{ github.token }}
@@ -454,11 +461,18 @@ jobs:
             echo "::error::Required CI job '$name' had result '$result' (allow_skip=$allow_skip)"
             exit 1
           }
+          skip_checks=false
+          skip_capacity=true
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            skip_checks=true
+            skip_capacity=false
+            SKIP_MAC=false
+          fi
           require_ok "scope" "$SCOPE_RESULT" "false"
-          require_ok "build-check" "$BUILD_CHECK_RESULT" "false"
-          require_ok "type-check" "$TYPE_CHECK_RESULT" "false"
-          require_ok "package-install-check" "$PACKAGE_INSTALL_RESULT" "false"
+          require_ok "build-check" "$BUILD_CHECK_RESULT" "$skip_checks"
+          require_ok "type-check" "$TYPE_CHECK_RESULT" "$skip_checks"
+          require_ok "package-install-check" "$PACKAGE_INSTALL_RESULT" "$skip_checks"
           require_ok "test" "$TEST_RESULT" "$SKIP_MATRIX"
-          require_ok "mac-capacity" "$MAC_CAPACITY_RESULT" "true"
+          require_ok "mac-capacity" "$MAC_CAPACITY_RESULT" "$skip_capacity"
           require_ok "test-mac" "$MAC_TEST_RESULT" "$SKIP_MAC"
           require_ok "mcp-conformance" "$MCP_RESULT" "$SKIP_RUNTIME"
