@@ -644,8 +644,10 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					nextKnown.add(row.manifest.name);
 				} else {
 					const identified = rememberedByDir.get(row.dir) ?? appliedByDir.get(row.dir);
-					if (identified !== undefined) nextKnown.add(identified);
-					else if (row.origin === "earendil") nextUnidentifiedBuiltIn = true;
+					if (identified !== undefined) {
+						rememberedByDir.set(row.dir, identified);
+						nextKnown.add(identified);
+					} else if (row.origin === "earendil") nextUnidentifiedBuiltIn = true;
 					else nextUnidentifiedThirdParty = true;
 				}
 			}

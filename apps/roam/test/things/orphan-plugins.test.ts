@@ -33,6 +33,7 @@ import {
 import { type DiscoveryRows, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ids, standInConfig, within } from "@earendil-works/pi-roam/v1/testing";
 import { runtimeFacet } from "../../src/api/v1/testing/things-host.ts";
+import type { AppliedIdentity } from "../../src/applied-plugins.ts";
 import { FollowedValue } from "../../src/followed-value.ts";
 import { idlePluginsView } from "../../src/idle-plugins-view.ts";
 import { PluginFailures } from "../../src/plugin-failures.ts";
@@ -143,11 +144,12 @@ afterEach(async () => {
 	active = undefined;
 });
 
-async function setupWithDiscovery(initial: readonly PluginRow[]) {
+async function setupWithDiscovery(initial: readonly PluginRow[], initialApplied: AppliedIdentity = { kinds: {} }) {
 	const discovery = new FollowedValue<DiscoveryRows>({
 		plugins: [...initial],
 		problems: [],
 	});
+	let currentApplied: AppliedIdentity = initialApplied;
 	const basePlugins = idlePluginsView(new PluginFailures());
 	const baseRows = basePlugins.rows();
 	const runtime = runtimeFacet(standInConfig(), undefined, {
@@ -156,6 +158,7 @@ async function setupWithDiscovery(initial: readonly PluginRow[]) {
 		rows: () => ({
 			...baseRows,
 			all: discovery.value.plugins,
+			applied: () => currentApplied,
 			byName: (name: PluginName) =>
 				discovery.value.plugins.find((each) => each.verdict.kind === "chosen" && each.manifest?.name === name),
 		}),
@@ -188,7 +191,21 @@ async function setupWithDiscovery(initial: readonly PluginRow[]) {
 		{ kind: TestArea.name, name: "Child", workspace: pi, input: {}, by: BY },
 		context,
 	);
-	return { w, store, pi, child, owner, asOwner, fixed, agentFixed, plain, discovery };
+	return {
+		w,
+		store,
+		pi,
+		child,
+		owner,
+		asOwner,
+		fixed,
+		agentFixed,
+		plain,
+		discovery,
+		setApplied: (next: AppliedIdentity) => {
+			currentApplied = next;
+		},
+	};
 }
 
 await describe("orphaned fixed things from disabled vs uninstalled plugins", async () => {
@@ -516,6 +533,52 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 					managed.list,
 					(l) => l.rows.find((r) => r.thing === fixed)?.uninstalled === true,
 					within("refreshes open list once broken installed folder is gone", ctx),
+				);
+			},
+			context,
+			{ principal: asOwner },
+		);
+	});
+
+	await it("retains an unreadable directory's identity recovered from applied() after applied metadata drops it", async () => {
+		const otherPlugin = ids.plugin("acme.other");
+		const otherDir = "/installed/other-broken";
+		const brokenOther: PluginRow = {
+			...pluginRow({ kind: "refused", reason: "bad json" }, null),
+			plugin: ids.pluginPath("other-broken"),
+			dir: otherDir,
+			origin: "installed",
+			manifest: null,
+		};
+		const { w, store, pi, asOwner, fixed, discovery, setApplied } = await setupWithDiscovery([brokenOther], {
+			kinds: {
+				server: [{ plugin: brokenOther.plugin, root: "/installed", dir: otherDir, name: otherPlugin }],
+			},
+		});
+		// Unload `acme.widgets` (absent from discovery while `other-broken` was identified as `acme.other` via applied()).
+		await w.reload(acme.folder, context, EMPTY_FACET);
+
+		// Drop `other-broken` from applied() and re-emit discovery while `other-broken` remains on disk with manifest: null.
+		setApplied({ kinds: {} });
+		discovery.set({ plugins: [brokenOther], problems: [] });
+
+		await w.host.root(
+			async (ctx) => {
+				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
+				(await managed.list.watch(ctx)).start(async () => {});
+				await until(
+					managed.list,
+					(l) => l.rows.find((r) => r.thing === fixed)?.uninstalled === true,
+					within(
+						"unrelated uninstalled third-party plugin stays uninstallable after applied() drops other-broken",
+						ctx,
+					),
+				);
+				await store.remove({ workspace: pi, thing: fixed }, context);
+				assert.equal(
+					w.rows("things").some((r) => r.thing === fixed),
+					false,
+					"unrelated third-party fixed orphan deleted after applied() dropped the identified broken dir",
 				);
 			},
 			context,
