@@ -105,7 +105,11 @@ beforeEach(async () => {
 		);
 		facetHost.serve(
 			SkillsList,
-			({ folder }, _p, _a, self) => ({ looked: self.get(LookAt, { folder }).looked, bundled: constant([]) }),
+			({ folder }, _p, _a, self) => ({
+				looked: self.get(LookAt, { folder }).looked,
+				bundled: constant([]),
+				pluginSkills: constant([]),
+			}),
 			{
 				admit: () =>
 					constant(refusing ? deny("no Work here") : allow({ kind: ThisDevice.name, within: "machine" as const })),

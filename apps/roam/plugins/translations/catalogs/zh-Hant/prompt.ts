@@ -45,6 +45,8 @@ export const catalog = {
 		skillsNowhere: "此工作階段沒有使用任何機器。",
 		skillsSession: "此工作階段的技能",
 		skillsNew: "新工作階段的技能",
+		skillsPlugins: "外掛程式技能",
+		skillsPluginsFailed: "無法讀取外掛程式技能。",
 		skillsSkipped: "已略過的技能",
 		skillMentionOnly: "僅在以 @ 提及時使用。",
 		skillNameUnusable: "名稱太長，無法以 @ 提及。",

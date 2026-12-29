@@ -28,7 +28,7 @@ import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./
 import { PluginSkills } from "./contract.worker.ts";
 import { AgentsLoads } from "./loads.ts";
 import { promptPlugin } from "./plugin.ts";
-import { bundledHints, pluginSkillsByPlugin } from "./plugin-skills.ts";
+import { bundledHints, bundledSkillInfo, pluginSkillsByPlugin } from "./plugin-skills.ts";
 import { projectContextSections } from "./project-context.ts";
 import { skillMentionWorker } from "./skill-expansion.ts";
 import { SkillsHeld } from "./skills-held.ts";
@@ -42,9 +42,13 @@ export default defineFacet((host, self) => {
 		BundledSkills,
 		(_params, _principal, _admitted, part) => {
 			const plugins = part.registry(PluginSkills);
-			return { skills: () => part.derive([plugins], ([registry]) => bundledHints(registry)) };
+			const pluginSkills = part.derive([plugins], ([registry]) => bundledSkillInfo(registry));
+			return {
+				skills: () => part.derive([pluginSkills], ([skills]) => bundledHints(skills)),
+				pluginSkills: () => pluginSkills,
+			};
 		},
-		{ admit: admitBySessionAccess(BundledSkills) },
+		{ admit: admitBySessionAccess(BundledSkills), accepts: { 1: {} } },
 	);
 	// The facet's loads (a reload's facet has its own): the part reads them, an object of their own follows the open
 	// harness for them (a registry is read from an object's `self`).

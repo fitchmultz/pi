@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
+	defineFacet,
 	type FolderPath,
 	type Host,
 	type PiRoamPrincipal,
@@ -29,6 +30,7 @@ import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, owner, person, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
+import { PluginSkills } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
 import { type FoundSkills, SkillsList } from "../skills-list.ts";
 
@@ -46,11 +48,45 @@ type World = {
 
 let w: World | undefined;
 
+const LONG_SKILL_NAME = "x".repeat(201);
+const FIRST_PLUGIN = ids.pluginPath("test-skill-first");
+const SECOND_PLUGIN = ids.pluginPath("test-skill-second");
+
 beforeEach(async () => {
 	const folder = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-skills-list-")));
 	const work = join(folder, "work");
 	await mkdir(work);
-	const t = await testServer({ plugins: [], recording: "recorded" }, context);
+	const t = await testServer(
+		{
+			plugins: [],
+			recording: "recorded",
+			facets: [
+				{
+					name: SECOND_PLUGIN,
+					facet: defineFacet((_host, self) => {
+						self.contribute(PluginSkills, [
+							{ id: "guide", text: "---\ndescription: Read the guide.\n---\nFull guide." },
+						]);
+					}),
+				},
+				{
+					name: FIRST_PLUGIN,
+					facet: defineFacet((_host, self) => {
+						self.contribute(PluginSkills, [
+							{
+								id: "song",
+								text: "---\nname: lyrics\ndescription: Write lyrics.\ndisable-model-invocation: true\n---\nWrite a song.",
+								files: [{ path: "notes.txt", content: "Writing notes." }],
+							},
+							{ id: "bare", text: "---\nname: bare\n---\nNo description." },
+							{ id: "long", text: `---\nname: ${LONG_SKILL_NAME}\ndescription: A long name.\n---\n` },
+						]);
+					}),
+				},
+			],
+		},
+		context,
+	);
 	const { project, session, machine } = await t.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const pi = await things.pi({}, ctx);
@@ -121,6 +157,44 @@ async function listed(ref: Reference<typeof SkillsList>, done: (found: FoundSkil
 const names = (found: FoundSkills) => found.skills.map(({ name }) => name);
 
 describe("the skills a location gives", () => {
+	it("keeps plugin skill metadata separate from empty filesystem results and legacy mention hints", async () => {
+		const ref = held();
+		const found = await listed(ref, () => true, "the empty filesystem look");
+		assert.deepEqual(found, { kind: "found", skills: [], skipped: [] });
+		assert.deepEqual(ref.bundled.value, [
+			{ name: "lyrics", description: "Write lyrics." },
+			{ name: "guide", description: "Read the guide." },
+		]);
+		const skills = await ref.pluginSkills.watch(context);
+		try {
+			assert.deepEqual(skills.value, [
+				{
+					plugin: FIRST_PLUGIN,
+					id: "song",
+					name: "lyrics",
+					description: "Write lyrics.",
+					disableModelInvocation: true,
+				},
+				{
+					plugin: FIRST_PLUGIN,
+					id: "long",
+					name: LONG_SKILL_NAME,
+					description: "A long name.",
+					disableModelInvocation: false,
+				},
+				{
+					plugin: SECOND_PLUGIN,
+					id: "guide",
+					name: "guide",
+					description: "Read the guide.",
+					disableModelInvocation: false,
+				},
+			]);
+		} finally {
+			await skills.stop();
+		}
+	});
+
 	it("lists project and user skills, each with its source and its file's full path", async () => {
 		const project = await putSkill(w!.work, "review");
 		const user = await putSkill(w!.t.home, "commit", "Writes commits.", ".config/pi/skills");

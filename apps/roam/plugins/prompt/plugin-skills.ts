@@ -1,19 +1,25 @@
 // Validate and project plugin skills identically on the server (new sessions) and the session's worker.
 
-import { type ComposeContext, isFullPath, type RegistryTable, type TableItem } from "@earendil-works/pi-roam/v1";
+import {
+	type ComposeContext,
+	isFullPath,
+	pluginPathOf,
+	type RegistryTable,
+	type TableItem,
+} from "@earendil-works/pi-roam/v1";
 import type { PluginSkill } from "./contract.worker.ts";
 import { skillFile } from "./skill-file.ts";
 import { isMentionable } from "./skill-mention.ts";
-import type { SkillHint } from "./skills-list.ts";
+import type { PluginSkillInfo, SkillHint } from "./skills-list.ts";
 
-/** The composed `PluginSkills` registry, keyed by plugin name in table order. */
+/** The composed `PluginSkills` registry, keyed by Chord plugin path in table order. */
 export type PluginSkillsMap = ReadonlyMap<string, TableItem<readonly PluginSkill[]>>;
 
 /** Allowed slug for a plugin skill's path component (`contract.worker.ts`). */
 const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /**
- * `PluginSkills`' composer: collects valid skills by plugin name in table order, reporting and skipping invalid IDs,
+ * `PluginSkills`' composer: collects valid skills by plugin in table order, reporting and skipping invalid IDs,
  * duplicate IDs within a plugin, and duplicate skill names across plugins (first by table order wins).
  */
 export function pluginSkillsByPlugin(
@@ -110,16 +116,23 @@ function invalidCompanion({ files }: PluginSkill): string | undefined {
 	return undefined;
 }
 
-/** The registry's unique, mentionable names in contribution order, without materializing any files. */
-export function bundledHints(registry: PluginSkillsMap): SkillHint[] {
-	const hints: SkillHint[] = [];
-	for (const { value } of registry.values()) {
+/** Each described plugin skill in registry order, without materializing any files. */
+export function bundledSkillInfo(registry: PluginSkillsMap): PluginSkillInfo[] {
+	const skills: PluginSkillInfo[] = [];
+	for (const item of registry.values()) {
+		const { value } = item;
+		const plugin = pluginPathOf(item);
 		for (const { id, text } of value) {
-			const { name = id, description } = skillFile(text);
-			if (description !== undefined && isMentionable(name)) {
-				hints.push({ name, description });
+			const { name = id, description, disableModelInvocation } = skillFile(text);
+			if (description !== undefined) {
+				skills.push({ plugin, id, name, description, disableModelInvocation });
 			}
 		}
 	}
-	return hints;
+	return skills;
+}
+
+/** The registry's mentionable names and descriptions, in contribution order. */
+export function bundledHints(skills: readonly PluginSkillInfo[]): SkillHint[] {
+	return skills.flatMap(({ name, description }) => (isMentionable(name) ? [{ name, description }] : []));
 }

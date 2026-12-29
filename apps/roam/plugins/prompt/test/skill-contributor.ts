@@ -5,18 +5,22 @@ import { join } from "node:path";
 import type { PluginSkill } from "../contract.worker.ts";
 
 /** Writes a test plugin folder that contributes `skills` to `PluginSkills`. */
-export async function writeContributorPlugin(dir: string, skills: readonly PluginSkill[]): Promise<void> {
+export async function writeContributorPlugin(
+	dir: string,
+	skills: readonly PluginSkill[],
+	workerOnly?: { readonly name: string; readonly title: string },
+): Promise<void> {
 	await mkdir(dir, { recursive: true });
 	await writeFile(
 		join(dir, "plugin.json"),
 		JSON.stringify({
-			name: "acme.bundled-skills",
+			name: workerOnly?.name ?? "acme.bundled-skills",
 			version: "1.0.0",
-			title: "Bundled Skills",
+			title: workerOnly?.title ?? "Bundled Skills",
 			description: "Test plugin contributing bundled skills.",
 		}),
 	);
-	for (const facet of ["server", "worker"]) {
+	for (const facet of workerOnly === undefined ? ["server", "worker"] : ["worker"]) {
 		await writeFile(
 			join(dir, `${facet}.ts`),
 			[

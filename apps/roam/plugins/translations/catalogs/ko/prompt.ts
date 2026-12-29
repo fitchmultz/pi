@@ -44,6 +44,8 @@ export const catalog = {
 		skillsNowhere: "이 세션은 어떤 머신에서도 작업하지 않습니다.",
 		skillsSession: "이 세션의 스킬",
 		skillsNew: "새 세션의 스킬",
+		skillsPlugins: "플러그인 스킬",
+		skillsPluginsFailed: "플러그인 스킬을 읽지 못했습니다.",
 		skillsSkipped: "건너뛴 스킬",
 		skillMentionOnly: "@로 멘션할 때만 사용합니다.",
 		skillNameUnusable: "이름이 너무 길어 @로 멘션할 수 없습니다.",

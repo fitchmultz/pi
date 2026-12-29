@@ -5,20 +5,22 @@
 // each its name, description and file, project ones first, then the files left out, listed where the session works;
 // at Global This device's home's, a switch turned off taking its skills out; at a project where its defaults start new
 // sessions. The part in a browser on the real server: `skills-form.test.ts` (the session's list on a phone).
-// roam-test: server plugins/prompt/test/home-service.ts
+// roam-test: server plugins/prompt/test/skill-service.ts
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
+import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useThing } from "@earendil-works/pi-roam/v1/web";
-import { waitFor } from "@testing-library/dom";
+import { waitFor, within } from "@testing-library/dom";
+import { asAgent } from "../../../test/component-world.node.ts";
 import { gone, present } from "../../../test/world-page.tsx";
 import { useSwitchesInEffect } from "../composer-place.tsx";
 import { type SkillsId, SkillsKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
 import { SkillsSettings } from "../skills-form.tsx";
-import { SkillsList } from "../skills-list.ts";
+import { BundledSkills, SkillsList } from "../skills-list.ts";
 import { SWITCHES } from "../switches-form.tsx";
 import { write } from "./prompt-case.node.ts";
 import { listedAt, NO_ROUTE, promptPage, rowLines, seeded, setsOf, thisDevice, turned, WORK } from "./prompt-world.tsx";
@@ -50,6 +52,13 @@ function PartAt({
 	) : null;
 }
 
+/** Draws the seeded Skills part at `place`. */
+async function showAt(page: ComponentPage, place: WorkspaceId) {
+	const skills = await seeded(page, SkillsKind);
+	page.render(<PartAt pi={page.pi} place={place} skills={skills} />);
+	await page.loaded();
+}
+
 /** The part drawn at `at` over `files`, all it lists there. */
 async function open(
 	at: "pi" | "project" | "session",
@@ -57,11 +66,8 @@ async function open(
 	viewport: Viewport = DESKTOP,
 ) {
 	const world = await promptPage({ files, viewport });
-	const { page, pi, home } = world;
-	const skills = await seeded(page, SkillsKind);
-	page.render(<PartAt pi={pi} place={world[at]} skills={skills} />);
-	await waitFor(() => assert.equal(listedAt(page, SkillsList).length, 1));
-	await page.loaded();
+	const { page, home } = world;
+	await showAt(page, world[at]);
 	return { ...world, full: (path: string) => `${home}/${path}` };
 }
 
@@ -96,8 +102,8 @@ describe("the skills a place's Settings list, on the page", () => {
 		const entry = `${WORK}/.agents/skills/skill-0/SKILL.md`;
 		const duplicate = ".config/pi/skills/review/SKILL.md";
 		const { page, full } = await open("session", { [entry]: named, [duplicate]: named });
-		await page.screen.findByText("No skills apply here.");
-		assert.equal(page.screen.getByRole("heading").textContent, "Skipped skills");
+		await page.screen.findByRole("heading", { name: "Skipped skills" });
+		assert.ok(page.screen.queryByText("No skills apply here.") === null);
 		assert.deepEqual(
 			[...document.querySelectorAll("[data-skills-skipped]")].map((row) => row.textContent),
 			[
@@ -112,7 +118,9 @@ describe("the skills a place's Settings list, on the page", () => {
 			...ten("Reviews"),
 			[`${WORK}/.agents/skills/skill-9/SKILL.md`]: skill("Skill 9", "disable-model-invocation: true\n"),
 		});
-		await waitFor(() => assert.equal(document.querySelectorAll("[data-skills-mention-only]").length, 1));
+		await waitFor(() =>
+			assert.equal(document.querySelectorAll("[data-skills-skill][data-skills-mention-only]").length, 1),
+		);
 		assert.match(
 			document.querySelector('[data-skills-skill="skill-9"]')?.textContent ?? "",
 			/Only when mentioned with @/,
@@ -126,11 +134,66 @@ const BARE = `${WORK}/.pi/skills/bare/SKILL.md`;
 const COMMIT = ".config/pi/skills/commit/SKILL.md";
 const FILES = { [REVIEW]: skill("Reviews code."), [BARE]: skill(), [COMMIT]: skill("Writes commits.") };
 
+describe("plugin skills in Settings", () => {
+	it("shows installed plugin skills by plugin title at Global with no filesystem skills", async () => {
+		const { page } = await open("pi", {});
+		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		const bundled = within(plugins.getByRole("region", { name: "Bundled Skills" }));
+		assert.deepEqual(
+			bundled.getAllByRole("listitem").map((row) => row.textContent?.split("\n").slice(0, 2)),
+			[
+				["@lyrics", "Write lyrics."],
+				["@guide", "Read the guide."],
+				["@review", "Plugin review."],
+				["@commit", "Plugin commit."],
+			],
+		);
+		assert.ok(
+			plugins.queryByRole("region", { name: "Session Tools" }) === null,
+			"Global doesn't have a session worker",
+		);
+		assert.ok(page.screen.queryByText("No skills apply here.") === null);
+	});
+
+	it("marks the plugin skill that is only used when mentioned", async () => {
+		const { page } = await open("pi", {});
+		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		const mentionOnly = plugins.getByText(/Only when mentioned with @\./);
+		assert.equal(
+			mentionOnly.closest("[data-skills-plugin-skill]")?.getAttribute("data-skills-plugin-skill"),
+			"lyrics",
+		);
+	});
+
+	it("shows the session's plugin skills alongside the status for no machine", async () => {
+		const { page, session } = await promptPage();
+		await asAgent(sessionOf(session), "moveLocation", { location: null });
+		await showAt(page, session);
+		assert.ok(page.screen.getByText("This session works on no machine.").checkVisibility());
+		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		assert.ok(
+			within(plugins.getByRole("region", { name: "Session Tools" }))
+				.getByText(/^@walkthrough /)
+				.checkVisibility(),
+		);
+		assert.deepEqual(listedAt(page, SkillsList), [], "no filesystem location to hold");
+		assert.ok(page.screen.queryByText("No skills apply here.") === null);
+	});
+
+	it("reports a refused plugin skills read instead of claiming the session has no skills", async () => {
+		const { page, session } = await promptPage();
+		page.calls.refuseHolds(BundledSkills, "the worker's plugin skills are unavailable");
+		await showAt(page, session);
+		assert.ok(page.screen.getByText("The plugin skills couldn't be read.").checkVisibility());
+		assert.ok(page.screen.queryByText("No skills apply here.") === null);
+	});
+});
+
 // The browser's `skills-form.test.ts` keeps the session's list on a phone.
 describe("the skills a place's Settings list, at each place", () => {
 	const heading = async () => (await present("[data-skills-heading]")).textContent;
 
-	it("lists the session's skills under the switches: name, description, file; then those left out (desktop)", async () => {
+	it("lists the session's filesystem, skipped, and plugin skills separately (desktop)", async () => {
 		const { page, session, work, full } = await open("session", FILES);
 		assert.deepEqual(await rowLines('[data-skills-skill="review"]'), [
 			"@review · Project skills",
@@ -144,8 +207,8 @@ describe("the skills a place's Settings list, at each place", () => {
 		]);
 		assert.equal(await heading(), "Skills for this session");
 		assert.deepEqual(
-			page.screen.getAllByRole("heading").map((item) => item.textContent),
-			["Skills for this session", "Skipped skills"],
+			page.screen.getAllByRole("heading", { level: 3 }).map((item) => item.textContent),
+			["Skills for this session", "Skipped skills", "Plugin skills"],
 		);
 		assert.ok(page.screen.getAllByRole("switch").every((row) => row.hasAttribute("data-disabled")));
 		assert.deepEqual(await rowLines(`[data-skills-skipped="${full(BARE)}"]`), [
@@ -162,6 +225,14 @@ describe("the skills a place's Settings list, at each place", () => {
 			[{ workspace: session, machine: await thisDevice(page), folder: work }],
 			"where the session works",
 		);
+		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		assert.ok(
+			within(plugins.getByRole("region", { name: "Bundled Skills" }))
+				.getByText(/^@guide /)
+				.checkVisibility(),
+		);
+		const worker = within(plugins.getByRole("region", { name: "Session Tools" }));
+		assert.ok(worker.getByText(/^@walkthrough /).checkVisibility());
 	});
 
 	for (const viewport of [DESKTOP, PHONE]) {
@@ -177,9 +248,15 @@ describe("the skills a place's Settings list, at each place", () => {
 				"This device's home",
 			);
 			await page.user.click(await present('[data-skills-switch="user"]'));
-			assert.deepEqual(await rowLines('[data-skills-state="none"]'), ["No skills apply here."]);
+			await gone('[data-skills-skill="commit"]');
 			assert.deepEqual(setsOf(page), [{ user: false }], "the user's switch turned off");
 			await gone("[data-skills-switch][data-disabled]");
+			await page.user.click(await present('[data-skills-switch="project"]'));
+			await page.loaded();
+			assert.deepEqual(setsOf(page), [{ user: false }, { project: false }]);
+			const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+			assert.ok(plugins.getByText(/^@commit /).checkVisibility());
+			assert.ok(page.screen.queryByText("No skills apply here.") === null);
 			assert.ok(!document.querySelector("[data-error-line]"));
 		});
 
