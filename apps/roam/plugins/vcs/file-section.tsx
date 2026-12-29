@@ -60,6 +60,7 @@ export type FileWorkingInfo = {
 	readonly staged: boolean;
 	readonly unstaged: boolean;
 	readonly untracked: boolean;
+	readonly conflicted: boolean;
 };
 
 /** Optional quick actions rendered on an uncommitted file's section header. */
@@ -110,7 +111,9 @@ export const FileSection = memo(function FileSection({
 	const side = useSessionSide();
 	const commentCount = threads.reduce((sum, thread) => sum + 1 + thread.replies.length, 0);
 	const { path, previous } = file;
-	const canDiscard = Boolean(working?.info.unstaged && !working.info.untracked && working.capabilities.discard);
+	const canDiscard = Boolean(
+		working?.info.unstaged && !working.info.untracked && !working.info.conflicted && working.capabilities.discard,
+	);
 	if (confirmDiscard && !canDiscard) setConfirmDiscard(false);
 	const request = useMemo(() => ({ place, path, previous, whole, staged }), [place, path, previous, whole, staged]);
 	const patch = useLoad(
@@ -164,16 +167,18 @@ export const FileSection = memo(function FileSection({
 			ref={near.ref}
 		>
 			<header className={styles.fileHead}>
-				<IconButton
-					aria-expanded={open}
-					aria-label={open ? t("collapse") : t("expand")}
-					className={styles.chevron}
-					disabled={stale}
-					hierarchy="tertiary"
-					onClick={() => (viewed ? onViewed(path, false) : onOpen(path, !open))}
-				>
-					{open ? <ExpandMoreIcon /> : <ChevronRightIcon />}
-				</IconButton>
+				{staged ? null : (
+					<IconButton
+						aria-expanded={open}
+						aria-label={open ? t("collapse") : t("expand")}
+						className={styles.chevron}
+						disabled={stale}
+						hierarchy="tertiary"
+						onClick={() => (viewed ? onViewed(path, false) : onOpen(path, !open))}
+					>
+						{open ? <ExpandMoreIcon /> : <ChevronRightIcon />}
+					</IconButton>
+				)}
 				<StatusLetter status={file.status} />
 				<span className={styles.fileLabel} data-long={added.length + removed.length > 10 || undefined}>
 					<button
@@ -278,16 +283,18 @@ export const FileSection = memo(function FileSection({
 							{t("allLines")}
 						</Button>
 					) : null}
-					<label className={styles.viewed}>
-						<input
-							checked={viewed}
-							data-vcs-viewed=""
-							disabled={stale}
-							onChange={(event) => onViewed(path, event.target.checked)}
-							type="checkbox"
-						/>
-						{t("viewed")}
-					</label>
+					{staged ? null : (
+						<label className={styles.viewed}>
+							<input
+								checked={viewed}
+								data-vcs-viewed=""
+								disabled={stale}
+								onChange={(event) => onViewed(path, event.target.checked)}
+								type="checkbox"
+							/>
+							{t("viewed")}
+						</label>
+					)}
 				</span>
 			</header>
 			{previous === undefined || !open ? null : <Text className={styles.note}>{t("renamedFrom", previous)}</Text>}

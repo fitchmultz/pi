@@ -858,11 +858,13 @@ describe("working-tree quick actions", () => {
 		await page.screen.findByText("unstaged-extra-line");
 		await page.user.click(page.screen.getByRole("checkbox", { name: "Viewed" }));
 		await waitFor(() => assert.equal(page.screen.queryByText("unstaged-extra-line"), null));
-		// Clicking the staged entry still opens the staged-only diff (git diff --cached).
+		// Clicking the staged entry still opens the staged-only diff (git diff --cached), without Viewed/Collapse controls.
 		await page.user.click(await present('[data-vcs-staged-preview="a.txt"]'));
-		await present('[data-vcs-staged-preview-section="a.txt"]');
+		const preview = await present('[data-vcs-staged-preview-section="a.txt"]');
 		await page.screen.findByText("staged-only-line");
 		assert.equal(page.screen.queryByText("unstaged-extra-line"), null);
+		assert.equal(preview.querySelector("[data-vcs-viewed]"), null);
+		assert.equal(preview.querySelector('button[aria-label="Collapse"]'), null);
 		// Returning to All files restores the combined view (with Viewed preserved).
 		await page.user.click(await present("[data-vcs-all-files]"));
 		await waitFor(() => assert.equal(document.querySelector('[data-vcs-staged-preview-section="a.txt"]'), null));

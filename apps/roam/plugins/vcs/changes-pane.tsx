@@ -1045,11 +1045,16 @@ function workingInfoByFile(workingTree: WorkingTree | undefined): ReadonlyMap<st
 	const map = new Map<string, FileWorkingInfo>();
 	if (workingTree === undefined) return map;
 	for (const file of workingTree.staged) {
-		map.set(file.path, { staged: true, unstaged: false, untracked: false });
+		map.set(file.path, { staged: true, unstaged: false, untracked: false, conflicted: false });
 	}
 	for (const file of workingTree.unstaged) {
 		const prev = map.get(file.path);
-		map.set(file.path, { staged: prev?.staged ?? false, unstaged: true, untracked: file.untracked });
+		map.set(file.path, {
+			staged: prev?.staged ?? false,
+			unstaged: true,
+			untracked: file.untracked,
+			conflicted: file.conflicted === true,
+		});
 	}
 	return map;
 }
@@ -1215,7 +1220,7 @@ function WorkingTreeControls({
 					</div>
 					<ul className={styles.stagedList} data-vcs-unstaged-list="">
 						{unstaged.map((file) => {
-							const canDiscard = !file.untracked && capabilities.discard;
+							const canDiscard = !file.untracked && !file.conflicted && capabilities.discard;
 							const confirming = confirmingDiscard === file.path;
 							return (
 								<li className={styles.stagedRow} data-vcs-unstaged-file={file.path} key={file.path}>

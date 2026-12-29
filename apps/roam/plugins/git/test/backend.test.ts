@@ -369,7 +369,7 @@ describe("git working-tree quick actions", () => {
 		}
 	});
 
-	it("preserves unresolved merge conflicts when unstaging all", async () => {
+	it("preserves unresolved merge conflicts and MERGE_HEAD across stage-all and unstage-all", async () => {
 		const dir = await freshRepo();
 		try {
 			await git(dir, "checkout", "-b", "other");
@@ -382,23 +382,32 @@ describe("git working-tree quick actions", () => {
 			await git(dir, "commit", "-m", "Main change");
 			// Trigger a real UU merge conflict on a.txt.
 			assert.throws(() => git(dir, "merge", "other"));
-			// Also stage a separate regular file while the conflict is active.
+			// Create an unstaged regular file while the conflict is active.
 			await writeFile(join(dir, "regular.txt"), "staged alongside conflict\n");
-			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["regular.txt"] }, context);
-			const before = await GIT_BACKEND.working!(env, dir, context);
+			// Stage all must stage regular.txt while leaving a.txt conflicted/unmerged.
+			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			const stagedState = await GIT_BACKEND.working!(env, dir, context);
 			assert.deepEqual(
-				before.staged.map((f) => f.path),
+				stagedState.staged.map((f) => f.path),
 				["regular.txt"],
 			);
-			assert.ok(before.unstaged.some((f) => f.path === "a.txt"));
+			const conflictEntry = stagedState.unstaged.find((f) => f.path === "a.txt");
+			assert.equal(conflictEntry?.conflicted, true);
 
-			// Unstage all must unstage regular.txt without destroying a.txt's unmerged conflict stages.
+			// Unstage all must unstage regular.txt without destroying a.txt's unmerged conflict stages or MERGE_HEAD.
 			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
 			const after = await GIT_BACKEND.working!(env, dir, context);
 			assert.deepEqual(after.staged, []);
-			assert.ok(after.unstaged.some((f) => f.path === "a.txt"));
+			assert.equal(after.unstaged.find((f) => f.path === "a.txt")?.conflicted, true);
 			const unmerged = await git(dir, "ls-files", "-u");
 			assert.match(unmerged, /\ba\.txt$/m);
+			assert.ok(git(dir, "rev-parse", "--verify", "MERGE_HEAD").trim().length > 0);
+
+			// Even after resolving the conflict, unstage-all (HEAD -- .) must preserve MERGE_HEAD.
+			await writeFile(join(dir, "a.txt"), "resolved\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["a.txt"] }, context);
+			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
+			assert.ok(git(dir, "rev-parse", "--verify", "MERGE_HEAD").trim().length > 0);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}

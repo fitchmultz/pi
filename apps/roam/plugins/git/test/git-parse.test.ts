@@ -86,19 +86,19 @@ describe("git's output read", () => {
 		});
 	});
 
-	it("keeps unmerged conflict pairs out of staged", () => {
+	it("keeps unmerged conflict pairs out of staged and marks them conflicted", () => {
 		const out =
 			"UU both.ts\0AA added.ts\0DU deleted-us.ts\0DD deleted-both.ts\0AU add-us.ts\0UD del-them.ts\0UA add-them.ts\0";
 		assert.deepEqual(porcelainStatus(out), {
 			staged: [],
 			unstaged: [
-				{ path: "add-them.ts", status: "modified", untracked: false },
-				{ path: "add-us.ts", status: "modified", untracked: false },
-				{ path: "added.ts", status: "modified", untracked: false },
-				{ path: "both.ts", status: "modified", untracked: false },
-				{ path: "del-them.ts", status: "modified", untracked: false },
-				{ path: "deleted-both.ts", status: "deleted", untracked: false },
-				{ path: "deleted-us.ts", status: "modified", untracked: false },
+				{ path: "add-them.ts", status: "modified", untracked: false, conflicted: true },
+				{ path: "add-us.ts", status: "modified", untracked: false, conflicted: true },
+				{ path: "added.ts", status: "modified", untracked: false, conflicted: true },
+				{ path: "both.ts", status: "modified", untracked: false, conflicted: true },
+				{ path: "del-them.ts", status: "modified", untracked: false, conflicted: true },
+				{ path: "deleted-both.ts", status: "deleted", untracked: false, conflicted: true },
+				{ path: "deleted-us.ts", status: "modified", untracked: false, conflicted: true },
 			],
 		});
 	});

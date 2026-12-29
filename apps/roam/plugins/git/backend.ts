@@ -335,12 +335,32 @@ async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus>
 	};
 }
 
-/** Stages `target` (selected paths or the entire working tree) into the index. */
+/**
+ * Stages `target` (selected paths or the entire working tree) into the index. During an unresolved merge conflict,
+ * `all` stages only non-conflicted paths so conflict markers are never silently marked resolved.
+ */
 async function stageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
 	switch (target.kind) {
-		case "all":
+		case "all": {
+			const unmerged = await git.must(["ls-files", "-u", "-z"], 64 * 1024, context);
+			if (unmerged.stdout !== "") {
+				const out = await git.must(
+					["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+					8 * 1024 * 1024,
+					context,
+				);
+				const { unstaged } = porcelainStatus(out.stdout);
+				const paths = unstaged.filter((entry) => entry.conflicted !== true).map((entry) => entry.path);
+				if (paths.length === 0) return;
+				const BATCH = 200;
+				for (let at = 0; at < paths.length; at += BATCH) {
+					await git.mustWrite(["add", "--", ...paths.slice(at, at + BATCH)], 64 * 1024, context);
+				}
+				return;
+			}
 			await git.mustWrite(["add", "-A"], 64 * 1024, context);
 			return;
+		}
 		case "paths":
 			assertRepoPaths(target.paths);
 			await git.mustWrite(["add", "--", ...target.paths], 64 * 1024, context);
@@ -350,8 +370,8 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 
 /**
  * Unstages `target` from the index, handling unborn branches (no HEAD commit yet), unresolved merge conflicts, and
- * staged renames cleanly. During a merge conflict, `all` unstages only non-unmerged staged paths so conflict stages
- * stay intact. For staged renames, both the new path and its previous path are reset together.
+ * staged renames cleanly. Always uses pathspec-scoped index resets (`HEAD -- ...`) so `MERGE_HEAD` is never cleared.
+ * During a merge conflict, `all` unstages only non-unmerged staged paths so conflict stages stay intact.
  */
 async function unstageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
 	const head = await git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096, context);
@@ -376,7 +396,7 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 				await unstageLiteralPaths(git, hasHead, list, context);
 				return;
 			}
-			if (hasHead) await git.mustWrite(["reset", "-q", "HEAD"], 64 * 1024, context);
+			if (hasHead) await git.mustWrite(["reset", "-q", "HEAD", "--", "."], 64 * 1024, context);
 			else
 				await git.mustWrite(
 					["rm", "-r", "--cached", "-f", "-q", "--ignore-unmatch", "--", "."],
@@ -451,10 +471,13 @@ async function commitStaged(git: Git, message: string, context: Context): Promis
 	if (staged.exitCode === 0)
 		throw invalid("args", "git: nothing staged to commit", { message: messages.message("nothingStaged") });
 	const created = await git.mustWrite(["commit", "-m", trimmed], 64 * 1024, context);
+	const fallback: CommitResult = { subject: (trimmed.split(/\r?\n/, 1)[0] ?? "").slice(0, 500) };
 	const ref = committedShortId(created.stdout);
-	if (ref === undefined) {
-		return { subject: (trimmed.split(/\r?\n/, 1)[0] ?? "").slice(0, 500) };
+	if (ref === undefined) return fallback;
+	try {
+		const head = await git.must(["log", "-1", "--format=%H%x00%h%x00%s", ref, "--"], 4096, context);
+		return commitResult(head.stdout);
+	} catch {
+		return fallback;
 	}
-	const head = await git.must(["log", "-1", "--format=%H%x00%h%x00%s", ref], 4096, context);
-	return commitResult(head.stdout);
 }

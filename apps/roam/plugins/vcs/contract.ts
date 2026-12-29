@@ -248,6 +248,7 @@ export const WorkingFile = obj({
 	previous: opt(RepoPath),
 	status: FileStatus,
 	untracked: bool(),
+	conflicted: opt(bool()),
 });
 
 /** One file in the working tree's staged or unstaged list (see `WorkingFile`). */

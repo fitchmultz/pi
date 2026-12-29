@@ -128,7 +128,7 @@ export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[
 		}
 		if (xy === "!!") continue;
 		if (UNMERGED_PAIRS.has(xy)) {
-			unstaged.push({ path, status: xy === "DD" ? "deleted" : "modified", untracked: false });
+			unstaged.push({ path, status: xy === "DD" ? "deleted" : "modified", untracked: false, conflicted: true });
 			continue;
 		}
 		const hasPrevious = x === "R" || x === "C" || y === "R" || y === "C";
