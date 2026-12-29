@@ -533,13 +533,11 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 			assertRepoPaths(target.paths);
 			const expanded = await withRenamedPeers(git, target.paths, "staged", context);
 			const unmergedOut = await git.must(["ls-files", "-u", "-z", "--", ...expanded], 64 * 1024, context);
-			const unmerged = stageEntries(unmergedOut.stdout).tracked;
-			for (const path of expanded) {
-				if (unmerged.has(path))
-					throw invalid("args", `git: cannot unstage conflicted path: ${path}`, {
-						message: messages.message("cannotUnstageConflicted", path),
-					});
-			}
+			const [firstUnmerged] = stageEntries(unmergedOut.stdout).tracked;
+			if (firstUnmerged !== undefined)
+				throw invalid("args", `git: cannot unstage conflicted path: ${firstUnmerged}`, {
+					message: messages.message("cannotUnstageConflicted", firstUnmerged),
+				});
 			await unstageLiteralPaths(git, hasHead, expanded, context);
 			return;
 		}
@@ -587,12 +585,21 @@ async function withRenamedPeers(
 
 /**
  * Safely discards tracked working-tree changes for `paths` by restoring them from the index.
- * Refuses if any requested path is untracked, a submodule gitlink (`160000`), or outside the repository root.
+ * Refuses if any requested path is untracked, intent-to-add (`git add -N`), a submodule gitlink (`160000`), or
+ * outside the repository root.
  */
 async function discardPaths(git: Git, paths: readonly string[], context: Context): Promise<void> {
 	assertRepoPaths(paths);
-	const stageOut = await git.must(["ls-files", "--stage", "-z", "--", ...paths], 8 * 1024 * 1024, context);
+	const [stageOut, statusOut] = await Promise.all([
+		git.must(["ls-files", "--stage", "-z", "--", ...paths], 8 * 1024 * 1024, context),
+		git.must(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ...paths], 8 * 1024 * 1024, context),
+	]);
 	const { tracked, submodules } = stageEntries(stageOut.stdout);
+	const intentToAdd = porcelainStatus(statusOut.stdout).unstaged.find((entry) => entry.untracked);
+	if (intentToAdd !== undefined)
+		throw invalid("args", `git: cannot discard untracked path: ${intentToAdd.path}`, {
+			message: messages.message("cannotDiscardUntracked", intentToAdd.path),
+		});
 	for (const path of paths) {
 		if (!tracked.has(path))
 			throw invalid("args", `git: cannot discard untracked path: ${path}`, {

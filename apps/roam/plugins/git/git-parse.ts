@@ -125,7 +125,7 @@ export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[
 		const xy = `${x}${y}`;
 		const path = record.slice(3);
 		if (path === "") continue;
-		if (xy === "??") {
+		if (xy === "??" || xy === " A") {
 			unstaged.push({ path, status: "added", untracked: true });
 			continue;
 		}

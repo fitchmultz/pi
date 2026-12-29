@@ -479,4 +479,48 @@ describe("git working-tree quick actions", () => {
 			await rm(subSrc, { recursive: true, force: true });
 		}
 	});
+
+	it("treats intent-to-add files as untracked and refuses to discard them", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "ita.txt"), "precious new content\n");
+			git(dir, "add", "-N", "ita.txt");
+			const status = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(status.staged, []);
+			assert.deepEqual(status.unstaged, [{ path: "ita.txt", status: "added", untracked: true }]);
+			await assert.rejects(
+				() => GIT_BACKEND.discard!(env, dir, ["ita.txt"], context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+			assert.equal(await readFile(join(dir, "ita.txt"), "utf8"), "precious new content\n");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects unstaging a directory pathspec containing an unresolved conflict descendant", async () => {
+		const dir = await freshRepo();
+		try {
+			await mkdir(join(dir, "sub"), { recursive: true });
+			await writeFile(join(dir, "sub", "c.txt"), "base\n");
+			git(dir, "add", "-A");
+			git(dir, "commit", "-m", "Add sub/c.txt");
+			git(dir, "checkout", "-b", "other");
+			await writeFile(join(dir, "sub", "c.txt"), "other\n");
+			git(dir, "add", "-A");
+			git(dir, "commit", "-m", "Other sub/c.txt");
+			git(dir, "checkout", "main");
+			await writeFile(join(dir, "sub", "c.txt"), "main\n");
+			git(dir, "add", "-A");
+			git(dir, "commit", "-m", "Main sub/c.txt");
+			assert.throws(() => git(dir, "merge", "other"));
+			await assert.rejects(
+				() => GIT_BACKEND.unstage!(env, dir, { kind: "paths", paths: ["sub"] }, context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+			assert.match(git(dir, "ls-files", "-u"), /\bsub\/c\.txt$/m);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
 });

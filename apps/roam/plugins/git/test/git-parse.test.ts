@@ -138,6 +138,10 @@ describe("git's output read", () => {
 			staged: [{ path: "ok.ts", status: "modified", untracked: false }],
 			unstaged: [],
 		});
+		assert.deepEqual(porcelainStatus(" A intent.ts\0"), {
+			staged: [],
+			unstaged: [{ path: "intent.ts", status: "added", untracked: true }],
+		});
 	});
 
 	it("extracts created commit short hashes from git commit stdout", () => {
