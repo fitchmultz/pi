@@ -811,14 +811,14 @@ describe("working-tree quick actions", () => {
 		assert.ok(document.querySelector('[data-vcs-unstaged-file="b.txt"]') !== null);
 		await page.user.click(await present('[data-vcs-discard-item="b.txt"]'));
 		await page.user.click(await present('[data-vcs-discard-item-confirm="b.txt"]'));
-		await waitFor(() => assert.equal(document.querySelector('[data-vcs-unstaged-file="b.txt"]'), null));
+		await waitFor(() => assert.ok(document.querySelector('[data-vcs-unstaged-file="b.txt"]') === null));
 
 		// Stage a.txt -> appears in Staged + Commit bar, then Unstage -> back to Unstaged.
 		await page.user.click(await present('[data-vcs-stage-item="a.txt"]'));
 		await present('[data-vcs-staged-file="a.txt"]');
 		await present("[data-vcs-commit-bar]");
 		await page.user.click(await present('[data-vcs-unstage-item="a.txt"]'));
-		await waitFor(() => assert.equal(document.querySelector('[data-vcs-staged-file="a.txt"]'), null));
+		await waitFor(() => assert.ok(document.querySelector('[data-vcs-staged-file="a.txt"]') === null));
 
 		// Stage all and commit (preserving multiline subject + body via Shift+Enter).
 		await page.user.click(await present("[data-vcs-stage-all]"));
@@ -829,7 +829,7 @@ describe("working-tree quick actions", () => {
 		assert.equal(input.value, "Commit from Changes pane\n\nBody details");
 		await page.user.click(await present("[data-vcs-commit]"));
 		await page.screen.findByText("Commit from Changes pane");
-		assert.equal(document.querySelector("[data-vcs-staged-section]"), null);
+		assert.ok(document.querySelector("[data-vcs-staged-section]") === null);
 	});
 
 	it("exposes per-file Stage and Discard in the status panel for staged-then-reverted files (HEAD == worktree)", async () => {
@@ -857,21 +857,21 @@ describe("working-tree quick actions", () => {
 		// Combined working diff shows both lines initially; mark Viewed to collapse it.
 		await page.screen.findByText("unstaged-extra-line");
 		await page.user.click(page.screen.getByRole("checkbox", { name: "Viewed" }));
-		await waitFor(() => assert.equal(page.screen.queryByText("unstaged-extra-line"), null));
+		await waitFor(() => assert.ok(page.screen.queryByText("unstaged-extra-line") === null));
 		// Clicking the staged entry still opens the staged-only diff (git diff --cached), without Viewed/Collapse controls.
 		await page.user.click(await present('[data-vcs-staged-preview="a.txt"]'));
 		const preview = await present('[data-vcs-staged-preview-section="a.txt"]');
 		await page.screen.findByText("staged-only-line");
-		assert.equal(page.screen.queryByText("unstaged-extra-line"), null);
-		assert.equal(preview.querySelector("[data-vcs-viewed]"), null);
-		assert.equal(preview.querySelector('button[aria-label="Collapse"]'), null);
-		assert.equal(preview.querySelector('[data-vcs-stage="a.txt"]'), null);
-		assert.equal(preview.querySelector('[data-vcs-discard="a.txt"]'), null);
+		assert.ok(page.screen.queryByText("unstaged-extra-line") === null);
+		assert.ok(preview.querySelector("[data-vcs-viewed]") === null);
+		assert.ok(preview.querySelector('button[aria-label="Collapse"]') === null);
+		assert.ok(preview.querySelector('[data-vcs-stage="a.txt"]') === null);
+		assert.ok(preview.querySelector('[data-vcs-discard="a.txt"]') === null);
 		assert.ok(preview.querySelector('[data-vcs-unstage="a.txt"]') !== null);
 		// Returning to All files restores the combined view (with Viewed preserved and file still collapsed).
 		await page.user.click(await present("[data-vcs-all-files]"));
-		await waitFor(() => assert.equal(document.querySelector('[data-vcs-staged-preview-section="a.txt"]'), null));
-		assert.equal(page.screen.queryByText("unstaged-extra-line"), null);
+		await waitFor(() => assert.ok(document.querySelector('[data-vcs-staged-preview-section="a.txt"]') === null));
+		assert.ok(page.screen.queryByText("unstaged-extra-line") === null);
 		assert.equal((page.screen.getByRole("checkbox", { name: "Viewed" }) as HTMLInputElement).checked, true);
 	});
 
@@ -887,6 +887,6 @@ describe("working-tree quick actions", () => {
 		await page.screen.findByText("changed-line");
 		await page.user.click(await present("[data-vcs-working-retry]"));
 		await present('[data-vcs-unstaged-file="a.txt"]');
-		assert.equal(document.querySelector("[data-vcs-working-error]"), null);
+		assert.ok(document.querySelector("[data-vcs-working-error]") === null);
 	});
 });
