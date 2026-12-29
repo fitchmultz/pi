@@ -1613,7 +1613,7 @@ describe("carriers", () => {
 		assert.ok(messages.includes("slow job done"));
 	});
 
-	it("a one-shot frees its name even when its caller stops waiting: its carrier archives it", async () => {
+	it("archives a one-shot and reports its answer when its caller stops waiting", async () => {
 		const asked = Promise.withResolvers<void>();
 		const finish = Promise.withResolvers<void>();
 		const code =
@@ -1628,6 +1628,7 @@ describe("carriers", () => {
 					return say("job done")();
 				},
 			],
+			[/job done/, say("received")],
 		]);
 		const running = h.ask("fan out and stop", context);
 		await asked.promise;
@@ -1644,7 +1645,11 @@ describe("carriers", () => {
 			archived.some(({ conversation }) => conversation === key),
 			"archived: its name is free",
 		);
-		assert.deepEqual(await reportsOf(key), [], "a one-shot's answer is its script's, never reported");
+		assert.deepEqual(
+			(await reportsOf(key)).map(({ said }) => said),
+			["job done"],
+			"the cancelled wait sends one report",
+		);
 	});
 
 	it("a send with once is refused: once is for spawn", async () => {
@@ -1851,6 +1856,51 @@ describe("answer and list, read whole", () => {
 });
 
 describe("the archive follower", () => {
+	it("retries a transient Stop failure on the next settings change while the subagent stays archived", async (t) => {
+		const { world } = await archiveWorld();
+		const model = heldAnswer("done");
+		try {
+			const open = await world.harness(context);
+			await open.ready(context);
+			const { durable } = open;
+			const agent = await durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+			const key = conversationKey(agent.id);
+			FAUX.setResponses([model.respond]);
+			await open.submit(key, { author: SENDER, text: "start", requestId: "r" }, context);
+			await model.entered;
+			const ready = open.ready;
+			let readyCalls = 0;
+			t.mock.method(open, "ready", async (...args: Parameters<typeof ready>) => {
+				if (readyCalls++ === 0) throw new Error("transient Stop failure");
+				await ready(...args);
+			});
+			const archived = { name: "running", archived: true as const };
+			world.settle({ ...SETTINGS, conversations: new Map([[key, archived]]) });
+			await eventually(
+				() => world.errors.length,
+				(count) => count === 1,
+			);
+			assert.equal((await durable.snapshot(StopsDoc, agent.id, context))?.count ?? 0, 0);
+			world.settle({
+				...SETTINGS,
+				conversations: new Map([
+					[key, archived],
+					[ids.conversation("777"), { ...archived, name: "other" }],
+				]),
+			});
+			await eventually(
+				async () => (await durable.snapshot(StopsDoc, agent.id, context))?.count ?? 0,
+				(count) => count === 1,
+			);
+			model.release();
+			await durable.waitForIdle(context);
+			assert.equal((await durable.snapshot(LiveDoc, agent.id, context))?.runFailure?.reason, "aborted");
+		} finally {
+			model.release();
+			await world.close(context);
+		}
+	});
+
 	// The archive's Stop waits for the parts; the session's work ending meanwhile is the end of its work, not a failure.
 	it("gives way to the session's end while its Stop waits for the parts, without a routine failure", async () => {
 		const { world, hold, waiting, release } = await archiveWorld();

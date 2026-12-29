@@ -252,7 +252,7 @@ describe("the Global steps", () => {
 				<Staged pi={pi} shown={{ step: "skills", state: { kind: "set-up" }, provider: true }} View={SkillsStep} />,
 			);
 			await boxHolds(["OpenRouter", machine, "Session defaults", "Coding tools", "AGENTS.md files"]);
-			assert.equal(document.querySelector("[data-tour-box] ol")?.getAttribute("aria-label"), "Global");
+			assert.equal(document.querySelector("[data-tour-box] ol")?.getAttribute("aria-label"), "Settings");
 			assert.equal(document.querySelectorAll("[data-tour-box] ol > li[aria-hidden]").length, 1, "one dim cell");
 			assert.ok(document.querySelector("[data-tour-box] [data-children]") !== null, "the session's frame inside");
 			await page.loaded();

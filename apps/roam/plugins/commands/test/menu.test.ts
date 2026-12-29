@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type ThingId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	BROWSER_SKIP,
@@ -25,8 +26,10 @@ import {
 	thingsStore,
 	type Viewport,
 } from "@earendil-works/pi-roam/v1/testing";
-import { piSettings } from "../../../test/page-tools.ts";
+import { pathTo, piSettings } from "../../../test/page-tools.ts";
 import { BY } from "../../../test/things/kind-server.ts";
+import { SplitResult } from "../contract.web.ts";
+import { Keys } from "../own.ts";
 
 let page: OpenedPage | undefined;
 
@@ -78,6 +81,7 @@ const UP: Key = { key: "ArrowUp", code: "ArrowUp", keyCode: 38 };
 /** DevTools' modifier bits. */
 const CTRL = 2;
 const META = 4;
+const SHIFT = 8;
 
 /** `mod`'s modifier bit on `browser`'s device, as the page reads it: Meta on Apple's, Ctrl elsewhere. */
 async function modOf(browser: Browser): Promise<number> {
@@ -97,6 +101,39 @@ async function at(browser: Browser, path: string): Promise<void> {
 }
 
 describe("the command menu", { skip: BROWSER_SKIP }, () => {
+	it("opens the highlighted session in a split when Split result is bound to Shift+Tab", async () => {
+		const { page, session } = await opened(DESKTOP);
+		const { browser, server } = page;
+		const store = await thingsStore(server.host, context);
+		const other = await store.makeWorkspace(
+			{ kind: SessionWorkspace.name, workspace: store.pi, name: "Split target", input: {}, by: BY },
+			context,
+		);
+		await server.host.root(
+			async (ctx) => {
+				const keys = await ctx.get(MyPreferences, { key: Keys.name });
+				await keys.set({ version: 1, value: { [SplitResult.id]: { add: ["shift+tab"] } } }, ctx);
+			},
+			context,
+			{ principal: page.as },
+		);
+		await page.open(pathTo([store.pi, session], "?app=pi.coding.app"));
+		await browser.wait(`document.querySelector('[data-coding-pane-header="${session}"]') !== null`);
+		await press(browser, KEY_K, await modOf(browser));
+		await browser.wait(OPEN);
+		await browser.type("[data-command-menu] input", "Split target");
+		await browser.wait(`${HIGHLIGHTED} === "Split target"`);
+		await browser.wait(
+			`/tab|⇥/iu.test(document.querySelector('[data-command-row="Split target"] kbd')?.textContent ?? "")`,
+		);
+		await press(browser, TAB, SHIFT);
+		await browser.wait(CLOSED);
+		await browser.wait(`document.querySelector('[data-coding-pane-header="${other}"]') !== null`);
+		assert.ok(
+			await browser.evaluate(`document.querySelector('[data-coding-pane-header="${session}"]')?.checkVisibility()`),
+		);
+	});
+
 	for (const [name, viewport] of [
 		["desktop", DESKTOP],
 		["phone", PHONE],
@@ -129,8 +166,9 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 					})()`),
 					"every command has a visible icon",
 				);
-				const row = await browser.box("[data-command-row][data-highlighted]");
-				const more = await browser.box("[data-command-row][data-highlighted] + [data-command-more]");
+				const action = "[data-command-row]:has(+ [data-command-more])";
+				const row = await browser.box(action);
+				const more = await browser.box(`${action} + [data-command-more]`);
 				assert.ok(row.x + row.width >= more.x + more.width, "the highlight extends behind the menu button");
 				if (name === "phone") assert.deepEqual([more.width, more.height], [32, 32], "the default icon button");
 				const visible = `document.querySelector("[data-command-more]").checkVisibility({ opacityProperty: true })`;
@@ -149,7 +187,12 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 				await browser.type("[data-command-menu] input", "deploy");
 				await browser.wait(GO_TO_SHOWN);
 				await browser.wait(`document.querySelector('[data-command-row="Deploy fix"]') !== null`);
-				assert.equal(await browser.evaluate('document.querySelector("[data-command-group]")'), null);
+				assert.ok(
+					await browser.evaluate(
+						'document.querySelector(\'[data-command-row="Deploy fix"]\').closest("[data-command-group]") !== null',
+					),
+					"typed session results have a heading",
+				);
 				await browser.settled("[data-command-menu]");
 				assert.ok(
 					await browser.evaluate(`[...document.querySelectorAll("[data-command-row]")].every((row) => {
@@ -269,7 +312,10 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 		await browser.settled("[data-command-menu]");
 		const second = `document.querySelectorAll("[data-command-more]")[1]`;
 		// Tab through the form and the first two rows. The scroll area can itself be a tab stop.
-		for (let step = 0; step < 6; step++) {
+		const tabStops = await browser.evaluate<number>(
+			`document.querySelectorAll("[data-command-menu] :is(button, a, input, [tabindex])").length`,
+		);
+		for (let step = 0; step < tabStops; step++) {
 			await press(browser, TAB);
 			if (await browser.evaluate(`document.activeElement === ${second}`)) break;
 		}

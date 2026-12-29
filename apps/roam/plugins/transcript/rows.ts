@@ -303,11 +303,74 @@ export function afterKey(prefix: "act" | "cmp", before: string): string {
 }
 
 /**
- * The committed rows of `items`, each row from `cache` (see the file's head). One pass over the items for the results
- * and the calls made, one for the rows. A result whose call lies outside the loaded items (above the window) is a call
- * of its own with what the result says (the generic card's name and output), until a page brings the call: then the
- * call has it. `standalone` names the tools whose calls are rows of their own; `placement` where each call's result for
- * the reader shows; `detail` how much of a turn shows.
+ * One append history's indexes and rendering checkpoints. A result, timestamp collision, or silent turn can revise
+ * an earlier entry; only the suffix from that entry is replayed. Ordinary appends resume the active group.
+ */
+export class CommittedRowState {
+	readonly results = new Map<string, EntryRecord>();
+	readonly called = new Map<string, number>();
+	readonly duplicateAnswerTimes = new Set<number>();
+	readonly silentAnswers = new Map<EntryId, EntryId>();
+	readonly #resultAt = new Map<string, number>();
+	readonly #answerAt = new Map<EntryId, number>();
+	readonly #answerTimes = new Map<number, number>();
+	#length = 0;
+	readonly rows: Row[] = [];
+	readonly placed: Row[] = [];
+	readonly presented: Row[] = [];
+	readonly checkpoints: RowCheckpoint[] = [];
+	preview: Row | undefined;
+
+	/** Indexes only the appended items and answers the earliest item they can change. */
+	append(items: readonly TranscriptItem[]): number {
+		let changed = this.#length;
+		for (let at = this.#length; at < items.length; at++) {
+			const item = items[at]!;
+			if (item.kind !== "entry") continue;
+			const { entry } = item;
+			const message = entry.model?.[0];
+			if (entry.kind === KNOWN.assistant && message?.role === "assistant") {
+				this.#answerAt.set(entry.id, at);
+				const before = this.#answerTimes.get(message.timestamp);
+				if (before === undefined) this.#answerTimes.set(message.timestamp, at);
+				else if (!this.duplicateAnswerTimes.has(message.timestamp)) {
+					this.duplicateAnswerTimes.add(message.timestamp);
+					changed = Math.min(changed, before);
+				}
+				for (const part of message.content) {
+					if (part.type !== "toolCall" || this.called.has(part.id)) continue;
+					this.called.set(part.id, at);
+					changed = Math.min(changed, this.#resultAt.get(part.id) ?? at);
+				}
+			} else if (entry.kind === KNOWN.toolResult) {
+				const id = (message as { toolCallId?: string } | undefined)?.toolCallId;
+				if (id === undefined) continue;
+				if (!this.#resultAt.has(id)) this.#resultAt.set(id, at);
+				this.results.set(id, entry);
+				changed = Math.min(changed, this.called.get(id) ?? at);
+			} else if (SilentTurnEntry.is(entry) && entry.data.reply !== null) {
+				this.silentAnswers.set(entry.data.reply, entry.id);
+				changed = Math.min(changed, this.#answerAt.get(entry.data.reply) ?? at);
+			}
+		}
+		this.#length = items.length;
+		return changed;
+	}
+}
+
+type RowCheckpoint = {
+	readonly rows: number;
+	readonly activity: ActivityCheckpoint;
+	readonly requests: number;
+	readonly userRow: number;
+	readonly requestsBeforeUser: number;
+};
+
+/**
+ * The committed rows of `items`, each row from `cache` (see the file's head). Indexes new entries and resumes the
+ * rows at the earliest entry they changed. A result whose call lies outside the loaded items (above the window)
+ * is a call of its own until a page brings the call. `standalone` names tools drawn in their own row; `placement`
+ * says where their results show; `detail` says how much of a turn shows.
  */
 export function committedRows(
 	items: readonly TranscriptItem[],
@@ -318,40 +381,35 @@ export function committedRows(
 	detail: Detail,
 	revealEntry?: EntryId,
 	hidden: ReadonlySet<string> = hiddenTools(undefined),
+	state = new CommittedRowState(),
 ): readonly Row[] {
-	const results = new Map<string, EntryRecord>();
-	const called = new Set<string>();
-	const answerTimes = new Set<number>();
-	const duplicateAnswerTimes = new Set<number>();
-	const silentAnswers = new Map<EntryId, EntryId>();
-	for (const item of items) {
-		if (item.kind !== "entry") continue;
-		const message = item.entry.model?.[0];
-		if (item.entry.kind === KNOWN.assistant) {
-			if (message?.role !== "assistant") continue;
-			if (answerTimes.has(message.timestamp)) duplicateAnswerTimes.add(message.timestamp);
-			else answerTimes.add(message.timestamp);
-			for (const part of message.content) {
-				if (part.type === "toolCall") called.add(part.id);
-			}
-		} else if (item.entry.kind === KNOWN.toolResult) {
-			const id = (item.entry.model?.[0] as { toolCallId?: string } | undefined)?.toolCallId;
-			if (id !== undefined) results.set(id, item.entry);
-		} else if (SilentTurnEntry.is(item.entry) && item.entry.data.reply !== null) {
-			silentAnswers.set(item.entry.data.reply, item.entry.id);
-		}
+	const start = state.append(items);
+	const { rows, placed, checkpoints, presented } = state;
+	const appendOnly = start === checkpoints.length - 1;
+	const before = checkpoints[start];
+	const kept = before?.rows ?? 0;
+	const replaced = rows.slice(kept);
+	if (state.preview !== undefined) replaced.push(state.preview);
+	rows.length = kept;
+	checkpoints.length = start;
+	let requests = before?.requests ?? 0;
+	let userRow = before?.userRow ?? 0;
+	let requestsBeforeUser = before?.requestsBeforeUser ?? 0;
+	const activity = new Activity(rows, cache, standalone, placement, detail, hidden, before?.activity);
+	if (before === undefined) {
+		const more = items[0]?.kind === "earlier";
+		rows.push(cache.row("edge", [more], () => ({ kind: "edge", key: "edge", more })));
 	}
-	const rows: Row[] = [];
-	let hasRequests = false;
-	const activity = new Activity(rows, cache, standalone, placement, detail, hidden);
-	rows.push(
-		cache.row("edge", [items[0]?.kind === "earlier"], () => ({
-			kind: "edge",
-			key: "edge",
-			more: items[0]?.kind === "earlier",
-		})),
-	);
-	for (const item of items) {
+	const checkpoint = (): RowCheckpoint => ({
+		rows: rows.length,
+		activity: activity.checkpoint(),
+		requests,
+		userRow,
+		requestsBeforeUser,
+	});
+	for (let at = start; at < items.length; at++) {
+		checkpoints.push(checkpoint());
+		const item = items[at]!;
 		if (item.kind === "earlier") continue;
 		if (item.kind === "gap") {
 			activity.flush();
@@ -365,7 +423,7 @@ export function committedRows(
 				const result = entry.model?.[0] as { toolCallId?: string; toolName?: string } | undefined;
 				if (
 					result?.toolCallId !== undefined &&
-					!called.has(result.toolCallId) &&
+					!state.called.has(result.toolCallId) &&
 					!hidden.has(result.toolName ?? "")
 				) {
 					activity.call(calls.ofResult(entry, result.toolCallId));
@@ -380,20 +438,22 @@ export function committedRows(
 			case KNOWN.assistant:
 				assistantRows(
 					entry,
-					results,
+					state.results,
 					activity,
 					rows,
 					cache,
 					calls,
-					duplicateAnswerTimes,
+					state.duplicateAnswerTimes,
 					revealEntry,
-					silentAnswers.get(entry.id),
+					state.silentAnswers.get(entry.id),
 				);
 				break;
 			case KNOWN.input:
 			case KNOWN.user:
 			case KNOWN.chat: {
 				activity.flush();
+				userRow = rows.length;
+				requestsBeforeUser = requests;
 				const key = `e:${entry.id}`;
 				rows.push(cache.row(key, [entry], () => ({ kind: "user", key, entry })));
 				break;
@@ -426,17 +486,58 @@ export function committedRows(
 			}
 			default: {
 				activity.flush();
-				if (entry.kind === "pi.things.request") hasRequests = true;
+				if (entry.kind === "pi.things.request") requests++;
 				const key = `e:${entry.id}`;
 				rows.push(cache.row(key, [entry], () => ({ kind: "entry", key, entry })));
 			}
 		}
 	}
-	activity.flush();
-	const placed = hasRequests ? placeRequestRows(rows) : rows;
-	const collapsed = collapseSwarms(placed, cache);
-	cache.sweep();
-	return collapsed;
+	checkpoints.push(checkpoint());
+	state.preview = activity.preview();
+	if (state.preview !== undefined) rows.push(state.preview);
+	// A request can move only within its turn, never across a user row. Re-read those rows only if a request in the
+	// affected turn may move; a historical request does not make new appends walk that history.
+	const needsPlacement =
+		requests > (before === undefined ? 0 : appendOnly ? before.requests : before.requestsBeforeUser);
+	const placeFrom = needsPlacement ? (before?.userRow ?? 0) : kept;
+	const dirtyFrom = Math.min(placeFrom, placed.length);
+	const nestedIndex = new Map<CallRef, ReadonlyMap<string, ListedCall>>();
+	if (needsPlacement) {
+		placed.length = placeFrom;
+		for (const row of placeRequestRows(rows.slice(placeFrom))) placed.push(row);
+	} else {
+		placed.length = kept;
+		for (let at = kept; at < rows.length; at++) placed.push(rows[at]!);
+	}
+	let collapseFrom = before === undefined ? 0 : dirtyFrom;
+	if (collapseFrom > 0) {
+		const tailKind = swarmKindOf(placed[collapseFrom - 1]!, nestedIndex);
+		if (tailKind !== undefined) {
+			while (collapseFrom > 0 && swarmKindOf(placed[collapseFrom - 1]!, nestedIndex) === tailKind) {
+				collapseFrom--;
+			}
+		}
+	}
+	let presentedFrom = 0;
+	if (before !== undefined && collapseFrom > 0) {
+		const anchor = placed[collapseFrom - 1]!;
+		const anchorAt = findPresentedAnchor(presented, anchor);
+		if (anchorAt === -1) {
+			collapseFrom = 0;
+			presentedFrom = 0;
+		} else {
+			presentedFrom = anchorAt + 1;
+		}
+	}
+	const replacedSwarms =
+		before === undefined
+			? []
+			: presented.slice(presentedFrom).filter((row) => row.kind === "swarm-calls" || row.kind === "swarm-reports");
+	presented.length = presentedFrom;
+	for (const row of collapseSwarms(placed.slice(collapseFrom), cache, nestedIndex)) presented.push(row);
+	if (state.preview !== undefined) rows.pop();
+	cache.sweep(before === undefined ? undefined : [...replaced, ...replacedSwarms]);
+	return presented.slice();
 }
 
 /** Canonical tool name for subagent delegation spawns (built-in `pi.subagents` plugin). */
@@ -485,14 +586,37 @@ function subagentReportConversation(row: Row): string | undefined {
 	return undefined;
 }
 
+/** Classifies whether `row` participates in a collapsible swarm run (`spawn` or `report`). */
+function swarmKindOf(
+	row: Row,
+	nestedIndex: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+): "spawn" | "report" | undefined {
+	if (swarmCallItemOf(row, nestedIndex) !== undefined) return "spawn";
+	if (subagentReportConversation(row) !== undefined && (row.kind === "user" || row.kind === "entry")) {
+		return "report";
+	}
+	return undefined;
+}
+
+/** Finds the index of the unchanged non-swarm anchor row in `presented` (scanning backward from the suffix). */
+function findPresentedAnchor(presented: readonly Row[], anchor: Row): number {
+	for (let index = presented.length - 1; index >= 0; index--) {
+		if (presented[index] === anchor || presented[index]!.key === anchor.key) return index;
+	}
+	return -1;
+}
+
 /**
  * Collapses runs of `>= 2` consecutive subagent spawn rows into one `swarm-calls` strip, and runs of `>= 2` consecutive
  * subagent report entries into one `swarm-reports` strip. Single spawns and single standalone reports stay individual
  * rows.
  */
-function collapseSwarms(rows: readonly Row[], cache: RowCache<Row>): readonly Row[] {
+function collapseSwarms(
+	rows: readonly Row[],
+	cache: RowCache<Row>,
+	nestedIndex: Map<CallRef, ReadonlyMap<string, ListedCall>>,
+): readonly Row[] {
 	const out: Row[] = [];
-	const nestedIndex = new Map<CallRef, ReadonlyMap<string, ListedCall>>();
 	let index = 0;
 	while (index < rows.length) {
 		const row = rows[index]!;
@@ -661,11 +785,11 @@ class Activity {
 	readonly #standalone: Standalone;
 	readonly #placement: ResultPlacement;
 	readonly #detail: Detail;
+	readonly #rebuilding: boolean;
 	readonly hidden: ReadonlySet<string>;
-	#steps: Step[] = [];
-	/** What the row's cache compares: each step's call or entry. */
-	#inputs: (CallRef | EntryRecord)[] = [];
+	#steps: Step[];
 	#answeredAt: EpochMs | undefined;
+	#version: number;
 
 	constructor(
 		rows: Row[],
@@ -674,13 +798,31 @@ class Activity {
 		placement: ResultPlacement,
 		detail: Detail,
 		hidden: ReadonlySet<string>,
+		before?: ActivityCheckpoint,
 	) {
 		this.#rows = rows;
 		this.#cache = cache;
 		this.#standalone = standalone;
 		this.#placement = placement;
 		this.#detail = detail;
+		this.#rebuilding = before === undefined;
 		this.hidden = hidden;
+		this.#steps = before?.steps ?? [];
+		this.#version = before?.version ?? 0;
+		if (before !== undefined) {
+			this.#steps.length = before.length;
+			this.#answeredAt = before.answeredAt;
+		}
+	}
+
+	/** An append resumes the current group without rereading any of the entries that formed it. */
+	checkpoint(): ActivityCheckpoint {
+		return {
+			steps: this.#steps,
+			length: this.#steps.length,
+			answeredAt: this.#answeredAt,
+			version: this.#version,
+		};
 	}
 
 	/** Whether texts that calls follow are the run's notes (detail 1), not answers of their own. */
@@ -711,7 +853,7 @@ class Activity {
 			this.#rows.push(this.#cache.row(key, [call], () => ({ kind: "step", key, call })));
 		} else {
 			this.#steps.push({ kind: "call", call });
-			this.#inputs.push(call);
+			this.#version = this.#cache.nextVersion();
 		}
 		if (call.kind === "call" && this.#placement.of(call)) {
 			this.flush();
@@ -749,8 +891,8 @@ class Activity {
 	thought(entry: EntryRecord, answeredAt: EpochMs | undefined): void {
 		if (this.#detail <= 2) {
 			this.#steps.push({ kind: "thought", entry });
-			this.#inputs.push(entry);
 			this.#answeredAt = answeredAt;
+			this.#version = this.#cache.nextVersion();
 			return;
 		}
 		this.flush();
@@ -764,7 +906,7 @@ class Activity {
 	/** Adds answer `entry`'s text to the run as a note (detail 1: calls follow it). */
 	note(entry: EntryRecord): void {
 		this.#steps.push({ kind: "note", entry });
-		this.#inputs.push(entry);
+		this.#version = this.#cache.nextVersion();
 	}
 
 	/** Ends the turn: its run. */
@@ -785,25 +927,49 @@ class Activity {
 
 	/** Ends the run: its row, keyed after the row before it. */
 	flush(): void {
-		const steps = this.#steps;
-		const inputs = this.#inputs;
-		const answeredAt = this.#answeredAt;
+		const row = this.preview();
 		this.#steps = [];
-		this.#inputs = [];
 		this.#answeredAt = undefined;
-		if (steps.length === 0) return;
+		if (row !== undefined) this.#rows.push(row);
+	}
+
+	/** A snapshot of the unfinished group. Its backing steps stay private for the next append. */
+	preview(): Row | undefined {
+		if (this.#steps.length === 0) return undefined;
 		const key = afterKey("act", this.#rows.at(-1)!.key);
-		this.#rows.push(
-			this.#cache.row(key, [answeredAt, ...inputs], () => ({
+		return this.#cache.row(
+			key,
+			[this.#version],
+			() => ({
 				kind: "activity",
 				key,
-				steps,
-				answeredAt,
+				steps: this.#steps.slice(),
+				answeredAt: this.#answeredAt,
 				state: "settled",
-			})),
+			}),
+			// A prepend or splice creates new checkpoints. Preserve identities for equivalent groups on that full pass.
+			this.#rebuilding
+				? (row) =>
+						row.kind === "activity" &&
+						row.answeredAt === this.#answeredAt &&
+						row.steps.length === this.#steps.length &&
+						this.#steps.every((step, at) => {
+							const old = row.steps[at]!;
+							return step.kind === "call"
+								? old.kind === "call" && step.call === old.call
+								: old.kind === step.kind && step.entry === old.entry;
+						})
+				: undefined,
 		);
 	}
 }
+
+type ActivityCheckpoint = {
+	readonly steps: Step[];
+	readonly length: number;
+	readonly answeredAt: EpochMs | undefined;
+	readonly version: number;
+};
 
 /**
  * Each call's `CallRef`, kept per tool-call part while its result stays the same (weak: parts leave with entries).

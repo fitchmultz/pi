@@ -166,7 +166,7 @@ function renderKey(
 
 /** `text`, found at `index` in `language`'s chain (its length: the first catalog), a fallback reported past the first. */
 function found(language: Language, source: MessagesSource, key: string, index: number, text: string): string {
-	if (index > 0) {
+	if (index > 0 && language.translations.deferred?.has(language.locale) !== true) {
 		const used = language.chain[index];
 		language.report({ kind: "fallback", namespace: source.namespace, locale: language.locale, key, used });
 	}

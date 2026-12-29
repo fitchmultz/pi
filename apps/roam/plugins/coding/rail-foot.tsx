@@ -1,15 +1,14 @@
 // The rail's foot (target §20, "The rail"; on a phone the drawer's foot): what it shows, gathered into a plain model
 // (`RailFootModel`), drawn by the `RailFootView` token (the built-in `rail-foot-view.tsx`, or a plugin's replacement).
 // The gear opens Pi's Settings face, whose You group leads to the person's settings, and closes Global settings while
-// they show; Inbox is the frame's (`rail-inbox.tsx`), left to the host's menu in the shared phone bar; the things switch
-// is the rail model's.
+// they show. Custom footers may also use Inbox and the rail's display switch.
 
 import { PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
-import { useLinks, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import { useLinks, useMessages, useWorkspace } from "@earendil-works/pi-roam/v1/web";
 import { useSharedPhoneBar } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useMemo } from "react";
 import { RailFootView } from "./contract.web.ts";
-import { useRailInbox } from "./rail-inbox.tsx";
+import { messages } from "./messages.ts";
 import type { RailThings } from "./rail-model.ts";
 
 /**
@@ -51,18 +50,25 @@ export type RailFootProps = {
 	readonly frame: RailFootFrame;
 	/** Close of Global settings, only while they show. */
 	readonly closeGlobal: (() => void) | undefined;
+	readonly inbox?:
+		| {
+				readonly count: number | undefined;
+				readonly open: () => void;
+				readonly close: (() => void) | undefined;
+		  }
+		| undefined;
 	readonly shown: RailThings;
 	readonly show: (things: RailThings) => void;
 };
 
 /** The foot: its model gathered, drawn by `RailFootView` (see the file's head). */
-export function RailFoot({ frame, closeGlobal, shown, show }: RailFootProps) {
+export function RailFoot({ frame, closeGlobal, inbox, shown, show }: RailFootProps) {
 	const links = useLinks();
+	const shared = useSharedPhoneBar();
+	const { t, locale } = useMessages(messages);
 	// Pi: the page's one hold (the chrome holds it for the page's life).
 	const pi = useWorkspace(PI_WORKSPACE, INFO);
 	const info = pi.kind === "ready" ? pi.held.data.info : undefined;
-	const railInbox = useRailInbox();
-	const shared = useSharedPhoneBar();
 	const model = useMemo((): RailFootModel => {
 		const settings =
 			info?.present === true
@@ -77,23 +83,25 @@ export function RailFoot({ frame, closeGlobal, shown, show }: RailFootProps) {
 						},
 					}
 				: undefined;
-		const inbox =
-			railInbox === undefined || (railInbox.narrow && shared)
+		const entry =
+			inbox === undefined || (frame.kind === "drawer" && shared)
 				? undefined
 				: {
-						pressed: railInbox.close !== undefined,
+						pressed: inbox.close !== undefined,
 						toggle: () => {
-							const { close } = railInbox;
-							if (close === undefined) return railInbox.open();
+							if (inbox.close === undefined) return inbox.open();
 							if (frame.kind === "drawer") frame.close();
-							close();
+							inbox.close();
 						},
-						label: railInbox.label,
-						tip: railInbox.name,
-						waiting: railInbox.badge !== undefined,
+						label:
+							inbox.count === undefined
+								? t("inbox")
+								: t("inboxCount", inbox.count.toLocaleString(locale), inbox.count === 1),
+						tip: t("inbox"),
+						waiting: (inbox.count ?? 0) > 0,
 					};
-		return { frame, settings, inbox, things: { shown, show } };
-	}, [frame, info, closeGlobal, links, railInbox, shared, shown, show]);
+		return { frame, settings, inbox: entry, things: { shown, show } };
+	}, [frame, info, closeGlobal, links, inbox, shared, t, locale, shown, show]);
 	return <RailFootView model={model} />;
 }
 

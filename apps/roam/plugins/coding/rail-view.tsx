@@ -6,8 +6,10 @@ import { useMessages, useMessageText } from "@earendil-works/pi-roam/v1/web";
 import type { ReactNode } from "react";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
+import { NeedsYouButton } from "./rail-inbox.tsx";
 import type { RailModel } from "./rail-model.ts";
 import { RailNew } from "./rail-new.tsx";
+import { RailOptions } from "./rail-options.tsx";
 
 /** The rail over `model` (see the file's head). */
 export function RailViewImpl({ model }: { readonly model: RailModel }) {
@@ -33,10 +35,19 @@ export function RailViewImpl({ model }: { readonly model: RailModel }) {
 		);
 	}
 	return (
-		<nav aria-label={t("rail")} className={styles.rail} data-coding-rail={root}>
+		<nav
+			aria-label={t("rail")}
+			className={styles.rail}
+			data-coding-rail={root}
+			data-coding-things-shown={model.thingsShown}
+		>
 			<Stack align="stretch" className={`${styles.controls} ${styles.actions}`} data-coding-rail-actions="">
 				<RailNew model={model} />
 				{header}
+				<div className={styles.railOptions}>
+					<NeedsYouButton />
+					<RailOptions model={model} />
+				</div>
 			</Stack>
 			<Stack align="stretch" data-coding-browse="" gap="small">
 				{body}

@@ -10,7 +10,7 @@ use crate::sys::{self, Input, Launch};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,7 +135,12 @@ enum LogMode {
 }
 
 fn open_log(path: &str, mode: LogMode) -> io::Result<File> {
+    let path = Path::new(path);
     let fresh = matches!(mode, LogMode::New);
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    if fresh && let Some(parent) = parent {
+        fs::create_dir_all(parent)?;
+    }
     let mut options = OpenOptions::new();
     options
         .read(true)
@@ -160,7 +165,7 @@ fn open_log(path: &str, mode: LogMode) -> io::Result<File> {
         }
         log.set_len(0)?;
         #[cfg(unix)]
-        File::open(std::path::Path::new(path).parent().unwrap())?.sync_all()?;
+        File::open(parent.unwrap_or_else(|| Path::new(".")))?.sync_all()?;
     }
     Ok(log)
 }
@@ -272,7 +277,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         remove_commit_hook: Mutex::new(None),
     };
     let mode = if fresh {
-        // Publish ownership before creating or truncating the caller's log. Never undo it after that point.
+        // Publish ownership before creating or truncating the caller's log.
         #[cfg(unix)]
         File::open(folder.parent().unwrap())
             .and_then(|parent| parent.sync_all())
@@ -286,7 +291,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     } else {
         LogMode::Finished
     };
-    let log_error = match open_log(&holder.log_path, mode) {
+    match open_log(&holder.log_path, mode) {
         Ok(log) => {
             let job = &mut holder.state.get_mut().unwrap().job;
             // A crash before the PID was recorded may have left the previous file untouched.
@@ -300,10 +305,12 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
                 }
             }
             holder.log = Some(Mutex::new(log));
-            None
         }
-        Err(e) => Some(failed(e)),
-    };
+        // No command was attempted. Let the caller fix the path and retry without leaving a detached holder.
+        // Once we call launch, its failed commands still have the normal inspection and idempotency contract.
+        Err(e) if fresh => return Err(cleanup(failed(e))),
+        Err(_) => {}
+    }
     if !fresh {
         holder
             .persist(&holder.state.lock().unwrap())
@@ -317,11 +324,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     if !fresh {
         report(json!({"existing":true}));
     } else {
-        let result = match log_error {
-            Some(e) => Err(e),
-            None => launch(&holder, request.unwrap()),
-        };
-        match result {
+        match launch(&holder, request.unwrap()) {
             Ok(running) => {
                 report(json!({"pid":holder.state.lock().unwrap().job["pid"]}));
                 collect(&holder, running, messages);

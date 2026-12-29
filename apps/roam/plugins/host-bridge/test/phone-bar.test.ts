@@ -46,7 +46,9 @@ const DESKTOP: Values = {
 const MENU = "[data-phone-menu]";
 const DRAWER = "[data-phone-navigation]";
 const RAIL = "[data-coding-rail-open]";
-const INBOX = "[data-coding-inbox-entry]";
+const NEEDS_YOU = "[data-coding-needs-you]";
+const ATTENTION = "[data-coding-needs-you-sheet]";
+const SETTINGS = "[data-coding-rail-foot] [data-coding-pi-settings]";
 const LEFT = "[data-coding-drawer-kept]";
 /** An app with a Close link in its title bar and no rail (`test/plugins/bar-hold`). */
 const CLOSE_APP = "/?app=roam-test-bar-hold.close";
@@ -210,26 +212,29 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 	}, BUILDS);
 	after(() => bar?.close());
 
-	it("moves Inbox only with a replacement, follows its count live and navigates from the sheet's entry", async (t) => {
+	it("opens Needs you from the shared menu, with a live count and attention dot", async (t) => {
 		const { pi, shell, workspace, start, wait, click, back, at, rect, settled, open, values, ask } = bar;
 		const { inFrame } = shell;
 		await open(start, { ...PHONE, regions: [] });
-		await wait(element(`${LEFT} ${INBOX}`));
+		await wait(`${element(`${LEFT} ${SETTINGS}`)} && ${element(`${LEFT} ${NEEDS_YOU}`)}`);
 		assert.equal(await inFrame(`${element(MENU)} === null`), true, "old host");
 		await values(PHONE);
-		await wait(`${element(MENU)} && ${element(RAIL)} && !${element(`${LEFT} ${INBOX}`)}`);
+		await wait(`${element(MENU)} && ${element(RAIL)}`);
 		assert.equal(await inFrame(`${element(RAIL)}.getBoundingClientRect().left`), 8);
 		await click(RAIL);
 		await wait(element("[data-coding-drawer]"));
+		assert.equal(await inFrame(`${element(`${LEFT} ${SETTINGS}`)}?.getAttribute("aria-label")`), "Settings");
+		assert.equal(await inFrame(`${element(`${LEFT} [data-coding-rail-foot] ${NEEDS_YOU}`)} === null`), true);
 		assert.equal(await inFrame(`${element(LEFT)}.getBoundingClientRect().top`), PHONE.insets.top);
 		await back();
 		await wait(`!${element("[data-coding-drawer]")}`);
 		await click(MENU);
-		await wait(element(`${DRAWER} ${INBOX}`));
+		await wait(element(`${DRAWER} ${NEEDS_YOU}`));
 		assert.equal(await inFrame(`${element(`${MENU} [data-notice]`)} === null`), true);
 		await ask(t);
-		await wait(element(`${DRAWER} [data-coding-inbox-badge="1"]`));
-		assert.ok(await inFrame(`${element(MENU)}.getAttribute("aria-label").includes("Inbox, 1 request waiting")`));
+		await wait(`${element(`${DRAWER} [data-coding-needs-you-count="1"]`)} && ${element(`${MENU} [data-notice]`)}`);
+		assert.equal(await inFrame(`${element(MENU)}.getAttribute("aria-label")`), "Menu, Needs you: 1");
+		assert.equal(await inFrame(`${element(`${DRAWER} ${NEEDS_YOU}`)}.getAttribute("aria-label")`), "Needs you: 1");
 		assert.equal(await inFrame(`${element(DRAWER)}.getBoundingClientRect().top`), PHONE.insets.top);
 		assert.equal(await inFrame(`${element(DRAWER)}.getAttribute("aria-label")`), "Menu");
 		const home = await rect(`${DRAWER} [data-switcher-home]`);
@@ -253,7 +258,11 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 			);
 		}
 		await settled(DRAWER);
-		await click(`${DRAWER} ${INBOX}`);
+		await click(`${DRAWER} ${NEEDS_YOU}`);
+		await settled(ATTENTION);
+		await wait(`${element(ATTENTION)}.textContent.includes("Proceed?")`);
+		await at(start);
+		await click(`${ATTENTION} [data-coding-request-history]`);
 		await at(pathTo([workspace], "/-/~inbox?app=pi.coding.app"));
 		await back();
 		await at(start);
@@ -274,13 +283,13 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 		await open(start);
 		await wait(`${element(MENU)} && ${element(RAIL)}`);
 		await values({ ...PHONE, regions: [] });
-		await wait(`${element(`${LEFT} ${INBOX}`)} && !${element(MENU)}`);
+		await wait(`${element(`${LEFT} ${NEEDS_YOU}`)} && !${element(MENU)}`);
 		await values(PHONE);
 		await wait(element(MENU));
 		await click(MENU);
 		await wait(element(DRAWER));
 		await browser.evaluate(`frame.style.width = "900px"`);
-		await wait(`${element(`[data-coding-sidebar] ${INBOX}`)} && !${element(MENU)}`);
+		await wait(`${element(`[data-coding-sidebar] ${SETTINGS}`)} && !${element(MENU)}`);
 		await browser.evaluate(`frame.style.width = "320px"`);
 		await wait(element(MENU));
 		assert.equal(await inFrame(`${element(DRAWER)} === null`), true, "widening dismissed the drawer");
@@ -297,7 +306,7 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 		assert.deepEqual(browser.errors, []);
 	});
 
-	it("keeps New, Search, More and a two-digit Inbox count visible at double text size", async (t) => {
+	it("keeps the rail actions and a two-digit Needs you count visible at double text size", async (t) => {
 		const { pi, shell, start, wait, click, back, rect, settled, open, values, ask } = bar;
 		const { inFrame } = shell;
 		for (let i = 0; i < 12; i++) await ask(t);
@@ -321,7 +330,7 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 			for (const dir of ["ltr", "rtl"]) {
 				await inFrame(`document.documentElement.dir = "${dir}"`);
 				await click(MENU);
-				const badge = `${DRAWER} [data-coding-inbox-badge="12"]`;
+				const badge = `${DRAWER} [data-coding-needs-you-count="12"]`;
 				await wait(`${element(badge)}?.textContent === "12"`);
 				await settled(DRAWER);
 				const labels = await inFrame<string[]>(`[...${element(DRAWER)}.querySelectorAll("a > span")]

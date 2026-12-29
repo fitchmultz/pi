@@ -252,6 +252,13 @@ What a part returns (all optional):
 | `providers` | model providers, each registered under its thing's id (model provider kinds) |
 | `ready(ctx)` | resolves once what it gives is complete; a resume or a submit waits at most `READY_MS` (10 s) for all parts |
 
+MCP files allow up to three seconds for discovery, including remote environment lookup, file watching, and reads,
+then up to one more second for the discovered servers' first connections. Discovery and connections continue on the
+worker after those waits, and tools appear when their servers are ready.
+Project instructions, skill discovery, and the selected model provider still wait for their first usable values.
+When a part holds up readiness through the overall deadline, the harness logs the pending part and whether it was
+waiting on readiness or a startup effect.
+
 **Following a thing's state.** The harness calls a part again for its held list and grants, never for a thing's state.
 A part that offers by state (the coding tools' switches, `disabled`) gives `again: againWhen([watchable], decides)`:
 `decides` maps a value to what the part's answer depends on, compared with `===`, so only a change of that calls the

@@ -92,7 +92,7 @@ import type { KindInfo } from "./kind.ts";
 import type { KindFacts } from "./kind-facts.ts";
 import type { LineInfo } from "./line-infos.ts";
 import type { ComputedSource, KeyedSource } from "./list-rows.ts";
-import type { ArchivedRow, RolePlaceRow } from "./lists.ts";
+import type { ArchivedRow, IndexedRolePlace } from "./lists.ts";
 import { InviteUses } from "./lists.ts";
 import { Makes } from "./makes.ts";
 import type { Mark } from "./marks.ts";
@@ -1383,7 +1383,7 @@ export type AccessHandle = {
 		source: RolePlacesSource,
 		observer: FollowObserver<unknown>,
 		context: Context,
-	): Promise<FollowAttachment<readonly RolePlaceRow[]> | undefined>;
+	): Promise<FollowAttachment<readonly IndexedRolePlace[]> | undefined>;
 	/**
 	 * Attaches to one `TargetNames` workspaces side (`source`: its chunk's workspace ids, for whom; the World's view of
 	 * them, `target-names-view.ts`), its rows by key; `undefined` once ended.

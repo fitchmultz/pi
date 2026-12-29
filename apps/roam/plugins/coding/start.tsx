@@ -3,7 +3,7 @@
 
 import type { KindName, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { createContext, useContext, useMemo } from "react";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
 import styles from "./coding.module.css";
 import { StartComposer } from "./contract.web.ts";
 
@@ -20,11 +20,12 @@ export function useNewSession(): ReadonlyMap<KindName, (place: WorkspaceId) => v
  * The start screen, its Where preset to `place`: on a session frame's insets, not a screen's, so its composer stands
  * where a session's does.
  */
-export function Start({ place }: { readonly place: WorkspaceId }) {
+export function Start({ place, recovery }: { readonly place: WorkspaceId; readonly recovery: ReactNode }) {
 	return (
 		<div className={`${styles.screen} ${styles.startScreen}`} data-coding-start="">
 			<div className={`${styles.hosted} ${styles.startPlace}`}>
 				<StartComposer place={place} />
+				{recovery}
 			</div>
 		</div>
 	);

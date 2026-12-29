@@ -26,7 +26,7 @@ export const catalog = {
 		tickShare: "Teilen",
 		tickSetHome: "Startseite für alle festlegen",
 		tickChange: "Gruppe verwalten",
-		requestPlaceUnavailable: "Der Arbeitsbereich ist nicht verfügbar.",
+		requestPlaceUnavailable: "Das Projekt ist nicht verfügbar.",
 		requestAskerUnavailable: "Die anfragende Person ist nicht mehr verfügbar.",
 		requestSessionUnavailable: "Die anfragende Sitzung ist nicht mehr verfügbar.",
 		requestTypeUnavailable: "Dieser Anfragetyp ist nicht verfügbar.",
@@ -41,7 +41,7 @@ export const catalog = {
 		requestAnswerInvalid: "Die Antwort ist ungültig.",
 		requestChooseAnswer: "Wähle eine der angebotenen Antworten.",
 		notOffered:
-			"Diese Person kann hier nicht hinzugefügt werden: Weise ihr zuerst eine Rolle an einem gemeinsamen Ort zu oder lade sie ein.",
+			"Diese Person kann hier nicht hinzugefügt werden: Gib ihr zuerst eine Rolle in einem gemeinsamen Projekt oder lade sie ein.",
 		groupNotOffered:
 			"Dieser synchronisierten Gruppe kann kein neuer Zugriff gewährt werden. Wähle einen anderen Empfänger.",
 		markBelow: "Hier wurde bereits ein neuerer Wert gespeichert.",
@@ -52,17 +52,15 @@ export const catalog = {
 		personLocallyManaged: "Diese Person wird in Pi verwaltet.",
 		machineOwnerStays:
 			"Der Eigentümer dieses Rechners bleibt Eigentümer: Über den Eigentümer-Link meldet man sich als diese Person an.",
-		fromAboveOnly: "Nur geerbte Dinge können hier deaktiviert oder aktiviert werden.",
+		fromAboveOnly: "Nur geerbte Elemente können hier ausgeschaltet oder wieder aktiviert werden.",
 		staysPrivate: "Dies bleibt privat, solange seine Agenten außerhalb davon eine Rolle haben.",
-		ownerRow:
-			"Die Rolle eines Eigentümers in Global ergibt sich aus seinem Eigentümerstatus: Sie kann hier nicht geändert werden.",
+		ownerRow: "Die Rolle eines Eigentümers gilt überall durch das Eigentum: Sie kann hier nicht geändert werden.",
 		roleUnknown: "Diese Rolle wird hier nicht angeboten.",
 		noRoleThere: "Diese Person hat hier keine Rolle: Gib ihr zuerst eine.",
 		linkNotShown:
 			"Wen dieser Link gebracht hat, lässt sich gerade nicht zeigen (jemand meldet sich noch damit an, oder sein Ding ist weg): widerrufe ihn, ohne Personen zu entfernen.",
-		leafHoldsNoWorkspaces: "Dies kann keine Arbeitsbereiche enthalten.",
-		appliesOnlyBelow:
-			"Dies gilt nur für Arbeitsbereiche, die darunter erstellt werden, und dieser Ort enthält keine.",
+		leafHoldsNoWorkspaces: "Dies enthält keine Projekte.",
+		appliesOnlyBelow: "Dies gilt nur für Projekte, die darunter erstellt werden, und dieses Projekt enthält keine.",
 		mayNotMake: "Du darfst dies hier nicht erstellen.",
 		makePeopleOnly: "Nur Personen erstellen dies: Frag eine Person.",
 		makeAgentsNoUse: "Agenten können diese Art nicht verwenden und erstellen sie daher nicht.",
@@ -72,21 +70,19 @@ export const catalog = {
 		needsAdmin: "Dafür ist hier die Rolle Admin erforderlich.",
 		makePrivateNeedsAdmin: "Agenten machen dies nur dort privat, wo sie Admin sind.",
 		elevationEnded: "Wähle einen Endzeitpunkt in der Zukunft.",
-		oneHere: "Dieser Ort hat bereits eines: Bearbeite es.",
-		notWorkspaceBelow: "Dies ist kein untergeordneter Arbeitsbereich.",
+		oneHere: "Dieses Projekt hat bereits eines: Bearbeite es.",
+		notWorkspaceBelow: "Dies ist kein Projekt unterhalb von diesem.",
 		stillMaking: "Dies wird noch eingerichtet. Versuche es gleich erneut.",
-		restoreFromNearest:
-			"Stelle dies vom nächsten übergeordneten Arbeitsbereich wieder her, der nicht archiviert ist.",
+		restoreFromNearest: "Stelle dies aus dem nächsten darüberliegenden, nicht archivierten Projekt wieder her.",
 		mayNotMove:
 			"Zum Verschieben benötigst du das Recht Verschieben hier und am bisherigen Ort sowie die Rolle Admin dafür.",
 		mayNotMoveWorkspace:
 			"Zum Verschieben benötigst du das Recht Verschieben am bisherigen und am neuen Ort sowie die Rolle Admin dafür.",
-		notMovedHere: "Diese Art von Arbeitsbereich kann nicht hierher verschoben werden.",
-		moveIntoItself:
-			"Ein Arbeitsbereich kann nicht in sich selbst oder in einen untergeordneten Arbeitsbereich verschoben werden.",
+		notMovedHere: "Diese Art von Projekt passt hier nicht hin.",
+		moveIntoItself: "Ein Projekt kann nicht in sich selbst oder in ein Projekt darunter verschoben werden.",
 		makeRefused: "Dies konnte nicht erstellt werden: Inzwischen hat sich etwas geändert. Versuche es erneut.",
 		keptArchived: "Dies ist archiviert. Stelle es wieder her, um es erneut zu verwenden.",
-		fixedStays: "Dies gehört zu seinem Arbeitsbereich: Es kann nicht entfernt oder verschoben werden.",
+		fixedStays: "Dies gehört zu seinem Projekt: Es kann nicht entfernt oder verschoben werden.",
 		keptStaysPi: (file: string) =>
 			`In der Datei ${file} dieses Pi festgelegt. Bearbeite die Datei, um es zu ändern oder zu entfernen.`,
 		keptStaysAdmin: (file: string) => `Vom Administrator dieses Rechners in ${file} festgelegt.`,
@@ -96,12 +92,12 @@ export const catalog = {
 		keptChanged: "Dies wird nicht mehr aus dieser Datei übernommen.",
 		requirementLost:
 			"Dies konnte nicht erstellt werden: Eine Voraussetzung steht dir nicht mehr zur Verfügung. Versuche es erneut.",
-		aThing: "Ein Ding",
-		workspaces: "Arbeitsbereiche",
-		root: "Global",
+		aThing: "Ein Element",
+		workspaces: "Projekte",
+		root: "Überall",
 		anAgent: "ein Agent",
 		groupOutsideSubtree:
-			"Diese Gruppe gehört zu einem anderen Arbeitsbereich: Sie kann nur dort und darunter verwendet werden.",
+			"Diese Gruppe gehört zu einem anderen Projekt: Sie kann nur dort und darunter verwendet werden.",
 		notHere: "Dies ist nicht hier.",
 		close: "Schließen",
 		policyNoMake: (by: string) =>
@@ -143,13 +139,13 @@ export const catalog = {
 				? "Die Richtlinie deiner Organisation kann nicht gelesen werden: Was sie einschränkt, ist nicht verfügbar."
 				: "Die Geräterichtlinie kann nicht gelesen werden: Was sie einschränkt, ist nicht verfügbar.",
 		policyBadMatcher: "Keine Webadresse mit Host: Die Art ist nicht verfügbar.",
-		policyWorkspaceKind: "Arten von Arbeitsbereichen können nicht eingeschränkt werden.",
+		policyWorkspaceKind: "Projektarten können nicht eingeschränkt werden.",
 		policyNotRestrictable: "Diese Art kann nicht eingeschränkt werden.",
-		policyValueNotSeeded: "Werte und Sperren gibt es nur für eine Art, von der Pi genau ein Ding führt.",
+		policyValueNotSeeded: "Werte und Sperren gelten nur für eine Art, von der Pi genau ein Element führt.",
 		policyNoSuchField: "Diese Art hat kein solches Feld.",
 		policyFieldInvalid: "Kein gültiger Wert für dieses Feld.",
 		policyNoLock: "Diese Art akzeptiert Werte, aber keine Sperre.",
-		policyNotAThing: 'Kein Name eines Dings: Schreibe "<kind>:<key>" oder "<kind>".',
+		policyNotAThing: 'Kein Elementname: Schreibe "<Art>:<Schlüssel>" oder "<Art>".',
 		policyFieldOverridden: (by: string): string =>
 			by === "admin"
 				? "Stattdessen von der Geräterichtlinie festgelegt."

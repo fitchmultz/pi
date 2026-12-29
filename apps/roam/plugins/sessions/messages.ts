@@ -84,6 +84,7 @@ export const messages = sessionsPlugin.messages({
 			`${place === "first" ? "Changed" : "changed"} the session ${count === 1 ? "once" : `${formatNumber(count)} times`}`,
 		shared: "Shared with people here",
 		markFailed: "Failed",
+		markNeedsYou: "Needs you",
 		markFailedWhy: (reason: string) => `Failed: ${reason}`,
 		// Why a run failed, by Durable's reason, where the failure came without words of its own (`failure-words.ts`): a
 		// failed session's mark ("Failed: Nothing to answer"), under a failed subagent. Of a session or a subagent alike.

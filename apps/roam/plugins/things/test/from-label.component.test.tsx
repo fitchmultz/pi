@@ -12,7 +12,7 @@ describe("FromLabel", () => {
 	for (const [from, marker, text] of [
 		[undefined, "here", "set here"],
 		["team", "above", "from Team"],
-		["pi", "above", "from Global"],
+		["pi", "above", "from Everywhere"],
 		["elsewhere", "above", "inherited"],
 	] as const)
 		it(`says ${text}${from === undefined ? "" : ` for ${from}`}`, async () => {

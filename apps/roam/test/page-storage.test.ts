@@ -127,7 +127,8 @@ async function page(
 			forgetSignIn: (token: string) => void forgot.push(token),
 		},
 	};
-	vm.runInNewContext(code, {
+	vm.runInNewContext(`${code}\nmodule.exports.startRoamPage([]);`, {
+		module: { exports: {} },
 		require: (name: string) => modules[name] ?? {},
 		document: {
 			getElementById: () => ({}),

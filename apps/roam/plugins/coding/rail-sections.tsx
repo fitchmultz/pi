@@ -54,6 +54,7 @@ import {
 	useMemo,
 	useState,
 } from "react";
+import { Project } from "./contract.ts";
 import { type RailRow, RailRowView } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
@@ -72,6 +73,7 @@ import type {
 	ThingGroup,
 	ThingRow,
 } from "./rail-model.ts";
+import { ProjectLabel } from "./rail-project.tsx";
 
 /** The tree from the rail's root. */
 export function PlacesSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }) {
@@ -214,7 +216,9 @@ function ArchivedItem({ row, root }: { readonly row: ArchivedRow; readonly root:
 	const kind = names.kind(row.kind);
 	// A session starts with its name, as a live session's row does.
 	const lead =
-		row.kind === SessionWorkspace.name ? null : (
+		row.kind === SessionWorkspace.name ? (
+			<span className={styles.lead} />
+		) : (
 			<span className={styles.lead}>
 				<Icon />
 			</span>
@@ -568,11 +572,18 @@ const WorkspaceItem = memo(function WorkspaceItem({
 	readonly model: RailModel;
 }) {
 	const session = row.kind === "workspace" && row.workspaceKind === SessionWorkspace.name;
-	return (
+	const item = (
 		<SideNavigation.Item data-coding-item={rowKey(row)} data-coding-item-of={session ? "session" : "place"}>
 			<RailRowView model={model} row={row} />
 			{row.kind === "workspace" ? <Below model={model} row={row} /> : null}
 		</SideNavigation.Item>
+	);
+	return row.kind === "workspace" && row.workspaceKind === Project.name && row.presence.kind === "present" ? (
+		<ProjectLabel name={row.name} workspace={row.workspace}>
+			{item}
+		</ProjectLabel>
+	) : (
+		item
 	);
 });
 

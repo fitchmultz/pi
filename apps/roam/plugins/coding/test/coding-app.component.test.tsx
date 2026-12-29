@@ -16,8 +16,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { idOf, type ThingId, Workspace } from "@earendil-works/pi-roam/v1";
-import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
+import { idOf, SelectionList, type ThingId, Workspace } from "@earendil-works/pi-roam/v1";
+import { SessionDefaultsKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import { navigate } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
@@ -206,6 +206,7 @@ describe("returning to Coding on a phone", () => {
 		);
 		await page.user.type(field, "Keep my choices");
 		await page.setViewport(PHONE);
+		await present('[data-coding-app="phone"] [data-coding-start-composer]');
 		await waitFor(() =>
 			assert.equal(document.querySelector(`[data-coding-where="${p3}"]`)?.textContent, "p3", "pick kept"),
 		);
@@ -216,7 +217,6 @@ describe("returning to Coding on a phone", () => {
 			"draft kept",
 		);
 		assert.ok(absent("main [data-coding-rail-home]"), "no rail replaces Start on resize");
-		assert.ok(document.querySelector("[data-coding-rail-open]") !== null, "the phone Start keeps its drawer button");
 		// Leaving the bare root ends the visit: coming back with live sessions lands on the phone rail.
 		await press(page, "[data-coding-rail-open]");
 		await present("[data-coding-drawer]");
@@ -225,6 +225,30 @@ describe("returning to Coding on a phone", () => {
 		await back();
 		await present("main [data-coding-rail-home]");
 		assert.ok(absent("[data-coding-start]"), "a fresh phone visit shows the rail");
+	});
+});
+
+describe("the rail's attention queue", () => {
+	it("retries a failed first session page without closing Needs you", async () => {
+		const { page } = await codingPage({ viewport: DESKTOP }, async ({ pi, p3, loose, things }) => {
+			await things.setFacts({
+				row: loose,
+				kind: SessionWorkspace.name,
+				touchedAt: ids.epochMs(1000),
+				attention: "needs-you",
+			});
+			return { address: at([pi, p3]), refused: [[SelectionList, "Attention unavailable."]] as const };
+		});
+		await press(page, "[data-coding-needs-you]");
+		const sheet = await present("[data-coding-needs-you-sheet]");
+		await waitFor(() =>
+			assert.equal(sheet.querySelector("[data-error-line]")?.textContent, "Attention unavailable."),
+		);
+		page.calls.refuseHolds(SelectionList, null);
+		await page.user.click(await page.screen.findByRole("button", { name: "Retry" }));
+		await page.screen.findByRole("button", { name: /^Loose ends(?: · |$)/u });
+		assert.ok(sheet.isConnected);
+		assert.ok(sheet.querySelector("[data-error-line]") === null);
 	});
 });
 
@@ -243,6 +267,25 @@ describe("the coding app's focus", () => {
 });
 
 describe("the coding app's main area", () => {
+	it("describes the project's default folder on the picker and shows one full-path tooltip", async () => {
+		const { page } = await codingPage(
+			{ viewport: DESKTOP, builtIns: ["sessions", "environments", "files"] },
+			({ pi, p3 }) => ({ address: at([pi, p3]) }),
+		);
+		await page.loaded();
+		const folder = await present("[data-coding-start-change-folder]");
+		const described = folder.getAttribute("aria-describedby");
+		assert.ok(described !== null);
+		const path = document.getElementById(described)?.textContent;
+		assert.match(path ?? "", /[/\\]p3$/u);
+		assert.ok(folder.querySelector("[title]") === null, "the folder label has no native tooltip");
+		await page.user.hover(folder);
+		assert.ok(folder.matches(":hover"), "the pointer rests on Change folder");
+		await waitFor(() => assert.equal(document.querySelector("[data-sessions-location-tip]")?.textContent, path));
+		await page.user.click(folder);
+		await present("[data-command-menu]");
+	});
+
 	it("named by ?app= at home roots its rail at Pi, and hosts a thing's own view (desktop)", async () => {
 		// The chrome's test card: a thing kind with views.
 		const { pi, p3, card } = await codingPage(

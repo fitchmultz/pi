@@ -74,6 +74,7 @@ import {
 } from "../../../test/harness-world.ts";
 import { DEVICES, Device, Local } from "../../../test/things/devices.ts";
 import { eventually } from "../../../test/until.ts";
+import { SessionActivities } from "../activity.ts";
 import { ReadAt, SessionControl, SessionStart, type SessionSummary } from "../contract.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { serveReporter } from "../reporter.ts";
@@ -1161,6 +1162,32 @@ function holdMembersFollow(t: TestContext): { readonly reached: Promise<void>; r
 }
 
 describe("the reporter", () => {
+	it("publishes a shared ask at the code point limit without splitting its final emoji", async () => {
+		const session = await s.session("Robot");
+		const lead = "a".repeat(159);
+		const reporter = defineFacet((host, self) => {
+			serveReporter(host);
+			self.contribute(SessionActivities, { ask: `  ${lead}😀 more\nwords  ` });
+		});
+		w = await harnessWorld(context, {
+			session,
+			server: s.n.host,
+			settings: SETTINGS,
+			facets: [{ name: SESSIONS, facet: reporter }],
+		});
+		s.current.set(session, w.host.incarnation);
+		await w.harness(context);
+		const things = await s.n.host.get(Things, {}, context);
+		const ask = await eventually(
+			async () => {
+				const row = (await things.factsOf({ rows: [session] }, context))[0];
+				return (row?.summary as SessionSummary | null | undefined)?.ask;
+			},
+			(value) => value !== undefined,
+		);
+		assert.equal(ask, `${lead}😀`);
+	});
+
 	it("sends a whole first report fenced by the worker's incarnation, then a run's failure, published", async () => {
 		const session = await s.session("Robot");
 		const agent = await s.agentOf(session);

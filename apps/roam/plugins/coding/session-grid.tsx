@@ -1,9 +1,12 @@
 // A desktop's sessions in the same Coding frame. The address still names one session and its exact view. Each
 // neighbour keeps its own piece, area, and composer. The outer layout owns only their arrangement, per rail root.
 
-import { checkValue, SessionId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { Button } from "@earendil-works/elanor-react";
+import { arr, checkValue, SessionId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
+	type Command,
 	slotOf,
+	useCommand,
 	useHost,
 	useHostedRoute,
 	useLinks,
@@ -13,7 +16,6 @@ import {
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
-import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import {
 	applyPaneEdit,
 	closePanes,
@@ -33,15 +35,17 @@ import {
 	usePaneShown,
 	zoomPane,
 } from "@earendil-works/pi-roam/v1/web/layout";
-import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { Activity, type DragEvent, type ReactElement, useContext, useLayoutEffect, useRef, useState } from "react";
 import { type CodingRoute, codingRoute } from "./app-route.ts";
 import { paneOfSession as paneOf, sessionOfPane } from "./area-grid.ts";
 import { messages } from "./messages.ts";
-import { CodingApp } from "./plugin.ts";
+import { DesktopPane, type PaneControls } from "./pane-header.tsx";
+import { CodingApp, codingPlugin } from "./plugin.ts";
 import { useReported } from "./session-area.tsx";
 import { FrameCommands, RoutedSessionFrame } from "./session-frame.tsx";
 import styles from "./session-grid.module.css";
+import { equalize, layoutPreset, rememberClosed, reopenClosed, setLayout } from "./session-layout.ts";
+import { hostOf } from "./session-list-data.ts";
 import { SessionSplits } from "./session-splits.ts";
 import { codingWeb } from "./web-plugin.ts";
 
@@ -73,6 +77,11 @@ const Sessions = codingWeb.pageSlot<PaneNode | null>("session-grid", {
 	},
 });
 
+const ClosedPanes = codingWeb.pageSlot<readonly SessionId[]>("closed-panes", {
+	initial: [],
+	stored: { version: 1, schema: arr(SessionId) },
+});
+
 const Pieces = codingWeb.pageSlot<readonly string[]>("session-piece", {
 	initial: [],
 	stored: {
@@ -93,11 +102,49 @@ const Pieces = codingWeb.pageSlot<readonly string[]>("session-piece", {
 	},
 });
 
+export const ReopenPane: Command = { id: codingPlugin.id("reopen-pane"), title: messages.message("reopenPane") };
+
+/** The last close leaves no grid to host Layout. Offer the same recovery on Start itself. */
+export function ReopenEmptyPane({ root }: { readonly root: WorkspaceId }): ReactElement | null {
+	return useNarrowViewport() ? null : <EmptyPaneRecovery root={root} />;
+}
+
+function EmptyPaneRecovery({ root }: { readonly root: WorkspaceId }) {
+	const host = useHost();
+	const links = useLinks();
+	const { t } = useMessages(messages);
+	const [stack, setStack] = usePageSlot(ClosedPanes, root);
+	const last = stack.at(-1);
+	const reopen =
+		last === undefined
+			? undefined
+			: () => {
+					setStack(stack.slice(0, -1));
+					links.open(
+						{ kind: "workspace", workspace: last },
+						{ kind: "app", app: CodingApp, piece: slotOf(host, Pieces, last).read() },
+					);
+				};
+	useCommand(ReopenPane, reopen);
+	return reopen === undefined ? null : (
+		<Button
+			className={styles.reopenEmpty}
+			data-coding-reopen-empty=""
+			density="compact"
+			hierarchy="tertiary"
+			onClick={reopen}
+		>
+			{t("reopenPane")}
+		</Button>
+	);
+}
+
 function Desktop({ root, session, route }: GridProps) {
 	const host = useHost();
 	const links = useLinks();
 	const { t } = useMessages(messages);
 	const [stored, setStored] = usePageSlot(Sessions, root);
+	const [closedPanes, setClosedPanes] = usePageSlot(ClosedPanes, root);
 	const splits = useContext(SessionSplits);
 	const [dragged, drag] = useState<SessionId>();
 	const names = useReported<string>();
@@ -169,6 +216,59 @@ function Desktop({ root, session, route }: GridProps) {
 		if (pane !== focused) {
 			visit(pane, "push");
 		}
+	}
+	function close(closed: readonly PaneId[]) {
+		const next = closePanes(tree, closed, focused);
+		const remaining = panesOf(next.tree);
+		setClosedPanes((stack) => rememberClosed(stack.map(paneOf), closed).map(sessionOfPane));
+		if (remaining.length === 0) {
+			setStored(null);
+			route.replace({ kind: "start", place: root });
+			return;
+		}
+		if (next.focus !== undefined && next.focus !== focused) {
+			setHandoff({ from: addressed, to: next.focus });
+			visit(next.focus, "replace");
+		}
+		setStored(remaining.length > 1 ? next.tree : null);
+	}
+	const groupCount = groupsOf(tree).length;
+	const selectedLayout = layoutPreset(tree);
+	const reopen = closedPanes.some((closed) => groupOf(tree, paneOf(closed)) === undefined)
+		? (pane: PaneId) => {
+				const next = reopenClosed(tree, pane, closedPanes.map(paneOf));
+				if (next === undefined) {
+					return;
+				}
+				setStored(next.tree);
+				setClosedPanes(next.stack.map(sessionOfPane));
+				visit(next.pane, "push");
+			}
+		: undefined;
+	useCommand(ReopenPane, reopen === undefined ? undefined : () => reopen(focused));
+	function paneControls(pane: PaneId): PaneControls {
+		return {
+			root,
+			reserveTitleRow: !multiple,
+			preset: selectedLayout,
+			canEqualize: groupCount > 1,
+			paneCount: ids.length,
+			close: () => close([pane]),
+			split: (other) => split(other, pane, "right"),
+			layout: (preset) => {
+				if (!multiple) {
+					return;
+				}
+				const next = setLayout(tree, pane, preset);
+				setStored(next);
+				if (groupOf(next, focused)?.active !== focused) {
+					setHandoff({ from: addressed, to: pane });
+					visit(pane, "replace");
+				}
+			},
+			equalize: () => setStored(multiple ? equalize(tree) : null),
+			reopen: reopen === undefined ? undefined : () => reopen(pane),
+		};
 	}
 	useLayoutEffect(() => {
 		if (!splits) {
@@ -246,6 +346,7 @@ function Desktop({ root, session, route }: GridProps) {
 								}
 							>
 								<SessionPane
+									controls={paneControls(pane)}
 									session={sessionOfPane(pane)}
 									route={pane === addressed ? route : undefined}
 									multiple={multiple}
@@ -269,20 +370,7 @@ function Desktop({ root, session, route }: GridProps) {
 						visit(edit.pane, "replace");
 					}
 				}}
-				onClose={(closed) => {
-					const next = closePanes(tree, closed, focused);
-					const remaining = panesOf(next.tree);
-					if (remaining.length === 0) {
-						setStored(null);
-						route.replace({ kind: "start", place: root });
-						return;
-					}
-					if (next.focus !== undefined && next.focus !== focused) {
-						setHandoff({ from: addressed, to: next.focus });
-						visit(next.focus, "replace");
-					}
-					setStored(remaining.length > 1 ? next.tree : null);
-				}}
+				onClose={close}
 			/>
 		</div>
 	);
@@ -290,10 +378,12 @@ function Desktop({ root, session, route }: GridProps) {
 
 /** Retain the last view while another session has the address. A nested tab can take the focus in one move. */
 function SessionPane({
+	controls,
 	session,
 	route,
 	multiple,
 }: {
+	readonly controls: PaneControls;
 	readonly session: SessionId;
 	readonly route: ViewRoute<CodingRoute> | undefined;
 	readonly multiple: boolean;
@@ -314,17 +404,19 @@ function SessionPane({
 	const shown = usePaneShown();
 	return (
 		<Activity mode={shown ? "visible" : "hidden"}>
-			<RoutedSessionFrame
-				hostCommands
-				session={session}
-				route={route ?? local}
-				split={multiple ? true : undefined}
-			/>
+			<DesktopPane value={controls}>
+				<RoutedSessionFrame
+					hostCommands
+					session={session}
+					route={route ?? local}
+					split={multiple ? true : undefined}
+				/>
+			</DesktopPane>
 		</Activity>
 	);
 }
 
-const INFO = ["info"] as const;
+const INFO = ["info", "activity"] as const;
 const NO_READ = [] as const;
 
 function SessionName({
@@ -339,13 +431,9 @@ function SessionName({
 	const session = sessionOfPane(pane);
 	const { t } = useMessages(messages);
 	const workspace = useWorkspace(session, INFO);
-	const location = useConversationLocation(session, undefined);
-	const machines = useMachines(session);
-	const chosen = location.kind === "ready" ? location.chosen : null;
-	const machine =
-		machines.kind === "ready" ? machines.rows.find((row) => row.machine === chosen?.machine)?.name : undefined;
 	const fallback = workspace.kind === "loading" ? t("loading") : t("notAvailable");
 	const name = workspace.kind === "ready" ? workspace.held.data.info.name : fallback;
+	const machine = workspace.kind === "ready" ? hostOf(workspace.held.data.activity.summary) : undefined;
 	const title = machine === undefined ? name : t("sessionOn", name, machine);
 	useLayoutEffect(() => {
 		report(pane, title);

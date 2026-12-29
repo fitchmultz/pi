@@ -10,6 +10,7 @@ import { waitFor } from "@testing-library/dom";
 import { at, codingPage } from "../../../test/coding-page.tsx";
 import codingFootReplaced from "../../../test/plugins/coding-foot-replaced/web.tsx";
 import { absent, gone, here, present } from "../../../test/world-page.tsx";
+import { inboxPage, question } from "./inbox-page.tsx";
 
 /** The foot redesigned. */
 const REDESIGNED = [{ name: "coding-foot-replaced", facet: codingFootReplaced }];
@@ -34,6 +35,23 @@ describe("the rail's foot in the coding app", () => {
 });
 
 describe("a redesigned rail foot", () => {
+	it("keeps the v1 Inbox toggle and waiting count for a replacement foot", async () => {
+		const { page } = await inboxPage({ facets: REDESIGNED }, async ({ pi, p3 }) => ({
+			address: at([pi, p3]),
+			request: await question(p3),
+		}));
+		const foot = '[data-coding-sidebar] [data-test-my-foot="sidebar"]';
+		const original = here();
+		const toggle = await present(`${foot} [data-test-my-inbox="off"][data-test-my-inbox-waiting]`);
+		assert.equal(toggle.getAttribute("aria-label"), "Inbox, 1 request waiting");
+		assert.equal(toggle.textContent, "Inbox");
+		await page.user.click(toggle);
+		await present("[data-coding-inbox]");
+		await page.user.click(await present(`${foot} [data-test-my-inbox="on"]`));
+		await gone("[data-coding-inbox]");
+		await waitFor(() => assert.equal(here(), original));
+	});
+
 	it("replaces RailFootView through Components with replaces: its own collapse, things switch and ⚙", async () => {
 		const { page, pi } = await codingPage({ facets: REDESIGNED }, ({ pi }) => ({ address: at([pi]) }));
 		const foot = '[data-coding-sidebar] [data-test-my-foot="sidebar"]';

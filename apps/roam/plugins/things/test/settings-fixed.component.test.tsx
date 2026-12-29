@@ -77,7 +77,7 @@ describe("a fixed thing's Settings", () => {
 			// A workspace kind that words no line: the things layer's.
 			await go({ probe: "settings-thing", w: bare.w, params: { t: bare.badge } });
 			await waitFor(() =>
-				assert.equal(line(), "Part of this workspace: it can't be removed or moved.", "the things layer's words"),
+				assert.equal(line(), "Part of this project: it can't be removed or moved.", "the things layer's words"),
 			);
 		});
 	}

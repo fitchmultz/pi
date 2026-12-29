@@ -30,11 +30,16 @@ import {
 	type Context,
 	NO_TIME,
 	type PageError,
+	PI_WORKSPACE,
 	type PluginMarks,
 	type PluginName,
 	type PluginOrigin,
 	type SessionId,
 	shownVersion,
+	switchedOff,
+	type ThingId,
+	ThingKindsView,
+	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type {
 	ControlPlugins,
@@ -50,26 +55,42 @@ import {
 	type Held,
 	HistoryIcon,
 	NotAvailable,
+	PiSettings,
 	type PlainAccess,
 	RefreshIcon,
 	RowHeading,
 	RowList,
 	RowNote,
+	SettingsIcon,
 	ShapesIcon,
 	SheetFrame,
 	SwitchRow,
+	slotOf,
 	useAction,
+	useHeld,
+	useHost,
 	useLinkHref,
 	useLinks,
 	useMe,
 	useMessages,
 	usePageSlot,
+	useRegistry,
 	useSheet,
 	useTargetNames,
+	useThings,
+	useWorkspace,
 	ValueRow,
 	WarningIcon,
 } from "@earendil-works/pi-roam/v1/web";
-import { pluginIcon, useDialog, usePluginInfo, usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
+import {
+	type More,
+	pluginIcon,
+	SettingsInitialQuery,
+	ThingPages,
+	useDialog,
+	usePluginInfo,
+	usePluginWords,
+} from "@earendil-works/pi-roam/v1/web/kit";
 import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useState } from "react";
 import { AddPluginRow } from "./add-plugin.tsx";
 import { type ChromeWords, messages } from "./messages.ts";
@@ -77,17 +98,17 @@ import { type Listed, lineOf, SwitchedRow } from "./plugin-switch.tsx";
 import { Lines, PluginShown, rowWords } from "./plugin-view.tsx";
 import { chipShort, PLUGINS_PAGE, useOwnerPlugins, usePluginsChip } from "./plugins-chip.tsx";
 import styles from "./plugins-page.module.css";
-import { idOfRow, type PluginsRoute, pluginsPath } from "./plugins-route.ts";
+import { holdsName, idOfRow, type PluginsRoute, pluginsPath } from "./plugins-route.ts";
 import { PolicyPage } from "./policy-page.tsx";
 import {
 	changeTrouble,
 	NOTICE,
+	SourceDisclosure,
 	SourceNotice,
 	SourceNoticeLine,
 	SourceSection,
 	sourceStateText,
 	sourceTitle,
-	updateLine,
 	updateText,
 } from "./source-section.tsx";
 import { StateWord } from "./state-word.tsx";
@@ -204,12 +225,16 @@ export function PluginsSettingRow() {
 /** What the page shows of the held object (see the file's head). */
 function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof PLUGINS> }) {
 	const { t } = useMessages(messages);
+	const [detailsOpen, setDetailsOpen] = useState(false);
 	const words = usePluginWords();
 	const { status, plugins, problems, marks, toApply, lastApply, supervised, policy, sources, updates, pageErrors } =
 		held.data;
 	const more = useAction(held);
 	const sheet = useSheet();
 	const href = useLinkHref();
+	const links = useLinks();
+	const pageHost = useHost();
+	const settingsTargets = usePluginSettingsTargets();
 	// Each plugin's source by its declared name; the sources with no plugin to show them get rows of their own.
 	const bySource = useMemo(() => sourcesByPlugin(sources.rows), [sources.rows]);
 	const errorsBy = useMemo(() => pageErrorsByPlugin(pageErrors.rows), [pageErrors.rows]);
@@ -286,7 +311,11 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 			) : null}
 			{toApply === 0 && !restartNeeded ? (
 				lastApplyRow === null ? null : (
-					<RowList>{lastApplyRow}</RowList>
+					<div data-chrome-plugins-details="">
+						<SourceDisclosure label={t("details")} onOpenChange={setDetailsOpen} open={detailsOpen}>
+							<RowList>{lastApplyRow}</RowList>
+						</SourceDisclosure>
+					</div>
 				)
 			) : (
 				<Pending
@@ -326,20 +355,58 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 						)}
 						{group.length === 0 ? null : (
 							<RowList data={{ "data-chrome-plugins-list": "" }}>
-								{group.map((each) => (
-									<PluginRow
-										held={held}
-										key={`${each.row.plugin}\0${each.row.root}`}
-										listed={each}
-										// A copy shadowed under its winner's Chord name runs nothing: the errors are the winner's.
-										pageErrors={each.state.kind === "shadowed" ? 0 : (errorsBy.get(each.row.plugin) ?? 0)}
-										titleOf={titleOf}
-										update={updateLine(
-											each.row.manifest === null ? undefined : bySource.get(each.row.manifest.name),
-											t,
-										)}
-									/>
-								))}
+								{group.map((each) => {
+									const pluginName = each.row.manifest?.name;
+									const ownsActive =
+										holdsName(each.row) &&
+										!switchedOff(each.row.switch) &&
+										(each.state.kind === "loaded" || each.state.kind === "changed");
+									const target =
+										pluginName === undefined || !ownsActive ? undefined : settingsTargets.get(pluginName);
+									const source =
+										each.row.manifest === null || !holdsName(each.row)
+											? undefined
+											: bySource.get(each.row.manifest.name);
+									const hasUpdate = source?.update?.result.kind === "available";
+									return (
+										<PluginRow
+											held={held}
+											key={`${each.row.plugin}\0${each.row.root}`}
+											listed={each}
+											onOpenSettings={
+												target === undefined
+													? undefined
+													: () => {
+															if (target.things.length === 1 && target.piSettings === 0) {
+																links.open(
+																	{
+																		kind: "thing",
+																		workspace: target.workspace,
+																		thing: target.things[0]!,
+																	},
+																	{ kind: "settings" },
+																);
+															} else {
+																slotOf(pageHost, SettingsInitialQuery, target.workspace).set({
+																	kind: "plugin",
+																	plugin: target.plugin,
+																	label: each.title,
+																});
+																links.open(
+																	{ kind: "workspace", workspace: target.workspace },
+																	{ kind: "settings" },
+																);
+															}
+														}
+											}
+											// A copy shadowed under its winner's Chord name runs nothing: the errors are the winner's.
+											pageErrors={each.state.kind === "shadowed" ? 0 : (errorsBy.get(each.row.plugin) ?? 0)}
+											titleOf={titleOf}
+											// Keep exact version strings inside Details; the main list shows a clean update badge only.
+											update={hasUpdate ? t("updateAvailableShort") : undefined}
+										/>
+									);
+								})}
 							</RowList>
 						)}
 					</div>
@@ -863,12 +930,67 @@ const GROUP_WORDS = { earendil: "groupEarendil", yours: "groupYours" } as const;
  * A plugin folder's row, a link to the plugin's view: with its switch (free, or locked: disabled) a target of its own;
  * a required plugin's, or a refused or shadowed folder's, without one.
  */
+/** One shared lookup of Global settings targets (managed things + PiSettings) per plugin with zero per-row holds. */
+function usePluginSettingsTargets(): ReadonlyMap<
+	PluginName,
+	{
+		readonly plugin: PluginName;
+		readonly workspace: WorkspaceId;
+		readonly things: readonly ThingId[];
+		readonly piSettings: number;
+	}
+> {
+	const global = useWorkspace(PI_WORKSPACE, PI_INFO);
+	const workspace = global.kind === "ready" ? global.held.data.info.workspace : undefined;
+	const view = useHeld(ThingKindsView, {}, KINDS_ONLY);
+	const kinds = view.kind === "ready" ? view.held.data.kinds : undefined;
+	const listed = useThings(workspace ?? PI_WORKSPACE, HERE_ONLY);
+	const pages = useRegistry(ThingPages);
+	const piSettings = useRegistry(PiSettings);
+	return useMemo(() => {
+		const targets = new Map<
+			PluginName,
+			{
+				readonly plugin: PluginName;
+				readonly workspace: WorkspaceId;
+				readonly things: ThingId[];
+				piSettings: number;
+			}
+		>();
+		if (workspace === undefined) return targets;
+		if (kinds !== undefined && listed.kind === "ready" && pages !== undefined) {
+			for (const row of listed.rows) {
+				if (!row.letIn || row.hidden) continue;
+				const plugin = kinds[row.kind]?.plugin;
+				if (plugin === undefined) continue;
+				if (pages.get(row.kind)?.value.settings === undefined) continue;
+				const existing = targets.get(plugin);
+				if (existing === undefined) targets.set(plugin, { plugin, workspace, things: [row.thing], piSettings: 0 });
+				else existing.things.push(row.thing);
+			}
+		}
+		if (piSettings !== undefined) {
+			for (const { plugin } of piSettings) {
+				const existing = targets.get(plugin);
+				if (existing === undefined) targets.set(plugin, { plugin, workspace, things: [], piSettings: 1 });
+				else existing.piSettings += 1;
+			}
+		}
+		return targets;
+	}, [workspace, kinds, listed, pages, piSettings]);
+}
+
+const PI_INFO = ["info"] as const;
+const KINDS_ONLY = ["kinds"] as const;
+const HERE_ONLY = { from: "here" } as const;
+
 function PluginRow({
 	listed,
 	held,
 	pageErrors,
 	titleOf,
 	update: available,
+	onOpenSettings,
 }: {
 	readonly listed: Listed;
 	readonly held: Held<typeof ControlPlugins, typeof PLUGINS>;
@@ -877,6 +999,8 @@ function PluginRow({
 	readonly titleOf: (name: string) => string;
 	/** Its source's update in words, when one is available. */
 	readonly update: string | undefined;
+	/** Quick jump to this plugin's Global settings when enabled and configurable. */
+	readonly onOpenSettings: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const { row, state, title, Icon, href } = listed;
@@ -885,39 +1009,72 @@ function PluginRow({
 		"data-chrome-plugin-state": state.kind,
 		"data-chrome-plugin-page-errors": String(pageErrors),
 	};
-	const update = pageErrors > 0 ? t("pageErrorsCount", pageErrors) : available;
+	const settingsMore: More | undefined =
+		onOpenSettings === undefined || row.manifest === null
+			? undefined
+			: {
+					label: `${title} · ${t("openSettings")}`,
+					Icon: SettingsIcon,
+					onChoose: onOpenSettings,
+					data: { "data-chrome-plugin-quick-settings": row.manifest.name },
+				};
 	const current = row.switch;
+	const rowLabel =
+		pageErrors > 0 ? (
+			<span className={styles.rowTitle}>
+				{title}
+				<span
+					aria-label={t("pageErrorsCount", pageErrors)}
+					className={styles.errorDot}
+					data-chrome-plugin-error-dot=""
+					role="img"
+				/>
+			</span>
+		) : (
+			title
+		);
 	if (current === null || row.manifest === null)
 		return (
 			<ValueRow
 				data={data}
-				description={update}
+				description={
+					state.kind === "loaded"
+						? listed.description || undefined
+						: [listed.description, available].filter(Boolean).join(" · ") || undefined
+				}
 				href={href}
 				Icon={Icon}
-				label={title}
-				value={state.kind === "loaded" ? undefined : <StateWord state={state} />}
+				label={rowLabel}
+				more={settingsMore}
+				value={state.kind === "loaded" ? available : <StateWord state={state} />}
 			/>
 		);
 	if (current.kind === "required")
 		return (
 			<ValueRow
 				data={data}
-				description={lineOf(listed, current, update, t, titleOf)}
+				description={lineOf(listed, current, undefined, t, titleOf)}
 				href={href}
 				Icon={Icon}
-				label={title}
+				label={rowLabel}
+				more={settingsMore}
+				value={available}
 			/>
 		);
+	const switchedLine =
+		available === undefined ? undefined : [listed.description, available].filter(Boolean).join(" · ");
 	return (
 		<SwitchedRow
 			current={current}
 			data={data}
 			held={held}
 			href={href}
+			label={rowLabel}
 			listed={listed}
+			more={settingsMore}
 			name={row.manifest.name}
 			titleOf={titleOf}
-			update={update}
+			update={switchedLine}
 		/>
 	);
 }

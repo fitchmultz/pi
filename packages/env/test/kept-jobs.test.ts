@@ -1284,6 +1284,42 @@ describe("kept jobs", () => {
 		20_000,
 	);
 
+	it("creates missing job log directories on first start", async () => {
+		const place = newPlace();
+		const scope = trackScope(place, "nested-log");
+		const connection = connectTo(place);
+		const id = "new-log";
+		const logPath = join(place.tmpdir, "work", "logs", "output.log");
+		await startJob(connection, {
+			scope,
+			id,
+			cwd: place.tmpdir,
+			command: node("process.stdout.write('job ran')"),
+			logPath,
+		});
+		expect((await waitJob(connection, scope, id)).state).toBe("exited");
+		expect(readFileSync(logPath, "utf8")).toBe("job ran");
+	});
+
+	it("does not keep a holder when a fresh job cannot prepare its log", async () => {
+		const place = newPlace();
+		const scope = trackScope(place, "bad-log");
+		const connection = connectTo(place);
+		const id = "retry-log";
+		const blockingFile = join(place.tmpdir, "logs");
+		const logPath = join(blockingFile, "job.log");
+		const options = { scope, id, cwd: place.tmpdir, command: node("process.stdout.write('ran once')"), logPath };
+		writeFileSync(blockingFile, "not a directory");
+		await expect(startJob(connection, options)).rejects.toMatchObject({ code: "spawn_error" });
+		await expect(getJob(connection, scope, id)).rejects.toMatchObject({ code: "ENOENT" });
+		expect(await listJobs(connection, scope)).toEqual([]);
+
+		rmSync(blockingFile);
+		await startJob(connection, options);
+		expect((await waitJob(connection, scope, id)).state).toBe("exited");
+		expect(readFileSync(logPath, "utf8")).toBe("ran once");
+	});
+
 	it("isolates scopes, refuses removeJob on active jobs, reports ENOENT for unknown ids, and preserves logPath", async () => {
 		const place = newPlace();
 		const scopeA = trackScope(place, "scope-a");

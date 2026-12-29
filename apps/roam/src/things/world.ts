@@ -40,6 +40,7 @@ import {
 	type FollowAttachment,
 	type FollowObserver,
 	type GroupId,
+	type JsonValue,
 	type KindName,
 	type ManagedByKey,
 	type OrderedValueObserver,
@@ -75,7 +76,7 @@ import { addTo, removeFrom } from "./keyed-sets.ts";
 import { type LineInfo, LineInfos } from "./line-infos.ts";
 import { type ComputedSource, type KeyedSource, type ListReads, rowsSpecOf } from "./list-rows.ts";
 import { type ArchivedWatch, ListWatches } from "./list-watches.ts";
-import { type ArchivedRow, ArchivedRowOrder, type LinkRow, type PiLinkRow, type RolePlaceRow } from "./lists.ts";
+import { type ArchivedRow, ArchivedRowOrder, type IndexedRolePlace, type LinkRow, type PiLinkRow } from "./lists.ts";
 import { locatedOf, type PlaceSource, placedOf, placesOf } from "./located.ts";
 import type { Kinds } from "./lookup.ts";
 import { type MakeCatalog, type MakeRefusal, policyChangesOf, sameCatalog } from "./makes.ts";
@@ -108,7 +109,7 @@ import {
 	workspacesView,
 } from "./target-names-view.ts";
 import type { WorkspaceActivity } from "./workspace.ts";
-import { type AskedSource, type RowKey, RowsSource, type Shows, sorted, ValueSource } from "./world-rows.ts";
+import { type AskedSource, type RowKey, RowsSource, type Shows, sameValue, sorted, ValueSource } from "./world-rows.ts";
 import type { Ref, ViewerState } from "./world-view.ts";
 import { type ViewHold, Views } from "./world-views.ts";
 
@@ -419,6 +420,7 @@ export class World {
 	readonly #paths: PresencePaths;
 	/** The workspaces' lines as `Workspace.info` follows them (`line-infos.ts`). */
 	readonly #infos: LineInfos;
+	readonly #summaries: SummaryReads;
 	/** The attached archive lists (read from the store). */
 	readonly #archived = new Set<ArchivedList>();
 	/** Reads an archive list's rows at the store's turn (`archived-lists.ts`). */
@@ -581,6 +583,7 @@ export class World {
 		});
 		this.#paths = new PresencePaths(this.rules, c, this.#watches, context);
 		this.#infos = new LineInfos(c, summaries, context);
+		this.#summaries = summaries;
 		this.views = new Views(
 			c,
 			{
@@ -675,6 +678,7 @@ export class World {
 	 */
 	summariesChanged(kinds: readonly KindName[]): void {
 		this.#infos.resummarized(kinds);
+		for (const view of this.#rolePlacesActive) view.resummarized(kinds, this.#context);
 	}
 
 	/**
@@ -1865,13 +1869,14 @@ export class World {
 	async attachRolePlaces(
 		source: RolePlacesSource,
 		observer: FollowObserver<unknown>,
-	): Promise<FollowAttachment<readonly RolePlaceRow[]> | undefined> {
+	): Promise<FollowAttachment<readonly IndexedRolePlace[]> | undefined> {
 		if (!this.open) return undefined;
 		const view = new RolePlacesView(
 			this.listReads(),
 			{ ...source, under: this.#resolved(source.under) },
 			observer,
 			(name, n) => this.#context.telemetry.metrics?.counter(name).add(n),
+			(line) => this.#summaries.summaryOf(line, this.#context),
 		);
 		this.#hold(callerKeyOf(source.asker));
 		this.#rolePlaces.add(view);
@@ -1940,10 +1945,22 @@ export class World {
 		for (const { before, after } of lines) {
 			const changed = placesChange(before, after);
 			if (changed === undefined) {
-				// Only its row facts may have changed: the views asking for activity that list it, never a walk of the path.
-				if (this.#rolePlacesActive.size === 0 || !activityChanged(before!, after!)) continue;
-				for (const view of this.#rolePlacesActive)
-					if (view.lists(after!.workspace)) change(view).touched.add(after!.workspace);
+				// Only row facts may have changed: update the views that list it without walking its path.
+				const prior = before!;
+				const now = after!;
+				const activity = activityChanged(prior, now);
+				let summary: boolean | undefined;
+				for (const view of this.#rolePlacesActive) {
+					if (!view.lists(now.workspace)) continue;
+					if (!activity) {
+						if (view.source.searchFields === undefined) continue;
+						summary ??=
+							prior.summaryVersion !== now.summaryVersion ||
+							!sameValue(prior.summary as JsonValue, now.summary as JsonValue);
+						if (!summary) continue;
+					}
+					change(view).touched.add(now.workspace);
+				}
 				continue;
 			}
 			for (const line of [before, after]) {

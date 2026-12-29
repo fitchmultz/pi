@@ -59,7 +59,7 @@ for (const colorScheme of ["dark", "light"] as const) {
 		assert.ok(drawer);
 		const words = await page.screen.findByText(description);
 		await page.screen.findByText("Receiving session: Publish release");
-		const workspace = await page.screen.findByText(/^Workspace: Website/);
+		const workspace = await page.screen.findByText(/^Project: Website/);
 		assert.ok(workspace.textContent.includes(page.team));
 		assert.ok(workspace.scrollWidth <= workspace.clientWidth);
 		const expiry = await page.screen.findByText(/^Expires /);
@@ -190,7 +190,7 @@ await it("Back clears a revealed answer, declines once, and masks the next promp
 	await page.user.click(await page.screen.findByRole("button", { name: "Show answer" }));
 	history.back();
 	await page.screen.findByText("Receiving session: Other session");
-	await page.screen.findByText("Workspace: Other workspace");
+	await page.screen.findByText("Project: Other workspace");
 	assert.equal(input.value, "");
 	assert.equal((await field()).value, "");
 	history.back();

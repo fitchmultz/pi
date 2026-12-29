@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { broken, invalid } from "@earendil-works/pi-roam/v1";
+import { broken, invalid, reportError } from "@earendil-works/pi-roam/v1";
 import type { SshTarget as PiEnvTarget } from "@earendil-works/pi-roam/v1/server";
 import { AskpassBroker } from "./askpass.ts";
 import type { SshHostId } from "./contract.ts";
@@ -32,23 +32,28 @@ export const SOCKET_BYTES = 11 + 17;
 /** A kept master: the connection, and the host revision it was made for. */
 type Kept = { readonly master: Master; readonly revision: number };
 
+/** Invalidates a connection when its master exits without a drop. */
+type MasterEnded = (machine: SshHostId, controlPath: string) => Promise<void>;
+
 /** The server's running SSH helpers: see the file's head. */
 export class HostRuntime {
 	readonly dir: string;
 	readonly broker: AskpassBroker;
 	readonly #pids: string;
+	readonly #masterEnded: MasterEnded | undefined;
 	readonly #masters = new Map<SshHostId, Kept>();
 	// Each host's sign-in refused at a revision, with ssh's words.
 	readonly #refused = new Map<SshHostId, { readonly revision: number; readonly words: string }>();
 
-	private constructor(dir: string, broker: AskpassBroker, pids: string) {
+	private constructor(dir: string, broker: AskpassBroker, pids: string, masterEnded?: MasterEnded) {
 		this.dir = dir;
 		this.broker = broker;
 		this.#pids = pids;
+		this.#masterEnded = masterEnded;
 	}
 
 	/** Starts the runtime of the Pi whose data directory is `dataDir`, after stopping what a crashed server left. */
-	static async start(dataDir: string): Promise<HostRuntime> {
+	static async start(dataDir: string, masterEnded?: MasterEnded): Promise<HostRuntime> {
 		if (process.platform === "win32") {
 			throw broken(
 				invalid(
@@ -70,7 +75,7 @@ export class HostRuntime {
 		await rm(dir, { recursive: true, force: true });
 		// Not recursive: made new, private, by this process (one left in its place fails the start).
 		await mkdir(dir, { mode: 0o700 });
-		return new HostRuntime(dir, await AskpassBroker.start(dir), pids);
+		return new HostRuntime(dir, await AskpassBroker.start(dir), pids, masterEnded);
 	}
 
 	/**
@@ -86,7 +91,13 @@ export class HostRuntime {
 		password: () => Promise<Buffer>,
 	): Promise<Master> {
 		const kept = this.#masters.get(machine);
-		if (kept !== undefined && kept.revision === revision && kept.master.process.exitCode === null) return kept.master;
+		if (
+			kept !== undefined &&
+			kept.revision === revision &&
+			kept.master.process.exitCode === null &&
+			kept.master.process.signalCode === null
+		)
+			return kept.master;
 		const refused = this.#refused.get(machine);
 		if (refused !== undefined && refused.revision === revision) {
 			throw invalid("args", `ssh: ${machine}'s sign-in was refused before: ${refused.words}`, {
@@ -116,11 +127,20 @@ export class HostRuntime {
 		this.#refused.delete(machine);
 		const entry = { master, revision };
 		this.#masters.set(machine, entry);
-		void master.exited.then(async () => {
-			if (this.#masters.get(machine) === entry) this.#masters.delete(machine);
-			// A master made since for the host wrote its own pid there.
-			if ((await readPid(pidFile)) === master.process.pid) await rm(pidFile, { force: true });
-		});
+		void master.exited
+			.then(async () => {
+				try {
+					// A deliberate drop removed this entry before closing it. That caller owns the reconnect.
+					if (this.#masters.get(machine) === entry) {
+						this.#masters.delete(machine);
+						await this.#masterEnded?.(machine, master.controlPath);
+					}
+				} finally {
+					// A master made since for the host wrote its own pid there.
+					if ((await readPid(pidFile)) === master.process.pid) await rm(pidFile, { force: true });
+				}
+			})
+			.catch((error: unknown) => reportError(`ssh: closing the exited master for ${machine}`, error));
 		return master;
 	}
 

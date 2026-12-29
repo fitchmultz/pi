@@ -180,7 +180,7 @@ for (const [form, viewport] of [
 				const kim = partyKey(person(await w.person("Kim")));
 				await w.probe("share");
 				await holder(w);
-				await reads(w, leo, "Editor · from Global");
+				await reads(w, leo, "Editor · from Everywhere");
 				await reads(w, kim, "Editor");
 				assert.deepEqual(w.page.browser.errors, []);
 			} finally {

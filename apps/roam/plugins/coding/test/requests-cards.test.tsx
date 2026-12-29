@@ -45,7 +45,6 @@ import { absent, BY, back, forward, gone, here, present } from "../../../test/wo
 import {
 	caughtUp,
 	DETAIL,
-	ENTRY,
 	inboxPage,
 	listOf,
 	openInbox,
@@ -595,7 +594,7 @@ describe("a card in another conversation than the main one", () => {
 				await waiting(1);
 				await page.user.keyboard("{Escape}");
 				await gone(DETAIL);
-				await page.user.click(await present(ENTRY));
+				await back();
 			}
 			const pane = `[data-subagents-pane="${card.conversation}"]`;
 			const told = `${pane} [data-transcript-entry="pi.things.reply"]`;

@@ -35,10 +35,10 @@ const TEXTS = defineFacet((_host, self) => {
 /** The row token drawn by this test's own row view (the test's module graph: its contexts are the test's). */
 const ROW_VIEW = [componentOf(RailRowView, RailRowViewImpl)];
 
-/** The fixtures name apps through the coding catalog, even when the frame itself isn't mounted. */
+/** The project label reads machines even when the frame itself isn't mounted. */
 function railPage(viewport: Viewport): Promise<ComponentPage> {
 	return componentPage({
-		builtIns: ["things", "preferences", "commands"],
+		builtIns: ["things", "preferences", "commands", "environments"],
 		components: ROW_VIEW,
 		facets: [{ name: "coding-texts", facet: TEXTS }],
 		viewport,

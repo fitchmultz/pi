@@ -1,4 +1,4 @@
-// The page's entry, built into the base bundle: Chord's page host with Pi Roam's web modules and the base's page facet.
+// The page base: Chord's page host with Pi Roam's web modules and the base's page facet, started by `entries/page.ts`.
 // It renders the one slot, `PageRoot`, which the chrome plugin fills (a notice with the command line's repair while
 // none does); everything else on the page is a plugin. Light
 // and dark follow the system through Elanor's tokens, so Chord's own themes are off.
@@ -27,7 +27,7 @@ import { HostProvider, useHost } from "@earendil-works/chord/react";
 import { startPage } from "@earendil-works/chord/web";
 import * as ElanorMarkdown from "@earendil-works/elanor-markdown/react";
 import * as Elanor from "@earendil-works/elanor-react";
-import type { ConnectionState, Host, PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
+import type { ConnectionState, Host, PiRoamPrincipal, PluginFacet } from "@earendil-works/pi-roam/v1";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import type { ReactNode } from "react";
@@ -147,15 +147,18 @@ function Root() {
 	return host.usableRegistry(PageRoot) === undefined ? null : <NoRoot />;
 }
 
-// The head read the page's sign-in once and ran the plugins' signed-out scripts by that read (`HEAD_SIGNED_OUT`): the
-// page follows it, so it never shows itself signed out without them, nor runs its plugins beside them.
-const signedOut = document.documentElement.hasAttribute(HEAD_SIGNED_OUT);
-const token = signedOut ? null : localStorage.getItem(SIGN_IN_STORAGE);
-// The page's history moves through the Navigation API (`page-history.ts`), which every browser Pi Roam serves has
-// (Chrome 102, Safari 26.2, Firefox 147): a feature check, since an older one has none.
-if (!("navigation" in window)) {
-	show(<TooOld />);
-} else {
+/** Starts the page with the facets the browser bundle's entry supplies besides the base's own. */
+export function startRoamPage(facets: readonly PluginFacet<PiRoamPrincipal>[]): void {
+	// The head read the page's sign-in once and ran the plugins' signed-out scripts by that read (`HEAD_SIGNED_OUT`):
+	// the page follows it, so it never shows itself signed out without them, nor runs its plugins beside them.
+	const signedOut = document.documentElement.hasAttribute(HEAD_SIGNED_OUT);
+	const token = signedOut ? null : localStorage.getItem(SIGN_IN_STORAGE);
+	// The page's history moves through the Navigation API (`page-history.ts`), which every browser Pi Roam serves has
+	// (Chrome 102, Safari 26.2, Firefox 147): a feature check, since an older one has none.
+	if (!("navigation" in window)) {
+		show(<TooOld />);
+		return;
+	}
 	// The page's history before anything reads it: one owner and its sheets, the entry keyed (each document its own
 	// screens), through `/v1/web`, the plugins' copy of the base's modules.
 	startPageHistory();
@@ -171,12 +174,12 @@ if (!("navigation" in window)) {
 		location.reload();
 	} else {
 		sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, token);
-		start(token);
+		start(token, facets);
 	}
 }
 
 /** Starts the page signed in with `token`: what its link and its Sign out use, whatever storage keeps later. */
-function start(token: string): void {
+function start(token: string, facets: readonly PluginFacet<PiRoamPrincipal>[]): void {
 	const reports = pagePluginReports();
 	const host = Promise.withResolvers<Host<PiRoamPrincipal>>();
 	ERRORS.connect(sendOnHost(host.promise));
@@ -193,6 +196,7 @@ function start(token: string): void {
 		modules: WEB_MODULES,
 		core: [
 			{ name: "pi.page", facet: pageFacet(CONNECTION) },
+			...facets,
 			{ name: "pi.things", facet: thingsPageFacet },
 		],
 		themes: false,

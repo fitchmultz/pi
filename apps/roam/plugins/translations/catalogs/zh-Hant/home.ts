@@ -2,7 +2,6 @@
 
 import type { MessagesOf, Translation } from "@earendil-works/pi-roam/v1";
 import type { messages } from "@earendil-works/pi-roam/v1/home";
-import { afterHan } from "./spacing.ts";
 
 export const catalog = {
 	namespace: "pi.home",
@@ -16,12 +15,12 @@ export const catalog = {
 		heroLabel: (line: string) => `Pi Roam：${line}`,
 		coding: "程式設計",
 		ready: "就緒",
-		mapLabel: "您的 Pi：它的應用程式，以及全域中的項目",
-		slotLabel: "模型供應商：您正在新增的項目",
-		addingProvider: "您正在新增一個項目：模型供應商。",
-		othersLine: (names: readonly string[]) => `全域中已有其他項目，例如${afterHan(names.join("、"))}。`,
-		showInGlobal: (name: string) => `${name}：在全域中顯示`,
-		addedLine: (name: string) => `已新增至全域：${name}。其下的每個專案和工作階段都會繼承它。`,
+		mapLabel: "您的 Pi：應用程式與共用設定",
+		slotLabel: "模型提供者：正在新增的項目",
+		addingProvider: "正在新增模型提供者。",
+		othersLine: (names: readonly string[]) => `設定中已包含其他項目，例如 ${names.join("、")}。`,
+		showInGlobal: (name: string) => `${name}：在設定中查看`,
+		addedLine: (name: string) => `已新增至設定：${name}。下方的每個專案與工作階段都會繼承它。`,
 		notSignedIn: "未登入",
 		notSetUp: "未設定",
 		onlyThisDevice: "僅限這部裝置",
@@ -44,10 +43,10 @@ export const catalog = {
 		signedInModels: (count: number) => `已登入 · ${count} 個模型`,
 		signedIn: "已登入",
 		enableRadiusModels: "啟用 Radius 模型",
-		radiusModelsOff: "Radius 模型已停用：請在「全域 → Radius 連線」中啟用。",
+		radiusModelsOff: "Radius 模型已關閉：請在 設定 → Radius 連線 中開啟。",
 		connected: "已連線",
 		sessionDefaults: "工作階段預設值",
-		global: "全域",
+		global: "設定",
 		continue: "繼續",
 		radius: "Radius",
 		openAnywhere: "從任何地方開啟此 Pi",
@@ -59,7 +58,7 @@ export const catalog = {
 		radiusAccount: (user: string, organization: string) => `${user}（${organization}）`,
 		welcome: (name: string) => `歡迎，${name}`,
 		squareInherited: (name: string) => `${name}，繼承而來`,
-		squareDisabledHere: (name: string) => `${name}，此處已停用`,
+		squareDisabledHere: (name: string) => `${name}，已在此關閉`,
 		models: "模型",
 		loadingModels: "正在載入模型…",
 		modelsUnavailable: "無法使用模型",
@@ -70,5 +69,9 @@ export const catalog = {
 		backToModels: "返回模型",
 		guestLead: "在應用程式中開啟與您共用的內容",
 		guestNothing: "此 Pi 上還沒有與您共用的內容。",
+		newSession: "新增工作階段",
+		recentSessions: "最近的工作階段",
+		projects: "專案",
+		openSettings: "設定",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

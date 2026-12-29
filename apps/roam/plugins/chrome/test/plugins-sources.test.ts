@@ -77,6 +77,8 @@ describe("the Plugins page's plugin sources", { skip: BROWSER_SKIP }, () => {
 				// Its row by its Chord name: the source's link, `dir-<the folder's name>-<hash>`.
 				// The row's press turns its switch: its view opens from its ⋯.
 				await page.browser.click(`li:has([data-chrome-plugin^="dir-polls-${width}-"]) > a`);
+				await page.browser.wait(present("[data-chrome-plugin-details-trigger]"));
+				await page.browser.click("[data-chrome-plugin-details-trigger]");
 				await page.browser.wait(present("[data-chrome-source]"));
 				assert.ok((await page.browser.text("[data-chrome-source]")).includes("Added here"));
 				await page.browser.click('[data-chrome-source-act="remove"]');

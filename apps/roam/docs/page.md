@@ -8,7 +8,7 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
 | File | What |
 | --- | --- |
 | your `web.tsx` | `defineFacet((host, self) => …)`: `thingPage`, `workspacePage`, `workspaceView`, `appView`, `toolCard`, `pageHold`, `Components`, `Translations` |
-| `src/web/page.tsx` (base) | starts the history owner, follows the links to the page's own addresses (`followLinks`), renders `PageRoot` (the chrome's `frame.tsx`: every `pageHold`, the bars, `PageView`); once the plugins loaded and none fills it (the chrome's web facet failed to build, threw in this browser, or isn't installed), a notice (`no-root.tsx`) with the command line's repair (`pi-roam status`, the server's log, `pi-roam apply`, reload) instead of a blank page; sends what the page hits while it runs (a render error, an uncaught error or rejection, a `reportError`) to the server, which shows it to the owner and the agents under the plugin that threw it (`web/page-errors.ts`, target-api §21): a plugin catches nothing for it |
+| `src/web/page.tsx` (base, started by `entries/page.ts`) | starts the history owner, follows the links to the page's own addresses (`followLinks`), renders `PageRoot` (the chrome's `frame.tsx`: every `pageHold`, the bars, `PageView`); once the plugins loaded and none fills it (the chrome's web facet failed to build, threw in this browser, or isn't installed), a notice (`no-root.tsx`) with the command line's repair (`pi-roam status`, the server's log, `pi-roam apply`, reload) instead of a blank page; sends what the page hits while it runs (a render error, an uncaught error or rejection, a `reportError`) to the server, which shows it to the owner and the agents under the plugin that threw it (`web/page-errors.ts`, target-api §21): a plugin catches nothing for it |
 | `src/things/page-view.ts`, `view-host.ts` | the page host: which app or view draws the address, an arrival address resolved; links and moves to a target (`useLinks`) |
 | `src/things/modal-routes.ts`, `modal-route-view.ts` | modal routes (`modalRouteView`, the `ModalRoutes` registry) and what the page draws over its main area (`useModalRouteView`); the chrome's `modal-route-host.tsx` draws it |
 | `src/api/v1/web/{held,held-store,access,action,read-tracker,page-slot,route,links,sheet,page-history,popup,viewport}.ts` (base) | holds and the page's store of references, their snapshots (`read`, `can`, `plain`), actions on a hold (`useAction`), the read-but-never-used check, page slots, the address, the link base and the links' listener, sheets, history, menus, the phone form |
@@ -33,9 +33,13 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
   with a literal `import("katex")`: Chord builds it as a chunk of its own, fetched at the first call, sharing the page's
   modules (one React). A fully dynamic `import(x)` fails the build, naming its file, also in a package the base
   imports. Report a failed load and keep no rejected promise, so the next use attempts the import again.
-  The browser decides whether to fetch the module again: Chromium keeps a module whose fetch failed until the page
-  reloads, so there the import fails again without a request.
+  Current browsers try the fetch again after a network failure. Older browsers can remember it until a reload; a
+  module that failed to evaluate is not fetched again.
   Plugins have no `import()`: they get such code from the base, through a host package or a registry.
+  Roam's browser bundle entry adds the translations plugin's locale loader facet without the page base importing
+  the plugin. English needs no catalog chunk, and only the selected locale's catalog is fetched. Its load retries
+  after a transient failure and when the browser reconnects. Locale catalog edits need a server restart, like other
+  browser bundle inputs.
 - Markdown: Elanor's `Markdown` (a host package) draws formulas, diagrams and code with the page's engines, which the
   base makes once (`src/web/engines.ts`) and gives every text through `MarkdownEnginesProvider` (`page.tsx`): KaTeX,
   Pele and Shiki in Elanor's code theme, each a lazy chunk fetched at the first formula, diagram or code block (Shiki

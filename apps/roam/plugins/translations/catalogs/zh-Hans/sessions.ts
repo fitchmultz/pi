@@ -70,6 +70,7 @@ export const catalog = {
 		cardEditedTimes: (count: number) => `已更改会话 ${formatNumber(count)} 次`,
 		shared: "已与此处的用户共享",
 		markFailed: "失败",
+		markNeedsYou: "待你处理",
 		markFailedWhy: (reason: string) => `失败：${reason}`,
 		failedModel: "模型回答失败",
 		failedNoModel: "没有可用的模型",

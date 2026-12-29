@@ -42,8 +42,12 @@ describe("the walk", () => {
 		assert.equal(TOUR_STEPS.length, 12);
 	});
 
-	it("steps to the next and the previous step", () => {
+	it("steps to the next and the previous step, skipping optional defaults in the sequential walk", () => {
 		assert.equal(nextStep("provider"), "machine");
+		assert.equal(nextStep("machine"), "tools", "skips optional defaults in sequential walk");
+		assert.equal(previousStep("tools"), "machine", "Back skips optional defaults too");
+		assert.equal(nextStep("defaults"), "tools", "optional defaults still advances cleanly when opened directly");
+		assert.equal(previousStep("defaults"), "machine");
 		assert.equal(nextStep("anywhere"), undefined);
 		assert.equal(previousStep("places"), "skills");
 		assert.equal(previousStep("things"), undefined);
@@ -103,7 +107,12 @@ describe("a step's state", () => {
 describe("the wizard", () => {
 	it("keeps Next waiting on a gated step until its facts hold, or while they are read", () => {
 		assert.equal(nextWaits("provider", facts(["provider"])), true);
-		assert.equal(nextWaits("provider", facts(["defaultsModel"])), true, "a provider and no model");
+		assert.equal(
+			nextWaits("provider", facts(["defaultsModel"])),
+			false,
+			"a provider alone unlocks progress without a mandatory defaults detour",
+		);
+		assert.equal(nextWaits("defaults", facts(["defaultsModel"])), false, "defaults is optional");
 		assert.equal(nextWaits("provider", facts([], ["provider"])), true, "still read");
 		assert.equal(nextWaits("provider", facts()), false);
 		assert.equal(nextWaits("session", facts(["session"])), true);
@@ -112,7 +121,8 @@ describe("the wizard", () => {
 	});
 
 	it("sends a step past a gate that doesn't hold back to the first such step", () => {
-		assert.equal(blockedBefore("tools", facts(["defaultsModel"])), "provider");
+		assert.equal(blockedBefore("tools", facts(["provider"])), "provider");
+		assert.equal(blockedBefore("tools", facts(["defaultsModel"])), undefined, "defaults no longer blocks progress");
 		assert.equal(blockedBefore("make", facts(["session", "agent"])), "session");
 		assert.equal(blockedBefore("make", facts(["agent"])), "agent");
 		assert.equal(blockedBefore("provider", facts(["provider"])), undefined, "the gated step itself stays");

@@ -53,7 +53,7 @@ it("finds a tool inside a folded group and restores the Global search on Back", 
 		const search = "[data-things-list] input[type=search]";
 		await browser.type(search, "preferences");
 		await browser.wait(
-			`document.querySelector("[data-things-list]")?.innerText.includes("No matching tools or plugin settings.")`,
+			`document.querySelector('[data-things-list] [data-things-account-row="preferences"]') !== null && document.querySelector('[data-things-row="${provider}"]') === null`,
 		);
 		assert.equal(await browser.text('[data-things-account-row="preferences"]'), "Preferences");
 		await browser.escape();
@@ -160,7 +160,7 @@ for (const [form, viewport] of [
 				await w.page.browser.screenshot(`${SHOTS}/settings-machines-mixed-${viewport.width}.png`);
 				await press(w, `[data-things-kind-item]:has([data-things-from="${w.pi}"]) ~ [data-things-row-more]`);
 				await w.shows("[data-things-thing-sheet] [data-things-row-hide]");
-				assert.match(await w.page.browser.text("[data-things-thing-sheet]"), /from Global/);
+				assert.match(await w.page.browser.text("[data-things-thing-sheet]"), /from Everywhere/);
 				assert.deepEqual(w.page.browser.errors, []);
 			} finally {
 				await w.close();
