@@ -155,6 +155,18 @@ describe("discover", () => {
 		expect(searchToolCatalog({ tools: [], namespaces }, query, tools).named).toEqual([expected]);
 	});
 
+	it.each(["", "docs__"])("prefers the declared tool's literal case with prefix %j", (prefix) => {
+		const active = { name: `${prefix}ReadFile` };
+		const deferred = { name: `${prefix}readfile`, description: "Read a file." };
+		const catalog = { tools: [deferred], namespaces: [] };
+		expect(searchToolCatalog(catalog, "ReadFile", [active])).toEqual({
+			matches: [{ name: deferred.name, tool: deferred, strong: false }],
+			named: [active.name],
+			unknown: [],
+		});
+		expect(searchToolCatalog(catalog, "READFILE", []).matches[0]?.strong).toBe(true);
+	});
+
 	it("keeps case-distinct MCP names unless a literal spelling selects one", () => {
 		const names = ["mcp__App__Read", "mcp__app__read"];
 		const tools = [...names, "mcp__app__read_all"].map((name) => ({ name }));

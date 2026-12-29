@@ -59,9 +59,7 @@ export function searchQuery(query: string) {
 		[
 			intent.replace(NAME_EDGES, ""),
 			...names.filter((word) => !word.required || words.length === 1).map(({ text }) => text),
-		]
-			.map((name) => name.toLowerCase())
-			.filter((name) => name !== ""),
+		].filter((name) => name !== ""),
 	);
 	const terms = new Set(tokenize(query));
 	return {
@@ -74,7 +72,7 @@ export function searchQuery(query: string) {
 	};
 }
 
-/** Names the query explicitly refers to. Exact spellings outrank normalized aliases, with full names before suffixes. */
+/** Try literal, case-folded, then normalized spellings, with full names before suffixes at each level. */
 export function namedByQuery(query: ReturnType<typeof searchQuery>, tools: readonly SearchName[]): string[] {
 	if (query.wanted.size === 0) return [];
 	const eligible =
@@ -85,16 +83,24 @@ export function namedByQuery(query: ReturnType<typeof searchQuery>, tools: reado
 					return query.required.every((term) => terms.has(term));
 				});
 	const entries = eligible.map(({ name }) => {
-		const spelling = name.toLowerCase();
-		const suffixes = nameSuffixes(spelling);
-		return { name, spelling, suffixes, full: normalizeName(spelling), aliases: suffixes.map(normalizeName) };
+		const suffixes = nameSuffixes(name);
+		return {
+			name,
+			folded: name.toLowerCase(),
+			suffixes,
+			full: normalizeName(name),
+			aliases: suffixes.map(normalizeName),
+		};
 	});
 	const named = new Set<string>();
 	for (const spelling of query.wanted) {
+		const folded = spelling.toLowerCase();
 		const normalized = normalizeName(spelling);
 		const tiers: ((entry: (typeof entries)[number]) => boolean)[] = [
-			(entry) => entry.spelling === spelling,
+			(entry) => entry.name === spelling,
 			(entry) => entry.suffixes.includes(spelling),
+			(entry) => entry.folded === folded,
+			(entry) => entry.suffixes.some((suffix) => suffix.toLowerCase() === folded),
 			(entry) => entry.full === normalized,
 			(entry) => entry.aliases.includes(normalized),
 		];
