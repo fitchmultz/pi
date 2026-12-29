@@ -202,6 +202,16 @@ describe("Google terminal whitespace loops", () => {
 		expect(interaction).toMatchObject({ stopReason: "length", content: [{ type: "text", text }] });
 	});
 
+	it("keeps Neon stop sequences safe for indented Markdown", () => {
+		const text = "Summary:\n- item:\n  1. subitem\n\n\n\n```ts\n  const x = 1;\n```\n";
+		expect(GOOGLE_NEON_STOP_SEQUENCES.length).toBeLessThanOrEqual(5);
+		for (const sequence of GOOGLE_NEON_STOP_SEQUENCES) {
+			expect(sequence.length).toBeGreaterThan(0);
+			expect(sequence).not.toMatch(/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/);
+			expect(text).not.toContain(sequence);
+		}
+	});
+
 	it("preserves a completed blank-line code fixture unchanged on both APIs", async () => {
 		const text = `\`\`\`text${"\n\t".repeat(600)}\n\`\`\``;
 		expect(GOOGLE_NEON_STOP_SEQUENCES.some((sequence) => text.includes(sequence))).toBe(false);

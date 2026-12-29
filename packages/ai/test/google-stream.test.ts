@@ -69,7 +69,7 @@ function model<T extends "google-generative-ai" | "google-vertex">(api: T): Mode
 }
 
 const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 0 }] });
-const neonStopSequences = ["\nuser\n", "\nユーザー\n", "\n\u0000", "\n \n \n \n ", "\r\r"];
+const neonStopSequences = ["\nuser\n", "\nユーザー\n", "\n \n \n \n ", "\n\n \n\n \n\n ", "\r\r"];
 
 function respond(chunks: unknown[]) {
 	const fetch = vi.fn<FetchFunction>(
