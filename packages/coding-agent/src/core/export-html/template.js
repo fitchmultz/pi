@@ -360,26 +360,8 @@
         return '';
       }
 
-      function formatTruncatedResponseNotice(msg) {
-        if (msg.rawStopReason === 'incomplete.reasoning_deadline_exceeded') {
-          return 'Persistent deadline reached. Run /persistent renew to continue.';
-        }
-        const explicit = typeof msg.errorMessage === 'string' ? msg.errorMessage.trim() : '';
-        if (explicit) return explicit;
-
-        const reason = msg.rawStopReason;
-        if (reason === 'CONTINUATION' || reason === 'requires_continuation') {
-          return `Response stopped before continuation completed (${reason}).`;
-        }
-        const outputTokens = msg.usage && typeof msg.usage.output === 'number' ? msg.usage.output : 0;
-        const usage = outputTokens > 0 ? `${outputTokens.toLocaleString('en-US')} output tokens used` : undefined;
-        if (reason === 'model_context_window_exceeded' || reason === 'MODEL_CONTEXT_WINDOW_EXCEEDED') {
-          return `Response stopped because the model context window was exceeded${usage ? ` (${usage})` : ''}.`;
-        }
-        if (reason === 'MAX_TOKENS' || reason === 'max_tokens' || reason === 'incomplete.max_output_tokens') {
-          return `Response reached the output token limit${usage ? ` (${usage})` : ''}.`;
-        }
-        return `Response was truncated before completion${usage ? ` (${reason ? `${reason}, ` : ''}${usage})` : ''}.`;
+      function getTruncatedNotice(entry, msg) {
+        return (typeof entry.truncatedNotice === 'string' && entry.truncatedNotice) || (typeof msg.errorMessage === 'string' && msg.errorMessage.trim()) || 'Response was truncated before completion.';
       }
 
       function renderAttachments(content) {
@@ -512,7 +494,7 @@
             }
             if (msg.content) parts.push(extractContent(msg.content));
             if (msg.role === 'assistant' && msg.stopReason === 'length') {
-              parts.push(formatTruncatedResponseNotice(msg));
+              parts.push(getTruncatedNotice(entry, msg));
             }
             if (msg.role === 'bashExecution' && msg.command) parts.push(msg.command);
             break;
@@ -839,7 +821,7 @@
                 return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-muted">(aborted)</span>`;
               }
               if (msg.stopReason === 'length') {
-                return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-error">${escapeHtml(truncate(formatTruncatedResponseNotice(msg)))}</span>`;
+                return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-error">${escapeHtml(truncate(getTruncatedNotice(entry, msg)))}</span>`;
               }
               if (msg.errorMessage) {
                 return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-error">${escapeHtml(truncate(msg.errorMessage))}</span>`;
@@ -1475,7 +1457,7 @@
             } else if (msg.stopReason === 'error') {
               html += `<div class="error-text">Error: ${escapeHtml(msg.errorMessage || 'Unknown error')}</div>`;
             } else if (msg.stopReason === 'length') {
-              html += `<div class="error-text">${escapeHtml(formatTruncatedResponseNotice(msg))}</div>`;
+              html += `<div class="error-text">${escapeHtml(getTruncatedNotice(entry, msg))}</div>`;
             }
 
             html += '</div>';

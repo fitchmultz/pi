@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { AgentState } from "@earendil-works/pi-agent-core";
+import { type AssistantMessage, formatTruncatedResponseNotice } from "@earendil-works/pi-ai";
 import { APP_NAME, getExportTemplateDir } from "../../config.ts";
 import { resolvePath } from "../../utils/paths.ts";
 import { captureHtmlSession, type HtmlSessionSnapshot } from "../export-html.lazy.ts";
@@ -143,7 +144,27 @@ function generateThemeVars(themeName?: string): string {
 	return lines.join("\n      ");
 }
 
-interface SessionData extends Omit<HtmlSessionSnapshot, "sessionFile" | "cwd"> {
+type HtmlSessionEntry = SessionEntry & { readonly truncatedNotice?: string };
+
+const LEGACY_ZERO_USAGE: AssistantMessage["usage"] = {
+	input: 0,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 0,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+function formatHtmlTruncatedNotice(message: AssistantMessage): string {
+	// Legacy JSONL session files loaded from disk may omit `usage`.
+	const raw: { readonly usage?: AssistantMessage["usage"] | null } = message;
+	return formatTruncatedResponseNotice(
+		raw.usage === undefined || raw.usage === null ? { ...message, usage: LEGACY_ZERO_USAGE } : message,
+	);
+}
+
+interface SessionData extends Omit<HtmlSessionSnapshot, "sessionFile" | "cwd" | "entries"> {
+	entries: HtmlSessionEntry[];
 	sessionUsage?: SessionUsageReport;
 	/** Pre-rendered HTML for custom tool calls/results, keyed by tool call ID */
 	renderedTools?: Record<string, RenderedToolHtml>;
@@ -436,10 +457,16 @@ async function writeHtmlExportFile(
 	// Strip document payloads and source locations before rendering tools or packing the viewer data.
 	const optimized = await optimizeEntriesImagesLossless(visible.entries);
 	let hasDocuments = false;
-	const entries = optimized.toHtmlEntries(({ filename, options }) => {
-		hasDocuments = true;
-		return documentLabel(filename, options);
-	});
+	const entries: HtmlSessionEntry[] = optimized
+		.toHtmlEntries(({ filename, options }) => {
+			hasDocuments = true;
+			return documentLabel(filename, options);
+		})
+		.map((entry) =>
+			entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "length"
+				? { ...entry, truncatedNotice: formatHtmlTruncatedNotice(entry.message) }
+				: entry,
+		);
 	const refSessionData: SessionData = {
 		...sessionData,
 		leafId: visible.leafId,

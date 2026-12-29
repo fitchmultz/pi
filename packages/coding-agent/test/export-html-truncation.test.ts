@@ -1,12 +1,15 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { isMap } from "node:util/types";
 import { createContext, runInContext } from "node:vm";
+import { gunzipSync } from "node:zlib";
 import { type AssistantMessage, formatTruncatedResponseNotice } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import type { SessionEntry } from "../src/core/session-manager.ts";
+import { exportFromFile, exportSessionToHtml } from "../src/core/export-html/index.ts";
+import { CURRENT_SESSION_VERSION, SessionManager } from "../src/core/session-manager.ts";
 
 interface TemplateHelpers {
-	formatTruncatedResponseNotice: (msg: Partial<AssistantMessage>) => string;
 	filterEntryIds: (leafId: string) => string[];
 	getSearchableText: (entryId: string) => string;
 	getTreeNodeDisplayHtml: (entryId: string) => string;
@@ -25,20 +28,21 @@ function expectFn(record: Record<string, unknown>, name: string): (...args: unkn
 	return (...args: unknown[]): unknown => Reflect.apply(value, undefined, args);
 }
 
-function loadTemplate(entries: SessionEntry[], leafId: string): TemplateHelpers {
-	const payload = Buffer.from(
-		JSON.stringify({
-			header: {
-				type: "session",
-				version: 3,
-				id: "truncation-test",
-				timestamp: new Date(0).toISOString(),
-				cwd: "/tmp",
-			},
-			entries,
-			leafId,
-		}),
-	).toString("base64");
+function decodeEmbeddedSessionPayload(html: string): string {
+	const match = html.match(/<script id="session-data" type="application\/json"([^>]*)>([\s\S]*?)<\/script>/);
+	if (match === null) {
+		throw new Error("Expected exported HTML to contain #session-data script");
+	}
+	const [, attrs = "", rawBase64Raw = ""] = match;
+	const rawBase64 = rawBase64Raw.trim();
+	if (!attrs.includes('data-encoding="gzip"')) {
+		return rawBase64;
+	}
+	return gunzipSync(Buffer.from(rawBase64, "base64")).toString("base64");
+}
+
+function loadTemplateFromExportedHtml(html: string): TemplateHelpers {
+	const payload = decodeEmbeddedSessionPayload(html);
 	const context = createContext({
 		atob,
 		TextDecoder,
@@ -53,14 +57,13 @@ function loadTemplate(entries: SessionEntry[], leafId: string): TemplateHelpers 
 	const exported: unknown = runInContext(
 		template.replace(
 			"function renderEntryToNode(entry)",
-			"return { formatTruncatedResponseNotice, buildTree, flattenTree, filterNodes, buildActivePathIds, getSearchableText, getTreeNodeDisplayHtml, renderEntry, byId }; function renderEntryToNode(entry)",
+			"return { buildTree, flattenTree, filterNodes, buildActivePathIds, getSearchableText, getTreeNodeDisplayHtml, renderEntry, byId }; function renderEntryToNode(entry)",
 		),
 		context,
 	);
 	if (!isRecord(exported)) {
 		throw new Error("Expected template.js to return helpers");
 	}
-	const formatFn = expectFn(exported, "formatTruncatedResponseNotice");
 	const buildTree = expectFn(exported, "buildTree");
 	const flattenTree = expectFn(exported, "flattenTree");
 	const filterNodes = expectFn(exported, "filterNodes");
@@ -82,7 +85,6 @@ function loadTemplate(entries: SessionEntry[], leafId: string): TemplateHelpers 
 	};
 
 	return {
-		formatTruncatedResponseNotice: (msg) => String(formatFn(msg)),
 		filterEntryIds: (targetLeafId) => {
 			const roots = buildTree();
 			const activePathIds = buildActivePathIds(targetLeafId);
@@ -112,6 +114,7 @@ function loadTemplate(entries: SessionEntry[], leafId: string): TemplateHelpers 
 function makeAssistantMessage(
 	overrides: Partial<Pick<AssistantMessage, "rawStopReason" | "errorMessage" | "content">> & {
 		outputTokens?: number;
+		timestamp?: number;
 	} = {},
 ): AssistantMessage {
 	const output = overrides.outputTokens ?? 0;
@@ -132,107 +135,198 @@ function makeAssistantMessage(
 		stopReason: "length",
 		...(overrides.rawStopReason !== undefined ? { rawStopReason: overrides.rawStopReason } : {}),
 		...(overrides.errorMessage !== undefined ? { errorMessage: overrides.errorMessage } : {}),
-		timestamp: 1,
+		timestamp: overrides.timestamp ?? 1,
 	};
 }
 
 describe("export HTML truncation notices", () => {
-	it("matches pi-ai formatTruncatedResponseNotice across every branch", () => {
-		const helpers = loadTemplate([], "");
-		const cases: AssistantMessage[] = [
-			makeAssistantMessage({ rawStopReason: "incomplete.reasoning_deadline_exceeded", outputTokens: 900 }),
-			makeAssistantMessage({ errorMessage: "  Custom provider truncation message  ", rawStopReason: "MAX_TOKENS" }),
-			makeAssistantMessage({ errorMessage: "   ", rawStopReason: "MAX_TOKENS", outputTokens: 1234 }),
-			makeAssistantMessage({ rawStopReason: "CONTINUATION", outputTokens: 42 }),
-			makeAssistantMessage({ rawStopReason: "requires_continuation" }),
-			makeAssistantMessage({ rawStopReason: "model_context_window_exceeded", outputTokens: 1234 }),
-			makeAssistantMessage({ rawStopReason: "MODEL_CONTEXT_WINDOW_EXCEEDED" }),
-			makeAssistantMessage({ rawStopReason: "MAX_TOKENS", outputTokens: 1234 }),
-			makeAssistantMessage({ rawStopReason: "max_tokens" }),
-			makeAssistantMessage({ rawStopReason: "incomplete.max_output_tokens", outputTokens: 64_000 }),
-			makeAssistantMessage({ rawStopReason: "incomplete", outputTokens: 1234 }),
-			makeAssistantMessage({ rawStopReason: "incomplete" }),
-			makeAssistantMessage({ outputTokens: 250 }),
-			makeAssistantMessage(),
-		];
+	it("computes truncatedNotice via pi-ai during HTML export and renders all variants end-to-end", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-html-truncation-"));
+		try {
+			const sm = SessionManager.create(dir, dir);
+			const variants: Array<{
+				label: string;
+				message: AssistantMessage;
+				hasPartialText: boolean;
+			}> = [
+				{
+					label: "empty MAX_TOKENS",
+					message: makeAssistantMessage({ rawStopReason: "MAX_TOKENS", outputTokens: 1234, timestamp: 100 }),
+					hasPartialText: false,
+				},
+				{
+					label: "incomplete status with usage",
+					message: makeAssistantMessage({ rawStopReason: "incomplete", outputTokens: 1234, timestamp: 200 }),
+					hasPartialText: false,
+				},
+				{
+					label: "CONTINUATION",
+					message: makeAssistantMessage({ rawStopReason: "CONTINUATION", outputTokens: 42, timestamp: 300 }),
+					hasPartialText: false,
+				},
+				{
+					label: "partial text with model_context_window_exceeded",
+					message: makeAssistantMessage({
+						content: [{ type: "text", text: "Partial answer before context limit" }],
+						rawStopReason: "model_context_window_exceeded",
+						outputTokens: 500,
+						timestamp: 400,
+					}),
+					hasPartialText: true,
+				},
+				{
+					label: "persistent deadline",
+					message: makeAssistantMessage({
+						rawStopReason: "incomplete.reasoning_deadline_exceeded",
+						outputTokens: 900,
+						timestamp: 500,
+					}),
+					hasPartialText: false,
+				},
+				{
+					label: "explicit errorMessage",
+					message: makeAssistantMessage({
+						errorMessage: "  Custom provider truncation message  ",
+						rawStopReason: "MAX_TOKENS",
+						timestamp: 600,
+					}),
+					hasPartialText: false,
+				},
+				{
+					label: "generic fallback",
+					message: makeAssistantMessage({ timestamp: 700 }),
+					hasPartialText: false,
+				},
+			];
 
-		for (const msg of cases) {
-			expect(helpers.formatTruncatedResponseNotice(msg)).toBe(formatTruncatedResponseNotice(msg));
+			const recorded: Array<{
+				userId: string;
+				assistantId: string;
+				expectedTreeHtml: string;
+				expectedSearchTerms: string[];
+				expectedRenderTerms: string[];
+			}> = [];
+			for (const variant of variants) {
+				const userId = sm.appendMessage({
+					role: "user",
+					content: `prompt for ${variant.label}`,
+					timestamp: variant.message.timestamp - 1,
+				});
+				const assistantId = sm.appendMessage(variant.message);
+				const expectedNotice = formatTruncatedResponseNotice(variant.message);
+				const partialText = "Partial answer before context limit";
+				recorded.push({
+					userId,
+					assistantId,
+					expectedTreeHtml: variant.hasPartialText
+						? partialText
+						: `<span class="tree-error">${expectedNotice}</span>`,
+					expectedSearchTerms: variant.hasPartialText
+						? [expectedNotice.toLowerCase(), partialText.toLowerCase()]
+						: [expectedNotice.toLowerCase()],
+					expectedRenderTerms: variant.hasPartialText
+						? [`<div class="error-text">${expectedNotice}</div>`, partialText]
+						: [`<div class="error-text">${expectedNotice}</div>`],
+				});
+			}
+
+			const lastRecorded = recorded.at(-1);
+			if (lastRecorded === undefined) {
+				throw new Error("Expected at least one recorded entry");
+			}
+			const leafId = lastRecorded.assistantId;
+			const sessionFile = sm.getSessionFile();
+			if (sessionFile === undefined || sessionFile === "") {
+				throw new Error("Expected session file");
+			}
+
+			const fromSessionPath = join(dir, "from-session.html");
+			const fromFilePath = join(dir, "from-file.html");
+			await exportSessionToHtml(sm, undefined, { outputPath: fromSessionPath });
+			await exportFromFile(sessionFile, { outputPath: fromFilePath });
+
+			for (const htmlPath of [fromSessionPath, fromFilePath]) {
+				const html = readFileSync(htmlPath, "utf-8");
+				const helpers = loadTemplateFromExportedHtml(html);
+
+				// 1. filterNodes keeps every empty-content and partial-text length entry on the branch.
+				const expectedIds = recorded.flatMap(({ userId, assistantId }) => [userId, assistantId]);
+				expect(helpers.filterEntryIds(leafId)).toEqual(expectedIds);
+
+				for (const item of recorded) {
+					// 2. Tree sidebar preview shows the formatted truncation notice for empty-content entries
+					//    and the partial text for partial-text entries.
+					expect(helpers.getTreeNodeDisplayHtml(item.assistantId)).toContain(item.expectedTreeHtml);
+
+					// 3. getSearchableText indexes the formatted truncation notice (lowercased).
+					const searchable = helpers.getSearchableText(item.assistantId);
+					for (const term of item.expectedSearchTerms) {
+						expect(searchable).toContain(term);
+					}
+
+					// 4. renderEntry renders non-empty HTML containing <div class="error-text">...</div>.
+					const rendered = helpers.renderEntry(item.assistantId);
+					expect(rendered).not.toBe("");
+					for (const term of item.expectedRenderTerms) {
+						expect(rendered).toContain(term);
+					}
+				}
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
 		}
-
-		// Exported JSONL may contain legacy assistant entries without a usage field.
-		expect(
-			helpers.formatTruncatedResponseNotice({
-				role: "assistant",
-				stopReason: "length",
-				rawStopReason: "MAX_TOKENS",
-			}),
-		).toBe("Response reached the output token limit.");
 	});
 
-	it("keeps, indexes, labels, and renders empty-content and partial-text length entries", () => {
-		const entries: SessionEntry[] = [
-			{
-				type: "message",
-				id: "u1",
-				parentId: null,
-				timestamp: new Date(1000).toISOString(),
-				message: { role: "user", content: "first prompt", timestamp: 1000 },
-			},
-			{
-				type: "message",
-				id: "a1",
-				parentId: "u1",
-				timestamp: new Date(2000).toISOString(),
-				message: makeAssistantMessage({
-					content: [],
-					rawStopReason: "MAX_TOKENS",
-					outputTokens: 1234,
+	it("exports legacy JSONL length entries without a usage field without throwing", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-export-html-legacy-truncation-"));
+		try {
+			const sessionPath = join(dir, "legacy.jsonl");
+			const outputPath = join(dir, "legacy.html");
+			const lines = [
+				JSON.stringify({
+					type: "session",
+					version: CURRENT_SESSION_VERSION,
+					id: "legacy-truncation-test",
+					timestamp: new Date(0).toISOString(),
+					cwd: dir,
 				}),
-			},
-			{
-				type: "message",
-				id: "u2",
-				parentId: "a1",
-				timestamp: new Date(3000).toISOString(),
-				message: { role: "user", content: "second prompt", timestamp: 3000 },
-			},
-			{
-				type: "message",
-				id: "a2",
-				parentId: "u2",
-				timestamp: new Date(4000).toISOString(),
-				message: makeAssistantMessage({
-					content: [{ type: "text", text: "Partial answer before cut" }],
-					rawStopReason: "MODEL_CONTEXT_WINDOW_EXCEEDED",
-					outputTokens: 500,
+				JSON.stringify({
+					type: "message",
+					id: "u1",
+					parentId: null,
+					timestamp: new Date(1000).toISOString(),
+					message: { role: "user", content: "legacy prompt", timestamp: 1000 },
 				}),
-			},
-		];
+				JSON.stringify({
+					type: "message",
+					id: "a1",
+					parentId: "u1",
+					timestamp: new Date(2000).toISOString(),
+					message: {
+						role: "assistant",
+						content: [],
+						api: "google-generative-ai",
+						provider: "google",
+						model: "gemini-4-neon",
+						stopReason: "length",
+						rawStopReason: "MAX_TOKENS",
+						timestamp: 2000,
+					},
+				}),
+			];
+			writeFileSync(sessionPath, `${lines.join("\n")}\n`, "utf-8");
 
-		const helpers = loadTemplate(entries, "a2");
-		const emptyNotice = "Response reached the output token limit (1,234 output tokens used).";
-		const partialNotice = "Response stopped because the model context window was exceeded (500 output tokens used).";
+			await exportFromFile(sessionPath, { outputPath });
+			const html = readFileSync(outputPath, "utf-8");
+			const helpers = loadTemplateFromExportedHtml(html);
+			const expectedNotice = "Response reached the output token limit.";
 
-		// 1. filterNodes keeps both the empty-content length entry and the partial-text length entry.
-		expect(helpers.filterEntryIds("a2")).toEqual(["u1", "a1", "u2", "a2"]);
-
-		// 2. Tree sidebar preview renders the formatted truncation notice for empty-content and partial-text length entries.
-		expect(helpers.getTreeNodeDisplayHtml("a1")).toContain(`<span class="tree-error">${emptyNotice}</span>`);
-		expect(helpers.getTreeNodeDisplayHtml("a2")).toContain("Partial answer before cut");
-
-		// 3. getSearchableText indexes the formatted truncation notice (lowercased) for both entries.
-		expect(helpers.getSearchableText("a1")).toContain(emptyNotice.toLowerCase());
-		expect(helpers.getSearchableText("a2")).toContain("partial answer before cut");
-		expect(helpers.getSearchableText("a2")).toContain(partialNotice.toLowerCase());
-
-		// 4. renderEntry renders non-empty HTML with <div class="error-text">...</div> for both entries.
-		const renderedEmpty = helpers.renderEntry("a1");
-		expect(renderedEmpty).not.toBe("");
-		expect(renderedEmpty).toContain(`<div class="error-text">${emptyNotice}</div>`);
-
-		const renderedPartial = helpers.renderEntry("a2");
-		expect(renderedPartial).toContain("Partial answer before cut");
-		expect(renderedPartial).toContain(`<div class="error-text">${partialNotice}</div>`);
+			expect(helpers.filterEntryIds("a1")).toEqual(["u1", "a1"]);
+			expect(helpers.getTreeNodeDisplayHtml("a1")).toContain(`<span class="tree-error">${expectedNotice}</span>`);
+			expect(helpers.getSearchableText("a1")).toContain(expectedNotice.toLowerCase());
+			expect(helpers.renderEntry("a1")).toContain(`<div class="error-text">${expectedNotice}</div>`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
