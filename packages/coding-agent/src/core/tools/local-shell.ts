@@ -2,7 +2,7 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
-import { dirname } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { waitForChildProcess } from "../../utils/child-process.ts";
@@ -42,8 +42,20 @@ function getWatchdogLauncher(): OwnedProcessGroupLauncher | undefined {
 		return undefined;
 	}
 	if (process.platform === "android") {
-		const shell = getTermuxBash();
-		return { shell, args: ["--posix"], path: dirname(shell) };
+		const prefix = process.env.PREFIX;
+		// Sanitized environments (for example `env -i PATH=...`) omit PREFIX even when Termux bash is on PATH.
+		const shell = prefix !== undefined && isAbsolute(prefix) ? getTermuxBash() : getShellConfig().shell;
+		let path = "/system/bin";
+		if (isAbsolute(shell)) {
+			path = dirname(shell);
+		} else if (process.env.PATH !== undefined && process.env.PATH !== "") {
+			path = process.env.PATH;
+		}
+		return {
+			shell,
+			args: basename(shell) === "bash" ? ["--posix"] : [],
+			path,
+		};
 	}
 	return { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" };
 }
