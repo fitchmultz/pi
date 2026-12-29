@@ -25,12 +25,12 @@ import {
 	changedFiles,
 	commitResult,
 	committedShortId,
-	dirtyOnlySubmodules,
+	filteredPaths,
 	LOG_FORMAT,
 	logRevisions,
 	nameStatus,
 	numStats,
-	porcelainStatus,
+	porcelainStatusV2,
 	stageEntries,
 } from "./git-parse.ts";
 import { Git } from "./git-run.ts";
@@ -346,41 +346,28 @@ async function isMergeReady(git: Git, context: Context): Promise<boolean> {
 	return unmerged.stdout === "";
 }
 
-/** Separated staged and unstaged working-tree entries from `git status --porcelain=v1 -z`. */
+/**
+ * Separated staged and unstaged working-tree entries from a single `git status --porcelain=v2 -z` pass
+ * (deriving submodule and dirty-only submodule flags directly from v2 metadata without extra Git probes).
+ */
 async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus> {
 	const [out, mergeHead, unmergedCheck] = await Promise.all([
-		git.must(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 8 * 1024 * 1024, context),
+		git.must(["status", "--porcelain=v2", "-z", "--untracked-files=all"], 8 * 1024 * 1024, context),
 		git.run(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], 4096, context),
 		git.must(["ls-files", "-u", "-z"], 1, context),
 	]);
 	const hasConflicts = unmergedCheck.stdout.length > 0;
 	const mergeReady = mergeHead.exitCode === 0 && !hasConflicts;
-	const { staged, unstaged } = porcelainStatus(out.stdout);
+	const { staged, unstaged } = porcelainStatusV2(out.stdout);
 	const cappedUnstaged = unstaged.slice(0, FILES_MAX);
-	const trackedUnstaged = cappedUnstaged.filter((entry) => !entry.untracked).map((entry) => entry.path);
-	const submodules = await submodulePaths(git, trackedUnstaged, context);
-	const dirtyOnly =
-		submodules.size > 0 ? await dirtyOnlySubmodulePaths(git, [...submodules], context) : new Set<string>();
-	const annotatedUnstaged =
-		submodules.size === 0
-			? cappedUnstaged
-			: cappedUnstaged.map((entry) =>
-					submodules.has(entry.path)
-						? {
-								...entry,
-								submodule: true,
-								...(dirtyOnly.has(entry.path) ? { submoduleDirtyOnly: true } : {}),
-							}
-						: entry,
-				);
 	const cut = out.cut || staged.length > FILES_MAX || unstaged.length > FILES_MAX;
-	let hasStageable = annotatedUnstaged.some((entry) => !entry.conflicted && !entry.submoduleDirtyOnly);
+	let hasStageable = cappedUnstaged.some((entry) => !entry.conflicted && !entry.submoduleDirtyOnly);
 	if (!hasStageable && (unstaged.length > cappedUnstaged.length || out.cut)) {
 		hasStageable = await hasAnyStageableUnstaged(git, hasConflicts, context);
 	}
 	return {
 		staged: staged.slice(0, FILES_MAX),
-		unstaged: annotatedUnstaged,
+		unstaged: cappedUnstaged,
 		cut,
 		...(mergeReady ? { mergeReady: true } : {}),
 		hasStageable,
@@ -425,20 +412,21 @@ async function unmergedPaths(git: Git, context: Context): Promise<ReadonlySet<st
 }
 
 /**
- * Builds an O(depth) predicate matching any path that equals an unmerged conflict path or overlaps one as a
- * directory-prefix ancestor/descendant (protecting file/directory conflicts like `foo` vs `foo/bar`).
+ * Builds an O(depth) predicate matching any path that equals a path in `targets` or overlaps one as a
+ * directory-prefix ancestor/descendant (e.g. `foo` vs `foo/bar`).
  */
-function buildConflictMatcher(unmerged: ReadonlySet<string>): (path: string) => boolean {
+function buildPathOverlapMatcher(targets: ReadonlySet<string>): (path: string) => boolean {
+	if (targets.size === 0) return () => false;
 	const ancestors = new Set<string>();
-	for (const path of unmerged) {
+	for (const path of targets) {
 		for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
 			ancestors.add(path.slice(0, slash));
 		}
 	}
 	return (path: string) => {
-		if (unmerged.has(path) || ancestors.has(path)) return true;
+		if (targets.has(path) || ancestors.has(path)) return true;
 		for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
-			if (unmerged.has(path.slice(0, slash))) return true;
+			if (targets.has(path.slice(0, slash))) return true;
 		}
 		return false;
 	};
@@ -453,7 +441,7 @@ async function hasAnyStageableUnstaged(git: Git, hasConflicts: boolean, context:
 		]);
 		return modified.stdout.length > 0 || untracked.stdout.length > 0;
 	}
-	const isConflicted = buildConflictMatcher(await unmergedPaths(git, context));
+	const isConflicted = buildPathOverlapMatcher(await unmergedPaths(git, context));
 	let found = false;
 	const check = (path: string) => {
 		if (!isConflicted(path)) found = true;
@@ -464,79 +452,121 @@ async function hasAnyStageableUnstaged(git: Git, hasConflicts: boolean, context:
 	return found;
 }
 
-/** Returns the subset of `paths` that are submodule gitlinks (mode `160000`) in the index. */
-async function submodulePaths(git: Git, paths: readonly string[], context: Context): Promise<ReadonlySet<string>> {
-	if (paths.length === 0) return new Set();
-	const submodules = new Set<string>();
-	const BATCH = 200;
-	for (let at = 0; at < paths.length; at += BATCH) {
-		const out = await git.must(
-			["ls-files", "--stage", "-z", "--", ...paths.slice(at, at + BATCH)],
-			8 * 1024 * 1024,
-			context,
-		);
-		for (const path of stageEntries(out.stdout).submodules) submodules.add(path);
-	}
-	return submodules;
-}
-
-/** Returns the subset of submodule `paths` whose only unstaged changes are internal dirty/untracked files. */
-async function dirtyOnlySubmodulePaths(
+/**
+ * Checks `git check-attr -z filter` in bounded batches and returns the subset of `paths` using a filter driver.
+ * When `includeCached` is true, also checks `--cached` (index `.gitattributes`) and returns the union.
+ */
+async function findFilteredPaths(
 	git: Git,
 	paths: readonly string[],
 	context: Context,
+	options?: { readonly includeCached?: boolean },
 ): Promise<ReadonlySet<string>> {
-	const dirtyOnly = new Set<string>();
+	const found = new Set<string>();
+	if (paths.length === 0) return found;
 	const BATCH = 200;
 	for (let at = 0; at < paths.length; at += BATCH) {
-		const out = await git.must(
-			["status", "--porcelain=v2", "-z", "--", ...paths.slice(at, at + BATCH)],
-			8 * 1024 * 1024,
-			context,
-		);
-		for (const path of dirtyOnlySubmodules(out.stdout)) dirtyOnly.add(path);
+		const chunk = paths.slice(at, at + BATCH);
+		const queries = [
+			git.must(["check-attr", "-z", "filter", "--", ...chunk], 8 * 1024 * 1024, context),
+			...(options?.includeCached === true
+				? [git.must(["check-attr", "--cached", "-z", "filter", "--", ...chunk], 8 * 1024 * 1024, context)]
+				: []),
+		];
+		for (const out of await Promise.all(queries)) {
+			for (const path of filteredPaths(out.stdout)) found.add(path);
+		}
 	}
-	return dirtyOnly;
+	return found;
+}
+
+/** Formats a clear refusal for paths skipped or rejected because they require a disabled Git filter driver. */
+function filteredPathsError(skipped: readonly string[], partial: boolean) {
+	if (!partial && skipped.length === 1) {
+		const only = skipped[0]!;
+		return invalid("args", `git: path requires a filter driver: ${only}`, {
+			message: messages.message("filteredPath", only),
+		});
+	}
+	const preview =
+		skipped.length <= 3 ? skipped.join(", ") : `${skipped.slice(0, 3).join(", ")} (+${skipped.length - 3})`;
+	return invalid("args", `git: skipped paths requiring a filter driver: ${preview}`, {
+		message: messages.message("skippedFilteredPaths", preview),
+	});
 }
 
 /**
- * Stages `target` (selected paths or the entire working tree) into the index. During an unresolved merge conflict,
- * `all` streams `diff-files` and `ls-files --others`, filters out unmerged paths in memory (no argv overflow or
- * capture truncation), and stages the remaining paths in bounded literal-pathspec batches.
+ * Stages `target` (selected paths or the entire working tree) into the index. Refuses to stage paths with a Git
+ * `filter` attribute (such as Git LFS) while untrusted filter drivers are disabled: single-file requests fail
+ * cleanly without staging raw content, while bulk requests stage all eligible ordinary paths first (preserving
+ * atomic rename pairs and skipping ancestor paths overlapping filtered children) and report skipped filtered paths.
  */
 async function stageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
 	switch (target.kind) {
 		case "all": {
 			const unmerged = await unmergedPaths(git, context);
-			if (unmerged.size > 0) {
-				const isConflicted = buildConflictMatcher(unmerged);
-				const toStage = new Set<string>();
-				const collect = (path: string) => {
-					if (!isConflicted(path)) toStage.add(path);
-				};
-				await Promise.all([
-					streamNulRecords(
-						git,
-						["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"],
-						collect,
-						context,
-					),
-					streamNulRecords(git, ["ls-files", "--others", "--exclude-standard", "-z"], collect, context),
-				]);
-				const list = [...toStage];
-				const BATCH = 200;
-				for (let at = 0; at < list.length; at += BATCH) {
-					await git.mustWrite(["add", "--", ...list.slice(at, at + BATCH)], 64 * 1024, context);
-				}
+			const isConflicted = buildPathOverlapMatcher(unmerged);
+			const toStage = new Set<string>();
+			const collect = (path: string) => {
+				if (!isConflicted(path)) toStage.add(path);
+			};
+			await Promise.all([
+				streamNulRecords(git, ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"], collect, context),
+				streamNulRecords(git, ["ls-files", "--others", "--exclude-standard", "-z"], collect, context),
+			]);
+			const candidates = [...toStage];
+			if (candidates.length === 0) return;
+			const filtered = await findFilteredPaths(git, candidates, context);
+			if (filtered.size === 0 && unmerged.size === 0) {
+				await git.mustWrite(["add", "-A"], 64 * 1024, context);
 				return;
 			}
-			await git.mustWrite(["add", "-A"], 64 * 1024, context);
+			const blocked = new Set<string>(filtered);
+			if (filtered.size > 0) {
+				const overlapsFiltered = buildPathOverlapMatcher(filtered);
+				await streamTrackedStatus(
+					git,
+					(_x, y, path, previous) => {
+						if (y === "R" && previous !== undefined && (overlapsFiltered(path) || overlapsFiltered(previous))) {
+							blocked.add(path);
+							blocked.add(previous);
+						}
+					},
+					context,
+				);
+			}
+			const isBlocked = buildPathOverlapMatcher(blocked);
+			const eligible = candidates.filter((path) => !isBlocked(path));
+			const BATCH = 200;
+			for (let at = 0; at < eligible.length; at += BATCH) {
+				await git.mustWrite(["add", "--", ...eligible.slice(at, at + BATCH)], 64 * 1024, context);
+			}
+			if (filtered.size > 0) throw filteredPathsError([...filtered], eligible.length > 0);
 			return;
 		}
 		case "paths": {
 			assertRepoPaths(target.paths);
-			const expanded = await withRenamedPeers(git, target.paths, "unstaged", context);
-			await git.mustWrite(["add", "--", ...expanded], 64 * 1024, context);
+			const { paths: expanded, pairs } = await withRenamedPeers(git, target.paths, "unstaged", context);
+			const filtered = await findFilteredPaths(git, expanded, context);
+			const blocked = new Set<string>(filtered);
+			if (filtered.size > 0) {
+				const overlapsFiltered = buildPathOverlapMatcher(filtered);
+				for (const [dst, src] of pairs) {
+					if (overlapsFiltered(dst) || overlapsFiltered(src)) {
+						blocked.add(dst);
+						blocked.add(src);
+					}
+				}
+			}
+			const isBlocked = buildPathOverlapMatcher(blocked);
+			const eligible = expanded.filter((path) => !isBlocked(path));
+			if (eligible.length > 0) {
+				const BATCH = 200;
+				for (let at = 0; at < eligible.length; at += BATCH) {
+					await git.mustWrite(["add", "--", ...eligible.slice(at, at + BATCH)], 64 * 1024, context);
+				}
+			}
+			if (filtered.size > 0) throw filteredPathsError([...filtered], eligible.length > 0);
 			return;
 		}
 	}
@@ -555,7 +585,7 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 		case "all": {
 			const unmerged = await unmergedPaths(git, context);
 			if (unmerged.size > 0) {
-				const isConflicted = buildConflictMatcher(unmerged);
+				const isConflicted = buildPathOverlapMatcher(unmerged);
 				const toUnstage = new Set<string>();
 				await streamNulRecords(
 					git,
@@ -582,7 +612,7 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 		}
 		case "paths": {
 			assertRepoPaths(target.paths);
-			const expanded = await withRenamedPeers(git, target.paths, "staged", context);
+			const { paths: expanded } = await withRenamedPeers(git, target.paths, "staged", context);
 			const unmergedOut = await git.must(["ls-files", "-u", "-z", "--", ...expanded], 64 * 1024, context);
 			const [firstUnmerged] = stageEntries(unmergedOut.stdout).tracked;
 			if (firstUnmerged !== undefined)
@@ -647,8 +677,9 @@ async function withRenamedPeers(
 	paths: readonly string[],
 	side: "staged" | "unstaged",
 	context: Context,
-): Promise<string[]> {
+): Promise<{ readonly paths: string[]; readonly pairs: readonly (readonly [string, string])[] }> {
 	const result = new Set(paths);
+	const pairs: (readonly [string, string])[] = [];
 	await streamTrackedStatus(
 		git,
 		(x, y, path, previous) => {
@@ -656,11 +687,12 @@ async function withRenamedPeers(
 			if (isRename && previous !== undefined && (result.has(path) || result.has(previous))) {
 				result.add(path);
 				result.add(previous);
+				pairs.push([path, previous]);
 			}
 		},
 		context,
 	);
-	return [...result];
+	return { paths: [...result], pairs };
 }
 
 /**
@@ -674,6 +706,7 @@ async function discardPaths(git: Git, paths: readonly string[], context: Context
 	assertRepoPaths(paths);
 	const requested = new Set(paths);
 	const renameDestinations: string[] = [];
+	const renameSourceOf = new Map<string, string>();
 	const restoreTargets = new Set<string>();
 	const handled = new Set<string>();
 	const intentToAddPaths = new Set<string>();
@@ -682,6 +715,7 @@ async function discardPaths(git: Git, paths: readonly string[], context: Context
 		(x, y, path, previous) => {
 			if (x === " " && y === "R" && previous !== undefined && (requested.has(path) || requested.has(previous))) {
 				renameDestinations.push(path);
+				renameSourceOf.set(path, previous);
 				restoreTargets.add(previous);
 				handled.add(path);
 				handled.add(previous);
@@ -714,12 +748,29 @@ async function discardPaths(git: Git, paths: readonly string[], context: Context
 				});
 		}
 	}
-	if (toRestore.length > 0) {
-		await git.mustWrite(["restore", "--worktree", "--", ...toRestore], 64 * 1024, context);
+	const filtered = await findFilteredPaths(git, [...toRestore, ...renameDestinations], context, {
+		includeCached: true,
+	});
+	const blocked = new Set<string>(filtered);
+	if (filtered.size > 0) {
+		const overlapsFiltered = buildPathOverlapMatcher(filtered);
+		for (const [dst, src] of renameSourceOf) {
+			if (overlapsFiltered(dst) || overlapsFiltered(src)) {
+				blocked.add(dst);
+				blocked.add(src);
+			}
+		}
 	}
-	if (renameDestinations.length > 0) {
-		await git.mustWrite(["rm", "-f", "-q", "--", ...renameDestinations], 64 * 1024, context);
+	const isBlocked = buildPathOverlapMatcher(blocked);
+	const eligibleRestore = toRestore.filter((path) => !isBlocked(path));
+	const eligibleRenameDestinations = renameDestinations.filter((dst) => !isBlocked(dst));
+	if (eligibleRestore.length > 0) {
+		await git.mustWrite(["restore", "--worktree", "--", ...eligibleRestore], 64 * 1024, context);
 	}
+	if (eligibleRenameDestinations.length > 0) {
+		await git.mustWrite(["rm", "-f", "-q", "--", ...eligibleRenameDestinations], 64 * 1024, context);
+	}
+	if (filtered.size > 0) throw filteredPathsError([...filtered], eligibleRestore.length > 0);
 }
 
 /** Commits staged changes with a non-empty `message` and returns the created commit hash, short hash, and subject. */

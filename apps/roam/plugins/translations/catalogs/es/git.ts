@@ -15,6 +15,10 @@ export const catalog = {
 		cannotDiscardUntracked: (path: string) => `No se puede descartar el archivo sin seguimiento ${path}.`,
 		cannotDiscardSubmodule: (path: string) => `No se puede descartar el submódulo modificado ${path}.`,
 		cannotUnstageConflicted: (path: string) => `No se puede desmarcar el archivo con conflicto ${path}.`,
+		filteredPath: (path: string) =>
+			`${path} usa un filtro de Git (como Git LFS). Prepáralo o restáuralo desde un cliente Git de confianza.`,
+		skippedFilteredPaths: (paths: string) =>
+			`Se omitieron archivos que usan un filtro de Git (como Git LFS): ${paths}. Prepáralos o restáuralos desde un cliente Git de confianza.`,
 		emptyCommitMessage: "Escribe un mensaje de commit antes de confirmar.",
 		nothingStaged: "No hay cambios preparados para confirmar.",
 	} satisfies Partial<MessagesOf<typeof messages>>,

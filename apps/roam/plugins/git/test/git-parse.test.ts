@@ -7,11 +7,12 @@ import {
 	changedFiles,
 	commitResult,
 	committedShortId,
-	dirtyOnlySubmodules,
+	filteredPaths,
 	logRevisions,
 	nameStatus,
 	numStats,
 	porcelainStatus,
+	porcelainStatusV2,
 	stageEntries,
 } from "../git-parse.ts";
 
@@ -116,13 +117,30 @@ describe("git's output read", () => {
 		);
 		assert.deepEqual([...entries.tracked], ["a.txt", "sub/mod"]);
 		assert.deepEqual([...entries.submodules], ["sub/mod"]);
-		const dirty = dirtyOnlySubmodules(
+		const v2 = porcelainStatusV2(
 			"1 .M S.M. 160000 160000 160000 aaa aaa dirty-mod\0" +
 				"1 .M S..U 160000 160000 160000 aaa aaa untracked-mod\0" +
 				"1 .M SC.. 160000 160000 160000 aaa aaa commit-mod\0" +
-				"1 .D S... 160000 160000 000000 aaa 000 deleted-mod\0",
+				"1 .D S... 160000 160000 000000 aaa 000 deleted-mod\0" +
+				"1 .A N... 000000 000000 100644 000 000 intent.ts\0" +
+				"2 R. N... 100644 100644 100644 aaa aaa R100 dst.ts\0src.ts\0" +
+				"u UU N... 100644 100644 100644 100644 a b c conflict file.ts\0" +
+				"? fresh.txt\0",
 		);
-		assert.deepEqual([...dirty], ["dirty-mod", "untracked-mod"]);
+		assert.deepEqual(v2.staged, [{ path: "dst.ts", previous: "src.ts", status: "renamed", untracked: false }]);
+		assert.deepEqual(v2.unstaged, [
+			{ path: "commit-mod", status: "modified", untracked: false, submodule: true },
+			{ path: "conflict file.ts", status: "modified", untracked: false, conflicted: true },
+			{ path: "deleted-mod", status: "deleted", untracked: false, submodule: true },
+			{ path: "dirty-mod", status: "modified", untracked: false, submodule: true, submoduleDirtyOnly: true },
+			{ path: "fresh.txt", status: "added", untracked: true },
+			{ path: "intent.ts", status: "added", untracked: true },
+			{ path: "untracked-mod", status: "modified", untracked: false, submodule: true, submoduleDirtyOnly: true },
+		]);
+		assert.deepEqual(
+			[...filteredPaths("data.bin\0filter\0lfs\0raw.bin\0filter\0unset\0plain.txt\0filter\0unspecified\0")],
+			["data.bin"],
+		);
 	});
 
 	it("discards unterminated trailing records and truncated renames missing their previous path", () => {

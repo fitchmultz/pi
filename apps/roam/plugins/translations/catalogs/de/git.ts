@@ -15,6 +15,10 @@ export const catalog = {
 		cannotDiscardUntracked: (path: string) => `Unversionierte Datei ${path} kann nicht verworfen werden.`,
 		cannotDiscardSubmodule: (path: string) => `Geändertes Submodul ${path} kann nicht verworfen werden.`,
 		cannotUnstageConflicted: (path: string) => `Konfliktdatei ${path} kann nicht aus dem Index entfernt werden.`,
+		filteredPath: (path: string) =>
+			`${path} verwendet einen Git-Filtertreiber (wie Git LFS). Merke die Datei über einen vertrauenswürdigen Git-Client vor oder stelle sie dort wieder her.`,
+		skippedFilteredPaths: (paths: string) =>
+			`Dateien mit Git-Filtertreiber (wie Git LFS) übersprungen: ${paths}. Merke sie über einen vertrauenswürdigen Git-Client vor oder stelle sie dort wieder her.`,
 		emptyCommitMessage: "Schreibe vor dem Committen eine Commit-Nachricht.",
 		nothingStaged: "Es gibt keine vorgemerkten Änderungen zum Committen.",
 	} satisfies Partial<MessagesOf<typeof messages>>,

@@ -601,6 +601,54 @@ describe("git working-tree quick actions", () => {
 		}
 	});
 
+	it("rejects filtered/LFS paths on stage and discard while still staging eligible ordinary files on stage-all", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, ".gitattributes"), "*.lfs filter=lfs\n");
+			await writeFile(join(dir, "asset.lfs"), "original-pointer\n");
+			git(dir, "add", ".gitattributes", "asset.lfs");
+			git(dir, "commit", "-m", "Add LFS tracked attribute");
+
+			await writeFile(join(dir, "asset.lfs"), "modified-binary-payload\n");
+			await writeFile(join(dir, "plain.txt"), "ordinary change\n");
+
+			// Single-file stage on a filtered path fails cleanly without staging raw unconverted content.
+			await assert.rejects(
+				() => GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["asset.lfs"] }, context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+			const afterSingleStage = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(afterSingleStage.staged, []);
+
+			// Single-file discard on a filtered path fails cleanly even after an unstaged `.gitattributes` edit
+			// removes the rule (index `--cached` attributes still protect it).
+			await writeFile(join(dir, ".gitattributes"), "");
+			await assert.rejects(
+				() => GIT_BACKEND.discard!(env, dir, ["asset.lfs"], context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+			assert.equal(await readFile(join(dir, "asset.lfs"), "utf8"), "modified-binary-payload\n");
+			await writeFile(join(dir, ".gitattributes"), "*.lfs filter=lfs\n");
+
+			// Bulk stage-all stages eligible ordinary files, leaves filtered files unstaged, and reports skipped paths.
+			await assert.rejects(
+				() => GIT_BACKEND.stage!(env, dir, { kind: "all" }, context),
+				(error) => isChordError(error) && error.code === "invalid" && /asset\.lfs/.test(error.message),
+			);
+			const afterBulkStage = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(
+				afterBulkStage.staged.map((f) => f.path),
+				["plain.txt"],
+			);
+			assert.deepEqual(
+				afterBulkStage.unstaged.map((f) => f.path),
+				["asset.lfs"],
+			);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("omits a staged copy source's unrelated staged edits from staged patch preview", async () => {
 		const dir = await freshRepo();
 		try {

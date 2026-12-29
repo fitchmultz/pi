@@ -269,16 +269,22 @@ function StackView({
 		(paths: readonly string[]) => {
 			if (paths.length === 0) return;
 			void workingAction.run(async (ctx) => {
-				await review.stage({ at: location, paths: [...paths] }, ctx);
-				onRefresh();
+				try {
+					await review.stage({ at: location, paths: [...paths] }, ctx);
+				} finally {
+					onRefresh();
+				}
 			});
 		},
 		[workingAction, review, location, onRefresh],
 	);
 	const onStageAll = useCallback(() => {
 		void workingAction.run(async (ctx) => {
-			await review.stage({ at: location, all: true }, ctx);
-			onRefresh();
+			try {
+				await review.stage({ at: location, all: true }, ctx);
+			} finally {
+				onRefresh();
+			}
 		});
 	}, [workingAction, review, location, onRefresh]);
 	const onUnstagePaths = useCallback(
@@ -301,19 +307,16 @@ function StackView({
 		(paths: readonly string[]) => {
 			if (paths.length === 0) return;
 			void workingAction.run(async (ctx) => {
-				await review.discard({ at: location, paths: [...paths] }, ctx);
-				onRefresh();
+				try {
+					await review.discard({ at: location, paths: [...paths] }, ctx);
+				} finally {
+					onRefresh();
+				}
 			});
 		},
 		[workingAction, review, location, onRefresh],
 	);
-	const onStageFile = useCallback(
-		(path: string, previous?: string) => {
-			const paths = previous !== undefined && previous !== path ? [path, previous] : [path];
-			onStagePaths(paths);
-		},
-		[onStagePaths],
-	);
+	const onStageFile = useCallback((path: string) => onStagePaths([path]), [onStagePaths]);
 	const onUnstageFile = useCallback(
 		(path: string, previous?: string) => {
 			const paths = previous !== undefined && previous !== path ? [path, previous] : [path];
@@ -321,13 +324,7 @@ function StackView({
 		},
 		[onUnstagePaths],
 	);
-	const onDiscardFile = useCallback(
-		(path: string, previous?: string) => {
-			const paths = previous !== undefined && previous !== path ? [path, previous] : [path];
-			onDiscardPaths(paths);
-		},
-		[onDiscardPaths],
-	);
+	const onDiscardFile = useCallback((path: string) => onDiscardPaths([path]), [onDiscardPaths]);
 	const onCommit = useCallback(
 		(message: string) => {
 			const trimmed = message.trim();
@@ -716,9 +713,9 @@ function Diffs({
 				readonly byFile: ReadonlyMap<string, FileWorkingInfo>;
 				readonly capabilities: WorkingCapabilities;
 				readonly pending: boolean;
-				readonly onStage: (path: string, previous?: string) => void;
+				readonly onStage: (path: string) => void;
 				readonly onUnstage: (path: string, previous?: string) => void;
-				readonly onDiscard: (path: string, previous?: string) => void;
+				readonly onDiscard: (path: string) => void;
 		  }
 		| undefined;
 }) {
@@ -1121,10 +1118,10 @@ function WorkingTreeControls({
 	readonly onCommit: (message: string) => void;
 	readonly onPreviewStaged: (file: WorkingFile) => void;
 	readonly onStageAll: () => void;
-	readonly onStageFile: (path: string, previous?: string) => void;
+	readonly onStageFile: (path: string) => void;
 	readonly onUnstageAll: () => void;
 	readonly onUnstageFile: (path: string, previous?: string) => void;
-	readonly onDiscardFile: (path: string, previous?: string) => void;
+	readonly onDiscardFile: (path: string) => void;
 	readonly pending: boolean;
 	readonly previewedStaged: string | undefined;
 	readonly stale: boolean;
@@ -1294,9 +1291,7 @@ function WorkingTreeControls({
 												density="compact"
 												disabled={stale || pending}
 												hierarchy="tertiary"
-												onClick={() =>
-													onStageFile(file.path, file.status === "renamed" ? file.previous : undefined)
-												}
+												onClick={() => onStageFile(file.path)}
 											>
 												{t("stage")}
 											</Button>
@@ -1312,10 +1307,7 @@ function WorkingTreeControls({
 														hierarchy="secondary"
 														onClick={() => {
 															setConfirmingDiscard(undefined);
-															onDiscardFile(
-																file.path,
-																file.status === "renamed" ? file.previous : undefined,
-															);
+															onDiscardFile(file.path);
 														}}
 													>
 														{t("discardConfirmButton")}

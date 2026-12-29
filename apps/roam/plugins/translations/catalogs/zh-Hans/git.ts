@@ -15,6 +15,10 @@ export const catalog = {
 		cannotDiscardUntracked: (path: string) => `无法丢弃未跟踪的文件 ${path}。`,
 		cannotDiscardSubmodule: (path: string) => `无法丢弃已修改的子模块 ${path}。`,
 		cannotUnstageConflicted: (path: string) => `无法取消暂存冲突文件 ${path}。`,
+		filteredPath: (path: string) =>
+			`${path} 使用了 Git 过滤器驱动（例如 Git LFS）。请改用受信任的 Git 客户端进行暂存或还原。`,
+		skippedFilteredPaths: (paths: string) =>
+			`已跳过使用 Git 过滤器驱动（例如 Git LFS）的文件：${paths}。请改用受信任的 Git 客户端进行暂存或还原。`,
 		emptyCommitMessage: "提交前请填写提交信息。",
 		nothingStaged: "没有已暂存的更改可提交。",
 	} satisfies Partial<MessagesOf<typeof messages>>,

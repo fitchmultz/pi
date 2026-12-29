@@ -70,9 +70,9 @@ export type FileWorkingActions = {
 	readonly info: FileWorkingInfo;
 	readonly capabilities: WorkingCapabilities;
 	readonly pending: boolean;
-	readonly onStage: (path: string, previous?: string) => void;
+	readonly onStage: (path: string) => void;
 	readonly onUnstage: (path: string, previous?: string) => void;
-	readonly onDiscard: (path: string, previous?: string) => void;
+	readonly onDiscard: (path: string) => void;
 };
 
 /** One changed file (see the file's head). */
