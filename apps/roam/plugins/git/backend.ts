@@ -419,28 +419,38 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 			const unmerged = stageEntries(unmergedOut.stdout).tracked;
 			if (unmerged.size > 0) {
 				const excludes = excludePathspecs(unmerged);
-				const [modified, untracked] = await Promise.all([
-					git.must(["diff-files", "--name-only", "-z", "--", ".", ...excludes], 8 * 1024 * 1024, context, {
-						magicPathspecs: true,
-					}),
-					git.must(
-						["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ...excludes],
-						8 * 1024 * 1024,
-						context,
-						{ magicPathspecs: true },
-					),
-				]);
-				const paths = new Set<string>();
-				for (const path of `${modified.stdout}\0${untracked.stdout}`.split("\0")) {
-					if (path !== "" && !unmerged.has(path)) paths.add(path);
+				const seen = new Set<string>(unmerged);
+				for (;;) {
+					const [modified, untracked] = await Promise.all([
+						git.must(
+							["diff-files", "--ignore-submodules=dirty", "--name-only", "-z", "--", ".", ...excludes],
+							8 * 1024 * 1024,
+							context,
+							{ magicPathspecs: true },
+						),
+						git.must(
+							["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ...excludes],
+							8 * 1024 * 1024,
+							context,
+							{ magicPathspecs: true },
+						),
+					]);
+					const batch: string[] = [];
+					for (const out of [modified, untracked]) {
+						const complete = out.cut ? out.stdout.slice(0, out.stdout.lastIndexOf("\0") + 1) : out.stdout;
+						for (const path of complete.split("\0")) {
+							if (path === "" || seen.has(path)) continue;
+							seen.add(path);
+							batch.push(path);
+						}
+					}
+					if (batch.length === 0) return;
+					const BATCH = 200;
+					for (let at = 0; at < batch.length; at += BATCH) {
+						await git.mustWrite(["add", "--", ...batch.slice(at, at + BATCH)], 64 * 1024, context);
+					}
+					if (!modified.cut && !untracked.cut) return;
 				}
-				const list = [...paths];
-				if (list.length === 0) return;
-				const BATCH = 200;
-				for (let at = 0; at < list.length; at += BATCH) {
-					await git.mustWrite(["add", "--", ...list.slice(at, at + BATCH)], 64 * 1024, context);
-				}
-				return;
 			}
 			await git.mustWrite(["add", "-A"], 64 * 1024, context);
 			return;
