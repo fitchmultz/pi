@@ -66,7 +66,13 @@ import {
 } from "./pane-drag.ts";
 import { PaneShown } from "./pane-shown.ts";
 import styles from "./pane-splits.module.css";
-import { isFoldAlignedSplit, type LayoutShell, projectTreeForShell } from "./responsive.ts";
+import {
+	isFoldAlignedSplit,
+	isPassiveDivider,
+	type LayoutShell,
+	projectTreeForShell,
+	shownActivePanes,
+} from "./responsive.ts";
 import {
 	applyPaneEdit,
 	groupOf,
@@ -104,6 +110,10 @@ type Shared = {
 	readonly zoomed: PaneGroupId | undefined;
 	/** The ref of a top band (`useTopBands`) when the layout extends into the title bar; else `undefined`. */
 	readonly topBand: RefCallback<HTMLElement> | undefined;
+	/** Whether the layout is in dual-segment horizontal fold posture (`horizontal-viewport-segments: 2`). */
+	readonly foldAligned: boolean;
+	/** Whether `visibleTree` is a synthetic 2-pane projection of a 3+ group stored tree. */
+	readonly projected: boolean;
 };
 
 /** The split form of the layout, `root` being the layout's root element (its drops' scope). */
@@ -178,9 +188,10 @@ export function PaneSplits(
 	};
 	const tree = resized === undefined ? props.tree : applyPaneEdit(props.tree, resized);
 	const visibleTree = projectTreeForShell(tree, panes, props.focused, props.shell);
+	const projected = visibleTree !== tree;
 	const ghost = drag?.ghost ?? outside.ghost;
 	const mounted = groupsOf(tree).flatMap((group) => mountedIn(group, panes));
-	const active = groupsOf(tree).flatMap((group) => {
+	const active = groupsOf(visibleTree).flatMap((group) => {
 		const shown = shownActive(group, panes);
 		return shown === undefined ? [] : [shown];
 	});
@@ -192,9 +203,9 @@ export function PaneSplits(
 	useDefaultCommandScope(focused !== undefined && active.includes(focused) ? scopeOf(focused) : undefined);
 	const zoomedNow = zoomedGroup(tree);
 	const zoomed = zoomedNow !== undefined && shows(zoomedNow, panes) ? zoomedNow.paneGroup : undefined;
-	// What shows: each group's active pane, or a zoomed group's alone (the others are kept out of sight).
-	const zoomedActive = zoomed === undefined ? undefined : shownActive(zoomedNow!, panes);
-	const shownPanes = new Set(zoomedActive === undefined ? active : [zoomedActive]);
+	// What shows: each visible group's active pane, or a zoomed group's alone (omitted/non-zoomed groups stay mounted
+	// out of sight with `usePaneShown() === false`).
+	const shownPanes = new Set(shownActivePanes(tree, visibleTree, panes));
 	const shared: Shared = {
 		props,
 		latest,
@@ -208,6 +219,8 @@ export function PaneSplits(
 		follow,
 		zoomed,
 		topBand,
+		foldAligned: props.shell.foldAligned,
+		projected,
 	};
 	return (
 		<div
@@ -494,6 +507,7 @@ function SplitView(props: {
 	const room = shown.reduce((sum, index) => sum + split.sizes[index]!, 0);
 	const { zoomed } = shared;
 	const foldSplit = isFoldAlignedSplit(path, split, shown.length, zoomed);
+	const passiveDivider = isPassiveDivider(path, split, shown.length, zoomed, shared.foldAligned, shared.projected);
 	return (
 		<div className={styles.split} data-direction={split.direction} data-fold-split={foldSplit ? "" : undefined}>
 			{shown.map((index, at) => {
@@ -514,6 +528,7 @@ function SplitView(props: {
 							<Divider
 								first={shown[at - 1]!}
 								foldHinge={foldSplit}
+								passive={passiveDivider}
 								second={index}
 								path={path}
 								room={room}
@@ -561,9 +576,22 @@ function Divider(props: {
 	readonly shared: Shared;
 	readonly top: boolean;
 	readonly foldHinge: boolean;
+	readonly passive: boolean;
 }) {
 	const { split, path, first, second, room, shared } = props;
 	const { t } = useMessages(messages);
+	if (props.passive) {
+		return (
+			<div
+				aria-hidden="true"
+				className={styles.divider}
+				data-direction={split.direction}
+				data-fold-hinge={props.foldHinge ? "" : undefined}
+				data-passive-divider=""
+				data-top-band={props.top ? "" : undefined}
+			/>
+		);
+	}
 	const row = split.direction === "row";
 	const sizes = [split.sizes[first]!, split.sizes[second]!] as const;
 	// The range this boundary moves in, announced as the share of the shown room before it (a pair under twice the

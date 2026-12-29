@@ -870,7 +870,6 @@ describe("the entry points", () => {
 				"command",
 				"componentOf",
 				"createPortal",
-				"foldSplitGeometry",
 				"formatTruncatedResponseNotice",
 				"groupRows",
 				"groupView",

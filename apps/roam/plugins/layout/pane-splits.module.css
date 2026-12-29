@@ -195,6 +195,15 @@
 	z-index: 1000;
 }
 
+.divider[data-passive-divider] {
+	cursor: default;
+	pointer-events: none;
+}
+
+.divider[data-passive-divider]::before {
+	pointer-events: none;
+}
+
 /* Tablet / unfolded foldable (48rem..72rem): slightly tighter pane inset so 2-pane splits keep generous reading room. */
 @media (width >= 48rem) and (width < 72rem) {
 	.group {
@@ -204,21 +213,17 @@
 
 /* Chrome 138+ Viewport Segments API: align top-level 2-pane horizontal splits along the fold crease so left and right
    panes fit cleanly inside segments (0, 0) and (1, 0) and zero content spans the physical hinge. Nested pane layouts
-   inside a pane body keep ordinary flex layout. */
+   inside a pane body keep ordinary flex layout and hairline dividers. */
 @media (horizontal-viewport-segments: 2) {
 	.root:not([data-zoomed]) > .split[data-direction="row"][data-fold-split] {
 		display: grid;
 		grid-template-columns:
-			minmax(0, calc(env(viewport-segment-width 0 0) - var(--fold-layout-inline-start, 0px)))
+			minmax(0, max(12rem, calc(env(viewport-segment-width 0 0) - var(--fold-layout-inline-start, 0px))))
 			max(
 				var(--semantic-dimension-border-width-default),
 				calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0))
 			)
 			minmax(0, 1fr);
-	}
-
-	[data-pane-body] .root:not([data-zoomed]) > .split[data-direction="row"][data-fold-split] {
-		display: flex;
 	}
 
 	.root:not([data-zoomed]) > .split[data-direction="row"][data-fold-split] > .divider[data-fold-hinge] {
@@ -227,5 +232,18 @@
 			inset var(--semantic-dimension-border-width-default) 0 0 var(--semantic-color-border-secondary),
 			inset calc(-1 * var(--semantic-dimension-border-width-default)) 0 0 var(--semantic-color-border-secondary);
 		inline-size: auto;
+	}
+
+	[data-pane-body] .root:not([data-zoomed]) > .split[data-direction="row"][data-fold-split] {
+		display: flex;
+	}
+
+	[data-pane-body]
+		.root:not([data-zoomed])
+		> .split[data-direction="row"][data-fold-split]
+		> .divider[data-fold-hinge] {
+		background: var(--semantic-color-border-secondary);
+		box-shadow: none;
+		inline-size: var(--semantic-dimension-border-width-default);
 	}
 }

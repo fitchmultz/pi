@@ -59,20 +59,21 @@ export function layoutShellFor(tier: ViewportTier, posture: ViewportSegmentsPost
  * Resolves whether the app shell renders the navigation rail as a collapsible overlay drawer or a docked sidebar.
  *
  * - `phone` (< 48rem): always a collapsible drawer.
- * - `tablet` (48rem..72rem, e.g. unfolded Fold 8): collapsible drawer on touch/coarse-pointer devices or dual-segment
- *   fold posture so the full unfolded display is dedicated to a comfortable 2-pane split; docked sidebar on fine-pointer
- *   narrow desktop windows.
- * - `desktop` (>= 72rem): docked collapsible sidebar.
+ * - `dual-horizontal` (Chrome 138+ `horizontal-viewport-segments: 2`): always a collapsible overlay drawer so a docked
+ *   sidebar can never push panes into the fold crease or collapse the left segment.
+ * - `tablet` (48rem..72rem, e.g. unfolded Fold 8): collapsible drawer on touch/coarse-pointer devices so the full
+ *   unfolded display is dedicated to a comfortable 2-pane split; docked sidebar on fine-pointer narrow desktop windows.
+ * - `desktop` (>= 72rem, single segment): docked collapsible sidebar.
  */
 export function railPresentationFor(
 	tier: ViewportTier,
 	posture: ViewportSegmentsPosture,
 	coarsePointer: boolean,
 ): RailPresentation {
-	if (tier === "phone") {
+	if (tier === "phone" || posture === "dual-horizontal") {
 		return "drawer";
 	}
-	if (tier === "tablet" && (posture === "dual-horizontal" || coarsePointer)) {
+	if (tier === "tablet" && coarsePointer) {
 		return "drawer";
 	}
 	return "sidebar";
@@ -81,6 +82,14 @@ export function railPresentationFor(
 /** Whether `group` has at least one pane supplied by the host in `panes`. */
 function groupShows(group: PaneGroup, panes: ReadonlyMap<PaneId, unknown>): boolean {
 	return group.tabs.some((tab) => panes.has(tab));
+}
+
+/** The active pane `group` shows among `panes`, if any. */
+function activePaneIn(group: PaneGroup, panes: ReadonlyMap<PaneId, unknown>): PaneId | undefined {
+	if (group.active !== null && panes.has(group.active)) {
+		return group.active;
+	}
+	return group.tabs.find((tab) => panes.has(tab));
 }
 
 /**
@@ -129,6 +138,29 @@ export function projectTreeForShell(
 }
 
 /**
+ * Returns the active panes currently shown on screen for `visibleTree`, respecting a zoomed group in `tree`.
+ * Projected-out groups stay mounted in `tree` for state retention but are excluded here so `usePaneShown()` reports
+ * `false` for omitted groups.
+ */
+export function shownActivePanes(
+	tree: PaneNode,
+	visibleTree: PaneNode,
+	panes: ReadonlyMap<PaneId, unknown>,
+): readonly PaneId[] {
+	const zoomed = zoomedGroup(tree);
+	if (zoomed !== undefined) {
+		const active = activePaneIn(zoomed, panes);
+		if (active !== undefined) {
+			return [active];
+		}
+	}
+	return groupsOf(visibleTree).flatMap((group) => {
+		const active = activePaneIn(group, panes);
+		return active === undefined ? [] : [active];
+	});
+}
+
+/**
  * Whether a rendered `PaneSplit` is the top-level 2-pane horizontal split eligible for CSS Viewport Segments
  * fold-crease alignment (`@media (horizontal-viewport-segments: 2)`).
  */
@@ -139,4 +171,27 @@ export function isFoldAlignedSplit(
 	zoomed: PaneGroupId | undefined,
 ): boolean {
 	return path.length === 0 && split.direction === "row" && shownCount === 2 && zoomed === undefined;
+}
+
+/**
+ * Whether a divider in `split` must render as a passive (non-interactive) gutter rather than a draggable splitter:
+ * - on a fold-aligned split in dual-segment posture (the hardware crease fixes the boundary), or
+ * - on the top-level synthetic split produced by `projectTreeForShell` for a 3+ group tree (so dragging/arrow-keys
+ *   cannot invisibly mutate stored desktop proportions).
+ */
+export function isPassiveDivider(
+	path: readonly number[],
+	split: PaneSplit,
+	shownCount: number,
+	zoomed: PaneGroupId | undefined,
+	foldAligned: boolean,
+	projected: boolean,
+): boolean {
+	if (path.length !== 0 || zoomed !== undefined) {
+		return false;
+	}
+	if (projected) {
+		return true;
+	}
+	return foldAligned && isFoldAlignedSplit(path, split, shownCount, zoomed);
 }

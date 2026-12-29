@@ -11,7 +11,7 @@ export type ViewportTier = "phone" | "tablet" | "desktop";
 /** Whether the viewport is a single continuous surface or split horizontally across two hardware segments (e.g. Fold 8). */
 export type ViewportSegmentsPosture = "single" | "dual-horizontal";
 
-/** Breakpoint thresholds in root `rem` units (48rem = 768px, 72rem = 1152px at default 16px root text size). */
+/** Breakpoint thresholds in CSS media-query `rem` units (48rem = 768px, 72rem = 1152px at initial 16px basis). */
 export const VIEWPORT_BREAKPOINTS = {
 	tabletRem: 48,
 	desktopRem: 72,
@@ -24,24 +24,8 @@ export const VIEWPORT_QUERIES = {
 	dualHorizontalSegments: "(horizontal-viewport-segments: 2)",
 } as const;
 
-/** A single viewport segment rectangle, matching the geometry exposed by `window.viewport.segments`. */
-export type ViewportSegmentRect = {
-	readonly left: number;
-	readonly top: number;
-	readonly width: number;
-	readonly height: number;
-};
-
-/** Dual-segment horizontal fold geometry: segment widths, hinge gap, right segment offset, and normalized shares. */
-export type FoldSplitGeometry = {
-	readonly leftWidth: number;
-	readonly hingeWidth: number;
-	readonly rightLeft: number;
-	readonly rightWidth: number;
-	readonly totalWidth: number;
-	readonly leftShare: number;
-	readonly rightShare: number;
-};
+/** CSS media queries always resolve `rem` against the browser's initial 16px font size, never the page's root scale. */
+const MEDIA_QUERY_REM_PX = 16;
 
 /** Derives the 3-tier viewport class from the `(width < 48rem)` and `(width >= 72rem)` query matches. */
 export function viewportTierFromMatches(narrow: boolean, desktop: boolean): ViewportTier {
@@ -49,42 +33,15 @@ export function viewportTierFromMatches(narrow: boolean, desktop: boolean): View
 	return desktop ? "desktop" : "tablet";
 }
 
-/** Classifies a viewport width in CSS pixels against the 48rem / 72rem tier boundaries. */
-export function viewportTierForWidth(widthPx: number, rootFontSizePx = 16): ViewportTier {
-	const fontSize = Number.isFinite(rootFontSizePx) && rootFontSizePx > 0 ? rootFontSizePx : 16;
-	const rem = widthPx / fontSize;
+/**
+ * Classifies a viewport width in CSS pixels against the 48rem / 72rem media-query boundaries (`rem` in CSS media
+ * queries always uses the browser's initial 16px basis, matching `useViewportTier()` even when text size scales).
+ */
+export function viewportTierForWidth(widthPx: number): ViewportTier {
+	const rem = widthPx / MEDIA_QUERY_REM_PX;
 	if (rem < VIEWPORT_BREAKPOINTS.tabletRem) return "phone";
 	if (rem < VIEWPORT_BREAKPOINTS.desktopRem) return "tablet";
 	return "desktop";
-}
-
-/**
- * Computes side-by-side dual-segment fold geometry from two horizontally arranged viewport segments. Returns
- * `undefined` when there are not exactly two valid non-overlapping horizontal segments.
- */
-export function foldSplitGeometry(segments: readonly ViewportSegmentRect[]): FoldSplitGeometry | undefined {
-	if (segments.length !== 2) return undefined;
-	const [first, second] = segments;
-	if (first === undefined || second === undefined) return undefined;
-	const ordered = first.left <= second.left ? ([first, second] as const) : ([second, first] as const);
-	const [leftSeg, rightSeg] = ordered;
-	if (leftSeg.width <= 0 || rightSeg.width <= 0 || leftSeg.height <= 0 || rightSeg.height <= 0) return undefined;
-	const leftRight = leftSeg.left + leftSeg.width;
-	// Two segments stacked vertically share the same horizontal span rather than lying side by side.
-	if (rightSeg.left < leftRight) return undefined;
-	const hingeWidth = rightSeg.left - leftRight;
-	const totalWidth = rightSeg.left + rightSeg.width - leftSeg.left;
-	if (totalWidth <= 0) return undefined;
-	const contentWidth = leftSeg.width + rightSeg.width;
-	return {
-		leftWidth: leftSeg.width,
-		hingeWidth,
-		rightLeft: rightSeg.left,
-		rightWidth: rightSeg.width,
-		totalWidth,
-		leftShare: leftSeg.width / contentWidth,
-		rightShare: rightSeg.width / contentWidth,
-	};
 }
 
 /** Whether the viewport is narrower than 48rem now, following it as it crosses. */

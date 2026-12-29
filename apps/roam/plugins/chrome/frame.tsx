@@ -35,7 +35,7 @@ import {
 	useMainCommandScope,
 	useRoute,
 } from "@earendil-works/pi-roam/v1/web/kit";
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChromeChoice } from "./chrome-choice.ts";
 import { PageCommands } from "./commands.tsx";
 import { ConnectionStatus } from "./connection.tsx";
@@ -79,7 +79,11 @@ function Chrome() {
 	const page = useDrawnPage(next);
 	const tier = useViewportTier();
 	const posture = useViewportSegmentsPosture();
+	const coarse = useCoarsePointer();
 	const narrow = tier === "phone";
+	// Unfolded coarse-pointer tablets and dual-segment foldables use a left-edge overlay drawer whose `☰` trigger
+	// belongs at the bar's inline-start with full touch height rather than the right-packed 40px overlay row.
+	const drawerTitleBar = posture === "dual-horizontal" || (tier === "tablet" && coarse);
 	const chip = usePluginsChip();
 	const route = useRoute();
 	const components = useRegistry(Components);
@@ -125,7 +129,7 @@ function Chrome() {
 	const inset = failed || page.kind !== "app";
 	const bar: BarForm = narrow
 		? "phone"
-		: page.kind === "app" && page.app.extendIntoTitleBar && !failed && !separateBar
+		: page.kind === "app" && page.app.extendIntoTitleBar && !failed && !separateBar && !drawerTitleBar
 			? "row"
 			: "desktop";
 	const row = useSharedRow(bar === "row");
@@ -240,6 +244,28 @@ function codeOf(page: PageShown): unknown {
 	if (page.kind === "app") return page.app;
 	if (page.kind !== "target") return undefined;
 	return page.content.kind === "view" ? page.content.shown.entry : undefined;
+}
+
+/** Lazy singleton media query for coarse-pointer touch devices (phones, tablets, unfolded foldables). */
+let coarseMedia: MediaQueryList | undefined;
+
+function coarseQuery(): MediaQueryList {
+	coarseMedia ??= matchMedia("(pointer: coarse)");
+	return coarseMedia;
+}
+
+function subscribeCoarse(changed: () => void): () => void {
+	const media = coarseQuery();
+	media.addEventListener("change", changed);
+	return () => media.removeEventListener("change", changed);
+}
+
+function isCoarse(): boolean {
+	return coarseQuery().matches;
+}
+
+function useCoarsePointer(): boolean {
+	return useSyncExternalStore(subscribeCoarse, isCoarse);
 }
 
 /**

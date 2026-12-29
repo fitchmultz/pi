@@ -23,7 +23,7 @@ export function PaneLayout(props: PaneLayoutProps) {
 	const posture = useViewportSegmentsPosture();
 	const shell = layoutShellFor(tier, posture);
 	useFoldInlineStart(root, shell.foldAligned);
-	usePaneCommands(root, props);
+	usePaneCommands(root, props, shell);
 	useFocusFollows(root, props.focused);
 	const { tree, focused, onChange } = props;
 	const zoomed = zoomedGroup(tree);

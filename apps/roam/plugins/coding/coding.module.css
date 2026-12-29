@@ -593,18 +593,32 @@
 }
 
 /* Chrome 138+ Viewport Segments API: keep the slide-out drawer within segment (0, 0) and align 2-column split
- * screens cleanly across the hardware fold crease so zero content spans the hinge. */
+ * screens cleanly across the hardware fold crease only when the container is wide enough for both columns,
+ * subtracting the split grid's actual viewport inline-start offset (`.inset` padding + any sidebar). */
 @media (horizontal-viewport-segments: 2) {
 	.drawer {
 		inline-size: min(20rem, env(viewport-segment-width 0 0));
 	}
 
-	.screen[data-coding-split] {
-		column-gap: max(
-			var(--semantic-dimension-space-gap-large),
-			calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0))
-		);
-		grid-template-columns: minmax(0, env(viewport-segment-width 0 0)) minmax(0, 1fr);
+	@container coding-split (width >= 38rem) {
+		.screen[data-coding-split] {
+			column-gap: max(
+				var(--semantic-dimension-space-gap-large),
+				calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0))
+			);
+			grid-template-columns:
+				minmax(
+					0,
+					max(
+						12rem,
+						calc(
+							env(viewport-segment-width 0 0) -
+							var(--fold-split-inline-start, var(--semantic-dimension-space-padding-x-large))
+						)
+					)
+				)
+				minmax(0, 1fr);
+		}
 	}
 }
 

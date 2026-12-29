@@ -289,14 +289,11 @@ export { Sentence, type SentencePart, type SentenceProps, sentenceParts, slot } 
 export { type Sheet, useSheet } from "./web/sheet.ts";
 export { TextEditor, type TextEditorProps } from "./web/text-editor.ts";
 export {
-	type FoldSplitGeometry,
-	foldSplitGeometry,
 	useNarrowViewport,
 	useViewportSegmentsPosture,
 	useViewportTier,
 	VIEWPORT_BREAKPOINTS,
 	VIEWPORT_QUERIES,
-	type ViewportSegmentRect,
 	type ViewportSegmentsPosture,
 	type ViewportTier,
 	viewportTierForWidth,

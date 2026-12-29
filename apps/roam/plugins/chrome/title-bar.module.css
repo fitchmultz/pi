@@ -383,14 +383,15 @@
 	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }
 
-/* Chrome 138+ Viewport Segments API: keep desktop title bar title and end controls inside separate segments so no
- * bar text spans the fold crease on unfolded dual-segment foldables. */
+/* Chrome 138+ Viewport Segments API: reserve segment (1, 0) for the bar's end slot and keep the hinge gap clear
+ * after the title so start items + title stay within segment (0, 0) without overriding `.bounded`'s max-width clamp. */
 @media (horizontal-viewport-segments: 2) {
 	.bar[data-top-bar="desktop"] > .title {
-		max-inline-size: calc(env(viewport-segment-width 0 0) - var(--bar-padding, 0px));
+		margin-inline-end: max(0px, calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)));
 	}
 
 	.bar[data-top-bar="desktop"] > .slot[data-title-bar-slot="end"] {
-		max-inline-size: calc(env(viewport-segment-width 1 0) - var(--bar-padding, 0px));
+		justify-content: flex-end;
+		min-inline-size: max(0px, calc(env(viewport-segment-width 1 0) - var(--bar-padding, 0px)));
 	}
 }

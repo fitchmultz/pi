@@ -1,10 +1,27 @@
 // Pure unit tests for the pane layout's 3-tier responsive shell (`phone` / `tablet` / `desktop`), comfortable
-// 2-pane tablet projection, Chrome 138 dual-segment fold split detection, and rail presentation (`responsive.ts`).
+// 2-pane tablet projection, `usePaneShown` omission tracking, passive fold/projected dividers, directional focus
+// alignment on projected trees, and rail presentation (`responsive.ts`).
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isFoldAlignedSplit, layoutShellFor, projectTreeForShell, railPresentationFor } from "../responsive.ts";
-import { groupsOf, type PaneId, type PaneNode, type PaneSplit, panesOf, paneTree, parsePaneTree } from "../tree.ts";
+import {
+	isFoldAlignedSplit,
+	isPassiveDivider,
+	layoutShellFor,
+	projectTreeForShell,
+	railPresentationFor,
+	shownActivePanes,
+} from "../responsive.ts";
+import {
+	groupsOf,
+	neighbourOf,
+	type PaneId,
+	type PaneNode,
+	type PaneSplit,
+	panesOf,
+	paneTree,
+	parsePaneTree,
+} from "../tree.ts";
 
 /** Parses a fixture pane tree through `parsePaneTree` (the real trust boundary) without unsafe casts. */
 function fixtureTree(raw: unknown): PaneNode {
@@ -129,12 +146,13 @@ await describe("layout responsive shell", async () => {
 	});
 
 	await describe("railPresentationFor", async () => {
-		await it("uses a collapsible drawer on phone and touch/dual-segment tablet, and a docked sidebar on fine-pointer desktop", () => {
+		await it("uses a collapsible drawer on phone, touch tablet, and dual-horizontal foldables, and a docked sidebar on fine-pointer single-segment screens", () => {
 			assert.equal(railPresentationFor("phone", "single", true), "drawer");
 			assert.equal(railPresentationFor("phone", "single", false), "drawer");
 			assert.equal(railPresentationFor("tablet", "single", true), "drawer"); // unfolded Fold 8 / touch tablet
 			assert.equal(railPresentationFor("tablet", "dual-horizontal", false), "drawer"); // dual-segment emulator/posture
 			assert.equal(railPresentationFor("tablet", "dual-horizontal", true), "drawer"); // Fold 8 dual-segment
+			assert.equal(railPresentationFor("desktop", "dual-horizontal", false), "drawer"); // large dual-segment foldable
 			assert.equal(railPresentationFor("tablet", "single", false), "sidebar"); // narrow mouse desktop window
 			assert.equal(railPresentationFor("desktop", "single", false), "sidebar");
 			assert.equal(railPresentationFor("desktop", "single", true), "sidebar");
@@ -182,7 +200,7 @@ await describe("layout responsive shell", async () => {
 				[G1, G2, G3],
 			);
 
-			// 2x2 grid projects to a clean 2-pane row on dual-horizontal fold posture.
+			// 2x2 grid projects to a clean 2-pane row on dual-horizontal fold posture; directional focus matches screen.
 			const dual = layoutShellFor("tablet", "dual-horizontal");
 			const projectedGrid = projectTreeForShell(GRID_2X2, panesMap([P1, P2, P3, P4]), P4, dual);
 			assert.equal(projectedGrid.kind, "split");
@@ -191,6 +209,8 @@ await describe("layout responsive shell", async () => {
 				groupsOf(projectedGrid).map((each) => each.paneGroup),
 				[G3, G4],
 			);
+			assert.equal(neighbourOf(projectedGrid, P4, "left")?.paneGroup, G3);
+			assert.equal(neighbourOf(projectedGrid, P4, "up"), undefined);
 		});
 
 		await it("preserves zoomed trees and ignores hidden groups when counting visible panes", () => {
@@ -212,13 +232,58 @@ await describe("layout responsive shell", async () => {
 		});
 	});
 
-	await describe("isFoldAlignedSplit", async () => {
-		await it("matches only unzoomed top-level 2-pane horizontal splits", () => {
+	await describe("shownActivePanes", async () => {
+		await it("reports projected-out groups as not shown and updates cleanly across focus changes", () => {
+			const tablet = layoutShellFor("tablet", "single");
+			const allThree = panesMap([P1, P2, P3]);
+
+			const visibleOnP1 = projectTreeForShell(THREE_COLUMNS, allThree, P1, tablet);
+			const shownOnP1 = new Set(shownActivePanes(THREE_COLUMNS, visibleOnP1, allThree));
+			assert.equal(shownOnP1.has(P1), true);
+			assert.equal(shownOnP1.has(P2), true);
+			assert.equal(shownOnP1.has(P3), false, "omitted group reports usePaneShown() === false");
+
+			const visibleOnP3 = projectTreeForShell(THREE_COLUMNS, allThree, P3, tablet);
+			const shownOnP3 = new Set(shownActivePanes(THREE_COLUMNS, visibleOnP3, allThree));
+			assert.equal(shownOnP3.has(P1), false, "newly omitted group transitions to usePaneShown() === false");
+			assert.equal(shownOnP3.has(P2), true);
+			assert.equal(shownOnP3.has(P3), true, "newly focused group transitions to usePaneShown() === true");
+
+			// Zoomed group overrides projected visibility so only the zoomed group's active pane is shown.
+			const zoomedTree = fixtureTree({
+				kind: "split",
+				direction: "row",
+				children: [
+					{ kind: "group", paneGroup: "g1", tabs: ["p1"], active: "p1", pending: null, zoomed: true },
+					{ kind: "group", paneGroup: "g2", tabs: ["p2"], active: "p2", pending: null },
+					{ kind: "group", paneGroup: "g3", tabs: ["p3"], active: "p3", pending: null },
+				],
+				sizes: [0.33, 0.34, 0.33],
+			});
+			assert.deepEqual(shownActivePanes(zoomedTree, zoomedTree, allThree), [P1]);
+		});
+	});
+
+	await describe("isFoldAlignedSplit and isPassiveDivider", async () => {
+		await it("matches only unzoomed top-level 2-pane horizontal splits for fold alignment", () => {
 			assert.equal(isFoldAlignedSplit([], TWO_COLUMNS, 2, undefined), true);
 			assert.equal(isFoldAlignedSplit([0], TWO_COLUMNS, 2, undefined), false);
 			assert.equal(isFoldAlignedSplit([], THREE_COLUMNS, 3, undefined), false);
 			assert.equal(isFoldAlignedSplit([], TWO_COLUMNS, 2, G1), false);
 			assert.equal(isFoldAlignedSplit([], GRID_2X2, 2, undefined), false);
+		});
+
+		await it("marks top-level fold-hinge and projected synthetic dividers passive while keeping normal dividers interactive", () => {
+			// Normal single-segment 2-pane split (desktop or tablet): interactive.
+			assert.equal(isPassiveDivider([], TWO_COLUMNS, 2, undefined, false, false), false);
+			// Fold-aligned dual-segment split: passive hinge gutter.
+			assert.equal(isPassiveDivider([], TWO_COLUMNS, 2, undefined, true, false), true);
+			// Projected synthetic 2-pane split (tablet projecting 3+ groups): passive so desktop proportions stay untouched.
+			assert.equal(isPassiveDivider([], TWO_COLUMNS, 2, undefined, false, true), true);
+			// Nested splits remain interactive.
+			assert.equal(isPassiveDivider([0], TWO_COLUMNS, 2, undefined, true, true), false);
+			// Zoomed trees have no active passive split divider.
+			assert.equal(isPassiveDivider([], TWO_COLUMNS, 2, G1, true, true), false);
 		});
 	});
 });

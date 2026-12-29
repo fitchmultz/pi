@@ -9,23 +9,3 @@
 	min-width: 0;
 	position: relative;
 }
-
-/* Tablet / unfolded foldable (48rem..72rem): keep comfortable spacing for 2-pane splits without crowding panes. */
-@media (width >= 48rem) and (width < 72rem) {
-	.layout {
-		--layout-tier-gap: var(--semantic-dimension-space-gap-small);
-	}
-}
-
-/* Chrome 138+ Viewport Segments API: publish hardware segment dimensions and crease width for child split panes. */
-@media (horizontal-viewport-segments: 2) {
-	.layout {
-		--fold-segment-left-width: env(viewport-segment-width 0 0);
-		--fold-segment-right-left: env(viewport-segment-left 1 0);
-		--fold-segment-right-width: env(viewport-segment-width 1 0);
-		--fold-hinge-width: max(
-			var(--semantic-dimension-border-width-default),
-			calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0))
-		);
-	}
-}

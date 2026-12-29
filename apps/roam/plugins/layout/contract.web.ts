@@ -22,12 +22,14 @@ export { type PaneDrop, startPaneDrag } from "./pane-drag.ts";
 export { PaneShown, usePaneShown } from "./pane-shown.ts";
 export {
 	isFoldAlignedSplit,
+	isPassiveDivider,
 	type LayoutForm,
 	type LayoutShell,
 	layoutShellFor,
 	projectTreeForShell,
 	type RailPresentation,
 	railPresentationFor,
+	shownActivePanes,
 } from "./responsive.ts";
 export {
 	activatePane,
