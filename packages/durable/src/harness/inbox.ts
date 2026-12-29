@@ -23,7 +23,7 @@ import type { InputEntry, QueueMode, Settings, UserInput } from "./types.ts";
 /** A user message after omitting undefined properties for storage. */
 type StoredBlock<T extends StoredMedia> = T extends StoredMedia ? Omit<T, "data" | "source"> : never;
 type InlineBlock = JsonInputContent<Exclude<PersistedContent, StoredMedia>>;
-export type InboxContent = string | (InlineBlock | StoredBlock<StoredMedia>)[];
+export type InboxContent = string | JsonRepresentation<InlineBlock | StoredBlock<StoredMedia>>[];
 
 /** Offered on a live connection, still queued until its successor response starts. */
 export type SteerReservation = { readonly taskId: TaskId; readonly attempt: number; readonly token: string };

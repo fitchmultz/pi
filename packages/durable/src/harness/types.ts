@@ -873,7 +873,7 @@ export type CompactionPolicy = {
  */
 export type PolicySnapshot = Omit<CompactionPolicy, "softReminder"> & {
 	reminderThreshold?: number;
-	reminderBand?: CompactionSoftReminderConfig["band"];
+	reminderBand?: NonNullable<CompactionSoftReminderConfig["band"]>;
 };
 export type CompactionSettings = Partial<Omit<CompactionPolicy, "softReminder">> & {
 	readonly modelOverrides?: Readonly<Record<string, Partial<Omit<CompactionPolicy, "softReminder">>>>;
