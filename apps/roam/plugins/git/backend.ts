@@ -533,9 +533,10 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 			}
 			const isBlocked = buildPathOverlapMatcher(blocked);
 			const eligible = candidates.filter((path) => !isBlocked(path));
-			const BATCH = 200;
-			for (let at = 0; at < eligible.length; at += BATCH) {
-				await git.mustWrite(["add", "--", ...eligible.slice(at, at + BATCH)], 64 * 1024, context);
+			if (eligible.length > 0) {
+				await git.mustWrite(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], 64 * 1024, context, {
+					stdin: `${eligible.join("\0")}\0`,
+				});
 			}
 			if (filtered.size > 0) throw filteredPathsError([...filtered], eligible.length > 0);
 			return;

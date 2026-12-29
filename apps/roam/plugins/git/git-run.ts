@@ -29,6 +29,8 @@ export type GitCallOptions = {
 	 * The process runs to completion with its real exit code.
 	 */
 	readonly onStdout?: (chunk: string) => void;
+	/** Text or bytes fed to standard input followed by EOF (e.g. for `--pathspec-from-file=-`). */
+	readonly stdin?: string | Uint8Array;
 };
 
 /** The environment every command runs with: nothing waits on a person, nothing reads the system's configuration. */
@@ -68,6 +70,7 @@ export class Git {
 		return this.#capture(["git", ...HARDENED, ...filters, ...args], limit, GIT_ENV, context, {
 			cancelOnCut: options?.onStdout === undefined,
 			onStdout: options?.onStdout,
+			stdin: options?.stdin,
 		});
 	}
 
@@ -98,6 +101,7 @@ export class Git {
 			{
 				cancelOnCut: false,
 				onStdout: options?.onStdout,
+				stdin: options?.stdin,
 			},
 		);
 	}
@@ -150,7 +154,11 @@ export class Git {
 		limit: number,
 		env: Record<string, string>,
 		context: Context,
-		options: { readonly cancelOnCut: boolean; readonly onStdout?: ((chunk: string) => void) | undefined },
+		options: {
+			readonly cancelOnCut: boolean;
+			readonly onStdout?: ((chunk: string) => void) | undefined;
+			readonly stdin?: string | Uint8Array | undefined;
+		},
 	): Promise<GitOutput> {
 		const run = withCancel(context);
 		let stdout = "";
@@ -162,6 +170,7 @@ export class Git {
 				cwd: this.#cwd,
 				timeout: GIT_TIMEOUT_SECONDS,
 				env,
+				...(options.stdin === undefined ? {} : { stdin: options.stdin }),
 				onOutput: (text, _context, info) => {
 					if (info.stream === "stderr") {
 						if (stderr.length < STDERR_MAX) stderr += text;

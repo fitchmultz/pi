@@ -281,6 +281,21 @@ describe("git working-tree quick actions", () => {
 			assert.equal(await readFile(join(dir, "report*.txt"), "utf8"), "v1\n");
 			assert.equal(await readFile(join(dir, ":(draft).md"), "utf8"), "draft-v1\n");
 			assert.equal(await readFile(join(dir, "report-final.txt"), "utf8"), "final-v2\n");
+			// Also verify Stage All handles special-character filenames (*, :(, [], leading -, spaces) and deletions
+			// atomically via `--pathspec-from-file=- --pathspec-file-nul`.
+			await writeFile(join(dir, ":(draft).md"), "edited-magic\n");
+			await writeFile(join(dir, "a*.ts"), "glob\n");
+			await writeFile(join(dir, "[a].txt"), "bracket\n");
+			await writeFile(join(dir, "-dash.txt"), "dash\n");
+			await writeFile(join(dir, "has space.txt"), "space\n");
+			await rm(join(dir, "a.txt"));
+			await GIT_BACKEND.stage!(env, dir, { kind: "all" }, context);
+			const allStaged = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(
+				allStaged.staged.map((f) => f.path),
+				["-dash.txt", ":(draft).md", "[a].txt", "a*.ts", "a.txt", "has space.txt", "report-final.txt"],
+			);
+			assert.deepEqual(allStaged.unstaged, []);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
