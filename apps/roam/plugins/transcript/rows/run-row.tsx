@@ -1,7 +1,9 @@
 // A run's row: the `RunLine` component around the built-in line (`ActivityRow`), with the run for one that replaces it.
 
+import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-import { RunLine, type RunLineProps } from "../contract.web.ts";
+import { hiddenTools } from "../cards.ts";
+import { RunLine, type RunLineProps, ToolCards } from "../contract.web.ts";
 import { RunStepCache, runSource } from "../run-source.ts";
 import { useTranscript } from "../transcript-context.ts";
 import { ActivityRow, type ActivityRowProps } from "./activity-row.tsx";
@@ -10,10 +12,11 @@ import { ActivityRow, type ActivityRowProps } from "./activity-row.tsx";
 export function RunRow(props: ActivityRowProps) {
 	const { model, session, conversation, shown, waiting } = useTranscript();
 	const { line, steps, state, placement, answeredAt } = props;
+	const hidden = hiddenTools(useRegistry(ToolCards));
 	const [kept] = useState(() => new RunStepCache());
 	const run = useMemo(
-		() => runSource(model.live, { session, steps, state, placement }, kept),
-		[model.live, session, steps, state, placement, kept],
+		() => runSource(model.live, { session, steps, state, placement, hidden }, kept),
+		[model.live, session, steps, state, placement, hidden, kept],
 	);
 	// The run while its line may wait for a first step: until then an answer may take the line's place.
 	const waits = state === "going" && steps.length === 0 ? run : undefined;

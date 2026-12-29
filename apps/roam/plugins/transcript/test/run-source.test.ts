@@ -2,8 +2,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { hiddenTools } from "../cards.ts";
 import { LiveStore } from "../live-store.ts";
 import type { CallRef, Step } from "../rows.ts";
 import { RunStepCache, runSource } from "../run-source.ts";
@@ -33,6 +35,7 @@ function callStep(at: number, done: boolean): Step {
 }
 
 const session = ids.session("session");
+const hidden = hiddenTools(undefined);
 
 describe("a run as `RunLine` gets it", () => {
 	it("shows the same live steps as the built-in line at compact and split detail", () => {
@@ -52,14 +55,17 @@ describe("a run as `RunLine` gets it", () => {
 							{ type: "thinking", thinking: "Checking." },
 							{ type: "text", text: "One moment." },
 							{ type: "toolCall", id: "call", name: "read", arguments: { path: "notes.md" } },
+							{ type: "toolCall", id: "silent", name: STAY_SILENT_TOOL_NAME, arguments: {} },
+							{ type: "toolCall", id: "filtered", name: "hidden_tool", arguments: {} },
 						],
 					},
 				},
 			},
 		});
 		flush();
+		const hiddenWithCard = new Set([...hidden, "hidden_tool"]);
 		const steps = (placement: StreamingPlacement) =>
-			runSource(live, { session, steps: [], state: "going", placement }, new RunStepCache())
+			runSource(live, { session, steps: [], state: "going", placement, hidden: hiddenWithCard }, new RunStepCache())
 				.get()
 				.steps.map((step) => step.kind);
 		assert.deepEqual(steps("whole"), ["thought", "call"]);
@@ -84,7 +90,11 @@ describe("a run as `RunLine` gets it", () => {
 		live.set(docs("a", "Hm"));
 		flush();
 		const steps = [callStep(0, true), callStep(1, false)];
-		const source = runSource(live, { session, steps, state: "going", placement: "before" }, new RunStepCache());
+		const source = runSource(
+			live,
+			{ session, steps, state: "going", placement: "before", hidden },
+			new RunStepCache(),
+		);
 		let heard = 0;
 		const stop = source.subscribe(() => heard++);
 		const first = source.get();
@@ -122,7 +132,7 @@ describe("a run as `RunLine` gets it", () => {
 				{ kind: "thought", entry: answer },
 				{ kind: "note", entry: answer },
 			];
-			return runSource(live, { session, steps, state: "settled", placement: "before" }, kept).get().steps;
+			return runSource(live, { session, steps, state: "settled", placement: "before", hidden }, kept).get().steps;
 		};
 		const before = stepsNow();
 		const after = stepsNow();
@@ -145,7 +155,11 @@ describe("a run as `RunLine` gets it", () => {
 			},
 		});
 		const live = new LiveStore(() => () => {});
-		const source = runSource(live, { session, steps, state: "settled", placement: "before" }, new RunStepCache());
+		const source = runSource(
+			live,
+			{ session, steps, state: "settled", placement: "before", hidden },
+			new RunStepCache(),
+		);
 		assert.equal(reads, 0);
 		assert.equal(source.get().steps.length, 1);
 	});
@@ -153,7 +167,11 @@ describe("a run as `RunLine` gets it", () => {
 	it("a settled run follows nothing and ends with its last result", () => {
 		const live = new LiveStore(() => () => {});
 		const steps = [callStep(0, true), callStep(1, true)];
-		const run = runSource(live, { session, steps, state: "settled", placement: "before" }, new RunStepCache()).get();
+		const run = runSource(
+			live,
+			{ session, steps, state: "settled", placement: "before", hidden },
+			new RunStepCache(),
+		).get();
 		assert.deepEqual([run.working, run.startedAt, run.endedAt], [false, 1, 150]);
 	});
 });

@@ -26,6 +26,7 @@ jobs:
       linux-matrix: ${{ steps.scope.outputs.linux-matrix }}
       mac-matrix: ${{ steps.scope.outputs.mac-matrix }}
       mac-suites: ${{ steps.scope.outputs.mac-suites }}
+      mac-full: ${{ steps.scope.outputs.mac-full }}
       skip-runtime: ${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}
       skip-mac: ${{ steps.scope.outputs.mac-suites == '' }}
       skip-matrix: ${{ steps.scope.outputs.skip-matrix == 'true' || steps.reuse.outputs.verified == 'true' }}
@@ -322,10 +323,10 @@ jobs:
   mac-capacity:
     name: macOS capacity ${{ github.sha }}
     needs: scope
-    # Nightly runs require an explicit route, including hosted-only retries.
+    # Nightly runs require an explicit route, even when VM routing is disabled.
     if: >-
       needs.scope.outputs.skip-mac == 'false' &&
-      (github.event_name == 'schedule' || (needs.scope.outputs.mac-vm-eligible == 'true' && github.run_attempt == '1'))
+      (github.event_name == 'schedule' || needs.scope.outputs.mac-vm-eligible == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 65
     permissions:
@@ -346,7 +347,7 @@ jobs:
 
       - name: 'Check isolated macOS capacity: ${{ needs.scope.outputs.mac-suites }}'
         id: capacity
-        if: needs.scope.outputs.mac-vm-eligible == 'true' && github.run_attempt == '1'
+        if: needs.scope.outputs.mac-vm-eligible == 'true'
         env:
           MAC_SUITES: ${{ needs.scope.outputs.mac-suites }}
           GH_TOKEN: ${{ github.token }}
@@ -362,7 +363,7 @@ jobs:
       (needs.mac-capacity.result == 'skipped' ||
        (needs.mac-capacity.result == 'success' &&
         (needs.mac-capacity.outputs.route == 'passed' || needs.mac-capacity.outputs.route == 'hosted')))
-    runs-on: ${{ github.run_attempt == '1' && needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}
+    runs-on: ${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.mac-matrix) }}
@@ -393,7 +394,7 @@ jobs:
         run: brew install fd ripgrep tmux coreutils
 
       - name: Restore the pi-env daemon
-        if: runner.os == 'macOS' && matrix.name == 'other'
+        if: runner.os == 'macOS' && matrix.name == 'other' && (github.event_name != 'pull_request' || needs.scope.outputs.mac-full == 'true')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/pi-env-daemon
@@ -401,6 +402,8 @@ jobs:
 
       - name: Build and test
         if: runner.os == 'macOS'
+        env:
+          PI_MAC_FULL: ${{ needs.scope.outputs.mac-full == 'true' && '1' || '0' }}
         run: scripts/ci-mac.sh "${{ matrix.name }}"
 
   mcp-conformance:

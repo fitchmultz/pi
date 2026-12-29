@@ -31,6 +31,8 @@ import {
 	type PluginFacet,
 	plugin,
 	type Reference,
+	SilentTurnEntry,
+	STAY_SILENT_TOOL_NAME,
 	str,
 	until,
 	untilAborted,
@@ -733,6 +735,160 @@ describe("a submit", () => {
 });
 
 describe("the always-installed extensions", () => {
+	it("stay_silent requires a visible reply to direct input but can be silent on a completion with work remaining", async () => {
+		const start = defineTool({
+			name: "start_background",
+			direct: true,
+			description: "Start background work",
+			parameters: obj({}),
+			async execute(_args, api, ctx) {
+				await api.createTask(Sleeper, null, { ownership: { kind: "conversation" }, background: true }, ctx);
+				return { output: [{ type: "text", text: "Started." }] };
+			},
+		});
+		const facet = defineFacet((_host, self) =>
+			self.contribute(HarnessPlugins, [defineExtension({ name: "test.silence", tools: [start], tasks: [Sleeper] })]),
+		);
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [{ name: "test.silence", facet }],
+		});
+		const harness = await world.harness(context);
+		const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
+		const offered = (await root.agent(context)).tools.find((tool) => tool.name === STAY_SILENT_TOOL_NAME);
+		assert.deepEqual(offered?.callers, ["model"]);
+		assert.equal(offered?.executionMode, "after-batch");
+		const call = (text?: string, startWork = true) =>
+			fauxAssistantMessage(
+				[
+					...(text ? [fauxText(text)] : []),
+					fauxToolCall(STAY_SILENT_TOOL_NAME, {}),
+					...(startWork ? [fauxToolCall(start.name, {})] : []),
+				],
+				{ stopReason: "toolUse" },
+			);
+		FAUX.setResponses([call(), fauxAssistantMessage("I have started the first job.")]);
+		const first = await harness.submit(
+			undefined,
+			{ text: "Start the first job", requestId: "first", author: SENDER },
+			context,
+		);
+		assert.equal(await settled(harness, first), "done");
+		let { results, answers } = await transcript(harness);
+		const refused = (await root.context(context)).messages.find(
+			(message) => message.role === "toolResult" && message.toolName === STAY_SILENT_TOOL_NAME,
+		);
+		assert.ok(refused?.role === "toolResult" && refused.isError);
+		assert.match(results.at(-2)!, /direct user message/);
+		assert.equal(answers.at(-1), "I have started the first job.");
+
+		FAUX.setResponses([
+			call("I am starting the second job."),
+			fauxAssistantMessage("Extra request after the second job."),
+		]);
+		const second = await harness.submit(
+			undefined,
+			{ text: "Start the second job", requestId: "second", author: SENDER },
+			context,
+		);
+		assert.equal(await settled(harness, second), "done");
+		({ results, answers } = await transcript(harness));
+		assert.deepEqual(results.slice(-2), ["Silent turn accepted.", "Started."]);
+		assert.equal(answers.at(-1), "I am starting the second job.");
+
+		FAUX.setResponses([call(undefined, false), fauxAssistantMessage("Extra request after the wake.")]);
+		const wake = await harness.submit(
+			undefined,
+			{
+				text: "A job finished",
+				requestId: "wake",
+				author: {
+					kind: "subagent",
+					conversation: conversationKey(ROOT_CONVERSATION_ID),
+					name: "Worker",
+					outcome: "answered",
+				},
+			},
+			context,
+		);
+		assert.equal(await settled(harness, wake), "done");
+		({ results, answers } = await transcript(harness));
+		assert.equal(results.at(-1), "Silent turn accepted.");
+		assert.equal(answers.at(-1), "I am starting the second job.");
+		const [quiet] = (await root.entries({ order: "descending" }, 1, undefined, context)).items;
+		assert.ok(SilentTurnEntry.is(quiet));
+		assert.deepEqual(quiet.data, { reply: null }, "a new quiet wake cannot resettle the earlier reply");
+		const { tasks } = await harness.durable.inspect(context);
+		for (const { record } of tasks)
+			if (record.kind === Sleeper.definition.name) await harness.durable.abortTask(record.id, context);
+	});
+
+	it("stay_silent requires a new visible reply after a direct steer during a tool round", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const check = defineTool({
+			name: "check_status",
+			direct: true,
+			description: "Check work in progress",
+			parameters: obj({}),
+			async execute() {
+				entered.resolve();
+				await release.promise;
+				return { output: [{ type: "text", text: "The build is green." }] };
+			},
+		});
+		const facet = defineFacet((_host, self) =>
+			self.contribute(HarnessPlugins, [defineExtension({ name: "test.steer", tools: [check] })]),
+		);
+		world = await harnessWorld(context, {
+			holding: holdingOf({ [ModelProviderKind.name]: [PROVIDER] }),
+			settings: SETTINGS,
+			facets: [{ name: "test.steer", facet }],
+		});
+		const harness = await world.harness(context);
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxText("I'm checking the build."), fauxToolCall(check.name, {})], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxToolCall(STAY_SILENT_TOOL_NAME, {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage("Yes, the build passed."),
+		]);
+		const first = await harness.submit(
+			undefined,
+			{ text: "Check the build.", requestId: "first", author: SENDER },
+			context,
+		);
+		try {
+			await entered.promise;
+			const steer = await harness.submit(
+				undefined,
+				{
+					text: "Did it pass?",
+					requestId: "steer",
+					author: SENDER,
+					whenBusy: "steer",
+				},
+				context,
+			);
+			release.resolve();
+			assert.equal(await settled(harness, steer), "done");
+		} finally {
+			release.resolve();
+		}
+		assert.equal(await settled(harness, first), "done");
+		const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
+		const refused = (await root.context(context)).messages.find(
+			(message) => message.role === "toolResult" && message.toolName === STAY_SILENT_TOOL_NAME,
+		);
+		assert.ok(refused?.role === "toolResult" && refused.isError);
+		assert.equal((await transcript(harness)).answers.at(-1), "Yes, the build passed.");
+		assert.equal(
+			(await root.entries({ order: "descending" }, 20, undefined, context)).items.some(SilentTurnEntry.is),
+			false,
+		);
+	});
+
 	it("use the contribution published by a part on the first request and drop its tools and hooks on withdrawal", async () => {
 		const configured = defineExtension({ name: "test.policy", tools: [deployBash], hooks: GUARD_HOOKS });
 		const facet = defineFacet((host) =>

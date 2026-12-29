@@ -23,6 +23,91 @@
 	--semantic-font-family-ui: var(--primitive-font-family-sans-serif);
 }
 
+/* Shape and reading measure foundation: 6px on rows and controls, 12px on cards, composer, and notices (preserving
+ * full pill radii), 42rem reading prose measure, and 56rem wide code, table, and diff measure. */
+:root {
+	--semantic-dimension-radius-small: var(--primitive-dimension-radius-200);
+	--semantic-dimension-radius-medium: var(--primitive-dimension-radius-300);
+	--semantic-dimension-size-max-width-text: 42rem;
+	--semantic-dimension-size-max-width-content-large: 56rem;
+	--roam-measure-prose: var(--semantic-dimension-size-max-width-text);
+	--roam-measure-wide: var(--semantic-dimension-size-max-width-content-large);
+}
+
+/* Three tonal surfaces (surface: rail, headers, tool output; canvas: conversation; elevated: composer, menus,
+ * popovers) and soft hairlines (~1.23:1 light, ~1.40:1 dark). Layered cleanly after /tokens.css across system and
+ * explicit color schemes; focus rings and semantic alert borders stay untouched. */
+:root,
+:root[data-color-scheme="light"] {
+	--semantic-color-background-surface: #f3f3f3;
+	--semantic-color-background-canvas: #fcfcfc;
+	--semantic-color-background-elevated: #ffffff;
+	--semantic-color-border-edge: oklch(17.76% 0 0 / 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-color-scheme]) {
+		--semantic-color-background-surface: #161616;
+		--semantic-color-background-canvas: #1b1b1b;
+		--semantic-color-background-elevated: #242424;
+		--semantic-color-border-edge: oklch(97.31% 0 0 / 0.12);
+	}
+}
+
+:root[data-color-scheme="dark"] {
+	--semantic-color-background-surface: #161616;
+	--semantic-color-background-canvas: #1b1b1b;
+	--semantic-color-background-elevated: #242424;
+	--semantic-color-border-edge: oklch(97.31% 0 0 / 0.12);
+}
+
+/* Single source of truth for dynamic scheme-aware aliases: surface aliases, soft secondary hairlines, and neutral
+ * ghost hover/active states resolve against whichever color scheme is active. */
+:root,
+:root:not([data-color-scheme]),
+:root[data-color-scheme="light"],
+:root[data-color-scheme="dark"] {
+	--roam-surface: var(--semantic-color-background-surface);
+	--roam-canvas: var(--semantic-color-background-canvas);
+	--roam-elevated: var(--semantic-color-background-elevated);
+	--semantic-color-border-secondary: var(--semantic-color-border-edge);
+	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+/* Floating menus, dropdowns, suggestions, and tooltips read --semantic-color-background-surface in Elanor; remap that
+ * surface token inside positioned popups so they and their scroll fades sit on the elevated tier, excluding popovers
+ * whose nested panels keep the recessed surface tier. */
+:where([data-side][data-align]):not([role="dialog"], :has(> [role="dialog"])) {
+	--semantic-color-background-surface: var(--semantic-color-background-elevated);
+}
+
+/* Popovers, modals, and search dialogs sit on the elevated surface without changing nested surface panels. */
+:where([role="dialog"]:not([data-swipe-direction])) {
+	background: var(--semantic-color-background-elevated);
+}
+
+/* Composer sits on the elevated surface with 12px corners inside Elanor's component layer so Elanor's higher-
+ * specificity hover and pressed background feedback remain intact. */
+@layer elanor.components {
+	[data-composer-field] {
+		--composer-radius: var(--semantic-dimension-radius-medium);
+		background: var(--semantic-color-background-elevated);
+	}
+}
+
+/* Notices align with the 12px card corner radius via their documented data attributes. */
+:where([data-semantic][data-live], [data-semantic]:has([data-sign]), [data-notice]) {
+	border-radius: var(--semantic-dimension-radius-medium);
+}
+
+/* Tool output and code blocks sit on the recessed surface tier so the block, actions strip, and fade blend seamlessly;
+ * error blocks still override with semantic fills. */
+:where([data-code-snippet]) {
+	--semantic-color-background-fill-secondary: var(--semantic-color-background-surface);
+	background: var(--semantic-color-background-surface);
+}
+
 /* The hint of a pending two-step key (`KeyHint`, api/v1/web/pending-key.ts): a small note at the window's bottom centre,
  * above the page, clear of the safe area; nothing while no key is pending. */
 [data-key-pending] {
@@ -37,7 +122,7 @@
 	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
 	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
 	border-radius: var(--semantic-dimension-radius-medium);
-	background: var(--semantic-color-background-canvas);
+	background: var(--semantic-color-background-elevated);
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
 	pointer-events: none;

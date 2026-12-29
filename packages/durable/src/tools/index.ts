@@ -26,6 +26,7 @@ export {
 	type PreparedImage,
 } from "./image-processor.ts";
 export { createReadTool, type ReadToolDetails, type ReadToolInput, type ReadToolOptions } from "./read.ts";
+export { createStaySilentTool, STAY_SILENT_TOOL_NAME, type StaySilentDecision } from "./stay-silent.ts";
 export { createWriteTool, type WriteToolInput } from "./write.ts";
 
 /**
