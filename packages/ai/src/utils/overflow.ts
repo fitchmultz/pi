@@ -189,12 +189,16 @@ export function isContextOverflow(message: AssistantMessage, contextWindow?: num
 }
 
 /** An expired hosted deadline needs explicit renewal rather than a truncation retry. */
-export function isPersistentDeadlineExceeded(message: AssistantMessage): boolean {
+export function isPersistentDeadlineExceeded(message: Pick<AssistantMessage, "rawStopReason">): boolean {
 	return message.rawStopReason === "incomplete.reasoning_deadline_exceeded";
 }
 
 /** Describe a truncated response using only the cause and usage the provider reported. */
-export function formatTruncatedResponseNotice(message: AssistantMessage): string {
+export function formatTruncatedResponseNotice(
+	message: Pick<AssistantMessage, "rawStopReason" | "errorMessage"> & {
+		readonly usage?: { readonly output?: number } | null;
+	},
+): string {
 	if (isPersistentDeadlineExceeded(message)) {
 		return "Persistent deadline reached. Run /persistent renew to continue.";
 	}
@@ -205,8 +209,8 @@ export function formatTruncatedResponseNotice(message: AssistantMessage): string
 	if (reason === "CONTINUATION" || reason === "requires_continuation") {
 		return `Response stopped before continuation completed (${reason}).`;
 	}
-	const usage =
-		message.usage.output > 0 ? `${message.usage.output.toLocaleString("en-US")} output tokens used` : undefined;
+	const output = message.usage?.output ?? 0;
+	const usage = output > 0 ? `${output.toLocaleString("en-US")} output tokens used` : undefined;
 	if (reason === "model_context_window_exceeded" || reason === "MODEL_CONTEXT_WINDOW_EXCEEDED") {
 		return `Response stopped because the model context window was exceeded${usage ? ` (${usage})` : ""}.`;
 	}

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { AgentState } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, formatTruncatedResponseNotice } from "@earendil-works/pi-ai";
+import { formatTruncatedResponseNotice } from "@earendil-works/pi-ai";
 import { APP_NAME, getExportTemplateDir } from "../../config.ts";
 import { resolvePath } from "../../utils/paths.ts";
 import { captureHtmlSession, type HtmlSessionSnapshot } from "../export-html.lazy.ts";
@@ -145,23 +145,6 @@ function generateThemeVars(themeName?: string): string {
 }
 
 type HtmlSessionEntry = SessionEntry & { readonly truncatedNotice?: string };
-
-const LEGACY_ZERO_USAGE: AssistantMessage["usage"] = {
-	input: 0,
-	output: 0,
-	cacheRead: 0,
-	cacheWrite: 0,
-	totalTokens: 0,
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
-
-function formatHtmlTruncatedNotice(message: AssistantMessage): string {
-	// Legacy JSONL session files loaded from disk may omit `usage`.
-	const raw: { readonly usage?: AssistantMessage["usage"] | null } = message;
-	return formatTruncatedResponseNotice(
-		raw.usage === undefined || raw.usage === null ? { ...message, usage: LEGACY_ZERO_USAGE } : message,
-	);
-}
 
 interface SessionData extends Omit<HtmlSessionSnapshot, "sessionFile" | "cwd" | "entries"> {
 	entries: HtmlSessionEntry[];
@@ -464,7 +447,7 @@ async function writeHtmlExportFile(
 		})
 		.map((entry) =>
 			entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "length"
-				? { ...entry, truncatedNotice: formatHtmlTruncatedNotice(entry.message) }
+				? { ...entry, truncatedNotice: formatTruncatedResponseNotice(entry.message) }
 				: entry,
 		);
 	const refSessionData: SessionData = {

@@ -313,15 +313,21 @@ describe("isContextOverflow", () => {
 });
 
 describe("formatTruncatedResponseNotice", () => {
-	const report = (rawStopReason?: string, output = 1234, errorMessage?: string): string => {
-		const message = createErrorMessage(errorMessage ?? "");
-		return formatTruncatedResponseNotice({
-			...message,
-			stopReason: "length",
+	const report = (rawStopReason?: string, output = 1234, errorMessage?: string): string =>
+		formatTruncatedResponseNotice({
 			rawStopReason,
-			usage: { ...message.usage, output },
+			errorMessage,
+			usage: { output },
 		});
-	};
+
+	it("handles missing or null usage on legacy assistant entries", () => {
+		expect(formatTruncatedResponseNotice({ rawStopReason: "MAX_TOKENS" })).toBe(
+			"Response reached the output token limit.",
+		);
+		expect(formatTruncatedResponseNotice({ rawStopReason: "MAX_TOKENS", usage: null })).toBe(
+			"Response reached the output token limit.",
+		);
+	});
 
 	it("prefers deadline renewal, then a nonblank explicit diagnostic", () => {
 		expect(report("incomplete.reasoning_deadline_exceeded", 1234, " provider detail ")).toBe(
