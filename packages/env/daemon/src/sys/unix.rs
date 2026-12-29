@@ -14,10 +14,16 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Guards non-atomic FD creation (`openpty` fallback + `FD_CLOEXEC`) against concurrent child spawns.
+/// Keep children from inheriting descriptors between creation and setting `FD_CLOEXEC`.
 static SPAWN_LOCK: RwLock<()> = RwLock::new(());
 
-/// Hold while spawning a child process so a concurrent non-atomic `openpty` fallback cannot leak descriptors.
+/// `Command::spawn` itself creates pipes for piped stdio and fork/exec errors. On macOS, even
+/// two spawns must exclude each other because `pipe` cannot set `FD_CLOEXEC` atomically.
+#[cfg(target_os = "macos")]
+pub use fd_guard as spawn_guard;
+
+/// Linux and Android create pipes atomically, so spawns can overlap each other but not `openpty`.
+#[cfg(not(target_os = "macos"))]
 pub fn spawn_guard() -> std::sync::RwLockReadGuard<'static, ()> {
     SPAWN_LOCK
         .read()
@@ -29,6 +35,18 @@ pub fn fd_guard() -> std::sync::RwLockWriteGuard<'static, ()> {
     SPAWN_LOCK
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Create both ends close-on-exec before another command can inherit either one.
+pub fn pipe() -> io::Result<(io::PipeReader, io::PipeWriter)> {
+    #[cfg(target_os = "macos")]
+    let _fd = fd_guard();
+    io::pipe()
+}
+
+fn spawn_command(command: &mut Command) -> io::Result<Child> {
+    let _spawn = spawn_guard();
+    command.spawn()
 }
 
 /// libuv's name for an OS error.
@@ -317,16 +335,14 @@ pub fn resolve_program(
 }
 
 fn which_bash() -> Option<String> {
-    let child = {
-        let _spawn = spawn_guard();
+    let child = spawn_command(
         Command::new("which")
             .arg("bash")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?
-    };
+            .stderr(Stdio::null()),
+    )
+    .ok()?;
     let output = child.wait_with_output().ok()?;
     if !output.status.success() {
         return None;
@@ -404,8 +420,7 @@ pub fn spawn(
     stdin: Input,
 ) -> io::Result<(Child, Group)> {
     let mut command = piped(program, args, launch, stdin, Stdio::piped(), Stdio::piped());
-    let _spawn = spawn_guard();
-    let child = command.spawn()?;
+    let child = spawn_command(&mut command)?;
     let session = group(&child);
     Ok((child, session))
 }
@@ -422,7 +437,7 @@ pub fn spawn_merged(
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
 
-    let (read, write) = io::pipe()?;
+    let (read, write) = pipe()?;
     let mut command = piped(
         program,
         args,
@@ -433,7 +448,11 @@ pub fn spawn_merged(
     );
     // Command::spawn waits for exec. A separate thread acknowledges the pid only after it is on disk.
     // If the holder disappears before that, the child reads EOF and never runs user code.
-    let (mut parent, child) = UnixStream::pair()?;
+    let (mut parent, child) = {
+        #[cfg(target_os = "macos")]
+        let _fd = fd_guard();
+        UnixStream::pair()?
+    };
     let parent_fd = parent.as_raw_fd();
     // SAFETY: after fork use only async-signal-safe calls on the private socket pair. The child closes its
     // inherited copy of the parent endpoint; Rust never drops that endpoint in this child (exec or _exit).
@@ -467,10 +486,7 @@ pub fn spawn_merged(
             }
             Ok::<_, io::Error>(())
         })?;
-        let result = {
-            let _spawn = spawn_guard();
-            command.spawn()
-        };
+        let result = spawn_command(&mut command);
         // An error before pre_exec still has to wake the receiving thread.
         drop(command);
         recording.join().unwrap()?;
@@ -512,8 +528,7 @@ pub fn spawn_detached(program: &str, args: &[String]) -> io::Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     configure(&mut command, args, &Map::new(), true);
-    let _spawn = spawn_guard();
-    command.spawn()
+    spawn_command(&mut command)
 }
 
 /// Run `on_signal` with the signal on its own thread when `SIGTERM`, `SIGINT` or `SIGHUP` arrives, instead of dying
@@ -931,7 +946,7 @@ mod tests {
             &Map::new(),
             true,
         );
-        let mut child = command.spawn().unwrap();
+        let mut child = spawn_command(&mut command).unwrap();
         let group = group(&child);
         let mut stdout = String::new();
         child
@@ -967,7 +982,7 @@ mod tests {
             &Map::new(),
             true,
         );
-        let mut child = command.spawn().unwrap();
+        let mut child = spawn_command(&mut command).unwrap();
         let mut line = Vec::new();
         let mut stdout = child.stdout.take().unwrap();
         let mut byte = [0u8; 1];
@@ -1016,13 +1031,14 @@ mod tests {
 
         // SIGSTOP is how a kill stops a command's group on macOS. A waiter that reports the stop as an exit lets the
         // group cleanup run while the command is still alive and its forked step can escape.
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = spawn_command(
+            Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .unwrap();
         let pid = child.id() as i32;
         let mut reap = KillOnDrop(Some(pid));
         // SAFETY: signal a child this test created.

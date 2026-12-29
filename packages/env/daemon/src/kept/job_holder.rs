@@ -58,7 +58,7 @@ struct Holder {
     folder: PathBuf,
     file: String,
     scope: String,
-    claim: Mutex<File>,
+    claim: Mutex<jobs::ClaimHandle>,
     relinquished: AtomicBool,
     log_path: String,
     log: Option<Mutex<File>>,
@@ -661,7 +661,7 @@ impl Holder {
         self.ensure_claim_locked(&mut claim)
     }
 
-    fn ensure_claim_locked(&self, claim: &mut File) -> ClaimState {
+    fn ensure_claim_locked(&self, claim: &mut jobs::ClaimHandle) -> ClaimState {
         if self.relinquished.load(Ordering::SeqCst) {
             return ClaimState::Lost;
         }
@@ -1640,6 +1640,19 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn dead_pid() -> u32 {
+        let mut child = {
+            let _spawn = sys::spawn_guard();
+            std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap()
+        };
+        child.wait().unwrap();
+        child.id()
+    }
+
+    #[cfg(unix)]
     #[test]
     fn reclaim_rejects_a_dead_foreign_holder_record() {
         let scope = place::new_id();
@@ -1648,13 +1661,7 @@ mod tests {
         let claim_path = place::claim(&folder, &file);
         let metadata_path = place::metadata(&folder, &file);
         fs::remove_file(&claim_path).unwrap();
-        let mut dead = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("exit 0")
-            .spawn()
-            .unwrap();
-        let dead_pid = dead.id();
-        dead.wait().unwrap();
+        let dead_pid = dead_pid();
         fs::write(&claim_path, format!("{dead_pid}\n")).unwrap();
         let record = json!({
             "id": id,
@@ -1689,13 +1696,7 @@ mod tests {
         let claim_path = place::claim(&folder, &file);
         let metadata_path = place::metadata(&folder, &file);
         fs::remove_file(&claim_path).unwrap();
-        let mut dead = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("exit 0")
-            .spawn()
-            .unwrap();
-        let dead_pid = dead.id();
-        dead.wait().unwrap();
+        let dead_pid = dead_pid();
         let replacement = OpenOptions::new()
             .read(true)
             .write(true)
@@ -1952,6 +1953,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn dropping_a_claim_unlocks_it_while_a_fork_still_holds_the_file() {
+        let scope = place::new_id();
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, "test");
+        let claim = jobs::claim(&folder, &file).unwrap().unwrap();
+        // Like a child between fork and exec, this duplicate shares the open file description.
+        let inherited = claim.try_clone().unwrap();
+        assert!(jobs::claim(&folder, &file).unwrap().is_none());
+        drop(claim);
+        let reclaimed = jobs::claim(&folder, &file).unwrap();
+        drop(inherited);
+        fs::remove_dir_all(folder).unwrap();
+        assert!(reclaimed.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recovery_cannot_claim_a_live_holder_while_its_socket_is_missing() {
         let scope = place::new_id();
         let folder = place::scope_folder(&scope, true).unwrap().unwrap();
@@ -2025,7 +2043,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn slow_log_write_does_not_discard_buffered_bytes_after_exit() {
-        let (read, mut write) = io::pipe().unwrap();
+        let (read, mut write) = sys::pipe().unwrap();
         write.write_all(b"first").unwrap();
         let exited = AtomicBool::new(false);
         let mut output = Vec::new();

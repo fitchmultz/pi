@@ -11,6 +11,7 @@ use crate::{field, sys};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufReader};
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -71,8 +72,32 @@ pub(super) fn metadata(folder: &Path, file: &str) -> Result<Option<Value>, Failu
     }
 }
 
+pub(super) struct ClaimHandle(File);
+
+impl Deref for ClaimHandle {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl DerefMut for ClaimHandle {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
+impl Drop for ClaimHandle {
+    fn drop(&mut self) {
+        // A child between fork and exec shares the open file description. Closing our
+        // descriptor alone would leave the claim locked until the child closes its copy.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) enum Claim {
-    Acquired(File),
+    Acquired(ClaimHandle),
     /// Another holder owns the claim path or left a record naming another process.
     Foreign,
     /// A concurrent removal or replacement raced this attempt; nothing proves ownership changed.
@@ -81,7 +106,7 @@ pub(super) enum Claim {
 
 /// The OS releases the exclusive lock even on SIGKILL. Serializing stale-file cleanup on the same lock as start
 /// prevents two daemons that found a dead holder from replacing each other's new one.
-pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<File>, Failure> {
+pub(super) fn claim(folder: &Path, file: &str) -> Result<Option<ClaimHandle>, Failure> {
     Ok(match claim_with(folder, file, false)? {
         Claim::Acquired(file) => Some(file),
         Claim::Foreign | Claim::Retry => None,
@@ -110,8 +135,8 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Claim, Fail
         }
         Err(e) => return Err(failed(e)),
     };
-    match handle.try_lock() {
-        Ok(()) => (),
+    let handle = match handle.try_lock() {
+        Ok(()) => ClaimHandle(handle),
         Err(TryLockError::WouldBlock) if reclaiming => {
             let foreign = metadata(folder, file)?
                 .and_then(|old| old["holder"].as_u64().and_then(|n| u32::try_from(n).ok()))
@@ -124,7 +149,7 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Claim, Fail
         }
         Err(TryLockError::WouldBlock) => return Ok(Claim::Foreign),
         Err(TryLockError::Error(e)) => return Err(failed(e)),
-    }
+    };
     // A concurrent remove may have unlinked our handle before the lock was acquired.
     if !fs::metadata(&path).is_ok_and(|named| {
         handle
