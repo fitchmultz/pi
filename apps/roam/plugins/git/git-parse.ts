@@ -206,11 +206,12 @@ export function dirtyOnlySubmodules(stdout: string): ReadonlySet<string> {
 /**
  * Extracts the created commit's short hash from `git commit` stdout (under `LC_ALL=C`), e.g.
  * `[main abc1234] Subject`, `[main (root-commit) abc1234] Subject`, `[feat]1 abc1234] Subject`, or
- * `[detached HEAD abc1234] Subject`, scanning across lines in case hooks print before Git's summary line.
+ * `[detached HEAD abc1234] Subject`, scanning from the bottom so pre-commit hook lines cannot shadow Git's summary.
  */
 export function committedShortId(stdout: string): string | undefined {
-	for (const line of stdout.split(/\r?\n/)) {
-		const match = /^\[.+?\s([0-9a-f]{4,64})\](?:\s|$)/.exec(line);
+	const lines = stdout.split(/\r?\n/);
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const match = /^\[.+?\s([0-9a-f]{4,64})\](?:\s|$)/.exec(lines[i] ?? "");
 		if (match?.[1] !== undefined) return match[1];
 	}
 	return undefined;

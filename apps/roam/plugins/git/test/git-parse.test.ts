@@ -151,6 +151,10 @@ describe("git's output read", () => {
 		assert.equal(committedShortId("[feat/wave-b cafebabe] Scoped\n"), "cafebabe");
 		assert.equal(committedShortId("[feat]1 abc1234] Branch with bracket and [foo deadbeef]\n"), "abc1234");
 		assert.equal(committedShortId("running pre-commit hook...\n[main 1234abcd] After hook output\n"), "1234abcd");
+		assert.equal(
+			committedShortId("[hook 1111111] pre-commit helper\n[main 2222222] Actual commit\n 1 file changed\n"),
+			"2222222",
+		);
 		assert.equal(committedShortId("unexpected output\n"), undefined);
 	});
 

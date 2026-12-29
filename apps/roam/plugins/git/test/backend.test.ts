@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -530,8 +530,21 @@ describe("git working-tree quick actions", () => {
 		try {
 			await writeFile(join(dir, "big.txt"), "hello\n");
 			git(dir, "add", "big.txt");
+			const hookPath = join(dir, ".git", "hooks", "pre-commit");
+			// Print >16 bytes to stdout, then exit 1: cancelling on stdout cut would falsely report exitCode 0!
+			await writeFile(hookPath, '#!/bin/sh\necho "012345678901234567890123456789"\nexit 1\n');
+			await chmod(hookPath, 0o755);
 			const runner = new Git(env, dir);
-			// Tiny 16-byte capture limit: commit prints far more than 16 bytes, yet must run to completion.
+			const beforeHead = git(dir, "rev-parse", "HEAD").trim();
+			await assert.rejects(
+				() => runner.mustWrite(["commit", "-m", "Blocked by failing hook"], 16, context),
+				(error) => isChordError(error) && error.code === "invalid",
+			);
+			assert.equal(git(dir, "rev-parse", "HEAD").trim(), beforeHead);
+
+			// Once the hook succeeds (still printing >16 bytes), the commit completes cleanly with cut: true.
+			await writeFile(hookPath, '#!/bin/sh\necho "012345678901234567890123456789"\nexit 0\n');
+			await chmod(hookPath, 0o755);
 			const out = await runner.mustWrite(["commit", "-m", "A commit with long stdout summary"], 16, context);
 			assert.equal(out.exitCode, 0);
 			assert.equal(out.cut, true);
