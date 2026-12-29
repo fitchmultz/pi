@@ -9,13 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	defineFacet,
-	PluginInfo,
-	sessionOf,
-	type WorkspaceId,
-} from "@earendil-works/pi-roam/v1";
+import { defineFacet, PluginInfo, sessionOf, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { PluginTexts, useThing } from "@earendil-works/pi-roam/v1/web";
@@ -26,7 +20,7 @@ import { useSwitchesInEffect } from "../composer-place.tsx";
 import { type SkillsId, SkillsKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
 import { SkillsSettings } from "../skills-form.tsx";
-import { BundledSkills, SkillsList } from "../skills-list.ts";
+import { BundledSkills, InstalledPluginSkills, SkillsList } from "../skills-list.ts";
 import { SWITCHES } from "../switches-form.tsx";
 import { retitleContributor, shipWorkerOnlySkill, write } from "./prompt-case.node.ts";
 import {
@@ -312,53 +306,20 @@ describe("plugin skills in Settings", () => {
 		await showAt(page, session);
 		const contributor = within(await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" }));
 		assert.ok(contributor.getByText("Walk through the session.", { exact: false }).checkVisibility());
+		assert.deepEqual(listedAt(page, PluginInfo), [], "no per-plugin title holds");
+		assert.equal(listedAt(page, InstalledPluginSkills).length, 1, "one server hold for all worker titles");
 	});
 
 	it("keeps the loaded worker's title when discovery applies a different one", async () => {
 		const name = ids.plugin("acme.session-skills");
 		const { page, session } = await promptPage(GERMAN_TITLES);
 		await showAt(page, session);
-		await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" });
-		const discovered = await page.host.get(PluginInfo, { name }, context);
-		try {
-			await retitleContributor(name, "Installed Session Tools");
-			await waitFor(() => assert.equal(discovered.info.value?.title, "Installed Session Tools"));
-			await page.loaded();
-			const contributor = within(page.screen.getByRole("region", { name: "Session Tools" }));
-			assert.ok(contributor.getByText("Walk through the session.", { exact: false }).checkVisibility());
-		} finally {
-			discovered.release();
-		}
-	});
-
-	it("keeps known translations and shows new skill rows while another plugin's title is checked", async () => {
-		const { page, pi, session } = await promptPage(GERMAN_TITLES);
-		const skills = await seeded(page, SkillsKind);
-		page.frames.gate("acme.session-skills");
-		let walkthrough: HTMLElement;
-		try {
-			page.render(<PartAt pi={pi} place={session} skills={skills} />);
-			await waitFor(() =>
-				assert.ok(
-					page.frames
-						.held()
-						.some(
-							(frame) =>
-								frame.kind === "hold" &&
-								frame.contract === PluginInfo.name &&
-								frame.params.includes("acme.session-skills"),
-						),
-				),
-			);
-			assert.ok((await page.screen.findByRole("region", { name: "Mitgelieferte Werkzeuge" })).checkVisibility());
-			const untranslated = page.screen.getByRole("region", { name: "Session Tools" });
-			walkthrough = within(untranslated).getByText(/Walk through the session\./);
-			assert.ok(walkthrough.checkVisibility());
-		} finally {
-			page.frames.release();
-		}
 		const translated = await page.screen.findByRole("region", { name: "Sitzungswerkzeuge" });
-		assert.ok(translated.contains(walkthrough), "the same row gains the contributor's translated title");
+		const walkthrough = within(translated).getByText(/Walk through the session\./);
+		await retitleContributor(name, "Installed Session Tools");
+		const original = await page.screen.findByRole("region", { name: "Session Tools" });
+		assert.ok(original.contains(walkthrough), "the existing skill row keeps the loaded worker's title");
+		assert.ok(page.screen.getByRole("region", { name: "Mitgelieferte Werkzeuge" }).checkVisibility());
 	});
 });
 

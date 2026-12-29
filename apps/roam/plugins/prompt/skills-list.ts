@@ -77,13 +77,16 @@ export type PluginSkillInfo = Static<typeof PluginSkillInfo>;
 /** Only Settings follows this metadata. */
 const PluginSkillInfos = whileFollowed(arr(PluginSkillInfo));
 
-/** The server's plugin skills for a reader of the Skills thing, regardless of their filesystem access. */
+const PluginTitle = obj({ name: PluginName, title: str() });
+export type PluginTitle = Static<typeof PluginTitle>;
+
+/** The installed catalog and the titles available to compare with a worker's, for a reader of the Skills thing. */
 export const InstalledPluginSkills = promptPlugin.remote("installed-plugin-skills", {
 	version: 1,
 	params: { workspace: WorkspaceId, thing: ThingId },
 	hostAddress: () => Server(),
 	admission: obj({}),
-	state: { pluginSkills: PluginSkillInfos },
+	state: { pluginSkills: PluginSkillInfos, workerTitles: whileFollowed(arr(PluginTitle)) },
 });
 
 /** The session composer's original names and descriptions. */
@@ -131,7 +134,5 @@ export const SkillsListV3 = promptPlugin.remote("skills-list", {
 	state: { looked: lookedOf(FoundSkills), bundled: arr(SkillHint) },
 });
 
-/** A location's filesystem skills with their read scope, and the server's structured plugin skill catalog. */
-export const SkillsList = evolve(SkillsListV3, (edit) =>
-	edit.addState("within", LookWithin).addState("pluginSkills", PluginSkillInfos),
-);
+/** A location's filesystem skills and their read scope, plus the composer's plugin hints. */
+export const SkillsList = evolve(SkillsListV3, (edit) => edit.addState("within", LookWithin));

@@ -11,7 +11,6 @@ import {
 	type FacetHost,
 	KindName,
 	type PiRoamPrincipal,
-	type Self,
 } from "@earendil-works/pi-roam/v1";
 import { callerKey, Gives, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
@@ -64,12 +63,11 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 		SkillsList,
 		({ workspace, machine, folder }, _principal, { kind, within }, self) => {
 			const at = self.get(SkillsAt, { machine, kind, folder, place: listedPlace(within, workspace) });
-			const { catalog, pluginSkills } = installedCatalog(self);
+			const catalog = self.registry(PluginSkillCatalog);
 			return {
 				looked: at.looked,
 				within: constant(within),
 				bundled: self.derive([catalog], ([{ hints }]) => hints),
-				pluginSkills,
 			};
 		},
 		{
@@ -80,30 +78,31 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(
 		InstalledPluginSkills,
 		(_params, _principal, _admitted, self) => {
-			const { pluginSkills } = installedCatalog(self);
-			return { pluginSkills };
+			const catalog = self.registry(PluginSkillCatalog);
+			const runtime = self.registry(ServerRuntime);
+			const discovery = self.follow((observer, ctx) => runtime.value.plugins.discovery(observer, ctx));
+			return {
+				pluginSkills: self.derive([catalog, discovery], ([{ listed }]) => {
+					const rows = runtime.value.plugins.rows();
+					return listed.map((skill) => {
+						const row = rows.byPath(skill.plugin);
+						if (row?.verdict.kind !== "chosen" || row.manifest === null) return skill;
+						const { name, title } = row.manifest;
+						return { ...skill, manifest: { name, title } };
+					});
+				}),
+				// Match by manifest name, including plugins that contribute only in a worker.
+				workerTitles: self.derive([discovery], ([{ plugins }]) =>
+					plugins.flatMap(({ verdict, manifest, facets }) =>
+						verdict.kind === "chosen" && manifest !== null && facets.includes("worker")
+							? [{ name: manifest.name, title: manifest.title }]
+							: [],
+					),
+				),
+			};
 		},
 		{ admit: admitInstalled },
 	);
-}
-
-/** Only listed contributors get a display identity, and only from a chosen discovery row. */
-function installedCatalog(self: Self<PiRoamPrincipal>) {
-	const catalog = self.registry(PluginSkillCatalog);
-	const runtime = self.registry(ServerRuntime);
-	const discovery = self.follow((observer, ctx) => runtime.value.plugins.discovery(observer, ctx));
-	return {
-		catalog,
-		pluginSkills: self.derive([catalog, discovery], ([{ listed }]) => {
-			const rows = runtime.value.plugins.rows();
-			return listed.map((skill) => {
-				const row = rows.byPath(skill.plugin);
-				if (row?.verdict.kind !== "chosen" || row.manifest === null) return skill;
-				const { name, title } = row.manifest;
-				return { ...skill, manifest: { name, title } };
-			});
-		}),
-	};
 }
 
 const READ_SKILLS = allow({});

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -10,7 +10,7 @@ import { workerPluginIdentities } from "../src/worker.ts";
 import { recording } from "./observer.ts";
 
 await it("retries an unreadable worker manifest on the next reload and publishes only changed identities", async (t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-roam-worker-identity-"));
+	const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-worker-identity-")));
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	const plugin = ids.pluginPath("tools");
 	const name = ids.plugin("acme.tools");

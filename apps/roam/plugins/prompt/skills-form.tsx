@@ -3,7 +3,6 @@
 // alike.
 
 import { Stack } from "@earendil-works/elanor-react";
-import { PluginInfo } from "@earendil-works/pi-roam/v1";
 import {
 	type MakeProps,
 	RowHeading,
@@ -12,7 +11,6 @@ import {
 	TextRow,
 	type ThingSettingsProps,
 	useHeld,
-	useHeldEach,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePluginWords } from "@earendil-works/pi-roam/v1/web/kit";
@@ -27,6 +25,7 @@ import {
 	type FoundSkills,
 	InstalledPluginSkills,
 	type PluginSkillInfo,
+	type PluginTitle,
 	type Skill,
 	type SkillSource,
 	SkillsList,
@@ -79,6 +78,12 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 		PLUGIN_SKILLS,
 	);
 	const worker = useHeld(BundledSkills, session === undefined ? undefined : { session }, PLUGIN_SKILLS);
+	const installedTitles = useHeld(
+		InstalledPluginSkills,
+		session === undefined ? undefined : { workspace, thing },
+		WORKER_TITLES,
+	);
+	const workerTitles = installedTitles.kind === "ready" ? installedTitles.held.data.workerTitles : NO_WORKER_TITLES;
 	const plugins = session === undefined ? installed : worker;
 	const pluginSkills = plugins.kind === "ready" ? plugins.held.data.pluginSkills : undefined;
 	const hasPlugins = pluginSkills !== undefined && pluginSkills.length > 0;
@@ -124,8 +129,8 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 				<PluginSkillGroups
 					filesystem={files?.offered}
 					filesystemKnown={filesystemKnown}
-					fromWorker={session !== undefined}
 					skills={pluginSkills}
+					workerTitles={session === undefined ? undefined : workerTitles}
 				/>
 			) : null}
 			{pluginFailed ? <RowNote>{t("skillsPluginsFailed")}</RowNote> : null}
@@ -203,27 +208,19 @@ const FilesystemSkills = memo(function FilesystemSkills({
 const PluginSkillGroups = memo(function PluginSkillGroups({
 	filesystem,
 	filesystemKnown,
-	fromWorker,
 	skills,
+	workerTitles,
 }: {
 	readonly filesystem: readonly Skill[] | undefined;
 	readonly filesystemKnown: boolean;
-	readonly fromWorker: boolean;
 	readonly skills: readonly PluginSkillInfo[];
+	/** The installed comparison titles for a worker catalog; `undefined` for the installed catalog itself. */
+	readonly workerTitles: readonly PluginTitle[] | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const heading = useId();
 	const groups = useMemo(() => [...Map.groupBy(skills, ({ plugin }) => plugin)], [skills]);
-	const names = fromWorker
-		? groups.flatMap(([, [first]]) => (first?.manifest === undefined ? [] : [{ name: first.manifest.name }]))
-		: [];
-	const infos = useHeldEach(PluginInfo, names, PLUGIN_INFO);
-	const discovery = new Map(
-		infos.flatMap((hold) => {
-			const info = hold.kind === "ready" ? hold.held.data.info : null;
-			return info === null ? [] : [[info.name, info] as const];
-		}),
-	);
+	const discovery = new Map(workerTitles?.map(({ name, title }) => [name, title] as const));
 	const words = usePluginWords();
 	const files = new Map(filesystem?.map(({ name, path }) => [name, path] as const));
 	const titles = new Map(
@@ -233,8 +230,8 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 			const { name, title } = manifest;
 			if (title === undefined) return [plugin, name];
 			// Don't apply the installed plugin's words to a different title loaded by the worker.
-			const installed = fromWorker ? discovery.get(name) : { name, title, description: "" };
-			return [plugin, installed?.title === title ? words(installed).title : title];
+			const matches = workerTitles === undefined || discovery.get(name) === title;
+			return [plugin, matches ? words({ name, title, description: "" }).title : title];
 		}),
 	);
 	return (
@@ -366,7 +363,8 @@ const SkippedRow = memo(function SkippedRow({
 /** The files found at a location and their coverage, and (held independently) the plugin catalog. */
 const LOOKED = ["looked", "within"] as const;
 const PLUGIN_SKILLS = ["pluginSkills"] as const;
-const PLUGIN_INFO = ["info"] as const;
+const WORKER_TITLES = ["workerTitles"] as const;
+const NO_WORKER_TITLES: readonly PluginTitle[] = [];
 
 /** Each heading's text. */
 const HEADINGS = { session: "skillsSession", new: "skillsNew" } as const;

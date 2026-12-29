@@ -167,7 +167,7 @@ async function listed(ref: Reference<typeof SkillsList>, done: (found: FoundSkil
 const names = (found: FoundSkills) => found.skills.map(({ name }) => name);
 
 describe("the skills a location gives", () => {
-	it("returns the same plugin metadata with a location or without, and keeps the composer hints", async () => {
+	it("keeps the composer hints and serves the Settings catalog separately", async () => {
 		const ref = held();
 		const found = await listed(ref, () => true, "the empty filesystem look");
 		assert.deepEqual(found, { kind: "found", skills: [], skipped: [] });
@@ -209,12 +209,6 @@ describe("the skills a location gives", () => {
 					disableModelInvocation: false,
 				},
 			]);
-			const located = await ref.pluginSkills.watch(context);
-			try {
-				assert.deepEqual(located.value, skills.value);
-			} finally {
-				await located.stop();
-			}
 		} finally {
 			await skills.stop();
 		}
