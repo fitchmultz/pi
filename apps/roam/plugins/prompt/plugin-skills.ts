@@ -20,7 +20,7 @@ export type PluginSkillsMap = ReadonlyMap<string, TableItem<readonly PluginSkill
 type Catalog = {
 	readonly active: PluginSkillsMap;
 	readonly hints: SkillHint[];
-	/** Includes described skills shadowed by an earlier plugin, for Settings. */
+	/** Described skills in contribution order, including ones shadowed by an earlier plugin. */
 	readonly listed: PluginSkillInfo[];
 };
 
@@ -32,32 +32,22 @@ export const PluginSkillCatalog = promptPlugin.registry<readonly PluginSkill[], 
 /** Allowed slug for a plugin skill's path component (`contract.worker.ts`). */
 const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/** One plugin's valid contributions, including display metadata for ones that could not be activated. */
-type Group = {
-	readonly skills: PluginSkill[];
-	readonly ids: Set<string>;
-	readonly listed: Map<string, PluginSkillInfo>;
-};
-
 /**
  * The plugin skill catalog in table order. Invalid entries are skipped; duplicate names are reported and only the
  * first is active, but Settings still shows the other descriptions.
  */
 export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>, context: ComposeContext): Catalog {
-	const grouped = new Map<string, Group>();
-	const active = new Map<string, TableItem<readonly PluginSkill[]>>();
+	const active = new Map<string, TableItem<PluginSkill[]>>();
+	const activeIds = new Set<string>();
+	const listed = new Map<string, PluginSkillInfo>();
 	const seenNames = new Map<string, PluginPath>();
 	for (const item of table) {
 		const { value, plugin } = item;
 		const path = pluginPathOf(item);
 		for (const skill of value) {
-			let entry = grouped.get(plugin);
-			if (!validSkill(skill, plugin, entry?.ids, context)) {
+			const key = skillKey(plugin, skill.id);
+			if (!validSkill(skill, plugin, activeIds.has(key), context)) {
 				continue;
-			}
-			if (entry === undefined) {
-				entry = { skills: [], ids: new Set(), listed: new Map() };
-				grouped.set(plugin, entry);
 			}
 			const { name = skill.id, description, disableModelInvocation } = skillFile(skill.text);
 			const info =
@@ -70,38 +60,40 @@ export function composePluginSkills(table: RegistryTable<readonly PluginSkill[]>
 					message: `the plugin skill "${name}" is contributed twice`,
 					plugins: [takenBy, plugin],
 				});
-				if (!entry.listed.has(skill.id)) {
-					entry.listed.set(skill.id, { ...info, takenBy });
+				if (!listed.has(key)) {
+					listed.set(key, { ...info, takenBy });
 				}
 				continue;
 			}
-			// An accepted contribution supersedes any metadata from a shadowed contribution with the same ID.
-			entry.listed.delete(skill.id);
+			// Replace any shadowed contribution with this ID at the accepted contribution's position.
+			listed.delete(key);
 			if (info !== undefined) {
-				entry.listed.set(skill.id, info);
+				listed.set(key, info);
 				seenNames.set(name, path);
 			}
-			if (entry.skills.length === 0) {
-				active.set(plugin, { plugin, value: entry.skills });
+			const skills = active.get(plugin)?.value;
+			if (skills === undefined) {
+				active.set(plugin, { plugin, value: [skill] });
+			} else {
+				skills.push(skill);
 			}
-			entry.skills.push(skill);
-			entry.ids.add(skill.id);
+			activeIds.add(key);
 		}
 	}
-	return {
-		active,
-		hints: activeHints(active, grouped),
-		listed: Array.from(grouped.values()).flatMap(({ listed }) => Array.from(listed.values())),
-	};
+	return { active, hints: activeHints(active, listed), listed: [...listed.values()] };
 }
 
-/** Composer hints follow the active map, independently of the Settings grouping. */
-function activeHints(active: PluginSkillsMap, grouped: ReadonlyMap<string, Group>): SkillHint[] {
+/** An ID is a slug, so it cannot include the separator after the plugin path. */
+function skillKey(plugin: string, id: string): string {
+	return `${plugin}\n${id}`;
+}
+
+/** Composer hints follow the active map, independently of the listing order. */
+function activeHints(active: PluginSkillsMap, listed: ReadonlyMap<string, PluginSkillInfo>): SkillHint[] {
 	const hints: SkillHint[] = [];
 	for (const [plugin, { value }] of active) {
-		const byId = grouped.get(plugin)?.listed;
 		for (const { id } of value) {
-			const skill = byId?.get(id);
+			const skill = listed.get(skillKey(plugin, id));
 			if (skill !== undefined && isMentionable(skill.name)) {
 				hints.push({ name: skill.name, description: skill.description });
 			}
@@ -122,12 +114,7 @@ export const pluginSkillCatalogProvider = {
 };
 
 /** Rejects bad paths and active IDs before the contribution can claim a name. */
-function validSkill(
-	skill: PluginSkill,
-	plugin: string,
-	ids: ReadonlySet<string> | undefined,
-	context: ComposeContext,
-): boolean {
+function validSkill(skill: PluginSkill, plugin: string, idTaken: boolean, context: ComposeContext): boolean {
 	if (!SKILL_ID.test(skill.id)) {
 		context.report({
 			message: `the plugin skill id "${skill.id}" is invalid (expected [a-z0-9][a-z0-9-]{0,63})`,
@@ -143,7 +130,7 @@ function validSkill(
 		});
 		return false;
 	}
-	if (ids?.has(skill.id) === true) {
+	if (idTaken) {
 		context.report({
 			message: `the plugin skill id "${skill.id}" is contributed twice`,
 			plugins: [plugin, plugin],

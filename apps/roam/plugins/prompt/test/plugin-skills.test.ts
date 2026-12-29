@@ -204,7 +204,7 @@ await describe("PluginSkills", async () => {
 			}
 		}),
 
-		it("does not let grouping interleaved plugins reorder active entries or change who took a name", () => {
+		it("keeps interleaved contributions in registry order without changing active order or name winners", () => {
 			const { active, hints, listed } = composePluginSkills(
 				[
 					{ plugin: "earlier", version: 1, value: [{ id: "seed", text: skillDoc("description: Seed.") }] },
@@ -231,9 +231,9 @@ await describe("PluginSkills", async () => {
 				[
 					["earlier", "seed", null],
 					["alpha", "seed", "earlier"],
+					["beta", "shared", null],
 					["alpha", "shared", "beta"],
 					["alpha", "unique", null],
-					["beta", "shared", null],
 				],
 			);
 		}),
