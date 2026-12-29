@@ -32,6 +32,7 @@ export const SOCKET_BYTES = 11 + 17;
 /** A kept master: the connection, and the host revision it was made for. */
 type Kept = { readonly master: Master; readonly revision: number };
 
+/** Invalidates a connection when its master exits without a drop. */
 type MasterEnded = (machine: SshHostId, controlPath: string) => Promise<void>;
 
 /** The server's running SSH helpers: see the file's head. */
@@ -128,9 +129,12 @@ export class HostRuntime {
 		this.#masters.set(machine, entry);
 		void master.exited
 			.then(async () => {
-				if (this.#masters.get(machine) === entry) this.#masters.delete(machine);
 				try {
-					await this.#masterEnded?.(machine, master.controlPath);
+					// A deliberate drop removed this entry before closing it. That caller owns the reconnect.
+					if (this.#masters.get(machine) === entry) {
+						this.#masters.delete(machine);
+						await this.#masterEnded?.(machine, master.controlPath);
+					}
 				} finally {
 					// A master made since for the host wrote its own pid there.
 					if ((await readPid(pidFile)) === master.process.pid) await rm(pidFile, { force: true });
