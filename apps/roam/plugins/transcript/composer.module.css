@@ -111,8 +111,8 @@
 }
 
 /* Always-reserved fixed-height status-line row shared by both standalone and session composers (`[data-composer-status]`).
- * Occupies a dedicated full-width row at fixed minimum height whenever mounted (whether populated or empty on unfocused
- * panes), guaranteeing 0px composer height jump across pane focus changes while keeping focus halos unclipped. */
+ * Occupies a dedicated full-width row at fixed height whenever mounted (whether populated or empty on unfocused panes),
+ * guaranteeing 0px composer height jump across pane focus changes while keeping focus halos unclipped. */
 [data-composer-footer]:has(> [data-composer-status]) {
 	flex-wrap: wrap;
 }
@@ -124,7 +124,7 @@
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
 	min-inline-size: 0;
-	min-block-size: var(--semantic-dimension-size-small);
+	block-size: var(--semantic-dimension-size-small);
 	overflow: visible;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
