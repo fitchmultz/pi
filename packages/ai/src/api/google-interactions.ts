@@ -569,6 +569,7 @@ function streamInteractions(
 					return;
 				}
 				hop++;
+				checkpointRetries = 0;
 			} else {
 				checkpointRetries++;
 			}
