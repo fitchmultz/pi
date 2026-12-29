@@ -318,6 +318,19 @@
 	margin-inline: var(--semantic-dimension-space-padding-x-small);
 }
 
+@media (pointer: coarse) {
+	.close,
+	.menu,
+	.end [data-icon-button] {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+
+	.tabButton {
+		min-inline-size: 44px;
+	}
+}
+
 .tabs:not(:has(~ .end)) {
 	margin-inline-end: auto;
 }

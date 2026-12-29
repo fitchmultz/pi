@@ -273,6 +273,19 @@
 	min-block-size: var(--semantic-dimension-size-x-large);
 }
 
+@media (pointer: coarse) {
+	.sheetFoot {
+		min-block-size: calc(44px + var(--semantic-dimension-border-width-default));
+	}
+
+	.fileButton,
+	.viewerTrigger,
+	.head [data-icon-button] {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
 /* A Markdown file rendered: the prose's width, its words selectable (the page's default is none, reset.css). */
 .markdown {
 	max-inline-size: var(--semantic-dimension-size-max-width-text);

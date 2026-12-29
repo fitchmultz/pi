@@ -20,6 +20,19 @@
 	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 }
 
+@media (pointer: coarse) {
+	.paneHeader {
+		block-size: auto;
+		flex-wrap: wrap;
+		min-block-size: calc(44px + var(--semantic-dimension-border-width-default));
+	}
+
+	.paneHeader > [data-icon-button] {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
 .paneIdentity {
 	display: flex;
 	flex: 1;

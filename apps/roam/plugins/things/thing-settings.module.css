@@ -203,6 +203,16 @@
 	font-weight: var(--semantic-font-weight-ui-selected);
 }
 
+@media (pointer: coarse) {
+	.up,
+	.quiet,
+	.scopeTab,
+	.topicPill {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
 .overridden {
 	margin-inline-start: var(--semantic-dimension-space-gap-xx-small);
 	color: var(--semantic-color-text-information);

@@ -372,6 +372,13 @@
 	block-size: var(--semantic-dimension-size-x-large);
 }
 
+@media (pointer: coarse) {
+	.bar:not([data-shared-phone-bar]) :is(.home, .item > button, .item > a, .more, .bounded > a) {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
 @media (hover: hover) {
 	.home:hover {
 		background: var(--semantic-color-background-fill-ghost-neutral-hover);

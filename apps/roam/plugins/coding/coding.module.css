@@ -201,6 +201,13 @@
 	pointer-events: none;
 }
 
+@media (pointer: coarse) {
+	.railFoot [data-icon-button] {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
 .main {
 	flex: 1;
 	display: flex;
@@ -898,6 +905,23 @@
 
 .tabClose {
 	align-self: center;
+}
+
+@media (pointer: coarse) {
+	.stripTab,
+	.strip [data-icon-button] {
+		min-block-size: 44px;
+	}
+
+	.strip .tabButton,
+	.strip [data-icon-button] {
+		min-inline-size: 44px;
+	}
+
+	/* A title and its close button get their own space in the sideways scroller. */
+	.stripViews .stripTab:has(.tabClose) {
+		min-inline-size: 88px;
+	}
 }
 
 .stripTab[data-clipped] .tabClose {

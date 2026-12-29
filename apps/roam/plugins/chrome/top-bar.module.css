@@ -76,6 +76,13 @@
 	padding-right: 12px;
 }
 
+@media (pointer: coarse) {
+	[data-standalone-phone-bar] .compact {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
 /* The visual centres of the count and Inbox dot sit 7px above the icons' centre. */
 .count {
 	position: absolute;

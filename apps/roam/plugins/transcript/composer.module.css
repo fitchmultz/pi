@@ -117,7 +117,6 @@
 	white-space: nowrap;
 }
 
-/* Coarse-pointer touch screens: guarantee >= 48px touch heights and >= 44px horizontal targets without overflowing 320px phones. */
 @media (pointer: coarse) {
 	.queueAction,
 	.steerAction,
@@ -126,6 +125,15 @@
 	.dictate {
 		min-inline-size: max(var(--semantic-dimension-size-large), 2.75rem);
 		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+
+	/* These controls can wrap independently of the working actions on narrow screens. */
+	.attach,
+	.controls :where([data-icon-button], [data-composer-send]),
+	[data-composer-more],
+	.notices [data-icon-button] {
+		min-block-size: 44px;
+		min-inline-size: 44px;
 	}
 }
 

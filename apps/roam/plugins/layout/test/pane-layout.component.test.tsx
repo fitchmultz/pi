@@ -82,6 +82,24 @@ const item = (pane: PaneId, text: string) =>
 		(each) => each.textContent === text,
 	);
 
+for (const viewport of [PHONE, { ...DESKTOP, phone: true }]) {
+	it(`PIF-466: a tab and its close button have separate touch targets at ${viewport.width}px`, async () => {
+		const page = await componentPage({ builtIns: ["layout"], viewport });
+		const closes: PaneId[][] = [];
+		page.render(<Host closes={closes} />);
+		assert.ok(matchMedia("(pointer: coarse)").matches);
+		const tab = await page.screen.findByRole("tab", { name: "p1" });
+		const close = await drawn("[data-pane-close='p1']");
+		const titleBox = tab.getBoundingClientRect();
+		const closeBox = close.getBoundingClientRect();
+		assert.ok(titleBox.width >= 44 && titleBox.height >= 44, `Tab: ${titleBox.width} × ${titleBox.height}`);
+		assert.ok(closeBox.width >= 44 && closeBox.height >= 44, `Close: ${closeBox.width} × ${closeBox.height}`);
+		assert.ok(titleBox.right <= closeBox.left, "the close target does not overlap the tab");
+		await page.user.click(close);
+		assert.deepEqual(closes, [[p1]]);
+	});
+}
+
 describe("a group's band", () => {
 	let page: ComponentPage | undefined;
 

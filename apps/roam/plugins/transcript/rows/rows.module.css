@@ -866,6 +866,13 @@
 	outline-offset: -2px;
 }
 
+@media (pointer: coarse) {
+	.swarmHead,
+	.swarmTile {
+		min-block-size: 44px;
+	}
+}
+
 .swarmIcon {
 	display: inline-flex;
 	flex: none;

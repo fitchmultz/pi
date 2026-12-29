@@ -8,10 +8,26 @@ import { describe, it } from "node:test";
 import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { AgentsFilesKind } from "@earendil-works/pi-roam/v1/prompt";
-import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
+import { SettingsIcon } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
+import { ActionRow, RowList } from "../rows.tsx";
 import { FACE } from "./share-selectors.ts";
 import { BY, thingsPage } from "./things-page.tsx";
+
+it("PIF-466: a Settings row has a 44px target on a wide touch screen", async () => {
+	const page = await componentPage({ builtIns: ["things"], viewport: { ...DESKTOP, width: 900, phone: true } });
+	page.render(
+		<RowList>
+			<ActionRow Icon={SettingsIcon} label="Configure" onChoose={() => undefined} />
+		</RowList>,
+	);
+	assert.ok(matchMedia("(pointer: coarse)").matches);
+	const row = await page.screen.findByRole("button", { name: "Configure" });
+	const { width, height } = row.getBoundingClientRect();
+	assert.ok(width >= 44 && height >= 44, `Settings row: ${width} × ${height}`);
+});
 
 describe("a workspace's Settings rows (phone)", () => {
 	it("identifies the source of each disabled item with the same name before enabling it", async () => {
