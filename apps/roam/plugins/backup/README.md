@@ -11,7 +11,8 @@ up, where, how a restore works and who may manage it.
   there: nobody deletes or moves it. A configuration: it holds whether the Pi is backed up, where backups go, the
   server data's status and how many sessions are in each state. The data is the plugin's, Pi-wide, not the thing's.
 - **Target types** (`pi.backup.targets`, a registry): where backups go. `folder`: a full path on one of the Pi's
-  machines, written through that machine; `radius`: the owner's Radius account in one organization.
+  machines, written through that machine; `radius`: the owner's Radius account in one organization. The Radius plugin
+  contributes that target only while it is on; folder backup works independently.
 - **Uploads**: each session's store, on its worker, and the server's own store (the session index and the rest of its
   data, named `server-<device id>` at the target), each uploading what changed since its last upload.
 - **The catch-up**: starts the worker of every backed-up session not caught up with the current target, two at a

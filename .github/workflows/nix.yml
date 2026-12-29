@@ -8,7 +8,8 @@ name: Nix
 # verifies the flake against the refreshed pin in its own run).
 #
 # Release tags are built exactly as tagged, with their committed pin. Once all
-# systems build, the stable branch is fast-forwarded to the tag so that
+# systems build and CI passed for the tag's commit (ci-passed.yml), the stable
+# branch is fast-forwarded to the tag so that
 # `nix run github:earendil-works/pi/stable` runs the latest release.
 
 on:
@@ -140,8 +141,18 @@ jobs:
             test "$(./result/bin/pi --version)" = "${GITHUB_REF_NAME#v}"
           fi
 
+  ci-passed:
+    if: ${{ github.repository == 'earendil-works/pi' && github.ref_type == 'tag' }}
+    uses: ./.github/workflows/ci-passed.yml # zizmor: ignore[self-repository]
+    permissions:
+      actions: read
+    with:
+      sha: ${{ github.sha }}
+
   update-stable:
-    needs: build
+    needs:
+      - build
+      - ci-passed
     if: ${{ github.repository == 'earendil-works/pi' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:

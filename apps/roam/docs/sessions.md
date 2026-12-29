@@ -103,6 +103,9 @@ again. Archiving runs none of these steps. Plugins absent when cleanup runs do n
 
 A plugin that keeps rows by a session contributes such a step (`SessionRemoved`, `/v1/server/sessions`;
 [plugins.md](plugins.md) §7, "Rows of a session or a person go with it"): search, agent-to-agent and version control do.
+A plugin that keeps something outside the stores per session (a folder, a browser profile) learns of its archive,
+restore and removal through `WorkspaceChanges` (`/v1/server`; target-api §8, "Telling plugins"), told for every session
+in an archived or removed project too.
 
 ### Models and locations
 
@@ -309,7 +312,8 @@ been permanently removed in the meantime, stop the server and remove the old ind
 
 **`AgentConversation { session, conversation }`** (`pi.sessions.agent-conversation`) on the worker,
 served by the sessions plugin and drawn by the transcript plugin: `view` (Durable's conversation view, attachments as
-references, mentions' expansions emptied), `entries(query)` (earlier pages, at most 100), `mediaInfo` (metadata)
+references, mentions' expansions emptied, system messages without their text, which Session Info shows with Configure),
+`entries(query)` (earlier pages, at most 100, the same way), `mediaInfo` (metadata)
 and `media` (bounded byte ranges for the server),
 `submit({ parts, whenBusy, to?, requestId, expectedModel? })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
 `steer`, at its next step, or `followUp`, once the run ended; `to`, chat mode's `people` or the default `agent`:
@@ -516,6 +520,20 @@ left to keep them by.
   every width. Both call `withdraw`; Edit then puts the message's words and mentions back into the composer's draft
   (`DraftStore.takenBack`: before what is written there, the focus in the field), Cancel drops it. One the run
   already took (`gone`) stays as it is, and the composer says so above the field.
+- `RunLine { session, conversation, run, root, children }` (`rows/run-row.tsx`): around each run's line, its `children`;
+  built in it draws them. A plugin's draws the run its own way from `run` (`run-source.ts`: its steps as plain values,
+  live, a step's object the same while nothing of it changes); nothing of the run is read until it asks, so the built-in
+  line pays nothing. Its `root` does for the plugin's element what the built-in line does for its own: an answer of only
+  thinking reported shown, the waiting line an answer takes the place of.
+- `MessageFoot { session, conversation, entry, author }` (`rows/user-row.tsx`, `Foot`): below the bubble of every stored
+  message, a drawn input's and a chat message's too, never a queued or handed one's. `author` is the entry's own
+  (`inputAuthor`, a chat message's person), none for a `pi.user` or another plugin's kind. Nothing is built in, and
+  without a plugin's no element is there.
+- `RunHead { session, conversation, after }` (`rows/run-head-row.tsx`): a row above each run, from the agent's first row
+  after a message to it (also one it takes while it works), a reset or handoff, or a final answer (`withRunHeads` in
+  `rows.ts`, over the committed rows and the live tail alike); a chat message begins none, and what goes on after a
+  stopped or failed answer is the same run. Keyed by the entry it follows (`head:<entry>`): the row stays as the live run is committed and as earlier pages load, and Back finds it by
+  that entry. Nothing is built in, and without a plugin's the list has no such row.
 - `SessionComposer { session, conversation, ref? }`: the field wired to `submit` and `abort`, `ModelPicker` over its
   conversation's choice (`ConversationChoice`) in its footer (the ghost look; plain text without Configure on A), and
   `check` over the mentions plugin's `Mentions` (held beside the feed: the same worker, never a start of its own).
@@ -550,10 +568,10 @@ left to keep them by.
   Elanor `Popover` with the figure in detail (a bar of its parts, a row per part). The context's and the cache's are
   derived on the page from committed state only (`conversation-figures.ts`), so they render once per commit, never per
   token: the context's size as Durable's `estimateContext` measures it (the newest answer's `usage` after the newest
-  compaction, plus pi-ai's estimate of what came after it, counted on the page, a mention's emptied expansion as the
-  size it held; "–" while that answer is further back than the loaded entries: the size waits for the reader's earlier
-  pages, never counts the loaded part as all of it), the cache split from the newest answer's `usage` (also across a
-  compaction), the conversation's rate from its ledger `docs["pi.usage"]` (Durable's `UsageState`), summed once per
+  compaction, plus pi-ai's estimate of what came after it, counted on the page, a mention's emptied expansion and the
+  emptied system prompt as the size they held; "–" while that answer is further back than the loaded entries: the size
+  waits for the reader's earlier pages, never counts the loaded part as all of it), the cache split from the newest
+  answer's `usage` (also across a compaction), the conversation's rate from its ledger `docs["pi.usage"]` (Durable's `UsageState`), summed once per
   ledger. The cost is the session's, from its worker: `SessionSpend` (the sessions plugin's, `sessions/spend.ts`)
   serves every Durable conversation, including children outside the agent registry, with its spend by kind and its newest answer that sent a prompt (by entry
   id: Durable's ids rise across the session), read off the views the reporter already observes (one observer per
@@ -876,7 +894,8 @@ Paths under `apps/roam/plugins/`.
   edited by its plugin, `transcript/detail.ts`, `transcript/server.ts`, `transcript/detail-picker.tsx`.
 - Figures from committed state: `transcript/conversation-figures.ts` (`transcriptFigures`, `promptsOf`), drawn by
   `transcript/figures.tsx` (`ConversationFigures`).
-- Extension points: `transcript/contract.web.ts` (`entryRenderer`, `toolCard`, `SessionParts`, `composerPart`); the
+- Extension points: `transcript/contract.web.ts` (`entryRenderer`, `toolCard`, `SessionParts`, `composerPart`, the tokens
+  `RunLine`, `MessageFoot`, `RunHead`; a plugin using all three, `docs/recipes/rc-runs`); the
   smallest card: `transcript/codemode-card.ts`.
 - Read marks: `transcript/shown.ts` (`ShownTracker`), `transcript/mark-read.ts` (`useMarkRead`, `markRead`).
 

@@ -2,19 +2,20 @@
 
 Each recipe is a task: how, the code, the rules that bite, a test, and where to read more. Read them by heading;
 [`plugins.md`](plugins.md), [`things.md`](things.md) and the other area docs keep the rules, and
-[`target-api.md`](target-api.md) is the design. The code is eight small plugins in [`recipes/`](recipes/): `rc-counter`
+[`target-api.md`](target-api.md) is the design. The code is ten small plugins in [`recipes/`](recipes/): `rc-counter`
 (the smallest whole plugin: a kind with a view), `rc-pad` (a text people and agents edit at once), `rc-tally` (a kind:
 a number people and agents count up), `rc-team`
 (workspace kinds, apps and the page), `rc-gauge` (an interface), `rc-desk` (a place kind whose folder people with
-Read on a machine reach), `rc-ops` (server code and people driving a real
-server) and `rc-approvals` (a gate a person answers: bash rules and approvals). Every block below is an excerpt from those checked files,
+Read on a machine reach), `rc-runs` (a plugin's parts of the chat), `rc-ops` (server code and people driving a real
+server), `rc-dice` (tools for the agents, a switch per tool), `rc-approvals` (a gate a person answers: bash rules
+and approvals) and `rc-scratch` (a folder per session, removed when the session is archived or removed). Every block below is an excerpt from those checked files,
 with the imports it uses; `cd apps/roam && npm run check` type-checks them and `npm run test:recipes` runs their tests
 (`rc-pad` has none of its own: its tests are the base's, named in its section).
 They aren't installed: copy one into a plugin root (its own repository: one plugin, no `package.json` needed
 without dependencies), or into `apps/roam/plugins/<name>/` (fixing its relative test imports), and rename. Every name they
-declare is their plugin name's (`acme.counter`, `acme.tally`, `acme.team`, `acme.gauge`, `acme.desk`, `acme.ops`,
-`acme.approvals`), made by
-their maker in `plugin.ts` (`counterPlugin`, `tallyPlugin`, `teamPlugin`, `gaugePlugin`, `deskPlugin`, `approvalsPlugin`; [target-api.md](target-api.md)
+declare is their plugin name's (`acme.counter`, `acme.tally`, `acme.team`, `acme.gauge`, `acme.desk`, `acme.runs`,
+`acme.ops`, `acme.dice`, `acme.approvals`, `acme.scratch`), made by
+their maker in `plugin.ts` (`counterPlugin`, `tallyPlugin`, `teamPlugin`, `gaugePlugin`, `deskPlugin`, `runsPlugin`, `dicePlugin`, `approvalsPlugin`, `scratchPlugin`; [target-api.md](target-api.md)
 §2 "Names"): when you copy one, rename it in `plugin(...)` and in `plugin.json`'s `name` alike (`pi-roam plugin check`
 refuses a maker naming another plugin than its manifest). Or start from `pi-roam plugin new`, which writes
 `rc-counter` renamed for your plugin into a repository of its own ([writing-plugins.md](writing-plugins.md)).
@@ -1325,7 +1326,8 @@ self.contribute(SessionParts, [
   drags it. An entry that only opens at something (the File pane, at a file)
   takes `opens: "open"`: not in the menu; `placement` `"below"` opens it the first time under the transcript,
   `"grouped"` with its own other tabs, else in a pane of its own right beside the transcript. `tabs: "each"` gives it a tab per piece (the File pane: a tab per file, titled by
-  `tabTitle`, the file's name); left out, one tab whose piece moves.
+  `tabTitle`, the file's name), and each pick from "+" another tab, at the piece its shape gives for no value; left out,
+  one tab whose piece moves.
 - The token's part is `<plugin>.<short>`: the address carries the focused entry's, `~side/<part>/<piece…>`.
 - A side entry's piece is its own: declare its `RouteShape` of the token's type (as a view's), read `route.value`,
   move with `route.go` (opening a file: a Back step on a desktop) or `route.replace` (another folder). On a phone one
@@ -1392,8 +1394,12 @@ self.contribute(Components, [componentOf(Transcript, TerseTranscript, { replaces
 - A transcript gets `TranscriptProps` with `onShown`: call it with the newest answer's time shown, and the frame marks
   the session read.
 - A preference of your own: contribute a watchable that holds the entry only while it is on.
-- What renders inside any transcript is `toolCard` and `entryRenderer` ([a card for a
-  tool](#i-want-a-card-for-my-tool)).
+- For less than the whole transcript, change a part of it, in any transcript: [a card for a
+  tool](#i-want-a-card-for-my-tool) (`toolCard`), [your own entries](#i-want-to-draw-my-entry-kind-in-the-transcript)
+  (`entryRenderer`), [above each run of the agent](#i-want-to-show-who-is-speaking-or-something-else-above-each-run-of-the-agent)
+  (`RunHead`), [under a message](#i-want-something-under-a-message-a-link-to-it-what-it-cost) (`MessageFoot`), [the
+  agent's steps](#i-want-the-agents-steps-shown-in-the-chat-not-only-one-line) (`RunLine`), the row under an answer
+  (`AnswerFoot`). A transcript of your own places these itself.
 
 See: target [§18](target-api.md#18-reusing-built-ins) ("A component's token is a component").
 
@@ -2221,8 +2227,101 @@ import { Things } from "@earendil-works/pi-roam/v1/server";
   page: every archived workspace below that a restore brings back, newest first, each with its `parent`).
 - No confirm: Restore undoes it. `removeWorkspace({ workspace })` removes it for good, and that is the one to confirm.
 - An archive is refused while a make in the subtree hasn't run its `made` ("still being set up").
+- A plugin keeping something per workspace or session learns of archives, restores and removals through
+  `WorkspaceChanges`: "I want to clean up when a workspace goes away", below.
 
 See: target [§8 "Archived workspaces"](target-api.md#archived-workspaces).
+
+### I want to clean up when a workspace goes away
+
+A plugin keeping something per workspace or session outside the things store (a session's browser profile, a cache
+folder, a process) contributes a handler to `WorkspaceChanges` (`/v1/server`): every commit that archives, restores or
+removes workspaces queues its change for the handler, told after the commit with each workspace's kind (a session's
+subtree too). What went while the plugin was off it reads at its start with `Things.archivedOf`. A kind's own rows need
+none of this: they go in its `deleted` and `workspaceGone` hooks, a session's rows in `SessionRemoved` ("Rows of a
+session or a person go with it", [plugins.md](plugins.md) §7).
+
+```ts
+// rc-scratch/server.ts
+import { mkdir, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { type Ctx, contribute, defineFacet, type PiRoamPrincipal, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { ServerRuntime, Things, WorkspaceChanges } from "@earendil-works/pi-roam/v1/server";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { scratchPlugin } from "./plugin.ts";
+
+	contribute(host, scratchPlugin.id("cleanup"), (self) => {
+		const runtime = self.registry(ServerRuntime);
+		const remove = (workspace: WorkspaceId) =>
+			rm(join(rootOf(runtime.value.cacheDir), workspace), { recursive: true, force: true });
+		// Contributed before the pass reads: a session going meanwhile is the handler's.
+		self.contribute(WorkspaceChanges, {
+			owner: scratchPlugin.name,
+			changed: async ({ change, workspaces }) => {
+				// Archived can come back: only what is made again goes. A restored session makes its folder at its next use.
+				if (change === "restored") return;
+				for (const { workspace, kind } of workspaces) if (kind === SessionWorkspace.name) await remove(workspace);
+			},
+		});
+		// Once at each start; a pass that throws runs again after the backoff.
+		self.onLive((ctx) => removeGone(rootOf(runtime.value.cacheDir), remove, ctx));
+	});
+
+/** The plugin's folder in cache directory `cacheDir`: one folder per session, named by its id. */
+function rootOf(cacheDir: string): string {
+	return join(cacheDir, "acme.scratch");
+}
+
+/**
+ * Removes the folders in `root` of sessions archived or removed while the plugin was off: one read of all of them
+ * (`archivedOf` leaves out an id of no workspace, a removed one).
+ */
+async function removeGone(
+	root: string,
+	remove: (workspace: WorkspaceId) => Promise<void>,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<void> {
+	await mkdir(root, { recursive: true });
+	// The folders this plugin named by their sessions' ids.
+	const workspaces = (await readdir(root)) as WorkspaceId[];
+	if (workspaces.length === 0) return;
+	const standing = await (await ctx.get(Things, {})).archivedOf({ workspaces }, ctx);
+	const live = new Set(standing.filter(({ archived }) => !archived).map(({ workspace }) => workspace));
+	for (const workspace of workspaces) if (!live.has(workspace)) await remove(workspace);
+}
+```
+
+- **Where it lives:** `ServerRuntime` (`/v1/server`) gives the Pi's folders: `cacheDir` for what can be made again
+  (this scratch folder), `dataDir` for what a person would lose (a browser profile they signed in to). Name a folder by
+  its workspace's id: a UUID, a safe file name.
+- **What it is told:** `changed(change, ctx)`, `change` being `{ change, top, workspaces }`: `"archived"`,
+  `"restored"` or `"removed"`, `top` the workspace the call named, `workspaces` each changed one with its `kind`
+  (`SessionWorkspace.name` for a session), `top` first. An archive of a project names it and every live session in
+  it; a removal tells each workspace as its sweep clears it, deepest first; more than 500 come in several changes.
+  `ctx` is the server's, a scoped root of its own per call (what you get with it is released at the call's end): use
+  it for `ctx.get`, and heed its abort.
+- **In order, at least once, safe to repeat:** a handler gets its changes one at a time in commit order, after the
+  commit. One that throws gets the same change again with backoff, each failure reported; changes queued while its
+  plugin is off or the server down wait for it. A crash right after it answered tells it again. A change is told only
+  for the workspaces it still holds for (an archive's not restored since, a restore's not archived again), so a late
+  one never tells a state that's over.
+- **Work outside Pi:** stop a process of the session's in the handler too; the session's own worker stops by itself.
+- **`owner` is your plugin's declared name** (`<plugin>Plugin.name`): the queue is kept under it across restarts, so
+  it must not change.
+- **Off at the commit, nothing queued:** read what you keep with `Things.archivedOf` at your start (`self.onLive`: at
+  every start of your plugin's server objects, a server start, an apply of your plugin, its switch turned on), after
+  contributing the handler, so nothing falls between. `archivedOf` takes any number of ids and leaves out an id of no
+  workspace (a removed one, a folder name that is none). Two races stay, each costing only something made again: a
+  session restored between the read and the removal loses its folder; a folder made for a session whose make hasn't
+  committed yet reads as none.
+- **Archived is not removed:** a restore brings the session back as it was. Clear at `"archived"` only what can be
+  made again; keep what a person would lose.
+- **Its test**, on a `testServer` with your plugin: make the thing a session keeps, archive and remove the session
+  (as server code, on the parent's `Workspace`: `archiveWorkspace`, `removeWorkspace`) and wait until it is gone; for
+  the catch-up, make one for a session archived and one removed already, `t.restart`, and wait until both are gone
+  while a live session's stays (`rc-scratch/test/server.test.ts`).
+
+See: target [§8 "Telling plugins"](target-api.md#telling-plugins), [§19](target-api.md#19-registries-and-extension-points-per-host).
 
 ---
 
@@ -2873,6 +2972,8 @@ plugin's own), `model` (the messages they add to the model's context) and `data`
 `MediaRef` to `mediaInfo(ref)`. The `MediaInfo` gives its type and size; show its `placeholder` if missing or
 corrupt. Otherwise read `media({ ref, offset, length })` in chunks up to `MEDIA_CHUNK_BYTES`, following `next`
 until `eof`. For a browser player, `SessionMedia.open(ref)` gives a URL while the attachment is available.
+A system message comes without its text (`content` empty, no `sections`), `emptied.chars` saying how long it was,
+its tools as they are: the prompt is for who has Configure, in Session Info.
 
 ```ts
 // rc-ops/test/ops.test.ts
@@ -3047,19 +3148,195 @@ See: `plugins/backup/contract.ts` (`BackupKind`), `plugins/backup/folder.ts`.
 
 ## The agent
 
-### I want an agent tool for my kind
+### I want to give agents tools
 
-`thingTools(self, Kind, { description, tools: (objects) => [...], hooks? })` gives the session's agents tools to act
-on things of the kind (`workspaceTools` for a workspace kind). Nothing is held for them: each tool opens what it acts
-on for its call, as the agents, with the tick it needs there (`getThingWith`). The tools are behind code mode, each
-named by its verb and installed under the kind's agent form (`acme__tally__tally__add`); each declares
-`structuredOutputSchema` and returns `structuredOutput` (`answered`); the model looks them up with
-`api("acme__tally__tally")` and calls them from scripts.
+The agents' tools come from a **set**: a thing with a switch per tool. Your plugin declares its kind with
+`toolSwitches`, and one is seeded at Global with every tool on. A person finds it under Settings → Things → Agent tools, switches
+single tools off, sets it differently for a project (Override here) or takes it out there (Disable here); in a closed
+place there is none until someone puts one in. So a place has only the tools that should be active there, and none of
+that is yours to write: one call per facet. The names `make`, `config`, `switch` and `manage` belong to the set: a tool of
+yours named so is left out, as one named by its verb alone is (`roll`). The Plugins page doesn't tell you; the server's log
+does, and so does the output of the plugin's own test, which calls each tool by its whole name and fails without it. The
+whole plugin (`rc-dice`), beside its `plugin.ts`:
 
 ```ts
+// rc-dice/contract.ts
+import { type IdOf, str } from "@earendil-works/pi-roam/v1";
+import { toolSwitches } from "@earendil-works/pi-roam/v1/harness";
+import { dicePlugin } from "./plugin.ts";
+
+/** The switches, each its tool's last part (`acme__dice__tools__roll`), in the order Settings shows them. */
+export const DICE_SWITCHES = ["roll", "pick"] as const;
+
+/** The dice tools: which of them are off, who switches them, and the one in Pi. */
+export const DiceToolsKind = dicePlugin.thing("tools", toolSwitches(DICE_SWITCHES, "Dice tools"));
+
+/** A dice tools thing's id. */
+export type DiceToolsId = IdOf<typeof DiceToolsKind>;
+export const DiceToolsId = str<DiceToolsId>();
+```
+```ts
+// rc-dice/server.ts
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
+import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
+import { DICE_SWITCHES, DiceToolsKind } from "./contract.ts";
+import { dicePlugin } from "./plugin.ts";
+
+/** The switches off, per dice tools thing. */
+const DiceSwitches = dicePlugin.thingValue(DiceToolsKind, "switches", switchesValue(DICE_SWITCHES));
+
+export default defineFacet((host) => {
+  serveToolSwitches(host, DiceToolsKind, DICE_SWITCHES, DiceSwitches);
+});
+```
+```ts
+// rc-dice/worker.ts
+import { agentTool, arr, defineFacet, int, obj, opt, str } from "@earendil-works/pi-roam/v1";
+import { answered, defineTool, switchedTools, switchesTools } from "@earendil-works/pi-roam/v1/worker/harness";
+import { DICE_SWITCHES, DiceToolsKind } from "./contract.ts";
+
+export default defineFacet((_host, self) => {
+  switchedTools(self, DiceToolsKind, [roll(), pick()]);
+  switchesTools(self, DiceToolsKind, {
+    // The namespace's one line in every request: what the agent decides by whether to look the tools up.
+    description: "Dice: roll dice, pick one of several at random.",
+    names: DICE_SWITCHES,
+    seed: "Dice tools",
+  });
+});
+
+/** acme__dice__tools__roll: rolls dice. */
+function roll() {
+  return defineTool({
+    name: agentTool(DiceToolsKind.name, "roll"), // the whole name; its last part is its switch
+    description:
+      "Rolls a die with `sides` sides (6 unless said) `times` times (once unless said). Answers `{ rolls }`.",
+    parameters: obj({ sides: opt(int({ min: 2, max: 1_000 })), times: opt(int({ min: 1, max: 100 })) }),
+    structuredOutputSchema: obj({ rolls: arr(int()) }),
+    replay: "safe", // changes nothing: a restart may roll again
+    execute: async ({ sides = 6, times = 1 }) =>
+      answered({ rolls: Array.from({ length: times }, () => 1 + Math.floor(Math.random() * sides)) }),
+  });
+}
+
+/** acme__dice__tools__pick: picks one of several texts. */
+function pick() {
+  return defineTool({
+    name: agentTool(DiceToolsKind.name, "pick"),
+    description: "Picks one of the texts in `from` at random. Answers `{ picked }`.",
+    parameters: obj({ from: arr(str(), { min: 1, max: 1_000 }) }),
+    structuredOutputSchema: obj({ picked: str() }),
+    replay: "safe",
+    execute: async ({ from }) => answered({ picked: from[Math.floor(Math.random() * from.length)]! }),
+  });
+}
+```
+```tsx
+// rc-dice/web.tsx
+import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+import { BuildIcon, CheckRow } from "@earendil-works/pi-roam/v1/web";
+import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
+import { DICE_SWITCHES, DiceToolsKind } from "./contract.ts";
+import { messages } from "./messages.ts";
+
+export default defineFacet((_host, self) => {
+  switchesPage(self, DiceToolsKind, {
+    title: messages.message("toolsTitle"),
+    icon: BuildIcon,
+    makeRow: CheckRow,
+    note: messages.message("toolsNote"),
+    hiddenLine: messages.message("toolsHidden"),
+    switches: DICE_SWITCHES,
+    labels: {
+      roll: { label: messages.message("toolRoll") },
+      pick: { label: messages.message("toolPick") },
+    },
+  });
+  self.contribute(Translations, messages.translations);
+});
+```
+```ts
+// rc-dice/messages.ts
+import { dicePlugin } from "./plugin.ts";
+
+export const messages = dicePlugin.messages({
+  en: {
+    toolsTitle: "Dice tools",
+    toolsNote: "Agents can roll dice and pick at random.",
+    toolsHidden: "Disabled here: agents here and below get no dice tools.",
+    toolRoll: "Roll dice",
+    toolPick: "Pick one of several",
+  },
+});
+```
+```json
+// rc-dice/plugin.json: the set is the harness's block
+  "requires": ["pi.harness"]
+```
+
+- **A tool's `name` is whole**: `agentTool(DiceToolsKind.name, "roll")`, `acme__dice__tools__roll`. Its last part is its
+  switch, so it stands in `DICE_SWITCHES`. A bare `"roll"` is refused and reported in the session's log, and the agent
+  doesn't get it.
+- The agents call the tools from scripts (code mode). Every request carries only the namespace's one line,
+  `description`: it decides whether the agent looks further. How to use a tool goes in the tool's `description`, so it
+  goes away with its switch; `instructions` (beside `description`) holds only what every tool needs.
+- `switchesTools` adds the set's own `make`, `config` and `switch`, for an agent a person made Admin. "Agents in here can
+  change this", the last row on the page, takes them away.
+- Disable here takes the tools, not the things from sight: people work with your things as before, and agents still see
+  them listed (`pi__things__workspace__things`). What nobody should see there is a matter of roles.
+- Never give tools with `thingTools` or an always-installed extension: every session would have them, and no place could
+  take them out.
+- A tool that needs your server calls an object of yours for the call:
+  `chord(async (ctx) => (await ctx.get(Contract, params)).method(args, ctx), context)`
+  ([`harness.md`](harness.md) "Tools").
+- Tools over things of your kind: the next recipe. A tool added after the plugin shipped is a new version of the kind and
+  of its switches ([`harness.md`](harness.md) "Agent tools").
+
+Test it with an agent on a faux model: the seeded set, held by the session's worker, then a script.
+
+```ts
+// rc-dice/test/harness.test.ts
+beforeEach(async () => {
+  t = await testServer({ plugins: [ROOT, TEST_MODEL_PROVIDER] }, context);
+  h = await testHarness(t, { plugins: [ROOT] }, context);
+  const { thing } = await t.host.get(OneThing, { kind: DiceToolsKind.name }, context);
+  // The seeded thing of the kind asked for.
+  dice = (await until(thing, (id) => id !== "", within("the dice tools", context))) as DiceToolsId;
+  // The session's worker holds the set a moment after it opens; from then on the agent has its tools.
+  await h.held(dice, (held) => held.granted.has("use"), within("the dice tools held", context));
+});
+```
+
+`rc-dice/test/harness.test.ts` is the whole file: a tool goes with its switch, all of them with the set. See:
+[an agent tool's test](#i-want-to-test-an-agent-tool), [`harness.md`](harness.md) "The rule", "Agent tools".
+
+### I want an agent tool for my kind
+
+Tools that act on things of your kind come from a set too ([the recipe before](#i-want-to-give-agents-tools)): the set
+says which tools a place's agents have, each thing's ticks what they may do with it. Nothing is held for them: each
+tool opens what it acts on for its call, as the agents, with the tick it needs there (`getThingWith`). They are named
+under your kind (`acme__tally__tally__add`), so you give `switchedTools` that namespace, and the set's own tools go in it
+too: one line in every request for both. Each declares `structuredOutputSchema` and returns `structuredOutput`
+(`answered`); the model looks them up with `api("acme__tally__tally")` and calls them from scripts.
+
+```ts
+// rc-tally/contract.ts
+import { toolSwitches } from "@earendil-works/pi-roam/v1/harness";
+
+/** The switches of the agents' tools over tallies, each its tool's last part (`acme__tally__tally__add`). */
+export const TALLY_SWITCHES = ["read", "add", "make"] as const;
+
+/**
+ * The tally tools: the set a place's agents get the tools over tallies from, a switch per tool. Which tallies they may
+ * read and count with them is each tally's Read and Count.
+ */
+export const TallyToolsKind = tallyPlugin.thing("tools", toolSwitches(TALLY_SWITCHES, "Tally tools"));
+```
+```ts
 // rc-tally/worker.ts
-import { agentTool, bool, defineFacet, int, obj, opt, str, Workspace, WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { chord, defineSignal, hook, ToolTask } from "@earendil-works/pi-roam/v1/worker";
+import { agentKind, agentTool, defineFacet, int, obj, opt, str, Workspace, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { chord } from "@earendil-works/pi-roam/v1/worker";
 import {
   answered,
   defineTool,
@@ -3067,17 +3344,23 @@ import {
   MAKER_NOTE,
   makeAsAgents,
   type SessionObjects,
-  thingTools,
+  switchedTools,
+  switchesTools,
   WORKSPACE_FROM,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { ADD_TOOL, TallyId, TallyKind } from "./contract.ts";
-import { tallyPlugin } from "./plugin.ts";
+import { ADD_TOOL, TALLY_SWITCHES, TallyId, TallyKind, TallyToolsKind } from "./contract.ts";
+
+/** The tools' namespace, the tally kind's: its one line in every request. */
+const TALLIES = { name: agentKind(TallyKind.name), description: "Tallies: numbers people count up, with goals." };
 
 export default defineFacet((_host, self) => {
-  thingTools(self, TallyKind, {
-    description: "Tallies: numbers people count up, with goals.",
-    tools: ({ here }) => [make(here), read(), add()],
-    hooks: BIG_COUNTS, // the big-count gate, installed with the tools: [a gate](#i-want-a-gate-on-my-kinds-tool)
+  switchedTools(self, TallyToolsKind, ({ here }) => [read(), add(), make(here)], TALLIES);
+  // The set's own make, config and switch, listed in the same namespace: no second line in every request.
+  switchesTools(self, TallyToolsKind, {
+    namespace: TALLIES,
+    makes: "a tally", // two tools named `make` stand there: the set's own says "…, not a tally"
+    names: TALLY_SWITCHES,
+    seed: "Tally tools",
   });
 });
 
@@ -3087,7 +3370,7 @@ const TALLY_FROM = `\`tally\` from ${agentTool(Workspace.name, "things")} or a m
 /** acme__tally__tally__add: counts a tally up. */
 function add() {
   return defineTool({
-    name: "add",
+    name: ADD_TOOL, // agentTool(TallyKind.name, "add"): whole, its last part its switch
     description:
       `Adds \`by\` (1 to 1000) to a tally you may count (${TALLY_FROM}). More than 100 waits for a person's yes. ` +
       "Answers `{ count }`.",
@@ -3107,7 +3390,7 @@ function add() {
 /** acme__tally__tally__make: a tally in the session, or in `workspace`. */
 function make(here: SessionObjects["here"]) {
   return defineTool({
-    name: "make",
+    name: agentTool(TallyKind.name, "make"),
     description:
       `Makes a tally in your session, or in a place (${WORKSPACE_FROM}), starting at \`start\`. ` +
       `Answers \`{ tally }\`. ${MAKER_NOTE}`,
@@ -3125,11 +3408,13 @@ function make(here: SessionObjects["here"]) {
 }
 ```
 
+- The server and page parts of the set are `rc-dice`'s: `serveToolSwitches` in `rc-tally/server.ts`, `switchesPage` in
+  `rc-tally/web.tsx`. People's own ways to make and change a tally never depend on the set.
 - No list tool: the agent finds tallies with `pi__things__workspace__things({ kind: "acme__tally__tally" })`.
-- Names: [`names.md`](names.md) (a kind's tool: its verb under the kind's agent form). `getThingWith(Kind, thing, tick,
-  ctx)` opens the thing for the call with that tick, or refuses with what the agents may do and the fix; a make tool
-  takes its input by rest-spread (an argument left out is absent, never `undefined`): [`harness.md`](harness.md)
-  "Tools".
+- Names: [`names.md`](names.md) (a kind's tool: its verb under the kind's agent form, written whole in a set).
+  `getThingWith(Kind, thing, tick, ctx)` opens the thing for the call with that tick, or refuses with what the agents
+  may do and the fix; a make tool takes its input by rest-spread (an argument left out is absent, never `undefined`):
+  [`harness.md`](harness.md) "Tools".
 - Each description names where every id comes from (`tally` from `pi__things__workspace__things` or a make's answer,
   `workspace` from `pi__things__workspace__workspaces`).
 - Text that depends on the things (a section naming each tally's count) is shaping: keep a `thingHarness` part for it
@@ -3145,17 +3430,20 @@ Test it: [an agent tool](#i-want-to-test-an-agent-tool). See: target
 
 ### I want my workspace kind made by agents
 
-`workspaceTools(self, WorkspaceKind, { description, tools: ({ here }) => [make(here)] })`: the make tool goes through
-`makeWorkspaceAsAgents`, which makes right below a place where the agents have a role, as its kind's `make` allows them
+A `make` tool in a set ([tools for the agents](#i-want-to-give-agents-tools)), named under the workspace kind. It goes
+through `makeWorkspaceAsAgents`, which makes right below a place where the agents have a role, as its kind's `make` allows them
 (a session holds no workspaces: "s1 is a session, which holds no workspaces").
 
 ```ts
-// coding/worker.ts: the project kind made by agents
-workspaceTools(self, Project, {
-  description: "Projects: a folder on a machine that its sessions start in.",
-  tools: ({ here }) => [make(here)],
+// coding/worker.ts: the project kind made by agents, while the project tools in effect have `make` on
+switchedTools(self, ProjectToolsKind, ({ here }) => [make(here)], PROJECTS);
+switchesTools(self, ProjectToolsKind, {
+  namespace: PROJECTS, // { name: agentKind(Project.name), description: "Projects: …" }
+  makes: "a project",
+  names: PROJECT_SWITCHES, // ["make"]
+  seed: "Project tools",
 });
-// in make(here): `workspace` is required; the rest is the kind's input, passed on as given
+// in make(here), named agentTool(Project.name, "make"): `workspace` is required; the rest is the kind's input, passed on as given
 execute: async ({ workspace, name, ...input }, _api, context) =>
   answered({
     workspace: await chord((ctx) => makeWorkspaceAsAgents(here, workspace, Project, { name, input }, ctx), context),
@@ -3201,9 +3489,10 @@ See: target [§6](target-api.md#6-a-kind-and-the-agent-thingtools-acting-and-thi
 ### I want a gate on my kind's tool
 
 A gate is a Durable `beforeTool` hook: it passes a call (`undefined`), blocks it (`{ block }`) or parks it
-(`{ sleep: { signals } }`) until an answer comes. An acting kind's gate goes on its tools' declaration (`hooks`) and is
-installed with the tools, whether or not a thing of the kind is held; it matches a call by the tool's installed name
-(`agentTool(Kind.name, verb)`), never the bare verb. (A shaping part's `hooks` differ: they apply only while a thing
+(`{ sleep: { signals } }`) until an answer comes. The gate on your kind's tools goes on the kind (`thingTools`, with no
+tools of its own: they come from the set) and is always installed, whatever set gives the tool and whether or not a
+thing of the kind is held; it matches a call by the tool's installed name (`agentTool(Kind.name, verb)`), never the bare
+verb. (A shaping part's `hooks` differ: they apply only while a thing
 of the kind is held, [`harness.md`](harness.md) "Hooks while held".)
 
 ```ts
@@ -3220,11 +3509,9 @@ import { ADD_TOOL, TallyKind } from "./contract.ts";
 import { tallyPlugin } from "./plugin.ts";
 
 export default defineFacet((_host, self) => {
-  thingTools(self, TallyKind, {
-    description: "Tallies: numbers people count up, with goals.",
-    tools: ({ here }) => [make(here), read(), add()],
-    hooks: BIG_COUNTS, // installed with the tools, with no tally held
-  });
+  // … switchedTools and switchesTools, as above
+  // The gate, on the kind: whichever set gives `add`.
+  thingTools(self, TallyKind, { description: TALLIES.description, tools: () => [], hooks: BIG_COUNTS });
 });
 
 /**
@@ -3256,11 +3543,11 @@ const BIG_COUNTS = [
   answer to the parked call with Durable's `harness.signal()` and the slot's task id. Who may answer is your plugin's.
   To ask a person, raise a request from the call: [the next recipe](#i-want-a-person-to-approve-an-agents-tool-call).
 - Wakes, order and a throwing hook: [`harness.md`](harness.md) "Hooks while held"; this gate stays installed when
-  the last tally goes (it is the tools', not a part's).
+  the last tally goes (it is the kind's, not a part's).
 
 Test it: a hook is a function. Take it from the kind's declaration as the worker facet registers it (`KindTools`:
 `entry.hooks[0].handlers`) and call its `beforeTool` with each answer it may read (`rc-tally/test/worker.test.ts`,
-"come with the big-count gate").
+"the tally kind's gate").
 
 See: target [§12](target-api.md#12-approvals-and-policies-a-plugins-hooks).
 
@@ -3296,13 +3583,16 @@ import {
   contribute,
   defineFacet,
   type JsonValue,
+  type NativeWatchable,
   type RequestId,
   type SessionId,
   SessionRequestWrites,
+  until,
   withTicks,
 } from "@earendil-works/pi-roam/v1";
 import {
   chord,
+  defineExtension,
   hook,
   RequestSettled,
   type RequestSettledValue,
@@ -3311,10 +3601,10 @@ import {
   WorkerRuntime,
   withRequestInvocation,
 } from "@earendil-works/pi-roam/v1/worker";
-import { againAll, againWhen, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { againAll, againWhen, HarnessPlugins, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { BashApproval, RulesKind } from "./contract.ts";
 import { approvalsPlugin } from "./plugin.ts";
-import { decide, parseRules, type Rules } from "./rules.ts";
+import { type Decision, decide, parseRules, type Rules } from "./rules.ts";
 
 /** The tool the gate is on: Durable's bash, the same name in a script's nested calls. */
 const BASH = "bash";
@@ -3334,8 +3624,35 @@ type Asked = { readonly request: RequestId; readonly command: string };
 /** The memo of a call's task holding its `Asked`. */
 const ASKED = approvalsPlugin.id("asked");
 
-/** The gate on session `session`'s bash calls under `rules` (one parsed text per rules thing held). */
-function gate(session: SessionId, rules: readonly Rules[]) {
+export default defineFacet((host) => {
+  // The gate reads `WorkerRuntime` (the session's id): a registry is read from an object's `self`.
+  contribute(host, approvalsPlugin.id("gate"), (self) => {
+    const session = self.registry(WorkerRuntime).value.session;
+    /** The rules held now, one parsed text per rules thing; not known (`undefined`) until the part was first called. */
+    const held = self.writable<readonly Rules[] | undefined>(undefined);
+    self.contribute(HarnessPlugins, [
+      defineExtension({ name: approvalsPlugin.id("gate"), hooks: [gate(session, held)] }),
+    ]);
+    // The part only says which rules are held. It is called also with none.
+    thingHarness(self, RulesKind, (things) => {
+      const readable = things.flatMap((thing) => {
+        const read = withTicks(thing.ref, "read");
+        return read === undefined ? [] : [read];
+      });
+      held.set(readable.map((read) => parseRules(read.rules.value)));
+      if (readable.length === 0) return {};
+      return {
+        // A hook that does nothing, new with each change of the rules: an install wakes the parked calls.
+        hooks: [hook(ToolTask, {})],
+        // Each text as it is: a change calls the part again with the new rules.
+        again: againAll(...readable.map((read) => againWhen([read.rules], (text) => text))),
+      };
+    });
+  });
+});
+
+/** The gate on session `session`'s bash calls, by the rules held at each pass (`held`). */
+function gate(session: SessionId, held: NativeWatchable<readonly Rules[] | undefined>) {
   return hook(ToolTask, {
     beforeTool: async (call, api, context) => {
       if (call.name !== BASH) return undefined;
@@ -3343,7 +3660,9 @@ function gate(session: SessionId, rules: readonly Rules[]) {
       const asked = await api.memo<Asked>(ASKED, context);
       if (asked !== undefined && asked.command !== command)
         return { block: "The command changed after a person was asked about it." };
-      const decision = decide(rules, command);
+      // A plugin just reloaded waits a moment here: not known yet is not "no rules".
+      const rules = (await until(held, (now) => now !== undefined, context)) ?? [];
+      const decision = rules.length === 0 && asked !== undefined ? GONE : decide(rules, command);
       if (decision.verdict !== "ask") {
         // Decided without the answer (the rules changed while it waited): the question goes.
         if (asked !== undefined) await withdraw(session, asked.request, context);
@@ -3374,6 +3693,9 @@ function gate(session: SessionId, rules: readonly Rules[]) {
   });
 }
 
+/** What decides a call a person was asked about once no rules are held any more: still their answer. */
+const GONE: Decision = { verdict: "ask", because: "the rules that asked are gone" };
+
 /** Whether a settlement says run it: resolved with a yes. */
 function approved({ status, result }: RequestSettledValue): boolean {
   return status === "resolved" && isAllow(result);
@@ -3401,19 +3723,24 @@ function isAllow(result: JsonValue | undefined): boolean {
   refused, and one too long to show whole is never asked about.
 - A call decided without the answer (the rules changed while it waited) withdraws its request: nobody is left asked
   about a command that already ran or was refused.
+- **Install a gate that asks a person always** (`HarnessPlugins`), and read what it decides by at each pass. As a hook of
+  the rules kind's part it would go with the last rules thing (disabled, deleted, its place closed), and the call it
+  parked would wake and run with nobody's answer. Here such a call waits on: only a yes runs it. The part only says which
+  rules are held, and gives a hook that does nothing, new with each change, because an install wakes the parked calls.
 - Things delivers the settlement to the worker once its parts are back (after a restart too), so the woken call finds
-  its gate installed. A gate whose plugin is gone is gone: a call it parked runs without it, as a removed gate's does.
+  its gate installed. A gate whose plugin is turned off is gone: a call it parked runs without it.
+- `placeAtLeast: admin` on the rules kind: else a session's agent, Editor there, deletes the rules it is held by.
 - `RequestSettled` carries the status and a resolved request's result (here `{ allow }`): a "No" resolves, a decline
   declines; both refuse.
 - `notice: false` is the type's when the request is raised: a type gone or changed by the settlement decides nothing.
   Raise it at the session (the default): its wake goes with the session.
-- A part's gate (`thingHarness`, here the rules kind's part, installed while its rules are held) gates another
-  plugin's tool (the coding tools' bash); a kind's own gate (`thingTools({ hooks })`, the previous recipe) its tools.
+- An always-installed gate may gate any plugin's tool (here the coding tools' bash); a kind's own gate
+  (`thingTools({ hooks })`, the previous recipe) its tools.
 - A request raised by server code instead (no call to wake) is followed with `RequestOutcomeOf` (`/v1/server`).
 
 Test it end to end: a real server with real workers and the test model calling bash
 (`rc-approvals/test/e2e.test.ts`: allowed, approved, answered no, declined, denied, approved across a server
-restart, and run once the rules allow it while it waits, its question withdrawn).
+restart, run once the rules allow it while it waits, its question withdrawn, and never run because the rules went).
 
 See: target [§12](target-api.md#12-approvals-and-policies-a-plugins-hooks),
 [§13](target-api.md#13-requests-and-the-inbox) "Deliver".
@@ -3960,8 +4287,10 @@ language can only put it last. `running` follows `describe`'s shape with its own
 summary joins its tools' parts with the transcript's `joined` message and never changes their case: a part's message
 takes `place` (`first`, `later`) where its language writes it differently there (English capitalizes the first).
 
-- `call.status` is the call's state, live from its slot, then from its result: `parked` while its slot sleeps,
-  `interrupted` (a restart cut it) counts as an error. `call.session` is the session, for `useThing` in a card.
+- `call.status` is the call's state, live from its slot, then from its result. Going on: `pending` (not started, or
+  still being written), `running`, `parked` (it sleeps or waits, for an approval say, and goes on after). Over: `done`
+  (without an error), `error` (it failed: its `output`, else its `diagnostics`, say why), `interrupted` (a restart cut
+  it: count it as failed) and `cancelled` (stopped, no failure). `call.session` is the session, for `useThing` in a card.
 - The first card in plugin order wins a tool name; a second is reported.
 - `hasResult` and `result` draw something made for the reader after the turn (a file, a forward with its link), never
   the tool's text answer, which the model reads. The transcript draws `result` and `detail` only when the call's
@@ -4017,6 +4346,261 @@ import { TallyNote } from "./contract.ts";
 
 Test: `apps/roam/plugins/transcript/test/transcript-view.test.ts`, "draws another plugin's entry kind". See: target
 [§18](target-api.md#18-reusing-built-ins).
+
+### I want to show who is speaking, or something else, above each run of the agent
+
+A name, a picture or a model above what the agent does and says goes in `RunHead` (`/v1/web/transcript`): a row of its
+own before the first thing the agent does or says after a message to it, while it works and after a reload alike. Without a
+plugin there is no such row. Contribute your component from your web facet:
+
+```tsx
+// rc-runs/web.tsx
+import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
+import { RunHead } from "@earendil-works/pi-roam/v1/web/transcript";
+import { Speaker } from "./run-head.tsx";
+
+  self.contribute(Components, [componentOf(RunHead, Speaker, { replaces: true })]);
+```
+```tsx
+// rc-runs/run-head.tsx
+import { Text } from "@earendil-works/elanor-react";
+import { useMessages } from "@earendil-works/pi-roam/v1/web";
+import { usePaneConversations } from "@earendil-works/pi-roam/v1/web/sessions";
+import type { RunHeadProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { messages } from "./messages.ts";
+
+/**
+ * The name of the agent whose conversation this is; nothing (and no gap) while it loads. "Agent" for one whose name the
+ * reader can't have (an archived subagent, a refused or failed hold): the same failure above every run would say less.
+ */
+export function Speaker({ session, conversation }: RunHeadProps) {
+  const { t } = useMessages(messages);
+  const listed = usePaneConversations(session); // one hold of the session's agents, shared by every run's head
+  if (listed.kind === "loading") return null;
+  const speaker =
+    listed.kind === "ready" ? listed.conversations.find((each) => each.conversation === conversation) : undefined;
+  const name = speaker === undefined ? t("other") : speaker.kind === "main" ? t("main") : speaker.name;
+  return <Text data-runs-speaker="">{name}</Text>;
+}
+```
+
+- A head stands above what the agent does or says first after a message to it (also one it takes while it works, though
+  its run goes on), after a finished answer it goes on from without a message, after a reset ("New context") or a handoff
+  ("Context handed off"), and at the conversation's start. `after` is that message's, answer's or marker's committed
+  entry, `undefined` at the start. A message people send each other in chat mode begins none, nor does a compaction or a
+  stopped or failed answer.
+  In a fork, a run after an entry older than the fork is its origin's.
+- A run whose start isn't loaded has no head until the reader scrolls up to it: never count runs by their heads.
+- Answer `null` for a run you have nothing to say about: it leaves no gap. What you draw has the rows' own room
+  around it, so it needs no margins.
+- Every run on screen draws one: hold one object for the conversation or the session (as `usePaneConversations` does),
+  never one per run. For a hold refused or failed, draw words that are true without it, as here: `NotAvailable` or an
+  `ErrorLine` ([page.md](page.md) "Holds: read, data, can") would say the same failure once per run.
+- One plugin fills the place: a second one's component is reported and not drawn.
+
+Test: `docs/recipes/rc-runs/test/runs.test.tsx`; the place itself,
+`apps/roam/plugins/transcript/test/plugin-parts.test.tsx`. See: [ui-extension-points.md](ui-extension-points.md)
+"Sessions, the transcript and the composer".
+
+### I want something under a message: a link to it, what it cost
+
+What a plugin says about a message goes in `MessageFoot` (`/v1/web/transcript`), below the bubble of every stored
+message, whoever sent it: a person's to the agent or, in chat mode, to the people, another agent's, a plugin's. Without a
+plugin nothing is there. Under an answer of the agent stands `AnswerFoot` instead.
+
+```tsx
+// rc-runs/web.tsx
+import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
+import { MessageFoot } from "@earendil-works/pi-roam/v1/web/transcript";
+import { MessageLink } from "./message-link.tsx";
+
+  self.contribute(Components, [componentOf(MessageFoot, MessageLink, { replaces: true })]);
+```
+```tsx
+// rc-runs/message-link.tsx
+import { ButtonLink } from "@earendil-works/elanor-react";
+import { useMessages } from "@earendil-works/pi-roam/v1/web";
+import { type MessageFootProps, TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
+import { messages } from "./messages.ts";
+
+/**
+ * The link to message `entry` where a person wrote it, by the app that draws sessions; nothing under an agent's or a
+ * plugin's message, or where no app gives links to messages.
+ */
+export function MessageLink({ session, conversation, entry, author }: MessageFootProps) {
+  const { t } = useMessages(messages);
+  if (author?.kind !== "person") return null;
+  return (
+    <TranscriptEntryLink session={session} conversation={conversation} entry={entry}>
+      {(href) => (
+        <ButtonLink data-runs-link={entry} density="compact" hierarchy="tertiary" href={href}>
+          {t("link")}
+        </ButtonLink>
+      )}
+    </TranscriptEntryLink>
+  );
+}
+```
+
+- `author` is who sent the message (`InputAuthor`, `/v1/harness`), by its `kind`: a `person` (`person`, their id, and
+  `name`, their name then), another session's `agent`, a `subagent`'s report, an agent of this session (`conversation`) or a
+  `plugin`'s code. A chat mode message's is the person who wrote it. It is `undefined` for Durable's own message (a hook
+  that has the agent go on) and for a message of another plugin's entry kind, which the chat shows as "Someone"'s. The
+  reader's own is a `person` whose id is `useMe()`'s. It is the same object at every render: a `memo` may take it.
+- You don't get the message's words. What your plugin keeps about messages (what one cost) it keeps in one object per
+  conversation and looks up by `entry`. Every foot calls the same `useHeld`, and the page holds one reference for all of
+  them, because the params are the same; an `entry` among them would make an object on the server for every message drawn:
+
+  ```tsx
+  // MessageCosts: an object of your plugin's own, its state `costs`, a list of { entry, dollars }
+  const hold = useHeld(MessageCosts, { session, conversation, entry }, ["dollars"]); // wrong: one per message
+  const hold = useHeld(MessageCosts, { session, conversation }, ["costs"]); // right: one for all of them
+  const cost = hold.kind === "ready" ? hold.held.data.costs.find((each) => each.entry === entry) : undefined;
+  return cost === undefined ? null : <small>{formatNumber(cost.dollars)}</small>; // also while it loads, or refused
+  ```
+- It stands on the bubble's side (the reader's own at the end), as wide as it is; `align-self: stretch` gives it the
+  row's whole width. The space above it is yours to set. Answer `null` for a message you have nothing to say about.
+- A message queued or on its way has none: it has no entry yet.
+- One plugin fills the place: a second one's component is reported and not drawn.
+
+Test: `docs/recipes/rc-runs/test/runs.test.tsx`; the place itself,
+`apps/roam/plugins/transcript/test/plugin-parts.test.tsx`. See: [ui-extension-points.md](ui-extension-points.md)
+"Sessions, the transcript and the composer".
+
+### I want the agent's steps shown in the chat, not only one line
+
+The agent's work between two texts, its tool calls and thinking, is one line in the chat ("Ran 2 commands · 4 steps"),
+its steps in the Steps view. To draw it another way (its steps unfolded, live counts, a running command's output) replace
+`RunLine` (`/v1/web/transcript`). You get the run to follow, live and once it is over, and the built-in line as
+`children`:
+
+```tsx
+// rc-runs/web.tsx
+import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
+import { RunLine } from "@earendil-works/pi-roam/v1/web/transcript";
+import { RunSteps } from "./run-steps.tsx";
+
+  self.contribute(Components, [componentOf(RunLine, RunSteps, { replaces: true })]);
+```
+```tsx
+// rc-runs/run-steps.tsx
+import { Button } from "@earendil-works/elanor-react";
+import type { MessageData, TableItem } from "@earendil-works/pi-roam/v1";
+import { useMessages, useMessageText, usePageSlot, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import {
+  type RunLineProps,
+  type RunStep,
+  type ToolCardEntry,
+  ToolCards,
+} from "@earendil-works/pi-roam/v1/web/transcript";
+import { memo, useSyncExternalStore } from "react";
+import { messages } from "./messages.ts";
+import styles from "./run-steps.module.css";
+import { runsWeb } from "./web-plugin.ts";
+
+/** Whether a run's steps show, by run. A page slot: the chat lets go of rows far away, and their state with them. */
+const StepsShown = runsWeb.pageSlot<boolean>("steps-shown", { initial: true });
+
+/** The run's line, which still opens the Steps view, over its steps. */
+export function RunSteps({ session, conversation, run, root, children }: RunLineProps) {
+  const { steps } = useSyncExternalStore(run.subscribe, run.get);
+  const first = steps[0]; // it names the run, the same once the run is over; none before the first step
+  return (
+    <section ref={root}>
+      {children}
+      {first === undefined ? null : <Steps run={`${session}/${conversation}/${first.step}`} steps={steps} />}
+    </section>
+  );
+}
+
+/** The steps of `run` and the button that hides them. */
+function Steps({ run, steps }: { readonly run: string; readonly steps: readonly RunStep[] }) {
+  const { t } = useMessages(messages);
+  const [shown, setShown] = usePageSlot(StepsShown, run);
+  return (
+    <>
+      <Button aria-expanded={shown} density="compact" hierarchy="tertiary" onClick={() => setShown(!shown)}>
+        {shown ? t("hideSteps") : t("showSteps")}
+      </Button>
+      {shown ? (
+        <ol className={styles.steps}>
+          {steps.map((step) => (
+            <Step key={step.step} step={step} />
+          ))}
+        </ol>
+      ) : null}
+    </>
+  );
+}
+
+/** One step. A memo: a step's object stays while nothing of it changes, so a streamed word draws one step again. */
+const Step = memo(function Step({ step }: { readonly step: RunStep }) {
+  const cards = useRegistry(ToolCards);
+  const text = useMessageText();
+  return <li data-runs-step={step.kind}>{wordsOf(step, cards, text)}</li>;
+});
+
+/** A thought's or a note's own words; a call in its tool's card's words, the present ones until it is over. */
+function wordsOf(
+  step: RunStep,
+  cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
+  text: (message: MessageData) => string,
+): string {
+  if (step.kind !== "call") return step.text;
+  const { call } = step;
+  const card = cards?.get(call.name)?.value.card;
+  const goesOn = call.status === "pending" || call.status === "running" || call.status === "parked";
+  const label = (goesOn ? card?.running?.(call) : undefined) ?? card?.describe?.(call);
+  if (label === undefined) return call.name;
+  const verb = text(label.verb);
+  // A verb given the object says it where the reader's language wants it; any other is followed by it.
+  return label.object === undefined || label.verb.params.includes(label.object) ? verb : `${verb} ${label.object}`;
+}
+```
+
+- `useSyncExternalStore(run.subscribe, run.get)` follows the run: `working` (the agent works on it now), `steps` so far
+  in order, `startedAt` and `endedAt` (while it works, its newest step's time so far). It changes at most once a frame. A
+  step's object stays while nothing of it changes, so a `memo` per step draws only the step that did.
+- A step is one of two shapes (`RunStep`):
+
+  ```ts
+  type RunStep =
+    | { kind: "call"; step: string; call: ToolCall; streaming: boolean }
+    | { kind: "thought" | "note"; step: string; text: string; streaming: boolean };
+  ```
+
+  `step` names it, the same while it is written and once it is stored. `streaming`: the model is still writing it, a
+  call its arguments (no tool runs yet). A `note` is a text of the agent's that calls follow, only at the reader's detail
+  level "Answers only"; at any other it is an answer in the chat between two runs.
+- `call` is the `ToolCall` a tool's card gets: `name` is the installed name (`pi__markdown_documents__document__edit`,
+  `ADD_TOOL`), the key of its card in `ToolCards`; `status` one of seven ([a card for my tool](#i-want-a-card-for-my-tool)
+  lists them); `output` what it printed so far, then its result's.
+- A script's calls of other tools are no steps: the script is one step (`codemode`), they are its `call.calls`, each with its
+  own `name`, `status` and `args`.
+- To open the Steps view at a step: `useSessionSide()?.open(StepsPane, { conversation, run: steps[0]!.step, step:
+  step.step })` (`/v1/web/transcript`); a run is named by its first step.
+- State of a run (hidden, unfolded) goes in a page slot, never `useState`: the chat draws the rows near the reader and
+  unmounts the rest. Its key is the run's first step, with the session and the conversation: a thought's `step` is only
+  unique in its conversation. The first step keeps its `step` as the live run is stored. Another step becomes the first when
+  the loaded entries began in the middle of the run and the page with its beginning arrives, or when the reader picks
+  another detail level: the run then starts over at the slot's `initial`.
+- **Put `root` on the outermost element you draw.** By it the transcript marks an answer of only thinking as read and
+  fades the waiting line into the answer that takes its place: without it a session can stay unread.
+- `children` rolls through the steps and opens the Steps view at a press. Drop it for a look of your own, or keep it, and
+  then always at the same place in what you draw: moved, it is mounted anew and rolls no more.
+- `children` also tells screen readers, politely, what the agent begins with ("Working") and the run's summary as it ends.
+  Without it nothing says that: call Elanor's `announce(words, element)` in an effect when `working` changes while your
+  line shows, and as it mounts working; never for a run that was over when it mounted, nor by making the steps a live
+  region (every step would be read).
+- `steps` is empty before the first step ("Working…"): draw something for it, or `children`.
+- The reader's detail level (their settings) decides what is a run's: at "With thinking" stored thoughts are rows of their
+  own, at "Every step" stored calls are too. One still being written is a step of the run at every level and leaves it as
+  it is stored, so `steps` can get shorter. A call whose result shows in the chat ends one line and the next call starts
+  another.
+
+Test: `docs/recipes/rc-runs/test/runs.test.tsx`; the run,
+`apps/roam/plugins/transcript/test/run-source.test.ts`. See: [ui-extension-points.md](ui-extension-points.md)
+"Sessions, the transcript and the composer".
 
 ### I want to put an input in front of a session's agent from server code
 
@@ -4338,8 +4922,8 @@ See: [`testing.md`](testing.md) "Component tests in a browser".
 ### I want to test an agent tool
 
 A kind's tools act as the session's agents through a real worker: test them with `testHarness` (below), a script per
-case. The declaration itself (its tools' names, its hooks) is read from the worker facet's `KindTools` contribution
-(`kindServer(...).worker(session).contributions(KindTools)`), and a hook is called directly. A shaping part is built
+case. A gate is read from the worker facet's `KindTools` contribution
+(`kindServer(...).worker(session).contributions(KindTools)`), and its hook is called directly. A shaping part is built
 with `kindServer.giving` (real references held as the session's agent; `runTool` runs a tool, `toolNames` lists
 them).
 
@@ -4352,8 +4936,9 @@ them).
 
 With an agent on a faux model, from any plugin's tests (`/v1/testing` only): `testHarness(t, { plugins }, ctx)` runs
 the session's worker in the test's process, linked to a `testServer` that loads your plugin and `TEST_MODEL_PROVIDER`.
-The agent works in `h.workspace`, a real session made for it; a shaping kind's things given there are held (`h.held`
-waits for one), an acting kind's never are (a tally or a document made there is used at once). `h.respond` sets the
+The agent works in `h.workspace`, a real session made for it; the sets of tools in effect there and a shaping kind's
+things are held (`h.held` waits for one: do so before a script calls a set's tools), what the tools act on never is (a
+tally or a document made there is used at once). `h.respond` sets the
 model's next answers (a `codemode` call runs a script), `h.ask` sends an input and waits for the run, `h.results` and
 `h.sections` read what the model received.
 
@@ -4362,15 +4947,18 @@ model's next answers (a `codemode` call runs a script), `h.ask` sends an input a
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
+import { OneThing } from "@earendil-works/pi-roam/v1/server";
 import {
   TEST_MODEL_PROVIDER,
   type TestHarness,
   type TestServer,
   testHarness,
   testServer,
+  within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { TallyToolsKind } from "../contract.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -4380,6 +4968,10 @@ beforeEach(async () => {
   // The test model provider gives the agent its faux model; the harness's worker loads the tally's worker facet.
   t = await testServer({ plugins: [ROOT, TEST_MODEL_PROVIDER] }, context);
   h = await testHarness(t, { plugins: [ROOT] }, context);
+  // The agents' tools come from the tally tools seeded in Pi, which the session's worker holds a moment later.
+  const { thing } = await t.host.get(OneThing, { kind: TallyToolsKind.name }, context);
+  const tools = await until(thing, (id) => id !== "", within("the tally tools", context));
+  await h.held(tools, (held) => held.granted.has("use"), within("the tally tools held", context));
 });
 afterEach(async () => {
   // The server closes also when the harness's close throws (that failure still fails the case).

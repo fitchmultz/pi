@@ -137,6 +137,31 @@ npm run check         # Lint, format, and type check
 ./pi-test.sh          # Run pi from sources (can be run from any directory)
 ```
 
+### Running tests
+
+```bash
+# All package tests (packages/*, not Pi Roam); needs rg and fd on PATH
+./test.sh
+
+# One part of them: coding-agent, durable, chord or other
+./test.sh -- scripts/test-suite.sh chord
+
+# One test file, from the repository root
+./test.sh -- npm run test --workspace @earendil-works/pi-ai -- test/<file>.test.ts
+
+# One pi-tui test file (it uses node:test, not vitest)
+cd packages/tui
+node --test test/<file>.test.ts
+
+# Pi Roam's test files (Node 26); PI_ROAM_BROWSER_TESTS=1 also runs the full-page browser tests
+cd apps/roam
+npm test -- plugins/chrome/test/theme.test.ts
+```
+
+Use `./test.sh` rather than `npm test` at the root: it runs without your API keys and settings, while `npm test` also runs tests against real providers when it finds keys. Run `npm run build` first: the full Chord and Durable suites need it.
+
+Pi Roam's tests are described in [apps/roam/docs/testing.md](apps/roam/docs/testing.md). See [Fitch Pi's CI policy](FORK.md#updating-from-upstream) for the test suites selected on GitHub.
+
 ### Using local packages outside the monorepo
 
 Build every public package into one coherent local artifact set:

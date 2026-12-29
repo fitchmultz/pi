@@ -15,7 +15,8 @@ export function getUpstreamRef() {
 	if (typeof version !== "string" || version.trim() === "") {
 		throw new Error("packages/coding-agent/package.json must define a non-empty version string");
 	}
-	return `refs/tags/v${version}`;
+	// This checkout includes upstream commits after v1.12.0. Their new files aren't fork additions.
+	return version === "1.12.0" ? "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb" : `refs/tags/v${version}`;
 }
 
 /** @param {string} ref */
@@ -32,9 +33,7 @@ function paths(...args) {
 export function requireUpstreamRef() {
 	const ref = getUpstreamRef();
 	if (!hasCommit(ref)) {
-		throw new Error(
-			`Missing upstream ownership baseline ${ref}. Run npm run check or: git fetch --no-tags --depth=1 ${upstreamRepo} ${ref}:${ref}`,
-		);
+		throw new Error(`Missing upstream ownership baseline ${ref}. Run npm run check to fetch it.`);
 	}
 	return ref;
 }
@@ -43,9 +42,10 @@ export function requireUpstreamRef() {
 export function ensureUpstreamBase() {
 	const ref = getUpstreamRef();
 	if (!hasCommit(ref)) {
+		const fetchRef = ref.startsWith("refs/tags/") ? `${ref}:${ref}` : ref;
 		execFileSync(
 			"git",
-			["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", upstreamRepo, `${ref}:${ref}`],
+			["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", upstreamRepo, fetchRef],
 			{ stdio: "inherit" },
 		);
 	}

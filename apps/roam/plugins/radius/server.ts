@@ -7,6 +7,7 @@
 import { contribute, defineFacet, type Reference } from "@earendil-works/pi-roam/v1";
 import type { Connection } from "@earendil-works/pi-roam/v1/server";
 import { CredentialFlows } from "@earendil-works/pi-roam/v1/server/auth";
+import { contributeRadiusTarget } from "@earendil-works/pi-roam/v1/server/backup";
 import { type MachineHost, MachineHosts } from "@earendil-works/pi-roam/v1/server/environments";
 import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 import { serveAccount } from "./account.ts";
@@ -74,6 +75,7 @@ export default defineFacet((host, self) => {
 			return first?.value;
 		},
 	});
+	contributeRadiusTarget(host, radiusPlugin.id("backup-target"));
 	contribute(host, radiusPlugin.id("access-source"), (object) => {
 		const signIn = object.get(RadiusAccountSignIn, {});
 		const access = object.writable<RadiusAccessValue | undefined>(undefined);

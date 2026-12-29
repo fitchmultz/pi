@@ -2,10 +2,11 @@
 // and the session's cost from what its worker serves (`SessionSpend`). Committed state only: a streamed token changes
 // none of it, so the figures change once per commit, never per token.
 //
-// The context's size uses Durable's measured usage plus estimates for later messages. A mention's expansion counts as it
-// it held. A walk that reaches an earlier page or a gap before a measure or a head marker knows no size (it waits until
-// the reader loads further back), never the part held as if it were all. Context edits (Durable's `edits`, which the
-// feed leaves out) are not counted: they replace an earlier entry's messages only in the model's context, rarely.
+// The context's size uses Durable's measured usage plus estimates for later messages. Emptied prompts and mentions count as
+// the size they say they held. A walk that reaches an earlier page or a gap before a measure or a head marker knows no
+// size (it waits until the reader loads further back), never the part held as if it were all. Context edits (Durable's
+// `edits`, which the feed leaves out) are not counted: they replace an earlier entry's messages only in the model's
+// context, rarely.
 //
 // These are copies, as neither Durable nor pi-ai loads on the page, and they can drift from their originals:
 // - `contextOf` mirrors `estimateContext` (packages/durable/src/harness/compaction.ts), and `contributed` its
@@ -148,7 +149,9 @@ function messageTokens(message: Message): number {
 	switch (message.role) {
 		case "system":
 			return (
-				tokensOf(systemText(message).length) + toolsTokens(message.toolsAdded) + toolsTokens(message.toolsRemoved)
+				tokensOf(emptiedSystemChars(message) ?? systemText(message).length) +
+				toolsTokens(message.toolsAdded) +
+				toolsTokens(message.toolsRemoved)
 			);
 		case "user":
 		case "toolResult":
@@ -170,7 +173,10 @@ function tokensOf(chars: number): number {
 	return Math.ceil(chars / CHARS_PER_TOKEN);
 }
 
-/** A system message's text: its content's texts, then its sections, the non-empty ones a blank line apart. */
+/**
+ * A system message's text: its content's texts, then its sections, the non-empty ones a blank line apart. For one the
+ * feed didn't empty: a session's worker whose reload failed at an apply still runs the sessions plugin's older code.
+ */
 function systemText(message: Extract<Message, { role: "system" }>): string {
 	const content =
 		typeof message.content === "string" ? message.content : message.content.map((block) => block.text).join("\n");
@@ -248,6 +254,19 @@ function mediaChars(part: EstimatePart): number {
 		default:
 			return 0;
 	}
+}
+
+/** The length sent in place of a system prompt by `media-references.ts`, or no count on an older feed. */
+function emptiedSystemChars(message: object): number | undefined {
+	const held = (message as { readonly emptied?: unknown }).emptied;
+	return typeof held === "object" &&
+		held !== null &&
+		"type" in held &&
+		held.type === "text" &&
+		"chars" in held &&
+		typeof held.chars === "number"
+		? held.chars
+		: undefined;
 }
 
 /** What a conversation's prompts held over its life: its ledger's buckets summed, by where the tokens came from. */

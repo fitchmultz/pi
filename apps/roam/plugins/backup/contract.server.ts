@@ -10,6 +10,7 @@ import { backupPlugin } from "./plugin.ts";
 
 /** The carry-over file's name, in the staging folder and then in the data directory. */
 export { CARRY_OVER_FILE } from "./own.server.ts";
+export { contributeRadiusTarget } from "./radius.ts";
 
 /**
  * When a carried record applies after the restart, in this order: `browser` (the owner's browser sign-ins, first so the

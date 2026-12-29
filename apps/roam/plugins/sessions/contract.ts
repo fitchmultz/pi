@@ -44,12 +44,15 @@ import {
 	InputAuthor,
 	Location,
 	LocationInput,
+	MANAGED,
+	ManageOff,
 	MaxTurns,
 	MODEL_CHOICE_FIELDS,
 	ModelChoice,
 	COMPACTION_FIELDS_V1 as POLICY_V1,
 	SentMention,
 	ToolsAllowlist,
+	toolSwitches,
 } from "@earendil-works/pi-roam/v1/harness";
 import {
 	defineMentionType,
@@ -603,9 +606,22 @@ const SessionDefaultsKindV1 = sessionsPlugin.thing("defaults", {
 	seed: { name: "Session defaults", input: { defaults: FIRST_DEFAULTS } },
 });
 
-export const SessionDefaultsKind = SessionDefaultsKindV1.evolve(
+const SessionDefaultsKindV2 = SessionDefaultsKindV1.evolve(
 	(e) => e.state("defaults", SessionDefaults).method("setFields", obj(DefaultsFields), SessionDefaults),
 	{ input: obj({ defaults: SessionDefaults }) },
+);
+
+/** Adds the management switch after the deployed v2 model choice. */
+export const SessionDefaultsKind = SessionDefaultsKindV2.evolve(
+	(e) =>
+		e
+			.addMembers(MANAGED)
+			.changeTick("read", { gives: ["defaults", "disabled"] })
+			.changeTick("edit", { gives: ["read", "setFields", "switchTool"] }),
+	{
+		placeAtLeast: { people: editor, agents: admin },
+		input: obj({ defaults: SessionDefaults, disabled: opt(ManageOff) }),
+	},
 );
 
 /** A session defaults thing's id (see `SessionDefaultsKind`). */
@@ -725,7 +741,10 @@ export type MediaChunk = Static<typeof MediaChunk>;
 /** A page of entries before (or between) what a view holds, newest last, and whether more lie before it. */
 export const EntriesPage = obj({ items: arr(unknown()), more: bool() });
 
-/** A page of entries (see `EntriesPage`); its items are Durable's entries with media as references. */
+/**
+ * A page of entries (see `EntriesPage`); its items are Durable's entries as the view holds them: media as references,
+ * system messages without their text.
+ */
 export type EntriesPage = Static<typeof EntriesPage>;
 
 /**
@@ -873,7 +892,8 @@ export const COMPACT_COMMAND = "compact";
 /**
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
- * conversation of the session) with media as references, earlier pages and attachment ranges (Read), `submit` (Send:
+ * conversation of the session) with media as references and system messages without their text, earlier pages and
+ * attachment ranges (Read), `submit` (Send:
  * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `continueRun`
  * (Send: continue an idle conversation after a failed run without duplicating its user message; `expectedModel`, an
  * optional pick the worker must have applied at admission, as for `submit`), `sent` (Send: whether
@@ -1102,3 +1122,15 @@ export const SessionHere = sessionsPlugin.remote(
 	},
 	{ linger: false },
 );
+
+/** The session tools' switches, in the order Settings shows them: each the last part of its tool's name. */
+export const SESSION_SWITCHES = ["config", "configure", "archive", "make"] as const;
+
+/**
+ * The session tools (`pi.sessions.session-tools`): one switch per tool, seeded in Pi with every tool on; Use gives the agents those
+ * switched on (`toolSwitches`). What the agents may change of a session stays the session's: their role there.
+ */
+export const SessionToolsKind = sessionsPlugin.thing("session-tools", toolSwitches(SESSION_SWITCHES, "Session tools"));
+
+/** A session tools thing's id. */
+export type SessionToolsId = IdOf<typeof SessionToolsKind>;

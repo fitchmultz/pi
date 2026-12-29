@@ -95,7 +95,7 @@ export function streamingId(step: StreamingStep): string {
 /**
  * A route follows its explicit step before its run anchor. At detail 1 both can resolve to the same live line.
  */
-function streamingRunOf(
+export function streamingRunOf(
 	answer: LiveSlices["answer"],
 	selection: Selection,
 	committedAt: ReadonlySet<number>,

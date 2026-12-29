@@ -11,7 +11,6 @@ import {
 	type AssistantMessage,
 	BuildIcon,
 	ChevronRightIcon,
-	type EntryRecord,
 	useMessages,
 	useMessageText,
 	useRegistry,
@@ -43,6 +42,7 @@ import { type CallStatus, type CardCall, type ToolCard, type ToolCardEntry, Tool
 import type { LiveStore } from "../live-store.ts";
 import { messages } from "../messages.ts";
 import { type CallRef, type RunState, type Step, stepId } from "../rows.ts";
+import { endOf, entryOf, startOf } from "../run-times.ts";
 import { useOpenSteps } from "../steps-sheet.tsx";
 import { useRunShown } from "../steps-shown.ts";
 import {
@@ -61,6 +61,15 @@ import { WorkingMarkView } from "./working-mark.tsx";
 /** No steps: the run's line before anything of it is committed. */
 export const NO_STEPS: readonly Step[] = [];
 
+/** What a run's line is of: its row (`RowView`). */
+export type ActivityRowProps = {
+	readonly line: string;
+	readonly steps: readonly Step[];
+	readonly state: RunState;
+	readonly placement: StreamingPlacement;
+	readonly answeredAt: EpochMs | undefined;
+};
+
 /**
  * The line of a run of `steps` where it stands (`state`, see `RunState`): while not settled it also shows the streaming
  * answer's steps on its side (`placement`). `answeredAt`: the run ends in an answer of
@@ -69,13 +78,7 @@ export const NO_STEPS: readonly Step[] = [];
  * summary), with a chevron saying it goes somewhere and its pressed look while the view shows this run; elsewhere it
  * only turns. `line`: its row's key.
  */
-export function ActivityRow(props: {
-	readonly line: string;
-	readonly steps: readonly Step[];
-	readonly state: RunState;
-	readonly placement: StreamingPlacement;
-	readonly answeredAt: EpochMs | undefined;
-}) {
+export function ActivityRow(props: ActivityRowProps) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
 	const cards = useRegistry(ToolCards);
@@ -403,27 +406,6 @@ function StreamingThought({ at }: { readonly at: number }) {
 	const answer = useLiveSlice("answer");
 	if (answer?.timestamp !== at) return null;
 	return thoughtWords(answerOf(answer as unknown as AssistantMessage).thinking);
-}
-
-/** The entry `step` came from: its call's answer (or its result, when only that is loaded), or its thought's. */
-function entryOf(step: Step): EntryRecord {
-	return step.kind === "call" ? step.call.entry : step.entry;
-}
-
-/** When the run began: its first step's answer, else the streaming answer's start; none before either. */
-function startOf(steps: readonly Step[], streaming: readonly StreamingStep[]): number | undefined {
-	const first = steps[0];
-	return first !== undefined ? entryTime(entryOf(first)) : streaming[0]?.at;
-}
-
-/** When the run ended: the newest of its steps' times, a call's result's and the streaming answer's included. */
-function endOf(steps: readonly Step[], streaming: readonly StreamingStep[]): number {
-	let end = streaming.reduce((newest, step) => Math.max(newest, step.at), 0);
-	for (const step of steps) {
-		end = Math.max(end, entryTime(entryOf(step)));
-		if (step.kind === "call" && step.call.result !== undefined) end = Math.max(end, entryTime(step.call.result));
-	}
-	return end;
 }
 
 /**
