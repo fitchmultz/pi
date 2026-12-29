@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
+import { routeOf } from "../src/api/v1/web/route.ts";
 
 describe("the installable app", () => {
 	let t: TestServer;
@@ -47,26 +48,43 @@ describe("the installable app", () => {
 		);
 	});
 
-	it("names the app in its manifest, with icons that load at their sizes", async () => {
+	it("names the app in its manifest, with icons, launch handler and shortcuts that load", async () => {
 		const manifest = (await (await get("/manifest.webmanifest")).json()) as {
 			name: string;
 			start_url: string;
 			display: string;
+			launch_handler?: { client_mode: string };
 			icons: { src: string; sizes: string; type: string; purpose: string }[];
+			shortcuts?: {
+				name: string;
+				short_name?: string;
+				description?: string;
+				url: string;
+				icons?: { src: string; sizes: string; type: string }[];
+			}[];
 		};
 		assert.equal(manifest.name, "Pi Roam");
 		assert.equal(manifest.start_url, "/");
 		assert.equal(manifest.display, "standalone");
+		assert.deepEqual(manifest.launch_handler, { client_mode: "focus-existing" });
 		assert.deepEqual(
 			manifest.icons.map((icon) => icon.purpose),
 			["any", "any", "maskable"],
 		);
-		for (const icon of manifest.icons) {
+		const checkIcon = async (icon: { src: string; sizes: string; type: string }) => {
 			const response = await get(icon.src);
 			assert.equal(response.headers.get("content-type"), icon.type, icon.src);
 			// A PNG's width and height: big-endian at bytes 16 and 20 (its IHDR chunk).
 			const png = Buffer.from(await response.arrayBuffer());
 			assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, icon.sizes, icon.src);
+		};
+		for (const icon of manifest.icons) await checkIcon(icon);
+		assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length > 0, "manifest declares shortcuts");
+		for (const shortcut of manifest.shortcuts) {
+			assert.ok(shortcut.name.length > 0, "shortcut has a name");
+			assert.ok(shortcut.url.startsWith("/"), `${shortcut.name} stays within manifest scope`);
+			assert.notEqual(routeOf(shortcut.url).kind, "unknown", `${shortcut.name} targets an app route`);
+			for (const icon of shortcut.icons ?? []) await checkIcon(icon);
 		}
 	});
 
