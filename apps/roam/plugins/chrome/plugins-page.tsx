@@ -364,7 +364,10 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 										(each.state.kind === "loaded" || each.state.kind === "changed");
 									const target =
 										pluginName === undefined || !ownsActive ? undefined : settingsTargets.get(pluginName);
-									const source = each.row.manifest === null ? undefined : bySource.get(each.row.manifest.name);
+									const source =
+										each.row.manifest === null || !holdsName(each.row)
+											? undefined
+											: bySource.get(each.row.manifest.name);
 									const hasUpdate = source?.update?.result.kind === "available";
 									return (
 										<PluginRow

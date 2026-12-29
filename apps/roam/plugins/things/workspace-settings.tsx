@@ -275,7 +275,8 @@ function Face({
 			? (row: ManagedRow) =>
 					void showHiddenAction.run((ctx) => hideCapability.hideThing({ thing: row.thing, shown: true }, ctx))
 			: undefined;
-	const hasGeneralControls = pi || offered.length > 0;
+	const hasInherit = offered.includes("inheritThings") && !pi && hideCapability !== undefined;
+	const hasGeneralControls = pi || hasInherit || offered.some((item) => item !== "inheritThings");
 	const generalControls = hasGeneralControls ? (
 		<>
 			{inherit}
