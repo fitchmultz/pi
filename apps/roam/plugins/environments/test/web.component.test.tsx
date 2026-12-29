@@ -52,9 +52,11 @@ describe("the environments plugin's page side (desktop)", () => {
 		);
 	});
 
-	it("This device's own Settings: its 🔒 line, no Share", async () => {
+	it("This device's own Settings: no generic Global lock line, no empty Manage, no Share", async () => {
 		await probed("settings-thing");
-		await present("[data-things-thing-settings]:not([data-drawing]) [data-things-fixed-line]");
+		await present("[data-things-thing-settings]:not([data-drawing]) [data-things-head]");
+		assert.ok(absent("[data-things-fixed-line]"), "no generic fixed banner in Global");
+		assert.ok(absent("[data-things-manage]"), "no empty Manage section");
 		assert.ok(absent("[data-things-share]"), "no Share on a machine");
 	});
 });

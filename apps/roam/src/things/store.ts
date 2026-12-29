@@ -52,6 +52,13 @@ import {
 	POLICY_REPORTER,
 	POLICY_VALUES_REPORTER,
 } from "../config/pi-config.ts";
+import { FollowedValue } from "../followed-value.ts";
+import {
+	computePluginAbsence,
+	isPluginAbsent,
+	type PluginAbsenceState,
+	samePluginAbsenceState,
+} from "../plugin-absence.ts";
 import type { Asks } from "./access-rules.ts";
 import { ArchiveWrites } from "./archive.ts";
 import { archivedRows } from "./archived-lists.ts";
@@ -245,6 +252,8 @@ type PiConfigState = ConfigState<PiConfig, AdminPiConfig>;
 
 /** The key of the install's default app's one row (`pi.things.home`). */
 const HOME = "home";
+
+const NO_PLUGINS: ReadonlySet<PluginName> = new Set();
 
 /** Server code asking, as the rules name it (a report asked with no caller). */
 const SERVER_CALLER = { kind: "server" } as const;
@@ -600,8 +609,37 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		// writes it again. It is no cache of the owner flag, which several persons may have and which changes: that is
 		// always read from the persons rows.
 		let machineOwner: PersonId | undefined;
-		// Ends the store attempt's follow of `pi.json`'s state.
+		// Ends the store attempt's follow of `pi.json`'s state, plugin discovery, and applied folders.
 		let detachConfig: (() => void) | undefined;
+		let detachPlugins: (() => void) | undefined;
+		let detachApplied: (() => void) | undefined;
+		// Authoritative plugin exclusion and permanent-absence state derived atomically from `pluginsView.rows().discovery`,
+		// scoped to the active store attempt. `absenceRevision` notifies `PluginAbsence` readers strictly after updates.
+		let hasDiscovery = false;
+		let pluginAbsence: PluginAbsenceState | undefined;
+		let absenceRevision: FollowedValue<number> | undefined;
+		const rememberedApplied = new Map<string, PluginName>();
+		let discoveryGeneration = 0;
+		const resetDiscovery = (): void => {
+			discoveryGeneration++;
+			hasDiscovery = false;
+			pluginAbsence = undefined;
+			rememberedApplied.clear();
+		};
+		const readDiscovery = (pluginsView: ServerRuntime["plugins"]): void => {
+			hasDiscovery = true;
+			const rows = pluginsView.rows();
+			const next = computePluginAbsence(rows.discovery, rows.applied(), rememberedApplied);
+			if (!samePluginAbsenceState(pluginAbsence, next)) {
+				pluginAbsence = next;
+				world?.excludedChanged();
+				absenceRevision?.set(absenceRevision.value + 1);
+			}
+		};
+		const uninstalledPlugin = (kind: KindName): boolean => {
+			if (kinds.value.has(kind)) return false;
+			return isPluginAbsent(pluginAbsence, pluginOfName(kind));
+		};
 		// Opened before the store goes live (its caches loaded): Pi and the owner's person are made once. The World
 		// works under the attempt's own context. Closed with the attempt: its watchers attach to the next World.
 		self.open(
@@ -639,6 +677,41 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				if (attached === undefined) throw new Error("things: pi.json's state can't be followed");
 				detachConfig = attached.detach;
 				installConfig(attached.value, ctx);
+				// Minimal test hosts omit `runtime.value.plugins`; real servers and testServer provide live discovery.
+				resetDiscovery();
+				absenceRevision = new FollowedValue<number>(0);
+				const gen = discoveryGeneration;
+				const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
+				if (pluginsView !== undefined) {
+					const attachedPlugins = await pluginsView.discovery(
+						{
+							advance: (call) => {
+								if (call.kind !== "value" || gen !== discoveryGeneration) return;
+								readDiscovery(pluginsView);
+							},
+							end: () => {},
+						},
+						ctx,
+					);
+					if (attachedPlugins !== undefined) {
+						detachPlugins = attachedPlugins.detach;
+						readDiscovery(pluginsView);
+					}
+					const attachedApplied = await pluginsView.applied(
+						{
+							advance: (call) => {
+								if (call.kind !== "value" || gen !== discoveryGeneration || !hasDiscovery) return;
+								readDiscovery(pluginsView);
+							},
+							end: () => {},
+						},
+						ctx,
+					);
+					if (attachedApplied !== undefined) {
+						detachApplied = attachedApplied.detach;
+						if (hasDiscovery) readDiscovery(pluginsView);
+					}
+				}
 				const catalog = () => catalogOf(kindTable(), workspaceKinds.value, policy.now!);
 				world = new World(
 					caches,
@@ -660,6 +733,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							}, ctx),
 						clock: SYSTEM_CLOCK,
 						machineOwner: () => machineOwner!,
+						excluded: () => pluginAbsence?.excluded ?? NO_PLUGINS,
+						uninstalledPlugin,
 					},
 					ctx,
 				);
@@ -667,6 +742,14 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			},
 			(opened) => {
 				detachConfig?.();
+				detachConfig = undefined;
+				detachPlugins?.();
+				detachPlugins = undefined;
+				detachApplied?.();
+				detachApplied = undefined;
+				absenceRevision?.end({ kind: "failed", error: new Error("things: store closed") });
+				absenceRevision = undefined;
+				resetDiscovery();
 				opened.close();
 			},
 		);
@@ -675,6 +758,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			get open() {
 				return world?.open === true;
 			},
+			pluginAbsence: () => pluginAbsence,
+			attachPluginAbsence: async (observer, ctx) => absenceRevision?.attach(observer, ctx),
 			mayRespondToRequest: (head, person) => world !== undefined && requests.mayRespond(head, person),
 			attach: async (workspace, caller, observer) => world?.attach(workspace, caller, observer),
 			answer: async (workspace, thing, caller) => world?.answerNow(workspace, thing, caller),
@@ -1297,7 +1382,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 									throw keptChanged(args.thing);
 								if (!makeStore.configCurrent(kept.file, kept.generation)) throw staleConfig(kept.file);
 							}
-							removeRefusal(asks.reads, args, caller);
+							removeRefusal(asks.reads, args, caller, uninstalledPlugin);
 							// Every removal, server code's too: a thing a locked switch keeps stays (target §4, "Policy").
 							const held = keptRefusal(policy.now!, args.thing, "thing");
 							if (held !== undefined) throw held;

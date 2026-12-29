@@ -64,6 +64,7 @@ import {
 	WorkspacePath,
 } from "@earendil-works/pi-roam/v1";
 import type { KeptDeclaration } from "@earendil-works/pi-roam/v1/server";
+import type { PluginAbsenceState } from "../plugin-absence.ts";
 import type { ArchivedSource } from "./archived-lists.ts";
 import { BlockSchema } from "./block.ts";
 import type { Asker } from "./callers.ts";
@@ -1320,6 +1321,13 @@ export type AccessHandle = {
 	readonly open: boolean;
 	/** Whether a frozen recipient still has authority to respond. Changes follow `requestAccessRevision`. */
 	mayRespondToRequest(head: RequestHead, person: PersonId): boolean;
+	/** Strictly read-only store-derived plugin absence state (`undefined` before discovery or when closed). */
+	pluginAbsence(): PluginAbsenceState | undefined;
+	/** Attaches to revisions of `pluginAbsence()` for this store attempt; `undefined` once closed. */
+	attachPluginAbsence(
+		observer: FollowObserver<unknown>,
+		context: Context,
+	): Promise<FollowAttachment<number> | undefined>;
 	attach(
 		workspace: WorkspaceId,
 		asker: Asker,

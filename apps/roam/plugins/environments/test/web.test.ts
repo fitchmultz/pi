@@ -45,7 +45,9 @@ describe("the environments plugin's page side", { skip: BROWSER_SKIP }, () => {
 			);
 			assert.deepEqual(row, { name: SERVER_NAME, icon: renderToStaticMarkup(createElement(ComputerIcon)) });
 			await w.probe("settings-thing", { w: w.pi, t: device });
-			await w.shows("[data-things-thing-settings]:not([data-drawing]) [data-things-fixed-line]");
+			await w.shows("[data-things-thing-settings]:not([data-drawing]) [data-things-head]");
+			assert.ok(await w.gone("[data-things-fixed-line]"), "no generic fixed banner in Global");
+			assert.ok(await w.gone("[data-things-manage]"), "no empty Manage section");
 			assert.ok(await w.gone("[data-things-share]"), "no Share on a machine");
 			await w.page.browser.screenshot(join(SHOTS, "environments-this-device-phone.png"));
 			assert.deepEqual(w.page.browser.errors, []);

@@ -16,6 +16,7 @@ import {
 	NO_KIND,
 	NOT_ASKED,
 	type Party,
+	type PluginName,
 	participant,
 	plugin,
 	type Role,
@@ -28,6 +29,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { WORKSPACE_KIND } from "../../src/things/contract.ts";
+import { recordedTicksOf } from "../../src/things/kind-forms.ts";
 import { type ListReads, managedList, type ThingsFilter, thingsList } from "../../src/things/list-rows.ts";
 import { locatedOf } from "../../src/things/located.ts";
 import { lookupOf } from "../../src/things/lookup.ts";
@@ -267,6 +269,85 @@ describe("a thing row's ticks", () => {
 		assert.deepEqual(
 			kept.rows.map(({ ticks }) => ticks),
 			[["draw", "look", "read", "write"]],
+		);
+	});
+
+	it("skips fixed unregistered rows of excluded plugins in thingAt, hiddenOf, and bareAt while keeping non-fixed ones", async (t) => {
+		const excluded = new Set<PluginName>();
+		const probeWithExcluded = await probe(t, { ...kinds(), excluded: () => excluded });
+		const [pi, child] = [ids.workspace("pi"), ids.workspace("child")];
+		const ghostKind = ids.kind("acme.ghost.settings");
+		const ghostAgentKind = ids.kind("acme.ghost.agent-only");
+		const ghostPlainKind = ids.kind("acme.ghost.plain");
+		const fixedId = ids.thing("ghost-fixed");
+		const agentFixedId = ids.thing("ghost-agent-fixed");
+		const plainId = ids.thing("ghost-plain");
+		await probeWithExcluded.write((tx) => {
+			probeWithExcluded.put.line(tx, pi);
+			probeWithExcluded.put.line(tx, child, pi);
+			tx.update(probeWithExcluded.tables.workspaces, { workspace: child }, { showsThings: false });
+			probeWithExcluded.put.role(tx, pi, ADA, "admin");
+			// Record ticks for unregistered kinds so `listedThingAnswer` and `bareAt` evaluate them.
+			tx.put(probeWithExcluded.tables.kindForms, {
+				kind: ghostKind,
+				version: 0,
+				fingerprint: "",
+				ticks: recordedTicksOf(Board.info),
+			});
+			tx.put(probeWithExcluded.tables.kindForms, {
+				kind: ghostAgentKind,
+				version: 0,
+				fingerprint: "",
+				ticks: recordedTicksOf(Kit.info),
+			});
+			tx.put(probeWithExcluded.tables.kindForms, {
+				kind: ghostPlainKind,
+				version: 0,
+				fingerprint: "",
+				ticks: recordedTicksOf(Board.info),
+			});
+			probeWithExcluded.put.thing(tx, fixedId, pi, ghostKind);
+			tx.update(probeWithExcluded.tables.things, { thing: fixedId }, { fixed: true });
+			probeWithExcluded.put.thing(tx, agentFixedId, pi, ghostAgentKind);
+			tx.update(probeWithExcluded.tables.things, { thing: agentFixedId }, { fixed: true });
+			probeWithExcluded.put.thing(tx, plainId, pi, ghostPlainKind);
+			// Bob has a role ONLY on the fixed thing (not present in Pi): exercises `Locate`'s `letInAtHome`.
+			probeWithExcluded.put.role(tx, fixedId, BOB, "viewer");
+		});
+
+		const reads = () => probeWithExcluded.world.listReads();
+		assert.deepEqual(
+			managedList(reads(), pi, ADA, ALL)
+				.rows.map((r) => r.thing)
+				.sort(),
+			[agentFixedId, fixedId, plainId].sort(),
+			"all three listed before exclusion",
+		);
+		assert.ok(
+			thingsList(reads(), child, ADA, ALL).rows.some((r) => r.thing === fixedId && r.hidden),
+			"fixed row listed as hidden in quiet child before exclusion",
+		);
+		assert.equal(
+			locatedOf(reads(), { ...NOT_ASKED, workspace: pi, thing: fixedId, asker: BOB }).value.kind,
+			"ready",
+			"Locate letInAtHome locates fixed thing before exclusion",
+		);
+
+		excluded.add("acme.ghost" as PluginName);
+		assert.deepEqual(
+			managedList(reads(), pi, ADA, ALL).rows.map((r) => [r.thing, r.available]),
+			[[plainId, false]],
+			"excluded plugin hides fixed rows (thingAt and bareAt) while keeping non-fixed unregistered row",
+		);
+		assert.deepEqual(
+			thingsList(reads(), child, ADA, ALL).rows.map((r) => [r.thing, r.hidden]),
+			[[plainId, true]],
+			"excluded plugin hides fixed row in hiddenOf while keeping non-fixed hidden row",
+		);
+		assert.equal(
+			locatedOf(reads(), { ...NOT_ASKED, workspace: pi, thing: fixedId, asker: BOB }).value.kind,
+			"denied",
+			"Locate letInAtHome denies disabled plugin fixed thing",
 		);
 	});
 });

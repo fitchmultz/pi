@@ -10,6 +10,8 @@
 import { defineRegistry } from "@earendil-works/chord";
 import type { ComponentType } from "react";
 
+// A plugin as the page shows it, by its manifest: held once per plugin a list shows, translated, with its icon.
+export { pluginOfName } from "../../things/contract.ts";
 export {
 	type Added,
 	type ConfirmPopoverProps,
@@ -88,12 +90,12 @@ export type {
 	TextRowProps,
 	ValueRowProps,
 } from "../../things/row-tokens.ts";
-// A plugin as the page shows it, by its manifest: held once per plugin a list shows, translated, with its icon.
 export {
 	type ManifestWords,
 	type PluginTextsIndex,
 	pluginIcon,
 	type ShownPlugin,
+	usePluginAbsence,
 	usePluginInfo,
 	usePluginWords,
 } from "../../things/shown-plugins.ts";

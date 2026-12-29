@@ -64,7 +64,8 @@ describe("Global → Radius", { skip: BROWSER_SKIP }, () => {
 			await w.recordFrames();
 			await w.probe("settings-thing", { w: w.pi, t: await account(w) });
 			await w.shows('[data-radius-account="signedOut"]');
-			await w.shows("[data-things-fixed-line]");
+			assert.equal(await w.gone("[data-things-fixed-line]"), true);
+			assert.equal(await w.gone("[data-things-manage]"), true);
 			await w.shows("a[data-radius-open-ports]");
 			await w.shows("[data-providers-start]");
 			assert.equal(await w.gone("[data-providers-method-item]"), true, "OAuth only");

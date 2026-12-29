@@ -570,8 +570,20 @@ describe("the coding app's main area", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(
 					`location.pathname + location.search === ${JSON.stringify(pathTo([w.pi], `/t/${tools}/-/~settings?app=pi.coding.app`))}`,
 				);
-				await browser.wait(
-					`document.querySelector(${JSON.stringify(`${detail} [data-things-fixed-line]`)}) !== null`,
+				await browser.wait(`document.querySelector(${JSON.stringify(`${detail} [data-things-head]`)}) !== null`);
+				assert.equal(
+					await browser.evaluate<boolean>(
+						`document.querySelector(${JSON.stringify(`${detail} [data-things-fixed-line]`)}) === null`,
+					),
+					true,
+					"no generic fixed banner in Global",
+				);
+				assert.equal(
+					await browser.evaluate<boolean>(
+						`document.querySelector(${JSON.stringify(`${detail} [data-things-manage]`)}) === null`,
+					),
+					true,
+					"no empty Manage section",
 				);
 				assert.equal((await browser.history()).index, before + 1, "one step");
 				assert.equal(

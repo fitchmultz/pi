@@ -166,7 +166,9 @@ function base(supervised = false, check: StartCheck = { kind: "ready" }) {
 							: undefined,
 					neededBy: (name) => (name === "acme.base" ? [] : [ids.plugin("acme.user")]),
 					byName: () => undefined,
-				}) as Pick<PluginRows, "byPath" | "location" | "neededBy" | "byName">,
+					applied: () => ({ kinds: {} }),
+					discovery: null,
+				}) as Pick<PluginRows, "byPath" | "location" | "neededBy" | "byName" | "applied" | "discovery">,
 		},
 		apply: async (): Promise<ApplyResult> => {
 			asked.applies++;
@@ -243,14 +245,14 @@ describe("pi.control.plugins", () => {
 			async (ctx) => {
 				const ref = await ctx.get(ControlPlugins, {});
 				// The lists' values only while a list is watched; the discovery and what is owed for `toApply` (over every
-				// row), the discovery once more for the plugin sources' rows (each source's plugins: their object is live
-				// from the start).
+				// row), plus the live-from-start observers: the plugin sources' rows (`discovery`) and `ThingsStore`
+				// (`discovery` and `applied`, for disabled/uninstalled plugin orphan tracking).
 				assert.deepEqual(observers(), {
 					marks: 1,
-					discovery: 2,
+					discovery: 3,
 					failures: 1,
 					pageErrors: 0,
-					applied: 0,
+					applied: 1,
 					owed: 1,
 					// The details' switches, from the start.
 					projection: 1,
@@ -322,10 +324,10 @@ describe("pi.control.plugins", () => {
 			context,
 			{ principal: owner },
 		);
-		// The object ends with its last holder: no value is followed any more but the discovery, which the plugin
-		// sources' object (live from the start, for its routines) follows for its rows.
+		// The object ends with its last holder: no value is followed any more except the live-from-start store observers
+		// (`ControlPluginSources` on `discovery`; `ThingsStore` on `discovery` and `applied`).
 		await eventually(observers, (counts) =>
-			Object.entries(counts).every(([name, n]) => n === (name === "discovery" ? 1 : 0)),
+			Object.entries(counts).every(([name, n]) => n === (name === "discovery" ? 2 : name === "applied" ? 1 : 0)),
 		);
 	});
 

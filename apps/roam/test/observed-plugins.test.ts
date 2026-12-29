@@ -180,6 +180,32 @@ describe("the observed plugins component", () => {
 		);
 	});
 
+	it("publishes when a refused folder changes its claimed plugin name while its verdict text stays the same", async () => {
+		await pluginFolder("broken", "server.ts");
+		await writeFile(
+			join(root, "broken", "plugin.json"),
+			JSON.stringify({ name: "acme.first", version: "1.0.0", title: "", description: "x" }),
+		);
+		await plugins.scripts("server", context);
+		assert.equal(plugins.rows().discovery?.claims.names.has(ids.plugin("acme.first")), true);
+		const observer = recording<DiscoveryRows>();
+		await plugins.discoveryRows.attach(observer, context);
+		await writeFile(
+			join(root, "broken", "plugin.json"),
+			JSON.stringify({ name: "acme.second", version: "1.0.0", title: "", description: "x" }),
+		);
+		await eventually(
+			async () => {
+				await plugins.build([], context);
+				return observer.values.length;
+			},
+			(count) => count > 0,
+		);
+		const claims = plugins.rows().discovery?.claims.names;
+		assert.equal(claims?.has(ids.plugin("acme.first")), false, "old claim dropped");
+		assert.equal(claims?.has(ids.plugin("acme.second")), true, "new claim published");
+	});
+
 	it("takes a scoped apply's judgement as an apply's: its discovery's rows published, only the plugin it took shipped", async () => {
 		await plugins.scripts("server", context);
 		const observer = recording<DiscoveryRows>();

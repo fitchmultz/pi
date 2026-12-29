@@ -145,6 +145,11 @@ export const catalog = {
 					? `조직 정책의 기본값: ${LIST.format(fields)}`
 					: `기기 정책의 기본값: ${LIST.format(fields)}`,
 		notAvailable: "사용할 수 없음",
+		pluginNotInstalled: "플러그인이 설치되어 있지 않음",
+		pluginBuiltIn: "기본 제공",
+		pluginInstalled: "설치됨",
+		pluginYours: "내 플러그인",
+		pluginOriginDetail: (first: string, second: string) => `${first}(${second})`,
 		appCannotShow: (app: string, place: string) => `${app}에서는 ${place}을(를) 보여 줄 수 없습니다.`,
 		openDefault: "기본 보기로 열기",
 		orOpenIn: "또는 다음에서 열기:",

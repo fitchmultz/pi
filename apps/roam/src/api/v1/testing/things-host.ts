@@ -43,7 +43,11 @@ export const THINGS: PluginFacet<PiRoamPrincipal> = { name: "pi.things", facet: 
  * base's place (as `pi.server`, the base's name: `world` loads it unless `more` brings a `pi.server` of its own);
  * loaded beside `THINGS`.
  */
-export function runtimeFacet(config: ServerConfig, host?: () => Host<PiRoamPrincipal>): PluginFacet<PiRoamPrincipal> {
+export function runtimeFacet(
+	config: ServerConfig,
+	host?: () => Host<PiRoamPrincipal>,
+	plugins?: ServerRuntime["plugins"],
+): PluginFacet<PiRoamPrincipal> {
 	return {
 		name: "pi.server",
 		facet: defineFacet((facetHost) => {
@@ -56,6 +60,7 @@ export function runtimeFacet(config: ServerConfig, host?: () => Host<PiRoamPrinc
 						config,
 						modelCatalogOrigin: null,
 						runner: async () => undefined,
+						...(plugins === undefined ? {} : { plugins }),
 						get host() {
 							return host?.();
 						},

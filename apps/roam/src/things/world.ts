@@ -45,6 +45,7 @@ import {
 	type OrderedValueObserver,
 	type PartyKey,
 	type PersonId,
+	type PluginName,
 	reportError,
 	type SessionId,
 	type TableItem,
@@ -288,6 +289,8 @@ type TargetNamesChanges = {
 const NO_ANSWERS: Answers = {};
 const NO_WORKSPACES: ReadonlySet<WorkspaceId> = new Set();
 const NO_KEYS: ReadonlySet<PartyKey | PersonId> = new Set();
+const NO_PLUGINS: ReadonlySet<PluginName> = new Set();
+const NEVER_UNINSTALLED = (): boolean => false;
 
 /**
  * What a World reads besides its caches, now: the kinds, the Make catalog, the declared marks, each kind's summary in
@@ -315,6 +318,16 @@ export type WorldSources = {
 	readonly clock: WorldClock;
 	/** The machine's owner, the person the owner link signs in as (All people marks them: `machineOwner`). */
 	readonly machineOwner: () => PersonId;
+	/**
+	 * The plugins excluded on purpose (off, denied): fixed things of their unregistered kinds are hidden from lists
+	 * without deleting their stored data, so re-enabling the plugin restores them intact. Defaults to empty in tests.
+	 */
+	readonly excluded?: () => ReadonlySet<PluginName>;
+	/**
+	 * Whether `kind` is an unregistered kind whose plugin is confirmed absent from discovery (permanently uninstalled,
+	 * neither active nor excluded/reloading): fixed orphans of such kinds remain removable. Defaults to `false`.
+	 */
+	readonly uninstalledPlugin?: (kind: KindName) => boolean;
 };
 
 /**
@@ -456,6 +469,10 @@ export class World {
 	readonly #clock: WorldClock;
 	/** The machine's owner (`WorldSources.machineOwner`). */
 	readonly #machineOwner: () => PersonId;
+	/** The plugins excluded on purpose (`WorldSources.excluded`). */
+	readonly #excluded: () => ReadonlySet<PluginName>;
+	/** Whether an unregistered kind's plugin is permanently uninstalled (`WorldSources.uninstalledPlugin`). */
+	readonly #uninstalledPlugin: (kind: KindName) => boolean;
 	/** The computed lists by their asker's party key (a person's, a session's agents'): what a role row of theirs asks. */
 	readonly #listsOf = new Map<PartyKey, Set<AskedSource>>();
 	/**
@@ -527,6 +544,8 @@ export class World {
 			archived,
 			clock,
 			machineOwner,
+			excluded = () => NO_PLUGINS,
+			uninstalledPlugin = NEVER_UNINSTALLED,
 		}: WorldSources,
 		context: Context,
 	) {
@@ -542,6 +561,8 @@ export class World {
 		this.#pulses = new Pulses((workspace) => this.#pathOf(workspace), context);
 		this.#clock = clock;
 		this.#machineOwner = machineOwner;
+		this.#excluded = excluded;
+		this.#uninstalledPlugin = uninstalledPlugin;
 		this.#linkExpiries = new Expiries(
 			clock,
 			(due) => {
@@ -626,6 +647,11 @@ export class World {
 		this.#rolePlacesRecataloged();
 		this.#pulses.askAll();
 		this.views.redeclared();
+	}
+
+	/** The excluded or discovered plugins changed: every memo dropped, every view, group view and list asked anew. */
+	excludedChanged(): void {
+		this.#accessAnew();
 	}
 
 	/** Every memo of what workspaces have available dropped; every view, group view and list asked anew. */
@@ -1052,6 +1078,8 @@ export class World {
 			now: () => this.#clock.now(),
 			machineOwner: this.#machineOwner,
 			pi: () => this.pi,
+			excluded: this.#excluded,
+			uninstalledPlugin: this.#uninstalledPlugin,
 		};
 	}
 

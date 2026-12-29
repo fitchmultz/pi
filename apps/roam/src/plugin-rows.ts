@@ -12,13 +12,44 @@ import type {
 	ApplyWhy,
 	PluginMarks,
 	PluginName,
+	PluginOrigin,
 	PluginPath,
 	PluginRow,
+	ProblemRow,
 } from "@earendil-works/pi-roam/v1";
 import type { OwedState } from "@earendil-works/pi-roam/v1/server";
 import type { AppliedFolder, AppliedIdentity } from "./applied-plugins.ts";
 import type { PluginLocation } from "./plugin-files.ts";
+import { reservedName } from "./plugin-manifest.ts";
 import type { FolderVerdict, SelectionSnapshot } from "./plugin-selection.ts";
+
+/** An unreadable plugin folder (`manifest === null` and no `PluginSelection` claim): its root, dir, and origin. */
+export type UnclaimedPluginFolder = {
+	readonly root: string;
+	readonly dir: string;
+	readonly origin: PluginOrigin;
+};
+
+/**
+ * The folders' claimed plugin names from `PluginSelection` (including refused manifests' readable names and last-seen
+ * folder claims), plus any plugin folders with neither a readable manifest nor a claim.
+ */
+export type PluginClaims = {
+	readonly names: ReadonlySet<PluginName>;
+	readonly unclaimed: readonly UnclaimedPluginFolder[];
+};
+
+/**
+ * Atomic, complete discovery snapshot from a real `PluginSelection.judge(...)` pass (`null` when no real discovery
+ * pass has completed, such as `idlePluginsView` or before initial sync). Every field comes from the same pass.
+ */
+export type PluginDiscoverySnapshot = {
+	readonly rows: readonly PluginRow[];
+	readonly problems: readonly ProblemRow[];
+	readonly claims: PluginClaims;
+	readonly ownFoldersSearched: boolean;
+	readonly rootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin">;
+};
 
 /** What a by-name action takes, with its capture (`winner` and the other `claimants`), or why it is refused. */
 export type NameScope =
@@ -52,6 +83,8 @@ export type PluginRows = {
 	scopeOf(name: PluginName): NameScope;
 	/** The capture of one folder (Check again on a folder without a name), or `undefined` when it isn't listed. */
 	folderScope(plugin: PluginPath, root: string): NameScope | undefined;
+	/** Atomic discovery snapshot for absence evaluation (`null` until a real `PluginSelection.judge` pass runs). */
+	readonly discovery: PluginDiscoverySnapshot | null;
 };
 
 /** `snapshot`'s rows with their lookups, `applied` the identity they answer by-name actions with. */
@@ -72,6 +105,7 @@ export function pluginRows(snapshot: SelectionSnapshot, applied: AppliedIdentity
 			const found = at(index, plugin, root);
 			return found === undefined ? undefined : folderScope(index, applied, found);
 		},
+		discovery: index.discovery,
 	};
 }
 
@@ -85,6 +119,7 @@ type Index = {
 	/** Each claimed name's folders, by position. */
 	readonly claims: ReadonlyMap<PluginName, readonly number[]>;
 	readonly neededBy: ReadonlyMap<PluginName, readonly PluginName[]>;
+	readonly discovery: PluginDiscoverySnapshot | null;
 };
 
 /** The lookups of each snapshot: a snapshot's own, gone with it. */
@@ -98,8 +133,11 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 	const byPath = new Map<string, number[]>();
 	const claims = new Map<PluginName, number[]>();
 	const neededBy = new Map<PluginName, PluginName[]>();
+	const claimedNames = new Set<PluginName>();
+	const unclaimed: UnclaimedPluginFolder[] = [];
 	snapshot.rows.forEach((row, position) => {
-		const { claim } = snapshot.verdicts[position]!;
+		const verdict = snapshot.verdicts[position]!;
+		const { claim } = verdict;
 		if (row.verdict.kind === "chosen" && row.manifest !== null) {
 			byName.set(row.manifest.name, row);
 			for (const required of row.manifest.requires) {
@@ -112,13 +150,37 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 		if (rows === undefined) byPath.set(row.plugin, [position]);
 		else rows.push(position);
 		if (claim !== undefined) {
+			claimedNames.add(claim);
 			const folders = claims.get(claim);
 			if (folders === undefined) claims.set(claim, [position]);
 			else folders.push(position);
+		} else if (row.manifest !== null) {
+			if (row.origin === "earendil" || !reservedName(row.manifest.name)) claimedNames.add(row.manifest.name);
+		} else if (verdict.candidate.plugin.layout !== "file") {
+			unclaimed.push({ root: row.root, dir: row.dir, origin: row.origin });
 		}
 	});
 	for (const dependents of neededBy.values()) dependents.sort();
-	const index: Index = { rows: snapshot.rows, verdicts: snapshot.verdicts, byName, byPath, claims, neededBy };
+	const problems: ProblemRow[] = snapshot.discovery.problems.map(({ path, root, error }) => ({ path, root, error }));
+	const discovery: PluginDiscoverySnapshot | null =
+		snapshot.completeness === undefined
+			? null
+			: {
+					rows: snapshot.rows,
+					problems,
+					claims: { names: claimedNames, unclaimed },
+					ownFoldersSearched: snapshot.completeness.ownFoldersSearched,
+					rootOrigins: snapshot.completeness.rootOrigins,
+				};
+	const index: Index = {
+		rows: snapshot.rows,
+		verdicts: snapshot.verdicts,
+		byName,
+		byPath,
+		claims,
+		neededBy,
+		discovery,
+	};
 	INDEXES.set(snapshot, index);
 	return index;
 }

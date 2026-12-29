@@ -2,10 +2,10 @@
 // The one rule the sheet draws its rows by and a place's rows ask before giving a ⋯, so no ⋯ opens a sheet empty of
 // actions (a seeded thing only agents are let in on, at its place: no Open, no Rename, fixed).
 
-import { type KindView, type ManagedRow, mayMake, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { type KindView, type ManagedRow, mayMake, type PluginName, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { useRegistry, useWatch, useWorkspace } from "@earendil-works/pi-roam/v1/web";
-import { ThingPages } from "@earendil-works/pi-roam/v1/web/kit";
-import { useCallback } from "react";
+import { pluginOfName, ThingPages, usePluginAbsence } from "@earendil-works/pi-roam/v1/web/kit";
+import { useCallback, useMemo } from "react";
 import type { LockedSeeds } from "./file-policy-lines.tsx";
 import { useKindsData } from "./kinds-data.ts";
 
@@ -44,23 +44,44 @@ export function useSheetActions(
 	const can = held.kind === "ready" ? held.held.can : undefined;
 	const kinds = useKindsData(KINDS)?.kinds;
 	const makes = useWatch(rows.some((row) => overridable(row, kinds)) ? can?.present?.makes : undefined);
+	const absentNames = useMemo(() => {
+		const names: PluginName[] = [];
+		for (const row of rows) {
+			if (!row.available) {
+				const plugin = pluginOfName(row.kind);
+				if (!names.includes(plugin)) names.push(plugin);
+			}
+		}
+		return names;
+	}, [rows]);
+	const absent = usePluginAbsence(absentNames);
 	const rename = can?.rename !== undefined;
 	const move = can?.move !== undefined;
 	const hide = can?.hide !== undefined;
 	return useCallback(
 		(row: ManagedRow): SheetActions => {
 			const here = row.from === null;
+			const removableFixed = row.fixed && !row.available && absent.has(pluginOfName(row.kind));
 			return {
 				open: row.letIn && (destination === "view" || (pages?.get(row.kind)?.value.views.length ?? 0) > 0),
 				rename: here && row.letIn && rename,
-				// A move changes who gets the thing: only who may share it moves it (`moveThing`'s check).
-				move: here && !row.fixed && row.kept === null && row.letIn && row.shares && move && row.places,
+				// A move changes who gets the thing: only who may share it moves it (`moveThing`'s check), and only
+				// while its kind is registered (`row.available`).
+				move:
+					here &&
+					row.available &&
+					!row.fixed &&
+					row.kept === null &&
+					row.letIn &&
+					row.shares &&
+					move &&
+					row.places,
 				override: overridable(row, kinds) && makes !== undefined && mayMake(makes, { name: row.kind }),
-				remove: here && !row.fixed && row.kept === null && move && row.places,
+				remove: here && (!row.fixed || removableFixed) && row.kept === null && move && row.places,
 				hide: !here && hide && row.places && locked !== "loading" && !locked.has(row.thing),
 			};
 		},
-		[destination, pages, kinds, makes, rename, move, hide, locked],
+		[absent, destination, pages, kinds, makes, rename, move, hide, locked],
 	);
 }
 

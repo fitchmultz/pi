@@ -157,6 +157,11 @@ export const catalog = {
 					? `Standard aus der Richtlinie deiner Organisation: ${LIST.format(fields)}`
 					: `Standard aus der Geräterichtlinie: ${LIST.format(fields)}`,
 		notAvailable: "Nicht verfügbar",
+		pluginNotInstalled: "Plugin nicht installiert",
+		pluginBuiltIn: "Integriert",
+		pluginInstalled: "Installiert",
+		pluginYours: "Dein eigenes",
+		pluginOriginDetail: (first: string, second: string) => `${first} (${second})`,
 		appCannotShow: (app: string, place: string) => `${app} kann ${place} nicht anzeigen.`,
 		openDefault: "Mit Standardansicht öffnen",
 		orOpenIn: "Oder öffnen in:",

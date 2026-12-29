@@ -9,10 +9,12 @@
 import { Button } from "@earendil-works/elanor-react";
 import {
 	type Context,
+	foldName,
 	type KeptFrom,
 	type ManagedRow,
 	mayMake,
 	type PathRow,
+	type PluginName,
 	type ThingId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -41,14 +43,22 @@ import {
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
-import { type ThingFaceShown, ThingPages, useThingFaces } from "@earendil-works/pi-roam/v1/web/kit";
+import {
+	pluginOfName,
+	type ShownPlugin,
+	type ThingFaceShown,
+	ThingPages,
+	usePluginAbsence,
+	usePluginInfo,
+	useThingFaces,
+} from "@earendil-works/pi-roam/v1/web/kit";
 import { type ComponentProps, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThingSettingsPane } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
 import { FilePolicyLines, type LockedSeeds, useLockedSeeds } from "./file-policy-lines.tsx";
 import { useKindsData } from "./kinds-data.ts";
 import { OpensWithRow, useOpensWithChoices, viewOpensWith } from "./opens-with-choice.tsx";
-import { page } from "./page-messages.ts";
+import { ORIGIN_WORD, page } from "./page-messages.ts";
 import { useSheetActions } from "./row-actions.ts";
 import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
@@ -148,13 +158,35 @@ function FaceRows({
 	const scope = useThingTitleScope();
 	const names = useNames();
 	const locked = useLockedSeeds();
+	const kinds = useKindsData(KINDS)?.kinds;
+	const pluginName = titled === "host" ? undefined : kinds?.[row.kind]?.plugin;
+	const pluginNames = useMemo(() => (pluginName === undefined ? NO_PLUGINS : [pluginName]), [pluginName]);
+	const plugins = usePluginInfo(pluginNames);
+	const pluginInfo = pluginName === undefined ? undefined : plugins?.get(pluginName);
+	const absentNames = useMemo(
+		() => (row.available ? NO_PLUGINS : [pluginOfName(row.kind)]),
+		[row.available, row.kind],
+	);
+	const absent = usePluginAbsence(absentNames);
+	const pluginNotInstalled = !row.available && absent.has(pluginOfName(row.kind));
+	const removableFixed = row.fixed && pluginNotInstalled;
+	const showsManage = here && (!row.fixed || removableFixed);
 	const asked = useMemo(() => [row], [row]);
 	const actions = useSheetActions(workspace, asked, "settings", locked)(row);
 	const from = placeName(path, row.from ?? workspace, names);
 	const note = useThingRowNote({ workspace, row, from }, actions);
-	// Global and Session Settings use the compact quick menu for rows with actions.
+	// Global and Session Settings use the compact quick menu for rows with actions; never render an empty Manage
+	// section over a fixed setting (Rename lives in the title, so fixed settings without Delete have no Manage rows),
+	// and suppress a duplicate "unregistered" block note when the dedicated uninstalled-plugin notice is already shown.
+	const redundantBlocked = pluginNotInstalled && note?.kind === "blocked" && note.reason === "unregistered";
 	const manageNote =
-		(navigation === "host" || path.length === 1) && Object.values(actions).includes(true) ? note : undefined;
+		(navigation === "host" || path.length === 1) &&
+		Object.values(actions).includes(true) &&
+		note?.kind !== "fixed" &&
+		!redundantBlocked &&
+		(showsManage || !here)
+			? note
+			: undefined;
 	const rows = (
 		<div
 			className={styles.face}
@@ -173,11 +205,16 @@ function FaceRows({
 					<Status awaits={page?.status !== undefined} row={row} workspace={workspace} />
 				) : null
 			) : (
-				<Head awaits={page?.status !== undefined} path={path} row={row} workspace={workspace} />
+				<Head awaits={page?.status !== undefined} path={path} plugin={pluginInfo} row={row} workspace={workspace} />
 			)}
-			{here && row.fixed && manageNote?.kind !== "fixed" ? <FixedLine workspace={workspace} /> : null}
+			{here && row.fixed && !removableFixed ? <FixedLine global={path.length === 1} workspace={workspace} /> : null}
+			{pluginNotInstalled ? <PluginNotInstalledLine /> : null}
 			{here && row.kept !== null && manageNote?.kind !== "kept" ? <KeptLine kept={row.kept} /> : null}
-			{row.blocked !== null && manageNote?.kind !== "blocked" ? <BlockedLine block={row.blocked} /> : null}
+			{row.blocked !== null &&
+			manageNote?.kind !== "blocked" &&
+			!(pluginNotInstalled && row.blocked.reason === "unregistered") ? (
+				<BlockedLine block={row.blocked} />
+			) : null}
 			<FilePolicyLines row={row} />
 			{here ? null : <FromLine locked={locked} path={path} row={row} workspace={workspace} />}
 			{row.letIn ? (
@@ -187,7 +224,7 @@ function FaceRows({
 			) : null}
 			{/* Share marks its parties' list as awaited: the face waits for it. */}
 			{face.share && (row.letIn || row.shares) ? <ShareRows thing={thing} workspace={workspace} /> : null}
-			{here && !row.fixed ? (
+			{showsManage ? (
 				<Manage face={face} manage={manage} note={manageNote} row={row} workspace={workspace} />
 			) : (
 				<ManageNote headed note={manageNote} />
@@ -244,20 +281,23 @@ function Head({
 	row,
 	path,
 	awaits,
+	plugin,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly row: ManagedRow;
 	readonly path: readonly PathRow[];
 	readonly awaits: boolean;
+	readonly plugin: ShownPlugin | undefined;
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
 	const Icon = useKindIcon()(row.kind);
 	const kind = names.kind(row.kind);
 	const place = placeName(path, row.from ?? workspace, names);
+	const thingName = names.thing(row.kind, row.name);
 	// A name that is its kind's title says the kind already: the line says only where.
-	const named = names.thing(row.kind, row.name) !== kind;
-	const line =
+	const named = thingName !== kind;
+	const baseLine =
 		row.from === null
 			? named
 				? t("kindIn", kind, place)
@@ -265,8 +305,20 @@ function Head({
 			: named
 				? t("kindFrom", kind, place)
 				: t("fromPlace", place);
+	let subtitle = baseLine;
+	if (plugin !== undefined) {
+		const origin = t(ORIGIN_WORD[plugin.info.origin]);
+		const foldedPlugin = foldName(plugin.title);
+		const repeats = foldName(thingName) === foldedPlugin || (named && foldName(kind) === foldedPlugin);
+		const source = repeats
+			? origin
+			: plugin.info.origin === "earendil"
+				? t("pluginOriginDetail", origin, plugin.title)
+				: t("pluginOriginDetail", plugin.title, origin);
+		subtitle = `${baseLine} · ${source}`;
+	}
 	return (
-		<PageHeader Icon={Icon} title={<Name row={row} workspace={workspace} />} subtitle={line}>
+		<PageHeader Icon={Icon} title={<Name row={row} workspace={workspace} />} subtitle={subtitle}>
 			{row.letIn ? <Status awaits={awaits} row={row} workspace={workspace} /> : null}
 		</PageHeader>
 	);
@@ -482,8 +534,9 @@ function Manage({
 		move !== undefined && row.kept === null && row.places && face.manage.includes(item) && manage.includes(item);
 	const renames = row.letIn && rename !== undefined && startRename !== undefined;
 	const opens = row.letIn && manage.includes("opensWith") && choices.length > 0;
-	// A move changes who gets the thing: only who may share it moves it (`moveThing`'s check).
-	const moves = row.letIn && row.shares && offers("move");
+	// A move changes who gets the thing: only who may share it moves it (`moveThing`'s check), and only while its kind
+	// is registered (`row.available`).
+	const moves = row.available && !row.fixed && row.letIn && row.shares && offers("move");
 	const deletes = offers("delete");
 	if (!renames && !opens && !moves && !deletes) return <ManageNote headed note={note} />;
 	return (
@@ -562,15 +615,13 @@ function ManageNote({
 	readonly headed?: boolean;
 }) {
 	const { t } = useMessages(page);
-	if (note === undefined) return null;
+	if (note === undefined || note.kind === "fixed") return null;
 	const data =
-		note.kind === "fixed"
-			? { "data-things-fixed-line": note.workspaceKind }
-			: note.kind === "kept"
-				? { "data-things-kept-line": note.layer }
-				: note.kind === "blocked"
-					? { "data-things-blocked-line": note.reason }
-					: {};
+		note.kind === "kept"
+			? { "data-things-kept-line": note.layer }
+			: note.kind === "blocked"
+				? { "data-things-blocked-line": note.reason }
+				: {};
 	return (
 		<>
 			{headed ? <RowHeading>{t("manage")}</RowHeading> : null}
@@ -584,15 +635,24 @@ function ManageNote({
 	);
 }
 
-/** Why a fixed thing has no Move or Delete (`useFixedLine`), on faces without a quick menu for that row. */
-function FixedLine({ workspace }: { readonly workspace: WorkspaceId }) {
+/**
+ * Why a fixed thing has no Move or Delete (`useFixedLine`), omitted on Global when the workspace kind declares no
+ * custom `fixedLine` (the generic fallback is redundant there).
+ */
+function FixedLine({ workspace, global }: { readonly workspace: WorkspaceId; readonly global: boolean }) {
 	const fixed = useFixedLine(workspace);
-	if (fixed === undefined) return null;
+	if (fixed === undefined || (global && !fixed.custom)) return null;
 	return (
 		<RowNote data={{ "data-things-fixed-line": fixed.kind }} Icon={LockIcon}>
 			{fixed.line}
 		</RowNote>
 	);
+}
+
+/** Notice shown when a thing's kind is unregistered and its plugin is no longer installed. */
+function PluginNotInstalledLine() {
+	const { t } = useMessages(page);
+	return <RowNote data={{ "data-things-uninstalled-plugin": "" }}>{t("pluginNotInstalled")}</RowNote>;
 }
 
 /**
@@ -648,6 +708,12 @@ function Confirm({
 		/>
 	);
 }
+
+/** What the face reads of the kinds' data. */
+const KINDS = ["kinds"] as const;
+
+/** No plugin names to hold. */
+const NO_PLUGINS: readonly PluginName[] = [];
 
 /** A hold reading no member. */
 const NO_READ = [] as const;
