@@ -5,7 +5,7 @@
 
 import { Button, ButtonLink, CodeSnippet, Collapsible, EmptyState } from "@earendil-works/elanor-react";
 import { reportError } from "@earendil-works/pi-roam/v1";
-import { Component, type ComponentType, Fragment, type ReactNode } from "react";
+import { Component, type ComponentType, type ReactNode } from "react";
 
 /** What the boundary shows and what it keeps: the code it renders with, and the error that threw (if any). */
 type BoundaryProps = {
@@ -30,14 +30,13 @@ type BoundaryProps = {
 type BoundaryState = {
 	readonly code: readonly unknown[];
 	readonly failed: { readonly error: unknown } | undefined;
-	readonly attempt: number;
 };
 
 /** Renders `children`, or the error they threw while rendering, until `code` changes or the user reloads the view. */
 export class ViewBoundary extends Component<BoundaryProps, BoundaryState> {
 	constructor(props: BoundaryProps) {
 		super(props);
-		this.state = { code: props.code, failed: undefined, attempt: 0 };
+		this.state = { code: props.code, failed: undefined };
 	}
 
 	/** New code, or another address, starts without the old error. */
@@ -63,14 +62,14 @@ export class ViewBoundary extends Component<BoundaryProps, BoundaryState> {
 		if (previous.failed !== undefined && this.state.failed === undefined) this.props.onFailed?.(false);
 	}
 
-	/** Resets the error state and remounts the view so transient failures recover cleanly. */
+	/** Resets the error state so the unmounted children mount afresh on recovery. */
 	private readonly reload = (): void => {
-		this.setState((state) => ({ failed: undefined, attempt: state.attempt + 1 }));
+		this.setState({ failed: undefined });
 	};
 
 	render(): ReactNode {
-		const { failed, attempt } = this.state;
-		if (failed === undefined) return <Fragment key={attempt}>{this.props.children}</Fragment>;
+		const { failed } = this.state;
+		if (failed === undefined) return this.props.children;
 		const text = failed.error instanceof Error ? failed.error.message : String(failed.error);
 		const Frame = this.props.frame;
 		const shown = (

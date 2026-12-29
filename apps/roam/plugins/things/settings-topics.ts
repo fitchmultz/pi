@@ -42,7 +42,7 @@ const PATTERN_RULES: readonly (readonly [RegExp, SettingsTopic])[] = [
 	[/(^|[.\-_])(tool|mcp|browser|macuse|skill|codemode)s?($|[.\-_])/i, "tools"],
 	[/(^|[.\-_])(model|provider|routing)s?($|[.\-_])/i, "models"],
 	[
-		/(^|[.\-_])(auth|workos|vault|secret|account|credential|oauth|radius|backup|public[-_]?address|people|link|key)s?($|[.\-_])/i,
+		/(^|[.\-_])(auth|workos|vault|secret|account|credential|oauth|backup|public[-_]?address|people|link|key)s?($|[.\-_])/i,
 		"accountsAndSecrets",
 	],
 	[/(^|[.\-_])(session|compaction|posthorse|memory|history|prompt|instruction|template)s?($|[.\-_])/i, "sessions"],

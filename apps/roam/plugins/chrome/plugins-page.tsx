@@ -28,7 +28,6 @@ import {
 	type ApplyRecord,
 	type ApplyWhy,
 	type Context,
-	type KindName,
 	NO_TIME,
 	type PageError,
 	PI_WORKSPACE,
@@ -86,7 +85,6 @@ import {
 import {
 	type More,
 	pluginIcon,
-	pluginOfName,
 	SettingsInitialQuery,
 	ThingPages,
 	useDialog,
@@ -971,8 +969,7 @@ function usePluginSettingsTargets(): ReadonlyMap<
 			}
 		}
 		if (piSettings !== undefined) {
-			for (const entry of piSettings) {
-				const plugin = pluginOfName(entry.part as KindName);
+			for (const { plugin } of piSettings) {
 				const existing = targets.get(plugin);
 				if (existing === undefined) targets.set(plugin, { plugin, workspace, things: [], piSettings: 1 });
 				else existing.piSettings += 1;

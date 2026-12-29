@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { partyKey } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, partyKey, ThingKindsView } from "@earendil-works/pi-roam/v1";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import testApp from "../../../test/plugins/test-app/web.tsx";
 import { FACE, sheetOf } from "./share-selectors.ts";
@@ -61,7 +61,21 @@ describe("what the Settings face holds (counted from the frames the page sends)"
 		const holds = page.frames.holds().filter(({ contract }) => contract.startsWith("pi.things."));
 		const named = holds.map(({ contract, params }) => `${contract} ${params}`);
 		assert.equal(new Set(named).size, named.length, `no object held twice: ${named.join(" | ")}`);
-		assert.deepEqual(holds.map(({ contract }) => contract).sort(), FACE_HOLDS, named.join(" | "));
+		const [atPi, atTeam, kindsView] = await Promise.all([
+			page.things.placesIn(pi),
+			page.things.placesIn(page.team),
+			page.host.get(ThingKindsView, {}, context),
+		]);
+		const expectedPlugins = [
+			...new Set([...atPi, ...atTeam].flatMap(({ kind }) => kindsView.kinds.value[kind]?.plugin ?? [])),
+		].sort();
+		const heldPlugins = holds
+			.filter(({ contract }) => contract === "pi.things.plugin-info")
+			.map(({ params }) => (JSON.parse(params) as { readonly name: string }).name)
+			.sort();
+		const coreHolds = holds.filter(({ contract }) => contract !== "pi.things.plugin-info");
+		assert.deepEqual(heldPlugins, expectedPlugins, "exact contributor plugins held for attribution");
+		assert.deepEqual(coreHolds.map(({ contract }) => contract).sort(), FACE_HOLDS, named.join(" | "));
 	});
 });
 

@@ -32,12 +32,12 @@ import {
 	AddThing,
 	ArchiveIcon,
 	ChevronRightIcon,
+	type ComposedPiSetting,
 	DeleteIcon,
 	groupRows,
 	LockIcon,
 	MoveDialog,
 	overrideStateOf,
-	type PiSetting,
 	PiSettings,
 	plugin,
 	RowHeading,
@@ -70,7 +70,6 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import {
 	type KindGroup,
-	pluginOfName,
 	type RowData,
 	SettingsInitialQuery,
 	ThingPages,
@@ -586,9 +585,9 @@ type HubConfig = {
 	readonly generalControls: ReactNode;
 	readonly hiddenRows: readonly ManagedRow[];
 	readonly kinds: Readonly<Record<string, KindView>>;
-	readonly piSettings: readonly PiSetting[];
+	readonly piSettings: readonly ComposedPiSetting[];
 	readonly source: (row: ManagedRow) => PluginSource | undefined;
-	readonly piSettingSource: (entry: PiSetting) => PluginSource | undefined;
+	readonly piSettingSource: (entry: ComposedPiSetting) => PluginSource | undefined;
 	readonly topic: (row: ManagedRow) => SettingsTopic;
 	readonly onReset?: (row: ManagedRow) => void;
 	readonly resetPending: boolean;
@@ -646,10 +645,10 @@ const HubGroups = memo(function HubGroups({
 			...new Set([
 				...props.rows.flatMap(({ kind }) => kinds[kind]?.plugin ?? []),
 				...hiddenRows.flatMap(({ kind }) => kinds[kind]?.plugin ?? []),
-				...piSettings.map(({ part }) => pluginOfName(part as KindName)),
+				...(pi && owner ? piSettings.map(({ plugin }) => plugin) : []),
 			]),
 		],
-		[props.rows, hiddenRows, kinds, piSettings],
+		[props.rows, hiddenRows, kinds, pi, owner, piSettings],
 	);
 	const plugins = usePluginInfo(pluginNames);
 	const hub: HubConfig = {
@@ -672,7 +671,7 @@ const HubGroups = memo(function HubGroups({
 			return shown === undefined ? undefined : { title: shown.title, origin: shown.info.origin };
 		},
 		piSettingSource: (entry) => {
-			const shown = plugins?.get(pluginOfName(entry.part as KindName));
+			const shown = plugins?.get(entry.plugin);
 			return shown === undefined ? undefined : { title: shown.title, origin: shown.info.origin };
 		},
 		topic: (row) => topicOfRow(row, kinds[row.kind], pages?.get(row.kind)?.value),
@@ -684,7 +683,7 @@ const HubGroups = memo(function HubGroups({
 	return <KindGroups {...props} hub={hub} order="name" />;
 });
 
-const NO_PI_SETTINGS: readonly PiSetting[] = [];
+const NO_PI_SETTINGS: readonly ComposedPiSetting[] = [];
 const EMPTY_KINDS: Readonly<Record<string, KindView>> = {};
 const EMPTY_THING_IDS: ReadonlySet<ThingId> = new Set();
 
@@ -941,7 +940,7 @@ const KindGroups = memo(function KindGroups({
 		? Map.groupBy(
 				hub.piSettings.filter((entry) => {
 					if (hub.pluginFilter !== undefined) {
-						return pluginOfName(entry.part as KindName) === hub.pluginFilter;
+						return entry.plugin === hub.pluginFilter;
 					}
 					const topic = topicOfPiSetting(entry);
 					const source = hub.piSettingSource(entry);

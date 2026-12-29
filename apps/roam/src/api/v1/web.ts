@@ -142,6 +142,7 @@ export {
 	Apps,
 	appView,
 	ChoiceRow,
+	type ComposedPiSetting,
 	ConfirmPopover,
 	ConfirmSheet,
 	type Destination,

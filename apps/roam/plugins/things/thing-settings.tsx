@@ -206,12 +206,10 @@ function FaceRows({
 					<Status awaits={page?.status !== undefined} row={row} workspace={workspace} />
 				) : null
 			) : (
-				<>
-					<Head awaits={page?.status !== undefined} path={path} row={row} workspace={workspace} />
-					{pluginInfo === undefined ? null : <PluginSourceLine plugin={pluginInfo} row={row} />}
-				</>
+				<Head awaits={page?.status !== undefined} path={path} row={row} workspace={workspace} />
 			)}
 			{here && row.fixed && !removableFixed ? <FixedLine global={path.length === 1} workspace={workspace} /> : null}
+			{titled === "host" || pluginInfo === undefined ? null : <PluginSourceLine plugin={pluginInfo} row={row} />}
 			{pluginNotInstalled ? <PluginNotInstalledLine /> : null}
 			{here && row.kept !== null && manageNote?.kind !== "kept" ? <KeptLine kept={row.kept} /> : null}
 			{row.blocked !== null &&
