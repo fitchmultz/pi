@@ -120,8 +120,11 @@ export function WorkspaceSettingsPaneView({ workspace, manage, omitKinds }: Pane
 	return <Face host="pane" key={workspace} manage={manage} omitKinds={omitKinds} workspace={workspace} />;
 }
 
-/** Keep a search with its history entry on Back. On desktop the list stays mounted beside the detail. */
-const SettingsQuery = plugin(thingsPlugin.name).pageSlot<string>("settings-query", { initial: "" });
+/** Keep a search and optional exact plugin filter with its history entry on Back. */
+type SettingsSearchState = { readonly query: string; readonly plugin: string | undefined };
+const SettingsQuery = plugin(thingsPlugin.name).pageSlot<SettingsSearchState>("settings-query", {
+	initial: { query: "", plugin: undefined },
+});
 
 /** The face (see the file's head); in a host's pane (`host: "pane"`) without its way up. */
 function Face({
@@ -165,15 +168,28 @@ function Face({
 	const [adding, setAdding] = useState(false);
 	const [activeTopic, setActiveTopic] = useState<SettingsTopic | "all">("all");
 	const [screen] = useState(useScreenId());
-	const [query, setQuery] = usePageSlot(SettingsQuery, screen);
+	const [search, setSearch] = usePageSlot(SettingsQuery, screen);
+	const query = search.query;
+	const pluginFilter = search.plugin;
 	const hostRef = useHost();
 	useEffect(() => {
 		const pending = slotOf(hostRef, SettingsInitialQuery, workspace);
 		const initial = pending.read();
-		if (initial === "") return;
-		pending.set("");
-		setQuery(initial);
-	}, [hostRef, workspace, setQuery]);
+		if (initial.kind === "none") return;
+		pending.set({ kind: "none" });
+		setActiveTopic("all");
+		switch (initial.kind) {
+			case "query":
+				setSearch({ query: initial.query, plugin: undefined });
+				break;
+			case "plugin":
+				setSearch({ query: initial.label, plugin: initial.plugin });
+				break;
+		}
+	}, [hostRef, workspace, setSearch]);
+	const handleQueryChange = (next: string) => {
+		setSearch({ query: next, plugin: undefined });
+	};
 	const resetAction = useAction(ready?.can.move);
 	// The lists below are memo parts given values made once per change of what they are made of (the rows, the kinds,
 	// the face), never of the place's `info`: a rename renders the head alone.
@@ -262,7 +278,7 @@ function Face({
 							autoFocus={false}
 							clearLabel={t("clearSettingsSearch")}
 							placeholder={t("searchSettings")}
-							onChange={setQuery}
+							onChange={handleQueryChange}
 							value={query}
 						/>
 						<HubGroups
@@ -275,6 +291,7 @@ function Face({
 							owner={Boolean(pi && owner)}
 							pi={pi}
 							place={place}
+							pluginFilter={pluginFilter}
 							query={query}
 							resetPending={resetAction.pending}
 							workspace={workspace}
@@ -466,6 +483,7 @@ type PluginSource = { readonly title: string; readonly origin: PluginOrigin };
 
 type HubConfig = {
 	readonly activeTopic: SettingsTopic | "all";
+	readonly pluginFilter: string | undefined;
 	readonly query: string;
 	readonly loading: boolean;
 	readonly owner: boolean;
@@ -483,6 +501,7 @@ type HubConfig = {
 const HubGroups = memo(function HubGroups({
 	kinds,
 	activeTopic,
+	pluginFilter,
 	query,
 	owner,
 	pi,
@@ -492,6 +511,7 @@ const HubGroups = memo(function HubGroups({
 }: {
 	readonly kinds: Readonly<Record<string, KindView>>;
 	readonly activeTopic: SettingsTopic | "all";
+	readonly pluginFilter: string | undefined;
 	readonly query: string;
 	readonly owner: boolean;
 	readonly pi: boolean;
@@ -520,6 +540,7 @@ const HubGroups = memo(function HubGroups({
 	const plugins = usePluginInfo(pluginNames);
 	const hub: HubConfig = {
 		activeTopic,
+		pluginFilter,
 		query,
 		loading: plugins === undefined,
 		owner,
@@ -683,7 +704,7 @@ const KindGroups = memo(function KindGroups({
 	// In the hub, partition rows by their declared/classified topic FIRST, then fold by interface within each topic
 	// so two kinds sharing an interface with different declared topics never get collapsed into the wrong topic.
 	const words = wordsOf(hub?.query ?? "");
-	const searching = words.length > 0;
+	const filtering = words.length > 0 || hub?.pluginFilter !== undefined;
 	const toOrdered = (groups: readonly { readonly group: KindGroup; readonly rows: readonly ManagedRow[] }[]) => {
 		const mapped = groups.map(({ group, rows: groupThings }) => {
 			const only = groupThings.length === 1 ? groupThings[0] : undefined;
@@ -694,7 +715,10 @@ const KindGroups = memo(function KindGroups({
 		return mapped;
 	};
 	const matchesRow = (row: ManagedRow): boolean => {
-		if (hub === undefined || !searching) return true;
+		if (hub === undefined || !filtering) return true;
+		if (hub.pluginFilter !== undefined) {
+			return hub.kinds[row.kind]?.plugin === hub.pluginFilter;
+		}
 		const group = grouping.groupOf(row.kind);
 		const source = hub.source(row);
 		const terms = [
@@ -718,7 +742,7 @@ const KindGroups = memo(function KindGroups({
 			: new Map(
 					SETTINGS_TOPICS.map((topic) => {
 						const topicRows = rows.filter((row) => hub.topic(row) === topic && matchesRow(row));
-						const groupedTopic = searching
+						const groupedTopic = filtering
 							? topicRows.map((row) => ({
 									group: grouping.groupOf(row.kind),
 									rows: [row] as readonly ManagedRow[],
@@ -751,27 +775,30 @@ const KindGroups = memo(function KindGroups({
 			</Button>
 		);
 	};
-	const renderGroup = ({ group, rows: things, name }: (typeof allOrdered)[number]) => (
-		<GroupRows
-			aside={kindAside}
-			description={description}
-			group={group}
-			groupLine={hub !== undefined && group.key === AgentTools.name ? t("agentToolsLine") : undefined}
-			key={words.length === 0 ? group.key : things[0]!.thing}
-			label={label}
-			more={more}
-			name={name}
-			onOpen={open}
-			onToggle={() => toggle(group.key)}
-			open={unfolded.has(group.key)}
-			resetControl={resetControl}
-			rows={things}
-		/>
-	);
+	const renderGroup = ({ group, rows: things, name }: (typeof allOrdered)[number], topic?: SettingsTopic) => {
+		const foldKey = topic === undefined ? group.key : `${topic}:${group.key}`;
+		return (
+			<GroupRows
+				aside={kindAside}
+				description={description}
+				group={group}
+				groupLine={hub !== undefined && group.key === AgentTools.name ? t("agentToolsLine") : undefined}
+				key={!filtering ? foldKey : things[0]!.thing}
+				label={label}
+				more={more}
+				name={name}
+				onOpen={open}
+				onToggle={() => toggle(foldKey)}
+				open={unfolded.has(foldKey)}
+				resetControl={resetControl}
+				rows={things}
+			/>
+		);
+	};
 	if (hub === undefined || sections === undefined) {
 		return (
 			<>
-				{(flatOrdered ?? []).map(renderGroup)}
+				{(flatOrdered ?? []).map((entry) => renderGroup(entry))}
 				{selected === undefined ? null : (
 					<ThingRowSheet
 						destination={tap === "open" ? "view" : "settings"}
@@ -786,7 +813,7 @@ const KindGroups = memo(function KindGroups({
 		);
 	}
 	const matchesTerms = (terms: readonly string[]): boolean => {
-		if (!searching) return true;
+		if (!filtering) return true;
 		const text = foldName(terms.join(" "));
 		return words.every((word) => text.includes(word));
 	};
@@ -794,6 +821,9 @@ const KindGroups = memo(function KindGroups({
 	const piSettingsByTopic = showPiAdmin
 		? Map.groupBy(
 				hub.piSettings.filter((entry) => {
+					if (hub.pluginFilter !== undefined) {
+						return pluginOfName(entry.part as KindName) === hub.pluginFilter;
+					}
 					const topic = topicOfPiSetting(entry);
 					const terms = [
 						t(TOPIC_MESSAGE[topic]),
@@ -809,13 +839,24 @@ const KindGroups = memo(function KindGroups({
 			)
 		: undefined;
 	const ownerDirectoryMatches =
-		showPiAdmin && matchesTerms([t(TOPIC_MESSAGE.accountsAndSecrets), t("allPeople"), t("allGroups"), t("allLinks")]);
-	const topicsToShow = searching || hub.activeTopic === "all" ? SETTINGS_TOPICS : ([hub.activeTopic] as const);
-	const anyMatch =
-		allOrdered.length > 0 || (piSettingsByTopic !== undefined && piSettingsByTopic.size > 0) || ownerDirectoryMatches;
+		showPiAdmin &&
+		(hub.pluginFilter !== undefined
+			? hub.pluginFilter === "pi.things"
+			: matchesTerms([t(TOPIC_MESSAGE.accountsAndSecrets), t("allPeople"), t("allGroups"), t("allLinks")]));
+	const topicsToShow = hub.activeTopic === "all" ? SETTINGS_TOPICS : ([hub.activeTopic] as const);
+	const anyMatch = topicsToShow.some((topic) => {
+		const entries = sections.get(topic);
+		const extraRows = piSettingsByTopic?.get(topic);
+		const ownerDirectory = ownerDirectoryMatches && topic === "accountsAndSecrets";
+		return (
+			(entries !== undefined && entries.length > 0) ||
+			(extraRows !== undefined && extraRows.length > 0) ||
+			ownerDirectory
+		);
+	});
 	return (
 		<>
-			{searching && !anyMatch ? (
+			{filtering && !anyMatch ? (
 				hub.loading ? (
 					<RowNote data={{ "data-things-settings-loading": "" }}>{t("loadingSettings")}</RowNote>
 				) : (
@@ -831,7 +872,7 @@ const KindGroups = memo(function KindGroups({
 					(extraRows !== undefined && extraRows.length > 0) ||
 					ownerDirectory;
 				if (!hasItems) {
-					if (hub.activeTopic === topic && !searching) {
+					if (hub.activeTopic === topic && !filtering) {
 						return (
 							<section data-things-topic={topic} key={topic}>
 								<RowHeading>{t(TOPIC_MESSAGE[topic])}</RowHeading>
@@ -844,7 +885,9 @@ const KindGroups = memo(function KindGroups({
 				return (
 					<section data-things-topic={topic} key={topic}>
 						<RowHeading>{t(TOPIC_MESSAGE[topic])}</RowHeading>
-						{entries === undefined || entries.length === 0 ? null : <RowList>{entries.map(renderGroup)}</RowList>}
+						{entries === undefined || entries.length === 0 ? null : (
+							<RowList>{entries.map((entry) => renderGroup(entry, topic))}</RowList>
+						)}
 						{extraRows === undefined || extraRows.length === 0 ? null : (
 							<RowList>
 								{extraRows.map(({ part, component: Row }) => (

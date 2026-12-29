@@ -490,8 +490,14 @@ export type TitleRowProps = {
  * `actions`. The title gives way first (truncated), every button keeps its size.
  */
 export const TitleRow = thingsWeb.component<TitleRowProps>("title-row");
-/** Optional prefilled filter query passed when jumping to a workspace's Settings hub (consumed once on open). */
-export const SettingsInitialQuery = thingsWeb.pageSlot<string>("settings-initial-query", { initial: "" });
+/** Optional prefilled filter passed when jumping to a workspace's Settings hub (consumed once on open). */
+export type SettingsInitialFilter =
+	| { readonly kind: "none" }
+	| { readonly kind: "query"; readonly query: string }
+	| { readonly kind: "plugin"; readonly plugin: string; readonly label: string };
+export const SettingsInitialQuery = thingsWeb.pageSlot<SettingsInitialFilter>("settings-initial-query", {
+	initial: { kind: "none" },
+});
 
 /**
  * Makes a thing of `Kind` in `workspace` as the signed-in person, through `Workspace.makeThing` (target §8): only a

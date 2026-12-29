@@ -383,9 +383,11 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 																	{ kind: "settings" },
 																);
 															} else {
-																slotOf(pageHost, SettingsInitialQuery, target.workspace).set(
-																	each.title,
-																);
+																slotOf(pageHost, SettingsInitialQuery, target.workspace).set({
+																	kind: "plugin",
+																	plugin: target.plugin,
+																	label: each.title,
+																});
 																links.open(
 																	{ kind: "workspace", workspace: target.workspace },
 																	{ kind: "settings" },
@@ -927,7 +929,12 @@ const GROUP_WORDS = { earendil: "groupEarendil", yours: "groupYours" } as const;
 /** One shared lookup of Global settings targets (managed things + PiSettings) per plugin with zero per-row holds. */
 function usePluginSettingsTargets(): ReadonlyMap<
 	PluginName,
-	{ readonly workspace: WorkspaceId; readonly things: readonly ThingId[]; readonly piSettings: number }
+	{
+		readonly plugin: PluginName;
+		readonly workspace: WorkspaceId;
+		readonly things: readonly ThingId[];
+		readonly piSettings: number;
+	}
 > {
 	const global = useWorkspace(PI_WORKSPACE, PI_INFO);
 	const workspace = global.kind === "ready" ? global.held.data.info.workspace : undefined;
@@ -939,7 +946,12 @@ function usePluginSettingsTargets(): ReadonlyMap<
 	return useMemo(() => {
 		const targets = new Map<
 			PluginName,
-			{ readonly workspace: WorkspaceId; readonly things: ThingId[]; piSettings: number }
+			{
+				readonly plugin: PluginName;
+				readonly workspace: WorkspaceId;
+				readonly things: ThingId[];
+				piSettings: number;
+			}
 		>();
 		if (workspace === undefined) return targets;
 		if (kinds !== undefined && listed.kind === "ready" && pages !== undefined) {
@@ -949,7 +961,7 @@ function usePluginSettingsTargets(): ReadonlyMap<
 				if (plugin === undefined) continue;
 				if (pages.get(row.kind)?.value.settings === undefined) continue;
 				const existing = targets.get(plugin);
-				if (existing === undefined) targets.set(plugin, { workspace, things: [row.thing], piSettings: 0 });
+				if (existing === undefined) targets.set(plugin, { plugin, workspace, things: [row.thing], piSettings: 0 });
 				else existing.things.push(row.thing);
 			}
 		}
@@ -957,7 +969,7 @@ function usePluginSettingsTargets(): ReadonlyMap<
 			for (const entry of piSettings) {
 				const plugin = pluginOfName(entry.part as KindName);
 				const existing = targets.get(plugin);
-				if (existing === undefined) targets.set(plugin, { workspace, things: [], piSettings: 1 });
+				if (existing === undefined) targets.set(plugin, { plugin, workspace, things: [], piSettings: 1 });
 				else existing.piSettings += 1;
 			}
 		}
@@ -1009,12 +1021,12 @@ function PluginRow({
 		return (
 			<ValueRow
 				data={data}
-				description={update}
+				description={update ?? (listed.description || undefined)}
 				href={href}
 				Icon={Icon}
 				label={title}
 				more={settingsMore}
-				value={state.kind === "loaded" ? undefined : <StateWord state={state} />}
+				value={state.kind === "loaded" ? available : <StateWord state={state} />}
 			/>
 		);
 	if (current.kind === "required")
@@ -1026,6 +1038,7 @@ function PluginRow({
 				Icon={Icon}
 				label={title}
 				more={settingsMore}
+				value={available}
 			/>
 		);
 	return (

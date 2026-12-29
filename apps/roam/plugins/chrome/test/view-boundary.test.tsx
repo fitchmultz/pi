@@ -28,7 +28,10 @@ describe("the view's boundary", () => {
 		await page.user.click(document.querySelector<HTMLButtonElement>("[data-view-reload]")!);
 		await waitFor(() => assert.ok(page.errors.length > errorsBeforeReload, "Reload view re-mounted and retried"));
 		assert.ok(document.querySelector("[data-view-error]") !== null, "still fails while view throws");
-		history.pushState({ roamEntry: crypto.randomUUID() }, "", "/");
+		// Re-query Go home after Reload view remounted the fallback, then click it and verify Home renders.
+		const remountedGoHome = document.querySelector<HTMLAnchorElement>("[data-view-home]");
+		assert.ok(remountedGoHome !== null, "remounted fallback still offers Go home link");
+		await page.user.click(remountedGoHome);
 		await waitFor(() =>
 			assert.ok(document.querySelector("[data-app='roam-test-app.global']") !== null, "home's app"),
 		);

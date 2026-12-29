@@ -22,31 +22,49 @@ describe("the connection status", { skip: BROWSER_SKIP }, () => {
 					assert.equal(await browser.evaluate(`${STATUS} === null`), true);
 					const end = await browser.box('[data-title-bar-slot="end"]');
 					assert.equal(end.width, (await browser.box("[data-title-bar] [data-account]")).width, "no idle gap");
+					// Instrument WebSocket before stopping the server so we can distinguish a click-triggered retry from
+					// Chord's scheduled backoff (250ms, 500ms, 1000ms, 2000ms, 4000ms, 5000ms).
+					await browser.evaluate(`(() => {
+						const Orig = window.WebSocket;
+						window.__roamReconnectAttempts = 0;
+						window.WebSocket = function (...args) {
+							window.__roamReconnectAttempts += 1;
+							return new Orig(...args);
+						};
+						window.WebSocket.prototype = Orig.prototype;
+					})()`);
 					await page.server.stop(context);
-					await browser.wait(`${STATUS} !== null`);
+					// Wait for a fresh transition into waiting once backoff is >= 4s (after 4 failed attempts), so any
+					// immediate retry after clicking Reconnect now is guaranteed to be from the click, not the timer.
+					await browser.wait(`window.__roamReconnectAttempts >= 4 && ${STATUS}?.dataset.connection === "waiting"`);
 					const icon = await browser.box("[data-connection] svg");
 					const account = await browser.box("[data-title-bar] [data-account]");
 					assert.equal(icon.width, 20);
 					assert.equal(icon.height, 20);
 					assert.equal(icon.y + icon.height / 2, account.y + account.height / 2);
-					const interactive = await browser.evaluate(`${STATUS}.dataset.connection === "waiting"`);
 					assert.equal(
 						await browser.evaluate(`getComputedStyle(${STATUS}).pointerEvents`),
-						interactive ? "auto" : "none",
+						"auto",
 						"disconnected waiting status is interactive",
 					);
-					if (interactive) {
-						assert.equal(
-							await browser.evaluate(`document.querySelector("[data-connection-reconnect]") !== null`),
-							true,
-							"shows Reconnect now button while offline",
-						);
-						// Clicking Reconnect now wakes Chord's real connection loop immediately without waiting out backoff.
-						await browser.evaluate(`document.querySelector("[data-connection-reconnect]").click()`);
-						await browser.wait(
-							`${STATUS}?.dataset.connection === "connecting" || ${STATUS}?.dataset.connection === "waiting"`,
-						);
-					}
+					assert.equal(
+						await browser.evaluate(`document.querySelector("[data-connection-reconnect]") !== null`),
+						true,
+						"shows Reconnect now button while offline",
+					);
+					const beforeCount = Number(await browser.evaluate(`window.__roamReconnectAttempts`));
+					assert.equal(
+						Number(await browser.evaluate(`window.__roamReconnectAttempts`)),
+						beforeCount,
+						"no scheduled retry fired immediately before clicking Reconnect now",
+					);
+					const before = performance.now();
+					await browser.evaluate(`document.querySelector("[data-connection-reconnect]").click()`);
+					await browser.wait(`window.__roamReconnectAttempts >= ${String(beforeCount + 1)}`);
+					assert.ok(
+						performance.now() - before < 1000,
+						"Reconnect now triggers an immediate WebSocket retry well before the >=4s backoff expires",
+					);
 					assert.equal(
 						await browser.evaluate(
 							`${STATUS}.getAttribute("aria-label") === "Offline" || ${STATUS}.getAttribute("aria-label") === "Connecting…"`,

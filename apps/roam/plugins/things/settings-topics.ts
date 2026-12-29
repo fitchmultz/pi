@@ -71,10 +71,14 @@ export function topicOfRow(
 	if (ifaceTopic !== undefined) {
 		return ifaceTopic;
 	}
-	const key = `${row.kind} ${kind?.plugin ?? ""} ${kind?.implements ?? ""}`;
-	const matched = matchTopicPattern(key);
-	if (matched !== undefined) {
-		return matched;
+	for (const candidate of [row.kind, kind?.plugin, kind?.implements]) {
+		if (candidate === undefined || candidate === "") {
+			continue;
+		}
+		const matched = matchTopicPattern(candidate);
+		if (matched !== undefined) {
+			return matched;
+		}
 	}
 	if (page?.configuration === true) {
 		return "general";

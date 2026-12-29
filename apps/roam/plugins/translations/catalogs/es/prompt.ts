@@ -8,7 +8,7 @@ export const catalog = {
 	locale: "es",
 	messages: {
 		kindTitle: "Instrucciones",
-		agentsFilesHidden: "Desactivado aquí: aquí y en los lugares inferiores no se lee ningún archivo AGENTS.md.",
+		agentsFilesHidden: "Desactivado aquí: no se leen archivos de instrucciones aquí ni debajo.",
 		tickRead: "Leer",
 		tickEdit: "Editar",
 		text: "¿Qué deben hacer los agentes aquí?",
@@ -17,14 +17,14 @@ export const catalog = {
 		empty: "Aún no hay instrucciones.",
 		saving: "Guardando…",
 		saved: "Guardado",
-		agentsFilesTitle: "Archivos AGENTS.md",
+		agentsFilesTitle: "Instrucciones",
 		agentsFilesNote:
 			"Pi añade los archivos al prompt en este orden: ~/.config/pi una vez por equipo y después las carpetas superiores, bajando hasta la carpeta de trabajo.",
 		agentsFilesReading: "Leyendo…",
-		agentsFilesNone: "Aquí no se aplica ningún archivo AGENTS.md.",
-		agentsFilesFailed: "No se pudieron leer los archivos AGENTS.md.",
-		agentsFilesOther: "Aquí se aplica un ajuste de archivos AGENTS.md más cercano.",
-		agentsFilesDenied: "Los archivos AGENTS.md de este equipo no se pueden mostrar.",
+		agentsFilesNone: "Aquí no se aplica ningún archivo de instrucciones.",
+		agentsFilesFailed: "No se pudieron leer los archivos de instrucciones.",
+		agentsFilesOther: "Aquí se aplica una configuración de instrucciones más cercana.",
+		agentsFilesDenied: "No se pueden mostrar los archivos de instrucciones de este equipo.",
 		agentsFilesNowhere: "Esta sesión no trabaja en ningún equipo.",
 		agentsFilesSession: "Archivos de esta sesión",
 		agentsFilesNew: "Archivos para las sesiones nuevas",
@@ -32,7 +32,7 @@ export const catalog = {
 		machineGlobal: "Carpeta personal en el equipo de la sesión",
 		workingFolder: "Carpeta de trabajo y carpetas superiores",
 		skillsTitle: "Habilidades",
-		skillsHidden: "Desactivado aquí: aquí y en los lugares inferiores no se ofrece ninguna habilidad.",
+		skillsHidden: "Desactivado aquí: no se ofrecen skills aquí ni debajo.",
 		skillsNote:
 			"El agente puede usar las habilidades del equipo de la sesión. Si los nombres coinciden, tienen prioridad las habilidades del proyecto.",
 		user: "Habilidades de la carpeta personal",
@@ -54,7 +54,7 @@ export const catalog = {
 		nameTaken: (by: string) => `Su nombre ya lo usa ${by}.`,
 		skillMention: "habilidad",
 		templatesTitle: "Plantillas de prompt",
-		templatesHidden: "Desactivado aquí: aquí y en los lugares inferiores no se ofrece ninguna plantilla de prompt.",
+		templatesHidden: "Desactivado aquí: no se ofrecen plantillas de prompts aquí ni debajo.",
 		templatesNote:
 			"Escribe / al principio de un mensaje para elegir una plantilla del equipo de la sesión. Si los nombres coinciden, tienen prioridad las plantillas del proyecto.",
 		templatesUser: "Plantillas de la carpeta personal",
@@ -74,8 +74,7 @@ export const catalog = {
 		instructionsToolsTitle: "Herramientas de instrucciones",
 		instructionsToolsNote:
 			"Las instrucciones son textos que recibe cada agente de aquí y de los lugares inferiores. Los agentes pueden leerlas y cambiarlas.",
-		instructionsToolsHidden:
-			"Desactivado aquí: los agentes de aquí y de los lugares inferiores no reciben herramientas de instrucciones.",
+		instructionsToolsHidden: "Desactivado aquí: los agentes aquí y debajo no reciben herramientas de instrucciones.",
 		instructionsToolRead: "Leer instrucciones",
 		instructionsToolWrite: "Reescribir instrucciones",
 		instructionsToolAdmin: "Solo donde tienen permisos de administrador.",
