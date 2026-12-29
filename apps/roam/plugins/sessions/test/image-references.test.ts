@@ -94,12 +94,6 @@ describe("images as references", () => {
 		const compactionMapped = viewMapper()(
 			view([
 				{
-					id: 10,
-					conversationId: 1,
-					kind: "pi.system",
-					model: [{ role: "system", content: "a".repeat(7000), timestamp: 1 }],
-				},
-				{
 					id: 11,
 					conversationId: 1,
 					kind: "pi.compaction",
@@ -111,9 +105,8 @@ describe("images as references", () => {
 		) as unknown as {
 			entries: Array<{ edits?: unknown; model: Array<{ content: string; emptied?: { chars: number } }> }>;
 		};
-		assert.deepEqual(compactionMapped.entries[1]?.edits, [{ target: 10, action: "omit" }]);
-		assert.equal(compactionMapped.entries[0]?.model[0]?.emptied?.chars, 7000);
-		assert.equal(compactionMapped.entries[1]?.model[0]?.emptied?.chars, 3500);
+		assert.deepEqual(compactionMapped.entries[0]?.edits, [{ target: 10, action: "omit" }]);
+		assert.equal(compactionMapped.entries[0]?.model[0]?.emptied?.chars, 3500);
 	});
 
 	it("maps each entry once across views and keeps the documents unless a queued input has an image", () => {

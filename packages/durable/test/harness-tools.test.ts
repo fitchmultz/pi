@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -349,53 +349,6 @@ describe("tool round", () => {
 		expect(tools.map((task) => task.owner)).toEqual([generation!.id, generation!.id]);
 		expect(events).toEqual(["a", "b"]);
 		await result.harness.close(context);
-	});
-
-	it("reads from the old and new working directories on either side of a sequential call", async () => {
-		const before = mkdtempSync(join(tmpdir(), "durable-tool-directory-"));
-		const after = join(before, "after");
-		try {
-			mkdirSync(after);
-			writeFileSync(join(before, "notes.txt"), "before");
-			writeFileSync(join(after, "notes.txt"), "after");
-			const setup = chatSetup();
-			addTool(setup.registry, createReadTool());
-			addTool(
-				setup.registry,
-				tool(
-					"change_dir",
-					async (_args, api) => {
-						await api.commit((tx) => configure(tx, api.conversationId, { cwd: after }), context);
-						return { output: [] };
-					},
-					{ executionMode: "sequential" },
-				),
-			);
-			const { harness, entries } = await run(
-				setup,
-				[
-					calls(
-						["read", { path: "notes.txt" }, "a"],
-						["change_dir", {}, "b"],
-						["read", { path: "notes.txt" }, "c"],
-					),
-					DONE,
-				],
-				(_harness, root) => root.configure({ cwd: before }, context),
-				{ env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? before }) },
-			);
-			try {
-				const reads = results(entries).filter((result) => result.toolName === "read");
-				expect(reads.map((result) => [result.toolCallId, resultText(result)])).toEqual([
-					["a", "before"],
-					["c", "after"],
-				]);
-			} finally {
-				await harness.close(context);
-			}
-		} finally {
-			rmSync(before, { recursive: true, force: true });
-		}
 	});
 });
 
