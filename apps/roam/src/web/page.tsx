@@ -48,6 +48,7 @@ import {
 } from "../app.ts";
 import { thingsPageFacet } from "../things/page-registries.ts";
 import { pageEngines } from "./engines.ts";
+import { followLaunches } from "./launch-queue.ts";
 import { NoRoot } from "./no-root.tsx";
 import { PageErrorCollector, sendOnHost } from "./page-errors.ts";
 import { type ConnectionFeed, pageFacet } from "./page-facet.ts";
@@ -162,6 +163,10 @@ export function startRoamPage(facets: readonly PluginFacet<PiRoamPrincipal>[]): 
 	// The page's history before anything reads it: one owner and its sheets, the entry keyed (each document its own
 	// screens), through `/v1/web`, the plugins' copy of the base's modules.
 	startPageHistory();
+	// Consume PWA `focus-existing` launches from page boot (including while signed out) so shortcuts preserve their
+	// target URL across sign-in and same-origin sign-in/invite links open directly; `pageFacet` re-registers with
+	// `LinkBase` once signed in.
+	followLaunches(() => null);
 	// The app starts without the network once opened (`public/sw.js`: the page and its code, no data). A browser or host
 	// without service workers (an insecure origin, an app's web view) runs the page as before: a feature check.
 	if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch(() => {});
