@@ -137,6 +137,20 @@
 	}
 }
 
+.rowTitle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.errorDot {
+	inline-size: 0.4375rem;
+	block-size: 0.4375rem;
+	flex: none;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-icon-negative);
+}
+
 /* A plugin's README, Changelog or topic, rendered: selectable, at the rows' inset. */
 .markdown {
 	padding-inline: var(--semantic-dimension-space-padding-small);

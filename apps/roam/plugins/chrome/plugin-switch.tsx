@@ -28,7 +28,7 @@ import {
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import type { More } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ComponentType, useState } from "react";
+import { type ComponentType, type ReactNode, useState } from "react";
 import { type ChromeWords, messages } from "./messages.ts";
 
 /** What a switch calls: the owner's held plugins object (its calls are the object's, whatever a holder reads). */
@@ -87,7 +87,7 @@ export function SwitchedRow({
 	readonly titleOf: (name: string) => string;
 	readonly update: string | undefined;
 	/** The switch's label: the plugin's title (the list's row), else what it says (the view's head). */
-	readonly label?: string;
+	readonly label?: ReactNode;
 	/** Optional secondary action at the row's end (e.g. quick link to Settings). */
 	readonly more?: More;
 }) {

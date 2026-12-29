@@ -1021,19 +1021,32 @@ function PluginRow({
 					data: { "data-chrome-plugin-quick-settings": row.manifest.name },
 				};
 	const current = row.switch;
-	const errorLine = pageErrors > 0 ? t("pageErrorsCount", pageErrors) : undefined;
+	const rowLabel =
+		pageErrors > 0 ? (
+			<span className={styles.rowTitle}>
+				{title}
+				<span
+					aria-label={t("pageErrorsCount", pageErrors)}
+					className={styles.errorDot}
+					data-chrome-plugin-error-dot=""
+					role="img"
+				/>
+			</span>
+		) : (
+			title
+		);
 	if (current === null || row.manifest === null)
 		return (
 			<ValueRow
 				data={data}
 				description={
 					state.kind === "loaded"
-						? [listed.description, errorLine].filter(Boolean).join(" · ") || undefined
-						: [listed.description, available, errorLine].filter(Boolean).join(" · ") || undefined
+						? listed.description || undefined
+						: [listed.description, available].filter(Boolean).join(" · ") || undefined
 				}
 				href={href}
 				Icon={Icon}
-				label={title}
+				label={rowLabel}
 				more={settingsMore}
 				value={state.kind === "loaded" ? available : <StateWord state={state} />}
 			/>
@@ -1042,30 +1055,23 @@ function PluginRow({
 		return (
 			<ValueRow
 				data={data}
-				description={lineOf(
-					listed,
-					current,
-					errorLine === undefined ? undefined : [listed.description, errorLine].filter(Boolean).join(" · "),
-					t,
-					titleOf,
-				)}
+				description={lineOf(listed, current, undefined, t, titleOf)}
 				href={href}
 				Icon={Icon}
-				label={title}
+				label={rowLabel}
 				more={settingsMore}
 				value={available}
 			/>
 		);
 	const switchedLine =
-		available === undefined && errorLine === undefined
-			? undefined
-			: [listed.description, available, errorLine].filter(Boolean).join(" · ");
+		available === undefined ? undefined : [listed.description, available].filter(Boolean).join(" · ");
 	return (
 		<SwitchedRow
 			current={current}
 			data={data}
 			held={held}
 			href={href}
+			label={rowLabel}
 			listed={listed}
 			more={settingsMore}
 			name={row.manifest.name}

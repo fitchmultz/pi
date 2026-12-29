@@ -187,7 +187,16 @@ describe("the owner's Plugins page", () => {
 		const page = await pluginsApp();
 		await present('[data-chrome-plugin="polls"][data-chrome-plugin-page-errors="2"]');
 		assert.equal((await hookOf("polls")).dataset.chromePluginState, "loaded", "it runs");
-		await rowSays("polls", "2 page errors");
+		const pollsRow = await rowOf("polls");
+		assert.ok(
+			pollsRow.querySelector("[data-chrome-plugin-error-dot]") !== null,
+			"compact error indicator stays scannable on row",
+		);
+		assert.doesNotMatch(
+			pollsRow.textContent ?? "",
+			/2 page errors/,
+			"main plugin row keeps clean summary without overwriting description (full counts live in Details)",
+		);
 		await openView(page, "polls");
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-chrome-plugin-page-error]").length, 2));
 		const said = [...document.querySelectorAll("[data-chrome-plugin-page-error]")].map(
