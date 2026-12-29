@@ -1388,12 +1388,12 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the kept page offline",
 	},
 	{
-		rule: "ERNDL-1599: the worker waits 3 s for an app page from the network",
+		rule: "ERNDL-1599: the worker waits 800 ms for an app page from the network",
 		file: "src/web/public/sw.js",
-		find: "const PAGE_WAIT = 3000;",
+		find: "const PAGE_WAIT = 800;",
 		replace: "const PAGE_WAIT = 30000;",
 		tests: ["test/service-worker.test.ts"],
-		fails: "the worker waits 3 s for the network",
+		fails: "the worker waits 800 ms for the network",
 	},
 	{
 		rule: "ERNDL-1599: the network's page is kept after the kept one answered",

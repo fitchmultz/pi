@@ -9,6 +9,7 @@ import { dispatchKeys } from "../api/v1/web/key-dispatch.ts";
 import { followLinks } from "../api/v1/web/links.ts";
 import { followFocus } from "../api/v1/web/route.ts";
 import { composedComponents } from "./components.ts";
+import { followLaunches } from "./launch-queue.ts";
 
 /**
  * The page's connection as its facet reads it: the state now (kept from the first report on: the facet's object may go
@@ -74,6 +75,10 @@ export function pageFacet(connection: ConnectionFeed) {
 			const base = self.registry(LinkBase);
 			self.open(
 				async () => followLinks(() => base.value),
+				(stop) => stop(),
+			);
+			self.open(
+				async () => followLaunches(() => base.value),
 				(stop) => stop(),
 			);
 		});

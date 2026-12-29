@@ -27,7 +27,7 @@ const SHELL = `${PREFIX}shell`;
 const BUNDLE = "/_chord/web/";
 /** The server's current base hash: always the network's. */
 const BASE = "/_chord/web/base";
-const PAGE_WAIT = 3000;
+const PAGE_WAIT = 800;
 const VERSIONS = 2;
 
 /**
