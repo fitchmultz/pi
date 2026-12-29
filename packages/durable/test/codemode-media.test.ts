@@ -23,6 +23,7 @@ import { formatResult } from "../src/codemode/output.ts";
 import { type ExecutionEnv, err, FileError } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
 import { NestedCallDoc } from "../src/harness/tool.ts";
+import { createNodePhotonImages } from "../src/images/node.ts";
 import { isStoredMedia } from "../src/media/content.ts";
 import { MEDIA_INLINE_MAX_BYTES, type MediaBlobRef } from "../src/media/contract.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
@@ -1004,6 +1005,59 @@ describe("codemode multimodal handles and media output", () => {
 		]);
 
 		const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==";
+		const image = { type: "image", data: pngB64, mimeType: "image/png" };
+		const returned = await formatResult(
+			{ ok: true, value: image, output: [], calls: [], storeWrites: { set: {}, delete: [] } },
+			baseOptions,
+		);
+		expect(returned.content).toContainEqual(image);
+		expect(
+			returned.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join(""),
+		).not.toContain(pngB64);
+		const malformed = await formatResult(
+			{
+				ok: true,
+				value: { type: "image", data: "!!!", mimeType: "image/png" },
+				output: [],
+				calls: [],
+				storeWrites: { set: {}, delete: [] },
+			},
+			baseOptions,
+		);
+		expect(malformed.content.some((part) => part.type === "image")).toBe(false);
+		expect(
+			malformed.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join("\n"),
+		).toContain("[Image omitted: could not decode image.data (0 bytes); the settled value retains it.]");
+		const pngBytes = Buffer.from(pngB64, "base64");
+		const processor = await createNodePhotonImages({ worker: false });
+		const prepared = await formatResult(
+			{ ok: true, value: image, output: [], calls: [], storeWrites: { set: {}, delete: [] } },
+			{ ...baseOptions, images: processor },
+		);
+		expect(prepared.content).toContainEqual(image);
+		const truncated = await formatResult(
+			{
+				ok: true,
+				value: { type: "image", data: pngBytes.subarray(0, 45).toString("base64"), mimeType: "image/png" },
+				output: [],
+				calls: [],
+				storeWrites: { set: {}, delete: [] },
+			},
+			{ ...baseOptions, images: processor },
+		);
+		expect(truncated.content.some((part) => part.type === "image")).toBe(false);
+		expect(
+			truncated.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join("\n"),
+		).toContain("[Image omitted: could not decode image.data (45 bytes); the settled value retains it.]");
 		const bigWav = buildWav(MEDIA_INLINE_MAX_BYTES + 4096);
 		const bigWavB64 = Buffer.from(bigWav).toString("base64");
 

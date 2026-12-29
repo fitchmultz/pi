@@ -6,7 +6,7 @@ import type {
 	ResponseInput,
 	ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { clampThinkingLevel, getMidConvoToolSupport, supportsPersistentMode } from "../models.ts";
+import { clampThinkingLevel, getMidConvoToolSupport, mergeHeaders, supportsPersistentMode } from "../models.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
 	Api,
@@ -345,10 +345,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				apiKey,
 				codexSessionId,
 			);
+			const payloadHeaders = options?.getPayloadHeaders?.();
 			const websocketHeaders = buildWebSocketHeaders(
 				identityHeaders,
 				model.headers,
-				options?.headers,
+				mergeHeaders(options?.headers, payloadHeaders),
 				accountId,
 				apiKey,
 				websocketRequestId,
@@ -389,7 +390,10 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			if (transport !== "sse") {
 				const poolSessionId = isResponsesReplay(options) ? undefined : (options?.connectionKey ?? cacheSessionId);
 				// A workspace ID is shared. Only keep a socket across token refreshes for a known member.
-				const websocketIdentity = memberId ? JSON.stringify([accountId, memberId]) : await tokenFingerprint(apiKey);
+				const websocketIdentity = JSON.stringify([
+					memberId ? [accountId, memberId] : await tokenFingerprint(apiKey),
+					Object.entries(payloadHeaders ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+				]);
 				let websocketStarted = false;
 				let websocketUrl: string | undefined;
 				let retriedWebSocketConnectionLimit = false;

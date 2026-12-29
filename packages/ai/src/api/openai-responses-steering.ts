@@ -13,11 +13,18 @@ import { convertResponsesMessages, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS } from "
 
 type Queue = NonNullable<StreamOptions["steering"]>;
 type SteeringEvent = Extract<ResponsesServerEvent, { type: `response.steer.${string}` }>;
-type Submission = { parentId: string; messages: UserMessage[]; input: ResponseInput; restore: () => void };
+type Submission = {
+	parentId: string;
+	messages: UserMessage[];
+	input: ResponseInput;
+	restore: () => void;
+	revision: number | undefined;
+};
 type Phase =
 	| { kind: "listening"; signal: AbortSignal; offer: () => void }
 	| { kind: "sent"; submission: Submission }
 	| { kind: "accepted"; submission: Submission; id: string };
+type Listening = { readonly revision: number | undefined };
 
 export interface PendingSteering {
 	id: string;
@@ -52,6 +59,7 @@ function isSteerInput(input: ResponseInput): input is ResponseInput & ResponseSt
 /** A submission belongs to one response on one live socket. Only a successor's creation commits it. */
 export class ResponsesSteering {
 	private phase?: Phase;
+	private live = false;
 	private readonly queue: Queue;
 	private readonly model: Model<"openai-responses">;
 	private readonly socket: { send: (event: ResponseSteerEvent) => void };
@@ -70,8 +78,20 @@ export class ResponsesSteering {
 	}
 
 	start(parentId: string): void {
+		this.live = true;
+		this.listen(parentId);
+	}
+
+	private listen(parentId: string, previous?: Listening): void {
 		const signal = this.queue.signal;
+		const revision = this.queue.revision;
+		if (previous !== undefined && revision === previous.revision && signal.aborted) {
+			// Wait for a genuine change: an unchanged aborted signal is the declined batch, not a new offer.
+			this.phase = undefined;
+			return;
+		}
 		const offer = () => {
+			const offerRevision = this.queue.revision;
 			// The queue can be preparing attachments while the response reaches its terminal event.
 			void this.queue
 				.offer((messages, restore) => {
@@ -98,11 +118,19 @@ export class ResponsesSteering {
 						previous_response_id: parentId,
 						input,
 					});
-					this.phase = { kind: "sent", submission: { parentId, messages, input, restore } };
+					this.phase = {
+						kind: "sent",
+						submission: { parentId, messages, input, restore, revision: offerRevision },
+					};
 					return true;
 				})
 				.catch(() => {
 					// An unavailable offer leaves the ordinary queue in charge of delivery.
+				})
+				.finally(() => {
+					if (this.isListening(offer)) {
+						this.listen(parentId, { revision: offerRevision });
+					}
 				});
 		};
 		this.phase = { kind: "listening", signal, offer };
@@ -114,6 +142,7 @@ export class ResponsesSteering {
 	}
 
 	stopListening(): void {
+		this.live = false;
 		if (this.phase?.kind !== "listening") {
 			return;
 		}
@@ -137,9 +166,16 @@ export class ResponsesSteering {
 			case "response.steer.accepted":
 				this.phase = { kind: "accepted", submission: phase.submission, id: event.steer.id };
 				break;
-			case "response.steer.failed":
-				this.restore();
+			case "response.steer.failed": {
+				this.phase = undefined;
+				phase.submission.restore();
+				if (this.live && this.signal?.aborted !== true) {
+					this.listen(phase.submission.parentId, {
+						revision: phase.submission.revision,
+					});
+				}
 				break;
+			}
 			case "response.steer.pending":
 				// Restore for ordinary history after the tools. The next request either strips
 				// this exact batch from its delta or abandons the socket before sending it.

@@ -200,6 +200,8 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 * Return undefined to keep the payload unchanged.
 	 */
 	onPayload?: (payload: unknown, model: TModel) => unknown | undefined | Promise<unknown | undefined>;
+	/** Headers set by the latest onPayload for transports that bypass the caller's fetch (WebSocket and Bedrock). */
+	getPayloadHeaders?: () => ProviderHeaders | undefined;
 	/**
 	 * Optional callback invoked after each HTTP response is received, including error responses and
 	 * responses to retried attempts. Coverage depends on provider and transport: some report empty headers or
@@ -257,9 +259,12 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Optional live user queue. A capable transport requests one batch at a time using the current
 	 * wakeup signal. Reserve those messages only if `send` returns true. The transport then either
 	 * reports their exact identities in `steered` or calls `restore` to resume normal queue delivery.
+	 * `revision` is an optional monotonic counter that advances when a genuine queue change occurs
+	 * while an offer is in flight, since `signal` may remain aborted for a level-triggered queue.
 	 */
 	steering?: {
 		readonly signal: AbortSignal;
+		readonly revision?: number;
 		offer(send: (messages: UserMessage[], restore: () => void) => boolean): Promise<void>;
 	};
 	temperature?: number;

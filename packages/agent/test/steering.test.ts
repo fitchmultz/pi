@@ -299,6 +299,33 @@ describe("Agent steering on the Responses transport", () => {
 		},
 	);
 
+	it("immediately offers an updated batch when a correction arrives before rejection", async () => {
+		agent.steeringMode = "all";
+		agent.streamFunction = (requestModel, context, options) => {
+			agent.steer(user("first"));
+			return streamSimple(requestModel, context, options);
+		};
+		sockets.onSend((socket) => {
+			agent.steer(user("second"));
+			socket.emitMessage({ type: "response.steer.failed", steer, error: { code: "successor_creation_failed" } });
+		});
+		sockets.onSend((socket) => {
+			socket.emitMessage({ type: "response.steer.accepted", steer: { ...steer, id: "steer_2" } });
+			socket.emitMessage({
+				type: "response.completed",
+				response: { id: "parent", status: "completed", output: [] },
+			});
+			emitSimpleReply(socket, "child", "msg", "done");
+		});
+		const run = agent.prompt("start");
+		await vi.waitFor(() =>
+			expect(sockets.sent[2]?.payload.input).toEqual(
+				["first", "second"].map((text) => ({ role: "user", content: [{ type: "input_text", text }] })),
+			),
+		);
+		await run;
+	});
+
 	it("restores every unjournaled correction in order if a parent message_end listener fails", async () => {
 		const first = user("first");
 		const second = user("same");
@@ -536,6 +563,12 @@ async function runOrdinarySteeringCase(reason: OrdinarySteeringReason) {
 	}
 	barrier.resolve(undefined);
 	await offer;
+	expect(steering?.signal.aborted).toBe(reason === "withdrawn");
+	const wake = steering?.signal;
+	const later = user("later");
+	agent.steer(later);
+	expect(wake?.aborted).toBe(true);
+	agent.removeSteering(later);
 	stream.push({ type: "done", reason: "stop", message: fauxAssistantMessage("done") });
 	await run;
 	return { agent, custom, options, steering, send, expectedLast: reason === "withdrawn" ? replacement : original };
@@ -563,4 +596,37 @@ it("leaves non-user steering queued ahead of ordinary delivery", async () => {
 	expect(agent.submittedSteering).toEqual([]);
 	expect(agent.getQueuedMessages().steering.at(-1)).toBe(expectedLast);
 	expect(agent.peekQueuedMessages()).toEqual([custom]);
+});
+
+it("advances the steering revision before synchronous abort listeners run", async () => {
+	const stream = createAssistantMessageEventStream();
+	const ready = Promise.withResolvers<SimpleStreamOptions | undefined>();
+	const agent = new Agent({
+		initialState: { model },
+		streamFn: (_model, _context, options) => {
+			ready.resolve(options);
+			return stream;
+		},
+		finishTurn: () => ({ action: "end" }),
+	});
+	const run = agent.prompt("start");
+	const steering = (await ready.promise)?.steering;
+	if (steering === undefined) {
+		throw new Error("Missing steering queue");
+	}
+	const before = steering.revision;
+	let seenOnAbort: number | undefined;
+	steering.signal.addEventListener(
+		"abort",
+		() => {
+			seenOnAbort = steering.revision;
+		},
+		{ once: true },
+	);
+	agent.steer(user("next"));
+	expect(seenOnAbort).toBe(steering.revision);
+	expect(seenOnAbort).not.toBe(before);
+	agent.clearSteeringQueue();
+	stream.push({ type: "done", reason: "stop", message: fauxAssistantMessage("done") });
+	await run;
 });

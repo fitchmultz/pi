@@ -270,18 +270,16 @@ export function streamGoogle(
 			// errors) and prices each hop individually (accurate per-hop cost.tiers and
 			// serviceTier while keeping Hop 1's uncached/cached prompt split for context sizing
 			// and isContextOverflow).
-			let initialPromptUsage: { usage: Usage; promptTokens: number } | undefined;
-			let priorOutputTokens = 0;
-			let priorReasoningTokens = 0;
-			const priorCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+			let usage: Usage | undefined;
 			const seenContinuationTokens = new Set<string>();
 
-			for (let hopIndex = 0; ; hopIndex++) {
+			for (;;) {
 				promptBlockFeedback = undefined;
 				receivedChunkCount = 0;
 				let hopFinishReason: FinishReason | undefined;
 				let hopContinuationToken: string | undefined;
-				let hopUsage: Usage | undefined;
+				// Streaming usage updates replace this hop's totals, never the previous hops'.
+				const prior = usage;
 
 				for await (const chunk of googleStream) {
 					await options?.onProviderStreamEvent?.(chunk, model);
@@ -437,31 +435,8 @@ export function streamGoogle(
 					}
 
 					if (chunk.usageMetadata) {
-						const builtUsage = buildHopUsage(api, model, chunk.usageMetadata);
-						hopUsage = builtUsage.usage;
-						if (hopIndex === 0 || !initialPromptUsage) {
-							initialPromptUsage = builtUsage;
-						}
-						if (hopIndex === 0) {
-							output.usage = hopUsage;
-						} else {
-							const totalOutput = priorOutputTokens + hopUsage.output;
-							const totalReasoning = priorReasoningTokens + (hopUsage.reasoning ?? 0);
-							output.usage = {
-								...initialPromptUsage.usage,
-								output: totalOutput,
-								reasoning: totalReasoning,
-								totalTokens: initialPromptUsage.promptTokens + totalOutput,
-								cost: {
-									input: priorCost.input + hopUsage.cost.input,
-									output: priorCost.output + hopUsage.cost.output,
-									cacheRead: priorCost.cacheRead + hopUsage.cost.cacheRead,
-									cacheWrite: priorCost.cacheWrite + hopUsage.cost.cacheWrite,
-									total: priorCost.total + hopUsage.cost.total,
-									totalFromProvider: false,
-								},
-							};
-						}
+						usage = buildHopUsage(api, model, chunk.usageMetadata, prior);
+						output.usage = usage;
 					}
 				}
 
@@ -480,15 +455,6 @@ export function streamGoogle(
 					break;
 				}
 
-				if (hopUsage) {
-					priorOutputTokens += hopUsage.output;
-					priorReasoningTokens += hopUsage.reasoning ?? 0;
-					priorCost.input += hopUsage.cost.input;
-					priorCost.output += hopUsage.cost.output;
-					priorCost.cacheRead += hopUsage.cost.cacheRead;
-					priorCost.cacheWrite += hopUsage.cost.cacheWrite;
-					priorCost.total += hopUsage.cost.total;
-				}
 				output.stopReason = "pending";
 				output.rawStopReason = undefined;
 				lastFinishMessage = undefined;
@@ -612,19 +578,22 @@ function buildHopUsage(
 	api: GoogleApiType,
 	model: Model<GoogleApiType>,
 	usageMetadata: NonNullable<GenerateContentResponse["usageMetadata"]>,
-): { usage: Usage; promptTokens: number } {
+	prior: Usage | undefined,
+): Usage {
 	const promptTokens = usageMetadata.promptTokenCount || 0;
 	const cacheRead = usageMetadata.cachedContentTokenCount || 0;
 	const thoughts = usageMetadata.thoughtsTokenCount || 0;
+	const toolTokens = usageMetadata.toolUsePromptTokenCount ?? 0;
+	const output = (usageMetadata.candidatesTokenCount ?? 0) + thoughts;
 	const usage: Usage = {
 		input: Math.max(0, promptTokens - cacheRead),
 		...googlePromptModalities(usageMetadata.promptTokensDetails, promptTokens),
-		output: (usageMetadata.candidatesTokenCount || 0) + thoughts,
+		output,
 		cacheRead,
 		// GenerateContent reports cache reads, not how much of the remaining input was written.
 		cacheWrite: 0,
 		reasoning: thoughts,
-		totalTokens: usageMetadata.totalTokenCount || 0,
+		totalTokens: usageMetadata.totalTokenCount ?? promptTokens + toolTokens + output,
 		cost: {
 			input: 0,
 			output: 0,
@@ -633,11 +602,26 @@ function buildHopUsage(
 			total: 0,
 		},
 	};
-	calculateCost(model, usage);
+	calculateCost(model, { ...usage, input: usage.input + toolTokens });
 	if (api === "google-generative-ai") {
 		applyGoogleServiceTierPricing(model, usage, usageMetadata.serviceTier);
 	}
-	return { usage, promptTokens };
+	if (!prior) return usage;
+	// A continuation bills the repeated prompt but only new tool inputs and completions grow context.
+	return {
+		...prior,
+		output: prior.output + output,
+		reasoning: (prior.reasoning ?? 0) + thoughts,
+		totalTokens: prior.totalTokens + toolTokens + output,
+		cost: {
+			input: prior.cost.input + usage.cost.input,
+			output: prior.cost.output + usage.cost.output,
+			cacheRead: prior.cost.cacheRead + usage.cost.cacheRead,
+			cacheWrite: prior.cost.cacheWrite + usage.cost.cacheWrite,
+			total: prior.cost.total + usage.cost.total,
+			totalFromProvider: false,
+		},
+	};
 }
 
 /** Gemini 4 can opt out of writes per request without disabling reads or stored history. */

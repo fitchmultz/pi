@@ -1,5 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { AssistantMessage, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
+import { resolveProviderSummary } from "@earendil-works/pi-ai/provider-summary";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { CompactionEntry, readProviderSummary, SystemEntry } from "../entries.ts";
 import { idFromNumber } from "../ids.ts";
 import type { PersistedMessage as Message } from "../media/content.ts";
@@ -288,7 +290,7 @@ function carriesSystemMessage(entry: EntryRecord): boolean {
  * system messages in order gives the same sections and tools. Any other system message, before an assistant message,
  * stays where it was committed: moving it would change what it means to the model.
  */
-function leadWithSystem(messages: Message[], baseline: Baseline): Message[] {
+export function leadWithSystem(messages: Message[], baseline: Baseline): Message[] {
 	const index = messages.findIndex((message) => message.role === "system");
 	if (index <= 0) return messages;
 	const system = messages[index]!;
@@ -296,6 +298,25 @@ function leadWithSystem(messages: Message[], baseline: Baseline): Message[] {
 		return messages;
 	}
 	return [system, ...messages.slice(0, index), ...messages.slice(index + 1)];
+}
+
+/** Resolve just the declarations before hooks and media fitting, leaving stored attachments deferred. */
+export function projectProviderSummary(model: Model<Api>, messages: readonly Message[]): readonly Message[] {
+	const first = messages[0];
+	if (first?.role !== "system" || !first.providerSummary) return messages;
+	const leading = [];
+	for (const message of messages) {
+		if (message.role !== "system") break;
+		leading.push(message);
+	}
+	const context = normalizeContext({ messages: leading });
+	const writer = model.underlyingProvider ? { ...model, provider: model.underlyingProvider } : model;
+	const projected = resolveProviderSummary(writer, context);
+	if (projected === context) return messages;
+	return [
+		...projected.messages,
+		...messages.slice(leading.length).filter((m) => m.role !== "system" || !m.providerSummaryBoundary),
+	];
 }
 
 /** One active entry's model messages after its edit and excluded stop reasons, before tool result ordering. */

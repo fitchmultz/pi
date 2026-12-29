@@ -302,9 +302,8 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 					observedRawResponse = true;
 				});
 			}
-			const customHeaders = providerHeadersToRecord(options.headers);
-			if (customHeaders) {
-				addCustomHeadersMiddleware(client, customHeaders);
+			if (options.getPayloadHeaders || providerHeadersToRecord(options.headers)) {
+				addCustomHeadersMiddleware(client, options);
 			}
 			const cacheRetention = resolveCacheRetention(options.cacheRetention, options.env);
 			const inferenceMaxTokens = options.maxTokens ?? (isAnthropicClaudeModel(model) ? model.maxTokens : undefined);
@@ -571,12 +570,13 @@ function bedrockUserAgent(identity: ClientIdentity | undefined): string | [strin
  * SigV4 / auth headers (`x-amz-*`, `authorization`, `host`) are silently skipped;
  * all other caller headers override any existing same-named header on the request.
  */
-function addCustomHeadersMiddleware(client: BedrockRuntimeClient, headers: Record<string, string>): void {
+function addCustomHeadersMiddleware(client: BedrockRuntimeClient, options: BedrockOptions): void {
 	const middleware: BuildMiddleware<object, MetadataBearer> = (next) => async (args) => {
 		const request = args.request;
 		if (request && typeof request === "object" && "headers" in request) {
 			const requestHeaders = (request as { headers: Record<string, string> }).headers;
-			for (const [key, value] of Object.entries(headers)) {
+			const headers = providerHeadersToRecord(options.headers, options.getPayloadHeaders?.());
+			for (const [key, value] of Object.entries(headers ?? {})) {
 				if (!isReservedHeader(key)) {
 					requestHeaders[key] = value;
 				}

@@ -61,9 +61,9 @@ import {
 	type ModelTypeMap,
 	type MutableModels,
 	markTransportFetch,
+	mergeHeaders,
 	normalizeContext,
 	type Provider,
-	type ProviderHeaders,
 	type ProviderRequestOptions,
 	type ProviderResponse,
 	resolveProviderSummary,
@@ -229,22 +229,6 @@ export class CredentialSynchronizationError extends Error {
 		this.operation = operation;
 		this.credential = credential;
 	}
-}
-
-function mergeHeaders(
-	base: ProviderHeaders | undefined,
-	override: ProviderHeaders | undefined,
-): ProviderHeaders | undefined {
-	if (!base && !override) return undefined;
-	const merged = { ...base };
-	for (const [name, value] of Object.entries(override ?? {})) {
-		const lowerName = name.toLowerCase();
-		for (const existingName of Object.keys(merged)) {
-			if (existingName.toLowerCase() === lowerName) delete merged[existingName];
-		}
-		merged[name] = value;
-	}
-	return merged;
 }
 
 type PreparedRequest<
@@ -1127,7 +1111,8 @@ export class ModelRuntime implements Models {
 				? providerOptions.sessionId
 				: undefined;
 		let headers = mergeHeaders(
-			mergeHeaders(getOpenCodeSessionHeaders(requestModel, sessionId), resolution.auth.headers),
+			getOpenCodeSessionHeaders(requestModel, sessionId),
+			resolution.auth.headers,
 			providerOptions.headers,
 		);
 		if (transformHeaders) headers = await transformHeaders(headers ?? {}, requestModel);

@@ -2030,7 +2030,7 @@ describe("openai-codex streaming", () => {
 		});
 	});
 
-	it("scopes cached websockets to the authenticated account", async () => {
+	it("scopes cached websockets to the authenticated account and payload hook headers", async () => {
 		// Regression for #7284: rotating accounts must not reuse a socket authenticated by another account.
 		const connectedHeaders: Record<string, string>[] = [];
 		let responseId = 0;
@@ -2118,14 +2118,29 @@ describe("openai-codex streaming", () => {
 			apiKey: mockToken("account-a"),
 		}).result();
 
-		expect(connectedHeaders.map((headers) => headers["chatgpt-account-id"])).toEqual(["account-a", "account-b"]);
+		let signed: string | undefined;
+		await streamOpenAICodexResponses(model, context, {
+			...options,
+			apiKey: mockToken("account-a"),
+			onPayload: () => {
+				signed = "fresh";
+			},
+			getPayloadHeaders: () => (signed ? { "x-signature": signed } : undefined),
+		}).result();
+		expect(connectedHeaders[2]?.["x-signature"]).toBe("fresh");
+		expect(connectedHeaders.map((headers) => headers["chatgpt-account-id"])).toEqual([
+			"account-a",
+			"account-b",
+			"account-a",
+		]);
 		expect(connectedHeaders.map((headers) => headers.authorization)).toEqual([
 			`Bearer ${mockToken("account-a")}`,
 			`Bearer ${mockToken("account-b")}`,
+			`Bearer ${mockToken("account-a")}`,
 		]);
 		expect(global.fetch).not.toHaveBeenCalled();
 		expect(getOpenAICodexWebSocketDebugStats("shared-session")).toMatchObject({
-			connectionsCreated: 2,
+			connectionsCreated: 3,
 			connectionsReused: 1,
 		});
 	});
