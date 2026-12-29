@@ -514,6 +514,51 @@ describe("Google Interactions incomplete turns", () => {
 		expect(isRetryableAssistantError(result)).toBe(true);
 	});
 
+	it("resets consecutive checkpoint retries when a hop finishes cleanly", async () => {
+		const responses = [
+			sse({
+				event_type: "interaction.status_update",
+				interaction_id: "hop-1-a",
+				status: "in_progress",
+				continuation_token: "checkpoint-1",
+			}),
+			sse({
+				event_type: "interaction.status_update",
+				interaction_id: "hop-1-b",
+				status: "in_progress",
+				continuation_token: "checkpoint-2",
+			}),
+			sse(completed("requires_continuation", { continuation_token: "hop-1-done" }, "hop-1-final")),
+			sse({
+				event_type: "interaction.status_update",
+				interaction_id: "hop-2-a",
+				status: "in_progress",
+				continuation_token: "checkpoint-3",
+			}),
+			sse({
+				event_type: "interaction.status_update",
+				interaction_id: "hop-2-b",
+				status: "in_progress",
+				continuation_token: "checkpoint-4",
+			}),
+			sse(completed("completed", { steps: [modelOutput("recovered across hops")] }, "hop-2-final")),
+		];
+		let call = 0;
+		const fetch = vi.fn<FetchFunction>(async () => {
+			const response = responses.at(call++);
+			if (response === undefined) {
+				throw new Error(`Unexpected call ${call}`);
+			}
+			return response;
+		});
+		const result = await streamInteractions(model, context, { ...options, fetch, store: false }).result();
+		expect(fetch).toHaveBeenCalledTimes(6);
+		expect(result).toMatchObject({
+			stopReason: "stop",
+			content: [{ type: "text", text: "recovered across hops" }],
+		});
+	});
+
 	it("treats completed function calls as actionable", async () => {
 		const first = completed("completed", {
 			steps: [{ type: "function_call", id: "valid-call", name: "lookup", arguments: {} }],
