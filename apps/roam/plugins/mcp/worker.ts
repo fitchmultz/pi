@@ -43,6 +43,7 @@ import {
 	HarnessPlugins,
 	type HeldThing,
 	HeldThings,
+	type Holding,
 	managedHeld,
 	type OpenHarness,
 	SessionHarness,
@@ -89,6 +90,10 @@ type Server = {
 	readonly part: string;
 };
 
+const ResourceTools = mcpPlugin.registry<Holding | null | undefined, readonly Extension[]>("resource-tools", {
+	version: 1,
+});
+
 export default defineFacet((host, self) => {
 	// The facet's file servers (a reload's facet has its own): the parts read them, an object of their own follows the
 	// open harness for them (a registry is read from an object's `self`).
@@ -114,6 +119,16 @@ export default defineFacet((host, self) => {
 			],
 		}),
 	];
+	const noResources: readonly Extension[] = [];
+	// Compose with the holding so the first request sees the helpers without waiting for the file servers' watches.
+	host.serve(ResourceTools, {
+		compose: ([holding]) => {
+			const things = holding?.value?.things;
+			const server = things?.get(McpServerKind.name)?.some(({ granted }) => granted.has("use")) === true;
+			const config = things?.get(McpFilesKind.name)?.at(-1)?.granted.has("read") === true;
+			return server || config ? resources : noResources;
+		},
+	});
 
 	thingHarness(self, McpServerKind, (things) => {
 		const servers = serversOf(things);
@@ -241,9 +256,8 @@ export default defineFacet((host, self) => {
 	contribute(host, mcpPlugin.id("file-servers"), (part) => {
 		const harnesses = part.registry(SessionHarness);
 		const held = part.registry(HeldThings);
-		const none: readonly Extension[] = [];
-		const resourceTools = part.writable(none);
-		part.contribute(HarnessPlugins, resourceTools);
+		part.contribute(ResourceTools, held);
+		part.contribute(HarnessPlugins, part.registry(ResourceTools));
 		part.onLive(async (ctx) => {
 			let stop: (() => Promise<unknown>) | undefined;
 			// Each harness the worker opens (a reload's new one): its locations followed, the earlier one's let go.
@@ -261,19 +275,11 @@ export default defineFacet((host, self) => {
 			};
 			const opened = await harnesses.watch(ctx);
 			const holding = await held.watch(ctx);
-			const update = () => {
-				// Keep the existing script names, but don't give MCP helpers in a place with no MCP access.
-				const things = holding.value?.things;
-				const server = things?.get(McpServerKind.name)?.some(({ granted }) => granted.has("use")) === true;
-				const config = things?.get(McpFilesKind.name)?.at(-1)?.granted.has("read") === true;
-				resourceTools.set(server || config ? resources : none);
-				// A machine's Work given or taken back changes where programs may run.
-				files.refresh();
-			};
 			try {
 				opened.start(async () => follow(harnesses.value));
-				holding.start(async () => update());
-				update();
+				// A machine's Work given or taken back changes where programs may run.
+				holding.start(async () => files.refresh());
+				files.refresh();
 				await follow(harnesses.value);
 				await untilAborted(ctx);
 			} finally {
