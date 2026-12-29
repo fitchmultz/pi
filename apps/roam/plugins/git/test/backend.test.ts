@@ -242,7 +242,13 @@ describe("git working-tree quick actions", () => {
 			const committed = await GIT_BACKEND.commit!(env, dir, "Add new file", context);
 			assert.equal(committed.revision, git(dir, "rev-parse", "HEAD").trim());
 			assert.equal(committed.subject, "Add new file");
-			assert.deepEqual(await GIT_BACKEND.working!(env, dir, context), { staged: [], unstaged: [], cut: false });
+			assert.deepEqual(await GIT_BACKEND.working!(env, dir, context), {
+				staged: [],
+				unstaged: [],
+				cut: false,
+				hasStageable: false,
+				hasConflicts: false,
+			});
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
@@ -393,6 +399,8 @@ describe("git working-tree quick actions", () => {
 			);
 			const conflictEntry = stagedState.unstaged.find((f) => f.path === "a.txt");
 			assert.equal(conflictEntry?.conflicted, true);
+			assert.equal(stagedState.hasConflicts, true);
+			assert.equal(stagedState.hasStageable, false);
 
 			// Per-file unstage on an unmerged conflict path is rejected and keeps conflict stages intact.
 			await assert.rejects(
@@ -418,6 +426,7 @@ describe("git working-tree quick actions", () => {
 			const ready = await GIT_BACKEND.working!(env, dir, context);
 			assert.deepEqual(ready.staged, []);
 			assert.equal(ready.mergeReady, true);
+			assert.equal(ready.hasConflicts, false);
 			const merged = await GIT_BACKEND.commit!(env, dir, "Complete resolved merge", context);
 			assert.equal(merged.subject, "Complete resolved merge");
 			assert.ok(merged.revision !== undefined);
@@ -436,12 +445,13 @@ describe("git working-tree quick actions", () => {
 			git(dir, "update-index", "--add", "--cacheinfo", `160000,${subHead},sub`);
 			git(dir, "commit", "-m", "Add submodule");
 			git(dir, "clone", subSrc, join(dir, "sub"));
-			// Untracked-only dirty submodule (S..U): still marked submoduleDirtyOnly.
+			// Untracked-only dirty submodule (S..U): still marked submoduleDirtyOnly, not stageable.
 			await writeFile(join(dir, "sub", "untracked.txt"), "untracked inside submodule\n");
 			const untrackedStatus = await GIT_BACKEND.working!(env, dir, context);
 			const untrackedEntry = untrackedStatus.unstaged.find((entry) => entry.path === "sub");
 			assert.equal(untrackedEntry?.submodule, true);
 			assert.equal(untrackedEntry?.submoduleDirtyOnly, true);
+			assert.equal(untrackedStatus.hasStageable, false);
 			await rm(join(dir, "sub", "untracked.txt"));
 
 			await writeFile(join(dir, "sub", "a.txt"), "dirty inside submodule\n");
@@ -463,6 +473,7 @@ describe("git working-tree quick actions", () => {
 			const commitEntry = commitStatus.unstaged.find((entry) => entry.path === "sub");
 			assert.equal(commitEntry?.submodule, true);
 			assert.equal(commitEntry?.submoduleDirtyOnly, undefined);
+			assert.equal(commitStatus.hasStageable, true);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 			await rm(subSrc, { recursive: true, force: true });

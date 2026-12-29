@@ -337,10 +337,13 @@ async function isMergeReady(git: Git, context: Context): Promise<boolean> {
 
 /** Separated staged and unstaged working-tree entries from `git status --porcelain=v1 -z`. */
 async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus> {
-	const [out, mergeReady] = await Promise.all([
+	const [out, mergeHead, unmergedCheck] = await Promise.all([
 		git.must(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 8 * 1024 * 1024, context),
-		isMergeReady(git, context),
+		git.run(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], 4096, context),
+		git.must(["ls-files", "-u", "-z"], 1, context),
 	]);
+	const hasConflicts = unmergedCheck.stdout.length > 0;
+	const mergeReady = mergeHead.exitCode === 0 && !hasConflicts;
 	const { staged, unstaged } = porcelainStatus(out.stdout);
 	const cappedUnstaged = unstaged.slice(0, FILES_MAX);
 	const trackedUnstaged = cappedUnstaged.filter((entry) => !entry.untracked).map((entry) => entry.path);
@@ -359,12 +362,37 @@ async function workingOf(git: Git, context: Context): Promise<WorkingTreeStatus>
 							}
 						: entry,
 				);
+	const cut = out.cut || staged.length > FILES_MAX || unstaged.length > FILES_MAX;
+	let hasStageable = annotatedUnstaged.some((entry) => !entry.conflicted && !entry.submoduleDirtyOnly);
+	if (!hasStageable && (unstaged.length > cappedUnstaged.length || out.cut)) {
+		hasStageable = await hasAnyStageableUnstaged(git, hasConflicts, context);
+	}
 	return {
 		staged: staged.slice(0, FILES_MAX),
 		unstaged: annotatedUnstaged,
-		cut: out.cut || staged.length > FILES_MAX || unstaged.length > FILES_MAX,
+		cut,
 		...(mergeReady ? { mergeReady: true } : {}),
+		hasStageable,
+		hasConflicts,
 	};
+}
+
+/** Checks across the full repository whether any non-conflicted, non-dirty-only-submodule unstaged change exists. */
+async function hasAnyStageableUnstaged(git: Git, hasConflicts: boolean, context: Context): Promise<boolean> {
+	const excludes = hasConflicts
+		? excludePathspecs(
+				stageEntries((await git.must(["ls-files", "-u", "-z"], 8 * 1024 * 1024, context)).stdout).tracked,
+			)
+		: [];
+	const [modified, untracked] = await Promise.all([
+		git.must(["diff-files", "--ignore-submodules=dirty", "--name-only", "-z", "--", ".", ...excludes], 1, context, {
+			magicPathspecs: excludes.length > 0,
+		}),
+		git.must(["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ...excludes], 1, context, {
+			magicPathspecs: excludes.length > 0,
+		}),
+	]);
+	return modified.stdout.length > 0 || untracked.stdout.length > 0;
 }
 
 /** Returns the subset of `paths` that are submodule gitlinks (mode `160000`) in the index. */

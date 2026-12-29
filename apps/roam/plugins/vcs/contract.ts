@@ -273,6 +273,8 @@ export const WorkingTree = obj({
 	unstaged: arr(WorkingFile, { max: FILES_MAX }),
 	cut: bool(),
 	mergeReady: opt(bool()),
+	hasStageable: opt(bool()),
+	hasConflicts: opt(bool()),
 	capabilities: WorkingCapabilities,
 });
 

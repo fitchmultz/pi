@@ -1112,9 +1112,13 @@ function WorkingTreeControls({
 	const { staged, unstaged, capabilities, cut: truncated, mergeReady } = workingTree;
 	const hasStaged = staged.length > 0;
 	const hasUnstaged = unstaged.length > 0;
-	const canStageAll = capabilities.stage && unstaged.some((file) => !file.conflicted && !file.submoduleDirtyOnly);
+	const hasConflicts = workingTree.hasConflicts ?? unstaged.some((file) => file.conflicted === true);
+	const canStageAll =
+		capabilities.stage &&
+		(workingTree.hasStageable ?? unstaged.some((file) => !file.conflicted && !file.submoduleDirtyOnly));
 	const canUnstageAll = hasStaged && capabilities.unstage;
-	const canCommit = (hasStaged || mergeReady === true) && capabilities.commit;
+	const showCommitBar = (hasStaged || mergeReady === true) && capabilities.commit;
+	const canCommit = showCommitBar && !hasConflicts;
 	if (
 		confirmingDiscard !== undefined &&
 		!unstaged.some(
@@ -1123,14 +1127,14 @@ function WorkingTreeControls({
 	) {
 		setConfirmingDiscard(undefined);
 	}
-	if (!hasStaged && !hasUnstaged && !canCommit && error === undefined) return null;
-	const commitBar = canCommit ? (
+	if (!hasStaged && !hasUnstaged && !showCommitBar && error === undefined) return null;
+	const commitBar = showCommitBar ? (
 		<form
 			className={styles.commitBar}
 			data-vcs-commit-bar=""
 			onSubmit={(event) => {
 				event.preventDefault();
-				onCommit(commitMessage);
+				if (canCommit) onCommit(commitMessage);
 			}}
 		>
 			<textarea
@@ -1143,7 +1147,7 @@ function WorkingTreeControls({
 					if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
 					if (event.shiftKey && !event.metaKey && !event.ctrlKey) return;
 					event.preventDefault();
-					if (!stale && !pending && commitMessage.trim() !== "") onCommit(commitMessage);
+					if (!stale && !pending && canCommit && commitMessage.trim() !== "") onCommit(commitMessage);
 				}}
 				placeholder={t("commitPlaceholder")}
 				rows={1}
@@ -1152,7 +1156,7 @@ function WorkingTreeControls({
 			<Button
 				data-vcs-commit=""
 				density="compact"
-				disabled={stale || pending || commitMessage.trim() === ""}
+				disabled={stale || pending || !canCommit || commitMessage.trim() === ""}
 				type="submit"
 			>
 				{t("commit")}

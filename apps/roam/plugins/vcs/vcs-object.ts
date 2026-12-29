@@ -129,6 +129,8 @@ export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
 						unstaged: [...status.unstaged],
 						cut: status.cut,
 						...(status.mergeReady ? { mergeReady: true } : {}),
+						...(status.hasStageable !== undefined ? { hasStageable: status.hasStageable } : {}),
+						...(status.hasConflicts !== undefined ? { hasConflicts: status.hasConflicts } : {}),
 						capabilities,
 					};
 				},
