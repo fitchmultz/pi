@@ -12,8 +12,8 @@
 // says its exit code (and where it ran, the whole path as a tooltip), Start again here replaces it, × removes it. A
 // machine's Settings list its terminals, a session's name opening it in the app drawing the page, and kill one (at a
 // phone's width; the desktop's run in component tests, `machine-terminals-part.component.test.tsx`). On a 375 px phone a
-// switcher at the top instead of the list, the key row above the footer, full touch targets: Ctrl from the row and "c"
-// interrupt a job, the switcher's menu kills. The terminal's colours are the palette over the page's rendered text and
+// switcher at the top instead of the list, a swipeable key row above the footer with full touch targets: Ctrl from the
+// row and "c" interrupt a job, the switcher's menu kills. The terminal's colours are the palette over the page's text and
 // canvas, light and dark, as the theme switches (an `ls` in colour). Two people at one terminal: a Viewer of the
 // session watches its output in a smaller pane, panning over it (no row cut), typing nowhere, with no New and no Kill,
 // and attaching changes nobody's size; a person alone at a terminal drives it without typing (their window's changes, a
@@ -789,7 +789,7 @@ describe("the terminal's colours", { skip: BROWSER_SKIP }, () => {
 });
 
 describe("the Terminals pane on a phone", { skip: BROWSER_SKIP }, () => {
-	it("opens a terminal in the strip, its key row fits a 375 px phone, and its Ctrl with c interrupts a job", async () => {
+	it("opens a terminal with one swipeable key row and interrupts a job with Ctrl and c", async () => {
 		const w = await terminalsWorld({ ...PHONE, width: 375 });
 		try {
 			const { page } = w;
@@ -806,15 +806,16 @@ describe("the Terminals pane on a phone", { skip: BROWSER_SKIP }, () => {
 				await page.browser.evaluate(`(() => {
 					const row = document.querySelector("[data-terminal-keys]");
 					const keys = [...row.querySelectorAll("button")].map((key) => key.getBoundingClientRect());
-					const full = parseFloat(getComputedStyle(document.documentElement).fontSize) * 3;
 					return {
-						scrolls: row.scrollWidth > row.clientWidth || document.documentElement.scrollWidth > innerWidth,
-						outside: keys.filter((box) => box.left < 0 || box.right > innerWidth).length,
-						small: keys.filter((box) => box.width < full || box.height < full).length,
+						count: keys.length,
+						rows: new Set(keys.map((box) => box.top)).size,
+						scrolls: row.scrollWidth > row.clientWidth,
+						pageScrolls: document.documentElement.scrollWidth > innerWidth,
+						small: keys.filter((box) => box.width < 44 || box.height < 44).length,
 					};
 				})()`),
-				{ scrolls: false, outside: 0, small: 0 },
-				"every key in sight and a full touch target, nothing scrolling sideways",
+				{ count: 9, rows: 1, scrolls: true, pageScrolls: false, small: 0 },
+				"all nine keys have full touch targets on one row that scrolls independently of the page",
 			);
 			assert.deepEqual(
 				await page.browser.evaluate(`(() => {
@@ -837,6 +838,13 @@ describe("the Terminals pane on a phone", { skip: BROWSER_SKIP }, () => {
 			await typeLine(w, "echo p4-$((6*7))");
 			await screenShows(w, "p4-42");
 			await shots(w, "terminals-pane-phone");
+			const row = await page.browser.box("[data-terminal-keys]");
+			const y = row.y + row.height / 2;
+			await page.browser.swipe(row.x + row.width * 0.8, y, row.x + row.width * 0.2, y);
+			await page.browser.wait(`(() => {
+				const row = document.querySelector("[data-terminal-keys]");
+				return row !== null && row.scrollLeft > 0 && row.scrollWidth - row.clientWidth - row.scrollLeft <= 1;
+			})()`);
 			await page.browser.click("[data-terminals-switcher]");
 			await page.browser.wait(`document.querySelector("[data-terminals-menu] [data-terminals-item]") !== null`);
 			await shots(w, "terminals-switcher-open-phone", "[data-terminals-menu]");

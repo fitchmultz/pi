@@ -1,4 +1,4 @@
-// The keys a touch screen's keyboard lacks, under the terminal in two rows that fit a phone.
+// The keys a touch screen's keyboard lacks, in a single swipeable row under the terminal.
 // Every button keeps the focus (and the on-screen keyboard) in the terminal's field.
 
 import { Button } from "@earendil-works/elanor-react";
@@ -26,13 +26,13 @@ type RowKey = {
 	readonly glyph: string;
 };
 
-/** The keys of the first row after Ctrl and Alt. */
+/** The keys between the modifiers and Paste. */
 const NAMED: readonly RowKey[] = [
 	{ label: "esc", code: "Escape", glyph: "" },
 	{ label: "tabKey", code: "Tab", glyph: "" },
 ];
 
-/** The second row: the arrows. */
+/** The arrow keys after Paste. */
 const ARROWS: readonly RowKey[] = [
 	{ label: "left", code: "ArrowLeft", glyph: "←" },
 	{ label: "up", code: "ArrowUp", glyph: "↑" },
