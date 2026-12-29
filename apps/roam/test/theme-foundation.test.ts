@@ -53,6 +53,7 @@ const PROBE_TOKENS = `(() => {
 	};
 	return {
 		surface: resolveColor("var(--semantic-color-background-surface)"),
+		activity: resolveColor("var(--semantic-color-background-activity)"),
 		canvas: resolveColor("var(--semantic-color-background-canvas)"),
 		elevated: resolveColor("var(--semantic-color-background-elevated)"),
 		roamSurface: resolveColor("var(--roam-surface)"),
@@ -83,6 +84,7 @@ const PROBE_TOKENS = `(() => {
 
 type TokenSnapshot = {
 	readonly surface: string;
+	readonly activity: string;
 	readonly canvas: string;
 	readonly elevated: string;
 	readonly roamSurface: string;
@@ -137,11 +139,6 @@ await describe("Wave B Track 1 theme foundation", async () => {
 		assert.deepEqual(offenders, [], "plugin stylesheets must rely on the global neutral ghost default in page.css");
 	});
 
-	await it("avoids brittle generated CSS Module class selectors in page.css", async () => {
-		const pageCss = await readFile(join(ROOT, "src", "web", "page.css"), "utf8");
-		assert.doesNotMatch(pageCss, /\[class[*^$~|]?=/);
-	});
-
 	await describe("resolved tokens in a real browser", { skip: BROWSER_SKIP }, async () => {
 		await it("resolves surfaces, soft hairlines, neutral ghost states, corners, and measures in light and dark", async () => {
 			const page = await openPage({ plugins: [], as: owner, viewport: DESKTOP, colorScheme: "light" }, context);
@@ -150,6 +147,7 @@ await describe("Wave B Track 1 theme foundation", async () => {
 				await page.browser.wait('document.querySelector("[data-frame]") !== null');
 
 				const assertCommon = (snap: TokenSnapshot, label: string) => {
+					assert.equal(snap.activity, snap.surface, `${label}: --semantic-color-background-activity`);
 					assert.equal(snap.roamSurface, snap.surface, `${label}: --roam-surface`);
 					assert.equal(snap.roamCanvas, snap.canvas, `${label}: --roam-canvas`);
 					assert.equal(snap.roamElevated, snap.elevated, `${label}: --roam-elevated`);

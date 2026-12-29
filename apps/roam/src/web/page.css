@@ -67,6 +67,7 @@
 :root:not([data-color-scheme]),
 :root[data-color-scheme="light"],
 :root[data-color-scheme="dark"] {
+	--semantic-color-background-activity: var(--semantic-color-background-surface);
 	--roam-surface: var(--semantic-color-background-surface);
 	--roam-canvas: var(--semantic-color-background-canvas);
 	--roam-elevated: var(--semantic-color-background-elevated);
