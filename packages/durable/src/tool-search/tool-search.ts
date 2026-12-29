@@ -1,69 +1,51 @@
-/**
- * The `tool_search` tool, a copy of the coding agent's: the model searches the deferred tools it is not offered yet,
- * and the matches are loaded with `control.addTools`, so the next request offers them. Loading writes the
- * conversation's `modelTools` (its `add`), so loaded tools stay offered on that branch, also after a compaction.
- */
-import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
-import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
-import { num, obj, opt, str } from "@earendil-works/pi-schema";
+/** Define the model's tool search without loading the ranker into every Durable harness. */
+import { num, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "../harness/define.ts";
 
-export const TOOL_SEARCH_TOOL_NAME = "tool_search";
 export const DEFAULT_TOOL_SEARCH_LIMIT = 8;
+export const TOOL_SEARCH_TOOL_NAME = "tool_search";
+export const TOOL_SEARCH_EXTENSION_NAME = "tool-search";
 
-/** Fixed, so it does not change while deferred tools are registered, for example as MCP servers connect. */
-const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (\`${TOOL_SEARCH_TOOL_NAME}\`) to search for the required tools. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`.`;
+const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nFind deferred tools that were not declared upfront. Use a short 1–3 word query or an exact tool name. For MCP tool discovery, always use \`${TOOL_SEARCH_TOOL_NAME}\`. Loaded tools can be called directly on your next turn; inline declarations are called through \`codemode\`. Script-only tools require \`codemode\` to be declared to the model.`;
 
 const toolSearchSchema = obj(
 	{
-		query: str({ description: "Search query for deferred tools." }),
+		query: str({
+			description:
+				'Short 1–3 word query or an exact tool name. Prefix a server or tool name with + to search only there, for example "+github create issue".',
+		}),
 		limit: opt(num({ description: `Maximum number of tools to return. Defaults to ${DEFAULT_TOOL_SEARCH_LIMIT}.` })),
+		namespace: opt(str({ description: "Restrict the search to this tool namespace, as in tools.tool_search()." })),
 	},
 	{ open: true },
 );
 
-/** `tool_search` result details: the tools it loaded. */
-export type ToolSearchToolDetails = { loaded: string[] };
+export type ToolSearchToolDetails = {
+	loaded: string[];
+	inline?: string[];
+	listed?: string[];
+	active?: string[];
+	unavailable?: string[];
+};
+
+export type ToolSearchInput = Static<typeof toolSearchSchema>;
+
+// Keep discovery out of the base entry graph; only an actual tool call needs it.
+const loadSearch = () => import("./search.ts");
 
 export function createToolSearchTool() {
 	return defineTool({
 		name: TOOL_SEARCH_TOOL_NAME,
 		description: TOOL_SEARCH_DESCRIPTION,
 		parameters: toolSearchSchema,
-		// Searching changes what the model is offered; scripts have their own `searchTools()`.
+		// Scripts use their own discovery alias, which never loads tools.
 		callers: ["model"],
 		replay: "safe",
-		async execute({ query, limit }, api, context) {
-			if (query.trim() === "") throw new Error("query must not be empty");
-			const max = limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
-			if (!Number.isInteger(max) || max <= 0) throw new Error("limit must be a positive integer");
-			const candidates = (await api.agent(context)).deferred;
-			const tools = candidates.map((tool) => ({
-				name: tool.name,
-				description: tool.description,
-				inputSchema: tool.parameters as CodemodeJsonSchema,
-			}));
-			const loaded = searchCatalog({ tools, namespaces: [] }, query, max).map((tool) => tool.name);
-			const text =
-				loaded.length === 0
-					? "No matching tools found."
-					: `Loaded ${loaded.length} tool${loaded.length === 1 ? "" : "s"}. They are available from your next call:\n${loaded
-							.map((name) => {
-								const description = candidates.find((tool) => tool.name === name)?.description ?? "";
-								return `- ${name}: ${description.trim().split(/\r?\n/)[0]}`;
-							})
-							.join("\n")}`;
-			const details: ToolSearchToolDetails = { loaded };
-			return {
-				output: [{ type: "text", text }],
-				details,
-				...(loaded.length === 0 ? {} : { control: { addTools: loaded } }),
-			};
-		},
+		execute: async (input, api, context) => (await loadSearch()).searchTools(input, api, context),
 	});
 }
 
-/** The `tool_search` extension: install it and select it where the model should find deferred tools. */
+/** Install and select where the model should find deferred and script-only tools. */
 export function createToolSearchExtension() {
-	return defineExtension({ name: "tool-search", tools: [createToolSearchTool()] });
+	return defineExtension({ name: TOOL_SEARCH_EXTENSION_NAME, tools: [createToolSearchTool()] });
 }

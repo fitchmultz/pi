@@ -4,6 +4,7 @@
 // caller's conversation. The harness owns `deferred` for every tool, and `callers` for a tool behind code mode; a direct
 // tool keeps its own `callers` (`["model"]`: the model alone calls it, never a script, as `handoff`), and loses a
 // `deferred` it was given (one made without `defineTool`): it is offered to the model.
+// A tool can opt into discovery for direct calls with `toolExposure: "deferred"`.
 
 import { forbidden } from "@earendil-works/pi-roam/v1";
 import { type Extension, withRequestInvocation } from "@earendil-works/pi-roam/v1/worker";
@@ -35,7 +36,8 @@ export function installedTool(tool: Given): Installed {
 		...given,
 		execute: (args, api, context) => given.execute(args, api, withRequestInvocation(api, context)),
 	};
-	if (tool.direct !== true) return { ...bound, deferred: true, callers: ["tools"] };
+	if (tool.direct !== true && tool.toolExposure !== "deferred")
+		return { ...bound, deferred: true, callers: ["tools"] };
 	return callers === undefined ? bound : { ...bound, callers };
 }
 

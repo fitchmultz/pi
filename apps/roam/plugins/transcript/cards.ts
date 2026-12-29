@@ -180,6 +180,21 @@ export function callFailed(status: CallStatus): boolean {
 	return status === "error" || status === "interrupted";
 }
 
+/** Count images, or lines when the default step displays the result's text. */
+export function callResultCount(
+	call: ToolCall,
+	card: ToolCard | undefined,
+): { kind: "resultImages" | "lines"; count: number } | undefined {
+	if (call.images.length > 0) return { kind: "resultImages", count: call.images.length };
+	if (card?.detail !== undefined) return undefined;
+	const output = shownOutput(call);
+	if (output === "") return undefined;
+	// Like the code panel, count a final LF as the end of a line, not the start of another one.
+	let lines = output.endsWith("\n") ? 0 : 1;
+	for (let next = output.indexOf("\n"); next !== -1; next = output.indexOf("\n", next + 1)) lines++;
+	return { kind: "lines", count: lines };
+}
+
 /**
  * A run's summary of `calls`, in the order the tools were first called: each tool's summary (`cards`'), else the
  * generic words naming the tool with its count (`generic`: "Used web_fetch 3 times"), joined by `join` (the reader's
@@ -347,6 +362,15 @@ export function hiddenTools(cards: ReadonlyMap<string, TableItem<ToolCardEntry>>
 	for (const { value } of cards.values()) if (value.card.hidden) hidden.add(value.tool);
 	hiddenByCardMap.set(cards, hidden);
 	return hidden;
+}
+
+/** The nested calls counted in a script's title and listed in its detail. */
+export function visibleNestedCalls(
+	calls: readonly NestedCall[],
+	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
+): readonly NestedCall[] {
+	const hidden = hiddenTools(cards);
+	return calls.filter((call) => !hidden.has(call.name));
 }
 
 /** The tools whose cards are `standalone` (see `Standalone`). */

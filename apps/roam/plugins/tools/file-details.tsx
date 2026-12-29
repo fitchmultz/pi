@@ -15,9 +15,7 @@ export function EditDetail({ call }: { readonly call: ToolCall }) {
 	const changes = editChanges(call);
 	return (
 		<FileLinks session={call.session}>
-			{changes === undefined ? null : (
-				<CodeBlock label={t("changes")} keep="start" file={targetOf(call)} {...changes} />
-			)}
+			{changes === undefined ? null : <CodeBlock label={t("changes")} file={targetOf(call)} {...changes} />}
 			<ErrorBlock call={call} />
 		</FileLinks>
 	);
@@ -29,7 +27,7 @@ export function WriteDetail({ call }: { readonly call: ToolCall }) {
 	const content = writtenContent(call);
 	return (
 		<FileLinks session={call.session}>
-			{content === undefined ? null : <CodeBlock label={t("content")} keep="start" {...content} />}
+			{content === undefined ? null : <CodeBlock label={t("content")} {...content} />}
 			<ErrorBlock call={call} />
 		</FileLinks>
 	);
@@ -39,5 +37,5 @@ export function WriteDetail({ call }: { readonly call: ToolCall }) {
 function ErrorBlock({ call }: { readonly call: ToolCall }) {
 	const { t } = useMessages(messages);
 	const error = errorText(call);
-	return error === undefined ? null : <CodeBlock label={t("error")} code={error} keep="start" error />;
+	return error === undefined ? null : <CodeBlock label={t("error")} code={error} error />;
 }

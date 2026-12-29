@@ -61,6 +61,23 @@
 	padding-inline-start: var(--timeline-pad);
 }
 
+/* Tool titles include their icon in the hit target. Notes and thoughts keep their two-line timeline layout. */
+.toolHeader {
+	margin: 0;
+}
+
+.toolTrigger.toolTrigger {
+	padding-inline: var(--timeline-pad);
+}
+
+.item:has(> .toolHeader) {
+	padding-block-end: 0;
+}
+
+.item:has(> .toolHeader)::before {
+	content: none;
+}
+
 .icon {
 	display: flex;
 	align-items: center;

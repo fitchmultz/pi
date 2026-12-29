@@ -106,15 +106,17 @@ const BUDGETS = {
 	},
 	"packages/codemode": {
 		// Node and Bun users never load the Cloudflare entry, which imports the `cloudflare:workers` built-in.
-		".": { maxFiles: 12, forbid: ["codemode/src/cloudflare.ts"] },
+		".": { maxFiles: 13, forbid: ["codemode/src/cloudflare.ts"] },
+		// Hosts can read store limits without assembling the VM prelude.
+		"./store-limits": { maxFiles: 1 },
 		// Runtimes without Node built-ins (Workers, browsers) import these; neither may reach the worker-thread host
 		// or the file-based wasm loader.
 		"./portable": {
-			maxFiles: 8,
+			maxFiles: 9,
 			forbid: ["codemode/src/index.ts", "runtime/host.ts", "runtime/worker.ts", "codemode/src/wasm.ts"],
 		},
 		"./cloudflare": {
-			maxFiles: 9,
+			maxFiles: 10,
 			forbid: ["codemode/src/index.ts", "runtime/host.ts", "runtime/worker.ts", "codemode/src/wasm.ts"],
 		},
 	},

@@ -608,7 +608,15 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					);
 					await b.call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
 					await b.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-				} else await b.click(copy);
+				} else {
+					const opacity = `getComputedStyle(document.querySelector(${JSON.stringify(copy)})).opacity`;
+					await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
+					await b.wait(`${opacity} === "0"`);
+					const { x, y, width, height } = await b.box(copy);
+					await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + width / 2, y: y + height / 2 });
+					await b.wait(`${opacity} === "1"`);
+					await b.click(copy);
+				}
 				await w.shows('[data-transcript-answer="final"] [data-copy-state="copied"]');
 				assert.equal(await b.evaluate<string>("navigator.clipboard.readText()"), text);
 				assert.equal(
@@ -642,9 +650,9 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 							.map((button) => {
 								button.scrollIntoView({ block: "center" });
 								const r = button.getBoundingClientRect();
-								const at = (dy) => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2 + dy)?.closest("button")?.getAttribute("aria-label");
+								const at = (dx, dy) => document.elementFromPoint(r.x + r.width / 2 + dx, r.y + r.height / 2 + dy)?.closest("button")?.getAttribute("aria-label");
 								return { label: button.getAttribute("aria-label"), box: [r.x, r.y, r.width, r.height],
-									hit: at(0), reach: [at(-22), at(22)] };
+									hit: at(0, 0), reach: [at(-21.5, -21.5), at(21.5, -21.5), at(-21.5, 21.5), at(21.5, 21.5)] };
 							})`,
 					);
 					const [copy, quote] = foot;
@@ -661,8 +669,8 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 						assert.equal(each.hit, each.label, `a tap at its middle lands on it: ${JSON.stringify(each)}`);
 						assert.deepEqual(
 							each.reach,
-							[each.label, each.label],
-							`a finger's target, 44px tall at least: ${JSON.stringify(each)}`,
+							[each.label, each.label, each.label, each.label],
+							`a finger's target, 44px square at least: ${JSON.stringify(each)}`,
 						);
 					}
 				},

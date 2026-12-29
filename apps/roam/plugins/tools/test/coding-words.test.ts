@@ -1,6 +1,5 @@
 // The coding tools' cards' words (`coding-words.ts`): bash's "Ran" and "Searched" placing the command (and their present
-// tense, a command's first line), its description (a failure's reason when its exit code doesn't say it, its first
-// line, else its last output line; without output, Durable's error), its word (its exit code, a timeout, an abort; a
+// tense, a command's first line), its failure's word (its exit code, a timeout, an abort; a
 // script's command's from the error code mode keeps of it) and its errors apart from its output; read's, write's and
 // edit's verbs placing the file's name (words of their own for a call naming none), their descriptions (a failure's
 // first line, a missing or refused file or a folder in their words as This device and pi-env's daemon word them, never
@@ -73,14 +72,6 @@ describe("bash's card", () => {
 		assert.deepEqual([searching.kind, searching.verb.key], ["search", "cardSearching"]);
 	});
 
-	it("describes a success by its last line, a failure by its first, else by Durable's error", () => {
-		assert.equal(bashWords.description!(call("bash", { command: "ls" }, "a\nb\n\n")), "b");
-		assert.equal(bashWords.description!(exited("npm test", "Error: boom\nat x", 1)), "Error: boom");
-		// No output of its own: Durable's error says what went wrong.
-		assert.equal(bashWords.description!(exited("false", "", 1)), "Command exited with code 1");
-		assert.equal(bashWords.description!(call("bash", { command: "true" })), undefined);
-	});
-
 	it("names a nonzero exit's code from Durable's diagnostic; nothing for a failure it has no word for", () => {
 		const failure = bashWords.failure!(exited("x", "no", 2));
 		assert.deepEqual([failure?.key, failure?.params], ["exitCode", [2]]);
@@ -125,7 +116,6 @@ describe("bash's card", () => {
 			"tool_error",
 			"Command timed out after 30 seconds",
 		);
-		assert.equal(bashWords.description!(timedOut), "Command timed out after 30 seconds");
 		assert.equal(bashWords.failure!(timedOut)?.key, "timedOut");
 		assert.equal(commandErrors(timedOut), "Command timed out after 30 seconds", "apart from its output");
 		const aborted = failedCall("bash", { command: "sleep 9" }, "", "tool_error", "Command aborted");

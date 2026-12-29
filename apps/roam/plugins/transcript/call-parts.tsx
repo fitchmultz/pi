@@ -12,7 +12,6 @@ import { messages } from "./messages.ts";
 import { checked, usePathShown } from "./path-mentions.ts";
 import { Images } from "./rows/images.tsx";
 import { Attachments } from "./rows/media.tsx";
-import rowStyles from "./rows/rows.module.css";
 import * as Timeline from "./stand-ins/timeline.tsx";
 import { CodeSection } from "./step-code.tsx";
 import styles from "./steps-view.module.css";
@@ -38,13 +37,25 @@ export function CallParts(props: {
 	readonly output: StepCode | null;
 	readonly part: CallPart;
 	readonly result?: ReactNode;
+	readonly description?: MessageData | string | undefined;
+	readonly failure?: MessageData | undefined;
 }) {
-	const { place, tool, file, input, output, part, result } = props;
+	const { place, tool, file, input, output, part, result, description, failure } = props;
 	const { t } = useMessages(messages);
 	const failed = timelineStatus(tool.status) === "failed";
 	const lines = stepLines(place, tool.status, part.kind, outputShown(tool, output));
 	return (
 		<>
+			{failure === undefined ? null : (
+				<Text className={styles.failure} data-step-error-summary="">
+					<DescriptionWords description={failure} />
+				</Text>
+			)}
+			{description === undefined || description === "" || description === file ? null : (
+				<Text className={styles.muted}>
+					<DescriptionWords description={description} />
+				</Text>
+			)}
 			{file === undefined ? null : <StepFile path={file} />}
 			{input === null ? null : <CodeSection label={t("input")} code={input} />}
 			{part.kind !== "none" ? (
@@ -74,13 +85,18 @@ export function CallParts(props: {
 function StepFile({ path }: { readonly path: string }) {
 	const mentions = use(KnownMentionsContext);
 	const chip = usePathShown(path);
-	if (mentions === undefined || chip === undefined) return null;
+	if (mentions === undefined || chip === undefined)
+		return (
+			<Text className={styles.muted} data-step-file="">
+				{path}
+			</Text>
+		);
 	const { found } = chip.shown;
 	return (
 		<div className={styles.file} data-step-file="">
 			<MentionChipView
 				check={chip.shown.kind === "placed" ? checked(chip.check, path) : undefined}
-				label={found.label(path)}
+				label={path}
 				place="transcript"
 				subject={found.subject}
 				type={found.type}
@@ -100,47 +116,8 @@ export function CallImages({ images, file }: { readonly images: ToolCall["images
 	);
 }
 
-/** The word's attributes: how a call ended, or how it failed, in the negative colour. */
-const ENDED = { "data-step-ended": "" };
-const FAILED = { className: styles.failure, "data-step-failure": "" };
-
-/**
- * What stays at the end of a call's title line: `word` (how it failed, in the negative colour with `negative`: "exit
- * 1"; or how it ended: "Cancelled") and, once it ran, how long it took, quietly.
- */
-export function StepEnd(props: {
-	readonly word: string | undefined;
-	readonly negative: boolean;
-	readonly durationMs: number | undefined;
-}) {
-	const { t } = useMessages(messages);
-	const { word, negative, durationMs } = props;
-	return (
-		<>
-			{word === undefined ? null : (
-				<span {...(negative ? FAILED : ENDED)}>
-					<Comma />
-					{word}
-				</span>
-			)}
-			{durationMs === undefined ? null : (
-				<span data-step-time="">
-					<Comma />
-					{word === undefined ? null : <span aria-hidden="true"> · </span>}
-					{t("stepTime", durationMs)}
-				</span>
-			)}
-		</>
-	);
-}
-
-/** A comma screen readers say before a part of a line that shows none. */
-function Comma() {
-	return <span className={rowStyles.hidden}>, </span>;
-}
-
 /** A card's description in words: a string as it is, a message in the reader's language. */
-export function DescriptionWords({ description }: { readonly description: MessageData | string }) {
+function DescriptionWords({ description }: { readonly description: MessageData | string }) {
 	const text = useMessageText();
 	return typeof description === "string" ? description : text(description);
 }

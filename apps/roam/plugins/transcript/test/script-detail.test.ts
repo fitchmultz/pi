@@ -87,7 +87,7 @@ const LONG_FAILED: readonly Listed[] = [
 /** The height of each call's words in lines. */
 function heights(w: CodingWorld): Promise<readonly number[]> {
 	return w.page.browser.evaluate<readonly number[]>(`[...document.querySelectorAll('${STEP} [data-transcript-nested]')]
-		.map((item) => item.querySelector("button > span > span:first-child"))
+		.map((item) => item.querySelector("[data-tool-card-title]"))
 		.map((title) => title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight))`);
 }
 
@@ -122,7 +122,7 @@ describe("code mode's step in the steps view", { skip: BROWSER_SKIP }, () => {
 			await openedScript(w);
 			const colors = await w.page.browser.evaluate<readonly string[]>(`(() => {
 				const step = document.querySelector('${STEP}');
-				const icon = (item) => getComputedStyle(item.querySelector(":scope > h3 > [aria-hidden='true']")).color;
+				const icon = (item) => getComputedStyle(item.querySelector(":scope > h3 [data-tool-card-icon]")).color;
 				return [step, ...step.querySelectorAll("[data-transcript-nested]")].map(icon);
 			})()`);
 			const [failedScript, good, bad] = colors;

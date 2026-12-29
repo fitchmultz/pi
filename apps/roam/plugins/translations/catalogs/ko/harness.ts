@@ -89,6 +89,9 @@ export const catalog = {
 		codemodeSwitch: "스크립트에서 도구 사용",
 		codemodeSwitchLine:
 			"대부분의 도구는 코드 모드가 필요합니다. 끄면 에이전트가 직접 호출할 수 있는 도구만 남습니다.",
+		codemodeModels: "스크립트에서 모델 사용",
+		codemodeModelsLine:
+			"스크립트는 여기서 사용할 수 있는 모델 제공자를 통해 입력을 분류하고 이미지를 생성할 수 있습니다.",
 		codemodeBudget: "기본 출력 한도",
 		codemodeBudgetLine: "에이전트는 스크립트마다 다른 한도를 요청할 수 있습니다.",
 		tokens: (count: number) => `${formatNumber(count)} 토큰`,

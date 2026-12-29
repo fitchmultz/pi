@@ -47,8 +47,10 @@
  * The prelude shares them with the script, so a script that patched one (for example
  * `Array.prototype.toJSON`) could otherwise corrupt what the prelude reports to the host.
  */
-export const MAX_STORE_VALUE_CHARS = 256 * 1024;
-export const MAX_STORE_TOTAL_CHARS = 1024 * 1024;
+import { MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS } from "../store-limits.ts";
+
+export { MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS };
+
 /**
  * Output one script may produce with `text()`, `image()`, and `console.*`: characters of text and
  * base64 media data, and items. The host keeps all output until the script ends, so without a

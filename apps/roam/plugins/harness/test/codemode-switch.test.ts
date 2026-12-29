@@ -88,6 +88,7 @@ describe("code mode's choice", () => {
 		assert.deepEqual(codemodeIn({ things: new Map([["pi.harness.codemode", [codemodeHeld(true)]]]) } as never), {
 			kind: "on",
 			maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+			models: true,
 		});
 		assert.equal(DEFAULT_MAX_OUTPUT_TOKENS, 6_000, "matches Durable's default output budget");
 		assert.deepEqual(

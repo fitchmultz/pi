@@ -352,6 +352,45 @@ describe("timing of the park", () => {
 		expect(chat.counters.vmStarts).toBe(4);
 		await harness.close(context);
 	});
+
+	it("rejects a parked script's whole store write when a concurrent script filled the same store", async () => {
+		const chat = parkChat();
+		const call = (label: string) =>
+			fauxToolCall(
+				"codemode",
+				{
+					code: `for (let i = 0; i < 3; i++) store("${label}" + i, "😀".repeat(100_000));
+						return await tools.gated({ label: "${label}" });`,
+				},
+				{ id: label },
+			);
+		chat.setup.faux.setResponses([fauxAssistantMessage([call("a"), call("b")], { stopReason: "toolUse" }), DONE]);
+		const { harness, root } = await openPark(chat, new MemoryStorage());
+		try {
+			const submission = await root.submit({ type: "input", content: "go" }, context);
+			await child(harness, "gated", "a");
+			await child(harness, "gated", "b");
+			await eventually(() => !harness.wake().active);
+			expect(chat.counters.vmStarts).toBe(2);
+			await answer(harness, "a");
+			const stored = async () => (await harness.snapshot(CodemodeStoreDoc, root.id, context))?.values ?? {};
+			await eventually(async () => Object.hasOwn(await stored(), "a0"));
+			await answer(harness, "b");
+			expect((await submission.wait(context)).status).toBe("done");
+			const results = (await root.entries({}, 100, undefined, context)).items
+				.flatMap((entry) => entry.model ?? [])
+				.filter((message) => message.role === "toolResult");
+			expect(results.find((result) => result.toolCallId === "a")?.isError).toBe(false);
+			const rejected = results.find((result) => result.toolCallId === "b");
+			expect(rejected?.isError).toBe(true);
+			const text = rejected?.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+			expect(text).toMatch(/^Script failed\n[\s\S]*store is full: \d+\/1048576 UTF-16 code units used/);
+			expect(text).toContain("Store writes were not saved");
+			expect(Object.keys(await stored()).sort()).toEqual(["a0", "a1", "a2"]);
+		} finally {
+			await harness.close(context);
+		}
+	});
 });
 
 describe("scripts with several calls", () => {
@@ -594,6 +633,27 @@ describe("replay after a wake", () => {
 			y: "gated a",
 		});
 		await harness.close(context);
+	});
+
+	it("keeps the recorded model globals when resuming a script started before models.docs was added", async () => {
+		const { harness, submission } = await start(
+			parkChat({ models: true }),
+			`await tools.gated({ label: "a" }); return "docs" in models;`,
+		);
+		try {
+			await untilParked(harness, 1);
+			const task = await scriptTask(harness);
+			await harness.commit(async (tx) => {
+				const { start } = await tx.doc(CodemodeRunDoc, task);
+				expect(start!.globals.some(({ name }) => name === "models.docs")).toBe(true);
+				start!.globals = start!.globals.filter(({ name }) => name !== "models.docs");
+			}, context);
+			await answer(harness, "a");
+			expect((await submission.wait(context)).status).toBe("done");
+			expect(await scriptResult(harness)).toEqual({ text: "false", isError: false });
+		} finally {
+			await harness.close(context);
+		}
 	});
 
 	it("ends with the divergence error, admitting no call, when the journal no longer matches the script", async () => {

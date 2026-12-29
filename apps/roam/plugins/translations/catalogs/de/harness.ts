@@ -89,6 +89,9 @@ export const catalog = {
 		codemodeSwitch: "Werkzeuge in Skripten nutzen",
 		codemodeSwitchLine:
 			"Die meisten Werkzeuge brauchen den Code-Modus. Ohne ihn bleiben nur direkt aufrufbare Werkzeuge.",
+		codemodeModels: "Modelle in Skripten verwenden",
+		codemodeModelsLine:
+			"Mit den hier verfügbaren Modellanbietern können Skripte Eingaben klassifizieren und Bilder erzeugen.",
 		codemodeBudget: "Standard-Ausgabegrenze",
 		codemodeBudgetLine: "Agenten können für jedes Skript ein anderes Limit anfordern.",
 		tokens: (count: number) => `${formatNumber(count)} Token`,

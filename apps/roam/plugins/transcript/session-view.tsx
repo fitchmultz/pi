@@ -5,7 +5,6 @@
 // reports shown, as target §20's frame does. Showing it holds the session's presence (`SessionPresence`): the reader is
 // here.
 
-import { Notice } from "@earendil-works/elanor-react";
 import { sessionOf } from "@earendil-works/pi-roam/v1";
 import { AgentConversation, SessionPresence } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -26,6 +25,7 @@ import { useEffect, useState } from "react";
 import { preHoldSessionComposer } from "./composer-ahead.ts";
 import { AttachDrop, SessionComposer, Transcript, TranscriptDock, useSessionComposerRef } from "./contract.web.ts";
 import { useMarkRead } from "./mark-read.ts";
+import { NoticeStripView } from "./rows/notice-strip.tsx";
 import styles from "./session-view.module.css";
 
 /** A hold reading no member. */
@@ -57,12 +57,7 @@ export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], und
 	return (
 		<AttachDrop to={composerRef}>
 			<div className={styles.view} data-transcript-session={session}>
-				{error === undefined ? null : (
-					<Notice.Root className={styles.notice} data-notice="warning" semantic="warning">
-						<Notice.Icon />
-						<Notice.Title>{error}</Notice.Title>
-					</Notice.Root>
-				)}
+				{error === undefined ? null : <NoticeStripView tone="warning" text={error} />}
 				<MainConversationOf onTold={setTold} session={session} />
 				{/* The session's agent thing refused or failed: no main conversation to show, said so. */}
 				{agent?.kind === "failed" ? <ErrorLine text={agent.error} /> : null}

@@ -27,12 +27,7 @@ export function CallRow({ call }: { readonly call: CallRef }) {
 			{Item !== undefined && status === "done" ? (
 				<Item call={tool} />
 			) : (
-				<CallLine
-					card={card}
-					call={tool}
-					failure={status === "error" ? card?.failure?.(tool) : undefined}
-					step={call.toolCall}
-				/>
+				<CallLine card={card} call={tool} step={call.toolCall} />
 			)}
 		</div>
 	);

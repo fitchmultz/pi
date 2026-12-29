@@ -35,6 +35,7 @@ export {
 	DEFAULT_PROGRESS_POLICY,
 	DEFAULT_RESTART_LIMIT,
 	DEFAULT_RETRY_POLICY,
+	effectiveToolExposure,
 	requiresHostedPersistence,
 	resolveCompactionPolicy,
 	softReminderBandError,

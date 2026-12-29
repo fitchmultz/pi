@@ -45,6 +45,7 @@ const CALLS: readonly CallRef[] = Array.from({ length: 20 }, (_, at) => {
 				toolCallId: `call${at}`,
 				content: [{ type: "text", text: `output ${at}` }],
 				isError: false,
+				durationMs: 125,
 			},
 		],
 	} as unknown as EntryRecord;
@@ -68,6 +69,39 @@ function Busy() {
 }
 
 describe("a settled call", () => {
+	for (const phone of [false, true]) {
+		it(`shows five one-line call summaries with their durations (${phone ? "touch" : "desktop"})`, async () => {
+			const shared = {
+				model: { live: liveStore().live },
+				session: ids.session("session"),
+			} as unknown as TranscriptShared;
+			const page = await componentPage({
+				builtIns: [],
+				viewport: { width: phone ? 390 : 900, height: 700, phone },
+			});
+			page.render(
+				<TranscriptContext value={shared}>
+					{CALLS.slice(0, 5).map((call) => (
+						<CallRow key={call.toolCall} call={call} />
+					))}
+				</TranscriptContext>,
+			);
+			const lines = await waitFor(() => {
+				const drawn = [...document.querySelectorAll("[data-transcript-step-row]")];
+				assert.equal(drawn.length, 5);
+				return drawn;
+			});
+			assert.deepEqual(
+				lines.map((line) => line.getBoundingClientRect().height),
+				Array(5).fill(phone ? 44 : 28),
+			);
+			for (const line of lines) {
+				assert.match(line.textContent, /test-tool.*same.*1 line.*125ms/);
+				assert.equal(getComputedStyle(line.querySelector("[data-step-time]")!).fontVariantNumeric, "tabular-nums");
+			}
+		});
+	}
+
 	it("renders not at a later run's start or end", async () => {
 		const { live, flush } = liveStore();
 		// The rows read the shared parts' live store and session; the calls have no images.

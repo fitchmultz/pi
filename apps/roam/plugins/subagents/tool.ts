@@ -728,9 +728,8 @@ const keptWith = (allowed: readonly string[] | null): readonly string[] => (allo
 type Offered = { readonly name: string; readonly about: string };
 
 /**
- * The tools the main agent may give (the subagent tools' namespace it never gives: a subagent given any tool keeps what it may call): its direct
- * tools, code mode (`codemode`, its own tool) and its code-mode namespaces with a tool not kept to the main conversation,
- * one line each.
+ * The tools the main agent may give: model-callable tools (already active or deferred), code mode's own tool, and
+ * namespaces with script-only or deferred tools. A subagent given any tool keeps its own messaging tools.
  */
 async function offered(
 	api: ToolExecutionApi,
@@ -739,13 +738,15 @@ async function offered(
 	const agent = await api.agent(context);
 	const direct: Offered[] = [];
 	const codemode: Offered[] = [];
-	for (const { name, description } of agent.tools)
+	const mainOnly = new Set(api.registry.tools().flatMap(({ tool }) => (mainOnlyTool(tool) ? [tool.name] : [])));
+	for (const { name, description } of [...agent.tools, ...agent.deferred]) {
+		if (mainOnly.has(name)) continue;
 		(name === CODEMODE_TOOL_NAME ? codemode : direct).push({ name, about: firstSentence(description) });
+	}
 	const namespaces = new Map<string, string>();
 	const of = namespacesOf(agent.extensions);
 	// A namespace of the main conversation's tools alone (`scope: "main"`) is never offered: no subagent may call them.
-	const mainOnly = new Set(api.registry.tools().flatMap(({ tool }) => (mainOnlyTool(tool) ? [tool.name] : [])));
-	for (const { name } of agent.callable) {
+	for (const { name } of [...agent.callable, ...agent.deferred]) {
 		const namespace = of.get(name);
 		if (namespace === undefined || namespace.name === SUBAGENTS_NAMESPACE || mainOnly.has(name)) continue;
 		if (!namespaces.has(namespace.name)) namespaces.set(namespace.name, firstSentence(namespace.description));

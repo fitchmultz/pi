@@ -2,7 +2,6 @@
 // `HeldThings` and `SessionSettings` are the sessions plugin's to publish and the harness's to apply (Chord §25: an
 // optional dependency is a registry its dependent owns).
 
-import type { Models } from "@earendil-works/pi-ai";
 import type {
 	CompactionPolicy,
 	CompactionProviderSummary,
@@ -40,6 +39,7 @@ import {
 	calculateContextTokens,
 	estimateContentTokens,
 	estimateMessageTokens,
+	type Models,
 	resolveCompactionPolicy,
 } from "@earendil-works/pi-roam/v1/worker";
 import type {

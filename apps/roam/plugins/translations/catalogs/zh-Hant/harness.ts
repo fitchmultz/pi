@@ -88,6 +88,8 @@ export const catalog = {
 		codemodeNote: "Agent 會撰寫指令碼，在一個步驟中使用多項工具，並只傳回所需的結果。",
 		codemodeSwitch: "在指令碼中使用工具",
 		codemodeSwitchLine: "大多數工具都需要程式碼模式。關閉後，只會保留 Agent 可以直接呼叫的工具。",
+		codemodeModels: "在指令碼中使用模型",
+		codemodeModelsLine: "指令碼可透過此處可用的模型供應商為輸入分類並生成圖片。",
 		codemodeBudget: "預設輸出上限",
 		codemodeBudgetLine: "Agent 可以為每個指令碼要求不同的上限。",
 		tokens: (count: number) => `${formatNumber(count)} 個 Token`,
