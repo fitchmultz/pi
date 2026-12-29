@@ -114,7 +114,8 @@ export const FileSection = memo(function FileSection({
 	const commentCount = threads.reduce((sum, thread) => sum + 1 + thread.replies.length, 0);
 	const { path, previous } = file;
 	const canDiscard = Boolean(
-		working?.info.unstaged &&
+		!staged &&
+			working?.info.unstaged &&
 			!working.info.untracked &&
 			!working.info.conflicted &&
 			!working.info.submodule &&
@@ -214,7 +215,7 @@ export const FileSection = memo(function FileSection({
 					) : null}
 				</span>
 				<span className={styles.fileTools}>
-					{working?.info.unstaged && !working.info.submoduleDirtyOnly && working.capabilities.stage ? (
+					{!staged && working?.info.unstaged && !working.info.submoduleDirtyOnly && working.capabilities.stage ? (
 						<Button
 							className={styles.fileAction}
 							data-vcs-stage={path}

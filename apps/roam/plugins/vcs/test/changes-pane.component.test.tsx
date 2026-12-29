@@ -865,6 +865,9 @@ describe("working-tree quick actions", () => {
 		assert.equal(page.screen.queryByText("unstaged-extra-line"), null);
 		assert.equal(preview.querySelector("[data-vcs-viewed]"), null);
 		assert.equal(preview.querySelector('button[aria-label="Collapse"]'), null);
+		assert.equal(preview.querySelector('[data-vcs-stage="a.txt"]'), null);
+		assert.equal(preview.querySelector('[data-vcs-discard="a.txt"]'), null);
+		assert.ok(preview.querySelector('[data-vcs-unstage="a.txt"]') !== null);
 		// Returning to All files restores the combined view (with Viewed preserved and file still collapsed).
 		await page.user.click(await present("[data-vcs-all-files]"));
 		await waitFor(() => assert.equal(document.querySelector('[data-vcs-staged-preview-section="a.txt"]'), null));
