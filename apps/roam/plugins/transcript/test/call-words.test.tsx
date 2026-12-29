@@ -9,7 +9,7 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { CallTitle } from "../call-words.tsx";
-import type { CardCall, Label } from "../contract.web.ts";
+import type { Label, ToolCall } from "../contract.web.ts";
 
 const messages = plugin("roam-words-probe").messages({
 	en: {
@@ -34,11 +34,15 @@ const TEXTS = defineFacet((_host, self) => {
 });
 
 /** A done call; its arguments are not read: the card's label is the test's. */
-const CALL: CardCall = {
+const CALL: ToolCall = {
 	name: "probe",
 	args: { kind: "object", value: {} },
 	status: "done",
 	session: ids.session("s"),
+	toolCall: "c1",
+	output: "",
+	images: [],
+	diagnostics: [],
 };
 
 describe("a call's words", () => {
@@ -49,7 +53,11 @@ describe("a call's words", () => {
 		page = await componentPage({ builtIns: [], language, facets: [{ name: "roam-words-probe", facet: TEXTS }] });
 		page.render(
 			<p data-words="">
-				<CallTitle card={{ describe: () => label }} call={CALL} />
+				<CallTitle
+					card={{ describe: () => label, resultSummary: () => messages.message("calls", 8) }}
+					call={CALL}
+					tool={CALL}
+				/>
 			</p>,
 		);
 		return await waitFor(() => {
@@ -64,6 +72,7 @@ describe("a call's words", () => {
 		const label: Label = { kind: "command", verb: messages.message("ran", "npm test"), object: "npm test" };
 		const words = await drawn(label);
 		assert.equal(words.textContent, "Ran npm test");
+		assert.equal(document.querySelector("[data-tool-card-summary]")?.textContent, ", 8 calls");
 		assert.equal(words.querySelector("code")?.textContent, "npm test");
 		assert.equal(words.lastElementChild?.tagName, "CODE", "the object last");
 		page?.setLanguage("ja");
@@ -88,7 +97,7 @@ describe("a call's words", () => {
 		assert.ok(moved.querySelector("code") === null, "a file name is no code");
 	});
 
-	it("follows a verb not given its object with the object, and ends with the extra", async () => {
+	it("adds the object after the verb and prefers the label's extra to the default summary", async () => {
 		const probed = await drawn({
 			kind: "tool",
 			verb: messages.message("probed"),

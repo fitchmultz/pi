@@ -63,7 +63,7 @@ export function CallTitle({
 		summary = t(status);
 	} else {
 		const done = tool?.status === "done" ? tool : undefined;
-		const custom = (done === undefined ? undefined : card?.resultSummary?.(done)) ?? label?.extra;
+		const custom = label?.extra ?? (done === undefined ? undefined : card?.resultSummary?.(done));
 		if (custom !== undefined) {
 			summary = typeof custom === "string" ? custom : text(custom);
 		} else if (done !== undefined) {
