@@ -148,6 +148,7 @@
 - Kimi Code, Meta and OpenAI Codex OAuth failures no longer include raw token or device authorization responses, and OAuth response body reads preserve cancellation and transport failures instead of reporting them as missing fields. Codex requests can also be cancelled while reading an HTTP error body, independently of the response header deadline.
 - Polling a Google background interaction (`fetchDeferred`) now returns only the current response, without replaying earlier text or tool calls.
 - With Sign in with ChatGPT, the `openai` provider no longer advertises audio or video input. Responses requests replace those attachments with text notices without changing the original messages (PIF-465).
+- Fixed Gemini 4 Neon cutting off indented replies: Google matched `"\n\u0000"` as `"\n "`, so `stop_sequences` now uses `"\n\n \n\n \n\n "` in its place.
 
 ### Removed
 

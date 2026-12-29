@@ -18,7 +18,7 @@ export type Files = {
 	readonly worker: { readonly entry: string; readonly execArgv: readonly string[] };
 	/**
 	 * The page's entry, which the web surface builds the page's base bundle from: a checkout's source, a release's
-	 * compiled `dist/src/web/page.js` (it imports the compiled API modules, so the page holds one copy of each).
+	 * compiled `dist/entries/page.js` (it imports the compiled API modules, so the page holds one copy of each).
 	 */
 	readonly web: string;
 	/** Node's arguments that run the `pi-roam` command. */
@@ -46,7 +46,7 @@ export function filesOf(file: string): Files {
 			root,
 			plugins: join(root, "plugins"),
 			worker,
-			web: join(root, "src", "web", "page.tsx"),
+			web: join(root, "entries", "page.ts"),
 			command: [...command.execArgv, command.entry],
 			supervisor: [...supervisor.execArgv, supervisor.entry],
 			// A checkout's Pi Roam is its repository's `apps/roam`.
@@ -58,7 +58,7 @@ export function filesOf(file: string): Files {
 		root,
 		plugins: join(root, "plugins"),
 		worker: { entry: join(dist, "worker.js"), execArgv: [BUILT_FLAG, ...WORKER_V8_FLAGS] },
-		web: join(dist, "src", "web", "page.js"),
+		web: join(dist, "entries", "page.js"),
 		command: [join(dist, "pi-roam.js")],
 		supervisor: [join(dist, "supervisor.js")],
 		checkout: undefined,

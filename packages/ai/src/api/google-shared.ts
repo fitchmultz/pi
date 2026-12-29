@@ -987,7 +987,15 @@ export function requiresToolCallId<T extends GoogleApiType>(model: Model<T>): bo
 	);
 }
 
-export const GOOGLE_NEON_STOP_SEQUENCES = ["\nuser\n", "\nユーザー\n", "\n\u0000", "\n \n \n \n ", "\r\r"] as const;
+// Google's serving stop-sequence matcher maps C0/DEL controls other than \t, \n, \f, and \r to ASCII space (" ").
+// Never include \u0000 or other non-whitespace C0/DEL controls in these stop sequences.
+export const GOOGLE_NEON_STOP_SEQUENCES = [
+	"\nuser\n",
+	"\nユーザー\n",
+	"\n \n \n \n ",
+	"\n\n \n\n \n\n ",
+	"\r\r",
+] as const;
 
 export function needsGoogleNeonStopSequence(model: Pick<Model<GoogleChatApi>, "id">): boolean {
 	return /(?:^|[-/])gemini-4-neon(?:$|-)/.test(model.id.toLowerCase());

@@ -8,6 +8,7 @@ import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
 import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
+import { flushSync } from "react-dom";
 import { MessageComposer } from "../composer.tsx";
 
 /** Where the composer is: Pi, no session. */
@@ -33,6 +34,26 @@ describe("the composer's sends", () => {
 		await waitFor(() => assert.equal(button()?.disabled, false));
 		await page.user.click(button()!);
 	}
+
+	it("stores the outgoing draft immediately on blur and on a conversation switch", async () => {
+		const render = (draft: string) =>
+			page.render(<MessageComposer draft={draft} where={WHERE} send={async () => null} />);
+		const key = `pi.page-slot:${page.person}:pi.transcript.draft:${page.person}:first-draft`;
+		render("first-draft");
+		await page.screen.findByRole("textbox", { name: "Message" });
+		await page.user.click(field());
+		await page.user.keyboard("x");
+		const saved = () => JSON.parse(localStorage.getItem(key) ?? "null")?.value;
+		assert.equal(saved(), undefined);
+		field().blur();
+		assert.deepEqual(saved(), ["x"], "blur stores the draft before the pause elapses");
+		await page.user.click(field());
+		await page.user.keyboard("y");
+		assert.deepEqual(saved(), ["x"]);
+		flushSync(() => render("other-draft"));
+		assert.deepEqual(saved(), ["xy"], "the old draft is stored in the switch's commit");
+		assert.equal(field().textContent, "");
+	});
 
 	// ERNDL-1793: the composer's sends overlap (`overlap`), never busy.
 	it("sends a second message while the first is out: both go, in order, nothing dropped", async () => {

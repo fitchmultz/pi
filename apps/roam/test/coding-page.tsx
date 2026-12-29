@@ -48,7 +48,17 @@ const AROUND: readonly ComponentEntry[] = [
 ];
 
 /** The built-in plugins whose page facets the app's frame draws or asks. */
-const FRAME = ["chrome", "coding", "things", "layout", "preferences", "transcript", "mentions", "commands"] as const;
+const FRAME = [
+	"chrome",
+	"coding",
+	"things",
+	"layout",
+	"preferences",
+	"transcript",
+	"mentions",
+	"commands",
+	"environments",
+] as const;
 
 /** The address of `path`, Pi down to its workspace, in the coding app. */
 export const at = (path: readonly WorkspaceId[]): string => `/w/${path.join("/")}?app=${CodingApp}`;
@@ -78,7 +88,7 @@ export async function codingPage<
 		{
 			as: "owner",
 			...options,
-			builtIns: [...FRAME, ...builtIns],
+			builtIns: [...new Set([...FRAME, ...builtIns])],
 			facets,
 			components: [...(conversations ? [] : AROUND), ...components],
 		},

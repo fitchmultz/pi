@@ -36,7 +36,7 @@ const model = {
 	maxTokens: 65536,
 	cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
 } satisfies Model<"google-interactions">;
-const neonStopSequences = ["\nuser\n", "\nユーザー\n", "\n\u0000", "\n \n \n \n ", "\r\r"];
+const neonStopSequences = ["\nuser\n", "\nユーザー\n", "\n \n \n \n ", "\n\n \n\n \n\n ", "\r\r"];
 const tool: Tool = {
 	name: "lookup",
 	description: "Look up a status",

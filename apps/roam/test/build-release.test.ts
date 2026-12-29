@@ -280,7 +280,7 @@ describe("the packed release's page", () => {
 	it("builds from the package's files alone, with one copy of the route's and the sheets' modules", async () => {
 		const pkg = await packed();
 		const base = await buildBase(
-			join(pkg, "dist", "src", "web", "page.js"),
+			join(pkg, "dist", "entries", "page.js"),
 			"browser",
 			WEB_PREFIX,
 			{ conditions: [] },

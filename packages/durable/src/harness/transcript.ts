@@ -73,6 +73,8 @@ export class ConversationTranscript {
 	/** Inclusive upper bound of the known range: the newest entry, or a later empty window's `before`. */
 	#tail = Number.NEGATIVE_INFINITY;
 	#items: readonly TranscriptItem[] = [];
+	/** Snapshots since the last change that was not an append. The reader may have skipped a snapshot. */
+	#prefixes = new WeakSet<readonly TranscriptItem[]>();
 	#last: ConversationView | undefined;
 	#view: TranscriptView | undefined;
 	#earlier: Promise<TranscriptView> | undefined;
@@ -94,6 +96,11 @@ export class ConversationTranscript {
 	 */
 	get newest(): EntryId | undefined {
 		return this.#tail === Number.NEGATIVE_INFINITY ? undefined : idFromNumber<EntryId>(this.#tail);
+	}
+
+	/** Whether `items` is the current snapshot and has only appended entries since `previous`. */
+	appendedSince(previous: readonly TranscriptItem[], items: readonly TranscriptItem[]): boolean {
+		return items === this.#items && this.#prefixes.has(previous);
 	}
 
 	/**
@@ -194,11 +201,14 @@ export class ConversationTranscript {
 		const fresh = added.filter((entry) => !this.#ids.has(entry.id));
 		for (const entry of fresh) this.#ids.add(entry.id);
 		const held = this.#entries;
-		const pastHeld = fresh.length === 0 || held.length === 0 || fresh[0]!.id > held.at(-1)!.entry.id;
+		const firstHeld = held[0]?.entry.id;
+		const wasEmpty = firstHeld === undefined;
+		const pastHeld = fresh.length === 0 || wasEmpty || fresh[0]!.id > held.at(-1)!.entry.id;
 		const items = fresh.map((entry): EntryItem => ({ kind: "entry", entry }));
-		if (items.length > 0) this.#entries = pastHeld ? held.concat(items) : mergeById(held, items);
+		if (pastHeld) for (const item of items) held.push(item);
+		else this.#entries = mergeById(held, items);
 		let rebuild = false;
-		if (!this.#started || (held.length === 0 && this.#gaps.length === 0 && lo >= this.#tail)) {
+		if (!this.#started || (wasEmpty && this.#gaps.length === 0 && lo >= this.#tail)) {
 			// The first range, or one after an empty transcript: it is all the client knows. It rebuilds the items only when
 			// the `earlier` marker comes or goes; new entries are appended.
 			rebuild = !this.#started || (lo === Number.NEGATIVE_INFINITY) !== (this.#low === Number.NEGATIVE_INFINITY);
@@ -218,7 +228,7 @@ export class ConversationTranscript {
 			rebuild = true;
 		} else if (hi < this.#low) {
 			// Below the oldest known ID: entries up to it are missing.
-			this.#gaps = [missing(hi, this.#low, held[0]?.entry.id ?? this.#low + 1), ...this.#gaps];
+			this.#gaps = [missing(hi, this.#low, firstHeld ?? this.#low + 1), ...this.#gaps];
 			this.#low = lo;
 			rebuild = true;
 		} else {
@@ -237,8 +247,13 @@ export class ConversationTranscript {
 		}
 		// New entries past every held one lie past every gap, or fill one, which changes the gaps: the items grow at their
 		// end.
-		if (rebuild || !pastHeld) this.#items = this.#build();
-		else if (items.length > 0) this.#items = this.#items.concat(items);
+		if (rebuild || !pastHeld) {
+			this.#prefixes = new WeakSet();
+			this.#items = this.#build();
+		} else if (items.length > 0) {
+			this.#prefixes.add(this.#items);
+			this.#items = this.#items.concat(items);
+		}
 	}
 
 	/**

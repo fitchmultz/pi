@@ -2,7 +2,8 @@
 // whatever the server user's configuration sets (`ssh -G`: no `ControlPersist`, no fork after authentication, no
 // session, stdin kept); a master that exits 0 before its socket went to the background, and says so in plain words
 // (never "ssh exited 0"); a socket alone isn't ready, only a master answering `-O check` is; and a master whose
-// registration fails is ended at once. The stand-in `ssh` programs here are shell scripts on a `PATH` of their own.
+// registration fails is ended at once. Only unexpected master exits call for reconnecting. The stand-in `ssh`
+// programs here are shell scripts on a `PATH` of their own.
 
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
@@ -12,8 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import "@earendil-works/pi-roam/v1";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { SshHost, type SshHostId } from "../contract.ts";
 import { MasterBackgrounded, masterArguments, startMaster } from "../master.ts";
 import { problemOf } from "../problems.ts";
+import { HostRuntime } from "../runtime.ts";
 
 let dir: string;
 let path: string | undefined;
@@ -131,4 +135,48 @@ describe("starting a master", () => {
 			"no master left running",
 		);
 	});
+});
+
+it("invalidates the connection for a password master that exited before the next reach", async () => {
+	await standIn(`case "$1" in -O) exit 0;; esac\n${MAKE_SOCKET}\nexec sleep 30`);
+	const box = ids.thing("box", SshHost);
+	const ended: [SshHostId, string][] = [];
+	const runtime = await HostRuntime.start(join(dir, "data"), async (machine, path) => {
+		ended.push([machine, path]);
+	});
+	const password = async () => Buffer.from("unused");
+	try {
+		const first = await runtime.master(box, 1, target(), password);
+		first.process.kill();
+		await first.exited;
+		assert.deepEqual(
+			ended,
+			[[box, first.controlPath]],
+			"the keeper can invalidate the old connection before a reach",
+		);
+		const next = await runtime.master(box, 1, target(), password);
+		assert.notEqual(next.controlPath, first.controlPath, "the same revision gets a new master");
+	} finally {
+		await runtime.close();
+	}
+});
+
+it("leaves reconnecting to the caller when it drops or forgets a password master", async () => {
+	await standIn(`case "$1" in -O) exit 0;; esac\n${MAKE_SOCKET}\nexec sleep 30`);
+	const box = ids.thing("box", SshHost);
+	const ended: [SshHostId, string][] = [];
+	const runtime = await HostRuntime.start(join(dir, "data"), async (machine, path) => {
+		ended.push([machine, path]);
+	});
+	const password = async () => Buffer.from("unused");
+	try {
+		for (const close of ["drop", "forget"] as const) {
+			const master = await runtime.master(box, 1, target(), password);
+			await runtime[close](box);
+			await master.exited;
+			assert.deepEqual(ended, [], `${close} must not schedule another reconnect`);
+		}
+	} finally {
+		await runtime.close();
+	}
 });

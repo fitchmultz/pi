@@ -318,7 +318,13 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			if (over()) return;
 			if (expectedModel !== undefined && waiting === "the settings") throw modelNotApplied();
 			const why = bound.abortSignal?.aborted === true ? `not ready in ${READY_MS} ms` : "failed";
-			reportError(`pi-roam harness: ${runtime.value.session}: ${waiting} ${why}`, error, BACKGROUND_CONTEXT);
+			const pending = waiting === "the parts" ? opened.value.parts.pendingReadiness() : [];
+			const detail = pending.length === 0 ? "" : ` (${pending.join(", ")})`;
+			reportError(
+				`pi-roam harness: ${runtime.value.session}: ${waiting} ${why}${detail}`,
+				error,
+				BACKGROUND_CONTEXT,
+			);
 			if (expectedModel !== undefined)
 				throw invalid("args", "harness: the session is not ready", {
 					message: messages.message("sessionNotReady"),

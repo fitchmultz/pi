@@ -9,6 +9,7 @@
 		"customConditions": ["source"]
 	},
 	"include": [
+		"entries/*.ts",
 		"src/**/*.ts",
 		"src/api/v1/web/css.d.ts",
 		"src/**/*.tsx",

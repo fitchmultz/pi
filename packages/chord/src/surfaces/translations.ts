@@ -25,6 +25,8 @@ export type Translation = {
 	/** Partial allowed: a missing key falls back (the locale's base, then the namespace's first catalog). */
 	readonly messages: Catalog;
 	readonly override?: true;
+	/** Advertises a locale before its catalog is loaded. Ordinary fallbacks are expected until it arrives. */
+	readonly deferred?: true;
 	/**
 	 * The namespace's declaration, on its first catalog's entry: `defineMessages` sets it on its own; a translation
 	 * never does.
@@ -45,6 +47,8 @@ export type TranslationIndex = {
 	readonly own: ReadonlyMap<string, TableItem<MessagesSource>>;
 	/** Every locale some catalog offers, canonical (`pt-BR`), sorted. */
 	readonly locales: readonly string[];
+	/** Offered locales with catalogs still to load. */
+	readonly deferred?: ReadonlySet<string>;
 };
 
 /** The catalogs plugins contribute, a list per contributor; served on the server, pages and terminals. */
@@ -72,6 +76,7 @@ export function composeTranslations(
 	const catalogs = new Map<string, Map<string, TableItem<Translation>>>();
 	const own = new Map<string, TableItem<MessagesSource>>();
 	const locales = new Set<string>();
+	let deferred: Set<string> | undefined;
 	for (const { value, plugin } of table) {
 		for (const translation of value) {
 			const locale = canonicalLocale(translation.locale);
@@ -80,6 +85,10 @@ export function composeTranslations(
 				continue;
 			}
 			locales.add(locale);
+			if (translation.deferred === true) {
+				deferred ??= new Set();
+				deferred.add(locale);
+			}
 			if (translation.declaration !== undefined) keepDeclaration(own, translation.declaration, plugin, report);
 			let byLocale = catalogs.get(translation.namespace);
 			if (byLocale === undefined) {
@@ -97,7 +106,7 @@ export function composeTranslations(
 			}
 		}
 	}
-	return { catalogs, own, locales: [...locales].sort() };
+	return { catalogs, own, locales: [...locales].sort(), ...(deferred === undefined ? {} : { deferred }) };
 }
 
 /** Keeps `source` as its namespace's declaration unless a plugin earlier by name gave one (then reported). */

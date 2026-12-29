@@ -14,6 +14,11 @@ export class Completion {
 	#complete = false;
 	readonly #waiters = new Set<() => void>();
 
+	/** Whether the shared work has ended. */
+	get completed(): boolean {
+		return this.#complete;
+	}
+
 	/** It came: every waiter resolves, and later ones at once. */
 	complete(): void {
 		this.#complete = true;
