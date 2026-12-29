@@ -27,12 +27,15 @@ import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/
 import * as v1 from "@earendil-works/pi-roam/v1";
 import { reportError, Session } from "@earendil-works/pi-roam/v1";
 import * as v1worker from "@earendil-works/pi-roam/v1/worker";
-import { WorkerBusy, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import { WorkerBusy, type WorkerPluginIdentity, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { type FromWorker, type ToWorker, workerControl, workerMessage } from "./api/v1/shared/control.ts";
-import type { PluginName, SessionId } from "./api/v1/shared/ids.ts";
+import type { PluginName, PluginPath, SessionId } from "./api/v1/shared/ids.ts";
 import { callerKey, type PiRoamPrincipal, SERVER, workerPrincipal } from "./app.ts";
 import { aboutExcluded } from "./excluded-names.ts";
 import { openPrivateStore, privateDirectory } from "./files.ts";
+import { FollowedValue } from "./followed-value.ts";
+import { folderLocation, readPluginFile } from "./plugin-files.ts";
+import { readManifestIdentity } from "./plugin-manifest.ts";
 import { workerContracts } from "./worker-contracts.ts";
 
 /** How long a shutdown's closes get before the worker exits anyway. */
@@ -64,6 +67,7 @@ function runWorker(): void {
 	let runtime: PluginRuntime | undefined;
 	let started: WorkerRuntime | undefined;
 	let stopping = false;
+	const identities = workerPluginIdentities();
 	/** The plugins excluded on purpose, as the runner last told (with the start, then whenever they change). */
 	let excluded: ReadonlySet<PluginName> = new Set();
 	/** Sends `message` to the server; resolves once it was sent (at once when the channel is gone). */
@@ -129,6 +133,7 @@ function runWorker(): void {
 		started = await open(
 			message,
 			parent,
+			identities.attach,
 			() => void leave(),
 			() => excluded,
 		);
@@ -145,6 +150,7 @@ function runWorker(): void {
 		// Node writes its compile cache only at exit otherwise: the next workers start from this one's, warm.
 		flushCompileCache();
 		const runs = plugins.runs(started.host);
+		await identities.take(runs);
 		// The load as a reload report, as a reload's: every plugin that loaded is added. The runner reads its
 		// failures; the rest keeps `ready` in Chord's shape, so a runner that knows Chord's reads it as it is.
 		const loaded = {
@@ -164,9 +170,13 @@ function runWorker(): void {
 		}
 		try {
 			const report = await runtime.reload(started.host, scripts, context);
-			void sent({ kind: "reloaded", report: crossedReport(report), runs: runtime.runs(started.host) });
+			const runs = runtime.runs(started.host);
+			await identities.take(runs);
+			void sent({ kind: "reloaded", report: crossedReport(report), runs });
 		} catch (error) {
-			void sent({ kind: "reload_failed", error: crossed(error), runs: runtime.runs(started.host) });
+			const runs = runtime.runs(started.host);
+			await identities.take(runs);
+			void sent({ kind: "reload_failed", error: crossed(error), runs });
 		}
 	};
 	process.on("message", (message) => {
@@ -181,6 +191,35 @@ function runWorker(): void {
 	for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, shutdown);
 	process.once("uncaughtException", fatal);
 	process.once("unhandledRejection", fatal);
+}
+
+/** Names from the loaded facets' own manifests. A refused reload keeps the running facet's identity. */
+function workerPluginIdentities() {
+	const followed = new FollowedValue<readonly WorkerPluginIdentity[]>([]);
+	type Runs = ReturnType<PluginRuntime["runs"]>;
+	let previous: Runs = new Map();
+	return {
+		attach: followed.attach,
+		async take(runs: Runs): Promise<void> {
+			const known = new Map(followed.value.map((entry) => [entry.plugin, entry]));
+			const entries = await Promise.all(
+				[...runs].map(async ([plugin, { dir, digest }]) => {
+					if (dir === undefined) return undefined;
+					const key = plugin as PluginPath;
+					const last = previous.get(plugin);
+					if (last?.dir === dir && last.digest === digest) return known.get(key);
+					// A display identity is optional. Its file cannot prevent the worker starting or reloading.
+					const file = await readPluginFile(folderLocation(dir), { kind: "manifest" }, context).catch(
+						() => undefined,
+					);
+					const manifest = file?.kind === "text" ? readManifestIdentity(file.text) : undefined;
+					return manifest === undefined ? undefined : { plugin: key, manifest };
+				}),
+			);
+			previous = runs;
+			followed.set(entries.filter((entry) => entry !== undefined));
+		},
+	};
 }
 
 /**
@@ -209,6 +248,7 @@ await import(${JSON.stringify(entry.href)});`;
 async function open(
 	message: Start,
 	parent: Link,
+	pluginIdentities: WorkerRuntime["pluginIdentities"],
 	close: () => void,
 	excluded: () => ReadonlySet<PluginName>,
 ): Promise<WorkerRuntime> {
@@ -242,6 +282,7 @@ async function open(
 		dir: message.dir,
 		idleMs: message.idleMs,
 		home: message.home,
+		pluginIdentities,
 		images,
 		codemode: { worker: codemodeWorker(cache === undefined ? undefined : dirname(cache)) },
 		close,
@@ -250,13 +291,15 @@ async function open(
 
 /** A session worker's process values for `values`, with its ending (`workerEnding`) stopping it by `values.close`. */
 export function workerRuntime(
-	values: Omit<WorkerRuntime, "end" | "atEnd" | "ending" | "home"> & { readonly home?: string },
+	values: Omit<WorkerRuntime, "end" | "atEnd" | "ending" | "home" | "pluginIdentities"> &
+		Partial<Pick<WorkerRuntime, "home" | "pluginIdentities">>,
 ): WorkerRuntime {
 	const ending = workerEnding(values.session, values.close);
 	return {
 		...values,
 		// A standalone worker fixture without a server keeps its files in its own private directory.
 		home: values.home ?? values.dir,
+		pluginIdentities: values.pluginIdentities ?? (async () => ({ value: [], detach: () => {} })),
 		end: ending.end,
 		atEnd: ending.atEnd,
 		get ending() {

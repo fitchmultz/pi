@@ -65,6 +65,7 @@ export type SkillHint = Static<typeof SkillHint>;
 /** What Settings may show of a bundled skill, without its body, companion files, or materialized path. */
 const PluginSkillInfo = obj({
 	plugin: PluginPath,
+	manifest: opt(obj({ name: PluginName, title: opt(str()) })),
 	id: str(),
 	name: str(),
 	description: str(),

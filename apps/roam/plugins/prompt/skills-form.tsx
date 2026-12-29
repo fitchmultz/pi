@@ -203,19 +203,27 @@ const PluginSkillGroups = memo(function PluginSkillGroups({
 	const { t } = useMessages(messages);
 	const heading = useId();
 	const groups = useMemo(() => [...Map.groupBy(skills, ({ plugin }) => plugin)], [skills]);
-	const owners = useHeldEach(
-		SkillPluginName,
-		groups.map(([plugin]) => ({ plugin })),
-		["name"],
+	const unresolved = groups.flatMap(([plugin, [first]]) => (first?.manifest === undefined ? [{ plugin }] : []));
+	const owners = useHeldEach(SkillPluginName, unresolved, ["name"]);
+	const discovered = new Map(
+		unresolved.flatMap(({ plugin }, at) => {
+			const owner = owners[at];
+			const name = owner?.kind === "ready" ? owner.held.data.name : null;
+			return name === null ? [] : [[plugin, name] as const];
+		}),
 	);
-	const names = owners.map((owner) => (owner.kind === "ready" ? owner.held.data.name : null));
-	const info = usePluginInfo(names.filter((name) => name !== null));
+	const contributors = groups.map(([plugin, [first]]) => ({
+		plugin,
+		name: first?.manifest?.name ?? discovered.get(plugin),
+		title: first?.manifest?.title,
+	}));
+	const info = usePluginInfo(contributors.flatMap(({ name }) => (name === undefined ? [] : [name])));
 	const files = new Map(filesystem?.map(({ name, path }) => [name, path] as const));
 	const titles = new Map(
-		groups.map(([plugin], at) => {
-			const name = names[at];
-			return [plugin, name === null || name === undefined ? plugin : (info?.get(name)?.title ?? name)] as const;
-		}),
+		contributors.map(({ plugin, name, title }) => [
+			plugin,
+			name === undefined ? plugin : (info?.get(name)?.title ?? title ?? name),
+		]),
 	);
 	return (
 		<section aria-labelledby={heading}>

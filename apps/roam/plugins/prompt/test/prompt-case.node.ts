@@ -1,6 +1,7 @@
 // What the prompt plugin's component tests do in the test process: the files its lists find, written as a person's editor
 // does, in This device's home and in the home the server runs in (`home-service.ts`).
 
+import assert from "node:assert/strict";
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,7 +13,8 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { caseServer, owner } from "@earendil-works/pi-roam/v1/testing";
+import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { caseServer, ids, owner, workerScripts } from "@earendil-works/pi-roam/v1/testing";
 import {
 	AgentsFilesKind,
 	type InstructionsId,
@@ -21,6 +23,31 @@ import {
 	SkillsKind,
 	TemplatesKind,
 } from "../contract.ts";
+import { writeContributorPlugin } from "./skill-contributor.ts";
+
+/** Ships a contributor on the next worker start from a root this server doesn't discover. */
+export async function shipWorkerOnlySkill(): Promise<void> {
+	const { dataDir, host } = caseServer();
+	const root = join(dataDir, "worker-plugins");
+	const name = "acme.worker-only-skills";
+	await writeContributorPlugin(
+		join(root, "transport-only"),
+		[{ id: "field-guide", text: "---\ndescription: Open the field guide.\n---\n" }],
+		{ name, title: "Worker-Only Tools", workerOnly: true },
+	);
+	const [script] = await workerScripts(root, context);
+	assert.ok(script?.built.kind === "script");
+	const runtime = (await host.registry(ServerRuntime, context)).value;
+	const original = runtime.workerScripts;
+	runtime.workerScripts = async (ctx) => {
+		runtime.workerScripts = original;
+		const regular = await original(ctx);
+		const rows = runtime.plugins.rows();
+		assert.equal(rows.byPath(ids.pluginPath(script.plugin.name)), undefined);
+		assert.equal(rows.byName(ids.plugin(name)), undefined);
+		return [...regular, script];
+	};
+}
 
 /** Where a case's files are. */
 export type Homes = { readonly device: string; readonly server: string };

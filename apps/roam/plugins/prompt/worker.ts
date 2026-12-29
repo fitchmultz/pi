@@ -13,7 +13,12 @@
 // Prompt templates: an empty part, so that the agents hold its things (no section: only a person uses a template).
 
 import { compareNames, contribute, defineFacet, untilAborted, withTicks } from "@earendil-works/pi-roam/v1";
-import { admitBySessionAccess, NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
+import {
+	admitBySessionAccess,
+	NodeExecutionEnv,
+	type PromptSection,
+	WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
 import { MachineUploads } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
 	type HeldThing,
@@ -42,9 +47,17 @@ export default defineFacet((host, self) => {
 		BundledSkills,
 		(_params, _principal, _admitted, part) => {
 			const plugins = part.registry(PluginSkillCatalog);
+			const identities = part.follow(part.registry(WorkerRuntime).value.pluginIdentities);
 			return {
 				skills: () => part.derive([plugins], ([{ hints }]) => hints),
-				pluginSkills: () => part.derive([plugins], ([{ listed }]) => listed),
+				pluginSkills: () =>
+					part.derive([plugins, identities], ([{ listed }, labels]) => {
+						const manifests = new Map(labels.map(({ plugin, manifest }) => [plugin, manifest]));
+						return listed.map((skill) => {
+							const manifest = manifests.get(skill.plugin);
+							return manifest === undefined ? skill : { ...skill, manifest };
+						});
+					}),
 			};
 		},
 		{ admit: admitBySessionAccess(BundledSkills), accepts: { 1: {} } },

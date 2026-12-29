@@ -22,7 +22,7 @@ import { HOME_FOLDER } from "../listed-location.ts";
 import { SkillsSettings } from "../skills-form.tsx";
 import { BundledSkills, SkillsList } from "../skills-list.ts";
 import { SWITCHES } from "../switches-form.tsx";
-import { write } from "./prompt-case.node.ts";
+import { shipWorkerOnlySkill, write } from "./prompt-case.node.ts";
 import {
 	listedAt,
 	NO_ROUTE,
@@ -262,6 +262,16 @@ describe("plugin skills in Settings", () => {
 		await showAt(page, session);
 		assert.ok(page.screen.getByText("The plugin skills couldn't be read.").checkVisibility());
 		assert.ok(page.screen.queryByText("No skills apply here.") === null);
+	});
+
+	it("shows the manifest title of a worker contributor missing from server discovery", async () => {
+		await shipWorkerOnlySkill();
+		const { page, session } = await promptPage();
+		await showAt(page, session);
+		const skills = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		await present('[data-skills-plugin-skill="field-guide"]');
+		const contributor = within(skills.getByRole("region", { name: "Worker-Only Tools" }));
+		assert.ok(contributor.getByText("Open the field guide.", { exact: false }).checkVisibility());
 	});
 });
 
