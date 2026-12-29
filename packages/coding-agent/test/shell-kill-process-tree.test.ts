@@ -132,6 +132,40 @@ describe("killTrackedDetachedChildren", () => {
 		expect(vi.mocked(process.kill).mock.calls).toEqual([[-1234, "SIGKILL"]]);
 	});
 
+	it.each([
+		{
+			platform: "linux" as const,
+			expectedScript: /kill -STOP "-?\$id"[\s\S]*kill -KILL "-?\$id"[\s\S]*kill -0 "-?\$id"/,
+		},
+		{
+			platform: "darwin" as const,
+			expectedScript: /kill -STOP "-?\$id"[\s\S]*\/bin\/ps -g "\$csv" -o state=[\s\S]*kill -KILL "-?\$id"/,
+		},
+	])("installs a stop-before-kill watchdog script on $platform", ({ platform, expectedScript }) => {
+		Object.defineProperty(process, "platform", { configurable: true, value: platform });
+		spawnMock.mockReturnValue({
+			stdin: {
+				destroyed: false,
+				on: vi.fn(),
+				unref: vi.fn(),
+				write: vi.fn(() => true),
+				end: vi.fn(),
+			},
+			unref: vi.fn(),
+			once: vi.fn(),
+		});
+		try {
+			watchOwnedProcessGroup(1234, { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" });
+			expect(spawnMock).toHaveBeenCalledWith(
+				"/bin/sh",
+				["-c", expect.stringMatching(expectedScript), "pi-watchdog"],
+				expect.objectContaining({ detached: true }),
+			);
+		} finally {
+			killTrackedDetachedChildren();
+		}
+	});
+
 	it("ends the Watchdog without releasing its owned groups on POSIX", () => {
 		Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
 		vi.spyOn(process, "kill").mockReturnValue(true);

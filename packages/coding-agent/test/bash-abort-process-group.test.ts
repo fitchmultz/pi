@@ -7,12 +7,16 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createLocalBashOperations } from "../src/core/tools/bash.ts";
 
-function processGroupExists(group: number): boolean {
+function groupHasMembers(group: number): boolean {
 	try {
 		process.kill(-group, 0);
 		return true;
-	} catch {
-		return false;
+	} catch (error) {
+		if (error instanceof Error && "code" in error && typeof error.code === "string") {
+			// Darwin reports EPERM when only zombies remain; neither error means a live group member.
+			return error.code !== "ESRCH" && error.code !== "EPERM";
+		}
+		return true;
 	}
 }
 
@@ -47,25 +51,16 @@ describe.skipIf(process.platform === "win32")("aborting a bash command", () => {
 			for (let round = 0; round < 20; round++) {
 				const controller = new AbortController();
 				await expect(
-					createLocalBashOperations().exec(
-						`echo "$$ $(ps -o pgid= -p "$$" | tr -d ' ')" > group-${round}.pid; echo started; sleep 5`,
-						cwd,
-						{
-							onData: () => controller.abort(),
-							signal: controller.signal,
-						},
-					),
+					createLocalBashOperations().exec(`echo $$ > group-${round}.pid; echo started; sleep 5`, cwd, {
+						onData: () => controller.abort(),
+						signal: controller.signal,
+					}),
 				).rejects.toThrow("aborted");
-				const [targetPidText = "", groupText = ""] = readFileSync(join(cwd, `group-${round}.pid`), "utf8")
-					.trim()
-					.split(/\s+/);
-				const group = Number.parseInt(groupText, 10);
-				expect(Number.isInteger(Number.parseInt(targetPidText, 10))).toBe(true);
-				expect(Number.isInteger(group) && group > 0).toBe(true);
+				const group = Number.parseInt(readFileSync(join(cwd, `group-${round}.pid`), "utf8"), 10);
 				groups.push(group);
 				// The whole group ends at once; a `sleep` that escaped the kill would stay for five seconds.
 				const goneBy = Date.now() + 1000;
-				while (processGroupExists(group)) {
+				while (groupHasMembers(group)) {
 					expect(Date.now(), `process group ${group} still has members`).toBeLessThan(goneBy);
 					await delay(20);
 				}

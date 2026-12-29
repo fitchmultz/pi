@@ -1,7 +1,6 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
-import { Socket } from "node:net";
 import { constants as osConstants } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,95 +34,18 @@ const MAX_PENDING_OUTPUT_BYTES = 1024 * 1024;
 const EXIT_GROUP_STOP_MS = 5;
 const EXIT_GROUP_STOP_CEILING_MS = 500;
 const EXIT_GROUP_PS_TIMEOUT_MS = 200;
-const EXIT_GROUP_LEADER_GRACE_MS = 200;
-const EXIT_GROUP_KILL_CEILING_MS = 500;
-const LIFECYCLE_ACK_TIMEOUT_MS = 500;
+const EXIT_GROUP_KILL_CEILING_MS = 1000;
 const execFileAsync = promisify(execFile);
 
-const SHELL_NOT_FOUND_MARKER = "PI_SHELL_ENOENT";
-const SHELL_NOT_EXECUTABLE_MARKER = "PI_SHELL_EACCES";
-
-function getPosixWrapperShell(): { shell: string; args: string[]; path: string } {
+function getWatchdogLauncher(): OwnedProcessGroupLauncher | undefined {
+	if (process.platform === "win32") {
+		return undefined;
+	}
 	if (process.platform === "android") {
 		const shell = getTermuxBash();
 		return { shell, args: ["--posix"], path: dirname(shell) };
 	}
 	return { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" };
-}
-
-function posixLifecycleWrapper(): string {
-	return `case "$0" in
-*/*)
-	if [ ! -e "$0" ]; then printf '${SHELL_NOT_FOUND_MARKER}\\n' >&3; exit 127; fi
-	if [ -d "$0" ] || [ ! -x "$0" ]; then printf '${SHELL_NOT_EXECUTABLE_MARKER}\\n' >&3; exit 126; fi
-	;;
-*)
-	command -v -- "$0" >/dev/null 2>&1 || { printf '${SHELL_NOT_FOUND_MARKER}\\n' >&3; exit 127; }
-	;;
-esac
-lpid=$$
-trap ':' TERM
-(
-	trap '' TERM PIPE
-	if IFS= read -r line <&3 && [ "$line" = "q" ]; then
-		exit 0
-	fi
-	sleep 1
-	self=\${BASHPID:-$(exec sh -c 'echo $PPID' 2>/dev/null)}
-	waves=0
-	kills=0
-	had_victims=0
-	failed=0
-	while [ "$waves" -lt 40 ]; do
-		victims=
-		if listing=$(exec ps -g "$lpid" -o pid=,ppid=,stat= 2>/dev/null); then
-			set -- $listing
-			while [ "$#" -ge 3 ]; do
-				pid=$1
-				ppid=$2
-				stat=$3
-				shift 3
-				if [ "$pid" != "$lpid" ] && [ "$pid" != "$self" ] && [ "$ppid" != "$self" ]; then
-					case "$stat" in
-						Z*) ;;
-						*) victims="$victims $pid" ;;
-					esac
-				fi
-			done
-		else
-			failed=1
-			break
-		fi
-		[ -n "$victims" ] || break
-		had_victims=1
-		for pid in $victims; do kill -STOP "$pid" 2>/dev/null || :; done
-		for pid in $victims; do
-			if kill -KILL "$pid" 2>/dev/null; then kills=1; fi
-		done
-		waves=$((waves + 1))
-	done
-	if [ "$had_victims" -eq 1 ] && [ "$kills" -eq 0 ]; then
-		failed=1
-	fi
-	if [ "$failed" -eq 1 ]; then
-		kill -TERM 0 2>/dev/null || :
-		sleep 1
-		kill -KILL 0 2>/dev/null || :
-	fi
-) >/dev/null 2>&1 &
-wpid=$!
-printf 'w:%s\\n' "$wpid" >&3
-printf 'r\\n' >&3
-exec 4>&2 5>&1 >/dev/null 2>&1
-( exec 1>&5 2>&4 3>&- 4>&- 5>&-; exec "$0" "$@" )
-rc=$?
-exec 4>&- 5>&-
-trap '' INT HUP TERM PIPE
-printf 'e:%s\\n' "$rc" >&3
-wait "$wpid" 2>/dev/null || :
-printf 'w\\n' >&3
-if ! IFS= read -r _ <&3; then kill -KILL 0 2>/dev/null || :; fi
-exit 0`;
 }
 
 function resolveTimeoutMs(timeout: number | undefined): number | undefined {
@@ -198,211 +120,33 @@ function hasPid(child: ChildProcess): child is ChildProcess & { pid: number } {
 	return child.pid !== undefined && child.pid > 0;
 }
 
-function buildShellSpawn(shellConfig: ShellConfig, command: string, launcher?: OwnedProcessGroupLauncher) {
-	const targetArgs =
-		(shellConfig.commandTransport ?? "argv") === "argv" ? [...shellConfig.args, command] : shellConfig.args;
-	if (process.platform === "win32") {
-		return { program: shellConfig.shell, args: targetArgs, launcher: undefined };
-	}
-	const wrapperShell = launcher ?? getPosixWrapperShell();
-	return {
-		program: wrapperShell.shell,
-		args: [...wrapperShell.args, "-c", posixLifecycleWrapper(), shellConfig.shell, ...targetArgs],
-		launcher: wrapperShell,
-	};
-}
-
-class ShellLifecycle {
-	private text = "";
-	private started = false;
-	private closed = false;
-	private readyResolved = false;
-	private targetExitResolved = false;
-	private workerExitResolved = false;
-	workerPid: number | undefined;
-	readonly socket: Socket | undefined;
-	readonly targetExit: Promise<number>;
-	private readonly resolveTargetExit: (code: number) => void;
-	private readonly onTargetExit: () => void;
-	private readonly ready = Promise.withResolvers<undefined>();
-	private readonly workerExit = Promise.withResolvers<undefined>();
-	private readonly closedSignal = Promise.withResolvers<undefined>();
-
-	constructor(socket: Socket | undefined, onTargetExit: () => void) {
-		this.socket = socket;
-		this.onTargetExit = onTargetExit;
-		const targetExit = Promise.withResolvers<number>();
-		this.targetExit = targetExit.promise;
-		this.resolveTargetExit = (code) => {
-			if (this.targetExitResolved) {
-				return;
-			}
-			this.targetExitResolved = true;
-			targetExit.resolve(code);
-		};
-		if (!socket) {
-			this.resolveReady();
-			return;
-		}
-		socket.on("data", (chunk: Buffer) => {
-			this.text += chunk.toString("utf8");
-			if (this.workerPid === undefined) {
-				const match = /(?:^|\n)w:(\d+)\n/.exec(this.text);
-				if (match !== null) {
-					const pid = Number(match[1]);
-					if (Number.isInteger(pid) && pid > 0) {
-						this.workerPid = pid;
-					}
-				}
-			}
-			if (!this.started && this.text.includes("r\n")) {
-				this.started = true;
-				this.resolveReady();
-			}
-			if (!this.targetExitResolved) {
-				const match = /(?:^|\n)e:(\d+)\n/.exec(this.text);
-				if (match !== null) {
-					const code = Number(match[1]);
-					if (Number.isInteger(code) && code >= 0 && code <= 255) {
-						this.onTargetExit();
-						this.resolveTargetExit(code);
-						this.resolveReady();
-					}
-				}
-			}
-			if (!this.workerExitResolved && /(?:^|\n)w\n/.test(this.text)) {
-				this.workerExitResolved = true;
-				this.workerExit.resolve(undefined);
-			}
-			if (this.shellError !== undefined) {
-				this.resolveReady();
-			}
-		});
-		const markClosed = () => {
-			this.closed = true;
-			this.resolveReady();
-			this.closedSignal.resolve(undefined);
-		};
-		socket.once("end", markClosed);
-		socket.once("close", markClosed);
-		socket.once("error", markClosed);
-	}
-
-	async drainWorker(child: ChildProcess): Promise<void> {
-		if (!this.targetExitResolved || this.closed || this.workerExitResolved) {
-			return;
-		}
-		if (child.exitCode !== null || child.signalCode !== null) {
-			return;
-		}
-		if (this.socket?.writable === true) {
-			this.socket.write("q\n");
-		}
-		await new Promise<void>((resolve) => {
-			let settled = false;
-			const settle = () => {
-				if (settled) {
-					return;
-				}
-				settled = true;
-				clearTimeout(timer);
-				child.off("exit", settle);
-				resolve();
-			};
-			const timer = setTimeout(settle, LIFECYCLE_ACK_TIMEOUT_MS);
-			child.once("exit", settle);
-			void this.workerExit.promise.then(settle, settle);
-			void this.closedSignal.promise.then(settle, settle);
-		});
-	}
-
-	finishLeader(): void {
-		const socket = this.socket;
-		if (!socket || socket.destroyed) {
-			return;
-		}
-		try {
-			socket.end("q\n");
-		} catch {
-			// The peer may already have closed the channel.
-		}
-	}
-
-	get targetExited(): boolean {
-		return this.targetExitResolved;
-	}
-
-	async rejectMissingShell(shellPath: string): Promise<void> {
-		await this.ready.promise;
-		const error = this.shellError;
-		if (error === "EACCES") {
-			throw Object.assign(new Error(`EACCES: shell is not executable: ${shellPath}`), { code: "EACCES" });
-		}
-		if (error === "ENOENT") {
-			throw Object.assign(new Error(`ENOENT: shell not found: ${shellPath}`), { code: "ENOENT" });
-		}
-	}
-
-	private get shellError(): "ENOENT" | "EACCES" | undefined {
-		if (this.text.includes(SHELL_NOT_EXECUTABLE_MARKER)) {
-			return "EACCES";
-		}
-		if (this.text.includes(SHELL_NOT_FOUND_MARKER)) {
-			return "ENOENT";
-		}
-		return undefined;
-	}
-
-	private resolveReady(): void {
-		if (this.readyResolved) {
-			return;
-		}
-		this.readyResolved = true;
-		this.ready.resolve(undefined);
-	}
-}
-
-function launchShell(
-	shellConfig: ShellConfig,
-	command: string,
-	cwd: string,
-	env: NodeJS.ProcessEnv | undefined,
-	launcher?: OwnedProcessGroupLauncher,
-) {
-	const { program, args, launcher: ownedGroupLauncher } = buildShellSpawn(shellConfig, command, launcher);
-	const commandFromStdin = shellConfig.commandTransport === "stdin";
+function launchShell(shellConfig: ShellConfig, command: string, cwd: string, env: NodeJS.ProcessEnv | undefined) {
+	const transport = shellConfig.commandTransport ?? "argv";
+	const commandFromStdin = transport === "stdin";
 	const shellEnv = env ?? getShellEnv();
-	const stdio: ("ignore" | "pipe")[] = [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"];
-	if (ownedGroupLauncher) {
-		stdio.push("pipe");
-	}
-	const child = spawn(program, args, {
+	const child = spawn(shellConfig.shell, transport === "argv" ? [...shellConfig.args, command] : shellConfig.args, {
 		cwd,
 		detached: process.platform !== "win32",
-		env: shellConfig.commandTransport === "env" ? { ...shellEnv, [SHELL_COMMAND_ENV_VAR]: command } : shellEnv,
-		stdio,
+		env: transport === "env" ? { ...shellEnv, [SHELL_COMMAND_ENV_VAR]: command } : shellEnv,
+		stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 		windowsHide: true,
 	});
 	// The shell runs during stdin setup and PID tracking. Count both toward its runtime and deadline.
 	const startedAt = performance.now();
-	const lifecycle = child.stdio[3] instanceof Socket ? child.stdio[3] : undefined;
-	lifecycle?.on("error", () => {
-		/* The peer closing the lifecycle socket is expected when the group is terminated. */
-	});
 	if (commandFromStdin) {
 		child.stdin?.on("error", () => {
 			/* A child can exit before reading its command. */
 		});
 		child.stdin?.end(command);
 	}
-	if (hasPid(child) && !ownedGroupLauncher) {
+	if (hasPid(child) && process.platform === "win32") {
 		const pid = child.pid;
 		trackDetachedChildPid(pid);
 		child.once("exit", () => {
 			untrackDetachedChildPid(pid);
 		});
 	}
-	return { child, startedAt, lifecycleSocket: lifecycle, ownedGroupLauncher };
+	return { child, startedAt };
 }
 
 function trackShellOutput(child: ChildProcess, onData: ShellOptions["onData"], onAbort: () => void) {
@@ -463,16 +207,14 @@ function watchShell(
 	child: ChildProcess,
 	startedAt: number,
 	timeoutMs: number | undefined,
-	shellExit: { afterMs: number | undefined },
 	onInterrupt: () => void,
 	onAbortProcess: (pid: number, leaderExited: boolean) => void,
 ) {
 	let leaderExited = false;
+	let shellExitedAfterMs: number | undefined;
 	child.once("exit", () => {
 		leaderExited = true;
-		if (shellExit.afterMs === undefined) {
-			shellExit.afterMs = performance.now() - startedAt;
-		}
+		shellExitedAfterMs = performance.now() - startedAt;
 	});
 	let timedOut = false;
 	let exitedBeforeDeadlineAfterMs: number | undefined;
@@ -489,7 +231,7 @@ function watchShell(
 		timeoutHandle = setTimeout(
 			() => {
 				timedOut = true;
-				exitedBeforeDeadlineAfterMs = shellExit.afterMs;
+				exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
 				// Also when the shell already exited: on Unix the group kill still reaches background
 				// processes holding the pipes. Windows cannot find them once the shell pid is gone.
 				onAbort();
@@ -527,12 +269,29 @@ function shellExitCode(child: ChildProcess, exitCode: number | null): number {
 	return 128 + (signals[signalCode] ?? 0);
 }
 
-function abortShellProcessGroup(
-	child: ChildProcess,
-	pid: number,
-	leaderExited: boolean,
-	terminateGroup: () => Promise<void>,
-): void {
+function errorCode(error: unknown): string | undefined {
+	if (error instanceof Error && "code" in error && typeof error.code === "string") {
+		return error.code;
+	}
+	return undefined;
+}
+
+function isProcessGroupGone(error: unknown): boolean {
+	// Darwin reports EPERM for a group containing only zombies or foreign-UID members.
+	const code = errorCode(error);
+	return code === "ESRCH" || code === "EPERM";
+}
+
+function isProcessGroupAlive(pgid: number): boolean {
+	try {
+		process.kill(-pgid, 0);
+		return true;
+	} catch (error) {
+		return !isProcessGroupGone(error);
+	}
+}
+
+function abortShellProcessGroup(pid: number, leaderExited: boolean, terminateGroup: () => Promise<void>): void {
 	if (process.platform === "win32") {
 		if (leaderExited) {
 			return;
@@ -541,8 +300,6 @@ function abortShellProcessGroup(
 		return;
 	}
 	terminateGroup().catch(() => undefined);
-	child.stdout?.destroy();
-	child.stderr?.destroy();
 }
 
 interface ProcessGroupMember {
@@ -551,12 +308,13 @@ interface ProcessGroupMember {
 }
 
 async function listProcessGroupMembers(pgid: number, timeoutMs: number): Promise<ProcessGroupMember[] | undefined> {
+	const darwin = process.platform === "darwin";
+	const args = darwin ? ["-g", String(pgid), "-o", "pid=,pgid=,stat="] : ["-eo", "pid,pgid,stat"];
 	try {
-		const result = await execFileAsync(
-			process.platform === "darwin" ? "/bin/ps" : "ps",
-			["-g", String(pgid), "-o", "pid=,pgid=,stat="],
-			{ encoding: "utf8", timeout: Math.max(1, Math.min(EXIT_GROUP_PS_TIMEOUT_MS, timeoutMs)) },
-		);
+		const result = await execFileAsync(darwin ? "/bin/ps" : "ps", args, {
+			encoding: "utf8",
+			timeout: Math.max(1, Math.min(EXIT_GROUP_PS_TIMEOUT_MS, timeoutMs)),
+		});
 		const members: ProcessGroupMember[] = [];
 		for (const line of result.stdout.split("\n")) {
 			const [pidText = "", pgidText = "", state = ""] = line.trim().split(/\s+/);
@@ -576,144 +334,89 @@ async function listProcessGroupMembers(pgid: number, timeoutMs: number): Promise
 }
 
 function killProcessGroup(pid: number): void {
+	// The shell is spawned detached (setsid), so pgid === pid while alive. Signal only the
+	// process group so post-exit cleanup can never hit an unrelated process that reused pid.
 	try {
 		process.kill(-pid, "SIGKILL");
 	} catch {
-		try {
-			process.kill(pid, "SIGKILL");
-		} catch {
-			// No member remains.
-		}
+		// No member remains.
 	}
 }
 
-async function stopProcessGroup(pid: number): Promise<boolean> {
-	const deadline = Date.now() + EXIT_GROUP_STOP_CEILING_MS;
+async function stopProcessGroup(pid: number, budgetMs: number): Promise<"stopped" | "empty"> {
+	const deadline = Date.now() + Math.min(EXIT_GROUP_STOP_CEILING_MS, budgetMs);
 	// The first SIGSTOP runs synchronously before the first await so callers freeze the group immediately.
 	try {
 		process.kill(-pid, "SIGSTOP");
-	} catch {
-		return false;
+	} catch (error) {
+		return isProcessGroupGone(error) ? "empty" : "stopped";
 	}
 	for (;;) {
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) {
-			return true;
+			return "stopped";
 		}
 		const members = await listProcessGroupMembers(pid, remaining);
-		if (members?.every((member) => member.state.startsWith("T") || member.state.startsWith("Z")) === true) {
-			return true;
+		if (members === undefined || members.length === 0) {
+			if (!isProcessGroupAlive(pid)) {
+				return "empty";
+			}
+			// ps is unavailable, failed, or returned no matching rows (for example minimal containers
+			// or a PATH shim); pause briefly and deliver one more SIGSTOP so SIGKILL always runs.
+			await delay(EXIT_GROUP_STOP_MS);
+			try {
+				process.kill(-pid, "SIGSTOP");
+			} catch (error) {
+				if (isProcessGroupGone(error)) {
+					return "empty";
+				}
+			}
+			return "stopped";
+		}
+		if (members.every((member) => member.state.startsWith("T") || member.state.startsWith("Z"))) {
+			return "stopped";
 		}
 		if (Date.now() >= deadline) {
-			return true;
+			return "stopped";
 		}
 		await delay(EXIT_GROUP_STOP_MS);
 		try {
 			process.kill(-pid, "SIGSTOP");
-		} catch {
-			return false;
-		}
-	}
-}
-
-async function killNonLeaderGroupMembers(
-	pid: number,
-	workerPid: number | undefined,
-): Promise<{ ok: boolean; observedTarget: boolean }> {
-	const deadline = Date.now() + EXIT_GROUP_KILL_CEILING_MS;
-	let observedTarget = false;
-	for (;;) {
-		const remaining = deadline - Date.now();
-		if (remaining <= 0) {
-			return { ok: false, observedTarget };
-		}
-		const members = await listProcessGroupMembers(pid, remaining);
-		if (members === undefined) {
-			return { ok: false, observedTarget };
-		}
-		if (workerPid !== undefined && members.some((member) => member.pid !== pid && member.pid !== workerPid)) {
-			observedTarget = true;
-		}
-		const live = members.filter((member) => member.pid !== pid && !member.state.startsWith("Z"));
-		if (live.length === 0) {
-			return { ok: true, observedTarget };
-		}
-		for (const member of live) {
-			try {
-				process.kill(member.pid, "SIGKILL");
-			} catch {
-				// The member exited between listing and signalling.
+		} catch (error) {
+			if (isProcessGroupGone(error)) {
+				return "empty";
 			}
 		}
-		if (Date.now() >= deadline) {
-			return { ok: false, observedTarget };
-		}
-		await delay(EXIT_GROUP_STOP_MS);
 	}
 }
 
-function waitForChildExitWithin(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-	if (child.exitCode !== null || child.signalCode !== null) {
-		return Promise.resolve(true);
-	}
-	return new Promise((resolve) => {
-		let settled = false;
-		const finish = (exited: boolean) => {
-			if (settled) {
-				return;
-			}
-			settled = true;
-			clearTimeout(timer);
-			child.off("exit", onExit);
-			resolve(exited);
-		};
-		const onExit = () => finish(true);
-		const timer = setTimeout(() => finish(false), timeoutMs);
-		child.once("exit", onExit);
-	});
-}
-
-export interface ProcessGroupTerminationLifecycle {
-	readonly workerPid: number | undefined;
-	readonly targetExited: boolean;
-	finishLeader: () => void;
-}
-
-export async function terminateProcessGroup(
-	child: ChildProcess,
-	lifecycle: ProcessGroupTerminationLifecycle,
-): Promise<void> {
+async function terminateProcessGroup(child: ChildProcess): Promise<void> {
 	if (process.platform === "win32" || !hasPid(child)) {
 		return;
 	}
 	const pid = child.pid;
-	if (child.exitCode !== null || child.signalCode !== null) {
+	const deadline = Date.now() + EXIT_GROUP_KILL_CEILING_MS;
+	for (;;) {
+		if ((await stopProcessGroup(pid, deadline - Date.now())) === "empty") {
+			return;
+		}
 		killProcessGroup(pid);
-		return;
+		if (!isProcessGroupAlive(pid)) {
+			return;
+		}
+		await delay(EXIT_GROUP_STOP_MS);
+		if (!isProcessGroupAlive(pid)) {
+			return;
+		}
+		if (Date.now() >= deadline) {
+			killProcessGroup(pid);
+			return;
+		}
+		const members = await listProcessGroupMembers(pid, deadline - Date.now());
+		if (members !== undefined && members.length > 0 && members.every((member) => member.state.startsWith("Z"))) {
+			return;
+		}
 	}
-	if (!(await stopProcessGroup(pid))) {
-		killProcessGroup(pid);
-		return;
-	}
-	const killResult = await killNonLeaderGroupMembers(pid, lifecycle.workerPid);
-	if (!killResult.ok) {
-		killProcessGroup(pid);
-		return;
-	}
-	if (!lifecycle.targetExited && !killResult.observedTarget) {
-		killProcessGroup(pid);
-		return;
-	}
-	try {
-		process.kill(pid, "SIGCONT");
-	} catch {
-		// The leader may already have exited.
-	}
-	lifecycle.finishLeader();
-	if (await waitForChildExitWithin(child, EXIT_GROUP_LEADER_GRACE_MS)) {
-		return;
-	}
-	killProcessGroup(pid);
 }
 
 function waitForChildExit(child: ChildProcess): Promise<void> {
@@ -732,21 +435,18 @@ function waitForChildExit(child: ChildProcess): Promise<void> {
 async function finishShellProcessGroup(
 	child: ChildProcess,
 	ownedGroupLauncher: OwnedProcessGroupLauncher | undefined,
-	lifecycle: ShellLifecycle,
 	terminateGroup: () => Promise<void>,
+	groupClearedAtExit: boolean,
 ): Promise<void> {
-	if (!hasPid(child)) {
+	if (!hasPid(child) || groupClearedAtExit) {
 		return;
 	}
-	if (!ownedGroupLauncher) {
-		releaseOwnedProcessGroup(child.pid);
-		untrackDetachedChildPid(child.pid);
-		return;
+	if (ownedGroupLauncher !== undefined) {
+		await terminateGroup();
+		await waitForChildExit(child);
 	}
-	await lifecycle.drainWorker(child);
-	await terminateGroup();
-	await waitForChildExit(child);
 	releaseOwnedProcessGroup(child.pid);
+	untrackDetachedChildPid(child.pid);
 }
 
 /** Shared process execution used by the built-in shell tools. */
@@ -763,45 +463,41 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			}
 
 			assertRunning(signal);
-			const launcher = process.platform === "win32" ? undefined : getPosixWrapperShell();
-			if (launcher) {
+			const launcher = getWatchdogLauncher();
+			if (launcher !== undefined) {
+				// Best-effort owner-SIGKILL defense-in-depth: never fail-closed command execution if the
+				// auxiliary watchdog cannot spawn; exit, abort, timeout, and graceful shutdown still kill groups.
 				ensureOwnedProcessGroupWatchdog(launcher);
 			}
-			const { child, startedAt, lifecycleSocket, ownedGroupLauncher } = launchShell(
-				shellConfig,
-				command,
-				cwd,
-				env,
-				launcher,
-			);
-			const shellExit: { afterMs: number | undefined } = { afterMs: undefined };
-			const noteShellExit = () => {
-				if (shellExit.afterMs === undefined) {
-					shellExit.afterMs = performance.now() - startedAt;
-				}
-			};
-			const lifecycle = new ShellLifecycle(lifecycleSocket, noteShellExit);
-			if (ownedGroupLauncher && hasPid(child)) {
-				watchOwnedProcessGroup(child.pid, ownedGroupLauncher);
-			}
+			const { child, startedAt } = launchShell(shellConfig, command, cwd, env);
 			let groupTermination: Promise<void> | undefined;
+			let groupClearedAtExit = false;
 			const terminateGroup = (): Promise<void> => {
-				if (!hasPid(child)) {
+				if (!hasPid(child) || groupClearedAtExit) {
 					return Promise.resolve();
 				}
 				if (groupTermination === undefined) {
-					groupTermination = terminateProcessGroup(child, lifecycle);
+					groupTermination = terminateProcessGroup(child);
 				}
 				return groupTermination;
 			};
+			if (launcher !== undefined && hasPid(child)) {
+				const pid = child.pid;
+				watchOwnedProcessGroup(pid, launcher);
+				child.once("exit", () => {
+					if (groupTermination === undefined && !isProcessGroupAlive(pid)) {
+						groupClearedAtExit = true;
+						releaseOwnedProcessGroup(pid);
+					}
+				});
+			}
 			const interrupt = new AbortController();
 			const { onAbort, timeoutHandle, checkTimeout } = watchShell(
 				child,
 				startedAt,
 				timeoutMs,
-				shellExit,
 				() => interrupt.abort(),
-				(pid, leaderExited) => abortShellProcessGroup(child, pid, leaderExited, terminateGroup),
+				(pid, leaderExited) => abortShellProcessGroup(pid, leaderExited, terminateGroup),
 			);
 			const output = trackShellOutput(child, onData, onAbort);
 			const { handleData, outputIsBackedUp } = output;
@@ -813,7 +509,7 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				bindAbort(signal, onAbort);
 				// Handle shell spawn errors and wait for the process to terminate without hanging
 				// on inherited stdio handles held by detached descendants.
-				const exitCode = await waitForChildProcess(child, outputIsBackedUp, interrupt.signal, lifecycle.targetExit);
+				const exitCode = await waitForChildProcess(child, outputIsBackedUp, interrupt.signal);
 				await output.settled();
 				const error = output.error();
 				if (error) {
@@ -822,13 +518,11 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				assertRunning(signal);
 				const resolvedExitCode = shellExitCode(child, exitCode);
 				checkTimeout(timeout, resolvedExitCode);
-				await lifecycle.rejectMissingShell(shellConfig.shell);
 				return { exitCode: resolvedExitCode };
 			} finally {
 				child.stdout?.off("data", handleData);
 				child.stderr?.off("data", handleData);
-				await finishShellProcessGroup(child, ownedGroupLauncher, lifecycle, terminateGroup);
-				lifecycleSocket?.destroy();
+				await finishShellProcessGroup(child, launcher, terminateGroup, groupClearedAtExit);
 				clearTimeout(timeoutHandle);
 				if (signal) {
 					signal.removeEventListener("abort", onAbort);
