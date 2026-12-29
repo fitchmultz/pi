@@ -41,6 +41,7 @@ import {
 	Vcs,
 	type VcsRange,
 	type WorkingCapabilities,
+	type WorkingFile,
 	type WorkingTree,
 } from "./contract.ts";
 import type { Layout } from "./diff-lines.tsx";
@@ -194,7 +195,8 @@ type Shown =
 			readonly place: SectionPlace;
 			readonly jump: { readonly path: string; readonly count: number };
 	  }
-	| { readonly kind: "one"; readonly place: SectionPlace; readonly file: ChangedFile };
+	| { readonly kind: "one"; readonly place: SectionPlace; readonly file: ChangedFile }
+	| { readonly kind: "staged"; readonly place: SectionPlace; readonly file: ChangedFile };
 
 /** More files than this in a range: no list of every diff, a pick in the file list shows one. */
 const MANY_FILES = 100;
@@ -354,8 +356,32 @@ function StackView({
 	const stale = refreshing || (files.kind === "ready" && files.stale);
 	const many = changed !== undefined && changed.files.length > MANY_FILES;
 	if (shown !== undefined && !stale && shown.place !== place) {
-		setShown(listing?.retained);
-		if (!listing?.retained) setNavigating(undefined);
+		if (shown.kind === "staged") {
+			const stillStaged =
+				uncommitted && place !== undefined
+					? workingTree?.staged.find((entry) => entry.path === shown.file.path)
+					: undefined;
+			setShown(
+				stillStaged !== undefined && place !== undefined
+					? {
+							kind: "staged",
+							place,
+							file: {
+								path: stillStaged.path,
+								...(stillStaged.previous === undefined ? {} : { previous: stillStaged.previous }),
+								status: stillStaged.status,
+								additions: 0,
+								deletions: 0,
+								binary: false,
+							},
+						}
+					: undefined,
+			);
+			if (stillStaged === undefined) setNavigating(undefined);
+		} else {
+			setShown(listing?.retained);
+			if (!listing?.retained) setNavigating(undefined);
+		}
 	}
 	const onViewed = useCallback(
 		(path: string, on: boolean) =>
@@ -386,6 +412,26 @@ function StackView({
 		},
 		[place, stale, many],
 	);
+	const onPreviewStaged = useCallback(
+		(file: WorkingFile) => {
+			if (place === undefined || stale) return;
+			setNavigating(false);
+			setOpened((now) => new Map(now).set(file.path, true));
+			setShown({
+				kind: "staged",
+				place,
+				file: {
+					path: file.path,
+					...(file.previous === undefined ? {} : { previous: file.previous }),
+					status: file.status,
+					additions: 0,
+					deletions: 0,
+					binary: false,
+				},
+			});
+		},
+		[place, stale],
+	);
 	const onScope = (next: Scope) => {
 		setChosen(next);
 		setNavigating(undefined);
@@ -413,7 +459,7 @@ function StackView({
 						review,
 						byFile,
 						viewed,
-						picked: shown?.kind === "one" ? shown.file.path : shown?.jump.path,
+						picked: shown?.kind === "one" ? shown.file.path : shown?.kind === "all" ? shown.jump.path : undefined,
 						folders,
 						onFolder,
 						onPick,
@@ -463,11 +509,13 @@ function StackView({
 								onCommit={onCommit}
 								onCommitMessage={setCommitMessage}
 								onDiscardFile={onDiscardFile}
+								onPreviewStaged={onPreviewStaged}
 								onStageAll={onStageAll}
 								onStageFile={onStageFile}
 								onUnstageAll={onUnstageAll}
 								onUnstageFile={onUnstageFile}
 								pending={workingAction.pending}
+								previewedStaged={shown?.kind === "staged" ? shown.file.path : undefined}
 								stale={stale}
 								workingTree={workingTree}
 							/>
@@ -534,7 +582,7 @@ async function readFiles(
 	const changed = await review.files({ at, range }, ctx);
 	const branch = new Map<string, Loaded<ChangedFiles>>();
 	let retained: Shown | undefined;
-	if (shown && sameRange(shown.place.range, range)) {
+	if (shown && shown.kind !== "staged" && sameRange(shown.place.range, range)) {
 		const path = shown.kind === "one" ? shown.file.path : shown.jump.path;
 		let within = changed;
 		for (;;) {
@@ -675,7 +723,8 @@ function Diffs({
 			.flatMap(([, threads]) => threads);
 	}, [byFile, changed]);
 	// Keep a picked section in the same keyed list when a refresh crosses the file limit.
-	const one = shown?.kind === "one";
+	const stagedPreview = shown?.kind === "staged";
+	const one = shown?.kind === "one" || stagedPreview;
 	const files = one ? [shown.file] : many ? [] : changed.files;
 	const section = (file: ChangedFile) => {
 		const info = working?.byFile.get(file.path);
@@ -693,12 +742,13 @@ function Diffs({
 		return (
 			<FileSection
 				file={file}
-				key={file.path}
+				key={stagedPreview ? `staged:${file.path}` : file.path}
 				layout={layout}
 				onOpen={onOpen}
 				onViewed={onViewed}
 				opened={opened.get(file.path) ?? (one || file.additions + file.deletions <= MANY_LINES)}
 				stale={stale}
+				staged={stagedPreview}
 				place={place}
 				review={review}
 				threads={byFile.get(file.path) ?? NO_THREADS}
@@ -709,7 +759,7 @@ function Diffs({
 	};
 	return (
 		<div className={styles.files} data-stale={stale || undefined} ref={list}>
-			{one && !many && changed.files.length > 0 ? (
+			{stagedPreview || (one && !many && changed.files.length > 0) ? (
 				<Button
 					className={styles.allFiles}
 					data-vcs-all-files=""
@@ -723,7 +773,7 @@ function Diffs({
 				</Button>
 			) : null}
 			{!one && many ? <Text className={styles.note}>{t("manyFiles")}</Text> : null}
-			{changed.files.length === 0 && changed.folders.length === 0 ? (
+			{!stagedPreview && changed.files.length === 0 && changed.folders.length === 0 ? (
 				<Text className={styles.note}>{t("noChanges")}</Text>
 			) : null}
 			{files.map(section)}
@@ -1008,12 +1058,14 @@ function WorkingTreeControls({
 	commitMessage,
 	onCommitMessage,
 	onCommit,
+	onPreviewStaged,
 	onStageAll,
 	onStageFile,
 	onUnstageAll,
 	onUnstageFile,
 	onDiscardFile,
 	pending,
+	previewedStaged,
 	stale,
 	error,
 }: {
@@ -1021,12 +1073,14 @@ function WorkingTreeControls({
 	readonly commitMessage: string;
 	readonly onCommitMessage: (value: string) => void;
 	readonly onCommit: (message: string) => void;
+	readonly onPreviewStaged: (file: WorkingFile) => void;
 	readonly onStageAll: () => void;
 	readonly onStageFile: (path: string) => void;
 	readonly onUnstageAll: () => void;
 	readonly onUnstageFile: (path: string, previous?: string) => void;
 	readonly onDiscardFile: (path: string) => void;
 	readonly pending: boolean;
+	readonly previewedStaged: string | undefined;
 	readonly stale: boolean;
 	readonly error: string | undefined;
 }) {
@@ -1067,10 +1121,18 @@ function WorkingTreeControls({
 					<ul className={styles.stagedList} data-vcs-staged-list="">
 						{staged.map((file) => (
 							<li className={styles.stagedRow} data-vcs-staged-file={file.path} key={file.path}>
-								<StatusLetter status={file.status} />
-								<span className={styles.stagedPath} title={file.path}>
-									{file.path}
-								</span>
+								<button
+									aria-current={previewedStaged === file.path || undefined}
+									className={styles.stagedPathButton}
+									data-vcs-staged-preview={file.path}
+									disabled={stale}
+									onClick={() => onPreviewStaged(file)}
+									title={file.path}
+									type="button"
+								>
+									<StatusLetter status={file.status} />
+									<span className={styles.stagedPath}>{file.path}</span>
+								</button>
 								{capabilities.unstage ? (
 									<Button
 										className={styles.fileAction}

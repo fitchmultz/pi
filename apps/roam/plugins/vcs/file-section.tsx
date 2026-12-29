@@ -85,6 +85,7 @@ export const FileSection = memo(function FileSection({
 	opened,
 	onOpen,
 	working,
+	staged,
 }: {
 	readonly file: ChangedFile;
 	readonly stale: boolean;
@@ -98,6 +99,8 @@ export const FileSection = memo(function FileSection({
 	readonly opened: boolean;
 	readonly onOpen: (path: string, open: boolean) => void;
 	readonly working?: FileWorkingActions | undefined;
+	/** When true, fetches and renders the staged index diff (`git diff --cached`) for this file. */
+	readonly staged?: boolean | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const [whole, setWhole] = useState(false);
@@ -109,12 +112,23 @@ export const FileSection = memo(function FileSection({
 	const { path, previous } = file;
 	const canDiscard = Boolean(working?.info.unstaged && !working.info.untracked && working.capabilities.discard);
 	if (confirmDiscard && !canDiscard) setConfirmDiscard(false);
-	const request = useMemo(() => ({ place, path, previous, whole }), [place, path, previous, whole]);
+	const request = useMemo(() => ({ place, path, previous, whole, staged }), [place, path, previous, whole, staged]);
 	const patch = useLoad(
 		near.seen && !file.binary ? request : undefined,
-		async ({ place: { at, range, slots }, path, previous, whole }, ctx) => {
+		async ({ place: { at, range, slots }, path, previous, whole, staged }, ctx) => {
 			const patch = await slots.run(
-				() => review.patch({ at, range, path, ...(previous === undefined ? {} : { previous }), full: whole }, ctx),
+				() =>
+					review.patch(
+						{
+							at,
+							range,
+							path,
+							...(previous === undefined ? {} : { previous }),
+							full: whole,
+							...(staged ? { staged: true } : {}),
+						},
+						ctx,
+					),
 				ctx.abortSignal,
 			);
 			return { ...patch, range };
@@ -142,7 +156,13 @@ export const FileSection = memo(function FileSection({
 		// The root is placed, so it has a system to join by; a deleted file opens to say it is gone.
 		side?.open(FilePane, { machine: place.machine, path: appendedPath(place.root, path)! });
 	return (
-		<section className={styles.file} data-vcs-file={path} id={sectionId(path)} ref={near.ref}>
+		<section
+			className={styles.file}
+			data-vcs-file={path}
+			data-vcs-staged-preview-section={staged ? path : undefined}
+			id={sectionId(path)}
+			ref={near.ref}
+		>
 			<header className={styles.fileHead}>
 				<IconButton
 					aria-expanded={open}
@@ -171,7 +191,7 @@ export const FileSection = memo(function FileSection({
 						{removed && <span className={styles.removed}>{removed}</span>}
 					</span>
 					{commentCount > 0 ? <span className={styles.commentCount}>{commentCount}</span> : null}
-					{working?.info.staged ? (
+					{staged || working?.info.staged ? (
 						<span className={styles.stagedBadge} data-vcs-staged-badge="">
 							{t("stagedBadge")}
 						</span>
@@ -279,7 +299,8 @@ export const FileSection = memo(function FileSection({
 						patch={patch}
 						place={place}
 						review={review}
-						threads={threads}
+						staged={staged}
+						threads={staged ? [] : threads}
 						layout={layout}
 					/>
 				</StaleReview>
@@ -300,6 +321,7 @@ function FileBody({
 	patch,
 	place,
 	review,
+	staged,
 	threads,
 	layout,
 }: {
@@ -308,6 +330,7 @@ function FileBody({
 	readonly patch: Loaded<FilePatch & { readonly range: VcsRange }>;
 	readonly place: SectionPlace;
 	readonly review: Review;
+	readonly staged?: boolean | undefined;
 	readonly threads: readonly Thread[];
 	readonly layout: Layout;
 }) {
@@ -353,7 +376,7 @@ function FileBody({
 	}, [stale, rows, layout]);
 	const onSelect = useCallback(
 		(next: Selection, extend: boolean) => {
-			if (blocked.current || rows === undefined) return;
+			if (blocked.current || staged || rows === undefined) return;
 			const now = selectionRow === undefined || !here ? undefined : draft;
 			const extending = extend && now?.side === next.side;
 			const selection = extending
@@ -370,7 +393,7 @@ function FileBody({
 				container: extending ? now.container : document.createElement("div"),
 			});
 		},
-		[draft, at, range, file.path, file.previous, rows, selectionRow, here],
+		[draft, at, range, file.path, file.previous, rows, selectionRow, here, staged],
 	);
 	const under = useCallback(
 		(row: number): ReactNode => (

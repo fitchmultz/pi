@@ -3,7 +3,15 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { changedFiles, commitResult, logRevisions, nameStatus, numStats, porcelainStatus } from "../git-parse.ts";
+import {
+	changedFiles,
+	commitResult,
+	committedShortId,
+	logRevisions,
+	nameStatus,
+	numStats,
+	porcelainStatus,
+} from "../git-parse.ts";
 
 describe("git's output read", () => {
 	it("reads log records, newest first as printed", () => {
@@ -76,6 +84,31 @@ describe("git's output read", () => {
 				{ path: "unstaged.ts", status: "modified", untracked: false },
 			],
 		});
+	});
+
+	it("keeps unmerged conflict pairs out of staged", () => {
+		const out =
+			"UU both.ts\0AA added.ts\0DU deleted-us.ts\0DD deleted-both.ts\0AU add-us.ts\0UD del-them.ts\0UA add-them.ts\0";
+		assert.deepEqual(porcelainStatus(out), {
+			staged: [],
+			unstaged: [
+				{ path: "add-them.ts", status: "modified", untracked: false },
+				{ path: "add-us.ts", status: "modified", untracked: false },
+				{ path: "added.ts", status: "modified", untracked: false },
+				{ path: "both.ts", status: "modified", untracked: false },
+				{ path: "del-them.ts", status: "modified", untracked: false },
+				{ path: "deleted-both.ts", status: "deleted", untracked: false },
+				{ path: "deleted-us.ts", status: "modified", untracked: false },
+			],
+		});
+	});
+
+	it("extracts created commit short hashes from git commit stdout", () => {
+		assert.equal(committedShortId("[main abc1234] Add feature\n 1 file changed\n"), "abc1234");
+		assert.equal(committedShortId("[main (root-commit) deadbeef] Initial commit\n"), "deadbeef");
+		assert.equal(committedShortId("[detached HEAD 0123456789ab] Detached\n"), "0123456789ab");
+		assert.equal(committedShortId("[feat/wave-b cafebabe] Scoped\n"), "cafebabe");
+		assert.equal(committedShortId("unexpected output\n"), undefined);
 	});
 
 	it("reads a commit result record", () => {

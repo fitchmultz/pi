@@ -836,4 +836,22 @@ describe("working-tree quick actions", () => {
 		await page.user.click(await present('[data-vcs-stage-item="a.txt"]'));
 		await page.screen.findByText(NOTHING);
 	});
+
+	it("previews the staged-only diff when clicking a file in the Staged section", async () => {
+		const { page } = await opened({
+			base: { "a.txt": "original\n" },
+			working: { "a.txt": "staged-only-line\n" },
+			unstaged: { "a.txt": "staged-only-line\nunstaged-extra-line\n" },
+		});
+		// Combined working diff shows both lines initially.
+		await page.screen.findByText("unstaged-extra-line");
+		// Clicking the staged entry shows only the staged diff (git diff --cached).
+		await page.user.click(await present('[data-vcs-staged-preview="a.txt"]'));
+		await present('[data-vcs-staged-preview-section="a.txt"]');
+		await page.screen.findByText("staged-only-line");
+		assert.equal(page.screen.queryByText("unstaged-extra-line"), null);
+		// Returning to All files restores the combined working diff.
+		await page.user.click(await present("[data-vcs-all-files]"));
+		await page.screen.findByText("unstaged-extra-line");
+	});
 });

@@ -24,6 +24,7 @@ import {
 import {
 	changedFiles,
 	commitResult,
+	committedShortId,
 	LOG_FORMAT,
 	logRevisions,
 	nameStatus,
@@ -265,17 +266,24 @@ function lineCount(text: string): number {
 /** As many context lines as any file has: the whole file. */
 const WHOLE_FILE = "--unified=1000000000";
 
-/** File `file`'s patch for `range`; an untracked file's against nothing. */
+/** File `file`'s patch for `range`; an untracked file's against nothing, or the staged index patch when `file.staged`. */
 async function patchOf(
 	git: Git,
 	range: VcsRange,
-	file: { readonly path: string; readonly previous: string | undefined },
+	file: { readonly path: string; readonly previous: string | undefined; readonly staged?: boolean },
 	full: boolean,
 	context: Context,
 ): Promise<FilePatch> {
-	const { before, after } = await endsOf(git, range, context);
 	const context_ = full ? WHOLE_FILE : "--unified=3";
 	const flags = ["--no-color", "--no-ext-diff", "--no-textconv", "-M", context_];
+	const paths = file.previous === undefined ? [file.path] : [file.previous, file.path];
+	if (file.staged === true) {
+		const head = await git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096, context);
+		const ref = head.exitCode === 0 ? ["HEAD"] : [];
+		const out = await git.must(["diff", "--cached", ...flags, ...ref, "--", ...paths], PATCH_MAX, context);
+		return { text: out.cut ? out.stdout.slice(0, out.stdout.lastIndexOf("\n") + 1) : out.stdout, cut: out.cut };
+	}
+	const { before, after } = await endsOf(git, range, context);
 	if (after === undefined) {
 		const untracked = await git.must(
 			["ls-files", "--others", "--exclude-standard", "-z", "--", file.path],
@@ -291,7 +299,6 @@ async function patchOf(
 		}
 	}
 	const ends = after === undefined ? [before] : [before, after];
-	const paths = file.previous === undefined ? [file.path] : [file.previous, file.path];
 	const out = await git.must(["diff", ...flags, ...ends, "--", ...paths], PATCH_MAX, context);
 	return { text: out.cut ? out.stdout.slice(0, out.stdout.lastIndexOf("\n") + 1) : out.stdout, cut: out.cut };
 }
@@ -409,7 +416,11 @@ async function commitStaged(git: Git, message: string, context: Context): Promis
 	const staged = await git.run(["diff", "--cached", "--quiet"], 1, context);
 	if (staged.exitCode === 0)
 		throw invalid("args", "git: nothing staged to commit", { message: messages.message("nothingStaged") });
-	await git.mustWrite(["commit", "-m", trimmed], 64 * 1024, context);
-	const head = await git.must(["log", "-1", "--format=%H%x00%h%x00%s", "HEAD"], 4096, context);
+	const created = await git.mustWrite(["commit", "-m", trimmed], 64 * 1024, context);
+	const ref = committedShortId(created.stdout);
+	if (ref === undefined) {
+		return { subject: (trimmed.split(/\r?\n/, 1)[0] ?? "").slice(0, 500) };
+	}
+	const head = await git.must(["log", "-1", "--format=%H%x00%h%x00%s", ref], 4096, context);
 	return commitResult(head.stdout);
 }

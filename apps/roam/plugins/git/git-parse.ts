@@ -103,9 +103,12 @@ export function changedFiles(statuses: readonly NameStatus[], counts: ReadonlyMa
 		.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
+/** Porcelain v1 XY pairs representing unmerged merge-conflict entries (must never be treated as staged). */
+const UNMERGED_PAIRS: ReadonlySet<string> = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+
 /**
  * Separates `git status --porcelain=v1 -z` output into staged (index vs HEAD) and unstaged (worktree vs index, plus
- * untracked) file lists, each sorted by path.
+ * untracked) file lists, each sorted by path. Unmerged conflict pairs are never classified as staged.
  */
 export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[]; readonly unstaged: WorkingFile[] } {
 	const parts = stdout.split("\0");
@@ -116,13 +119,18 @@ export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[
 		if (record.length < 4) continue;
 		const x = record[0] ?? " ";
 		const y = record[1] ?? " ";
+		const xy = `${x}${y}`;
 		const path = record.slice(3);
 		if (path === "") continue;
-		if (x === "?" && y === "?") {
+		if (xy === "??") {
 			unstaged.push({ path, status: "added", untracked: true });
 			continue;
 		}
-		if (x === "!" && y === "!") continue;
+		if (xy === "!!") continue;
+		if (UNMERGED_PAIRS.has(xy)) {
+			unstaged.push({ path, status: xy === "DD" ? "deleted" : "modified", untracked: false });
+			continue;
+		}
 		const hasPrevious = x === "R" || x === "C" || y === "R" || y === "C";
 		const previous = hasPrevious ? (parts[at++] ?? "") : "";
 		if (x !== " " && x !== "?") {
@@ -142,6 +150,16 @@ export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[
 	staged.sort(byPath);
 	unstaged.sort(byPath);
 	return { staged, unstaged };
+}
+
+/**
+ * Extracts the created commit's short hash from `git commit` stdout (under `LC_ALL=C`), e.g.
+ * `[main abc1234] Subject`, `[main (root-commit) abc1234] Subject`, or `[detached HEAD abc1234] Subject`.
+ */
+export function committedShortId(stdout: string): string | undefined {
+	const firstLine = stdout.split(/\r?\n/, 1)[0] ?? "";
+	const match = /^\[[^\]]*\s([0-9a-f]{4,64})\]/.exec(firstLine);
+	return match?.[1];
 }
 
 /** Parses `git log -1 --format=%H%x00%h%x00%s HEAD` into a `CommitResult`. */

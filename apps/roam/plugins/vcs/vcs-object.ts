@@ -103,9 +103,16 @@ export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
 					const { host: on, backend, root } = await must(at, ctx);
 					return backend.files(on.env, root, range, folder, ctx);
 				},
-				patch: async ({ at, range, path, previous, full }, ctx) => {
+				patch: async ({ at, range, path, previous, full, staged }, ctx) => {
 					const { host: on, backend, root } = await must(at, ctx);
-					return backend.patch(on.env, root, range, { path, previous }, full ?? false, ctx);
+					return backend.patch(
+						on.env,
+						root,
+						range,
+						{ path, previous, ...(staged ? { staged: true } : {}) },
+						full ?? false,
+						ctx,
+					);
 				},
 				working: async ({ at }, ctx) => {
 					const { host: on, backend, root, canWrite } = await must(at, ctx);
@@ -200,7 +207,7 @@ export function serveVcs(host: FacetHost<PiRoamPrincipal>): void {
 				},
 			};
 		},
-		{ admit: admitPresent, accepts: { 1: {} } },
+		{ admit: admitPresent, accepts: { 1: { methods: { patch: { args: (old) => old, result: (res) => res } } } } },
 	);
 }
 

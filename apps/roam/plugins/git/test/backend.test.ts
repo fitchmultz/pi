@@ -337,4 +337,35 @@ describe("git working-tree quick actions", () => {
 			await rm(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("returns only the staged index diff when patch is requested with staged: true", async () => {
+		const dir = await freshRepo();
+		try {
+			await writeFile(join(dir, "a.txt"), "one\nstaged-line\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["a.txt"] }, context);
+			await writeFile(join(dir, "a.txt"), "one\nstaged-line\nunstaged-line\n");
+			const range = { from: WORKING, to: WORKING };
+			const stagedPatch = await GIT_BACKEND.patch(
+				env,
+				dir,
+				range,
+				{ path: "a.txt", previous: undefined, staged: true },
+				false,
+				context,
+			);
+			assert.match(stagedPatch.text, /^\+staged-line$/m);
+			assert.doesNotMatch(stagedPatch.text, /unstaged-line/);
+			const workingPatch = await GIT_BACKEND.patch(
+				env,
+				dir,
+				range,
+				{ path: "a.txt", previous: undefined },
+				false,
+				context,
+			);
+			assert.match(workingPatch.text, /^\+unstaged-line$/m);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
 });

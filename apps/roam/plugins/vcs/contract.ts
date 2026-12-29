@@ -278,10 +278,10 @@ export type WorkingTree = Static<typeof WorkingTree>;
 /** A commit message: non-empty text. */
 export const CommitMessage = str({ min: 1 });
 
-/** The commit created by `Vcs.commit`. */
+/** The commit created by `Vcs.commit` (`revision`/`short` omitted if unverified from commit output). */
 export const CommitResult = obj({
-	revision: RevisionId,
-	short: str({ max: 40 }),
+	revision: opt(RevisionId),
+	short: opt(str({ max: 40 })),
 	subject: str({ max: 500 }),
 });
 
@@ -337,9 +337,21 @@ const VcsV1 = vcsPlugin.remote("review", {
 	},
 });
 
-/** `VcsV1`, version 2: adds separated staged/unstaged `working` status and capability-gated working-tree mutations. */
+/** `VcsV1`, version 2: adds separated staged/unstaged `working` status, staged diff preview, and working-tree mutations. */
 export const Vcs = evolve(VcsV1, (edit) =>
 	edit
+		.method(
+			"patch",
+			obj({
+				at: LocationInput,
+				range: VcsRange,
+				path: RepoPath,
+				previous: opt(RepoPath),
+				full: opt(bool()),
+				staged: opt(bool()),
+			}),
+			FilePatch,
+		)
 		.addMethod("working", obj({ at: LocationInput }), WorkingTree)
 		.addMethod(
 			"stage",

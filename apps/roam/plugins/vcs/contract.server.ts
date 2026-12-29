@@ -51,13 +51,14 @@ export type VcsBackend = {
 	) => Promise<ChangedFiles>;
 	/**
 	 * File `file.path`'s unified diff for `range` in repository `root` (`file.previous`: its path before a rename or
-	 * copy; `full`: the whole file as context), cut at `PATCH_MAX`; an untracked file's as an added one.
+	 * copy; `file.staged`: the staged index diff against HEAD; `full`: the whole file as context), cut at `PATCH_MAX`; an
+	 * untracked file's as an added one.
 	 */
 	readonly patch: (
 		env: ExecutionEnv,
 		root: FolderPath,
 		range: VcsRange,
-		file: { readonly path: string; readonly previous: string | undefined },
+		file: { readonly path: string; readonly previous: string | undefined; readonly staged?: boolean },
 		full: boolean,
 		context: Context,
 	) => Promise<FilePatch>;

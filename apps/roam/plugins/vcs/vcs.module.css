@@ -420,6 +420,30 @@
 	font: var(--semantic-typography-code-secondary);
 }
 
+.stagedPathButton {
+	display: flex;
+	flex: 1 1 auto;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	padding: 2px var(--semantic-dimension-space-padding-xx-small);
+	border: none;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.stagedPathButton:hover {
+	background: var(--semantic-color-background-fill-secondary-hover);
+}
+
+.stagedPathButton[aria-current="true"] {
+	background: var(--semantic-color-background-fill-secondary-information);
+}
+
 .stagedPath {
 	flex: 1 1 auto;
 	min-inline-size: 0;
