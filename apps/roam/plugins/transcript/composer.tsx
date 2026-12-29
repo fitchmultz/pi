@@ -531,9 +531,10 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			const chat = latest.current.props.chat;
 			const queue = isQueue(native);
 			// Send and Queue first: a person who moved Send onto Send other's key sends with it.
+			// Queue always explicitly targets Pi (matching the visible Queue button and SendMenu), even in chat mode.
 			if (queue || (!touch && isSend(native))) {
 				event.preventDefault();
-				sendAs(queue ? "followUp" : "steer");
+				sendAs(queue ? "followUp" : "steer", queue ? "agent" : undefined);
 			} else if (chat !== undefined && isChatMode(native)) {
 				event.preventDefault();
 				chat.toggle();

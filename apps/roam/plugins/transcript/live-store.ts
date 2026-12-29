@@ -7,7 +7,7 @@
 import { type CompactionPolicySnapshot, sameCompactionPolicy } from "@earendil-works/pi-roam/v1/sessions";
 import type { LiveState } from "@earendil-works/pi-roam/v1/web";
 
-export { type CompactionPolicySnapshot, sameCompactionPolicy as samePolicySnapshot };
+export type { CompactionPolicySnapshot };
 
 /** A tool slot as `pi.live` publishes it, as far as cards read it. */
 export type LiveSlot = NonNullable<LiveState["tools"]>[number];
@@ -16,7 +16,7 @@ export type LiveSlot = NonNullable<LiveState["tools"]>[number];
 export type LiveNestedSlot = NonNullable<LiveState["nestedTools"]>[number];
 
 /** Extracts the effective compaction policy snapshot from view `docs`, preferring an active run's pinned policy. */
-export function policyOfDocs(docs: Readonly<Record<string, unknown>>): CompactionPolicySnapshot | undefined {
+function policyOfDocs(docs: Readonly<Record<string, unknown>>): CompactionPolicySnapshot | undefined {
 	const live = docs["pi.live"] as LiveState | undefined;
 	return live?.run?.policy ?? (docs["pi.policy"] as CompactionPolicySnapshot | undefined);
 }

@@ -435,12 +435,18 @@ describe("the composer's buttons", () => {
 		await page.user.click(await present("[data-composer-queue]"));
 		await waitFor(() => assert.equal(sent.length, 1));
 		assert.deepEqual(sent[0], { whenBusy: "followUp", to: "agent" });
+		// Alt+Enter (the Queue shortcut) matches the Queue button and explicitly targets Pi in chat mode.
+		await page.user.click(field);
+		await page.user.keyboard("queued via shortcut");
+		await page.user.keyboard("{Alt>}{Enter}{/Alt}");
+		await waitFor(() => assert.equal(sent.length, 2));
+		assert.deepEqual(sent[1], { whenBusy: "followUp", to: "agent" });
 		// Clicking Send posts to people.
 		await page.user.click(field);
 		await page.user.keyboard("room update");
 		await page.user.click(await present("[data-composer-send]"));
-		await waitFor(() => assert.equal(sent.length, 2));
-		assert.deepEqual(sent[1], { whenBusy: "steer", to: "people" });
+		await waitFor(() => assert.equal(sent.length, 3));
+		assert.deepEqual(sent[2], { whenBusy: "steer", to: "people" });
 	});
 
 	it("keeps Stop, Steer, Queue, Dictate, and ChatToggle inside the composer at 320px phone width", async () => {

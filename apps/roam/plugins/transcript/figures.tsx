@@ -66,7 +66,7 @@ export function ConversationFigures({
 	const state = useSyncExternalStore(model.subscribe, () => model.state());
 	const items = useSyncExternalStore(model.subscribe, () => model.items());
 	const ledger = useSyncExternalStore(model.subscribe, () => model.ledger());
-	const policy = useSyncExternalStore(model.subscribe, () => model.policy());
+	const policy = useSyncExternalStore(useSliceSubscribe(model.live, "policy"), () => model.live.get("policy"));
 	const { context, last } = useMemo(() => transcriptFigures(items), [items]);
 	const prompts = useMemo(() => (ledger === undefined ? undefined : promptsOf(ledger)), [ledger]);
 	const thresholds = useMemo(() => contextThresholds(size, policy), [size, policy]);
