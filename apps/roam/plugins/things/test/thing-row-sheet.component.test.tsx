@@ -35,7 +35,7 @@ describe("an override thing's row sheet from above (desktop)", () => {
 			assert.ok(
 				document
 					.querySelector("[data-things-thing-sheet]")
-					?.textContent?.includes("Disabled here: no AGENTS.md files are read here and below."),
+					?.textContent?.includes("Turned off here: no instruction files are read here and below."),
 				"the kind's words",
 			),
 		);

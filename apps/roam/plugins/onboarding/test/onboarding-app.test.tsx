@@ -175,7 +175,7 @@ describe("the onboarding app's shell", () => {
 	it("steps with Next and Back, and records each step reached on the server", async () => {
 		const { page, before } = await opened(at("coding", "places"), { left: "places" });
 		await shows("places", "goes");
-		assert.equal(shown().sentence, "Things live in places. Global is your first.");
+		assert.equal(shown().sentence, "Organize your work in projects. Settings apply everywhere by default.");
 		await page.loaded();
 		const moves = page.moves.length;
 		await page.user.click(await present("[data-tour-next]"));
@@ -293,20 +293,20 @@ describe("the onboarding app's shell", () => {
 		assert.equal(shown().next, "waits");
 	});
 
-	it("keeps Next waiting on the provider step while no model is chosen", async () => {
-		const { page } = await opened(at("coding", "provider"), { model: false });
+	it("keeps Next waiting on the provider step while no provider is configured", async () => {
+		const { page } = await opened(at("coding", "provider"), { provider: false, model: false });
 		await shows("provider", "waits");
 		await page.loaded();
 		assert.equal(shown().next, "waits");
 	});
 
-	it("lets Next go on from the provider step once a provider and a model are chosen", async () => {
-		await opened(at("coding", "provider"));
+	it("lets Next go on from the provider step once a provider is configured without forcing defaults", async () => {
+		await opened(at("coding", "provider"), { model: false });
 		await shows("provider", "goes");
 	});
 
 	it("goes back in place to the first step whose gate doesn't hold: a step is reached only through it", async () => {
-		const { page } = await opened(at("coding", "tools"), { model: false });
+		const { page } = await opened(at("coding", "tools"), { provider: false, model: false });
 		await shows("provider", "waits");
 		assert.deepEqual(page.moves.at(-1), { kind: "replace", to: at("coding", "provider") });
 	});

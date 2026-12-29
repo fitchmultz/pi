@@ -58,7 +58,7 @@ describe("Share (desktop)", () => {
 		await closeParty(page, kimKey);
 		await readsAs(kimKey, "Participant");
 		assert.equal(await why(page, kimKey), "Participant, set here by Anna");
-		assert.equal(await why(page, partyKey(personParty(ozzy))), "Admin, set at Global by the system, as an owner");
+		assert.equal(await why(page, partyKey(personParty(ozzy))), "Admin, set at Everywhere by the system, as an owner");
 		assert.equal(await why(page, partyKey(personParty(ben))), "Viewer, set here through an invite link from Anna");
 		await go({ probe: "share", w: lab });
 		await present(`[data-things-share="${lab}"]`);

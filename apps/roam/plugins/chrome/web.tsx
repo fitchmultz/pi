@@ -63,8 +63,22 @@ export default defineFacet((host, self) => {
 	]);
 	self.contribute(Translations, messages.translations);
 	self.contribute(PiSettings, [
-		{ slot: "this-pi", part: chromePlugin.id("plugins"), order: 10, component: PluginsSettingRow },
-		{ slot: "this-pi", part: chromePlugin.id("policy"), order: 11, component: PolicySettingRow },
+		{
+			slot: "this-pi",
+			topic: "plugins",
+			label: messages.message("plugins"),
+			part: chromePlugin.id("plugins"),
+			order: 10,
+			component: PluginsSettingRow,
+		},
+		{
+			slot: "this-pi",
+			topic: "plugins",
+			label: messages.message("policyTitle"),
+			part: chromePlugin.id("policy"),
+			order: 11,
+			component: PolicySettingRow,
+		},
 	]);
 	modalRouteView(self, { id: MeModalRoute, component: MeModalRoutePart, route: meRoute });
 	appView(self, {

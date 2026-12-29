@@ -95,6 +95,11 @@ async function opened({
 		});
 		// Its ⋯: the row's press turns its switch.
 		await page.user.click(row.querySelector("a")!);
+		const details = await present("[data-chrome-plugin-details-trigger]");
+		await page.loaded();
+		if (details.getAttribute("aria-expanded") !== "true") {
+			await page.user.click(details);
+		}
 		await present("[data-chrome-source]");
 	}
 	return { page, source, from, next };
@@ -103,9 +108,22 @@ async function opened({
 describe("the Plugins page's plugin sources", () => {
 	it("says a plugin's update on its row, and its source, version, listing and other plugins in its section", async () => {
 		const { page, source, next } = await opened({ moves: quiz("1.3.0"), address: LIST });
-		await says('li:has([data-chrome-plugin$="/quiz"])', `Update available: ${next}`);
+		await says('li:has([data-chrome-plugin$="/quiz"])', "Update available");
+		assert.doesNotMatch(
+			document.querySelector('li:has([data-chrome-plugin$="/quiz"])')?.textContent ?? "",
+			new RegExp(next),
+			"main plugin list hides exact version strings",
+		);
 		await page.loaded();
 		await page.user.click((await present('[data-chrome-plugin$="/quiz"]')).closest("li")!.querySelector("a")!);
+		const details = await present("[data-chrome-plugin-details-trigger]");
+		await page.loaded();
+		assert.doesNotMatch(
+			document.querySelector("[data-chrome-plugin-view]")?.textContent ?? "",
+			new RegExp(next),
+			"plugin view overview hides exact source version strings before Details is opened",
+		);
+		await page.user.click(details);
 		const section = await present("[data-chrome-source]");
 		await says("[data-chrome-source-label]", `Git · ${source.slice("git:".length)}`);
 		await page.loaded();
@@ -163,6 +181,11 @@ describe("the Plugins page's plugin sources", () => {
 		});
 		await applied();
 		const page = await pluginsApp({ address: QUIZ_VIEW });
+		const details = await present("[data-chrome-plugin-details-trigger]");
+		await page.loaded();
+		if (details.getAttribute("aria-expanded") !== "true") {
+			await page.user.click(details);
+		}
 		await present("[data-chrome-source]");
 		await page.loaded();
 		await page.user.click(await present('[data-chrome-source-act="remove"]'));
@@ -184,6 +207,11 @@ describe("the Plugins page's plugin sources", () => {
 		await sourceAdded(source);
 		const file = await piJson(JSON.stringify({ plugins: { sources: [`${source}@${await commitOf(source)}`] } }));
 		const page = await pluginsApp({ address: QUIZ_VIEW });
+		const details = await present("[data-chrome-plugin-details-trigger]");
+		await page.loaded();
+		if (details.getAttribute("aria-expanded") !== "true") {
+			await page.user.click(details);
+		}
 		await says("[data-chrome-source]", `Listed in ${file} · also added here`);
 		await says("[data-chrome-source]", "pinned");
 		await says("[data-chrome-source-label]", `@${await commitOf(source)}`);
@@ -300,6 +328,7 @@ describe("the Plugins page's plugin sources", () => {
 		const page = await pluginsApp();
 		const row = `[data-chrome-source-row="${source}"]`;
 		const last = "[data-chrome-plugins-last-apply]";
+		await page.user.click(await present("[data-chrome-plugins-details] button"));
 		const previous = (await present(last)).getAttribute("data-chrome-plugins-last-apply");
 		await present(row);
 		await page.loaded();

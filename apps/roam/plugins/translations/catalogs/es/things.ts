@@ -26,7 +26,7 @@ export const catalog = {
 		tickShare: "Compartir",
 		tickSetHome: "Elegir la app de inicio para todos",
 		tickChange: "Gestionar el grupo",
-		requestPlaceUnavailable: "El espacio de trabajo no está disponible.",
+		requestPlaceUnavailable: "El proyecto no está disponible.",
 		requestAskerUnavailable: "La persona que lo solicita ya no está disponible.",
 		requestSessionUnavailable: "La sesión que lo solicita ya no está disponible.",
 		requestTypeUnavailable: "El tipo de solicitud no está disponible.",
@@ -41,7 +41,7 @@ export const catalog = {
 		requestAnswerInvalid: "La respuesta no es válida.",
 		requestChooseAnswer: "Elige una de las respuestas ofrecidas.",
 		notOffered:
-			"No se puede añadir a esta persona aquí: primero dale un rol en un lugar que compartas con ella, o invítala.",
+			"No se puede añadir a esta persona aquí: dale primero un rol en un proyecto que compartáis o invítala.",
 		groupNotOffered: "Este grupo del directorio no está disponible para nuevos accesos. Elige otro destinatario.",
 		markBelow: "Ya se guardó aquí un valor más reciente.",
 		groupNotManaged: "Los miembros de este grupo los cambia quien lo gestiona, no aquí.",
@@ -51,16 +51,15 @@ export const catalog = {
 		personLocallyManaged: "Esta persona se gestiona en Pi.",
 		machineOwnerStays:
 			"El propietario de este Pi sigue siendo propietario: el enlace de propietario inicia sesión con su cuenta.",
-		fromAboveOnly: "Aquí solo se pueden desactivar o activar elementos heredados.",
+		fromAboveOnly: "Solo los elementos heredados se pueden desactivar o activar aquí.",
 		staysPrivate: "Este lugar sigue siendo Privado mientras sus agentes tengan un rol fuera de él.",
-		ownerRow: "El rol de un propietario en Global viene de ser propietario: no se puede cambiar aquí.",
+		ownerRow: "El rol de propietario en todas partes viene con ser propietario: no se puede cambiar aquí.",
 		roleUnknown: "Este rol no se ofrece aquí.",
 		noRoleThere: "No tiene ningún rol aquí: dale uno primero.",
 		linkNotShown:
 			"Ahora no se puede mostrar a quién trajo este enlace (alguien aún está iniciando sesión con él, o su elemento ya no está): revócalo sin quitar a nadie.",
-		leafHoldsNoWorkspaces: "Esto no contiene espacios de trabajo.",
-		appliesOnlyBelow:
-			"Esto solo se aplica a los espacios de trabajo creados debajo, y este lugar no contiene ninguno.",
+		leafHoldsNoWorkspaces: "Esto no contiene proyectos.",
+		appliesOnlyBelow: "Esto solo se aplica a los proyectos creados debajo, y este proyecto no contiene ninguno.",
 		mayNotMake: "No puedes crear esto aquí.",
 		makePeopleOnly: "Solo las personas crean esto: pídeselo a una persona.",
 		makeAgentsNoUse: "Los agentes no pueden usar este tipo, así que no lo crean.",
@@ -70,19 +69,19 @@ export const catalog = {
 		needsAdmin: "Esto requiere el rol Administrador aquí.",
 		makePrivateNeedsAdmin: "Los agentes solo crean esto como Privado donde tienen el rol Administrador.",
 		elevationEnded: "Elige un fin que aún no haya pasado.",
-		oneHere: "Este lugar ya tiene uno: edítalo.",
-		notWorkspaceBelow: "Esto no es un espacio de trabajo inferior a este.",
+		oneHere: "Este proyecto ya tiene uno: edítalo.",
+		notWorkspaceBelow: "Este no es un proyecto debajo de este.",
 		stillMaking: "Esto aún se está configurando. Vuelve a intentarlo en un momento.",
-		restoreFromNearest: "Restáuralo desde el espacio de trabajo superior más cercano que no esté archivado.",
+		restoreFromNearest: "Restaura esto desde el proyecto superior más cercano que no esté archivado.",
 		mayNotMove:
 			"Para moverlo necesitas el permiso Mover aquí y donde está ahora, y tener permisos de administrador sobre él.",
 		mayNotMoveWorkspace:
 			"Para moverlo necesitas el permiso Mover donde está ahora y a donde va, y tener permisos de administrador sobre él.",
-		notMovedHere: "Este tipo de espacio de trabajo no puede ir aquí.",
-		moveIntoItself: "Un espacio de trabajo no puede moverse dentro de sí mismo ni de un espacio de trabajo inferior.",
+		notMovedHere: "Este tipo de proyecto no puede ir aquí.",
+		moveIntoItself: "Un proyecto no puede moverse dentro de sí mismo ni dentro de un proyecto debajo de él.",
 		makeRefused: "No se pudo crear: algo cambió mientras tanto. Vuelve a intentarlo.",
 		keptArchived: "Esto está archivado. Restáuralo para volver a usarlo.",
-		fixedStays: "Esto pertenece a su espacio de trabajo: no se puede quitar ni mover.",
+		fixedStays: "Esto pertenece a su proyecto: no se puede quitar ni mover.",
 		keptStaysPi: (file: string) =>
 			`Establecido en el archivo ${file} de este Pi. Edita el archivo para cambiarlo o quitarlo.`,
 		keptStaysAdmin: (file: string) => `Establecido por el administrador de este equipo en ${file}.`,
@@ -92,11 +91,10 @@ export const catalog = {
 		keptChanged: "Este archivo ya no mantiene esto.",
 		requirementLost: "No se pudo crear: algo que necesita ya no está disponible para ti. Vuelve a intentarlo.",
 		aThing: "Un elemento",
-		workspaces: "Espacios de trabajo",
-		root: "Global",
+		workspaces: "Proyectos",
+		root: "En todas partes",
 		anAgent: "un agente",
-		groupOutsideSubtree:
-			"Este grupo pertenece a otro espacio de trabajo: solo se puede usar allí y en los inferiores.",
+		groupOutsideSubtree: "Este grupo pertenece a otro proyecto: solo se puede usar allí y debajo.",
 		notHere: "Esto no está aquí.",
 		close: "Cerrar",
 		policyNoMake: (by: string) =>
@@ -138,13 +136,13 @@ export const catalog = {
 				? "No se puede leer la política de tu organización: lo que restringe no está disponible."
 				: "No se puede leer la política del dispositivo: lo que restringe no está disponible.",
 		policyBadMatcher: "No es una dirección web con host: el tipo no está disponible.",
-		policyWorkspaceKind: "Los tipos de espacio de trabajo no se pueden restringir.",
+		policyWorkspaceKind: "Los tipos de proyecto no se pueden restringir.",
 		policyNotRestrictable: "Este tipo no se puede restringir.",
-		policyValueNotSeeded: "Los valores y bloqueos solo son para un tipo del que Pi guarda un único elemento.",
+		policyValueNotSeeded: "Los valores y bloqueos son solo para un tipo del que Pi guarda un único elemento.",
 		policyNoSuchField: "Este tipo no tiene ese campo.",
 		policyFieldInvalid: "No es un valor válido para este campo.",
 		policyNoLock: "Este tipo admite valores, no un bloqueo.",
-		policyNotAThing: 'No es el nombre de un elemento: escribe "<kind>:<key>" o "<kind>".',
+		policyNotAThing: 'No es un nombre de elemento: escribe "<tipo>:<clave>" o "<tipo>".',
 		policyFieldOverridden: (by: string): string =>
 			by === "admin"
 				? "En su lugar, lo establece la política del dispositivo."

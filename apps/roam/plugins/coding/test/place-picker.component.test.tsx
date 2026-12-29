@@ -49,7 +49,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 			await press(page, `[data-coding-where="${pi}"]`);
 			// Global first (nothing above it), then the project below it; the sessions are no place to make one in.
 			await waitFor(() => assert.deepEqual(menuRows(), ["No project", "p3", "New project…"]));
-			assert.match(row("No project")?.textContent ?? "", /Global/, "Global its hint");
+			assert.match(row("No project")?.textContent ?? "", /Everywhere/, "Everywhere its hint");
 			const mark = (title: string) => row(title)?.querySelector("svg")?.outerHTML;
 			const checked = mark("No project");
 			assert.ok(checked !== undefined, "Global has a mark");

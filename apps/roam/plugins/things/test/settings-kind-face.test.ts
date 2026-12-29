@@ -25,10 +25,10 @@ describe("a place's Settings face hosted", { skip: BROWSER_SKIP }, () => {
 			await w.shows(`${FACE} [data-things-list] ${row} [data-things-from="${w.pi}"]`);
 			await press(w, toggle);
 			await w.page.browser.wait(`document.querySelector('${row}') === null`);
-			assert.match(await w.page.browser.text("[data-things-inherit]"), /Off: nothing from Global/);
+			assert.match(await w.page.browser.text("[data-things-inherit]"), /Off: nothing from Everywhere/);
 			await press(w, toggle);
 			await w.shows(row);
-			assert.equal(await w.page.browser.text("[data-things-inherit]"), "Inherit things");
+			assert.equal(await w.page.browser.text("[data-things-inherit]"), "Inherit settings");
 			assert.deepEqual(w.page.browser.errors, []);
 		} finally {
 			await w.close();

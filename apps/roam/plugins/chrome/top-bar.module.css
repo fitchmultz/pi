@@ -32,8 +32,17 @@
 	color: var(--semantic-color-icon-warning);
 }
 
-.status[data-connection] {
+.status[data-connection]:not([data-connection-interactive]) {
 	pointer-events: none;
+}
+
+.status[data-connection-interactive] {
+	pointer-events: auto;
+}
+
+.reconnect {
+	flex: none;
+	white-space: nowrap;
 }
 
 .status:is([data-plugins-chip="failed"], [data-plugins-chip="policy"], [data-connection="waiting"]) {

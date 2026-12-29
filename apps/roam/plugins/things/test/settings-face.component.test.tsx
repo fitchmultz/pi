@@ -100,7 +100,7 @@ describe("a managed thing's Settings face (phone)", () => {
 		assert.equal(checked(), "false", "shown here");
 		// Pressing the visible label disables the thing. Pressing the switch enables it again.
 		const label = await present('[data-things-from-line="hide"] label');
-		assert.equal(label.textContent, "From Global · Disable here");
+		assert.equal(label.textContent, "From Everywhere · Turn off for this project");
 		await page.user.click(label);
 		await waitFor(() => assert.equal(checked(), "true", "hidden here"));
 		await page.user.click(await present(`${hide}:not([disabled])`));

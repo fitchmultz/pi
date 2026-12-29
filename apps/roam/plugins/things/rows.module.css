@@ -410,3 +410,19 @@ a.row {
 	inset-block: 0;
 	inset-inline-end: var(--semantic-dimension-space-padding-small);
 }
+.row[data-more][data-aside] {
+	padding-inline-end: calc(
+		var(--semantic-dimension-space-padding-small) +
+		var(--semantic-dimension-size-medium) +
+		var(--semantic-dimension-space-gap-x-small) +
+		4.5rem
+	);
+}
+
+.row[data-more] ~ .aside {
+	inset-inline-end: calc(
+		var(--semantic-dimension-space-padding-small) +
+		var(--semantic-dimension-size-medium) +
+		var(--semantic-dimension-space-gap-x-small)
+	);
+}

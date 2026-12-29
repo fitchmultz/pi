@@ -27,7 +27,7 @@ export const catalog = {
 		tickShare: "Partager",
 		tickSetHome: "Définir l’app de démarrage pour tout le monde",
 		tickChange: "Gérer le groupe",
-		requestPlaceUnavailable: "L’espace de travail n’est pas disponible.",
+		requestPlaceUnavailable: "Le projet est indisponible.",
 		requestAskerUnavailable: "La personne qui fait la demande n’est plus disponible.",
 		requestSessionUnavailable: "La session qui fait la demande n’est plus disponible.",
 		requestTypeUnavailable: "Ce type de demande n’est pas disponible.",
@@ -42,7 +42,7 @@ export const catalog = {
 		requestAnswerInvalid: "La réponse n’est pas valide.",
 		requestChooseAnswer: "Choisissez l’une des réponses proposées.",
 		notOffered:
-			"Cette personne ne peut pas être ajoutée ici : donnez-lui d’abord un rôle dans un emplacement que vous partagez, ou invitez-la.",
+			"Cette personne ne peut pas être ajoutée ici : donnez-lui d’abord un rôle dans un projet partagé, ou invitez-la.",
 		groupNotOffered:
 			"Ce groupe de l’annuaire n’est pas disponible pour un nouvel accès. Choisissez un autre destinataire.",
 		markBelow: "Une valeur plus récente a déjà été enregistrée ici.",
@@ -53,17 +53,15 @@ export const catalog = {
 		personLocallyManaged: "Cette personne est gérée dans Pi.",
 		machineOwnerStays:
 			"Le propriétaire de ce Pi reste propriétaire : le lien du propriétaire permet de se connecter en son nom.",
-		fromAboveOnly: "Seuls les éléments hérités peuvent être désactivés ou activés ici.",
+		fromAboveOnly: "Seuls les éléments hérités peuvent être désactivés ou réactivés ici.",
 		staysPrivate: "Ceci reste privé tant que ses agents ont un rôle à l’extérieur.",
-		ownerRow:
-			"Le rôle d’un propriétaire dans Global découle de son statut de propriétaire : il ne peut pas être modifié ici.",
+		ownerRow: "Le rôle d’un propriétaire partout découle de son statut : il ne peut pas être modifié ici.",
 		roleUnknown: "Ce rôle n’est pas proposé ici.",
 		noRoleThere: "Cette personne n’a aucun rôle ici : attribuez-lui-en d’abord un.",
 		linkNotShown:
 			"Impossible d’afficher maintenant qui ce lien a fait venir (quelqu’un s’y connecte encore, ou son élément n’est plus là) : révoquez-le sans retirer personne.",
-		leafHoldsNoWorkspaces: "Ceci ne contient aucun espace de travail.",
-		appliesOnlyBelow:
-			"Ceci ne s’applique qu’aux espaces de travail créés en dessous, et cet emplacement n’en contient aucun.",
+		leafHoldsNoWorkspaces: "Ceci ne contient aucun projet.",
+		appliesOnlyBelow: "Ceci ne s’applique qu’aux projets créés en dessous, et ce projet n’en contient aucun.",
 		mayNotMake: "Vous ne pouvez pas le créer ici.",
 		makePeopleOnly: "Seules les personnes peuvent créer ceci : demandez à quelqu’un.",
 		makeAgentsNoUse: "Les agents ne peuvent pas utiliser ce type, ils ne le créent donc pas.",
@@ -73,20 +71,19 @@ export const catalog = {
 		needsAdmin: "Cela nécessite le rôle Administrateur ici.",
 		makePrivateNeedsAdmin: "Les agents ne rendent ceci privé que là où ils sont administrateurs.",
 		elevationEnded: "Choisissez une fin située dans le futur.",
-		oneHere: "Cet emplacement en a déjà un : modifiez-le.",
-		notWorkspaceBelow: "Ceci n’est pas un espace de travail situé sous celui-ci.",
+		oneHere: "Ce projet en possède déjà un : modifiez-le.",
+		notWorkspaceBelow: "Ce n’est pas un projet en dessous de celui-ci.",
 		stillMaking: "Ceci est encore en cours de configuration. Réessayez dans un instant.",
-		restoreFromNearest: "Restaurez ceci depuis l’espace de travail non archivé le plus proche au-dessus.",
+		restoreFromNearest: "Restaurez-le depuis le projet parent le plus proche qui n’est pas archivé.",
 		mayNotMove:
 			"Pour déplacer ceci, il vous faut le droit Déplacer ici et à son emplacement actuel, ainsi que le rôle Administrateur sur cet élément.",
 		mayNotMoveWorkspace:
 			"Pour déplacer ceci, il vous faut le droit Déplacer à son emplacement actuel et à sa destination, ainsi que le rôle Administrateur sur cet espace de travail.",
-		notMovedHere: "Ce type d’espace de travail ne peut pas être placé ici.",
-		moveIntoItself:
-			"Un espace de travail ne peut pas être déplacé dans lui-même ni dans un espace de travail situé en dessous.",
+		notMovedHere: "Ce type de projet ne peut pas être placé ici.",
+		moveIntoItself: "Un projet ne peut pas être déplacé dans lui-même ni dans un projet en dessous.",
 		makeRefused: "Impossible de créer ceci : quelque chose a changé entre-temps. Réessayez.",
 		keptArchived: "Ceci est archivé. Restaurez-le pour l’utiliser à nouveau.",
-		fixedStays: "Ceci appartient à son espace de travail : impossible de le supprimer ou de le déplacer.",
+		fixedStays: "Cet élément appartient à son projet : il ne peut ni être retiré ni déplacé.",
 		keptStaysPi: (file: string) =>
 			`Défini dans le fichier ${file} de ce Pi. Modifiez ce fichier pour le changer ou le supprimer.`,
 		keptStaysAdmin: (file: string) => `Défini par l’administrateur de cette machine dans ${file}.`,
@@ -96,11 +93,10 @@ export const catalog = {
 		keptChanged: "Ceci n’est plus maintenu par ce fichier.",
 		requirementLost: "Impossible de créer ceci : un élément nécessaire n’est plus disponible pour vous. Réessayez.",
 		aThing: "Un élément",
-		workspaces: "Espaces de travail",
-		root: "Global",
+		workspaces: "Projets",
+		root: "Partout",
 		anAgent: "un agent",
-		groupOutsideSubtree:
-			"Ce groupe appartient à un autre espace de travail : il ne peut être utilisé que là-bas et en dessous.",
+		groupOutsideSubtree: "Ce groupe appartient à un autre projet : il ne peut être utilisé que là et en dessous.",
 		notHere: "Ceci n’est pas ici.",
 		close: "Fermer",
 		policyNoMake: (by: string) =>
@@ -142,13 +138,13 @@ export const catalog = {
 				? "La stratégie de votre organisation ne peut pas être lue : ce qu’elle restreint n’est pas disponible."
 				: "La stratégie de l’appareil ne peut pas être lue : ce qu’elle restreint n’est pas disponible.",
 		policyBadMatcher: "Ce n’est pas une adresse web avec un hôte : le type n’est pas disponible.",
-		policyWorkspaceKind: "Les types d’espace de travail ne peuvent pas être restreints.",
+		policyWorkspaceKind: "Les types de projets ne peuvent pas être restreints.",
 		policyNotRestrictable: "Ce type ne peut pas être restreint.",
-		policyValueNotSeeded: "Les valeurs et les verrous ne concernent qu’un type dont Pi conserve un seul élément.",
+		policyValueNotSeeded: "Les valeurs et verrous concernent uniquement un type dont Pi ne conserve qu’un élément.",
 		policyNoSuchField: "Ce type n’a pas de champ de ce nom.",
 		policyFieldInvalid: "Valeur non valide pour ce champ.",
 		policyNoLock: "Ce type accepte des valeurs, mais pas de verrou.",
-		policyNotAThing: "Ce n’est pas le nom d’un élément : écrivez « <kind>:<key> » ou « <kind> ».",
+		policyNotAThing: "Nom d’élément invalide : écrivez « <type>:<clé> » ou « <type> ».",
 		policyFieldOverridden: (by: string): string =>
 			by === "admin"
 				? "Défini par la stratégie de l’appareil à la place."

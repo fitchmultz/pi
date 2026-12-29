@@ -9,6 +9,6 @@ import { DESKTOP_LIGHT, onPages } from "../../../test/page-tools.ts";
 describe("FromLabel in a browser", { skip: BROWSER_SKIP }, () => {
 	onPages("from-label", [{ as: "guest", look: DESKTOP_LIGHT }], async (w) => {
 		await w.probe("from", { from: w.pi });
-		await w.page.browser.wait(`document.querySelector("[data-things-from]")?.textContent === "from Global"`);
+		await w.page.browser.wait(`document.querySelector("[data-things-from]")?.textContent === "from Everywhere"`);
 	});
 });
