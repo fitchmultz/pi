@@ -608,6 +608,37 @@ async function unstageLiteralPaths(
 	}
 }
 
+/** Streams `git status --porcelain=v1 -z --untracked-files=no`, emitting parsed `(x, y, path, previous)` records. */
+async function streamTrackedStatus(
+	git: Git,
+	onEntry: (x: string, y: string, path: string, previous: string | undefined) => void,
+	context: Context,
+): Promise<void> {
+	let pending: { readonly x: string; readonly y: string; readonly path: string } | undefined;
+	await streamNulRecords(
+		git,
+		["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+		(record) => {
+			if (pending !== undefined) {
+				onEntry(pending.x, pending.y, pending.path, record);
+				pending = undefined;
+				return;
+			}
+			if (record.length < 4) return;
+			const x = record[0] ?? " ";
+			const y = record[1] ?? " ";
+			const path = record.slice(3);
+			if (path === "") return;
+			if (x === "R" || x === "C" || y === "R" || y === "C") {
+				pending = { x, y, path };
+				return;
+			}
+			onEntry(x, y, path, undefined);
+		},
+		context,
+	);
+}
+
 /** Expands `paths` with the source (`previous`) path of any rename (never copy) matching a requested path in `side`. */
 async function withRenamedPeers(
 	git: Git,
@@ -615,74 +646,57 @@ async function withRenamedPeers(
 	side: "staged" | "unstaged",
 	context: Context,
 ): Promise<string[]> {
-	const out = await git.must(["status", "--porcelain=v1", "-z", "--untracked-files=no"], 8 * 1024 * 1024, context);
-	const status = porcelainStatus(out.stdout);
-	const entries = side === "staged" ? status.staged : status.unstaged;
 	const result = new Set(paths);
-	for (const entry of entries) {
-		if (
-			entry.status === "renamed" &&
-			entry.previous !== undefined &&
-			(result.has(entry.path) || result.has(entry.previous))
-		) {
-			result.add(entry.path);
-			result.add(entry.previous);
-		}
-	}
+	await streamTrackedStatus(
+		git,
+		(x, y, path, previous) => {
+			const isRename = side === "staged" ? x === "R" : y === "R";
+			if (isRename && previous !== undefined && (result.has(path) || result.has(previous))) {
+				result.add(path);
+				result.add(previous);
+			}
+		},
+		context,
+	);
 	return [...result];
 }
 
 /**
  * Safely discards tracked working-tree changes for `paths` by restoring them from the index.
- * For an unstaged intent-to-add rename (` R dst\0src\0`), removes the intent-to-add destination (`git rm -f`) and
- * restores the tracked source (`git restore --worktree`). Refuses if any requested path is untracked, standalone
- * intent-to-add (`git add -N`), a submodule gitlink (`160000`), or outside the repository root.
+ * For an unstaged intent-to-add rename (` R dst\0src\0`), restores the tracked source (`git restore --worktree`)
+ * before removing the intent-to-add destination (`git rm -f`). Streams repository-wide tracked status on the fly
+ * with bounded memory so massive working trees never clip rename pairs. Refuses if any requested path is untracked,
+ * standalone intent-to-add (`git add -N`), a submodule gitlink (`160000`), or outside the repository root.
  */
 async function discardPaths(git: Git, paths: readonly string[], context: Context): Promise<void> {
 	assertRepoPaths(paths);
-	// Run without pathspec filtering so Git pairs unstaged intent-to-add renames (` R dst\0src\0`) even when only the
-	// destination path is passed; if the repo-wide capture is cut, also check the exact requested paths for standalone
-	// intent-to-add (` A`) entries.
-	const statusOut = await git.must(
-		["status", "--porcelain=v1", "-z", "--untracked-files=no"],
-		8 * 1024 * 1024,
-		context,
-	);
-	const { staged, unstaged } = porcelainStatus(statusOut.stdout);
-	const stagedPaths = new Set(staged.map((entry) => entry.path));
 	const requested = new Set(paths);
 	const renameDestinations: string[] = [];
 	const restoreTargets = new Set<string>();
 	const handled = new Set<string>();
-	for (const entry of unstaged) {
-		if (
-			entry.status === "renamed" &&
-			entry.previous !== undefined &&
-			!stagedPaths.has(entry.path) &&
-			(requested.has(entry.path) || requested.has(entry.previous))
-		) {
-			renameDestinations.push(entry.path);
-			restoreTargets.add(entry.previous);
-			handled.add(entry.path);
-			handled.add(entry.previous);
-		}
-	}
+	const intentToAddPaths = new Set<string>();
+	await streamTrackedStatus(
+		git,
+		(x, y, path, previous) => {
+			if (x === " " && y === "R" && previous !== undefined && (requested.has(path) || requested.has(previous))) {
+				renameDestinations.push(path);
+				restoreTargets.add(previous);
+				handled.add(path);
+				handled.add(previous);
+			} else if (x === " " && y === "A" && requested.has(path)) {
+				intentToAddPaths.add(path);
+			}
+		},
+		context,
+	);
 	for (const path of paths) {
 		if (!handled.has(path)) restoreTargets.add(path);
 	}
 	const toRestore = [...restoreTargets];
-	let intentToAdd = unstaged.find((entry) => entry.untracked && restoreTargets.has(entry.path));
-	if (intentToAdd === undefined && statusOut.cut && toRestore.length > 0) {
-		const scopedOut = await git.must(
-			["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ...toRestore],
-			8 * 1024 * 1024,
-			context,
-		);
-		intentToAdd = porcelainStatus(scopedOut.stdout).unstaged.find((entry) => entry.untracked);
-	}
+	const intentToAdd = toRestore.find((path) => intentToAddPaths.has(path));
 	if (intentToAdd !== undefined)
-		throw invalid("args", `git: cannot discard untracked path: ${intentToAdd.path}`, {
-			message: messages.message("cannotDiscardUntracked", intentToAdd.path),
+		throw invalid("args", `git: cannot discard untracked path: ${intentToAdd}`, {
+			message: messages.message("cannotDiscardUntracked", intentToAdd),
 		});
 	if (toRestore.length > 0) {
 		const stageOut = await git.must(["ls-files", "--stage", "-z", "--", ...toRestore], 8 * 1024 * 1024, context);
