@@ -372,7 +372,9 @@ function rankCatalog(
 			? allDocuments(catalog, index, pool)
 			: pool.map((tool) => cachedDocument(index.scoped, tool, undefined));
 	const parsed = searchQuery(query);
-	const exact = otherTools === undefined ? undefined : new Set(namedByQuery(parsed, [...pool, ...others]));
+	const diagnosticNames = others.map(({ name, namespace }) => ({ name, namespaceName: namespace }));
+	const exact =
+		otherTools === undefined ? undefined : new Set(namedByQuery(parsed, [...documents, ...diagnosticNames]));
 	const byName = new Map(pool.map((tool) => [tool.name, tool]));
 	const matches: (SearchMatch & { tool: DiscoveryTool })[] = rankSearch(parsed, documents, limit, exact).map(
 		(match) => ({ ...match, tool: byName.get(match.name)! }),
@@ -380,9 +382,9 @@ function rankCatalog(
 	return {
 		parsed,
 		matches,
-		named: others.filter(({ name }) => exact?.has(name)).map(({ name }) => name),
-		pool: pool.map(({ name, namespace }) => ({ name, namespaceName: namespace })),
-		others: others.map(({ name, namespace }) => ({ name, namespaceName: namespace })),
+		named: diagnosticNames.filter(({ name }) => exact?.has(name)).map(({ name }) => name),
+		pool: documents,
+		others: diagnosticNames,
 	};
 }
 

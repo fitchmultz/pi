@@ -33,6 +33,10 @@ function nameTerms(name: string): string[] {
 	return terms;
 }
 
+function nameTermsOf({ name, namespaceName }: SearchName): ReadonlySet<string> {
+	return new Set([...nameTerms(name), ...nameTerms(namespaceName ?? "")]);
+}
+
 export function searchQuery(query: string) {
 	const literal = query.trim();
 	const words = literal.split(/\s+/);
@@ -44,16 +48,40 @@ export function searchQuery(query: string) {
 		const terms = required ? nameTerms(text) : tokenize(text);
 		return terms.length === 0 ? [] : [{ text, terms, required }];
 	});
+	const required = names.flatMap((word) => (word.required ? word.terms : []));
+	// A +word can name a tool on its own. In a multiword query it qualifies the actual request.
+	const intent =
+		words.length === 1 || required.length === 0 ? literal : words.filter((word) => !word.startsWith("+")).join(" ");
 	const wanted = new Set(
-		[literal.replace(NAME_EDGES, ""), ...names.map(({ text }) => text)].map((name) => name.toLowerCase()),
+		[
+			intent.replace(NAME_EDGES, ""),
+			...names.filter((word) => !word.required || words.length === 1).map(({ text }) => text),
+		]
+			.map((name) => name.toLowerCase())
+			.filter((name) => name !== ""),
 	);
-	return { literal, terms: new Set(tokenize(query)), names, wanted };
+	const terms = new Set(tokenize(query));
+	return {
+		literal,
+		terms,
+		intentTerms: intent === literal ? terms : new Set(tokenize(intent)),
+		names,
+		required,
+		wanted,
+	};
 }
 
 /** Names the query explicitly refers to. Literal identity outranks normalized full names, then suffixes. */
 export function namedByQuery(query: ReturnType<typeof searchQuery>, tools: readonly SearchName[]): string[] {
 	const normalized = new Set([...query.wanted].map(normalizeName));
-	const entries = tools.map(({ name }) => ({
+	const eligible =
+		query.required.length === 0
+			? tools
+			: tools.filter((tool) => {
+					const terms = nameTermsOf(tool);
+					return query.required.every((term) => terms.has(term));
+				});
+	const entries = eligible.map(({ name }) => ({
 		name,
 		literal: query.wanted.has(name.toLowerCase()),
 		full: normalizeName(name),
@@ -76,10 +104,7 @@ export function unknownQueryNames(
 	namespaces: readonly string[],
 ): string[] {
 	if (query.names.length === 0) return [];
-	const names = [
-		...tools.map(({ name, namespaceName }) => new Set([...nameTerms(name), ...nameTerms(namespaceName ?? "")])),
-		...namespaces.map((name) => new Set(nameTerms(name))),
-	];
+	const names = [...tools.map(nameTermsOf), ...namespaces.map((name) => new Set(nameTerms(name)))];
 	return [
 		...new Set(
 			query.names
@@ -117,8 +142,7 @@ export function rankSearch(
 	limit: number,
 	modelNames?: ReadonlySet<string>,
 ): SearchMatch[] {
-	const { terms: queryTerms, names, literal } = query;
-	const required = names.filter((word) => word.required);
+	const { terms: queryTerms, intentTerms, required, literal } = query;
 	if ((queryTerms.size === 0 && required.length === 0) || documents.length === 0 || limit <= 0) return [];
 	const namespaces = new Map<string, ReadonlySet<string>>();
 	const namespaceNames = new Map<string, ReadonlySet<string>>();
@@ -141,7 +165,7 @@ export function rankSearch(
 	const exact = modelNames ?? new Set(namedByQuery(query, documents));
 	const namedTerms = [...exact].map((name) => new Set(tokenize(name)));
 	const onlyNames =
-		namedTerms.length > 0 && [...queryTerms].every((term) => namedTerms.some((terms) => terms.has(term)));
+		namedTerms.length > 0 && [...intentTerms].every((term) => namedTerms.some((terms) => terms.has(term)));
 	const averageLength = length / indexed.length || 1;
 	const idf = new Map<string, number>();
 	let fullNameBonus = 0;
@@ -161,7 +185,7 @@ export function rankSearch(
 	const matches: (SearchMatch & { score: number; covered: number; exact: boolean })[] = [];
 	for (const document of indexed) {
 		const inName = (term: string) => document.nameTerms.has(term) || document.namespaceNameTerms.has(term);
-		if (!required.every((word) => word.terms.every(inName))) continue;
+		if (!required.every(inName)) continue;
 		const norm = K1 * (1 - B + (B * document.textLength) / averageLength);
 		let score = 0;
 		let covered = 0;

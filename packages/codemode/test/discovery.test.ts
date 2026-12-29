@@ -88,6 +88,33 @@ describe("discover", () => {
 		expect(searchToolCatalog(catalog, missing, [])).toMatchObject({ matches: [], unknown: [missing] });
 	});
 
+	it("applies required name terms to already-active and unavailable tools", () => {
+		const local = { name: "read_file" };
+		const remote = { name: "repo__read_file", namespace: "mcp__github" };
+		const related = { name: "repo__read_file_excerpt", namespace: "mcp__github" };
+		const namespaces = [{ name: "mcp__github" }];
+		const query = "+github read_file";
+		expect(searchToolCatalog({ tools: [remote, related], namespaces }, query, [local])).toEqual({
+			matches: [
+				{ tool: remote, name: remote.name, strong: true },
+				{ tool: related, name: related.name, strong: false },
+			],
+			named: [],
+			unknown: [],
+		});
+		expect(searchToolCatalog({ tools: [], namespaces }, query, [local, remote]).named).toEqual([remote.name]);
+	});
+
+	it("does not treat a multiword query's required term as an exact tool name", () => {
+		const search = { name: "mcp__docs__search", namespace: "mcp__docs", description: "Find a page." };
+		const namespaces = [{ name: "mcp__docs" }];
+		const tools = { tools: [search], namespaces };
+		const query = "+search export records";
+		expect(searchToolCatalog(tools, query, []).matches).toEqual([{ tool: search, name: search.name, strong: false }]);
+		expect(searchToolCatalog({ tools: [], namespaces }, query, [search]).named).toEqual([]);
+		expect(searchToolCatalog(tools, "+search", []).matches[0]?.strong).toBe(true);
+	});
+
 	it("uses inflections for model relevance, not for exact names or +requirements", () => {
 		const navigate = {
 			name: "mcp__browser__navigation",
