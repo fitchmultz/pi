@@ -29,7 +29,7 @@ reading-list/
 
 The starter is the recipe "I want the smallest plugin: a counter" (`pi:recipes`, `docs/recipes/rc-counter/`) renamed
 for your plugin: rename the kind and grow it from there. It has no agent tool, no Settings part and no worker facet
-(step 4).
+(step 4). Tools for the agents always come from a set a place can switch off: the README it writes says where to start.
 
 **Names** (`pi:names`, `docs/names.md`): dot-separated kebab-case parts starting with a letter (`acme.reading-list`),
 yours to make unique; `pi.` and `earendil.` are Pi's own and refused. Every name the plugin declares is
@@ -60,8 +60,29 @@ breaks the rules of steps 1 and 8, each finding with its fix.
 ## 3. Change it
 
 Edit, then apply: `pi__control__plugins__apply({})`, or **Apply** on the Plugins page. A folder source is watched; an
-edit is pending until applied. Its dependencies are yours to install: Pi Roam never runs npm in your folder. After a
-change to `package.json` the row says to run `npm install` there, then Apply: Apply takes your install as done once
+edit is pending until applied.
+
+**Nobody reloads the page.** An apply loads the new code into the server, the running sessions and every open page by
+itself. Where page code changed, each page draws itself anew: it keeps its address, scroll positions, open panes and
+what is in page slots (a message's draft), and loses what only a component held: a pane's own state, text typed into a
+field without a slot, an open menu or sheet, the focus (`pi:page`, "A plugin apply: the page mounted anew"). Only Pi's own
+code needs more: the apply names those files (`restartNeeded`), and `pi__control__plugins__restart({})` loads them; the
+pages come back by themselves then too.
+
+**While a person tries it,** keep each round short:
+
+1. The plugin is a folder source, as `new` makes it. Installed from GitHub or npm, remove that source first (its data
+   stays), then install your folder: a second source of the same name is refused.
+2. Make one small change. Run `npx tsc -p .` and the test of what changed (step 2's command with that one file), then
+   apply.
+3. Say what to try, and wait for their answer before the next change.
+
+Reviews, the whole test suite, docs, screenshots, the version and the push come once they are happy. One exception: a
+change of who may do what, or of stored data (step 7), is reviewed before other people get it, and an apply gives it to
+everyone on this Pi.
+
+A folder source's dependencies are yours to install: Pi Roam never runs npm in your folder. After a change to
+`package.json` the row says to run `npm install` there, then Apply: Apply takes your install as done once
 npm's lockfiles show it (an Apply before the install leaves it asked for, and says so) and builds the plugin with
 `node_modules` as it is (a package you didn't install fails the build, naming it); no restart. Only Apply does this, not
 turning a plugin on or off or Check again. With packages in `chord.external` (a native module) the install needs a
@@ -76,7 +97,10 @@ Pi Roam's folder, the scaffold's output, checked and tested on every change of P
   `configuration: true` in its `thingPage`, so Settings and "+ New" show it with the configuration and it is shared
   through its place; one whose things people make and work in (the starter's counter) leaves it out. `pi:plugins` §2
   "A kind", "Configuration or content".
-- An agent tool for your kind: recipe "I want an agent tool for my kind"; `pi:harness` (`docs/harness.md`).
+- Tools for the agents: recipe "I want to give agents tools" (a whole plugin, `docs/recipes/rc-dice/`), and "I want an
+  agent tool for my kind" where they act on your things. They come from a set, a switch per tool, so each place decides
+  what its agents have; never from `thingTools`, which gives them to every session. `pi:harness` (`docs/harness.md`),
+  "The rule".
 - A view, its address, the phone and the desktop: recipe "I want a view for my kind, and its piece of the address";
   `pi:page` (`docs/page.md`).
 - An app: recipe "I want an app"; `pi:apps` (`docs/apps.md`). It isn't on Home by itself: recipe "I want my app on Home: a tile".

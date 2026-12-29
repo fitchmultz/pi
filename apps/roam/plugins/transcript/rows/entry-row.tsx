@@ -29,6 +29,8 @@ export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; reado
 			<div data-transcript-entry={entry.kind}>
 				<UserMessage
 					body={<DrawnBody committed={entry} data={drawn.data} kind={entry.kind} Render={Render} />}
+					entry={entry.id}
+					author={drawn.author}
 					sender={senderOf(drawn.author, senders)}
 					sentAt={sentAtOf(entry)}
 					text=""
@@ -46,7 +48,15 @@ export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; reado
 	}
 	if (entry.model === undefined || isRequestReply(entry.kind)) return null;
 	const content = contentOf(entry);
-	return <UserMessage sender={SOMEONE} text={textOf(content)} media={<Media content={content} />} expand={expand} />;
+	return (
+		<UserMessage
+			sender={SOMEONE}
+			text={textOf(content)}
+			media={<Media content={content} />}
+			entry={entry.id}
+			expand={expand}
+		/>
+	);
 }
 
 /** An entry as a renderer gets it: its kind and its data (JSON as Durable stores it). */

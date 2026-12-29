@@ -5,7 +5,7 @@
 import { memo } from "react";
 import type { Detail } from "../detail.ts";
 import type { AnyRow } from "../rows.ts";
-import { ActivityRow, NO_STEPS } from "./activity-row.tsx";
+import { NO_STEPS } from "./activity-row.tsx";
 import { AnswerRow } from "./answer-row.tsx";
 import { CallRow } from "./call-row.tsx";
 import { EdgeRow, GapRow } from "./edge-row.tsx";
@@ -15,6 +15,8 @@ import { FailedRow, QueuedRow, RunFailedRow } from "./live-rows.tsx";
 import { MarkerRow } from "./marker-row.tsx";
 import { LiveNestedRow, NestedRow } from "./nested-row.tsx";
 import { ResultsRow } from "./results-row.tsx";
+import { RunHeadRow } from "./run-head-row.tsx";
+import { RunRow } from "./run-row.tsx";
 import { StepRow } from "./step-row.tsx";
 import { ThoughtRow } from "./thought-row.tsx";
 import { UserRow } from "./user-row.tsx";
@@ -42,7 +44,7 @@ export const RowView = memo(function RowView({
 		case "activity":
 		case "working":
 			return (
-				<ActivityRow
+				<RunRow
 					line={row.key}
 					steps={row.kind === "activity" ? row.steps : NO_STEPS}
 					state={row.state}
@@ -71,6 +73,8 @@ export const RowView = memo(function RowView({
 			return <MarkerRow row={row} />;
 		case "failed":
 			return <FailedRow entry={row.entry} latest={row.latest === true} />;
+		case "run-head":
+			return <RunHeadRow after={row.after} />;
 		case "queued":
 			return <QueuedRow item={row.item} />;
 		case "handed":

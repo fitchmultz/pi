@@ -68,7 +68,7 @@ npm run check
 ./test.sh -- <focused test command>
 ```
 
-Choose tests for the changed behavior and affected callers. Use the full offline suite (`./test.sh`) when the integration impact warrants it. The selected checks must pass; record what ran and any verification gaps. For upstream submissions, follow upstream's current requirements.
+Choose tests for the changed behavior and affected callers (see [Running tests](README.md#running-tests)). The selected checks must pass; record what ran and any verification gaps. For upstream submissions, follow upstream's current requirements.
 
 Tests must catch credible failures or protect independently meaningful contracts. Remove tests that pass regardless of whether the behavior works. Passing before and after a refactor is useful when the test would fail if that behavior broke.
 

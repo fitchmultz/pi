@@ -20,6 +20,9 @@ const POLICY_LOCKS = "test/things/policy-locks.test.ts";
 /** The children, inert ancestors and paths to presence held through `Workspace` (ERNDL-1410). */
 const WORKSPACE_OBJECT = "test/things/workspace-object.test.ts";
 
+/** The plugins' handlers of archived, restored and removed workspaces (`workspace-changes.ts`). */
+const WORKSPACE_CHANGES = "test/things/workspace-changes.test.ts";
+
 /** A restore under way: the things layer takes no change (`restores.ts`, page audit Q6). */
 const RESTORES = "test/things/restores.test.ts";
 
@@ -1230,12 +1233,12 @@ const RESHAPED: Mutation[] = [
 		fails: "an Editor's Disable here refused",
 	},
 	{
-		rule: "placeAtLeast: a quiet place leaves a kind asking a rung at the place shown",
+		rule: "a quiet place hides every kind from above, one asking a rung at the place too",
 		file: "src/things/rules.ts",
-		find: "(own.showsThings || kinds.placeAtLeast(given.kind) !== undefined) && !quiet?.has(given.kind);",
-		replace: "own.showsThings && !quiet?.has(given.kind);",
+		find: "const shownByDefault = own.showsThings && !quiet?.has(given.kind);",
+		replace: "const shownByDefault = !quiet?.has(given.kind);",
 		tests: [WORKSPACE_OBJECT],
-		fails: "the guard still shown in the quiet place",
+		fails: "the guard hidden in the quiet place",
 	},
 	{
 		rule: "placeAtLeast: a kind no plugin registers asks what it recorded",
@@ -2499,8 +2502,8 @@ const REVIEW_1503: readonly Mutation[] = [
 	{
 		rule: "things-decisions 235: one of an override kind hidden hides its kind from above",
 		file: "src/things/rules.ts",
-		find: "(own.showsThings || kinds.placeAtLeast(given.kind) !== undefined) && !quiet?.has(given.kind);",
-		replace: "own.showsThings || kinds.placeAtLeast(given.kind) !== undefined;",
+		find: "const shownByDefault = own.showsThings && !quiet?.has(given.kind);",
+		replace: "const shownByDefault = own.showsThings;",
 		tests: ["test/things/rules.test.ts", "test/things/making-rules.test.ts"],
 	},
 	{
@@ -4218,15 +4221,15 @@ const WHERE_THEY_ARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1596: a row's toolsIn falls back to its interface's namespace",
 		file: "plugins/harness/agent-tools.ts",
-		find: "\tconst shared = agentKind(row.implements);\n\treturn namespaces.names.has(shared) ? shared : undefined;",
+		find: '\treturn row.implements === "" ? undefined : namespaces.kinds.get(agentKind(row.implements));',
 		replace: "\treturn undefined;",
 		tests: ["plugins/harness/test/agent-tools.test.ts"],
 	},
 	{
 		rule: "ERNDL-1596: a row's toolsIn names only a namespace the conversation has",
 		file: "plugins/harness/agent-tools.ts",
-		find: "\tif (namespaces.names.has(own)) return own;",
-		replace: "\treturn own;",
+		find: "\tconst own = namespaces.kinds.get(agentKind(row.kind));",
+		replace: "\tconst own = agentKind(row.kind);",
 		tests: ["plugins/harness/test/agent-tools.test.ts"],
 	},
 	{
@@ -4297,6 +4300,13 @@ const WHERE_THEY_ARE: readonly Mutation[] = [
 		file: "plugins/harness/agent-tools.ts",
 		find: "const scripts = offered.has(CODEMODE_TOOL_NAME) ? new Set",
 		replace: "const scripts = true ? new Set",
+		tests: ["plugins/harness/test/agent-tools.test.ts"],
+	},
+	{
+		rule: "the where section tells no make listed beside another kind's tools (a set's)",
+		file: "plugins/harness/agent-tools.ts",
+		find: "({ name, namespace }) => namespace === undefined ||",
+		replace: "({ name, namespace }) => true || namespace === undefined ||",
 		tests: ["plugins/harness/test/agent-tools.test.ts"],
 	},
 	{
@@ -7053,8 +7063,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "target §8: an archive takes the workspace's whole live subtree",
 		file: "src/things/archive.ts",
-		find: 'for (const row of c.workspaces.index("under").get(line.pathText).values()) workspaces.push(row.workspace);',
-		replace: "workspaces.push(line.workspace);",
+		find: "const workspaces = under.map((row) => row.workspace);",
+		replace: "const workspaces = [line.workspace];",
 		tests: ["test/things/archive.test.ts"],
 	},
 	{
@@ -9682,7 +9692,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "placeAtLeast: a row says whether the caller reaches its kind's rung at the list's workspace",
 		file: "src/things/list-rows.ts",
-		find: "return placeShortfall(r.rules, here.who, here.workspace, kind) === undefined;",
+		find: "return needed === undefined || shortOf(needed, here.role) === undefined;",
 		replace: "return true;",
 		tests: [WORKSPACE_OBJECT],
 		fails: "an Editor: the board alone",
@@ -10062,7 +10072,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1551: the agents are told when their elevation's place is removed",
 		file: "src/things/store.ts",
-		find: "await tellEnded(tx, await elevationWrites.at(tx, workspace), REMOVED);",
+		find: "await tellEnded(tx, await elevationWrites.at(tx, clearing.workspace), REMOVED);",
 		replace: "",
 		tests: ["test/things/request-elevation.test.ts"],
 		fails: "told of a removal below, by name",
@@ -10373,6 +10383,71 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "\tconst named = best.row.elevation === null ? best.named : [...best.named, best.row.partyKey];\n",
 		replace: "\tconst named = best.named;\n",
 		tests: ["test/things/session-elevations.test.ts"],
+	},
+	{
+		rule: "target §8 Telling plugins: an archive tells the plugins what it took",
+		file: "src/things/archive.ts",
+		find: '\t\tchanges.workspaceChanges.push({ change: "archived", top: args.workspace, workspaces: found.lines });\n',
+		replace: "",
+		tests: [WORKSPACE_CHANGES],
+		fails: "each archive's live subtree told, then what the restore brought back",
+	},
+	{
+		rule: "target §8 Telling plugins: a restore tells the plugins what it brought back",
+		file: "src/things/archive.ts",
+		find: '\t\tchanges.workspaceChanges.push({ change: "restored", top: args.workspace, workspaces: plan.lines });\n',
+		replace: "",
+		tests: [WORKSPACE_CHANGES],
+		fails: "each archive's live subtree told, then what the restore brought back",
+	},
+	{
+		rule: "target §8 Telling plugins: each workspace a removal clears is told",
+		file: "src/things/tree.ts",
+		find: '\t\t\tchanges.workspaceChanges.push({ change: "removed", top, workspaces: [{ workspace, kind: ofKind }] });\n',
+		replace: "",
+		tests: [WORKSPACE_CHANGES],
+		fails: "each cleared workspace told as a removal of the top",
+	},
+	{
+		rule: "target §8 Telling plugins: one run per owner, so its changes go one at a time in commit order",
+		file: "src/things/workspace-changes.ts",
+		find: "\t\t\t\ttx.start(job, { owner }, { key: owner });\n\t\t\t}\n\t\t},\n\t};",
+		replace: "\t\t\t\ttx.start(job, { owner }, {});\n\t\t\t}\n\t\t},\n\t};",
+		tests: [WORKSPACE_CHANGES],
+		fails: "every change told in commit order",
+	},
+	{
+		rule: "target §8 Telling plugins: a queued change goes only once its handler answered",
+		file: "src/things/workspace-changes.ts",
+		find: "\t\t\t\tconst { change } = next;\n",
+		replace:
+			"\t\t\t\tconst { change } = next;\n\t\t\t\tawait self.tx((tx) => tx.delete(queue, { owner, seq: next.seq }), ctx);\n",
+		tests: [WORKSPACE_CHANGES],
+		fails: "told once it answers",
+	},
+	{
+		rule: "target §8 Telling plugins: a workspace below a cut one is told only as removed",
+		file: "src/things/archive.ts",
+		find: "\t\tif (workspace !== top && !hanging.has(parent)) continue;\n",
+		replace: "",
+		tests: [WORKSPACE_CHANGES],
+		fails: "a workspace gone at the cut told only as removed",
+	},
+	{
+		rule: "target §8 Telling plugins: a change is told only for the workspaces it still holds for",
+		file: "src/things/workspace-changes.ts",
+		find: '\tif (change.change === "removed") return change;\n',
+		replace: "\treturn change;\n",
+		tests: [WORKSPACE_CHANGES],
+		fails: "a live session is not told archived",
+	},
+	{
+		rule: "target §8 Telling plugins: each call runs in a scoped root of its own",
+		file: "src/things/workspace-changes.ts",
+		find: "await store.root((scoped) => handler.changed(told, scoped), ctx);",
+		replace: "await handler.changed(told, ctx);",
+		tests: [WORKSPACE_CHANGES],
+		fails: "a scope per call",
 	},
 ];
 

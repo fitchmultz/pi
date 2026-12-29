@@ -5,15 +5,18 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, withTicks } from "@earendil-works/pi-roam/v1";
-import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { type Contract, BACKGROUND_CONTEXT as context, sessionOf, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	ids,
 	owner as machineOwner,
 	TEST_MODEL_PROVIDER,
 	type TestHarness,
 	type TestServer,
 	testHarness,
 	testServer,
+	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import {
 	fauxAssistantMessage,
@@ -24,8 +27,13 @@ import {
 	type MediaBlobRef,
 	NestedCallDoc,
 } from "@earendil-works/pi-roam/v1/worker";
+import { HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
+import { harnessWorld, holdingOf } from "../../../test/harness-world.ts";
 import { eventually } from "../../../test/until.ts";
 import { type McpServerId, McpServerKind } from "../contract.ts";
+import { McpFilesKind } from "../files-kind.ts";
+import { mcpPlugin } from "../plugin.ts";
+import mcpWorker from "../worker.ts";
 import { type HttpMcp, httpMcp } from "./http-server.ts";
 
 const MCP = fileURLToPath(new URL("../", import.meta.url));
@@ -226,6 +234,61 @@ function testCase(name: string, fn: () => Promise<void> | void): void {
 }
 
 suite("MCP worker multimodal media projection", () => {
+	testCase("offers resource tools as soon as the cold worker's holding is published", async () => {
+		assert.ok(t !== undefined);
+		const by = { kind: "person", person: (await machineOwner(t, context)).person } as const;
+		const place = await t.host.root(async (ctx) => {
+			const things = await ctx.get(Things, {});
+			const pi = await things.pi({}, ctx);
+			const files = await ctx.get(OneThing, { kind: McpFilesKind.name });
+			const thing = ids.thing(await until(files.thing, (id) => id !== "", within("MCP files", ctx)), McpFilesKind);
+			const { workspace } = await makeWorkspace(
+				things,
+				SessionWorkspace,
+				{ workspace: pi, name: "Cold MCP", input: {}, by },
+				ctx,
+			);
+			return { thing, session: sessionOf(workspace) };
+		}, context);
+		const world = await harnessWorld(context, {
+			server: t.host,
+			session: place.session,
+			facets: [{ name: mcpPlugin.name, facet: mcpWorker }],
+		});
+		try {
+			const ref = await world.host.get<Contract>(
+				McpFilesKind.contract,
+				{ workspace: place.session, thing: place.thing },
+				context,
+			);
+			assert.ok(ref.granted.has("read"));
+			const plugins = await world.host.registry(HarnessPlugins, context);
+			const resources = () => plugins.value.get(mcpPlugin.id("resources"))?.value.tools?.map(({ name }) => name);
+			assert.equal(resources(), undefined);
+			world.hold(
+				holdingOf({
+					[McpFilesKind.name]: [
+						{
+							thing: place.thing,
+							workspace: place.session,
+							kind: McpFilesKind.name,
+							implements: ids.kind(""),
+							depth: 1,
+							ref,
+							granted: ref.granted,
+						},
+					],
+				}),
+			);
+			// Read the same registry as harness readiness, without waiting for an `onLive` watch to catch up.
+			assert.deepEqual(resources()?.sort(), ["list_mcp_resources", "read_mcp_resource", "save_mcp_output"]);
+			world.hold(holdingOf({}));
+			assert.equal(resources(), undefined);
+		} finally {
+			await world.close(context);
+		}
+	});
+
 	testCase(
 		"lists MCP resources without downloading bytes and reads PDF/video/mislabeled resources into blobs",
 		async () => {

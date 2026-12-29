@@ -6,16 +6,70 @@
 // organization.
 
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, contribute, defineFacet, type SessionId } from "@earendil-works/pi-roam/v1";
-import type { RadiusAccessValue } from "@earendil-works/pi-roam/v1/server/radius";
+import {
+	BACKGROUND_CONTEXT as context,
+	contribute,
+	defineFacet,
+	type SessionId,
+	until,
+} from "@earendil-works/pi-roam/v1";
+import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { RadiusAccess, type RadiusAccessValue } from "@earendil-works/pi-roam/v1/server/radius";
+import { ids, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import { atEnd, caseFolder, compiledCodeApart } from "../../../test/case-end.ts";
+import { BackupDevice } from "../device.ts";
 import type { DeviceId } from "../own.ts";
-import { radiusTarget } from "../radius.ts";
+import { backupPlugin } from "../plugin.ts";
+import { contributeRadiusTarget, radiusTarget } from "../radius.ts";
 import { BackupTargets, openChoice } from "../targets.ts";
 import { setTarget, targetOf, withBackup } from "./backup-world.ts";
 
 const DEVICE = "01234567-89ab-4def-8123-456789abcdef" as DeviceId;
 const ORGANIZATION = "org_one";
+
+it("serves folder backup without parking a Radius target when pi.json turns Radius off", async (test) => {
+	const dataDir = await caseFolder(test, "roam-backup-policy-");
+	await compiledCodeApart(dataDir);
+	await writeFile(join(dataDir, "pi.json"), JSON.stringify({ plugins: { off: ["pi.radius"] } }));
+	const server = await testServer({ dataDir }, context);
+	atEnd(test, () => server.close(context));
+	const targets = (await server.host.registry(BackupTargets, context)).value;
+	assert.ok(targets.has("folder"));
+	assert.equal(targets.has("radius"), false);
+
+	// Read the former contributor's first outcome, the same dependency check that eventually logs `parked_long`.
+	const formerTarget = backupPlugin.local("radius-target", { version: 1, params: {}, members: {} });
+	const hold = server.host.hold(formerTarget, {}, context);
+	try {
+		const state = await until(hold.state, (now) => now.kind !== "loading", within("Radius target", context));
+		assert.equal(state.kind, "failed");
+		assert.equal(state.cause.error.message, "pi.backup.radius-target is not served here");
+	} finally {
+		hold.release();
+	}
+});
+
+it("registers and removes the cloud backup target with the Radius plugin", async (test) => {
+	const server = await testServer({}, context);
+	atEnd(test, () => server.close(context));
+	const name = ids.plugin("pi.radius");
+	const runtime = (await server.host.registry(ServerRuntime, context)).value;
+	const targets = await server.host.registry(BackupTargets, context);
+	assert.equal((await openChoice(targets.value, { type: "radius", settings: {} }, context)).kind, "unreachable");
+	const off = await runtime.plugins.change(
+		{ kind: "switch", request: { plugins: [name], on: false, others: "leave" } },
+		context,
+	);
+	assert.equal(off.kind, "delivered");
+	assert.equal(targets.value.has("radius"), false);
+	assert.ok(targets.value.has("folder"));
+	const on = await runtime.plugins.change({ kind: "switch", request: { plugins: [name], on: true } }, context);
+	assert.equal(on.kind, "delivered");
+	await until(targets, (types) => types.has("radius"), within("Radius backup restored", context));
+});
 
 /** The owner's Radius access to `organization`. */
 function access(organization: string): RadiusAccessValue {
@@ -26,6 +80,28 @@ function access(organization: string): RadiusAccessValue {
 		token: async () => "radius-token",
 	};
 }
+
+it("opens the registered Radius target with the signed-in account and the real backup device", async (test) => {
+	const signedIn = defineFacet((host) => {
+		host.serve(RadiusAccess, { compose: () => access(ORGANIZATION) });
+		contributeRadiusTarget(host, "test.radius-backup.target");
+	});
+	const server = await testServer(
+		{ leaveOut: ["radius"], facets: [{ name: "test.radius-backup", facet: signedIn }] },
+		context,
+	);
+	atEnd(test, () => server.close(context));
+	const types = (await server.host.registry(BackupTargets, context)).value;
+	const opened = await openChoice(types, { type: "radius", settings: {} }, context);
+	assert.equal(opened.kind, "open");
+	try {
+		assert.deepEqual(opened.settings, { organization: ORGANIZATION });
+		const device = await server.host.root(async (ctx) => (await ctx.get(BackupDevice, {})).device.value, context);
+		assert.equal(opened.target.device, device);
+	} finally {
+		await opened.target.close(context);
+	}
+});
 
 /** The type with `now` as this Pi's access. */
 const target = (now: RadiusAccessValue | undefined) =>

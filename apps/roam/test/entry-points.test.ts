@@ -477,6 +477,7 @@ describe("the entry points", () => {
 			"WorkerRefusals",
 			"WorkerRunnerWraps",
 			"WorkerRunners",
+			"WorkspaceChanges",
 			"WorkspaceKindOf",
 			"abortWhenLost",
 			"acceptHostKey",

@@ -4,6 +4,7 @@
 // Data only (`@earendil-works/pi-roam/v1/environments`): every facet imports it.
 
 import {
+	admin,
 	bool,
 	editor,
 	type IdOf,
@@ -76,6 +77,7 @@ export const MachineId = str<MachineId>({ min: 1, max: 200 });
 export const ThisDevice = environmentsPlugin.thing("this-device", {
 	implements: Machine,
 	version: 2,
+	placeAtLeast: { people: editor, agents: admin },
 	seed: { name: "Roam server", input: {} },
 	input: obj({}),
 	// None of its own: the interface's Use and Work.
