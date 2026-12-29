@@ -5,8 +5,11 @@ import {
 	getKeybindings,
 	isViewportTUI,
 	ScrollView,
+	setAsyncImageTranscoder,
 	setKeybindings,
 	Text,
+	TuiAltScreen,
+	TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
@@ -26,6 +29,7 @@ import {
 	type StatusIndicatorKind,
 	WorkingStatusIndicator,
 } from "../src/modes/interactive/components/status-indicator.ts";
+import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import * as externalEditor from "../src/modes/interactive/external-editor.ts";
 import {
 	createInteractiveTui,
@@ -33,6 +37,7 @@ import {
 	InteractiveMode,
 } from "../src/modes/interactive/interactive-mode.ts";
 import { createHarness } from "./suite/harness.ts";
+import { createTestAgentSessionRuntime, getInteractiveModeRenderer } from "./suite/ui-harness.ts";
 
 const clipboardMocks = vi.hoisted(() => ({
 	copyToClipboard: vi.fn<(text: string) => Promise<void>>(),
@@ -288,6 +293,84 @@ describe("createInteractiveTui", () => {
 			vi.useRealTimers();
 			harness.cleanup();
 		}
+	});
+});
+
+describe("InteractiveMode fullscreen transcript exit", () => {
+	it.each([false, true])("prints the same bytes without redundant work (resized: %s)", async (resized) => {
+		async function dump(reference: boolean): Promise<string> {
+			const h = await createHarness({ settings: { quietStartup: true } });
+			const terminal = new RecordingTerminal(60, 12);
+			for (let i = 0; i < 35; i++) {
+				h.sessionManager.appendMessage({
+					role: "user",
+					content: `Message ${i}: **formatted** text`,
+					timestamp: i + 1,
+				});
+			}
+			const mode = new InteractiveMode(createTestAgentSessionRuntime(h), { terminal, tuiMode: "fullscreen" });
+			const view = mode as unknown as {
+				chatContainer: Container;
+				pendingTools: Map<string, ToolExecutionComponent>;
+				stopInteractiveTui(output: FullscreenExitOutput): Promise<void>;
+				switchTuiMode(mode: TuiMode, restoreProgress: boolean, startRenderer: boolean): boolean;
+			};
+			try {
+				await mode.init();
+				const alt = getInteractiveModeRenderer(mode);
+				if (!(alt instanceof TuiAltScreen)) throw new Error("Expected fullscreen renderer");
+				await terminal.waitForRender(alt);
+				expect(alt.getScreenLines().join("")).not.toContain("Message 0:");
+				const pending = new ToolExecutionComponent("example", "pending", {}, {}, undefined, alt, h.tempDir);
+				view.chatContainer.addChild(pending);
+				view.pendingTools.set("pending", pending);
+				const dispose = vi.spyOn(pending, "dispose");
+				const flush = vi.spyOn(alt, "flushDeferredImages");
+				const prepend = vi.spyOn(alt, "prependScrollViewContent");
+				const paint = vi.spyOn(alt, "render");
+				const renderChat = vi.spyOn(view.chatContainer, "render");
+				const invalidate = vi.spyOn(TuiMainScreen.prototype, "invalidate");
+				setAsyncImageTranscoder(async () => null);
+				if (resized) terminal.resize(48, 12);
+				if (reference) {
+					// Recreate the old anchored hydration and forced cache invalidation.
+					vi.spyOn(view, "stopInteractiveTui").mockImplementation(async () => {
+						await alt.flushDeferredImages(view.chatContainer);
+						view.switchTuiMode("regular", false, false);
+						const main = getInteractiveModeRenderer(mode);
+						main.invalidate();
+						main.renderNow();
+						main.stop();
+					});
+				}
+				terminal.writes.length = 0;
+				try {
+					await mode.stop();
+					if (!reference) {
+						expect(flush).toHaveBeenCalledTimes(1);
+						expect(prepend).not.toHaveBeenCalled();
+						expect(paint).not.toHaveBeenCalled();
+						expect(renderChat).toHaveBeenCalledTimes(1);
+						expect(invalidate).toHaveBeenCalledTimes(resized ? 1 : 0);
+						expect(dispose).toHaveBeenCalledTimes(1);
+					}
+					const written = terminal.writes.join("");
+					const exit = "\x1b[?1049l";
+					expect(written).toContain(exit);
+					return written.slice(written.indexOf(exit) + exit.length);
+				} finally {
+					invalidate.mockRestore();
+				}
+			} finally {
+				await mode.stop("resume-hint");
+				setAsyncImageTranscoder(undefined);
+				h.cleanup();
+			}
+		}
+		const expected = await dump(true);
+		expect(expected).toContain("Message 0:");
+		expect(expected).toContain("Message 34:");
+		expect(await dump(false)).toBe(expected);
 	});
 });
 

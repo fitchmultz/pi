@@ -39,6 +39,9 @@ export interface ToolExecutionOptions {
 	showImages?: boolean;
 	imageWidthCells?: number;
 	outputPad?: number;
+	expanded?: boolean;
+	/** Historical rows receive their complete result before the first frame. */
+	deferDisplay?: boolean;
 }
 
 export class ToolExecutionComponent extends Container {
@@ -93,6 +96,7 @@ export class ToolExecutionComponent extends Container {
 		this.toolCallId = toolCallId;
 		this.args = args;
 		this.toolDefinition = toolDefinition;
+		this.expanded = options.expanded ?? false;
 		this.compactView = options.compactView ?? false;
 		this.showImages = options.showImages ?? true;
 		this.imageWidthCells = options.imageWidthCells ?? 60;
@@ -112,7 +116,8 @@ export class ToolExecutionComponent extends Container {
 		// The painted padding belongs to the card, but the spacer above it does not.
 		this.addChild(this.isSelfRenderShell() ? this.selfRenderContainer : this.createToggleRegion(this.contentBox));
 
-		this.updateDisplay();
+		if (options.deferDisplay) this.displayPending = true;
+		else this.updateDisplay();
 	}
 
 	private isSelfRenderShell(): boolean {

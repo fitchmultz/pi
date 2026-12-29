@@ -41,10 +41,11 @@ import { CustomMessageComponent } from "../src/modes/interactive/components/cust
 import { keyText } from "../src/modes/interactive/components/keybinding-hints.ts";
 import { ToolExecutionComponent, type ToolRenderers } from "../src/modes/interactive/components/tool-execution.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
+import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { createInteractiveTui } from "../src/modes/interactive/tui-renderer.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createHarness } from "./suite/harness.ts";
-import { createTestInteractiveView } from "./suite/ui-harness.ts";
+import { createTestAgentSessionRuntime, createTestInteractiveView } from "./suite/ui-harness.ts";
 
 const ui = new TuiMainScreen(new VirtualTerminal(80, 24));
 
@@ -74,13 +75,6 @@ function getInteractiveRenderer(target: object): TuiAltScreen | TuiMainScreen {
 	return value;
 }
 
-async function stopInteractiveView(target: object, output: "transcript" | "resume-hint"): Promise<void> {
-	const value: unknown = Reflect.get(target, "stop", target);
-	if (typeof value !== "function") {
-		throw new Error("Expected stop method");
-	}
-	await Reflect.apply(value, target, [output]);
-}
 const output = Array.from({ length: 30 }, (_, i) => `output ${i}: ${"界 wide ".repeat(10)}`).join("\n");
 const args = {
 	path: `directory/${"long-".repeat(30)}file.txt`,
@@ -1181,8 +1175,9 @@ describe("compact Activity and messages", () => {
 			});
 		}
 
-		const { view, terminal } = await createTestInteractiveView(h, { width: 80, height: 12 });
-		const renderer = getInteractiveRenderer(view);
+		const terminal = new VirtualTerminal(80, 12);
+		const mode = new InteractiveMode(createTestAgentSessionRuntime(h), { terminal, tuiMode: "fullscreen" });
+		const renderer = getInteractiveRenderer(mode);
 		const writes: string[] = [];
 		const origWrite = terminal.write.bind(terminal);
 		terminal.write = (data: string) => {
@@ -1190,8 +1185,7 @@ describe("compact Activity and messages", () => {
 			origWrite(data);
 		};
 		try {
-			renderInitialMessages(view);
-			renderer.start();
+			await mode.init();
 			await terminal.waitForRender(renderer);
 			await new Promise<void>((resolve) => {
 				setTimeout(resolve, 40);
@@ -1199,12 +1193,13 @@ describe("compact Activity and messages", () => {
 			expect(transcodeCalls).toBe(0);
 
 			writes.length = 0;
-			await stopInteractiveView(view, "transcript");
+			await mode.stop("transcript");
 			expect(transcodeCalls).toBe(1);
 			const printed = writes.join("");
 			expect(printed).toContain("\x1b_G");
 			expect(printed).not.toContain("[Image: offscreen-exit.jpg");
 		} finally {
+			await mode.stop("resume-hint");
 			setAsyncImageTranscoder(undefined);
 			resetCapabilitiesCache();
 			h.cleanup();

@@ -167,7 +167,7 @@ import {
 } from "../../core/theme/theme.ts";
 import { getEditorTheme, getMarkdownTheme } from "../../core/theme/widgets.ts";
 import { isHiddenTranscriptTool } from "../../core/tool-presentation.ts";
-import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+import { canRenderCompletedToolDirectly, withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { usageCostBreakdown } from "../../core/usage-totals.ts";
@@ -186,6 +186,7 @@ import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../.
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { isOfflineModeEnabled } from "../../utils/env-flags.ts";
 import { flushStdout } from "../../utils/flush-stdout.ts";
+import { beginProcessExit } from "../../utils/fs-watch.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensureImageEncoders } from "../../utils/image-convert.ts";
 import { getCwdRelativePath, pathsEqual, resolveLinkUrl, resolvePath, shortenHomePath } from "../../utils/paths.ts";
@@ -1465,8 +1466,9 @@ export class InteractiveMode {
 	}
 
 	private async stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): Promise<void> {
-		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
-			if (TuiLayouts.isViewportTUI(this.renderer)) await this.renderer.flushDeferredImages(this.chatContainer);
+		if (this.renderer instanceof TuiAltScreen && fullscreenExitOutput === "transcript") {
+			this.ensureFullTranscriptMounted(false);
+			await this.renderer.flushDeferredImages(undefined, { transcriptExit: true });
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
 			this.renderer.renderNow();
@@ -1478,13 +1480,14 @@ export class InteractiveMode {
 		const previousUi = this.renderer;
 		if (mode === previousUi.mode) return true;
 		if (previousUi.hasOverlayEntries) return false;
-		if (mode === "regular" && TuiLayouts.isViewportTUI(previousUi)) {
+		if (startRenderer && mode === "regular" && TuiLayouts.isViewportTUI(previousUi)) {
 			void previousUi.flushDeferredImages(this.chatContainer);
 		}
 
 		const components = [...previousUi.children];
 		const focus = previousUi.getFocusedComponent();
 		const terminal = previousUi.terminal;
+		const previousWidth = previousUi instanceof TuiAltScreen ? previousUi.lastRenderWidth : undefined;
 		const showHardwareCursor = previousUi.getShowHardwareCursor();
 		const clearOnShrink = previousUi.getClearOnShrink();
 		const onDebug = previousUi.onDebug;
@@ -1520,7 +1523,7 @@ export class InteractiveMode {
 		this.mountInteractiveTui(nextUi, components);
 		// Regular mode mounted the entire branch. Keep live components and release only offscreen history.
 		if (nextUi instanceof TuiAltScreen) nextUi.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
-		nextUi.invalidate();
+		if (startRenderer || previousWidth !== Math.max(1, terminal.columns)) nextUi.invalidate();
 		nextUi.setFocus(focus);
 		// The regular renderer used only for exit output is not a resumable mode change.
 		if (!startRenderer) return true;
@@ -3034,8 +3037,7 @@ export class InteractiveMode {
 
 	private renderCurrentSessionState(): void {
 		this.loadedResourcesContainer.clear();
-		disposePendingTools(this.pendingTools);
-		disposeChatContainer(this.chatContainer);
+		this.disposeTranscript();
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
 		this.pendingMessagesContainer.clear();
@@ -5114,6 +5116,7 @@ export class InteractiveMode {
 							this.chatContainer.addChild(liveComponent);
 							continue;
 						}
+						const deferDisplay = canRenderCompletedToolDirectly(content.name, definition);
 						const component = new ToolExecutionComponent(
 							content.name,
 							content.id,
@@ -5123,12 +5126,14 @@ export class InteractiveMode {
 								imageWidthCells: this.settingsManager.getImageWidthCells(),
 								compactView: !!this.compactView,
 								outputPad: this.outputPad,
+								expanded: deferDisplay && this.toolOutputExpanded,
+								deferDisplay,
 							},
 							definition,
 							this.ui,
 							this.sessionManager.getCwd(),
 						);
-						component.setExpanded(this.toolOutputExpanded);
+						if (!deferDisplay) component.setExpanded(this.toolOutputExpanded);
 						this.chatContainer.addChild(component);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
@@ -5196,7 +5201,7 @@ export class InteractiveMode {
 		this.renderSessionItems(items, messageMeta, options);
 	}
 
-	private prependDeferredTranscriptFrom(chunkStart: number): boolean {
+	private prependDeferredTranscriptFrom(chunkStart: number, preserveViewport = true): boolean {
 		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return false;
 		const safeStart = this.transcriptUnitStart(this.deferredSessionEntries, chunkStart);
 		if (safeStart >= this.deferredSessionEntries.length) return false;
@@ -5231,6 +5236,10 @@ export class InteractiveMode {
 				for (const component of existingTranscript) this.chatContainer.addChild(component);
 			};
 
+			if (!preserveViewport) {
+				mutateContent();
+				return addedComponents;
+			}
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
 				this.renderer.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 				// Initial layout and live viewport backfill measure the row gain themselves.
@@ -5367,10 +5376,13 @@ export class InteractiveMode {
 		return this.prependDeferredTranscriptFrom(Math.max(0, prompt));
 	}
 
-	private ensureFullTranscriptMounted(): void {
-		if (this.chatContainer.hasDeferredRows) this.prependMountedRows(Infinity);
+	private ensureFullTranscriptMounted(preserveViewport = true): void {
+		if (this.chatContainer.hasDeferredRows) {
+			if (preserveViewport) this.prependMountedRows(Infinity);
+			else this.chatContainer.showOlderRows(Infinity);
+		}
 		if (this.deferredSessionEntries.length === 0) return;
-		this.prependDeferredTranscriptFrom(0);
+		this.prependDeferredTranscriptFrom(0, preserveViewport);
 	}
 
 	private handleTranscriptBeforeScrollUp(targetScrollTop: number, scrollView: ScrollView): void {
@@ -5785,6 +5797,7 @@ export class InteractiveMode {
 		);
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		beginProcessExit();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
 		// dispatch and re-sends the signal if only its own listeners remain.
@@ -9041,8 +9054,13 @@ export class InteractiveMode {
 			this.isInitialized = false;
 			await this.stopInteractiveTui(fullscreenExitOutput);
 		}
-		disposePendingTools(this.pendingTools);
-		disposeChatContainer(this.chatContainer);
+		this.disposeTranscript();
 		this.unregisterSignalHandlers();
+	}
+
+	private disposeTranscript(): void {
+		const pending = new Set(this.pendingTools.values());
+		disposePendingTools(this.pendingTools);
+		disposeChatContainer(this.chatContainer, pending);
 	}
 }
