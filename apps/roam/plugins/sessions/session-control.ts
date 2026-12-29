@@ -6,7 +6,7 @@
 // when a run is under way (`stopConversation`), so the subagents' reports and the people's composers see it as one.
 // Every call is refused once the session's work ended.
 
-import type { EntryRecord } from "@earendil-works/pi-durable";
+import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import {
 	type Admission,
 	type Admit,
@@ -33,7 +33,7 @@ import {
 import { type Conversation, type ConversationId, LiveDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SessionControl } from "./contract.ts";
-import { finalAnswerOf, silentAnswersInWindow } from "./final-answer.ts";
+import { finalAnswerOf, silentReplyId, silentReplyOf } from "./final-answer.ts";
 import { stopConversation, workEnded } from "./stop.ts";
 
 /** Serves `SessionControl` on a session's worker `host`. */
@@ -82,7 +82,7 @@ export function serveSessionControl(host: FacetHost<PiRoamPrincipal>): void {
 						const live = await tx.doc(LiveDoc, found.id);
 						const query = { conversationId: found.id, order: "descending" } as const;
 						const page = await tx.scanEntries(query, entries ?? 1);
-						const answers = await withAuthors(tx, found.id, page.items, page.next !== undefined);
+						const answers = await withAuthors(tx, found.id, page.items);
 						// An answer older than every input read: the input it followed is further back.
 						if (answers.unmatched.length > 0) {
 							const author = await authorBefore(
@@ -157,9 +157,12 @@ async function withAuthors(
 	tx: Tx,
 	conversationId: ConversationId,
 	newestFirst: readonly EntryRecord[],
-	hasEarlier: boolean,
 ): Promise<{ all: Answer[]; unmatched: Answer[] }> {
-	const silent = await silentAnswersInWindow(tx, conversationId, newestFirst, hasEarlier);
+	const silent = new Set<EntryId>();
+	for (const entry of newestFirst) {
+		const reply = silentReplyId(entry);
+		if (reply !== undefined) silent.add(reply);
+	}
 	const all: Answer[] = [];
 	let waiting: Answer[] = [];
 	for (const entry of newestFirst) {
@@ -169,11 +172,28 @@ async function withAuthors(
 			waiting = [];
 			continue;
 		}
-		const message = AssistantEntry.is(entry) ? finalAnswerOf(entry.model) : silent.get(entry.id);
+		const message = silent.delete(entry.id)
+			? silentReplyOf(entry)
+			: AssistantEntry.is(entry)
+				? finalAnswerOf(entry.model)
+				: undefined;
 		if (message === undefined) continue;
 		const answer = { text: message.text, at: epochOf(message.timestamp), author: null };
 		all.push(answer);
 		waiting.push(answer);
+	}
+	// A settlement can be in the window even when the words it answered with are older than it.
+	for (const id of silent) {
+		const reply = silentReplyOf(await tx.entry(id));
+		if (reply === undefined) continue;
+		const query = { conversationId, order: "descending", maxEntryId: id } as const;
+		const page = await tx.scanEntries(query, AUTHOR_PAGE);
+		const before = page.items.map(inputOf).find((input) => input !== undefined);
+		const author =
+			before === undefined
+				? await authorBefore((cursor) => tx.scanEntries(query, AUTHOR_PAGE, cursor), page.next)
+				: before.author;
+		all.push({ text: reply.text, at: epochOf(reply.timestamp), author });
 	}
 	return { all: all.reverse(), unmatched: waiting };
 }

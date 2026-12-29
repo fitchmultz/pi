@@ -2257,7 +2257,7 @@ describe("after-batch tools", () => {
 					async () => {
 						trace.push(`execute:${name}`);
 						if (name === "regular-1") await setImmediate();
-						return name === "stay_silent" ? { ...ok, terminate: true, silent: true } : ok;
+						return name === "stay_silent" ? { ...ok, silent: true } : ok;
 					},
 					executionMode,
 				);
@@ -2319,10 +2319,10 @@ describe("after-batch tools", () => {
 
 	it.each(["flag", "throw"] as const)("continues when a regular sibling fails by %s", async (failure) => {
 		const { messages, calls } = await batch([
-			tool("stay_silent", async () => ({ ...ok, silent: true, terminate: true }), "after-batch"),
+			tool("stay_silent", async () => ({ ...ok, silent: true }), "after-batch"),
 			tool("fails", async () => {
 				if (failure === "throw") throw new Error("failed");
-				return { ...ok, isError: true };
+				return { ...ok, isError: true, terminate: true };
 			}),
 		]);
 		expect(calls).toBe(2);
@@ -2330,6 +2330,15 @@ describe("after-batch tools", () => {
 			false,
 			true,
 		]);
+	});
+
+	it("continues if an after-tool hook marks a lone silence request as an error", async () => {
+		const { messages, calls } = await batch(
+			[tool("stay_silent", async () => ({ ...ok, silent: true }), "after-batch")],
+			{ afterToolCall: async () => ({ isError: true }) },
+		);
+		expect(calls).toBe(2);
+		expect(messages.find((message) => message.role === "toolResult")?.isError).toBe(true);
 	});
 
 	it("drains steering and follow-up even when an after-tool hook requests silence", async () => {

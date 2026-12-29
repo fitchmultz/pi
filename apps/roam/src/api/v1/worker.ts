@@ -55,6 +55,7 @@ export {
 	createStaySilentTool,
 	type ImageProcessor,
 	imageLimits,
+	type StaySilentDecision,
 	withFileMutationQueue,
 	withFileMutationQueues,
 } from "@earendil-works/pi-durable/tools";

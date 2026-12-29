@@ -254,6 +254,7 @@ describe("the entry points", () => {
 			"ShareRow",
 			"ShareSetter",
 			"SignInId",
+			"SilentTurnEntry",
 			"Source",
 			"SourceKey",
 			"SourceLayer",

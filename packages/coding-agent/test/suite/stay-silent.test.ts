@@ -221,7 +221,7 @@ describe("stay_silent", () => {
 	] as const)(
 		"checks the actual paused run when %s targets %s (still paused: %s)",
 		async (action, id, paused, allowed) => {
-			const work = [workItem("run-a-1", true), workItem("run-b")];
+			const work = [workItem("run-a-1", true), workItem("run-b", true)];
 			const harness = await setup({
 				extensionFactories: [
 					(pi) => {
@@ -246,11 +246,58 @@ describe("stay_silent", () => {
 				round(call(), call("agent_runs", { action, id })),
 				fauxAssistantMessage("Escalation needs attention."),
 			]);
-			await wake(harness, "agent-escalation", { id: "run-a-1", escalationId: "checkpoint-run-a-1" });
+			await wake(harness, "agent-escalation", { id: "run-a", escalationId: "checkpoint-run-a-1" });
 			expect(getToolResult(harness, NAME).isError).toBe(!allowed);
 			expect(harness.faux.state.callCount).toBe(allowed ? 1 : 2);
 		},
 	);
+
+	it.each([true, false])("credits an earlier stop only if it succeeded (%s)", async (stopped) => {
+		const harness = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("background_work", () => ({ work: [workItem("run-a", true), workItem("run-b", true)] }));
+					pi.registerTool({
+						name: "agent_runs",
+						label: "Agent runs",
+						description: "Manage agent runs",
+						parameters: Type.Object({ action: Type.String(), id: Type.String() }),
+						async execute() {
+							return {
+								content: [{ type: "text", text: "Stop requested." }],
+								details: undefined,
+								isError: !stopped,
+							};
+						},
+					});
+				},
+			],
+		});
+		await harness.session.bindExtensions({ mode: "tui" });
+		harness.setResponses([
+			round(call("agent_runs", { action: "stop", id: "run-a" })),
+			round(call()),
+			fauxAssistantMessage("Escalation needs attention."),
+		]);
+		await wake(harness, "agent-escalation", { id: "run-a" });
+		expect(getToolResult(harness, NAME).isError).toBe(!stopped);
+		expect(harness.faux.state.callCount).toBe(stopped ? 2 : 3);
+	});
+
+	it("continues if a tool-result hook vetoes the built-in silence call", async () => {
+		const harness = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("tool_result", (event) => (event.toolName === NAME ? { isError: true } : undefined));
+				},
+			],
+		});
+		await harness.session.bindExtensions({ mode: "tui" });
+		harness.setResponses([round(call()), fauxAssistantMessage("The check is complete.")]);
+		await wake(harness, "agent-watchdog");
+		expect(getToolResult(harness, NAME).isError).toBe(true);
+		expect(harness.faux.state.callCount).toBe(2);
+	});
 
 	it.each([
 		["agent-completion", [], false],

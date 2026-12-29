@@ -213,6 +213,8 @@ export type ToolControl = {
 	readonly terminate?: boolean;
 	/** End the run without another model request if this call and all its siblings succeed. */
 	readonly silent?: boolean;
+	/** Visible assistant entry for the host to present as the reply if this request to end silently succeeds. */
+	readonly silentReply?: EntryId;
 	/**
 	 * Start a new context with this text as its user message, as `reset(handoff)` writes, and continue the run there.
 	 * The last handoff in call order wins.
@@ -1363,7 +1365,7 @@ export interface GenerationHooks {
 
 /** How a run ended, for `afterRun` hooks. Read the run's history with `api.entries({ minEntryId: first, maxEntryId: last })`. */
 export type RunSummary = {
-	/** A final answer, or a tool round whose every call asked to `terminate`. */
+	/** A final answer, or a tool round that ended the run. */
 	readonly reason: "answer" | "terminate";
 	/**
 	 * The run's first entry (`LiveRun.first`): the first one the boundary that started it placed, for a continue the failed
@@ -1372,7 +1374,7 @@ export type RunSummary = {
 	readonly first: EntryId;
 	/** The answer, or the terminating round's tool-calling answer, whose results follow it. */
 	readonly answer: EntryId;
-	/** The run's last entry: the answer; for a `terminate` round its newest result, or the reset of its handoff. */
+	/** The run's last entry: its answer, last tool result, silence marker, or handoff reset. */
 	readonly last: EntryId;
 };
 

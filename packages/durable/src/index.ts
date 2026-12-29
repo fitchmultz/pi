@@ -14,6 +14,7 @@ export {
 	defineEntry,
 	type ProviderSummaryBlock,
 	ResetEntry,
+	SilentTurnEntry,
 	SystemEntry,
 	ToolResultEntry,
 	UserEntry,

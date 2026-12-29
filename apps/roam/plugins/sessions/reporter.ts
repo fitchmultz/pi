@@ -36,7 +36,6 @@ import {
 	type Reference,
 	type RegistryValue,
 	reportError,
-	STAY_SILENT_TOOL_NAME,
 	untilAborted,
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
@@ -54,6 +53,7 @@ import {
 	type CommitObserver,
 	type ConversationView,
 	type Cursor,
+	type EntryId,
 	type EntryRecord,
 	LiveDoc,
 	type LiveState,
@@ -75,7 +75,7 @@ import type {
 	RunState,
 	Spend,
 } from "./contract.ts";
-import { finalAnswerOf, SilentBatchTracker, silentAnswerEndingAt, toolResultOf } from "./final-answer.ts";
+import { finalAnswerOf, silentReplyId, silentReplyOf } from "./final-answer.ts";
 import { MAIN_NAME, OwnAgent, type Report } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import { ConversationSpending, NO_OPS, SpendPublisher, Spent, type ViewOps } from "./spend.ts";
@@ -376,15 +376,7 @@ export class Reporter {
 		this.#followed.set(key, followed);
 		// Whether a change came before the attachment answered: it carries the newer view (Durable §9.1).
 		let advanced = false;
-		const silent = new SilentBatchTracker();
-		const verify = (entry: EntryRecord) => {
-			// The observer runs inside the publishing commit; the batch read must run off that line.
-			queueMicrotask(() => {
-				if (!detached) void this.#readSilentAnswer(harness, seen, entry);
-			});
-		};
 		const record = (value: ConversationView, ops: ViewOps) => {
-			const first = !seen.observed;
 			this.#record(seen, value, ops);
 			const added =
 				ops.length === 0
@@ -394,26 +386,14 @@ export class Reporter {
 								? (op[4] as unknown as readonly EntryRecord[])
 								: [],
 						);
-			let verified = false;
 			for (const entry of added) {
-				if (silent.record(entry) !== undefined) {
-					verified = true;
-					verify(entry);
+				const reply = silentReplyId(entry);
+				if (reply !== undefined) {
+					// The observer runs inside the publishing commit; the entry read runs off that line.
+					queueMicrotask(() => {
+						if (!detached) void this.#readSilentAnswer(harness, seen, reply);
+					});
 				}
-			}
-			if (!first || verified || silent.pending) return;
-			const last = value.entries.at(-1);
-			if (last === undefined || toolResultOf(last)?.isError !== false) return;
-			// A cold view can start mid-batch. Live slots say which receipts are still outstanding; without slots,
-			// the newest receipt may already have settled the turn. In either case do one lookback when complete.
-			const live = value.docs[LiveDoc.definition.kind] as Readonly<LiveState> | undefined;
-			const slots = live?.tools;
-			if (slots === undefined) {
-				verify(last);
-			} else if (slots.some((slot) => slot.name === STAY_SILENT_TOOL_NAME)) {
-				const outstanding = slots.filter((slot) => slot.entry === undefined);
-				if (outstanding.length > 0) silent.resume(new Set(outstanding.map((slot) => slot.callId)));
-				else verify(last);
 			}
 		};
 		// The observer only records (Durable §9.1); the report is sent outside the commit.
@@ -501,18 +481,13 @@ export class Reporter {
 		if (seen.name !== undefined) this.changed();
 	}
 
-	async #readSilentAnswer(harness: OpenHarness, seen: Seen, entry: EntryRecord): Promise<void> {
+	async #readSilentAnswer(harness: OpenHarness, seen: Seen, reply: EntryId): Promise<void> {
 		try {
 			const found = await harness.durable.conversation(conversationId(seen.key), this.#context);
 			if (found === undefined) return;
-			const read = () => found.commit((tx) => silentAnswerEndingAt(tx, found.id, entry), this.#context);
-			let answer = await read();
-			if (answer?.kind === "settling") {
-				await harness.durable.waitForTask(answer.generation, this.#context);
-				answer = await read();
-			}
-			if (answer?.kind !== "answered" || this.#followed.get(seen.key)?.seen !== seen) return;
-			const at = epochOf(answer.answer.timestamp);
+			const answer = silentReplyOf(await found.commit((tx) => tx.entry(reply), this.#context));
+			if (answer === undefined || this.#followed.get(seen.key)?.seen !== seen) return;
+			const at = epochOf(answer.timestamp);
 			if (at <= seen.answeredAt) return;
 			seen.answeredAt = at;
 			seen.lastMessageAt = latest(seen.lastMessageAt, at);

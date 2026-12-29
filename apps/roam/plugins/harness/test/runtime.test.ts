@@ -31,6 +31,7 @@ import {
 	type PluginFacet,
 	plugin,
 	type Reference,
+	SilentTurnEntry,
 	STAY_SILENT_TOOL_NAME,
 	str,
 	until,
@@ -815,6 +816,9 @@ describe("the always-installed extensions", () => {
 		({ results, answers } = await transcript(harness));
 		assert.equal(results.at(-1), "Silent turn accepted.");
 		assert.equal(answers.at(-1), "I am starting the second job.");
+		const [quiet] = (await root.entries({ order: "descending" }, 1, undefined, context)).items;
+		assert.ok(SilentTurnEntry.is(quiet));
+		assert.deepEqual(quiet.data, { reply: null }, "a new quiet wake cannot resettle the earlier reply");
 		const { tasks } = await harness.durable.inspect(context);
 		for (const { record } of tasks)
 			if (record.kind === Sleeper.definition.name) await harness.durable.abortTask(record.id, context);
@@ -879,6 +883,10 @@ describe("the always-installed extensions", () => {
 		);
 		assert.ok(refused?.role === "toolResult" && refused.isError);
 		assert.equal((await transcript(harness)).answers.at(-1), "Yes, the build passed.");
+		assert.equal(
+			(await root.entries({ order: "descending" }, 20, undefined, context)).items.some(SilentTurnEntry.is),
+			false,
+		);
 	});
 
 	it("use the contribution published by a part on the first request and drop its tools and hooks on withdrawal", async () => {

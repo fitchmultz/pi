@@ -21,7 +21,6 @@ const accepted: AgentToolResult<undefined> = {
 	content: [{ type: "text", text: "Silent turn accepted." }],
 	details: undefined,
 	silent: true,
-	terminate: true,
 };
 
 function eligible(ctx: ExtensionContext): boolean {
@@ -98,6 +97,7 @@ function* currentTurn(
 			if (group.settled && !nextIsAssistant) {
 				return;
 			}
+			yield* group.runResults;
 			index = group.previous + 1;
 		} else if (message.role === "assistant") {
 			if (message.stopReason === "stop" && !currentCall(message.content, callId)) {
@@ -113,8 +113,12 @@ function* currentTurn(
 }
 
 /** A receipt only marks a boundary if every sibling settled and none failed. */
-function toolResultsBefore(branch: readonly SessionEntry[], last: number): { previous: number; settled: boolean } {
+function toolResultsBefore(
+	branch: readonly SessionEntry[],
+	last: number,
+): { previous: number; settled: boolean; runResults: readonly SessionMessageEntry[] } {
 	const results = new Set<string>();
+	const runResults: SessionMessageEntry[] = [];
 	let silent = false;
 	let failed = false;
 	let index = last;
@@ -124,6 +128,9 @@ function toolResultsBefore(branch: readonly SessionEntry[], last: number): { pre
 			results.add(entry.message.toolCallId);
 			silent ||= entry.message.toolName === STAY_SILENT_TOOL_NAME && !entry.message.isError;
 			failed ||= entry.message.isError;
+			if (entry.message.toolName === "agent_runs" && !entry.message.isError) {
+				runResults.push(entry);
+			}
 		} else if (interruptsToolResults(entry)) {
 			break;
 		}
@@ -136,7 +143,7 @@ function toolResultsBefore(branch: readonly SessionEntry[], last: number): { pre
 			entry.message.role === "assistant" &&
 			entry.message.content.every((part) => part.type !== "toolCall" || results.has(part.id));
 	}
-	return { previous: index, settled };
+	return { previous: index, settled, runResults };
 }
 
 function interruptsToolResults(entry: SessionEntry): boolean {
@@ -177,7 +184,13 @@ function markCustomInput(turn: TurnInputs, entry: CustomMessageEntry): void {
 			break;
 		case "agent-escalation":
 			turn.escalation = true;
-			if (details !== null && typeof details === "object" && "id" in details && typeof details.id === "string") {
+			if (
+				details !== null &&
+				typeof details === "object" &&
+				"id" in details &&
+				typeof details.id === "string" &&
+				details.id !== ""
+			) {
 				turn.escalationRuns.add(details.id.toLowerCase());
 			}
 			break;
@@ -202,7 +215,8 @@ function readTurn(
 		escalation: false,
 		escalationRuns: new Set(),
 	};
-	let calls: readonly AgentToolCall[] = [];
+	const calls: AgentToolCall[] = [];
+	const settledRunCalls = new Set<string>();
 	for (const entry of currentTurn(ctx.sessionManager.getBranch({ images: "defer" }), callId)) {
 		if (entry.type === "custom_message") {
 			markCustomInput(turn, entry);
@@ -211,13 +225,19 @@ function readTurn(
 		const { message } = entry;
 		if (message.role === "user") {
 			turn.direct = true;
+		} else if (message.role === "toolResult") {
+			settledRunCalls.add(message.toolCallId);
 		} else if (message.role === "assistant" && (message.stopReason === "stop" || message.stopReason === "toolUse")) {
 			if (!turn.direct && visibleAssistantText(message) !== "") {
 				return;
 			}
-			if (currentCall(message.content, callId)) {
-				calls = message.content.filter((part) => part.type === "toolCall");
-			}
+			const current = currentCall(message.content, callId);
+			calls.push(
+				...message.content.filter(
+					(part): part is AgentToolCall =>
+						part.type === "toolCall" && part.name === "agent_runs" && (current || settledRunCalls.has(part.id)),
+				),
+			);
 		}
 	}
 	return { ...turn, calls };
@@ -251,15 +271,21 @@ async function refusal(ctx: ExtensionContext, callId: string): Promise<string | 
 function hasUnresolvedPause(
 	work: readonly BackgroundWork[],
 	calls: readonly AgentToolCall[],
-	escalationRuns: Set<string>,
+	escalationRuns: ReadonlySet<string>,
 ): boolean {
 	const paused = work.filter((item) => item.paused);
 	if (paused.length === 0) {
 		return false;
 	}
-	const runIds = new Set(work.map((item) => item.id.toLowerCase()));
+	const workIds = new Set(work.map((item) => item.id.toLowerCase()));
+	const runIds = new Set(workIds);
+	const escalated = new Set<string>();
 	for (const id of escalationRuns) {
-		if (matchingRun(id, runIds) === undefined) {
+		const match = matchingRun(id, workIds);
+		if (match !== undefined) {
+			escalated.add(match);
+		} else {
+			// An absent escalation can still make a stop prefix ambiguous.
 			runIds.add(id);
 		}
 	}
@@ -275,7 +301,10 @@ function hasUnresolvedPause(
 			stopped.add(match);
 		}
 	}
-	return paused.some((item) => !stopped.has(item.id.toLowerCase()));
+	return paused.some((item) => {
+		const id = item.id.toLowerCase();
+		return (escalationRuns.size === 0 || escalated.has(id)) && !stopped.has(id);
+	});
 }
 
 function matchingRun(id: string, runIds: ReadonlySet<string>): string | undefined {

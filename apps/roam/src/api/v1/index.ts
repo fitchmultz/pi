@@ -510,6 +510,7 @@ export {
 	CompactionEntry,
 	type Entry,
 	ResetEntry,
+	SilentTurnEntry,
 	STAY_SILENT_TOOL_NAME,
 	SystemEntry,
 	ToolResultEntry,

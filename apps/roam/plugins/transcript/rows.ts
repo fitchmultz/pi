@@ -5,7 +5,7 @@
 
 import { githubTags, repairOpenEnd } from "@earendil-works/elanor-markdown/core";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { type EpochMs, epochOf, type JsonObject, STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
+import { type EpochMs, epochOf, type JsonObject, SilentTurnEntry } from "@earendil-works/pi-roam/v1";
 import { drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
@@ -103,6 +103,8 @@ export type Row =
 			readonly streamingKey: string;
 			readonly entry: EntryRecord;
 			readonly final: boolean;
+			/** A silent answer's run can have more tool steps until this settlement entry. */
+			readonly silenceEnd?: EntryId;
 			readonly alone: string | undefined;
 	  }
 	/**
@@ -241,6 +243,7 @@ const KNOWN = {
 	user: "pi.user",
 	assistant: "pi.assistant",
 	toolResult: "pi.tool-result",
+	silentTurn: SilentTurnEntry.kind,
 	compaction: "pi.compaction",
 	reset: "pi.reset",
 	system: "pi.system",
@@ -291,35 +294,22 @@ export function committedRows(
 	const called = new Set<string>();
 	const answerTimes = new Set<number>();
 	const duplicateAnswerTimes = new Set<number>();
-	// A later assistant before the next input continues the turn. A gap cannot prove it ended silently either.
-	const possibleSilentAnswers = new Set<EntryId>();
-	let quietBatch: EntryId | undefined;
+	const silentAnswers = new Map<EntryId, EntryId>();
 	for (const item of items) {
-		if (item.kind === "gap" && quietBatch !== undefined) {
-			possibleSilentAnswers.delete(quietBatch);
-			quietBatch = undefined;
-		}
 		if (item.kind !== "entry") continue;
 		const message = item.entry.model?.[0];
 		if (item.entry.kind === KNOWN.assistant) {
 			if (message?.role !== "assistant") continue;
-			if (quietBatch !== undefined) possibleSilentAnswers.delete(quietBatch);
-			quietBatch = undefined;
 			if (answerTimes.has(message.timestamp)) duplicateAnswerTimes.add(message.timestamp);
 			else answerTimes.add(message.timestamp);
 			for (const part of message.content) {
-				if (part.type !== "toolCall") continue;
-				called.add(part.id);
-				if (message.stopReason === "toolUse" && part.name === STAY_SILENT_TOOL_NAME) {
-					quietBatch = item.entry.id;
-					possibleSilentAnswers.add(quietBatch);
-				}
+				if (part.type === "toolCall") called.add(part.id);
 			}
 		} else if (item.entry.kind === KNOWN.toolResult) {
 			const id = (item.entry.model?.[0] as { toolCallId?: string } | undefined)?.toolCallId;
 			if (id !== undefined) results.set(id, item.entry);
-		} else if (message?.role === "user" || item.entry.kind === KNOWN.reset) {
-			quietBatch = undefined;
+		} else if (SilentTurnEntry.is(item.entry) && item.entry.data.reply !== null) {
+			silentAnswers.set(item.entry.data.reply, item.entry.id);
 		}
 	}
 	const rows: Row[] = [];
@@ -355,6 +345,9 @@ export function committedRows(
 			}
 			case KNOWN.system:
 				break;
+			case KNOWN.silentTurn:
+				activity.endTurn();
+				break;
 			case KNOWN.assistant:
 				assistantRows(
 					entry,
@@ -365,7 +358,7 @@ export function committedRows(
 					calls,
 					duplicateAnswerTimes,
 					revealEntry,
-					possibleSilentAnswers.has(entry.id),
+					silentAnswers.get(entry.id),
 				);
 				break;
 			case KNOWN.input:
@@ -466,7 +459,7 @@ function assistantRows(
 	calls: CallCache,
 	duplicateAnswerTimes: ReadonlySet<number>,
 	revealEntry: EntryId | undefined,
-	possibleSilentAnswer: boolean,
+	silenceEnd: EntryId | undefined,
 ): void {
 	const message = entry.model?.[0] as AssistantMessage | undefined;
 	if (message === undefined) return;
@@ -475,13 +468,7 @@ function assistantRows(
 	const thinking = parts.some((part) => part.type === "thinking" && part.thinking.trim() !== "");
 	const toolCalls = parts.filter((part) => part.type === "toolCall");
 	const called = toolCalls.filter((part) => !activity.hidden.has(part.name));
-	const final =
-		toolCalls.length === 0 ||
-		(possibleSilentAnswer &&
-			toolCalls.every((call) => {
-				const result = results.get(call.id)?.model?.[0];
-				return result?.role === "toolResult" && result.toolName === call.name && !result.isError;
-			}));
+	const final = toolCalls.length === 0 || silenceEnd !== undefined;
 	const onlyThinking = thinking && !text && toolCalls.length === 0;
 	if (thinking) activity.thought(entry, onlyThinking ? epochOf(message.timestamp) : undefined);
 	// A referenced answer must be readable even at the detail level that groups it under Steps.
@@ -494,18 +481,19 @@ function assistantRows(
 		const key = duplicateAnswerTimes.has(message.timestamp) ? `${stream}:${entry.id}` : stream;
 		const alone = inPlaceOf(rows.at(-1)!);
 		rows.push(
-			cache.row(key, [entry, alone, final], () => ({
+			cache.row(key, [entry, alone, final, silenceEnd], () => ({
 				kind: "answer",
 				key,
 				streamingKey: stream,
 				entry,
 				final,
+				...(silenceEnd === undefined ? {} : { silenceEnd }),
 				alone,
 			})),
 		);
 	}
 	for (const part of called) activity.call(calls.of(part, entry, results.get(part.id)));
-	const ended = final || message.stopReason === "aborted" || message.stopReason === "error";
+	const ended = toolCalls.length === 0 || message.stopReason === "aborted" || message.stopReason === "error";
 	if (message.stopReason === "aborted") {
 		activity.flush();
 		const key = `stop:${entry.id}`;
@@ -894,12 +882,16 @@ function showsWords(answer: NonNullable<LiveSlices["answer"]>, previous: readonl
  */
 export function withRunHeads(rows: readonly AnyRow[], cache: RowCache<RunHeadRow>): readonly AnyRow[] {
 	const all: AnyRow[] = [];
-	let start: { readonly after: EntryId | undefined } | undefined;
+	let start: { readonly after: EntryId | undefined; readonly until?: EntryId } | undefined;
 	for (const row of rows) {
 		// A cutoff or a quiet answer's trailing tool rows still belong to that answer's run.
 		const isCutOff = (row.kind === "marker" && row.marks === "stopped") || row.kind === "failed";
-		const belongsToPrevious =
-			start?.after !== undefined && (isCutOff ? row.entry.id : toolRoundEntry(row)) === start.after;
+		const owner = isCutOff ? row.entry.id : (messageEntry(row) ?? toolRoundEntry(row));
+		if (start?.until !== undefined && owner !== undefined && owner < start.until) {
+			all.push(row);
+			continue;
+		}
+		const belongsToPrevious = isCutOff && row.entry.id === start?.after;
 		if (start !== undefined && isAgents(row) && !belongsToPrevious) {
 			const { after } = start;
 			const key = `head:${after ?? "start"}`;
@@ -912,7 +904,10 @@ export function withRunHeads(rows: readonly AnyRow[], cache: RowCache<RunHeadRow
 		else if (row.kind === "gap" || isCutOff) start = undefined;
 		else {
 			const after = runBoundary(row);
-			if (after !== undefined) start = { after };
+			if (after !== undefined) {
+				start =
+					row.kind === "answer" && row.silenceEnd !== undefined ? { after, until: row.silenceEnd } : { after };
+			}
 		}
 	}
 	cache.sweep();

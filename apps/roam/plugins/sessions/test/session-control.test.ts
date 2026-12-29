@@ -250,13 +250,16 @@ describe("send", () => {
 });
 
 describe("answer", () => {
-	it("uses the loaded window for tool batches and looks before it only for a leading receipt", async (t) => {
+	it("reads a settled earlier reply and its author even with a one-entry window", async (t) => {
 		const harness = await world.harness(context);
 		const job = () => fauxToolCall("codemode", { code: "return 1;" });
 		FAUX.setResponses([
 			fauxAssistantMessage([job(), job(), job()], { stopReason: "toolUse" }),
 			fauxAssistantMessage("The checks passed."),
-			fauxAssistantMessage([fauxText("The job started."), job(), fauxToolCall(STAY_SILENT_TOOL_NAME, {})], {
+			fauxAssistantMessage([fauxText("The job started."), job()], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxToolCall(STAY_SILENT_TOOL_NAME, {})], {
 				stopReason: "toolUse",
 			}),
 		]);
@@ -288,8 +291,8 @@ describe("answer", () => {
 
 			scans.length = 0;
 			assert.deepEqual(
-				(await control.answer({}, ctx)).answers.map(({ text }) => text),
-				["The job started."],
+				(await control.answer({ entries: 1 }, ctx)).answers.map(({ text, author }) => [text, author]),
+				[["The job started.", CI]],
 			);
 			assert.equal(scans.filter((scan) => scan.maxEntryId !== undefined).length, 1);
 		});

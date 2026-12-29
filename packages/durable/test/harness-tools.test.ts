@@ -25,6 +25,7 @@ import {
 	hook,
 	LiveDoc,
 	MemoryStorage,
+	SilentTurnEntry,
 	type SubmissionId,
 	section,
 	type ToolRegistration,
@@ -364,7 +365,7 @@ describe("after-batch tools", () => {
 				setup.registry,
 				createStaySilentTool(() => {
 					trace.push("silent");
-					return undefined;
+					return { kind: "accept" };
 				}),
 			);
 			addTool(
@@ -427,40 +428,81 @@ describe("after-batch tools", () => {
 		},
 	);
 
-	it.each(["none", "flag", "throw"] as const)(
-		"ends quietly only when there's no sibling failure (%s)",
+	it.each(["none", "flag", "throw", "hook error", "hook veto"] as const)(
+		"records silence only when the final tool controls permit it (%s)",
 		async (failure) => {
 			const setup = chatSetup();
 			addTool(
 				setup.registry,
-				createStaySilentTool(() => undefined),
+				createStaySilentTool(() => ({ kind: "accept" })),
 			);
 			addTool(
 				setup.registry,
 				tool("fail", async () => {
 					if (failure === "throw") throw new Error("Tool failed");
-					return { isError: true };
+					return { isError: true, control: { terminate: true } };
 				}),
 			);
 			const silent = [SILENT, {}, "c1"] as const;
-			const response = failure === "none" ? calls(silent) : calls(silent, ["fail", {}, "c2"]);
+			addHooks(setup.registry, ToolTask, {
+				afterTool: (call, result) => {
+					if (call.name !== SILENT) return;
+					if (failure === "hook error") return { ...result, isError: true };
+					if (failure === "hook veto") {
+						const { control: _discarded, ...vetoed } = result;
+						return vetoed;
+					}
+				},
+			});
+			const siblingFails = failure === "flag" || failure === "throw";
+			const response = siblingFails ? calls(silent, ["fail", {}, "c2"]) : calls(silent);
 			const { harness, entries, status } = await run(setup, [response, DONE]);
 			try {
 				expect(status).toBe("done");
 				expect(setup.faux.state.callCount).toBe(failure === "none" ? 1 : 2);
 				expect(results(entries).map(({ toolName, isError }) => [toolName, isError])).toEqual(
-					failure === "none"
-						? [[SILENT, false]]
-						: [
+					siblingFails
+						? [
 								["fail", true],
 								[SILENT, false],
-							],
+							]
+						: [[SILENT, failure === "hook error"]],
+				);
+				expect(entries.filter(SilentTurnEntry.is).map((entry) => entry.data)).toEqual(
+					failure === "none" ? [{ reply: null }] : [],
 				);
 			} finally {
 				await harness.close(context);
 			}
 		},
 	);
+
+	it("does not record silence when the run is cancelled after the last receipt", async () => {
+		const setup = chatSetup();
+		const received = deferred();
+		addTool(
+			setup.registry,
+			createStaySilentTool(() => ({ kind: "accept" })),
+		);
+		addHooks(setup.registry, GenerationTask, {
+			afterTools: async (_assistant, _results, _api, callContext) => {
+				received.resolve();
+				return aborted(callContext.abortSignal!);
+			},
+		});
+		setup.faux.setResponses([calls([SILENT, {}, "c1"])]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			const submitted = await root.submit({ type: "input", content: "go" }, context);
+			await received.promise;
+			expect(results(await allEntries(root)).at(-1)?.isError).toBe(false);
+			await root.abort(context);
+			expect((await submitted.wait(context)).status).toBe("unanswered");
+			expect((await allEntries(root)).some(SilentTurnEntry.is)).toBe(false);
+		} finally {
+			await harness.close(context);
+		}
+	});
 });
 
 describe("tool results", () => {

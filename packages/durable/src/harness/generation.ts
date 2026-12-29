@@ -33,7 +33,7 @@ import { isTransportFetch, markTransportFetch } from "@earendil-works/pi-ai/util
 import { uuidv7 } from "@earendil-works/pi-ai/utils/uuid";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { equal } from "@earendil-works/pi-schema";
-import { AssistantEntry, CompactionEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
+import { AssistantEntry, CompactionEntry, ResetEntry, SilentTurnEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { StorageCapacityError } from "../errors.ts";
 import type { PersistedMessage, StoredMedia } from "../media/content.ts";
@@ -2013,6 +2013,9 @@ async function endToolRound(
 	const errors = outcomesInOrder.map((outcome) => outcome === undefined || outcome.isError === true);
 	const silent =
 		ordered.some((control, index) => control?.silent === true && !errors[index]) && errors.every((error) => !error);
+	const silentReply = ordered.findLast(
+		(control) => control?.silent === true && control.silentReply !== undefined,
+	)?.silentReply;
 	const terminate =
 		taskTerminates || (slots.length > 0 && ordered.every((control) => control?.terminate === true)) || silent;
 	const added = ordered.flatMap((control) => control?.addTools ?? []);
@@ -2064,6 +2067,9 @@ async function endToolRound(
 		const now = runtime.now();
 		// The run's last entry so far: the newest result, or the assistant when no result has an entry.
 		let last = results.reduce((newest, id) => (id > newest ? id : newest), assistant);
+		if (silent) {
+			last = (await tx.appendEntry(SilentTurnEntry, conversationId, { data: { reply: silentReply ?? null } })).id;
+		}
 		if (handoff !== undefined) {
 			// The handoff's reset precedes every queued item, so queued writes and selected steers land in its context.
 			const message = { role: "user", content: handoff, timestamp: now } as const;

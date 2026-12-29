@@ -16,6 +16,7 @@ import {
 	type JsonValue,
 	type Reference,
 	type RegistryValue,
+	SilentTurnEntry,
 	STAY_SILENT_TOOL_NAME,
 	type Writable,
 } from "@earendil-works/pi-roam/v1";
@@ -199,13 +200,13 @@ async function settle(): Promise<void> {
 }
 
 describe("the reporter's observations", () => {
-	it("verifies only the last receipt of a visible silent batch", async (t) => {
+	it("reads a silent reply only after the settlement entry, not after accepted receipts", async (t) => {
 		const { observers, reporter, silentReads } = started({ subagents: false });
 		t.after(() => reporter.close());
 		await settle();
 		let id = 0;
-		const append = (kind: string, message: JsonValue) => {
-			const entry = { id: ++id, conversationId: 1, kind, model: [message] };
+		const append = (kind: string, fields: Record<string, JsonValue>) => {
+			const entry = { id: ++id, conversationId: 1, kind, ...fields };
 			observers.get(1)!.advance({
 				kind: "value",
 				value: { ...viewOf(BUSY), entries: [entry] } as unknown as ConversationView,
@@ -213,72 +214,16 @@ describe("the reporter's observations", () => {
 				retired: false,
 			});
 		};
-		const calls = (...names: string[]) =>
-			append("pi.assistant", {
-				role: "assistant",
-				timestamp: 1,
-				stopReason: "toolUse",
-				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-				content: [
-					{ type: "text", text: "I started the job." },
-					...names.map((name) => ({ type: "toolCall", id: name, name })),
-				],
-			});
-		const result = (name: string, isError = false) =>
-			append("pi.tool-result", {
-				role: "toolResult",
-				toolCallId: name,
-				toolName: name,
-				isError,
-			});
-		calls("one", "two", "three");
-		result("one");
-		result("two");
-		result("three");
-		calls("fails", STAY_SILENT_TOOL_NAME);
-		result("fails", true);
-		result(STAY_SILENT_TOOL_NAME);
-		calls("starts", STAY_SILENT_TOOL_NAME, "last");
-		result("starts");
-		result(STAY_SILENT_TOOL_NAME);
-		await settle();
-		assert.deepEqual(silentReads, [], "normal, vetoed, and unfinished batches need no transcript read");
-		result("last");
-		await settle();
-		assert.deepEqual(silentReads, [1]);
-	});
-
-	it("backfills once when attaching mid-batch and the last receipt arrives", async (t) => {
-		const receipt = (id: number, toolName: string) => ({
-			id,
-			conversationId: 1,
-			kind: "pi.tool-result",
-			model: [{ role: "toolResult", toolCallId: toolName, toolName, isError: false }],
+		append("pi.tool-result", {
+			model: [{ role: "toolResult", toolCallId: "work", toolName: "work", isError: false }],
 		});
-		const initial = {
-			...viewOf(BUSY),
-			entries: [receipt(2, STAY_SILENT_TOOL_NAME)],
-			docs: {
-				"pi.live": {
-					run: BUSY.run,
-					tools: [
-						{ callId: STAY_SILENT_TOOL_NAME, name: STAY_SILENT_TOOL_NAME, entry: 2, status: "done" },
-						{ callId: "last", name: "last", status: "running" },
-					],
-				},
-			},
-		} as unknown as ConversationView;
-		const { observers, reporter, silentReads } = started({ subagents: false, first: () => initial });
-		t.after(() => reporter.close());
-		await settle();
-		assert.deepEqual(silentReads, []);
-		const last = receipt(3, "last");
-		observers.get(1)!.advance({
-			kind: "value",
-			value: { ...initial, entries: [last] } as unknown as ConversationView,
-			ops: [["p", ["entries"], 1, 0, [last]]],
-			retired: false,
+		append("pi.tool-result", {
+			model: [{ role: "toolResult", toolCallId: "quiet", toolName: STAY_SILENT_TOOL_NAME, isError: false }],
 		});
+		append(SilentTurnEntry.kind, { data: { reply: null } });
+		await settle();
+		assert.deepEqual(silentReads, [], "accepted receipts and textless settlements need no reply read");
+		append(SilentTurnEntry.kind, { data: { reply: 1 } });
 		await settle();
 		assert.deepEqual(silentReads, [1]);
 	});

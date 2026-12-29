@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
+import { SilentTurnEntry, STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
@@ -109,13 +109,21 @@ describe("committed rows", () => {
 			"toolUse",
 		);
 		const quiet = result("quiet", STAY_SILENT_TOOL_NAME);
-		const successful = [ask, reply, result("start")];
+		assert.ok(reply.kind === "entry");
+		const successful = [ask, reply, result("start"), quiet];
 		for (const detail of [1, 2] as const) {
 			const cache = new RowCache<Row>();
 			const calls = new CallCache();
 			const before = committedRows(successful, cache, calls, NONE, NO_RESULTS, detail);
 			assert.equal(before.find((row) => row.kind === "answer")?.final, detail === 2 ? false : undefined);
-			const settled = committedRows([...successful, quiet], cache, calls, NONE, NO_RESULTS, detail);
+			const settled = committedRows(
+				[...successful, entry(SilentTurnEntry.kind, undefined, { reply: reply.entry.id })],
+				cache,
+				calls,
+				NONE,
+				NO_RESULTS,
+				detail,
+			);
 			assert.deepEqual(kinds(settled), ["edge", "user", "answer", "activity"]);
 			assert.equal(settled.find((row) => row.kind === "answer")?.final, true);
 			assert.deepEqual(
@@ -135,12 +143,57 @@ describe("committed rows", () => {
 			assistant([{ type: "text", text: "I started the job." }, call("start")], "toolUse"),
 			result("start"),
 		];
-		const continued = [...successful, quiet, assistant([{ type: "text", text: "The job is done." }])];
+		const continued = [...successful, assistant([{ type: "text", text: "The job is done." }])];
 		for (const items of [vetoed, ordinary, continued]) {
 			const rows = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 1);
 			assert.equal(rows.filter((row) => row.kind === "answer").length, items === continued ? 1 : 0);
 			assert.equal(rows.find((row) => row.kind === "activity")?.steps[0]?.kind, "note");
 		}
+	});
+
+	it("promotes the nominated earlier reply and keeps the later Steps in the same run", () => {
+		const reply = assistant([{ type: "text", text: "I started the job." }, call("start")], "toolUse");
+		assert.ok(reply.kind === "entry");
+		const items = [
+			user("Start the job"),
+			reply,
+			result("start"),
+			assistant([call("check")], "toolUse"),
+			result("check"),
+			assistant([call("quiet", STAY_SILENT_TOOL_NAME)], "toolUse"),
+			result("quiet", STAY_SILENT_TOOL_NAME),
+		];
+		assert.deepEqual(kinds(committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 1)), [
+			"edge",
+			"user",
+			"activity",
+		]);
+		const rows = committedRows(
+			[
+				...items,
+				entry(SilentTurnEntry.kind, undefined, { reply: reply.entry.id }),
+				user("Another job finished"),
+				assistant([call("again", STAY_SILENT_TOOL_NAME)], "toolUse"),
+				result("again", STAY_SILENT_TOOL_NAME),
+				entry(SilentTurnEntry.kind, undefined, { reply: null }),
+			],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			1,
+		);
+		assert.deepEqual(kinds(rows), ["edge", "user", "answer", "activity", "user"]);
+		assert.deepEqual(
+			rows.flatMap((row) => (row.kind === "answer" ? [row.entry.id] : [])),
+			[reply.entry.id],
+		);
+		const steps = rows.find((row) => row.kind === "activity")?.steps;
+		assert.deepEqual(
+			steps?.flatMap((step) => (step.kind === "call" ? [step.call.toolCall] : [])),
+			["start", "check"],
+		);
+		assert.equal(withRunHeads(rows, new RowCache<RunHeadRow>()).filter((row) => row.kind === "run-head").length, 1);
 	});
 
 	it("omits stay_silent from the assistant steps and from result-only history", () => {

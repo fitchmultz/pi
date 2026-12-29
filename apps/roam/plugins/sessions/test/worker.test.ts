@@ -1419,6 +1419,8 @@ describe("the reporter's answers", () => {
 	it("reports a silent reply only after its entire tool batch succeeds", async () => {
 		const session = await s.session("Quiet worker");
 		const tail = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+		const workGate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+		let steerIntoWork = false;
 		const start = defineTool({
 			name: "start_work",
 			description: "Start background work.",
@@ -1426,6 +1428,10 @@ describe("the reporter's answers", () => {
 			parameters: obj({}),
 			execute: async (_args, api, ctx) => {
 				await api.createTask(Sleeper, null, { ownership: { kind: "conversation" }, background: true }, ctx);
+				if (steerIntoWork) {
+					workGate.entered.resolve();
+					await workGate.release.promise;
+				}
 				return { output: [{ type: "text", text: "Started." }] };
 			},
 		});
@@ -1508,35 +1514,74 @@ describe("the reporter's answers", () => {
 		assert.equal(complete.touchedAt, stamp);
 		assert.deepEqual((await answer()).answers, [{ text: replied, at: complete.answeredAt, author: SENDER }]);
 
-		FAUX.setResponses([
-			fauxAssistantMessage([fauxText("I can try."), fauxToolCall(fail.name, {}), silent()], {
-				stopReason: "toolUse",
-				timestamp: stamp + 1,
-			}),
-			fauxAssistantMessage([{ type: "thinking", thinking: "No visible reply." }], { timestamp: stamp + 2 }),
-		]);
-		await ask("Try a failing job");
-		assert.deepEqual((await answer()).answers, []);
-		assert.deepEqual((await answer(20)).answers, [{ text: replied, at: complete.answeredAt, author: SENDER }]);
-
-		FAUX.setResponses([
-			fauxAssistantMessage([fauxToolCall(start.name, {}), silent()], {
-				stopReason: "toolUse",
-				timestamp: stamp + 3,
-			}),
-			fauxAssistantMessage("Unexpected follow-up after an automated wake."),
-		]);
-		await ask("A job finished", {
+		const earlierReply = "I started the next job.";
+		const earlierStamp = stamp + 1;
+		const bot: InputAuthor = {
 			kind: "subagent",
 			conversation: ROOT_CONVERSATION,
 			name: "Worker",
 			outcome: "answered",
-		});
+		};
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxText(earlierReply), fauxToolCall(start.name, {})], {
+				stopReason: "toolUse",
+				timestamp: earlierStamp,
+			}),
+			fauxAssistantMessage([silent()], { stopReason: "toolUse" }),
+			fauxAssistantMessage("Unexpected follow-up after the earlier reply."),
+		]);
+		steerIntoWork = true;
+		const multiRound = ask("Start another job");
+		try {
+			await workGate.entered.promise;
+			await harness.submit(
+				undefined,
+				{
+					text: "The first job finished",
+					requestId: "completion-steer",
+					author: bot,
+					whenBusy: "steer",
+				},
+				context,
+			);
+		} finally {
+			steerIntoWork = false;
+			workGate.release.resolve();
+			await multiRound;
+		}
+		const multi = await eventually(facts, (row) => row.answeredAt === earlierStamp);
+		assert.equal(multi.touchedAt, earlierStamp);
+		const expected = [
+			{ text: replied, at: complete.answeredAt, author: SENDER },
+			{ text: earlierReply, at: earlierStamp, author: SENDER },
+		];
+		assert.deepEqual((await answer()).answers, expected.slice(-1));
+		assert.deepEqual((await answer(20)).answers, expected);
+
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxText("I can try."), fauxToolCall(fail.name, {}), silent()], {
+				stopReason: "toolUse",
+				timestamp: stamp + 2,
+			}),
+			fauxAssistantMessage([{ type: "thinking", thinking: "No visible reply." }], { timestamp: stamp + 3 }),
+		]);
+		await ask("Try a failing job");
 		assert.deepEqual((await answer()).answers, []);
-		assert.deepEqual((await answer(20)).answers, [{ text: replied, at: complete.answeredAt, author: SENDER }]);
+		assert.deepEqual((await answer(20)).answers, expected);
+
+		FAUX.setResponses([
+			fauxAssistantMessage([fauxToolCall(start.name, {}), silent()], {
+				stopReason: "toolUse",
+				timestamp: stamp + 4,
+			}),
+			fauxAssistantMessage("Unexpected follow-up after an automated wake."),
+		]);
+		await ask("A job finished", bot);
+		assert.deepEqual((await answer()).answers, []);
+		assert.deepEqual((await answer(20)).answers, expected);
 		const quiet = await eventually(facts, (row) => row.attention === "none");
-		assert.equal(quiet.answeredAt, complete.answeredAt);
-		assert.equal(quiet.touchedAt, stamp);
+		assert.equal(quiet.answeredAt, earlierStamp);
+		assert.equal(quiet.touchedAt, earlierStamp);
 		const { tasks } = await harness.durable.inspect(context);
 		for (const { record } of tasks)
 			if (record.kind === Sleeper.definition.name) await harness.durable.abortTask(record.id, context);
