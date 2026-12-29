@@ -515,7 +515,6 @@ describe("the model commands", () => {
 
 	it("shows persistent on a hidden pinned Astra and switches back to fixed effort without listing it", async () => {
 		const model = "gpt-6.3-astra" as ModelId;
-		const other = "gpt-6.3-astra-alt" as ModelId;
 		const { page, provider } = await worldPage(
 			{ as: "owner", builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"] },
 			async ({ pi, person }) => {
@@ -529,7 +528,7 @@ describe("the model commands", () => {
 							reasoning: true,
 							compat: { supportsPersistentMode: true },
 						},
-						{ id: other, name: "GPT-6.3 Astra", api: "openai-responses", reasoning: true },
+						{ id: "gpt-6.3-astra-alt", name: "GPT-6.3 Astra", api: "openai-responses", reasoning: true },
 					],
 					overrides: { [model]: { hidden: true } },
 				});
