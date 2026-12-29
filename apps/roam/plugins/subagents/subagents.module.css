@@ -426,48 +426,16 @@
 	outline-offset: 0;
 }
 
-/* A touch's targets at least a finger's size: the rows, their controls and the chip's hit area (beyond its edge). */
+/* Give each action its own space, including the summary above the composer and the controls above the first row. */
 @media (pointer: coarse) {
 	.open,
-	.fold {
-		min-block-size: var(--semantic-dimension-size-x-large);
-	}
-
-	/* Archive all and Stop running keep their size (no tall heading); their finger's target is an unseen area around them. */
+	.fold,
+	.bar .summary,
 	.groupHead > button,
-	.bulkBar > button {
-		position: relative;
-	}
-
-	.groupHead > button::after,
-	.bulkBar > button::after {
-		content: "";
-		position: absolute;
-		inset-block: calc((var(--semantic-dimension-size-x-large) - 100%) / -2);
-		inset-inline: 0;
-	}
-
-	/* A row's actions keep Elanor's size; a finger's target is an unseen area around each, side by side, never
-	 * overlapping (page.md, "Phone and desktop"). */
-	.rowActions {
-		gap: calc(var(--semantic-dimension-size-x-large) - var(--semantic-dimension-size-small));
-	}
-
+	.bulkBar > button,
 	.rowActions > * {
-		position: relative;
-	}
-
-	.rowActions > *::after {
-		content: "";
-		position: absolute;
-		inset: calc((var(--semantic-dimension-size-x-large) - 100%) / -2);
-	}
-
-	.summary::after {
-		content: "";
-		position: absolute;
-		inset-block: calc((var(--semantic-dimension-size-x-large) - 100%) / -2);
-		inset-inline: 0;
+		min-block-size: 44px;
+		min-inline-size: 44px;
 	}
 }
 

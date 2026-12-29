@@ -890,8 +890,9 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   own history entry; `plugins/things/row-sheet.tsx`). Both: Cancel `[data-things-confirm-cancel]`, the act
   `[data-things-confirm-go]`, a refusal inside, only the act's outcome closing it while it is out, Back aborting its
   context.
-- **Phone touch targets** measure at least 24 × 24 CSS px. For icon-only buttons, the maximum is 32 × 32 CSS px
-  at the default text size. The target includes any invisible area that responds to a tap.
+- **Primary touch targets** in the rail, pane controls, and settings measure at least 44 × 44 CSS px under
+  `(pointer: coarse)`, independent of viewport width. If a compact icon uses an invisible hit area, keep that area
+  within its row and clear of neighboring actions. Keep fine-pointer density unchanged.
 - The standalone phone bar's account link centres a 28 px initial (`PersonInitial` with `size="small"`) in a
   44 px minimum target.
 - Elanor's `Dropdown` and `SearchableDropdown` keep their 32 px trigger and row heights.
@@ -900,7 +901,8 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   another phone sheet. For a single write, `pending` prevents another pick without unmounting the focused
   trigger. Omit `onPick` for a plain value.
   Without `presentation`, the row still opens a desktop menu or a phone sheet.
-- The coding app's phone session strip matches the desktop tab height of 36 px by default.
+- The coding app's phone session strip matches the desktop tab height of 36 px with a fine pointer.
+  On a coarse pointer, the tabs and their close buttons have separate 44 px minimum targets.
   Each view tab fits its label up to the strip's width limit. It reserves the close button's space even when
   inactive, so a second tap cannot land on a neighbouring tab. Its × and + buttons keep Elanor's own sizes.
   The + drawer uses the same `RowSheet` as New's ⋯ menu. Side entries and unopened session things share one

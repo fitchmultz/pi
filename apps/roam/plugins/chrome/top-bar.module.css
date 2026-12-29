@@ -76,6 +76,38 @@
 	padding-right: 12px;
 }
 
+@media (pointer: coarse) {
+	[data-standalone-phone-bar] .compact {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+
+	/* The offline icon is the reconnect control on touch phones, where its text can crowd out Account. */
+	[data-standalone-phone-bar] .status[data-connection-interactive] {
+		display: grid;
+		place-items: center;
+
+		> :is(svg, .reconnect) {
+			grid-area: 1 / 1;
+		}
+
+		> svg {
+			z-index: 1;
+			pointer-events: none;
+		}
+	}
+
+	[data-standalone-phone-bar] .reconnect {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+		padding: 0;
+	}
+
+	[data-standalone-phone-bar] .reconnectLabel {
+		display: none;
+	}
+}
+
 /* The visual centres of the count and Inbox dot sit 7px above the icons' centre. */
 .count {
 	position: absolute;

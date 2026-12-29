@@ -426,3 +426,64 @@ a.row {
 		var(--semantic-dimension-space-gap-x-small)
 	);
 }
+
+@media (pointer: coarse) {
+	.row,
+	.input,
+	.end > :is(button, input, [role="combobox"]) {
+		min-block-size: 44px;
+	}
+
+	.row[data-narrow] {
+		min-block-size: max(44px, var(--semantic-dimension-size-x-large));
+	}
+
+	/* Size each action's track to its contents, including a localized Reset label wider than an icon. */
+	.item:has(> .row:is([data-more], [data-aside])):not(:has(> .row:not([data-more]) ~ .aside > [role="switch"])) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto;
+		align-items: center;
+
+		> .row {
+			grid-column: 1;
+			grid-row: 1;
+			align-self: stretch;
+			padding-inline-end: var(--semantic-dimension-space-padding-small);
+		}
+
+		> .row[data-aside] > .end {
+			position: static;
+		}
+
+		> :is(.more, .aside) {
+			position: static;
+			grid-row: 1;
+			margin-block: 0;
+			margin-inline: 0 var(--semantic-dimension-space-padding-x-small);
+		}
+
+		> .aside {
+			grid-column: 2;
+		}
+
+		> .more {
+			grid-column: 3;
+		}
+	}
+
+	/* A linked switch stays just before the clickable row's chevron. */
+	.row[data-aside]:not([data-more]):has(~ .aside > [role="switch"]) {
+		padding-inline-end: calc(
+			var(--semantic-dimension-space-padding-small) +
+			var(--semantic-dimension-size-icon) +
+			var(--semantic-dimension-space-gap-medium) +
+			max(44px, var(--semantic-dimension-size-large))
+		);
+	}
+
+	.more,
+	.aside > :is(button, [role="switch"]) {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}

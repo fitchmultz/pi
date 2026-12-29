@@ -5,13 +5,52 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { Button } from "@earendil-works/elanor-react";
 import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { AgentsFilesKind } from "@earendil-works/pi-roam/v1/prompt";
-import { PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
+import { SettingsIcon } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
+import { ActionRow, ChoiceRow, RowList } from "../rows.tsx";
 import { FACE } from "./share-selectors.ts";
 import { BY, thingsPage } from "./things-page.tsx";
+
+it("PIF-466: a Settings row has a 44px target on a wide touch screen", async () => {
+	const page = await componentPage({ builtIns: ["things"], viewport: { ...DESKTOP, width: 900, phone: true } });
+	page.render(
+		<RowList>
+			<ActionRow Icon={SettingsIcon} label="Configure" onChoose={() => undefined} />
+		</RowList>,
+	);
+	assert.ok(matchMedia("(pointer: coarse)").matches);
+	const row = await page.screen.findByRole("button", { name: "Configure" });
+	const { width, height } = row.getBoundingClientRect();
+	assert.ok(width >= 44 && height >= 44, `Settings row: ${width} × ${height}`);
+});
+
+it("PIF-466: a Settings row leaves room for a translated Reset action and its menu", async () => {
+	const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
+	const name = "A long name for the inherited setting being overridden";
+	page.render(
+		<RowList>
+			<ChoiceRow
+				Icon={undefined}
+				aside={<Button hierarchy="tertiary">Zurücksetzen</Button>}
+				more={{ label: "More options", onChoose: () => undefined }}
+				name={name}
+				onChoose={() => undefined}
+			/>
+		</RowList>,
+	);
+	assert.ok(matchMedia("(pointer: coarse)").matches);
+	const row = (await page.screen.findByRole("button", { name })).getBoundingClientRect();
+	const reset = page.screen.getByRole("button", { name: "Zurücksetzen" }).getBoundingClientRect();
+	const more = page.screen.getByRole("button", { name: "More options" }).getBoundingClientRect();
+	assert.ok(reset.width > 48 && reset.height >= 44, "the translated action is wider than an icon");
+	assert.ok(row.right <= reset.left && reset.right <= more.left, "all three targets have their own space");
+});
 
 describe("a workspace's Settings rows (phone)", () => {
 	it("identifies the source of each disabled item with the same name before enabling it", async () => {

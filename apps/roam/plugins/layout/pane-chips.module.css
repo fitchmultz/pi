@@ -39,6 +39,24 @@
 	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
 }
 
+@media (pointer: coarse) {
+	.header {
+		min-block-size: 44px;
+	}
+
+	.header [data-icon-button],
+	.row [data-icon-button],
+	.chips :is([role="tab"], [data-pane-close]) {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+
+	.chips [role="tab"] {
+		align-items: center;
+		justify-content: center;
+	}
+}
+
 /* A pane's body is the query container of the view in it: a view's `@container` rule follows its pane's width. */
 .body {
 	container-type: inline-size;

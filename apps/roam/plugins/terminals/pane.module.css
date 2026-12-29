@@ -160,6 +160,18 @@
 	min-inline-size: var(--semantic-dimension-size-x-large);
 }
 
+@media (pointer: coarse) {
+	.row,
+	.touch {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+
+	.rowClose {
+		visibility: visible;
+	}
+}
+
 /* A phone's switcher: the pane's own title, a full touch target, shrinking with an ellipsis. */
 .switcher {
 	flex: none;

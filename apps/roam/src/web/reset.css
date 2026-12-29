@@ -54,6 +54,14 @@ body {
 	user-select: text;
 }
 
+/* The kit's default actions and menu rows are compact even on large touch screens. */
+@media (pointer: coarse) {
+	:where(button[data-hierarchy="primary"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}
+
 /* Portals render outside the root, which isolates its stacking context. */
 #root {
 	height: 100%;

@@ -1,4 +1,4 @@
-// A desktop session pane's 40px command bar; views may add tabs below it.
+// A session pane's command bar; views may add tabs below it.
 
 import { IconButton } from "@earendil-works/elanor-react";
 import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";

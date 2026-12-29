@@ -28,7 +28,7 @@
 	display: none;
 }
 
-/* Match the Things toggle's selected square and the sidebar trigger. Only the hit target grows on a phone. */
+/* Match the Things toggle's selected square and the sidebar trigger. The hit target can grow around it. */
 .controls > [data-icon-button]::before {
 	inline-size: var(--semantic-dimension-size-small);
 	block-size: var(--semantic-dimension-size-small);
@@ -189,7 +189,7 @@
  * the same cell). A row
  * with no lead (a session's) starts with its name, where a lead would stand. A lead and a gap as Elanor's side
  * navigation link has them; its padding `--rail-row-start` and `--rail-row-end`, so a name starts under
- * "+ New"'s glyph. 32 px tall on a desktop, 40 px on a phone. */
+ * "+ New"'s glyph. At least 44 px tall with a coarse pointer, even in the sidebar. */
 .line {
 	position: relative;
 	display: grid;
@@ -359,8 +359,8 @@
 	block-size: 100%;
 }
 
-/* A present place's lead is its fold: Elanor's compact icon button (24 px) centred on the lead's 20 px column, its icon
- * at rest. On a phone its touch target is 48 px wide and the row's height, an unseen area around it. */
+/* A present place's lead is its fold: Elanor's compact icon button centred on the lead's icon column, with an
+ * unseen hit area around it for touch. */
 .foldLead {
 	justify-self: center;
 	color: var(--semantic-color-icon-secondary);
@@ -854,11 +854,48 @@
 	gap: var(--semantic-dimension-space-gap-medium);
 }
 
-/* A row's ⋯ on a phone: 48 px wide, the row's height, its target reaching the row's end. */
+/* A row's ⋯ on a phone: 48 px wide, its target reaching the row's end. */
 .touch {
 	min-block-size: var(--semantic-dimension-size-large);
 	min-inline-size: var(--semantic-dimension-size-x-large);
 	margin-inline-end: calc(-1 * var(--rail-row-end));
+}
+
+@media (pointer: coarse) {
+	.line,
+	.foldLine,
+	.foldButton,
+	.attentionButton,
+	.attentionButton[data-compact],
+	.actions [data-icon-start] {
+		min-block-size: max(44px, var(--semantic-dimension-size-large));
+	}
+
+	.controls > [data-icon-button],
+	.attentionButton[data-compact],
+	.more,
+	.line [data-coding-row-split],
+	.reveal > button {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+
+	.touch {
+		min-block-size: max(44px, var(--semantic-dimension-size-large));
+	}
+
+	/* Keep the compact glyph and reserve the rest of the row for its link and trailing actions. */
+	.foldLead::after {
+		content: "";
+		position: absolute;
+		inset-block: min(0px, (100% - 44px) / 2);
+		inset-inline: min(0px, (100% - 44px) / 2);
+	}
+
+	.foldLead.sessionLead {
+		align-self: center;
+		margin-block-start: 0;
+	}
 }
 
 /* A row menu's destructive item (Remove): the danger colour, its icon too. */

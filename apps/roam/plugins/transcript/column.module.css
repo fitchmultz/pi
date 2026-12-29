@@ -42,6 +42,23 @@
 	max-inline-size: none;
 }
 
+@media (pointer: coarse) {
+	.column {
+		--transcript-card-header: max(44px, var(--semantic-dimension-size-medium));
+	}
+
+	/* Elanor's FileCard titles use the header height for their hit area. Port cards already reserve their own. */
+	.column :where([data-transcript-call], [data-transcript-shown])
+		article[data-status][aria-labelledby]:not([data-ports-card-forward]) {
+		--semantic-dimension-size-medium: var(--transcript-card-header);
+
+		[data-icon-button] {
+			min-block-size: 44px;
+			min-inline-size: 44px;
+		}
+	}
+}
+
 /*
  * Wide: padded 32px, and a composer in it hangs its field out by its text inset (`--transcript-composer-hang`, the
  * composer's knob, `contract.web.ts`: 16px, Max's Composer spec), so its text stands on the keylines. Past 42rem, not

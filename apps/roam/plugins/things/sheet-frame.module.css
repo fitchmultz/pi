@@ -76,3 +76,10 @@
 [data-sheet-frame="drawer"] > .body {
 	--sheet-gutter: var(--semantic-dimension-space-padding-x-large);
 }
+
+@media (pointer: coarse) {
+	:is(.pane, .modal, .drawer) [data-sheet-close] {
+		min-block-size: 44px;
+		min-inline-size: 44px;
+	}
+}

@@ -99,3 +99,9 @@
 		min-block-size: var(--semantic-dimension-size-x-large);
 	}
 }
+
+@media (pointer: coarse) {
+	.row {
+		min-block-size: max(44px, var(--semantic-dimension-size-x-large));
+	}
+}
