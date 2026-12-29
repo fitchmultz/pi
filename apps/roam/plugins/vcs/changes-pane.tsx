@@ -746,13 +746,15 @@ function Diffs({
 				layout={layout}
 				onOpen={onOpen}
 				onViewed={onViewed}
-				opened={opened.get(file.path) ?? (one || file.additions + file.deletions <= MANY_LINES)}
+				opened={
+					stagedPreview ? true : (opened.get(file.path) ?? (one || file.additions + file.deletions <= MANY_LINES))
+				}
 				stale={stale}
 				staged={stagedPreview}
 				place={place}
 				review={review}
 				threads={byFile.get(file.path) ?? NO_THREADS}
-				viewed={viewed.has(file.path)}
+				viewed={stagedPreview ? false : viewed.has(file.path)}
 				working={fileWorking}
 			/>
 		);
@@ -1086,7 +1088,7 @@ function WorkingTreeControls({
 }) {
 	const { t } = useMessages(messages);
 	const [confirmingDiscard, setConfirmingDiscard] = useState<string>();
-	const { staged, unstaged, capabilities } = workingTree;
+	const { staged, unstaged, capabilities, cut: truncated } = workingTree;
 	const hasStaged = staged.length > 0;
 	const hasUnstaged = unstaged.length > 0;
 	const canStageAll = hasUnstaged && capabilities.stage;
@@ -1104,7 +1106,9 @@ function WorkingTreeControls({
 			{hasStaged ? (
 				<section className={styles.stagedSection} data-vcs-staged-section="">
 					<div className={styles.workingHead}>
-						<Text className={styles.workingTitle}>{t("stagedHeading", staged.length)}</Text>
+						<Text className={styles.workingTitle}>
+							{truncated ? `${t("stagedHeading", staged.length)}+` : t("stagedHeading", staged.length)}
+						</Text>
 						{canUnstageAll ? (
 							<Button
 								className={styles.fileAction}
@@ -1148,6 +1152,11 @@ function WorkingTreeControls({
 							</li>
 						))}
 					</ul>
+					{truncated ? (
+						<Text className={styles.note} data-vcs-working-truncated="">
+							{t("filesCut")}
+						</Text>
+					) : null}
 					{canCommit ? (
 						<form
 							className={styles.commitBar}
@@ -1157,14 +1166,20 @@ function WorkingTreeControls({
 								onCommit(commitMessage);
 							}}
 						>
-							<input
+							<textarea
 								aria-label={t("commitMessage")}
 								className={styles.commitInput}
 								data-vcs-commit-message=""
 								disabled={stale || pending}
 								onChange={(event) => onCommitMessage(event.target.value)}
+								onKeyDown={(event) => {
+									if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+									if (event.shiftKey && !event.metaKey && !event.ctrlKey) return;
+									event.preventDefault();
+									if (!stale && !pending && commitMessage.trim() !== "") onCommit(commitMessage);
+								}}
 								placeholder={t("commitPlaceholder")}
-								type="text"
+								rows={1}
 								value={commitMessage}
 							/>
 							<Button
@@ -1182,7 +1197,9 @@ function WorkingTreeControls({
 			{hasUnstaged ? (
 				<section className={styles.stagedSection} data-vcs-unstaged-section="">
 					<div className={styles.workingHead}>
-						<Text className={styles.workingTitle}>{t("unstagedHeading", unstaged.length)}</Text>
+						<Text className={styles.workingTitle}>
+							{truncated ? `${t("unstagedHeading", unstaged.length)}+` : t("unstagedHeading", unstaged.length)}
+						</Text>
 						{canStageAll ? (
 							<Button
 								className={styles.fileAction}

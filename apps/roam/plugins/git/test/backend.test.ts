@@ -368,4 +368,39 @@ describe("git working-tree quick actions", () => {
 			await rm(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("preserves unresolved merge conflicts when unstaging all", async () => {
+		const dir = await freshRepo();
+		try {
+			await git(dir, "checkout", "-b", "other");
+			await writeFile(join(dir, "a.txt"), "other-branch\n");
+			await git(dir, "add", "a.txt");
+			await git(dir, "commit", "-m", "Other change");
+			await git(dir, "checkout", "main");
+			await writeFile(join(dir, "a.txt"), "main-branch\n");
+			await git(dir, "add", "a.txt");
+			await git(dir, "commit", "-m", "Main change");
+			// Trigger a real UU merge conflict on a.txt.
+			assert.throws(() => git(dir, "merge", "other"));
+			// Also stage a separate regular file while the conflict is active.
+			await writeFile(join(dir, "regular.txt"), "staged alongside conflict\n");
+			await GIT_BACKEND.stage!(env, dir, { kind: "paths", paths: ["regular.txt"] }, context);
+			const before = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(
+				before.staged.map((f) => f.path),
+				["regular.txt"],
+			);
+			assert.ok(before.unstaged.some((f) => f.path === "a.txt"));
+
+			// Unstage all must unstage regular.txt without destroying a.txt's unmerged conflict stages.
+			await GIT_BACKEND.unstage!(env, dir, { kind: "all" }, context);
+			const after = await GIT_BACKEND.working!(env, dir, context);
+			assert.deepEqual(after.staged, []);
+			assert.ok(after.unstaged.some((f) => f.path === "a.txt"));
+			const unmerged = await git(dir, "ls-files", "-u");
+			assert.match(unmerged, /\ba\.txt$/m);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
 });

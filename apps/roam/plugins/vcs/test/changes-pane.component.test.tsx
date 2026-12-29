@@ -398,7 +398,10 @@ describe("inline drafts", () => {
 		await change(many(100));
 		await page.user.click(document.querySelector("[data-vcs-refresh]")!);
 		await page.screen.findByText("99.txt");
-		assert.equal(document.querySelector("textarea")?.value, "keep");
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>("textarea:not([data-vcs-commit-message])")?.value,
+			"keep",
+		);
 		await waitFor(() =>
 			assert.equal(document.querySelector<HTMLButtonElement>("[data-vcs-comment-save]")?.disabled, false),
 		);
@@ -459,17 +462,23 @@ describe("inline drafts", () => {
 		await startNote(page);
 		await page.user.click(document.querySelector("[data-vcs-whole]")!);
 		await page.screen.findByText("context");
-		assert.equal(document.querySelector("textarea")?.value, "new note");
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>("textarea:not([data-vcs-commit-message])")?.value,
+			"new note",
+		);
 		await change({ "a.txt": `second\n${tail}` });
 		await page.user.click(document.querySelector("[data-vcs-refresh]")!);
 		await page.screen.findByText("second");
 		assert.ok(!document.querySelector("[data-selected]"));
-		assert.equal(document.querySelector("textarea")?.value, "new note");
+		assert.equal(
+			document.querySelector<HTMLTextAreaElement>("textarea:not([data-vcs-commit-message])")?.value,
+			"new note",
+		);
 		assert.ok(page.screen.getByText("first"));
 		await pressAt(page, "[data-vcs-comment-save]");
 		assert.deepEqual(saves(), []);
 		await page.user.click(page.screen.getByRole("button", { name: "Cancel" }));
-		assert.ok(!document.querySelector("textarea"));
+		assert.ok(!document.querySelector("textarea:not([data-vcs-commit-message])"));
 	});
 });
 
@@ -811,11 +820,13 @@ describe("working-tree quick actions", () => {
 		await page.user.click(await present('[data-vcs-unstage-item="a.txt"]'));
 		await waitFor(() => assert.equal(document.querySelector('[data-vcs-staged-file="a.txt"]'), null));
 
-		// Stage all and commit.
+		// Stage all and commit (preserving multiline subject + body via Shift+Enter).
 		await page.user.click(await present("[data-vcs-stage-all]"));
 		await present('[data-vcs-staged-file="fresh.txt"]');
-		const input = (await present("[data-vcs-commit-message]")) as HTMLInputElement;
-		await page.user.type(input, "Commit from Changes pane");
+		const input = (await present("[data-vcs-commit-message]")) as HTMLTextAreaElement;
+		await page.user.click(input);
+		await page.user.keyboard("Commit from Changes pane{Shift>}{Enter}{/Shift}{Shift>}{Enter}{/Shift}Body details");
+		assert.equal(input.value, "Commit from Changes pane\n\nBody details");
 		await page.user.click(await present("[data-vcs-commit]"));
 		await page.screen.findByText("Commit from Changes pane");
 		assert.equal(document.querySelector("[data-vcs-staged-section]"), null);
@@ -837,21 +848,23 @@ describe("working-tree quick actions", () => {
 		await page.screen.findByText(NOTHING);
 	});
 
-	it("previews the staged-only diff when clicking a file in the Staged section", async () => {
+	it("previews the staged-only diff expanded even after marking the file Viewed in the combined diff", async () => {
 		const { page } = await opened({
 			base: { "a.txt": "original\n" },
 			working: { "a.txt": "staged-only-line\n" },
 			unstaged: { "a.txt": "staged-only-line\nunstaged-extra-line\n" },
 		});
-		// Combined working diff shows both lines initially.
+		// Combined working diff shows both lines initially; mark Viewed to collapse it.
 		await page.screen.findByText("unstaged-extra-line");
-		// Clicking the staged entry shows only the staged diff (git diff --cached).
+		await page.user.click(page.screen.getByRole("checkbox", { name: "Viewed" }));
+		await waitFor(() => assert.equal(page.screen.queryByText("unstaged-extra-line"), null));
+		// Clicking the staged entry still opens the staged-only diff (git diff --cached).
 		await page.user.click(await present('[data-vcs-staged-preview="a.txt"]'));
 		await present('[data-vcs-staged-preview-section="a.txt"]');
 		await page.screen.findByText("staged-only-line");
 		assert.equal(page.screen.queryByText("unstaged-extra-line"), null);
-		// Returning to All files restores the combined working diff.
+		// Returning to All files restores the combined view (with Viewed preserved).
 		await page.user.click(await present("[data-vcs-all-files]"));
-		await page.screen.findByText("unstaged-extra-line");
+		await waitFor(() => assert.equal(document.querySelector('[data-vcs-staged-preview-section="a.txt"]'), null));
 	});
 });

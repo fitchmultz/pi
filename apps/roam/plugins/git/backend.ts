@@ -349,14 +349,33 @@ async function stageTarget(git: Git, target: WorkingTarget, context: Context): P
 }
 
 /**
- * Unstages `target` from the index, handling unborn branches (no HEAD commit yet) and staged renames cleanly.
- * For staged renames, both the new path and its previous path are reset together so no stray deletion stays staged.
+ * Unstages `target` from the index, handling unborn branches (no HEAD commit yet), unresolved merge conflicts, and
+ * staged renames cleanly. During a merge conflict, `all` unstages only non-unmerged staged paths so conflict stages
+ * stay intact. For staged renames, both the new path and its previous path are reset together.
  */
 async function unstageTarget(git: Git, target: WorkingTarget, context: Context): Promise<void> {
 	const head = await git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 4096, context);
 	const hasHead = head.exitCode === 0;
 	switch (target.kind) {
-		case "all":
+		case "all": {
+			const unmerged = await git.must(["ls-files", "-u", "-z"], 64 * 1024, context);
+			if (unmerged.stdout !== "") {
+				const out = await git.must(
+					["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+					8 * 1024 * 1024,
+					context,
+				);
+				const { staged } = porcelainStatus(out.stdout);
+				const paths = new Set<string>();
+				for (const entry of staged) {
+					paths.add(entry.path);
+					if (entry.previous !== undefined) paths.add(entry.previous);
+				}
+				const list = [...paths];
+				if (list.length === 0) return;
+				await unstageLiteralPaths(git, hasHead, list, context);
+				return;
+			}
 			if (hasHead) await git.mustWrite(["reset", "-q", "HEAD"], 64 * 1024, context);
 			else
 				await git.mustWrite(
@@ -365,13 +384,28 @@ async function unstageTarget(git: Git, target: WorkingTarget, context: Context):
 					context,
 				);
 			return;
+		}
 		case "paths": {
 			assertRepoPaths(target.paths);
 			const expanded = await withRenamedPeers(git, target.paths, context);
-			if (hasHead) await git.mustWrite(["reset", "-q", "HEAD", "--", ...expanded], 64 * 1024, context);
-			else await git.mustWrite(["rm", "--cached", "-f", "-q", "--", ...expanded], 64 * 1024, context);
+			await unstageLiteralPaths(git, hasHead, expanded, context);
 			return;
 		}
+	}
+}
+
+/** Unstages explicit repository-relative paths in bounded batches using literal pathspecs. */
+async function unstageLiteralPaths(
+	git: Git,
+	hasHead: boolean,
+	paths: readonly string[],
+	context: Context,
+): Promise<void> {
+	const BATCH = 200;
+	for (let at = 0; at < paths.length; at += BATCH) {
+		const chunk = paths.slice(at, at + BATCH);
+		if (hasHead) await git.mustWrite(["reset", "-q", "HEAD", "--", ...chunk], 64 * 1024, context);
+		else await git.mustWrite(["rm", "--cached", "-f", "-q", "--", ...chunk], 64 * 1024, context);
 	}
 }
 

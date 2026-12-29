@@ -454,7 +454,7 @@
 
 .commitBar {
 	display: flex;
-	align-items: center;
+	align-items: flex-end;
 	gap: var(--semantic-dimension-space-gap-x-small);
 }
 
@@ -462,12 +462,16 @@
 	flex: 1 1 auto;
 	min-inline-size: 0;
 	min-block-size: var(--semantic-dimension-size-small);
+	max-block-size: 8rem;
 	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-small);
 	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-primary);
 	border-radius: var(--semantic-dimension-radius-small);
 	background: var(--semantic-color-background-canvas);
 	color: var(--semantic-color-text-primary);
 	font: var(--semantic-typography-ui-secondary);
+	line-height: 1.4;
+	resize: vertical;
+	field-sizing: content;
 }
 
 .stagedBadge {
