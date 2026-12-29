@@ -1447,6 +1447,25 @@ describe("automatic swarm collapsing", () => {
 		assert.equal(cutCancelled.name, "cut-worker");
 		assert.equal(cutCancelled.model, "gpt-6.2-sol");
 		assert.equal(cutCancelled.status, "stopped");
+
+		const busyRow = {
+			conversation: "conv-busy-1",
+			name: "busy-worker",
+			model: null,
+			lastActivityAt: Date.now(),
+			run: { kind: "busy", work: { startedAt: Date.now() - 45_000 } },
+		};
+		const busyTile = spawnTile({
+			key: "script-1/c3",
+			args: { kind: "object", value: { name: "busy-worker" } },
+			subject: { conversation: "conv-busy-1" },
+			durationMs: 200,
+			callStatusValue: "done",
+			step: "script-1",
+			index: { byConversation: new Map([["conv-busy-1", busyRow as never]]), byName: new Map() },
+		});
+		assert.equal(busyTile.status, "running");
+		assert.notEqual(busyTile.meta, "200ms", "busy subagent shows live elapsed runtime instead of launch latency");
 	});
 });
 

@@ -141,7 +141,7 @@ describe("the subagents' list", () => {
 	// while it still filtered.
 	it("keeps a typed filter shown while it filters, and keeps Stop running visible for filtered-out active agents", async () => {
 		const { page, session, agents, writer } = await opened(10);
-		await writer.run({ conversation: agents[9]!, running: true }, context);
+		await writer.run({ conversation: agents[2]!, running: true }, context);
 		await present("[data-subagents-stop-running]");
 		const filter = await waitFor(() => {
 			const found = document.querySelector<HTMLInputElement>(
@@ -151,7 +151,7 @@ describe("the subagents' list", () => {
 			return found;
 		});
 		await page.user.type(filter, "agent-1");
-		for (const conversation of agents.slice(3, 9))
+		for (const conversation of agents.slice(3))
 			await asAgent(session, "archiveAgent", { conversation, archived: true });
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-subagents-row]").length, 1));
 		assert.ok(document.querySelector("[data-subagents-filter]") !== null, "the filter still shows");

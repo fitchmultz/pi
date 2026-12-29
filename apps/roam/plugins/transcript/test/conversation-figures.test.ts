@@ -14,7 +14,6 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { Spend } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
-import { viewMapper } from "../../sessions/media-references.ts";
 import {
 	byCost,
 	type ConversationSpend,
@@ -486,34 +485,29 @@ describe("Durable rollover context parity", () => {
 		);
 	});
 
-	it("preserves context edits through sessions viewMapper so post-compaction replacements do not double-count", () => {
-		const oldPrompt = "a".repeat(7000);
-		const replacementPrompt = "b".repeat(3500);
-		const rawEntries = [
+	it("counts post-compaction emptied system prompt replacements using preserved omit edits without double-counting", () => {
+		const items: TranscriptItem[] = [
 			{
-				id: ids.entry(1),
-				conversationId: 1,
-				kind: "pi.system",
-				model: [{ role: "system", content: oldPrompt, timestamp: 1 }],
+				kind: "entry",
+				entry: {
+					id: ids.entry(1),
+					conversationId: 1,
+					kind: "pi.system",
+					model: [{ role: "system", content: "", emptied: { type: "text", chars: 7000 }, timestamp: 1 }],
+				} as unknown as EntryRecord,
 			},
 			{
-				id: ids.entry(2),
-				conversationId: 1,
-				kind: "pi.compaction",
-				head: ids.entry(1),
-				model: [{ role: "system", content: replacementPrompt, timestamp: 2 }],
-				edits: [{ target: ids.entry(1), action: "omit" }],
+				kind: "entry",
+				entry: {
+					id: ids.entry(2),
+					conversationId: 1,
+					kind: "pi.compaction",
+					head: ids.entry(1),
+					model: [{ role: "system", content: "", emptied: { type: "text", chars: 3500 }, timestamp: 2 }],
+					edits: [{ target: ids.entry(1), action: "omit" }],
+				} as unknown as EntryRecord,
 			},
-		] as unknown as EntryRecord[];
-		const mapped = viewMapper()({
-			conversation: { id: 1 },
-			entries: rawEntries,
-			docs: {},
-		} as unknown as Parameters<ReturnType<typeof viewMapper>>[0]);
-		const items: TranscriptItem[] = mapped.entries.map((entry) => ({
-			kind: "entry",
-			entry: entry as unknown as EntryRecord,
-		}));
+		];
 		// Omit edit drops old entry 1 (2,000 tokens) so only the replacement prompt (1,000 tokens) is counted, not 3,000.
 		assert.equal(transcriptFigures(items).context, 1000);
 	});

@@ -189,18 +189,18 @@ function resolveSpawnState(
 	return { status: "done" };
 }
 
-/** Resolves elapsed duration for a spawn tile from explicit duration, details, or live work start time. */
+/** Resolves elapsed duration for a spawn tile, preferring live work elapsed time while the child is busy. */
 function spawnElapsedMeta(
 	durationMs: number | undefined,
 	details: unknown,
 	live: SubagentRow | undefined,
 ): string | undefined {
+	if (live !== undefined && live.run.kind === "busy" && live.run.work !== undefined) {
+		return formatElapsedMs(Math.max(0, Date.now() - live.run.work.startedAt));
+	}
 	const known = durationMs ?? readNumber(details, "durationMs") ?? readNumber(details, "elapsedMs");
 	if (known !== undefined) {
 		return formatElapsedMs(known);
-	}
-	if (live !== undefined && live.run.kind === "busy" && live.run.work !== undefined) {
-		return formatElapsedMs(Math.max(0, Date.now() - live.run.work.startedAt));
 	}
 	return undefined;
 }

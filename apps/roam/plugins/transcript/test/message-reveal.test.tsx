@@ -235,7 +235,12 @@ for (const input of ["a wheel", "a key"] as const)
 			w.requests.map((q) => q.maxEntry ?? q.minEntry),
 			[target, target],
 		);
-		await waitFor(() => assert.equal(element.scrollTop, 1600, "at the end before the reader scrolls"));
+		await waitFor(() =>
+			assert.ok(
+				element.scrollTop >= 1600 && element.scrollTop === element.scrollHeight - element.clientHeight,
+				"at the end before the reader scrolls",
+			),
+		);
 		const before = element.scrollTop;
 		element.focus({ preventScroll: true });
 		await w.page.user.mouse.move(element);

@@ -91,6 +91,29 @@ describe("images as references", () => {
 			emptied: { type: "text", chars: "secret prompt".length },
 		});
 		assert.ok(!JSON.stringify(shownReplace).includes(PNG), "raw media bytes never leak inside replace edits");
+		const compactionMapped = viewMapper()(
+			view([
+				{
+					id: 10,
+					conversationId: 1,
+					kind: "pi.system",
+					model: [{ role: "system", content: "a".repeat(7000), timestamp: 1 }],
+				},
+				{
+					id: 11,
+					conversationId: 1,
+					kind: "pi.compaction",
+					head: 10,
+					model: [{ role: "system", content: "b".repeat(3500), timestamp: 2 }],
+					edits: [{ target: 10, action: "omit" }],
+				},
+			]),
+		) as unknown as {
+			entries: Array<{ edits?: unknown; model: Array<{ content: string; emptied?: { chars: number } }> }>;
+		};
+		assert.deepEqual(compactionMapped.entries[1]?.edits, [{ target: 10, action: "omit" }]);
+		assert.equal(compactionMapped.entries[0]?.model[0]?.emptied?.chars, 7000);
+		assert.equal(compactionMapped.entries[1]?.model[0]?.emptied?.chars, 3500);
 	});
 
 	it("maps each entry once across views and keeps the documents unless a queued input has an image", () => {
