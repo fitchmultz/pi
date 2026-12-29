@@ -125,6 +125,21 @@ describe("git's output read", () => {
 		assert.deepEqual([...dirty], ["dirty-mod", "untracked-mod"]);
 	});
 
+	it("discards unterminated trailing records and truncated renames missing their previous path", () => {
+		assert.deepEqual(porcelainStatus("M  ok.ts\0 M cut-off.ts"), {
+			staged: [{ path: "ok.ts", status: "modified", untracked: false }],
+			unstaged: [],
+		});
+		assert.deepEqual(porcelainStatus("M  ok.ts\0R  dst.ts\0src-cut"), {
+			staged: [{ path: "ok.ts", status: "modified", untracked: false }],
+			unstaged: [],
+		});
+		assert.deepEqual(porcelainStatus("M  ok.ts\0R  dst.ts\0"), {
+			staged: [{ path: "ok.ts", status: "modified", untracked: false }],
+			unstaged: [],
+		});
+	});
+
 	it("extracts created commit short hashes from git commit stdout", () => {
 		assert.equal(committedShortId("[main abc1234] Add feature\n 1 file changed\n"), "abc1234");
 		assert.equal(committedShortId("[main (root-commit) deadbeef] Initial commit\n"), "deadbeef");

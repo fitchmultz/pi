@@ -1127,7 +1127,7 @@ function WorkingTreeControls({
 	) {
 		setConfirmingDiscard(undefined);
 	}
-	if (!hasStaged && !hasUnstaged && !showCommitBar && error === undefined) return null;
+	if (!hasStaged && !hasUnstaged && !canStageAll && !showCommitBar && error === undefined) return null;
 	const commitBar = showCommitBar ? (
 		<form
 			className={styles.commitBar}
@@ -1228,7 +1228,7 @@ function WorkingTreeControls({
 					{commitBar}
 				</section>
 			) : null}
-			{hasUnstaged ? (
+			{hasUnstaged || canStageAll ? (
 				<section className={styles.stagedSection} data-vcs-unstaged-section="">
 					<div className={styles.workingHead}>
 						<Text className={styles.workingTitle}>
@@ -1247,79 +1247,82 @@ function WorkingTreeControls({
 							</Button>
 						) : null}
 					</div>
-					<ul className={styles.stagedList} data-vcs-unstaged-list="">
-						{unstaged.map((file) => {
-							const canDiscard = !file.untracked && !file.conflicted && !file.submodule && capabilities.discard;
-							const confirming = confirmingDiscard === file.path;
-							return (
-								<li className={styles.stagedRow} data-vcs-unstaged-file={file.path} key={file.path}>
-									<StatusLetter status={file.status} />
-									<span className={styles.stagedPath} title={file.path}>
-										{file.path}
-									</span>
-									{file.conflicted ? (
-										<span className={styles.conflictBadge} data-vcs-conflict-badge="">
-											{t("conflictBadge")}
+					{hasUnstaged ? (
+						<ul className={styles.stagedList} data-vcs-unstaged-list="">
+							{unstaged.map((file) => {
+								const canDiscard =
+									!file.untracked && !file.conflicted && !file.submodule && capabilities.discard;
+								const confirming = confirmingDiscard === file.path;
+								return (
+									<li className={styles.stagedRow} data-vcs-unstaged-file={file.path} key={file.path}>
+										<StatusLetter status={file.status} />
+										<span className={styles.stagedPath} title={file.path}>
+											{file.path}
 										</span>
-									) : null}
-									{capabilities.stage && !file.submoduleDirtyOnly ? (
-										<Button
-											className={styles.fileAction}
-											data-vcs-stage-item={file.path}
-											density="compact"
-											disabled={stale || pending}
-											hierarchy="tertiary"
-											onClick={() =>
-												onStageFile(file.path, file.status === "renamed" ? file.previous : undefined)
-											}
-										>
-											{t("stage")}
-										</Button>
-									) : null}
-									{canDiscard ? (
-										confirming ? (
-											<span className={styles.discardConfirm} data-vcs-discard-item-prompt={file.path}>
-												<Button
-													className={styles.discardConfirmButton}
-													data-vcs-discard-item-confirm={file.path}
-													density="compact"
-													disabled={stale || pending}
-													hierarchy="secondary"
-													onClick={() => {
-														setConfirmingDiscard(undefined);
-														onDiscardFile(file.path);
-													}}
-												>
-													{t("discardConfirmButton")}
-												</Button>
-												<Button
-													className={styles.cancel}
-													data-vcs-discard-item-cancel={file.path}
-													density="compact"
-													disabled={stale || pending}
-													hierarchy="tertiary"
-													onClick={() => setConfirmingDiscard(undefined)}
-												>
-													{t("cancel")}
-												</Button>
+										{file.conflicted ? (
+											<span className={styles.conflictBadge} data-vcs-conflict-badge="">
+												{t("conflictBadge")}
 											</span>
-										) : (
+										) : null}
+										{capabilities.stage && !file.submoduleDirtyOnly ? (
 											<Button
 												className={styles.fileAction}
-												data-vcs-discard-item={file.path}
+												data-vcs-stage-item={file.path}
 												density="compact"
 												disabled={stale || pending}
 												hierarchy="tertiary"
-												onClick={() => setConfirmingDiscard(file.path)}
+												onClick={() =>
+													onStageFile(file.path, file.status === "renamed" ? file.previous : undefined)
+												}
 											>
-												{t("discard")}
+												{t("stage")}
 											</Button>
-										)
-									) : null}
-								</li>
-							);
-						})}
-					</ul>
+										) : null}
+										{canDiscard ? (
+											confirming ? (
+												<span className={styles.discardConfirm} data-vcs-discard-item-prompt={file.path}>
+													<Button
+														className={styles.discardConfirmButton}
+														data-vcs-discard-item-confirm={file.path}
+														density="compact"
+														disabled={stale || pending}
+														hierarchy="secondary"
+														onClick={() => {
+															setConfirmingDiscard(undefined);
+															onDiscardFile(file.path);
+														}}
+													>
+														{t("discardConfirmButton")}
+													</Button>
+													<Button
+														className={styles.cancel}
+														data-vcs-discard-item-cancel={file.path}
+														density="compact"
+														disabled={stale || pending}
+														hierarchy="tertiary"
+														onClick={() => setConfirmingDiscard(undefined)}
+													>
+														{t("cancel")}
+													</Button>
+												</span>
+											) : (
+												<Button
+													className={styles.fileAction}
+													data-vcs-discard-item={file.path}
+													density="compact"
+													disabled={stale || pending}
+													hierarchy="tertiary"
+													onClick={() => setConfirmingDiscard(file.path)}
+												>
+													{t("discard")}
+												</Button>
+											)
+										) : null}
+									</li>
+								);
+							})}
+						</ul>
+					) : null}
 				</section>
 			) : null}
 			<ErrorLine text={error} />

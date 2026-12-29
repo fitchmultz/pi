@@ -108,10 +108,13 @@ const UNMERGED_PAIRS: ReadonlySet<string> = new Set(["DD", "AU", "UD", "UA", "DU
 
 /**
  * Separates `git status --porcelain=v1 -z` output into staged (index vs HEAD) and unstaged (worktree vs index, plus
- * untracked) file lists, each sorted by path. Unmerged conflict pairs are never classified as staged.
+ * untracked) file lists, each sorted by path. Unmerged conflict pairs are never classified as staged, and any
+ * unterminated trailing fragment or truncated rename/copy record missing its NUL-terminated source path is discarded.
  */
 export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[]; readonly unstaged: WorkingFile[] } {
-	const parts = stdout.split("\0");
+	const end = stdout.lastIndexOf("\0");
+	if (end === -1) return { staged: [], unstaged: [] };
+	const parts = stdout.slice(0, end).split("\0");
 	const staged: WorkingFile[] = [];
 	const unstaged: WorkingFile[] = [];
 	for (let at = 0; at < parts.length; ) {
@@ -132,6 +135,7 @@ export function porcelainStatus(stdout: string): { readonly staged: WorkingFile[
 			continue;
 		}
 		const hasPrevious = x === "R" || x === "C" || y === "R" || y === "C";
+		if (hasPrevious && at >= parts.length) break;
 		const previous = hasPrevious ? (parts[at++] ?? "") : "";
 		if (x !== " " && x !== "?") {
 			const status = STATUS_OF[x] ?? "modified";
