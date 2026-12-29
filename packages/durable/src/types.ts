@@ -31,7 +31,7 @@ export type DocumentShape<T> =
 type DocumentValue<T> = T extends JsonValue
 	? T
 	: T extends unknown[]
-		? { [K in keyof T]: DocumentValue<T[K]> }
+		? { [K in keyof T]-?: DocumentValue<T[K]> }
 		: T extends Record<string, unknown>
 			? DocumentShape<T>
 			: never;

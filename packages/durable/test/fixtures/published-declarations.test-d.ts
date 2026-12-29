@@ -25,10 +25,13 @@ export type PublishedDeclarations = [
 	typeof defineDoc<PolicySnapshot>,
 	typeof defineDoc<{ label?: string | undefined }>,
 	typeof defineDocFamily<{ items: { label?: string | undefined }[] }, string>,
+	typeof defineDoc<{ pair: [string, number] }>,
 	// @ts-expect-error A required document field cannot include undefined.
 	typeof defineDoc<{ label: string | undefined }>,
 	// @ts-expect-error A required field in a nested document object cannot include undefined.
 	typeof defineDocFamily<{ items: { label: string | undefined }[] }, string>,
+	// @ts-expect-error A JSON array cannot have an optional tuple element that may be undefined.
+	typeof defineDoc<{ pair: [string, number?] }>,
 	Assert<{ reminderBand: undefined } extends Pick<PolicySnapshot, "reminderBand"> ? true : false>,
 	Assert<{ startPage: undefined } extends Pick<DocumentOptions, "startPage"> ? true : false>,
 	Assert<JsonObject extends JsonValue ? true : false>,

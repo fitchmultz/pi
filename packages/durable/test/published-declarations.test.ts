@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { termuxCompiler } from "../../../scripts/termux-compiler.ts";
 
-it("checks the published Chord and Durable types with exact optional properties", () => {
+it.each(["true", "false"])("checks published Chord and Durable types (exactOptionalPropertyTypes: %s)", (exact) => {
 	const tsc = join(dirname(createRequire(import.meta.url).resolve("typescript/package.json")), "bin", "tsc");
 	const result = spawnSync(
 		termuxCompiler ?? process.execPath,
@@ -21,7 +21,7 @@ it("checks the published Chord and Durable types with exact optional properties"
 			"--skipLibCheck",
 			"false",
 			"--exactOptionalPropertyTypes",
-			"true",
+			exact,
 			fileURLToPath(new URL("./fixtures/published-declarations.test-d.ts", import.meta.url)),
 		],
 		{ encoding: "utf8" },
