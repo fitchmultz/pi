@@ -5,9 +5,11 @@
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { buildFacet, discoverPlugins, HostExports } from "@earendil-works/chord/plugins";
 import { buildBase, WEB_PREFIX } from "@earendil-works/chord/surfaces";
@@ -98,6 +100,41 @@ describe("the build's guards", () => {
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("keep the real worker bundle's eager outputs free of node:http and run its lazy undici dispatcher", async (t) => {
+		// Use the page test's prefix: `copyApp` skips these transient folders when copying the checkout in parallel.
+		const dir = await mkdtemp(join(ROAM, ".packed-page-worker-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const dist = join(dir, "dist");
+		const built = await build({
+			...bundleOptions(dist),
+			entryPoints: { worker: join(ROAM, "src", "worker.ts") },
+		});
+		assert.ok(built.metafile);
+		checkLean(built.metafile, "worker.js");
+		const server = createServer((_request, response) => response.end("ok"));
+		await new Promise<void>((resolve) => {
+			server.listen(0, "127.0.0.1", () => resolve());
+		});
+		t.after(() => {
+			server.closeAllConnections();
+			server.close();
+		});
+		const address = server.address();
+		assert.ok(address !== null && typeof address !== "string");
+		type WorkerBundle = {
+			readonly WORKER_MODULES: Readonly<
+				Record<string, { readonly httpIdleFetch: (timeoutMs: number) => typeof fetch }>
+			>;
+		};
+		const bundle = (await import(pathToFileURL(join(dist, "worker.js")).href)) as WorkerBundle;
+		const api = bundle.WORKER_MODULES["@earendil-works/pi-roam/v1/worker"];
+		assert.ok(api);
+		const response = await api.httpIdleFetch(1000)(`http://127.0.0.1:${address.port}/`, {
+			signal: AbortSignal.timeout(5000),
+		});
+		assert.equal(await response.text(), "ok");
 	});
 
 	it("refuse a worker's or the supervisor's bundle that imports or holds the server's code, naming it", () => {
