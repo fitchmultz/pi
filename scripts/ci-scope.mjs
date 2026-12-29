@@ -3,7 +3,6 @@
 // Scope the workspace matrix independently from build, install and changelog checks.
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { verifiedBaseline } from "./ci-reuse.mjs";
 
@@ -448,8 +447,7 @@ function reportEnvScope(files, event) {
 	console.log(JSON.stringify({ buildDaemons, skipMac, requiredJobs, releaseDaemonsMatrix, files }, null, 2));
 }
 
-const entry = process.argv[1];
-if (entry !== undefined && entry !== "" && import.meta.url === pathToFileURL(entry).href) {
+if (import.meta.main) {
 	try {
 		const { values, positionals } = parseArgs({
 			allowPositionals: true,
