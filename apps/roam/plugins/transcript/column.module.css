@@ -15,10 +15,10 @@
 
 /*
  * The column: grows up to the 56rem wide measure plus its padding at each side (960px), centred, padded 12px in a
- * narrow view and 32px in a wide one, so in-flow code blocks, tables, and diffs can use 56rem while prose blocks and
- * the composer clamp to the 42rem reading measure along the start keyline. What reaches past a text in it (a run
- * line's fill, a touch target) reads its padding, `--transcript-column-padding`, and stays inside it: the list never
- * scrolls sideways.
+ * narrow view and 32px in a wide one, so in-flow code blocks, tables, diffs, and the conversation dock span 56rem
+ * while prose blocks in transcripts and context views clamp to the 42rem reading measure along the start keyline. What
+ * reaches past a text in it (a run line's fill, a touch target) reads its padding, `--transcript-column-padding`, and
+ * stays inside it: the list never scrolls sideways.
  */
 .column {
 	--transcript-column-padding: var(--semantic-dimension-space-padding-large);
@@ -31,25 +31,10 @@
 }
 
 /* Prose blocks clamp to the 42rem reading measure on the start keyline; wide code blocks, tables, and diffs use 56rem,
- * including inside lists and blockquotes. */
-.column :where([data-transcript-markdown])
+ * including inside lists, blockquotes, and context summary tabs. */
+.column :where([data-transcript-markdown], [data-transcript-context])
 	:where(p, h1, h2, h3, h4, h5, h6, hr, :where(ul, ol, li, blockquote):not(:has(pre, table))) {
 	max-inline-size: var(--roam-measure-prose);
-}
-
-/* Keep the composer (and its dock wrapper) on the 42rem reading measure while letting the hung field align its text
- * flush with the start keyline. */
-.column > :where(:has([data-composer])) {
-	max-inline-size: var(--roam-measure-prose);
-}
-
-.column > :where([data-composer]) {
-	max-inline-size: calc(
-		var(--roam-measure-prose) +
-		2 *
-		var(--transcript-composer-hang, 0) *
-		var(--transcript-composer-hang-inset, 0px)
-	);
 }
 
 /*

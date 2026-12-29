@@ -67,7 +67,6 @@
 :root:not([data-color-scheme]),
 :root[data-color-scheme="light"],
 :root[data-color-scheme="dark"] {
-	--semantic-color-background-activity: var(--semantic-color-background-surface);
 	--roam-surface: var(--semantic-color-background-surface);
 	--roam-canvas: var(--semantic-color-background-canvas);
 	--roam-elevated: var(--semantic-color-background-elevated);
@@ -77,8 +76,9 @@
 }
 
 /* Floating menus, dropdowns, suggestions, and tooltips read --semantic-color-background-surface in Elanor; remap that
- * surface token inside positioned popups so they and their scroll fades sit on the elevated tier. */
-:where([data-side][data-align]):not(:has(> [role="dialog"])) {
+ * surface token inside positioned popups so they and their scroll fades sit on the elevated tier, excluding popovers
+ * whose nested panels keep the recessed surface tier. */
+:where([data-side][data-align]):not([role="dialog"], :has(> [role="dialog"])) {
 	--semantic-color-background-surface: var(--semantic-color-background-elevated);
 }
 
@@ -87,10 +87,13 @@
 	background: var(--semantic-color-background-elevated);
 }
 
-/* Composer sits on the elevated surface with 12px corners. */
-:where([data-composer-field]) {
-	--composer-radius: var(--semantic-dimension-radius-medium);
-	background: var(--semantic-color-background-elevated);
+/* Composer sits on the elevated surface with 12px corners inside Elanor's component layer so Elanor's higher-
+ * specificity hover and pressed background feedback remain intact. */
+@layer elanor.components {
+	[data-composer-field] {
+		--composer-radius: var(--semantic-dimension-radius-medium);
+		background: var(--semantic-color-background-elevated);
+	}
 }
 
 /* Notices align with the 12px card corner radius via their documented data attributes. */
@@ -98,8 +101,10 @@
 	border-radius: var(--semantic-dimension-radius-medium);
 }
 
-/* Tool output and code blocks sit on the recessed surface tier; error blocks still override with semantic fills. */
+/* Tool output and code blocks sit on the recessed surface tier so the block, actions strip, and fade blend seamlessly;
+ * error blocks still override with semantic fills. */
 :where([data-code-snippet]) {
+	--semantic-color-background-fill-secondary: var(--semantic-color-background-surface);
 	background: var(--semantic-color-background-surface);
 }
 

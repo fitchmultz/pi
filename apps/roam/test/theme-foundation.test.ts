@@ -51,6 +51,30 @@ const PROBE_TOKENS = `(() => {
 		el.remove();
 		return width;
 	};
+	const resolveAlpha = (value) => {
+		const c = document.createElement("canvas");
+		c.width = 1;
+		c.height = 1;
+		const ctx = c.getContext("2d");
+		ctx.fillStyle = value;
+		ctx.fillRect(0, 0, 1, 1);
+		return ctx.getImageData(0, 0, 1, 1).data[3] / 255;
+	};
+	const resolveOnElement = (attrs, property) => {
+		const el = document.createElement("div");
+		for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+		document.body.append(el);
+		const value = property.startsWith("--")
+			? (() => {
+					const probe = document.createElement("div");
+					probe.style.color = "var(" + property + ")";
+					el.append(probe);
+					return getComputedStyle(probe).color;
+				})()
+			: getComputedStyle(el)[property];
+		el.remove();
+		return value;
+	};
 	const contrastOver = (fg, bg) => {
 		const lum = (layers) => {
 			const c = document.createElement("canvas");
@@ -73,16 +97,29 @@ const PROBE_TOKENS = `(() => {
 		return (Math.max(lFg, lBg) + 0.05) / (Math.min(lFg, lBg) + 0.05);
 	};
 	const canvas = resolveColor("var(--semantic-color-background-canvas)");
+	const activity = resolveColor("var(--semantic-color-background-activity)");
 	const borderEdge = resolveColor("var(--semantic-color-border-edge)");
 	const borderSecondary = resolveColor("var(--semantic-color-border-secondary)");
 	return {
 		surface: resolveColor("var(--semantic-color-background-surface)"),
-		activity: resolveColor("var(--semantic-color-background-activity)"),
+		activity,
+		activityAlpha: resolveAlpha(activity),
 		canvas,
 		elevated: resolveColor("var(--semantic-color-background-elevated)"),
 		roamSurface: resolveColor("var(--roam-surface)"),
 		roamCanvas: resolveColor("var(--roam-canvas)"),
 		roamElevated: resolveColor("var(--roam-elevated)"),
+		menuPopupSurface: resolveOnElement({ "data-side": "bottom", "data-align": "start" }, "--semantic-color-background-surface"),
+		popoverBg: resolveOnElement({ "data-side": "bottom", "data-align": "start", role: "dialog" }, "backgroundColor"),
+		popoverNestedSurface: resolveOnElement(
+			{ "data-side": "bottom", "data-align": "start", role: "dialog" },
+			"--semantic-color-background-surface",
+		),
+		codeSnippetBg: resolveOnElement({ "data-code-snippet": "" }, "backgroundColor"),
+		codeSnippetFillSecondary: resolveOnElement(
+			{ "data-code-snippet": "" },
+			"--semantic-color-background-fill-secondary",
+		),
 		borderEdge,
 		borderSecondary,
 		borderEdgeContrast: contrastOver(borderEdge, canvas),
@@ -111,11 +148,17 @@ const PROBE_TOKENS = `(() => {
 type TokenSnapshot = {
 	readonly surface: string;
 	readonly activity: string;
+	readonly activityAlpha: number;
 	readonly canvas: string;
 	readonly elevated: string;
 	readonly roamSurface: string;
 	readonly roamCanvas: string;
 	readonly roamElevated: string;
+	readonly menuPopupSurface: string;
+	readonly popoverBg: string;
+	readonly popoverNestedSurface: string;
+	readonly codeSnippetBg: string;
+	readonly codeSnippetFillSecondary: string;
 	readonly borderEdge: string;
 	readonly borderSecondary: string;
 	readonly borderEdgeContrast: number;
@@ -175,10 +218,31 @@ await describe("Wave B Track 1 theme foundation", async () => {
 				await page.browser.wait('document.querySelector("[data-frame]") !== null');
 
 				const assertCommon = (snap: TokenSnapshot, label: string) => {
-					assert.equal(snap.activity, snap.surface, `${label}: --semantic-color-background-activity`);
+					assert.notEqual(
+						snap.activity,
+						snap.surface,
+						`${label}: activity stays translucent overlay, not opaque surface`,
+					);
+					assert.ok(
+						snap.activityAlpha > 0 && snap.activityAlpha < 0.2,
+						`${label}: expected translucent --semantic-color-background-activity alpha in (0, 0.2), got ${snap.activityAlpha}`,
+					);
 					assert.equal(snap.roamSurface, snap.surface, `${label}: --roam-surface`);
 					assert.equal(snap.roamCanvas, snap.canvas, `${label}: --roam-canvas`);
 					assert.equal(snap.roamElevated, snap.elevated, `${label}: --roam-elevated`);
+					assert.equal(
+						snap.menuPopupSurface,
+						snap.elevated,
+						`${label}: floating menu popup surface remaps to elevated`,
+					);
+					assert.equal(snap.popoverBg, snap.elevated, `${label}: popover background sits on elevated`);
+					assert.equal(snap.popoverNestedSurface, snap.surface, `${label}: popover keeps nested surface recessed`);
+					assert.equal(snap.codeSnippetBg, snap.surface, `${label}: code snippet sits on recessed surface`);
+					assert.equal(
+						snap.codeSnippetFillSecondary,
+						snap.surface,
+						`${label}: code snippet actions/fade blend with recessed surface`,
+					);
 					assert.equal(snap.borderSecondary, snap.borderEdge, `${label}: soft hairline alignment`);
 					assert.equal(snap.ghostHover, snap.ghostNeutralHover, `${label}: neutral ghost hover`);
 					assert.equal(snap.ghostActive, snap.ghostNeutralActive, `${label}: neutral ghost active`);
