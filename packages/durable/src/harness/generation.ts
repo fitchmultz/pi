@@ -34,7 +34,7 @@ import { isTransportFetch, markTransportFetch } from "@earendil-works/pi-ai/util
 import { uuidv7 } from "@earendil-works/pi-ai/utils/uuid";
 import { isDocumentAttachment, isVideoContent } from "@earendil-works/pi-ai/utils/validation";
 import { equal } from "@earendil-works/pi-schema";
-import { AssistantEntry, CompactionEntry, ResetEntry, SystemEntry, UserEntry } from "../entries.ts";
+import { AssistantEntry, CompactionEntry, ResetEntry, SilentTurnEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { StorageCapacityError } from "../errors.ts";
 import type { PersistedMessage, StoredMedia } from "../media/content.ts";
@@ -119,7 +119,6 @@ import type {
 	PolicySnapshot,
 	PromptInput,
 	RunSummary,
-	ToolControl,
 	UserInput,
 } from "./types.ts";
 import { recordUsage } from "./usage.ts";
@@ -178,10 +177,12 @@ export type GenerationCheckpoint =
 			phase: "tools";
 			/** The tool-calling answer. */
 			assistant: EntryId;
-			/** Tool tasks created so far, in call order; grows by one per started call of a sequential round. */
+			/** Tool tasks created so far, in start order. */
 			tools: TaskId<ToolTaskResult>[];
 			/** Calls of a sequential round not started yet, in call order. */
 			pending: string[];
+			/** Calls that start one at a time after all regular calls settle. */
+			afterBatch?: string[];
 	  }
 	| {
 			/**
@@ -552,20 +553,20 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 		},
 		tools: async (task, runtime, context) => {
 			if (cutOffTooOften(task, runtime)) return endCutOff(runtime, task, context);
-			const { assistant, tools, pending } = task.state.checkpoint;
-			const [next, ...rest] = pending;
+			const current = task.state.checkpoint;
+			const { assistant, tools, pending, afterBatch } = current;
+			const [next, ...rest] = pending.length > 0 ? pending : (afterBatch ?? []);
 			if (next === undefined) return finishToolRound(runtime, assistant, tools, context);
-			// Sequential round: start the next call and wait for it.
+			// Finish the regular phase before starting any after-batch call. Both serial queues wait per call.
 			await runtime.commit(async (tx): Promise<Next> => {
 				const live = await tx.doc(LiveDoc, runtime.conversationId);
 				const slot = live.tools?.find((slot) => slot.callId === next && slot.taskId === undefined);
 				const taskId = await createToolTask(tx, runtime, assistant, next, slot?.unoffered);
 				if (slot !== undefined) slot.taskId = taskId;
 				const checkpoint: GenerationCheckpoint = {
-					phase: "tools",
-					assistant,
+					...current,
 					tools: [...tools, taskId],
-					pending: rest,
+					...(pending.length > 0 ? { pending: rest } : { afterBatch: rest }),
 				};
 				return { status: "waiting", checkpoint, on: [taskId], policy: "allSettled" };
 			}, context);
@@ -654,7 +655,12 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 		// ones `tool_unavailable`.
 		const unstarted =
 			checkpoint.phase === "tools"
-				? await readCalls(runtime, checkpoint.assistant, checkpoint.pending, context)
+				? await readCalls(
+						runtime,
+						checkpoint.assistant,
+						[...checkpoint.pending, ...(checkpoint.afterBatch ?? [])],
+						context,
+					)
 				: [];
 		await runtime.commit(async (tx) => {
 			const live = await tx.doc(LiveDoc, conversationId);
@@ -685,7 +691,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 	},
 });
 
-/** The calls `callIds` of the assistant entry, in the given order. */
+/** The calls `callIds` of the assistant entry, in assistant source order. */
 async function readCalls(
 	runtime: Runtime,
 	assistant: EntryId,
@@ -694,7 +700,8 @@ async function readCalls(
 ): Promise<ToolCall[]> {
 	const message = (await runtime.entry(AssistantEntry, assistant, context))?.model?.[0];
 	const calls = message?.role === "assistant" ? message.content.filter((content) => content.type === "toolCall") : [];
-	return callIds.flatMap((id) => calls.filter((call) => call.id === id).slice(0, 1));
+	const ids = new Set(callIds);
+	return calls.filter((call) => ids.delete(call.id));
 }
 
 /** A tool task for call `callId`, owned by the generation; `unoffered` for a call to a tool its request did not offer. */
@@ -1883,10 +1890,9 @@ function takesContinuation(continuation: UserInput | undefined, boundary: Bounda
 }
 
 /**
- * Append the tool-calling answer and start its tool round in one commit (spec §8.3). Every call gets a tool task owned by
- * the generation, in call order, only the first one now when the round is sequential; a call to a tool the request did
- * not offer is flagged, and its task settles `tool_unavailable`. The generation then waits for them in its `tools`
- * phase, keeping the run.
+ * Append the tool-calling answer and start its regular calls in one commit (spec §8.3), one at a time if sequential.
+ * The `tools` phase finishes the regular calls, then starts the after-batch calls in source order.
+ * A call to a tool the request did not offer is flagged, and its task settles `tool_unavailable`.
  */
 async function startToolRound(
 	runtime: Runtime,
@@ -1905,12 +1911,11 @@ async function startToolRound(
 		offered.add("clock");
 	// Read as the round starts; a tool is resolved as its tool task resolves it.
 	const tools = (await runtime.agent(context)).tools;
-	const sequential =
-		runtime.settings.toolExecution === "sequential" ||
-		calls.some(
-			(call) =>
-				offered.has(call.name) && tools.find((tool) => tool.name === call.name)?.executionMode === "sequential",
-		);
+	const plan = calls.map((call) => ({
+		call,
+		mode: offered.has(call.name) ? tools.find((tool) => tool.name === call.name)?.executionMode : undefined,
+	}));
+	const sequential = runtime.settings.toolExecution === "sequential" || plan.some(({ mode }) => mode === "sequential");
 	await runtime.commit(async (tx): Promise<Next> => {
 		await request.googleFiles?.commit(tx);
 		const live = await tx.doc(LiveDoc, conversationId);
@@ -1918,10 +1923,12 @@ async function startToolRound(
 		const slots: ToolSlot[] = [];
 		const tools: TaskId<ToolTaskResult>[] = [];
 		const pending: string[] = [];
-		for (const call of calls) {
+		const afterBatch: string[] = [];
+		for (const { call, mode } of plan) {
 			const unoffered = offered.has(call.name) ? {} : ({ unoffered: true } as const);
-			if (sequential && tools.length > 0) {
-				pending.push(call.id);
+			const deferred = mode === "after-batch" ? afterBatch : sequential && tools.length > 0 ? pending : undefined;
+			if (deferred) {
+				deferred.push(call.id);
 				slots.push({ callId: call.id, name: call.name, status: "pending", ...unoffered });
 				continue;
 			}
@@ -1937,8 +1944,16 @@ async function startToolRound(
 			// A run its boundary started without placing anything, as a continue after an answer, begins here.
 			live.run.first ??= entry.id;
 		}
-		const checkpoint = { phase: "tools", assistant: entry.id, tools, pending } as const;
-		return { status: "waiting", checkpoint, on: tools, policy: "allSettled" };
+		const checkpoint: GenerationCheckpoint = {
+			phase: "tools",
+			assistant: entry.id,
+			tools,
+			pending,
+			...(afterBatch.length > 0 ? { afterBatch } : {}),
+		};
+		return tools.length > 0
+			? { status: "waiting", checkpoint, on: tools, policy: "allSettled" }
+			: { status: "running", checkpoint };
 	}, context);
 }
 
@@ -1990,21 +2005,25 @@ async function endToolRound(
 	context: Context,
 ): Promise<void> {
 	const conversationId = runtime.conversationId;
-	const controls = new Map<TaskId, ToolControl | undefined>();
+	const completed = new Map<TaskId, Extract<ToolTaskResult, { kind: "model" }>>();
 	const outcomes = await runtime.outcomes(tools, context);
 	tools.forEach((id, index) => {
 		const outcome = outcomes[index]!;
 		// Version 1 results have no kind; every result a generation's round reads is a model-issued call's.
-		controls.set(
-			id,
-			outcome.status === "completed" && outcome.result.kind !== "nested" ? outcome.result.control : undefined,
-		);
+		if (outcome.status === "completed" && outcome.result.kind !== "nested") completed.set(id, outcome.result);
 	});
 	const { slots, results, run } = await roundSlots(runtime, context);
-	// In call order, the slots' order; a slot without a task (faulted or orphaned before it got one) has no control.
-	const ordered = slots.map((slot) => (slot.taskId === undefined ? undefined : controls.get(slot.taskId)));
-	// Every call of the round must ask to terminate, unless an `afterTools` task asked for it.
-	const terminate = taskTerminates || (slots.length > 0 && ordered.every((control) => control?.terminate === true));
+	// In call order, the slots' order. Missing and non-completed tasks count as errors for silent termination.
+	const outcomesInOrder = slots.map((slot) => (slot.taskId === undefined ? undefined : completed.get(slot.taskId)));
+	const ordered = outcomesInOrder.map((outcome) => outcome?.control);
+	const errors = outcomesInOrder.map((outcome) => outcome === undefined || outcome.isError === true);
+	const silent =
+		ordered.some((control, index) => control?.silent === true && !errors[index]) && errors.every((error) => !error);
+	const silentReply = ordered.findLast(
+		(control) => control?.silent === true && control.silentReply !== undefined,
+	)?.silentReply;
+	const terminate =
+		taskTerminates || (slots.length > 0 && ordered.every((control) => control?.terminate === true)) || silent;
 	const added = ordered.flatMap((control) => control?.addTools ?? []);
 	// The last handoff in call order wins.
 	const handoff = ordered.findLast((control) => control?.handoff !== undefined)?.handoff;
@@ -2054,6 +2073,9 @@ async function endToolRound(
 		const now = runtime.now();
 		// The run's last entry so far: the newest result, or the assistant when no result has an entry.
 		let last = results.reduce((newest, id) => (id > newest ? id : newest), assistant);
+		if (silent) {
+			last = (await tx.appendEntry(SilentTurnEntry, conversationId, { data: { reply: silentReply ?? null } })).id;
+		}
 		if (handoff !== undefined) {
 			// The handoff's reset precedes every queued item, so queued writes and selected steers land in its context.
 			const message = { role: "user", content: handoff, timestamp: now } as const;

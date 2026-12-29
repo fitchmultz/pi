@@ -550,6 +550,9 @@
         const filtered = flatNodes.filter(flatNode => {
           const entry = flatNode.node.entry;
           const label = flatNode.node.label;
+          // A tool-only turn can have no blocks after transcript-hidden calls were stripped.
+          if (entry.type === 'message' && entry.message.role === 'assistant' &&
+              entry.message.stopReason === 'toolUse' && entry.message.content.length === 0) return false;
           const isCurrentLeaf = entry.id === currentLeafId;
 
           // Always show current leaf, unless it is a custom entry: those have nothing to show in the transcript.

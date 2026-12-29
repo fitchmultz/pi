@@ -14,6 +14,7 @@
 
 ### Added
 
+- `stay_silent` lets the top-level terminal agent skip an unnecessary follow-up on automated wakes or after it has visibly replied to the user. It waits for sibling calls to succeed and stays out of the transcript view.
 - TUI extensions can [run a slash command](docs/extensions.md#run-a-slash-command) independently of the editor draft. Pi reports what happened, including whether a model changed, a picker opened or a restart was refused.
 - Extensions can read the displayed text and source of a terminal selection with `ctx.ui.getTranscriptSelection?.(range)` in fullscreen mode.
 - [Repair a Codemode parse error](docs/codemode.md#repair-a-parse-error) with one exact replacement instead of resending the script.

@@ -62,7 +62,7 @@ import type {
 import type { Static, TSchema } from "typebox";
 import type { Theme } from "../../core/theme/theme.ts";
 import type { PromptDisposition } from "../agent-session.ts";
-import type { BackgroundWorkEvent, BackgroundWorkEventResult } from "../background-work.ts";
+import type { BackgroundWork, BackgroundWorkEvent, BackgroundWorkEventResult } from "../background-work.ts";
 import type { BashResult } from "../bash-executor.ts";
 import type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../cache-warmer.ts";
 import type { CompactionPreparation, CompactionResult } from "../compaction/index.ts";
@@ -436,6 +436,8 @@ export interface ExtensionContext {
 	abort(): void;
 	/** Whether there are queued messages waiting */
 	hasPendingMessages(): boolean;
+	/** Snapshot of unfinished work that belongs to the session. */
+	getBackgroundWork?: () => Promise<readonly BackgroundWork[]>;
 	/** Selected tools from a restored or reloaded loadout that are unregistered or hidden. */
 	getPendingTools?(): readonly string[];
 	/** The pending MCP tools after a working-session restore. Empty for other sessions. */
@@ -743,6 +745,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	constrainedSampling?: false | ConstrainedSamplingConfig;
 	/** Controls whether ToolExecutionComponent renders the standard colored shell or the tool renders its own framing. */
 	renderShell?: "default" | "self";
+	/** Hide this tool's calls and results in transcripts without changing journal or model history. */
+	presentation?: "default" | "hidden";
 
 	/** Optional compatibility shim to prepare raw tool call arguments before schema validation. Must return an object conforming to TParams. */
 	prepareArguments?: (args: unknown) => Static<TParams>;
@@ -820,6 +824,7 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 * Per-tool execution mode override.
 	 * - "sequential": this tool must execute one at a time with other tool calls.
 	 * - "parallel": this tool can execute concurrently with other tool calls.
+	 * - "after-batch": the entire call runs after its regular siblings settle.
 	 *
 	 * If omitted, the default execution mode applies.
 	 */
@@ -848,7 +853,7 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 
 type AnyToolDefinition = ToolDefinition<any, any, any>;
 
-export type ToolRenderers = Pick<AnyToolDefinition, "renderShell" | "renderCall" | "renderResult">;
+export type ToolRenderers = Pick<AnyToolDefinition, "presentation" | "renderShell" | "renderCall" | "renderResult">;
 
 /**
  * Chooses how calls to a tool are drawn, including tools that are not registered. `next()` returns
@@ -2543,6 +2548,7 @@ export interface ExtensionContextActions {
 	getSignal: () => AbortSignal | undefined;
 	abort: () => void;
 	hasPendingMessages: () => boolean;
+	getBackgroundWork?: () => Promise<readonly BackgroundWork[]>;
 	shutdown: () => void;
 	getContextUsage: () => ContextUsage | undefined;
 	compact: (options?: CompactOptions) => void;

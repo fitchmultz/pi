@@ -13,6 +13,7 @@ import {
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { getMarkdownTheme } from "../../../core/theme/widgets.ts";
+import { isHiddenTranscriptTool } from "../../../core/tool-presentation.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 import { type MessageImageDisplayOptions, MessageImagesContainer } from "./message-images.ts";
 
@@ -30,9 +31,10 @@ export function assistantPresentation(
 	content:
 		| { kind: "mounted"; visible: boolean }
 		| { kind: "deferred"; hideThinking: boolean; label: string; compact: boolean },
+	isHiddenTool: (name: string) => boolean = isHiddenTranscriptTool,
 ) {
 	const blocks = message.content ?? [];
-	const hasToolCalls = blocks.some((block) => block.type === "toolCall");
+	const hasToolCalls = blocks.some((block) => block.type === "toolCall" && !isHiddenTool(block.name));
 	let notice: string | undefined;
 	// A length stop can truncate a tool call. Other tool errors appear on the tool rows.
 	if (message.stopReason === "length") {
@@ -82,6 +84,7 @@ export class AssistantMessageComponent extends Container {
 	private compactView: boolean;
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private createMarkdownDecorators: MarkdownOptions["decorators"];
+	private readonly isHiddenTool: (name: string) => boolean;
 	private lastMessage?: AssistantMessage;
 	private contentPending = false;
 	private prompt = false;
@@ -104,6 +107,7 @@ export class AssistantMessageComponent extends Container {
 		compactView = false,
 		imageOptions?: MessageImageDisplayOptions,
 		createMarkdownDecorators?: MarkdownOptions["decorators"],
+		isHiddenTool: (name: string) => boolean = isHiddenTranscriptTool,
 	) {
 		super();
 
@@ -114,6 +118,7 @@ export class AssistantMessageComponent extends Container {
 		this.compactView = compactView;
 		this.markdownTransformers = markdownTransformers;
 		this.createMarkdownDecorators = createMarkdownDecorators;
+		this.isHiddenTool = isHiddenTool;
 		this.messageId = messageId;
 		this.timestamp = timestamp;
 
@@ -345,10 +350,11 @@ export class AssistantMessageComponent extends Container {
 			}
 		}
 
-		const presentation = assistantPresentation(message, {
-			kind: "mounted",
-			visible: this.contentContainer.children.length > 0,
-		});
+		const presentation = assistantPresentation(
+			message,
+			{ kind: "mounted", visible: this.contentContainer.children.length > 0 },
+			this.isHiddenTool,
+		);
 		this.prompt = presentation.prompt;
 		if (presentation.notice) {
 			this.contentContainer.addChild(new Spacer(1));

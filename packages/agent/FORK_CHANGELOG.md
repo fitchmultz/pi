@@ -4,6 +4,7 @@
 
 ### Added
 
+- Tools can run after their siblings with `executionMode: "after-batch"` and end the turn quietly with `silent: true` when every call in the batch succeeds.
 - `Agent.steer()` can redirect a GPT-6 response in progress on supported WebSockets. `submittedSteering` distinguishes sent input from editable queued messages.
 - `Agent.prompt()` and tool results accept documents alongside other attachments.
 - `Agent.prompt()` and tool results accept video. `resolveNativeTool` lets hosts handle provider-native calls separately from declared tools.

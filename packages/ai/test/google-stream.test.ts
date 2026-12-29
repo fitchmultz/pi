@@ -1011,7 +1011,7 @@ describe("Google SDK streaming protocol", () => {
 			},
 		]);
 
-		// Tool result immediately followed by a system update stays in one user turn.
+		// A system update starts a new user Content, even without a following user message.
 		const afterTool = normalizeContext({
 			systemPrompt: "base prompt",
 			messages: [
@@ -1034,14 +1034,23 @@ describe("Google SDK streaming protocol", () => {
 		});
 		const payloadAfterTool = await captureGooglePayload(neon, afterTool);
 		expect(payloadAfterTool.config?.systemInstruction).toBe("base prompt");
-		expect(payloadAfterTool.contents).toHaveLength(3);
-		expect(payloadAfterTool.contents?.[2]).toMatchObject({
+		const response = {
 			role: "user",
-			parts: [
-				{ functionResponse: { id: "c1", name: "change_dir", response: { output: "ok" } } },
-				{ text: '<system_update>\nUpdated system prompt section "cwd":\n\n/new/dir\n</system_update>' },
-			],
-		});
+			parts: [{ functionResponse: { id: "c1", name: "change_dir", response: { output: "ok" } } }],
+		};
+		const update = { text: '<system_update>\nUpdated system prompt section "cwd":\n\n/new/dir\n</system_update>' };
+		expect(payloadAfterTool.contents?.slice(2)).toEqual([response, { role: "user", parts: [update] }]);
+
+		const payloadAfterUser = await captureGooglePayload(
+			neon,
+			normalizeContext({
+				messages: [...afterTool.messages, { role: "user", content: "step 2", timestamp: 5 }],
+			}),
+		);
+		expect(payloadAfterUser.contents?.slice(2)).toEqual([
+			response,
+			{ role: "user", parts: [update, { text: "step 2" }] },
+		]);
 
 		// compat.supportsMidConvoSystemMessages overrides model ID detection both ways.
 		const neonDisabled = await captureGooglePayload(

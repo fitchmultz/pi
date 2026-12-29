@@ -1131,7 +1131,11 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 				text: `<system_update>\n${sanitizeSurrogates(updateText)}\n</system_update>`,
 			};
 			const lastContent = contents[contents.length - 1];
-			if (lastContent?.role === "user" && lastContent.parts) {
+			if (
+				lastContent?.role === "user" &&
+				lastContent.parts &&
+				!lastContent.parts.some((part) => part.functionResponse)
+			) {
 				lastContent.parts.push(updatePart);
 			} else {
 				contents.push({
@@ -1154,7 +1158,12 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 						});
 			if (parts.length === 0) continue;
 			const lastContent = contents[contents.length - 1];
-			if (lastContentWasSystemUpdate && lastContent?.role === "user" && lastContent.parts) {
+			if (
+				lastContentWasSystemUpdate &&
+				lastContent?.role === "user" &&
+				lastContent.parts &&
+				!lastContent.parts.some((part) => part.functionResponse)
+			) {
 				lastContent.parts.push(...parts);
 			} else {
 				contents.push({

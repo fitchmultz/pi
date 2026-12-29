@@ -41,11 +41,12 @@ export type RunPlace = {
 	readonly steps: readonly Step[];
 	readonly state: RunState;
 	readonly placement: StreamingPlacement;
+	readonly hidden: ReadonlySet<string>;
 };
 
 /** The run at `place`, read from `live` when asked; `kept` holds its steps while its line shows. */
 export function runSource(live: LiveStore, place: RunPlace, kept: RunStepCache): RunSource {
-	const { steps, state, placement } = place;
+	const { steps, state, placement, hidden } = place;
 	let committedAt: ReadonlySet<number> | undefined;
 	let last: Run | undefined;
 	return {
@@ -64,7 +65,7 @@ export function runSource(live: LiveStore, place: RunPlace, kept: RunStepCache):
 		get() {
 			const answer = state === "settled" ? undefined : live.get("answer");
 			committedAt ??= new Set(steps.map((step) => entryTime(entryOf(step))));
-			const streaming = streamingRunOf(answer, { kind: placement }, committedAt)?.steps ?? NO_STREAMING;
+			const streaming = streamingRunOf(answer, { kind: placement }, committedAt, hidden)?.steps ?? NO_STREAMING;
 			const next = [
 				...steps.map((step) => committedStep(live, step, place.session, kept)),
 				...streamingSteps(answer, streaming, place.session, kept),
