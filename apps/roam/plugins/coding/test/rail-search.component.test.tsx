@@ -108,10 +108,10 @@ it("offers Split for another session but not the session already in focus", asyn
 	const current = await present('[data-command-row="Deploy fix"]');
 	const other = await present('[data-command-row="Loose ends"]');
 	assert.ok(other.querySelector("kbd"), "another session offers Split");
-	assert.equal(current.querySelector("kbd"), null, "the active session cannot split against itself");
+	assert.ok(current.querySelector("kbd") === null, "the active session cannot split against itself");
 	await page.user.type(await present("[data-command-menu] input"), "deploy");
 	const match = await present('[data-command-row="Deploy fix"]');
-	assert.equal(match.querySelector("kbd"), null, "search results omit Split for the active session too");
+	assert.ok(match.querySelector("kbd") === null, "search results omit Split for the active session too");
 });
 
 it("keeps the keyboard selection when a session result gains palette actions", async () => {
@@ -157,7 +157,7 @@ it("keeps the keyboard selection when a session result gains palette actions", a
 	await waitFor(() => {
 		const row = document.querySelector(highlighted);
 		assert.equal(row?.getAttribute("data-command-row"), title);
-		assert.equal(row?.closest("[data-command-group]"), group, "the result keeps its section");
+		assert.ok(row?.closest("[data-command-group]") === group, "the result keeps its section");
 	});
 	await page.user.keyboard("{Enter}");
 	const session = title === "Deploy fix" ? deployFix : deployNote;
