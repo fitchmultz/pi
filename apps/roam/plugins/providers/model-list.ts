@@ -10,10 +10,10 @@ import { levelRunAt } from "./thinking-levels.ts";
 
 /**
  * A model the picker lists: its model provider (the thing), the provider's name as people know it (`providerLabel`, its
- * row's `name`), the model, its folded name and id, and `key`, the provider and the
- * model's id (its React key: two providers may offer one model id). One object for as long as the model's row (the
- * list keeps an unchanged model's) and its provider's name stay (`listedProviders`' `before`), so a memoized row
- * renders only for its own change.
+ * row's `name`), the model, its `label` (its name, with its id when another of its provider has the same name), its
+ * folded name and id, and `key`, the provider and the model's id (its React key: two providers may offer one model id).
+ * One object for as long as the model's row (the list keeps an unchanged model's), its provider's name and its label
+ * stay (`listedProviders`' `before`), so a memoized row renders only for its own change.
  */
 export type ListedModel = {
 	readonly key: string;
@@ -21,6 +21,7 @@ export type ListedModel = {
 	readonly provider: ProviderId;
 	readonly providerLabel: string;
 	readonly info: ModelInfo;
+	readonly label: string;
 	readonly nameText: string;
 	readonly idText: string;
 };
@@ -54,6 +55,12 @@ export function listedProviders(
 	for (const row of rows) {
 		if (row.models.length === 0) continue;
 		const { provider, name: providerLabel } = row;
+		const seen = new Set<string>();
+		const repeated = new Set<string>();
+		for (const info of row.models) {
+			if (seen.has(info.name)) repeated.add(info.name);
+			else seen.add(info.name);
+		}
 		const models = row.models
 			.slice()
 			.sort(byName)
@@ -61,12 +68,14 @@ export function listedProviders(
 				// A provider id holds no line break: the key names one provider's one model.
 				const key = `${provider}\n${info.model}`;
 				const qualified = row.providerKey ? `${row.providerKey}/${info.model}` : undefined;
+				const label = repeated.has(info.name) ? `${info.name} (${info.model})` : info.name;
 				const last = kept.get(key);
 				if (
 					last !== undefined &&
 					last.providerLabel === providerLabel &&
 					last.info === info &&
-					last.qualified === qualified
+					last.qualified === qualified &&
+					last.label === label
 				)
 					return last;
 				return {
@@ -75,6 +84,7 @@ export function listedProviders(
 					provider,
 					providerLabel,
 					info,
+					label,
 					nameText: folded(info.name),
 					idText: folded(info.model),
 				};

@@ -38,6 +38,7 @@ import {
 	useModelShortlist,
 } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import styles from "./model-commands.module.css";
 import { groupedModels, type ListedModel, listedProviders, rankedModels, switchedModel } from "./model-list.ts";
 import { modelOffer } from "./model-offer.ts";
 import { RecentProviders, recentOf } from "./model-picker.tsx";
@@ -240,28 +241,30 @@ export function ModelChoicesView({ models, value, onPick, savedThinking = false 
 				icon={chosen ? CheckIcon : undefined}
 				key={each.key}
 				onPick={pick}
-				title={each.info.name}
+				title={each.label}
 			/>
 		);
 	};
 	if (found !== undefined)
 		return (
 			<CommandGroup title={messages.message(found.length === 0 ? "noneFound" : "modelsTitle")}>
-				{found.map((each) => item(each, each.providerLabel))}
+				<div className={styles.choices}>{found.map((each) => item(each, each.providerLabel))}</div>
 			</CommandGroup>
 		);
 	if (shortlist && !expanded)
 		return (
 			<CommandGroup title={messages.message("modelsTitle")}>
-				{shortlist.map((each) => item(each, each.providerLabel))}
-				{shortlist.length < models.reduce((sum, row) => sum + row.models.length, 0) ? (
-					<CommandItem title={t("allModels")} onContinue={() => setExpanded(true)} />
-				) : null}
+				<div className={styles.choices}>
+					{shortlist.map((each) => item(each, each.providerLabel))}
+					{shortlist.length < models.reduce((sum, row) => sum + row.models.length, 0) ? (
+						<CommandItem title={t("allModels")} onContinue={() => setExpanded(true)} />
+					) : null}
+				</div>
 			</CommandGroup>
 		);
 	return groups.map((group) => (
 		<CommandGroup key={group.provider} title={messages.message("providerText", group.providerLabel)}>
-			{group.models.map((each) => item(each))}
+			<div className={styles.choices}>{group.models.map((each) => item(each))}</div>
 		</CommandGroup>
 	));
 }

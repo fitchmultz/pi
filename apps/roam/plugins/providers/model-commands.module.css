@@ -1,0 +1,14 @@
+/*
+ * Change model…'s rows: a model's label wraps when its id makes it longer than a narrow menu, so models sharing a name
+ * stay distinguishable.
+ */
+.choices {
+	display: contents;
+}
+
+.choices [data-command-label] {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}

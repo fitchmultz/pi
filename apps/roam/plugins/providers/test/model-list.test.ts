@@ -66,6 +66,53 @@ describe("listedProviders", () => {
 		assert.equal(LISTED[3]!.providerText, "openrouter");
 	});
 
+	it("names a model by its id too only while its provider offers another with the same name", () => {
+		const google = provider("google");
+		const listed = listedProviders([
+			{
+				provider: google,
+				name: "Google",
+				providerName: "Google",
+				models: [
+					model("gemini-helium", "Gemini Helium"),
+					model("gemini-4-helium", "Gemini Helium"),
+					model("gemini-4-neon", "Gemini Neon"),
+				],
+			},
+		]);
+		const labels = Object.fromEntries(listed[0]!.models.map((each) => [each.info.model, each.label]));
+		assert.deepEqual(labels, {
+			"gemini-4-helium": "Gemini Helium (gemini-4-helium)",
+			"gemini-helium": "Gemini Helium (gemini-helium)",
+			"gemini-4-neon": "Gemini Neon",
+		});
+		const single = listedProviders([
+			{
+				provider: google,
+				name: "Google",
+				providerName: "Google",
+				models: [model("gemini-helium", "Gemini Helium")],
+			},
+		]);
+		const alone = single[0]!.models[0]!;
+		assert.equal(alone.label, "Gemini Helium");
+		const paired = listedProviders(
+			[
+				{
+					provider: google,
+					name: "Google",
+					providerName: "Google",
+					models: [alone.info, model("gemini-4-helium", "Gemini Helium")],
+				},
+			],
+			single,
+		);
+		const pairedAlone = paired[0]!.models.find((each) => each.info.model === "gemini-helium")!;
+		assert.equal(pairedAlone.info, alone.info, "the model record keeps its identity");
+		assert.equal(pairedAlone.label, "Gemini Helium (gemini-helium)");
+		assert.notEqual(pairedAlone, alone, "a model made ambiguous lists anew");
+	});
+
 	it("keeps two accounts of one provider apart, each headed by its own name, each model with its own key", () => {
 		const second = provider("a2");
 		const listed = listedProviders([...ROWS, { ...ROWS[0]!, provider: second, name: "Personal Anthropic" }]);

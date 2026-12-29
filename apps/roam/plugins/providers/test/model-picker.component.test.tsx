@@ -175,6 +175,50 @@ describe("the model picker", () => {
 		assert.equal(page.rendered("ModelRow").length, alone, "only the new provider's rows rendered");
 	});
 
+	it("shows ids only on models sharing a provider and name, keeping unique labels and picks by id", async () => {
+		const page = await componentPage({ builtIns: ["things"] });
+		const providers = [
+			{
+				provider: alpha,
+				name: "Google",
+				providerName: "Google",
+				models: [
+					{ ...model("gemini-helium"), name: "Gemini Helium" },
+					{ ...model("gemini-4-helium"), name: "Gemini Helium" },
+					{ ...model("gemini-4-neon"), name: "Gemini Neon" },
+				],
+			},
+		];
+		const picks: ModelChoice[] = [];
+		page.render(<ModelPickerView models={providers} onChange={(choice) => picks.push(choice)} value={null} />);
+		await page.user.click(await drawn("[data-providers-model-trigger]"));
+		const open = await drawn("[data-providers-models][data-open]");
+		await waitFor(() => assert.equal(open.querySelectorAll("[data-providers-model]").length, 3));
+		const row = (id: string) => open.querySelector<HTMLElement>(`[data-providers-model="${id}"]`)!;
+		assert.equal(row("gemini-4-helium").textContent, "Gemini Helium (gemini-4-helium)Google");
+		assert.equal(row("gemini-helium").textContent, "Gemini Helium (gemini-helium)Google");
+		assert.equal(row("gemini-4-neon").textContent, "Gemini NeonGoogle");
+		assert.equal(
+			page.screen.getByRole("option", { name: /^Gemini Helium \(gemini-4-helium\)/ }),
+			row("gemini-4-helium"),
+		);
+		assert.equal(page.screen.getByRole("option", { name: /^Gemini Helium \(gemini-helium\)/ }), row("gemini-helium"));
+		const search = open.querySelector<HTMLInputElement>("[data-providers-search]")!;
+		await page.user.type(search, "4-helium");
+		await waitFor(() => assert.equal(open.querySelectorAll("[data-providers-model]").length, 1));
+		assert.ok(open.querySelector('[data-providers-model="gemini-4-helium"]') !== null);
+		await page.user.keyboard("{Enter}");
+		await waitFor(() => assert.deepEqual(picks, [{ provider: alpha, model: "gemini-4-helium", thinking: "medium" }]));
+		await gone("[data-providers-models][data-open]");
+		await page.user.click(await drawn("[data-providers-model-trigger]"));
+		const again = await drawn("[data-providers-models][data-open]");
+		await waitFor(() => assert.equal(again.querySelectorAll("[data-providers-model]").length, 3));
+		await page.user.click(again.querySelector<HTMLElement>('[data-providers-model="gemini-helium"]')!);
+		await waitFor(() =>
+			assert.deepEqual(picks.at(-1), { provider: alpha, model: "gemini-helium", thinking: "medium" }),
+		);
+	});
+
 	it("opens a phone row's model search in a drawer, keeping Thinking in place", async () => {
 		const page = await componentPage({ builtIns: ["things"], viewport: PHONE });
 		const models: ModelInfo[] = [

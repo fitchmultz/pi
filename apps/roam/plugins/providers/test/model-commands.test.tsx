@@ -627,6 +627,47 @@ describe("the model commands", () => {
 		]);
 	});
 
+	it("keeps both ids of a long shared name visible in a narrow Change model menu and picks by id", async () => {
+		const page = await componentPage({
+			builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"],
+			facets: [{ name: "acme-models", facet: acmeFacet }],
+			viewport: { width: 320, height: 700, phone: true },
+		});
+		picked.length = 0;
+		const bedrock = ids.thing("bedrock") as ProviderId;
+		const withId = (id: string): ModelInfo => ({ ...model("gpt-oss-120b"), model: ids.model(id) });
+		const models: ProviderRows[] = [
+			{
+				provider: bedrock,
+				name: "Amazon Bedrock",
+				providerName: "AWS",
+				models: [withId("openai.gpt-oss-120b"), withId("openai.gpt-oss-120b-1:0")],
+			},
+		];
+		page.render(<Holder models={models} name="a" value={null} />);
+		await openMenu(page, "a");
+		await pick(page, "Change model…");
+		await waitFor(() =>
+			assert.deepEqual(rows(), ["gpt-oss-120b (openai.gpt-oss-120b)", "gpt-oss-120b (openai.gpt-oss-120b-1:0)"]),
+		);
+		for (const label of document.querySelectorAll<HTMLElement>("[data-command-menu] [data-command-label]")) {
+			assert.ok(
+				label.scrollWidth <= label.clientWidth,
+				`${label.textContent} is cut off (${label.scrollWidth} > ${label.clientWidth})`,
+			);
+		}
+		await page.user.type(document.querySelector<HTMLElement>("[data-command-menu] input")!, "1:0");
+		await waitFor(() => assert.deepEqual(rows(), ["gpt-oss-120b (openai.gpt-oss-120b-1:0)"]));
+		await page.user.keyboard("{Enter}");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [
+			{
+				holder: "a",
+				choice: { provider: bedrock, model: ids.model("openai.gpt-oss-120b-1:0"), thinking: "medium" },
+			},
+		]);
+	});
+
 	it("offer the thinking levels only while the model reasons, the current one checked", async () => {
 		const page = await opened();
 		page.render(<Holder name="a" value={HAIKU} />);
