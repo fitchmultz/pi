@@ -393,7 +393,9 @@ The streaming answer's row comes with its first words that show: a code fence's 
 which the Markdown holds back while it is written, adds no empty row (`tailRows`). A code block in the block still
 being written stays plain to avoid running the highlighter on each delta. A closed fence takes its colors once the
 block settles; if the answer ends without a closing fence, the last line can remain plain. An answer of only thinking
-has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. Where the conversation changed, a `marker` row
+has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. An answer cut
+off with `stopReason: "length"` flushes its run, ends the turn, and appends a `truncated` warning row rendered with
+pi-ai's `formatTruncatedResponseNotice` (`rows/live-rows.tsx`, `TruncatedRow`). Where the conversation changed, a `marker` row
 (Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
 A `pi.reset` entry with a note marks “Context handed off”, one without it “New context” (`rows/marker-row.tsx`).
 The transcript never prints the note or a compaction summary. A completed compaction's or a handoff's marker is

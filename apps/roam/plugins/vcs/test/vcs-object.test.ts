@@ -99,6 +99,9 @@ function repository(dir: string): void {
 			},
 		});
 	git("init", "-q", "-b", "main");
+	git("config", "user.name", "Ann");
+	git("config", "user.email", "ann@example.com");
+	git("config", "commit.gpgsign", "false");
 	execFileSync("sh", ["-c", "printf 'one\\ntwo\\n' > a.txt"], { cwd: dir });
 	git("add", "-A");
 	git("commit", "-qm", "Base");
@@ -332,5 +335,60 @@ describe("comments", () => {
 			"invalid",
 			"nothingToSend",
 		);
+	});
+});
+
+describe("working-tree quick actions and permissions", () => {
+	it("lets an owner (Use) and session agent (Work) stage, unstage, discard, and commit", async () => {
+		await as(w.owner, async (review, ctx) => {
+			const before = await review.working({ at: here() }, ctx);
+			assert.deepEqual(before.capabilities, { stage: true, unstage: true, discard: true, commit: true });
+			assert.deepEqual(before.staged, []);
+			assert.deepEqual(before.unstaged, [{ path: "a.txt", status: "modified", untracked: false }]);
+
+			await review.stage({ at: here(), paths: ["a.txt"] }, ctx);
+			assert.deepEqual((await review.working({ at: here() }, ctx)).staged, [
+				{ path: "a.txt", status: "modified", untracked: false },
+			]);
+
+			await review.unstage({ at: here(), paths: ["a.txt"] }, ctx);
+			assert.deepEqual((await review.working({ at: here() }, ctx)).staged, []);
+
+			await review.stage({ at: here(), all: true }, ctx);
+			const result = await review.commit({ at: here(), message: "Commit via Vcs" }, ctx);
+			assert.equal(result.subject, "Commit via Vcs");
+			assert.deepEqual((await review.working({ at: here() }, ctx)).staged, []);
+		});
+
+		await writeFile(join(w.dir, "agent.txt"), "by agent\n");
+		await as(agents(), async (review, ctx) => {
+			const status = await review.working({ at: here() }, ctx);
+			assert.deepEqual(status.capabilities, { stage: true, unstage: true, discard: true, commit: true });
+			await review.stage({ at: here(), paths: ["agent.txt"] }, ctx);
+			const committed = await review.commit({ at: here(), message: "Agent commit" }, ctx);
+			assert.equal(committed.subject, "Agent commit");
+		});
+	});
+
+	it("lets a participant (Read alone) inspect working status with write capabilities disabled and refuses mutations", async () => {
+		const ben = await person(w.server, { name: "Ben", in: [w.session], role: "participant" }, context);
+		await as(ben, async (review, ctx) => {
+			const status = await review.working({ at: here() }, ctx);
+			assert.deepEqual(status.capabilities, { stage: false, unstage: false, discard: false, commit: false });
+			assert.deepEqual(status.unstaged, [{ path: "a.txt", status: "modified", untracked: false }]);
+			await refused(review.stage({ at: here(), paths: ["a.txt"] }, ctx), "forbidden", "mayNotMutate");
+			await refused(review.unstage({ at: here(), all: true }, ctx), "forbidden", "mayNotMutate");
+			await refused(review.discard({ at: here(), paths: ["a.txt"] }, ctx), "forbidden", "mayNotMutate");
+			await refused(review.commit({ at: here(), message: "Nope" }, ctx), "forbidden", "mayNotMutate");
+		});
+	});
+
+	it("refuses invalid paths and empty commit messages at the Vcs boundary", async () => {
+		await as(w.owner, async (review, ctx) => {
+			await refused(review.stage({ at: here(), paths: ["../escape.txt"] }, ctx), "invalid", "invalidPath");
+			await refused(review.discard({ at: here(), paths: ["/etc/passwd"] }, ctx), "invalid", "invalidPath");
+			await refused(review.stage({ at: here() }, ctx), "invalid", "noPaths");
+			await refused(review.commit({ at: here(), message: "   " }, ctx), "invalid", "emptyCommitMessage");
+		});
 	});
 });

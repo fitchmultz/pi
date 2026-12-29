@@ -534,6 +534,14 @@ function keepThinking(
 	return Boolean(block.thinking) && block.thinking.trim() !== "";
 }
 
+/** Length stops with no usable reply are kept in the transcript but not replayed. */
+export function isEmptyTruncatedTurn(message: AssistantMessage): boolean {
+	return (
+		message.stopReason === "length" &&
+		!message.content.some((block) => block.type === "toolCall" || (block.type === "text" && block.text.trim() !== ""))
+	);
+}
+
 /**
  * Normalize tool call ID for cross-provider compatibility.
  * OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
@@ -640,6 +648,9 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 	};
 
 	for (const msg of transformed) {
+		if (msg.role === "assistant" && isEmptyTruncatedTurn(msg)) {
+			continue;
+		}
 		if (msg.role === "assistant" || msg.role === "user") {
 			// A new turn interrupts tool flow. Insert synthetic results for orphaned calls.
 			closePendingToolCalls();

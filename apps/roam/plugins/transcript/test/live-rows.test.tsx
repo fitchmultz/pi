@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { useMe } from "@earendil-works/pi-roam/v1/web";
+import { type EntryRecord, useMe } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { LiveStore } from "../live-store.ts";
-import { QueuedRow } from "../rows/live-rows.tsx";
+import { QueuedRow, TruncatedRow } from "../rows/live-rows.tsx";
 import { TranscriptContext, type TranscriptShared } from "../transcript-context.ts";
 
 /** A live store flushed by the test, not by frames. */
@@ -71,6 +71,48 @@ describe("queued inputs' rows", () => {
 			["18", "19"],
 			"the one before it and the one taken back alone",
 		);
+		assert.deepEqual(page.errors, []);
+	});
+});
+
+describe("truncated answer row", () => {
+	it("renders the shared truncation diagnostic as a warning notice", async () => {
+		const entry = {
+			id: 1,
+			conversationId: 1,
+			kind: "pi.assistant",
+			model: [
+				{
+					role: "assistant",
+					content: [{ type: "text", text: "partial" }],
+					api: "google-generative-ai",
+					provider: "google",
+					model: "gemini-4-neon",
+					usage: {
+						input: 100,
+						output: 1234,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 1334,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "length",
+					rawStopReason: "MAX_TOKENS",
+					timestamp: 1,
+				},
+			],
+		} as unknown as EntryRecord;
+		const page = await componentPage({ builtIns: [] });
+		page.render(<TruncatedRow entry={entry} />);
+		await waitFor(() => {
+			const notice = document.querySelector("[data-transcript-truncated]");
+			assert.ok(notice !== null);
+			assert.equal(notice.getAttribute("data-notice"), "warning");
+			assert.equal(
+				notice.textContent?.trim(),
+				"Response reached the output token limit (1,234 output tokens used).",
+			);
+		});
 		assert.deepEqual(page.errors, []);
 	});
 });

@@ -40,9 +40,20 @@ import {
 	type Stack,
 	Vcs,
 	type VcsRange,
+	type WorkingCapabilities,
+	type WorkingFile,
+	type WorkingTree,
 } from "./contract.ts";
 import type { Layout } from "./diff-lines.tsx";
-import { FileSection, type SectionPlace, sameRange, sectionId } from "./file-section.tsx";
+import {
+	FileSection,
+	type FileWorkingActions,
+	type FileWorkingInfo,
+	type SectionPlace,
+	StatusLetter,
+	sameRange,
+	sectionId,
+} from "./file-section.tsx";
 import { FileTree, type TreeShared } from "./file-tree.tsx";
 import { type Loaded, LoadSlots, useLoad } from "./load.ts";
 import { messages } from "./messages.ts";
@@ -184,7 +195,8 @@ type Shown =
 			readonly place: SectionPlace;
 			readonly jump: { readonly path: string; readonly count: number };
 	  }
-	| { readonly kind: "one"; readonly place: SectionPlace; readonly file: ChangedFile };
+	| { readonly kind: "one"; readonly place: SectionPlace; readonly file: ChangedFile }
+	| { readonly kind: "staged"; readonly place: SectionPlace; readonly file: ChangedFile };
 
 /** More files than this in a range: no list of every diff, a pick in the file list shows one. */
 const MANY_FILES = 100;
@@ -241,16 +253,148 @@ function StackView({
 				: { at: location, machine: location.machine, root: stack.root, range, generation, slots },
 		[location, stack.root, range, generation, slots],
 	);
+	const workingPlace = useMemo(
+		() => (uncommitted ? { at: location, generation } : undefined),
+		[uncommitted, location, generation],
+	);
 	// Keep the list and the place it came from together: the old list is for display only.
 	const errorText = useErrorText();
 	const files = useLoad(place, (source, ctx) => readFiles(review, source, shown, errorText, ctx), !refreshing);
+	const workingRead = useLoad(workingPlace, ({ at }, ctx) => review.working({ at }, ctx), !refreshing);
+	const workingTree = uncommitted && workingRead.kind === "ready" ? workingRead.value : undefined;
+	const workingAction = useAction(review);
+	const [commitMessage, setCommitMessage] = useState("");
+	const workingByFile = useMemo(() => workingInfoByFile(workingTree), [workingTree]);
+	const onStagePaths = useCallback(
+		(paths: readonly string[]) => {
+			if (paths.length === 0) return;
+			void workingAction.run(async (ctx) => {
+				try {
+					await review.stage({ at: location, paths: [...paths] }, ctx);
+				} finally {
+					onRefresh();
+				}
+			});
+		},
+		[workingAction, review, location, onRefresh],
+	);
+	const onStageAll = useCallback(() => {
+		void workingAction.run(async (ctx) => {
+			try {
+				await review.stage({ at: location, all: true }, ctx);
+			} finally {
+				onRefresh();
+			}
+		});
+	}, [workingAction, review, location, onRefresh]);
+	const onUnstagePaths = useCallback(
+		(paths: readonly string[]) => {
+			if (paths.length === 0) return;
+			void workingAction.run(async (ctx) => {
+				await review.unstage({ at: location, paths: [...paths] }, ctx);
+				onRefresh();
+			});
+		},
+		[workingAction, review, location, onRefresh],
+	);
+	const onUnstageAll = useCallback(() => {
+		void workingAction.run(async (ctx) => {
+			await review.unstage({ at: location, all: true }, ctx);
+			onRefresh();
+		});
+	}, [workingAction, review, location, onRefresh]);
+	const onDiscardPaths = useCallback(
+		(paths: readonly string[]) => {
+			if (paths.length === 0) return;
+			void workingAction.run(async (ctx) => {
+				try {
+					await review.discard({ at: location, paths: [...paths] }, ctx);
+				} finally {
+					onRefresh();
+				}
+			});
+		},
+		[workingAction, review, location, onRefresh],
+	);
+	const onStageFile = useCallback((path: string) => onStagePaths([path]), [onStagePaths]);
+	const onUnstageFile = useCallback(
+		(path: string, previous?: string) => {
+			const paths = previous !== undefined && previous !== path ? [path, previous] : [path];
+			onUnstagePaths(paths);
+		},
+		[onUnstagePaths],
+	);
+	const onDiscardFile = useCallback((path: string) => onDiscardPaths([path]), [onDiscardPaths]);
+	const onCommit = useCallback(
+		(message: string) => {
+			const trimmed = message.trim();
+			if (trimmed === "") return;
+			void workingAction.run(async (ctx) => {
+				await review.commit({ at: location, message: trimmed }, ctx);
+				setCommitMessage("");
+				onRefresh();
+			});
+		},
+		[workingAction, review, location, onRefresh],
+	);
+	const fileWorking = useMemo(
+		():
+			| {
+					readonly byFile: ReadonlyMap<string, FileWorkingInfo>;
+					readonly capabilities: WorkingCapabilities;
+					readonly pending: boolean;
+					readonly onStage: (path: string) => void;
+					readonly onUnstage: (path: string) => void;
+					readonly onDiscard: (path: string) => void;
+			  }
+			| undefined =>
+			workingTree === undefined
+				? undefined
+				: {
+						byFile: workingByFile,
+						capabilities: workingTree.capabilities,
+						pending: workingAction.pending,
+						onStage: onStageFile,
+						onUnstage: onUnstageFile,
+						onDiscard: onDiscardFile,
+					},
+		[workingTree, workingByFile, workingAction.pending, onStageFile, onUnstageFile, onDiscardFile],
+	);
 	const listing = files.kind === "ready" ? files.value : undefined;
 	const changed = listing?.changed;
-	const stale = refreshing || (files.kind === "ready" && files.stale);
+	const workingStale =
+		uncommitted && (workingRead.kind === "loading" || (workingRead.kind === "ready" && workingRead.stale));
+	const stale = refreshing || (files.kind === "ready" && files.stale) || workingStale;
 	const many = changed !== undefined && changed.files.length > MANY_FILES;
 	if (shown !== undefined && !stale && shown.place !== place) {
-		setShown(listing?.retained);
-		if (!listing?.retained) setNavigating(undefined);
+		if (shown.kind === "staged") {
+			const stillStaged =
+				uncommitted && place !== undefined
+					? workingTree?.staged.find((entry) => entry.path === shown.file.path)
+					: undefined;
+			setShown(
+				stillStaged !== undefined && place !== undefined
+					? {
+							kind: "staged",
+							place,
+							file: {
+								path: stillStaged.path,
+								...(stillStaged.status === "renamed" && stillStaged.previous !== undefined
+									? { previous: stillStaged.previous }
+									: {}),
+								status: stillStaged.status,
+								additions: 0,
+								deletions: 0,
+								binary: false,
+							},
+						}
+					: undefined,
+			);
+			if (stillStaged === undefined) setNavigating(undefined);
+		} else {
+			setShown(listing?.retained);
+			if (!listing?.retained) setNavigating(undefined);
+		}
 	}
 	const onViewed = useCallback(
 		(path: string, on: boolean) =>
@@ -281,6 +425,25 @@ function StackView({
 		},
 		[place, stale, many],
 	);
+	const onPreviewStaged = useCallback(
+		(file: WorkingFile) => {
+			if (place === undefined || stale) return;
+			setNavigating(false);
+			setShown({
+				kind: "staged",
+				place,
+				file: {
+					path: file.path,
+					...(file.status === "renamed" && file.previous !== undefined ? { previous: file.previous } : {}),
+					status: file.status,
+					additions: 0,
+					deletions: 0,
+					binary: false,
+				},
+			});
+		},
+		[place, stale],
+	);
 	const onScope = (next: Scope) => {
 		setChosen(next);
 		setNavigating(undefined);
@@ -308,7 +471,7 @@ function StackView({
 						review,
 						byFile,
 						viewed,
-						picked: shown?.kind === "one" ? shown.file.path : shown?.jump.path,
+						picked: shown?.kind === "one" ? shown.file.path : shown?.kind === "all" ? shown.jump.path : undefined,
 						folders,
 						onFolder,
 						onPick,
@@ -351,6 +514,39 @@ function StackView({
 								stack={stack}
 							/>
 						) : null}
+						{scope === "uncommitted" && workingRead.kind === "failed" ? (
+							<div className={styles.workingControls} data-vcs-working-error="">
+								<ErrorLine text={errorText(workingRead.error)} />
+								<Button
+									className={styles.fileAction}
+									data-vcs-working-retry=""
+									density="compact"
+									disabled={stale}
+									hierarchy="tertiary"
+									onClick={onRefresh}
+								>
+									{t("refresh")}
+								</Button>
+							</div>
+						) : null}
+						{scope === "uncommitted" && workingTree !== undefined ? (
+							<WorkingTreeControls
+								commitMessage={commitMessage}
+								error={workingAction.error}
+								onCommit={onCommit}
+								onCommitMessage={setCommitMessage}
+								onDiscardFile={onDiscardFile}
+								onPreviewStaged={onPreviewStaged}
+								onStageAll={onStageAll}
+								onStageFile={onStageFile}
+								onUnstageAll={onUnstageAll}
+								onUnstageFile={onUnstageFile}
+								pending={workingAction.pending}
+								previewedStaged={shown?.kind === "staged" ? shown.file.path : undefined}
+								stale={stale}
+								workingTree={workingTree}
+							/>
+						) : null}
 						{changed !== undefined ? (
 							<div className={styles.navigatorSummary}>
 								<Summary changed={changed} />
@@ -389,6 +585,7 @@ function StackView({
 							shown={shown}
 							stale={stale}
 							viewed={viewed}
+							working={fileWorking}
 						/>
 					) : null}
 				</div>
@@ -412,7 +609,7 @@ async function readFiles(
 	const changed = await review.files({ at, range }, ctx);
 	const branch = new Map<string, Loaded<ChangedFiles>>();
 	let retained: Shown | undefined;
-	if (shown && sameRange(shown.place.range, range)) {
+	if (shown && shown.kind !== "staged" && sameRange(shown.place.range, range)) {
 		const path = shown.kind === "one" ? shown.file.path : shown.jump.path;
 		let within = changed;
 		for (;;) {
@@ -496,6 +693,7 @@ function Diffs({
 	onOpen,
 	onAll,
 	stale,
+	working,
 }: {
 	readonly changed: ChangedFiles;
 	readonly shown: Shown | undefined;
@@ -510,6 +708,16 @@ function Diffs({
 	readonly onOpen: (path: string, open: boolean) => void;
 	readonly onAll: () => void;
 	readonly stale: boolean;
+	readonly working?:
+		| {
+				readonly byFile: ReadonlyMap<string, FileWorkingInfo>;
+				readonly capabilities: WorkingCapabilities;
+				readonly pending: boolean;
+				readonly onStage: (path: string) => void;
+				readonly onUnstage: (path: string, previous?: string) => void;
+				readonly onDiscard: (path: string) => void;
+		  }
+		| undefined;
 }) {
 	const { t } = useMessages(messages);
 	const jump = shown?.kind === "all" ? shown.jump : undefined;
@@ -542,26 +750,45 @@ function Diffs({
 			.flatMap(([, threads]) => threads);
 	}, [byFile, changed]);
 	// Keep a picked section in the same keyed list when a refresh crosses the file limit.
-	const one = shown?.kind === "one";
+	const stagedPreview = shown?.kind === "staged";
+	const one = shown?.kind === "one" || stagedPreview;
 	const files = one ? [shown.file] : many ? [] : changed.files;
-	const section = (file: ChangedFile) => (
-		<FileSection
-			file={file}
-			key={file.path}
-			layout={layout}
-			onOpen={onOpen}
-			onViewed={onViewed}
-			opened={opened.get(file.path) ?? (one || file.additions + file.deletions <= MANY_LINES)}
-			stale={stale}
-			place={place}
-			review={review}
-			threads={byFile.get(file.path) ?? NO_THREADS}
-			viewed={viewed.has(file.path)}
-		/>
-	);
+	const section = (file: ChangedFile) => {
+		const info = working?.byFile.get(file.path);
+		const fileWorking: FileWorkingActions | undefined =
+			working !== undefined && info !== undefined
+				? {
+						info,
+						capabilities: working.capabilities,
+						pending: working.pending,
+						onStage: working.onStage,
+						onUnstage: working.onUnstage,
+						onDiscard: working.onDiscard,
+					}
+				: undefined;
+		return (
+			<FileSection
+				file={file}
+				key={stagedPreview ? `staged:${file.path}` : file.path}
+				layout={layout}
+				onOpen={onOpen}
+				onViewed={onViewed}
+				opened={
+					stagedPreview ? true : (opened.get(file.path) ?? (one || file.additions + file.deletions <= MANY_LINES))
+				}
+				stale={stale}
+				staged={stagedPreview}
+				place={place}
+				review={review}
+				threads={byFile.get(file.path) ?? NO_THREADS}
+				viewed={stagedPreview ? false : viewed.has(file.path)}
+				working={fileWorking}
+			/>
+		);
+	};
 	return (
 		<div className={styles.files} data-stale={stale || undefined} ref={list}>
-			{one && !many && changed.files.length > 0 ? (
+			{stagedPreview || (one && !many && changed.files.length > 0) ? (
 				<Button
 					className={styles.allFiles}
 					data-vcs-all-files=""
@@ -575,7 +802,7 @@ function Diffs({
 				</Button>
 			) : null}
 			{!one && many ? <Text className={styles.note}>{t("manyFiles")}</Text> : null}
-			{changed.files.length === 0 && changed.folders.length === 0 ? (
+			{!stagedPreview && changed.files.length === 0 && changed.folders.length === 0 ? (
 				<Text className={styles.note}>{t("noChanges")}</Text>
 			) : null}
 			{files.map(section)}
@@ -838,6 +1065,287 @@ function rangeOf(revisions: readonly Revision[], picked: Picked): VcsRange | und
 			return { from: revisions[Math.max(a, b)]!.revision, to: revisions[Math.min(a, b)]!.revision };
 	}
 	return { from: oldest.revision, to: newest.revision };
+}
+
+/** Maps each working-tree path to whether it has staged, unstaged, and/or untracked changes. */
+function workingInfoByFile(workingTree: WorkingTree | undefined): ReadonlyMap<string, FileWorkingInfo> {
+	const map = new Map<string, FileWorkingInfo>();
+	if (workingTree === undefined) return map;
+	for (const file of workingTree.staged) {
+		map.set(file.path, {
+			staged: true,
+			unstaged: false,
+			untracked: false,
+			conflicted: false,
+			submodule: false,
+			submoduleDirtyOnly: false,
+		});
+	}
+	for (const file of workingTree.unstaged) {
+		const prev = map.get(file.path);
+		map.set(file.path, {
+			staged: prev?.staged ?? false,
+			unstaged: true,
+			untracked: file.untracked,
+			conflicted: file.conflicted === true,
+			submodule: file.submodule === true,
+			submoduleDirtyOnly: file.submoduleDirtyOnly === true,
+		});
+	}
+	return map;
+}
+
+/** Separated staged/unstaged lists, bulk stage/unstage buttons, and commit bar for uncommitted changes. */
+function WorkingTreeControls({
+	workingTree,
+	commitMessage,
+	onCommitMessage,
+	onCommit,
+	onPreviewStaged,
+	onStageAll,
+	onStageFile,
+	onUnstageAll,
+	onUnstageFile,
+	onDiscardFile,
+	pending,
+	previewedStaged,
+	stale,
+	error,
+}: {
+	readonly workingTree: WorkingTree;
+	readonly commitMessage: string;
+	readonly onCommitMessage: (value: string) => void;
+	readonly onCommit: (message: string) => void;
+	readonly onPreviewStaged: (file: WorkingFile) => void;
+	readonly onStageAll: () => void;
+	readonly onStageFile: (path: string) => void;
+	readonly onUnstageAll: () => void;
+	readonly onUnstageFile: (path: string, previous?: string) => void;
+	readonly onDiscardFile: (path: string) => void;
+	readonly pending: boolean;
+	readonly previewedStaged: string | undefined;
+	readonly stale: boolean;
+	readonly error: string | undefined;
+}) {
+	const { t } = useMessages(messages);
+	const [confirmingDiscard, setConfirmingDiscard] = useState<string>();
+	const { staged, unstaged, capabilities, cut: truncated, mergeReady } = workingTree;
+	const hasStaged = staged.length > 0;
+	const hasUnstaged = unstaged.length > 0;
+	const hasConflicts = workingTree.hasConflicts ?? unstaged.some((file) => file.conflicted === true);
+	const canStageAll =
+		capabilities.stage &&
+		(workingTree.hasStageable ?? unstaged.some((file) => !file.conflicted && !file.submoduleDirtyOnly));
+	const canUnstageAll = hasStaged && capabilities.unstage;
+	const showCommitBar = (hasStaged || mergeReady === true) && capabilities.commit;
+	const canCommit = showCommitBar && !hasConflicts;
+	if (
+		confirmingDiscard !== undefined &&
+		!unstaged.some(
+			(file) => file.path === confirmingDiscard && !file.untracked && !file.conflicted && !file.submodule,
+		)
+	) {
+		setConfirmingDiscard(undefined);
+	}
+	if (!hasStaged && !hasUnstaged && !canStageAll && !showCommitBar && error === undefined) return null;
+	const commitBar = showCommitBar ? (
+		<form
+			className={styles.commitBar}
+			data-vcs-commit-bar=""
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (canCommit) onCommit(commitMessage);
+			}}
+		>
+			<textarea
+				aria-label={t("commitMessage")}
+				className={styles.commitInput}
+				data-vcs-commit-message=""
+				disabled={stale || pending}
+				onChange={(event) => onCommitMessage(event.target.value)}
+				onKeyDown={(event) => {
+					if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+					if (event.shiftKey && !event.metaKey && !event.ctrlKey) return;
+					event.preventDefault();
+					if (!stale && !pending && canCommit && commitMessage.trim() !== "") onCommit(commitMessage);
+				}}
+				placeholder={t("commitPlaceholder")}
+				rows={1}
+				value={commitMessage}
+			/>
+			<Button
+				data-vcs-commit=""
+				density="compact"
+				disabled={stale || pending || !canCommit || commitMessage.trim() === ""}
+				type="submit"
+			>
+				{t("commit")}
+			</Button>
+		</form>
+	) : null;
+	return (
+		<div className={styles.workingControls} data-vcs-working-controls="">
+			{hasStaged ? (
+				<section className={styles.stagedSection} data-vcs-staged-section="">
+					<div className={styles.workingHead}>
+						<Text className={styles.workingTitle}>
+							{truncated ? `${t("stagedHeading", staged.length)}+` : t("stagedHeading", staged.length)}
+						</Text>
+						{canUnstageAll ? (
+							<Button
+								className={styles.fileAction}
+								data-vcs-unstage-all=""
+								density="compact"
+								disabled={stale || pending}
+								hierarchy="tertiary"
+								onClick={onUnstageAll}
+							>
+								{t("unstageAll")}
+							</Button>
+						) : null}
+					</div>
+					<ul className={styles.stagedList} data-vcs-staged-list="">
+						{staged.map((file) => (
+							<li className={styles.stagedRow} data-vcs-staged-file={file.path} key={file.path}>
+								<button
+									aria-current={previewedStaged === file.path || undefined}
+									className={styles.stagedPathButton}
+									data-vcs-staged-preview={file.path}
+									disabled={stale}
+									onClick={() => onPreviewStaged(file)}
+									title={file.path}
+									type="button"
+								>
+									<StatusLetter status={file.status} />
+									<span className={styles.stagedPath}>{file.path}</span>
+								</button>
+								{capabilities.unstage ? (
+									<Button
+										className={styles.fileAction}
+										data-vcs-unstage-item={file.path}
+										density="compact"
+										disabled={stale || pending}
+										hierarchy="tertiary"
+										onClick={() =>
+											onUnstageFile(file.path, file.status === "renamed" ? file.previous : undefined)
+										}
+									>
+										{t("unstage")}
+									</Button>
+								) : null}
+							</li>
+						))}
+					</ul>
+					{truncated ? (
+						<Text className={styles.note} data-vcs-working-truncated="">
+							{t("filesCut")}
+						</Text>
+					) : null}
+					{commitBar}
+				</section>
+			) : commitBar !== null ? (
+				<section className={styles.stagedSection} data-vcs-merge-commit="">
+					{commitBar}
+				</section>
+			) : null}
+			{hasUnstaged || canStageAll ? (
+				<section className={styles.stagedSection} data-vcs-unstaged-section="">
+					<div className={styles.workingHead}>
+						<Text className={styles.workingTitle}>
+							{truncated ? `${t("unstagedHeading", unstaged.length)}+` : t("unstagedHeading", unstaged.length)}
+						</Text>
+						{canStageAll ? (
+							<Button
+								className={styles.fileAction}
+								data-vcs-stage-all=""
+								density="compact"
+								disabled={stale || pending}
+								hierarchy="tertiary"
+								onClick={onStageAll}
+							>
+								{t("stageAll")}
+							</Button>
+						) : null}
+					</div>
+					{hasUnstaged ? (
+						<ul className={styles.stagedList} data-vcs-unstaged-list="">
+							{unstaged.map((file) => {
+								const canDiscard =
+									!file.untracked && !file.conflicted && !file.submodule && capabilities.discard;
+								const confirming = confirmingDiscard === file.path;
+								return (
+									<li className={styles.stagedRow} data-vcs-unstaged-file={file.path} key={file.path}>
+										<StatusLetter status={file.status} />
+										<span className={styles.stagedPath} title={file.path}>
+											{file.path}
+										</span>
+										{file.conflicted ? (
+											<span className={styles.conflictBadge} data-vcs-conflict-badge="">
+												{t("conflictBadge")}
+											</span>
+										) : null}
+										{capabilities.stage && !file.submoduleDirtyOnly ? (
+											<Button
+												className={styles.fileAction}
+												data-vcs-stage-item={file.path}
+												density="compact"
+												disabled={stale || pending}
+												hierarchy="tertiary"
+												onClick={() => onStageFile(file.path)}
+											>
+												{t("stage")}
+											</Button>
+										) : null}
+										{canDiscard ? (
+											confirming ? (
+												<span className={styles.discardConfirm} data-vcs-discard-item-prompt={file.path}>
+													<Button
+														className={styles.discardConfirmButton}
+														data-vcs-discard-item-confirm={file.path}
+														density="compact"
+														disabled={stale || pending}
+														hierarchy="secondary"
+														onClick={() => {
+															setConfirmingDiscard(undefined);
+															onDiscardFile(file.path);
+														}}
+													>
+														{t("discardConfirmButton")}
+													</Button>
+													<Button
+														className={styles.cancel}
+														data-vcs-discard-item-cancel={file.path}
+														density="compact"
+														disabled={stale || pending}
+														hierarchy="tertiary"
+														onClick={() => setConfirmingDiscard(undefined)}
+													>
+														{t("cancel")}
+													</Button>
+												</span>
+											) : (
+												<Button
+													className={styles.fileAction}
+													data-vcs-discard-item={file.path}
+													density="compact"
+													disabled={stale || pending}
+													hierarchy="tertiary"
+													onClick={() => setConfirmingDiscard(file.path)}
+												>
+													{t("discard")}
+												</Button>
+											)
+										) : null}
+									</li>
+								);
+							})}
+						</ul>
+					) : null}
+				</section>
+			) : null}
+			<ErrorLine text={error} />
+		</div>
+	);
 }
 
 /** The threads of `stack`'s repository, by file. */

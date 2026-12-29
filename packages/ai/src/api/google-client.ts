@@ -1,6 +1,7 @@
 import { GoogleGenAI, type HttpOptions } from "@google/genai";
 import type {
 	AnyModel,
+	AssistantMessage,
 	AssistantMessageEventStream,
 	BaseModel,
 	FetchFunction,
@@ -15,20 +16,63 @@ import { cloudflareGoogleAiStudioBase } from "../utils/request-limits.ts";
 const MAX_HEADER_TIMEOUT_MS = 0x7fffffff;
 
 // Count decoded output, not SSE framing, JSON escapes, indentation or table padding.
-export function createGoogleLineBreakGuard(abort?: AbortController): (text: string) => void {
+export function createGoogleLineBreakGuard(abort?: AbortController): (text: string, finishReason?: string) => void {
 	let consecutive = 0;
-	return (text) => {
+	return (text, finishReason) => {
 		for (let i = 0; i < text.length; i++) {
 			if (text[i] !== "\r" && text[i] !== "\n") {
 				consecutive = 0;
 			} else if (++consecutive > 512) {
 				abort?.abort();
-				throw new Error(
-					"Google stream ended without a finish reason: more than 512 consecutive line breaks. Retry the request.",
-				);
+				const ending =
+					finishReason === undefined ? "without a finish reason" : `with finish reason ${finishReason}`;
+				throw new Error(`Google stream ended ${ending}: more than 512 consecutive line breaks. Retry the request.`);
 			}
 		}
 	};
+}
+
+const MIN_LOOP_TAIL = 16_384;
+
+/** Inspect only the end of a token-exhausted reply. Whitespace is not evidence of a loop in a completed reply. */
+export function hasDegenerateWhitespaceLoopTail(message: Pick<AssistantMessage, "content" | "usage">): boolean {
+	if (message.usage.output < MIN_LOOP_TAIL) {
+		return false;
+	}
+	const tail = message.content.at(-1);
+	if (tail?.type !== "text" || tail.text.length < MIN_LOOP_TAIL) {
+		return false;
+	}
+	if (message.content.some((block) => block.type === "toolCall")) {
+		return false;
+	}
+
+	const { text } = tail;
+	const start = text.length - MIN_LOOP_TAIL;
+	let hasLineBreak = false;
+	for (let i = start; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code > 0x20) {
+			return false;
+		}
+		if (code === 0x0a || code === 0x0d) {
+			hasLineBreak = true;
+		}
+	}
+	if (!hasLineBreak) {
+		return false;
+	}
+
+	for (let period = 1; period <= 4; period++) {
+		let i = start + period;
+		while (i < text.length && text[i] === text[i - period]) {
+			i++;
+		}
+		if (i === text.length) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /** Whether `baseUrl` targets a Cloudflare AI Gateway `/google-ai-studio` passthrough (HTTPS or Workers AI binding). */

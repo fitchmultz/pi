@@ -19,9 +19,8 @@ import { BY, gone, present } from "../../../test/world-page.tsx";
 import { useSwitchesInEffect } from "../composer-place.tsx";
 import { type SkillsId, SkillsKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
-import { SkillsSettings } from "../skills-form.tsx";
+import { SKILLS_READ, SkillsSettings } from "../skills-form.tsx";
 import { BundledSkills, InstalledPluginSkills, SkillsList } from "../skills-list.ts";
-import { SWITCHES } from "../switches-form.tsx";
 import { retitleContributor, shipWorkerOnlySkill, write } from "./prompt-case.node.ts";
 import {
 	listedAt,
@@ -50,7 +49,7 @@ function PartAt({
 	readonly skills: SkillsId;
 	readonly pi: WorkspaceId;
 }) {
-	const hold = useThing(SkillsKind, place, skills, SWITCHES);
+	const hold = useThing(SkillsKind, place, skills, SKILLS_READ);
 	return hold.kind === "ready" ? (
 		<SkillsSettings
 			held={hold.held}
@@ -171,7 +170,9 @@ describe("plugin skills in Settings", () => {
 		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
 		const bundled = within(plugins.getByRole("region", { name: "Bundled Skills" }));
 		assert.deepEqual(
-			bundled.getAllByRole("listitem").map((row) => row.textContent?.split("\n").slice(0, 2)),
+			bundled
+				.getAllByRole("listitem")
+				.map((row) => row.querySelector("[data-skills-plugin-skill]")?.textContent?.split("\n").slice(0, 2)),
 			[
 				["@lyrics", "Write lyrics."],
 				["@guide", "Read the guide."],
@@ -194,6 +195,37 @@ describe("plugin skills in Settings", () => {
 		assert.equal(
 			mentionOnly.closest("[data-skills-plugin-skill]")?.getAttribute("data-skills-plugin-skill"),
 			"lyrics",
+		);
+	});
+
+	it("updates per-skill exposure between Default, Auto, and Mention only for filesystem and plugin skills", async () => {
+		const { page } = await open("pi", FILES);
+		await present('[data-skills-skill="commit"]');
+		const commitControl = within(await present('[data-skills-exposure="commit"]'));
+		await page.user.click(commitControl.getByRole("button", { name: "Mention only" }));
+		await waitFor(() =>
+			assert.ok(document.querySelector('[data-skills-skill="commit"]')?.hasAttribute("data-skills-mention-only")),
+		);
+		assert.match(
+			document.querySelector('[data-skills-skill="commit"]')?.textContent ?? "",
+			/Only when mentioned with @\./,
+		);
+
+		const lyricsControl = within(await present('[data-skills-exposure="lyrics"]'));
+		assert.ok(
+			document.querySelector('[data-skills-plugin-skill="lyrics"]')?.hasAttribute("data-skills-mention-only"),
+		);
+		await page.user.click(lyricsControl.getByRole("button", { name: "Auto" }));
+		await waitFor(() =>
+			assert.ok(
+				!document.querySelector('[data-skills-plugin-skill="lyrics"]')?.hasAttribute("data-skills-mention-only"),
+			),
+		);
+		await page.user.click(lyricsControl.getByRole("button", { name: "Default" }));
+		await waitFor(() =>
+			assert.ok(
+				document.querySelector('[data-skills-plugin-skill="lyrics"]')?.hasAttribute("data-skills-mention-only"),
+			),
 		);
 	});
 

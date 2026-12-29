@@ -36,6 +36,7 @@
 
 ### Fixed
 
+- Durable recoverable-length compaction now records the shared `formatTruncatedResponseNotice` diagnostic instead of `"Context overflow"` when the turn was truncated short of a context overflow, and Pi Roam transcripts end the turn and render a warning `truncated` notice row for `stopReason: "length"` answers (including truncated tool calls).
 - Live steering now runs request hooks and fits attachments before sending. Compaction preserves pending tool media, accounts for replay signatures, falls back to text when native summaries fail, and keeps summaries readable after switching models.
 - Background codemode calls keep distinct keys across restarts, and returned inline images display as images after validating their base64 and image format.
 - Durable and Roam reject malformed `softReminder.band` settings instead of silently disabling the passive reminder.

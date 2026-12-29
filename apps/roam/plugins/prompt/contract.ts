@@ -2,7 +2,22 @@
 // Instructions (target §18): Edit and making one are a person's at Editor, the agents' only at Admin, since it changes
 // what agents do: a setup agent writes them, a session's own agents (Editors of their session) don't.
 
-import { admin, bool, editor, type IdOf, method, obj, opt, type Static, str, viewer } from "@earendil-works/pi-roam/v1";
+import {
+	admin,
+	bool,
+	editor,
+	type IdOf,
+	map,
+	method,
+	nul,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+	union,
+	viewer,
+} from "@earendil-works/pi-roam/v1";
 import { MANAGED, ManageOff, toolSwitches } from "@earendil-works/pi-roam/v1/harness";
 import type { PluginSkill } from "./contract.worker.ts";
 import { messages } from "./messages.ts";
@@ -136,6 +151,37 @@ export const SkillsSwitches = obj(SKILLS_SWITCHES);
 /** A skills thing's switches. */
 export type SkillsSwitches = Static<typeof SkillsSwitches>;
 
+/** How a discovered skill is exposed in the model's prompt: listed automatically, or only when mentioned with `@`. */
+export const SkillExposure = oneOf("direct", "manual");
+
+/** How a discovered skill is exposed in the model's prompt (see `SkillExposure`). */
+export type SkillExposure = Static<typeof SkillExposure>;
+
+/** Per-skill and `*`-wildcard exposure overrides, keyed by exact skill name or wildcard pattern. */
+export const SkillExposureMap = map(SkillExposure);
+
+/** Per-skill and `*`-wildcard exposure overrides (see `SkillExposureMap`). */
+export type SkillExposureMap = Static<typeof SkillExposureMap>;
+
+/** Partial exposure changes: `"direct"` or `"manual"` sets an override, `null` removes it (reverts to default). */
+export const SkillExposurePatch = map(union([SkillExposure, nul()]));
+
+/** Partial exposure changes (see `SkillExposurePatch`). */
+export type SkillExposurePatch = Static<typeof SkillExposurePatch>;
+
+/** A skills thing's stored fields: its filesystem switches and per-skill exposure overrides. */
+export const SKILLS_FIELDS = {
+	...SKILLS_SWITCHES,
+	/** Per-skill and `*`-wildcard exposure overrides (`"direct" | "manual"`). */
+	exposure: SkillExposureMap,
+};
+
+/** A skills thing's switches and exposure overrides, as one value. */
+export const SkillsData = obj(SKILLS_FIELDS);
+
+/** A skills thing's switches and exposure overrides (see `SkillsData`). */
+export type SkillsData = Static<typeof SkillsData>;
+
 /** Some of a skills thing's switches: those left out stay as they are (or start on, at a make). */
 export const SomeSkillsSwitches = obj({ user: opt(bool()), project: opt(bool()) });
 
@@ -165,13 +211,31 @@ const SkillsKindV1 = promptPlugin.thing("skills", {
 });
 
 /** Skills (`SkillsKindV1`), version 2: with the switch whether agents in its place can change it (`MANAGED`). */
-export const SkillsKind = SkillsKindV1.evolve(
+const SkillsKindV2 = SkillsKindV1.evolve(
 	(e) =>
 		e
 			.addMembers(MANAGED)
 			.changeTick("read", { gives: ["user", "project", "disabled"] })
 			.changeTick("edit", { gives: ["read", "set", "switchTool"] }),
 	{ input: obj({ user: opt(bool()), project: opt(bool()), disabled: opt(ManageOff) }) },
+);
+
+/** Skills (`SkillsKindV2`), version 3: adds per-skill and wildcard `exposure` overrides (`"direct" | "manual"`). */
+export const SkillsKind = SkillsKindV2.evolve(
+	(e) =>
+		e
+			.addState("exposure", SkillExposureMap)
+			.addMethod("setExposure", obj({ changes: SkillExposurePatch }), SkillExposureMap)
+			.changeTick("read", { gives: ["user", "project", "disabled", "exposure"] })
+			.changeTick("edit", { gives: ["read", "set", "switchTool", "setExposure"] }),
+	{
+		input: obj({
+			user: opt(bool()),
+			project: opt(bool()),
+			disabled: opt(ManageOff),
+			exposure: opt(SkillExposureMap),
+		}),
+	},
 );
 
 /** A skills thing's id. */

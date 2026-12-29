@@ -15,7 +15,9 @@ const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 
 function createAssistantMessage(
 	content: AssistantMessage["content"],
-	overrides: Partial<Pick<AssistantMessage, "stopReason">> = {},
+	overrides: Partial<Pick<AssistantMessage, "stopReason" | "rawStopReason" | "errorMessage">> & {
+		usage?: Partial<AssistantMessage["usage"]>;
+	} = {},
 ): AssistantMessage {
 	return {
 		role: "assistant",
@@ -30,8 +32,11 @@ function createAssistantMessage(
 			cacheWrite: 0,
 			totalTokens: 0,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			...overrides.usage,
 		},
 		stopReason: overrides.stopReason ?? "stop",
+		...(overrides.rawStopReason !== undefined ? { rawStopReason: overrides.rawStopReason } : {}),
+		...(overrides.errorMessage !== undefined ? { errorMessage: overrides.errorMessage } : {}),
 		timestamp: Date.now(),
 	};
 }
@@ -152,17 +157,67 @@ describe("AssistantMessageComponent", () => {
 		expect(rendered.includes(OSC133_ZONE_FINAL)).toBe(false);
 	});
 
-	test("renders length stops with neutral truncation wording", () => {
+	test("renders length stops with shared truncation diagnostics", () => {
 		initTheme("dark");
 
-		const component = new AssistantMessageComponent(
+		const generic = new AssistantMessageComponent(
 			createAssistantMessage([{ type: "thinking", thinking: "private reasoning" }], { stopReason: "length" }),
 			true,
 		);
-		const rendered = component.render(80).join("\n");
+		const genericRendered = generic.render(80).join("\n");
+		expect(genericRendered).toContain("Thinking...");
+		expect(genericRendered).toContain("Response was truncated before completion.");
 
-		expect(rendered).toContain("Thinking...");
-		expect(rendered).toContain("Response was truncated before completion.");
+		const maxTokens = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "text", text: "partial" }], {
+				stopReason: "length",
+				rawStopReason: "MAX_TOKENS",
+				usage: { output: 1234 },
+			}),
+		);
+		expect(stripAnsi(maxTokens.render(80).join("\n"))).toContain(
+			"Response reached the output token limit (1,234 output tokens used).",
+		);
+
+		const unknownStatus = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "text", text: "partial" }], {
+				stopReason: "length",
+				rawStopReason: "incomplete",
+				usage: { output: 1234 },
+			}),
+		);
+		expect(stripAnsi(unknownStatus.render(100).join("\n"))).toContain(
+			"Response was truncated before completion (incomplete, 1,234 output tokens used).",
+		);
+
+		const contextWindow = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "text", text: "partial" }], {
+				stopReason: "length",
+				rawStopReason: "MODEL_CONTEXT_WINDOW_EXCEEDED",
+				usage: { output: 500 },
+			}),
+		);
+		expect(stripAnsi(contextWindow.render(100).join("\n"))).toContain(
+			"Response stopped because the model context window was exceeded (500 output tokens used).",
+		);
+
+		const explicit = new AssistantMessageComponent(
+			createAssistantMessage([{ type: "toolCall", id: "tool-1", name: "read", arguments: { path: "file.txt" } }], {
+				stopReason: "length",
+				errorMessage: "Provider truncated output mid-tool-call.",
+			}),
+		);
+		expect(stripAnsi(explicit.render(80).join("\n"))).toContain("Provider truncated output mid-tool-call.");
+
+		const persistent = new AssistantMessageComponent(
+			createAssistantMessage([], {
+				stopReason: "length",
+				rawStopReason: "incomplete.reasoning_deadline_exceeded",
+			}),
+		);
+		expect(stripAnsi(persistent.render(80).join("\n"))).toContain(
+			"Persistent deadline reached. Run /persistent renew to continue.",
+		);
 	});
 
 	test("coalesces adjacent thinking blocks into one hidden thinking label", () => {

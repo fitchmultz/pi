@@ -14,6 +14,7 @@ import {
 	CloseIcon,
 	EditIcon,
 	type EntryRecord,
+	formatTruncatedResponseNotice,
 	useAction,
 	useHeld,
 	useLinks,
@@ -203,6 +204,18 @@ export function FailedRow({ entry, latest = false }: { readonly entry: EntryReco
 	return <FailureNotice detail={shown} text={t("answerFailed")} />;
 }
 
+/** An answer cut off before completion: its warning notice from pi-ai's shared formatter. */
+export function TruncatedRow({ entry }: { readonly entry: EntryRecord }) {
+	const message = entry.model![0] as AssistantMessage;
+	return (
+		<NoticeStripView
+			data-transcript-truncated=""
+			live={false}
+			text={formatTruncatedResponseNotice(message)}
+			tone="warning"
+		/>
+	);
+}
 const NO_READ = [] as const;
 const CHOICE_MODEL = ["model"] as const;
 const PROVIDER_READ = ["info", "source"] as const;

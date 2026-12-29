@@ -2,7 +2,11 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent, type AgentEvent, type AgentTool } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	fauxAssistantMessage,
+} from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
@@ -11,6 +15,7 @@ import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 import { createModelRegistry, getModelRuntime } from "./model-runtime-test-utils.ts";
+import { createHarness } from "./suite/harness.ts";
 import { createTestResourceLoader } from "./utilities.ts";
 
 function createAssistantMessage(text: string, overrides?: Partial<AssistantMessage>): AssistantMessage {
@@ -321,5 +326,146 @@ describe("AgentSession retry", () => {
 		// A follow-up prompt must work (no "Agent is already processing" error)
 		await session.prompt("Follow-up");
 		expect(callCount).toBe(4);
+	});
+
+	it("emits auto_retry_end with success: false when a retried attempt ends in stopReason length", async () => {
+		let callCount = 0;
+
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: {
+				model: claudeSonnet45,
+				systemPrompt: "Test",
+				tools: [],
+			},
+			streamFn: () => {
+				callCount++;
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					if (callCount === 1) {
+						const errorMsg = createAssistantMessage("", {
+							stopReason: "error",
+							errorMessage: "overloaded_error",
+						});
+						stream.push({ type: "error", reason: "error", error: errorMsg });
+					} else {
+						const truncatedMsg = createAssistantMessage("partial output", {
+							stopReason: "length",
+							rawStopReason: "MAX_TOKENS",
+							usage: {
+								input: 100,
+								output: 1234,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 1334,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+						});
+						stream.push({ type: "start", partial: truncatedMsg });
+						stream.push({ type: "done", reason: "length", message: truncatedMsg });
+					}
+				});
+				return stream;
+			},
+		});
+
+		const sessionManager = SessionManager.inMemory();
+		const settingsManager = SettingsManager.inMemory();
+		const authStorage = AuthStorage.inMemory();
+		const modelRegistry = await createModelRegistry(authStorage, tempDir);
+		await authStorage.modify("anthropic", async () => ({ type: "api_key", key: "test-key" }));
+		settingsManager.applyOverrides({
+			retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 },
+			compaction: { enabled: false },
+		});
+
+		session = new AgentSession({
+			agent,
+			sessionManager,
+			settingsManager,
+			cwd: tempDir,
+			modelRuntime: getModelRuntime(modelRegistry),
+			resourceLoader: createTestResourceLoader(),
+		});
+
+		const retryEnds: Array<{ success: boolean; attempt: number; finalError?: string }> = [];
+		session.subscribe((event) => {
+			if (event.type === "auto_retry_end") {
+				retryEnds.push({
+					success: event.success,
+					attempt: event.attempt,
+					finalError: event.finalError,
+				});
+			}
+		});
+
+		await session.prompt("Test");
+
+		expect(callCount).toBe(2);
+		expect(session.isRetrying).toBe(false);
+		expect(retryEnds).toEqual([
+			{
+				success: false,
+				attempt: 1,
+				finalError: "Response reached the output token limit (1,234 output tokens used).",
+			},
+		]);
+	});
+
+	it("emits auto_retry_end with success: true when a retried recoverable length attempt recovers via compaction", async () => {
+		const harness = await createHarness({
+			models: [{ id: "faux-1", contextWindow: 100_000, maxTokens: 1_000 }],
+			settings: {
+				retry: { enabled: true, maxRetries: 3, baseDelayMs: 1, maxAgentDelayMs: 5 },
+				compaction: { enabled: true, keepRecentTokens: 1 },
+			},
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", (event) => ({
+						compaction: {
+							summary: "recovery summary",
+							firstKeptEntryId: event.preparation.firstKeptEntryId,
+							tokensBefore: event.preparation.tokensBefore,
+						},
+					}));
+				},
+			],
+		});
+		try {
+			// Seed an earlier turn so overflow compaction has a cut point.
+			harness.setResponses([fauxAssistantMessage("earlier reply ".repeat(40))]);
+			await harness.session.prompt("earlier prompt ".repeat(40));
+
+			const retryEnds: Array<{ success: boolean; attempt: number; finalError?: string }> = [];
+			harness.session.subscribe((event) => {
+				if (event.type === "auto_retry_end") {
+					retryEnds.push({
+						success: event.success,
+						attempt: event.attempt,
+						finalError: event.finalError,
+					});
+				}
+			});
+
+			harness.setResponses([
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "overloaded_error",
+				}),
+				{
+					...fauxAssistantMessage("partial recoverable output", { stopReason: "length" }),
+					rawStopReason: "MAX_TOKENS",
+				},
+				fauxAssistantMessage("Recovered after compaction"),
+			]);
+
+			await harness.session.prompt("trigger retry and compaction");
+			await harness.session.waitForIdle();
+
+			expect(harness.session.isRetrying).toBe(false);
+			expect(retryEnds).toEqual([{ success: true, attempt: 1, finalError: undefined }]);
+		} finally {
+			harness.cleanup();
+		}
 	});
 });
