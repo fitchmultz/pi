@@ -64,6 +64,7 @@ export function serveSkillsList(host: FacetHost<PiRoamPrincipal>): void {
 			const plugins = self.registry(PluginSkillCatalog);
 			return {
 				looked: at.looked,
+				within: constant(within),
 				bundled: self.derive([plugins], ([{ hints }]) => hints),
 				pluginSkills: self.derive([plugins], ([{ listed }]) => listed),
 			};

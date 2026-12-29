@@ -243,6 +243,19 @@ describe("plugin skills in Settings", () => {
 		assert.deepEqual(await rowLines(lyrics), ["lyrics", "Write lyrics."]);
 	});
 
+	it("does not confirm a plugin mention when a viewer can only read the session folder", async () => {
+		const { page, pi, session, home } = await promptPage({ as: "outsider", files: FILES });
+		await showAt(page, session);
+		const commit = '[data-skills-plugin-skill="commit"]';
+		await reads(commit, `commit\nPlugin commit.\nIts name is taken by ${home}/${COMMIT}.`);
+
+		const party = { kind: "person", person: page.person } as const;
+		await page.things.setRole({ workspace: pi, party, role: "viewer", source: BY, by: BY });
+		await gone('[data-skills-skill="commit"]');
+		assert.ok((await present('[data-skills-skill="review"]')).checkVisibility());
+		assert.deepEqual(await rowLines(commit), ["commit", "Plugin commit."]);
+	});
+
 	it("reports a refused plugin skills read instead of claiming the session has no skills", async () => {
 		const { page, session } = await promptPage();
 		page.calls.refuseHolds(BundledSkills, "the worker's plugin skills are unavailable");

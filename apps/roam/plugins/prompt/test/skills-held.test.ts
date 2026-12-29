@@ -105,8 +105,9 @@ beforeEach(async () => {
 		);
 		facetHost.serve(
 			SkillsList,
-			({ folder }, _p, _a, self) => ({
+			({ folder }, _p, { within }, self) => ({
 				looked: self.get(LookAt, { folder }).looked,
+				within: constant(within),
 				bundled: constant([]),
 				pluginSkills: constant([]),
 			}),

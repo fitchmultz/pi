@@ -104,9 +104,9 @@ const Skills = memo(function Skills(props: (ListAt & { readonly switches: Skills
 		() => (found !== undefined && switches !== undefined ? offered(found.skills, switches) : undefined),
 		[found, switches],
 	);
-	// A failed or refused look isn't evidence that no file shadows a plugin.
+	// A place-scoped look can omit both home and parent project skills.
 	const filesystemKnown =
-		files !== undefined ||
+		(hold.kind === "ready" && hold.held.data.within === "machine" && files !== undefined) ||
 		line === "none" ||
 		line === "nowhere" ||
 		(switches !== undefined && !switches.user && !switches.project);
@@ -343,8 +343,8 @@ const SkippedRow = memo(function SkippedRow({
 	);
 });
 
-/** The files found at a location, and (held independently) the plugin catalog. */
-const LOOKED = ["looked"] as const;
+/** The files found at a location and their coverage, and (held independently) the plugin catalog. */
+const LOOKED = ["looked", "within"] as const;
 const PLUGIN_SKILLS = ["pluginSkills"] as const;
 
 /** Each heading's text. */

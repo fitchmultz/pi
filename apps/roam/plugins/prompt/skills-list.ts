@@ -139,5 +139,7 @@ export const SkillsListV3 = promptPlugin.remote("skills-list", {
 	state: { looked: lookedOf(FoundSkills), bundled: arr(SkillHint) },
 });
 
-/** A location's filesystem skills and its server's structured plugin skill catalog. */
-export const SkillsList = evolve(SkillsListV3, (edit) => edit.addState("pluginSkills", PluginSkillInfos));
+/** A location's filesystem skills with their read scope, and the server's structured plugin skill catalog. */
+export const SkillsList = evolve(SkillsListV3, (edit) =>
+	edit.addState("within", LookWithin).addState("pluginSkills", PluginSkillInfos),
+);
