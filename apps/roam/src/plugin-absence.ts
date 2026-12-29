@@ -23,7 +23,9 @@ export type PluginAbsenceState = {
 };
 
 /** Subset of `PluginRows` read when computing absence (minimal test doubles may omit optional fields). */
-export type AbsencePluginRows = Partial<Pick<PluginRows, "all" | "applied" | "claims" | "ownFoldersSearched">>;
+export type AbsencePluginRows = Partial<
+	Pick<PluginRows, "all" | "applied" | "claims" | "ownFoldersSearched" | "rootOrigins">
+>;
 
 type Obscured = {
 	builtIn: boolean;
@@ -51,7 +53,7 @@ export function computePluginAbsence(
 
 	collectClaimsOrRows(rows, pluginRows?.claims, appliedByFolder, rememberedApplied, present, obscured);
 	pruneRemembered(rememberedApplied, currentFolders);
-	applyDiscoveryProblems(discovery.problems, rootOrigins, obscured);
+	applyDiscoveryProblems(discovery.problems, pluginRows?.rootOrigins, rootOrigins, obscured);
 
 	return {
 		excluded,
@@ -186,13 +188,24 @@ function pruneRemembered(
 
 function applyDiscoveryProblems(
 	problems: readonly ProblemRow[],
-	rootOrigins: ReadonlyMap<string, ReadonlySet<PluginOrigin>>,
+	configuredRootOrigins: ReadonlyMap<string, PluginOrigin | "per_plugin"> | undefined,
+	inferredRootOrigins: ReadonlyMap<string, ReadonlySet<PluginOrigin>>,
 	obscured: Obscured,
 ): void {
 	// Discovery problems (such as malformed package.json or unreadable plugin folders) mean that root's plugin set is
-	// incomplete: block permanent-absence deletion for every namespace that root can hold (or both when unknown).
+	// incomplete: classify from the configured root's origin first (so an empty third-party root only obscures
+	// third-party plugins without blocking unrelated built-in orphans), falling back to inferred origins or both.
 	for (const problem of problems) {
-		const origins = rootOrigins.get(problem.root);
+		const configured = configuredRootOrigins?.get(problem.root);
+		if (configured !== undefined) {
+			if (configured === "earendil") {
+				obscured.builtIn = true;
+			} else {
+				obscured.thirdParty = true;
+			}
+			continue;
+		}
+		const origins = inferredRootOrigins.get(problem.root);
 		if (origins === undefined || origins.size === 0) {
 			obscured.builtIn = true;
 			obscured.thirdParty = true;

@@ -65,6 +65,8 @@ export type PluginRows = {
 	readonly claims?: PluginClaims;
 	/** Whether owner plugin roots (`policy.ownFolder.on`) were searched in the discovery snapshot that produced these rows. */
 	readonly ownFoldersSearched?: boolean;
+	/** Configured origin of each resolved plugin root path searched in the discovery snapshot. */
+	readonly rootOrigins?: ReadonlyMap<string, PluginOrigin | "per_plugin">;
 };
 
 /** `snapshot`'s rows with their lookups, `applied` the identity they answer by-name actions with. */
@@ -87,6 +89,7 @@ export function pluginRows(snapshot: SelectionSnapshot, applied: AppliedIdentity
 		},
 		claims: index.pluginClaims,
 		ownFoldersSearched: snapshot.ownFoldersSearched,
+		rootOrigins: snapshot.rootOrigins,
 	};
 }
 

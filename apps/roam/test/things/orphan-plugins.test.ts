@@ -27,6 +27,7 @@ import {
 	type PiRoamPrincipal,
 	type PluginFacet,
 	type PluginName,
+	type PluginOrigin,
 	type PluginRow,
 	type PluginSwitch,
 	type PluginsPolicy,
@@ -161,6 +162,7 @@ type SetupOptions = {
 	readonly applied?: AppliedIdentity;
 	readonly claims?: PluginClaims;
 	readonly ownFolderOn?: boolean;
+	readonly rootOrigins?: ReadonlyMap<string, PluginOrigin | "per_plugin">;
 };
 
 async function setupWithDiscovery(options: SetupOptions) {
@@ -188,6 +190,7 @@ async function setupWithDiscovery(options: SetupOptions) {
 			applied: () => appliedFollow.value,
 			...(currentClaims === undefined ? { claims: undefined } : { claims: currentClaims }),
 			ownFoldersSearched: currentOwnFoldersSearched,
+			rootOrigins: options.rootOrigins,
 			byName: (name: PluginName) =>
 				discovery.value.plugins.find((each) => each.verdict.kind === "chosen" && each.manifest?.name === name),
 		}),
@@ -659,25 +662,62 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		);
 	});
 
-	await it("blocks fixed-orphan deletion when discovery reports problems (e.g., malformed package.json) until cleared", async () => {
+	await it("blocks fixed-orphan deletion when discovery reports problems (e.g., malformed package.json) scoped to the problem root's origin", async () => {
 		const { w, store, pi, asOwner, fixed, discovery } = await setupWithDiscovery({
 			initial: [],
 			problems: [{ path: "/installed/broken-pkg", root: "/installed", error: "package.json: Unexpected token" }],
+			rootOrigins: new Map([["/installed", "installed"]]),
 		});
+		const builtInPlugin = plugin("pi.gone");
+		const BuiltInFixed = builtInPlugin.thing("fixed", {
+			version: 1,
+			input: obj({}),
+			ticks: { use: { label: { namespace: "pi.gone", key: "use", params: [] }, atLeast: viewer } },
+		});
+		await w.reload(
+			acme.folder,
+			context,
+			defineFacet((host) => thingServer(host, BuiltInFixed, { implement: () => ({}) })),
+		);
+		for (let i = 0; i < 40; i++) {
+			if (w.rows("kind-forms").some((r) => r.kind === BuiltInFixed.name)) {
+				break;
+			}
+			await sleep(25);
+		}
+		const builtInThing = await store.make(
+			{ kind: BuiltInFixed.name, name: "Built-in orphan", workspace: pi, input: {}, fixed: true, by: BY },
+			context,
+		);
 		await w.reload(acme.folder, context, EMPTY_FACET);
 
 		await w.host.root(
 			async (ctx) => {
 				const absence = await ctx.get(PluginAbsence, { name: acme.plugin });
+				const builtInAbsence = await ctx.get(PluginAbsence, { name: builtInPlugin.name });
 				(await absence.absent.watch(ctx)).start(async () => {});
+				(await builtInAbsence.absent.watch(ctx)).start(async () => {});
+
 				assert.equal(absence.absent.value, false, "malformed package.json problem prevents absent: true");
 				assert.equal(
 					await refusal(store.remove({ workspace: pi, thing: fixed }, context)),
 					"invalid fixedStays",
-					"malformed package.json problem blocks deleting fixed thing",
+					"malformed package.json problem blocks deleting third-party fixed thing",
+				);
+				// Configured root origin scopes the problem to third-party, so unrelated built-in orphans remain deletable.
+				assert.equal(
+					builtInAbsence.absent.value,
+					true,
+					"third-party root problem does not block built-in pi.* orphan",
+				);
+				await store.remove({ workspace: pi, thing: builtInThing }, context);
+				assert.equal(
+					w.rows("things").some((r) => r.thing === builtInThing),
+					false,
+					"built-in orphan deleted despite malformed package.json in third-party root",
 				);
 
-				// Clearing discovery problems confirms absence and allows deletion.
+				// Clearing discovery problems confirms absence and allows deleting the third-party orphan.
 				discovery.set({ plugins: [], problems: [] });
 				await until(absence.absent, (v) => v, within("absence confirmed once discovery problem clears", ctx));
 				await store.remove({ workspace: pi, thing: fixed }, context);
