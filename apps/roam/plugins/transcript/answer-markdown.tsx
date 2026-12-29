@@ -161,39 +161,32 @@ function AnswerParagraph(props: MarkdownContentProps) {
 	);
 }
 
-/** Whether the first visible contiguous text run inside `children` begins with a `[[Needs you]]` status pill. */
+/** Whether the first visible rendered pill inside `children` is a paragraph-leading `[[Needs you]]` pill. */
 function leadsWithNeedsYou(node: ReactNode): boolean {
-	const parts: string[] = [];
-	collectLeadingText(node, parts);
-	return startsWithNeedsYouText(parts.join(""));
-}
-
-/** Collects leading contiguous text (including inline mentions/file refs), stopping at code spans, links, or media. */
-function collectLeadingText(node: ReactNode, out: string[]): boolean {
-	if (typeof node === "string" || typeof node === "number") {
-		out.push(String(node));
-		return true;
-	}
-	if (Array.isArray(node)) {
-		for (const child of node) {
-			if (!collectLeadingText(child, out)) return false;
+	const pieces = piecesOf(node, []);
+	const leading: string[] = [];
+	for (const piece of pieces) {
+		if (piece.kind !== "node") {
+			leading.push(piece.text);
+			continue;
 		}
-		return true;
-	}
-	if (isValidElement(node)) {
-		// Inline code, code blocks, and links end the leading prose run: never skip past them to a later pill.
-		if (node.type === AnswerCode || node.type === AnswerCodeBlock || node.type === AnswerLink) {
-			return false;
+		// Match `drawn`'s text-run boundaries: once prose starts, any formatting/code/link element ends the run.
+		const text = leading.join("");
+		if (text.trim().length > 0) {
+			return startsWithNeedsYouText(text);
 		}
-		const written = writtenOf(node);
-		if (written !== undefined) {
-			out.push(written);
-			return true;
+		// Leading inline formatting (e.g. `**[[Needs you]]**`) elevates only when its own children hold a complete pill.
+		if (
+			isValidElement(piece.node) &&
+			piece.node.type !== AnswerCode &&
+			piece.node.type !== AnswerCodeBlock &&
+			piece.node.type !== AnswerLink
+		) {
+			return leadsWithNeedsYou((piece.node.props as { readonly children?: ReactNode }).children);
 		}
-		const children = (node.props as { readonly children?: ReactNode }).children;
-		return collectLeadingText(children, out);
+		return false;
 	}
-	return true;
+	return startsWithNeedsYouText(leading.join(""));
 }
 
 // A label can cross Elanor’s inline boundaries: in @Anna Lee, the mention node may end at Anna.

@@ -250,6 +250,8 @@ describe("an answer's Markdown", () => {
 				"",
 				"`code` [[Needs you]] after inline code stays inline without elevating to a callout.",
 				"",
+				"[[Needs **you**]] split across inline formatting stays literal without a callout.",
+				"",
 				"Skip `[[Done]]` and [a [[Failed]] link](https://example.com).",
 				"",
 				"```ts",
