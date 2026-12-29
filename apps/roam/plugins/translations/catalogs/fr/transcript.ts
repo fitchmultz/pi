@@ -372,7 +372,7 @@ export const catalog = {
 		noFigure: "–",
 		jumpToLatest: "Aller à la fin",
 		swarmTitle: (count: number) => `Essaim · ${formatNumber(count)} sous-agents`,
-		swarmReportsTitle: (count: number) => `Rapports de l'essaim · ${formatNumber(count)} sous-agents`,
+		swarmReportsTitle: (count: number) => `Essaim · ${formatNumber(count)} rapports`,
 		swarmRunning: (count: number) => `${formatNumber(count)} en cours`,
 		swarmDone: (count: number) => `${formatNumber(count)} terminés`,
 		swarmFailed: (count: number) => `${formatNumber(count)} en échec`,

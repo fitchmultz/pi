@@ -110,6 +110,15 @@ const PILL_RE = /\[\[([^[\]\n]+)\]\]/g;
 /** Requires a human label starting with a Unicode letter (excludes numeric indices like `[[0]]`). */
 const LABEL_START_RE = /^\p{L}/u;
 
+/** Punctuation or whitespace boundary allowed immediately after a known multi-word status phrase. */
+const PHRASE_BOUNDARY_RE = /^[\s\p{P}]/u;
+
+/** Leading separator characters kept verbatim between a status word/phrase and its trailing detail. */
+const DETAIL_SEP_RE = /^[\s:·\-—–/]+/;
+
+/** Single-word separator boundary (whitespace, colon, middle dot, or en/em dash). */
+const WORD_SPLIT_RE = /[\s:·—–]/;
+
 /** Splits `inner` into exact original slices (`lead + word + sep + detail + trail === inner`). */
 function splitLabelExact(inner: string): {
 	readonly lead: string;
@@ -127,20 +136,20 @@ function splitLabelExact(inner: string): {
 		if (lower === phrase) {
 			return { lead, word: trimmedEnd, sep: "", detail: "", trail };
 		}
-		if (lower.startsWith(phrase) && /^\s/.test(trimmedEnd.slice(phrase.length))) {
+		if (lower.startsWith(phrase) && PHRASE_BOUNDARY_RE.test(trimmedEnd.slice(phrase.length))) {
 			const word = trimmedEnd.slice(0, phrase.length);
 			const after = trimmedEnd.slice(phrase.length);
-			const sepLen = after.length - after.trimStart().length;
+			const sepLen = DETAIL_SEP_RE.exec(after)?.[0].length ?? 0;
 			return { lead, word, sep: after.slice(0, sepLen), detail: after.slice(sepLen), trail };
 		}
 	}
-	const space = trimmedEnd.search(/\s/);
-	if (space === -1) {
+	const splitAt = trimmedEnd.search(WORD_SPLIT_RE);
+	if (splitAt === -1) {
 		return { lead, word: trimmedEnd, sep: "", detail: "", trail };
 	}
-	const word = trimmedEnd.slice(0, space);
-	const after = trimmedEnd.slice(space);
-	const sepLen = after.length - after.trimStart().length;
+	const word = trimmedEnd.slice(0, splitAt);
+	const after = trimmedEnd.slice(splitAt);
+	const sepLen = DETAIL_SEP_RE.exec(after)?.[0].length ?? 0;
 	return { lead, word, sep: after.slice(0, sepLen), detail: after.slice(sepLen), trail };
 }
 

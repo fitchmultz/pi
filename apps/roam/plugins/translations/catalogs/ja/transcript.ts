@@ -357,7 +357,7 @@ export const catalog = {
 		noFigure: "–",
 		jumpToLatest: "最新へ移動",
 		swarmTitle: (count: number) => `スウォーム · ${formatNumber(count)}体のサブエージェント`,
-		swarmReportsTitle: (count: number) => `スウォーム報告 · ${formatNumber(count)}体のサブエージェント`,
+		swarmReportsTitle: (count: number) => `スウォーム · ${formatNumber(count)}件の報告`,
 		swarmRunning: (count: number) => `${formatNumber(count)}件実行中`,
 		swarmDone: (count: number) => `${formatNumber(count)}件完了`,
 		swarmFailed: (count: number) => `${formatNumber(count)}件失敗`,

@@ -60,6 +60,31 @@ await Promise.all([
 		assert.equal(startsWithNeedsYouText("[[Needs you"), false);
 	}),
 
+	test("emphasis pills: supports punctuation boundaries after phrases and single words verbatim", () => {
+		const cases = [
+			["[[Needs you: @Mia Rose]]", "needs you", "warning", "Needs you", ": ", "@Mia Rose"],
+			["[[In progress: deploying]]", "in progress", "warning", "In progress", ": ", "deploying"],
+			["[[Done: shipped]]", "done", "success", "Done", ": ", "shipped"],
+		] as const;
+		for (const [input, key, tone, word, sep, detail] of cases) {
+			const parts = parseEmphasisPills(input);
+			assert.equal(parts.length, 1, input);
+			const part = parts[0];
+			assert.equal(part.kind, "pill", input);
+			assert.equal(part.key, key, input);
+			assert.equal(part.tone, tone, input);
+			assert.equal(part.word, word, input);
+			assert.equal(part.sep, sep, input);
+			assert.equal(part.detail, detail, input);
+			assert.equal(
+				`[[${part.lead}${part.word}${part.sep}${part.detail}${part.trail}]]`,
+				input,
+				"verbatim round-trip",
+			);
+		}
+		assert.equal(startsWithNeedsYouText("[[Needs you: @Mia Rose]] Please approve"), true);
+	}),
+
 	test("emphasis pills: ignores non-label brackets such as numeric indices and unclosed tokens", () => {
 		assert.deepEqual(parseEmphasisPills("arr[[0]] and [[unclosed"), [
 			{ kind: "text", text: "arr[[0]] and [[unclosed" },

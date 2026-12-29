@@ -1076,7 +1076,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 						w,
 						`(() => { const b = document.querySelector(${JSON.stringify(TO_END)}); return [b.getAttribute("aria-label"), b.tabIndex]; })()`,
 					),
-					["Scroll to the end", 0],
+					["Jump to latest", 0],
 					"named, and in the tab order while away",
 				);
 				const away = await rested(w);

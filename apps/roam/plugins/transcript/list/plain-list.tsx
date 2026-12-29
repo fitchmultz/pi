@@ -108,10 +108,8 @@ export type PlainListProps<R extends { readonly key: string }> = {
 	readonly onEarlier: () => void;
 	/** Put this committed row in view once. */
 	readonly reveal?: Reveal | undefined;
-	/** The to-end button's accessible name ("Scroll to the end"). */
+	/** The to-end pill's visible text and accessible name ("Jump to latest"). */
 	readonly toEndLabel: string;
-	/** Visible pill copy ("Jump to latest"). */
-	readonly toEndText?: string | undefined;
 	/** The element the list scrolls (for observers that need it as their root). */
 	readonly scrollerRef?: (element: HTMLDivElement | null) => void;
 };
@@ -865,9 +863,7 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 						{props.growing ? (
 							<span className={styles.toEndLive} data-transcript-to-end-live="" aria-hidden="true" />
 						) : null}
-						<span className={styles.toEndText} aria-hidden="true">
-							{props.toEndText ?? "Jump to latest"}
-						</span>
+						<span className={styles.toEndText}>{props.toEndLabel}</span>
 						<ArrowDownwardIcon className={styles.toEndIcon} />
 					</button>
 				</span>

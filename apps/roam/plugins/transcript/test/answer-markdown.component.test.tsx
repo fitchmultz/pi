@@ -246,7 +246,9 @@ describe("an answer's Markdown", () => {
 	it("renders closed emphasis pills with verbatim plain text, Needs you callout, and skips code/links", async () => {
 		await answered(
 			[
-				"[[Needs you]] Please approve the deploy for [[completed]] checks and [[constructor]].",
+				"[[Needs you: @Mia Rose]] Please approve the deploy for [[completed]] checks and [[constructor]].",
+				"",
+				"`code` [[Needs you]] after inline code stays inline without elevating to a callout.",
 				"",
 				"Skip `[[Done]]` and [a [[Failed]] link](https://example.com).",
 				"",
@@ -259,16 +261,18 @@ describe("an answer's Markdown", () => {
 		assert.deepEqual(
 			pills.map((pill) => [pill.dataset.emphasisKey, pill.dataset.emphasisTone, pill.textContent]),
 			[
-				["needs you", "warning", "[[Needs you]]"],
+				["needs you", "warning", "[[Needs you: @Mia Rose]]"],
 				["done", "success", "[[completed]]"],
 				["constructor", "neutral", "[[constructor]]"],
+				["needs you", "warning", "[[Needs you]]"],
 			],
-			"renders prose pills with normalized tones and exact verbatim source text",
+			"renders prose pills (keeping @mentions inside pills intact) with normalized tones and exact verbatim text",
 		);
+		assert.equal(texts(PEOPLE).length, 0, "mentions inside emphasis pills do not split the pill");
 		assert.equal(
 			document.querySelectorAll(`${FINAL} [data-emphasis-callout="needs-you"]`).length,
 			1,
-			"elevates paragraph-leading [[Needs you]] into an amber callout",
+			"elevates only paragraph-leading [[Needs you]], never one after leading code",
 		);
 	});
 });

@@ -161,16 +161,18 @@ function AnswerParagraph(props: MarkdownContentProps) {
 	);
 }
 
-/** Whether the first visible text inside `children` begins with a `[[Needs you]]` status pill. */
+type FirstTextResult = { readonly kind: "text"; readonly text: string } | { readonly kind: "blocked" };
+
+/** Whether the first visible content inside `children` begins with a `[[Needs you]]` status pill. */
 function leadsWithNeedsYou(node: ReactNode): boolean {
 	const first = firstTextOf(node);
-	return first !== undefined && startsWithNeedsYouText(first);
+	return first?.kind === "text" && startsWithNeedsYouText(first.text);
 }
 
-function firstTextOf(node: ReactNode): string | undefined {
+function firstTextOf(node: ReactNode): FirstTextResult | undefined {
 	if (typeof node === "string" || typeof node === "number") {
 		const text = String(node);
-		return text.trim().length > 0 ? text : undefined;
+		return text.trim().length > 0 ? { kind: "text", text } : undefined;
 	}
 	if (Array.isArray(node)) {
 		for (const child of node) {
@@ -180,7 +182,10 @@ function firstTextOf(node: ReactNode): string | undefined {
 		return undefined;
 	}
 	if (isValidElement(node)) {
-		if (node.type === AnswerCode || node.type === AnswerCodeBlock || node.type === AnswerLink) return undefined;
+		// Inline code, code blocks, and links are non-pill leading content: never skip past them to a later pill.
+		if (node.type === AnswerCode || node.type === AnswerCodeBlock || node.type === AnswerLink) {
+			return { kind: "blocked" };
+		}
 		const children = (node.props as { readonly children?: ReactNode }).children;
 		return firstTextOf(children);
 	}
@@ -262,18 +267,21 @@ type InlineSegment =
 	| { readonly kind: "pill"; readonly pill: Extract<EmphasisPart, { kind: "pill" }>; readonly text: string }
 	| { readonly kind: "mention"; readonly run: ReturnType<typeof runsOf>[number]; readonly text: string };
 
-/** Splits a plain text run into mention chips and closed `[[...]]` emphasis pills in source order. */
+/** Splits a plain text run into closed `[[...]]` emphasis pills first, then resolves `@mentions` in remaining prose. */
 function segmentsOf(text: string, mentions: AnswerMentions | undefined): readonly InlineSegment[] {
-	const baseRuns = mentions === undefined ? [{ kind: "words" as const, text }] : runsOf(text, mentions.labels);
 	const segments: InlineSegment[] = [];
-	for (const part of baseRuns) {
-		if (part.kind !== "words") {
-			segments.push({ kind: "mention", run: part, text: part.text });
+	for (const piece of parseEmphasisPills(text)) {
+		if (piece.kind === "pill") {
+			segments.push({ kind: "pill", pill: piece, text: piece.raw });
 			continue;
 		}
-		for (const piece of parseEmphasisPills(part.text)) {
-			if (piece.kind === "text") segments.push({ kind: "words", text: piece.text });
-			else segments.push({ kind: "pill", pill: piece, text: piece.raw });
+		if (mentions === undefined) {
+			segments.push({ kind: "words", text: piece.text });
+			continue;
+		}
+		for (const part of runsOf(piece.text, mentions.labels)) {
+			if (part.kind === "words") segments.push({ kind: "words", text: part.text });
+			else segments.push({ kind: "mention", run: part, text: part.text });
 		}
 	}
 	return segments;

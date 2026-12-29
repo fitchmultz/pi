@@ -191,6 +191,21 @@ function Listed({
 					value={query}
 				/>
 			) : null}
+			{stopState !== undefined ? (
+				<div className={styles.bulkBar} data-subagents-running-bar="">
+					<span className={styles.bulkCount}>{t("runningCount", allRunning.length)}</span>
+					<Button
+						data-subagents-stop-running=""
+						density="compact"
+						disabled={stopState.kind === "loading"}
+						hierarchy="tertiary"
+						onClick={stopState.kind === "ready" ? stopState.run : undefined}
+						pending={stopAction.pending}
+					>
+						{t("stopRunning")}
+					</Button>
+				</div>
+			) : null}
 			<div className={styles.groups} data-subagents-rows="">
 				{GROUPS.map((group) =>
 					groups[group].length === 0 ? null : (
@@ -205,17 +220,6 @@ function Listed({
 										pending={action.pending}
 									>
 										{t("archiveDone")}
-									</Button>
-								) : group === "running" && stopState !== undefined ? (
-									<Button
-										data-subagents-stop-running=""
-										density="compact"
-										disabled={stopState.kind === "loading"}
-										hierarchy="tertiary"
-										onClick={stopState.kind === "ready" ? stopState.run : undefined}
-										pending={stopAction.pending}
-									>
-										{t("stopRunning")}
 									</Button>
 								) : null
 							}

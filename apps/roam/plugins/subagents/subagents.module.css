@@ -142,6 +142,21 @@
 	min-block-size: 0;
 }
 
+.bulkBar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-inline: var(--subagents-line);
+}
+
+.bulkCount {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
 /* A gutter at its end for macOS's overlay scrollbar, reaching as far into the popover's padding (medium), so the rows
  * end where they did and the bar draws beside them, never over them (ERNDL-1919). */
 .groups {

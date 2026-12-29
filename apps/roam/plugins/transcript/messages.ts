@@ -437,7 +437,7 @@ export const messages = transcriptPlugin.messages({
 		jumpToLatest: "Jump to latest",
 		/** Swarm summary strip (`swarm-row.tsx`). */
 		swarmTitle: (count: number) => `Swarm · ${formatNumber(count)} subagents`,
-		swarmReportsTitle: (count: number) => `Swarm reports · ${formatNumber(count)} subagents`,
+		swarmReportsTitle: (count: number) => `Swarm · ${formatNumber(count)} reports`,
 		swarmRunning: (count: number) => `${formatNumber(count)} running`,
 		swarmDone: (count: number) => `${formatNumber(count)} done`,
 		swarmFailed: (count: number) => `${formatNumber(count)} failed`,

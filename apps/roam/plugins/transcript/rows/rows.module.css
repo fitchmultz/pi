@@ -1069,6 +1069,29 @@
 	white-space: nowrap;
 }
 
+.swarmTileStatus {
+	flex: none;
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.swarmTileStatus[data-swarm-tile-status="running"] {
+	color: var(--roam-signal-live, var(--semantic-color-text-information));
+}
+
+.swarmTileStatus[data-swarm-tile-status="done"] {
+	color: var(--roam-signal-ready, var(--semantic-color-text-positive));
+}
+
+.swarmTileStatus[data-swarm-tile-status="failed"] {
+	color: var(--roam-signal-danger, var(--semantic-color-text-negative));
+}
+
+.swarmTileStatus[data-swarm-tile-status="stopped"] {
+	color: var(--semantic-color-text-secondary);
+}
+
 .swarmTileSub {
 	min-inline-size: 0;
 	overflow: hidden;

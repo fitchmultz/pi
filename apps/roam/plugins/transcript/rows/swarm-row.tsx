@@ -3,6 +3,7 @@
 // pills, deduplicated shared root error bar (visible even while collapsed), and an expandable dense responsive grid.
 
 import { Button } from "@earendil-works/elanor-react";
+import { NO_TIME } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { type EntryRecord, ErrorIcon, ExpandMoreIcon, SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
@@ -64,7 +65,119 @@ function readString(value: unknown, key: string): string | undefined {
 	return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** Maps a live `SubagentRow` run state to a swarm tile status + optional error message. */
+/** Extracts a finite positive number property from an untrusted JSON value. */
+function readNumber(value: unknown, key: string): number | undefined {
+	if (typeof value !== "object" || value === null) {
+		return undefined;
+	}
+	const descriptor = Object.getOwnPropertyDescriptor(value, key);
+	if (descriptor === undefined || typeof descriptor.value !== "number" || !Number.isFinite(descriptor.value)) {
+		return undefined;
+	}
+	return descriptor.value;
+}
+
+/** Extracts an object property from an untrusted JSON value. */
+function readObject(value: unknown, key: string): object | undefined {
+	if (typeof value !== "object" || value === null) {
+		return undefined;
+	}
+	const descriptor = Object.getOwnPropertyDescriptor(value, key);
+	const raw: unknown = descriptor?.value;
+	if (typeof raw !== "object" || raw === null) {
+		return undefined;
+	}
+	return raw;
+}
+
+/** Extracts total tokens from a usage object (`totalTokens` or sum of input/output/cache counts). */
+function readUsageTokens(usage: object): number | undefined {
+	const total = readNumber(usage, "totalTokens");
+	if (total !== undefined) {
+		return total;
+	}
+	const input = readNumber(usage, "input");
+	const output = readNumber(usage, "output");
+	if (input === undefined && output === undefined) {
+		return undefined;
+	}
+	const cacheRead = readNumber(usage, "cacheRead") ?? 0;
+	const cacheWrite = readNumber(usage, "cacheWrite") ?? 0;
+	return (input ?? 0) + (output ?? 0) + cacheRead + cacheWrite;
+}
+
+/** Joins two optional metadata segments with a middle dot. */
+function joinMeta(first: string | undefined, second: string | undefined): string | undefined {
+	if (first === undefined) {
+		return second;
+	}
+	if (second === undefined) {
+		return first;
+	}
+	return `${first} · ${second}`;
+}
+
+/** Formats a millisecond duration compactly (`450ms`, `14s`, `2m 5s`). */
+function formatElapsedMs(ms: number): string | undefined {
+	if (!Number.isFinite(ms) || ms < 0) {
+		return undefined;
+	}
+	if (ms < 1000) {
+		return `${Math.round(ms)}ms`;
+	}
+	const totalSeconds = Math.round(ms / 1000);
+	const minutes = Math.floor(totalSeconds / 60);
+	const seconds = totalSeconds % 60;
+	if (minutes === 0) {
+		return `${seconds}s`;
+	}
+	return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
+}
+
+/** Formats a compact token count (`850`, `1.2k`, `1.4M`). */
+function formatCompactTokens(tokens: number): string {
+	if (tokens >= 1_000_000) {
+		return `${(tokens / 1_000_000).toFixed(1)}M tok`;
+	}
+	if (tokens >= 1_000) {
+		return `${(tokens / 1_000).toFixed(1)}k tok`;
+	}
+	return `${Math.round(tokens)} tok`;
+}
+
+/** Extracts compact usage metadata (tokens and/or dollar cost) from a report entry's `usage` payload when present. */
+function formatReportUsage(entry: EntryRecord): string | undefined {
+	const payload = drawnInput(entry)?.data ?? entry.data;
+	const usage = readObject(payload, "usage");
+	if (usage === undefined) {
+		return undefined;
+	}
+	const totalTokens = readUsageTokens(usage);
+	const costObj = readObject(usage, "cost");
+	const costTotal = readNumber(usage, "cost") ?? (costObj === undefined ? undefined : readNumber(costObj, "total"));
+	const parts: string[] = [];
+	if (totalTokens !== undefined && totalTokens > 0) {
+		parts.push(formatCompactTokens(totalTokens));
+	}
+	if (costTotal !== undefined && costTotal > 0) {
+		parts.push(costTotal < 0.01 ? `$${costTotal.toFixed(4)}` : `$${costTotal.toFixed(2)}`);
+	}
+	return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+/** Resolves elapsed duration for a spawn tile from details or live work start time. */
+function spawnElapsedMeta(details: unknown, live: SubagentRow | undefined): string | undefined {
+	const fromDetails = readNumber(details, "durationMs") ?? readNumber(details, "elapsedMs");
+	if (fromDetails !== undefined) {
+		return formatElapsedMs(fromDetails);
+	}
+	if (live !== undefined && live.run.kind === "busy" && live.run.work !== undefined) {
+		return formatElapsedMs(Math.max(0, Date.now() - live.run.work.startedAt));
+	}
+	return undefined;
+}
+
+/** Maps a live `SubagentRow` run state to a swarm tile status + optional error message (matching `agents.ts#groupOf`). */
 function subagentRunStatus(row: SubagentRow): { readonly status: SwarmStatus; readonly error?: string | undefined } {
 	switch (row.run.kind) {
 		case "busy":
@@ -74,7 +187,7 @@ function subagentRunStatus(row: SubagentRow): { readonly status: SwarmStatus; re
 		case "stopped":
 			return { status: "stopped" };
 		case "idle":
-			return { status: "done" };
+			return { status: row.lastActivityAt === NO_TIME ? "running" : "done" };
 	}
 }
 
@@ -118,7 +231,8 @@ function spawnTile(
 	const name = live?.name ?? rawName ?? key;
 	const model = live?.model?.model ?? readString(args, "model");
 	const { status, error } = resolveSpawnState(callStatusValue, callError, details, live);
-	return { key, name, status, model, error, conversation: live?.conversation, step };
+	const meta = spawnElapsedMeta(details, live);
+	return { key, name, status, model, meta, error, conversation: live?.conversation, step };
 }
 
 /** Maps a subagent report outcome to its `SwarmStatus`. */
@@ -160,12 +274,13 @@ function reportTile(
 	const conversation = subagentAuthor?.conversation;
 	const live = conversation === undefined ? undefined : index.byConversation.get(conversation);
 	const status = reportOutcomeStatus(subagentAuthor?.outcome);
+	const meta = joinMeta(formatReportUsage(entry), formatEntrySent(entry, formatSent));
 	return {
 		key: String(entry.id),
 		name: live?.name ?? subagentAuthor?.name ?? fallbackName,
 		status,
 		model: live?.model?.model,
-		meta: formatEntrySent(entry, formatSent),
+		meta,
 		error: status === "failed" ? text : undefined,
 		conversation,
 		reportText: text,
@@ -374,6 +489,14 @@ function TileSubtitle({
 	return null;
 }
 
+/** Maps a `SwarmStatus` to its localized status message key for accessible per-tile status labels. */
+const TILE_STATUS_KEY: Readonly<Record<SwarmStatus, "runningNow" | "statusDone" | "statusError" | "stopped">> = {
+	running: "runningNow",
+	done: "statusDone",
+	failed: "statusError",
+	stopped: "stopped",
+};
+
 /** Renders non-zero semantic count badges in the swarm summary header. */
 function SwarmCountBadges({ counts }: { readonly counts: SwarmCounts }): ReactNode {
 	const { t } = useMessages(messages);
@@ -495,6 +618,9 @@ function SwarmStrip({
 											<span className={styles.swarmDot} data-swarm-status={tile.status} aria-hidden="true" />
 										)}
 										<span className={styles.swarmTileName}>{tile.name}</span>
+										<span className={styles.swarmTileStatus} data-swarm-tile-status={tile.status}>
+											{t(TILE_STATUS_KEY[tile.status])}
+										</span>
 										{tile.meta !== undefined ? (
 											<span className={styles.swarmTileTime}>{tile.meta}</span>
 										) : null}

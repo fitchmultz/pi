@@ -357,7 +357,7 @@ export const catalog = {
 		noFigure: "–",
 		jumpToLatest: "최신으로 이동",
 		swarmTitle: (count: number) => `스웜 · 하위 에이전트 ${formatNumber(count)}개`,
-		swarmReportsTitle: (count: number) => `스웜 보고 · 하위 에이전트 ${formatNumber(count)}개`,
+		swarmReportsTitle: (count: number) => `스웜 · 보고 ${formatNumber(count)}건`,
 		swarmRunning: (count: number) => `${formatNumber(count)}개 실행 중`,
 		swarmDone: (count: number) => `${formatNumber(count)}개 완료`,
 		swarmFailed: (count: number) => `${formatNumber(count)}개 실패`,

@@ -549,8 +549,7 @@ function Conversation(
 										earlier={committed[0]?.kind === "edge" && committed[0].more}
 										growing={busy}
 										onEarlier={onEarlier}
-										toEndLabel={t("toEnd")}
-										toEndText={t("jumpToLatest")}
+										toEndLabel={t("jumpToLatest")}
 										scrollerRef={(element) => {
 											scroller.current = element;
 											shown.root(element);

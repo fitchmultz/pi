@@ -363,7 +363,7 @@ export const catalog = {
 		noFigure: "–",
 		jumpToLatest: "跳至最新",
 		swarmTitle: (count: number) => `群體任務 · ${formatNumber(count)} 個子 Agent`,
-		swarmReportsTitle: (count: number) => `群體回報 · ${formatNumber(count)} 個子 Agent`,
+		swarmReportsTitle: (count: number) => `群體任務 · ${formatNumber(count)} 則回報`,
 		swarmRunning: (count: number) => `${formatNumber(count)} 個執行中`,
 		swarmDone: (count: number) => `${formatNumber(count)} 個已完成`,
 		swarmFailed: (count: number) => `${formatNumber(count)} 個失敗`,
