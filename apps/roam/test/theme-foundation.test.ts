@@ -51,16 +51,42 @@ const PROBE_TOKENS = `(() => {
 		el.remove();
 		return width;
 	};
+	const contrastOver = (fg, bg) => {
+		const lum = (layers) => {
+			const c = document.createElement("canvas");
+			c.width = 1;
+			c.height = 1;
+			const ctx = c.getContext("2d");
+			for (const color of layers) {
+				ctx.fillStyle = color;
+				ctx.fillRect(0, 0, 1, 1);
+			}
+			const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+			const lin = (v) => {
+				const s = v / 255;
+				return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+			};
+			return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+		};
+		const lBg = lum([bg]);
+		const lFg = lum([bg, fg]);
+		return (Math.max(lFg, lBg) + 0.05) / (Math.min(lFg, lBg) + 0.05);
+	};
+	const canvas = resolveColor("var(--semantic-color-background-canvas)");
+	const borderEdge = resolveColor("var(--semantic-color-border-edge)");
+	const borderSecondary = resolveColor("var(--semantic-color-border-secondary)");
 	return {
 		surface: resolveColor("var(--semantic-color-background-surface)"),
 		activity: resolveColor("var(--semantic-color-background-activity)"),
-		canvas: resolveColor("var(--semantic-color-background-canvas)"),
+		canvas,
 		elevated: resolveColor("var(--semantic-color-background-elevated)"),
 		roamSurface: resolveColor("var(--roam-surface)"),
 		roamCanvas: resolveColor("var(--roam-canvas)"),
 		roamElevated: resolveColor("var(--roam-elevated)"),
-		borderEdge: resolveColor("var(--semantic-color-border-edge)"),
-		borderSecondary: resolveColor("var(--semantic-color-border-secondary)"),
+		borderEdge,
+		borderSecondary,
+		borderEdgeContrast: contrastOver(borderEdge, canvas),
+		borderSecondaryContrast: contrastOver(borderSecondary, canvas),
 		focusRing: resolveColor("var(--semantic-color-focus-ring)"),
 		borderNegative: resolveColor("var(--semantic-color-border-negative)"),
 		borderWarning: resolveColor("var(--semantic-color-border-warning)"),
@@ -92,6 +118,8 @@ type TokenSnapshot = {
 	readonly roamElevated: string;
 	readonly borderEdge: string;
 	readonly borderSecondary: string;
+	readonly borderEdgeContrast: number;
+	readonly borderSecondaryContrast: number;
 	readonly focusRing: string;
 	readonly borderNegative: string;
 	readonly borderWarning: string;
@@ -167,38 +195,55 @@ await describe("Wave B Track 1 theme foundation", async () => {
 					assert.notEqual(snap.borderWarning, snap.borderEdge, `${label}: warning alert border stays distinct`);
 				};
 
+				const assertLight = (snap: TokenSnapshot, label: string) => {
+					assertCommon(snap, label);
+					assert.equal(snap.surface, "rgb(243, 243, 243)");
+					assert.equal(snap.canvas, "rgb(252, 252, 252)");
+					assert.equal(snap.elevated, "rgb(255, 255, 255)");
+					assert.ok(
+						snap.borderEdgeContrast >= 1.15 && snap.borderEdgeContrast <= 1.35,
+						`${label}: expected soft light border-edge contrast in [1.15, 1.35], got ${snap.borderEdgeContrast}`,
+					);
+					assert.ok(
+						snap.borderSecondaryContrast >= 1.15 && snap.borderSecondaryContrast <= 1.35,
+						`${label}: expected soft light border-secondary contrast in [1.15, 1.35], got ${snap.borderSecondaryContrast}`,
+					);
+				};
+
+				const assertDark = (snap: TokenSnapshot, label: string) => {
+					assertCommon(snap, label);
+					assert.equal(snap.surface, "rgb(22, 22, 22)");
+					assert.equal(snap.canvas, "rgb(27, 27, 27)");
+					assert.equal(snap.elevated, "rgb(36, 36, 36)");
+					assert.ok(
+						snap.borderEdgeContrast >= 1.25 && snap.borderEdgeContrast <= 1.55,
+						`${label}: expected soft dark border-edge contrast in [1.25, 1.55], got ${snap.borderEdgeContrast}`,
+					);
+					assert.ok(
+						snap.borderSecondaryContrast >= 1.25 && snap.borderSecondaryContrast <= 1.55,
+						`${label}: expected soft dark border-secondary contrast in [1.25, 1.55], got ${snap.borderSecondaryContrast}`,
+					);
+				};
+
 				// 1. System light
 				const sysLight = await page.browser.evaluate<TokenSnapshot>(PROBE_TOKENS);
-				assertCommon(sysLight, "system light");
-				assert.equal(sysLight.surface, "rgb(243, 243, 243)");
-				assert.equal(sysLight.canvas, "rgb(252, 252, 252)");
-				assert.equal(sysLight.elevated, "rgb(255, 255, 255)");
+				assertLight(sysLight, "system light");
 
 				// 2. Explicit dark over light system
 				await page.browser.evaluate('document.documentElement.dataset.colorScheme = "dark"');
 				const explicitDark = await page.browser.evaluate<TokenSnapshot>(PROBE_TOKENS);
-				assertCommon(explicitDark, "explicit dark");
-				assert.equal(explicitDark.surface, "rgb(22, 22, 22)");
-				assert.equal(explicitDark.canvas, "rgb(27, 27, 27)");
-				assert.equal(explicitDark.elevated, "rgb(36, 36, 36)");
-				assert.notEqual(explicitDark.borderSecondary, "rgb(70, 70, 70)", "no harsh graphite-700 hairline in dark");
+				assertDark(explicitDark, "explicit dark");
 
 				// 3. System dark (unset explicit scheme)
 				await page.browser.evaluate("delete document.documentElement.dataset.colorScheme");
 				await page.browser.colorScheme("dark");
 				const sysDark = await page.browser.evaluate<TokenSnapshot>(PROBE_TOKENS);
-				assertCommon(sysDark, "system dark");
-				assert.equal(sysDark.surface, "rgb(22, 22, 22)");
-				assert.equal(sysDark.canvas, "rgb(27, 27, 27)");
-				assert.equal(sysDark.elevated, "rgb(36, 36, 36)");
+				assertDark(sysDark, "system dark");
 
 				// 4. Explicit light over dark system
 				await page.browser.evaluate('document.documentElement.dataset.colorScheme = "light"');
 				const explicitLight = await page.browser.evaluate<TokenSnapshot>(PROBE_TOKENS);
-				assertCommon(explicitLight, "explicit light");
-				assert.equal(explicitLight.surface, "rgb(243, 243, 243)");
-				assert.equal(explicitLight.canvas, "rgb(252, 252, 252)");
-				assert.equal(explicitLight.elevated, "rgb(255, 255, 255)");
+				assertLight(explicitLight, "explicit light");
 
 				assert.deepEqual(page.browser.errors, []);
 			} finally {
