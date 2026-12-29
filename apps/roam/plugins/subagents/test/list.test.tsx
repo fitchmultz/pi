@@ -97,6 +97,75 @@ describe("the subagents' list", () => {
 		]);
 	});
 
+	it("opens running conversations only on Stop running and tries each even if a stop is refused", async () => {
+		const { page, session, agents, writer } = await opened(3);
+		await writer.run({ conversation: agents[0]!, running: true }, context);
+		await writer.run({ conversation: agents[1]!, running: true }, context);
+		await waitFor(() =>
+			assert.equal(document.querySelectorAll('[data-subagents-group="running"] [data-subagents-row]').length, 2),
+		);
+		await page.loaded();
+		assert.deepEqual(
+			page.frames.holds().filter(({ contract }) => contract === AgentConversation.name),
+			[],
+			"opening the list doesn't hold the running conversations",
+		);
+
+		const first = page.calls.hold(AgentConversation, "abort");
+		const second = page.calls.hold(AgentConversation, "abort");
+		await page.user.click(page.screen.getByRole("button", { name: "Stop running" }));
+		const attempts = await Promise.all([first.made, second.made]);
+		first.refuse(new Error("That subagent couldn't be stopped."));
+		second.release();
+		await page.loaded();
+
+		assert.deepEqual(
+			new Set(attempts.map(({ params }) => params)),
+			new Set(agents.slice(0, 2).map((conversation) => ({ session, conversation }))),
+		);
+		assert.equal(page.calls.log.filter(({ method }) => method === "abort").length, 2);
+		assert.equal(text("[data-error-line]"), "That subagent couldn't be stopped.");
+	});
+
+	it("reports Stop permission revoked while opening one subagent after the other stops", async ({ mock }) => {
+		const { page, session, agents, writer } = await opened(2);
+		const [first, second] = agents;
+		await writer.run({ conversation: first!, running: true }, context);
+		await writer.run({ conversation: second!, running: true }, context);
+		await waitFor(() =>
+			assert.equal(document.querySelectorAll('[data-subagents-group="running"] [data-subagents-row]').length, 2),
+		);
+
+		// Keep one get pending until the other child's real abort has answered and the server has removed Stop.
+		const opening = Promise.withResolvers<void>();
+		const proceed = Promise.withResolvers<void>();
+		const get = page.host.get.bind(page.host);
+		mock.method(page.host, "get", async (...args: Parameters<typeof get>) => {
+			const [type, params] = args;
+			if (type === AgentConversation && (params as { readonly conversation: string }).conversation === second) {
+				opening.resolve();
+				await proceed.promise;
+			}
+			return get(...args);
+		});
+		const abort = page.calls.holdAnswer(AgentConversation, "abort");
+		const stopButton = page.screen.getByRole("button", { name: "Stop running" });
+		await page.user.click(stopButton);
+		await opening.promise;
+		assert.deepEqual((await abort.made).params, { session, conversation: first });
+		await abort.answered;
+		abort.release();
+		await page.setRole("viewer");
+		await waitFor(() => assert.equal(stopButton.isConnected, false));
+		proceed.resolve();
+
+		await page.screen.findByText("You no longer have permission to stop this subagent.");
+		assert.deepEqual(
+			page.calls.log.filter(({ method }) => method === "abort").map(({ params }) => params),
+			[{ session, conversation: first }],
+		);
+	});
+
 	it("says why one failed: the words that came with it, its reason's where none did, never a code", async () => {
 		const { agents, writer } = await opened(10);
 		const failures = [

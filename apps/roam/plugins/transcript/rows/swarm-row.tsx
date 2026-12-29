@@ -90,19 +90,8 @@ function joinMeta(first: string | undefined, second: string | undefined): string
 	return `${first} · ${second}`;
 }
 
-/** Formats a compact token count (`850`, `1.2k`, `1.4M`). */
-function formatCompactTokens(tokens: number): string {
-	if (tokens >= 1_000_000) {
-		return `${(tokens / 1_000_000).toFixed(1)}M tok`;
-	}
-	if (tokens >= 1_000) {
-		return `${(tokens / 1_000).toFixed(1)}k tok`;
-	}
-	return `${Math.round(tokens)} tok`;
-}
-
 /** Extracts compact usage metadata (tokens and/or dollar cost) from a report entry's `usage` payload when present. */
-function formatReportUsage(entry: EntryRecord): string | undefined {
+function formatReportUsage(entry: EntryRecord, t: ReturnType<typeof messages.in>): string | undefined {
 	const payload = drawnInput(entry)?.data ?? entry.data;
 	const usage = readObject(payload, "usage");
 	if (usage === undefined) {
@@ -113,10 +102,10 @@ function formatReportUsage(entry: EntryRecord): string | undefined {
 	const costTotal = readNumber(usage, "cost") ?? (costObj === undefined ? undefined : readNumber(costObj, "total"));
 	const parts: string[] = [];
 	if (totalTokens !== undefined && totalTokens > 0) {
-		parts.push(formatCompactTokens(totalTokens));
+		parts.push(`${t("tokenCount", totalTokens)} tok`);
 	}
 	if (costTotal !== undefined && costTotal > 0) {
-		parts.push(costTotal < 0.01 ? `$${costTotal.toFixed(4)}` : `$${costTotal.toFixed(2)}`);
+		parts.push(t("money", costTotal));
 	}
 	return parts.length > 0 ? parts.join(" · ") : undefined;
 }
@@ -151,7 +140,7 @@ function reportSubagentAuthor(entry: EntryRecord, fallbackAuthor: ReturnType<typ
 function reportTile(
 	entry: EntryRecord,
 	index: SubagentIndex,
-	fallbackName: string,
+	t: ReturnType<typeof messages.in>,
 	formatSent: (at: number) => string,
 ): SwarmTile {
 	const said = saidOf(entry, entry.model?.[0]?.content);
@@ -160,10 +149,10 @@ function reportTile(
 	const conversation = subagentAuthor?.conversation;
 	const live = conversation === undefined ? undefined : index.byConversation.get(conversation);
 	const status = reportOutcomeStatus(subagentAuthor?.outcome);
-	const meta = joinMeta(formatReportUsage(entry), formatEntrySent(entry, formatSent));
+	const meta = joinMeta(formatReportUsage(entry, t), formatEntrySent(entry, formatSent));
 	return {
 		key: String(entry.id),
-		name: live?.name ?? subagentAuthor?.name ?? fallbackName,
+		name: live?.name ?? subagentAuthor?.name ?? t("anAgent"),
 		status,
 		model: live?.model?.model,
 		meta,
@@ -385,10 +374,9 @@ export function SwarmReportsRowView({
 	const time = useMessageTime();
 	const subagents = useSubagentIndex();
 	const openConversation = useOpenConversation();
-	const fallbackName = t("anAgent");
 	const tiles = useMemo<readonly SwarmTile[]>(
-		() => entries.map((entry) => reportTile(entry, subagents, fallbackName, (at) => time(at).label)),
-		[entries, subagents, fallbackName, time],
+		() => entries.map((entry) => reportTile(entry, subagents, t, (at) => time(at).label)),
+		[entries, subagents, t, time],
 	);
 
 	const entriesByKey = useMemo(() => new Map(entries.map((entry) => [String(entry.id), entry])), [entries]);

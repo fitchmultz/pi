@@ -1,17 +1,15 @@
 // The subagents' list (target §9 "Subagents"), as the summary's popover shows it: the subagents grouped by what their
 // runs came to (failed, running, done; a group alone without its heading), one line a row (the name, its model where
 // it differs from the main one's, its time or how long it runs; why it failed under a failed one), a row's press
-// opening it in its tab, Archive per row (Restore for an archived one), Archive all for every done one, the archived
-// ones' fold at the end. All of it is A's own lists,
-// read on the server: the list never wakes the session's worker. The archived ones' fold starts closed (the summary,
-// and with it the list, shows only while one is not archived). Stopping is the subagent's own composer's, as for the
-// main one.
+// opening it in its tab, Archive per row (Restore for an archived one), Archive all for every done one, and Stop
+// running across the full list. The list reads A's own lists without waking the worker; a stop opens the running
+// conversations only when pressed. The archived ones' fold starts closed.
 
 import { Button, Collapsible, IconButton, type IconButtonProps, Tooltip } from "@earendil-works/elanor-react";
-import { matchesWords, type SessionId } from "@earendil-works/pi-roam/v1";
+import { matchesWords, type PiRoamPrincipal, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { AgentConversation, type ConversationInfo, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
+import type { ConversationInfo, SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ArchiveIcon,
 	CallSplitIcon,
@@ -21,7 +19,7 @@ import {
 	SearchField,
 	UnarchiveIcon,
 	useAction,
-	useHeldEach,
+	useHost,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
@@ -41,6 +39,7 @@ import {
 import { byWork, type Group, groupOf } from "./agents.ts";
 import { Elapsed } from "./elapsed.tsx";
 import { messages } from "./messages.ts";
+import { stopAgents } from "./stop-agents.ts";
 import styles from "./subagents.module.css";
 
 /**
@@ -58,9 +57,6 @@ type ModelWords = (choice: ModelChoice | null) => string | undefined;
 
 /** What the list reads of A: its subagents, its conversations (the main one's row) and which one is main. */
 const LIST_READ = ["subagents", "conversations", "main"] as const;
-
-/** No views read when holding running `AgentConversation`s solely for their `stop.abort` action. */
-const STOP_READ = [] as const;
 
 /** Opens a subagent from the list: in its tab. */
 type Open = (conversation: ConversationKey) => void;
@@ -136,41 +132,11 @@ function Listed({
 						}),
 		[archiver, run, done, query],
 	);
-	// Hold all running subagent conversations (unfiltered by `query`) whenever the reader has Stop and at least one
-	// subagent is actively running, so Stop running stays available even while filtering and never wakes an idle worker.
+	// The session's Stop tick applies to every child conversation. The filter only changes which rows are shown.
 	const allRunning = useMemo(() => ordered.filter((row) => groupOf(row) === "running"), [ordered]);
-	const canStop = held.can.stop !== undefined;
-	const runningParams = useMemo(
-		() =>
-			!canStop || allRunning.length === 0
-				? []
-				: allRunning.map((row) => ({ session, conversation: row.conversation })),
-		[canStop, allRunning, session],
-	);
-	const runningHolds = useHeldEach(AgentConversation, runningParams, STOP_READ);
+	const canStopRunning = held.can.stop !== undefined && allRunning.length > 0;
+	const host = useHost<PiRoamPrincipal>();
 	const stopAction = useAction(held);
-	const { run: runStop } = stopAction;
-	const stopState = useMemo(() => {
-		if (!canStop || allRunning.length === 0) return undefined;
-		const loading =
-			runningHolds.length !== allRunning.length || runningHolds.some((entry) => entry.kind === "loading");
-		if (loading) return { kind: "loading" as const };
-		const aborters = runningHolds.flatMap((entry) => {
-			if (entry.kind !== "ready") return [];
-			const abort = entry.held.can.stop?.abort;
-			return abort === undefined ? [] : [abort];
-		});
-		if (aborters.length !== allRunning.length) return undefined;
-		return {
-			kind: "ready" as const,
-			run: () =>
-				void runStop(async (ctx) => {
-					const results = await Promise.allSettled(aborters.map((abort) => abort(ctx)));
-					const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-					if (rejected !== undefined) throw rejected.reason;
-				}),
-		};
-	}, [canStop, allRunning.length, runningHolds, runStop]);
 	const modelWords = useModelWords(session, mainRow?.model ?? null);
 	const alone = GROUPS.filter((group) => groups[group].length > 0).length === 1;
 	const element = useRef<HTMLDivElement>(null);
@@ -191,15 +157,14 @@ function Listed({
 					value={query}
 				/>
 			) : null}
-			{stopState !== undefined ? (
+			{canStopRunning ? (
 				<div className={styles.bulkBar} data-subagents-running-bar="">
 					<span className={styles.bulkCount}>{t("runningCount", allRunning.length)}</span>
 					<Button
 						data-subagents-stop-running=""
 						density="compact"
-						disabled={stopState.kind === "loading"}
 						hierarchy="tertiary"
-						onClick={stopState.kind === "ready" ? stopState.run : undefined}
+						onClick={() => void stopAction.run((ctx) => stopAgents(host, session, allRunning, ctx))}
 						pending={stopAction.pending}
 					>
 						{t("stopRunning")}
