@@ -612,21 +612,21 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		let detachConfig: (() => void) | undefined;
 		let detachPlugins: (() => void) | undefined;
 		let detachApplied: (() => void) | undefined;
-		// Authoritative plugin exclusion and permanent-absence state derived from plugin discovery, `PluginSelection`
-		// folder claims, discovery problems, and snapshot-bound `ownFoldersSearched`, scoped to the active store attempt.
-		let latestDiscovery: DiscoveryRows | undefined;
+		// Authoritative plugin exclusion and permanent-absence state derived atomically from one `pluginsView.rows()`
+		// snapshot (`all`, `problems`, `claims`, `rootOrigins`, `ownFoldersSearched`, `applied()`), scoped to the attempt.
+		let hasDiscovery = false;
 		let pluginAbsence: PluginAbsenceState | undefined;
 		const rememberedApplied = new Map<string, PluginName>();
 		let discoveryGeneration = 0;
 		const resetDiscovery = (): void => {
 			discoveryGeneration++;
-			latestDiscovery = undefined;
+			hasDiscovery = false;
 			pluginAbsence = undefined;
 			rememberedApplied.clear();
 		};
-		const readDiscovery = (discovery: DiscoveryRows, pluginsView: ServerRuntime["plugins"]): void => {
-			latestDiscovery = discovery;
-			const next = computePluginAbsence(discovery, pluginsView.rows(), rememberedApplied);
+		const readDiscovery = (pluginsView: ServerRuntime["plugins"], fallback?: DiscoveryRows): void => {
+			hasDiscovery = true;
+			const next = computePluginAbsence(fallback, pluginsView.rows(), rememberedApplied);
 			if (!samePluginAbsenceState(pluginAbsence, next)) {
 				pluginAbsence = next;
 				world?.excludedChanged();
@@ -682,7 +682,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						{
 							advance: (call) => {
 								if (call.kind !== "value" || gen !== discoveryGeneration) return;
-								readDiscovery(call.value as DiscoveryRows, pluginsView);
+								readDiscovery(pluginsView, call.value as DiscoveryRows);
 							},
 							end: () => {},
 						},
@@ -690,14 +690,13 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					);
 					if (attachedPlugins !== undefined) {
 						detachPlugins = attachedPlugins.detach;
-						readDiscovery(attachedPlugins.value, pluginsView);
+						readDiscovery(pluginsView, attachedPlugins.value);
 					}
 					const attachedApplied = await pluginsView.applied(
 						{
 							advance: (call) => {
-								if (call.kind !== "value" || gen !== discoveryGeneration || latestDiscovery === undefined)
-									return;
-								readDiscovery(latestDiscovery, pluginsView);
+								if (call.kind !== "value" || gen !== discoveryGeneration || !hasDiscovery) return;
+								readDiscovery(pluginsView);
 							},
 							end: () => {},
 						},
@@ -705,7 +704,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					);
 					if (attachedApplied !== undefined) {
 						detachApplied = attachedApplied.detach;
-						if (latestDiscovery !== undefined) readDiscovery(latestDiscovery, pluginsView);
+						if (hasDiscovery) readDiscovery(pluginsView);
 					}
 				}
 				const catalog = () => catalogOf(kindTable(), workspaceKinds.value, policy.now!);

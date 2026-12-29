@@ -7,7 +7,7 @@
 // refused `moved`; two folders claiming the name `ambiguous`; a name only a shadowed copy holds `shadowed`. A full
 // Apply delivers each of those.
 
-import type { PluginName, PluginOrigin, PluginPath, PluginRow } from "@earendil-works/pi-roam/v1";
+import type { PluginName, PluginOrigin, PluginPath, PluginRow, ProblemRow } from "@earendil-works/pi-roam/v1";
 import type { AppliedFolder, AppliedIdentity } from "./applied-plugins.ts";
 import type { PluginLocation } from "./plugin-files.ts";
 import { reservedName } from "./plugin-manifest.ts";
@@ -63,6 +63,8 @@ export type PluginRows = {
 	folderScope(plugin: PluginPath, root: string): NameScope | undefined;
 	/** Authoritative folder claims and unclaimed unreadable folders from `PluginSelection`. */
 	readonly claims?: PluginClaims;
+	/** Discovery problems reported by the same discovery snapshot that produced `all`. */
+	readonly problems?: readonly ProblemRow[];
 	/** Whether owner plugin roots (`policy.ownFolder.on`) were searched in the discovery snapshot that produced these rows. */
 	readonly ownFoldersSearched?: boolean;
 	/** Configured origin of each resolved plugin root path searched in the discovery snapshot. */
@@ -88,6 +90,7 @@ export function pluginRows(snapshot: SelectionSnapshot, applied: AppliedIdentity
 			return found === undefined ? undefined : folderScope(index, applied, found);
 		},
 		claims: index.pluginClaims,
+		problems: index.problems,
 		ownFoldersSearched: snapshot.ownFoldersSearched,
 		rootOrigins: snapshot.rootOrigins,
 	};
@@ -104,6 +107,7 @@ type Index = {
 	readonly claims: ReadonlyMap<PluginName, readonly number[]>;
 	readonly neededBy: ReadonlyMap<PluginName, readonly PluginName[]>;
 	readonly pluginClaims: PluginClaims;
+	readonly problems: readonly ProblemRow[];
 };
 
 /** The lookups of each snapshot: a snapshot's own, gone with it. */
@@ -145,6 +149,7 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 		}
 	});
 	for (const dependents of neededBy.values()) dependents.sort();
+	const problems: ProblemRow[] = snapshot.discovery.problems.map(({ path, root, error }) => ({ path, root, error }));
 	const index: Index = {
 		rows: snapshot.rows,
 		verdicts: snapshot.verdicts,
@@ -153,6 +158,7 @@ function indexOf(snapshot: SelectionSnapshot): Index {
 		claims,
 		neededBy,
 		pluginClaims: { names: claimedNames, unclaimed },
+		problems,
 	};
 	INDEXES.set(snapshot, index);
 	return index;

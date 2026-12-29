@@ -187,6 +187,7 @@ async function setupWithDiscovery(options: SetupOptions) {
 		rows: () => ({
 			...baseRows,
 			all: discovery.value.plugins,
+			problems: discovery.value.problems,
 			applied: () => appliedFollow.value,
 			...(currentClaims === undefined ? { claims: undefined } : { claims: currentClaims }),
 			ownFoldersSearched: currentOwnFoldersSearched,
@@ -895,7 +896,7 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 				discoveryObserver = obs;
 			},
 			policy: policy.attach,
-			rows: () => ({ ...baseRows, all: [] }),
+			rows: () => ({ ...baseRows, all: [], ownFoldersSearched: true }),
 		});
 		const w = await world(context, [runtime, WIDGETS_ACTIVE]);
 		active = w;

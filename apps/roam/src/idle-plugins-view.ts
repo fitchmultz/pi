@@ -27,7 +27,7 @@ export function idlePluginsView(failures: PluginFailures): ServerRuntime["plugin
 			verdicts: [],
 			rows: [],
 			locations: new Map(),
-			ownFoldersSearched: true,
+			ownFoldersSearched: false,
 		},
 		applied,
 	);

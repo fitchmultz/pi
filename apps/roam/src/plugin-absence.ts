@@ -24,7 +24,7 @@ export type PluginAbsenceState = {
 
 /** Subset of `PluginRows` read when computing absence (minimal test doubles may omit optional fields). */
 export type AbsencePluginRows = Partial<
-	Pick<PluginRows, "all" | "applied" | "claims" | "ownFoldersSearched" | "rootOrigins">
+	Pick<PluginRows, "all" | "applied" | "claims" | "problems" | "ownFoldersSearched" | "rootOrigins">
 >;
 
 type Obscured = {
@@ -33,17 +33,18 @@ type Obscured = {
 };
 
 /**
- * Computes `PluginAbsenceState` from the latest judged discovery and its `PluginRows` index (reusing
- * `PluginSelection`'s authoritative folder claims and snapshot-bound `ownFoldersSearched` completeness flag).
- * Optional `rememberedApplied` retains applied-metadata identity for cold-startup unreadable folders while those
- * folders remain in discovery, even if `applied()` later drops them.
+ * Computes `PluginAbsenceState` atomically from one `PluginRows` snapshot (`all`, `problems`, `claims`, `rootOrigins`,
+ * `ownFoldersSearched`, and `applied()`), falling back to `discovery` only for minimal test doubles that omit fields on
+ * `rows()`. Optional `rememberedApplied` retains applied-metadata identity for cold-startup unreadable folders while
+ * those folders remain in discovery, even if `applied()` later drops them.
  */
 export function computePluginAbsence(
-	discovery: DiscoveryRows,
+	discovery: DiscoveryRows | undefined,
 	pluginRows: AbsencePluginRows | undefined,
 	rememberedApplied?: Map<string, PluginName>,
 ): PluginAbsenceState {
-	const rows: readonly PluginRow[] = pluginRows?.all ?? discovery.plugins;
+	const rows: readonly PluginRow[] = pluginRows?.all ?? discovery?.plugins ?? [];
+	const problems: readonly ProblemRow[] = pluginRows?.problems ?? discovery?.problems ?? [];
 	const excluded = new Set(excludedNames(rows));
 	const present = new Set<PluginName>(excluded);
 	const appliedByFolder = indexAppliedFolders(pluginRows?.applied?.(), present);
@@ -53,7 +54,7 @@ export function computePluginAbsence(
 
 	collectClaimsOrRows(rows, pluginRows?.claims, appliedByFolder, rememberedApplied, present, obscured);
 	pruneRemembered(rememberedApplied, currentFolders);
-	applyDiscoveryProblems(discovery.problems, pluginRows?.rootOrigins, rootOrigins, obscured);
+	applyDiscoveryProblems(problems, pluginRows?.rootOrigins, rootOrigins, obscured);
 
 	return {
 		excluded,
