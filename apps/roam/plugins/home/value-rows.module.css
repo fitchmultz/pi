@@ -1,6 +1,6 @@
 /* Home's value rows (radius-rows.tsx, models-act.tsx, provider-choice.tsx): a list under a rule, each at least 3rem,
- * its mark in a 1.75rem square, its detail below the title or a short status or a switch at the end. Only a button
- * takes the ghost fill: the whole row for navigation. */
+ * its mark in a 1.75rem square, its detail below the title or a short status or a switch at the end. A button or
+ * link takes the ghost fill across the whole row. */
 
 .rows {
 	display: flex;
@@ -9,6 +9,7 @@
 }
 
 .row {
+	box-sizing: border-box;
 	display: flex;
 	align-items: center;
 	gap: var(--semantic-dimension-space-padding-large);
@@ -21,6 +22,7 @@
 	color: var(--semantic-color-text-primary);
 	font: inherit;
 	text-align: start;
+	text-decoration: none;
 }
 
 /* Keep the rule straight across the rounded fill. Provider choice draws it under the whole item, fold included. */
@@ -37,12 +39,17 @@
 	content: "";
 }
 
-button.row {
+button.row,
+a.row {
 	border-radius: var(--semantic-dimension-radius-small);
 	-webkit-tap-highlight-color: transparent;
 }
 
-button.row:enabled {
+a.row {
+	scroll-margin-block-end: var(--semantic-dimension-space-padding-large);
+}
+
+.row:is(button:enabled, a) {
 	cursor: pointer;
 }
 
@@ -53,12 +60,12 @@ label.row {
 }
 
 @media (hover: hover) {
-	button.row:enabled:hover {
+	.row:is(button:enabled, a):hover {
 		background: var(--semantic-color-background-fill-ghost-neutral-hover);
 	}
 }
 
-button.row:enabled:active {
+.row:is(button:enabled, a):active {
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 
@@ -70,7 +77,8 @@ button.row:enabled:active {
 }
 
 /* Keyboard focus Elanor's halo, inside the row: the list's hairlines and the act's edge would cut one outside it. */
-button.row:focus-visible {
+.row:is(button, a):focus-visible {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
 	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }

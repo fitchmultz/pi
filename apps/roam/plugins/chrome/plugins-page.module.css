@@ -84,6 +84,17 @@
 	inline-size: 100%;
 }
 
+.updateActions {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-small);
+}
+
+.updateActions > button {
+	align-self: start;
+}
+
 .error {
 	color: var(--semantic-color-text-negative);
 }

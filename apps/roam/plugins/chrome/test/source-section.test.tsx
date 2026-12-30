@@ -106,6 +106,16 @@ async function opened({
 }
 
 describe("the Plugins page's plugin sources", () => {
+	it("shows the Plugins header while the plugin list loads", async () => {
+		const page = await pluginsApp({ gate: ControlPlugins.name });
+		await page.screen.findByRole("heading", { name: "Plugins" });
+		await page.screen.findByText("Loading…", { selector: "[role='status']" });
+		await waitFor(() => assert.ok(page.frames.held().length > 0));
+		page.frames.release();
+		await present("[data-chrome-plugins-check]");
+		assert.ok(page.screen.queryByText("Loading…", { selector: "[role='status']" }) === null);
+	});
+
 	it("says a plugin's update on its row, and its source, version, listing and other plugins in its section", async () => {
 		const { page, source, next } = await opened({ moves: quiz("1.3.0"), address: LIST });
 		await says('li:has([data-chrome-plugin$="/quiz"])', "Update available");
@@ -302,6 +312,16 @@ describe("the Plugins page's plugin sources", () => {
 		await says(preview, "Bundled plugins: Quiz and Stats");
 		await page.screen.findByText("1 source update", { selector: "[data-chrome-plugins-status]" });
 		assert.equal((await present(all)).textContent, "Update all (1)");
+		const check = await present("[data-chrome-plugins-check]");
+		const automatic = await present("[data-chrome-plugins-automatic]");
+		assert.ok(
+			automatic.closest("ul") === check.closest("ul")?.nextElementSibling,
+			"automatic checks follow the check controls",
+		);
+		assert.ok(
+			automatic.compareDocumentPosition(await present(preview)) & Node.DOCUMENT_POSITION_FOLLOWING,
+			"available updates follow the check controls",
+		);
 		assert.deepEqual(callsOf(page, "update"), [], "the source and both plugin titles are visible before updating");
 		await repositoryGone(source);
 		await page.loaded();
@@ -353,13 +373,14 @@ describe("the Plugins page's plugin sources", () => {
 		);
 	});
 
-	it("keeps a failed check above the automatic switch and clears it on retry", async () => {
+	it("shows a failed check directly after Check now and clears it on retry", async () => {
 		const page = await pluginsApp();
 		page.calls.refuse(ControlPlugins, "checkUpdates", new Error("offline"));
 		const button = await present("[data-chrome-plugins-check] button");
 		await page.loaded();
 		await page.user.click(button);
 		const error = await present("[data-chrome-plugins-sources] [data-error-line]");
+		assert.ok(error.previousElementSibling?.lastElementChild?.contains(button));
 		assert.ok(error.nextElementSibling?.querySelector("[data-chrome-plugins-automatic]"));
 		await page.user.click(await present("[data-chrome-plugins-check] button"));
 		await waitFor(() => assert.ok(!error.isConnected));

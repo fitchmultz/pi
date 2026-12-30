@@ -126,7 +126,7 @@ export function PluginsAppView({ route, focus }: AppProps<PluginsRoute>) {
 	}, [focus, links]);
 	if (focus !== null) return null;
 	// Only an owner's: anyone else is told it isn't theirs, never shown an empty page.
-	if (me?.kind === "person" && !me.owner) return <NotAvailable />;
+	if (me !== undefined && (me.kind !== "person" || !me.owner)) return <NotAvailable />;
 	return (
 		<div className={styles.app} data-chrome-plugins-app="">
 			<PluginsPage route={route} />
@@ -151,18 +151,43 @@ export function PluginsPage({ route }: { readonly route: AppProps<PluginsRoute>[
 	}
 }
 
-/** The list (see the file's head), once the owner's plugins are held. */
+/** The list (see the file's head) and its header while the owner's plugins load. */
 function PluginsList() {
+	const { t } = useMessages(messages);
 	const plugins = useOwnerPlugins(PLUGINS);
 	switch (plugins.kind) {
 		case "ready":
 			return <Plugins held={plugins.held} />;
 		case "failed":
 			return <ErrorLine text={plugins.error} />;
-		// Loading, or anyone but an owner (who holds nothing, so it stays loading), or the object refusing them.
-		default:
-			return null;
+		case "unavailable":
+			return <NotAvailable />;
+		case "loading":
+			return (
+				<div className={styles.page}>
+					<PluginsHeader loading status={t("loading")} />
+				</div>
+			);
 	}
+}
+
+function PluginsHeader({ status, loading }: { readonly status: string; readonly loading?: boolean }) {
+	const { t } = useMessages(messages);
+	return (
+		<div className={styles.head}>
+			<span aria-hidden="true" className={styles.icon}>
+				<ShapesIcon />
+			</span>
+			<div className={styles.headText}>
+				<Heading className={styles.title} level={2}>
+					{t("plugins")}
+				</Heading>
+				<Text className={styles.status} data-chrome-plugins-status="" role={loading ? "status" : undefined}>
+					{status}
+				</Text>
+			</div>
+		</div>
+	);
 }
 
 /**
@@ -286,19 +311,7 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 		);
 	return (
 		<div className={styles.page} data-chrome-plugins="">
-			<div className={styles.head}>
-				<span className={styles.icon}>
-					<ShapesIcon />
-				</span>
-				<div className={styles.headText}>
-					<Heading className={styles.title} level={2}>
-						{t("plugins")}
-					</Heading>
-					<Text className={styles.status} data-chrome-plugins-status="">
-						{said}
-					</Text>
-				</div>
-			</div>
+			<PluginsHeader status={said} />
 			<SourceNoticeLine />
 			{change.kind === "invalid" ? (
 				<RowNote data={{ "data-chrome-plugins-policy-problem": "" }}>
@@ -468,11 +481,11 @@ function UpdateAll({ count, plugins }: { readonly count: number; readonly plugin
 	const action = useAction(plugins);
 	const [, setNotice] = usePageSlot(SourceNotice, NOTICE);
 	return (
-		<div className={styles.apply}>
+		<div className={styles.updateActions}>
 			<Button
 				data-chrome-plugins-update-all=""
 				disabled={action.pending}
-				hierarchy="secondary"
+				hierarchy="primary"
 				onClick={() =>
 					void action.run(async (ctx) => {
 						const said = changeTrouble(await plugins.update({}, ctx), t);
@@ -531,7 +544,7 @@ function SourceDialog({
 	);
 }
 
-/** Add and update's rows: the check (its last run, or under way), its available updates, and the automatic switch. */
+/** Add and update's rows: the check (its last run, or under way), the automatic switch, and any available updates. */
 function SourcesRows({
 	plugins,
 	rows,
@@ -561,7 +574,6 @@ function SourcesRows({
 					description={updates.lastRunAt === NO_TIME ? t("notChecked") : t("checkedAt", updates.lastRunAt)}
 					control={
 						<Button
-							density="compact"
 							hierarchy="secondary"
 							onClick={() => check.run((ctx) => plugins.checkUpdates({}, ctx))}
 							pending={checking}
@@ -572,7 +584,6 @@ function SourcesRows({
 				/>
 			</RowList>
 			<ErrorLine text={check.error} />
-			{available.length === 0 ? null : <SourceUpdates available={available} plugins={plugins} />}
 			<RowList>
 				<SwitchRow
 					checked={updates.automatic}
@@ -588,6 +599,7 @@ function SourcesRows({
 				/>
 			</RowList>
 			<ErrorLine text={automatic.error} />
+			{available.length === 0 ? null : <SourceUpdates available={available} plugins={plugins} />}
 		</div>
 	);
 }
