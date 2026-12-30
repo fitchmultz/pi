@@ -8,7 +8,7 @@ import { type Api, createModels, fauxProvider, type Model } from "@earendil-work
 import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { PhotonImage } from "@silvia-odwyer/photon/photon_rs.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ExecutionEnv } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
 import { DEFAULT_COMPACTION_POLICY } from "../src/harness/agent.ts";
@@ -16,7 +16,13 @@ import { createRegistry } from "../src/harness/registry.ts";
 import type { Agent, ToolExecutionApi, ToolExecutionResult } from "../src/harness/types.ts";
 import { idFromNumber } from "../src/ids.ts";
 import { isStoredMedia, type PersistedContent } from "../src/media/content.ts";
-import { MEDIA_INLINE_MAX_BYTES, type MediaBlobRef, type MediaBlobStore } from "../src/media/contract.ts";
+import {
+	MEDIA_INLINE_MAX_BYTES,
+	type MediaBlobRef,
+	type MediaBlobStore,
+	type MediaByteReader,
+} from "../src/media/contract.ts";
+import { detectMediaMime } from "../src/media/mime.ts";
 import { MemoryStorage } from "../src/storage/memory.ts";
 import { DEFAULT_IMAGE_LIMITS, type ImageProcessor } from "../src/tools/image-processor.ts";
 import { createReadTool, type ReadToolDetails, type ReadToolInput } from "../src/tools/read.ts";
@@ -735,5 +741,118 @@ describe("multimodal read tool", () => {
 		const result = await runRead({ path: "notes.txt", offset: 2, limit: 1 });
 		expect(result.output).toEqual([{ type: "text", text: "line2" }]);
 		expect(result.structuredOutput).toBe("line2");
+	});
+
+	it("buffers ZIP central-directory reads in bounded windows instead of 2N sequential reads", async () => {
+		const empty = new Uint8Array(0);
+		const filler = (count: number) =>
+			Array.from({ length: count }, (_, i) => ({
+				name: `assets/item-${String(i).padStart(4, "0")}-padding-name.xml`,
+				content: empty,
+			}));
+
+		// Archive A: 200 entries (central directory < 64 KiB) with DOCX markers at the end.
+		const smallDocx = buildZip([
+			...filler(198),
+			{ name: "[Content_Types].xml", content: empty },
+			{ name: "word/document.xml", content: empty },
+		]);
+		let smallReads = 0;
+		const smallReader: MediaByteReader = {
+			size: smallDocx.length,
+			read: async (offset, length) => {
+				smallReads += 1;
+				return smallDocx.subarray(offset, offset + length);
+			},
+		};
+		expect(await detectMediaMime(smallReader)).toBe(
+			"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		);
+		// Header (1) + EOCD tail (1) + single central-directory window (1) = 3 reads (previously 402).
+		expect(smallReads).toBeLessThanOrEqual(3);
+
+		// Archive B: >64 KiB central directory (~1,200 entries * ~86 bytes > 100 KiB) with DOCX markers after the 64 KiB boundary.
+		const largeDocx = buildZip([
+			...filler(1200),
+			{ name: "[Content_Types].xml", content: empty },
+			{ name: "word/document.xml", content: empty },
+		]);
+		let largeReads = 0;
+		const largeReader: MediaByteReader = {
+			size: largeDocx.length,
+			read: async (offset, length) => {
+				largeReads += 1;
+				return largeDocx.subarray(offset, offset + length);
+			},
+		};
+		expect(await detectMediaMime(largeReader)).toBe(
+			"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		);
+		// Header (1) + EOCD tail (1) + 2 central-directory 64 KiB windows = 4 reads (previously >2,400).
+		expect(largeReads).toBeLessThanOrEqual(5);
+	});
+
+	it("readBlob skips redundant re-sniffing for verified canonical descriptors and caches chunk reads", async () => {
+		const storage = new MemoryStorage();
+		const mp4 = buildMp4(256);
+		const wav = buildWav(1600, 8000);
+		const videoDesc = await storage.media.put(mp4, { mimeType: "video/mp4", filename: "clip.mp4" });
+		const wavDesc = await storage.media.put(wav, { mimeType: "audio/wav", filename: "tone.wav" });
+
+		const readSpy = vi.spyOn(storage.media, "read");
+		const verifySpy = vi.spyOn(storage.media, "verify");
+
+		// Verified video/mp4 blob: verify() runs once, blobs.read() is NOT called at all.
+		readSpy.mockClear();
+		verifySpy.mockClear();
+		const videoRes = await runRead({ blobRef: videoDesc.ref }, { media: storage.media });
+		expect(videoRes.isError).not.toBe(true);
+		expect(verifySpy).toHaveBeenCalledTimes(1);
+		expect(readSpy).toHaveBeenCalledTimes(0);
+
+		// Verified inline audio/wav blob: header duration + inline body share ONE cached blobs.read() call.
+		readSpy.mockClear();
+		verifySpy.mockClear();
+		const wavRes = await runRead({ blobRef: wavDesc.ref }, { media: storage.media });
+		expect(wavRes.isError).not.toBe(true);
+		expect(verifySpy).toHaveBeenCalledTimes(1);
+		expect(readSpy).toHaveBeenCalledTimes(1);
+		expect(onlyPart(wavRes)).toMatchObject({ type: "audio", mimeType: "audio/wav", durationSec: 0.1 });
+
+		// Non-canonical descriptor MIME (e.g., legacy alias "image/jpg") still falls back to detectMediaMime().
+		const aliasStorage = new MemoryStorage();
+		const jpegBytes = encode(12, 8, "jpeg");
+		const jpegDesc = await aliasStorage.media.put(jpegBytes, { mimeType: "image/jpeg", filename: "legacy.jpg" });
+		const origVerify = aliasStorage.media.verify.bind(aliasStorage.media);
+		vi.spyOn(aliasStorage.media, "verify").mockImplementation(async (ref) => {
+			const state = await origVerify(ref);
+			return state.kind === "present"
+				? { kind: "present", descriptor: { ...state.descriptor, mimeType: "image/jpg" } }
+				: state;
+		});
+		const aliasRes = await runRead({ blobRef: jpegDesc.ref }, { media: aliasStorage.media });
+		expect(aliasRes.isError).not.toBe(true);
+		expect(onlyPart(aliasRes)).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+
+		// Unsupported descriptor MIME with non-media bytes falls back to detectMediaMime() and reports unsupported_media.
+		const unsupportedStorage = new MemoryStorage();
+		const fakeRef: MediaBlobRef = `sha256-${"c".repeat(64)}`;
+		const plainText = new TextEncoder().encode("not media");
+		vi.spyOn(unsupportedStorage.media, "verify").mockResolvedValue({
+			kind: "present",
+			descriptor: {
+				ref: fakeRef,
+				sha256: "c".repeat(64),
+				size: plainText.length,
+				mimeType: "text/plain",
+				createdAt: 0,
+			},
+		});
+		vi.spyOn(unsupportedStorage.media, "read").mockImplementation(async (_ref, range) =>
+			range ? plainText.subarray(range.offset, range.offset + range.length) : plainText,
+		);
+		const badRes = await runRead({ blobRef: fakeRef }, { media: unsupportedStorage.media });
+		expect(badRes.isError).toBe(true);
+		expect(badRes.diagnostics?.[0]?.code).toBe("unsupported_media");
 	});
 });

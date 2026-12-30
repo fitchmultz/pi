@@ -57,8 +57,12 @@ export function normalizeMediaMime(mimeType: string): string {
 	return ALIASES.get(base) ?? base;
 }
 
+export function supportedMediaKind(mimeType: string): MediaKind | undefined {
+	return MIME.get(mimeType);
+}
+
 export function assertSupportedMedia(mimeType: string): MediaKind {
-	const kind = MIME.get(mimeType);
+	const kind = supportedMediaKind(mimeType);
 	if (kind === undefined) {
 		throw new TypeError(`Unsupported media type: ${mimeType}`);
 	}
@@ -324,12 +328,28 @@ async function zipMime(reader: MediaByteReader): Promise<string> {
 	}
 	return "application/zip";
 }
+const ZIP_DIRECTORY_WINDOW = 64 * 1024;
+
 async function directoryMime(reader: MediaByteReader, offset: number, limit: number, count: number): Promise<string> {
 	let at = offset;
 	let hasTypes = false;
 	let office: string | undefined;
+	let windowStart = 0;
+	let window: Uint8Array = new Uint8Array(0);
+	const readWindow = async (pos: number, len: number): Promise<Uint8Array> => {
+		if (len === 0) {
+			return new Uint8Array(0);
+		}
+		if (pos < windowStart || pos + len > windowStart + window.length) {
+			const toRead = Math.min(Math.max(ZIP_DIRECTORY_WINDOW, len), limit - pos);
+			window = await readMediaRange(reader, pos, toRead);
+			windowStart = pos;
+		}
+		const start = pos - windowStart;
+		return window.subarray(start, start + len);
+	};
 	for (let i = 0; i < count && at + 46 <= limit; i++) {
-		const record = view(await readMediaRange(reader, at, 46));
+		const record = view(await readWindow(at, 46));
 		if (record.getUint32(0, true) !== 0x02014b50) {
 			break;
 		}
@@ -337,7 +357,7 @@ async function directoryMime(reader: MediaByteReader, offset: number, limit: num
 		if (at + 46 + length > limit) {
 			break;
 		}
-		const name = ascii.decode(await readMediaRange(reader, at + 46, Math.min(64, length)));
+		const name = ascii.decode(await readWindow(at + 46, Math.min(64, length)));
 		if (name === "[Content_Types].xml") {
 			hasTypes = true;
 		}

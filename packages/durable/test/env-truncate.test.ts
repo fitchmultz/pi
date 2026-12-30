@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { formatSize, truncateHead } from "../src/truncate.ts";
+import { formatSize, truncateHead, truncateShellFailure, truncateTail } from "../src/truncate.ts";
 
 const encoder = new TextEncoder();
 
@@ -96,5 +96,19 @@ describe("truncate utilities", () => {
 		expect(formatSize(1023)).toBe("1023B");
 		expect(formatSize(1536)).toBe("1.5KB");
 		expect(formatSize(3 * 1024 * 1024)).toBe("3.0MB");
+	});
+
+	it("clears truncated metadata in truncateShellFailure when trimming trailing whitespace makes output fit", () => {
+		const full = `fatal: missing config\n${"\n".repeat(20)}`;
+		const original = truncateTail(full, { maxLines: 5, maxBytes: 1024 });
+		expect(original.truncated).toBe(true);
+		expect(original.truncatedBy).toBe("lines");
+
+		const preview = truncateShellFailure(original, { content: full, truncated: false });
+		expect(preview.content).toBe("fatal: missing config");
+		expect(preview.truncated).toBe(false);
+		expect(preview.truncatedBy).toBeNull();
+		expect(preview.lastLinePartial).toBe(false);
+		expect(preview.outputLines).toBe(1);
 	});
 });

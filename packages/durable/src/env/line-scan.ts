@@ -1,13 +1,8 @@
+import { utf8ByteLength } from "@earendil-works/chord/output";
 import { rangeDecoder, startsWithBom } from "./decode.ts";
 import type { LineScan } from "./index.ts";
 
 const NEWLINE = 0x0a;
-const encoder = new TextEncoder();
-
-/** UTF-8 byte length of decoded text. */
-function decodedBytes(text: string): number {
-	return text === "" ? 0 : encoder.encode(text).length;
-}
 
 /**
  * Computes a `LineScan` from a file's bytes fed in order, so an environment can scan any size in bounded memory. Decoded
@@ -24,8 +19,8 @@ export class LineScanner {
 	#lastLineStart = 0;
 	#selectedBytes = 0;
 	#firstLineBytes = 0;
+	#inFirstLine = false;
 	#selection: InstanceType<typeof TextDecoder> | undefined;
-	#firstLine: InstanceType<typeof TextDecoder> | undefined;
 	readonly #head = new Uint8Array(3);
 
 	/** `startLine` and `endLine` must be non-negative integers with `endLine > startLine`; `endLine` absent: to the end. */
@@ -55,20 +50,43 @@ export class LineScanner {
 		}
 		this.#newlines = line;
 		this.#position += chunk.length;
-		if (this.#selection === undefined) return;
+		const selection = this.#selection;
+		if (selection === undefined) return;
 
 		// Each range is contiguous: include internal newlines, exclude the terminating one. Flush at each
 		// boundary even when an incomplete sequence precedes the newline.
-		const from = Math.max(0, this.#start! - base);
-		if (this.#firstLine !== undefined) {
-			const bytes = chunk.subarray(from, (this.#firstLineEnd ?? this.#position) - base);
-			this.#firstLineBytes += decodedBytes(
-				this.#firstLine.decode(bytes, { stream: this.#firstLineEnd === undefined }),
-			);
-			if (this.#firstLineEnd !== undefined) this.#firstLine = undefined;
+		let from = Math.max(0, this.#start! - base);
+		if (this.#inFirstLine) {
+			if (this.#firstLineEnd === undefined) {
+				const bytes = chunk.subarray(from, (this.#end ?? this.#position) - base);
+				const decoded = utf8ByteLength(selection.decode(bytes, { stream: this.#end === undefined }));
+				this.#firstLineBytes += decoded;
+				this.#selectedBytes += decoded;
+				if (this.#end !== undefined) {
+					this.#inFirstLine = false;
+					this.#selection = undefined;
+				}
+				return;
+			}
+			const firstEnd = this.#firstLineEnd - base;
+			const firstDecoded = utf8ByteLength(selection.decode(chunk.subarray(from, firstEnd), { stream: false }));
+			this.#firstLineBytes += firstDecoded;
+			this.#selectedBytes += firstDecoded;
+			this.#inFirstLine = false;
+			if (this.#end === this.#firstLineEnd) {
+				this.#selection = undefined;
+				return;
+			}
+			// Account for the `\n` separating the first line from the rest of the selection.
+			this.#selectedBytes += 1;
+			from = firstEnd + 1;
 		}
-		const bytes = chunk.subarray(from, (this.#end ?? this.#position) - base);
-		this.#selectedBytes += decodedBytes(this.#selection.decode(bytes, { stream: this.#end === undefined }));
+		const to = (this.#end ?? this.#position) - base;
+		if (from < to || this.#end !== undefined) {
+			this.#selectedBytes += utf8ByteLength(
+				selection.decode(chunk.subarray(from, to), { stream: this.#end === undefined }),
+			);
+		}
 		if (this.#end !== undefined) this.#selection = undefined;
 	}
 
@@ -85,17 +103,18 @@ export class LineScanner {
 				firstLineBytes: 0,
 			};
 		}
-		if (this.#firstLine !== undefined) {
-			this.#firstLineBytes += decodedBytes(this.#firstLine.decode());
-			this.#firstLine = undefined;
-			this.#firstLineEnd = size;
-		}
 		if (this.#selection !== undefined) {
-			this.#selectedBytes += decodedBytes(this.#selection.decode());
+			const tail = utf8ByteLength(this.#selection.decode());
+			this.#selectedBytes += tail;
+			if (this.#inFirstLine) {
+				this.#firstLineBytes += tail;
+				this.#firstLineEnd = size;
+				this.#inFirstLine = false;
+			}
 			this.#selection = undefined;
 			this.#end = size;
 		}
-		// Both decoders retain U+FEFF. Whole-file decoding drops only the mark at file offset zero.
+		// The decoder retains U+FEFF. Whole-file decoding drops only the mark at file offset zero.
 		const bomBytes = this.#start === 0 && startsWithBom(this.#head) ? 3 : 0;
 		return {
 			newlines: this.#newlines,
@@ -111,6 +130,6 @@ export class LineScanner {
 	#begin(start: number): void {
 		this.#start = start;
 		this.#selection = rangeDecoder();
-		this.#firstLine = rangeDecoder();
+		this.#inFirstLine = true;
 	}
 }

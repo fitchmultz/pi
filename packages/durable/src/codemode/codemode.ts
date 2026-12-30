@@ -671,6 +671,7 @@ async function createBackgroundToolApi(
 	const api: ToolExecutionApi = {
 		taskId: runtime.taskId,
 		media: runtime.media,
+		images: runtime.images,
 		policy: (await runtime.agent(context)).policy,
 		conversationId: runtime.conversationId,
 		callId: toolCallId,
@@ -2134,6 +2135,7 @@ class CodemodeCall {
 			let savedPath: string | undefined;
 			if (this.api.env !== undefined) {
 				const fileName = safePathName ?? safeName ?? `output-${callId}${MEDIA_EXTENSIONS[detected] ?? ".bin"}`;
+				assertNotReservedOutputFilename(fileName);
 				const written = await this.outputFiles()(fileName, bytes);
 				if (written.kind === "failed") {
 					throw new Error(`saveOutput could not write ${fileName}: ${written.error}`);
@@ -2168,6 +2170,7 @@ class CodemodeCall {
 			};
 		}
 		const fileName = safePathName ?? safeName ?? `output-${callId}.bin`;
+		assertNotReservedOutputFilename(fileName);
 		const written = await this.outputFiles()(fileName, bytes);
 		if (written.kind === "failed") {
 			throw new Error(`saveOutput could not write ${fileName}: ${written.error}`);
@@ -2524,6 +2527,16 @@ function decodeSaveOutputBytes(request: SaveOutputRequest): {
 		bytes: new TextEncoder().encode(raw),
 		...(request.mimeType === undefined ? {} : { declaredMimeType: request.mimeType }),
 	};
+}
+
+const RESERVED_OUTPUT_FILENAME = /^(?:output\.txt|omitted\.txt|image-\d+\..+)$/i;
+
+function assertNotReservedOutputFilename(fileName: string): void {
+	if (RESERVED_OUTPUT_FILENAME.test(fileName)) {
+		throw new Error(
+			`saveOutput filename ${JSON.stringify(fileName)} is reserved for codemode output files (output.txt, omitted.txt, image-<n>.*); choose another name`,
+		);
+	}
 }
 
 function sanitizeOutputFilename(raw: string): string | undefined {

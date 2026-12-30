@@ -307,6 +307,8 @@ export function truncateShellFailure(original: TruncationResult, fullOutput: Ful
 		return {
 			...original,
 			content: page.content,
+			truncated: false,
+			truncatedBy: null,
 			outputLines: page.outputLines,
 			outputBytes: page.outputBytes,
 			lastLinePartial: false,

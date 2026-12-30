@@ -35,7 +35,13 @@ import {
 	type MediaKind,
 	readMediaRange,
 } from "../media/contract.ts";
-import { assertSupportedMedia, detectMediaMime, documentFilename, documentMetadata } from "../media/mime.ts";
+import {
+	assertSupportedMedia,
+	detectMediaMime,
+	documentFilename,
+	documentMetadata,
+	supportedMediaKind,
+} from "../media/mime.ts";
 import { sha256Hex } from "../media/sha256.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -217,9 +223,26 @@ function binaryMediaReader(reader: BinaryReader, size: number, context: Context)
 }
 
 function blobMediaReader(blobs: MediaBlobStore, descriptor: MediaBlobDescriptor): MediaByteReader {
+	let cachedOffset = 0;
+	let cached: Uint8Array = new Uint8Array(0);
 	return {
 		size: descriptor.size,
-		read: async (offset, length) => (await blobs.read(descriptor.ref, { offset, length })) ?? new Uint8Array(),
+		read: async (offset, length) => {
+			const available = Math.max(0, Math.min(length, descriptor.size - offset));
+			if (available === 0) return new Uint8Array();
+			if (offset >= cachedOffset && offset + available <= cachedOffset + cached.length) {
+				const start = offset - cachedOffset;
+				return cached.subarray(start, start + available);
+			}
+			if (available <= READ_CHUNK) {
+				const readLength = Math.min(READ_CHUNK, descriptor.size - offset);
+				const bytes = (await blobs.read(descriptor.ref, { offset, length: readLength })) ?? new Uint8Array();
+				cachedOffset = offset;
+				cached = bytes;
+				return bytes.subarray(0, available);
+			}
+			return (await blobs.read(descriptor.ref, { offset, length: available })) ?? new Uint8Array();
+		},
 	};
 }
 
@@ -710,17 +733,21 @@ async function readBlob(
 	}
 	const { descriptor } = state;
 	const reader = blobMediaReader(blobs, descriptor);
-	const detected = await detectMediaMime(reader, descriptor.mimeType, descriptor.filename);
-	if (detected === undefined) {
-		return {
-			output: [],
-			isError: true,
-			diagnostics: [
-				{ severity: "error", code: "unsupported_media", message: `${subject} has an unsupported format.` },
-			],
-		};
+	let detected: string | undefined = descriptor.mimeType;
+	let kind = supportedMediaKind(detected);
+	if (kind === undefined) {
+		detected = await detectMediaMime(reader, descriptor.mimeType, descriptor.filename);
+		if (detected === undefined) {
+			return {
+				output: [],
+				isError: true,
+				diagnostics: [
+					{ severity: "error", code: "unsupported_media", message: `${subject} has an unsupported format.` },
+				],
+			};
+		}
+		kind = assertSupportedMedia(detected);
 	}
-	const kind = assertSupportedMedia(detected);
 	if (hasVideoArg && kind !== "video") {
 		throw new Error("The video option requires a supported video file.");
 	}
@@ -742,8 +769,11 @@ async function readBlob(
 			);
 		case "audio": {
 			rejectPageSelection(offset, limit, "audio");
-			const header = await readMediaRange(reader, 0, Math.min(WAV_HEADER_BYTES, descriptor.size));
-			const durationSec = detected === "audio/wav" ? pcmWavDuration(header, descriptor.size) : undefined;
+			const header =
+				detected === "audio/wav"
+					? await readMediaRange(reader, 0, Math.min(WAV_HEADER_BYTES, descriptor.size))
+					: undefined;
+			const durationSec = header === undefined ? undefined : pcmWavDuration(header, descriptor.size);
 			return buildAudioResult(reader, descriptor, label, detected, durationSec, api.caller, model);
 		}
 		case "video":

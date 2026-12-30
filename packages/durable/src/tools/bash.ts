@@ -248,16 +248,21 @@ async function runCommand(
 	if (retained.truncated && spilled !== undefined) {
 		const truncation = retainedToTruncationResult(retained, limits);
 		const preview = truncateShellFailure(truncation, { content: spilled.text, truncated: spilled.truncated });
-		const notice: ToolDiagnostic = {
-			severity: "warn",
-			code: "truncated",
-			message: `Output truncated: showing beginning and end (${formatSize(preview.outputBytes)}). Full output: ${spillPath}`,
-		};
+		const output = preview.content === "" ? [] : [{ type: "text" as const, text: preview.content }];
+		if (preview.truncated) {
+			const notice: ToolDiagnostic = {
+				severity: "warn",
+				code: "truncated",
+				message: `Output truncated: showing beginning and end (${formatSize(preview.outputBytes)}). Full output: ${spillPath}`,
+			};
+			return { output, structuredOutput, isError: true, diagnostics: [exited, notice] };
+		}
+		const partial = partialLineDiagnostic(retained, spillPath);
 		return {
-			output: preview.content === "" ? [] : [{ type: "text", text: preview.content }],
+			output,
 			structuredOutput,
 			isError: true,
-			diagnostics: [exited, notice],
+			diagnostics: partial === undefined ? [exited] : [partial, exited],
 		};
 	}
 	const partial = partialLineDiagnostic(retained, spillPath);

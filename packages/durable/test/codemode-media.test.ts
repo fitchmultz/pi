@@ -1,10 +1,22 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import {
+	type Api,
+	type AssistantMessage,
+	createModels,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxText,
+	fauxToolCall,
+	type ImageContent,
+	type Message,
+	type Model,
+} from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	defineTool,
+	Harness,
 	MemoryStorage,
 	type Storage,
 	type TaskId,
@@ -22,6 +34,7 @@ import {
 import { formatResult } from "../src/codemode/output.ts";
 import { type ExecutionEnv, err, FileError } from "../src/env/index.ts";
 import { NodeExecutionEnv } from "../src/env/node.ts";
+import { completeWithMedia } from "../src/harness/request-media-budget.ts";
 import { NestedCallDoc } from "../src/harness/tool.ts";
 import { createNodePhotonImages } from "../src/images/node.ts";
 import { isStoredMedia } from "../src/media/content.ts";
@@ -1084,5 +1097,181 @@ describe("codemode multimodal handles and media output", () => {
 		}
 		expect(deferredAudio.size).toBe(bigWav.byteLength);
 		expect(await storage.media.read(deferredAudio.blobRef)).toEqual(bigWav);
+	});
+
+	it("forwards runtime.images into background codemode scripts so completeWithMedia transforms WebP images", async () => {
+		initPhoton();
+		const sandbox = new CodemodeSandbox();
+		const storage = new MemoryStorage();
+		const setup = chatSetup();
+		const noWebpFaux = fauxProvider({ provider: "no-webp" });
+		const models = createModels();
+		models.setProvider(setup.faux.provider);
+		models.setProvider(noWebpFaux.provider);
+		const noWebpModel: Model<Api> = {
+			...noWebpFaux.getModel(),
+			input: ["text", "image"],
+			inputLimits: { images: { supportsWebp: false } },
+		};
+		const convertedPng = noisyPng(8, 8);
+		const convertedBase64 = Buffer.from(convertedPng).toString("base64");
+		const preparedInputs: string[] = [];
+		const fakeImages = {
+			prepare: async (_bytes: Uint8Array, mimeType: string) => {
+				preparedInputs.push(mimeType);
+				return { data: convertedBase64, mimeType: "image/png" };
+			},
+		};
+		let seenImage: ImageContent | undefined;
+		noWebpFaux.setResponses([
+			(transcript) => {
+				const user = transcript.messages.find((m: Message) => m.role === "user");
+				if (user !== undefined && Array.isArray(user.content)) {
+					const img = user.content.find((part): part is ImageContent => part.type === "image");
+					if (img !== undefined) {
+						seenImage = img;
+					}
+				}
+				return fauxAssistantMessage([fauxText("saw-converted")]);
+			},
+		]);
+		const webpBytes = new Uint8Array([
+			0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0x00,
+			0x00, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		]);
+		const webpData = Buffer.from(webpBytes).toString("base64");
+
+		setup.registry.install(
+			createCodemodeExtension({
+				sandbox,
+				globals: [
+					{
+						name: "inspectWebp",
+						execute: async (_args, api, callContext) => {
+							const reply = await completeWithMedia(
+								api,
+								{
+									model: noWebpModel,
+									messages: [
+										{
+											role: "user",
+											timestamp: 0,
+											content: [{ type: "image", mimeType: "image/webp", data: webpData }],
+										},
+									],
+								},
+								callContext,
+							);
+							return reply.content.map((part) => (part.type === "text" ? part.text : part.type)).join("");
+						},
+					},
+				],
+			}),
+		);
+		setup.faux.setResponses([script(`// @options: {"background": true}\nreturn await inspectWebp();`), DONE, DONE]);
+		const harness = await Harness.open(
+			storage,
+			{
+				models,
+				registry: setup.registry,
+				settings: setup.settings,
+				images: fakeImages,
+			},
+			context,
+		);
+		const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+		try {
+			await (await root.submit({ type: "input", content: "run bg image transform" }, context)).wait(context);
+			const background = (await harness.inspect(context)).tasks.find(
+				(t) => t.record.kind === CODEMODE_BACKGROUND_TASK_NAME,
+			);
+			if (background === undefined) {
+				throw new Error("Missing background task");
+			}
+			const task = await harness.waitForTask(background.record.id, context);
+			expect(task.state.outcome).toMatchObject({ status: "completed", result: { ok: true } });
+			await harness.waitForIdle(context);
+			expect(preparedInputs).toEqual(["image/webp"]);
+			expect(seenImage).toEqual({ type: "image", mimeType: "image/png", data: convertedBase64 });
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
+	});
+
+	it("rejects reserved formatResult filenames in saveOutput while preserving non-reserved filenames in run.outputDir", async () => {
+		const sandbox = new CodemodeSandbox();
+		const storage = new MemoryStorage();
+		const setup = chatSetup();
+		const env = new NodeExecutionEnv({ cwd: dir });
+		setup.registry.install(createCodemodeExtension({ sandbox }));
+		const pdfBase64 = Buffer.from(buildPdf("Reserved Check")).toString("base64");
+		setup.faux.setResponses([
+			script(`// @options: {"max_output_tokens": 50}
+const errors = {};
+for (const name of ["output.txt", "omitted.txt", "OUTPUT.TXT", "nested/image-1.png", "image-12.jpg"]) {
+	try {
+		await saveOutput({ filename: name, data: "clash", encoding: "utf8" });
+	} catch (e) {
+		errors[name] = String(e.message ?? e);
+	}
+}
+try {
+	await saveOutput({ path: "nested/output.txt", data: ${JSON.stringify(pdfBase64)}, mimeType: "application/pdf" });
+} catch (e) {
+	errors.mediaOutput = String(e.message ?? e);
+}
+const ok = await saveOutput({ path: "nested/summary.txt", data: "kept-summary", encoding: "utf8" });
+text(JSON.stringify({ errors, summaryPath: ok.path }));
+text("x".repeat(1200));`),
+			DONE,
+		]);
+		const { harness, root } = await openChat(storage, setup, { env });
+		try {
+			await (await root.submit({ type: "input", content: "check reserved saveOutput" }, context)).wait(context);
+			const toolEntry = (await allEntries(root)).find((entry) => ToolResultEntry.is(entry));
+			expect(toolEntry).toBeDefined();
+			const asRecord = (value: unknown, label: string): Record<string, unknown> => {
+				if (typeof value !== "object" || value === null || Array.isArray(value)) {
+					throw new Error(`Expected ${label}`);
+				}
+				return Object.fromEntries(Object.entries(value));
+			};
+			const rawDetails: unknown =
+				toolEntry?.model?.[0]?.role === "toolResult" ? toolEntry.model[0].details : undefined;
+			const detailRecord = asRecord(rawDetails, "object details");
+			const fullOutputPath = detailRecord.fullOutputPath;
+			const omittedOutputPath = detailRecord.omittedOutputPath;
+			if (typeof fullOutputPath !== "string" || typeof omittedOutputPath !== "string") {
+				throw new Error("Expected fullOutputPath and omittedOutputPath");
+			}
+			const fullText = readFileSync(fullOutputPath, "utf8");
+			const jsonLine = fullText.split("\n").find((line) => line.startsWith('{"errors":'));
+			if (jsonLine === undefined) {
+				throw new Error("Expected JSON summary line");
+			}
+			const parsedRecord = asRecord(JSON.parse(jsonLine), "parsed JSON object");
+			const errorsRecord = asRecord(parsedRecord.errors, "errors object");
+			const summaryPath = parsedRecord.summaryPath;
+			if (typeof summaryPath !== "string") {
+				throw new Error("Expected summaryPath string");
+			}
+			for (const key of [
+				"output.txt",
+				"omitted.txt",
+				"OUTPUT.TXT",
+				"nested/image-1.png",
+				"image-12.jpg",
+				"mediaOutput",
+			]) {
+				expect(errorsRecord[key]).toContain("reserved");
+			}
+			expect(summaryPath).toBe(join(dirname(fullOutputPath), "summary.txt"));
+			expect(readFileSync(summaryPath, "utf8")).toBe("kept-summary");
+			expect(readFileSync(omittedOutputPath, "utf8")).toContain("xxxx");
+		} finally {
+			await harness.close(context);
+			await sandbox.close();
+		}
 	});
 });

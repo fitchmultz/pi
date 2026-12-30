@@ -147,7 +147,8 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 	private readonly claims: JsonlClaimsLog;
 
 	private blobsDirReady = false;
-	private readonly activePublishes = new Set<string>();
+	private readonly activePublishes = new Map<string, number>();
+	private readonly activeRepublishes = new Map<MediaBlobRef, Promise<void>>();
 	private readonly openScopes = new Map<MediaBlobRef, ActiveBlobScope>();
 
 	constructor(options: JsonlMediaStoreOptions) {
@@ -199,7 +200,19 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		if (size !== descriptor.size || reader.size !== descriptor.size) {
 			throw new Error("Media changed while reading");
 		}
-		await this.publish(descriptor, this.hashVerifiedChunks(reader, descriptor));
+		const pending = this.activeRepublishes.get(descriptor.ref);
+		if (pending !== undefined) {
+			return pending;
+		}
+		const publishing = this.publish(descriptor, this.hashVerifiedChunks(reader, descriptor));
+		this.activeRepublishes.set(descriptor.ref, publishing);
+		try {
+			await publishing;
+		} finally {
+			if (this.activeRepublishes.get(descriptor.ref) === publishing) {
+				this.activeRepublishes.delete(descriptor.ref);
+			}
+		}
 	}
 
 	private async *hashVerifiedChunks(
@@ -232,7 +245,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 
 		const tempHashes = await this.joinBlobs(`.tmp-${token}.sha256`, context);
 		const staged = { bin: false, meta: false, hashes: false };
-		this.activePublishes.add(descriptor.sha256);
+		this.enterPublish(descriptor.sha256);
 		try {
 			const hashes = await this.writeStagedBlob(tempBinPath, descriptor.ref, chunks, staged, context);
 			// A single chunk's digest is the blob ref. Keep multi-chunk files raw and their descriptors constant-size.
@@ -295,7 +308,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 			}
 			throw error;
 		} finally {
-			this.activePublishes.delete(descriptor.sha256);
+			this.leavePublish(descriptor.sha256);
 		}
 	}
 
@@ -310,7 +323,7 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		const finalBinPath = await this.joinBlobs(`${descriptor.sha256}.bin`, context);
 		const finalMetaPath = await this.joinBlobs(`${descriptor.sha256}.json`, context);
 		const staged = { meta: false };
-		this.activePublishes.add(descriptor.sha256);
+		this.enterPublish(descriptor.sha256);
 		try {
 			await this.writeStagedMeta(tempMetaPath, descriptor, staged, context);
 			await this.claims.withLock(async () => {
@@ -342,7 +355,20 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 			}
 			throw error;
 		} finally {
-			this.activePublishes.delete(descriptor.sha256);
+			this.leavePublish(descriptor.sha256);
+		}
+	}
+
+	private enterPublish(sha256: string): void {
+		this.activePublishes.set(sha256, (this.activePublishes.get(sha256) ?? 0) + 1);
+	}
+
+	private leavePublish(sha256: string): void {
+		const remaining = (this.activePublishes.get(sha256) ?? 1) - 1;
+		if (remaining <= 0) {
+			this.activePublishes.delete(sha256);
+		} else {
+			this.activePublishes.set(sha256, remaining);
 		}
 	}
 
@@ -845,9 +871,9 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		const cutoff = Date.now() - olderThanMs;
 		const { metaFiles, binFiles, digestFiles } = collectBlobFiles(listed.value);
 		const deleted = await this.sweepPublishedBlobs(metaFiles, binFiles, digestFiles, cutoff, context);
-		await this.sweepOrphanFiles(metaFiles, binFiles, cutoff, context);
-		await this.sweepOrphanFiles(metaFiles, digestFiles, cutoff, context);
-		if (deleted > 0 && this.fsync) {
+		const removedBins = await this.sweepOrphanFiles(metaFiles, binFiles, cutoff, context);
+		const removedDigests = await this.sweepOrphanFiles(metaFiles, digestFiles, cutoff, context);
+		if ((deleted > 0 || removedBins > 0 || removedDigests > 0) && this.fsync) {
 			const flushed = await this.fs.flushDir(this.blobsDir, context);
 			if (!flushed.ok) {
 				throw errorFromFile("flush of blobs directory", flushed.error);
@@ -903,7 +929,8 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 		binFiles: ReadonlyMap<string, FileInfo>,
 		cutoff: number,
 		context: Context,
-	): Promise<void> {
+	): Promise<number> {
+		let removedCount = 0;
 		for (const [sha256, binInfo] of binFiles) {
 			const ref: MediaBlobRef = `sha256-${sha256}`;
 			if (metaFiles.has(sha256) || this.isBlobProtected(sha256, ref)) {
@@ -912,13 +939,19 @@ export class JsonlMediaBlobStore extends ChunkedMediaStore {
 			if (binInfo.mtimeMs > cutoff) {
 				continue;
 			}
-			await this.fs.remove(binInfo.path, { force: true }, context);
+			const removed = await this.fs.remove(binInfo.path, { force: true }, context);
+			if (!removed.ok) {
+				throw errorFromFile(`removal of orphan blob ${ref}`, removed.error);
+			}
+			removedCount += 1;
 		}
+		return removedCount;
 	}
 
 	private isBlobProtected(sha256: string, ref: MediaBlobRef): boolean {
 		return (
-			this.activePublishes.has(sha256) ||
+			(this.activePublishes.get(sha256) ?? 0) > 0 ||
+			this.activeRepublishes.has(ref) ||
 			this.isPublishing(ref) ||
 			this.claims.count(ref) > 0 ||
 			this.claims.hasPendingClaim(ref)

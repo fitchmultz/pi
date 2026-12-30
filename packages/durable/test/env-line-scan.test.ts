@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { StreamDecoder } from "../src/env/decode.ts";
 import { LineScanner } from "../src/env/line-scan.ts";
 
@@ -103,5 +103,27 @@ describe("LineScanner", () => {
 		expect(() => new LineScanner(2, 2)).toThrow(RangeError);
 		expect(() => new LineScanner(-1)).toThrow(RangeError);
 		expect(() => new LineScanner(1.5)).toThrow(RangeError);
+	});
+
+	it("decodes the first line once via a single streaming decoder and handles incomplete UTF-8 before firstLineEnd", () => {
+		const decodeSpy = vi.spyOn(TextDecoder.prototype, "decode");
+		try {
+			// Incomplete 3-byte sequence [0xe2, 0x82] split across chunks right before '\n', followed by multi-byte line 2.
+			const scanner = new LineScanner(0, 2);
+			scanner.push(Uint8Array.from([0x61, 0xe2, 0x82]));
+			scanner.push(Uint8Array.from([0x0a, 0xf0, 0x9f]));
+			scanner.push(Uint8Array.from([0x98, 0x80, 0x0a, 0x7a]));
+			const scan = scanner.finish();
+			// Line 0: "a\ufffd" -> 1 + 3 = 4 bytes; Line 1: "😀" -> 4 bytes; selected: "a\ufffd\n😀" -> 4 + 1 + 4 = 9 bytes.
+			expect(scan.firstLineBytes).toBe(4);
+			expect(scan.selectedBytes).toBe(9);
+			expect(scan.firstLineEnd).toBe(3);
+			expect(scan.end).toBe(8);
+			// Chunk 1 decoded once (first line), chunk 2 split at firstLineEnd into flush + remainder (2 calls),
+			// chunk 3 decoded once (line 2 end) = 4 decode calls total, never decoding chunk 1 twice!
+			expect(decodeSpy).toHaveBeenCalledTimes(4);
+		} finally {
+			decodeSpy.mockRestore();
+		}
 	});
 });
