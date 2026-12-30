@@ -1949,12 +1949,7 @@ export class ModelRuntime implements Models {
 		this.extensionProviders.set(providerId, effective);
 		if (this.ignoresStoredCredentials(providerId)) {
 			// A saved credential's old check must not survive isolation or an in-flight refresh.
-			this.providerAvailabilitySeq.set(providerId, (this.providerAvailabilitySeq.get(providerId) ?? 0) + 1);
-			const configuredProviders = new Set(this.snapshot.configuredProviders);
-			const auth = new Map(this.snapshot.auth);
-			configuredProviders.delete(providerId);
-			auth.delete(providerId);
-			this.snapshot = { ...this.snapshot, configuredProviders, auth };
+			this.clearProviderAuthSnapshot(providerId);
 		}
 		this.recomposeProvider(providerId);
 		this.updateModelSnapshot([providerId]);
@@ -1966,10 +1961,25 @@ export class ModelRuntime implements Models {
 		void this.refresh({ allowNetwork: false });
 	}
 
+	private clearProviderAuthSnapshot(providerId: string): void {
+		this.providerAvailabilitySeq.set(providerId, (this.providerAvailabilitySeq.get(providerId) ?? 0) + 1);
+		const configuredProviders = new Set(this.snapshot.configuredProviders);
+		const auth = new Map(this.snapshot.auth);
+		configuredProviders.delete(providerId);
+		auth.delete(providerId);
+		const authErrors = new Map(this.authCheckErrors);
+		authErrors.delete(providerId);
+		this.authCheckErrors = authErrors;
+		this.snapshot = { ...this.snapshot, configuredProviders, auth };
+	}
+
 	unregisterProvider(providerId: string): void {
 		this.extensionProviders.delete(providerId);
 		this.nativeExtensionProviders.delete(providerId);
 		this.recomposeProvider(providerId);
+		if (this.models.getAllModels(providerId).length === 0) {
+			this.clearProviderAuthSnapshot(providerId);
+		}
 		this.updateModelSnapshot([providerId]);
 		void this.refresh({ allowNetwork: false });
 	}
@@ -2005,6 +2015,9 @@ export class ModelRuntime implements Models {
 		if (!models?.delete(id)) return;
 		if (models.size === 0) this.virtualModels.delete(providerId);
 		this.recomposeProvider(providerId);
+		if (this.models.getAllModels(providerId).length === 0) {
+			this.clearProviderAuthSnapshot(providerId);
+		}
 		this.updateModelSnapshot([providerId]);
 		void this.refresh({ allowNetwork: false });
 	}

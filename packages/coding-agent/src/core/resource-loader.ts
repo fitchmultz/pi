@@ -103,15 +103,15 @@ function collectExtensionPackageWarnings(
 	for (const packageRoot of packageRoots) {
 		const packageJsonPath = join(packageRoot, "package.json");
 		if (!existsSync(packageJsonPath)) continue;
-		const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
-		if (
-			typeof manifest.dependencies !== "object" ||
-			manifest.dependencies === null ||
-			Array.isArray(manifest.dependencies)
-		) {
+		const manifest: unknown = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8")));
+		if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) {
 			continue;
 		}
-		const hostDependencies = Object.keys(manifest.dependencies)
+		const dependencies = "dependencies" in manifest ? manifest.dependencies : undefined;
+		if (typeof dependencies !== "object" || dependencies === null || Array.isArray(dependencies)) {
+			continue;
+		}
+		const hostDependencies = Object.keys(dependencies)
 			.filter((name) => HOST_PROVIDED_EXTENSION_PACKAGES.has(name))
 			.sort();
 		if (hostDependencies.length === 0) continue;

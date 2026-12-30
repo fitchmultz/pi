@@ -319,6 +319,11 @@ export async function generateBranchSummary(
 	// Token budget = context window minus reserved space for prompt + response
 	const contextWindow = model.contextWindow || 128000;
 	const tokenBudget = contextWindow - reserveTokens;
+	if (!Number.isFinite(tokenBudget) || tokenBudget <= 0) {
+		throw new Error(
+			`Invalid branch summary token budget (${String(tokenBudget)}): reserveTokens (${String(reserveTokens)}) must be less than model contextWindow (${String(contextWindow)}).`,
+		);
+	}
 
 	const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
 

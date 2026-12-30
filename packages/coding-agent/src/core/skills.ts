@@ -388,7 +388,7 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 		const group = skillGroups[i];
 		if (!group || (groups.get(group.key)?.skills.length ?? 0) < 2) {
 			lines.push(
-				`- ${skill.name} (${neutralizeCatalogTags(skill.filePath)}): ${normalizeSkillDescription(skill.description)}`,
+				`- ${neutralizeCatalogTags(skill.name)} (${neutralizeCatalogTags(skill.filePath)}): ${normalizeSkillDescription(skill.description)}`,
 			);
 		}
 	}
@@ -397,7 +397,7 @@ export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "b
 		if (group.skills.length < 2) continue;
 		lines.push(`[${neutralizeCatalogTags(group.header)}]`);
 		for (const skill of group.skills) {
-			lines.push(`- ${skill.name}: ${normalizeSkillDescription(skill.description)}`);
+			lines.push(`- ${neutralizeCatalogTags(skill.name)}: ${normalizeSkillDescription(skill.description)}`);
 		}
 	}
 

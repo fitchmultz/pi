@@ -254,12 +254,16 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (response.status === 404 || response.status === 501) {
+				const nextEntry: ModelsStoreEntry = {
+					models: [],
+					checkedAt,
+					lastModified: 0,
+					etag: undefined,
+				};
 				await context.publish({
-					persist: {
-						...(stored ?? { models: [] }),
-						checkedAt,
-						lastModified: 0,
-						etag: undefined,
+					persist: nextEntry,
+					update: () => {
+						dynamicModels = remoteModels(nextEntry, localGeneratedAt);
 					},
 				});
 				return;

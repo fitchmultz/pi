@@ -45,7 +45,7 @@
           if (block && block.type === 'image' && !block.data && block.imageRef && imageTable[block.imageRef]) {
             const asset = imageTable[block.imageRef];
             block.data = asset.data;
-            if (!block.mimeType && asset.mimeType) block.mimeType = asset.mimeType;
+            if (asset.mimeType) block.mimeType = asset.mimeType;
           }
         }
       }

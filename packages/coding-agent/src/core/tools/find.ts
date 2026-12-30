@@ -296,23 +296,34 @@ export function createFindToolDefinition(
 						// Absolute patterns are matched as given.
 						const isRelativePathPattern = isPathPattern && !path.isAbsolute(effectivePattern);
 						// fd before 10.5.1 never matches --full-path globs on Windows, and workarounds for that
-						// break on fd 10.5.1 (sharkdp/fd#2067). pi cannot rely on either fd version, so on
-						// Windows fd lists every entry and minimatch matches path patterns against the path
-						// relative to the search path, or the absolute path for absolute patterns. The options
-						// keep fd's glob behavior: `*` matches dotfiles, `+(a|b)` is literal, and smart case.
+						// break on fd 10.5.1 (sharkdp/fd#2067). Also, fd's globset treats `?` as one byte rather
+						// than one UTF-8 character, dropping multibyte filenames like `é.ts`. In both cases fd
+						// lists entries and minimatch applies the glob against the path relative to the search
+						// path, or the absolute path for absolute patterns. The options keep fd's glob behavior:
+						// `*` matches dotfiles, `+(a|b)` is literal, `#`/`!` are literal, and smart case.
 						// A trailing '/**' becomes '/**/*' because minimatch's 'src/**' also matches 'src'
 						// itself and fd's does not.
-						const windowsPathMatcher =
-							process.platform === "win32" && isPathPattern
+						const minimatchMatcher =
+							(process.platform === "win32" && isPathPattern) || effectivePattern.includes("?")
 								? new Minimatch(effectivePattern.replace(/\/\*\*$/, "/**/*"), {
 										dot: true,
 										noext: true,
+										nocomment: true,
+										nonegate: true,
 										nocase: ignoreCase,
+										matchBase: !isPathPattern,
 									})
 								: undefined;
 						const relativeOutput = process.platform !== "win32" && (!isPathPattern || isRelativePathPattern);
-						if (windowsPathMatcher) {
-							args.push("--", "", searchPath);
+						if (minimatchMatcher) {
+							if (relativeOutput && isRelativePathPattern) {
+								const prune = buildPrefixExclusions(effectivePattern, { ignoreCase });
+								if (prune) {
+									for (const exclusion of prune.exclusions) args.push("--exclude", exclusion);
+								}
+							}
+							args.push("--", "");
+							if (!relativeOutput) args.push(searchPath);
 						} else {
 							// One result past the limit tells "exactly N matches" apart from "more than N" (#7121).
 							args.push("--glob", "--max-results", String(effectiveLimit + 1));
@@ -372,7 +383,8 @@ export function createFindToolDefinition(
 							if (relativeOutput) {
 								if (end - start >= 2 && buffer[start] === 46 && buffer[start + 1] === 47) start += 2;
 								if (end <= start) return;
-								if (store || !validUtf8) result = buffer.toString("utf8", start, end);
+								if (store || !validUtf8 || minimatchMatcher) result = buffer.toString("utf8", start, end);
+								if (minimatchMatcher && !minimatchMatcher.match(result!)) return;
 								bytes = validUtf8 ? end - start : Buffer.byteLength(result!);
 							} else {
 								const raw = buffer.toString("utf8", start, end);
@@ -381,14 +393,13 @@ export function createFindToolDefinition(
 									process.platform !== "win32" && raw.startsWith(rootPrefix)
 										? raw.slice(rootPrefix.length)
 										: relativizeFindResultPath(raw, searchPath);
-								if (windowsPathMatcher && !windowsPathMatcher.match(isRelativePathPattern ? result : raw))
-									return;
+								if (minimatchMatcher && !minimatchMatcher.match(isRelativePathPattern ? result : raw)) return;
 								bytes = Buffer.byteLength(result);
 							}
 							if (resultCount === effectiveLimit) {
 								resultLimitReached = true;
 								// Without --max-results, fd keeps listing after the limit.
-								if (windowsPathMatcher) stopChild?.();
+								if (minimatchMatcher) stopChild?.();
 								return;
 							}
 							resultCount++;

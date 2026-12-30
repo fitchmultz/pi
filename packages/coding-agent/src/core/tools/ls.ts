@@ -135,8 +135,11 @@ async function listDirectory(
 		});
 	}
 	signal?.throwIfAborted();
-	const sorted = entries.map((entry) => ({ entry, key: nameOf(entry).toLowerCase() }));
-	sorted.sort((a, b) => a.key.localeCompare(b.key));
+	const sorted = entries.map((entry) => {
+		const name = nameOf(entry);
+		return { entry, name, key: name.toLowerCase() };
+	});
+	sorted.sort((a, b) => a.key.localeCompare(b.key) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	entries = sorted.map((item) => item.entry);
 
 	// A limit of 0 would report "(empty directory)" for a nonempty directory.
@@ -145,10 +148,6 @@ async function listDirectory(
 	let entryLimitReached = false;
 	for (const entry of entries) {
 		signal?.throwIfAborted();
-		if (results.length >= effectiveLimit) {
-			entryLimitReached = true;
-			break;
-		}
 		const name = nameOf(entry);
 		// Node resolves unknown directory entry types. Follow symlinks as before, skipping broken links.
 		let entryStat: typeof stat;
@@ -161,6 +160,10 @@ async function listDirectory(
 			signal?.throwIfAborted();
 		} else {
 			entryStat = entry;
+		}
+		if (results.length >= effectiveLimit) {
+			entryLimitReached = true;
+			break;
 		}
 		results.push(entryStat.isDirectory() ? `${name}/` : name);
 	}

@@ -440,21 +440,22 @@ async function writeHtmlExportFile(
 	// Strip document payloads and source locations before rendering tools or packing the viewer data.
 	const optimized = await optimizeEntriesImagesLossless(visible.entries);
 	let hasDocuments = false;
-	const entries: HtmlSessionEntry[] = optimized
-		.toHtmlEntries(({ filename, options }) => {
-			hasDocuments = true;
-			return documentLabel(filename, options);
-		})
-		.map((entry) =>
-			entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "length"
-				? { ...entry, truncatedNotice: formatTruncatedResponseNotice(entry.message) }
-				: entry,
-		);
+	const buildHtmlEntries = (): HtmlSessionEntry[] =>
+		optimized
+			.toHtmlEntries(({ filename, options }) => {
+				hasDocuments = true;
+				return documentLabel(filename, options);
+			})
+			.map((entry) =>
+				entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "length"
+					? { ...entry, truncatedNotice: formatTruncatedResponseNotice(entry.message) }
+					: entry,
+			);
 	const refSessionData: SessionData = {
 		...sessionData,
 		leafId: visible.leafId,
 		tools: sessionData.tools?.filter((tool) => !isHiddenTool(tool.name)),
-		entries,
+		entries: buildHtmlEntries(),
 	};
 	if (options.toolRenderer) {
 		const renderedTools = preRenderCustomTools(visible.entries, options.toolRenderer, hasDocuments);
@@ -463,8 +464,14 @@ async function writeHtmlExportFile(
 
 	let chunks: Iterable<string>;
 	if (options.maxSizeBytes !== undefined) {
-		const layout = captureHtmlLayoutForResizeProbes(refSessionData, options.themeName);
+		let cachedMimeTypes = optimized.assets.map((asset) => asset.mimeType);
+		let layout = captureHtmlLayoutForResizeProbes(refSessionData, options.themeName);
 		const createCachedChunks = function* (): Generator<string> {
+			if (optimized.assets.some((asset, index) => asset.mimeType !== cachedMimeTypes[index])) {
+				cachedMimeTypes = optimized.assets.map((asset) => asset.mimeType);
+				refSessionData.entries = buildHtmlEntries();
+				layout = captureHtmlLayoutForResizeProbes(refSessionData, options.themeName);
+			}
 			yield* layout.beforeImages;
 			yield* generateSessionImageScriptChunks(optimized.assets);
 			yield layout.afterImages;

@@ -16,12 +16,16 @@ export function truncateToVisualLines(
 	paddingX = 0,
 	keep: "start" | "end" = "end",
 ): VisualTruncateResult {
+	const limit = Math.max(0, maxVisualLines);
 	const allLines = new Text(text, paddingX, 0).render(width).map(stripSelectionMetadata);
-	const skippedCount = Math.max(0, allLines.length - maxVisualLines);
+	const skippedCount = Math.max(0, allLines.length - limit);
 	if (skippedCount === 0) {
 		return { visualLines: allLines, skippedCount };
 	}
-	const visualLines = keep === "start" ? allLines.slice(0, maxVisualLines) : allLines.slice(-maxVisualLines);
+	if (limit === 0) {
+		return { visualLines: [], skippedCount };
+	}
+	const visualLines = keep === "start" ? allLines.slice(0, limit) : allLines.slice(-limit);
 	return { visualLines, skippedCount };
 }
 
@@ -55,10 +59,18 @@ export class VisualLinePreview implements Component {
 
 	render(width: number): readonly string[] {
 		const { maxVisualLines, keep, formatHint } = this.options;
-		const { lines: source, total } = this.text.renderPrefix(width, keep === "start" ? maxVisualLines : Infinity);
+		const limit = Math.max(0, maxVisualLines);
+		const { lines: source, total } = this.text.renderPrefix(width, keep === "start" ? limit : Infinity);
 		if (source !== this.cachedSource) {
-			const skippedCount = Math.max(0, total - maxVisualLines);
-			const lines = skippedCount > 0 && keep === "end" ? source.slice(-maxVisualLines) : source;
+			const skippedCount = Math.max(0, total - limit);
+			let lines: readonly string[];
+			if (limit === 0) {
+				lines = [];
+			} else if (skippedCount > 0 && keep === "end") {
+				lines = source.slice(-limit);
+			} else {
+				lines = source;
+			}
 			if (skippedCount > 0 && formatHint) {
 				const hint = truncateToWidth(formatHint(skippedCount), width, "...");
 				this.cachedLines = keep === "start" ? [...lines, hint] : [hint, ...lines];
