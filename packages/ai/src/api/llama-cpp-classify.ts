@@ -10,9 +10,9 @@ import type {
 	JsonObject,
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
-import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
+import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
-import { retryProviderRequest } from "../utils/provider-retry.ts";
+import { notifyResponse, retryProviderRequest } from "../utils/provider-retry.ts";
 
 /**
  * Classification with a chat model served by llama.cpp's `llama-server`.
@@ -265,14 +265,8 @@ async function post(request: RequestContext, path: string, body: unknown, observ
 					body: JSON.stringify(payload),
 					signal,
 				});
-				// Reported before the body is read, so a body that fails to arrive still reports its status.
 				if (observe) {
-					try {
-						await options?.onResponse?.({ status: next.status, headers: headersToRecord(next.headers) }, model);
-					} catch (error) {
-						void next.body?.cancel().catch(() => {});
-						throw error;
-					}
+					await notifyResponse(next, model, options?.onResponse);
 				}
 				if (!next.ok) throw httpError(next, await next.text());
 				return (await next.json()) as unknown;

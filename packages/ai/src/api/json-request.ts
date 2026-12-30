@@ -1,8 +1,8 @@
 import type { AnyModel, ProviderRequestOptions, Usage } from "../types.ts";
-import { hasCredentialHeader, headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
+import { hasCredentialHeader, providerHeadersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { calculateCost } from "../utils/model-operations.ts";
-import { retryProviderRequest } from "../utils/provider-retry.ts";
+import { notifyResponse, retryProviderRequest } from "../utils/provider-retry.ts";
 
 /** An HTTP failure in the shape `retryProviderRequest` and `normalizeProviderError` understand. */
 export interface JsonHttpError extends Error {
@@ -79,13 +79,7 @@ export async function postJsonRequest<TModel extends AnyModel>(
 					body: JSON.stringify(payload),
 					signal,
 				});
-				// Reported before the body is read, so a body that fails to arrive still reports its status.
-				try {
-					await options.onResponse?.({ status: next.status, headers: headersToRecord(next.headers) }, model);
-				} catch (error) {
-					void next.body?.cancel().catch(() => {});
-					throw error;
-				}
+				await notifyResponse(next, model, options.onResponse);
 				if (!next.ok) throw httpError(label, next, await next.text());
 				return (await next.json()) as unknown;
 			} catch (error) {

@@ -37,7 +37,7 @@ import type {
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
-import { hasCredentialHeader, headersToRecord } from "../utils/headers.ts";
+import { hasCredentialHeader } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import {
 	applyOpenRouterReportedCost,
@@ -50,7 +50,7 @@ import {
 	readOpenRouterNativeFinishReason,
 } from "../utils/openrouter-finish-reason.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
-import { retryProviderRequest } from "../utils/provider-retry.ts";
+import { notifyResponse, retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate, renderToolRemovalNotice } from "../utils/text.ts";
@@ -330,12 +330,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				},
 			);
 			stream.recordResponse();
-			try {
-				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
-			} catch (error) {
-				void response.body?.cancel().catch(() => {});
-				throw error;
-			}
+			await notifyResponse(response, model, options?.onResponse);
 			stream.push({ type: "start", partial: output });
 
 			// Stream state of a tool call, kept off the content block so it never reaches partials: JSON arguments, or

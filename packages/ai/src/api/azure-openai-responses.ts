@@ -12,9 +12,8 @@ import type {
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
-import { retryProviderRequest } from "../utils/provider-retry.ts";
+import { notifyResponse, retryProviderRequest } from "../utils/provider-retry.ts";
 import { getDeclaredTools } from "../utils/transcript.ts";
 import { type AzureEndpointOptions, resolveAzureConfig, resolveDeploymentName } from "./azure-openai-config.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
@@ -142,12 +141,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				},
 			);
 			stream.recordResponse();
-			try {
-				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
-			} catch (error) {
-				void response.body?.cancel().catch(() => {});
-				throw error;
-			}
+			await notifyResponse(response, model, options?.onResponse);
 			stream.push({ type: "start", partial: output });
 
 			await processResponsesStream(openaiStream, output, stream, model, {
