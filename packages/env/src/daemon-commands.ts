@@ -183,8 +183,8 @@ export class DaemonCommands {
 					},
 					onEvent: (event, payload) => {
 						if (settled || callbackError !== undefined || event.kind !== "output") return;
+						if (options?.onOutput === undefined || payload.length === 0) return;
 						const text = Buffer.from(payload.buffer, payload.byteOffset, payload.length).toString("utf8");
-						if (text === "" || options?.onOutput === undefined) return;
 						const info: ShellOutputInfo = { stream: event.stream === "stderr" ? "stderr" : "stdout" };
 						if (event.skipped !== undefined) info.skipped = event.skipped as ShellOutputSkip;
 						try {

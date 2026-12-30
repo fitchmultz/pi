@@ -81,9 +81,11 @@ export class RemoteProcess {
  * released before the `process` operation.
  */
 export async function openProcess(connection: Connection, options: ProcessOptions): Promise<RemoteProcess> {
+	if (options.signal?.aborted) throw new RemoteError({ code: "aborted", message: "aborted" });
 	if (!(await connection.info(options.signal)).features?.includes("process")) {
 		throw new RemoteError({ code: "not_supported", message: "The pi-env daemon cannot run processes; update it" });
 	}
+	if (options.signal?.aborted) throw new RemoteError({ code: "aborted", message: "aborted" });
 	const abort = new AbortController();
 	const started = Promise.withResolvers<RemoteProcess>();
 	const cancelStart = () => {
@@ -91,7 +93,6 @@ export async function openProcess(connection: Connection, options: ProcessOption
 		started.reject(new RemoteError({ code: "aborted", message: "aborted" }));
 	};
 	options.signal?.addEventListener("abort", cancelStart, { once: true });
-	if (options.signal?.aborted) cancelStart();
 	let request: { id: number; session: number } | undefined;
 	const exited = connection
 		.request(

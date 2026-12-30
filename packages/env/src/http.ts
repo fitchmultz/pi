@@ -120,11 +120,12 @@ export async function openHttp(connection: Connection, options: OpenHttpOptions 
 	let over = false;
 	let program: RemoteProcess | undefined;
 	const http = new Connection({
-		transport: async (token, events) => {
+		transport: async (token, events, signal) => {
 			// One program per `openHttp`: after it ended, the caller opens another.
 			if (program !== undefined || over) throw programEnded();
 			const decoder = new TextDecoder();
 			const started = await openProcess(connection, {
+				signal,
 				cwd: info.cwd,
 				argv: [exe, "http", "--token", token],
 				...(options.env === undefined ? {} : { env: options.env }),

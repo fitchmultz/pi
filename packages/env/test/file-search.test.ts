@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { type FileSearch, getOrThrow } from "@earendil-works/pi-durable/env";
 import { afterAll, describe, expect, it } from "vitest";
 import { Connection } from "../src/connection.ts";
+import { openFileSearchOver } from "../src/file-search.ts";
 import { LocalExecutionEnv } from "../src/list-files.ts";
 import { RemoteExecutionEnv } from "../src/remote-env.ts";
 import { daemon } from "./daemon.ts";
@@ -89,5 +90,56 @@ describe("openFileSearch", () => {
 		});
 		const opened = await old.openFileSearch(".", undefined, context);
 		expect(opened.ok ? "ok" : opened.error.code).toBe("not_supported");
+	});
+
+	it("closes the search handle and returns aborted if aborted before searchOpen settles", async () => {
+		const controller = new AbortController();
+		const sent: Array<Record<string, unknown>> = [];
+		const replyFrame = (id: number, json: Record<string, unknown>): Buffer => {
+			const body = Buffer.from(JSON.stringify(json));
+			const header = Buffer.alloc(13);
+			header.writeUInt32BE(9 + body.length, 0);
+			header.writeUInt8(2, 4);
+			header.writeUInt32BE(id, 5);
+			header.writeUInt32BE(body.length, 9);
+			return Buffer.concat([header, body]);
+		};
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						const json = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as Record<
+							string,
+							unknown
+						>;
+						sent.push(json);
+						if (json.op === "hello") {
+							events.data(replyFrame(id, { protocol: 1, os: "linux", features: ["search"] }));
+						} else if (json.op === "searchOpen") {
+							// Abort races with the reply arriving: searchOpen resolves after abort is already set,
+							// and the daemon never answers the subsequent close request.
+							events.data(replyFrame(id, { handle: 17 }));
+							controller.abort();
+						}
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const started = Date.now();
+		const result = await openFileSearchOver(
+			connection,
+			"/work",
+			undefined,
+			withAbortSignal(controller.signal, context),
+		);
+		expect(result.ok ? "ok" : result.error.code).toBe("aborted");
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(sent).toContainEqual({ op: "close", handle: 17 });
 	});
 });

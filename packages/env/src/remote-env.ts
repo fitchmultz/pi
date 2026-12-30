@@ -483,9 +483,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		}
 	}
 
-	async joinPath(parts: string[], _context: Context): Promise<Result<string, FileError>> {
+	async joinPath(parts: string[], context: Context): Promise<Result<string, FileError>> {
 		try {
-			return ok((await remotePath(this.connection)).join(...parts));
+			return ok((await remotePath(this.connection, context.abortSignal)).join(...parts));
 		} catch (error) {
 			return err(toFileError(error));
 		}
@@ -525,7 +525,10 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 				}
 				if (!encoding) {
 					// A single read of the whole size, or reads of 512 KiB until the size or the end of the file.
-					if (size <= READ_FILE_CHUNK) return Buffer.from(await handle.pread(0, size, signal));
+					if (size <= READ_FILE_CHUNK) {
+						const bytes = await handle.pread(0, size, signal);
+						return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+					}
 					const read = await readRange(
 						(at, length) => handle.pread(at, length, signal),
 						0,
@@ -556,9 +559,11 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 					if (aborted()) throw abort();
 					total += bytes.length;
 					if (bytes.length === 0 || total === size || bytes.length !== length) {
-						return first ? Buffer.from(bytes).toString("utf8") : text + decoder.end(Buffer.from(bytes));
+						return first
+							? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8")
+							: text + decoder.end(bytes);
 					}
-					text += decoder.write(Buffer.from(bytes));
+					text += decoder.write(bytes);
 					first = false;
 				}
 			} finally {
@@ -770,8 +775,12 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
 	async fileInfo(path: string, context: Context): Promise<Result<FileInfo, FileError>> {
 		const result = await this.#fileOp(path, context, async (resolved) => {
-			const { json } = await this.connection.request("lstat", { path: resolved });
-			return toInfo(resolved, json as unknown as RemoteFileInfo, await remotePath(this.connection));
+			const { json } = await this.connection.request("lstat", { path: resolved }, { signal: context.abortSignal });
+			return toInfo(
+				resolved,
+				json as unknown as RemoteFileInfo,
+				await remotePath(this.connection, context.abortSignal),
+			);
 		});
 		return result.ok ? result.value : result;
 	}
@@ -865,7 +874,11 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
 	canonicalPath(path: string, context: Context): Promise<Result<string, FileError>> {
 		return this.#fileOp(path, context, async (resolved) => {
-			const { json } = await this.connection.request("realpath", { path: resolved });
+			const { json } = await this.connection.request(
+				"realpath",
+				{ path: resolved },
+				{ signal: context.abortSignal },
+			);
 			return json.path as string;
 		});
 	}
@@ -906,7 +919,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		if (aborted) return aborted;
 		try {
 			const { tmpdir } = await this.connection.info(context.abortSignal);
-			const paths = await remotePath(this.connection);
+			const paths = await remotePath(this.connection, context.abortSignal);
 			const { json } = await this.connection.request("mkdtemp", { path: paths.join(tmpdir, prefix ?? "tmp-") });
 			return ok(json.path as string);
 		} catch (error) {
@@ -922,7 +935,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		if (!dir.ok) return dir;
 		let filePath = "";
 		try {
-			const paths = await remotePath(this.connection);
+			const paths = await remotePath(this.connection, context.abortSignal);
 			filePath = paths.join(dir.value, `${options?.prefix ?? ""}${randomUUID()}${options?.suffix ?? ""}`);
 			// Node's `writeFile(filePath, "")`, which does not create parents.
 			await this.connection.request(

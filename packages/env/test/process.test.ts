@@ -377,4 +377,40 @@ describe("failures to start", () => {
 			code: "not_supported",
 		});
 	});
+
+	it("rejects immediately without connecting when signal is already aborted", async () => {
+		let starts = 0;
+		const connection = new Connection({
+			command: async () => {
+				starts++;
+				return [daemon];
+			},
+		});
+		connections.push(connection);
+		const controller = new AbortController();
+		controller.abort();
+		await expect(
+			openProcess(connection, { cwd: tmpdir(), argv: node(""), signal: controller.signal, onStdout: () => {} }),
+		).rejects.toMatchObject({ code: "aborted" });
+		expect(starts).toBe(0);
+	});
+
+	it("rejects without sending process when signal aborts as connection.info resolves", async () => {
+		const requests: string[] = [];
+		const controller = new AbortController();
+		const connection = {
+			info: async () => {
+				controller.abort();
+				return { features: ["process"] };
+			},
+			request: async (op: string) => {
+				requests.push(op);
+				throw new Error("should not be called");
+			},
+		} as unknown as Connection;
+		await expect(
+			openProcess(connection, { cwd: tmpdir(), argv: node(""), signal: controller.signal, onStdout: () => {} }),
+		).rejects.toMatchObject({ code: "aborted" });
+		expect(requests).toEqual([]);
+	});
 });
