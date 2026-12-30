@@ -588,6 +588,30 @@ async function consumeChatStream(
 	const blockIndex = () => blocks.length - 1;
 	// Stream state per Mistral tool call, kept off the content blocks so it never reaches partials.
 	const toolCallsByKey = new Map<string | number, { contentIndex: number; arguments: ToolCallArgumentsStream }>();
+	const anonymousToolCallsByPosition = new Map<number, { contentIndex: number; arguments: ToolCallArgumentsStream }>();
+	const usedToolCallIds = new Set<string>();
+	let nextSyntheticToolCallIndex = 0;
+
+	const allocateSyntheticToolCallId = (preferredIndex?: number): string => {
+		if (preferredIndex !== undefined) {
+			let attempt = 0;
+			while (true) {
+				const candidate = deriveMistralToolCallId(`toolcall:${preferredIndex}`, attempt);
+				if (!usedToolCallIds.has(candidate)) {
+					usedToolCallIds.add(candidate);
+					return candidate;
+				}
+				attempt++;
+			}
+		}
+		while (true) {
+			const candidate = deriveMistralToolCallId(`toolcall:${nextSyntheticToolCallIndex++}`, 0);
+			if (!usedToolCallIds.has(candidate)) {
+				usedToolCallIds.add(candidate);
+				return candidate;
+			}
+		}
+	};
 
 	const finishCurrentBlock = (block?: typeof currentBlock) => {
 		if (!block) return;
@@ -712,21 +736,47 @@ async function consumeChatStream(
 		}
 
 		const toolCalls = delta.tool_calls || [];
+		let anonymousPosition = 0;
 		for (const toolCall of toolCalls) {
 			if (currentBlock) {
 				finishCurrentBlock(currentBlock);
 				currentBlock = null;
 			}
-			const callId =
-				toolCall.id && toolCall.id !== "null"
-					? toolCall.id
-					: deriveMistralToolCallId(`toolcall:${toolCall.index ?? 0}`, 0);
-			const key = toolCall.index ?? callId;
-			let open = toolCallsByKey.get(key);
+			const hasExplicitId = Boolean(toolCall.id && toolCall.id !== "null");
+			const anonymousSlot = !hasExplicitId && toolCall.index === undefined ? anonymousPosition++ : undefined;
+			const lookupKey = anonymousSlot === undefined ? (toolCall.index ?? toolCall.id!) : undefined;
+			let open: { contentIndex: number; arguments: ToolCallArgumentsStream } | undefined;
+
+			if (anonymousSlot !== undefined) {
+				const existing = anonymousToolCallsByPosition.get(anonymousSlot);
+				const existingBlock = existing ? (output.content[existing.contentIndex] as ToolCall) : undefined;
+				// Continue the open anonymous slot for argument-only deltas or when a late name completes an unnamed slot.
+				if (existing && (!toolCall.function.name || existingBlock?.name === "")) {
+					open = existing;
+				}
+			} else {
+				open = toolCallsByKey.get(lookupKey!);
+			}
+
 			if (!open) {
-				output.content.push({ type: "toolCall", id: callId, name: toolCall.function.name ?? "", arguments: {} });
+				let callId: string;
+				if (hasExplicitId) {
+					callId = toolCall.id!;
+					usedToolCallIds.add(callId);
+				} else {
+					callId = allocateSyntheticToolCallId(toolCall.index);
+				}
+				output.content.push({
+					type: "toolCall",
+					id: callId,
+					name: toolCall.function.name ?? "",
+					arguments: {},
+				});
 				open = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
-				toolCallsByKey.set(key, open);
+				toolCallsByKey.set(lookupKey ?? callId, open);
+				if (anonymousSlot !== undefined) {
+					anonymousToolCallsByPosition.set(anonymousSlot, open);
+				}
 				stream.push({ type: "toolcall_start", contentIndex: open.contentIndex, partial: output });
 			}
 

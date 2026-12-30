@@ -77,15 +77,6 @@ const SERVICE_TIER_NOT_ALLOWED_CODE = "service_tier_not_allowed";
 // The Responses API rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
 const MIN_OUTPUT_TOKENS = 16;
 
-const CODEX_RESPONSE_STATUSES = new Set<CodexResponseStatus>([
-	"completed",
-	"incomplete",
-	"failed",
-	"cancelled",
-	"queued",
-	"in_progress",
-]);
-
 // ============================================================================
 // Types
 // ============================================================================
@@ -97,8 +88,6 @@ export interface OpenAICodexResponsesOptions extends StreamOptions, PersistentOp
 	textVerbosity?: "low" | "medium" | "high";
 	toolChoice?: "auto" | "none" | "required";
 }
-
-type CodexResponseStatus = "completed" | "incomplete" | "failed" | "cancelled" | "queued" | "in_progress";
 
 interface RequestBody {
 	model: string;
@@ -896,7 +885,8 @@ async function* mapCodexEvents(
 ): AsyncGenerator<ResponseStreamEvent> {
 	for await (const event of events) {
 		const type = typeof event.type === "string" ? event.type : undefined;
-		const completed = type === "response.done" || type === "response.completed" || type === "response.incomplete";
+		const isIncomplete = type === "response.incomplete";
+		const completed = type === "response.done" || type === "response.completed" || isIncomplete;
 		stream.recordProviderEvent(
 			completed ? "completed" : type === "error" || type === "response.failed" ? "error" : undefined,
 		);
@@ -932,7 +922,11 @@ async function* mapCodexEvents(
 			const normalizedResponse = response
 				? { ...response, status: normalizeCodexStatus(response.status) }
 				: response;
-			yield { ...event, type: "response.completed", response: normalizedResponse } as ResponseStreamEvent;
+			yield {
+				...event,
+				type: isIncomplete ? "response.incomplete" : "response.completed",
+				response: normalizedResponse,
+			} as ResponseStreamEvent;
 			return;
 		}
 
@@ -941,9 +935,9 @@ async function* mapCodexEvents(
 	stream.recordStreamEnd("eof");
 }
 
-function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined {
+function normalizeCodexStatus(status: unknown): string | undefined {
 	if (typeof status !== "string") return undefined;
-	return CODEX_RESPONSE_STATUSES.has(status as CodexResponseStatus) ? (status as CodexResponseStatus) : undefined;
+	return status.trim().length > 0 ? status : undefined;
 }
 
 // ============================================================================

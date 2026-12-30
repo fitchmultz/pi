@@ -81,7 +81,7 @@ import {
 import { getGeminiMajorVersion, isGemini3OrLaterById, usesThinkingLevelById } from "./google-model-id.ts";
 import { clampThinkingBudgetToAnswerRoom, MIN_ANSWER_TOKENS } from "./simple-options.ts";
 import { createStrictToolLimitSessionTracker, planStrictTools, type StrictToolPlan } from "./strict-tool-limits.ts";
-import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-messages.ts";
+import { canReplayGoogleThoughtSignature, normalizeToolCallId64, transformMessages } from "./transform-messages.ts";
 
 export { isCloudflareGoogleAiStudioUrl, retryGoogleRequest };
 
@@ -615,7 +615,7 @@ function buildHopUsage(
 		// GenerateContent reports cache reads, not how much of the remaining input was written.
 		cacheWrite: 0,
 		reasoning: thoughts,
-		totalTokens: usageMetadata.totalTokenCount ?? promptTokens + toolTokens + output,
+		totalTokens: usageMetadata.totalTokenCount || promptTokens + toolTokens + output,
 		cost: {
 			input: 0,
 			output: 0,
@@ -1118,10 +1118,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 	const resolved = resolveTranscript(context, supportsGoogleMidConvoSystemMessages(model));
 	const conversation = withoutInitialSystemMessage(resolved.messages);
 	const contents: Content[] = [];
-	const normalizeToolCallId = (id: string): string => {
-		if (!requiresToolCallId(model)) return id;
-		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-	};
+	const normalizeToolCallId = (id: string): string => (requiresToolCallId(model) ? normalizeToolCallId64(id) : id);
 
 	const transformedMessages = transformMessages(conversation, model, normalizeToolCallId);
 

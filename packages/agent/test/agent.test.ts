@@ -1286,4 +1286,85 @@ describe("Agent", () => {
 			{ attribution: PI_ATTRIBUTION, client: "pi-agent-core", userAgent: "short" },
 		]);
 	});
+
+	it("snapshots listeners per event so mid-event subscribe/unsubscribe only affects later events", async () => {
+		const agent = new Agent({
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+				});
+				return stream;
+			},
+		});
+
+		const seenByTwo: AgentEvent["type"][] = [];
+		const seenByThree: AgentEvent["type"][] = [];
+		let unsubscribeTwo: () => void = () => {};
+		let mutated = false;
+
+		agent.subscribe((event) => {
+			if (event.type === "agent_start" && !mutated) {
+				mutated = true;
+				unsubscribeTwo();
+				agent.subscribe((laterEvent) => {
+					seenByThree.push(laterEvent.type);
+				});
+			}
+		});
+		unsubscribeTwo = agent.subscribe((event) => {
+			seenByTwo.push(event.type);
+		});
+
+		await agent.prompt("hello");
+
+		expect(seenByTwo).toEqual(["agent_start"]);
+		expect(seenByThree).not.toContain("agent_start");
+		expect(seenByThree).toContain("turn_start");
+		expect(seenByThree.at(-1)).toBe("agent_end");
+	});
+
+	it("includes messages accepted before failure in agent_end.messages on thrown runs", async () => {
+		const tool = createTool("ping");
+		let turn = 0;
+		const agent = new Agent({
+			initialState: { tools: [tool] },
+			streamFn: () => {
+				turn++;
+				if (turn === 1) {
+					const stream = createAssistantMessageEventStream();
+					queueMicrotask(() => {
+						stream.push({
+							type: "done",
+							reason: "toolUse",
+							message: createAssistantToolUseMessage([
+								{ type: "toolCall", id: "call_1", name: "ping", arguments: {} },
+							]),
+						});
+					});
+					return stream;
+				}
+				throw new Error("second turn boom");
+			},
+		});
+
+		const ended: AgentEvent[] = [];
+		agent.subscribe((event) => {
+			if (event.type === "agent_end") ended.push(event);
+		});
+
+		await agent.prompt("run tool");
+
+		expect(ended).toHaveLength(1);
+		const endEvent = ended[0];
+		if (endEvent.type !== "agent_end") throw new Error("Expected agent_end");
+		// Prompt user message, turn 1 assistant toolUse, toolResult, and failure assistant message.
+		expect(endEvent.messages.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+		const failure = endEvent.messages.at(-1);
+		expect(failure).toMatchObject({
+			role: "assistant",
+			stopReason: "error",
+			errorMessage: "second turn boom",
+		});
+	});
 });

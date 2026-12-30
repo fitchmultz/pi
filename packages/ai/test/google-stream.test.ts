@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream as streamGoogle, streamSimple as streamGoogleSimple } from "../src/api/google-generative-ai.ts";
+import { convertMessages as convertGoogleMessages } from "../src/api/google-shared.ts";
 import { stream as streamVertex } from "../src/api/google-vertex.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Api, AssistantMessageEvent, FetchFunction, Model, Tool } from "../src/types.ts";
@@ -1352,5 +1353,97 @@ describe("Google SDK streaming protocol", () => {
 
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe("Provider stopped with: SAFETY");
+	});
+
+	it("treats totalTokenCount: 0 as absent when component token counts are nonzero", async () => {
+		respond([
+			{
+				candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+				usageMetadata: {
+					promptTokenCount: 100,
+					toolUsePromptTokenCount: 15,
+					candidatesTokenCount: 20,
+					thoughtsTokenCount: 5,
+					totalTokenCount: 0,
+				},
+			},
+		]);
+
+		const result = await streamGoogleSimple(model("google-generative-ai"), context, { apiKey: "test-key" }).result();
+
+		expect(result.stopReason).toBe("stop");
+		expect(result.usage.totalTokens).toBe(140);
+	});
+
+	it("hashes over-64-char parallel tool call IDs deterministically while leaving <=64-char IDs unchanged", () => {
+		const geminiModel = model("google-generative-ai");
+		const sharedPrefix = `call_${"a".repeat(55)}|fc_shared_`;
+		const longIdA = `${sharedPrefix}item_one_suffix`;
+		const longIdB = `${sharedPrefix}item_two_suffix`;
+		const shortId = "call_short|fc_1";
+		const contents = convertGoogleMessages(
+			geminiModel,
+			normalizeContext({
+				messages: [
+					{ role: "user", content: "run", timestamp: 1 },
+					{
+						role: "assistant",
+						content: [
+							{ type: "toolCall", id: shortId, name: "lookup", arguments: { v: 0 } },
+							{ type: "toolCall", id: longIdA, name: "lookup", arguments: { v: 1 } },
+							{ type: "toolCall", id: longIdB, name: "lookup", arguments: { v: 2 } },
+						],
+						api: "openai-responses",
+						provider: "openai",
+						model: "gpt-5.4",
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "toolUse",
+						timestamp: 2,
+					},
+					{
+						role: "toolResult",
+						toolCallId: shortId,
+						toolName: "lookup",
+						content: [{ type: "text", text: "0" }],
+						isError: false,
+						timestamp: 3,
+					},
+					{
+						role: "toolResult",
+						toolCallId: longIdA,
+						toolName: "lookup",
+						content: [{ type: "text", text: "1" }],
+						isError: false,
+						timestamp: 4,
+					},
+					{
+						role: "toolResult",
+						toolCallId: longIdB,
+						toolName: "lookup",
+						content: [{ type: "text", text: "2" }],
+						isError: false,
+						timestamp: 5,
+					},
+				],
+			}),
+		);
+
+		const callIds = (contents[1]?.parts ?? []).map((p) => p.functionCall?.id);
+		const responseIds = (contents[2]?.parts ?? []).map((p) => p.functionResponse?.id);
+
+		expect(callIds).toEqual(responseIds);
+		expect(callIds[0]).toBe("call_short_fc_1");
+		expect(callIds[1]?.length).toBeLessThanOrEqual(64);
+		expect(callIds[2]?.length).toBeLessThanOrEqual(64);
+		expect(callIds[1]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+		expect(callIds[2]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+		expect(callIds[1]).not.toBe(callIds[2]);
 	});
 });

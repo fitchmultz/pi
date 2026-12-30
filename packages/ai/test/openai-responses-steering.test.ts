@@ -780,4 +780,46 @@ describe("Responses WebSocket steering", () => {
 		expect(offer).not.toHaveBeenCalled();
 		expect(harness.sent).toHaveLength(1);
 	});
+
+	it("still closes frames, clears continuation, and releases the lease when steering restore throws", async () => {
+		// Seed a cached continuation on the session socket first.
+		harness.onSend((socket) => emitSimpleReply(socket, "seed", "msg_seed", "Seeded"));
+		const seeded = await request([prompt]).result();
+		expect(seeded.stopReason, seeded.errorMessage).toBe("stop");
+		expect(harness.sockets).toHaveLength(1);
+
+		const restore = vi.fn<() => void>(() => {
+			throw new Error("onSteeringChange exploded");
+		});
+		const steering: NonNullable<SimpleStreamOptions["steering"]> = {
+			get signal() {
+				return AbortSignal.abort();
+			},
+			async offer(send) {
+				send([update], restore);
+			},
+		};
+		// Second turn sends a steer, then drops the socket mid-response so teardown runs restore() with keepConnection=false.
+		harness.onSend((socket) => created(socket, "steered_turn"));
+		harness.onSend((socket) => {
+			socket.emitMessage({
+				type: "response.steer.accepted",
+				steer: { id: "steer_boom", previous_response_id: "steered_turn" },
+			});
+			socket.emitClose(1006, "socket dropped");
+		});
+
+		const failedTurn = await request([prompt, seeded, prompt], { steering }).result();
+		expect(failedTurn.stopReason).toBe("error");
+		expect(failedTurn.errorMessage).toContain("onSteeringChange exploded");
+		expect(restore).toHaveBeenCalledOnce();
+
+		// A follow-up request on the same session must acquire cleanly (lease was released)
+		// and send full input without previous_response_id (continuation was cleared).
+		harness.onSend((socket) => emitSimpleReply(socket, "recovered", "msg_recovered", "Recovered"));
+		const recovered = await request([prompt, seeded, prompt]).result();
+		expect(recovered.stopReason, recovered.errorMessage).toBe("stop");
+		expect(recovered.responseId).toBe("recovered");
+		expect(harness.sent.at(-1)?.payload).not.toHaveProperty("previous_response_id");
+	});
 });

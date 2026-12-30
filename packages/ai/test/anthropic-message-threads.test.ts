@@ -620,4 +620,70 @@ describe("Anthropic message threads", () => {
 		expect(h.requests[1].body.speed).toBe("fast");
 		expect(h.requests[2].body.thread).toEqual({ type: "continue", previous_message_id: "msg_2" });
 	});
+
+	it("does not clear other sessions' thread state when cleanupSessionResources is called with an empty string", async () => {
+		const h = harness();
+		const messages = [user("first")];
+		await say(h, messages);
+
+		cleanupSessionResources("");
+
+		messages.push(user("second"));
+		await say(h, messages);
+		expect(threadOf(h.requests[1])).toEqual({ type: "continue", previous_message_id: "msg_1" });
+	});
+
+	it("hashes over-64-char parallel tool call IDs deterministically while leaving <=64-char IDs unchanged", async () => {
+		const h = harness();
+		const sharedPrefix = `call_${"a".repeat(55)}|fc_shared_`;
+		const longIdA = `${sharedPrefix}item_one_suffix`;
+		const longIdB = `${sharedPrefix}item_two_suffix`;
+		const shortId = "call_short|fc_1";
+		const priorReply: AssistantMessage = {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: shortId, name: "lookup", arguments: { value: "s" } },
+				{ type: "toolCall", id: longIdA, name: "lookup", arguments: { value: "a" } },
+				{ type: "toolCall", id: longIdB, name: "lookup", arguments: { value: "b" } },
+			],
+			api: "openai-responses",
+			provider: "openai",
+			model: "gpt-5.4",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: 1,
+		};
+		const result = await turn(
+			h,
+			[
+				user("run"),
+				priorReply,
+				toolResult(shortId, "lookup"),
+				toolResult(longIdA, "lookup"),
+				toolResult(longIdB, "lookup"),
+			],
+			{ model: { ...baseModel, baseUrl: "https://gateway.example.com" } },
+		);
+
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		const assistantBlocks = h.requests[0].body.messages[1].content as Array<{ type: string; id: string }>;
+		const resultBlocks = h.requests[0].body.messages[2].content as Array<{ type: string; tool_use_id: string }>;
+		const callIds = assistantBlocks.map((b) => b.id);
+		const resultIds = resultBlocks.map((b) => b.tool_use_id);
+
+		expect(callIds).toEqual(resultIds);
+		expect(callIds[0]).toBe("call_short_fc_1");
+		expect(callIds[1].length).toBeLessThanOrEqual(64);
+		expect(callIds[2].length).toBeLessThanOrEqual(64);
+		expect(callIds[1]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+		expect(callIds[2]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+		expect(callIds[1]).not.toBe(callIds[2]);
+	});
 });

@@ -92,6 +92,7 @@ import {
 	markStrictToolsRejected,
 	strictToolRejectionReason,
 } from "./strict-tool-rejections.ts";
+import { normalizeToolCallId64 } from "./transform-messages.ts";
 
 export type BedrockThinkingDisplay = "summarized" | "omitted";
 
@@ -187,110 +188,109 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 		};
 
 		const openBlocks: OpenBlocks = new Map();
-
-		// A profile explicitly configured through pi's auth flow (the `profile`
-		// option or scoped `AWS_PROFILE` on the stored credential's env) must win
-		// over ambient AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY. The SDK default
-		// chain already prefers a configured profile over env keys, but only when
-		// `credentials` is not set on the client config. See #6957.
-		const optionsProfile = options.profile || options.env?.AWS_PROFILE;
-		const config: BedrockRuntimeClientConfig = {
-			profile: optionsProfile || getProviderEnvValue("AWS_PROFILE", options.env),
-			customUserAgent: bedrockUserAgent(options.identity),
-		};
-		const configuredRegion = getConfiguredBedrockRegion(options);
-		const hasAmbientConfiguredProfile = Boolean(getProviderEnvValue("AWS_PROFILE"));
-		const endpointRegion = getStandardBedrockEndpointRegion(model.baseUrl);
-		const useExplicitEndpoint = shouldUseExplicitBedrockEndpoint(
-			model.baseUrl,
-			configuredRegion,
-			hasAmbientConfiguredProfile,
-		);
-
-		// Only pin standard AWS Bedrock runtime endpoints when no region or ambient AWS_PROFILE is configured.
-		// This preserves custom endpoints (VPC/proxy) from #3402 without forcing built-in
-		// catalog defaults such as us-east-1 to override AWS_REGION/AWS_PROFILE.
-		if (useExplicitEndpoint) {
-			config.endpoint = model.baseUrl;
-		}
-
-		// Resolve bearer token for Bedrock API key auth.
-		const skipAuth = getProviderEnvValue("AWS_BEDROCK_SKIP_AUTH", options.env) === "1";
-		const bearerToken =
-			options.bearerToken ||
-			options.apiKey ||
-			getProviderEnvValue("AWS_BEARER_TOKEN_BEDROCK", options.env) ||
-			undefined;
-		const useBearerToken = bearerToken !== undefined && !skipAuth;
-
-		// in Node.js/Bun environment only
-		if (typeof process !== "undefined" && (process.versions?.node || process.versions?.bun)) {
-			// Region resolution: ARN-embedded > explicit option > env vars > SDK default chain.
-			// When the model ID is an inference profile ARN, extract the region from it.
-			// This avoids conflicts with AWS_REGION set for other services.
-			const arnRegionMatch = model.id.match(/^arn:aws(?:-[a-z0-9-]+)?:bedrock:([a-z0-9-]+):/);
-			if (arnRegionMatch) {
-				config.region = arnRegionMatch[1];
-			} else if (configuredRegion) {
-				config.region = configuredRegion;
-			} else if (endpointRegion && useExplicitEndpoint) {
-				config.region = endpointRegion;
-			} else if (!hasAmbientConfiguredProfile) {
-				config.region = "us-east-1";
-			}
-
-			// Support proxies that don't need authentication
-			if (skipAuth) {
-				config.credentials = {
-					accessKeyId: "dummy-access-key",
-					secretAccessKey: "dummy-secret-key",
-				};
-			}
-
-			const credentials = getConfiguredBedrockCredentials(options.env);
-			if (!skipAuth && credentials && !optionsProfile) {
-				config.credentials = credentials;
-			}
-
-			const proxyUrl = resolveHttpProxyUrlForTarget(model.baseUrl, options.env);
-			if (proxyUrl) {
-				// Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
-				// on `http2` module and has no support for http agent.
-				// Use NodeHttpHandler to support HTTP(S) proxy agents.
-				const requestHandler = new NodeHttpHandler({
-					httpAgent: new HttpProxyAgent(proxyUrl),
-					httpsAgent: new HttpsProxyAgent(proxyUrl) as unknown as HttpsAgent,
-				});
-				config.requestHandler = requestHandler;
-				// The default credential chain builds its own SSO and SSO OIDC clients, which do
-				// not inherit the Bedrock client's request handler (#12353). The SDK uses this
-				// chain only when `credentials` is unset, so explicit keys keep their precedence.
-				// Those are static (env keys, skip-auth dummies) and make no requests, so they
-				// need no proxy.
-				config.credentialDefaultProvider = (init: DefaultProviderInit) =>
-					defaultProvider({ ...init, clientConfig: { ...init.clientConfig, requestHandler } });
-			} else if (getProviderEnvValue("AWS_BEDROCK_FORCE_HTTP1", options.env) === "1") {
-				// Some custom endpoints require HTTP/1.1 instead of HTTP/2
-				config.requestHandler = new NodeHttpHandler();
-			}
-		} else {
-			// Non-Node environment (browser): fall back to us-east-1 since
-			// there's no config file resolution available.
-			config.region =
-				configuredRegion || (endpointRegion && useExplicitEndpoint ? endpointRegion : undefined) || "us-east-1";
-		}
-
-		if (useBearerToken) {
-			config.token = { token: bearerToken };
-			config.authSchemePreference = ["httpBearerAuth"];
-		}
-
 		// Kept outside the try so the catch can still correlate a mid-stream failure:
 		// exceptions delivered as stream events carry no HTTP metadata of their own.
 		let responseRequestId: string | undefined;
 		let client: BedrockRuntimeClient | undefined;
 
 		try {
+			// A profile explicitly configured through pi's auth flow (the `profile`
+			// option or scoped `AWS_PROFILE` on the stored credential's env) must win
+			// over ambient AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY. The SDK default
+			// chain already prefers a configured profile over env keys, but only when
+			// `credentials` is not set on the client config. See #6957.
+			const optionsProfile = options.profile || options.env?.AWS_PROFILE;
+			const config: BedrockRuntimeClientConfig = {
+				profile: optionsProfile || getProviderEnvValue("AWS_PROFILE", options.env),
+				customUserAgent: bedrockUserAgent(options.identity),
+			};
+			const configuredRegion = getConfiguredBedrockRegion(options);
+			const hasAmbientConfiguredProfile = Boolean(getProviderEnvValue("AWS_PROFILE"));
+			const endpointRegion = getStandardBedrockEndpointRegion(model.baseUrl);
+			const useExplicitEndpoint = shouldUseExplicitBedrockEndpoint(
+				model.baseUrl,
+				configuredRegion,
+				hasAmbientConfiguredProfile,
+			);
+
+			// Only pin standard AWS Bedrock runtime endpoints when no region or ambient AWS_PROFILE is configured.
+			// This preserves custom endpoints (VPC/proxy) from #3402 without forcing built-in
+			// catalog defaults such as us-east-1 to override AWS_REGION/AWS_PROFILE.
+			if (useExplicitEndpoint) {
+				config.endpoint = model.baseUrl;
+			}
+
+			// Resolve bearer token for Bedrock API key auth.
+			const skipAuth = getProviderEnvValue("AWS_BEDROCK_SKIP_AUTH", options.env) === "1";
+			const bearerToken =
+				options.bearerToken ||
+				options.apiKey ||
+				getProviderEnvValue("AWS_BEARER_TOKEN_BEDROCK", options.env) ||
+				undefined;
+			const useBearerToken = bearerToken !== undefined && !skipAuth;
+
+			// in Node.js/Bun environment only
+			if (typeof process !== "undefined" && (process.versions?.node || process.versions?.bun)) {
+				// Region resolution: ARN-embedded > explicit option > env vars > SDK default chain.
+				// When the model ID is an inference profile ARN, extract the region from it.
+				// This avoids conflicts with AWS_REGION set for other services.
+				const arnRegionMatch = model.id.match(/^arn:aws(?:-[a-z0-9-]+)?:bedrock:([a-z0-9-]+):/);
+				if (arnRegionMatch) {
+					config.region = arnRegionMatch[1];
+				} else if (configuredRegion) {
+					config.region = configuredRegion;
+				} else if (endpointRegion && useExplicitEndpoint) {
+					config.region = endpointRegion;
+				} else if (!hasAmbientConfiguredProfile) {
+					config.region = "us-east-1";
+				}
+
+				// Support proxies that don't need authentication
+				if (skipAuth) {
+					config.credentials = {
+						accessKeyId: "dummy-access-key",
+						secretAccessKey: "dummy-secret-key",
+					};
+				}
+
+				const credentials = getConfiguredBedrockCredentials(options.env);
+				if (!skipAuth && credentials && !optionsProfile) {
+					config.credentials = credentials;
+				}
+
+				const proxyUrl = resolveHttpProxyUrlForTarget(model.baseUrl, options.env);
+				if (proxyUrl) {
+					// Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
+					// on `http2` module and has no support for http agent.
+					// Use NodeHttpHandler to support HTTP(S) proxy agents.
+					const requestHandler = new NodeHttpHandler({
+						httpAgent: new HttpProxyAgent(proxyUrl),
+						httpsAgent: new HttpsProxyAgent(proxyUrl) as unknown as HttpsAgent,
+					});
+					config.requestHandler = requestHandler;
+					// The default credential chain builds its own SSO and SSO OIDC clients, which do
+					// not inherit the Bedrock client's request handler (#12353). The SDK uses this
+					// chain only when `credentials` is unset, so explicit keys keep their precedence.
+					// Those are static (env keys, skip-auth dummies) and make no requests, so they
+					// need no proxy.
+					config.credentialDefaultProvider = (init: DefaultProviderInit) =>
+						defaultProvider({ ...init, clientConfig: { ...init.clientConfig, requestHandler } });
+				} else if (getProviderEnvValue("AWS_BEDROCK_FORCE_HTTP1", options.env) === "1") {
+					// Some custom endpoints require HTTP/1.1 instead of HTTP/2
+					config.requestHandler = new NodeHttpHandler();
+				}
+			} else {
+				// Non-Node environment (browser): fall back to us-east-1 since
+				// there's no config file resolution available.
+				config.region =
+					configuredRegion || (endpointRegion && useExplicitEndpoint ? endpointRegion : undefined) || "us-east-1";
+			}
+
+			if (useBearerToken) {
+				config.token = { token: bearerToken };
+				config.authSchemePreference = ["httpBearerAuth"];
+			}
+
 			// The AWS SDK sends through its own request handler and has no fetch hook.
 			if (options.fetch && options.fetch !== globalThis.fetch && !isTransportFetch(options.fetch)) {
 				throw new Error("Custom fetch is not supported by the Amazon Bedrock adapter");
@@ -1028,11 +1028,6 @@ function buildSystemPrompt(
 	return blocks;
 }
 
-function normalizeToolCallId(id: string): string {
-	const sanitized = id.replace(/[^a-zA-Z0-9_-]/g, "_");
-	return sanitized.length > 64 ? sanitized.slice(0, 64) : sanitized;
-}
-
 function createNonBlankTextBlock(text: string): ContentBlock.TextMember | undefined {
 	const sanitized = sanitizeSurrogates(text);
 	return sanitized.trim().length === 0 ? undefined : { text: sanitized };
@@ -1084,7 +1079,7 @@ function convertMessages(
 	const transformedMessages = transformMessages(
 		withoutInitialSystemMessage(context.messages),
 		model,
-		normalizeToolCallId,
+		normalizeToolCallId64,
 	);
 	const claude = isAnthropicClaudeModel(model);
 	const isolatesToolResults = getModelMatchCandidates(model.id, model.name).some(

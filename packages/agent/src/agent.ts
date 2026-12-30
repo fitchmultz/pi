@@ -216,6 +216,7 @@ class PendingMessageQueue {
 
 type ActiveRun = {
 	hasPendingPersistentRequest: boolean;
+	acceptedMessages: AgentMessage[];
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
@@ -735,7 +736,13 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController, hasPendingPersistentRequest: false };
+		this.activeRun = {
+			promise,
+			resolve: resolvePromise,
+			abortController,
+			hasPendingPersistentRequest: false,
+			acceptedMessages: [],
+		};
 
 		this._state.isStreaming = true;
 		this._state.streamingMessage = undefined;
@@ -755,6 +762,7 @@ export class Agent {
 	}
 
 	private async handleRunFailure(error: unknown, aborted: boolean): Promise<void> {
+		const accepted = this.activeRun ? [...this.activeRun.acceptedMessages] : [];
 		const failureMessage = {
 			role: "assistant",
 			content: [{ type: "text", text: "" }],
@@ -769,7 +777,7 @@ export class Agent {
 		await this.processEvents({ type: "message_start", message: failureMessage });
 		await this.processEvents({ type: "message_end", message: failureMessage });
 		await this.processEvents({ type: "turn_end", message: failureMessage, toolResults: [] });
-		await this.processEvents({ type: "agent_end", messages: [failureMessage] });
+		await this.processEvents({ type: "agent_end", messages: [...accepted, failureMessage] });
 	}
 
 	private finishRun(): void {
@@ -801,6 +809,7 @@ export class Agent {
 			case "message_end":
 				this._state.streamingMessage = undefined;
 				this._state.messages.push(event.message);
+				this.activeRun?.acceptedMessages.push(event.message);
 				// Successors can already be streaming. Acknowledge just this correction before listeners run.
 				if (event.message.role === "user" && this.submissions.size) {
 					const [input, batch] = this.submissions.entries().next().value!;
@@ -842,7 +851,7 @@ export class Agent {
 		if (!signal) {
 			throw new Error("Agent listener invoked outside active run");
 		}
-		for (const listener of this.listeners) {
+		for (const listener of [...this.listeners]) {
 			await listener(event, signal);
 		}
 		if (event.type === "turn_end") await this.onTurnBoundary?.();

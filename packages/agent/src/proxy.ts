@@ -15,6 +15,7 @@ import {
 	ToolCallArgumentsStream,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { SseDecoder } from "@earendil-works/pi-ai/utils/sse";
 import { projectGatewayMessages } from "@earendil-works/pi-ai/utils/transform-messages";
 
 /**
@@ -181,17 +182,15 @@ export function streamProxy(
 
 			reader = response.body!.getReader();
 			if (options.signal?.aborted) throw new Error("Request aborted by user");
-			const decoder = new TextDecoder();
-			let buffer = "";
+			const sse = new SseDecoder();
 			let sawTerminalEvent = false;
 			// Argument streams of open tool calls by content index, kept off the content blocks.
 			const toolArguments = new Map<number, ToolCallArgumentsStream>();
 
-			const processLine = (line: string): void => {
-				if (!line.startsWith("data: ")) return;
-				const data = line.slice(6).trim();
-				if (!data) return;
-				const proxyEvent = JSON.parse(data) as ProxyAssistantMessageEvent;
+			const processEvent = (data: string): void => {
+				const trimmed = data.trim();
+				if (!trimmed) return;
+				const proxyEvent = JSON.parse(trimmed) as ProxyAssistantMessageEvent;
 				const event = processProxyEvent(proxyEvent, partial, toolArguments);
 				if (event) {
 					if (event.type === "done" || event.type === "error") sawTerminalEvent = true;
@@ -203,36 +202,24 @@ export function streamProxy(
 				const { done, value } = await reader.read();
 				if (done) {
 					readerSettled = true;
-					break;
 				}
 
 				if (options.signal?.aborted) {
 					throw new Error("Request aborted by user");
 				}
 
-				// Split only the new text, so a long line arriving in many chunks is not rescanned per chunk.
-				const lines = decoder.decode(value, { stream: true }).split("\n");
-				lines[0] = buffer + lines[0];
-				buffer = lines.pop() || "";
-
-				for (const line of lines) {
-					processLine(line);
+				const sseEvents = done ? sse.end() : sse.push(value);
+				for (const sseEvent of sseEvents) {
+					processEvent(sseEvent.data);
 					if (sawTerminalEvent) {
 						stream.end();
 						return;
 					}
 				}
-			}
 
-			if (options.signal?.aborted) {
-				throw new Error("Request aborted by user");
-			}
-
-			// The final event may not be newline-terminated; flush the decoder and
-			// process whatever is left in the buffer.
-			buffer += decoder.decode();
-			if (buffer) {
-				processLine(buffer);
+				if (done) {
+					break;
+				}
 			}
 
 			if (!sawTerminalEvent) {

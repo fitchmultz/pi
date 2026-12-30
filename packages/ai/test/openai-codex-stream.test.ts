@@ -4176,4 +4176,61 @@ describe("openai-codex streaming", () => {
 		expect(result.errorMessage).toContain("hook rejected");
 		expect(cancel).toHaveBeenCalledOnce();
 	});
+
+	it.each([
+		{
+			name: "response.incomplete without status and max_output_tokens reason",
+			event: { type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } },
+			stopReason: "length",
+			rawStopReason: "incomplete.max_output_tokens",
+		},
+		{
+			name: "response.incomplete with unknown status and content_filter reason",
+			event: {
+				type: "response.incomplete",
+				response: { status: "paused", incomplete_details: { reason: "content_filter" } },
+			},
+			stopReason: "error",
+			rawStopReason: "paused.content_filter",
+		},
+		{
+			name: "response.done without status",
+			event: { type: "response.done", response: {} },
+			stopReason: "error",
+			rawStopReason: undefined,
+		},
+		{
+			name: "response.done with unrecognized status",
+			event: { type: "response.done", response: { status: "expired" } },
+			stopReason: "error",
+			rawStopReason: "expired",
+		},
+		{
+			name: "response.completed with unrecognized status",
+			event: { type: "response.completed", response: { status: "custom_terminal" } },
+			stopReason: "error",
+			rawStopReason: "custom_terminal",
+		},
+	] as const)("handles Codex terminal status edge case: $name", async ({ event, stopReason, rawStopReason }) => {
+		const model: Model<"openai-codex-responses"> = {
+			id: "test",
+			name: "test",
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://example.test",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 10000,
+			maxTokens: 1000,
+		};
+		const result = await streamOpenAICodexResponses(model, normalizeContext({ messages: [] }), {
+			apiKey: mockToken(),
+			transport: "sse",
+			fetch: async () => new Response(`data: ${JSON.stringify(event)}\n\n`),
+		}).result();
+
+		expect(result.stopReason).toBe(stopReason);
+		expect(result.rawStopReason).toBe(rawStopReason);
+	});
 });

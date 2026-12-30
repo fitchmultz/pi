@@ -521,6 +521,107 @@ describe("pi-messages", () => {
 		expect(message.content).toEqual([{ type: "text", text: "kept text" }]);
 		expect(message.usage).toEqual(partialUsage);
 	});
+
+	it.each([
+		{
+			name: "start overwriting an existing contentIndex",
+			events: [
+				{ type: "text_start", contentIndex: 0 },
+				{ type: "text_start", contentIndex: 0 },
+			],
+			pattern: /Invalid contentIndex/,
+		},
+		{
+			name: "text_delta targeting a thinking block",
+			events: [
+				{ type: "thinking_start", contentIndex: 0 },
+				{ type: "text_delta", contentIndex: 0, delta: "wrong" },
+			],
+			pattern: /non-text content/,
+		},
+		{
+			name: "text_end targeting a toolCall block",
+			events: [
+				{ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "read" },
+				{ type: "text_end", contentIndex: 0, content: "wrong" },
+			],
+			pattern: /non-text content/,
+		},
+		{
+			name: "thinking_delta targeting a text block",
+			events: [
+				{ type: "text_start", contentIndex: 0 },
+				{ type: "thinking_delta", contentIndex: 0, delta: "wrong" },
+			],
+			pattern: /non-thinking content/,
+		},
+		{
+			name: "thinking_end targeting a text block",
+			events: [
+				{ type: "text_start", contentIndex: 0 },
+				{ type: "thinking_end", contentIndex: 0, content: "wrong" },
+			],
+			pattern: /non-thinking content/,
+		},
+		{
+			name: "toolcall_delta targeting a text block",
+			events: [
+				{ type: "text_start", contentIndex: 0 },
+				{ type: "toolcall_delta", contentIndex: 0, delta: "{}" },
+			],
+			pattern: /non-toolCall content/,
+		},
+		{
+			name: "toolcall_end targeting a text block",
+			events: [
+				{ type: "text_start", contentIndex: 0 },
+				{
+					type: "toolcall_end",
+					contentIndex: 0,
+					toolCall: { type: "toolCall", id: "c", name: "t", arguments: {} },
+				},
+			],
+			pattern: /non-toolCall content/,
+		},
+		{
+			name: "toolcall_delta after toolcall_end closed the tool call",
+			events: [
+				{ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "read" },
+				{
+					type: "toolcall_end",
+					contentIndex: 0,
+					toolCall: { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+				},
+				{ type: "toolcall_delta", contentIndex: 0, delta: '{"x":1}' },
+			],
+			pattern: /closed toolCall/,
+		},
+		{
+			name: "duplicate toolcall_end after toolcall_end closed the tool call",
+			events: [
+				{ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "read" },
+				{
+					type: "toolcall_end",
+					contentIndex: 0,
+					toolCall: { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+				},
+				{
+					type: "toolcall_end",
+					contentIndex: 0,
+					toolCall: { type: "toolCall", id: "call_1", name: "read", arguments: { x: 1 } },
+				},
+			],
+			pattern: /closed toolCall/,
+		},
+	])("rejects protocol violation: $name", async ({ events, pattern }) => {
+		const { baseUrl } = await startServer({
+			events: [{ type: "start" }, ...events, { type: "done", reason: "stop", usage }],
+		});
+		const message = await stream(createModel(baseUrl), normalizeContext(context), { apiKey: "test-key" }).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toMatch(pattern);
+	});
 });
 
 describe("pi-messages api registration", () => {

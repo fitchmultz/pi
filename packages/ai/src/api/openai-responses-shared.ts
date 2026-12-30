@@ -1333,6 +1333,7 @@ export async function processResponsesStream<TApi extends Api>(
 					{ type: "response.completed" | "response.incomplete" | "response.failed" }
 			  >["response"]
 			| undefined,
+		eventType: "response.completed" | "response.incomplete" | "response.failed",
 	): void => {
 		sawTerminalResponseEvent = true;
 		backfillReasoningSignatures(response?.output ?? []);
@@ -1399,10 +1400,20 @@ export async function processResponsesStream<TApi extends Api>(
 		}
 		// Map status to stop reason. For incomplete responses, retain the provider's
 		// specific reason so max-output truncation and content filtering stay distinct.
-		const status = response?.status;
+		const rawStatus =
+			typeof response?.status === "string" && response.status.trim().length > 0 ? response.status : undefined;
+		const status =
+			eventType === "response.incomplete" && (rawStatus === undefined || !KNOWN_RESPONSE_STATUSES.has(rawStatus))
+				? "incomplete"
+				: rawStatus;
 		const incompleteDetails = response?.incomplete_details as { reason?: unknown } | null | undefined;
 		const incompleteReason = typeof incompleteDetails?.reason === "string" ? incompleteDetails.reason : undefined;
-		output.rawStopReason = incompleteReason ? `${status}.${incompleteReason}` : status;
+		const rawStatusLabel = rawStatus ?? status;
+		output.rawStopReason = incompleteReason
+			? rawStatusLabel
+				? `${rawStatusLabel}.${incompleteReason}`
+				: incompleteReason
+			: rawStatusLabel;
 		const mappedStop =
 			status === "incomplete" && incompleteReason === "steered" && options?.steering
 				? { stopReason: "stop" as const }
@@ -1569,12 +1580,12 @@ export async function processResponsesStream<TApi extends Api>(
 				recordCompactionBlock(item);
 			}
 		} else if (event.type === "response.completed" || event.type === "response.incomplete") {
-			finalizeResponse(event.response);
+			finalizeResponse(event.response, event.type);
 			break;
 		} else if (event.type === "error") {
 			throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
 		} else if (event.type === "response.failed") {
-			finalizeResponse(event.response);
+			finalizeResponse(event.response, event.type);
 			if (options?.failedResponseError) throw options.failedResponseError(event);
 			const error = event.response?.error;
 			const details = event.response?.incomplete_details;
@@ -1681,11 +1692,22 @@ function sendCustomInput(block: ToolCall, input: CustomInput, jsonDelta: string 
 	return sent;
 }
 
+const KNOWN_RESPONSE_STATUSES: ReadonlySet<string> = new Set([
+	"completed",
+	"incomplete",
+	"failed",
+	"cancelled",
+	"queued",
+	"in_progress",
+]);
+
 function mapStopReason(
-	status: OpenAI.Responses.ResponseStatus | undefined,
+	status: OpenAI.Responses.ResponseStatus | string | undefined,
 	incompleteReason?: string,
 ): { stopReason: StopReason; errorMessage?: string } {
-	if (!status) return { stopReason: "stop" };
+	if (!status) {
+		return { stopReason: "error", errorMessage: "Response ended without a status" };
+	}
 	switch (status) {
 		case "completed":
 			return { stopReason: "stop" };
@@ -1706,10 +1728,11 @@ function mapStopReason(
 		case "in_progress":
 		case "queued":
 			return { stopReason: "stop" };
-		default: {
-			const _exhaustive: never = status;
-			throw new Error(`Unhandled stop reason: ${_exhaustive}`);
-		}
+		default:
+			return {
+				stopReason: "error",
+				errorMessage: `Unhandled response status: ${status}`,
+			};
 	}
 }
 

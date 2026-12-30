@@ -521,12 +521,18 @@ class TurnState {
 	}
 
 	async release(lease: ResponsesWebSocketLease, keepConnection: boolean, signal?: AbortSignal): Promise<void> {
-		this.steering?.restore();
-		await this.frames?.return(undefined);
-		if (!keepConnection && lease.entry) {
-			clearContinuation(lease.entry);
+		try {
+			this.steering?.restore();
+		} finally {
+			try {
+				await this.frames?.return(undefined);
+			} finally {
+				if (!keepConnection && lease.entry) {
+					clearContinuation(lease.entry);
+				}
+				lease.release({ keep: keepConnection && signal?.aborted !== true });
+			}
 		}
-		lease.release({ keep: keepConnection && signal?.aborted !== true });
 	}
 }
 
