@@ -331,7 +331,7 @@ fn run_with_serve_spawner(
     let serving = holder.clone();
     if let Err(e) = spawn_serve(Box::new(move || serve(&serving, listener))) {
         drop(holder);
-        return Err(if fresh { cleanup(failed(e)) } else { failed(e) });
+        return Err(cleanup(failed(e)));
     }
     if !fresh {
         report(json!({"existing":true}));

@@ -153,10 +153,21 @@ mod tests {
         assert!(!silent_called.load(Ordering::SeqCst));
     }
 
+    fn test_pipe() -> (io::PipeReader, io::PipeWriter) {
+        #[cfg(unix)]
+        {
+            crate::sys::pipe().unwrap()
+        }
+        #[cfg(not(unix))]
+        {
+            io::pipe().unwrap()
+        }
+    }
+
     #[test]
     fn fires_silent_after_monotonic_inactivity_and_resets_on_reads() {
         // 1. Idle input triggers PING frames and `silent` once silence exceeds the limit.
-        let (input_read, input_write) = crate::sys::pipe().unwrap();
+        let (input_read, input_write) = test_pipe();
         let writer_cell = Arc::new(Mutex::new(Some(input_write)));
         let silent_called = Arc::new(AtomicBool::new(false));
         let out_bytes = Arc::new(Mutex::new(Vec::new()));
@@ -203,7 +214,7 @@ mod tests {
         assert!(saw_ping, "expected at least one PING frame");
 
         // 2. Periodic reads update monotonic `last_seen` so `silent` does not fire even past `silence_limit`.
-        let (input_read, mut input_write) = crate::sys::pipe().unwrap();
+        let (input_read, mut input_write) = test_pipe();
         let (done_tx, done_rx) = mpsc::channel();
         let feeder = thread::spawn(move || {
             let _ = input_write.write_all(b"x");
