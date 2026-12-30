@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { buildCatalog } from "../catalog/build.ts";
+import google from "../catalog/providers/google.ts";
+import type { CatalogSources } from "../catalog/sources/index.ts";
 import { buildOpenRouterCatalog, type OpenRouterModelListItem } from "../catalog/sources/openrouter.ts";
 
 const imageOnly: OpenRouterModelListItem = {
@@ -42,6 +45,44 @@ const decisionModel: OpenRouterModelListItem = {
 	context_length: 32000,
 	top_provider: { context_length: 32000, max_completion_tokens: 28800 },
 };
+
+describe("Google image pricing", () => {
+	it("preserves text-input cache prices when only the image output price is listed", () => {
+		const id = "gemini-image-test";
+		const sources: CatalogSources = {
+			modelsDev: {
+				google: {
+					models: {
+						[id]: {
+							id,
+							name: "Gemini Image",
+							type: "image",
+							modalities: { input: ["text"], output: ["image"] },
+							capabilities: { reasoning: { supported: false }, tools: { supported: false } },
+							api: { "generate-content": { base_url: "https://example.test" } },
+							cost: {
+								text: { input: { unit: "token", price: 2, cache: { read: 0.2, explicit: { write: 0.25 } } } },
+								image: { output: { unit: "token", price: 30 } },
+							},
+						},
+					},
+				},
+			},
+			modelsDevDecisions: {},
+			openRouter: { chat: [], images: [], classifiers: [] },
+			aiGateway: { chat: [], classifiers: [] },
+			nvidiaModelIds: new Map(),
+			radius: { chat: [], images: [], classifiers: [] },
+		};
+
+		expect(buildCatalog([google], sources, true).google.image[0]?.cost).toEqual({
+			input: 2,
+			output: 30,
+			cacheRead: 0.2,
+			cacheWrite: 0.25,
+		});
+	});
+});
 
 describe("OpenRouter catalog parsing", () => {
 	it("keeps the image output rate apart from the text output rate", () => {

@@ -138,10 +138,12 @@ export function streamProxy(
 		};
 
 		let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+		let readerSettled = false;
 
 		const abortHandler = () => {
-			if (reader) {
-				reader.cancel("Request aborted by user").catch(() => {});
+			if (reader && !readerSettled) {
+				readerSettled = true;
+				void reader.cancel("Request aborted by user").catch(() => {});
 			}
 		};
 
@@ -178,6 +180,7 @@ export function streamProxy(
 			}
 
 			reader = response.body!.getReader();
+			if (options.signal?.aborted) throw new Error("Request aborted by user");
 			const decoder = new TextDecoder();
 			let buffer = "";
 			let sawTerminalEvent = false;
@@ -198,7 +201,10 @@ export function streamProxy(
 
 			while (true) {
 				const { done, value } = await reader.read();
-				if (done) break;
+				if (done) {
+					readerSettled = true;
+					break;
+				}
 
 				if (options.signal?.aborted) {
 					throw new Error("Request aborted by user");
@@ -213,7 +219,6 @@ export function streamProxy(
 					processLine(line);
 					if (sawTerminalEvent) {
 						stream.end();
-						void reader.cancel().catch(() => {});
 						return;
 					}
 				}
@@ -258,6 +263,10 @@ export function streamProxy(
 		} finally {
 			if (options.signal) {
 				options.signal.removeEventListener("abort", abortHandler);
+			}
+			if (reader) {
+				if (!readerSettled) void reader.cancel().catch(() => {});
+				reader.releaseLock();
 			}
 		}
 	})();

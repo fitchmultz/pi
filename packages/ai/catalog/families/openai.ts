@@ -151,35 +151,38 @@ const GPT_6_MODEL_IDS = new Set([
 /** Thinking levels and compatibility of GPT models on any host. */
 export function applyOpenAiFamilyRules(model: ChatModel): void {
 	const id = stripOpenAiPrefix(model.id);
-	if ((model.api === "openai-responses" || model.api === "azure-openai-responses") && id.startsWith("gpt-5")) {
-		mergeThinking(model, { off: null });
+	const gpt6Responses = GPT_6_MODEL_IDS.has(id) && isResponsesApi(model);
+	if (gpt6Responses && openAiPersistentModeSupport(model)) {
+		mergeCompat(model as Model<"openai-responses">, { supportsPersistentMode: true });
 	}
-	if (GPT_6_MODEL_IDS.has(id) && isResponsesApi(model)) {
-		if (openAiPersistentModeSupport(model)) {
-			mergeCompat(model as Model<"openai-responses">, { supportsPersistentMode: true });
+	if (model.reasoning) {
+		if ((model.api === "openai-responses" || model.api === "azure-openai-responses") && id.startsWith("gpt-5")) {
+			mergeThinking(model, { off: null });
 		}
-		mergeThinking(model, {
-			// All reject "minimal" (verified on Codex, October 2026).
-			off: GPT_6_NO_NONE_EFFORT_MODEL_IDS.has(id) ? null : "none",
-			minimal: null,
-			low: "low",
-			medium: "medium",
-			high: "high",
-			xhigh: "xhigh",
-			max: "max",
-		});
-	}
-	if (supportsOpenAiXhigh(id)) {
-		mergeThinking(model, { xhigh: "xhigh" });
-	}
-	if (
-		(id.includes("gpt-5.6") || id.includes("gpt-6")) &&
-		(isResponsesApi(model) || model.api === "openai-completions")
-	) {
-		mergeThinking(model, { max: "max" });
-	}
-	if (id.endsWith("gpt-5.5-pro")) {
-		mergeThinking(model, { off: null, minimal: null, low: null });
+		if (gpt6Responses) {
+			mergeThinking(model, {
+				// All reject "minimal" (verified on Codex, October 2026).
+				off: GPT_6_NO_NONE_EFFORT_MODEL_IDS.has(id) ? null : "none",
+				minimal: null,
+				low: "low",
+				medium: "medium",
+				high: "high",
+				xhigh: "xhigh",
+				max: "max",
+			});
+		}
+		if (supportsOpenAiXhigh(id)) {
+			mergeThinking(model, { xhigh: "xhigh" });
+		}
+		if (
+			(id.includes("gpt-5.6") || id.includes("gpt-6")) &&
+			(isResponsesApi(model) || model.api === "openai-completions")
+		) {
+			mergeThinking(model, { max: "max" });
+		}
+		if (id.endsWith("gpt-5.5-pro")) {
+			mergeThinking(model, { off: null, minimal: null, low: null });
+		}
 	}
 	const temperatureSupport = openAiTemperatureSupport(model);
 	if (temperatureSupport === undefined) return;

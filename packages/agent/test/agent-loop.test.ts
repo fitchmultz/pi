@@ -2723,6 +2723,65 @@ describe("runToolCall", () => {
 		expect(missingToolError).not.toHaveBeenCalled();
 	});
 
+	it.each(["throw", "return error", "succeed"] as const)(
+		"drains in-flight updates after tools that %s without losing earlier listener failures",
+		async (outcome) => {
+			const toolFinishing = Promise.withResolvers<void>();
+			const finishUpdate = Promise.withResolvers<void>();
+			const listenerError = new Error("update failed");
+			const success = { content: [{ type: "text" as const, text: "done" }], details: {} };
+			const tool: AgentTool = {
+				...echo,
+				async execute(_id, _params, _signal, onUpdate) {
+					onUpdate?.({ ...success, details: { reject: true } });
+					onUpdate?.(success);
+					// Let the rejection settle before execute() completes.
+					await setImmediate();
+					toolFinishing.resolve();
+					if (outcome === "throw") throw new Error("tool failed");
+					return { ...success, isError: outcome === "return error" };
+				},
+			};
+			const run = runToolCall(call("x", tool.name, { value: "test" }), {
+				tools: [tool],
+				assistantMessage,
+				context: { messages: [] },
+				async onUpdate(partial) {
+					if (partial.details.reject) throw listenerError;
+					await finishUpdate.promise;
+				},
+			});
+			let completed = false;
+			const observed = run.then(
+				(result) => {
+					completed = true;
+					return result;
+				},
+				(error) => {
+					completed = true;
+					return error;
+				},
+			);
+
+			await toolFinishing.promise;
+			await setImmediate();
+			const finishedBeforeUpdate = completed;
+			finishUpdate.resolve();
+			const result = await observed;
+			expect(finishedBeforeUpdate).toBe(false);
+			expect(result).toEqual(
+				outcome === "succeed"
+					? listenerError
+					: expect.objectContaining({
+							isError: true,
+							result: expect.objectContaining({
+								content: [{ type: "text", text: outcome === "throw" ? "tool failed" : "done" }],
+							}),
+						}),
+			);
+		},
+	);
+
 	it("answers a call of a tool it does not have with missingToolError's text, else not found", async () => {
 		const options = {
 			tools: [echo],

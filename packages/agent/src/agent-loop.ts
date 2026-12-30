@@ -869,37 +869,44 @@ async function executePreparedToolCall(
 	signal: AbortSignal | undefined,
 	onUpdate: ToolUpdateSink,
 ): Promise<ExecutedToolCallOutcome> {
-	const updateEvents: Promise<void>[] = [];
+	const updateEvents = new Set<Promise<void>>();
+	let updateFailure: { error: unknown } | undefined;
+	const recordUpdateFailure = (error: unknown) => {
+		updateFailure ??= { error };
+	};
 	let acceptingUpdates = true;
 	const startedAt = performance.now();
-	const elapsed = () => Math.round(performance.now() - startedAt);
+	let result: AgentToolResult<unknown>;
+	let isError: boolean;
 
 	try {
-		const result = await prepared.tool.execute(
-			prepared.toolCall.id,
-			prepared.args as never,
-			signal,
-			(partialResult) => {
-				if (!acceptingUpdates) return;
-				updateEvents.push(Promise.resolve(onUpdate(partialResult)));
-			},
-		);
-		const durationMs = elapsed();
-		acceptingUpdates = false;
-		await Promise.all(updateEvents);
-		return { result, isError: result.isError === true, durationMs };
+		result = await prepared.tool.execute(prepared.toolCall.id, prepared.args as never, signal, (partialResult) => {
+			if (!acceptingUpdates) return;
+			try {
+				const pending = onUpdate(partialResult);
+				if (!pending) return;
+				const update = Promise.resolve(pending)
+					.catch(recordUpdateFailure)
+					.finally(() => {
+						updateEvents.delete(update);
+					});
+				updateEvents.add(update);
+			} catch (error) {
+				recordUpdateFailure(error);
+			}
+		});
+		isError = result.isError === true;
 	} catch (error) {
-		const durationMs = elapsed();
-		acceptingUpdates = false;
-		await Promise.all(updateEvents);
-		return {
-			result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
-			isError: true,
-			durationMs,
-		};
+		result = createErrorToolResult(error instanceof Error ? error.message : String(error));
+		isError = true;
 	} finally {
 		acceptingUpdates = false;
 	}
+	const durationMs = Math.round(performance.now() - startedAt);
+	await Promise.all(updateEvents);
+	// Preserve the tool's error over a failure to deliver a progress update.
+	if (!isError && updateFailure) throw updateFailure.error;
+	return { result, isError, durationMs };
 }
 
 async function finalizeExecutedToolCall(

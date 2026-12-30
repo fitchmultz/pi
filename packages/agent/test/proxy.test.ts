@@ -26,6 +26,7 @@ const usage: AssistantMessage["usage"] = {
 };
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
@@ -35,18 +36,13 @@ describe("streamProxy", () => {
 		const cancel = vi.fn();
 		const reason = type === "done" ? "stop" : "error";
 		const terminal = { type, reason, usage, errorMessage: "original" };
-		vi.stubGlobal(
-			"fetch",
-			async () =>
-				new Response(
-					new ReadableStream({
-						start(controller) {
-							controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(terminal)}\n\n`));
-						},
-						cancel,
-					}),
-				),
-		);
+		const body = new ReadableStream({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(terminal)}\n\n`));
+			},
+			cancel,
+		});
+		vi.stubGlobal("fetch", async () => new Response(body));
 		const result = await streamProxy(model, normalizeContext({ messages: [] }), {
 			authToken: "test",
 			proxyUrl: "https://proxy.example.com",
@@ -57,6 +53,7 @@ describe("streamProxy", () => {
 		expect(result.stopReason).toBe(reason);
 		expect(result.errorMessage).toBe(type === "done" ? undefined : "original");
 		expect(cancel).toHaveBeenCalledOnce();
+		expect(body.locked).toBe(false);
 	});
 
 	it("ignores malformed lines after a terminal event in the same chunk", async () => {
@@ -69,6 +66,55 @@ describe("streamProxy", () => {
 			proxyUrl: "https://proxy.example.com",
 		}).result();
 		expect(result.stopReason).toBe("stop");
+	});
+
+	it.each(["data: {", 'data: {"type":"text_delta","contentIndex":0,"delta":"bad"}'])(
+		"cancels and unlocks the open response after rejecting %s",
+		async (line) => {
+			// Even if transport cleanup fails, surface the original stream error.
+			const cancel = vi.fn(async () => {
+				throw new Error("cancel failed");
+			});
+			const body = new ReadableStream({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode(`${line}\n`));
+				},
+				cancel,
+			});
+			vi.stubGlobal("fetch", async () => new Response(body));
+
+			const result = await streamProxy(model, normalizeContext({ messages: [] }), {
+				authToken: "test",
+				proxyUrl: "https://proxy.example.com",
+			}).result();
+
+			expect(result.stopReason).toBe("error");
+			expect(result.errorMessage).toMatch(/JSON|Received text_delta for non-text content/);
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(body.locked).toBe(false);
+		},
+	);
+
+	it("unlocks the response without cancelling again after abort", async () => {
+		const abort = new AbortController();
+		const reading = Promise.withResolvers<void>();
+		const cancel = vi.fn();
+		const body = new ReadableStream({ pull: () => reading.resolve(), cancel }, { highWaterMark: 0 });
+		const cancelReader = vi.spyOn(ReadableStreamDefaultReader.prototype, "cancel");
+		vi.stubGlobal("fetch", async () => new Response(body));
+		const stream = streamProxy(model, normalizeContext({ messages: [] }), {
+			authToken: "test",
+			proxyUrl: "https://proxy.example.com",
+			signal: abort.signal,
+		});
+
+		await reading.promise;
+		abort.abort();
+
+		expect((await stream.result()).stopReason).toBe("aborted");
+		expect(cancelReader).toHaveBeenCalledOnce();
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(body.locked).toBe(false);
 	});
 
 	it("forwards persistent mode and a one-request deadline renewal", async () => {
@@ -209,10 +255,8 @@ describe("streamProxy", () => {
 
 	it("emits an error instead of hanging when the stream ends without a terminal event", async () => {
 		const body = `data: ${JSON.stringify({ type: "start" })}\n\n`;
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () => new Response(body, { status: 200 })),
-		);
+		const response = new Response(body, { status: 200 });
+		vi.stubGlobal("fetch", async () => response);
 
 		const stream = streamProxy(model, normalizeContext({ systemPrompt: "", messages: [] }), {
 			authToken: "test-token",
@@ -225,6 +269,7 @@ describe("streamProxy", () => {
 		expect(events.map((event) => event.type)).toEqual(["start", "error"]);
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toContain("Connection closed by proxy server");
+		expect(response.body?.locked).toBe(false);
 	});
 
 	// #9265
