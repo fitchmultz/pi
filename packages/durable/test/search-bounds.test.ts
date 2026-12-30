@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
 	classifyShellSearchCommand,
@@ -79,7 +80,13 @@ owner' 'register' '/tmp/pi-actor 1' 'token' '1' '{}' 'a' 'b' "$$"; then exit 125
 		"zsh -c 'rg foo' && ksh -c 'find src'",
 		"find src > names & echo ok",
 		"rg needle src | sort -t o -k 2 | uniq | wc -l",
+		"rg --files | sort | uniq -c",
+		"rg --files | sort | uniq -",
+		"rg --files | sort | uniq -ciw 4 --skip-fields=2 -- -input",
+		"rg --files | sort | uniq --group=both --skip-chars 1",
 		"rg needle src | sed -e 's/foo/bar/' | awk '{ print $1 }' | column -t",
+		String.raw`rg needle src | sed -ne '2,$s|a\|b|c\|d|gp'`,
+		"rg needle src | sed 's/[/]/-/; s/old/new/'",
 		"rg needle src | grep -h foo | rg -e foo | ggrep foo",
 		"rg needle src | (head; tail)",
 		"rg needle src | bash -c 'head'",
@@ -172,10 +179,19 @@ EOF`,
 		"rg needle src | sort -o out",
 		"rg needle src | sort --output=out",
 		"rg needle src | sort file -ou ",
+		"rg --files | sort | uniq - manifest.txt",
+		"rg --files | sort | uniq -- input.txt -output",
+		"rg --files | sort | uniq --all-repeated input.txt manifest.txt",
+		"rg --files | sort | uniq -f 1 input.txt -w4 manifest.txt",
 		"rg needle src | sed -ni 's/a/b/p'",
 		"rg needle src | gsed --in-place=.bak 's/a/b/'",
 		"rg needle src | awk '{ system(\"date\") }'",
 		"rg needle src | sed 's/a/date/e'",
+		"rg needle src | sed 's/a/b/ p w manifest.txt'",
+		"rg needle src | sed 's/a/b'",
+		"rg needle src | sed 's/a/b/unknown'",
+		"rg needle src | sed 's/a/b/; /needle/W manifest.txt'",
+		"rg needle src | sed --expression='s/a/b/w manifest.txt'",
 		"rg needle src | head >out",
 		"rg needle src | rg needle dest",
 		"rg needle src | rg --files",
@@ -226,6 +242,24 @@ EOF`,
 		`if ! '/usr/bin/python' '/tmp/pi-subagents/shell.js' '/tmp/pi-actor' 'token' "$$"; then exit 125; fi\nrg foo`,
 	])("does not apply search bounds to %j", (script) => {
 		expect(classifyShellSearchCommand(script)).toBe("general");
+	});
+
+	it("classifies a substitution with a long run of backslashes without stalling", () => {
+		const command = `rg foo | sed 's/${"\\".repeat(128)}/x/'`;
+		const moduleUrl = new URL("../src/tools/search-bounds.ts", import.meta.url).href;
+		// Bound the child process independently of Vitest in case a synchronous scan stalls.
+		const output = execFileSync(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`import { classifyShellSearchCommand } from ${JSON.stringify(moduleUrl)};
+				console.log(classifyShellSearchCommand(process.argv[1]));`,
+				command,
+			],
+			{ encoding: "utf8", timeout: 5_000 },
+		);
+		expect(output.trim()).toBe("search");
 	});
 
 	it.each([

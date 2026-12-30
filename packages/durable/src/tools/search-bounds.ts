@@ -1,10 +1,19 @@
+import {
+	type CommandArgument,
+	isPassiveSed,
+	isPassiveUniq,
+	optionKey,
+	shortOperandOffset,
+	takesWrapperOperand,
+} from "./search-command-options.ts";
+
 export const DEFAULT_SEARCH_TIMEOUT_SECONDS = 30;
 export const MAX_SEARCH_TIMEOUT_SECONDS = 60;
 
 type Shell = "bash" | "powershell";
 type CommandKind = "search" | "benign" | "passive" | "general";
 type PipelineInput = { stage: number; search: boolean };
-type Word = { kind: "word"; text: string; literal: boolean; bare: boolean; assignment: boolean };
+type Word = CommandArgument & { kind: "word"; bare: boolean; assignment: boolean };
 type Token = Word | { kind: "operator"; text: string };
 
 const operators = /<<<|<<-|<<|&>>|&>|>>|<>|<&|>&|>\||\|&|&&|\|\||[<>|;&()\n]|[{}](?=$|[\s;|&()<>])/y;
@@ -327,25 +336,6 @@ function scanOptions(
 	return i;
 }
 
-function takesWrapperOperand(flag: string, operands: readonly string[]): boolean {
-	if (!flag.startsWith("-")) {
-		return false;
-	}
-	if (flag.startsWith("--")) {
-		return operands.includes(flag);
-	}
-	return shortOperandOffset(flag, operands) === flag.length - 1;
-}
-
-function shortOperandOffset(flag: string, operands: readonly string[]): number {
-	for (let i = 1; i < flag.length; i++) {
-		if (operands.includes(`-${flag.charAt(i)}`)) {
-			return i;
-		}
-	}
-	return -1;
-}
-
 function hasShortOption(flag: string, wanted: RegExp, operands: readonly string[]): boolean {
 	if (!flag.startsWith("-") || flag.startsWith("--")) {
 		return false;
@@ -625,12 +615,9 @@ function ripgrepReadsInput(args: readonly Word[]): boolean {
 }
 
 const simpleFilters = new Set(
-	"head tail uniq wc cut tr cat jq column nl rev paste fold fmt less more basename dirname realpath stat file".split(
-		" ",
-	),
+	"head tail wc cut tr cat jq column nl rev paste fold fmt less more basename dirname realpath stat file".split(" "),
 );
 const awkFilters = new Set(["awk", "gawk", "mawk", "nawk"]);
-const sedOperands = "-e -f --expression --file".split(" ");
 const awkOperands = "-F -v -f -i -l --field-separator --assign --file --include --load --source".split(" ");
 const sortOperands = "-o -k -S -T -t --output --key --buffer-size --temporary-directory --field-separator".split(" ");
 
@@ -641,11 +628,11 @@ function isPassiveFilter(name: string, args: readonly Word[]): boolean {
 	if (name === "sort") {
 		return !hasEffectOption(args, sortOperands, ["--output", "--compress-program"], /o/);
 	}
+	if (name === "uniq") {
+		return isPassiveUniq(args);
+	}
 	if (name === "sed" || name === "gsed") {
-		return (
-			!hasEffectOption(args, sedOperands, ["--in-place", "--file"], /[if]/) &&
-			!args.some(({ text }) => sedRunsCommand(text))
-		);
+		return isPassiveSed(args);
 	}
 	if (awkFilters.has(name)) {
 		return (
@@ -654,12 +641,6 @@ function isPassiveFilter(name: string, args: readonly Word[]): boolean {
 		);
 	}
 	return false;
-}
-
-function sedRunsCommand(script: string): boolean {
-	return /(?:^|[;{}\n])\s*(?:(?:[\d,$!]+|\/(?:\\.|[^/\n])*\/)\s*(?:,\s*(?:[\d,$!]+|\/(?:\\.|[^/\n])*\/)\s*)?!?\s*)?[ewW](?:\s|$)|s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[0-9gpiImM]*[ew]/.test(
-		script,
-	);
 }
 
 function awkRunsCommand(script: string): boolean {
@@ -706,10 +687,6 @@ function searchHasOtherPurpose(name: string, args: readonly Word[]): boolean {
 		);
 	}
 	return hasIntrospection(args, patternOperands, grepCommands.has(name));
-}
-
-function optionKey(flag: string): string {
-	return flag.split("=", 1)[0];
 }
 
 function hasIntrospection(args: readonly Word[], operands: readonly string[], grep = false): boolean {
