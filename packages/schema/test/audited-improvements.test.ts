@@ -4,6 +4,7 @@ import * as checks from "../src/checks.ts";
 import { Coercer } from "../src/coerce.ts";
 import { Compiler } from "../src/compiler.ts";
 import { Explainer } from "../src/explain.ts";
+import { formats } from "../src/formats/index.ts";
 import { Resolver } from "../src/resolver.ts";
 import * as shared from "../src/shared.ts";
 import { compile, Validator } from "../src/validator.ts";
@@ -159,6 +160,125 @@ describe("validation and errors", () => {
 		expect(validator.validate(1)).toEqual({ ok: true, value: 1 });
 		expect(check).toHaveBeenCalledExactlyOnceWith(1);
 	});
+
+	it("evaluates dependentRequired and dependencies independently on shared keys (W2-S25-01)", () => {
+		const arrayShared = {
+			dependentRequired: { a: ["b"] },
+			dependencies: { a: ["c"] },
+		};
+		const v2020 = compile(arrayShared);
+		expect(v2020.check({ a: 1 })).toBe(false);
+		expect(v2020.errors({ a: 1 })).toEqual([
+			{ path: "/b", keyword: "dependentRequired", message: "required when a is present" },
+			{ path: "/c", keyword: "dependentRequired", message: "required when a is present" },
+		]);
+		expect(v2020.check({ a: 1, c: 1 })).toBe(false);
+		expect(v2020.errors({ a: 1, c: 1 })).toEqual([
+			{ path: "/b", keyword: "dependentRequired", message: "required when a is present" },
+		]);
+
+		const schemaShared = {
+			dependentRequired: { a: ["b"] },
+			dependencies: { a: { properties: { c: { type: "number" } }, required: ["c"] } },
+		};
+		const vSchema = compile(schemaShared);
+		expect(vSchema.errors({ a: 1 })).toEqual([
+			{ path: "/b", keyword: "dependentRequired", message: "required when a is present" },
+			{ path: "/c", keyword: "required", message: "missing" },
+		]);
+
+		const vDraft7 = compile(arrayShared, { draft: "7" });
+		expect(vDraft7.check({ a: 1, c: 1 })).toBe(true);
+		expect(vDraft7.errors({ a: 1 })).toEqual([
+			{ path: "/c", keyword: "dependentRequired", message: "required when a is present" },
+		]);
+	});
+
+	it("handles huge finite numbers and zero/non-finite divisors in isMultiple without throwing (W2-S25-03)", () => {
+		expect(checks.isMultiple(1e308, 0.1)).toBe(true);
+		expect(checks.isMultiple(1.5e308, 0.3)).toBe(true);
+		expect(checks.isMultiple(1e308, 0.3)).toBe(false);
+		expect(checks.isMultiple(1e308, 0.123456789)).toBe(false);
+		expect(checks.isMultiple(1e-323, 1e308)).toBe(false);
+		expect(compile({ multipleOf: 0.1 }).check(1e308)).toBe(true);
+		expect(compile({ multipleOf: 0.3 }).check(1e308)).toBe(false);
+		for (const [v, d] of [
+			[0, 0],
+			[1, 0],
+			[Number.NaN, 1],
+			[1, Number.NaN],
+			[Number.POSITIVE_INFINITY, 1],
+			[1, Number.POSITIVE_INFINITY],
+			[0, Number.POSITIVE_INFINITY],
+			[Number.NEGATIVE_INFINITY, 0.5],
+		] as const) {
+			expect(checks.isMultiple(v, d)).toBe(false);
+		}
+	});
+
+	it("ignores inherited prototype keys across object checks and matches errors() (W2-S25-04)", () => {
+		const withProto = (
+			proto: Record<string, unknown>,
+			own: Record<string, unknown> = {},
+		): Record<string, unknown> => {
+			Object.setPrototypeOf(own, proto);
+			return own;
+		};
+		const closed = compile({
+			type: "object",
+			required: ["a"],
+			properties: { a: { type: "string" } },
+			additionalProperties: false,
+		});
+		const inheritedRequired = withProto({ a: "ok" });
+		expect(closed.check(inheritedRequired)).toBe(false);
+		expect(closed.errors(inheritedRequired)).toEqual([{ path: "/a", keyword: "required", message: "missing" }]);
+		const inheritedExtra = withProto({ extra: 1 }, { a: "ok" });
+		expect(closed.check(inheritedExtra)).toBe(true);
+		expect(closed.errors(inheritedExtra)).toEqual([]);
+
+		const open = compile({
+			type: "object",
+			required: ["a"],
+			properties: { a: { type: "string" }, bad: { type: "string" } },
+			patternProperties: { "^p_": { type: "number" } },
+		});
+		expect(open.check(inheritedRequired)).toBe(false);
+		expect(open.errors(inheritedRequired)).toEqual([{ path: "/a", keyword: "required", message: "missing" }]);
+		const inheritedBad = withProto({ bad: 123, p_bad: "nope" }, { a: "ok" });
+		expect(open.check(inheritedBad)).toBe(true);
+		expect(open.errors(inheritedBad)).toEqual([]);
+
+		const namesAndCount = compile({
+			type: "object",
+			propertyNames: { pattern: "^[a-z]+$" },
+			minProperties: 1,
+			maxProperties: 1,
+		});
+		expect(namesAndCount.check(withProto({ ok: 1 }))).toBe(false);
+		const withOwnAndProto = withProto({ BAD_PROTO: 1 }, { ok: 1 });
+		expect(namesAndCount.check(withOwnAndProto)).toBe(true);
+		expect(namesAndCount.errors(withOwnAndProto)).toEqual([]);
+
+		const tagged = compile({
+			anyOf: [
+				{ type: "object", required: ["kind"], properties: { kind: { const: "a" } } },
+				{ type: "object", required: ["kind"], properties: { kind: { const: "b" } } },
+			],
+		});
+		const inheritedTag = withProto({ kind: "a" });
+		expect(tagged.check(inheritedTag)).toBe(false);
+		expect(tagged.errors(inheritedTag)).toEqual([
+			{ path: "/kind", keyword: "anyOf", message: 'expected one of ["a","b"]' },
+		]);
+	});
+
+	it("rejects U+007F DEL in iri format to match iri-reference and RFC 3987 (W2-S25-07)", () => {
+		const validator = compile({ type: "string", format: "iri" }, { formats });
+		expect(validator.check("http://example.com/café")).toBe(true);
+		expect(validator.check("http://example.com/\x7f")).toBe(false);
+		expect(formats["iri-reference"]("http://example.com/\x7f")).toBe(false);
+	});
 });
 
 describe("reference resolution", () => {
@@ -198,6 +318,65 @@ describe("reference resolution", () => {
 		const resolved = resolver.resolve(ref, resolver.rootBase);
 		expect(resolved).toEqual({ node: false, base: item });
 		expect(resolved).not.toBe(rejected);
+	});
+
+	it("rebuilds enclosing and annotating checks when a later $ref loads a resource bundle (W2-S25-02)", () => {
+		const catalog = "https://example.test/catalog";
+		const item = "https://example.test/item";
+		const schemas = {
+			[catalog]: {
+				type: "object",
+				properties: { tag: { type: "number" } },
+				$defs: {
+					item: {
+						$id: item,
+						$defs: {
+							value: { type: "string" },
+							prop: { properties: { name: { type: "string" } } },
+						},
+					},
+				},
+			},
+		};
+		const plain = compile(
+			{
+				type: "object",
+				properties: {
+					first: { $ref: `${item}#/$defs/value` },
+					second: { $ref: catalog },
+				},
+			},
+			{ unresolvedRefs: "reject", schemas },
+		);
+		expect(plain.check({ first: "ok", second: { tag: 1 } })).toBe(true);
+		expect(plain.check({ first: 123, second: { tag: 1 } })).toBe(false);
+		expect(plain.errors({ first: 123, second: { tag: 1 } })).toEqual([
+			{ path: "/first", keyword: "type", message: "expected string, got integer" },
+		]);
+
+		const unevaluatedSchema = {
+			allOf: [{ $ref: `${item}#/$defs/prop` }, { $ref: catalog }],
+			unevaluatedProperties: false,
+		};
+		const unevaluated = compile(unevaluatedSchema, { unresolvedRefs: "reject", schemas });
+		expect(unevaluated.check({ name: "ok", tag: 1 })).toBe(true);
+		expect(unevaluated.check({ name: "ok", tag: 1, extra: true })).toBe(false);
+		expect(unevaluated.errors({ name: "ok", tag: 1, extra: true })).toEqual([
+			{ path: "/extra", keyword: "unevaluatedProperties", message: "unknown field" },
+		]);
+
+		const compiler = new Compiler(unevaluatedSchema, { unresolvedRefs: "reject", schemas }, false);
+		const before = compiler.annotatingWithoutUnevaluated(
+			{ $ref: `${item}#/$defs/prop`, unevaluatedProperties: false },
+			compiler.r.rootBase,
+		);
+		expect(before({ name: "ok" }, newAnnotations())).toBe(false);
+		compiler.r.resolve(catalog, compiler.r.rootBase);
+		const after = compiler.annotatingWithoutUnevaluated(
+			{ $ref: `${item}#/$defs/prop`, unevaluatedProperties: false },
+			compiler.r.rootBase,
+		);
+		expect(after({ name: "ok" }, newAnnotations())).toBe(true);
 	});
 });
 
@@ -297,4 +476,32 @@ describe("coercion passes", () => {
 			expect(resolve).toHaveBeenCalledTimes(2);
 		},
 	);
+
+	it("ignores prefixItems during draft-7 coercion and handles non-array prefixItems safely (W2-S25-05)", () => {
+		const schema = {
+			type: "array",
+			prefixItems: [{ type: "integer" }],
+			items: { type: "string" },
+		};
+		expect(compile(schema, { draft: "7", coerce: true }).parse([1, 2])).toEqual({ ok: true, value: ["1", "2"] });
+		expect(compile(schema, { coerce: true }).parse(["1", 2])).toEqual({ ok: true, value: [1, "2"] });
+
+		const singletonSchema = {
+			type: "array",
+			prefixItems: [{ type: "integer" }],
+			items: { type: "object", properties: { name: { type: "string" } } },
+		};
+		expect(compile(singletonSchema, { draft: "7", coerce: true }).parse({ name: null })).toEqual({
+			ok: true,
+			value: [{}],
+		});
+		expect(compile(singletonSchema, { coerce: true }).coerce({ name: null })).toEqual({ name: null });
+
+		const prefixOnly = { prefixItems: [{ type: "integer" }] };
+		expect(compile(prefixOnly, { draft: "7", coerce: true }).coerce(["42"])).toEqual(["42"]);
+		expect(compile(prefixOnly, { draft: "7", coerce: true }).coerce("42")).toBe("42");
+
+		const nonArrayPrefix = { prefixItems: { type: "integer" } };
+		expect(compile(nonArrayPrefix, { coerce: true }).coerce("42")).toBe("42");
+	});
 });

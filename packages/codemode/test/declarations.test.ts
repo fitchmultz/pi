@@ -221,7 +221,16 @@ describe("schemaToType", () => {
 		expect(schemaToType({ prefixItems: [{ type: "string" }, { type: "number" }], items: false })).toBe(
 			"[string, number]",
 		);
+		expect(schemaToType({ prefixItems: [{ type: "string" }], items: true })).toBe("[string, ...Array<unknown>]");
 		expect(schemaToType({ items: [{ type: "string" }], additionalItems: false })).toBe("[string]");
+		expect(schemaToType({ items: [{ type: "string" }], additionalItems: true })).toBe("[string, ...Array<unknown>]");
+		expect(schemaToType({ type: "array", prefixItems: [], items: false })).toBe("[]");
+		expect(schemaToType({ type: "array", items: [], additionalItems: false })).toBe("[]");
+		expect(schemaToType({ type: "array", prefixItems: [], items: { type: "number" } })).toBe("Array<number>");
+		expect(schemaToType({ type: "array", items: [], additionalItems: { type: "number" } })).toBe("Array<number>");
+		expect(schemaToType({ type: "array", prefixItems: [], items: true })).toBe("Array<unknown>");
+		expect(schemaToType({ type: "array", prefixItems: [] })).toBe("unknown[]");
+		expect(schemaToType({ type: "array", items: [] })).toBe("unknown[]");
 		expect(schemaToType({ type: "array" })).toBe("unknown[]");
 	});
 
@@ -277,6 +286,24 @@ describe("resolveSchemaRef", () => {
 		expect(resolveSchemaRef("#/", schema)).toBe(nested);
 		expect(resolveSchemaRef("#//foo", schema)).toBe(item);
 		expect(resolveSchemaRef("#/", root)).toBeUndefined();
+	});
+
+	it("resolves canonical array indices and rejects inherited prototype keys (W2-S25-08)", () => {
+		const arrayRoot = {
+			prefixItems: [{ type: "string" }, { type: "number" }],
+			anyOf: [{ type: "boolean" }, { $ref: "#/prefixItems/1" }],
+		};
+		expect(resolveSchemaRef("#/prefixItems/0", arrayRoot)).toBe(arrayRoot.prefixItems[0]);
+		expect(resolveSchemaRef("#/anyOf/1", arrayRoot)).toBe(arrayRoot.anyOf[1]);
+		expect(resolveSchemaRef("#/prefixItems", arrayRoot)).toBeUndefined();
+		expect(resolveSchemaRef("#/prefixItems/01", arrayRoot)).toBeUndefined();
+		expect(resolveSchemaRef("#/prefixItems/-1", arrayRoot)).toBeUndefined();
+		expect(resolveSchemaRef("#/prefixItems/length", arrayRoot)).toBeUndefined();
+		expect(resolveSchemaRef("#/prefixItems/2", arrayRoot)).toBeUndefined();
+		expect(resolveSchemaRef("#/__proto__", arrayRoot)).toBeUndefined();
+		expect(resolveSchemaRef("#/constructor", arrayRoot)).toBeUndefined();
+		expect(resolveSchemaRef("#/toString", arrayRoot)).toBeUndefined();
+		expect(schemaToType({ $ref: "#/anyOf/0", anyOf: [{ type: "string" }] })).toBe("string");
 	});
 });
 

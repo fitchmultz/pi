@@ -124,4 +124,45 @@ describe("summarizeEvalObservations", () => {
 		expect(formatted).toContain("Pass rate  withheld because pairs are blocked");
 		expect(formatted).toContain("without_docs: 1 runs");
 	});
+
+	it("keys flakiness outcomes by model so multi-model summaries do not conflate models (W2-S25-17)", () => {
+		const models = ["provider/model-a", "provider/model-b"] as const;
+		const expected: ExpectedEvalRun[] = models.flatMap((model) =>
+			[1, 2].flatMap((runNumber) =>
+				(["without_docs", "with_docs"] as const).map((variant) => ({
+					evalSet: "tool access",
+					caseId: "create",
+					variant,
+					model,
+					runNumber,
+				})),
+			),
+		);
+		const deterministic: EvalObservation[] = [
+			// model-a consistently passes without_docs and with_docs
+			{ ...scored("without_docs", 1, 1), model: models[0] },
+			{ ...scored("with_docs", 1, 1), model: models[0] },
+			{ ...scored("without_docs", 2, 1), model: models[0] },
+			{ ...scored("with_docs", 2, 1), model: models[0] },
+			// model-b consistently fails without_docs and passes with_docs
+			{ ...scored("without_docs", 1, 0), model: models[1] },
+			{ ...scored("with_docs", 1, 1), model: models[1] },
+			{ ...scored("without_docs", 2, 0), model: models[1] },
+			{ ...scored("with_docs", 2, 1), model: models[1] },
+		];
+		const steady = summarizeEvalObservations("digest", expected, deterministic);
+		expect(steady.comparisons[0]?.flags).not.toContain("flaky");
+
+		// Flipping one run within the same [model, caseId, variant] still flags flaky.
+		const flaky = summarizeEvalObservations(
+			"digest",
+			expected,
+			deterministic.map((obs) =>
+				obs.model === models[0] && obs.variant === "without_docs" && obs.runNumber === 2
+					? { ...obs, score: 0 }
+					: obs,
+			),
+		);
+		expect(flaky.comparisons[0]?.flags).toContain("flaky");
+	});
 });

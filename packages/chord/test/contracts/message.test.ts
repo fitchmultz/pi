@@ -25,6 +25,7 @@ const CASES: readonly (readonly [name: string, value: unknown, message: boolean]
 		true,
 	],
 	["a message with a symbol key", { namespace: "n", key: "k", params: [], [Symbol("s")]: 1 }, true],
+	["a message whose namespace is inherited", inherited, false],
 	["a text", "Export", false],
 	["null", null, false],
 	["the three values in a list", ["n", "k", []], false],
@@ -58,7 +59,7 @@ describe("isMessageData", () => {
 		expect(schema.check(value)).toBe(message);
 	});
 
-	it("refuses an inherited field, an accessor and an inherited parameter, which the compiled schema reads (stricter)", () => {
+	it("refuses an accessor and an inherited parameter, which the compiled schema reads (stricter)", () => {
 		// A parameter only the prototype has (round 2, Astra): the slot is a hole of its own.
 		const slots: unknown[] = new Array(1);
 		Object.setPrototypeOf(slots, Object.assign(Object.create(Array.prototype), { 0: "x" }));
@@ -69,7 +70,7 @@ describe("isMessageData", () => {
 				return "n";
 			},
 		};
-		for (const value of [inherited, accessor, { namespace: "n", key: "k", params: slots }]) {
+		for (const value of [accessor, { namespace: "n", key: "k", params: slots }]) {
 			expect(schema.check(value)).toBe(true);
 			expect(isMessageData(value)).toBe(false);
 		}

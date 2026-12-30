@@ -228,17 +228,23 @@ export class Explainer {
 		if (typeof node.maxProperties === "number" && count > node.maxProperties) {
 			push("maxProperties", `expected at most ${node.maxProperties} properties`);
 		}
-		const dependencies = {
-			...(this.c.draft === "7" || !isSchemaObject(node.dependentRequired) ? {} : node.dependentRequired),
-			...(isSchemaObject(node.dependencies) ? node.dependencies : {}),
-		};
-		for (const [k, d] of Object.entries(dependencies)) {
-			if (!Object.hasOwn(v, k)) continue;
-			if (!Array.isArray(d)) this.walk(d, b, v, path, out);
-			else
+		if (this.c.draft !== "7" && isSchemaObject(node.dependentRequired)) {
+			for (const [k, d] of Object.entries(node.dependentRequired)) {
+				if (!Object.hasOwn(v, k) || !Array.isArray(d)) continue;
 				for (const r of d)
-					if (!Object.hasOwn(v, r))
+					if (typeof r === "string" && !Object.hasOwn(v, r))
 						push("dependentRequired", `required when ${k} is present`, appendPointer(path, r));
+			}
+		}
+		if (isSchemaObject(node.dependencies)) {
+			for (const [k, d] of Object.entries(node.dependencies)) {
+				if (!Object.hasOwn(v, k)) continue;
+				if (!Array.isArray(d)) this.walk(d, b, v, path, out);
+				else
+					for (const r of d)
+						if (typeof r === "string" && !Object.hasOwn(v, r))
+							push("dependentRequired", `required when ${k} is present`, appendPointer(path, r));
+			}
 		}
 		if (this.c.draft !== "7" && isSchemaObject(node.dependentSchemas)) {
 			for (const [k, s] of Object.entries(node.dependentSchemas))
@@ -306,7 +312,7 @@ export class Explainer {
 		// A tagged union reports the branch its tag selects; otherwise the branch whose first error is deepest.
 		const tag = this.tagOf(branches, b);
 		if (tag !== undefined && isObject(v)) {
-			const i = tag.values.indexOf(v[tag.key]);
+			const i = Object.hasOwn(v, tag.key) ? tag.values.indexOf(v[tag.key]) : -1;
 			if (i < 0)
 				out.push({
 					path: appendPointer(path, tag.key),

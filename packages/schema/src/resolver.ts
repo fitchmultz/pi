@@ -25,6 +25,8 @@ export class Resolver {
 	readonly baseOf = new Map<object, string>();
 	/** URI (with a `#name` fragment) of every `$dynamicAnchor`, to its schema. */
 	readonly dynamicAnchors = new Map<string, SchemaObject>();
+	/** Incremented when loading a document may change an earlier unresolved reference. */
+	revision = 0;
 	private readonly root: JsonSchema;
 	private readonly options: CompileOptions;
 	private readonly registry = new Map<string, JsonSchema>();
@@ -171,10 +173,12 @@ export class Resolver {
 	private load(doc: string): JsonSchema | undefined {
 		const schema = this.registry.get(doc);
 		if (schema === undefined) return undefined;
+		const hadUnresolved = this.unresolved.size > 0;
 		this.resources.set(doc, schema);
 		// A newly indexed document can define resources or anchors that change an earlier resolution.
 		this.resolutions.clear();
 		this.index(schema, doc);
+		if (hadUnresolved) this.revision++;
 		return schema;
 	}
 

@@ -5,6 +5,7 @@ export { codemodeMember, codemodeToolNames, toCodemodeIdentifier };
 import type { CodemodeJsonSchema, CodemodeTool } from "./types.ts";
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const ARRAY_INDEX = /^(?:0|[1-9][0-9]*)$/;
 const INDENT = "  ";
 /** Largest rendered input type, in characters, before it becomes `unknown`. */
 export const DEFAULT_INPUT_SCHEMA_MAX_CHARS = 16_000;
@@ -273,7 +274,14 @@ export function resolveSchemaRef(ref: string, root: unknown): CodemodeJsonSchema
 			return undefined;
 		}
 		const key = decoded.replaceAll("~1", "/").replaceAll("~0", "~");
-		if (typeof current !== "object" || current === null || Array.isArray(current) || !(key in current)) {
+		if (Array.isArray(current)) {
+			if (!ARRAY_INDEX.test(key)) return undefined;
+			const index = Number(key);
+			if (index >= current.length) return undefined;
+			current = current[index];
+			continue;
+		}
+		if (typeof current !== "object" || current === null || !Object.hasOwn(current, key)) {
 			return undefined;
 		}
 		current = (current as Record<string, unknown>)[key];
@@ -346,15 +354,21 @@ function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 function arrayType(schema: Record<string, unknown>, context: SchemaContext): string {
 	const hasPrefix = Array.isArray(schema.prefixItems);
 	const items = hasPrefix ? schema.prefixItems : schema.items;
-	if (Array.isArray(items) && items.length > 0) {
-		const parts = items.map((item) => toType(item as CodemodeJsonSchema, context));
+	if (Array.isArray(items)) {
 		const tail = hasPrefix ? schema.items : schema.additionalItems;
-		if (typeof tail === "object" && tail !== null && !Array.isArray(tail)) {
-			parts.push(`...Array<${toType(tail as CodemodeJsonSchema, context)}>`);
+		const hasTailSchema = typeof tail === "object" && tail !== null && !Array.isArray(tail);
+		if (items.length === 0) {
+			if (tail === false) return "[]";
+			if (tail === true) return "Array<unknown>";
+			if (hasTailSchema) return `Array<${toType(tail as CodemodeJsonSchema, context)}>`;
+			return "unknown[]";
 		}
+		const parts = items.map((item) => toType(item as CodemodeJsonSchema, context));
+		if (tail === true) parts.push("...Array<unknown>");
+		else if (hasTailSchema) parts.push(`...Array<${toType(tail as CodemodeJsonSchema, context)}>`);
 		return `[${parts.join(", ")}]`;
 	}
-	if (items !== undefined && !Array.isArray(items)) {
+	if (items !== undefined) {
 		return `Array<${toType(items as CodemodeJsonSchema, context)}>`;
 	}
 	return "unknown[]";

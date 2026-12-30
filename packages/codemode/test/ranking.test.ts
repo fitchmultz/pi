@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { rankDocuments, type SearchDocument, tokenize, toolSearchText } from "../src/ranking.ts";
+import {
+	rankDocuments,
+	rankSearch,
+	type SearchDocument,
+	searchQuery,
+	tokenize,
+	toolSearchText,
+} from "../src/ranking.ts";
 
 function doc(name: string, text: string, namespaceText?: string): SearchDocument {
 	return namespaceText === undefined ? { name, text } : { name, text, namespaceText };
@@ -151,6 +158,39 @@ describe("rankDocuments", () => {
 		// An exact name still ranks first.
 		expect(rankDocuments("window", peekaboo, 1)).toEqual(["mcp__peekaboo__window"]);
 	});
+
+	it("strips mcp prefixes case-insensitively when checking for mcp name matches (W2-S25-12)", () => {
+		const docs: SearchDocument[] = [
+			{
+				name: "MCP__github__list_issues",
+				namespaceName: "MCP__github",
+				text: "List issues in a repository.",
+			},
+			{
+				name: "MCP__github__mcp_inspect",
+				namespaceName: "MCP__github",
+				text: "Inspect server status.",
+			},
+			{
+				name: "custom__status",
+				namespaceName: "MCP__mcp_gateway",
+				text: "Check gateway status.",
+			},
+		];
+		const matches = rankSearch(searchQuery("mcp status"), docs, 10, new Set());
+		expect(matches.find((m) => m.name === "MCP__github__list_issues")).toEqual({
+			name: "MCP__github__list_issues",
+			strong: false,
+		});
+		expect(matches.find((m) => m.name === "MCP__github__mcp_inspect")).toEqual({
+			name: "MCP__github__mcp_inspect",
+			strong: true,
+		});
+		expect(matches.find((m) => m.name === "custom__status")).toEqual({
+			name: "custom__status",
+			strong: true,
+		});
+	});
 });
 
 // #11803
@@ -203,5 +243,34 @@ describe("schema references in the search text", () => {
 			$defs: { unused: { description: "reconciliation" } },
 		});
 		expect(text).toBe("Inspect records remote missing malformed");
+	});
+
+	it("traverses array items, prefixItems, object additionalProperties, and legacy additionalItems (W2-S25-11)", () => {
+		const modern = searchText({
+			type: "object",
+			properties: {
+				tuple: {
+					type: "array",
+					prefixItems: [{ description: "latitude" }, { description: "longitude" }],
+					items: { description: "elevation" },
+				},
+				labels: {
+					type: "object",
+					additionalProperties: { description: "metadata tag" },
+				},
+				closed: {
+					type: "object",
+					additionalProperties: false,
+				},
+			},
+		});
+		expect(modern).toBe("Inspect records tuple latitude longitude elevation labels metadata tag closed");
+
+		const legacy = searchText({
+			type: "array",
+			items: [{ description: "first tuple entry" }, { description: "second tuple entry" }],
+			additionalItems: { description: "trailing entry" },
+		});
+		expect(legacy).toBe("Inspect records first tuple entry second tuple entry trailing entry");
 	});
 });

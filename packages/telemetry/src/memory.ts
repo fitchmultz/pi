@@ -429,10 +429,12 @@ export class InMemoryTelemetryContext
 					(a.traceId < b.traceId ? -1 : a.traceId > b.traceId ? 1 : 0),
 			);
 		const traces = matches.slice(0, limit);
-		const last = traces.at(-1)!;
+		const last = traces.at(-1);
 		return {
 			traces,
-			...(matches.length > limit ? { cursor: JSON.stringify([last.spans[0]!.startedMs, last.traceId]) } : {}),
+			...(matches.length > limit && last !== undefined
+				? { cursor: JSON.stringify([last.spans[0]!.startedMs, last.traceId]) }
+				: {}),
 		};
 	}
 

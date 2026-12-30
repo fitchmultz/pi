@@ -30,7 +30,7 @@ THE SOFTWARE.
 
 const IpvFutureMatchMaxLength = 2048;
 const IpvFutureMatch = /\[[vV][0-9a-fA-F]+\.[^\]]+\]/; // Guarded By IpvFutureMatchMaxLength
-const InvalidIriChars = /[\x00-\x20<>^`{|}\\]/;
+const InvalidIriChars = /[\x00-\x20\x7f<>^`{|}\\]/;
 const InvalidPercentEncoding = /%(?![0-9a-fA-F]{2})/;
 
 // ------------------------------------------------------------------

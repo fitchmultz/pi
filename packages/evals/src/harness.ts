@@ -271,6 +271,35 @@ export function verifySystemPrompt(
 	return systemPrompt;
 }
 
+function buildRunDiagnostics(
+	session: AgentSession,
+	model: NonNullable<ReturnType<ModelRuntime["getModel"]>>,
+	systemPrompt: string,
+): PiRunDiagnostics {
+	const stats = session.getSessionStats();
+	const hasPricing = [model.cost, ...(model.cost.tiers ?? [])].some(
+		({ input: inputCost, output: outputCost, cacheRead, cacheWrite }) =>
+			inputCost > 0 || outputCost > 0 || cacheRead > 0 || cacheWrite > 0,
+	);
+	return {
+		events: toTranscriptEvents(session.messages),
+		metadata: { systemPromptSha256: createHash("sha256").update(systemPrompt).digest("hex") },
+		usage: {
+			provider: model.provider,
+			model: model.id,
+			inputTokens: stats.tokens.input,
+			outputTokens: stats.tokens.output,
+			totalTokens: stats.tokens.total,
+			toolCalls: stats.toolCalls,
+			metadata: {
+				cacheReadTokens: stats.tokens.cacheRead,
+				cacheWriteTokens: stats.tokens.cacheWrite,
+				...(hasPricing ? { estimatedCostUsd: stats.cost } : {}),
+			},
+		},
+	};
+}
+
 async function runPiCodingAgent<TOutput extends JsonValue>(
 	input: PiCodingAgentInput,
 	signal: AbortSignal | undefined,
@@ -304,6 +333,7 @@ async function runPiCodingAgent<TOutput extends JsonValue>(
 
 	let sessionManager: SessionManager | undefined;
 	let session: AgentSession | undefined;
+	let model: ReturnType<ModelRuntime["getModel"]> | undefined;
 	let result: SimpleHarnessResult<string | TOutput> | undefined;
 	let runDiagnostics: PiRunDiagnostics | undefined;
 	let runError: unknown;
@@ -318,7 +348,7 @@ async function runPiCodingAgent<TOutput extends JsonValue>(
 		const modelRuntime = await ModelRuntime.create({ credentials });
 		await Promise.all([mkdir(workspace), mkdir(agentDir, { recursive: true })]);
 		await seedWorkspace(workspace, options.workspaceFiles);
-		const model = modelRuntime.getModel(selection.provider, selection.id);
+		model = modelRuntime.getModel(selection.provider, selection.id);
 		if (!model) throw new Error(`Eval model not found: ${selection.provider}/${selection.id}`);
 		const auth = await modelRuntime.getAuth(model);
 		if (!auth) {
@@ -390,34 +420,21 @@ async function runPiCodingAgent<TOutput extends JsonValue>(
 		// A forced prompt is not recorded in the transcript, so use the one the transform
 		// extension sent; otherwise the replayed transcript prompt is what the provider received.
 		const systemPrompt = forcedSystemPrompt ?? getCurrentSystemPrompt(session.messages);
-		const stats = session.getSessionStats();
-		const hasPricing = [model.cost, ...(model.cost.tiers ?? [])].some(
-			({ input: inputCost, output: outputCost, cacheRead, cacheWrite }) =>
-				inputCost > 0 || outputCost > 0 || cacheRead > 0 || cacheWrite > 0,
-		);
-		runDiagnostics = {
-			events: toTranscriptEvents(session.messages),
-			metadata: { systemPromptSha256: createHash("sha256").update(systemPrompt).digest("hex") },
-			usage: {
-				provider: model.provider,
-				model: model.id,
-				inputTokens: stats.tokens.input,
-				outputTokens: stats.tokens.output,
-				totalTokens: stats.tokens.total,
-				toolCalls: stats.toolCalls,
-				metadata: {
-					cacheReadTokens: stats.tokens.cacheRead,
-					cacheWriteTokens: stats.tokens.cacheWrite,
-					...(hasPricing ? { estimatedCostUsd: stats.cost } : {}),
-				},
-			},
-		};
+		runDiagnostics = buildRunDiagnostics(session, model, systemPrompt);
 		verifySystemPrompt(systemPrompt, options);
 		const output =
 			"output" in options ? await options.output({ response, session, systemPrompt, agentDir }) : response;
 		result = { output, ...runDiagnostics };
 	} catch (error) {
 		runError = error;
+		if (runDiagnostics === undefined && session && model) {
+			try {
+				const systemPrompt = forcedSystemPrompt ?? getCurrentSystemPrompt(session.messages);
+				runDiagnostics = buildRunDiagnostics(session, model, systemPrompt);
+			} catch {
+				// Preserve the original run error if collecting failure diagnostics fails.
+			}
+		}
 	} finally {
 		if (sessionManager) {
 			const sessionPath = sessionManager.getSessionFile();
@@ -457,12 +474,21 @@ async function runPiCodingAgent<TOutput extends JsonValue>(
 	}
 	if (failure !== undefined) {
 		if (runDiagnostics) {
-			const partialRun = normalizeHarnessRun(input, {
-				...runDiagnostics,
-				errors: [failure],
-				timings: { totalMs: performance.now() - startedAt },
-			});
-			throw attachHarnessRunToError(failure, partialRun);
+			let partialRun: ReturnType<typeof normalizeHarnessRun> | undefined;
+			try {
+				partialRun = normalizeHarnessRun(input, {
+					...runDiagnostics,
+					events:
+						runDiagnostics.events.length > 0
+							? runDiagnostics.events
+							: [{ type: "message", role: "user", content: toJsonValue(input) ?? "" }],
+					errors: [failure],
+					timings: { totalMs: performance.now() - startedAt },
+				});
+			} catch {
+				// Preserve the original failure if normalizing partial diagnostics fails.
+			}
+			if (partialRun) throw attachHarnessRunToError(failure, partialRun);
 		}
 		throw failure;
 	}

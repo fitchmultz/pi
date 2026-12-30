@@ -48,8 +48,11 @@ import {
 } from "./protocol.ts";
 
 const DEFAULT_TIMEOUT_MS = 300_000;
+/** Largest delay `setTimeout` supports; larger finite values would overflow to 1 ms in Node. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const RESERVED_GLOBALS: ReadonlySet<string> = new Set([
+	// Sandbox prelude globals.
 	"tools",
 	"ALL_TOOLS",
 	"console",
@@ -60,6 +63,75 @@ const RESERVED_GLOBALS: ReadonlySet<string> = new Set([
 	"globalThis",
 	"store",
 	"load",
+	// QuickJS VM built-ins locked down on globalThis before globals are defined.
+	"AggregateError",
+	"Array",
+	"ArrayBuffer",
+	"AsyncDisposableStack",
+	"BigInt",
+	"BigInt64Array",
+	"BigUint64Array",
+	"Boolean",
+	"DOMException",
+	"DataView",
+	"Date",
+	"DisposableStack",
+	"Error",
+	"EvalError",
+	"FinalizationRegistry",
+	"Float16Array",
+	"Float32Array",
+	"Float64Array",
+	"Function",
+	"Infinity",
+	"Int16Array",
+	"Int32Array",
+	"Int8Array",
+	"InternalError",
+	"Iterator",
+	"JSON",
+	"Map",
+	"Math",
+	"NaN",
+	"Number",
+	"Object",
+	"Promise",
+	"Proxy",
+	"RangeError",
+	"ReferenceError",
+	"Reflect",
+	"RegExp",
+	"Set",
+	"SharedArrayBuffer",
+	"String",
+	"SuppressedError",
+	"Symbol",
+	"SyntaxError",
+	"TypeError",
+	"URIError",
+	"Uint16Array",
+	"Uint32Array",
+	"Uint8Array",
+	"Uint8ClampedArray",
+	"WeakMap",
+	"WeakRef",
+	"WeakSet",
+	"atob",
+	"btoa",
+	"decodeURI",
+	"decodeURIComponent",
+	"encodeURI",
+	"encodeURIComponent",
+	"escape",
+	"eval",
+	"isFinite",
+	"isNaN",
+	"parseFloat",
+	"parseInt",
+	"performance",
+	"queueMicrotask",
+	"undefined",
+	"unescape",
 ]);
 
 /** Callbacks a launcher uses to report what its VM does. */
@@ -381,9 +453,10 @@ class Execution {
 		this.signal = options.signal;
 
 		if (Number.isFinite(options.timeoutMs)) {
+			const timeoutMs = Math.min(options.timeoutMs, MAX_TIMEOUT_MS);
 			this.timer = setTimeout(() => {
-				this.finish({ kind: "timeout", message: `Execution timed out after ${options.timeoutMs} ms` });
-			}, options.timeoutMs);
+				this.finish({ kind: "timeout", message: `Execution timed out after ${timeoutMs} ms` });
+			}, timeoutMs);
 		}
 
 		if (options.signal) {
@@ -529,11 +602,13 @@ class Execution {
 				);
 				break;
 			}
-			case "call":
+			case "call": {
 				if (this.pending.has(message.id)) throw new BridgeError(`duplicate call id ${message.id}`);
-				if (this.control) this.forwardCall(message, this.control);
-				else void this.handleCall(message);
+				const args = message.args === undefined ? undefined : parseBridgeJson(message.args, "call arguments");
+				if (this.control) this.forwardCall(message, args, this.control);
+				else void this.handleCall(message, args);
 				break;
+			}
 			case "started":
 				this.control?.onStarted?.(message.fingerprint);
 				break;
@@ -562,9 +637,8 @@ class Execution {
 	}
 
 	/** A host-controlled run: record the call and hand it to the caller, which answers with `deliver()`. */
-	private forwardCall(message: Extract<WorkerToHostMessage, { type: "call" }>, control: Control): void {
+	private forwardCall(message: Extract<WorkerToHostMessage, { type: "call" }>, args: unknown, control: Control): void {
 		const { id, name, target } = message;
-		const args = message.args === undefined ? undefined : parseBridgeJson(message.args, "call arguments");
 		const record: CodemodeCall | undefined =
 			target === "tool" ? { name, status: "cancelled", durationMs: 0 } : undefined;
 		if (record) this.calls.push(record);
@@ -572,7 +646,7 @@ class Execution {
 		control.onCall({ id, target, name, args });
 	}
 
-	private async handleCall(message: Extract<WorkerToHostMessage, { type: "call" }>): Promise<void> {
+	private async handleCall(message: Extract<WorkerToHostMessage, { type: "call" }>, args: unknown): Promise<void> {
 		const { id, name } = message;
 		const isTool = message.target === "tool";
 		const record: CodemodeCall | undefined = isTool ? { name, status: "cancelled", durationMs: 0 } : undefined;
@@ -589,7 +663,6 @@ class Execution {
 				isTool && pendingNamespaceOf(name, this.pendingNamespaces) !== undefined
 					? this.executors.pending
 					: undefined;
-			const args: unknown = message.args === undefined ? undefined : JSON.parse(message.args);
 			let display: string | undefined;
 			const context = {
 				signal: pending.controller.signal,

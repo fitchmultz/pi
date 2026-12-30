@@ -345,12 +345,47 @@ describe("discover", () => {
 		);
 	});
 
+	it("renders boolean tuple tails and empty tuple prefixes accurately (W2-S25-09)", () => {
+		const tools: DiscoveryTool[] = [
+			{
+				name: "open_modern",
+				inputSchema: { prefixItems: [{ type: "string" }], items: true },
+				outputSchema: { prefixItems: [], items: false },
+			},
+			{
+				name: "open_legacy",
+				inputSchema: { items: [{ type: "string" }], additionalItems: true },
+				outputSchema: { items: [], additionalItems: false },
+			},
+			{
+				name: "empty_typed",
+				inputSchema: { prefixItems: [], items: { type: "number" } },
+				outputSchema: { items: [], additionalItems: { type: "boolean" } },
+			},
+			{
+				name: "empty_open",
+				inputSchema: { prefixItems: [], items: true },
+				outputSchema: { items: [] },
+			},
+		];
+		expect(
+			discover({ tools, namespaces: [] }, "api", ["open_modern", "open_legacy", "empty_typed", "empty_open"]),
+		).toBe(
+			[
+				"tools.open_modern(args: [string, ...unknown[]]): Promise<[]>;",
+				"tools.open_legacy(args: [string, ...unknown[]]): Promise<[]>;",
+				"tools.empty_typed(args: number[]): Promise<boolean[]>;",
+				"tools.empty_open(args: unknown[]): Promise<unknown[]>;",
+			].join("\n\n"),
+		);
+	});
+
 	it("falls back to ranked hits when an earlier hit makes a scoped namespace too large", () => {
 		const inputSchema = {
 			properties: {
 				item: {
 					title: "Item",
-					properties: { name: { type: "string", description: "Detailed parameter note. ".repeat(260) } },
+					properties: { name: { type: "string", description: "Detailed parameter note. ".repeat(140) } },
 				},
 			},
 		};
@@ -359,6 +394,7 @@ describe("discover", () => {
 			tools: [
 				{ name: "create", inputSchema },
 				{ name: "docs__read", namespace: "docs", inputSchema },
+				{ name: "docs__edit", namespace: "docs", inputSchema },
 				{ name: "docs__save", namespace: "docs" },
 			],
 		};
@@ -369,6 +405,61 @@ describe("discover", () => {
 		expect(text).toContain("tools.create(");
 		expect(text).toContain('// best matches for "read" in docs\n// docs\ntools.docs__read(');
 		expect(text).not.toContain("tools.docs__save(");
+	});
+
+	it("counts newly hoisted type declarations and separators toward the namespace budget (W2-S25-10)", () => {
+		const oversizedSchema = {
+			properties: {
+				payload: {
+					title: "OversizedPayload",
+					properties: Object.fromEntries(
+						Array.from({ length: 310 }, (_, i) => [`field_${String(i).padStart(3, "0")}`, { type: "string" }]),
+					),
+				},
+			},
+		};
+		const catalog: DiscoveryCatalog = {
+			namespaces: [{ name: "huge" }, { name: "reuse" }],
+			tools: [
+				{ name: "huge__run", namespace: "huge", inputSchema: oversizedSchema },
+				{ name: "reuse__first", namespace: "reuse", inputSchema: oversizedSchema },
+			],
+		};
+		const indexed = discover(catalog, "api", ["huge"]) as string;
+		expect(indexed).toContain("// 1 tools, called as tools.huge__<name>(args).");
+		expect(indexed).not.toContain("type OversizedPayload =");
+
+		// When an earlier explicit tool call already hoisted the type, a later namespace does not pay for it again.
+		const reused = discover(catalog, "api", ["reuse__first", "huge"]) as string;
+		expect(reused).toContain("type OversizedPayload =");
+		expect(reused).toContain("tools.huge__run(args: { payload?: OversizedPayload }): Promise<unknown>;");
+
+		// Separator length ("\n\n") between newly hoisted declarations and the namespace block counts toward the 6000-char budget.
+		const sig = "// exact\ntools.exact__run(args: { p?: Boundary }): Promise<unknown>;";
+		const prefix = "type Boundary = { a?: string /* ";
+		const suffix = " */ };";
+		// Exact 6000 chars total: decl + "\n\n" (2) + sig === 6000 fits; +1 char (6001) overflows to summary.
+		const exactNote = "x".repeat(6000 - sig.length - 2 - prefix.length - suffix.length);
+		const makeCatalog = (note: string): DiscoveryCatalog => ({
+			namespaces: [{ name: "exact" }],
+			tools: [
+				{
+					name: "exact__run",
+					namespace: "exact",
+					inputSchema: {
+						properties: {
+							p: { title: "Boundary", properties: { a: { type: "string", description: note } } },
+						},
+					},
+				},
+			],
+		});
+		const fits = discover(makeCatalog(exactNote), "api", ["exact"]) as string;
+		expect(fits.length).toBe(6000);
+		expect(fits).toContain(exactNote);
+		const overflows = discover(makeCatalog(`${exactNote}y`), "api", ["exact"]) as string;
+		expect(overflows.length).toBeLessThan(6000);
+		expect(overflows).not.toContain(`${exactNote}y`);
 	});
 
 	it("finds a tool by its name within its namespace, and every tool a spelling fits", () => {
