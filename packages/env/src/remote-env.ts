@@ -914,29 +914,38 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		});
 	}
 
-	async createTempDir(prefix: string | undefined, context: Context): Promise<Result<string, FileError>> {
-		const aborted = abortResult<string>(context.abortSignal);
+	async #createTempDir(
+		prefix: string | undefined,
+		context: Context,
+	): Promise<Result<{ path: string; paths: PlatformPath }, FileError>> {
+		const aborted = abortResult<{ path: string; paths: PlatformPath }>(context.abortSignal);
 		if (aborted) return aborted;
 		try {
-			const { tmpdir } = await this.connection.info(context.abortSignal);
-			const paths = await remotePath(this.connection, context.abortSignal);
-			const { json } = await this.connection.request("mkdtemp", { path: paths.join(tmpdir, prefix ?? "tmp-") });
-			return ok(json.path as string);
+			const info = await this.connection.info(context.abortSignal);
+			const paths = nodePlatform(info).platform === "win32" ? win32 : posix;
+			const { json } = await this.connection.request("mkdtemp", { path: paths.join(info.tmpdir, prefix ?? "tmp-") });
+			return ok({ path: json.path as string, paths });
 		} catch (error) {
 			return err(toFileError(error));
 		}
+	}
+
+	async createTempDir(prefix: string | undefined, context: Context): Promise<Result<string, FileError>> {
+		const created = await this.#createTempDir(prefix, context);
+		return created.ok ? ok(created.value.path) : created;
 	}
 
 	async createTempFile(
 		options: { prefix?: string; suffix?: string } | undefined,
 		context: Context,
 	): Promise<Result<string, FileError>> {
-		const dir = await this.createTempDir("tmp-", context);
+		const dir = await this.#createTempDir("tmp-", context);
 		if (!dir.ok) return dir;
-		let filePath = "";
+		const filePath = dir.value.paths.join(
+			dir.value.path,
+			`${options?.prefix ?? ""}${randomUUID()}${options?.suffix ?? ""}`,
+		);
 		try {
-			const paths = await remotePath(this.connection, context.abortSignal);
-			filePath = paths.join(dir.value, `${options?.prefix ?? ""}${randomUUID()}${options?.suffix ?? ""}`);
 			// Node's `writeFile(filePath, "")`, which does not create parents.
 			await this.connection.request(
 				"write",

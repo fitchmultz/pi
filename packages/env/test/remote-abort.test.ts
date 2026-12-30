@@ -205,7 +205,67 @@ describe("RemoteExecutionEnv.exec on a host that does not answer", () => {
 		expect((await env.fileInfo("/x", context)).ok).toBe(true);
 		expect((await env.createTempDir("p-", context)).ok).toBe(true);
 		expect((await env.createTempFile({ prefix: "f-", suffix: ".txt" }, context)).ok).toBe(true);
-		expect(signals.length).toBeGreaterThanOrEqual(6);
+		expect(signals.length).toBeGreaterThanOrEqual(4);
 		expect(signals.every((signal) => signal === controller.signal)).toBe(true);
+	});
+
+	it("completes createTempFile instead of abandoning the temp directory when aborted while mkdtemp is in flight", async () => {
+		const controller = new AbortController();
+		const writtenPaths: string[] = [];
+		const replyFrame = (id: number, json: Record<string, unknown>): Buffer => {
+			const body = Buffer.from(JSON.stringify(json));
+			const header = Buffer.alloc(13);
+			header.writeUInt32BE(9 + body.length, 0);
+			header.writeUInt8(2, 4);
+			header.writeUInt32BE(id, 5);
+			header.writeUInt32BE(body.length, 9);
+			return Buffer.concat([header, body]);
+		};
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						const json = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as {
+							op: string;
+							path?: string;
+						};
+						if (json.op === "hello") {
+							events.data(
+								replyFrame(id, {
+									protocol: 1,
+									os: "linux",
+									arch: "x86_64",
+									home: "/",
+									tmpdir: "/tmp",
+									separator: "/",
+									cwd: "/",
+									driveCwds: {},
+									pid: 1,
+								}),
+							);
+						} else if (json.op === "mkdtemp") {
+							controller.abort();
+							events.data(replyFrame(id, { path: "/tmp/tmp-created" }));
+						} else if (json.op === "write") {
+							if (typeof json.path === "string") writtenPaths.push(json.path);
+							events.data(replyFrame(id, {}));
+						}
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
+		const result = await environment(connection).createTempFile({ prefix: "f-", suffix: ".txt" }, context);
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.value).toMatch(/^\/tmp\/tmp-created\/f-.+\.txt$/);
+			expect(writtenPaths).toEqual([result.value]);
+		}
 	});
 });
