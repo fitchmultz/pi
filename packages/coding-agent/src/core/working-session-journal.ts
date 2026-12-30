@@ -15,6 +15,8 @@ import {
 	deferAttestedJournalImages,
 	hasDeferredJournalImages,
 	type Journal,
+	type JournalFileDescriptor,
+	JournalModifiedDuringReadError,
 	materializeJournalEntry,
 	parseDeferredJournalLine,
 	resolveJournalBlobStore,
@@ -34,6 +36,7 @@ export interface WorkingSessionJournal {
 }
 
 export interface JournalLineDigest {
+	readonly offset: number;
 	readonly byteLength: number;
 	readonly crc32: number;
 	readonly id: string;
@@ -45,6 +48,8 @@ export interface JournalLineDigest {
 }
 
 export interface JournalLineDigests {
+	readonly dev: bigint;
+	readonly ino: bigint;
 	readonly blobStoreDir: string;
 	readonly lines: JournalLineDigest[];
 	readonly byEntry: WeakMap<FileEntry, JournalLineDigest>;
@@ -54,11 +59,15 @@ export interface JournalFileStamp {
 	dev: bigint;
 	ino: bigint;
 	size: bigint;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
 	lineDigests?: JournalLineDigests;
 }
 
 export interface HydrateJournalOptions {
 	agentDir?: string;
+	fallbackAgentDir?: string;
+	deferHistory?: boolean;
 	onProgress?: (bytesRead: number) => void;
 	yieldIntervalBytes?: number;
 }
@@ -166,13 +175,16 @@ function parseAttestedEntryLine(
 function resolveWorkingSessionBlobStore(
 	state: WorkingSessionJournalView,
 	sessionFile: string,
-	agentDirOverride?: string,
+	options?: Pick<HydrateJournalOptions, "agentDir" | "fallbackAgentDir">,
 ) {
 	// SDK snapshots may not carry CLI launch settings. Their default session directory
 	// still identifies the agent directory, even when the journal is in agent-runs/.
 	const defaultDir = state.usesDefaultSessionDir === true;
 	const agentDir =
-		agentDirOverride ?? state.launch?.agentDir ?? (defaultDir ? dirname(dirname(state.sessionDir)) : undefined);
+		options?.agentDir ??
+		state.launch?.agentDir ??
+		options?.fallbackAgentDir ??
+		(defaultDir ? dirname(dirname(state.sessionDir)) : undefined);
 	return resolveJournalBlobStore(sessionFile, agentDir, defaultDir ? undefined : state.sessionDir);
 }
 
@@ -259,9 +271,13 @@ function tryAttestWithLineDigests(
 			path,
 			blobStore,
 			(lineBytes, offset, journal) => {
+				if (journal.dev !== lineDigests.dev || journal.ino !== lineDigests.ino) {
+					throw new LineDigestMismatch();
+				}
 				const expected = lineDigests.lines.at(progress.lineIndex);
 				if (
 					expected !== undefined &&
+					offset === expected.offset &&
 					lineBytes.length === expected.byteLength &&
 					crc32(lineBytes) === expected.crc32
 				) {
@@ -380,10 +396,11 @@ function createJournalHydrator(
 	state: WorkingSessionJournalView,
 	expectedJournal: WorkingSessionJournal,
 	blobStoreDir: string,
+	deferHistory: boolean,
 ) {
 	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 	const entriesDecoder = new JournalEntryDecoder();
-	const history = new JournalHistory();
+	const history = deferHistory ? new JournalHistory() : undefined;
 	const idsHash = createHash("sha256");
 	const progress = { sawHeader: false, totalBytes: 0, crc: 0 };
 	const ids = new Set<string>();
@@ -391,8 +408,9 @@ function createJournalHydrator(
 	const lines: JournalLineDigest[] = [];
 	const byEntry = new WeakMap<FileEntry, JournalLineDigest>();
 
-	const recordDigest = (bytes: Buffer, id: string, entry: FileEntry): void => {
+	const recordDigest = (bytes: Buffer, offset: number, id: string, entry: FileEntry): void => {
 		const digest: JournalLineDigest = {
+			offset,
 			byteLength: bytes.length,
 			crc32: crc32(bytes),
 			id,
@@ -409,7 +427,7 @@ function createJournalHydrator(
 			if (!progress.sawHeader) {
 				if (parseHeaderLine(decoder, bytes, offset, state.header, false)) {
 					idsHash.update(`${state.header.id}\n`);
-					recordDigest(bytes, state.header.id, state.header);
+					recordDigest(bytes, offset, state.header.id, state.header);
 					progress.sawHeader = true;
 				}
 				return;
@@ -428,18 +446,19 @@ function createJournalHydrator(
 			}
 			const numbersNormalized = normalizeJournalNumbersInPlace(parsed);
 			validateWorkingSessionEntry(parsed, at, ids);
-			if (parsed.type === "compaction" || !numbersNormalized) {
+			if (history && (parsed.type === "compaction" || !numbersNormalized)) {
 				history.track(parsed, bytes, offset, journal.path);
 			}
 			entries.push(parsed);
-			recordDigest(bytes, parsed.id, parsed);
+			recordDigest(bytes, offset, parsed.id, parsed);
 			idsHash.update(`${parsed.id}\n`);
 		},
 		onChunk: (chunk: Buffer): void => {
 			progress.totalBytes += chunk.length;
 			progress.crc = crc32(chunk, progress.crc);
 		},
-		finish: (descriptor: { dev: bigint; ino: bigint; size: bigint }): HydratedWorkingSessionJournal => {
+		getCrc: (): number => progress.crc,
+		finish: (descriptor: JournalFileDescriptor): HydratedWorkingSessionJournal => {
 			assertJournalDigestMatches(progress, entries.length, idsHash.digest("hex"), expectedJournal);
 			if (state.leafId !== null && !ids.has(state.leafId)) {
 				fail("leafId");
@@ -453,7 +472,9 @@ function createJournalHydrator(
 					dev: descriptor.dev,
 					ino: descriptor.ino,
 					size: descriptor.size,
-					lineDigests: { blobStoreDir, lines, byEntry },
+					mtimeNs: descriptor.mtimeNs,
+					ctimeNs: descriptor.ctimeNs,
+					lineDigests: { dev: descriptor.dev, ino: descriptor.ino, blobStoreDir, lines, byEntry },
 				},
 			};
 		},
@@ -469,15 +490,15 @@ function requireJournalSessionFile(state: WorkingSessionJournalView): string {
 
 export function hydrateJournalWorkingSession(
 	state: WorkingSessionJournalView,
-	options?: Pick<HydrateJournalOptions, "agentDir">,
+	options?: Pick<HydrateJournalOptions, "agentDir" | "fallbackAgentDir" | "deferHistory">,
 ): HydratedWorkingSessionJournal | undefined {
 	const expectedJournal = state.journal;
 	if (!expectedJournal) {
 		return undefined;
 	}
 	const sessionFile = requireJournalSessionFile(state);
-	const blobStore = resolveWorkingSessionBlobStore(state, sessionFile, options?.agentDir);
-	const hydrator = createJournalHydrator(state, expectedJournal, blobStore.dir);
+	const blobStore = resolveWorkingSessionBlobStore(state, sessionFile, options);
+	const hydrator = createJournalHydrator(state, expectedJournal, blobStore.dir, options?.deferHistory === true);
 	const descriptor = visitJournalLines(sessionFile, blobStore, hydrator.onLine, hydrator.onChunk);
 	return hydrator.finish(descriptor);
 }
@@ -491,13 +512,23 @@ export async function hydrateJournalWorkingSessionAsync(
 		return undefined;
 	}
 	const sessionFile = requireJournalSessionFile(state);
-	const blobStore = resolveWorkingSessionBlobStore(state, sessionFile, options?.agentDir);
-	const hydrator = createJournalHydrator(state, expectedJournal, blobStore.dir);
-	const descriptor = await visitJournalLinesAsync(sessionFile, blobStore, hydrator.onLine, {
-		onChunk: hydrator.onChunk,
-		onProgress: options?.onProgress,
-		yieldIntervalBytes: options?.yieldIntervalBytes,
-	});
+	const blobStore = resolveWorkingSessionBlobStore(state, sessionFile, options);
+	const hydrator = createJournalHydrator(state, expectedJournal, blobStore.dir, options?.deferHistory === true);
+	let descriptor: JournalFileDescriptor;
+	try {
+		descriptor = await visitJournalLinesAsync(sessionFile, blobStore, hydrator.onLine, {
+			onChunk: hydrator.onChunk,
+			onProgress: options?.onProgress,
+			yieldIntervalBytes: options?.yieldIntervalBytes,
+			maxBytes: expectedJournal.bytes,
+			verifyCrc: hydrator.getCrc,
+		});
+	} catch (error) {
+		if (error instanceof JournalModifiedDuringReadError) {
+			failJournal();
+		}
+		throw error;
+	}
 	return hydrator.finish(descriptor);
 }
 
@@ -522,7 +553,7 @@ function verifyEntryLine(
 
 export function verifyWorkingSessionJournal(
 	state: WorkingSessionJournalView,
-	options?: Pick<HydrateJournalOptions, "agentDir">,
+	options?: Pick<HydrateJournalOptions, "agentDir" | "fallbackAgentDir">,
 ): JournalFileStamp | undefined {
 	if (state.sessionFile === undefined || state.sessionFile.length === 0 || !existsSync(state.sessionFile)) {
 		return undefined;
@@ -532,7 +563,7 @@ export function verifyWorkingSessionJournal(
 	const entriesDecoder = new JournalEntryDecoder();
 	const descriptor = visitJournalLines(
 		state.sessionFile,
-		resolveWorkingSessionBlobStore(state, state.sessionFile, options?.agentDir),
+		resolveWorkingSessionBlobStore(state, state.sessionFile, options),
 		(bytes, offset, journal) => {
 			if (progress.index === 0) {
 				if (!parseHeaderLine(decoder, bytes, offset, state.header, false)) {
@@ -554,5 +585,11 @@ export function verifyWorkingSessionJournal(
 	if (progress.index !== state.entries.length + 1) {
 		failJournal();
 	}
-	return { dev: descriptor.dev, ino: descriptor.ino, size: descriptor.size };
+	return {
+		dev: descriptor.dev,
+		ino: descriptor.ino,
+		size: descriptor.size,
+		mtimeNs: descriptor.mtimeNs,
+		ctimeNs: descriptor.ctimeNs,
+	};
 }

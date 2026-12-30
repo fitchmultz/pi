@@ -141,8 +141,10 @@ import {
 } from "../../core/session-cwd.ts";
 import { parseExportCommandArgs } from "../../core/session-export.ts";
 import {
+	activeSessionBranch,
 	type CompactionEntry,
 	type ContextEditEntry,
+	readonlySessionEntries,
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
@@ -1729,7 +1731,7 @@ export class InteractiveMode {
 
 		// Render initial messages AFTER showing loaded resources
 		this.options.restartStartup?.("rendering the transcript");
-		this.renderInitialMessages();
+		this.renderInitialMessages(true);
 
 		// Set up git branch watcher (uses provider instead of footer)
 		this.footerDataProvider.onBranchChange(() => {
@@ -5669,9 +5671,9 @@ export class InteractiveMode {
 		addChatActivity(this.chatContainer, new ThemedText(() => theme.fg("warning", `${label}: ${detail}`), 1, 0));
 	}
 
-	renderInitialMessages(): void {
-		const entries = this.sessionManager.getBranch({ images: "defer" });
-		const reportProgress = !this.isInitialized ? this.options.restartStartupProgress : undefined;
+	renderInitialMessages(reportStartupProgress = false): void {
+		const entries = activeSessionBranch(this.sessionManager).path.slice();
+		const reportProgress = reportStartupProgress ? this.options.restartStartupProgress : undefined;
 		let progressCount = 0;
 		// Editor history spans the active branch, even for prompts not mounted yet.
 		for (let i = 0; i < entries.length; i++) {
@@ -5695,7 +5697,7 @@ export class InteractiveMode {
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
-		const allEntries = this.sessionManager.getEntries({ images: "defer" });
+		const allEntries = readonlySessionEntries(this.sessionManager);
 		const compactionCount = allEntries.filter((e) => e.type === "compaction").length;
 		if (compactionCount > 0) {
 			const times = compactionCount === 1 ? "1 time" : `${compactionCount} times`;

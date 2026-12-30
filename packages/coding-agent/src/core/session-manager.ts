@@ -1303,6 +1303,7 @@ export function readJournalEntries(
 function entryHasMutablePayload(entry: FileEntry): boolean {
 	return (
 		entry.type === "message" ||
+		entry.type === "usage" ||
 		entry.type === "custom" ||
 		entry.type === "custom_message" ||
 		entry.type === "compaction" ||
@@ -1311,9 +1312,8 @@ function entryHasMutablePayload(entry: FileEntry): boolean {
 	);
 }
 
-function isBlankJournalLine(bytes: Buffer, offset: number): boolean {
-	const raw = bytes.toString("utf8");
-	const line = offset === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+function isBlankJournalLine(decoded: string, offset: number): boolean {
+	const line = offset === 0 ? decoded.replace(/^\uFEFF/, "") : decoded;
 	return line.trim().length === 0;
 }
 
@@ -1337,14 +1337,25 @@ function readResolvedJournalEntriesWithDigests(
 ): LoadedJournalEntries {
 	const entries: FileEntry[] = [];
 	const decoder = new JournalEntryDecoder();
+	const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 	const history = new JournalHistory();
 	const recordDigests = images === "defer";
 	const lines: JournalLineDigest[] = [];
 	const byEntry = new WeakMap<FileEntry, JournalLineDigest>();
 	let clean = recordDigests;
-	const recordLine = (bytes: Buffer, entry: FileEntry): void => {
+	const decodeUtf8 = (slice: Buffer): string => {
+		if (!clean) return slice.toString("utf8");
+		try {
+			return strictUtf8.decode(slice);
+		} catch {
+			clean = false;
+			return slice.toString("utf8");
+		}
+	};
+	const recordLine = (bytes: Buffer, offset: number, entry: FileEntry): void => {
 		if (!clean) return;
 		const digest: JournalLineDigest = {
+			offset,
 			byteLength: bytes.length,
 			crc32: crc32(bytes),
 			id: entry.id,
@@ -1355,18 +1366,18 @@ function readResolvedJournalEntriesWithDigests(
 		lines.push(digest);
 		byEntry.set(entry, digest);
 	};
-	visitJournalLines(resolvedFilePath, blobStore, (bytes, offset, journal) => {
+	const descriptor = visitJournalLines(resolvedFilePath, blobStore, (bytes, offset, journal) => {
 		const header = entries[0];
 		// Migrations operate on complete records before atomically publishing the upgraded journal.
 		if (images && header?.type === "session" && header.version === CURRENT_SESSION_VERSION) {
 			try {
-				const deferred = parseDeferredJournalLine(bytes, offset, journal, (slice) => slice.toString("utf8"));
+				const deferred = parseDeferredJournalLine(bytes, offset, journal, decodeUtf8);
 				if (deferred && typeof deferred === "object") {
 					const hydrated = decoder.hydrate(deferred);
 					entries.push(hydrated);
 					history.track(deferred, bytes, offset, journal.path);
-					recordLine(bytes, hydrated);
-				} else if (!isBlankJournalLine(bytes, offset)) {
+					recordLine(bytes, offset, hydrated);
+				} else if (!isBlankJournalLine(decodeUtf8(bytes), offset)) {
 					clean = false;
 				}
 			} catch (error) {
@@ -1376,19 +1387,20 @@ function readResolvedJournalEntriesWithDigests(
 			}
 			return;
 		}
-		const entry = parseSessionEntryLine(bytes.toString("utf8"));
+		const decodedLine = decodeUtf8(bytes);
+		const entry = parseSessionEntryLine(decodedLine);
 		if (entry) {
 			const decoded = decoder.hydrate(entry);
 			if (decoded.type === "session") {
 				entries.push(decoded);
-				recordLine(bytes, decoded);
+				recordLine(bytes, offset, decoded);
 			} else {
 				const deferred = deferJournalBlobs(decoded, blobStore);
 				const finalEntry = images ? deferred : materializeJournalEntry(deferred);
 				entries.push(finalEntry);
-				recordLine(bytes, finalEntry);
+				recordLine(bytes, offset, finalEntry);
 			}
-		} else if (!isBlankJournalLine(bytes, offset)) {
+		} else if (!isBlankJournalLine(decodedLine, offset)) {
 			clean = false;
 		}
 	});
@@ -1407,7 +1419,9 @@ function readResolvedJournalEntriesWithDigests(
 	}
 	return {
 		entries,
-		lineDigests: clean ? { blobStoreDir: blobStore.dir, lines, byEntry } : undefined,
+		lineDigests: clean
+			? { dev: descriptor.dev, ino: descriptor.ino, blobStoreDir: blobStore.dir, lines, byEntry }
+			: undefined,
 	};
 }
 
@@ -2444,15 +2458,31 @@ const activeBranches = new WeakMap<ReadonlySessionManager, ActiveBranch>();
 export function activeSessionBranch(manager: ReadonlySessionManager): { readonly path: readonly SessionEntry[] } {
 	const cached = activeBranches.get(manager);
 	if (cached) return cached;
+	if (manager instanceof SessionManager) {
+		return manager._getActiveBranchReadonly();
+	}
 	const snapshot = manager.getBranch({ images: "defer" });
 	return activeBranches.get(manager) ?? { path: snapshot };
+}
+
+/** Internal read-only entry list for core accounting/rendering/attestation. Never mutate returned entries. */
+export function readonlySessionEntries(manager: ReadonlySessionManager): readonly SessionEntry[] {
+	if (manager instanceof SessionManager) {
+		return manager._getReadonlyEntries();
+	}
+	return manager.getEntries({ images: "defer" });
+}
+
+/** Internal read-only header lookup for attestation. Never mutate the returned header. */
+export function readonlySessionHeader(manager: SessionManager): SessionHeader | null {
+	return manager._getReadonlyHeader();
 }
 
 /** Internal accounting only. Never pass this view into agent state, requests or extension hooks. */
 export function projectionForAccounting(manager: SessionManager): ReadonlySessionProjection {
 	const cached = activeBranches.get(manager)?.projection?.deref();
 	if (cached) return cached;
-	const projection = manager.buildSessionProjection();
+	const projection = manager._buildSessionProjectionReadonly();
 	const branch = activeBranches.get(manager);
 	if (branch && !branch.contextEntries.some(hasUnresolvedJournalMedia)) {
 		// Freeze projection-owned containers, not caller-owned journal entries or messages.
@@ -2516,7 +2546,9 @@ export class SessionManager {
 	private latestSessionInfo: SessionInfoEntry | undefined;
 	private activity = new SessionActivity();
 	private leafId: string | null = null;
-	private expectedJournalIdentity: { dev: bigint; ino: bigint; size: bigint } | undefined;
+	private expectedJournalIdentity:
+		| { dev: bigint; ino: bigint; size: bigint; mtimeNs?: bigint; ctimeNs?: bigint }
+		| undefined;
 
 	/**
 	 * @param customSessionDir Custom session directory, or undefined for the cwd's default directory.
@@ -2692,7 +2724,7 @@ export class SessionManager {
 		// Replacing our own journal invalidates offsets into its old inode.
 		let written: { entries: FileEntry[]; lineDigests: JournalLineDigests } = {
 			entries: [],
-			lineDigests: { blobStoreDir: "", lines: [], byEntry: new WeakMap() },
+			lineDigests: { dev: 0n, ino: 0n, blobStoreDir: "", lines: [], byEntry: new WeakMap() },
 		};
 		const path = this.sessionFile;
 		const encoder = new JournalEntryEncoder();
@@ -2776,6 +2808,7 @@ export class SessionManager {
 			entries.push(finalEntry);
 			const lineBytes = bytes.subarray(0, bytes.length - 1);
 			const digest: JournalLineDigest = {
+				offset,
 				byteLength: lineBytes.length,
 				crc32: crc32(lineBytes),
 				id: finalEntry.id,
@@ -2788,7 +2821,7 @@ export class SessionManager {
 			offset += bytes.length;
 		}
 		flush();
-		return { entries, lineDigests: { blobStoreDir, lines, byEntry } };
+		return { entries, lineDigests: { dev, ino, blobStoreDir, lines, byEntry } };
 	}
 
 	isPersisted(): boolean {
@@ -2976,18 +3009,27 @@ export class SessionManager {
 					finalEntry = deferred;
 				}
 			}
-			if (journal.lineDigests && journal.lineDigests.lines.length === writtenEntryCount) {
-				const lineBytes = lineWithNewline.subarray(0, lineWithNewline.length - 1);
-				const digest: JournalLineDigest = {
-					byteLength: lineBytes.length,
-					crc32: crc32(lineBytes),
-					id: finalEntry.id,
-					entry: finalEntry,
-					needsContentVerify: finalEntry === appended && entryHasMutablePayload(finalEntry),
-					wasDeferredHistory: false,
-				};
-				journal.lineDigests.lines.push(digest);
-				journal.lineDigests.byEntry.set(finalEntry, digest);
+			if (journal.lineDigests) {
+				if (
+					stats.dev !== journal.lineDigests.dev ||
+					stats.ino !== journal.lineDigests.ino ||
+					journal.lineDigests.lines.length !== writtenEntryCount
+				) {
+					journal.lineDigests = undefined;
+				} else {
+					const lineBytes = lineWithNewline.subarray(0, lineWithNewline.length - 1);
+					const digest: JournalLineDigest = {
+						offset: offset + Number(needsSeparator),
+						byteLength: lineBytes.length,
+						crc32: crc32(lineBytes),
+						id: finalEntry.id,
+						entry: finalEntry,
+						needsContentVerify: finalEntry === appended && entryHasMutablePayload(finalEntry),
+						wasDeferredHistory: false,
+					};
+					journal.lineDigests.lines.push(digest);
+					journal.lineDigests.byEntry.set(finalEntry, digest);
+				}
 			}
 			journal.writtenEntryCount = this.fileEntries.length;
 			journal.checkSeparator = false;
@@ -3342,9 +3384,40 @@ export class SessionManager {
 		if (digest) digest.needsContentVerify = true;
 	}
 
+	private _markEntriesExposed(entries: readonly FileEntry[]): void {
+		if (this.journal.status !== "owned" || !this.journal.lineDigests) return;
+		const { byEntry } = this.journal.lineDigests;
+		for (const entry of entries) {
+			const digest = byEntry.get(entry);
+			if (digest) digest.needsContentVerify = true;
+		}
+	}
+
 	/** @internal Per-line disk digests recorded while opening, hydrating, or writing this journal. */
 	getJournalLineDigests(): JournalLineDigests | undefined {
 		return this.journal.status === "owned" ? this.journal.lineDigests : undefined;
+	}
+
+	/** @internal */
+	_getActiveBranchReadonly(): ActiveBranch {
+		return this._getActiveBranch();
+	}
+
+	/** @internal */
+	_getReadonlyEntries(): SessionEntry[] {
+		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
+	}
+
+	/** @internal */
+	_getReadonlyHeader(): SessionHeader | null {
+		const h = this.fileEntries.find((e) => e.type === "session");
+		return h ? (h as SessionHeader) : null;
+	}
+
+	/** @internal */
+	_buildSessionProjectionReadonly(): SessionProjection {
+		const { contextEntries, settings } = this._getActiveBranch();
+		return projectContextEntries(materializeJournalEntries(contextEntries), settings);
 	}
 
 	getLeafId(): string | null {
@@ -3358,9 +3431,8 @@ export class SessionManager {
 	getEntry(id: string, options?: { images: "defer" }): SessionEntry | undefined {
 		const entry = this.byId.get(id);
 		if (!entry) return undefined;
-		const result = !options ? materializeJournalEntry(entry) : entry;
-		if (result === entry) this._markEntryExposed(entry);
-		return result;
+		this._markEntryExposed(entry);
+		return !options ? materializeJournalEntry(entry) : entry;
 	}
 
 	/**
@@ -3373,11 +3445,8 @@ export class SessionManager {
 				children.push(entry);
 			}
 		}
-		const materialized = materializeJournalEntries(children);
-		for (let i = 0; i < materialized.length; i++) {
-			if (materialized[i] === children[i]) this._markEntryExposed(children[i]);
-		}
-		return materialized;
+		this._markEntriesExposed(children);
+		return materializeJournalEntries(children);
 	}
 
 	/**
@@ -3429,9 +3498,11 @@ export class SessionManager {
 		const fromId = typeof fromIdOrOptions === "string" ? fromIdOrOptions : undefined;
 		if (fromId === undefined || fromId === this.leafId) {
 			const path = this._getActiveBranch().path;
+			this._markEntriesExposed(path);
 			return defer ? path.slice() : materializeJournalEntries(path);
 		}
 		const path = pathFromLeaf(this.byId, this.byId.get(fromId));
+		this._markEntriesExposed(path);
 		return defer ? path : materializeJournalEntries(path);
 	}
 
@@ -3514,7 +3585,9 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
-		return withoutSummaryPosition(materializeJournalEntries(this._getActiveBranch().contextEntries));
+		const { contextEntries } = this._getActiveBranch();
+		this._markEntriesExposed(contextEntries);
+		return withoutSummaryPosition(materializeJournalEntries(contextEntries));
 	}
 
 	/**
@@ -3523,6 +3596,7 @@ export class SessionManager {
 	 */
 	buildSessionProjection(): SessionProjection {
 		const { contextEntries, settings } = this._getActiveBranch();
+		this._markEntriesExposed(contextEntries);
 		return projectContextEntries(materializeJournalEntries(contextEntries), settings);
 	}
 
@@ -3578,16 +3652,8 @@ export class SessionManager {
 	 */
 	getEntries(options?: { images: "defer" }): SessionEntry[] {
 		const entries = this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
-		if (options) return entries;
-		const materialized = materializeJournalEntries(entries);
-		if (this.journal.status === "owned" && this.journal.lineDigests) {
-			for (let i = 0; i < materialized.length; i++) {
-				if (materialized[i] === entries[i] && !hasDeferredJournalHistory(entries[i]!)) {
-					this._markEntryExposed(entries[i]);
-				}
-			}
-		}
-		return materialized;
+		this._markEntriesExposed(entries);
+		return options ? entries : materializeJournalEntries(entries);
 	}
 
 	/**
@@ -3768,7 +3834,14 @@ export class SessionManager {
 		entries: FileEntry[],
 		leafId: string | null,
 		agentDir?: string,
-		verifiedJournal?: { dev: bigint; ino: bigint; size: bigint; lineDigests?: JournalLineDigests },
+		verifiedJournal?: {
+			dev: bigint;
+			ino: bigint;
+			size: bigint;
+			mtimeNs?: bigint;
+			ctimeNs?: bigint;
+			lineDigests?: JournalLineDigests;
+		},
 	): SessionManager {
 		const manager = new SessionManager(
 			cwd,
@@ -3846,11 +3919,14 @@ export class SessionManager {
 		}
 		try {
 			if (this.expectedJournalIdentity) {
-				const { dev, ino, size } = fstatSync(fd, { bigint: true });
+				const { dev, ino, size, mtimeNs, ctimeNs } = fstatSync(fd, { bigint: true });
 				if (
 					dev !== this.expectedJournalIdentity.dev ||
 					ino !== this.expectedJournalIdentity.ino ||
-					size !== this.expectedJournalIdentity.size
+					size !== this.expectedJournalIdentity.size ||
+					(this.expectedJournalIdentity.mtimeNs !== undefined &&
+						mtimeNs !== this.expectedJournalIdentity.mtimeNs) ||
+					(this.expectedJournalIdentity.ctimeNs !== undefined && ctimeNs !== this.expectedJournalIdentity.ctimeNs)
 				) {
 					throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
 				}

@@ -92,10 +92,46 @@ function sameSpan(a: SpanSource, b: SpanSource): boolean {
 
 const ASYNC_YIELD_INTERVAL_BYTES = 8 * 1024 * 1024;
 
+export class JournalModifiedDuringReadError extends Error {
+	constructor(message = "Session journal modified while reading") {
+		super(message);
+	}
+}
+
+export type JournalFileDescriptor = Journal & {
+	size: bigint;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+};
+
 export interface VisitJournalLinesAsyncOptions {
 	onChunk?: (chunk: Buffer) => void;
 	onProgress?: (bytesRead: number) => void;
 	yieldIntervalBytes?: number;
+	maxBytes?: number;
+	verifyCrc?: () => number;
+}
+
+function verifyFdCrc(fd: number, expectedBytes: bigint, expectedCrc: number): void {
+	const buffer = Buffer.allocUnsafe(1024 * 1024);
+	let position = 0;
+	let total = 0n;
+	let crc = 0;
+	while (true) {
+		const size = readSync(fd, buffer, 0, buffer.length, position);
+		if (size === 0) {
+			break;
+		}
+		position += size;
+		total += BigInt(size);
+		if (total > expectedBytes) {
+			throw new JournalModifiedDuringReadError();
+		}
+		crc = crc32(buffer.subarray(0, size), crc);
+	}
+	if (total !== expectedBytes || crc !== expectedCrc) {
+		throw new JournalModifiedDuringReadError();
+	}
 }
 
 function createJournalLineFramer(
@@ -146,10 +182,10 @@ export function visitJournalLines(
 	blobStore: BlobStore,
 	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
 	onChunk?: (chunk: Buffer) => void,
-): Journal & { size: bigint } {
+): JournalFileDescriptor {
 	const fd = openSync(path, "r");
 	try {
-		const { dev, ino } = fstatSync(fd, { bigint: true });
+		const { dev, ino, mtimeNs, ctimeNs } = fstatSync(fd, { bigint: true });
 		const journal = { path, blobStore, dev, ino };
 		const buffer = Buffer.allocUnsafe(1024 * 1024);
 		const framer = createJournalLineFramer(journal, visit);
@@ -165,10 +201,41 @@ export function visitJournalLines(
 			framer.push(chunk);
 		}
 		framer.flush();
-		return { ...journal, size: totalRead };
+		return { ...journal, size: totalRead, mtimeNs, ctimeNs };
 	} finally {
 		closeSync(fd);
 	}
+}
+
+function verifyJournalUnchangedAfterYield(
+	fd: number,
+	startStat: { size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+	totalRead: bigint,
+	verifyCrc: (() => number) | undefined,
+): void {
+	const endStat = fstatSync(fd, { bigint: true });
+	if (
+		endStat.size !== startStat.size ||
+		endStat.mtimeNs !== startStat.mtimeNs ||
+		endStat.ctimeNs !== startStat.ctimeNs
+	) {
+		throw new JournalModifiedDuringReadError();
+	}
+	if (verifyCrc !== undefined) {
+		verifyFdCrc(fd, totalRead, verifyCrc());
+	}
+}
+
+function assertWithinMaxBytes(bytes: bigint, maxBytes: bigint | undefined): void {
+	if (maxBytes !== undefined && bytes > maxBytes) {
+		throw new JournalModifiedDuringReadError();
+	}
+}
+
+function yieldEventLoop(): Promise<void> {
+	return new Promise<void>((resolve) => {
+		setImmediate(resolve);
+	});
 }
 
 /** Async counterpart to {@link visitJournalLines} that periodically yields so IPC progress messages flush. */
@@ -176,40 +243,52 @@ export async function visitJournalLinesAsync(
 	path: string,
 	blobStore: BlobStore,
 	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
-	options?: VisitJournalLinesAsyncOptions,
-): Promise<Journal & { size: bigint }> {
+	options: VisitJournalLinesAsyncOptions = {},
+): Promise<JournalFileDescriptor> {
+	const {
+		onChunk,
+		onProgress,
+		yieldIntervalBytes = ASYNC_YIELD_INTERVAL_BYTES,
+		maxBytes: rawMaxBytes,
+		verifyCrc,
+	} = options;
+	const maxBytes = rawMaxBytes !== undefined ? BigInt(rawMaxBytes) : undefined;
 	const fd = openSync(path, "r");
 	try {
-		const { dev, ino } = fstatSync(fd, { bigint: true });
-		const journal = { path, blobStore, dev, ino };
+		const startStat = fstatSync(fd, { bigint: true });
+		assertWithinMaxBytes(startStat.size, maxBytes);
+		const journal = { path, blobStore, dev: startStat.dev, ino: startStat.ino };
 		const buffer = Buffer.allocUnsafe(1024 * 1024);
 		const framer = createJournalLineFramer(journal, visit);
-		const yieldInterval = options?.yieldIntervalBytes ?? ASYNC_YIELD_INTERVAL_BYTES;
 		let totalRead = 0n;
 		let sinceLastYield = 0;
+		let yielded = false;
 		while (true) {
 			const size = readSync(fd, buffer, 0, buffer.length, null);
 			if (size === 0) {
 				break;
 			}
 			totalRead += BigInt(size);
+			assertWithinMaxBytes(totalRead, maxBytes);
 			sinceLastYield += size;
 			const chunk = buffer.subarray(0, size);
-			options?.onChunk?.(chunk);
+			onChunk?.(chunk);
 			framer.push(chunk);
-			if (sinceLastYield >= yieldInterval) {
+			if (sinceLastYield >= yieldIntervalBytes) {
 				sinceLastYield = 0;
-				options?.onProgress?.(Number(totalRead));
-				await new Promise<void>((resolve) => {
-					setImmediate(resolve);
-				});
+				yielded = true;
+				onProgress?.(Number(totalRead));
+				await yieldEventLoop();
 			}
 		}
 		framer.flush();
-		if (totalRead > 0n) {
-			options?.onProgress?.(Number(totalRead));
+		if (yielded) {
+			verifyJournalUnchangedAfterYield(fd, startStat, totalRead, verifyCrc);
 		}
-		return { ...journal, size: totalRead };
+		if (totalRead > 0n) {
+			onProgress?.(Number(totalRead));
+		}
+		return { ...journal, size: totalRead, mtimeNs: startStat.mtimeNs, ctimeNs: startStat.ctimeNs };
 	} finally {
 		closeSync(fd);
 	}

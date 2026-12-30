@@ -23,7 +23,7 @@ import {
 	parseExportTarget,
 	writeExportStream,
 } from "./session-export.ts";
-import { SessionManager, SessionParentCycleError } from "./session-manager.ts";
+import { activeSessionBranch, SessionManager, SessionParentCycleError } from "./session-manager.ts";
 import { SessionLifecycle } from "./working-session.ts";
 
 /** Only failures caught before retirement can be reported as a cancelled switch. */
@@ -37,7 +37,7 @@ export class InvalidResumeBranchError extends Error {
 /** Resolve and cache the target branch while the current runtime can still continue. */
 function validateResumeTarget(manager: SessionManager, cwd: string): void {
 	try {
-		manager.getBranch({ images: "defer" });
+		activeSessionBranch(manager);
 	} catch (error) {
 		if (error instanceof SessionParentCycleError) throw new InvalidResumeBranchError(error);
 		throw error;

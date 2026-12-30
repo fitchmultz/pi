@@ -3,27 +3,41 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	appendFileSync,
+	closeSync,
 	copyFileSync,
 	createReadStream,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
 	statSync,
+	unlinkSync,
+	utimesSync,
 	writeFileSync,
+	writeSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { superviseCli } from "../../src/cli/launcher.ts";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
+import { AgentSession, restoreAdmittedWorkingSession } from "../../src/core/agent-session.ts";
 import { hasUnresolvedJournalMedia } from "../../src/core/journal-images.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
-import { type SessionEntry, SessionManager } from "../../src/core/session-manager.ts";
+import {
+	activeSessionBranch,
+	readonlySessionEntries,
+	type SessionEntry,
+	SessionManager,
+} from "../../src/core/session-manager.ts";
 import {
 	attestWorkingSessionJournal,
 	copyAdmittedWorkingSessionMemory,
+	copyWorkingSession,
 	copyWorkingSessionMemory,
 	openAdmittedWorkingSession,
 	openWorkingSession,
@@ -34,7 +48,9 @@ import {
 	writeOwnedWorkingSession,
 	writeWorkingSession,
 } from "../../src/core/working-session.ts";
+import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { createHarness } from "./harness.ts";
+import { createTestAgentSessionRuntime } from "./ui-harness.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -803,10 +819,11 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				await hold.release();
 			}
 
-			// Chunked async hydration reports monotonic byte progress and evicts pre-compaction payloads via JournalHistory.
+			// Chunked async hydration reports monotonic byte progress and evicts pre-compaction payloads when deferHistory is requested.
 			const progressMarks: number[] = [];
 			const admitted = requireDefined(
 				await resolveWorkingSessionAsync(artifact, {
+					deferHistory: true,
 					yieldIntervalBytes: 1024,
 					onProgress: (bytes) => progressMarks.push(bytes),
 				}),
@@ -832,9 +849,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				resourceLoader: h.session.resourceLoader,
 			});
 			try {
-				const deferredInSession = session.sessionManager
-					.getEntries({ images: "defer" })
-					.find((e) => e.id === oldId);
+				const deferredInSession = readonlySessionEntries(session.sessionManager).find((e) => e.id === oldId);
 				if (deferredInSession?.type !== "message") {
 					throw new Error("expected old message in restored session");
 				}
@@ -857,7 +872,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 					const fullDigest = attestWorkingSessionJournal(
 						sessionFile,
 						sessionHeader,
-						session.sessionManager.getEntries({ images: "defer" }),
+						readonlySessionEntries(session.sessionManager),
 					);
 					expect(secondHold.state.journal).toEqual(fullDigest);
 				} finally {
@@ -985,6 +1000,377 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			expect(reopened.hasSessionContextMessages()).toBe(true);
 			const deferredEntry = requireDefined(reopened.getEntry(imgId, { images: "defer" }), "deferred image entry");
 			expect(hasUnresolvedJournalMedia(deferredEntry)).toBe(true);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("detects in-memory mutations via getBranch, buildSessionContext, getEntries(defer), and appendUsage under fast attestation", async () => {
+		const probe = await createHarness();
+		const root = realpathSync(probe.tempDir);
+		const manager = SessionManager.create(root, root);
+		const h = await createHarness({ sessionManager: manager });
+		try {
+			const msgId = manager.appendMessage({ role: "user", content: "immutable text", timestamp: 1 });
+			const usage = {
+				input: 10,
+				output: 20,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 30,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			};
+			manager.appendUsage("test", "test", "usage-model", usage);
+			const sessionFile = requireDefined(h.session.sessionFile, "session file");
+
+			// Mutating caller-held usage object after appendUsage must fail attestation.
+			usage.input = 999;
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+			usage.input = 10;
+
+			// Mutating live entries returned by getBranch(), getBranch({ images: "defer" }), buildSessionContext(), and getEntries({ images: "defer" }) must all fail attestation.
+			const mutatePaths: Array<(opened: SessionManager) => void> = [
+				(opened) => {
+					const entry = opened.getBranch().find((e) => e.id === msgId);
+					if (entry?.type !== "message" || entry.message.role !== "user") {
+						throw new Error("missing msg");
+					}
+					entry.message.content = "mutated-via-getBranch";
+				},
+				(opened) => {
+					const entry = opened.getBranch({ images: "defer" }).find((e) => e.id === msgId);
+					if (entry?.type !== "message" || entry.message.role !== "user") {
+						throw new Error("missing msg");
+					}
+					entry.message.content = "mutated-via-getBranch-defer";
+				},
+				(opened) => {
+					const ctx = opened.buildSessionContext();
+					const msg = ctx.messages.at(0);
+					if (msg?.role !== "user") {
+						throw new Error("missing context msg");
+					}
+					msg.content = "mutated-via-buildSessionContext";
+				},
+				(opened) => {
+					const entry = opened.getEntries({ images: "defer" }).find((e) => e.id === msgId);
+					if (entry?.type !== "message" || entry.message.role !== "user") {
+						throw new Error("missing msg");
+					}
+					entry.message.content = "mutated-via-getEntries-defer";
+				},
+			];
+			for (const mutate of mutatePaths) {
+				const reopened = SessionManager.open(sessionFile);
+				const mh = await createHarness({ sessionManager: reopened });
+				try {
+					mutate(reopened);
+					await expect(mh.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+				} finally {
+					mh.cleanup();
+				}
+			}
+
+			// Core read-only helpers (activeSessionBranch / readonlySessionEntries) do not mark entries exposed.
+			const cleanReopened = SessionManager.open(sessionFile);
+			expect(activeSessionBranch(cleanReopened).path.length).toBeGreaterThan(0);
+			expect(readonlySessionEntries(cleanReopened).length).toBeGreaterThan(0);
+			const digests = requireDefined(cleanReopened.getJournalLineDigests(), "line digests");
+			expect(digests.lines.every((line) => !line.needsContentVerify)).toBe(true);
+		} finally {
+			h.cleanup();
+			probe.cleanup();
+		}
+	});
+
+	it("disables fast line digests on invalid UTF-8 and falls back on inode replacement or shifted line offsets", async () => {
+		const probe = await createHarness();
+		const root = realpathSync(probe.tempDir);
+		const manager = SessionManager.create(root, root);
+		const h = await createHarness({ sessionManager: manager });
+		try {
+			manager.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+			const sessionFile = requireDefined(h.session.sessionFile, "session file");
+			const original = readFileSync(sessionFile);
+
+			// Invalid UTF-8 bytes in journal disable fast lineDigests so attestation stays strict UTF-8.
+			const invalidFile = join(root, "invalid-utf8.jsonl");
+			writeFileSync(invalidFile, Buffer.concat([original, Buffer.from([0x20, 0xff, 0xfe, 0x0a])]));
+			const invalidManager = SessionManager.open(invalidFile);
+			expect(invalidManager.getJournalLineDigests()).toBeUndefined();
+			const invHeader = requireDefined(invalidManager.getHeader() ?? undefined, "header");
+			expect(() =>
+				attestWorkingSessionJournal(
+					invalidFile,
+					invHeader,
+					readonlySessionEntries(invalidManager),
+					undefined,
+					invalidManager.getJournalLineDigests(),
+				),
+			).toThrow(TypeError);
+
+			// Atomic replacement (different inode) and prepended blank line (shifted offsets) both trigger fallback verification.
+			const cleanManager = SessionManager.open(sessionFile);
+			const digests = requireDefined(cleanManager.getJournalLineDigests(), "line digests");
+			const cleanHeader = requireDefined(cleanManager.getHeader() ?? undefined, "header");
+			const cleanEntries = readonlySessionEntries(cleanManager);
+			const tempReplacement = join(root, "replacement.jsonl");
+			writeFileSync(tempReplacement, Buffer.concat([Buffer.from("\n"), original]));
+			renameSync(tempReplacement, sessionFile);
+			// Prepending a blank line changes offsets and inode; full fallback still computes the true digest for the new bytes.
+			const attestedAfterPrepend = attestWorkingSessionJournal(
+				sessionFile,
+				cleanHeader,
+				cleanEntries,
+				undefined,
+				digests,
+			);
+			const fullAfterPrepend = attestWorkingSessionJournal(sessionFile, cleanHeader, cleanEntries);
+			expect(attestedAfterPrepend).toEqual(fullAfterPrepend);
+			expect(attestedAfterPrepend.bytes).toBe(original.length + 1);
+		} finally {
+			h.cleanup();
+			probe.cleanup();
+		}
+	});
+
+	it("rejects in-place rewrites and concurrent growth past expectedBytes during async journal hydration, plus mtime changes before flush", async () => {
+		const probe = await createHarness();
+		const root = realpathSync(probe.tempDir);
+		const manager = SessionManager.create(root, root);
+		const h = await createHarness({ sessionManager: manager });
+		try {
+			for (let i = 0; i < 6; i++) {
+				manager.appendMessage({ role: "user", content: `chunk-${i}-${"x".repeat(4096)}`, timestamp: i + 1 });
+			}
+			const sessionFile = requireDefined(h.session.sessionFile, "session file");
+			const original = readFileSync(sessionFile);
+			const hold = await h.session.acquireWorkingSession({ entries: "journal" });
+			const artifact = join(root, "concurrent-journal.json");
+			try {
+				writeOwnedWorkingSession(artifact, hold.state);
+			} finally {
+				await hold.release();
+			}
+			const expectedBytes = requireDefined(hold.state.journal?.bytes, "expected journal bytes");
+
+			// Case 1: Same-length in-place overwrite of an already-read prefix during an async yield must fail closed.
+			let rewroteInPlace = false;
+			await expect(
+				resolveWorkingSessionAsync(artifact, {
+					yieldIntervalBytes: 4096,
+					onProgress: () => {
+						if (rewroteInPlace) {
+							return;
+						}
+						rewroteInPlace = true;
+						const fd = openSync(sessionFile, "r+");
+						try {
+							const marker = original.indexOf("chunk-0-");
+							if (marker === -1) {
+								throw new Error("missing marker");
+							}
+							writeSync(fd, Buffer.from("CHUNK-0-"), 0, 8, marker);
+						} finally {
+							closeSync(fd);
+						}
+					},
+				}),
+			).rejects.toThrow("differs");
+			writeFileSync(sessionFile, original);
+
+			// Case 2: Concurrent appender growing file past expectedBytes must abort before reporting progress > expectedBytes.
+			let appended = false;
+			const reported: number[] = [];
+			await expect(
+				resolveWorkingSessionAsync(artifact, {
+					yieldIntervalBytes: 4096,
+					onProgress: (bytes) => {
+						reported.push(bytes);
+						if (!appended) {
+							appended = true;
+							appendFileSync(sessionFile, `\n${" ".repeat(8192)}`);
+						}
+					},
+				}),
+			).rejects.toThrow("differs");
+			expect(reported.every((bytes) => bytes <= expectedBytes)).toBe(true);
+			writeFileSync(sessionFile, original);
+
+			// Case 3: In-place mtime change between admission and openAdmittedWorkingSession must fail closed.
+			const admitted = requireDefined(resolveWorkingSession(artifact), "admitted snapshot");
+			const st = statSync(sessionFile);
+			utimesSync(sessionFile, st.atime, new Date(st.mtimeMs + 5000));
+			expect(() => openAdmittedWorkingSession(admitted)).toThrow("differs");
+		} finally {
+			h.cleanup();
+			probe.cleanup();
+		}
+	});
+
+	it("never invokes caller-supplied getters on entries during copyWorkingSession or openWorkingSession", () => {
+		let getterCalled = false;
+		const maliciousEntries = {};
+		Object.defineProperty(maliciousEntries, "entries", {
+			enumerable: true,
+			get() {
+				getterCalled = true;
+				return [];
+			},
+		});
+		expect(() => copyWorkingSession(maliciousEntries)).toThrow(Error);
+		expect(getterCalled).toBe(false);
+
+		const arrayWithGetter: unknown[] = [];
+		Object.defineProperty(arrayWithGetter, "0", {
+			enumerable: true,
+			get() {
+				getterCalled = true;
+				return {};
+			},
+		});
+		expect(() => copyWorkingSession({ entries: arrayWithGetter })).toThrow(Error);
+		expect(getterCalled).toBe(false);
+	});
+
+	it("keeps readWorkingSession/parseWorkingSession self-contained when the journal moves before copy or /fork", async () => {
+		const probe = await createHarness();
+		const root = realpathSync(probe.tempDir);
+		const manager = SessionManager.create(root, root);
+		const h = await createHarness({ sessionManager: manager });
+		try {
+			const largeBody = "pre-compaction user prompt text\n".repeat(400);
+			manager.appendMessage({ role: "user", timestamp: 1, content: largeBody });
+			const keptId = manager.appendMessage({ role: "user", timestamp: 2, content: "kept prompt" });
+			manager.appendCompaction("summary", keptId, 50);
+			const sessionFile = requireDefined(h.session.sessionFile, "session file");
+			const hold = await h.session.acquireWorkingSession({ entries: "journal" });
+			const artifact = join(root, "movable-journal.json");
+			try {
+				writeOwnedWorkingSession(artifact, hold.state);
+			} finally {
+				await hold.release();
+			}
+
+			const saved = readWorkingSession(artifact);
+			const parsed = parseWorkingSession(readFileSync(artifact, "utf8"));
+			const movedFile = join(root, "moved-session.jsonl");
+			renameSync(sessionFile, movedFile);
+			try {
+				// Copying after moving/deleting original path must NOT throw ENOENT.
+				expect(copyWorkingSession(saved).entries.length).toBe(parsed.entries.length);
+
+				// Restoring at the moved path and calling getUserMessagesForForking (/fork) must NOT throw ENOENT.
+				const relocated = copyWorkingSession({ ...saved, sessionFile: movedFile });
+				const { session } = await createAgentSession({
+					workingSession: relocated,
+					modelRuntime: h.session.modelRuntime,
+					resourceLoader: h.session.resourceLoader,
+				});
+				try {
+					const forkable = session.getUserMessagesForForking();
+					expect(forkable.some((m) => m.text === largeBody)).toBe(true);
+				} finally {
+					await session.dispose();
+				}
+			} finally {
+				if (!statSync(movedFile, { throwIfNoEntry: false })) {
+					// no-op
+				} else {
+					renameSync(movedFile, sessionFile);
+				}
+			}
+		} finally {
+			h.cleanup();
+			probe.cleanup();
+		}
+	});
+
+	it("uses options.agentDir for launch-less inline SDK restores instead of a shadow sessionDir blob store", async () => {
+		const probe = await createHarness();
+		const root = realpathSync(probe.tempDir);
+		const authAgentDir = join(root, "auth-agent");
+		const customSessionDir = join(authAgentDir, "sessions", "custom-sub");
+		mkdirSync(authAgentDir, { recursive: true });
+		mkdirSync(customSessionDir, { recursive: true });
+		const manager = SessionManager.create(root, customSessionDir, { agentDir: authAgentDir });
+		const h = await createHarness({ sessionManager: manager });
+		try {
+			const realImage = { type: "image" as const, mimeType: "image/jpeg", data: "/9j/".repeat(12000) };
+			manager.appendMessage({
+				role: "user",
+				timestamp: 1,
+				content: [{ type: "text", text: "blobbed" }, realImage],
+			});
+			const sessionFile = requireDefined(h.session.sessionFile, "session file");
+			const hold = await h.session.acquireWorkingSession({ entries: "inline" });
+			const launchless = copyWorkingSession({ ...hold.state, launch: undefined });
+			await hold.release();
+
+			// Plant a shadow blob directory under customSessionDir with the blob, and remove the authoritative blob.
+			const blobRef = `${createHash("sha256").update(Buffer.from(realImage.data, "base64")).digest("hex")}.jpg`;
+			const authBlobPath = join(authAgentDir, "sessions", "blobs", blobRef);
+			const shadowBlobsDir = join(customSessionDir, "blobs");
+			expect(readFileSync(sessionFile, "utf8")).toContain(blobRef);
+			mkdirSync(shadowBlobsDir, { recursive: true });
+			copyFileSync(authBlobPath, join(shadowBlobsDir, blobRef));
+			unlinkSync(authBlobPath);
+
+			const loader = new DefaultResourceLoader({ cwd: root, agentDir: authAgentDir, noExtensions: true });
+			await loader.reload();
+			// Because authoritative authAgentDir is missing the blob, admission must NOT be fooled by shadowBlobsDir.
+			await expect(
+				createAgentSession({
+					workingSession: launchless,
+					agentDir: authAgentDir,
+					resourceLoader: loader,
+					modelRuntime: h.session.modelRuntime,
+				}),
+			).rejects.toThrow("differs");
+		} finally {
+			h.cleanup();
+			probe.cleanup();
+		}
+	});
+
+	it("removes public AgentSession.restoreAdmittedWorkingSession and enforces non-forgeable admission tokens", async () => {
+		expect("restoreAdmittedWorkingSession" in AgentSession.prototype).toBe(false);
+		const h = await createHarness();
+		try {
+			h.sessionManager.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+			const hold = await h.session.acquireWorkingSession({ entries: "inline" });
+			await hold.release();
+			// A forged object (not minted by working-session.ts admission) must fall back to full validation and reject bad entries.
+			const forged = { ...hold.state, entries: [{ ...hold.state.entries[0], parentId: "nonexistent-parent" }] };
+			expect(() => restoreAdmittedWorkingSession(h.session, forged)).toThrow(Error);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("emits startup transcript rendering progress during InteractiveMode.init()", async () => {
+		const h = await createHarness();
+		try {
+			h.sessionManager.appendMessage({ role: "user", content: "hello startup progress", timestamp: 1 });
+			const terminal = new VirtualTerminal(80, 24);
+			const progressEvents: Array<{ stage: string; completed: number }> = [];
+			const mode = new InteractiveMode(createTestAgentSessionRuntime(h), {
+				terminal,
+				tuiMode: "regular",
+				restartStartupProgress: (stage, completed) => {
+					progressEvents.push({ stage, completed });
+				},
+			});
+			await mode.init();
+			try {
+				const renderEvents = progressEvents.filter((event) => event.stage === "rendering the transcript");
+				expect(renderEvents.length).toBeGreaterThanOrEqual(2);
+				for (let i = 1; i < renderEvents.length; i++) {
+					expect(renderEvents[i].completed).toBeGreaterThan(renderEvents[i - 1].completed);
+				}
+			} finally {
+				await mode.stop();
+			}
 		} finally {
 			h.cleanup();
 		}

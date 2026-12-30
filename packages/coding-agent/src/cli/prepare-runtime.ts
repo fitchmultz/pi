@@ -207,6 +207,7 @@ async function readStartupSession(
 			: undefined;
 	const saved = await resolveWorkingSessionAsync(resolvePath(path), {
 		agentDir: effectiveAgentDir,
+		deferHistory: true,
 		onProgress: onHydrationProgress,
 	});
 	if (!saved?.launch) {

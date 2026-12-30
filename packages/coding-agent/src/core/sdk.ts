@@ -7,7 +7,7 @@ import type { ProviderCompat } from "@earendil-works/pi-ai/providers/compat-sche
 import { isModelType } from "@earendil-works/pi-ai/utils/model-operations";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
-import { AgentSession, markRuntimeStreamFunction } from "./agent-session.ts";
+import { AgentSession, markRuntimeStreamFunction, restoreAdmittedWorkingSession } from "./agent-session.ts";
 import type { AgentSessionRuntimeDiagnostic } from "./agent-session-services.ts";
 import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
 import { handleBillingResponse } from "./billing.ts";
@@ -301,7 +301,12 @@ export async function createAgentSessionWithDiagnostics(
 		reload,
 		native: nativeResourceLoader,
 	} = getResourceLoaderMethods(resourceLoader);
-	const saved = cliRestore?.state ?? resolveWorkingSession(options.workingSession);
+	const saved =
+		cliRestore?.state ??
+		resolveWorkingSession(options.workingSession, {
+			fallbackAgentDir: explicitAgentDir !== undefined ? resolvePath(explicitAgentDir) : undefined,
+			deferHistory: nativeResourceLoader,
+		});
 	const nativeRestore = nativeResourceLoader && saved?.launch !== undefined;
 	if (saved && resourceLoader && !getWorkingSessionResources)
 		throw new Error("Native working-session restore requires ResourceLoader persistence support");
@@ -787,7 +792,7 @@ export async function createAgentSessionWithDiagnostics(
 	if (getWorkingSessionResources)
 		session.workingSessionLaunch = { agentDir, ...getWorkingSessionResources.call(resourceLoader) };
 	if (saved) {
-		if (nativeRestore) session.restoreAdmittedWorkingSession(saved);
+		if (nativeRestore) restoreAdmittedWorkingSession(session, saved);
 		else session.restoreWorkingSession(saved);
 	}
 	const extensionsResult = resourceLoader.getExtensions();

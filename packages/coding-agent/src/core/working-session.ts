@@ -181,26 +181,42 @@ function validateWorkingSession(value: unknown, wire = false): WorkingSession {
 	return value;
 }
 
+function ownEnumerableDataProperty(
+	target: object,
+	key: string,
+): { present: true; value: unknown } | { present: false } {
+	const descriptor = Object.getOwnPropertyDescriptor(target, key);
+	if (descriptor === undefined || descriptor.enumerable !== true || !("value" in descriptor)) {
+		return { present: false };
+	}
+	return { present: true, value: descriptor.value };
+}
+
 function hydrateOwnDeferredHistory(value: unknown, reportAsJournalDiff = false): void {
 	if (!isRecord(value) || types.isProxy(value)) {
 		return;
 	}
-	const entries = value.entries;
-	if (!Array.isArray(entries) || types.isProxy(entries)) {
+	const entriesProp = ownEnumerableDataProperty(value, "entries");
+	if (!entriesProp.present || !Array.isArray(entriesProp.value) || types.isProxy(entriesProp.value)) {
 		return;
 	}
-	for (const entry of entries) {
-		if (isRecord(entry) && hasDeferredJournalHistory(entry)) {
-			try {
-				hydrateJournalHistoryEntry(entry);
-			} catch (error) {
-				if (reportAsJournalDiff && value.journal !== undefined) {
-					throw new Error("Native working session journal differs from saved state; refusing to overwrite it", {
-						cause: error,
-					});
-				}
-				throw error;
+	const entries = entriesProp.value;
+	const journalProp = ownEnumerableDataProperty(value, "journal");
+	const hasJournal = journalProp.present && journalProp.value !== undefined;
+	for (let i = 0; i < entries.length; i++) {
+		const itemProp = ownEnumerableDataProperty(entries, String(i));
+		if (!itemProp.present || !isRecord(itemProp.value) || !hasDeferredJournalHistory(itemProp.value)) {
+			continue;
+		}
+		try {
+			hydrateJournalHistoryEntry(itemProp.value);
+		} catch (error) {
+			if (reportAsJournalDiff && hasJournal) {
+				throw new Error("Native working session journal differs from saved state; refusing to overwrite it", {
+					cause: error,
+				});
 			}
+			throw error;
 		}
 	}
 }
@@ -238,11 +254,29 @@ export function copyWorkingSession(value: unknown): WorkingSession {
 	return validateWorkingSession(copyJson(value, { omitUndefinedProperties: true }));
 }
 
+const admittedSnapshots = new WeakSet<WorkingSession>();
+
+function markAdmittedSnapshot(state: WorkingSession): WorkingSession {
+	admittedSnapshots.add(state);
+	return state;
+}
+
 /** Detach and validate only the memory fields of an already-admitted snapshot without walking `entries`. */
 export function copyAdmittedWorkingSessionMemory(state: WorkingSession): WorkingSessionMemory {
 	const detached = copyJson(extractWorkingSessionMemory(state), { omitUndefinedProperties: true });
 	assertValidWorkingSessionMemory(detached);
 	return detached;
+}
+
+/**
+ * Internal startup helper: consumes a one-time non-forgeable admission token minted during snapshot
+ * admission to avoid re-walking `entries`, falling back to full validation for any other value.
+ */
+export function takeAdmittedWorkingSessionMemory(state: WorkingSession): WorkingSessionMemory {
+	if (admittedSnapshots.delete(state)) {
+		return copyAdmittedWorkingSessionMemory(state);
+	}
+	return copyWorkingSessionMemory(state);
 }
 
 /** Validate the complete snapshot, then detach only the memory retained by AgentSession. */
@@ -265,14 +299,16 @@ export function copyWorkingSessionMemory(value: unknown): WorkingSessionMemory {
 
 const verifiedJournalFiles = new WeakMap<WorkingSession, JournalFileStamp>();
 
-function hydrateIfAttested(state: WorkingSession, options?: Pick<HydrateJournalOptions, "agentDir">): WorkingSession {
+type SyncHydrateOptions = Pick<HydrateJournalOptions, "agentDir" | "fallbackAgentDir" | "deferHistory">;
+
+function hydrateIfAttested(state: WorkingSession, options?: SyncHydrateOptions): WorkingSession {
 	const hydrated = hydrateJournalWorkingSession(state, options);
 	if (!hydrated) {
 		return state;
 	}
 	const result: WorkingSession = { ...state, entries: hydrated.entries };
 	verifiedJournalFiles.set(result, hydrated.file);
-	return result;
+	return markAdmittedSnapshot(result);
 }
 
 async function hydrateIfAttestedAsync(state: WorkingSession, options?: HydrateJournalOptions): Promise<WorkingSession> {
@@ -282,10 +318,13 @@ async function hydrateIfAttestedAsync(state: WorkingSession, options?: HydrateJo
 	}
 	const result: WorkingSession = { ...state, entries: hydrated.entries };
 	verifiedJournalFiles.set(result, hydrated.file);
-	return result;
+	return markAdmittedSnapshot(result);
 }
 
-function verifyIfPresent(state: WorkingSession, options?: Pick<HydrateJournalOptions, "agentDir">): WorkingSession {
+function verifyIfPresent(
+	state: WorkingSession,
+	options?: Pick<HydrateJournalOptions, "agentDir" | "fallbackAgentDir">,
+): WorkingSession {
 	const file = verifyWorkingSessionJournal(state, options);
 	if (file) {
 		verifiedJournalFiles.set(state, file);
@@ -293,11 +332,8 @@ function verifyIfPresent(state: WorkingSession, options?: Pick<HydrateJournalOpt
 	return state;
 }
 
-function admitWorkingSessionJournal(
-	state: WorkingSession,
-	options?: Pick<HydrateJournalOptions, "agentDir">,
-): WorkingSession {
-	return state.journal ? hydrateIfAttested(state, options) : verifyIfPresent(state, options);
+function admitWorkingSessionJournal(state: WorkingSession, options?: SyncHydrateOptions): WorkingSession {
+	return state.journal ? hydrateIfAttested(state, options) : markAdmittedSnapshot(verifyIfPresent(state, options));
 }
 
 /** Parsed trees are already private; reject non-finite JSON numbers without cloning them again. */
@@ -306,29 +342,31 @@ export function parseWorkingSession(text: string): WorkingSession {
 	if (!isJsonValue(value)) {
 		throw new TypeError("Value contains a non-finite number and is not strict JSON");
 	}
-	return hydrateIfAttested(validateWorkingSession(value, true));
+	return markAdmittedSnapshot(hydrateIfAttested(validateWorkingSession(value, true)));
 }
 
-export function readWorkingSession(path: string, options?: Pick<HydrateJournalOptions, "agentDir">): WorkingSession {
+export function readWorkingSession(path: string, options?: SyncHydrateOptions): WorkingSession {
 	// The parser constructs private JSON containers and rejects surviving non-finite numbers.
-	return hydrateIfAttested(validateWorkingSession(readJsonFileSync(path), true), options);
+	return markAdmittedSnapshot(hydrateIfAttested(validateWorkingSession(readJsonFileSync(path), true), options));
 }
 
 export async function readWorkingSessionAsync(path: string, options?: HydrateJournalOptions): Promise<WorkingSession> {
-	return hydrateIfAttestedAsync(validateWorkingSession(readJsonFileSync(path), true), options);
+	return markAdmittedSnapshot(
+		await hydrateIfAttestedAsync(validateWorkingSession(readJsonFileSync(path), true), options),
+	);
 }
 
 /** Read-only admission must precede services, discovery and extension factories. */
 export function resolveWorkingSession(
 	input: WorkingSession | string | undefined,
-	options?: Pick<HydrateJournalOptions, "agentDir">,
+	options?: SyncHydrateOptions,
 ): WorkingSession | undefined {
 	if (input === undefined) {
 		return undefined;
 	}
 	if (typeof input === "string") {
 		const state = readWorkingSession(input, options);
-		return state.journal ? state : verifyIfPresent(state, options);
+		return state.journal ? state : markAdmittedSnapshot(verifyIfPresent(state, options));
 	}
 	return admitWorkingSessionJournal(copyWorkingSession(input), options);
 }
@@ -343,10 +381,10 @@ export async function resolveWorkingSessionAsync(
 	}
 	if (typeof input === "string") {
 		const state = await readWorkingSessionAsync(input, options);
-		return state.journal ? state : verifyIfPresent(state, options);
+		return state.journal ? state : markAdmittedSnapshot(verifyIfPresent(state, options));
 	}
 	const copy = copyWorkingSession(input);
-	return copy.journal ? hydrateIfAttestedAsync(copy, options) : verifyIfPresent(copy, options);
+	return copy.journal ? hydrateIfAttestedAsync(copy, options) : markAdmittedSnapshot(verifyIfPresent(copy, options));
 }
 
 /** Trusted preparation hint, not journal admission or a proof of arbitrary host memory. */
@@ -405,7 +443,10 @@ export function openWorkingSession(state: WorkingSession, agentDir?: string): Se
 	const envAgentDir = process.env[ENV_AGENT_DIR];
 	const effectiveAgentDir =
 		agentDir ?? (envAgentDir !== undefined && envAgentDir.length > 0 ? getAgentDir() : copy.launch?.agentDir);
-	return openAdmittedWorkingSession(admitWorkingSessionJournal(copy, { agentDir: effectiveAgentDir }), agentDir);
+	return openAdmittedWorkingSession(
+		admitWorkingSessionJournal(copy, { agentDir: effectiveAgentDir, deferHistory: true }),
+		agentDir,
+	);
 }
 
 /** Internal startup path: the caller owns the snapshot and has already compared its journal. */
