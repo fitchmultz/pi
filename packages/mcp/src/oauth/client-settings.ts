@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import type { McpFetch } from "../auth-provider.ts";
+import { explicitHttpPort } from "../config.ts";
 import type { OAuthClientMetadataDocument } from "./flow.ts";
 import { McpOAuthProvider, type McpOAuthStateStore } from "./provider.ts";
 import type { AuthorizationServerMetadata, OAuthClientInformationMixed } from "./types.ts";
@@ -210,10 +211,11 @@ export function loopbackSettings(settings: McpOAuthSettings): LoopbackSettings {
 	const configured = settings.callbackUrl ?? DEFAULT_REDIRECT_URL;
 	const url = new URL(configured);
 	const address = url.hostname.replace(/^\[|\]$/g, "");
-	const port = url.port ? Number(url.port) : settings.callbackPort;
+	const urlPort = explicitHttpPort(configured);
+	const port = urlPort ?? settings.callbackPort;
 	let fixedRedirectUrl: string | undefined;
 	// A configured URI with a port is sent exactly as written, since servers compare it as a string.
-	if (url.port) fixedRedirectUrl = settings.callbackUrl;
+	if (urlPort !== undefined) fixedRedirectUrl = configured;
 	else if (port !== undefined) {
 		url.port = String(port);
 		fixedRedirectUrl = url.href;

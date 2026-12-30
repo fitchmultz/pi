@@ -1,5 +1,5 @@
 import type { AuthProvider, McpFetch } from "../auth-provider.ts";
-import { standardRequestHeaders } from "../protocol/http-headers.ts";
+import { oauthChallengeParams, standardRequestHeaders } from "../protocol/http-headers.ts";
 import {
 	isJsonRpcNotification,
 	isJsonRpcRequest,
@@ -214,7 +214,7 @@ function contentType(response: Response): string | undefined {
 function needsAuthorization(response: Response): boolean {
 	if (response.status === 401) return true;
 	if (response.status !== 403) return false;
-	return /(?:^|[\s,])error="?insufficient_scope"?/i.test(response.headers.get("www-authenticate") ?? "");
+	return oauthChallengeParams(response.headers.get("www-authenticate"))?.get("error") === "insufficient_scope";
 }
 
 /** Statuses worth retrying when a stream fails to (re)open. */
@@ -230,18 +230,28 @@ function discard(response: Response): Promise<void> {
  * Reads a response body as text, decoding chunks as they arrive. Once the body exceeds `maxBytes`, the rest is
  * cancelled and the text holds only the first `maxBytes` bytes.
  */
-async function readBodyText(response: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+async function readBodyText(
+	response: Response,
+	maxBytes: number,
+	signal: AbortSignal,
+): Promise<{ text: string; truncated: boolean }> {
+	signal.throwIfAborted();
 	if (!response.body) return { text: "", truncated: false };
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
 	let text = "";
 	let remaining = maxBytes;
+	const onAbort = () => {
+		void reader.cancel(signal.reason).catch(() => {});
+	};
+	signal.addEventListener("abort", onAbort, { once: true });
 	try {
 		while (true) {
 			const { done, value } = await reader.read();
+			signal.throwIfAborted();
 			if (done) return { text: text + decoder.decode(), truncated: false };
 			if (value.byteLength > remaining) {
-				await reader.cancel().catch(() => {});
+				void reader.cancel().catch(() => {});
 				// Decoding a subarray copies only the kept bytes, so the result never references the dropped rest.
 				return { text: text + decoder.decode(value.subarray(0, remaining), { stream: true }), truncated: true };
 			}
@@ -249,7 +259,24 @@ async function readBodyText(response: Response, maxBytes: number): Promise<{ tex
 			text += decoder.decode(value, { stream: true });
 		}
 	} finally {
+		signal.removeEventListener("abort", onAbort);
 		reader.releaseLock();
+	}
+}
+
+/** Preserve cancellations when falling back to an empty diagnostic for a failed body read. */
+async function readErrorBody(response: Response, signal: AbortSignal): Promise<string> {
+	try {
+		return (await readBodyText(response, MAX_ERROR_BODY_BYTES, signal)).text;
+	} catch (error) {
+		signal.throwIfAborted();
+		if (
+			error instanceof McpAbortError ||
+			(error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name))
+		) {
+			throw error;
+		}
+		return "";
 	}
 }
 
@@ -331,6 +358,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		const statelessRequest = this.stateless && isJsonRpcRequest(message);
 		// Aborting the request's response stream already cancelled it.
 		if (this.stateless && isJsonRpcNotification(message) && message.method === "notifications/cancelled") return;
+		const streamSignal = signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal;
 		const response = await this.authorizedFetch(
 			"POST",
 			{
@@ -340,19 +368,17 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 					...(statelessRequest ? { ...headers, ...standardRequestHeaders(message.method, message.params) } : {}),
 				},
 				body: JSON.stringify(message),
-				// Closing the connection cancels a stateless request, also before its response arrives.
-				...(statelessRequest && signal ? { signal } : {}),
 			},
-			signal,
+			streamSignal,
 		);
 		if (statelessRequest && response.status >= 400 && response.status < 500 && response.status !== 401) {
-			const body = (await readBodyText(response, MAX_ERROR_BODY_BYTES).catch(() => ({ text: "" }))).text;
+			const body = await readErrorBody(response, streamSignal);
 			const error = jsonRpcErrorIn(body);
 			if (!error) throw new McpHttpError(response.status, describeHttpFailure(response.status, body), body);
 			this.emitMessage({ jsonrpc: "2.0", id: message.id, error });
 			return;
 		}
-		await this.checkResponse(response);
+		await this.checkResponse(response, streamSignal);
 		this.captureSession(response);
 
 		if (!isJsonRpcRequest(message)) {
@@ -368,14 +394,14 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		const type = contentType(response);
 		if (type === "application/json") {
 			const maxBytes = this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
-			const { text, truncated } = await readBodyText(response, maxBytes);
+			const { text, truncated } = await readBodyText(response, maxBytes, streamSignal);
 			if (truncated) throw new Error(`MCP JSON response exceeds ${maxBytes} bytes`);
 			const body: unknown = JSON.parse(text);
 			for (const item of Array.isArray(body) ? body : [body]) this.emitMessage(parseJsonRpcMessage(item));
 			return;
 		}
 		if (type === "text/event-stream" && response.body) {
-			void this.consumeResponseStream(response.body, message.id, signal);
+			void this.consumeResponseStream(response.body, message.id, streamSignal);
 			return;
 		}
 		await discard(response);
@@ -403,28 +429,23 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 
 	/**
 	 * Fetch with auth headers. A 401 (or a 403 asking for more scope) is handed to the auth provider
-	 * once, and the request is retried with whatever credentials it left behind. `init.signal` aborts
-	 * the fetch itself.
-	 *
-	 * `signal` only stops dispatch: getting a token or the authorization recovery can take a while, and a
-	 * request its sender gave up on in the meantime must not reach the server. It does not abort the shared
-	 * recovery, which other requests may wait for.
+	 * once, and the request is retried with whatever credentials it left behind. `signal` aborts the
+	 * fetch and prevents a retry after cancellation, without aborting the shared authorization recovery.
 	 */
 	private async authorizedFetch(
 		method: "GET" | "POST",
-		init: { headers: Record<string, string>; body?: string; signal?: AbortSignal },
-		signal?: AbortSignal,
+		init: { headers: Record<string, string>; body?: string },
+		signal: AbortSignal,
 	): Promise<Response> {
 		const onUnauthorized = this.options.authProvider?.onUnauthorized?.bind(this.options.authProvider);
-		const fetchSignal = init.signal ? AbortSignal.any([this.controller.signal, init.signal]) : this.controller.signal;
 		for (let attempt = 0; ; attempt++) {
 			const { headers, token } = await this.headers(init.headers);
-			if (signal?.aborted) throw new McpAbortError();
+			if (signal.aborted) throw new McpAbortError();
 			const response = await this.fetch(this.url, {
 				method,
 				headers,
 				body: init.body,
-				signal: fetchSignal,
+				signal,
 			});
 			if (attempt > 0 || !onUnauthorized || !needsAuthorization(response)) return response;
 			try {
@@ -455,10 +476,10 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		if (sessionId && !this.stateless) this.sessionIdValue = sessionId;
 	}
 
-	private async checkResponse(response: Response): Promise<void> {
+	private async checkResponse(response: Response, signal: AbortSignal): Promise<void> {
 		if (response.ok) return;
 		// Reads only the excerpt the error keeps and cancels the rest, so a huge error body is never buffered.
-		const body = (await readBodyText(response, MAX_ERROR_BODY_BYTES).catch(() => ({ text: "" }))).text;
+		const body = await readErrorBody(response, signal);
 		if (response.status === 401) throw new McpAuthRequiredError(response, body);
 		if (response.status === 404 && this.sessionIdValue) throw new McpSessionExpiredError(body);
 		throw new McpHttpError(response.status, describeHttpFailure(response.status, body), body);
@@ -474,7 +495,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 			maxEventBytes: this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES,
 			signal,
 			onId: (id) => {
-				cursor.lastEventId = id;
+				cursor.lastEventId = id || undefined;
 			},
 			onRetry: (delayMs) => {
 				cursor.retryMs = delayMs;
@@ -505,9 +526,8 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 	private async consumeResponseStream(
 		body: ReadableStream<Uint8Array>,
 		requestId: JsonRpcId,
-		signal: AbortSignal | undefined,
+		streamSignal: AbortSignal,
 	): Promise<void> {
-		const streamSignal = signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal;
 		const cursor: StreamCursor = { lastEventId: undefined, retryMs: undefined, received: false };
 		let answered = false;
 		const onMessage = (message: JsonRpcMessage) => {
@@ -527,12 +547,12 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 			// An aborted `signal`: the request settled without this stream (timed out, cancelled).
 			if (answered || streamSignal.aborted) return;
 			if (failure !== undefined && !this.isRetryable(failure)) break;
-			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
 			if (cursor.received) attempt = 0;
+			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
 			cursor.received = false;
 			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs), streamSignal))) return;
 			try {
-				stream = await this.openSseStream(cursor.lastEventId, signal);
+				stream = await this.openSseStream(cursor.lastEventId, streamSignal);
 				if (!stream) break;
 			} catch (error) {
 				failure = error;
@@ -586,7 +606,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 	/** Open a GET SSE stream. Resolves to undefined when the server answers 405 (no GET stream). */
 	private async openSseStream(
 		lastEventId: string | undefined,
-		signal?: AbortSignal,
+		signal = this.controller.signal,
 	): Promise<ReadableStream<Uint8Array> | undefined> {
 		const response = await this.authorizedFetch(
 			"GET",
@@ -595,7 +615,6 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 					accept: "text/event-stream",
 					...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
 				},
-				...(signal ? { signal } : {}),
 			},
 			signal,
 		);
@@ -603,7 +622,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 			await discard(response);
 			return undefined;
 		}
-		await this.checkResponse(response);
+		await this.checkResponse(response, signal);
 		this.captureSession(response);
 		const type = contentType(response);
 		if (type !== "text/event-stream" || !response.body) {

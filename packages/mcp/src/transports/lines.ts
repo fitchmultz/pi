@@ -6,7 +6,7 @@ const DEFAULT_MAX_STDERR_BYTES = 64 * 1024;
 export interface JsonRpcLineReaderOptions {
 	maxMessageBytes?: number;
 	maxStderrBytes?: number;
-	/** Every stderr chunk, decoded as UTF-8. */
+	/** Stderr text as it arrives, with UTF-8 characters preserved across byte chunks. */
 	onStderr?: (chunk: string) => void;
 	onMessage(message: JsonRpcMessage): void;
 	onError(error: unknown): void;
@@ -25,6 +25,7 @@ export class JsonRpcLineReader {
 	private stderrBuffer: Buffer | undefined;
 	private stderrOffset = 0;
 	private stderrLength = 0;
+	private stderrDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 	constructor(options: JsonRpcLineReaderOptions) {
 		this.options = options;
@@ -106,10 +107,13 @@ export class JsonRpcLineReader {
 			this.stderrOffset = (this.stderrOffset + tail.length) % buffer.length;
 			this.stderrLength = Math.min(this.stderrLength + tail.length, buffer.length);
 		}
-		this.options.onStderr?.(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("utf8"));
+		if (this.options.onStderr) {
+			const text = this.stderrDecoder.decode(chunk, { stream: true });
+			if (text) this.options.onStderr(text);
+		}
 	}
 
-	/** Ends stdout: a message without its newline is reported as an error and dropped. */
+	/** Flushes stderr, and reports and drops any stdout message without its newline. */
 	end(): void {
 		if (this.stdoutPendingBytes > 0 && Buffer.concat(this.stdoutChunks).toString("utf8").trim()) {
 			this.options.onError(new Error("MCP stdio server closed with an incomplete JSON-RPC message"));
@@ -117,5 +121,7 @@ export class JsonRpcLineReader {
 		this.stdoutChunks = [];
 		this.stdoutPendingBytes = 0;
 		this.discardingStdout = false;
+		const stderr = this.stderrDecoder.decode();
+		if (stderr) this.options.onStderr?.(stderr);
 	}
 }

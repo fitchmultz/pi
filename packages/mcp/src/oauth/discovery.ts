@@ -5,8 +5,10 @@
  */
 
 import type { McpFetch } from "../auth-provider.ts";
+import { oauthChallengeParams } from "../protocol/http-headers.ts";
 import { LATEST_PROTOCOL_VERSION } from "../protocol/types.ts";
-import { OAuthIssuerMismatchError } from "./errors.ts";
+import { assertSameIssuer, secureEndpoint } from "./endpoints.ts";
+import { OAuthInsecureEndpointError } from "./errors.ts";
 import {
 	type AuthorizationServerMetadata,
 	type OAuthChallenge,
@@ -15,6 +17,10 @@ import {
 	parseAuthorizationServerMetadata,
 	parseProtectedResourceMetadata,
 } from "./types.ts";
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+// Match Fetch's redirect limit, while checking the scheme on each hop ourselves.
+const MAX_METADATA_REDIRECTS = 20;
 
 function discard(response: Response | undefined): void {
 	void response?.body?.cancel().catch(() => {});
@@ -30,28 +36,15 @@ function pathSuffix(pathname: string): string {
 	return pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
 }
 
-function field(header: string, name: string): string | undefined {
-	const match = header.match(new RegExp(String.raw`(?:^|[,\s])${name}=(?:"([^"]*)"|([^\s,]+))`, "i"));
-	// An empty value (`scope=""`) carries no information, so it counts as absent.
-	return match?.[1] || match?.[2] || undefined;
-}
-
 export function parseWwwAuthenticate(header: string | null): OAuthChallenge {
-	if (!header) return {};
-	const scheme = header.trimStart().split(/\s+/, 1)[0]?.toLowerCase();
-	if (scheme !== "bearer" && scheme !== "dpop") return {};
-	const resourceMetadata = field(header, "resource_metadata");
-	let resourceMetadataUrl: URL | undefined;
-	if (resourceMetadata) {
-		try {
-			resourceMetadataUrl = new URL(resourceMetadata);
-		} catch {}
-	}
+	const fields = oauthChallengeParams(header);
+	if (!fields) return {};
+	const metadata = fields.get("resource_metadata");
 	return {
-		resourceMetadataUrl,
-		scope: field(header, "scope"),
-		error: field(header, "error"),
-		errorDescription: field(header, "error_description"),
+		resourceMetadataUrl: metadata && URL.canParse(metadata) ? new URL(metadata) : undefined,
+		scope: fields.get("scope") || undefined,
+		error: fields.get("error") || undefined,
+		errorDescription: fields.get("error_description") || undefined,
 	};
 }
 
@@ -61,10 +54,18 @@ async function fetchMetadata(
 	protocolVersion: string,
 	signal: AbortSignal | undefined,
 ): Promise<Response> {
-	return fetch(url, {
-		headers: { Accept: "application/json", "MCP-Protocol-Version": protocolVersion },
-		signal,
-	});
+	for (let redirects = 0; ; redirects++) {
+		const response = await fetch(secureEndpoint(url), {
+			headers: { Accept: "application/json", "MCP-Protocol-Version": protocolVersion },
+			redirect: "manual",
+			signal,
+		});
+		const location = REDIRECT_STATUSES.has(response.status) ? response.headers.get("location") : null;
+		if (location === null) return response;
+		discard(response);
+		if (redirects >= MAX_METADATA_REDIRECTS) throw new TypeError("Too many OAuth metadata redirects");
+		url = new URL(location, url);
+	}
 }
 
 export async function discoverProtectedResourceMetadata(
@@ -121,7 +122,7 @@ export async function discoverAuthorizationServerMetadata(
 	options: { fetch?: McpFetch; protocolVersion?: string; skipIssuerValidation?: boolean; signal?: AbortSignal } = {},
 ): Promise<AuthorizationServerMetadata | undefined> {
 	const fetch = options.fetch ?? globalThis.fetch;
-	for (const { url } of buildAuthorizationServerDiscoveryUrls(authorizationServerUrl)) {
+	for (const { url } of buildAuthorizationServerDiscoveryUrls(secureEndpoint(authorizationServerUrl))) {
 		const response = await fetchMetadata(
 			url,
 			fetch,
@@ -134,12 +135,7 @@ export async function discoverAuthorizationServerMetadata(
 			throw new Error(`HTTP ${response.status} loading authorization server metadata from ${url}`);
 		}
 		const metadata = parseAuthorizationServerMetadata(await response.json());
-		if (!options.skipIssuerValidation) {
-			const expected = String(authorizationServerUrl);
-			// URL parsing adds a trailing slash to bare origins, so compare without one on either side.
-			const trim = (value: string) => (value.endsWith("/") ? value.slice(0, -1) : value);
-			if (trim(metadata.issuer) !== trim(expected)) throw new OAuthIssuerMismatchError(expected, metadata.issuer);
-		}
+		if (!options.skipIssuerValidation) assertSameIssuer(String(authorizationServerUrl), metadata.issuer);
 		return metadata;
 	}
 	return undefined;
@@ -166,6 +162,7 @@ export async function discoverOAuthServerInfo(
 	} catch (error) {
 		if (
 			options.signal?.aborted ||
+			error instanceof OAuthInsecureEndpointError ||
 			error instanceof TypeError ||
 			(error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))
 		) {
@@ -185,6 +182,7 @@ export async function discoverOAuthServerInfo(
 			throw new Error(`HTTP ${response.status} loading authorization server metadata from ${url}`);
 		}
 		const metadata = parseAuthorizationServerMetadata(await response.json());
+		secureEndpoint(metadata.issuer);
 		return { authorizationServerUrl: metadata.issuer, authorizationServerMetadata: metadata, resourceMetadata };
 	}
 	const authorizationServerUrl = resourceMetadata?.authorization_servers?.[0] ?? String(new URL("/", serverUrl));

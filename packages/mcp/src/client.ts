@@ -729,6 +729,7 @@ export class McpClient {
 				options.signal?.removeEventListener("abort", close);
 			});
 		const endedEarly = closed.then(() => {
+			if (options.signal?.aborted) throw new McpAbortError();
 			throw new Error("MCP subscription ended before the server acknowledged it");
 		});
 		// Only the race waits for it; once acknowledged, the caller waits for `closed`.

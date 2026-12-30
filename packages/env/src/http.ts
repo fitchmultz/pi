@@ -44,7 +44,8 @@ export interface ConnectionFetch {
  */
 export function connectionFetch(connection: Connection, options: OpenHttpOptions = {}): ConnectionFetch {
 	let current: Promise<MachineHttp> | undefined;
-	let closed = false;
+	const lifetime = new AbortController();
+	const closeSignal = lifetime.signal;
 	// A program forgotten after it ended or failed a request as lost is closed too, which releases its connection
 	// (and ends it, should it still run).
 	const forget = (opening: Promise<MachineHttp>) => {
@@ -56,7 +57,7 @@ export function connectionFetch(connection: Connection, options: OpenHttpOptions
 	};
 	const program = (): Promise<MachineHttp> => {
 		if (current !== undefined) return current;
-		const opening = openHttp(connection, options);
+		const opening = openHttpProgram(connection, options, closeSignal);
 		current = opening;
 		opening.then(
 			(http) => http.ended.then(() => forget(opening)),
@@ -66,10 +67,12 @@ export function connectionFetch(connection: Connection, options: OpenHttpOptions
 	};
 	return {
 		fetch: async (input, init) => {
-			if (closed) throw new RemoteError({ code: "unknown", message: "Closed" });
+			closeSignal.throwIfAborted();
 			const request = new Request(input, init);
+			request.signal.throwIfAborted();
 			const opening = program();
-			const http = await untilAborted(opening, request.signal);
+			const http = await untilAborted(opening, AbortSignal.any([request.signal, closeSignal]));
+			closeSignal.throwIfAborted();
 			try {
 				return await http.fetch(request);
 			} catch (error) {
@@ -78,12 +81,8 @@ export function connectionFetch(connection: Connection, options: OpenHttpOptions
 			}
 		},
 		close: () => {
-			closed = true;
-			void current?.then(
-				(http) => http.close(),
-				() => {},
-			);
-			current = undefined;
+			lifetime.abort(new RemoteError({ code: "unknown", message: "Closed" }));
+			if (current !== undefined) forget(current);
 		},
 	};
 }
@@ -107,8 +106,17 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
  * `connectionFetch` does. A daemon without
  * `exe` in `hello`, or without the `process` feature, fails with code `not_supported`.
  */
-export async function openHttp(connection: Connection, options: OpenHttpOptions = {}): Promise<MachineHttp> {
-	const info = await connection.info();
+export function openHttp(connection: Connection, options: OpenHttpOptions = {}): Promise<MachineHttp> {
+	return openHttpProgram(connection, options);
+}
+
+async function openHttpProgram(
+	connection: Connection,
+	options: OpenHttpOptions,
+	signal?: AbortSignal,
+): Promise<MachineHttp> {
+	const info = await connection.info(signal);
+	signal?.throwIfAborted();
 	const exe = info.exe;
 	if (exe === undefined || !info.features?.includes("process")) {
 		throw new RemoteError({
@@ -157,11 +165,14 @@ export async function openHttp(connection: Connection, options: OpenHttpOptions 
 		over = true;
 		void http.close();
 	};
+	signal?.addEventListener("abort", close, { once: true });
 	try {
 		await http.info();
 	} catch (error) {
 		close();
 		throw error;
+	} finally {
+		signal?.removeEventListener("abort", close);
 	}
 	return {
 		// Async, so an invalid input rejects as `fetch` does instead of throwing.
@@ -218,7 +229,8 @@ async function followRedirects(
 	let url = new URL(request.url);
 	const headers = new Headers(request.headers);
 	// Reading a body that is a stream waits for its writer, which an abort must not.
-	let body = request.body === null ? undefined : new Uint8Array(await untilAborted(request.arrayBuffer(), signal));
+	signal.throwIfAborted();
+	let body = request.body === null ? undefined : await readRequestBody(request.body, signal);
 	for (let redirects = 0; ; redirects++) {
 		const response = await dispatch({ method, url, headers, body, signal, redirected: redirects > 0 });
 		if (!REDIRECT_STATUSES.has(response.status) || request.redirect === "manual") return response;
@@ -244,6 +256,38 @@ async function followRedirects(
 			for (const name of strip) headers.delete(name);
 		}
 		url = next;
+	}
+}
+
+async function readRequestBody(
+	body: ReadableStream<Uint8Array>,
+	signal: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer>> {
+	const reader = body.getReader();
+	const onAbort = () => {
+		void reader.cancel(signal.reason).catch(() => {});
+	};
+	signal.addEventListener("abort", onAbort, { once: true });
+	try {
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		while (true) {
+			const { done, value } = await reader.read();
+			signal.throwIfAborted();
+			if (done) break;
+			chunks.push(value);
+			size += value.byteLength;
+		}
+		const bytes = new Uint8Array(size);
+		let offset = 0;
+		for (const chunk of chunks) {
+			bytes.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return bytes;
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+		reader.releaseLock();
 	}
 }
 
