@@ -412,6 +412,7 @@ async function runWorkerAttempt(
 		exitIntent: boolean;
 		completed: CompletedWorkingSession | undefined;
 		startupStage: RestartStartupStage | undefined;
+		startupStageProgress: number;
 	} = {
 		attempt: {
 			kind: "starting",
@@ -426,6 +427,7 @@ async function runWorkerAttempt(
 		exitIntent: false,
 		completed: undefined,
 		startupStage: undefined,
+		startupStageProgress: 0,
 	};
 	const recordStartupStage = (stage: unknown): void => {
 		if (state.attempt.kind !== "starting" || config.handoff === undefined) {
@@ -436,6 +438,38 @@ async function runWorkerAttempt(
 		const next = nextStartupStage(stage, state.startupStage);
 		if (next !== undefined) {
 			state.startupStage = next;
+			state.startupStageProgress = 0;
+			state.attempt.deadline?.refresh();
+		}
+	};
+	const recordStartupProgress = (stage: unknown, completed: unknown): void => {
+		if (
+			state.attempt.kind !== "starting" ||
+			config.handoff === undefined ||
+			typeof completed !== "number" ||
+			!Number.isSafeInteger(completed) ||
+			completed <= 0
+		) {
+			return;
+		}
+		const knownStage = RESTART_STARTUP_STAGES.find((candidate) => candidate === stage);
+		if (knownStage === undefined) {
+			return;
+		}
+		if (state.startupStage === undefined) {
+			state.startupStage = knownStage;
+			state.startupStageProgress = completed;
+			state.attempt.deadline?.refresh();
+			return;
+		}
+		const currentIndex = RESTART_STARTUP_STAGES.indexOf(state.startupStage);
+		const nextIndex = RESTART_STARTUP_STAGES.indexOf(knownStage);
+		if (nextIndex > currentIndex) {
+			state.startupStage = knownStage;
+			state.startupStageProgress = completed;
+			state.attempt.deadline?.refresh();
+		} else if (nextIndex === currentIndex && completed > state.startupStageProgress) {
+			state.startupStageProgress = completed;
 			state.attempt.deadline?.refresh();
 		}
 	};
@@ -486,6 +520,9 @@ async function runWorkerAttempt(
 				break;
 			case "pi:startup":
 				recordStartupStage(value.stage);
+				break;
+			case "pi:startup-progress":
+				recordStartupProgress(value.stage, value.completed);
 				break;
 			case "pi:completed":
 				recordCompleted(value.completed);
@@ -711,7 +748,7 @@ function prepareRestartTransition(
 	} catch (error) {
 		const failure = `Could not select the updated runtime: ${error instanceof Error ? error.message : String(error)}`;
 		console.error(failure);
-		return { launch: previous, fallback: undefined, handoff: { ...handoff, failure } };
+		return { launch: previous, fallback: undefined, handoff: { ...handoff, failure, extensions: undefined } };
 	}
 }
 

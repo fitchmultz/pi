@@ -94,6 +94,7 @@ function parseHandoff(raw: unknown): Receipt["handoff"] {
 		workingSession: requireStringField(record, "workingSession"),
 		message: optionalStringField(record, "message"),
 		failure: optionalStringField(record, "failure"),
+		extensions: record.extensions === undefined ? undefined : requireStringArrayField(record, "extensions"),
 	};
 }
 
@@ -131,7 +132,7 @@ interface Receipt {
 	compileCacheDir?: string;
 	managedInvocation?: string;
 	managedWorker?: string;
-	handoff?: { sessionId: string; workingSession: string; message?: string; failure?: string };
+	handoff?: { sessionId: string; workingSession: string; message?: string; failure?: string; extensions?: string[] };
 }
 
 async function fixture() {
@@ -556,6 +557,18 @@ process.exitCode = await superviseCli(${JSON.stringify(getRestartRuntimeWorker(r
 		expect(f.read().map((r) => r.runtime)).toEqual(["A", "B", "B"]);
 		expect(f.read()[2].args).toContain(join(f.root, "v1.ts"));
 	});
+	it("keeps the previous extensions when the updated runtime cannot be selected", async () => {
+		const f = await fixture();
+		const request = { ...f.request, runtime: join(f.root, "vanished") };
+		const a = f.release("A", `if (!handoff) restart(${JSON.stringify(request)}); else ready();`);
+		f.select(a);
+		expect(await f.run(a)).toBe(0);
+		const receipts = f.read();
+		expect(receipts.map((receipt) => receipt.runtime)).toEqual(["A", "A"]);
+		expect(receipts[1].args).toContain(join(f.root, "v1.ts"));
+		expect(receipts[1].handoff?.extensions).toBeUndefined();
+		expect(receipts[1].handoff?.failure).toContain("Could not select the updated runtime");
+	});
 	it.each([
 		"process.exit(17);",
 		"process.exit(0);",
@@ -609,6 +622,51 @@ ready();`,
 			expect(f.read().at(-1)?.handoff?.failure?.includes("Last startup step: starting the terminal.") ?? false).toBe(
 				!advances,
 			);
+		},
+		10_000,
+	);
+	it.each([true, false])(
+		"extends the restart deadline on strictly increasing intra-stage pi:startup-progress only (advances: %s)",
+		async (advances) => {
+			const f = await fixture();
+			onTestFinished(useLauncherClock());
+			const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
+			f.release(
+				"B",
+				`const reportStage = stage => process.send({type: "pi:startup", stage});
+const reportProgress = (stage, completed) => process.send({type: "pi:startup-progress", stage, completed});
+reportStage("reading the saved session");
+process.send(1750);
+reportProgress("reading the saved session", 0);
+reportProgress("reading the saved session", -5);
+reportProgress("unknown", 100);
+if (${advances}) {
+	reportProgress("reading the saved session", 1024);
+	process.send(1750);
+	reportProgress("reading the saved session", 2048);
+	process.send(1750);
+	ready();
+} else {
+	reportProgress("reading the saved session", 1024);
+	process.send(1750);
+	// Repeated or regressing progress must NOT refresh the stall timer.
+	reportProgress("reading the saved session", 1024);
+	reportProgress("reading the saved session", 512);
+	process.send(1750);
+	ready();
+}`,
+			);
+			f.select(a);
+			expect(await f.run(a)).toBe(0);
+			expect(f.read().map((r) => r.runtime)).toEqual(advances ? ["A", "B"] : ["A", "B", "A"]);
+			expect(
+				f
+					.read()
+					.at(-1)
+					?.handoff?.failure?.includes(
+						"made no startup progress within 3 seconds. Last startup step: reading the saved session.",
+					) ?? false,
+			).toBe(!advances);
 		},
 		10_000,
 	);

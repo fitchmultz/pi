@@ -35,6 +35,7 @@ import { type Theme, theme } from "../theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
+import { registeredFlags } from "./flags.ts";
 import { getStreamFilter, isContextProjection } from "./loader.ts";
 import { settledHandler } from "./settled-handler.ts";
 import type {
@@ -906,15 +907,7 @@ export class ExtensionRunner {
 	}
 
 	getFlags(): Map<string, ExtensionFlag> {
-		const allFlags = new Map<string, ExtensionFlag>();
-		for (const ext of this.extensions) {
-			for (const [name, flag] of ext.flags) {
-				if (!allFlags.has(name)) {
-					allFlags.set(name, flag);
-				}
-			}
-		}
-		return allFlags;
+		return registeredFlags(this.extensions);
 	}
 
 	setFlagValue(name: string, value: boolean | string): void {

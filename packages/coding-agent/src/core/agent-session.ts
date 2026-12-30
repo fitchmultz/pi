@@ -114,6 +114,7 @@ import {
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
 import { captureHtmlSession, loadHtmlExport } from "./export-html.lazy.ts";
+import { compatibleFlagValues, registeredFlagTypes } from "./extensions/flags.ts";
 import {
 	type AgentActivityOutcome,
 	type BackgroundToolMessageDetails,
@@ -184,12 +185,15 @@ import {
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
+	activeSessionBranch,
 	type BranchSummaryEntry,
 	type CompactionProviderSummary,
 	type ContextEditEntry,
 	getLatestCompactionEntry,
 	getMessagesBeforeKept,
 	projectionForAccounting,
+	readonlySessionEntries,
+	readonlySessionHeader,
 	type SessionEntry,
 	SessionManager,
 	type SessionProjection,
@@ -232,14 +236,31 @@ import {
 	attestWorkingSessionJournal,
 	copyWorkingSession,
 	copyWorkingSessionMemory,
+	takeAdmittedWorkingSessionMemory,
 	type WorkingSession,
 	type WorkingSessionBoundary,
 	WorkingSessionGate,
 	type WorkingSessionHold,
 	type WorkingSessionHost,
 	type WorkingSessionLaunch,
+	type WorkingSessionMemory,
 	type WorkingSessionSaveEvent,
 } from "./working-session.ts";
+
+const admittedWorkingSessionRestorers = new WeakMap<AgentSession, (state: WorkingSession) => void>();
+
+/**
+ * Internal startup helper: restores memory from a snapshot admitted by `working-session.ts`,
+ * falling back to full validation if the snapshot does not carry a one-time admission token.
+ */
+export function restoreAdmittedWorkingSession(session: AgentSession, state: WorkingSession): void {
+	const restore = admittedWorkingSessionRestorers.get(session);
+	if (!restore) {
+		session.restoreWorkingSession(state);
+		return;
+	}
+	restore(state);
+}
 
 /**
  * Stream functions that resolve auth through a given ModelRuntime themselves, such as the one
@@ -649,8 +670,7 @@ export class AgentSession {
 		return this._agentRunAbortController?.signal.aborted ?? false;
 	}
 	private _promptPreflightCount = 0;
-	private _idleWaitPromise: Promise<void> | undefined;
-	private _resolveIdleWait: (() => void) | undefined;
+	private readonly _idleWaits = new Map<"foreground" | "settled", PromiseWithResolvers<void>>();
 
 	/** Identical captions (including image-only prompts) can be in both queues while another is in flight. */
 	private _steeringMessages = new Map<UserMessage, string>();
@@ -690,7 +710,7 @@ export class AgentSession {
 	private _failedResponse: AssistantMessage | undefined;
 
 	// Bash execution state
-	private readonly _bashAbortControllers = new Set<AbortController>();
+	private readonly _bashRuns = new Map<AbortController, Promise<void>>();
 	private _pendingBashMessages: BashExecutionMessage[] = [];
 
 	// Extension system
@@ -798,6 +818,10 @@ export class AgentSession {
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
+		admittedWorkingSessionRestorers.set(this, (state) => {
+			this.workingSessionGate.beforeMutation();
+			this._applyRestoredWorkingSessionMemory(takeAdmittedWorkingSessionMemory(state));
+		});
 		this._agentDir = config.agentDir ?? config.sessionManager.getAgentDir();
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
@@ -859,7 +883,7 @@ export class AgentSession {
 		this.agent.onTurnBoundary = () => this._grantWorkingSession("turn");
 		this.workingSessionGate.onIdle = () => {
 			this._flushBackgroundRuns();
-			if (this.isIdle && !this.isSettling) void this._grantWorkingSession("settled");
+			this._resolveIdleWaitIfIdle();
 		};
 		this.agent.onIdle = this.workingSessionGate.onIdle;
 	}
@@ -878,7 +902,7 @@ export class AgentSession {
 	setWorkingSessionReady(ready: boolean): void {
 		this.workingSessionGate.beforeMutation();
 		this._workingSessionReady = ready;
-		if (ready && this.isIdle && !this.isSettling) void this._grantWorkingSession("settled");
+		if (ready) void this._grantWorkingSession("settled");
 	}
 
 	get workingSessionReady(): boolean {
@@ -893,6 +917,8 @@ export class AgentSession {
 	async acquireWorkingSession(
 		options: {
 			boundary?: WorkingSessionBoundary;
+			/** Take a settled cut now or refuse; never wait for new idle during final exit. */
+			requireIdle?: boolean;
 			/** Persisted sessions use their journal by default. Request inline entries for a portable snapshot. */
 			entries?: "inline" | "journal";
 			signal?: AbortSignal;
@@ -904,6 +930,8 @@ export class AgentSession {
 			throw new Error("Cannot acquire a working session from an active native callback");
 		if (this._workingSessionRequest || this.workingSessionGate.reserved)
 			throw new Error("Native working session acquisition already active");
+		if (options.requireIdle && !this._canGrantWorkingSession("settled"))
+			throw new Error("Native working session is not ready or still has admitted work");
 		if (!this._resourceLoader.getWorkingSessionResources)
 			throw new Error("Native working-session capture requires ResourceLoader persistence support");
 		if (!this.workingSessionLaunch)
@@ -938,22 +966,26 @@ export class AgentSession {
 				},
 				onInvalidate: options.onInvalidate,
 			};
-			if (this.isIdle && !this.isSettling) void this._grantWorkingSession("settled");
+			void this._grantWorkingSession("settled");
 		});
+	}
+
+	private _canGrantWorkingSession(boundary: WorkingSessionBoundary): boolean {
+		if (
+			!this._workingSessionReady ||
+			this.workingSessionGate.reserved ||
+			this.workingSessionGate.busy ||
+			this.isBashRunning
+		) {
+			return false;
+		}
+		return boundary === "settled" ? this.isIdle && !this.isSettling : !this.isCompacting && !this.isRetrying;
 	}
 
 	private async _grantWorkingSession(boundary: WorkingSessionBoundary): Promise<void> {
 		const request = this._workingSessionRequest;
-		if (
-			!request ||
-			!this._workingSessionReady ||
-			this.workingSessionGate.reserved ||
-			this.workingSessionGate.busy ||
-			(boundary === "turn" && request.boundary !== "turn")
-		)
+		if (!request || (boundary === "turn" && request.boundary !== "turn") || !this._canGrantWorkingSession(boundary))
 			return;
-		if (boundary === "settled" && this.agent.state.isStreaming) return;
-		if (this.isBashRunning || this.isCompacting || this.isRetrying) return;
 		this._workingSessionRequest = undefined;
 		const reservation = this.workingSessionGate.reserve(request.onInvalidate);
 		this._cacheWarmer?.cancel();
@@ -993,7 +1025,7 @@ export class AgentSession {
 			reservation.invalidated.throwIfAborted();
 			if (this.workingSessionGate.busy) throw new Error("Native activity changed during save preparation");
 			const queues = this.agent.getQueuedMessages();
-			const header = this.sessionManager.getHeader();
+			const header = readonlySessionHeader(this.sessionManager);
 			if (!header) throw new Error("Native session header missing");
 			const activeTools = this.getActiveToolNames();
 			const defaultToolDeltas =
@@ -1003,12 +1035,13 @@ export class AgentSession {
 					? attestWorkingSessionJournal(
 							this.sessionFile,
 							header,
-							this.sessionManager.getEntries({ images: "defer" }),
+							readonlySessionEntries(this.sessionManager),
 							resolveJournalBlobStore(
 								this.sessionFile,
 								this.sessionManager.getAgentDir(),
 								this.sessionManager.getCustomSessionDir(),
 							),
+							this.sessionManager.getJournalLineDigests(),
 						)
 					: undefined;
 			const state = copyWorkingSession({
@@ -1094,7 +1127,10 @@ export class AgentSession {
 	/** SDK startup hydrates pending payloads directly, before session_start. No input replay. */
 	restoreWorkingSession(state: WorkingSession): void {
 		this.workingSessionGate.beforeMutation();
-		const memory = copyWorkingSessionMemory(state);
+		this._applyRestoredWorkingSessionMemory(copyWorkingSessionMemory(state));
+	}
+
+	private _applyRestoredWorkingSessionMemory(memory: WorkingSessionMemory): void {
 		const launch = memory.launch ?? this.workingSessionLaunch;
 		if (!this._resourceLoader.getWorkingSessionResources || !launch)
 			throw new Error(
@@ -1127,8 +1163,10 @@ export class AgentSession {
 		this._syncPersistentClock();
 		this._baseSystemPromptOptions = this._restoreWorkingSessionPrompt(memory.prompt);
 		this._runSystemPromptOptions = memory.runPrompt;
-		for (const [name, value] of memory.flags)
-			this._resourceLoader.getExtensions().runtime.flagValues.set(name, value);
+		const { extensions, runtime } = this._resourceLoader.getExtensions();
+		for (const [name, value] of compatibleFlagValues(memory.flags, registeredFlagTypes(extensions))) {
+			runtime.flagValues.set(name, value);
+		}
 		this.workingSessionLaunch = launch;
 		this._workingSessionMode = memory.mode;
 	}
@@ -1325,7 +1363,7 @@ export class AgentSession {
 
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
 	private _recordSelection(): void {
-		const branch = this.sessionManager.getBranch({ images: "defer" });
+		const branch = activeSessionBranch(this.sessionManager).path;
 		this._recordModelSelection(branch);
 		this._recordThinkingLevel(branch);
 	}
@@ -1337,7 +1375,7 @@ export class AgentSession {
 	 * the branch holds a virtual one; checking a physical selection against responses would record
 	 * it on every prompt while `prepareRequest` redirects to another model.
 	 */
-	private _recordModelSelection(branch: SessionEntry[]): void {
+	private _recordModelSelection(branch: readonly SessionEntry[]): void {
 		const model = this.model;
 		if (!model) return;
 		const getModel = (provider: string, modelId: string) => this._modelRuntime.getModel(provider, modelId);
@@ -1354,7 +1392,7 @@ export class AgentSession {
 	 * level is compared after clamping to the current model, so a level clamped on resume (e.g.
 	 * `xhigh` running as `high`) is not recorded over the requested one.
 	 */
-	private _recordThinkingLevel(branch: SessionEntry[]): void {
+	private _recordThinkingLevel(branch: readonly SessionEntry[]): void {
 		const recorded = branch.findLast((entry) => entry.type === "thinking_level_change");
 		if (!recorded) return;
 		const recordedLevel = recorded.thinkingLevel as ThinkingLevel;
@@ -2390,30 +2428,21 @@ export class AgentSession {
 		}
 	}
 
-	private _getIdleWaitPromise(): Promise<void> {
-		if (!this._idleWaitPromise) {
-			this._idleWaitPromise = new Promise((resolve) => {
-				this._resolveIdleWait = resolve;
-			});
-		}
-		return this._idleWaitPromise;
-	}
-
 	private _resolveIdleWaitIfIdle(): void {
-		if (!this.isIdle || !this._resolveIdleWait) {
-			return;
+		for (const [boundary, wait] of this._idleWaits) {
+			if (this._isIdleAt(boundary)) {
+				this._idleWaits.delete(boundary);
+				wait.resolve();
+			}
 		}
-		const resolve = this._resolveIdleWait;
-		this._idleWaitPromise = undefined;
-		this._resolveIdleWait = undefined;
-		resolve();
+		void this._grantWorkingSession("settled");
 	}
 
 	private async _emitAgentSettled(): Promise<void> {
 		const aborted = this._agentRunAbortRequested;
 		const runner = this._extensionRunner;
-		this._agentRunAbortController = undefined;
 		this._isEmittingAgentSettled = true;
+		this._agentRunAbortController = undefined;
 		try {
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
@@ -3125,12 +3154,17 @@ export class AgentSession {
 		return this._isAgentRunActive;
 	}
 
-	/** Whether the session has no active agent run, compaction, branch summary, retry, or queued continuation. */
 	get isIdle(): boolean {
-		return !this._isAgentRunActive && !this.isCompacting && this._compactionFlushAbortController === undefined;
+		return (
+			!this._isAgentRunActive &&
+			!this.agent.state.isStreaming &&
+			!this.isRetrying &&
+			!this.isCompacting &&
+			this._compactionFlushAbortController === undefined
+		);
 	}
 
-	/** Settled handlers and their deferred prompts may still be awaiting work while isIdle is true. */
+	/** Settled handlers and the turns they deferred can still be pending when the foreground is idle. */
 	get isSettling(): boolean {
 		return this._isEmittingAgentSettled || this._deferredSettledActions.length > 0 || this._settledBatches.size > 0;
 	}
@@ -3676,7 +3710,7 @@ export class AgentSession {
 		if (firstKeptEntryId === null) return new Set(candidates);
 
 		const kept = new Set<string>();
-		const branch = manager.getBranch({ images: "defer" });
+		const branch = activeSessionBranch(manager).path;
 		const lastCompactionIndex = branch.findLastIndex((entry) => entry.type === "compaction");
 		const windowEntryIds =
 			lastCompactionIndex >= 0 ? new Set(branch.slice(lastCompactionIndex + 1).map((entry) => entry.id)) : undefined;
@@ -3729,7 +3763,7 @@ export class AgentSession {
 		currentSystemMessages: SystemMessage[];
 		mentioned: Set<string>;
 	} {
-		const branch = this.sessionManager.getBranch({ images: "defer" });
+		const branch = activeSessionBranch(this.sessionManager).path;
 		const branchSystemMessages = branch.flatMap((entry) =>
 			entry.type === "message" && entry.message.role === "system" ? [entry.message] : [],
 		);
@@ -3739,9 +3773,9 @@ export class AgentSession {
 		// system messages for uncompacted branches or legacy pre-snapshot compactions.
 		const projectedSystemMessages =
 			latestCompaction?.type === "compaction" && latestCompaction.systemMessage !== undefined
-				? this.sessionManager
-						.buildSessionProjection()
-						.messages.filter((message): message is SystemMessage => message.role === "system")
+				? projectionForAccounting(this.sessionManager).messages.filter(
+						(message): message is SystemMessage => message.role === "system",
+					)
 				: [];
 		const currentSystemMessages = projectedSystemMessages.length > 0 ? projectedSystemMessages : branchSystemMessages;
 		// Tools the branch ever added or removed. Removed tools stay inactive.
@@ -3885,8 +3919,8 @@ export class AgentSession {
 			this._runContextFilesReplaced = false;
 			this._runPersistentClockMode = "none";
 			this._persistentPromptOverridden = false;
-			await this._emitAgentSettled();
 			restoreForeground();
+			await this._emitAgentSettled();
 		}
 	}
 
@@ -4814,6 +4848,10 @@ export class AgentSession {
 	 */
 	async abort(reclaimSteering?: (prompts: QueuedPrompt[]) => void): Promise<void> {
 		const submitted = reclaimSteering && this.agent.submittedSteering;
+		// Bash is cancelled separately. If it was cancelled too, join its result before returning.
+		const cancelledBash = [...this._bashRuns].flatMap(([controller, settled]) =>
+			controller.signal.aborted ? [settled] : [],
+		);
 		this._abortForeground();
 		const background = this._cancelBackgroundRuns("Session aborted");
 		if (reclaimSteering && submitted?.length) {
@@ -4827,8 +4865,9 @@ export class AgentSession {
 				this._emitQueueUpdate();
 			}
 		}
-		await background;
-		await this.waitForIdle();
+		await Promise.all([background, ...cancelledBash]);
+		// A session switch can retire a runner whose settled handler is still waiting on it.
+		await this._waitForIdle("foreground");
 	}
 
 	private _abortForeground(): void {
@@ -4853,11 +4892,27 @@ export class AgentSession {
 		}
 	}
 
-	async waitForIdle(): Promise<void> {
-		if (this.isIdle) {
-			return;
+	waitForIdle(): Promise<void> {
+		return this._waitForIdle("foreground");
+	}
+
+	/** Handoff must join settled handlers and admitted activity before it can capture. */
+	waitForSettled(): Promise<void> {
+		return this._waitForIdle("settled");
+	}
+
+	private _isIdleAt(boundary: "foreground" | "settled"): boolean {
+		return this.isIdle && (boundary === "foreground" || (!this.isSettling && !this.workingSessionGate.busy));
+	}
+
+	private _waitForIdle(boundary: "foreground" | "settled"): Promise<void> {
+		if (this._isIdleAt(boundary)) return Promise.resolve();
+		let wait = this._idleWaits.get(boundary);
+		if (!wait) {
+			wait = Promise.withResolvers<void>();
+			this._idleWaits.set(boundary, wait);
 		}
-		await this._getIdleWaitPromise();
+		return wait.promise;
 	}
 
 	/**
@@ -5246,7 +5301,7 @@ export class AgentSession {
 		this._startingManualCompactions++;
 		try {
 			this._abortForeground();
-			await this.waitForIdle();
+			await this._waitForIdle("foreground");
 			this.workingSessionGate.admitTurn(runner);
 			this._compactionAbortController = new AbortController();
 		} finally {
@@ -6475,7 +6530,8 @@ export class AgentSession {
 		extensionsResult.runtime.runWorkingSessionActivity = (action, lifetime) =>
 			this.workingSessionGate.run(action, lifetime);
 		if (options.flagValues) {
-			for (const [name, value] of options.flagValues) {
+			const types = registeredFlagTypes(extensionsResult.extensions);
+			for (const [name, value] of compatibleFlagValues(options.flagValues, types)) {
 				extensionsResult.runtime.flagValues.set(name, value);
 			}
 		}
@@ -6682,12 +6738,9 @@ export class AgentSession {
 		} finally {
 			this._retryAbortController = undefined;
 		}
-		if (controller.signal.aborted) {
-			this._finishCancelledRetry();
-			return false;
-		}
-
-		return true;
+		if (controller.signal.aborted) this._finishCancelledRetry();
+		this._resolveIdleWaitIfIdle();
+		return !controller.signal.aborted;
 	}
 
 	/**
@@ -6732,46 +6785,51 @@ export class AgentSession {
 		onChunk?: (chunk: string) => void,
 		options?: { excludeFromContext?: boolean; id?: string; operations?: BashOperations },
 	): Promise<BashResult> {
-		return this.workingSessionGate.run(() => this._executeBash(command, onChunk, options));
+		const controller = new AbortController();
+		const settled = Promise.withResolvers<void>();
+		try {
+			return await this.workingSessionGate.run(() => {
+				this._bashRuns.set(controller, settled.promise);
+				return this._executeBash(command, controller.signal, onChunk, options);
+			});
+		} finally {
+			this._bashRuns.delete(controller);
+			settled.resolve();
+			void this._grantWorkingSession("settled");
+		}
 	}
 
 	private async _executeBash(
 		command: string,
+		signal: AbortSignal,
 		onChunk?: (chunk: string) => void,
 		options?: { excludeFromContext?: boolean; id?: string; operations?: BashOperations },
 	): Promise<BashResult> {
-		const abortController = new AbortController();
-		this._bashAbortControllers.add(abortController);
-
 		// Apply command prefix if configured (e.g., "shopt -s expand_aliases" for alias support)
 		const prefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
 		const resolvedCommand = prefix ? `${prefix}\n${command}` : command;
 
-		try {
-			// Custom BashOperations (such as an earlier `user_bash` remote/sandbox handler) own their
-			// directory semantics; default local execution follows the active session directory.
-			const activeCwd = options?.operations
-				? this._cwd
-				: resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
-			const result = await executeBashWithOperations(
-				resolvedCommand,
-				activeCwd,
-				options?.operations ?? createLocalBashOperations({ shellPath }),
-				{
-					onChunk: (delta) => {
-						onChunk?.(delta);
-						this._emit({ type: "bash_execution_update", id: options?.id, delta });
-					},
-					signal: abortController.signal,
+		// Custom BashOperations (such as an earlier `user_bash` remote/sandbox handler) own their
+		// directory semantics; default local execution follows the active session directory.
+		const activeCwd = options?.operations
+			? this._cwd
+			: resolveActiveSessionCwd(this.sessionManager, this._cwd, this._resourceLoader.getEventBus?.());
+		const result = await executeBashWithOperations(
+			resolvedCommand,
+			activeCwd,
+			options?.operations ?? createLocalBashOperations({ shellPath }),
+			{
+				onChunk: (delta) => {
+					onChunk?.(delta);
+					this._emit({ type: "bash_execution_update", id: options?.id, delta });
 				},
-			);
+				signal,
+			},
+		);
 
-			this.recordBashResult(command, result, options);
-			return result;
-		} finally {
-			this._bashAbortControllers.delete(abortController);
-		}
+		this.recordBashResult(command, result, options);
+		return result;
 	}
 
 	/**
@@ -6807,14 +6865,14 @@ export class AgentSession {
 	 * Cancel running bash command.
 	 */
 	abortBash(): void {
-		for (const abortController of [...this._bashAbortControllers]) {
+		for (const abortController of [...this._bashRuns.keys()]) {
 			abortController.abort();
 		}
 	}
 
 	/** Whether a bash command is currently running */
 	get isBashRunning(): boolean {
-		return this._bashAbortControllers.size > 0;
+		return this._bashRuns.size > 0;
 	}
 
 	/** Whether there are pending bash messages waiting to be flushed */
@@ -7066,7 +7124,7 @@ export class AgentSession {
 	 * Get all user messages from session for fork selector.
 	 */
 	getUserMessagesForForking(): Array<{ entryId: string; text: string }> {
-		const entries = this.sessionManager.getEntries({ images: "defer" });
+		const entries = readonlySessionEntries(this.sessionManager);
 		const result: Array<{ entryId: string; text: string }> = [];
 
 		for (const entry of entries) {
@@ -7095,7 +7153,7 @@ export class AgentSession {
 		let toolCalls = 0;
 		const usageTotals = createUsageTotals();
 
-		for (const entry of this.sessionManager.getEntries({ images: "defer" })) {
+		for (const entry of readonlySessionEntries(this.sessionManager)) {
 			if (entry.type === "usage") {
 				addUsageToTotals(usageTotals, entry.usage);
 			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {

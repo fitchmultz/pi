@@ -918,13 +918,13 @@ describe("ExtensionRunner", () => {
 			expect(flags.has("my-flag")).toBe(true);
 		});
 
-		it("keeps first flag when two extensions register the same name", async () => {
+		it.each([true, undefined])("keeps the first duplicate flag's default (%s)", async (defaultValue) => {
 			const first = `
 				export default function(pi) {
 					pi.registerFlag("shared-flag", {
 						description: "first",
 						type: "boolean",
-						default: true,
+						default: ${defaultValue},
 					});
 				}
 			`;
@@ -932,8 +932,8 @@ describe("ExtensionRunner", () => {
 				export default function(pi) {
 					pi.registerFlag("shared-flag", {
 						description: "second",
-						type: "boolean",
-						default: false,
+						type: "string",
+						default: "later",
 					});
 				}
 			`;
@@ -945,7 +945,61 @@ describe("ExtensionRunner", () => {
 			const flags = runner.getFlags();
 
 			expect(flags.get("shared-flag")?.description).toBe("first");
-			expect(result.runtime.flagValues.get("shared-flag")).toBe(true);
+			expect(result.runtime.flagValues.get("shared-flag")).toBe(defaultValue);
+			expect(result.extensions[1]?.flags.has("shared-flag")).toBe(false);
+		});
+
+		it("keeps the first definition when the owner repeats registration in its factory or after loading", async () => {
+			const runtime = createExtensionRuntime();
+			let api!: ExtensionAPI;
+			const extension = await loadExtensionFromFactory(
+				(pi) => {
+					api = pi;
+					pi.registerFlag("shared", { type: "boolean", default: false });
+					pi.registerFlag("shared", { type: "string", default: "factory duplicate" });
+				},
+				tempDir,
+				createEventBus(),
+				runtime,
+			);
+			const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
+
+			expect(runner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: false });
+			runner.setFlagValue("shared", true);
+			api.registerFlag("shared", { type: "string", default: "active duplicate" });
+			expect(api.getFlag("shared")).toBe(true);
+			expect(runner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: false });
+			api.resetFlag("shared");
+			expect(api.getFlag("shared")).toBe(false);
+		});
+
+		it("discards a pending flag when another factory commits it first", async () => {
+			const runtime = createExtensionRuntime();
+			const eventBus = createEventBus();
+			const finishFactory = Promise.withResolvers<void>();
+			const pending = loadExtensionFromFactory(
+				async (pi) => {
+					pi.registerFlag("shared", { type: "string", default: "pending" });
+					await finishFactory.promise;
+					expect(pi.getFlag("shared")).toBeUndefined();
+				},
+				tempDir,
+				eventBus,
+				runtime,
+			);
+			const owner = await loadExtensionFromFactory(
+				(pi) => pi.registerFlag("shared", { type: "boolean", default: true }),
+				tempDir,
+				eventBus,
+				runtime,
+			);
+			finishFactory.resolve();
+			const other = await pending;
+			const runner = new ExtensionRunner([other, owner], runtime, tempDir, sessionManager, modelRegistry);
+
+			expect(other.flags.has("shared")).toBe(false);
+			expect(runner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: true });
+			expect(runner.getFlagValues().get("shared")).toBe(true);
 		});
 
 		it("rejects default values that do not match the flag type", async () => {

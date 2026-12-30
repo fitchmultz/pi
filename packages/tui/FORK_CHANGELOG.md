@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- Fullscreen exit restores the full transcript without repainting the alternate screen, and waits for any replacement image encodes started by a resize before printing to scrollback.
 - Fullscreen startup reuses the tmux client snapshot, and main-screen resizes refresh it without blocking input. Flushing image encoders waits for work started before a reset.
 
 - Fullscreen Markdown selection now matches lines across CR, CRLF and LF endings, avoiding freezes on long runs of blank lines and keeping omitted paragraphs out of copied text (PIF-451).

@@ -41,6 +41,7 @@ interface RuntimeStartup {
 	agentDir: string;
 	appMode: AppMode;
 	parsed: Args;
+	restoredExtensionFlagValues: Map<string, boolean | string> | undefined;
 	extensionFactories: InlineExtension[];
 	settings: SettingsManager;
 	settingsDiagnostics: AgentSessionRuntimeDiagnostic[];
@@ -55,7 +56,7 @@ function resolveCliPaths(cwd: string, paths: string[] | undefined): string[] | u
 }
 
 function createResourceOptions(
-	{ cwd, parsed, appMode, extensionFactories }: RuntimeStartup,
+	{ cwd, parsed, restoredExtensionFlagValues, appMode, extensionFactories }: RuntimeStartup,
 	launch: WorkingSession["launch"],
 	onPackageProgress: (event: ProgressEvent) => void,
 ): CreateAgentSessionServicesOptions["resourceLoaderOptions"] {
@@ -80,7 +81,10 @@ function createResourceOptions(
 		extensionsOverride(result) {
 			// /new, /resume and /fork build fresh services from the original arguments.
 			const { runtime } = result;
-			runtime.onFlagReset = (name) => parsed.unknownFlags.delete(name);
+			runtime.onFlagReset = (name) => {
+				parsed.unknownFlags.delete(name);
+				restoredExtensionFlagValues?.delete(name);
+			};
 			return result;
 		},
 	};
@@ -529,7 +533,7 @@ export function createCliRuntimeFactory(
 	startup: RuntimeStartup,
 	initialState: WorkingSession | undefined,
 ): { createRuntime: CreateAgentSessionRuntimeFactory; stopAnnouncements: () => void } {
-	const { parsed } = startup;
+	const { parsed, restoredExtensionFlagValues } = startup;
 	const projectTrustByCwd = new Map<string, boolean>();
 	// Interactive mode installs and refreshes packages again on /reload, /new, /resume and /fork while the TUI
 	// draws on the terminal, where git and npm output would corrupt its screen (#11264). Their output is
@@ -555,7 +559,7 @@ export function createCliRuntimeFactory(
 		const reuse = !startupSettingsReused && canReuseSettings(startup, target, projectTrusted);
 		const settingsManager = reuse ? startup.settings : runtimeSettings(target, projectTrusted, saved);
 		startupSettingsReused ||= reuse;
-		const hasExistingSession = sessionManager.buildSessionContext().messages.length > 0;
+		const hasExistingSession = sessionManager.hasSessionContextMessages();
 		const build = { startup, target, saved, launchedFromRestore, hasExistingSession };
 		const canPrioritizeProvider =
 			isInitialRuntime && !saved && !hasExistingSession && !isRuntimeMetadataCommand(parsed);
@@ -567,6 +571,7 @@ export function createCliRuntimeFactory(
 			startupProvider,
 			modelRuntimeSignal: AbortSignal.timeout(15_000),
 			extensionFlagValues: parsed.unknownFlags,
+			restoredExtensionFlagValues,
 			resourceLoaderReloadOptions: reloadOptions(
 				build,
 				shouldResolveProjectTrust,
@@ -575,6 +580,15 @@ export function createCliRuntimeFactory(
 			),
 			resourceLoaderOptions,
 		});
+		if (saved && services.workingSessionResourcesPrepared) {
+			// SDK hydration must see the same flags as resource preparation, without replaying a
+			// removed flag, an old type, or a saved value overridden by a fresh CLI argument.
+			saved.flags = services.workingSessionResourcesPrepared.flags;
+			restoredExtensionFlagValues?.clear();
+			for (const [name, value] of saved.flags) {
+				restoredExtensionFlagValues?.set(name, value);
+			}
+		}
 		const modelPatterns = await prepareModelScope(parsed, services, startupProvider, saved !== undefined);
 		const diagnostics = collectRuntimeDiagnostics(services, projectTrustDiagnostics);
 		return createRuntimeSession(build, services, diagnostics, modelPatterns);

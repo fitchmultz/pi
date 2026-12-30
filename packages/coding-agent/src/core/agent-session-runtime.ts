@@ -23,7 +23,7 @@ import {
 	parseExportTarget,
 	writeExportStream,
 } from "./session-export.ts";
-import { SessionManager, SessionParentCycleError } from "./session-manager.ts";
+import { activeSessionBranch, SessionManager, SessionParentCycleError } from "./session-manager.ts";
 import { SessionLifecycle } from "./working-session.ts";
 
 /** Only failures caught before retirement can be reported as a cancelled switch. */
@@ -37,7 +37,7 @@ export class InvalidResumeBranchError extends Error {
 /** Resolve and cache the target branch while the current runtime can still continue. */
 function validateResumeTarget(manager: SessionManager, cwd: string): void {
 	try {
-		manager.getBranch({ images: "defer" });
+		activeSessionBranch(manager);
 	} catch (error) {
 		if (error instanceof SessionParentCycleError) throw new InvalidResumeBranchError(error);
 		throw error;
@@ -627,15 +627,17 @@ export class AgentSessionRuntime {
 
 	/**
 	 * Dispose the session for process exit. The active turn is aborted first, so that the results of
-	 * the tools it interrupts are saved before the session disconnects (#9124). Strict shutdown waits
-	 * for the turn without a limit; an ordinary quit waits at most {@link QUIT_TURN_SETTLE_MS} and runs
+	 * the tools it interrupts are saved before the session disconnects (#9124). Strict shutdown and handoff
+	 * wait for the turn without a limit; an ordinary quit waits at most {@link QUIT_TURN_SETTLE_MS} and runs
 	 * the shutdown handlers meanwhile. Also waits for credential writes in progress: an OAuth refresh
 	 * may already have spent the old single-use refresh token, so exiting before the new one is saved
 	 * would lose the login (#11692). `disposition` is read when the quit event is built; see
 	 * {@link SessionShutdownEvent.disposition}. A torn-down session still runs finalization and
 	 * waits for model runtime cleanup, including retired runtimes, without repeating shutdown.
 	 */
-	async dispose(options: { disposition?: () => ShutdownDisposition | undefined } = {}): Promise<void> {
+	async dispose(
+		options: { disposition?: () => ShutdownDisposition | undefined; processExiting?: boolean } = {},
+	): Promise<void> {
 		const disposal = this.lifecycle.beginDisposal();
 		if (!disposal) return;
 		if (disposal.pending) {
@@ -657,10 +659,14 @@ export class AgentSessionRuntime {
 						type: "session_shutdown",
 						reason: "quit",
 						...(disposition ? { disposition } : {}),
+						...(options.processExiting ? { processExiting: true } : {}),
 					};
-					if (this.strictFinalization) {
+					if (this.strictFinalization || disposition === "handoff") {
+						if (disposition === "handoff") session.abortBash();
 						await session.abort();
-						await session.extensionRunner.emitShutdownStrict(event);
+						if (disposition === "handoff") await session.waitForSettled();
+						if (this.strictFinalization) await session.extensionRunner.emitShutdownStrict(event);
+						else await emitSessionShutdownEvent(session.extensionRunner, event);
 					} else {
 						// The handlers run while the turn settles: a tool that ignores cancellation must not
 						// delay them, and one that ends when a handler stops its work still gets its result saved.

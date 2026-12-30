@@ -114,7 +114,13 @@ import {
 	formatHttpIdleTimeoutMs,
 } from "../../core/http-dispatcher.ts";
 import { journalToolCallIds } from "../../core/journal-entries.ts";
-import { materializeJournalEntries } from "../../core/journal-images.ts";
+import {
+	hasDeferredJournalImages,
+	markHydratedJournalMediaExposed,
+	materializeJournalEntries,
+	materializeJournalEntry,
+	previewJournalEntryForTranscriptExit,
+} from "../../core/journal-images.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import {
@@ -141,8 +147,10 @@ import {
 } from "../../core/session-cwd.ts";
 import { parseExportCommandArgs } from "../../core/session-export.ts";
 import {
+	activeSessionBranch,
 	type CompactionEntry,
 	type ContextEditEntry,
+	readonlySessionEntries,
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
@@ -167,7 +175,11 @@ import {
 } from "../../core/theme/theme.ts";
 import { getEditorTheme, getMarkdownTheme } from "../../core/theme/widgets.ts";
 import { isHiddenTranscriptTool } from "../../core/tool-presentation.ts";
-import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+import {
+	canRenderCompletedToolDirectly,
+	hasCustomToolRenderer,
+	withBuiltInRenderers,
+} from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { usageCostBreakdown } from "../../core/usage-totals.ts";
@@ -186,6 +198,7 @@ import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../.
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { isOfflineModeEnabled } from "../../utils/env-flags.ts";
 import { flushStdout } from "../../utils/flush-stdout.ts";
+import { beginProcessExit } from "../../utils/fs-watch.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensureImageEncoders } from "../../utils/image-convert.ts";
 import { getCwdRelativePath, pathsEqual, resolveLinkUrl, resolvePath, shortenHomePath } from "../../utils/paths.ts";
@@ -509,6 +522,15 @@ function disposeChatContainer(chatContainer: Container | undefined, preserve?: R
 	chatContainer.clear();
 }
 
+function disposeTranscript(
+	chatContainer: Container | undefined,
+	pendingTools: Map<string, ToolExecutionComponent> | undefined,
+): void {
+	const pending = pendingTools ? new Set(pendingTools.values()) : undefined;
+	disposePendingTools(pendingTools);
+	disposeChatContainer(chatContainer, pending);
+}
+
 /** Keep the spacer and total together so adjacent notices can join at either end of the transcript. */
 class CacheWarmingNotice extends Container {
 	private readonly entry: UsageEntry;
@@ -649,27 +671,29 @@ function projectSessionEntriesToRenderItems(
 	entries: readonly SessionEntry[],
 	omittedEntryIds: ReadonlySet<string> = new Set(),
 	diagnostics?: ReadonlyMap<string | null, TranscriptDiagnostic[]>,
+	transcriptExit = false,
 ): {
 	items: RenderSessionItem[];
-	messageMeta: Map<AgentMessage, { id: string; timestamp: string }>;
+	sourceEntries: Map<AgentMessage, SessionEntry>;
 } {
-	const messageMeta = new Map<AgentMessage, { id: string; timestamp: string }>();
+	const sourceEntries = new Map<AgentMessage, SessionEntry>();
 	const visible = omittedEntryIds.size > 0 ? entries.filter((entry) => !omittedEntryIds.has(entry.id)) : entries;
-	const project = (entry: SessionEntry): RenderSessionItem[] => {
+	const project = (entry: SessionEntry, source: SessionEntry): RenderSessionItem[] => {
 		if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
 			return [entry];
 		}
 		const messages = sessionEntryToContextMessages(entry);
 		for (const msg of messages) {
-			messageMeta.set(msg, { id: entry.id, timestamp: entry.timestamp });
+			sourceEntries.set(msg, source);
 		}
 		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage && messages.length > 0) {
 			return [...messages, { type: "compaction_cost", kind: entry.type, usage: entry.usage }];
 		}
 		return messages;
 	};
-	const hydrated = materializeJournalEntries(visible);
-	if (!diagnostics?.size) return { items: hydrated.flatMap(project), messageMeta };
+	const hydrated = transcriptExit ? visible : materializeJournalEntries(visible);
+	if (!diagnostics?.size)
+		return { items: hydrated.flatMap((entry, index) => project(entry, visible[index]!)), sourceEntries };
 	// A context edit can hide a failed reply without hiding the diagnostic printed after it.
 	const items: RenderSessionItem[] = [];
 	if (entries[0]?.parentId === null) {
@@ -677,11 +701,17 @@ function projectSessionEntriesToRenderItems(
 	}
 	let next = 0;
 	for (const entry of entries) {
-		if (!omittedEntryIds.has(entry.id)) items.push(...project(hydrated[next++]!));
+		if (!omittedEntryIds.has(entry.id)) items.push(...project(hydrated[next++]!, entry));
 		const rows = diagnostics.get(entry.id);
 		if (rows) for (const row of rows) items.push(row);
 	}
-	return { items, messageMeta };
+	return { items, sourceEntries };
+}
+
+function transcriptExitMessage(message: AgentMessage, entry: SessionEntry, needsImageData: boolean): AgentMessage {
+	if (!hasDeferredJournalImages(entry)) return message;
+	const projected = needsImageData ? materializeJournalEntry(entry) : previewJournalEntryForTranscriptExit(entry);
+	return sessionEntryToContextMessages(projected)[0] ?? message;
 }
 
 // Error codes on stdin, stdout or stderr that mean the terminal is gone:
@@ -870,6 +900,7 @@ export interface InteractiveModeOptions {
 	/** Managed Node CLI lifecycle only; absent for SDK hosts and standalone binaries. */
 	managedRestart?: ManagedRestart;
 	restartStartup?: (stage: RestartStartupStage) => void;
+	restartStartupProgress?: (stage: RestartStartupStage, completed: number) => void;
 	/** Providers that were migrated to auth.json (shows warning) */
 	migratedProviders?: string[];
 	/** Diagnostics collected before the interactive TUI was initialized. */
@@ -1465,11 +1496,13 @@ export class InteractiveMode {
 	}
 
 	private async stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): Promise<void> {
-		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
-			if (TuiLayouts.isViewportTUI(this.renderer)) await this.renderer.flushDeferredImages(this.chatContainer);
-			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
+		const fullscreen = this.renderer;
+		if (fullscreen instanceof TuiAltScreen && fullscreenExitOutput === "transcript") {
+			this.ensureFullTranscriptMounted(false);
+			await fullscreen.flushDeferredImages(undefined, { transcriptExit: true });
+			while (fullscreen.hasOverlayEntries) fullscreen.hideOverlay();
 			this.switchTuiMode("regular", false, false);
-			this.renderer.renderNow();
+			if (this.renderer instanceof TuiMainScreen) await this.renderer.renderFinalTranscript();
 		}
 		this.ui.stop({ preserveScreen: this.renderer.mode === "fullscreen" });
 	}
@@ -1478,13 +1511,14 @@ export class InteractiveMode {
 		const previousUi = this.renderer;
 		if (mode === previousUi.mode) return true;
 		if (previousUi.hasOverlayEntries) return false;
-		if (mode === "regular" && TuiLayouts.isViewportTUI(previousUi)) {
+		if (startRenderer && mode === "regular" && TuiLayouts.isViewportTUI(previousUi)) {
 			void previousUi.flushDeferredImages(this.chatContainer);
 		}
 
 		const components = [...previousUi.children];
 		const focus = previousUi.getFocusedComponent();
 		const terminal = previousUi.terminal;
+		const previousWidth = previousUi instanceof TuiAltScreen ? previousUi.lastRenderWidth : undefined;
 		const showHardwareCursor = previousUi.getShowHardwareCursor();
 		const clearOnShrink = previousUi.getClearOnShrink();
 		const onDebug = previousUi.onDebug;
@@ -1520,7 +1554,7 @@ export class InteractiveMode {
 		this.mountInteractiveTui(nextUi, components);
 		// Regular mode mounted the entire branch. Keep live components and release only offscreen history.
 		if (nextUi instanceof TuiAltScreen) nextUi.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
-		nextUi.invalidate();
+		if (startRenderer || previousWidth !== Math.max(1, terminal.columns)) nextUi.invalidate();
 		nextUi.setFocus(focus);
 		// The regular renderer used only for exit output is not a resumable mode change.
 		if (!startRenderer) return true;
@@ -1728,7 +1762,7 @@ export class InteractiveMode {
 
 		// Render initial messages AFTER showing loaded resources
 		this.options.restartStartup?.("rendering the transcript");
-		this.renderInitialMessages();
+		this.renderInitialMessages(true);
 
 		// Set up git branch watcher (uses provider instead of footer)
 		this.footerDataProvider.onBranchChange(() => {
@@ -3034,8 +3068,7 @@ export class InteractiveMode {
 
 	private renderCurrentSessionState(): void {
 		this.loadedResourcesContainer.clear();
-		disposePendingTools(this.pendingTools);
-		disposeChatContainer(this.chatContainer);
+		disposeTranscript(this.chatContainer, this.pendingTools);
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
 		this.pendingMessagesContainer.clear();
@@ -4900,11 +4933,18 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	private markRendererEntryExposed(entry: SessionEntry | undefined): void {
+		if (!entry) return;
+		this.sessionManager.markEntryExposed(entry);
+		markHydratedJournalMediaExposed(entry);
+	}
+
 	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
 		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
 		if (!renderer) {
 			return;
 		}
+		this.markRendererEntryExposed(entry);
 		const component = new CustomEntryComponent(entry, renderer, this.outputPad, !!this.compactView);
 		component.setExpanded(this.toolOutputExpanded);
 		if (!component.hasContent()) {
@@ -4922,7 +4962,26 @@ export class InteractiveMode {
 		this.chatContainer.addChild(component);
 	}
 
-	private addMessageToChat(message: AgentMessage, options?: { messageId?: string; timestamp?: string }): void {
+	private addMessageToChat(
+		message: AgentMessage,
+		options?: { messageId?: string; timestamp?: string; entry?: SessionEntry; transcriptExit?: boolean },
+	): void {
+		const renderer =
+			message.role === "custom" && message.display
+				? this.session.extensionRunner.getMessageRenderer(message.customType)
+				: undefined;
+		if (
+			options?.transcriptExit &&
+			options.entry &&
+			(message.role === "user" || (message.role === "custom" && message.display))
+		) {
+			const inlineImages = getCapabilities().images !== null && this.settingsManager.getShowImages();
+			const needsImageData =
+				renderer !== undefined ||
+				(inlineImages && (message.role === "user" || !this.compactView || this.toolOutputExpanded));
+			message = transcriptExitMessage(message, options.entry, needsImageData);
+		}
+		if (renderer) this.markRendererEntryExposed(options?.entry);
 		switch (message.role) {
 			case "bashExecution": {
 				const component = new BashExecutionComponent(
@@ -4949,7 +5008,6 @@ export class InteractiveMode {
 			}
 			case "custom": {
 				if (message.display) {
-					const renderer = this.session.extensionRunner.getMessageRenderer(message.customType);
 					const component = new CustomMessageComponent(
 						message,
 						renderer,
@@ -5064,10 +5122,10 @@ export class InteractiveMode {
 
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
-		messageMeta?: Map<AgentMessage, { id: string; timestamp: string }>,
-		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
+		sourceEntries: ReadonlyMap<AgentMessage, SessionEntry> | undefined,
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
 	): void {
-		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
+		const renderedPendingTools = new Map<string, { component: ToolExecutionComponent; customResult: boolean }>();
 		const showMisses = this.settingsManager.getNotices().cacheMisses;
 
 		if (options.updateFooter) {
@@ -5096,12 +5154,12 @@ export class InteractiveMode {
 			}
 
 			const message = item;
+			const entry = sourceEntries?.get(message);
 			// Assistant messages need special handling for tool calls
 			if (message.role === "assistant") {
-				const meta = messageMeta?.get(message);
 				this.addMessageToChat(message, {
-					messageId: meta?.id,
-					timestamp: meta?.timestamp,
+					messageId: entry?.id,
+					timestamp: entry?.timestamp,
 				});
 				// Render tool call components
 				for (const content of message.content) {
@@ -5114,6 +5172,10 @@ export class InteractiveMode {
 							this.chatContainer.addChild(liveComponent);
 							continue;
 						}
+						const deferDisplay = canRenderCompletedToolDirectly(content.name, definition);
+						if (hasCustomToolRenderer(content.name, definition, "renderCall")) {
+							this.markRendererEntryExposed(entry);
+						}
 						const component = new ToolExecutionComponent(
 							content.name,
 							content.id,
@@ -5123,12 +5185,14 @@ export class InteractiveMode {
 								imageWidthCells: this.settingsManager.getImageWidthCells(),
 								compactView: !!this.compactView,
 								outputPad: this.outputPad,
+								expanded: deferDisplay && this.toolOutputExpanded,
+								deferDisplay,
 							},
 							definition,
 							this.ui,
 							this.sessionManager.getCwd(),
 						);
-						component.setExpanded(this.toolOutputExpanded);
+						if (!deferDisplay) component.setExpanded(this.toolOutputExpanded);
 						this.chatContainer.addChild(component);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
@@ -5144,7 +5208,10 @@ export class InteractiveMode {
 							}
 							component.updateResult({ content: [{ type: "text", text: errorMessage }], isError: true });
 						} else {
-							renderedPendingTools.set(content.id, component);
+							renderedPendingTools.set(content.id, {
+								component,
+								customResult: hasCustomToolRenderer(content.name, definition, "renderResult"),
+							});
 						}
 					}
 				}
@@ -5159,24 +5226,34 @@ export class InteractiveMode {
 				}
 			} else if (message.role === "toolResult") {
 				// Match tool results to pending tool components
-				const component = renderedPendingTools.get(message.toolCallId);
-				if (component) {
-					component.updateResult(message);
+				const pending = renderedPendingTools.get(message.toolCallId);
+				if (pending) {
+					const result =
+						options.transcriptExit && entry
+							? transcriptExitMessage(
+									message,
+									entry,
+									pending.customResult || pending.component.willRenderInlineImages(),
+								)
+							: message;
+					if (pending.customResult) this.markRendererEntryExposed(entry);
+					pending.component.updateResult(result.role === "toolResult" ? result : message);
 					renderedPendingTools.delete(message.toolCallId);
 				}
 			} else {
 				// All other messages use standard rendering
-				const meta = messageMeta?.get(message);
 				this.addMessageToChat(message, {
-					messageId: meta?.id,
-					timestamp: meta?.timestamp,
+					messageId: entry?.id,
+					timestamp: entry?.timestamp,
+					entry,
+					transcriptExit: options.transcriptExit,
 				});
 			}
 		}
 
 		// No result can arrive for a call without a live row or saved result, e.g. after quitting while it ran.
 		// Show the error that the model gets for it (see transformMessages in pi-ai).
-		for (const component of renderedPendingTools.values()) {
+		for (const { component } of renderedPendingTools.values()) {
 			component.updateResult({ content: [{ type: "text", text: "No result provided" }], isError: true });
 		}
 		if (!options.suppressRequestRender) {
@@ -5186,17 +5263,18 @@ export class InteractiveMode {
 
 	private appendSessionEntriesSlice(
 		entries: readonly SessionEntry[],
-		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
 	): void {
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(
+		const { items, sourceEntries } = projectSessionEntriesToRenderItems(
 			entries,
 			this.transcriptIndex.omitted,
 			this.deferredDiagnostics,
+			options.transcriptExit,
 		);
-		this.renderSessionItems(items, messageMeta, options);
+		this.renderSessionItems(items, sourceEntries, options);
 	}
 
-	private prependDeferredTranscriptFrom(chunkStart: number): boolean {
+	private prependDeferredTranscriptFrom(chunkStart: number, preserveViewport = true): boolean {
 		if (this.deferredSessionEntries.length === 0 || this.hydratingDeferredTranscript) return false;
 		const safeStart = this.transcriptUnitStart(this.deferredSessionEntries, chunkStart);
 		if (safeStart >= this.deferredSessionEntries.length) return false;
@@ -5209,6 +5287,7 @@ export class InteractiveMode {
 				const existingTranscript = this.chatContainer.children.splice(this.transcriptPrefixIndex);
 				this.appendSessionEntriesSlice(chunk, {
 					suppressRequestRender: true,
+					transcriptExit: !preserveViewport,
 				});
 				addedComponents = this.chatContainer.children.length > this.transcriptPrefixIndex;
 				const first = existingTranscript[0];
@@ -5231,6 +5310,10 @@ export class InteractiveMode {
 				for (const component of existingTranscript) this.chatContainer.addChild(component);
 			};
 
+			if (!preserveViewport) {
+				mutateContent();
+				return addedComponents;
+			}
 			if (this.renderer instanceof TuiAltScreen && this.transcriptScrollView) {
 				this.renderer.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 				// Initial layout and live viewport backfill measure the row gain themselves.
@@ -5367,10 +5450,13 @@ export class InteractiveMode {
 		return this.prependDeferredTranscriptFrom(Math.max(0, prompt));
 	}
 
-	private ensureFullTranscriptMounted(): void {
-		if (this.chatContainer.hasDeferredRows) this.prependMountedRows(Infinity);
+	private ensureFullTranscriptMounted(preserveViewport = true): void {
+		if (this.chatContainer.hasDeferredRows) {
+			if (preserveViewport) this.prependMountedRows(Infinity);
+			else this.chatContainer.showOlderRows(Infinity);
+		}
 		if (this.deferredSessionEntries.length === 0) return;
-		this.prependDeferredTranscriptFrom(0);
+		this.prependDeferredTranscriptFrom(0, preserveViewport);
 	}
 
 	private handleTranscriptBeforeScrollUp(targetScrollTop: number, scrollView: ScrollView): void {
@@ -5422,8 +5508,8 @@ export class InteractiveMode {
 			return;
 		}
 
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
-		this.renderSessionItems(items, messageMeta, options);
+		const { items, sourceEntries } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
+		this.renderSessionItems(items, sourceEntries, options);
 	}
 
 	/** The last two summaries bound mounted rows, never the history available to the reader. */
@@ -5668,19 +5754,33 @@ export class InteractiveMode {
 		addChatActivity(this.chatContainer, new ThemedText(() => theme.fg("warning", `${label}: ${detail}`), 1, 0));
 	}
 
-	renderInitialMessages(): void {
-		const entries = this.sessionManager.getBranch({ images: "defer" });
+	renderInitialMessages(reportStartupProgress = false): void {
+		const entries = activeSessionBranch(this.sessionManager).path.slice();
+		const reportProgress = reportStartupProgress ? this.options.restartStartupProgress : undefined;
+		let progressCount = 0;
 		// Editor history spans the active branch, even for prompts not mounted yet.
-		for (const entry of entries) {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i]!;
+			if (reportProgress && (i + 1) % 1024 === 0) {
+				progressCount = i + 1;
+				reportProgress("rendering the transcript", progressCount);
+			}
 			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) continue;
 			const text = this.getUserMessageText(entry.message);
 			if (text) this.editor.addToHistory?.(text);
 		}
+		if (reportProgress && entries.length > progressCount) {
+			progressCount = entries.length;
+			reportProgress("rendering the transcript", progressCount);
+		}
 		this.renderSessionEntries(entries, { updateFooter: true });
+		if (reportProgress) {
+			reportProgress("rendering the transcript", progressCount + 1);
+		}
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
-		const allEntries = this.sessionManager.getEntries({ images: "defer" });
+		const allEntries = readonlySessionEntries(this.sessionManager);
 		const compactionCount = allEntries.filter((e) => e.type === "compaction").length;
 		if (compactionCount > 0) {
 			const times = compactionCount === 1 ? "1 time" : `${compactionCount} times`;
@@ -5785,6 +5885,7 @@ export class InteractiveMode {
 		);
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		beginProcessExit();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
 		// dispatch and re-sends the signal if only its own listeners remain.
@@ -5806,7 +5907,10 @@ export class InteractiveMode {
 
 		let failure: string | undefined;
 		try {
-			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
+			await this.runtimeHost.dispose({
+				disposition: () => this.options?.managedRestart?.disposition(),
+				processExiting: true,
+			});
 			if (!options?.fromSignal) await this.options?.managedRestart?.completeShutdown();
 		} catch (error) {
 			// Report only the summary, never nested unlink errors containing private file paths.
@@ -5852,6 +5956,7 @@ export class InteractiveMode {
 	private handleTerminalLost(error: Error): void {
 		if (this.terminalLost) return;
 		this.terminalLost = true;
+		beginProcessExit();
 		const exit = () => {
 			// dispose() only starts killing a running `!` command (see shutdown()).
 			killTrackedDetachedChildren();
@@ -5864,7 +5969,7 @@ export class InteractiveMode {
 		this.recordCrash("terminal_lost", error);
 		killTrackedDetachedChildren();
 		void this.runtimeHost
-			.dispose({ disposition: () => this.options?.managedRestart?.disposition() })
+			.dispose({ disposition: () => this.options?.managedRestart?.disposition(), processExiting: true })
 			.then(exit, exit);
 	}
 
@@ -9041,8 +9146,7 @@ export class InteractiveMode {
 			this.isInitialized = false;
 			await this.stopInteractiveTui(fullscreenExitOutput);
 		}
-		disposePendingTools(this.pendingTools);
-		disposeChatContainer(this.chatContainer);
+		disposeTranscript(this.chatContainer, this.pendingTools);
 		this.unregisterSignalHandlers();
 	}
 }

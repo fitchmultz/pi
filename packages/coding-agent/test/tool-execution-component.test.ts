@@ -1,3 +1,4 @@
+// vitest: isolated (installs the syntax renderer in module state)
 import { join, resolve } from "node:path";
 import {
 	CHILD_LAYOUT,
@@ -19,6 +20,8 @@ import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { getReadmePath } from "../src/config.ts";
 import type { ToolDefinition } from "../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { setCodeRenderer } from "../src/core/theme/code.ts";
+import { syntaxRenderer } from "../src/core/theme/highlight.ts";
 import { initTheme, theme } from "../src/core/theme/theme.ts";
 import { type BashOperations, createBashToolDefinition } from "../src/core/tools/bash.ts";
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
@@ -60,6 +63,35 @@ describe("ToolExecutionComponent parity", () => {
 		resetCapabilitiesCache();
 		setAsyncImageTranscoder(undefined);
 		vi.useRealTimers();
+	});
+
+	test("builds a historical card once with its saved result and expansion state", () => {
+		const renderers: ToolRenderers = {
+			renderCall: vi.fn(
+				(_args, _theme, context) =>
+					new Text(`${context.expanded ? "expanded" : "collapsed"} ${context.isPartial ? "pending" : "saved"}`),
+			),
+			renderResult: vi.fn(() => new Text("saved output")),
+		};
+		const result = { content: [{ type: "text" as const, text: "saved output" }], isError: false };
+		const previous = new ToolExecutionComponent("example", "id", {}, {}, renderers, createFakeTui(), ".");
+		previous.setExpanded(true);
+		previous.updateResult(result);
+		const expected = previous.render(80);
+		vi.clearAllMocks();
+		const historical = new ToolExecutionComponent(
+			"example",
+			"id",
+			{},
+			{ expanded: true, deferDisplay: true },
+			renderers,
+			createFakeTui(),
+			".",
+		);
+		historical.updateResult(result);
+		expect(historical.render(80)).toEqual(expected);
+		expect(renderers.renderCall).toHaveBeenCalledTimes(1);
+		expect(renderers.renderResult).toHaveBeenCalledTimes(1);
 	});
 
 	test("activates self-shell tool images at their rendered rows", () => {
@@ -813,6 +845,48 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain("one");
 		expect(rendered).toContain("two");
 		expect(rendered).not.toContain("two\n\n");
+	});
+
+	test("preserves collapsed write colors that depend on syntax after the preview", () => {
+		setCodeRenderer(syntaxRenderer);
+		const component = new ToolExecutionComponent(
+			"write",
+			"write-preview",
+			{ path: "file.js", content: `${"// filler\n".repeat(9)}const foo\n = (x) => x;` },
+			{ deferDisplay: true },
+			createWriteToolDefinition(process.cwd()),
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult({ content: [], isError: false });
+		const rendered = component.render(120).join("\n");
+		expect(rendered).toContain(theme.fg("syntaxFunction", "foo"));
+		expect(rendered).not.toContain("= (x) => x;");
+	});
+
+	test("reuses expanded read highlighting across collapse and re-expansion", () => {
+		setCodeRenderer(syntaxRenderer);
+		const highlight = vi.spyOn(syntaxRenderer, "highlight");
+		try {
+			const component = new ToolExecutionComponent(
+				"read",
+				"read-preview",
+				{ path: "file.js" },
+				{ expanded: true, deferDisplay: true },
+				createReadToolDefinition(process.cwd()),
+				createFakeTui(),
+				process.cwd(),
+			);
+			component.updateResult({ content: [{ type: "text", text: "const x = 2;" }], isError: false });
+			const expanded = component.render(120);
+			component.setExpanded(false);
+			expect(component.render(120)).not.toEqual(expanded);
+			component.setExpanded(true);
+			expect(component.render(120)).toEqual(expanded);
+			expect(highlight).toHaveBeenCalledTimes(1);
+		} finally {
+			highlight.mockRestore();
+		}
 	});
 
 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.

@@ -63,6 +63,7 @@ import {
 	onCapabilitiesChange,
 	parseTmuxProbeOutput,
 	probeTmuxCapabilitiesAsync,
+	readImageDimensions,
 	refreshCapabilities,
 	registerKittyImageMetadata,
 	renderImage,
@@ -1557,6 +1558,35 @@ describe("asynchronous Image rendering", () => {
 		resetCapabilitiesCache();
 	});
 
+	it("prints the encoded final transcript when the terminal resizes during the first encode", async () => {
+		const terminal = new VirtualTerminal(80, 12);
+		const writes: string[] = [];
+		const write = terminal.write.bind(terminal);
+		terminal.write = (data) => {
+			writes.push(data);
+			write(data);
+		};
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+		const requestedWidths: number[] = [];
+		setAsyncImageTranscoder(async (_data, _mimeType, maxWidth) => {
+			requestedWidths.push(maxWidth ?? 0);
+			if (requestedWidths.length === 1) terminal.resize(20, 12);
+			return png;
+		});
+		const tui = new TuiMainScreen(terminal);
+		tui.addChild(
+			new Image("exit-resize-jpeg", "image/jpeg", { fallbackColor: String }, {}, { widthPx: 1200, heightPx: 600 }),
+		);
+
+		await tui.renderFinalTranscript();
+
+		assert.equal(requestedWidths.length, 2);
+		assert.ok(requestedWidths[1] < requestedWidths[0]);
+		assert.ok(writes.join("").includes("\x1b_G"));
+		assert.ok(!writes.join("").includes("[Image:"));
+	});
+
 	it("PIF-455: reset drains the old encoder without delivering stale results", async () => {
 		const work = Promise.withResolvers<string>();
 		setAsyncImageTranscoder(() => work.promise);
@@ -1998,6 +2028,10 @@ describe("Sixel image protocol", () => {
 			Buffer.from([0xff, 0xd9]),
 		]);
 		assert.deepStrictEqual(getJpegDimensions(jpeg.toString("base64")), { widthPx: 100, heightPx: 200 });
+		assert.deepStrictEqual(
+			readImageDimensions("image/jpeg", jpeg.length, (offset, length) => jpeg.subarray(offset, offset + length)),
+			{ widthPx: 100, heightPx: 200 },
+		);
 	});
 
 	it("applies EXIF orientation 5-8 to WebP VP8X dimensions", () => {
@@ -2020,6 +2054,20 @@ describe("Sixel image protocol", () => {
 		riffHeader.writeUInt32LE(body.length, 4);
 		const webp = Buffer.concat([riffHeader, body]);
 		assert.deepStrictEqual(getWebpDimensions(webp.toString("base64")), { widthPx: 100, heightPx: 200 });
+		const skippedPixels = Buffer.alloc(256 * 1024);
+		skippedPixels.write("VP8 ", 0, "ascii");
+		skippedPixels.writeUInt32LE(skippedPixels.length - 8, 4);
+		const withPixels = Buffer.concat([webp.subarray(0, 30), skippedPixels, webp.subarray(30)]);
+		withPixels.writeUInt32LE(withPixels.length - 8, 4);
+		let bytesRead = 0;
+		assert.deepStrictEqual(
+			readImageDimensions("image/webp", withPixels.length, (offset, length) => {
+				bytesRead += length;
+				return withPixels.subarray(offset, offset + length);
+			}),
+			getWebpDimensions(withPixels.toString("base64")),
+		);
+		assert.ok(bytesRead < 100, `expected only RIFF and EXIF headers, read ${bytesRead} bytes`);
 
 		// Without the VP8X EXIF flag (bit 3 = 0x08), getWebpDimensions skips full-buffer EXIF scanning.
 		const noExifVp8x = Buffer.from(webp);

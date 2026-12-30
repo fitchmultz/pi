@@ -34,7 +34,7 @@ import { resetTimings, time } from "../core/timings.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../core/trust-manager.ts";
 import {
 	openAdmittedWorkingSession,
-	resolveWorkingSession,
+	resolveWorkingSessionAsync,
 	type WorkingSession,
 	type WorkingSessionLaunch,
 } from "../core/working-session.ts";
@@ -57,7 +57,12 @@ import {
 } from "./commands.lazy.ts";
 import { processFileArguments } from "./file-processor.ts";
 import { buildInitialMessage, type InitialMessageResult } from "./initial-message.ts";
-import { parseRestartHandoff, RESTART_HANDOFF_ENV, reportRestartStartup } from "./restart-protocol.ts";
+import {
+	parseRestartHandoff,
+	RESTART_HANDOFF_ENV,
+	reportRestartStartup,
+	reportRestartStartupProgress,
+} from "./restart-protocol.ts";
 import { createCliRuntimeFactory } from "./runtime-factory.ts";
 import { isRuntimeMetadataCommand, selectStartupSession, validateSessionFlags } from "./session-selection.ts";
 import { consumeWorkingSessionEnvironment, startWorkingSessionControl } from "./working-session-control.ts";
@@ -142,6 +147,7 @@ interface PreparedRuntime {
 	initialAttachments: InitialMessageResult["initialAttachments"];
 	managedRestart: ManagedRestart | undefined;
 	restartStartup: typeof reportRestartStartup | undefined;
+	restartStartupProgress: typeof reportRestartStartupProgress | undefined;
 	migratedProviders: string[];
 	startupDiagnostics: AgentSessionRuntimeDiagnostic[];
 	autoTrustOnReloadCwd: string | undefined;
@@ -181,7 +187,6 @@ function restoreArgs(parsed: Args, saved: WorkingSession, launch: WorkingSession
 		systemPrompt: launch.systemPrompt,
 		appendSystemPrompt: launch.appendSystemPrompt,
 		projectTrustOverride: launch.trustProject,
-		unknownFlags: new Map(saved.flags),
 		tools: saved.defaultToolModifiers.length > 0 ? saved.defaultToolModifiers : saved.allowedTools,
 		excludeTools: saved.excludedTools,
 		noTools,
@@ -189,8 +194,21 @@ function restoreArgs(parsed: Args, saved: WorkingSession, launch: WorkingSession
 	};
 }
 
-function readStartupSession(path: string, parsed: Args, agentDir: string | undefined) {
-	const saved = resolveWorkingSession(resolvePath(path));
+async function readStartupSession(
+	path: string,
+	parsed: Args,
+	agentDir: string | undefined,
+	onHydrationProgress?: (bytesRead: number) => void,
+) {
+	const effectiveAgentDir =
+		(agentDir !== undefined && agentDir !== "") || (process.env[ENV_AGENT_DIR] ?? "") !== ""
+			? getAgentDir()
+			: undefined;
+	const saved = await resolveWorkingSessionAsync(resolvePath(path), {
+		agentDir: effectiveAgentDir,
+		deferHistory: true,
+		onProgress: onHydrationProgress,
+	});
 	if (!saved?.launch) {
 		throw new Error(
 			"CLI native restore requires a launch descriptor; use the SDK for an explicit host-bound restore",
@@ -221,7 +239,7 @@ function readStartupSession(path: string, parsed: Args, agentDir: string | undef
 	return { saved, launch, restoredMode, savedManager };
 }
 
-function admitWorkingSession(parsed: Args, agentDir: string | undefined) {
+async function admitWorkingSession(parsed: Args, agentDir: string | undefined) {
 	const path = parsed.workingSession;
 	if (path === undefined || path === "") {
 		return { parsed };
@@ -229,19 +247,28 @@ function admitWorkingSession(parsed: Args, agentDir: string | undefined) {
 	const encoded = process.env[RESTART_HANDOFF_ENV];
 	const restarting = encoded !== undefined && encoded !== "";
 	const restartStartup = restarting ? reportRestartStartup : undefined;
+	const restartStartupProgress = restarting ? reportRestartStartupProgress : undefined;
 	restartStartup?.("reading the saved session");
-	const { saved, launch, restoredMode, savedManager } = readStartupSession(path, parsed, agentDir);
+	const { saved, launch, restoredMode, savedManager } = await readStartupSession(
+		path,
+		parsed,
+		agentDir,
+		restartStartupProgress ? (bytes) => restartStartupProgress("reading the saved session", bytes) : undefined,
+	);
 	const handoff = restarting ? parseRestartHandoff(encoded) : undefined;
 	restartStartup?.("loading settings and extensions");
 	if (handoff?.extensions) {
 		launch.extensions = handoff.extensions;
 	}
 	return {
-		parsed: restoreArgs(parsed, saved, launch),
+		// The launcher forwards its original argv. Those extension overrides are already represented
+		// by the worker's saved flags, including resets, and are not fresh input to the replacement.
+		parsed: restoreArgs(handoff ? { ...parsed, unknownFlags: new Map() } : parsed, saved, launch),
 		saved,
 		savedManager,
 		handoff,
 		restartStartup,
+		restartStartupProgress,
 		restoredMode,
 	};
 }
@@ -292,7 +319,7 @@ function resolveSavedTrust(saved: WorkingSession, cwd: string, trustStore: Proje
 	return hasTrustRequiringProjectResources(cwd) ? false : (trustStore.get(cwd) ?? true);
 }
 
-function bootstrapSettings({ saved, handoff }: ReturnType<typeof admitWorkingSession>) {
+function bootstrapSettings({ saved, handoff }: Awaited<ReturnType<typeof admitWorkingSession>>) {
 	const restarting = handoff !== undefined;
 	const cwd = getStartupCwd(saved);
 	const agentDir = saved?.launch?.agentDir ?? getAgentDir();
@@ -588,7 +615,7 @@ async function startRuntime(
 	return { ...input, startupDiagnostics, startupBenchmark };
 }
 
-function parseStartup(cliArgs: string[], options: MainOptions | undefined) {
+async function parseStartup(cliArgs: string[], options: MainOptions | undefined) {
 	const workingSessionTransport = consumeWorkingSessionEnvironment();
 	resetTimings();
 	// First, before anything reads the agent dir, and before subcommands are recognized so the flag works with them.
@@ -604,7 +631,7 @@ function parseStartup(cliArgs: string[], options: MainOptions | undefined) {
 	// run with the user's rights (OSC 7577).
 	const programResumeToken = takeProgramResumeToken();
 	// Validate the cut and journal before migrations, setup, resources or model selection.
-	const admission = admitWorkingSession(parseArgs(args), agentDirArg.agentDir);
+	const admission = await admitWorkingSession(parseArgs(args), agentDirArg.agentDir);
 	// Commands and startup selectors can load user-authored themes before runtime creation.
 	setThemeJsonValidator(validateThemeJson);
 	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
@@ -612,7 +639,7 @@ function parseStartup(cliArgs: string[], options: MainOptions | undefined) {
 	return { args, admission, programResumeToken, workingSessionTransport, extensionFactories, offlineMode };
 }
 
-async function prepareLaunch({ args, admission, extensionFactories }: ReturnType<typeof parseStartup>) {
+async function prepareLaunch({ args, admission, extensionFactories }: Awaited<ReturnType<typeof parseStartup>>) {
 	const { parsed, saved, restoredMode } = admission;
 
 	if (args[0] === "auth") {
@@ -652,13 +679,13 @@ async function prepareLaunch({ args, admission, extensionFactories }: ReturnType
 }
 
 export async function prepareRuntime(cliArgs: string[], options?: MainOptions): Promise<PreparedRuntime | undefined> {
-	const request = parseStartup(cliArgs, options);
+	const request = await parseStartup(cliArgs, options);
 	const launch = await prepareLaunch(request);
 	if (!launch) {
 		return;
 	}
 	const { admission, extensionFactories, workingSessionTransport, programResumeToken, offlineMode } = request;
-	const { parsed, saved, savedManager, handoff, restartStartup } = admission;
+	const { parsed, saved, savedManager, handoff, restartStartup, restartStartupProgress } = admission;
 	const {
 		cwd,
 		agentDir,
@@ -672,6 +699,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions): 
 	} = launch;
 	const sessionManager = await selectStartupSession(parsed, cwd, appMode, startupSettingsManager, savedManager);
 	time("createSessionManager");
+	restartStartupProgress?.("loading settings and extensions", 1);
 
 	const sessionCwd = sessionManager.getCwd();
 	const autoTrustOnReloadCwd =
@@ -683,6 +711,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions): 
 		agentDir,
 		appMode,
 		parsed,
+		restoredExtensionFlagValues: saved ? new Map(saved.flags) : undefined,
 		extensionFactories,
 		settings: startupSettingsManager,
 		settingsDiagnostics: startupSettingsDiagnostics,
@@ -697,8 +726,10 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions): 
 		sessionManager,
 	});
 	time("createAgentSessionRuntime");
+	restartStartupProgress?.("loading settings and extensions", 2);
 	managedRestart?.bindSession(() => runtime.session);
 	const input = await startRuntime(parsed, runtime, appMode, startupSettingsDiagnostics, deprecationWarnings);
+	restartStartupProgress?.("loading settings and extensions", 3);
 	startup.appMode = input.appMode;
 	await startWorkingSessionControl(
 		runtime,
@@ -718,6 +749,7 @@ export async function prepareRuntime(cliArgs: string[], options?: MainOptions): 
 		parsed,
 		managedRestart,
 		restartStartup,
+		restartStartupProgress,
 		migratedProviders,
 		autoTrustOnReloadCwd,
 		programResumeToken,

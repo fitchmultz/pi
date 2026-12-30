@@ -191,6 +191,20 @@ function checkBlobFile(path: string, stat: { isFile: () => boolean }): void {
 }
 
 function readVerifiedBlobFile(path: string, sha256: string, expectedSize?: number): Buffer | undefined {
+	return visitBlobFile(
+		path,
+		(fd) => {
+			const bytes = readFileSync(fd);
+			if (hash("sha256", bytes, "hex") !== sha256) {
+				throw new BlobIntegrityError(path, "SHA-256 mismatch");
+			}
+			return bytes;
+		},
+		expectedSize,
+	);
+}
+
+function visitBlobFile<T>(path: string, visit: (fd: number, size: number) => T, expectedSize?: number): T | undefined {
 	const entry = lstatSync(path, { throwIfNoEntry: false });
 	if (!entry) {
 		return undefined;
@@ -212,23 +226,29 @@ function readVerifiedBlobFile(path: string, sha256: string, expectedSize?: numbe
 		if (expectedSize !== undefined && stat.size !== expectedSize) {
 			return undefined;
 		}
-		const bytes = readFileSync(fd);
-		if (hash("sha256", bytes, "hex") !== sha256) {
-			throw new BlobIntegrityError(path, "SHA-256 mismatch");
-		}
-		return bytes;
+		return visit(fd, stat.size);
 	} finally {
 		closeSync(fd);
 	}
 }
 
-function readFromDirectory(dir: string, blobRef: string, sha256: string): Buffer | undefined {
-	return hasBlobDirectory(dir) ? readVerifiedBlobFile(join(dir, blobRef), sha256) : undefined;
+export function readBlob({ store, blobRef, sha256 }: BlobSource, sessionRoot?: string): Buffer | undefined {
+	return findBlob({ store, blobRef }, (path) => readVerifiedBlobFile(path, sha256), sessionRoot);
 }
 
-export function readBlob({ store, blobRef, sha256 }: BlobSource, sessionRoot?: string): Buffer | undefined {
-	const local = readFromDirectory(store.dir, blobRef, sha256);
-	if (local || store.kind === "agent") {
+/** Visit a regular blob without hashing its body. Only used for a terminal text preview. */
+export function inspectBlob<T>(source: BlobSource, visit: (fd: number, size: number) => T): T | undefined {
+	return findBlob(source, (path) => visitBlobFile(path, visit));
+}
+
+function findBlob<T>(
+	{ store, blobRef }: Pick<BlobSource, "store" | "blobRef">,
+	visit: (path: string) => T | undefined,
+	sessionRoot?: string,
+): T | undefined {
+	const fromDirectory = (dir: string) => (hasBlobDirectory(dir) ? visit(join(dir, blobRef)) : undefined);
+	const local = fromDirectory(store.dir);
+	if (local !== undefined || store.kind === "agent") {
 		return local;
 	}
 
@@ -241,9 +261,9 @@ export function readBlob({ store, blobRef, sha256 }: BlobSource, sessionRoot?: s
 			break;
 		}
 		directory = parent;
-		const bytes = readFromDirectory(join(directory, "blobs"), blobRef, sha256);
-		if (bytes) {
-			return bytes;
+		const found = fromDirectory(join(directory, "blobs"));
+		if (found !== undefined) {
+			return found;
 		}
 	}
 	return undefined;

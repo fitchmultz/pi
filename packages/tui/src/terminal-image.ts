@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { LRUCache } from "lru-cache";
 import semver from "semver";
 import type { TerminalColorMode } from "./colors.ts";
-import { parseExifOrientation, parseWebpExifOrientation } from "./exif-orientation.ts";
+import { parseExifOrientation, parseWebpExifOrientation, readWebpExifOrientation } from "./exif-orientation.ts";
 import { MAX_ENCODED_IMAGE_ENTRIES, sixelEncoding } from "./image-encoding.ts";
 import { deleteKittyUnicodeImage, encodeKittyChunks } from "./kitty-unicode.ts";
 import { stripTerminalSequences, visibleWidth } from "./utils.ts";
@@ -1373,30 +1373,32 @@ export function getPngDimensions(base64Data: string): ImageDimensions | null {
 }
 
 function parseJpegDimensions(
-	buffer: Buffer,
+	length: number,
+	read: (offset: number, length: number) => Buffer,
 	complete: boolean,
 ): { kind: "done"; dimensions: ImageDimensions | null } | { kind: "truncated" } {
-	if (buffer.length < 2) {
+	if (length < 2) {
 		return complete ? { kind: "done", dimensions: null } : { kind: "truncated" };
 	}
 
-	if (buffer[0] !== 0xff || buffer[1] !== 0xd8) {
+	if (read(0, 2).readUInt16BE() !== 0xffd8) {
 		return { kind: "done", dimensions: null };
 	}
 
 	let exifOrientation: number | undefined;
 	let offset = 2;
-	while (offset < buffer.length - 9) {
-		if (buffer[offset] !== 0xff) {
+	while (offset < length - 9) {
+		const markerBytes = read(offset, 9);
+		if (markerBytes[0] !== 0xff) {
 			offset++;
 			continue;
 		}
 
-		const marker = buffer[offset + 1];
+		const marker = markerBytes[1];
 
 		if (marker >= 0xc0 && marker <= 0xc2) {
-			const height = buffer.readUInt16BE(offset + 5);
-			const width = buffer.readUInt16BE(offset + 7);
+			const height = markerBytes.readUInt16BE(5);
+			const width = markerBytes.readUInt16BE(7);
 			const rotated = exifOrientation !== undefined && exifOrientation >= 5 && exifOrientation <= 8;
 			return {
 				kind: "done",
@@ -1404,19 +1406,17 @@ function parseJpegDimensions(
 			};
 		}
 
-		if (offset + 3 >= buffer.length) {
-			return complete ? { kind: "done", dimensions: null } : { kind: "truncated" };
-		}
-		const length = buffer.readUInt16BE(offset + 2);
-		if (length < 2) {
+		const segmentLength = markerBytes.readUInt16BE(2);
+		if (segmentLength < 2) {
 			return { kind: "done", dimensions: null };
 		}
-		const segmentEnd = offset + 2 + length;
+		const segmentEnd = offset + 2 + segmentLength;
 		if (marker === 0xe1) {
-			if (segmentEnd > buffer.length) {
+			if (segmentEnd > length) {
 				if (!complete) return { kind: "truncated" };
 			} else if (exifOrientation === undefined) {
-				exifOrientation = parseExifOrientation(buffer, offset + 4, segmentEnd);
+				const exif = read(offset + 4, segmentLength - 2);
+				exifOrientation = parseExifOrientation(exif, 0, exif.length);
 			}
 		}
 		offset = segmentEnd;
@@ -1429,11 +1429,16 @@ export function getJpegDimensions(base64Data: string): ImageDimensions | null {
 	try {
 		// Most JPEG SOF0-SOF2 headers precede image scan data within the first 48 KiB.
 		const prefix = sliceBase64Prefix(base64Data, 48 * 1024);
-		const parsed = parseJpegDimensions(prefix.buffer, prefix.complete);
+		const parsed = parseJpegDimensions(
+			prefix.buffer.length,
+			(offset, length) => prefix.buffer.subarray(offset, offset + length),
+			prefix.complete,
+		);
 		if (parsed.kind === "done") {
 			return parsed.dimensions;
 		}
-		const full = parseJpegDimensions(Buffer.from(base64Data, "base64"), true);
+		const bytes = Buffer.from(base64Data, "base64");
+		const full = parseJpegDimensions(bytes.length, (offset, length) => bytes.subarray(offset, offset + length), true);
 		return full.kind === "done" ? full.dimensions : null;
 	} catch {
 		return null;
@@ -1462,48 +1467,50 @@ export function getGifDimensions(base64Data: string): ImageDimensions | null {
 	}
 }
 
+function parseWebpDimensions(buffer: Buffer, readOrientation: () => number | undefined): ImageDimensions | null {
+	if (buffer.length < 30) {
+		return null;
+	}
+
+	const riff = buffer.slice(0, 4).toString("ascii");
+	const webp = buffer.slice(8, 12).toString("ascii");
+	if (riff !== "RIFF" || webp !== "WEBP") {
+		return null;
+	}
+
+	const chunk = buffer.slice(12, 16).toString("ascii");
+	if (chunk === "VP8 ") {
+		if (buffer.length < 30) return null;
+		const width = buffer.readUInt16LE(26) & 0x3fff;
+		const height = buffer.readUInt16LE(28) & 0x3fff;
+		return { widthPx: width, heightPx: height };
+	} else if (chunk === "VP8L") {
+		if (buffer.length < 25) return null;
+		const bits = buffer.readUInt32LE(21);
+		const width = (bits & 0x3fff) + 1;
+		const height = ((bits >> 14) & 0x3fff) + 1;
+		return { widthPx: width, heightPx: height };
+	} else if (chunk === "VP8X") {
+		if (buffer.length < 30) return null;
+		const width = (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16)) + 1;
+		const height = (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16)) + 1;
+		// VP8X flags byte bit 3 (0x08) indicates an EXIF metadata chunk (RFC 9649 §2.7).
+		if ((buffer[20]! & 0x08) !== 0) {
+			const orientation = readOrientation();
+			if (orientation !== undefined && orientation >= 5 && orientation <= 8) {
+				return { widthPx: height, heightPx: width };
+			}
+		}
+		return { widthPx: width, heightPx: height };
+	}
+
+	return null;
+}
+
 export function getWebpDimensions(base64Data: string): ImageDimensions | null {
 	try {
 		const { buffer } = sliceBase64Prefix(base64Data, 30);
-
-		if (buffer.length < 30) {
-			return null;
-		}
-
-		const riff = buffer.slice(0, 4).toString("ascii");
-		const webp = buffer.slice(8, 12).toString("ascii");
-		if (riff !== "RIFF" || webp !== "WEBP") {
-			return null;
-		}
-
-		const chunk = buffer.slice(12, 16).toString("ascii");
-		if (chunk === "VP8 ") {
-			if (buffer.length < 30) return null;
-			const width = buffer.readUInt16LE(26) & 0x3fff;
-			const height = buffer.readUInt16LE(28) & 0x3fff;
-			return { widthPx: width, heightPx: height };
-		} else if (chunk === "VP8L") {
-			if (buffer.length < 25) return null;
-			const bits = buffer.readUInt32LE(21);
-			const width = (bits & 0x3fff) + 1;
-			const height = ((bits >> 14) & 0x3fff) + 1;
-			return { widthPx: width, heightPx: height };
-		} else if (chunk === "VP8X") {
-			if (buffer.length < 30) return null;
-			const width = (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16)) + 1;
-			const height = (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16)) + 1;
-			// VP8X flags byte bit 3 (0x08) indicates an EXIF metadata chunk (RFC 9649 §2.7).
-			if ((buffer[20]! & 0x08) !== 0) {
-				const fullBuffer = Buffer.from(base64Data, "base64");
-				const orientation = parseWebpExifOrientation(fullBuffer);
-				if (orientation !== undefined && orientation >= 5 && orientation <= 8) {
-					return { widthPx: height, heightPx: width };
-				}
-			}
-			return { widthPx: width, heightPx: height };
-		}
-
-		return null;
+		return parseWebpDimensions(buffer, () => parseWebpExifOrientation(Buffer.from(base64Data, "base64")));
 	} catch {
 		return null;
 	}
@@ -1523,6 +1530,42 @@ export function getImageDimensions(base64Data: string, mimeType: string): ImageD
 		return getWebpDimensions(base64Data);
 	}
 	return null;
+}
+
+/** Inspect a seekable image without loading its pixel data. The reader returns the requested bytes. */
+export function readImageDimensions(
+	mimeType: string,
+	size: number,
+	read: (offset: number, length: number) => Buffer,
+): ImageDimensions | null {
+	switch (mimeType) {
+		case "image/png":
+			return getPngDimensions(read(0, Math.min(size, 24)).toString("base64"));
+		case "image/gif":
+			return getGifDimensions(read(0, Math.min(size, 10)).toString("base64"));
+		case "image/webp":
+			return parseWebpDimensions(read(0, Math.min(size, 30)), () => readWebpExifOrientation(size, read));
+		case "image/jpeg": {
+			let rangeStart = 0;
+			let range: Buffer = Buffer.alloc(0);
+			const parsed = parseJpegDimensions(
+				size,
+				(offset, length) => {
+					if (length > 512) return read(offset, length);
+					if (offset < rangeStart || offset + length > rangeStart + range.length) {
+						rangeStart = offset;
+						range = read(offset, Math.min(size - offset, 512));
+					}
+					const start = offset - rangeStart;
+					return range.subarray(start, start + length);
+				},
+				true,
+			);
+			return parsed.kind === "done" ? parsed.dimensions : null;
+		}
+		default:
+			return null;
+	}
 }
 
 export function renderImage(

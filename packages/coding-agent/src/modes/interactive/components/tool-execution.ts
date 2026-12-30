@@ -39,6 +39,9 @@ export interface ToolExecutionOptions {
 	showImages?: boolean;
 	imageWidthCells?: number;
 	outputPad?: number;
+	expanded?: boolean;
+	/** Historical rows receive their complete result before the first frame. */
+	deferDisplay?: boolean;
 }
 
 export class ToolExecutionComponent extends Container {
@@ -93,6 +96,7 @@ export class ToolExecutionComponent extends Container {
 		this.toolCallId = toolCallId;
 		this.args = args;
 		this.toolDefinition = toolDefinition;
+		this.expanded = options.expanded ?? false;
 		this.compactView = options.compactView ?? false;
 		this.showImages = options.showImages ?? true;
 		this.imageWidthCells = options.imageWidthCells ?? 60;
@@ -112,11 +116,16 @@ export class ToolExecutionComponent extends Container {
 		// The painted padding belongs to the card, but the spacer above it does not.
 		this.addChild(this.isSelfRenderShell() ? this.selfRenderContainer : this.createToggleRegion(this.contentBox));
 
-		this.updateDisplay();
+		if (options.deferDisplay) this.displayPending = true;
+		else this.updateDisplay();
 	}
 
 	private isSelfRenderShell(): boolean {
 		return this.toolDefinition?.renderShell === "self";
+	}
+
+	willRenderInlineImages(): boolean {
+		return this.showImages && (!this.compactView || this.expanded) && getCapabilities().images !== null;
 	}
 
 	private getRenderContext(lastComponent: Component | undefined): ToolRenderContext {
@@ -442,12 +451,11 @@ export class ToolExecutionComponent extends Container {
 						this.retainedImages[index]?.mimeType === img.mimeType,
 				);
 			if (!retainedMatches) this.retainedImages = [];
-		} else {
+		} else if (this.willRenderInlineImages()) {
 			const previousRetained = this.retainedImages;
 			const nextRetained: Array<{ data: string; mimeType: string; widthCells: number; component: Image }> = [];
-			const caps = getCapabilities();
 			for (const img of imageBlocks) {
-				if (caps.images && this.showImages && img.data && img.mimeType) {
+				if (img.data && img.mimeType) {
 					const spacer = new Spacer(1);
 					this.addChild(spacer);
 					this.imageSpacers.push(spacer);
@@ -479,6 +487,8 @@ export class ToolExecutionComponent extends Container {
 				}
 			}
 			this.retainedImages = nextRetained;
+		} else {
+			this.retainedImages = [];
 		}
 	}
 

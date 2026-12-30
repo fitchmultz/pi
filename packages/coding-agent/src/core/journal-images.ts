@@ -1,12 +1,16 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, read as readFd, readSync } from "node:fs";
+import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import type { MediaContent } from "@earendil-works/pi-ai";
+import { readImageDimensions } from "@earendil-works/pi-tui/primitives";
 import { pathsEqual } from "../utils/paths.ts";
+import { journalImagePreviews } from "./journal-image-preview.ts";
 import {
 	type BlobSource,
 	type BlobStore,
 	blobSource,
 	copyBlob,
+	inspectBlob,
 	type JournalMedia,
 	type MissingBlobPolicy,
 	readBlob,
@@ -26,7 +30,7 @@ export {
 
 export type Journal = { path: string; dev: bigint; ino: bigint; blobStore: BlobStore };
 type MediaSource = ({ kind: "span"; journal: Journal } & Span) | BlobSource;
-type MediaRecord = { sources: (MediaSource | undefined)[]; hydrated?: WeakRef<SessionEntry> };
+type MediaRecord = { sources: (MediaSource | undefined)[]; hydrated?: WeakRef<SessionEntry>; exposed?: true };
 type OpenJournal = { fd: number; dev: bigint; ino: bigint; size: bigint };
 const MEDIA_LABELS: Record<MediaContent["type"], string> = {
 	image: "Image",
@@ -38,11 +42,24 @@ const MEDIA_LABELS: Record<MediaContent["type"], string> = {
 // Neither the manager nor a metadata-only transcript reader owns the hydrated media strings.
 const records = new WeakMap<FileEntry, MediaRecord>();
 // Model context holds messages/blocks, not journal entries. Reuse their payload and message identity across GC.
-const hydratedOwners = new WeakMap<JournalMedia, SessionEntry>();
+const hydratedOwners = new WeakMap<object, SessionEntry>();
 
 /** Return whether an entry carries disk-backed deferred media. */
 export function hasDeferredJournalImages(entry: FileEntry): boolean {
 	return records.has(entry);
+}
+
+/** A renderer can change a hydrated payload without touching the deferred wire projection. */
+export function markHydratedJournalMediaExposed(entry: SessionEntry): void {
+	const record = records.get(entry);
+	if (record?.hydrated?.deref()) {
+		record.exposed = true;
+	}
+}
+
+export function exposedJournalMediaEntry(entry: SessionEntry): SessionEntry | undefined {
+	const record = records.get(entry);
+	return record?.exposed === true ? record.hydrated?.deref() : undefined;
 }
 
 /** Missing blobs may appear after a sync; their placeholder messages must not enter a projection cache. */
@@ -90,32 +107,77 @@ function sameSpan(a: SpanSource, b: SpanSource): boolean {
 	);
 }
 
-/** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
-export function visitJournalLines(
-	path: string,
-	blobStore: BlobStore,
+const ASYNC_YIELD_INTERVAL_BYTES = 8 * 1024 * 1024;
+
+export class JournalModifiedDuringReadError extends Error {
+	constructor(message = "Session journal modified while reading") {
+		super(message);
+	}
+}
+
+export type JournalFileDescriptor = Journal & {
+	size: bigint;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+};
+
+export interface VisitJournalLinesAsyncOptions {
+	onChunk?: (chunk: Buffer) => void;
+	/** Bytes scanned, including the verification pass if the first scan yielded. */
+	onProgress?: (bytesRead: number) => void;
+	yieldIntervalBytes?: number;
+	maxBytes?: number;
+	verifyCrc?: () => number;
+}
+
+const readAsync = promisify(readFd);
+
+async function verifyFdCrc(
+	fd: number,
+	buffer: Buffer,
+	expectedBytes: number,
+	expectedCrc: number,
+	reportProgress: (bytes: number) => void,
+): Promise<void> {
+	let crc = 0;
+	for (let position = 0; position < expectedBytes; ) {
+		const { bytesRead: size } = await readAsync(
+			fd,
+			buffer,
+			0,
+			Math.min(buffer.length, expectedBytes - position),
+			position,
+		);
+		if (size === 0) {
+			throw new JournalModifiedDuringReadError();
+		}
+		position += size;
+		crc = crc32(buffer.subarray(0, size), crc);
+		reportProgress(expectedBytes + position);
+	}
+	if (crc !== expectedCrc) {
+		throw new JournalModifiedDuringReadError();
+	}
+}
+
+function createJournalLineFramer(
+	journal: Journal,
 	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
-	onChunk?: (chunk: Buffer) => void,
-): Journal & { size: bigint } {
-	const fd = openSync(path, "r");
-	try {
-		const { dev, ino } = fstatSync(fd, { bigint: true });
-		const journal = { path, blobStore, dev, ino };
-		const buffer = Buffer.allocUnsafe(1024 * 1024);
-		let pending = Buffer.alloc(0);
-		let used = 0;
-		let totalRead = 0n;
-		const accumulate = (part: Buffer) => {
-			if (used + part.length > pending.length) {
-				const next = Buffer.allocUnsafe(Math.max(used + part.length, pending.length * 2));
-				pending.copy(next, 0, 0, used);
-				pending = next;
-			}
-			part.copy(pending, used);
-			used += part.length;
-		};
-		let offset = 0;
-		const visitChunk = (chunk: Buffer): void => {
+): { push: (chunk: Buffer) => void; flush: () => void } {
+	let pending = Buffer.alloc(0);
+	let used = 0;
+	let offset = 0;
+	const accumulate = (part: Buffer) => {
+		if (used + part.length > pending.length) {
+			const next = Buffer.allocUnsafe(Math.max(used + part.length, pending.length * 2));
+			pending.copy(next, 0, 0, used);
+			pending = next;
+		}
+		part.copy(pending, used);
+		used += part.length;
+	};
+	return {
+		push(chunk: Buffer): void {
 			let start = 0;
 			for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
 				const tail = chunk.subarray(start, end);
@@ -131,7 +193,30 @@ export function visitJournalLines(
 			if (start < chunk.length) {
 				accumulate(chunk.subarray(start));
 			}
-		};
+		},
+		flush(): void {
+			if (used > 0) {
+				visit(pending.subarray(0, used), offset, journal);
+			}
+		},
+	};
+}
+
+/** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
+export function visitJournalLines(
+	path: string,
+	blobStore: BlobStore,
+	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
+	onChunk?: (chunk: Buffer) => void,
+): JournalFileDescriptor {
+	const fd = openSync(path, "r");
+	try {
+		const startStat = fstatSync(fd, { bigint: true });
+		const { dev, ino, mtimeNs, ctimeNs } = startStat;
+		const journal = { path, blobStore, dev, ino };
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		const framer = createJournalLineFramer(journal, visit);
+		let totalRead = 0n;
 		while (true) {
 			const size = readSync(fd, buffer, 0, buffer.length, null);
 			if (size === 0) {
@@ -140,12 +225,103 @@ export function visitJournalLines(
 			totalRead += BigInt(size);
 			const chunk = buffer.subarray(0, size);
 			onChunk?.(chunk);
-			visitChunk(chunk);
+			framer.push(chunk);
 		}
-		if (used > 0) {
-			visit(pending.subarray(0, used), offset, journal);
+		framer.flush();
+		verifyJournalUnchanged(fd, startStat, totalRead);
+		return { ...journal, size: totalRead, mtimeNs, ctimeNs };
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function verifyJournalUnchanged(
+	fd: number,
+	startStat: { size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+	totalRead: bigint,
+): void {
+	const endStat = fstatSync(fd, { bigint: true });
+	if (
+		endStat.size !== startStat.size ||
+		endStat.size !== totalRead ||
+		endStat.mtimeNs !== startStat.mtimeNs ||
+		endStat.ctimeNs !== startStat.ctimeNs
+	) {
+		throw new JournalModifiedDuringReadError();
+	}
+}
+
+function assertWithinMaxBytes(bytes: bigint, maxBytes: bigint | undefined): void {
+	if (maxBytes !== undefined && bytes > maxBytes) {
+		throw new JournalModifiedDuringReadError();
+	}
+}
+
+function yieldEventLoop(): Promise<void> {
+	return new Promise<void>((resolve) => {
+		setImmediate(resolve);
+	});
+}
+
+/** Async counterpart to {@link visitJournalLines} that periodically yields so IPC progress messages flush. */
+export async function visitJournalLinesAsync(
+	path: string,
+	blobStore: BlobStore,
+	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
+	options: VisitJournalLinesAsyncOptions = {},
+): Promise<JournalFileDescriptor> {
+	const {
+		onChunk,
+		onProgress,
+		yieldIntervalBytes = ASYNC_YIELD_INTERVAL_BYTES,
+		maxBytes: rawMaxBytes,
+		verifyCrc,
+	} = options;
+	const maxBytes = rawMaxBytes !== undefined ? BigInt(rawMaxBytes) : undefined;
+	const fd = openSync(path, "r");
+	try {
+		const startStat = fstatSync(fd, { bigint: true });
+		assertWithinMaxBytes(startStat.size, maxBytes);
+		const journal = { path, blobStore, dev: startStat.dev, ino: startStat.ino };
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		const framer = createJournalLineFramer(journal, visit);
+		let totalRead = 0n;
+		let sinceLastYield = 0;
+		let yielded = false;
+		let reported = 0;
+		const reportProgress = (bytes: number) => {
+			if (bytes <= reported) {
+				return;
+			}
+			reported = bytes;
+			onProgress?.(bytes);
+		};
+		while (true) {
+			const size = readSync(fd, buffer, 0, buffer.length, null);
+			if (size === 0) {
+				break;
+			}
+			totalRead += BigInt(size);
+			assertWithinMaxBytes(totalRead, maxBytes);
+			sinceLastYield += size;
+			const chunk = buffer.subarray(0, size);
+			onChunk?.(chunk);
+			framer.push(chunk);
+			if (sinceLastYield >= yieldIntervalBytes) {
+				sinceLastYield = 0;
+				yielded = true;
+				reportProgress(Number(totalRead));
+				await yieldEventLoop();
+			}
 		}
-		return { ...journal, size: totalRead };
+		framer.flush();
+		reportProgress(Number(totalRead));
+		verifyJournalUnchanged(fd, startStat, totalRead);
+		if (yielded && verifyCrc !== undefined) {
+			await verifyFdCrc(fd, buffer, Number(totalRead), verifyCrc(), reportProgress);
+			verifyJournalUnchanged(fd, startStat, totalRead);
+		}
+		return { ...journal, size: totalRead, mtimeNs: startStat.mtimeNs, ctimeNs: startStat.ctimeNs };
 	} finally {
 		closeSync(fd);
 	}
@@ -521,6 +697,14 @@ export function materializeJournalEntry(entry: SessionEntry): SessionEntry {
 	return materializeJournalEntries([entry])[0];
 }
 
+/** Prepare text fallbacks without loading image blob bodies, only for the final terminal dump. */
+export function previewJournalEntryForTranscriptExit(entry: SessionEntry): SessionEntry {
+	if (!records.has(entry)) {
+		return entry;
+	}
+	return withJournalHandles((handleFor) => materializeEntry(entry, handleFor, true));
+}
+
 function withJournalHandles<T>(read: (handleFor: (journal: Journal) => OpenJournal) => T): T {
 	const handles = new Map<string, OpenJournal>();
 	try {
@@ -567,6 +751,7 @@ function restoreMedia(
 	blocks: JournalMedia[],
 	record: MediaRecord,
 	handleFor: (journal: Journal) => OpenJournal,
+	previewImages: boolean,
 ): Map<object, string> {
 	const missing = new Map<object, string>();
 	for (const [index, source] of record.sources.entries()) {
@@ -577,18 +762,46 @@ function restoreMedia(
 		if (source.kind === "span") {
 			block.data = readSpan(source, handleFor(source.journal));
 		} else {
-			const bytes = readBlob(source);
-			if (bytes) {
-				block.data = bytes.toString("base64");
+			const mimeType = block.mimeType;
+			if (previewImages && block.type === "image" && typeof mimeType === "string") {
+				const found = inspectBlob(source, (fd, size) => {
+					if (size > 0) {
+						const dimensions = readImageDimensions(mimeType, size, (offset, length) => {
+							const bytes = Buffer.allocUnsafe(length);
+							for (let pos = 0; pos < length; ) {
+								const count = readSync(fd, bytes, pos, length - pos, offset + pos);
+								if (count === 0) {
+									throw new Error(`Session image blob changed while reading: ${source.blobRef}`);
+								}
+								pos += count;
+							}
+							return bytes;
+						});
+						journalImagePreviews.set(block, { id: source.sha256, dimensions });
+					}
+					return true;
+				});
+				if (found !== undefined) {
+					continue;
+				}
 			} else {
-				missing.set(block, `[${MEDIA_LABELS[block.type]} unavailable: missing blob ${source.blobRef}]`);
+				const bytes = readBlob(source);
+				if (bytes) {
+					block.data = bytes.toString("base64");
+					continue;
+				}
 			}
+			missing.set(block, `[${MEDIA_LABELS[block.type]} unavailable: missing blob ${source.blobRef}]`);
 		}
 	}
 	return missing;
 }
 
-function materializeEntry(entry: SessionEntry, handleFor: (journal: Journal) => OpenJournal): SessionEntry {
+function materializeEntry(
+	entry: SessionEntry,
+	handleFor: (journal: Journal) => OpenJournal,
+	previewImages = false,
+): SessionEntry {
 	const record = records.get(entry);
 	if (!record) {
 		return entry;
@@ -599,7 +812,7 @@ function materializeEntry(entry: SessionEntry, handleFor: (journal: Journal) => 
 	}
 	const copy = structuredClone(entry);
 	const blocks = mediaBlocks(copy);
-	const missing = restoreMedia(blocks, record, handleFor);
+	const missing = restoreMedia(blocks, record, handleFor, previewImages);
 	// A sync can supply a missing blob after the journal has already been opened.
 	if (missing.size > 0) {
 		return cloneEntryContent(copy, (part) => {
@@ -607,10 +820,16 @@ function materializeEntry(entry: SessionEntry, handleFor: (journal: Journal) => 
 			return text === undefined ? part : { type: "text", text };
 		});
 	}
+	if (previewImages) {
+		return copy;
+	}
 	for (const block of blocks) {
 		if (typeof block.data === "string") {
 			hydratedOwners.set(block, copy);
 		}
+	}
+	if (copy.type === "message") {
+		hydratedOwners.set(copy.message, copy);
 	}
 	record.hydrated = new WeakRef(copy);
 	return copy;

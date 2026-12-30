@@ -2,7 +2,7 @@ import { type FileHandle, open } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { InputContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import { parseSessionEntries } from "../../core/journal-entries.ts";
-import type { FileEntry, ReadonlySessionManager } from "../../core/session-manager.ts";
+import { type FileEntry, type ReadonlySessionManager, readonlySessionEntries } from "../../core/session-manager.ts";
 import { BACKGROUND_COMMAND_STATUSES } from "./jobs.ts";
 
 export const BACKGROUND_COMMAND_NOTICE = "background-command-complete";
@@ -65,7 +65,7 @@ export class BackgroundCommandReceipts {
 
 	constructor(owner: ReadonlySessionManager) {
 		let wakeAllowed: Set<string> | undefined;
-		for (const entry of owner.getEntries({ images: "defer" })) {
+		for (const entry of readonlySessionEntries(owner)) {
 			this.indexed.add(entry.id);
 			this.record(entry);
 			if (entry.type === "custom" && entry.customType === BACKGROUND_COMMAND_RUN_STATE) {

@@ -2462,6 +2462,14 @@ bar`,
 			resetCapabilitiesCache();
 		});
 
+		it("preserves plain and styled text bytes when no path or URL can match", () => {
+			const markdown = "# 日本語\n\n**plain** and *styled*, with ~~text~~ and an `@` sign.";
+			setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+			const plain = new Markdown(markdown, 1, 0, defaultMarkdownTheme).render(23);
+			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+			assert.deepStrictEqual(new Markdown(markdown, 1, 0, defaultMarkdownTheme).render(23), plain);
+		});
+
 		it("limits a multiline label's clickable area to the label on each row", () => {
 			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
 			const lines = new Markdown("[label\nnext](https://x.io)", 2, 0, defaultMarkdownTheme).render(20);

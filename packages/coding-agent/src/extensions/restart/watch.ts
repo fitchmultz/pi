@@ -97,9 +97,30 @@ function cannotReplaceChildren(parent: string): boolean {
 
 interface WatchPlan {
 	files: Set<string>;
-	parents: Map<string, Set<string>>;
-	required: Set<string>;
-	directories: Set<DirectoryWatch>;
+	targets: Map<string, WatchTarget>;
+}
+
+type WatchTarget = { path: string; identity: string | undefined } & (
+	| { kind: "parent"; names: Set<string>; required: boolean }
+	| { kind: "directory"; directory: DirectoryWatch }
+);
+
+interface AttachedWatch {
+	target: WatchTarget;
+	watcher: FSWatcher;
+}
+
+function watchIdentity(path: string): string | undefined {
+	try {
+		const info = statSync(path, { bigint: true, throwIfNoEntry: false });
+		return info && `${info.dev}:${info.ino}`;
+	} catch (error) {
+		// Let the open handle the existing permission policy for optional ancestor watches.
+		if (!denied(error)) {
+			throw error;
+		}
+		return undefined;
+	}
 }
 
 function planWatches(sources: CodeSource[], runtimeFiles: string[]): WatchPlan {
@@ -131,7 +152,21 @@ function planWatches(sources: CodeSource[], runtimeFiles: string[]): WatchPlan {
 			directories.add({ root: path, target: directory, alias, unresolved });
 		}
 	}
-	return { files, directories, ...watchPaths(files, [...directories], roots, linkOrigins) };
+	const { parents, required } = watchPaths(files, [...directories], roots, linkOrigins);
+	const targets = new Map<string, WatchTarget>();
+	for (const [path, names] of parents) {
+		targets.set(path, { kind: "parent", path, names, required: required.has(path), identity: watchIdentity(path) });
+	}
+	for (const directory of directories) {
+		const path = directory.target;
+		targets.set(`${directory.root}\0${directory.alias}`, {
+			kind: "directory",
+			path,
+			directory,
+			identity: watchIdentity(path),
+		});
+	}
+	return { files, targets };
 }
 
 function firstWatchableEntry(file: string): string {
@@ -173,7 +208,7 @@ function watchPaths(
 	directories: DirectoryWatch[],
 	roots: Set<string>,
 	linkOrigins: Map<string, string>,
-): Pick<WatchPlan, "parents" | "required"> {
+): { parents: Map<string, Set<string>>; required: Set<string> } {
 	collectSelectors(files);
 	const parents = new Map<string, Set<string>>();
 	const required = new Set<string>();
@@ -235,6 +270,16 @@ function relevant(directory: DirectoryWatch, files: Set<string>, event: string, 
 	}
 }
 
+function sameWatch(previous: WatchTarget, next: WatchTarget | undefined): boolean {
+	if (!next || previous.kind !== next.kind || previous.path !== next.path || previous.identity !== next.identity) {
+		return false;
+	}
+	// Parent name filters are read from the live plan. Recursive ignore rules also affect native traversal.
+	return (
+		previous.kind === "parent" || (next.kind === "directory" && isDeepStrictEqual(previous.directory, next.directory))
+	);
+}
+
 export interface StaleWatch {
 	settled: () => void;
 	close: () => void;
@@ -247,7 +292,7 @@ export function watchStaleSources(
 	check: (isCurrent: () => boolean) => Promise<number | undefined>,
 	reportError: (error: unknown) => void,
 ): StaleWatch {
-	const watchers: FSWatcher[] = [];
+	const watchers = new Map<string, AttachedWatch>();
 	let timer: NodeJS.Timeout | undefined;
 	let closed = false;
 	let checking = false;
@@ -279,75 +324,88 @@ export function watchStaleSources(
 		}
 	}
 
-	function detach(): void {
-		clearImmediate(reattach);
-		reattach = undefined;
-		for (const watcher of watchers) {
-			closeWatcher(watcher);
-		}
-		watchers.length = 0;
-	}
-
 	function currentPlan(): WatchPlan | undefined {
 		try {
 			return planWatches(sources, runtimeFiles);
 		} catch {
-			// A selector may disappear while resolving its target. Retry with the fallback scan.
-			failed();
+			// A selector may disappear while resolving its target.
 			return undefined;
 		}
 	}
 
 	function attach(plan = currentPlan()): void {
-		detach();
+		clearImmediate(reattach);
+		reattach = undefined;
 		if (!plan) {
+			failed();
 			return;
 		}
 		unavailable = false;
 		installed = plan;
-		attachParents(plan);
-		for (const directory of plan.directories) {
-			const options = { recursive: true, persistent: false, ignore: (name: string) => ignored(directory, name) };
-			const watcher = watchWithErrorHandler(
-				directory.target,
-				(event, name) => {
-					if (relevant(directory, plan.files, event, name)) {
-						changed();
-					}
-				},
-				failed,
-				options,
-			);
-			if (watcher) {
-				watchers.push(watcher);
+		for (const [key, { target, watcher }] of watchers) {
+			if (!sameWatch(target, plan.targets.get(key))) {
+				watchers.delete(key);
+				closeWatcher(watcher);
+			}
+		}
+		for (const [key, target] of plan.targets) {
+			if (!watchers.has(key)) {
+				attachTarget(key, target);
 			}
 		}
 	}
 
-	function attachParents(plan: WatchPlan): void {
-		for (const [parent, names] of plan.parents) {
-			const required = plan.required.has(parent);
-			const watcher = watchWithErrorHandler(
-				parent,
+	function attachTarget(key: string, target: WatchTarget): void {
+		let watcher: FSWatcher | null = null;
+		const onError = (error: unknown) => {
+			if (watcher) {
+				if (watchers.get(key)?.watcher !== watcher) {
+					return;
+				}
+				watchers.delete(key);
+				closeWatcher(watcher);
+			}
+			const current = installed?.targets.get(key) ?? target;
+			// Termux can watch its own data but not /data/data or the OS roots above it.
+			if (
+				current.kind === "directory" ||
+				current.required ||
+				!denied(error) ||
+				!cannotReplaceChildren(current.path)
+			) {
+				failed();
+			}
+		};
+		if (target.kind === "parent") {
+			watcher = watchWithErrorHandler(
+				target.path,
 				(_event, name) => {
-					if (!closed && (name === null || name === "" || names.has(name))) {
-						// A swap leaves watches on the old inode. Give FSEvents the debounce window
-						// to attach to the replacement before publishing the next disk snapshot.
+					const current = installed?.targets.get(key);
+					if (!closed && current?.kind === "parent" && (name === null || name === "" || current.names.has(name))) {
+						// A swap can leave watches on the old inode. Rebind before publishing the next disk snapshot.
 						reattach ??= setImmediate(attach).unref();
 						changed();
 					}
 				},
-				(error) => {
-					// Termux can watch its own data but not /data/data or the OS roots above it.
-					if (required || !denied(error) || !cannotReplaceChildren(parent)) {
-						failed();
+				onError,
+			);
+			watcher?.unref();
+		} else {
+			const { directory } = target;
+			const options = { recursive: true, persistent: false, ignore: (name: string) => ignored(directory, name) };
+			watcher = watchWithErrorHandler(
+				target.path,
+				(event, name) => {
+					if (installed && relevant(directory, installed.files, event, name)) {
+						changed();
 					}
 				},
+				onError,
+				options,
 			);
-			if (watcher) {
-				watcher.unref();
-				watchers.push(watcher);
-			}
+		}
+		if (watcher) {
+			watchers.set(key, { target, watcher });
 		}
 	}
 
@@ -359,7 +417,9 @@ export function watchStaleSources(
 		// The endpoints can be unchanged while a new selector in between now controls them.
 		// Confirm the snapshot once after installing a changed watch graph.
 		const next = currentPlan();
-		if (next && !isDeepStrictEqual(installed, next)) {
+		if (!next) {
+			unavailable = true;
+		} else if (!isDeepStrictEqual(installed, next)) {
 			attach(next);
 			dirty = true;
 		}
@@ -382,7 +442,7 @@ export function watchStaleSources(
 			attach();
 			// FSEvents can miss edits just after attachment. Let the first scan cover that
 			// window, as the existing debounce already does for event-driven replacements.
-			if (process.platform === "darwin" && !unavailable && watchers.length > 0) {
+			if (process.platform === "darwin" && !unavailable && watchers.size > 0) {
 				timer = setTimeout(scan, DEBOUNCE_MS).unref();
 				return;
 			}
@@ -411,7 +471,11 @@ export function watchStaleSources(
 		close(): void {
 			closed = true;
 			clearTimeout(timer);
-			detach();
+			clearImmediate(reattach);
+			for (const { watcher } of watchers.values()) {
+				closeWatcher(watcher);
+			}
+			watchers.clear();
 		},
 	};
 }

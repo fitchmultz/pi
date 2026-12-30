@@ -230,12 +230,25 @@ function parsedSpans(inline: string[], bytes: Buffer, offset: number): Span[] | 
 	return resolved;
 }
 
+function isUnescapedPrintableAsciiString(data: string): boolean {
+	if (data.length === 0) {
+		return false;
+	}
+	for (let i = 0; i < data.length; i++) {
+		const code = data.charCodeAt(i);
+		if (code < 0x20 || code >= 0x80 || code === 0x22 || code === 0x5c) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /** Span location is best-effort: keep exotic valid inline data in memory rather than failing open(). */
 export function findInlineSpans(inline: string[], bytes: Buffer, offset: number): Span[] | undefined {
 	let cursor = 0;
 	const spans: Span[] = [];
 	for (const data of inline) {
-		const field = /^[a-zA-Z0-9+/=]+$/.test(data) ? matchingField(bytes, data, cursor) : undefined;
+		const field = isUnescapedPrintableAsciiString(data) ? matchingField(bytes, data, cursor) : undefined;
 		if (!field) {
 			return parsedSpans(inline, bytes, offset);
 		}

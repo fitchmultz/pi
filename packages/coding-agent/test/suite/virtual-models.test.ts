@@ -295,11 +295,13 @@ describe("AgentSession virtual models", () => {
 			fauxAssistantMessage("done"),
 		]);
 		const projections = vi.spyOn(harness.sessionManager, "buildSessionProjection");
+		const accountingProjections = vi.spyOn(harness.sessionManager, "_buildSessionProjectionReadonly");
 
 		await harness.session.prompt("hello");
 
-		// One per request, one between the turns, and one for the compaction check after the run.
-		expect(projections).toHaveBeenCalledTimes(4);
+		// One per request and one between turns. The final compaction check builds a read-only projection.
+		expect(projections).toHaveBeenCalledTimes(3);
+		expect(accountingProjections).toHaveBeenCalledTimes(1);
 	});
 
 	it("stores router state on the branch and passes it to later requests", async () => {
