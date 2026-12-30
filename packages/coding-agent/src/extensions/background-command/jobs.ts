@@ -323,7 +323,7 @@ export function summarizeBackgroundCommand({ command, ...job }: BackgroundComman
 }
 
 function saveJson(path: string, value: unknown): void {
-	atomicWritePrivateFileSync(path, JSON.stringify(value), 0o600);
+	atomicWritePrivateFileSync(path, JSON.stringify(value));
 }
 
 function loadJobRecord(directory: string, id: string): JobRecord {

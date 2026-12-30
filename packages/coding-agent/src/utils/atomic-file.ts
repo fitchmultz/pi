@@ -165,16 +165,11 @@ function writeDurableFileSync(
 }
 
 /**
- * Atomically writes a private file at the literal path without resolving symlinks or inheriting existing modes.
- * Syncs both the temporary file and parent directory by default.
+ * Atomically writes a private `0o600` file at the literal path without resolving symlinks or inheriting existing modes.
+ * Always syncs both the temporary file and parent directory.
  */
-export function atomicWritePrivateFileSync(
-	path: string,
-	content: string | ((fd: number) => void),
-	mode = 0o600,
-	{ fsync = true }: { fsync?: boolean } = {},
-): void {
-	writeDurableFileSync(path, content, mode, undefined, fsync);
+export function atomicWritePrivateFileSync(path: string, content: string | ((fd: number) => void)): void {
+	writeDurableFileSync(path, content, 0o600, undefined, true);
 }
 
 /** Sync before publication by default. Only transient process pins can skip durability. */

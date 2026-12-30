@@ -235,7 +235,7 @@ describe("atomicWriteFileSync", () => {
 			const statePath = join(tempDir, "state.json");
 			symlinkSync(outsideTarget, statePath);
 
-			atomicWritePrivateFileSync(statePath, '{"status":"succeeded"}', 0o600);
+			atomicWritePrivateFileSync(statePath, '{"status":"succeeded"}');
 
 			expect(readFileSync(outsideTarget, "utf8")).toBe("untouched");
 			expect(lstatSync(statePath).isSymbolicLink()).toBe(false);
@@ -243,7 +243,7 @@ describe("atomicWriteFileSync", () => {
 			expect(readFileSync(statePath, "utf8")).toBe('{"status":"succeeded"}');
 
 			chmodSync(statePath, 0o644);
-			atomicWritePrivateFileSync(statePath, '{"status":"updated"}', 0o600);
+			atomicWritePrivateFileSync(statePath, '{"status":"updated"}');
 			expect(lstatSync(statePath).mode & 0o777).toBe(0o600);
 			expect(readFileSync(statePath, "utf8")).toBe('{"status":"updated"}');
 		},
