@@ -2,31 +2,13 @@
  * Test that BashExecutionComponent's collapsed output respects the render-time width,
  * not a stale captured width. Regression test for #2569.
  */
-import { setKeybindings, visibleWidth } from "@earendil-works/pi-tui";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { setKeybindings, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
+import * as truncation from "../src/core/tools/truncate.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
-
-/** Minimal TUI stub that only exposes terminal.columns */
-function createTuiStub(columns: number): { columns: number; stub: any } {
-	const state = { columns };
-	const stub = {
-		terminal: {
-			get columns() {
-				return state.columns;
-			},
-			get rows() {
-				return 24;
-			},
-		},
-		// Loader calls ui.addInterval / ui.removeInterval
-		addInterval: (_cb: () => void, _ms: number) => ({ dispose: () => {} }),
-		removeInterval: () => {},
-		requestRender: () => {},
-	};
-	return { columns: state.columns, stub };
-}
 
 describe("BashExecutionComponent width handling (#2569)", () => {
 	beforeAll(() => {
@@ -37,8 +19,7 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 		const wideWidth = 200;
 		const narrowWidth = 80;
 
-		const { stub } = createTuiStub(wideWidth);
-		const component = new BashExecutionComponent("pwd", stub);
+		const component = new BashExecutionComponent("pwd", new TuiMainScreen(new VirtualTerminal(wideWidth)));
 
 		// Add output with long lines that will wrap differently at different widths
 		const longLine = "x".repeat(150);
@@ -58,8 +39,7 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 	});
 
 	it("re-computes lines when width changes between renders", () => {
-		const { stub } = createTuiStub(200);
-		const component = new BashExecutionComponent("echo hello", stub);
+		const component = new BashExecutionComponent("echo hello", new TuiMainScreen(new VirtualTerminal(200)));
 
 		const longLine = "abcdefghij".repeat(20); // 200 chars
 		component.appendOutput(`${longLine}\n`);
@@ -80,6 +60,56 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 	});
 });
 
+describe("BashExecutionComponent display tail", () => {
+	beforeAll(() => initTheme(undefined, false));
+
+	it.each([
+		{
+			name: "UTF-8 byte limit and incomplete lines",
+			chunks: ["preamble\r\n", "é".repeat(120_000), "😀".repeat(500), "\r\n\n"],
+		},
+		{ name: "nonblank prefix well before blank suffix", chunks: ["prefix", " ".repeat(110_000), "\n\n"] },
+		{ name: "whitespace-only oversized line", chunks: [" ".repeat(110_000), "\n\n"] },
+		{ name: "many short lines", chunks: Array.from({ length: 30 }, (_, i) => `chunk-${i}\n`.repeat(500)) },
+	])("bounds display work while matching full-output truncation: $name", ({ chunks }) => {
+		const ui = new TuiMainScreen(new VirtualTerminal(120));
+		const component = new BashExecutionComponent("stream", ui);
+		const reference = new BashExecutionComponent("stream", ui);
+		const full = chunks.join("").replace(/\r\n?/g, "\n");
+		const expected = truncation.truncateTail(full);
+		const truncateTail = vi.spyOn(truncation, "truncateTail");
+		try {
+			for (const chunk of chunks) component.appendOutput(chunk);
+			expect(Math.max(...truncateTail.mock.calls.map(([input]) => input.length))).toBeLessThan(full.length);
+		} finally {
+			truncateTail.mockRestore();
+		}
+		expect(component.getOutput()).toBe(full);
+		reference.appendOutput(expected.content);
+		component.setComplete(0, false);
+		reference.setComplete(0, false, expected);
+		expect(component.render(120)).toEqual(reference.render(120));
+		component.setExpanded(true);
+		reference.setExpanded(true);
+		expect(component.render(120)).toEqual(reference.render(120));
+	});
+
+	it("keeps the last nonblank logical line in compact view after a blank display tail", () => {
+		const component = new BashExecutionComponent(
+			"stream",
+			new TuiMainScreen(new VirtualTerminal(120)),
+			false,
+			1,
+			true,
+		);
+		component.appendOutput("\x1b[32mLast nonblank");
+		component.appendOutput(" line\x1b[0m\r\n");
+		component.appendOutput("\n".repeat(110_000));
+		component.setComplete(0, false);
+		expect(component.render(120).join("\n")).toContain("Last nonblank line");
+	});
+});
+
 // Regression test for https://github.com/earendil-works/pi/issues/12517
 describe("BashExecutionComponent cancel hint", () => {
 	beforeAll(() => {
@@ -91,8 +121,10 @@ describe("BashExecutionComponent cancel hint", () => {
 	});
 
 	function runningHint(): string | undefined {
-		const component = new BashExecutionComponent("sleep 30", createTuiStub(120).stub);
-		return component.render(120).find((line) => line.includes("Running..."));
+		const component = new BashExecutionComponent("sleep 30", new TuiMainScreen(new VirtualTerminal(120)));
+		const hint = component.render(120).find((line) => line.includes("Running..."));
+		component.setComplete(0, false);
+		return hint;
 	}
 
 	it("names the interrupt key, which is the key that cancels the command", () => {

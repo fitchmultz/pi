@@ -1,6 +1,10 @@
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type * as Readline from "node:readline";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Args } from "../src/cli/args.ts";
 import { ENV_AGENT_DIR } from "../src/config.ts";
@@ -8,6 +12,11 @@ import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createSessionManager } from "../src/main.ts";
 import { assistantMsg, userMsg } from "./utilities.ts";
+
+vi.mock("node:readline", async (importOriginal) => {
+	const readline = await importOriginal<typeof Readline>();
+	return { ...readline, createInterface: vi.fn<typeof readline.createInterface>(readline.createInterface) };
+});
 
 describe("--session and --fork ID resolution", () => {
 	let tempRoot: string;
@@ -94,5 +103,34 @@ describe("--session and --fork ID resolution", () => {
 
 		await expect(forkSource("no-such-session")).rejects.toThrow("exit:1");
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("No session found matching 'no-such-session'"));
+	});
+
+	it.each(["EOF", "yes"])("handles %s at the cross-project fork prompt", async (answer) => {
+		const input = new PassThrough();
+		const output = new PassThrough();
+		const prompt = once(output, "data");
+		const makeInterface = vi.mocked(createInterface).getMockImplementation();
+		if (!makeInterface) {
+			throw new Error("Missing readline implementation");
+		}
+		vi.mocked(createInterface).mockImplementationOnce(() => makeInterface({ input, output }));
+		vi.spyOn(console, "log").mockImplementation(() => undefined);
+		vi.spyOn(process, "exit").mockImplementation((code) => {
+			throw new Error(`exit:${String(code)}`);
+		});
+
+		const opening = createSessionManager(
+			args({ session: "gx" }),
+			currentProject,
+			undefined,
+			SettingsManager.inMemory(),
+		);
+		const outcome = opening.then(
+			(session) => session.getHeader()?.parentSession,
+			(error: unknown) => error,
+		);
+		expect(String((await prompt)[0])).toBe("Fork this session into current directory? [y/N] ");
+		input.end(answer === "EOF" ? undefined : "YeS\n");
+		expect(await outcome).toEqual(answer === "EOF" ? new Error("exit:0") : paths.get("gx"));
 	});
 });

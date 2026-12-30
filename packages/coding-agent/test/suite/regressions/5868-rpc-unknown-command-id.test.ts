@@ -110,4 +110,31 @@ describe("RPC unknown command responses (#5868)", () => {
 			restoreListeners(listenerSnapshot);
 		}
 	});
+
+	test("rejects non-object JSON frames without preventing the next command", async () => {
+		const listenerSnapshot = takeListenerSnapshot();
+		const harness = await createHarness();
+		try {
+			void runRpcMode(createRuntimeHost(harness));
+			await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
+
+			for (const frame of ["null", "[]", '"get_state"', "7", "false"]) rpcIo.lineHandler?.(frame);
+			rpcIo.lineHandler?.('{"id":"after","type":"get_state"}');
+			await vi.waitFor(() => {
+				const responses = parseOutputLines().filter((event) => event.type === "response");
+				expect(responses).toEqual([
+					...Array.from({ length: 5 }, () => ({
+						type: "response",
+						command: "parse",
+						success: false,
+						error: "Command must be a JSON object",
+					})),
+					expect.objectContaining({ id: "after", command: "get_state", success: true }),
+				]);
+			});
+		} finally {
+			harness.cleanup();
+			restoreListeners(listenerSnapshot);
+		}
+	});
 });

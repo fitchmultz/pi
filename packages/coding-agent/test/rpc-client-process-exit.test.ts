@@ -22,6 +22,32 @@ afterEach(() => {
 });
 
 describe("RpcClient child process failures", () => {
+	test.each(["exit code", "signal"])("stops without installing a timer after the child exits by %s", async (kind) => {
+		const client = new RpcClient({
+			cliPath: writeChildScript(`
+process.stdin.once("data", () => {
+	${kind === "signal" ? 'process.kill(process.pid, "SIGTERM");' : "process.exit(43);"}
+});
+process.stdin.resume();
+`),
+		});
+		await client.start();
+		await expect(client.getCommands()).rejects.toThrow(
+			kind === "signal" ? /exited \(code=null signal=SIGTERM\)/ : /exited \(code=43 signal=null\)/,
+		);
+		vi.useFakeTimers();
+		try {
+			const stop = client.stop();
+			const timers = vi.getTimerCount();
+			await vi.runAllTimersAsync();
+			await stop;
+			expect(timers).toBe(0);
+		} finally {
+			vi.useRealTimers();
+			await client.stop();
+		}
+	});
+
 	test("releases the listener and timer when a prompt fails or is handled without a run", async () => {
 		vi.useFakeTimers();
 		try {

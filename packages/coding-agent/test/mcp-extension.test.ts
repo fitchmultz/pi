@@ -466,13 +466,7 @@ describe("MCP connections", () => {
 	 * the connection instead of answering a second tools/list.
 	 */
 	function createTransport(
-		options: {
-			closeOnRefresh?: boolean;
-			expireFirstCall?: boolean;
-			methods?: string[];
-			noTools?: boolean;
-			resources?: boolean;
-		} = {},
+		options: { closeOnRefresh?: boolean; methods?: string[]; noTools?: boolean; resources?: boolean } = {},
 	) {
 		const pair = createInMemoryTransportPair();
 		servers.push(pair.server);
@@ -508,14 +502,6 @@ describe("MCP connections", () => {
 			queueMicrotask(() => void pair.server.send(response));
 		});
 		void pair.server.start();
-		if (options.expireFirstCall) {
-			const send = pair.client.send.bind(pair.client);
-			// Simulates the HTTP transport's 404 for a session the server no longer knows.
-			pair.client.send = async (message: JsonRpcMessage) => {
-				if ("method" in message && message.method === "tools/call") throw new McpSessionExpiredError("gone");
-				return send(message);
-			};
-		}
 		return pair.client;
 	}
 
@@ -536,19 +522,53 @@ describe("MCP connections", () => {
 		return { connection, opened: () => opened };
 	}
 
-	it("starts a new session and retries once when the session expired", async () => {
-		const { connection, opened } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
-			() => createTransport({ expireFirstCall: true }),
-			() => createTransport(),
-		]);
-		const results = await Promise.all([connection.callTool("echo", {}, {}), connection.callTool("echo", {}, {})]);
-		expect(results).toEqual([
-			{ content: [{ type: "text", text: "ok" }] },
-			{ content: [{ type: "text", text: "ok" }] },
-		]);
-		expect(opened()).toBe(2);
-		await connection.close();
-	});
+	it.each(["drain", "shutdown"])(
+		"closes an expired client on %s while preserving concurrent 404 retries",
+		async (end) => {
+			const expired = createTransport();
+			const send = expired.send.bind(expired);
+			const close = vi.fn<() => void>();
+			expired.onClose(close);
+			const bothSent = Promise.withResolvers<void>();
+			const second404 = Promise.withResolvers<void>();
+			let calls = 0;
+			expired.send = async (message) => {
+				if (!("method" in message) || message.method !== "tools/call") return send(message);
+				if (++calls === 1) await bothSent.promise;
+				else {
+					bothSent.resolve();
+					await second404.promise;
+				}
+				throw new McpSessionExpiredError("gone");
+			};
+			const { connection, opened } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+				() => expired,
+				() => createTransport(),
+			]);
+			try {
+				const first = connection.callTool("echo", {}, {});
+				const second = Promise.allSettled([connection.callTool("echo", {}, {})]);
+				const ok = { content: [{ type: "text", text: "ok" }] };
+				await expect(first).resolves.toEqual(ok);
+				expect(close).not.toHaveBeenCalled();
+				if (end === "drain") {
+					second404.resolve();
+					await expect(second).resolves.toEqual([{ status: "fulfilled", value: ok }]);
+				} else {
+					await connection.close();
+					expect(close).toHaveBeenCalledOnce();
+					await expect(second).resolves.toEqual([
+						{ status: "rejected", reason: expect.objectContaining({ message: "MCP connection closed" }) },
+					]);
+				}
+				expect(close).toHaveBeenCalledOnce();
+				expect(opened()).toBe(2);
+			} finally {
+				second404.resolve();
+				await connection.close();
+			}
+		},
+	);
 
 	it.skipIf(process.platform === "win32")(
 		"expands ~ in the command, arguments, and cwd of stdio servers",

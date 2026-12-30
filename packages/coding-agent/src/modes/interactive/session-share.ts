@@ -1,13 +1,14 @@
-import { spawn, spawnSync } from "node:child_process";
+import { type ExecFileException, execFile, spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DEFAULT_RADIUS_GATEWAY } from "@earendil-works/pi-ai/providers/radius-config";
+import { normalizeRadiusGatewayUrl } from "@earendil-works/pi-ai/providers/radius-config";
 import { type Container, type EditorComponent, hyperlink, type TUI } from "@earendil-works/pi-tui";
 import { getAuthCredential } from "../../cli/auth-command.ts";
 import { getShareViewerUrl } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
+import { getRadiusGatewayUrl, RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { exportSessionToJsonl } from "../../core/session-export.ts";
 import { theme } from "../../core/theme/theme.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
@@ -82,14 +83,17 @@ export async function shareSession(context: SessionShareContext): Promise<void> 
 			}
 		}
 
-		try {
-			const authResult = spawnSync("gh", ["auth", "status"], { encoding: "utf-8" });
-			if (authResult.status !== 0) {
+		const authError = await new Promise<ExecFileException | null>((resolve) => {
+			execFile("gh", ["auth", "status"], (error) => resolve(error));
+		});
+		if (authError) {
+			if (authError.code === "ENOENT") {
+				context.showError("GitHub CLI (gh) is not installed. Install it from https://cli.github.com/");
+			} else if (typeof authError.code === "number") {
 				context.showError("GitHub CLI is not logged in. Run 'gh auth login' first.");
-				return;
+			} else {
+				context.showError(`Failed to check GitHub CLI authentication: ${authError.message}`);
 			}
-		} catch {
-			context.showError("GitHub CLI (gh) is not installed. Install it from https://cli.github.com/");
 			return;
 		}
 
@@ -110,12 +114,11 @@ export async function shareSession(context: SessionShareContext): Promise<void> 
 }
 
 async function tryShareViaRadius(tmpFile: string, context: SessionShareContext): Promise<boolean> {
-	const provider = context.session.modelRuntime.getProvider("radius");
+	const provider = context.session.modelRuntime.getProvider(RADIUS_PROVIDER_ID);
 	if (!provider) return false;
 
-	const token = getAuthCredential(
-		await context.session.modelRuntime.getAuth("radius", { minOAuthValidityMs: 5 * 60_000 }),
-	);
+	const auth = await context.session.modelRuntime.getAuth(RADIUS_PROVIDER_ID, { minOAuthValidityMs: 5 * 60_000 });
+	const token = getAuthCredential(auth);
 	if (!token) return false;
 
 	const loader = new BorderedLoader(context.ui, theme, "Uploading to Radius...");
@@ -130,7 +133,8 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 
 	try {
 		const body = await fs.openAsBlob(tmpFile, { type: "application/x-ndjson" });
-		const url = new URL("/v1/artifacts", DEFAULT_RADIUS_GATEWAY);
+		const gateway = auth?.auth.baseUrl || provider.baseUrl;
+		const url = new URL("/v1/artifacts", gateway ? normalizeRadiusGatewayUrl(gateway) : getRadiusGatewayUrl());
 		url.searchParams.set("visibility", "organization");
 		url.searchParams.set("title", "Pi session");
 		const response = await fetch(url, {

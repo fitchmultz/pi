@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type ExecFileException, execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import {
@@ -813,23 +813,12 @@ async function deleteSessionFile(
 ): Promise<{ ok: boolean; method: "trash" | "unlink"; error?: string }> {
 	// Try `trash` first (if installed)
 	const trashArgs = sessionPath.startsWith("-") ? ["--", sessionPath] : [sessionPath];
-	const trashResult = spawnSync("trash", trashArgs, { encoding: "utf-8" });
-
-	const getTrashErrorHint = (): string | null => {
-		const parts: string[] = [];
-		if (trashResult.error) {
-			parts.push(trashResult.error.message);
-		}
-		const stderr = trashResult.stderr?.trim();
-		if (stderr) {
-			parts.push(stderr.split("\n")[0] ?? stderr);
-		}
-		if (parts.length === 0) return null;
-		return `trash: ${parts.join(" · ").slice(0, 200)}`;
-	};
+	const trash = await new Promise<{ error: ExecFileException | null; stderr: string }>((resolve) => {
+		execFile("trash", trashArgs, (error, _stdout, stderr) => resolve({ error, stderr }));
+	});
 
 	// If trash reports success, or the file is gone afterwards, treat it as successful
-	if (trashResult.status === 0 || !existsSync(sessionPath)) {
+	if (!trash.error || !existsSync(sessionPath)) {
 		return { ok: true, method: "trash" };
 	}
 
@@ -839,8 +828,10 @@ async function deleteSessionFile(
 		return { ok: true, method: "unlink" };
 	} catch (err) {
 		const unlinkError = err instanceof Error ? err.message : String(err);
-		const trashErrorHint = getTrashErrorHint();
-		const error = trashErrorHint ? `${unlinkError} (${trashErrorHint})` : unlinkError;
+		const { code, signal, message } = trash.error;
+		const spawnError = typeof code !== "number" && !signal ? message : undefined;
+		const hint = [spawnError, trash.stderr.trim().split("\n")[0]].filter(Boolean).join(" · ").slice(0, 200);
+		const error = hint ? `${unlinkError} (trash: ${hint})` : unlinkError;
 		return { ok: false, method: "unlink", error };
 	}
 }
@@ -888,6 +879,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 	private allFullTextLoad: AbortController | null = null;
 	private currentFullTextLoaded = false;
 	private allFullTextLoaded = false;
+	private disposed = false;
 
 	private mode: "list" | "rename" = "list";
 	private renameInput = new Input();
@@ -1013,6 +1005,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		// Handle session deletion
 		this.sessionList.onDeleteSession = async (sessionPath: string) => {
 			const result = await deleteSessionFile(sessionPath);
+			if (this.disposed) return;
 
 			if (result.ok) {
 				if (this.currentSessions) {
@@ -1042,6 +1035,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 	}
 
 	public dispose(): void {
+		this.disposed = true;
 		this.header.setStatusMessage(null);
 		this.cancelLoads();
 	}

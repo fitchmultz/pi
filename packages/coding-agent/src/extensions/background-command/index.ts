@@ -21,6 +21,7 @@ import {
 	findBackgroundCommandDirectory,
 	listBackgroundCommands,
 	NO_BACKGROUND_JOB,
+	releaseEphemeralBackgroundCommandDirectory,
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
 import { backgroundCommandOutputTail } from "./output-tail.ts";
@@ -829,7 +830,12 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 					.map((job) => `Background command ${job.id} is ${job.status}`),
 			};
 		});
-		pi.on("session_shutdown", stop);
+		pi.on("session_shutdown", (event, ctx) => {
+			stop();
+			if (event.reason !== "reload") {
+				releaseEphemeralBackgroundCommandDirectory(ctx.sessionManager);
+			}
+		});
 	};
 	factory.supportsLiveSteering = true;
 	return factory;

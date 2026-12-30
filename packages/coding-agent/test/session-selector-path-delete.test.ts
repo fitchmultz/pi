@@ -1,12 +1,31 @@
+import type * as ChildProcess from "node:child_process";
+import type { ExecFileException } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setKeybindings } from "@earendil-works/pi-tui";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { SessionInfo } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { SessionSelectorComponent } from "../src/modes/interactive/components/session-selector.ts";
+
+const { trash } = vi.hoisted(() => ({
+	trash: vi.fn<
+		(args: string[], done: (error: ExecFileException | null, stdout: string, stderr: string) => void) => void
+	>(),
+}));
+vi.mock("node:child_process", async (importOriginal) => {
+	const childProcess = await importOriginal<typeof ChildProcess>();
+	return {
+		...childProcess,
+		execFile: (
+			file: string,
+			args: string[],
+			done: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+		) => (file === "trash" ? trash(args, done) : childProcess.execFile(file, args, done)),
+	};
+});
 
 type Deferred<T> = {
 	promise: Promise<T>;
@@ -99,6 +118,12 @@ describe("session selector path/delete interactions", () => {
 	beforeEach(() => {
 		// Ensure test isolation: keybindings are a global singleton
 		setKeybindings(new KeybindingsManager());
+		trash.mockReset();
+		trash.mockImplementation((_args, done) =>
+			queueMicrotask(() => {
+				done(Object.assign(new Error("trash unavailable"), { code: "ENOENT" }), "", "");
+			}),
+		);
 	});
 
 	beforeAll(() => {
@@ -385,7 +410,7 @@ describe("session selector path/delete interactions", () => {
 		expect(errorMessage).toBe("Cannot delete the currently active session");
 	});
 
-	it("keeps the next session selected when a progressive reload after delete starts with another session", async () => {
+	it("waits for trash asynchronously, then unlinks and keeps the next session selected during reload", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-session-selector-"));
 		tempDirs.push(dir);
 		const sessions = [1, 2, 3, 4, 5].map((i) => {
@@ -395,6 +420,8 @@ describe("session selector path/delete interactions", () => {
 		});
 
 		const { promise: postDeleteReload, resolve: resolvePostDeleteReload } = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<(error: ExecFileException, stdout: string, stderr: string) => void>();
+		trash.mockImplementationOnce((_args, done) => started.resolve(done));
 
 		const selector = new SessionSelectorComponent(
 			async (onProgress) => {
@@ -423,10 +450,79 @@ describe("session selector path/delete interactions", () => {
 
 		list.handleInput(CTRL_D);
 		list.handleInput("\r");
-		await postDeleteReload;
-		await flushPromises();
+		try {
+			const finish = await started.promise;
+			expect(trash).toHaveBeenCalledExactlyOnceWith([sessions[0]!.path], expect.any(Function));
+			expect(existsSync(sessions[0]!.path)).toBe(true);
+			finish(Object.assign(new Error("nonzero exit"), { code: 1 }), "", "could not trash");
+			await postDeleteReload;
+			await flushPromises();
 
-		expect(existsSync(sessions[0]!.path)).toBe(false);
-		expect(list.getSelectedSessionPath()).toBe(sessions[1]!.path);
+			expect(existsSync(sessions[0]!.path)).toBe(false);
+			expect(list.getSelectedSessionPath()).toBe(sessions[1]!.path);
+			expect(selector.render(120).join("\n")).toContain("Session deleted");
+		} finally {
+			selector.dispose();
+		}
+	});
+
+	it("reports trash stderr when the unlink fallback also fails", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-session-selector-"));
+		tempDirs.push(dir);
+		const sessionPath = join(dir, "replaced.jsonl");
+		// Another program replaced the journal with a directory while the list was open.
+		mkdirSync(sessionPath);
+		trash.mockImplementationOnce((_args, done) =>
+			queueMicrotask(() =>
+				done(Object.assign(new Error("nonzero exit"), { code: 1 }), "", "permission denied\nignored"),
+			),
+		);
+		const selector = new SessionSelectorComponent(
+			async () => [makeSession({ id: "replaced", path: sessionPath })],
+			async () => [],
+			() => {},
+			() => {},
+			() => {},
+			() => {},
+			{ keybindings },
+		);
+		try {
+			await selector.getSessionList().onDeleteSession?.(sessionPath);
+			const rendered = stripAnsi(selector.render(240).join("\n"));
+			expect(rendered).toContain("Failed to delete:");
+			expect(rendered).toContain("(trash: permission denied)");
+			expect(rendered).not.toContain("ignored");
+			expect(existsSync(sessionPath)).toBe(true);
+		} finally {
+			selector.dispose();
+		}
+	});
+
+	it("finishes a confirmed delete without updating the picker after it closes", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-session-selector-"));
+		tempDirs.push(dir);
+		const sessionPath = join(dir, "closed.jsonl");
+		writeFileSync(sessionPath, "session\n");
+		const load = vi.fn(async () => [makeSession({ id: "closed", path: sessionPath })]);
+		const render = vi.fn();
+		const selector = new SessionSelectorComponent(
+			load,
+			async () => [],
+			() => {},
+			() => {},
+			() => {},
+			render,
+			{
+				keybindings,
+			},
+		);
+		await flushPromises();
+		const deleting = selector.getSessionList().onDeleteSession?.(sessionPath);
+		selector.dispose();
+		render.mockClear();
+		await deleting;
+		expect(existsSync(sessionPath)).toBe(false);
+		expect(load).toHaveBeenCalledOnce();
+		expect(render).not.toHaveBeenCalled();
 	});
 });

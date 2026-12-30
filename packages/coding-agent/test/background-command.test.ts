@@ -8,10 +8,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBackgroundCommandWorker } from "../src/config.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import backgroundCommand from "../src/extensions/background-command/index.ts";
 import {
 	backgroundCommandControlDirectory,
+	backgroundCommandDirectory,
 	backgroundCommandFinished,
 	cancelBackgroundCommand,
+	findBackgroundCommandDirectory,
 	listBackgroundCommands,
 	readBackgroundCommand,
 	startBackgroundCommand,
@@ -20,6 +24,7 @@ import { backgroundCommandOutputTail } from "../src/extensions/background-comman
 import { BackgroundCommandWatch } from "../src/extensions/background-command/watch.ts";
 import * as fsWatch from "../src/utils/fs-watch.ts";
 import { getShellEnv } from "../src/utils/shell.ts";
+import { createHarness } from "./suite/harness.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 /** Polls until `condition` holds. Only the test's timeout limits the wait, so a slow machine cannot fail it early. */
@@ -116,6 +121,41 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			env: getShellEnv(),
 		});
 	};
+
+	it.each(["running", "finished"])(
+		"retains background roots on reload and evicts them on quit (%s job)",
+		async (state) => {
+			vi.stubEnv("TMPDIR", root);
+			const owner = SessionManager.inMemory(root);
+			const harness = await createHarness({ sessionManager: owner, extensionFactories: [backgroundCommand] });
+			try {
+				jobs = backgroundCommandDirectory(owner);
+				const release = join(root, "finish");
+				const job = await start(`while [ ! -f ${quote(release)} ]; do sleep 0.02; done; printf finished`);
+				const finish = async () => {
+					writeFileSync(release, "");
+					await until(() => backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
+				};
+				if (state === "finished") {
+					await finish();
+				}
+				const completedOutput = state === "finished" ? readFileSync(job.logFile, "utf8") : undefined;
+				await harness.session.bindExtensions({ mode: "rpc" });
+				await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+				expect(findBackgroundCommandDirectory(owner)).toBe(jobs);
+				await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+				expect(findBackgroundCommandDirectory(owner)).toBeUndefined();
+				expect(existsSync(jobs)).toBe(state === "running");
+				if (state === "running") {
+					await finish();
+				}
+				expect(completedOutput ?? readFileSync(job.logFile, "utf8")).toBe("finished");
+			} finally {
+				harness.cleanup();
+				vi.unstubAllEnvs();
+			}
+		},
+	);
 
 	it.each([0, 7, 124])("keeps both pipes and exit %s", async (exitCode) => {
 		const release = join(root, "release");

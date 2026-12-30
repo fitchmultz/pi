@@ -196,6 +196,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	private client: McpClient | undefined;
 	private catalog: ToolCatalog | undefined;
 	private opening: Promise<McpClient> | undefined;
+	private readonly inFlight = new Map<McpClient, { count: number; expired: boolean }>();
 	/** Closes started by `dropClient` that have not finished; `close()` waits for them. */
 	private readonly dropping = new Set<Promise<void>>();
 	/** Aborted by `close()`; cancels a connect in progress, including the wait between retries. */
@@ -339,25 +340,38 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		try {
 			for (let attempt = 1; ; attempt++) {
 				const client = await this.getClient();
+				const flight = this.inFlight.get(client) ?? { count: 0, expired: false };
+				this.inFlight.set(client, flight);
+				flight.count++;
 				try {
 					return await run(client);
 				} catch (error) {
-					if (readOnly && attempt === 1 && error instanceof McpHttpError && isTransientError(error)) {
-						await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_DELAYS_MS[0]));
-						continue;
-					}
-					if (error instanceof McpSessionExpiredError && attempt === 1) {
+					if (error instanceof McpSessionExpiredError) {
 						// The server no longer knows the session (restart, deploy), so it did not run the request.
-						// Retry once on a new session. The old client is detached but not closed: closing would
-						// fail its other in-flight calls, which instead get the same 404 and retry the same way.
-						if (this.client === client) this.client = undefined;
-						continue;
+						// Let other calls on this client receive their own 404 before closing it.
+						if (this.client === client) {
+							this.client = undefined;
+							flight.expired = true;
+						}
+						if (attempt === 1) continue;
+						throw error;
 					}
-					if (!this.needsSignIn(error)) throw error;
-					await this.dropClient(client);
-					this.report({ state: "needs-auth" });
-					throw new Error(signInRequiredMessage(this.entry));
+					if (this.needsSignIn(error)) {
+						if (!flight.expired) {
+							await this.dropClient(client);
+							this.report({ state: "needs-auth" });
+						}
+						throw new Error(signInRequiredMessage(this.entry));
+					}
+					if (!(readOnly && attempt === 1 && error instanceof McpHttpError && isTransientError(error))) {
+						throw error;
+					}
+				} finally {
+					if (--flight.count === 0 && this.inFlight.delete(client) && flight.expired) {
+						void this.dropClient(client);
+					}
 				}
+				await sleep(CONNECT_RETRY_DELAYS_MS[0]);
 			}
 		} finally {
 			this.pendingRequests--;
@@ -627,17 +641,17 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		}
 	}
 
-	/** Waits for current, connecting and already-dropped clients to close, not calls on expired sessions. */
+	/** Waits for current, connecting, and detached clients to close. */
 	async close(): Promise<void> {
 		this.shutdown.abort();
 		this.changed();
-		const client = this.client;
-		this.client = undefined;
-		await Promise.all([
-			client?.close().catch(() => undefined),
-			this.opening?.catch(() => undefined),
-			...this.dropping,
-		]);
+		if (this.client) void this.dropClient(this.client);
+		for (const [client, flight] of this.inFlight) {
+			if (!flight.expired) continue;
+			this.inFlight.delete(client); // Shutdown owns this close rather than the last call's cleanup.
+			void this.dropClient(client);
+		}
+		await Promise.all([this.opening?.catch(() => undefined), ...this.dropping]);
 		// A refresh the server already answered may have rotated the refresh token; exiting before the
 		// new tokens are saved would lose the grant.
 		await this.authProvider?.settled();

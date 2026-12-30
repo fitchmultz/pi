@@ -291,6 +291,23 @@ export function backgroundCommandDirectory(owner: JobOwner): string {
 	return path;
 }
 
+/** Forget a closed in-memory session without disturbing any detached workers still using its files. */
+export function releaseEphemeralBackgroundCommandDirectory(owner: JobOwner): void {
+	const sessionFile = owner.getSessionFile?.();
+	if (owner.getSessionDir() !== "" || (sessionFile !== undefined && sessionFile !== "")) {
+		return;
+	}
+	const id = owner.getSessionId();
+	const root = ephemeralSessionRoots.get(id);
+	ephemeralSessionRoots.delete(id);
+	if (root && isValidEphemeralRoot(root)) {
+		const jobs = listBackgroundCommands(root.path);
+		if (jobs.every((job) => backgroundCommandFinished(job) && job.status !== "unknown")) {
+			rmSync(root.path, { recursive: true, force: true });
+		}
+	}
+}
+
 /** Older jobs keep their control files next to their output log. */
 export function backgroundCommandControlDirectory(directory: string): string {
 	const control = join(directory, CONTROL_DIRECTORY);

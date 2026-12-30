@@ -3,8 +3,8 @@ import {
 	ProcessTerminal,
 	setCapabilityOverrides,
 	setKeybindings,
-	type TUI,
 	TuiMainScreen,
+	type TuiStopOptions,
 } from "@earendil-works/pi-tui";
 import { existsSync } from "fs";
 import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR, getAgentDir, getSettingsPath, PACKAGE_NAME } from "../config.ts";
@@ -86,37 +86,46 @@ async function loadStartupThemes(settingsManager: SettingsManager): Promise<Them
 	return loadThemes(resolvedPaths.themes);
 }
 
-export async function createStartupTui(settingsManager: SettingsManager): Promise<TUI> {
+class StartupTui extends TuiMainScreen {
+	private cancelColorQuery?: () => void;
+
+	queryStartupTerminalColors(settingsManager: SettingsManager): void {
+		this.cancelColorQuery?.();
+		let disposed = false;
+		this.cancelColorQuery = () => {
+			disposed = true;
+		};
+		void requestTerminalColors(this, (colors) => {
+			if (disposed) return;
+			setTerminalColors(colors);
+			setTheme(resolveThemeSetting(settingsManager.getThemeSetting(), getTerminalTheme()) ?? SYSTEM_THEME_NAME);
+			this.invalidate();
+			this.requestRender();
+		});
+	}
+
+	override stop(options?: TuiStopOptions): void {
+		this.cancelColorQuery?.();
+		this.cancelColorQuery = undefined;
+		super.stop(options);
+	}
+}
+
+export async function createStartupTui(settingsManager: SettingsManager): Promise<StartupTui> {
 	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
 	setRegisteredThemes(await loadStartupThemes(settingsManager));
 	// The system theme starts in grayscale until the terminal reports its colors.
 	markTerminalColorsPending();
 	initTheme(resolveThemeSetting(settingsManager.getThemeSetting(), getTerminalTheme()) ?? SYSTEM_THEME_NAME);
 	setKeybindings(KeybindingsManager.create());
-	const ui: TUI = new TuiMainScreen(new ProcessTerminal(), settingsManager.getShowHardwareCursor(), getAgentDir());
+	const ui = new StartupTui(new ProcessTerminal(), settingsManager.getShowHardwareCursor(), getAgentDir());
 	ui.setClearOnShrink(settingsManager.getClearOnShrink());
 	return ui;
 }
 
-export function startStartupTui(ui: TUI, settingsManager: SettingsManager): void {
+export function startStartupTui(ui: StartupTui, settingsManager: SettingsManager): void {
 	ui.start();
-	const themeSetting = settingsManager.getThemeSetting();
-	queryStartupTerminalColors(ui, () => {
-		setTheme(resolveThemeSetting(themeSetting, getTerminalTheme()) ?? SYSTEM_THEME_NAME);
-	});
-}
-
-/**
- * Query the terminal's colors without waiting for them. When they arrive, including after the timeout,
- * record them for the system theme and "" (terminal default) tokens, run `onColors`, and re-render.
- */
-function queryStartupTerminalColors(ui: TUI, onColors: () => void): void {
-	void requestTerminalColors(ui, (colors) => {
-		setTerminalColors(colors);
-		onColors();
-		ui.invalidate();
-		ui.requestRender();
-	});
+	ui.queryStartupTerminalColors(settingsManager);
 }
 
 /**
@@ -124,7 +133,7 @@ function queryStartupTerminalColors(ui: TUI, onColors: () => void): void {
  * status reporter cannot do this; stopping the startup TUI clears the report.
  */
 function showStartupDialog(
-	ui: TUI,
+	ui: StartupTui,
 	component: Component,
 	blocked: BlockedStatus,
 	settingsManager: SettingsManager,
@@ -135,7 +144,7 @@ function showStartupDialog(
 	startStartupTui(ui, settingsManager);
 }
 
-async function clearStartupTui(ui: TUI): Promise<void> {
+async function clearStartupTui(ui: StartupTui): Promise<void> {
 	ui.clear();
 	ui.requestRender();
 	await new Promise((resolve) => setTimeout(resolve, 25));

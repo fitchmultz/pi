@@ -85,6 +85,41 @@ describe("parseArgs", () => {
 	});
 
 	describe("flags with values", () => {
+		test.each([
+			["--provider", "--provider"],
+			["--model", "--model"],
+			["--api-key", "--api-key"],
+			["--system-prompt", "--system-prompt"],
+			["--append-system-prompt", "--append-system-prompt"],
+			["--session", "--session"],
+			["--session-id", "--session-id"],
+			["--fork", "--fork"],
+			["--session-dir", "--session-dir"],
+			["--models", "--models"],
+			["--tools", "--tools"],
+			["-t", "--tools"],
+			["--exclude-tools", "--exclude-tools"],
+			["-xt", "--exclude-tools"],
+			["--thinking", "--thinking"],
+			["--export", "--export"],
+			["--extension", "--extension"],
+			["-e", "--extension"],
+			["--skill", "--skill"],
+			["--prompt-template", "--prompt-template"],
+			["--theme", "--theme"],
+		])("reports trailing %s as missing a value", (flag, name) => {
+			const result = parseArgs([flag]);
+			expect(result.unknownFlags.size).toBe(0);
+			expect(result.diagnostics).toEqual([{ type: "error", message: `${name} requires a value` }]);
+		});
+
+		test("continues to consume values beginning with a dash", () => {
+			const result = parseArgs(["--system-prompt", "- Be concise", "-t", "-write"]);
+			expect(result.systemPrompt).toBe("- Be concise");
+			expect(result.tools).toEqual(["-write"]);
+			expect(result.diagnostics).toEqual([]);
+		});
+
 		test("parses --provider", () => {
 			const result = parseArgs(["--provider", "openai"]);
 			expect(result.provider).toBe("openai");

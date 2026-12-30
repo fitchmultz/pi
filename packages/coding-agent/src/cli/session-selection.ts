@@ -73,11 +73,18 @@ async function resolveSessionPath(sessionArg: string, cwd: string, sessionDir?: 
 /** Prompt user for yes/no confirmation */
 async function promptConfirm(message: string): Promise<boolean> {
 	return new Promise((resolve) => {
+		let settled = false;
 		const rl = createInterface({
 			input: process.stdin,
 			output: process.stdout,
 		});
+		rl.once("close", () => {
+			if (!settled) {
+				resolve(false);
+			}
+		});
 		rl.question(`${message} [y/N] `, (answer) => {
+			settled = true;
 			rl.close();
 			resolve(answer.toLowerCase() === "y" || answer.toLowerCase() === "yes");
 		});
