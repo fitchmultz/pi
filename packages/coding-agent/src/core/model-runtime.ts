@@ -451,6 +451,9 @@ export class ModelRuntime implements Models {
 			} else if (options.refreshOnCreate !== false) {
 				await runtime.refresh({ allowNetwork: refreshFromNetwork, signal });
 			}
+		} catch (error) {
+			await runtime.dispose().catch(() => {});
+			throw error;
 		} finally {
 			if (timeout) clearTimeout(timeout);
 		}

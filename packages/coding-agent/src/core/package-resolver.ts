@@ -176,13 +176,18 @@ export function parsePackageSource(source: string): ParsedSource {
 	return { type: "local", path: source };
 }
 
+const NPM_PACKAGE_NAME_PATTERN = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._~-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._~-]*$/;
+
 function parseNpmSpec(spec: string): { name: string; version?: string } {
-	const match = spec.match(/^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/);
+	const match = spec.match(/^(@?[^@]+)(?:@(.+))?$/);
 	if (!match) {
-		return { name: spec };
+		throw new Error(`Invalid npm package spec: "${spec}"`);
 	}
 	const name = match[1];
 	const version = match[2];
+	if (name.length > 214 || !NPM_PACKAGE_NAME_PATTERN.test(name)) {
+		throw new Error(`Invalid npm package name: "${name}"`);
+	}
 	return { name, version };
 }
 
@@ -643,6 +648,9 @@ export class PackageResolver {
 			if (!isRecord(entry) || !isRecord(entry.dependencies)) {
 				continue;
 			}
+			if (!Object.hasOwn(entry.dependencies, packageName)) {
+				continue;
+			}
 			const dependency = entry.dependencies[packageName];
 			if (isRecord(dependency) && typeof dependency.path === "string" && dependency.path !== "") {
 				return dependency.path;
@@ -651,20 +659,32 @@ export class PackageResolver {
 		return undefined;
 	}
 
+	private resolveManagedNpmPath(nodeModulesRoot: string, packageName: string): string {
+		const resolvedRoot = resolve(nodeModulesRoot);
+		const resolvedPath = this.resolveManagedPath(resolvedRoot, packageName);
+		if (resolvedPath === resolvedRoot) {
+			throw new Error(`Refusing to use package install root as package path: ${resolvedPath}`);
+		}
+		return resolvedPath;
+	}
+
 	protected getManagedNpmInstallPath(source: NpmSource, scope: SourceScope): string {
 		if (scope === "temporary") {
-			return join(this.getTemporaryDir("npm"), "node_modules", source.name);
+			return this.resolveManagedNpmPath(join(this.getTemporaryDir("npm"), "node_modules"), source.name);
 		}
 		if (scope === "project") {
 			this.assertProjectTrustedForScope(scope);
-			return join(this.cwd, CONFIG_DIR_NAME, "npm", "node_modules", source.name);
+			return this.resolveManagedNpmPath(join(this.cwd, CONFIG_DIR_NAME, "npm", "node_modules"), source.name);
 		}
-		return join(this.agentDir, "npm", "node_modules", source.name);
+		return this.resolveManagedNpmPath(join(this.agentDir, "npm", "node_modules"), source.name);
 	}
 
 	private getLegacyGlobalNpmInstallPath(source: NpmSource): string | undefined {
 		try {
-			return this.getPnpmGlobalPackagePath(source.name) ?? join(this.getGlobalNpmRoot(), source.name);
+			return (
+				this.getPnpmGlobalPackagePath(source.name) ??
+				this.resolveManagedNpmPath(this.getGlobalNpmRoot(), source.name)
+			);
 		} catch {
 			return undefined;
 		}
