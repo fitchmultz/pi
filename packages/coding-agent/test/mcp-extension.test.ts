@@ -951,43 +951,55 @@ for await (const line of createInterface({ input: process.stdin })) {
 		await connection.close();
 	});
 
-	it("W2-S17-06: an old client's auth failure cannot mark its replacement signed out", async () => {
-		const stale = createTransport();
-		const send = stale.send.bind(stale);
-		stale.send = async (message) => {
-			if ("method" in message && message.method === "tools/call") throw new McpOAuthAuthorizationRequiredError();
-			return send(message);
-		};
-		const closing = Promise.withResolvers<void>();
-		const releaseClose = Promise.withResolvers<void>();
-		const close = stale.close.bind(stale);
-		stale.close = async () => {
-			closing.resolve();
-			await releaseClose.promise;
-			await close();
-		};
-		const { connection, opened } = connect(
-			{ name: "fake", config: { url: "http://oauth.invalid" }, source: "test" },
-			[() => stale, () => createTransport()],
-		);
-		try {
-			const failed = connection.callTool("echo", {}, {}).catch((error: unknown) => error);
-			await Promise.race([
-				closing.promise,
-				failed.then((cause) => {
-					throw new Error("The call ended without closing the old client", { cause });
-				}),
-			]);
-			await connection.getClient();
-			expect(opened()).toBe(2);
-			releaseClose.resolve();
-			expect(await failed).toMatchObject({ message: expect.stringContaining("sign in") });
-			expect(connection.state).toBe("connected");
-		} finally {
-			releaseClose.resolve();
-			await connection.close();
-		}
-	});
+	it.each(["connected", "failed"])(
+		"W2-S17-06: an old client's auth failure preserves a %s replacement",
+		async (state) => {
+			const stale = createTransport();
+			const send = stale.send.bind(stale);
+			stale.send = async (message) => {
+				if ("method" in message && message.method === "tools/call") throw new McpOAuthAuthorizationRequiredError();
+				return send(message);
+			};
+			const closing = Promise.withResolvers<void>();
+			const releaseClose = Promise.withResolvers<void>();
+			const close = stale.close.bind(stale);
+			stale.close = async () => {
+				closing.resolve();
+				await releaseClose.promise;
+				await close();
+			};
+			const replacementError = new Error("Replacement transport unavailable");
+			const { connection, opened } = connect(
+				{ name: "fake", config: { url: "http://oauth.invalid" }, source: "test" },
+				[
+					() => stale,
+					() => {
+						if (state === "failed") throw replacementError;
+						return createTransport();
+					},
+				],
+			);
+			try {
+				const failed = connection.callTool("echo", {}, {}).catch((error: unknown) => error);
+				await Promise.race([
+					closing.promise,
+					failed.then((cause) => {
+						throw new Error("The call ended without closing the old client", { cause });
+					}),
+				]);
+				const [replacement] = await Promise.allSettled([connection.getClient()]);
+				expect(replacement.status).toBe(state === "failed" ? "rejected" : "fulfilled");
+				expect(opened()).toBe(2);
+				releaseClose.resolve();
+				expect(await failed).toMatchObject({ message: expect.stringContaining("sign in") });
+				expect(connection.state).toBe(state);
+				expect(connection.error).toBe(state === "failed" ? replacementError.message : undefined);
+			} finally {
+				releaseClose.resolve();
+				await connection.close();
+			}
+		},
+	);
 
 	it("marks a dropped connection and reconnects on the next call", async () => {
 		const { connection, opened } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [

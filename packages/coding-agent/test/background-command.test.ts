@@ -355,6 +355,20 @@ syncBuiltinESMExports();`,
 			),
 		).toBe("!tail\n");
 	});
+	it.each([
+		{ kind: "ESC CSI", sequence: "\u001b[31m", maxBytes: 4 },
+		{ kind: "C1 CSI", sequence: "\u009b31m", maxBytes: 4 },
+		{ kind: "OSC with an embedded ESC and split emoji", sequence: "\u001b]0;title\u001btext🙂\u0007", maxBytes: 7 },
+	])("W2-S17-05: finds the $kind introducer after a malformed UTF-8 prefix", ({ sequence, maxBytes }) => {
+		const logFile = join(root, "output.log");
+		writeFileSync(logFile, Buffer.concat([Buffer.from([0x41, 0xff]), Buffer.from(`${sequence}red`)]));
+		expect(
+			backgroundCommandOutputTail(
+				{ id: "test", command: "test", cwd: root, createdAt: "", logFile, status: "succeeded" },
+				{ maxBytes },
+			),
+		).toBe("red");
+	});
 	it("caps readable UTF-8 status tails without modifying raw logs", async () => {
 		const output = `\u001b[32m${"😀".repeat(5000)}\u001b[0m\n`;
 		const job = await start(

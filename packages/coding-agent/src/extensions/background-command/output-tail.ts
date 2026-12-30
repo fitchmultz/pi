@@ -18,15 +18,24 @@ function trimIncompleteAnsi(
 ): { cursor: number; beforePending: number } {
 	let cursor = initialCursor;
 	const scan = skipUtf8Continuation(bytes, 0, cursor);
-	const { complete, pending } = splitIncompleteAnsiSuffix(bytes.subarray(scan, cursor).toString("utf8"));
+	const lookbehind = bytes.subarray(scan, cursor);
+	const { pending } = splitIncompleteAnsiSuffix(lookbehind.toString("utf8"));
 	if (pending.length === 0) {
 		return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending: cursor };
 	}
 	const leadStart = skipUtf8Continuation(bytes, cursor, count);
 	const lead = bytes.subarray(leadStart, Math.min(count, leadStart + MAX_PENDING_ANSI_LENGTH)).toString("utf8");
-	// The pending sequence may end in a split code point that decoded to a longer replacement character.
-	const beforePending = scan + Buffer.byteLength(complete, "utf8");
-	if (!stripAnsi(pending + lead).startsWith(pending[0])) {
+	// Count matching introducers from the end. Invalid UTF-8 cannot create ESC or C1 CSI,
+	// and an OSC payload can contain more than one ESC.
+	const introducer = pending[0];
+	let offset = lookbehind.length;
+	for (const character of pending) {
+		if (character === introducer) {
+			offset = lookbehind.lastIndexOf(introducer, offset - 1);
+		}
+	}
+	const beforePending = scan + offset;
+	if (!stripAnsi(pending + lead).startsWith(introducer)) {
 		cursor = beforePending;
 	}
 	return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending };
