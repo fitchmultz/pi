@@ -570,6 +570,38 @@ function isValidParsedEntry(entry: unknown): entry is FileEntry {
 	return true;
 }
 
+function recordSkippedEntryParent(entry: unknown, skippedParents: Map<string, string | null>): void {
+	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+	const candidate = entry as { type?: unknown; id?: unknown; parentId?: unknown };
+	if (candidate.type !== "message" || typeof candidate.id !== "string" || candidate.id === "") return;
+	if (typeof candidate.parentId === "string" || candidate.parentId === null) {
+		skippedParents.set(candidate.id, candidate.parentId);
+	}
+}
+
+function resolveSurvivingParentId(
+	parentId: string | null,
+	skippedParents: ReadonlyMap<string, string | null>,
+): string | null {
+	let current = parentId;
+	const visited = new Set<string>();
+	while (typeof current === "string" && skippedParents.has(current)) {
+		if (visited.has(current)) return null;
+		visited.add(current);
+		current = skippedParents.get(current) ?? null;
+	}
+	return current;
+}
+
+function reconnectSkippedParents(entries: FileEntry[], skippedParents: ReadonlyMap<string, string | null>): void {
+	if (skippedParents.size === 0) return;
+	for (const entry of entries) {
+		if (entry.type !== "session" && typeof entry.parentId === "string" && skippedParents.has(entry.parentId)) {
+			entry.parentId = resolveSurvivingParentId(entry.parentId, skippedParents);
+		}
+	}
+}
+
 function applySessionContextSettings(settings: SessionContextSettings, entry: SessionEntry): void {
 	if (entry.type === "thinking_level_change") {
 		settings.thinkingLevel = entry.thinkingLevel;
@@ -1254,13 +1286,15 @@ class SessionHeaderScanLimitError extends Error {
 	}
 }
 
-function parseSessionEntryLine(line: string | Buffer): FileEntry | null {
+function parseSessionEntryLine(line: string | Buffer, skippedParents?: Map<string, string | null>): FileEntry | null {
 	try {
 		const entry: unknown =
 			typeof line === "string"
 				? line.trim() && JSON.parse(line)
 				: parseDeferredJournalLine(line, 0, undefined, (slice) => slice.toString("utf8"));
-		return isValidParsedEntry(entry) ? entry : null;
+		if (isValidParsedEntry(entry)) return entry;
+		if (skippedParents) recordSkippedEntryParent(entry, skippedParents);
+		return null;
 	} catch {
 		// Skip malformed lines
 		return null;
@@ -1276,6 +1310,7 @@ function visitForkSource(
 	const invalid = () => new Error(`Cannot fork: source session file is empty or invalid: ${path}`);
 	if (!existsSync(path)) throw invalid();
 	let entries: FileEntry[] = [];
+	const skippedParents = new Map<string, string | null>();
 	if (isCompressedOrJsonSessionFile(path)) {
 		entries = parseExportedSessionFile(path);
 	} else {
@@ -1283,7 +1318,7 @@ function visitForkSource(
 		const decoder = new JournalEntryDecoder();
 		let header: SessionHeader | undefined;
 		visitJournalLines(path, store, (bytes) => {
-			const entry = parseSessionEntryLine(bytes.toString("utf8"));
+			const entry = parseSessionEntryLine(bytes.toString("utf8"), skippedParents);
 			if (!entry) return;
 			if (!header) {
 				if (entry.type !== "session" || typeof entry.id !== "string") throw invalid();
@@ -1293,8 +1328,17 @@ function visitForkSource(
 			// Inline data is already in hand; don't create source spans only to reopen them while copying.
 			const stored = decoded.type === "session" ? decoded : deferJournalBlobs(decoded, store);
 			if (header.version === CURRENT_SESSION_VERSION) {
+				let parentReconnected = false;
+				if (
+					stored.type !== "session" &&
+					typeof stored.parentId === "string" &&
+					skippedParents.has(stored.parentId)
+				) {
+					stored.parentId = resolveSurvivingParentId(stored.parentId, skippedParents);
+					parentReconnected = true;
+				}
 				const numbersChanged = normalizeJournalNumbersInPlace(stored);
-				visit(stored, numbersChanged ? undefined : bytes);
+				visit(stored, numbersChanged || parentReconnected ? undefined : bytes);
 			} else {
 				entries.push(stored);
 			}
@@ -1304,6 +1348,7 @@ function visitForkSource(
 	if (!entries.length) throw invalid();
 	const header = entries.find((entry) => entry.type === "session");
 	if (!header) throw new Error(`Cannot fork: source session has no header: ${path}`);
+	reconnectSkippedParents(entries, skippedParents);
 	migrateToCurrentVersion(entries);
 	visit(header);
 	for (const entry of entries) if (entry.type !== "session") visit(entry);
@@ -1365,6 +1410,7 @@ function readResolvedJournalEntriesWithDigests(
 	blobStore: Journal["blobStore"],
 ): LoadedJournalEntries {
 	const entries: FileEntry[] = [];
+	const skippedParents = new Map<string, string | null>();
 	const decoder = new JournalEntryDecoder();
 	const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 	const history = new JournalHistory();
@@ -1406,8 +1452,11 @@ function readResolvedJournalEntriesWithDigests(
 					entries.push(hydrated);
 					history.track(deferred, bytes, offset, journal.path);
 					recordLine(bytes, offset, hydrated);
-				} else if (!isBlankJournalLine(decodeUtf8(bytes), offset)) {
-					clean = false;
+				} else {
+					recordSkippedEntryParent(deferred, skippedParents);
+					if (!isBlankJournalLine(decodeUtf8(bytes), offset)) {
+						clean = false;
+					}
 				}
 			} catch (error) {
 				// Skip malformed JSON lines; propagate non-parse errors rather than dropping valid records.
@@ -1417,7 +1466,7 @@ function readResolvedJournalEntriesWithDigests(
 			return;
 		}
 		const decodedLine = decodeUtf8(bytes);
-		const entry = parseSessionEntryLine(decodedLine);
+		const entry = parseSessionEntryLine(decodedLine, skippedParents);
 		if (entry) {
 			const decoded = decoder.hydrate(entry);
 			if (decoded.type === "session") {
@@ -1440,6 +1489,8 @@ function readResolvedJournalEntriesWithDigests(
 	if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
 		return { entries: [], lineDigests: undefined };
 	}
+
+	reconnectSkippedParents(entries, skippedParents);
 
 	if (clean) {
 		for (const line of lines) {

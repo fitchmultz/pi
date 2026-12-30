@@ -108,15 +108,8 @@ function hasManifestResourceFields(manifest: PiManifest): boolean {
 	return RESOURCE_TYPES.some((resourceType) => manifest[resourceType] !== undefined);
 }
 
-function isPathInside(parent: string, child: string): boolean {
+function isPathInside(parent: string, child: string, allowRoot = false): boolean {
 	const relativePath = relative(parent, child);
-	return (
-		relativePath !== "" && relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath)
-	);
-}
-
-function isPathWithinRoot(root: string, target: string, allowRoot: boolean): boolean {
-	const relativePath = relative(resolve(root), resolve(target));
 	if (relativePath === "") {
 		return allowRoot;
 	}
@@ -627,7 +620,7 @@ function collectFilesFromManifestEntries(entries: string[], root: string, resour
 	const resolved = sourceEntries.flatMap((entry) => {
 		if (!hasGlobPattern(entry)) {
 			const candidate = resolve(resolvedRoot, entry);
-			return isPathWithinRoot(resolvedRoot, candidate, true) ? [candidate] : [];
+			return isPathInside(resolvedRoot, candidate, true) ? [candidate] : [];
 		}
 
 		return expandPackageGlob(entry, resolvedRoot);
@@ -641,7 +634,7 @@ function expandPackageGlob(pattern: string, root: string): string[] {
 	return globSync(pattern, { cwd: resolvedRoot })
 		.map((match) => resolve(resolvedRoot, match))
 		.filter((path) => {
-			if (!isPathWithinRoot(resolvedRoot, path, true)) {
+			if (!isPathInside(resolvedRoot, path, true)) {
 				return false;
 			}
 			const rel = relative(resolvedRoot, path);
@@ -787,7 +780,7 @@ function resolveExtensionEntries(dir: string): string[] {
 		const manifest = readPiManifest(packageJsonPath);
 		const entries = (manifest?.extensions ?? [])
 			.map((path) => resolve(resolvedDir, path))
-			.filter((path) => isPathWithinRoot(resolvedDir, path, true) && existsSync(path));
+			.filter((path) => isPathInside(resolvedDir, path, true) && existsSync(path));
 		if (entries.length > 0) {
 			return entries;
 		}

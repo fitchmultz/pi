@@ -183,28 +183,28 @@ describe("core runtime hardening (W2-S16)", () => {
 			JSON.stringify({
 				type: "message",
 				id: "bad-null",
-				parentId: "u1",
+				parentId: "bad-missing",
 				timestamp: "2026-01-01T00:00:03.000Z",
 				message: null,
 			}),
 			JSON.stringify({
 				type: "message",
 				id: "bad-primitive",
-				parentId: "u1",
+				parentId: "bad-null",
 				timestamp: "2026-01-01T00:00:04.000Z",
 				message: "not-an-object",
 			}),
 			JSON.stringify({
 				type: "message",
 				id: "bad-no-role",
-				parentId: "u1",
+				parentId: "bad-primitive",
 				timestamp: "2026-01-01T00:00:05.000Z",
 				message: { content: "missing role" },
 			}),
 			JSON.stringify({
 				type: "message",
 				id: "a1",
-				parentId: "u1",
+				parentId: "bad-no-role",
 				timestamp: "2026-01-01T00:00:06.000Z",
 				message: { ...assistantMsg("world"), timestamp: 2000 },
 			}),
@@ -213,18 +213,63 @@ describe("core runtime hardening (W2-S16)", () => {
 
 		const loaded = loadEntriesFromFile(file);
 		expect(loaded.map((entry) => entry.id)).toEqual(["malformed-msg-session", "u1", "a1"]);
+		const loadedAssistant = loaded.at(2);
+		if (loadedAssistant === undefined || loadedAssistant.type === "session") {
+			throw new Error("Expected assistant entry");
+		}
+		expect(loadedAssistant.parentId).toBe("u1");
 
 		const opened = SessionManager.open(file, dir);
 		const ctx = opened.buildSessionContext();
 		expect(ctx.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
 
+		// Forking a chained v3 journal also reconnects children past skipped malformed messages.
+		const forkDir = join(dir, "fork-target");
+		const forked = SessionManager.forkFrom(file, forkDir, forkDir);
+		expect(forked.buildSessionContext().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+
+		// Non-deferred (pre-v3 migration) path also preserves chained ancestry past skipped malformed messages.
+		const v2File = join(dir, "malformed-v2-chain.jsonl");
+		const v2Lines = [
+			JSON.stringify({
+				type: "session",
+				version: 2,
+				id: "malformed-v2-session",
+				timestamp: "2026-01-01T00:00:00.000Z",
+				cwd: dir,
+			}),
+			JSON.stringify({
+				type: "message",
+				id: "u1",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "hello v2", timestamp: 1000 },
+			}),
+			JSON.stringify({
+				type: "message",
+				id: "bad-mid",
+				parentId: "u1",
+				timestamp: "2026-01-01T00:00:02.000Z",
+			}),
+			JSON.stringify({
+				type: "message",
+				id: "a1",
+				parentId: "bad-mid",
+				timestamp: "2026-01-01T00:00:03.000Z",
+				message: { ...assistantMsg("world v2"), timestamp: 2000 },
+			}),
+		];
+		writeFileSync(v2File, `${v2Lines.join("\n")}\n`, "utf8");
+		const openedV2 = SessionManager.open(v2File, dir);
+		expect(openedV2.buildSessionContext().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+
 		const listed = await SessionManager.list(dir, dir);
-		expect(listed).toHaveLength(1);
-		expect(listed[0]?.messageCount).toBe(2);
+		expect(listed).toHaveLength(2);
+		expect(listed.find((s) => s.id === "malformed-msg-session")?.messageCount).toBe(2);
 
 		const summaries = await SessionManager.listSummaries(dir, dir);
-		expect(summaries).toHaveLength(1);
-		expect(summaries[0]?.messageCount).toBe(2);
+		expect(summaries).toHaveLength(2);
+		expect(summaries.find((s) => s.id === "malformed-msg-session")?.messageCount).toBe(2);
 
 		// Also verify direct helpers and in-memory preloaded malformed entries never crash with TypeError.
 		const malformedEntry: SessionMessageEntry = {
