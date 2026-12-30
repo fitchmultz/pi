@@ -42,7 +42,7 @@ import { CustomEditor } from "../../src/modes/interactive/components/custom-edit
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
 import { createTestResourceLoader } from "../utilities.ts";
-import { createHarness, getMessageText } from "./harness.ts";
+import { createHarness, createTestUiContext, getMessageText } from "./harness.ts";
 import type { TestInteractiveViewState } from "./ui-harness.ts";
 
 type RecordedSessionEvent =
@@ -528,6 +528,37 @@ describe("AgentSessionRuntime characterization", () => {
 			{ status: "fulfilled", value: expect.objectContaining({ cancelled: true }) },
 		]);
 		expect(order).toEqual(["shutdown:handoff", "capture"]);
+	});
+
+	it("waits for replies from consecutive dialog commands (regression from #978)", async () => {
+		const { runtime } = await createRuntimeForTest((pi) => {
+			pi.registerCommand("cmd", {
+				handler: async (_args, ctx) => {
+					if (await ctx.ui.confirm("Continue?", "")) {
+						pi.sendMessage(
+							{ customType: "command", content: "Continue", display: true },
+							{ deliverAs: "steer", triggerTurn: true },
+						);
+					}
+				},
+			});
+			// The handler releases its gate activity before agent_settled finishes dispatching.
+			pi.on("agent_settled", vi.fn());
+		});
+		const { session } = runtime;
+		await session.bindExtensions({ uiContext: createTestUiContext({ confirm: async () => true }) });
+
+		for (let i = 0; i < 2; i++) {
+			await session.prompt("/cmd");
+			await session.waitForIdle();
+		}
+
+		const replies = session.sessionManager
+			.getEntries()
+			.flatMap((entry) =>
+				entry.type === "message" && entry.message.role === "assistant" ? [getMessageText(entry.message)] : [],
+			);
+		expect(replies).toEqual(["one", "two"]);
 	});
 
 	it.each(["agent settlement", "failed compaction"] as const)(
