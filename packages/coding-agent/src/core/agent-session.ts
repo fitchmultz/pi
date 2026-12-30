@@ -185,12 +185,15 @@ import {
 import { resolveActiveSessionCwd, resolveSessionExecutionCwd } from "./session-cwd.ts";
 import { exportSessionToDataFile, exportSessionToJsonl, parseExportTarget } from "./session-export.ts";
 import {
+	activeSessionBranch,
 	type BranchSummaryEntry,
 	type CompactionProviderSummary,
 	type ContextEditEntry,
 	getLatestCompactionEntry,
 	getMessagesBeforeKept,
 	projectionForAccounting,
+	readonlySessionEntries,
+	readonlySessionHeader,
 	type SessionEntry,
 	SessionManager,
 	type SessionProjection,
@@ -233,14 +236,31 @@ import {
 	attestWorkingSessionJournal,
 	copyWorkingSession,
 	copyWorkingSessionMemory,
+	takeAdmittedWorkingSessionMemory,
 	type WorkingSession,
 	type WorkingSessionBoundary,
 	WorkingSessionGate,
 	type WorkingSessionHold,
 	type WorkingSessionHost,
 	type WorkingSessionLaunch,
+	type WorkingSessionMemory,
 	type WorkingSessionSaveEvent,
 } from "./working-session.ts";
+
+const admittedWorkingSessionRestorers = new WeakMap<AgentSession, (state: WorkingSession) => void>();
+
+/**
+ * Internal startup helper: restores memory from a snapshot admitted by `working-session.ts`,
+ * falling back to full validation if the snapshot does not carry a one-time admission token.
+ */
+export function restoreAdmittedWorkingSession(session: AgentSession, state: WorkingSession): void {
+	const restore = admittedWorkingSessionRestorers.get(session);
+	if (!restore) {
+		session.restoreWorkingSession(state);
+		return;
+	}
+	restore(state);
+}
 
 /**
  * Stream functions that resolve auth through a given ModelRuntime themselves, such as the one
@@ -798,6 +818,10 @@ export class AgentSession {
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
+		admittedWorkingSessionRestorers.set(this, (state) => {
+			this.workingSessionGate.beforeMutation();
+			this._applyRestoredWorkingSessionMemory(takeAdmittedWorkingSessionMemory(state));
+		});
 		this._agentDir = config.agentDir ?? config.sessionManager.getAgentDir();
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
@@ -1001,7 +1025,7 @@ export class AgentSession {
 			reservation.invalidated.throwIfAborted();
 			if (this.workingSessionGate.busy) throw new Error("Native activity changed during save preparation");
 			const queues = this.agent.getQueuedMessages();
-			const header = this.sessionManager.getHeader();
+			const header = readonlySessionHeader(this.sessionManager);
 			if (!header) throw new Error("Native session header missing");
 			const activeTools = this.getActiveToolNames();
 			const defaultToolDeltas =
@@ -1011,12 +1035,13 @@ export class AgentSession {
 					? attestWorkingSessionJournal(
 							this.sessionFile,
 							header,
-							this.sessionManager.getEntries({ images: "defer" }),
+							readonlySessionEntries(this.sessionManager),
 							resolveJournalBlobStore(
 								this.sessionFile,
 								this.sessionManager.getAgentDir(),
 								this.sessionManager.getCustomSessionDir(),
 							),
+							this.sessionManager.getJournalLineDigests(),
 						)
 					: undefined;
 			const state = copyWorkingSession({
@@ -1102,7 +1127,10 @@ export class AgentSession {
 	/** SDK startup hydrates pending payloads directly, before session_start. No input replay. */
 	restoreWorkingSession(state: WorkingSession): void {
 		this.workingSessionGate.beforeMutation();
-		const memory = copyWorkingSessionMemory(state);
+		this._applyRestoredWorkingSessionMemory(copyWorkingSessionMemory(state));
+	}
+
+	private _applyRestoredWorkingSessionMemory(memory: WorkingSessionMemory): void {
 		const launch = memory.launch ?? this.workingSessionLaunch;
 		if (!this._resourceLoader.getWorkingSessionResources || !launch)
 			throw new Error(
@@ -1335,7 +1363,7 @@ export class AgentSession {
 
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
 	private _recordSelection(): void {
-		const branch = this.sessionManager.getBranch({ images: "defer" });
+		const branch = activeSessionBranch(this.sessionManager).path;
 		this._recordModelSelection(branch);
 		this._recordThinkingLevel(branch);
 	}
@@ -1347,7 +1375,7 @@ export class AgentSession {
 	 * the branch holds a virtual one; checking a physical selection against responses would record
 	 * it on every prompt while `prepareRequest` redirects to another model.
 	 */
-	private _recordModelSelection(branch: SessionEntry[]): void {
+	private _recordModelSelection(branch: readonly SessionEntry[]): void {
 		const model = this.model;
 		if (!model) return;
 		const getModel = (provider: string, modelId: string) => this._modelRuntime.getModel(provider, modelId);
@@ -1364,7 +1392,7 @@ export class AgentSession {
 	 * level is compared after clamping to the current model, so a level clamped on resume (e.g.
 	 * `xhigh` running as `high`) is not recorded over the requested one.
 	 */
-	private _recordThinkingLevel(branch: SessionEntry[]): void {
+	private _recordThinkingLevel(branch: readonly SessionEntry[]): void {
 		const recorded = branch.findLast((entry) => entry.type === "thinking_level_change");
 		if (!recorded) return;
 		const recordedLevel = recorded.thinkingLevel as ThinkingLevel;
@@ -3686,7 +3714,7 @@ export class AgentSession {
 		if (firstKeptEntryId === null) return new Set(candidates);
 
 		const kept = new Set<string>();
-		const branch = manager.getBranch({ images: "defer" });
+		const branch = activeSessionBranch(manager).path;
 		const lastCompactionIndex = branch.findLastIndex((entry) => entry.type === "compaction");
 		const windowEntryIds =
 			lastCompactionIndex >= 0 ? new Set(branch.slice(lastCompactionIndex + 1).map((entry) => entry.id)) : undefined;
@@ -3739,7 +3767,7 @@ export class AgentSession {
 		currentSystemMessages: SystemMessage[];
 		mentioned: Set<string>;
 	} {
-		const branch = this.sessionManager.getBranch({ images: "defer" });
+		const branch = activeSessionBranch(this.sessionManager).path;
 		const branchSystemMessages = branch.flatMap((entry) =>
 			entry.type === "message" && entry.message.role === "system" ? [entry.message] : [],
 		);
@@ -3749,9 +3777,9 @@ export class AgentSession {
 		// system messages for uncompacted branches or legacy pre-snapshot compactions.
 		const projectedSystemMessages =
 			latestCompaction?.type === "compaction" && latestCompaction.systemMessage !== undefined
-				? this.sessionManager
-						.buildSessionProjection()
-						.messages.filter((message): message is SystemMessage => message.role === "system")
+				? projectionForAccounting(this.sessionManager).messages.filter(
+						(message): message is SystemMessage => message.role === "system",
+					)
 				: [];
 		const currentSystemMessages = projectedSystemMessages.length > 0 ? projectedSystemMessages : branchSystemMessages;
 		// Tools the branch ever added or removed. Removed tools stay inactive.
@@ -7097,7 +7125,7 @@ export class AgentSession {
 	 * Get all user messages from session for fork selector.
 	 */
 	getUserMessagesForForking(): Array<{ entryId: string; text: string }> {
-		const entries = this.sessionManager.getEntries({ images: "defer" });
+		const entries = readonlySessionEntries(this.sessionManager);
 		const result: Array<{ entryId: string; text: string }> = [];
 
 		for (const entry of entries) {
@@ -7126,7 +7154,7 @@ export class AgentSession {
 		let toolCalls = 0;
 		const usageTotals = createUsageTotals();
 
-		for (const entry of this.sessionManager.getEntries({ images: "defer" })) {
+		for (const entry of readonlySessionEntries(this.sessionManager)) {
 			if (entry.type === "usage") {
 				addUsageToTotals(usageTotals, entry.usage);
 			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {

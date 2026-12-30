@@ -90,32 +90,68 @@ function sameSpan(a: SpanSource, b: SpanSource): boolean {
 	);
 }
 
-/** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
-export function visitJournalLines(
-	path: string,
-	blobStore: BlobStore,
+const ASYNC_YIELD_INTERVAL_BYTES = 8 * 1024 * 1024;
+
+export class JournalModifiedDuringReadError extends Error {
+	constructor(message = "Session journal modified while reading") {
+		super(message);
+	}
+}
+
+export type JournalFileDescriptor = Journal & {
+	size: bigint;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+};
+
+export interface VisitJournalLinesAsyncOptions {
+	onChunk?: (chunk: Buffer) => void;
+	onProgress?: (bytesRead: number) => void;
+	yieldIntervalBytes?: number;
+	maxBytes?: number;
+	verifyCrc?: () => number;
+}
+
+function verifyFdCrc(fd: number, expectedBytes: bigint, expectedCrc: number): void {
+	const buffer = Buffer.allocUnsafe(1024 * 1024);
+	let position = 0;
+	let total = 0n;
+	let crc = 0;
+	while (true) {
+		const size = readSync(fd, buffer, 0, buffer.length, position);
+		if (size === 0) {
+			break;
+		}
+		position += size;
+		total += BigInt(size);
+		if (total > expectedBytes) {
+			throw new JournalModifiedDuringReadError();
+		}
+		crc = crc32(buffer.subarray(0, size), crc);
+	}
+	if (total !== expectedBytes || crc !== expectedCrc) {
+		throw new JournalModifiedDuringReadError();
+	}
+}
+
+function createJournalLineFramer(
+	journal: Journal,
 	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
-	onChunk?: (chunk: Buffer) => void,
-): Journal & { size: bigint } {
-	const fd = openSync(path, "r");
-	try {
-		const { dev, ino } = fstatSync(fd, { bigint: true });
-		const journal = { path, blobStore, dev, ino };
-		const buffer = Buffer.allocUnsafe(1024 * 1024);
-		let pending = Buffer.alloc(0);
-		let used = 0;
-		let totalRead = 0n;
-		const accumulate = (part: Buffer) => {
-			if (used + part.length > pending.length) {
-				const next = Buffer.allocUnsafe(Math.max(used + part.length, pending.length * 2));
-				pending.copy(next, 0, 0, used);
-				pending = next;
-			}
-			part.copy(pending, used);
-			used += part.length;
-		};
-		let offset = 0;
-		const visitChunk = (chunk: Buffer): void => {
+): { push: (chunk: Buffer) => void; flush: () => void } {
+	let pending = Buffer.alloc(0);
+	let used = 0;
+	let offset = 0;
+	const accumulate = (part: Buffer) => {
+		if (used + part.length > pending.length) {
+			const next = Buffer.allocUnsafe(Math.max(used + part.length, pending.length * 2));
+			pending.copy(next, 0, 0, used);
+			pending = next;
+		}
+		part.copy(pending, used);
+		used += part.length;
+	};
+	return {
+		push(chunk: Buffer): void {
 			let start = 0;
 			for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
 				const tail = chunk.subarray(start, end);
@@ -131,7 +167,29 @@ export function visitJournalLines(
 			if (start < chunk.length) {
 				accumulate(chunk.subarray(start));
 			}
-		};
+		},
+		flush(): void {
+			if (used > 0) {
+				visit(pending.subarray(0, used), offset, journal);
+			}
+		},
+	};
+}
+
+/** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
+export function visitJournalLines(
+	path: string,
+	blobStore: BlobStore,
+	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
+	onChunk?: (chunk: Buffer) => void,
+): JournalFileDescriptor {
+	const fd = openSync(path, "r");
+	try {
+		const { dev, ino, mtimeNs, ctimeNs } = fstatSync(fd, { bigint: true });
+		const journal = { path, blobStore, dev, ino };
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		const framer = createJournalLineFramer(journal, visit);
+		let totalRead = 0n;
 		while (true) {
 			const size = readSync(fd, buffer, 0, buffer.length, null);
 			if (size === 0) {
@@ -140,12 +198,97 @@ export function visitJournalLines(
 			totalRead += BigInt(size);
 			const chunk = buffer.subarray(0, size);
 			onChunk?.(chunk);
-			visitChunk(chunk);
+			framer.push(chunk);
 		}
-		if (used > 0) {
-			visit(pending.subarray(0, used), offset, journal);
+		framer.flush();
+		return { ...journal, size: totalRead, mtimeNs, ctimeNs };
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function verifyJournalUnchangedAfterYield(
+	fd: number,
+	startStat: { size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+	totalRead: bigint,
+	verifyCrc: (() => number) | undefined,
+): void {
+	const endStat = fstatSync(fd, { bigint: true });
+	if (
+		endStat.size !== startStat.size ||
+		endStat.mtimeNs !== startStat.mtimeNs ||
+		endStat.ctimeNs !== startStat.ctimeNs
+	) {
+		throw new JournalModifiedDuringReadError();
+	}
+	if (verifyCrc !== undefined) {
+		verifyFdCrc(fd, totalRead, verifyCrc());
+	}
+}
+
+function assertWithinMaxBytes(bytes: bigint, maxBytes: bigint | undefined): void {
+	if (maxBytes !== undefined && bytes > maxBytes) {
+		throw new JournalModifiedDuringReadError();
+	}
+}
+
+function yieldEventLoop(): Promise<void> {
+	return new Promise<void>((resolve) => {
+		setImmediate(resolve);
+	});
+}
+
+/** Async counterpart to {@link visitJournalLines} that periodically yields so IPC progress messages flush. */
+export async function visitJournalLinesAsync(
+	path: string,
+	blobStore: BlobStore,
+	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
+	options: VisitJournalLinesAsyncOptions = {},
+): Promise<JournalFileDescriptor> {
+	const {
+		onChunk,
+		onProgress,
+		yieldIntervalBytes = ASYNC_YIELD_INTERVAL_BYTES,
+		maxBytes: rawMaxBytes,
+		verifyCrc,
+	} = options;
+	const maxBytes = rawMaxBytes !== undefined ? BigInt(rawMaxBytes) : undefined;
+	const fd = openSync(path, "r");
+	try {
+		const startStat = fstatSync(fd, { bigint: true });
+		assertWithinMaxBytes(startStat.size, maxBytes);
+		const journal = { path, blobStore, dev: startStat.dev, ino: startStat.ino };
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		const framer = createJournalLineFramer(journal, visit);
+		let totalRead = 0n;
+		let sinceLastYield = 0;
+		let yielded = false;
+		while (true) {
+			const size = readSync(fd, buffer, 0, buffer.length, null);
+			if (size === 0) {
+				break;
+			}
+			totalRead += BigInt(size);
+			assertWithinMaxBytes(totalRead, maxBytes);
+			sinceLastYield += size;
+			const chunk = buffer.subarray(0, size);
+			onChunk?.(chunk);
+			framer.push(chunk);
+			if (sinceLastYield >= yieldIntervalBytes) {
+				sinceLastYield = 0;
+				yielded = true;
+				onProgress?.(Number(totalRead));
+				await yieldEventLoop();
+			}
 		}
-		return { ...journal, size: totalRead };
+		framer.flush();
+		if (yielded) {
+			verifyJournalUnchangedAfterYield(fd, startStat, totalRead, verifyCrc);
+		}
+		if (totalRead > 0n) {
+			onProgress?.(Number(totalRead));
+		}
+		return { ...journal, size: totalRead, mtimeNs: startStat.mtimeNs, ctimeNs: startStat.ctimeNs };
 	} finally {
 		closeSync(fd);
 	}

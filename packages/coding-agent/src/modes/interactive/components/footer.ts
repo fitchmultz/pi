@@ -5,7 +5,7 @@ import { getBillingLabel } from "../../../core/billing.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
 import type { ContextUsage } from "../../../core/extensions/types.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
-import type { SessionEntry } from "../../../core/session-manager.ts";
+import { readonlySessionEntries, type SessionEntry } from "../../../core/session-manager.ts";
 import { getGlobalTheme, theme } from "../../../core/theme/theme.ts";
 import { addUsageToTotals, createUsageTotals, type UsageTotals } from "../../../core/usage-totals.ts";
 
@@ -118,7 +118,7 @@ export class FooterComponent implements Component {
 
 		// Totals include all branches. Deferred entries preserve identity on append, but reloading
 		// the same session can replace the journal. Never resume across a changed prefix.
-		const entries = sessionManager.getEntries({ images: "defer" });
+		const entries = readonlySessionEntries(sessionManager);
 		const prefix =
 			cached &&
 			cached.session === this.session &&

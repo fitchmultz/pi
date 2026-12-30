@@ -141,8 +141,10 @@ import {
 } from "../../core/session-cwd.ts";
 import { parseExportCommandArgs } from "../../core/session-export.ts";
 import {
+	activeSessionBranch,
 	type CompactionEntry,
 	type ContextEditEntry,
+	readonlySessionEntries,
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
@@ -871,6 +873,7 @@ export interface InteractiveModeOptions {
 	/** Managed Node CLI lifecycle only; absent for SDK hosts and standalone binaries. */
 	managedRestart?: ManagedRestart;
 	restartStartup?: (stage: RestartStartupStage) => void;
+	restartStartupProgress?: (stage: RestartStartupStage, completed: number) => void;
 	/** Providers that were migrated to auth.json (shows warning) */
 	migratedProviders?: string[];
 	/** Diagnostics collected before the interactive TUI was initialized. */
@@ -1732,7 +1735,7 @@ export class InteractiveMode {
 
 		// Render initial messages AFTER showing loaded resources
 		this.options.restartStartup?.("rendering the transcript");
-		this.renderInitialMessages();
+		this.renderInitialMessages(true);
 
 		// Set up git branch watcher (uses provider instead of footer)
 		this.footerDataProvider.onBranchChange(() => {
@@ -5681,19 +5684,33 @@ export class InteractiveMode {
 		addChatActivity(this.chatContainer, new ThemedText(() => theme.fg("warning", `${label}: ${detail}`), 1, 0));
 	}
 
-	renderInitialMessages(): void {
-		const entries = this.sessionManager.getBranch({ images: "defer" });
+	renderInitialMessages(reportStartupProgress = false): void {
+		const entries = activeSessionBranch(this.sessionManager).path.slice();
+		const reportProgress = reportStartupProgress ? this.options.restartStartupProgress : undefined;
+		let progressCount = 0;
 		// Editor history spans the active branch, even for prompts not mounted yet.
-		for (const entry of entries) {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i]!;
+			if (reportProgress && (i + 1) % 1024 === 0) {
+				progressCount = i + 1;
+				reportProgress("rendering the transcript", progressCount);
+			}
 			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) continue;
 			const text = this.getUserMessageText(entry.message);
 			if (text) this.editor.addToHistory?.(text);
 		}
+		if (reportProgress && entries.length > progressCount) {
+			progressCount = entries.length;
+			reportProgress("rendering the transcript", progressCount);
+		}
 		this.renderSessionEntries(entries, { updateFooter: true });
+		if (reportProgress) {
+			reportProgress("rendering the transcript", progressCount + 1);
+		}
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
-		const allEntries = this.sessionManager.getEntries({ images: "defer" });
+		const allEntries = readonlySessionEntries(this.sessionManager);
 		const compactionCount = allEntries.filter((e) => e.type === "compaction").length;
 		if (compactionCount > 0) {
 			const times = compactionCount === 1 ? "1 time" : `${compactionCount} times`;

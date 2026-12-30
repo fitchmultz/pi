@@ -4,12 +4,13 @@ import { writeFileSync } from "node:fs";
 import { isDeepStrictEqual, types } from "node:util";
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { ENV_AGENT_DIR } from "../config.ts";
+import { ENV_AGENT_DIR, getAgentDir } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
 import type { ExtensionRunner } from "./extensions/runner.ts";
+import { hasDeferredJournalHistory, hydrateJournalHistoryEntry } from "./journal-entries.ts";
 import type { BashExecutionMessage, CustomMessage } from "./messages.ts";
 import { type SessionEntry, type SessionHeader, SessionManager } from "./session-manager.ts";
 import type { Settings, WorkingSessionSettingsLayers } from "./settings-manager.ts";
@@ -17,7 +18,9 @@ import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import {
 	attestWorkingSessionJournal,
 	getJournalPreview,
+	type HydrateJournalOptions,
 	hydrateJournalWorkingSession,
+	hydrateJournalWorkingSessionAsync,
 	type JournalFileStamp,
 	verifyWorkingSessionJournal,
 	type WorkingSessionJournal,
@@ -178,20 +181,48 @@ function validateWorkingSession(value: unknown, wire = false): WorkingSession {
 	return value;
 }
 
-/** An owned JSON snapshot; executable or lossy values cannot become persistence evidence. */
-export function copyWorkingSession(value: unknown): WorkingSession {
-	return validateWorkingSession(copyJson(value, { omitUndefinedProperties: true }));
+function ownEnumerableDataProperty(
+	target: object,
+	key: string,
+): { present: true; value: unknown } | { present: false } {
+	const descriptor = Object.getOwnPropertyDescriptor(target, key);
+	if (descriptor === undefined || descriptor.enumerable !== true || !("value" in descriptor)) {
+		return { present: false };
+	}
+	return { present: true, value: descriptor.value };
 }
 
-/** Validate the complete snapshot, then detach only the memory retained by AgentSession. */
-export function copyWorkingSessionMemory(value: unknown): WorkingSessionMemory {
-	// Proxies need the existing descriptor copy before schema reads.
-	const plain = isJsonValue(value, {
-		omitUndefinedProperties: true,
-		validateContainer: (container) => !types.isProxy(container),
-	});
-	const state = plain ? validateWorkingSession(value) : copyWorkingSession(value);
-	const memory: WorkingSessionMemory = {
+function hydrateOwnDeferredHistory(value: unknown, reportAsJournalDiff = false): void {
+	if (!isRecord(value) || types.isProxy(value)) {
+		return;
+	}
+	const entriesProp = ownEnumerableDataProperty(value, "entries");
+	if (!entriesProp.present || !Array.isArray(entriesProp.value) || types.isProxy(entriesProp.value)) {
+		return;
+	}
+	const entries = entriesProp.value;
+	const journalProp = ownEnumerableDataProperty(value, "journal");
+	const hasJournal = journalProp.present && journalProp.value !== undefined;
+	for (let i = 0; i < entries.length; i++) {
+		const itemProp = ownEnumerableDataProperty(entries, String(i));
+		if (!itemProp.present || !isRecord(itemProp.value) || !hasDeferredJournalHistory(itemProp.value)) {
+			continue;
+		}
+		try {
+			hydrateJournalHistoryEntry(itemProp.value);
+		} catch (error) {
+			if (reportAsJournalDiff && hasJournal) {
+				throw new Error("Native working session journal differs from saved state; refusing to overwrite it", {
+					cause: error,
+				});
+			}
+			throw error;
+		}
+	}
+}
+
+function extractWorkingSessionMemory(state: WorkingSessionMemory): WorkingSessionMemory {
+	return {
 		steering: state.steering,
 		followUp: state.followUp,
 		steeringMode: state.steeringMode,
@@ -215,6 +246,49 @@ export function copyWorkingSessionMemory(value: unknown): WorkingSessionMemory {
 		launch: state.launch,
 		mode: state.mode,
 	};
+}
+
+/** An owned JSON snapshot; executable or lossy values cannot become persistence evidence. */
+export function copyWorkingSession(value: unknown): WorkingSession {
+	hydrateOwnDeferredHistory(value);
+	return validateWorkingSession(copyJson(value, { omitUndefinedProperties: true }));
+}
+
+const admittedSnapshots = new WeakSet<WorkingSession>();
+
+function markAdmittedSnapshot(state: WorkingSession): WorkingSession {
+	admittedSnapshots.add(state);
+	return state;
+}
+
+/** Detach and validate only the memory fields of an already-admitted snapshot without walking `entries`. */
+export function copyAdmittedWorkingSessionMemory(state: WorkingSession): WorkingSessionMemory {
+	const detached = copyJson(extractWorkingSessionMemory(state), { omitUndefinedProperties: true });
+	assertValidWorkingSessionMemory(detached);
+	return detached;
+}
+
+/**
+ * Internal startup helper: consumes a one-time non-forgeable admission token minted during snapshot
+ * admission to avoid re-walking `entries`, falling back to full validation for any other value.
+ */
+export function takeAdmittedWorkingSessionMemory(state: WorkingSession): WorkingSessionMemory {
+	if (admittedSnapshots.delete(state)) {
+		return copyAdmittedWorkingSessionMemory(state);
+	}
+	return copyWorkingSessionMemory(state);
+}
+
+/** Validate the complete snapshot, then detach only the memory retained by AgentSession. */
+export function copyWorkingSessionMemory(value: unknown): WorkingSessionMemory {
+	hydrateOwnDeferredHistory(value);
+	// Proxies need the existing descriptor copy before schema reads.
+	const plain = isJsonValue(value, {
+		omitUndefinedProperties: true,
+		validateContainer: (container) => !types.isProxy(container),
+	});
+	const state = plain ? validateWorkingSession(value) : copyWorkingSession(value);
+	const memory = extractWorkingSessionMemory(state);
 	if (!plain) {
 		return memory;
 	}
@@ -225,26 +299,41 @@ export function copyWorkingSessionMemory(value: unknown): WorkingSessionMemory {
 
 const verifiedJournalFiles = new WeakMap<WorkingSession, JournalFileStamp>();
 
-function hydrateIfAttested(state: WorkingSession): WorkingSession {
-	const hydrated = hydrateJournalWorkingSession(state);
+type SyncHydrateOptions = Pick<HydrateJournalOptions, "agentDir" | "fallbackAgentDir" | "deferHistory">;
+
+function hydrateIfAttested(state: WorkingSession, options?: SyncHydrateOptions): WorkingSession {
+	const hydrated = hydrateJournalWorkingSession(state, options);
 	if (!hydrated) {
 		return state;
 	}
 	const result: WorkingSession = { ...state, entries: hydrated.entries };
 	verifiedJournalFiles.set(result, hydrated.file);
-	return result;
+	return markAdmittedSnapshot(result);
 }
 
-function verifyIfPresent(state: WorkingSession): WorkingSession {
-	const file = verifyWorkingSessionJournal(state);
+async function hydrateIfAttestedAsync(state: WorkingSession, options?: HydrateJournalOptions): Promise<WorkingSession> {
+	const hydrated = await hydrateJournalWorkingSessionAsync(state, options);
+	if (!hydrated) {
+		return state;
+	}
+	const result: WorkingSession = { ...state, entries: hydrated.entries };
+	verifiedJournalFiles.set(result, hydrated.file);
+	return markAdmittedSnapshot(result);
+}
+
+function verifyIfPresent(
+	state: WorkingSession,
+	options?: Pick<HydrateJournalOptions, "agentDir" | "fallbackAgentDir">,
+): WorkingSession {
+	const file = verifyWorkingSessionJournal(state, options);
 	if (file) {
 		verifiedJournalFiles.set(state, file);
 	}
 	return state;
 }
 
-function admitWorkingSessionJournal(state: WorkingSession): WorkingSession {
-	return state.journal ? hydrateIfAttested(state) : verifyIfPresent(state);
+function admitWorkingSessionJournal(state: WorkingSession, options?: SyncHydrateOptions): WorkingSession {
+	return state.journal ? hydrateIfAttested(state, options) : markAdmittedSnapshot(verifyIfPresent(state, options));
 }
 
 /** Parsed trees are already private; reject non-finite JSON numbers without cloning them again. */
@@ -253,24 +342,49 @@ export function parseWorkingSession(text: string): WorkingSession {
 	if (!isJsonValue(value)) {
 		throw new TypeError("Value contains a non-finite number and is not strict JSON");
 	}
-	return hydrateIfAttested(validateWorkingSession(value, true));
+	return markAdmittedSnapshot(hydrateIfAttested(validateWorkingSession(value, true)));
 }
 
-export function readWorkingSession(path: string): WorkingSession {
+export function readWorkingSession(path: string, options?: SyncHydrateOptions): WorkingSession {
 	// The parser constructs private JSON containers and rejects surviving non-finite numbers.
-	return hydrateIfAttested(validateWorkingSession(readJsonFileSync(path), true));
+	return markAdmittedSnapshot(hydrateIfAttested(validateWorkingSession(readJsonFileSync(path), true), options));
+}
+
+export async function readWorkingSessionAsync(path: string, options?: HydrateJournalOptions): Promise<WorkingSession> {
+	return markAdmittedSnapshot(
+		await hydrateIfAttestedAsync(validateWorkingSession(readJsonFileSync(path), true), options),
+	);
 }
 
 /** Read-only admission must precede services, discovery and extension factories. */
-export function resolveWorkingSession(input: WorkingSession | string | undefined): WorkingSession | undefined {
+export function resolveWorkingSession(
+	input: WorkingSession | string | undefined,
+	options?: SyncHydrateOptions,
+): WorkingSession | undefined {
 	if (input === undefined) {
 		return undefined;
 	}
 	if (typeof input === "string") {
-		const state = readWorkingSession(input);
-		return state.journal ? state : verifyIfPresent(state);
+		const state = readWorkingSession(input, options);
+		return state.journal ? state : markAdmittedSnapshot(verifyIfPresent(state, options));
 	}
-	return admitWorkingSessionJournal(copyWorkingSession(input));
+	return admitWorkingSessionJournal(copyWorkingSession(input), options);
+}
+
+/** Async read-only admission that yields during huge journal hydration so IPC startup progress flushes. */
+export async function resolveWorkingSessionAsync(
+	input: WorkingSession | string | undefined,
+	options?: HydrateJournalOptions,
+): Promise<WorkingSession | undefined> {
+	if (input === undefined) {
+		return undefined;
+	}
+	if (typeof input === "string") {
+		const state = await readWorkingSessionAsync(input, options);
+		return state.journal ? state : markAdmittedSnapshot(verifyIfPresent(state, options));
+	}
+	const copy = copyWorkingSession(input);
+	return copy.journal ? hydrateIfAttestedAsync(copy, options) : markAdmittedSnapshot(verifyIfPresent(copy, options));
 }
 
 /** Trusted preparation hint, not journal admission or a proof of arbitrary host memory. */
@@ -297,9 +411,8 @@ export function workingSessionResourcesMatch(
 	return isDeepStrictEqual(policy(state), policy(prepared));
 }
 
-export function writeWorkingSession(path: string, state: WorkingSession): void {
+function writeWorkingSessionFile(path: string, saved: WorkingSession): void {
 	assertPrivateFilePath(path);
-	const saved = copyWorkingSession(state);
 	const serialized = saved.journal ? (({ entries: _entries, ...rest }) => rest)(saved) : saved;
 	atomicWriteFileSync(path, (fd) => {
 		let pending = "";
@@ -314,9 +427,26 @@ export function writeWorkingSession(path: string, state: WorkingSession): void {
 	});
 }
 
+export function writeWorkingSession(path: string, state: WorkingSession): void {
+	writeWorkingSessionFile(path, copyWorkingSession(state));
+}
+
+/** Internal write path for callers that already own a freshly cloned and validated WorkingSession. */
+export function writeOwnedWorkingSession(path: string, state: WorkingSession): void {
+	writeWorkingSessionFile(path, state);
+}
+
 /** Recheck the live journal immediately before the native manager can materialize it. */
 export function openWorkingSession(state: WorkingSession, agentDir?: string): SessionManager {
-	return openAdmittedWorkingSession(admitWorkingSessionJournal(copyWorkingSession(state)), agentDir);
+	hydrateOwnDeferredHistory(state, true);
+	const copy = copyWorkingSession(state);
+	const envAgentDir = process.env[ENV_AGENT_DIR];
+	const effectiveAgentDir =
+		agentDir ?? (envAgentDir !== undefined && envAgentDir.length > 0 ? getAgentDir() : copy.launch?.agentDir);
+	return openAdmittedWorkingSession(
+		admitWorkingSessionJournal(copy, { agentDir: effectiveAgentDir, deferHistory: true }),
+		agentDir,
+	);
 }
 
 /** Internal startup path: the caller owns the snapshot and has already compared its journal. */

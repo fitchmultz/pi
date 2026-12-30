@@ -35,6 +35,17 @@ export function reportRestartStartup(stage: RestartStartupStage): void {
 	});
 }
 
+/** Monotonic intra-stage progress refreshes the launcher's stall timer without signaling readiness. */
+export function reportRestartStartupProgress(stage: RestartStartupStage, completed: number): void {
+	if (!process.send || !process.connected || !Number.isSafeInteger(completed) || completed <= 0) {
+		return;
+	}
+	const message: RestartWorkerMessage = { type: "pi:startup-progress", stage, completed };
+	process.send(message, () => {
+		/* Best effort. Startup progress does not require acknowledgement. */
+	});
+}
+
 /** Headless modes become ready only after their native owner and extensions bind. */
 export async function notifyCliReady(): Promise<void> {
 	if (process.env[MANAGED_CLI_ENV] !== "1" || !process.send || !process.connected) {
@@ -77,6 +88,7 @@ export interface RestartHandoff extends RestartSession {
 export type RestartWorkerMessage =
 	| { type: "pi:ready" }
 	| { type: "pi:startup"; stage: RestartStartupStage }
+	| { type: "pi:startup-progress"; stage: RestartStartupStage; completed: number }
 	// The user chose to exit: an unready replacement's exit is final, not a failed start, even past its deadline.
 	| { type: "pi:exit" }
 	| { type: "pi:completed"; completed: CompletedWorkingSession }
