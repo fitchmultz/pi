@@ -2,12 +2,11 @@
 // subagent report batches (`swarm-reports`): one full-width scannable strip showing total count, semantic status
 // pills, deduplicated shared root error bar (visible even while collapsed), and an expandable dense responsive grid.
 
-import { Button } from "@earendil-works/elanor-react";
-import { type ConversationKey, drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
+import { drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { type EntryRecord, ErrorIcon, ExpandMoreIcon, SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
-import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { callStatus, liveNested, settledNested, toolCallOf } from "../cards.ts";
 import { saidOf, sentAtOf, textOf } from "../content.ts";
 import { useOpenConversation } from "../contract.web.ts";
@@ -373,7 +372,6 @@ export function SwarmReportsRowView({
 	const { t } = useMessages(messages);
 	const time = useMessageTime();
 	const subagents = useSubagentIndex();
-	const openConversation = useOpenConversation();
 	const tiles = useMemo<readonly SwarmTile[]>(
 		() => entries.map((entry) => reportTile(entry, subagents, t, (at) => time(at).label)),
 		[entries, subagents, t, time],
@@ -387,7 +385,6 @@ export function SwarmReportsRowView({
 			title={t("swarmReportsTitle", tiles.length)}
 			tiles={tiles}
 			reveal={expand}
-			openConversation={openConversation}
 			renderPreview={(tile) => {
 				const entry = entriesByKey.get(tile.key);
 				if (entry === undefined) {
@@ -421,7 +418,7 @@ function TileSubtitle({
 	return null;
 }
 
-/** Maps a `SwarmStatus` to its localized status message key for accessible per-tile status labels. */
+/** Maps a `SwarmStatus` to its localized status message key (completed tiles keep it screen-reader only). */
 const TILE_STATUS_KEY: Readonly<Record<SwarmStatus, "runningNow" | "statusDone" | "statusError" | "stopped">> = {
 	running: "runningNow",
 	done: "statusDone",
@@ -463,7 +460,6 @@ function SwarmStrip({
 	tiles,
 	reveal,
 	onSelect,
-	openConversation,
 	renderPreview,
 }: {
 	readonly kind: "calls" | "reports" | "live";
@@ -471,12 +467,13 @@ function SwarmStrip({
 	readonly tiles: readonly SwarmTile[];
 	readonly reveal?: object | undefined;
 	readonly onSelect?: ((tile: SwarmTile) => void) | undefined;
-	readonly openConversation?: ((conversation: ConversationKey) => void) | undefined;
 	readonly renderPreview?: ((tile: SwarmTile) => ReactNode) | undefined;
 }): ReactNode {
 	const { t } = useMessages(messages);
 	const [open, setOpen] = useState(reveal !== undefined);
 	const [selectedKey, setSelectedKey] = useState<string | undefined>(() => revealedEntryKey(reveal));
+	const previewRef = useRef<HTMLDivElement | null>(null);
+	const scrollPreviewOnSelect = useRef(false);
 	const hasLiveClock = open && tiles.some((tile) => tile.startedAt !== undefined);
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
@@ -499,8 +496,19 @@ function SwarmStrip({
 	}, [reveal]);
 	const { counts, sharedError } = useMemo(() => summarizeSwarm(tiles), [tiles]);
 	const selected = selectedKey === undefined ? undefined : tiles.find((tile) => tile.key === selectedKey);
-	const selectedConversation = selected?.conversation;
 	const sharedReasonKey = sharedError?.reason.toLowerCase();
+	useEffect(() => {
+		if (!scrollPreviewOnSelect.current || selected === undefined) {
+			return;
+		}
+		scrollPreviewOnSelect.current = false;
+		const preview = previewRef.current;
+		if (preview === null) {
+			return;
+		}
+		const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		preview.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+	}, [selected]);
 
 	return (
 		<section className={styles.swarm} data-transcript-swarm={kind}>
@@ -552,6 +560,7 @@ function SwarmStrip({
 										if (onSelect !== undefined) {
 											onSelect(tile);
 										} else {
+											scrollPreviewOnSelect.current = selectedKey !== tile.key;
 											setSelectedKey((prev) => (prev === tile.key ? undefined : tile.key));
 										}
 									}}
@@ -563,9 +572,15 @@ function SwarmStrip({
 											<span className={styles.swarmDot} data-swarm-status={tile.status} aria-hidden="true" />
 										)}
 										<span className={styles.swarmTileName}>{tile.name}</span>
-										<span className={styles.swarmTileStatus} data-swarm-tile-status={tile.status}>
-											{t(TILE_STATUS_KEY[tile.status])}
-										</span>
+										{tile.status === "done" ? (
+											<span className={styles.hidden} data-swarm-tile-status-sr="done">
+												{t(TILE_STATUS_KEY[tile.status])}
+											</span>
+										) : (
+											<span className={styles.swarmTileStatus} data-swarm-tile-status={tile.status}>
+												{t(TILE_STATUS_KEY[tile.status])}
+											</span>
+										)}
 										{tileMeta !== undefined ? <span className={styles.swarmTileTime}>{tileMeta}</span> : null}
 									</span>
 									<TileSubtitle tile={tile} sharedReasonKey={sharedReasonKey} />
@@ -574,19 +589,7 @@ function SwarmStrip({
 						})}
 					</div>
 					{selected !== undefined && renderPreview !== undefined ? (
-						<div className={styles.swarmPreview} data-swarm-preview={selected.name}>
-							{selectedConversation !== undefined && openConversation !== undefined ? (
-								<div className={styles.eventHeader}>
-									<span className={styles.swarmTitle}>{selected.name}</span>
-									<Button
-										density="compact"
-										hierarchy="tertiary"
-										onClick={() => openConversation(selectedConversation)}
-									>
-										{t("openSubagent", selected.name)}
-									</Button>
-								</div>
-							) : null}
+						<div ref={previewRef} className={styles.swarmPreview} data-swarm-preview={selected.name}>
 							{renderPreview(selected)}
 						</div>
 					) : null}

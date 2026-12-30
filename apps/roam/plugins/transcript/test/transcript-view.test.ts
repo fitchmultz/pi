@@ -322,7 +322,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await w.page.browser.screenshot(`${SHOTS}/transcript-${look.name}-${look.scheme}.png`);
 			});
 
-			// The answer's time stands right after its Copy and Quote (3fad9c1310), no longer at the column's end: the two
+			// The answer's time stands flush-left before its Copy and Quote, no longer at the column's end: the two
 			// times match in colour and digits.
 			it("draws the reader's and the answer's timestamps in matching colour and tabular digits", async () => {
 				const session = await w.session("Timestamps");

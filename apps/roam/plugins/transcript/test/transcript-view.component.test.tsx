@@ -4,7 +4,7 @@
 // missing conversation said; each message by its sender (the reader's at the end named You, anyone else's at the start
 // under its sender line, a subagent's and another agent's after a robot, the sender block never shown); another
 // plugin's message Someone's, committed and queued; one Queued note on each run of one sender queued the same way; a
-// finished answer an article of its own, its foot Copy, Quote, then its time (a plugin's `AnswerFoot` the whole row,
+// finished answer an article of its own, its foot time first, then Copy and Quote (a plugin's `AnswerFoot` the whole row,
 // drawn from the data and the copy piece); the loading skeleton of question bubbles
 // and answer lines; a quote as a short reference in plain text, the code after it the author's; the sender line of each
 // kind of sender; a failed answer a notice, never an alert; an empty conversation its start; a reference in another
@@ -428,8 +428,8 @@ describe("the transcript", () => {
 	});
 
 	// Ramiz's 4d05188c9 (p3): the agent's answer is Markdown in an article of its own, never a Message; its foot is the
-	// transcript's own.
-	it("draws a finished answer as an article of its own, its foot Copy and Quote, then its time", async () => {
+	// transcript's own, with the time flush-left before Copy and Quote so hidden hover actions never push the time right.
+	it("draws a finished answer as an article of its own, its foot time first, then Copy and Quote", async () => {
 		const w = await world();
 		await w.write.stream({ text: "Both builds pass now.", deltas: 1 }, context);
 		w.show();
@@ -444,8 +444,8 @@ describe("the transcript", () => {
 			[...(time?.parentElement?.querySelectorAll("button, time") ?? [])].map(
 				(e) => e.getAttribute("aria-label") ?? "time",
 			),
-			["Copy answer", "Quote", "time"],
-			"the actions first, the time at the end",
+			["time", "Copy answer", "Quote"],
+			"the time flush-left first, then the actions",
 		);
 		assert.match(time?.textContent ?? "", /^\d{2}:\d{2}$/);
 	});

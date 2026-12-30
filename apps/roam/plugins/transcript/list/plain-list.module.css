@@ -150,23 +150,43 @@
 	pointer-events: none;
 }
 
-/* Over the list, letting presses through to it except on its floating pill, clear of the overlay scrollbar gutter. */
+/* Over the list, centered horizontally and clear of the scrollbar, below floating popovers. */
 .actions {
 	position: absolute;
 	inset: 0;
-	z-index: 2;
+	z-index: 1;
 	display: flex;
 	flex-direction: column;
 	justify-content: flex-end;
-	align-items: flex-end;
+	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
 	padding-block-end: calc(var(--semantic-dimension-space-padding-medium) + var(--transcript-dock-overlap, 0px));
-	padding-inline: var(--semantic-dimension-space-padding-medium)
-		calc(var(--semantic-dimension-space-padding-medium) + var(--semantic-dimension-space-padding-small));
+	padding-inline: var(--semantic-dimension-space-padding-medium);
 	pointer-events: none;
 }
 
+/* Subtle bottom scroll-fade scrim above the composer while scrolled off the end so prose softens instead of shearing. */
+.actions::before {
+	content: "";
+	position: absolute;
+	inset-block-end: 0;
+	inset-inline: 0;
+	z-index: 0;
+	block-size: calc(var(--semantic-dimension-space-padding-large) + var(--transcript-dock-overlap, 0px));
+	background-color: var(--semantic-color-background-canvas);
+	mask-image: linear-gradient(to top, rgb(0 0 0 / 0.9), rgb(0 0 0 / 0.35) 35%, transparent);
+	opacity: 0;
+	transition: opacity var(--semantic-transition-fade);
+	pointer-events: none;
+}
+
+.actions:has(> .toEnd[data-shown])::before {
+	opacity: 1;
+}
+
 .actions > * {
+	position: relative;
+	z-index: 1;
 	pointer-events: auto;
 }
 
@@ -175,7 +195,7 @@
 	opacity: 0;
 	visibility: hidden;
 	transform: translateY(4px) scale(var(--semantic-number-scale-popup));
-	transform-origin: 100% 100%;
+	transform-origin: 50% 100%;
 	transition:
 		opacity var(--semantic-transition-fade),
 		transform var(--semantic-transition-movement-popup),
@@ -193,13 +213,14 @@
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
 	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
-	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
 	border-radius: var(--semantic-dimension-radius-full);
-	background: var(--roam-elevated, var(--semantic-color-background-elevated));
+	background-color: var(--semantic-color-background-elevated, var(--semantic-color-background-surface));
 	color: var(--semantic-color-text-primary);
 	font: var(--semantic-typography-ui-label);
 	box-shadow:
 		0 2px 10px oklch(0% 0 0 / 0.14),
+		0 1px 2px oklch(0% 0 0 / 0.08),
 		inset 0 1px 0 var(--roam-rim-top, transparent);
 	cursor: pointer;
 	transition:
