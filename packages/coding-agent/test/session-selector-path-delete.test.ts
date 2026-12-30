@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setKeybindings } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
-import type { SessionInfo } from "../src/core/session-manager.ts";
+import type { SessionInfo, SessionListProgress } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { SessionSelectorComponent } from "../src/modes/interactive/components/session-selector.ts";
 
@@ -445,21 +445,20 @@ describe("session selector path/delete interactions", () => {
 
 		const list = selector.getSessionList();
 		list.handleInput("\x1b[B");
-		list.handleInput("\x1b[A");
-		expect(list.getSelectedSessionPath()).toBe(sessions[0]!.path);
+		expect(list.getSelectedSessionPath()).toBe(sessions[1]!.path);
 
 		list.handleInput(CTRL_D);
 		list.handleInput("\r");
 		try {
 			const finish = await started.promise;
-			expect(trash).toHaveBeenCalledExactlyOnceWith([sessions[0]!.path], expect.any(Function));
-			expect(existsSync(sessions[0]!.path)).toBe(true);
+			expect(trash).toHaveBeenCalledExactlyOnceWith([sessions[1]!.path], expect.any(Function));
+			expect(existsSync(sessions[1]!.path)).toBe(true);
 			finish(Object.assign(new Error("nonzero exit"), { code: 1 }), "", "could not trash");
 			await postDeleteReload;
 			await flushPromises();
 
-			expect(existsSync(sessions[0]!.path)).toBe(false);
-			expect(list.getSelectedSessionPath()).toBe(sessions[1]!.path);
+			expect(existsSync(sessions[1]!.path)).toBe(false);
+			expect(list.getSelectedSessionPath()).toBe(sessions[2]!.path);
 			expect(selector.render(120).join("\n")).toContain("Session deleted");
 		} finally {
 			selector.dispose();
@@ -639,6 +638,21 @@ describe("session selector path/delete interactions", () => {
 		};
 
 		const releaseLoad = Promise.withResolvers<void>();
+		const releaseReload = Promise.withResolvers<void>();
+		const load = vi.fn(async (onProgress?: SessionListProgress, _signal?: AbortSignal) => {
+			if (!existsSync(paths.parentAliasB)) {
+				await releaseReload.promise;
+				return [makeSession({ id: "child", path: paths.childAliasB, name: "Other session" })];
+			}
+			const snapshot = [session(paths.parentAliasB)];
+			onProgress?.(1, 1, snapshot);
+			if (state === "loading") {
+				await releaseLoad.promise;
+				// Simulate a loader returning a stale result even after cancellation.
+				onProgress?.(1, 1, snapshot);
+			}
+			return snapshot;
+		});
 		const select = vi.fn();
 		const render = vi.fn();
 		let reopened: SessionSelectorComponent | undefined;
@@ -651,18 +665,7 @@ describe("session selector path/delete interactions", () => {
 			expect(cancel).toHaveBeenCalledOnce();
 
 			reopened = new SessionSelectorComponent(
-				async (onProgress) => {
-					const snapshot = existsSync(paths.parentAliasB) ? [session(paths.parentAliasB)] : [];
-					onProgress?.(1, 1, snapshot);
-					if (state === "loaded") return snapshot;
-					const complete = [
-						...snapshot,
-						makeSession({ id: "child", path: paths.childAliasB, name: "Other session" }),
-					];
-					await releaseLoad.promise;
-					onProgress?.(2, 2, complete);
-					return complete;
-				},
+				load,
 				async () => [],
 				select,
 				() => {},
@@ -692,6 +695,8 @@ describe("session selector path/delete interactions", () => {
 			releaseTrash.resolve();
 			await deleting;
 			expect(existsSync(paths.parentAliasB)).toBe(false);
+			expect(load).toHaveBeenCalledTimes(2);
+			expect(load.mock.calls[0]?.[1]?.aborted).toBe(state === "loading");
 			// A press from the old frame must not activate the vanished row.
 			reopened.handleMouse({ ...mouse, type: "click" });
 			reopened.handleInput("\r");
@@ -699,22 +704,23 @@ describe("session selector path/delete interactions", () => {
 			expect(render).toHaveBeenCalled();
 			expect(reopened.render(120).join("\n")).not.toContain("Target session");
 
+			releaseReload.resolve();
+			await flushPromises();
+			expect(reopened.render(120).join("\n")).toContain("Other session");
+			// The old load finishes last and cannot overwrite the fresh rows.
 			releaseLoad.resolve();
 			await flushPromises();
 			const finished = reopened.render(120).join("\n");
 			expect(finished).not.toContain("Target session");
+			expect(finished).toContain("Other session");
 			reopened.handleInput("\r");
-			if (state === "loading") {
-				expect(finished).toContain("Other session");
-				expect(select).toHaveBeenCalledExactlyOnceWith(paths.childAliasB);
-			} else {
-				expect(select).not.toHaveBeenCalled();
-			}
+			expect(select).toHaveBeenCalledExactlyOnceWith(paths.childAliasB);
 		} finally {
 			reopened?.dispose();
 			first.dispose();
 			releaseTrash.resolve();
 			releaseLoad.resolve();
+			releaseReload.resolve();
 			await deleting;
 		}
 	});

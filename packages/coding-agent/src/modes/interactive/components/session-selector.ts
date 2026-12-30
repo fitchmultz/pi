@@ -1,5 +1,5 @@
 import { type ExecFileException, execFile } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import {
 	type Component,
@@ -94,18 +94,6 @@ function mergeSessionLists(
 		});
 	}
 	return sortSessionInfos(Array.from(byPath.values()));
-}
-
-function omitDeletedSessions(sessions: SessionInfo[], deletedPathKeys: ReadonlySet<string>): SessionInfo[] {
-	if (deletedPathKeys.size === 0) return sessions;
-	return sessions.filter(({ path }) => {
-		try {
-			return !deletedPathKeys.has(getPathComparisonKey(realpathSync(path)));
-		} catch {
-			// A stale snapshot can still list a file or symlink whose target has been removed.
-			return false;
-		}
-	});
 }
 
 class SessionSelectorHeader implements Component {
@@ -409,6 +397,25 @@ class SessionList implements Component, Focusable {
 
 	clearPathKeys(): void {
 		this.pathKeys.clear();
+	}
+
+	clearAfterDeletion(sessionPath: string, pathKey: string): void {
+		const matches = (path: string) => path === sessionPath || this.pathKeys.get(path) === pathKey;
+		const selected = this.getSelectedSessionPath();
+		if (this.selectionTouched && selected !== undefined && matches(selected)) {
+			const keep = ({ session }: FlatSessionNode) => !matches(session.path);
+			const next = this.filteredSessions.slice(this.selectedIndex + 1).find(keep);
+			const previous = next ? undefined : this.filteredSessions.slice(0, this.selectedIndex).findLast(keep);
+			this.pendingSelectedPath = (next ?? previous)?.session.path;
+		}
+
+		this.setSessions([], this.showCwd, true);
+		if (this.confirmingDeletePath !== null && matches(this.confirmingDeletePath)) {
+			this.setConfirmingDeletePath(null);
+		}
+		for (const [path, key] of this.pathKeys) {
+			if (path === sessionPath || key === pathKey) this.pathKeys.delete(path);
+		}
 	}
 
 	setSortMode(sortMode: SortMode): void {
@@ -778,11 +785,6 @@ class SessionList implements Component, Focusable {
 
 type SessionsLoader = (onProgress?: SessionListProgress, signal?: AbortSignal) => Promise<SessionInfo[]>;
 
-interface SessionLoad {
-	controller: AbortController;
-	deletedPathKeys: Set<string>;
-}
-
 /** Show the first rows immediately, then publish at most one cumulative snapshot per frame.
  * The loader's return value supersedes any queued snapshot, without waiting for the timer.
  */
@@ -896,10 +898,10 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 	private allFullTextLoader?: SessionsLoader;
 	private requestRender: () => void;
 	private renameSession?: (sessionPath: string, currentName: string | undefined) => Promise<void>;
-	private currentLoad: SessionLoad | null = null;
-	private allLoad: SessionLoad | null = null;
-	private currentFullTextLoad: SessionLoad | null = null;
-	private allFullTextLoad: SessionLoad | null = null;
+	private currentLoad: AbortController | null = null;
+	private allLoad: AbortController | null = null;
+	private currentFullTextLoad: AbortController | null = null;
+	private allFullTextLoad: AbortController | null = null;
 	private currentFullTextLoaded = false;
 	private allFullTextLoaded = false;
 	private disposed = false;
@@ -1033,15 +1035,14 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 			try {
 				const result = await deleteSessionFile(sessionPath);
 				if (result.ok) {
-					for (const selector of activeSessionSelectors) selector.removeDeletedSession(pathKey);
-				}
-				if (this.disposed) return;
-
-				if (result.ok) {
-					const msg = result.method === "trash" ? "Session moved to trash" : "Session deleted";
-					this.header.setStatusMessage({ type: "info", message: msg }, 2000);
-					await this.refreshSessionsAfterMutation();
-				} else {
+					if (!this.disposed) {
+						const msg = result.method === "trash" ? "Session moved to trash" : "Session deleted";
+						this.header.setStatusMessage({ type: "info", message: msg }, 2000);
+					}
+					for (const selector of activeSessionSelectors) {
+						void selector.refreshSessionsAfterMutation({ sessionPath, pathKey });
+					}
+				} else if (!this.disposed) {
 					const errorMessage = result.error ?? "Unknown error";
 					this.header.setStatusMessage({ type: "error", message: `Failed to delete: ${errorMessage}` }, 3000);
 				}
@@ -1064,42 +1065,23 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		this.cancelLoads();
 	}
 
-	private removeDeletedSession(pathKey: string): void {
-		for (const load of [this.currentLoad, this.allLoad, this.currentFullTextLoad, this.allFullTextLoad]) {
-			load?.deletedPathKeys.add(pathKey);
-		}
-
-		const deletedPathKeys = new Set([pathKey]);
-		if (this.currentSessions) {
-			this.currentSessions = omitDeletedSessions(this.currentSessions, deletedPathKeys);
-		}
-		if (this.allSessions) {
-			this.allSessions = omitDeletedSessions(this.allSessions, deletedPathKeys);
-		}
-		const showCwd = this.scope === "all";
-		const sessions = showCwd ? this.allSessions : this.currentSessions;
-		const loading = (showCwd ? this.allLoad : this.currentLoad) !== null;
-		this.sessionList.setSessions(sessions ?? [], showCwd, loading);
-		this.requestRender();
-	}
-
 	private cancelLoads(): void {
 		if (this.currentLoad) {
-			this.currentLoad.controller.abort();
+			this.currentLoad.abort();
 			this.currentLoad = null;
 			this.currentSessions = null;
 		}
 		if (this.allLoad) {
-			this.allLoad.controller.abort();
+			this.allLoad.abort();
 			this.allLoad = null;
 			this.allSessions = null;
 		}
 		if (this.currentFullTextLoad) {
-			this.currentFullTextLoad.controller.abort();
+			this.currentFullTextLoad.abort();
 			this.currentFullTextLoad = null;
 		}
 		if (this.allFullTextLoad) {
-			this.allFullTextLoad.controller.abort();
+			this.allFullTextLoad.abort();
 			this.allFullTextLoad = null;
 		}
 	}
@@ -1164,17 +1146,17 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		if (scope === "current" ? this.currentLoad : this.allLoad) return;
 
 		const showCwd = scope === "all";
-		const load: SessionLoad = { controller: new AbortController(), deletedPathKeys: new Set() };
+		const controller = new AbortController();
 		if (scope === "current") {
-			this.currentLoad = load;
+			this.currentLoad = controller;
 		} else {
-			this.allLoad = load;
+			this.allLoad = controller;
 		}
 		this.header.setScope(scope);
 		this.header.setLoading(true);
 		this.requestRender();
 
-		const isActive = () => (scope === "current" ? this.currentLoad : this.allLoad) === load;
+		const isActive = () => (scope === "current" ? this.currentLoad : this.allLoad) === controller;
 		const hasFullTextActivity = () =>
 			scope === "current"
 				? this.currentFullTextLoad !== null || this.currentFullTextLoaded
@@ -1183,10 +1165,9 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 			if (!isActive()) return;
 			if (partialSessions) {
 				const existing = scope === "current" ? this.currentSessions : this.allSessions;
-				const sessions = omitDeletedSessions(
-					hasFullTextActivity() ? mergeSessionLists(existing, partialSessions) : [...partialSessions],
-					load.deletedPathKeys,
-				);
+				const sessions = hasFullTextActivity()
+					? mergeSessionLists(existing, partialSessions)
+					: [...partialSessions];
 				if (scope === "current") {
 					this.currentSessions = sessions;
 				} else {
@@ -1201,13 +1182,10 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 
 		try {
 			const loader = scope === "current" ? this.currentSessionsLoader : this.allSessionsLoader;
-			const loadedSessions = await loadWithProgress(loader, load.controller, onProgress);
+			const loadedSessions = await loadWithProgress(loader, controller, onProgress);
 			if (!isActive()) return;
 			const existing = scope === "current" ? this.currentSessions : this.allSessions;
-			const sessions = omitDeletedSessions(
-				hasFullTextActivity() ? mergeSessionLists(existing, loadedSessions) : loadedSessions,
-				load.deletedPathKeys,
-			);
+			const sessions = hasFullTextActivity() ? mergeSessionLists(existing, loadedSessions) : loadedSessions;
 
 			if (scope === "current") {
 				this.currentSessions = sessions;
@@ -1252,18 +1230,18 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		}
 
 		const showCwd = scope === "all";
-		const load: SessionLoad = { controller: new AbortController(), deletedPathKeys: new Set() };
+		const controller = new AbortController();
 		if (scope === "current") {
-			this.currentFullTextLoad = load;
+			this.currentFullTextLoad = controller;
 		} else {
-			this.allFullTextLoad = load;
+			this.allFullTextLoad = controller;
 		}
 
-		const isActive = () => (scope === "current" ? this.currentFullTextLoad : this.allFullTextLoad) === load;
+		const isActive = () => (scope === "current" ? this.currentFullTextLoad : this.allFullTextLoad) === controller;
 		const onProgress: SessionListProgress = (_loaded, _total, partialSessions) => {
 			if (!isActive() || !partialSessions) return;
 			const existing = scope === "current" ? this.currentSessions : this.allSessions;
-			const merged = omitDeletedSessions(mergeSessionLists(existing, partialSessions), load.deletedPathKeys);
+			const merged = mergeSessionLists(existing, partialSessions);
 			if (scope === "current") {
 				this.currentSessions = merged;
 			} else {
@@ -1276,10 +1254,10 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		};
 
 		try {
-			const fullTextSessions = await loadWithProgress(loader, load.controller, onProgress);
+			const fullTextSessions = await loadWithProgress(loader, controller, onProgress);
 			if (!isActive()) return;
 			const existing = scope === "current" ? this.currentSessions : this.allSessions;
-			const merged = omitDeletedSessions(mergeSessionLists(existing, fullTextSessions), load.deletedPathKeys);
+			const merged = mergeSessionLists(existing, fullTextSessions);
 			if (scope === "current") {
 				this.currentSessions = merged;
 				this.currentFullTextLoad = null;
@@ -1319,15 +1297,19 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 		this.requestRender();
 	}
 
-	private async refreshSessionsAfterMutation(): Promise<void> {
+	private async refreshSessionsAfterMutation(deleted?: { sessionPath: string; pathKey: string }): Promise<void> {
 		this.cancelLoads();
-		this.sessionList.clearPathKeys();
+		if (deleted) {
+			this.sessionList.clearAfterDeletion(deleted.sessionPath, deleted.pathKey);
+		} else {
+			this.sessionList.clearPathKeys();
+		}
 		this.currentSessions = null;
 		this.allSessions = null;
 		this.currentFullTextLoaded = false;
 		this.allFullTextLoaded = false;
 		await this.loadScope(this.scope);
-		if (this.sessionList.getSearchQuery().trim().length > 0) {
+		if (!this.disposed && this.sessionList.getSearchQuery().trim().length > 0) {
 			void this.loadFullTextScope(this.scope);
 		}
 	}
