@@ -14,6 +14,7 @@ import {
 	McpSessionExpiredError,
 	StreamableHttpTransport,
 } from "@earendil-works/pi-mcp";
+import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
 import { createInMemoryTransportPair, type InMemoryTransport } from "@earendil-works/pi-mcp/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryAuthStorageBackend } from "../src/core/auth-storage.ts";
@@ -948,6 +949,44 @@ for await (const line of createInterface({ input: process.stdin })) {
 		await servers.at(-1)?.send({ jsonrpc: "2.0", method: "notifications/tools/list_changed", params: {} });
 		await vi.waitFor(() => expect(requests.filter((request) => request.method === "tools/list")).toHaveLength(2));
 		await connection.close();
+	});
+
+	it("W2-S17-06: an old client's auth failure cannot mark its replacement signed out", async () => {
+		const stale = createTransport();
+		const send = stale.send.bind(stale);
+		stale.send = async (message) => {
+			if ("method" in message && message.method === "tools/call") throw new McpOAuthAuthorizationRequiredError();
+			return send(message);
+		};
+		const closing = Promise.withResolvers<void>();
+		const releaseClose = Promise.withResolvers<void>();
+		const close = stale.close.bind(stale);
+		stale.close = async () => {
+			closing.resolve();
+			await releaseClose.promise;
+			await close();
+		};
+		const { connection, opened } = connect(
+			{ name: "fake", config: { url: "http://oauth.invalid" }, source: "test" },
+			[() => stale, () => createTransport()],
+		);
+		try {
+			const failed = connection.callTool("echo", {}, {}).catch((error: unknown) => error);
+			await Promise.race([
+				closing.promise,
+				failed.then((cause) => {
+					throw new Error("The call ended without closing the old client", { cause });
+				}),
+			]);
+			await connection.getClient();
+			expect(opened()).toBe(2);
+			releaseClose.resolve();
+			expect(await failed).toMatchObject({ message: expect.stringContaining("sign in") });
+			expect(connection.state).toBe("connected");
+		} finally {
+			releaseClose.resolve();
+			await connection.close();
+		}
 	});
 
 	it("marks a dropped connection and reconnects on the next call", async () => {

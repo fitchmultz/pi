@@ -1,4 +1,5 @@
 import { readFileSync, rmSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import {
@@ -17,6 +18,7 @@ import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts"
 import type { CodemodeToolDetails } from "../../src/extensions/codemode/tool.ts";
 import type { McpExposure, McpServerEntry } from "../../src/extensions/mcp/config.ts";
 import { createMcpExtension, MCP_SERVERS_SECTION } from "../../src/extensions/mcp/index.ts";
+import { McpServerConnection } from "../../src/extensions/mcp/runtime.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
 import { TOOL_SEARCH_DESCRIPTION } from "../../src/extensions/tool-search/tool.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
@@ -1641,6 +1643,29 @@ return [...new Set(await Promise.all(names.map(async (name) => (await describeNa
 		expect(notifications).toEqual(["MCP servers are still connecting; their tools become available once connected."]);
 	});
 
+	it("W2-S17-08: aborts the first prompt's wait for a connecting direct server without a notification", async () => {
+		const waitMs = 10_000;
+		const { harness, notifications } = await setupSlow({ exposure: "direct" }, Number.POSITIVE_INFINITY, waitMs);
+		harness.setResponses([fauxAssistantMessage("ready")]);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const timeouts = vi.spyOn(globalThis, "setTimeout");
+		const finished = vi.fn();
+		const prompt = harness.session.prompt("start").then(finished);
+		try {
+			await vi.waitFor(() => expect(timeouts.mock.calls).toContainEqual([expect.any(Function), waitMs]));
+			const aborting = harness.session.abort();
+			await setImmediate();
+			expect(finished).toHaveBeenCalledOnce();
+			expect(notifications).toEqual([]);
+			await aborting;
+		} finally {
+			await vi.advanceTimersByTimeAsync(waitMs);
+			timeouts.mockRestore();
+			vi.useRealTimers();
+			await prompt;
+		}
+	});
+
 	it("does not let codemode call itself or inactive direct tools", async () => {
 		const { harness } = await setup("direct");
 		harness.setResponses([fauxAssistantMessage("ready")]);
@@ -1762,7 +1787,11 @@ describe("AgentSession MCP servers registered by extensions", () => {
 	});
 
 	/** `configured` are the mcp.json servers; `plugins` register servers through the extension API. */
-	async function setup(plugins: ExtensionFactory | ExtensionFactory[], configured: McpServerEntry[] = []) {
+	async function setup(
+		plugins: ExtensionFactory | ExtensionFactory[],
+		configured: McpServerEntry[] = [],
+		initializeDelayMs?: (entry: McpServerEntry) => number,
+	) {
 		const connected: McpServerEntry[] = [];
 		const harness = await createHarness({
 			initialActiveToolNames: [],
@@ -1773,7 +1802,7 @@ describe("AgentSession MCP servers registered by extensions", () => {
 					loadConfig: () => ({ servers: configured, errors: [] }),
 					createTransport: (entry) => {
 						connected.push(entry);
-						const pair = createFakeServer([]);
+						const pair = createFakeServer([], { initializeDelayMs: initializeDelayMs?.(entry) });
 						void pair.server.start();
 						return pair.client;
 					},
@@ -1813,6 +1842,53 @@ describe("AgentSession MCP servers registered by extensions", () => {
 
 		pi.unregisterMcpServer("late");
 		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__late__search"));
+	});
+
+	it("W2-S17-09: a superseded replacement cannot override the latest pending namespace", async () => {
+		const oldUrl = "http://old.invalid";
+		const latestUrl = "http://latest.invalid";
+		const oldClosing = Promise.withResolvers<void>();
+		const releaseOld = Promise.withResolvers<void>();
+		const close = McpServerConnection.prototype.close;
+		const delayedClose = vi.spyOn(McpServerConnection.prototype, "close").mockImplementation(async function (
+			this: McpServerConnection,
+		) {
+			await close.call(this);
+			if ("url" in this.entry.config && this.entry.config.url === oldUrl) {
+				oldClosing.resolve();
+				await releaseOld.promise;
+			}
+		});
+		try {
+			let api: ExtensionAPI | undefined;
+			const { harness, connected } = await setup(
+				(pi) => {
+					api = pi;
+					pi.registerMcpServer("late", { url: oldUrl });
+				},
+				[],
+				(entry) => ("url" in entry.config && entry.config.url === latestUrl ? Number.POSITIVE_INFINITY : 0),
+			);
+			if (!api) throw new Error("No extension API");
+			const pi = api;
+			await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__late__search"));
+
+			pi.registerMcpServer("late", { url: "http://superseded.invalid" });
+			await oldClosing.promise;
+			pi.registerMcpServer("late", { url: latestUrl });
+			await vi.waitFor(() =>
+				expect(connected.map(({ config }) => config)).toEqual([{ url: oldUrl }, { url: latestUrl }]),
+			);
+			const [newPending] = pi.getPendingNamespaces();
+			expect(newPending?.namespace.name).toBe("mcp__late");
+
+			releaseOld.resolve();
+			await setImmediate();
+			expect(pi.getPendingNamespaces()).toEqual([newPending]);
+		} finally {
+			releaseOld.resolve();
+			delayedClose.mockRestore();
+		}
 	});
 
 	// "my_docs" shares the namespace of "my-docs" (#10239).

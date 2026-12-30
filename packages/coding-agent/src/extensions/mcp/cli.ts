@@ -185,7 +185,7 @@ function parseOptions(
 	known: Record<string, "flag" | "value" | "list">,
 	error: (line: string) => void,
 	maxPositionals = Number.POSITIVE_INFINITY,
-): ParsedOptions | undefined {
+): ParsedOptions | "help" | undefined {
 	const positional: string[] = [];
 	const values = new Map<string, string | true>();
 	const lists = new Map<string, string[]>();
@@ -196,6 +196,7 @@ function parseOptions(
 			positional.push(...args.slice(arg === "--" ? index + 1 : index));
 			break;
 		}
+		if (arg === "--help" || arg === "-h") return "help";
 		if (!arg.startsWith("--")) {
 			positional.push(arg);
 			continue;
@@ -226,7 +227,7 @@ export async function runMcpCommand(args: string[], options: McpCommandOptions):
 	const log = options.log ?? ((line: string) => console.log(line));
 	const error = options.error ?? ((line: string) => console.error(line));
 	const [command, ...rest] = args;
-	if (command === undefined || command === "help" || args.includes("--help") || args.includes("-h")) {
+	if (command === undefined || command === "help" || command === "--help" || command === "-h") {
 		log(HELP);
 		return 0;
 	}
@@ -249,6 +250,10 @@ export async function runMcpCommand(args: string[], options: McpCommandOptions):
 	switch (command) {
 		case "list": {
 			const parsed = parseOptions(rest, { json: "flag" }, error);
+			if (parsed === "help") {
+				log(HELP);
+				return 0;
+			}
 			if (!parsed) return 1;
 			if (parsed.positional.length > 0) {
 				error(`Usage: ${APP_NAME} mcp list [--json]\n${HELP_HINT}`);
@@ -263,6 +268,10 @@ export async function runMcpCommand(args: string[], options: McpCommandOptions):
 				command === "login" ? { local: "flag", timeout: "value" } : { local: "flag" },
 				error,
 			);
+			if (parsed === "help") {
+				log(HELP);
+				return 0;
+			}
 			if (!parsed) return 1;
 			const [name, ...extra] = parsed.positional;
 			if (!name || extra.length > 0) {
@@ -300,13 +309,13 @@ export async function runMcpCommand(args: string[], options: McpCommandOptions):
 				log(removed ? `Signed out of MCP server "${name}".` : `No stored credentials for MCP server "${name}".`);
 				return 0;
 			}
-			const timeout = Number(parsed.values.get("timeout") ?? DEFAULT_LOGIN_TIMEOUT_SECONDS);
-			if (!Number.isFinite(timeout) || timeout <= 0) {
-				error("--timeout must be a positive number of seconds.");
+			const timeoutMs = Number(parsed.values.get("timeout") ?? DEFAULT_LOGIN_TIMEOUT_SECONDS) * 1000;
+			if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+				error("--timeout must be between 0.001 and 2147483.647 seconds.");
 				return 1;
 			}
 			try {
-				return await login(entry, connection, url, timeout * 1000, options, credentials, log, error);
+				return await login(entry, connection, url, Math.round(timeoutMs), options, credentials, log, error);
 			} finally {
 				await connection.close();
 			}
@@ -373,6 +382,10 @@ function add(
 		error,
 		2,
 	);
+	if (parsed === "help") {
+		log(HELP);
+		return 0;
+	}
 	if (!parsed) return 1;
 	const { positional, values, lists } = parsed;
 	const [name, ...command] = positional;
@@ -477,6 +490,10 @@ function remove(
 	error: (line: string) => void,
 ): number {
 	const parsed = parseOptions(args, { local: "flag" }, error);
+	if (parsed === "help") {
+		log(HELP);
+		return 0;
+	}
 	if (!parsed) return 1;
 	const [name, ...extra] = parsed.positional;
 	if (!name || extra.length > 0) {

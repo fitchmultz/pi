@@ -1,10 +1,11 @@
+import { setImmediate } from "node:timers/promises";
 import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionCommandContext } from "../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { initTheme, theme } from "../src/core/theme/theme.ts";
 import type { HuggingFaceModel } from "../src/extensions/llama/huggingface.ts";
-import { type LlamaUi, showLlamaUi } from "../src/extensions/llama/ui.ts";
+import { type LlamaUi, runWithProgress, showLlamaUi } from "../src/extensions/llama/ui.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { routerCatalog } from "./fixtures/llama-router-catalog.ts";
 
@@ -75,6 +76,50 @@ async function openSearch(): Promise<{
 	const signalOf = (query: string) => pending.get(query)?.signal;
 	return { view: shown, type, finishSearch, signalOf, selected };
 }
+
+it("W2-S17-16: waits for the aborted operation to clean up before returning the cancel error", async () => {
+	const stopped = Promise.withResolvers<void>();
+	const finishCleanup = Promise.withResolvers<void>();
+	const cancelError = new Error("cancel request failed");
+	const ui: LlamaUi = {
+		showModels: vi.fn<LlamaUi["showModels"]>(),
+		select: vi.fn<LlamaUi["select"]>(),
+		confirm: async () => true,
+		connectionError: vi.fn<LlamaUi["connectionError"]>(),
+		searchModels: vi.fn<LlamaUi["searchModels"]>(),
+		showStatus: vi.fn<LlamaUi["showStatus"]>(),
+		progress: async () => {},
+		updateProgress: vi.fn<LlamaUi["updateProgress"]>(),
+	};
+	const returned = vi.fn();
+	const task = runWithProgress(ui, {
+		title: "Load",
+		model: "qwen",
+		initialMessage: "Loading",
+		cancelTitle: "Cancel",
+		cancelMessage: "Stop loading?",
+		run: async (signal) => {
+			await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+			stopped.resolve();
+			await finishCleanup.promise;
+			signal.throwIfAborted();
+		},
+		cancel: async () => {
+			throw cancelError;
+		},
+	}).catch((error: unknown) => {
+		returned(error);
+		return error;
+	});
+	try {
+		await stopped.promise;
+		await setImmediate();
+		expect(returned).not.toHaveBeenCalled();
+	} finally {
+		finishCleanup.resolve();
+	}
+	expect(await task).toBe(cancelError);
+});
 
 describe("llama.cpp Hugging Face search", () => {
 	beforeAll(() => {

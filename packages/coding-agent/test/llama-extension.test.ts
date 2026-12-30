@@ -36,6 +36,7 @@ function json(response: ServerResponse, value: unknown): void {
 
 afterEach(async () => {
 	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
 	await Promise.all(
 		servers.splice(0).map(
 			(server) =>
@@ -79,6 +80,28 @@ describe("llama.cpp extension", () => {
 		await expect(new LlamaClient(`http://127.0.0.1:${port}`).list()).rejects.toThrow(
 			`Could not reach llama.cpp server at http://127.0.0.1:${port}: connect ECONNREFUSED 127.0.0.1:${port}`,
 		);
+	});
+
+	it("W2-S17-13: cancels an unsuccessful SSE response without masking its HTTP error", async () => {
+		const cancel = vi.fn(() => Promise.reject(new Error("cancel failed")));
+		const body = new ReadableStream<Uint8Array>({ cancel });
+		vi.stubGlobal("fetch", async () => new Response(body, { status: 503 }));
+
+		await expect(new LlamaClient("http://localhost").watch(() => {})).rejects.toThrow("HTTP 503");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
+	it("W2-S17-13: releases its SSE reader after a read error and preserves that error", async () => {
+		const failure = new Error("connection dropped during SSE");
+		const body = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				controller.error(failure);
+			},
+		});
+		vi.stubGlobal("fetch", async () => new Response(body));
+
+		await expect(new LlamaClient("http://localhost").watch(() => {})).rejects.toBe(failure);
+		expect(body.locked).toBe(false);
 	});
 
 	it("exposes loaded and sleeping models with router metadata", () => {
@@ -449,6 +472,59 @@ describe("llama.cpp extension", () => {
 				]);
 			}
 		});
+	});
+
+	it("W2-S17-15: publishes healthy models and keeps cached capabilities when another model's props fail", async () => {
+		let cache: ModelsStoreEntry | undefined;
+		let failing = false;
+		const { url } = await listen((request, response) => {
+			if (request.url === "/models") {
+				json(response, {
+					data: [
+						{ id: "qwen", status: { value: "loaded" }, ...(!failing && { meta: { n_ctx: 32768 } }) },
+						...(failing ? [{ id: "other", status: { value: "loaded" } }] : []),
+					],
+				});
+			} else if (request.url === "/props?model=qwen&autoload=false") {
+				if (failing) response.writeHead(503).end();
+				else json(response, { chat_template_caps: { reasoning_effort_levels: ["none", "high"] } });
+			} else if (request.url === "/props?model=other&autoload=false") {
+				json(response, { chat_template: "{{ enable_thinking }}" });
+			} else {
+				response.writeHead(404).end();
+			}
+		});
+		const refresh = async (controller: ReturnType<typeof createLlamaProvider>) =>
+			controller.provider.refreshModels?.({
+				credential: { type: "api_key", env: { LLAMA_BASE_URL: url } },
+				stored: cache,
+				allowNetwork: true,
+				signal: new AbortController().signal,
+				publish: async ({ update, persist }) => {
+					update?.();
+					if (persist) cache = persist;
+					return true;
+				},
+			});
+		await refresh(createLlamaProvider());
+		failing = true;
+		const controller = createLlamaProvider();
+		await refresh(controller);
+
+		for (const models of [
+			controller.provider.getModels(),
+			cache?.models.filter((model) => model.type !== "classifier"),
+		]) {
+			expect(models).toEqual([
+				expect.objectContaining({ id: "other", reasoning: true }),
+				expect.objectContaining({
+					id: "qwen",
+					contextWindow: 32768,
+					reasoning: true,
+					thinkingLevelMap: expect.objectContaining({ high: "high" }),
+				}),
+			]);
+		}
 	});
 
 	it("persists and restores selectable models for cache-only startup refreshes", async () => {

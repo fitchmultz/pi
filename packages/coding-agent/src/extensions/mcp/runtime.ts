@@ -358,8 +358,9 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 					}
 					if (this.needsSignIn(error)) {
 						if (!flight.expired) {
+							const wasCurrent = this.client === client;
 							await this.dropClient(client);
-							this.report({ state: "needs-auth" });
+							if (wasCurrent && !this.client) this.report({ state: "needs-auth" });
 						}
 						throw new Error(signInRequiredMessage(this.entry));
 					}

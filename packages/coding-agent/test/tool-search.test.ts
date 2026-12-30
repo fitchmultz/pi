@@ -5,11 +5,16 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createMcpToolName } from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ToolInfo } from "../src/core/extensions/types.ts";
 import { createToolDefinitionFromAgentTool } from "../src/core/tools/tool-definition-wrapper.ts";
 import { createCodemodeExtension } from "../src/extensions/codemode/index.ts";
 import { createToolSearchExtension } from "../src/extensions/tool-search/index.ts";
-import { Bm25Ranker, createToolSearchDocument } from "../src/extensions/tool-search/tool.ts";
+import {
+	Bm25Ranker,
+	createToolSearchDocument,
+	createToolSearchToolDefinition,
+} from "../src/extensions/tool-search/tool.ts";
 import { createHarness, getMessageText, getToolResult } from "./suite/harness.ts";
 
 function tool(name: string, description: string, properties: Record<string, unknown> = {}): AgentTool {
@@ -21,6 +26,46 @@ function tool(name: string, description: string, properties: Record<string, unkn
 		execute: async () => ({ content: [], details: undefined }),
 	};
 }
+
+it.each(["entry", "loadout", "context"])("W2-S17-20: aborted tool searches cannot load tools (%s)", async (when) => {
+	const harness = await createHarness();
+	try {
+		const searchAbort = new AbortController();
+		const contextAbort = new AbortController();
+		const reason = new Error("Search cancelled");
+		const getAllTools = vi.fn<() => ToolInfo[]>(() => {
+			if (when === "loadout") {
+				searchAbort.abort(reason);
+			}
+			return [
+				{
+					...tool("weather", "Look up the weather."),
+					exposure: "deferred",
+					sourceInfo: { source: "builtin", path: "builtin:weather", scope: "temporary", origin: "top-level" },
+				},
+			];
+		});
+		const setActiveTools = vi.fn<(tools: string[]) => void>();
+		const definition = createToolSearchToolDefinition({
+			tools: { getAllTools, setActiveTools, getActiveTools: () => [] },
+		});
+		const ctx = harness.session.extensionRunner.createToolContext("search", contextAbort.signal);
+		if (when === "entry") {
+			searchAbort.abort(reason);
+		}
+		if (when === "context") {
+			contextAbort.abort(reason);
+		}
+
+		await expect(definition.execute("search", { query: "weather" }, searchAbort.signal, undefined, ctx)).rejects.toBe(
+			reason,
+		);
+		expect(setActiveTools).not.toHaveBeenCalled();
+		expect(getAllTools).toHaveBeenCalledTimes(when === "loadout" ? 1 : 0);
+	} finally {
+		harness.cleanup();
+	}
+});
 
 describe("search index lifetime", () => {
 	it("tracks edits to documents sharing namespace text without changing their peers", () => {

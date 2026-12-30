@@ -1301,6 +1301,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		// for both: a slow or hanging server must not hold up the prompt.
 		const waitForSelectedServers = async (ctx: ExtensionContext) => {
 			if (waitedForStartup) return;
+			const { signal } = ctx;
+			if (signal?.aborted) return;
 			waitedForStartup = true;
 			const savedTools = ctx.getPendingMcpTools?.() ?? [];
 			const savedResources = savedTools.some((tool) => RESOURCE_TOOL_NAMES.has(tool));
@@ -1314,17 +1316,19 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					: [];
 			});
 			if (savedTools.length > 0 && tokensAtSignIn.size > 0) ready.push(reconnectSignedIn(ctx));
-			if (ready.length === 0) return;
-			let timer: NodeJS.Timeout | undefined;
-			const finished = await Promise.race([
-				Promise.all(ready).then(() => true),
-				new Promise<boolean>((resolve) => {
-					timer = setTimeout(() => resolve(false), startupWaitMs);
-				}),
-			]);
-			clearTimeout(timer);
-			if (!finished) {
-				ctx.ui.notify("MCP servers are still connecting; their tools become available once connected.", "info");
+			if (ready.length === 0 || signal?.aborted) return;
+			const interrupted = Promise.withResolvers<boolean>();
+			const stop = () => interrupted.resolve(false);
+			const timer = setTimeout(stop, startupWaitMs);
+			signal?.addEventListener("abort", stop, { once: true });
+			try {
+				const finished = await Promise.race([Promise.all(ready).then(() => true), interrupted.promise]);
+				if (!finished && !signal?.aborted) {
+					ctx.ui.notify("MCP servers are still connecting; their tools become available once connected.", "info");
+				}
+			} finally {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", stop);
 			}
 		};
 
@@ -1415,8 +1419,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			servers.push(...added);
 			emitChange();
 			ensureDiscoveryActive(ctx);
-			await Promise.all(removed.map((server) => server.connection?.close()));
-			const connecting = added.filter(isEnabled);
+			await Promise.all(removed.flatMap((server) => [server.closing, server.connection?.close()]));
+			const connecting = added.filter((server) => servers.includes(server) && isEnabled(server));
 			if (signal.aborted || connecting.length === 0) return;
 			try {
 				await Promise.all(connecting.map((server) => startConnection(server)));

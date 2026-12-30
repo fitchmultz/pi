@@ -18,15 +18,15 @@ function trimIncompleteAnsi(
 ): { cursor: number; beforePending: number } {
 	let cursor = initialCursor;
 	const scan = skipUtf8Continuation(bytes, 0, cursor);
-	const pending = splitIncompleteAnsiSuffix(bytes.subarray(scan, cursor).toString("utf8")).pending;
-	const pendingBytes = pending.length > 0 ? Buffer.byteLength(pending, "utf8") : 0;
-	if (pendingBytes === 0 || pendingBytes > cursor) {
+	const { complete, pending } = splitIncompleteAnsiSuffix(bytes.subarray(scan, cursor).toString("utf8"));
+	if (pending.length === 0) {
 		return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending: cursor };
 	}
 	const leadStart = skipUtf8Continuation(bytes, cursor, count);
 	const lead = bytes.subarray(leadStart, Math.min(count, leadStart + MAX_PENDING_ANSI_LENGTH)).toString("utf8");
-	const beforePending = cursor - pendingBytes;
-	if (!stripAnsi(pending + lead).startsWith("\u001b")) {
+	// The pending sequence may end in a split code point that decoded to a longer replacement character.
+	const beforePending = scan + Buffer.byteLength(complete, "utf8");
+	if (!stripAnsi(pending + lead).startsWith(pending[0])) {
 		cursor = beforePending;
 	}
 	return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending };
