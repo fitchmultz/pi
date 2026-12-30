@@ -320,10 +320,8 @@ function indexDocument(
 		namespaceText: document.namespaceText,
 		nameTerms: new Set(terms),
 		hasMcpNameTerm:
-			terms.includes("mcp", document.name.startsWith("mcp__") ? 1 : 0) ||
-			(namespaceName.startsWith("mcp_")
-				? nameTerms(namespaceName).includes("mcp", 1)
-				: namespaceNameTerms.has("mcp")),
+			terms.includes("mcp", /^mcp__/i.test(document.name) ? 1 : 0) ||
+			(/^mcp_/i.test(namespaceName) ? nameTerms(namespaceName).includes("mcp", 1) : namespaceNameTerms.has("mcp")),
 		namespaceNameTerms,
 		localNameTerms: [...new Set(tokenize(local))],
 		textCounts,
@@ -554,7 +552,16 @@ function schemaText(schema: unknown, root: unknown, parts: string[], seen: Set<u
 			schemaText(property, root, parts, seen);
 		}
 	}
-	schemaText(schema.items, root, parts, seen);
+	if (isObject(schema.additionalProperties)) schemaText(schema.additionalProperties, root, parts, seen);
+	if (Array.isArray(schema.prefixItems)) {
+		for (const item of schema.prefixItems) schemaText(item, root, parts, seen);
+	}
+	if (Array.isArray(schema.items)) {
+		for (const item of schema.items) schemaText(item, root, parts, seen);
+		schemaText(schema.additionalItems, root, parts, seen);
+	} else {
+		schemaText(schema.items, root, parts, seen);
+	}
 	for (const key of ["anyOf", "oneOf", "allOf"]) {
 		const variants = schema[key];
 		if (Array.isArray(variants)) for (const variant of variants) schemaText(variant, root, parts, seen);

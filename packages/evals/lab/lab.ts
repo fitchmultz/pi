@@ -3,7 +3,16 @@
 // See README.md.
 
 import { spawn } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	createWriteStream,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,19 +138,13 @@ async function run(args: string[]): Promise<void> {
 		),
 	);
 	console.log(`${scenario.description}\n${dir}`);
-	// An empty working directory but for the scenario's files, so no project files reach the prompt.
-	const cwd = mkdtempSync(join(tmpdir(), "codemode-lab-"));
-	for (const [file, contents] of Object.entries(scenario.files ?? {})) {
-		mkdirSync(dirname(join(cwd, file)), { recursive: true });
-		writeFileSync(join(cwd, file), contents);
-	}
 	const records: RunRecord[] = [];
 	let next = 1;
 	const worker = async () => {
 		while (next <= reps) {
 			const index = next++;
 			const env = { ...process.env, LAB_SCENARIO: path, LAB_PRESENTATION: values.presentation };
-			const record = await runOnce(index, dir, cwd, join(values["pi-root"], "pi-test.sh"), piArgs, env, scenario);
+			const record = await runOnce(index, dir, join(values["pi-root"], "pi-test.sh"), piArgs, env, scenario);
 			records.push(record);
 			console.log(line(record));
 		}
@@ -152,28 +155,47 @@ async function run(args: string[]): Promise<void> {
 	console.log(summary(records));
 }
 
+function createRunWorkspace(files: Scenario["files"]): string {
+	// An empty working directory but for the scenario's files, so no project files reach the prompt.
+	const cwd = mkdtempSync(join(tmpdir(), "codemode-lab-"));
+	try {
+		for (const [file, contents] of Object.entries(files ?? {})) {
+			mkdirSync(dirname(join(cwd, file)), { recursive: true });
+			writeFileSync(join(cwd, file), contents);
+		}
+		return cwd;
+	} catch (error) {
+		rmSync(cwd, { recursive: true, force: true });
+		throw error;
+	}
+}
+
 async function runOnce(
 	index: number,
 	dir: string,
-	cwd: string,
 	pi: string,
 	piArgs: string[],
 	env: NodeJS.ProcessEnv,
 	scenario: Scenario,
 ): Promise<RunRecord> {
+	const cwd = createRunWorkspace(scenario.files);
 	const eventsPath = join(dir, `run-${index}.jsonl`);
 	const started = performance.now();
-	await new Promise<void>((done) => {
-		const child = spawn(pi, piArgs, {
-			cwd,
-			env,
-			// pi -p reads piped stdin as part of the prompt and would wait for it to end.
-			stdio: ["ignore", "pipe", "pipe"],
+	try {
+		await new Promise<void>((done) => {
+			const child = spawn(pi, piArgs, {
+				cwd,
+				env,
+				// pi -p reads piped stdin as part of the prompt and would wait for it to end.
+				stdio: ["ignore", "pipe", "pipe"],
+			});
+			child.stdout.pipe(createWriteStream(eventsPath));
+			child.stderr.pipe(createWriteStream(join(dir, `run-${index}.err`)));
+			child.on("close", () => done());
 		});
-		child.stdout.pipe(createWriteStream(eventsPath));
-		child.stderr.pipe(createWriteStream(join(dir, `run-${index}.err`)));
-		child.on("close", () => done());
-	});
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
 	const record = readRun(eventsPath, index, scenario);
 	record.seconds = Math.round((performance.now() - started) / 100) / 10;
 	return record;

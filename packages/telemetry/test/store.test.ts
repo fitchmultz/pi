@@ -113,6 +113,12 @@ describe("in-memory store snapshots", () => {
 		expect(fresh.links[0]?.attributes?.tags).toEqual(["original"]);
 		expect(fresh.status).toEqual({ status: "error", error: { name: "Expected", message: "original" } });
 	});
+
+	it("returns an empty page without cursor or error when findTraces limit is 0 (W2-S25-16)", async () => {
+		const telemetry = new InMemoryTelemetryContext();
+		await telemetry.startSpan({ name: "work" }, () => undefined);
+		expect(await telemetry.findTraces({ limit: 0 })).toEqual({ traces: [] });
+	});
 });
 
 describe("telemetryNow", () => {

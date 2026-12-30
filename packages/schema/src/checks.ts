@@ -125,10 +125,9 @@ export const GUARD_STRICT = 1;
 export const GUARD_LOOSE = 2;
 export type Guard = typeof GUARD_NONE | typeof GUARD_STRICT | typeof GUARD_LOOSE;
 
-/** Flags of a declared property in an object check's entries: its leaf code and two bits. */
+/** Flags of a declared property in an object check's entries: its leaf code and required bit. */
 export const CODE = 15;
 export const REQUIRED = 16;
-export const INHERITED = 32;
 
 /** All of `parts`; two and three parts get closures without a loop. */
 export function and(parts: readonly Check[]): Check {
@@ -319,9 +318,10 @@ export function isMultiple(v: Bound, d: Bound): boolean {
 		const divisor = BigInt(d);
 		return divisor !== 0n && BigInt(v) % divisor === 0n;
 	}
+	if (!Number.isFinite(v) || !Number.isFinite(d) || d === 0) return false;
+	if (v === 0) return true;
 	const q = v / d;
-	if (Number.isInteger(q)) return true;
-	if (!Number.isFinite(q)) return v % d === 0;
+	if (Number.isSafeInteger(q) && q * d === v) return true;
 	const [vc, ve] = decimal(v);
 	const [dc, de] = decimal(d);
 	return ve >= de ? (vc * 10n ** BigInt(ve - de)) % dc === 0n : vc % (dc * 10n ** BigInt(de - ve)) === 0n;
@@ -363,6 +363,7 @@ export function declaredObject(
 		let required = 0;
 		let next = 0;
 		for (const k in o) {
+			if (!Object.hasOwn(o, k)) continue;
 			// Keys usually come in the declared order: try the entry after the last match before searching.
 			let i = next;
 			if (entries[i] !== k) {
@@ -402,13 +403,14 @@ export function openObject(
 		const o = v as Record<string, unknown>;
 		for (let i = 0; i < entries.length; i += 3) {
 			const k = entries[i] as string;
-			const x = o[k];
 			const f = entries[i + 2] as number;
-			// Absent, or an optional property set to undefined (which counts as absent); see declaredObject.
-			if ((x === undefined && !(f & REQUIRED && Object.hasOwn(o, k))) || (f & INHERITED && !Object.hasOwn(o, k))) {
+			if (!Object.hasOwn(o, k)) {
 				if (f & REQUIRED) return false;
 				continue;
 			}
+			const x = o[k];
+			// An optional property set to undefined counts as absent; see declaredObject.
+			if (x === undefined && !(f & REQUIRED)) continue;
 			const c = f & CODE;
 			if (c !== 0 ? !leafOk(c, x, entries[i + 1]) : !(entries[i + 1] as Check)(x)) return false;
 		}
@@ -431,7 +433,8 @@ export function openObject(
 /** Every property name passes `check` (`v` is an object). */
 export function propertyNamesCheck(check: Check): Check {
 	return (v) => {
-		for (const k in v as object) if (!check(k)) return false;
+		const o = v as object;
+		for (const k in o) if (Object.hasOwn(o, k) && !check(k)) return false;
 		return true;
 	};
 }
@@ -439,8 +442,7 @@ export function propertyNamesCheck(check: Check): Check {
 /** `minProperties` and `maxProperties` (`v` is an object). */
 export function propertyCountCheck(min: number, max: number): Check {
 	return (v) => {
-		let n = 0;
-		for (const _ in v as object) n++;
+		const n = Object.keys(v as object).length;
 		return n >= min && n <= max;
 	};
 }
@@ -584,7 +586,7 @@ export function ifCheck(cond: Check, then: Check, otherwise: Check): Check {
 /** A union of objects tagged by a const on `key`: the tag selects the one branch that can match. */
 export function taggedCheck(key: string, tags: readonly unknown[], checks: readonly Check[]): Check {
 	return (v) => {
-		if (!isObject(v)) return false;
+		if (!isObject(v) || !Object.hasOwn(v, key)) return false;
 		const tag = v[key];
 		for (let i = 0; i < tags.length; i++) if (tags[i] === tag) return checks[i](v);
 		return false;

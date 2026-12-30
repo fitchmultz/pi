@@ -38,7 +38,6 @@ import {
 	type Guard,
 	guardArray,
 	guardObject,
-	INHERITED,
 	IS_ARRAY,
 	IS_OBJECT,
 	ifCheck,
@@ -82,7 +81,9 @@ export class Compiler {
 	private readonly scope: string[];
 	private readonly cache = new Map<object, Check>();
 	private readonly annotatingCache = new Map<object, AnnotatingCheck>();
-	private readonly withoutUnevaluatedCache = new WeakMap<SchemaObject, AnnotatingCheck>();
+	private withoutUnevaluatedCache = new WeakMap<SchemaObject, AnnotatingCheck>();
+	private depth = 0;
+	private cacheRevision = 0;
 
 	constructor(schema: JsonSchema, options: CompileOptions, dynamic: boolean) {
 		this.schema = schema;
@@ -104,16 +105,50 @@ export class Compiler {
 		if (node === false) return NEVER;
 		if (!isSchemaObject(node))
 			throw new Error(`A schema must be an object or a boolean, got ${JSON.stringify(node)}`);
+		if (this.depth === 0) return this.withRebuild(() => this.compileCheck(node, base));
+		return this.compileCheck(node, base);
+	}
+
+	private resetCaches(): void {
+		this.cache.clear();
+		this.annotatingCache.clear();
+		this.withoutUnevaluatedCache = new WeakMap();
+		this.cacheRevision = this.r.revision;
+	}
+
+	/**
+	 * Runs a top-level compile entry point, resetting and rebuilding all caches if loading a new
+	 * resource bundle during compilation invalidated an earlier unresolved `$ref`.
+	 */
+	private withRebuild<T>(compile: () => T): T {
+		if (this.cacheRevision !== this.r.revision) this.resetCaches();
+		for (;;) {
+			const revision = this.r.revision;
+			const result = compile();
+			if (this.r.revision === revision) return result;
+			this.resetCaches();
+		}
+	}
+
+	private compileCheck(node: SchemaObject, base: string): Check {
 		const cached = this.cache.get(node);
 		if (cached !== undefined) return cached;
 		const bare = this.bareType(node);
 		if (bare !== undefined) return bare;
 		const slot: { check: Check | undefined } = { check: undefined };
 		this.cache.set(node, indirect(slot));
-		const check = this.build(node, this.r.baseFor(node, base));
-		slot.check = check;
-		this.cache.set(node, check);
-		return check;
+		this.depth++;
+		try {
+			const check = this.build(node, this.r.baseFor(node, base));
+			slot.check = check;
+			this.cache.set(node, check);
+			return check;
+		} catch (error) {
+			this.cache.delete(node);
+			throw error;
+		} finally {
+			this.depth--;
+		}
 	}
 
 	private build(node: SchemaObject, base: string): Check {
@@ -339,14 +374,12 @@ export class Compiler {
 		) {
 			return undefined;
 		}
-		// One array per object: key, check (or a leaf's argument), flags (leaf code, required, key also names an
-		// Object.prototype member).
+		// One array per object: key, check (or a leaf's argument), flags (leaf code and required bit).
 		const entries: unknown[] = [];
 		for (const k of keys) {
 			const check = this.check(properties[k], base);
 			const leaf = leafOf(check);
-			const flags =
-				(leaf?.[0] ?? 0) | (required.includes(k) ? REQUIRED : 0) | (k in Object.prototype ? INHERITED : 0);
+			const flags = (leaf?.[0] ?? 0) | (required.includes(k) ? REQUIRED : 0);
 			entries.push(k, leaf === undefined ? check : leaf[1], flags);
 		}
 		const extraRequired = required.filter((k) => !Object.hasOwn(properties, k));
@@ -404,24 +437,47 @@ export class Compiler {
 		if (node === false) return ANNOTATING_FALSE;
 		if (!isSchemaObject(node))
 			throw new Error(`A schema must be an object or a boolean, got ${JSON.stringify(node)}`);
+		if (this.depth === 0) return this.withRebuild(() => this.compileAnnotating(node, base));
+		return this.compileAnnotating(node, base);
+	}
+
+	private compileAnnotating(node: SchemaObject, base: string): AnnotatingCheck {
 		const cached = this.annotatingCache.get(node);
 		if (cached !== undefined) return cached;
 		const slot: { check: AnnotatingCheck | undefined } = { check: undefined };
 		this.annotatingCache.set(node, indirectAnnotating(slot));
-		const check = this.buildAnnotating(node, this.r.baseFor(node, base));
-		slot.check = check;
-		this.annotatingCache.set(node, check);
-		return check;
+		this.depth++;
+		try {
+			const check = this.buildAnnotating(node, this.r.baseFor(node, base));
+			slot.check = check;
+			this.annotatingCache.set(node, check);
+			return check;
+		} catch (error) {
+			this.annotatingCache.delete(node);
+			throw error;
+		} finally {
+			this.depth--;
+		}
 	}
 
 	/** The check that collects annotations before this node's own unevaluated keywords run. */
 	annotatingWithoutUnevaluated(node: SchemaObject, base: string): AnnotatingCheck {
+		if (this.depth === 0) return this.withRebuild(() => this.compileWithoutUnevaluated(node, base));
+		return this.compileWithoutUnevaluated(node, base);
+	}
+
+	private compileWithoutUnevaluated(node: SchemaObject, base: string): AnnotatingCheck {
 		let check = this.withoutUnevaluatedCache.get(node);
 		if (check === undefined) {
-			// `base` already includes the node's `$id`.
-			const { unevaluatedProperties: _properties, unevaluatedItems: _items, $id: _id, ...rest } = node;
-			check = this.annotating(rest, base);
-			this.withoutUnevaluatedCache.set(node, check);
+			this.depth++;
+			try {
+				// `base` already includes the node's `$id`.
+				const { unevaluatedProperties: _properties, unevaluatedItems: _items, $id: _id, ...rest } = node;
+				check = this.annotating(rest, base);
+				this.withoutUnevaluatedCache.set(node, check);
+			} finally {
+				this.depth--;
+			}
 		}
 		return check;
 	}

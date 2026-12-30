@@ -22,7 +22,9 @@ const task: EvalTask = {
 const SESSION = '{"type":"session"}\n';
 
 type ReportAssertion = {
+	ancestorTitles?: string[];
 	caseId?: string;
+	fullName?: string;
 	status?: "passed" | "skipped" | "pending" | "todo" | "disabled" | "failed";
 	meta?: Record<string, unknown>;
 };
@@ -31,14 +33,16 @@ async function writeTaskReport(assertions: ReportAssertion[]) {
 	const directory = await mkdtemp(join(tmpdir(), "pi-eval-report-test-"));
 	temporaryDirectories.push(directory);
 	const reportPath = join(directory, "vitest.json");
-	const results = assertions.map(({ caseId = task.caseId, status = "passed", meta = {} }) => ({
-		ancestorTitles: [task.evalSet],
-		fullName: `${task.evalSet} ${caseId}`,
-		status,
-		title: caseId,
-		failureMessages: [],
-		meta,
-	}));
+	const results = assertions.map(
+		({ ancestorTitles = [task.evalSet], caseId = task.caseId, fullName, status = "passed", meta = {} }) => ({
+			ancestorTitles,
+			fullName: fullName ?? `${ancestorTitles.join(" ")} ${caseId}`,
+			status,
+			title: caseId,
+			failureMessages: [],
+			meta,
+		}),
+	);
 	const count = (status: ReportAssertion["status"]): number =>
 		results.filter((result) => result.status === status).length;
 	await writeFile(
@@ -223,5 +227,21 @@ describe("readTaskObservation", () => {
 	it("still scores a completed eval when the session artifact is missing", async () => {
 		const { observation } = await readObservation({ meta: scoredMeta({ artifacts: { runId: "run-1" } }) });
 		expect(observation).toMatchObject({ outcome: "scored", score: 0.5 });
+	});
+
+	it("matches structured ancestorTitles and title instead of flat space-joined fullName (W2-S25-18)", async () => {
+		const spacedTask: EvalTask = {
+			...task,
+			evalSet: "foo",
+			caseId: "bar baz",
+			fullName: "foo > bar baz",
+		};
+		const { directory, reportPath } = await writeTaskReport([
+			{ ancestorTitles: ["foo bar"], caseId: "baz", fullName: "foo bar baz", status: "skipped" },
+			{ ancestorTitles: ["foo", "bar"], caseId: "baz", fullName: "foo bar baz", status: "skipped" },
+			{ ancestorTitles: ["foo"], caseId: "bar baz", fullName: "foo bar baz", status: "passed", meta: scoredMeta() },
+		]);
+		const observation = await readTaskObservation(spacedTask, reportPath, directory);
+		expect(observation).toMatchObject({ evalSet: "foo", caseId: "bar baz", outcome: "scored", score: 0.5 });
 	});
 });

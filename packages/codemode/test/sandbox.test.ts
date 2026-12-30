@@ -1264,10 +1264,50 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(() => newSandbox({ globals: [{ name: "tools", execute }] })).toThrow(/Invalid global/);
 			expect(() => newSandbox({ globals: [{ name: "console", execute }] })).toThrow(/Invalid global/);
 			expect(() => newSandbox({ globals: [{ name: "show", execute }] })).toThrow(/Invalid global/);
+			// QuickJS built-ins are rejected as bare globals and namespace roots, while absent host names are allowed (W2-S25-13).
+			for (const name of [
+				"Math",
+				"Math.x",
+				"Object",
+				"Object.keys",
+				"performance",
+				"performance.mark",
+				"JSON",
+				"Promise",
+				"queueMicrotask",
+				"undefined",
+			]) {
+				expect(() => newSandbox({ globals: [{ name, execute }] }), name).toThrow(/Invalid global/);
+			}
+			expect(() =>
+				newSandbox({
+					globals: [
+						{ name: "fetch", execute },
+						{ name: "setTimeout", execute },
+					],
+				}),
+			).not.toThrow();
 		});
 	});
 
 	describe("limits and lifetime", () => {
+		it("clamps finite timeoutMs above 32-bit signed max without 1ms overflow clamp (W2-S25-14)", async () => {
+			const warnings: string[] = [];
+			const onWarning = (warning: Error) => {
+				warnings.push(`${warning.name}: ${warning.message}`);
+			};
+			process.on("warning", onWarning);
+			try {
+				const sandbox = createSandbox([
+					{ name: "wait", execute: () => new Promise((r) => setTimeout(() => r("done"), 50)) },
+				]);
+				const result = await sandbox.execute("return await tools.wait()", { timeoutMs: 3_000_000_000 });
+				expect(result).toMatchObject({ ok: true, value: "done" });
+				expect(warnings.filter((w) => w.includes("TimeoutOverflowWarning"))).toEqual([]);
+			} finally {
+				process.off("warning", onWarning);
+			}
+		});
 		it("terminates a synchronous infinite loop on timeout", async () => {
 			const sandbox = createSandbox();
 			const started = performance.now();
@@ -1623,12 +1663,16 @@ describe("worker host", () => {
 		[{ type: "done", ok: true, value: "{", writes: "[]" }, "return value is not valid JSON"],
 		[{ type: "done", ok: false, error: "5" }, "script error is not an object"],
 		[{ type: "done", ok: false, error: "{}" }, "script error is malformed"],
+		[{ type: "call", id: 1, target: "tool", name: "echo", args: "{" }, "call arguments is not valid JSON"],
 		[{ type: "nonsense" }, "unknown message from the worker"],
 	])("reports a broken bridge as a sandbox error: %j", async (message, reason) => {
-		const sandbox = new CodemodeSandbox({ workerUrl: new URL("./fixtures/raw-worker.ts", import.meta.url) });
+		const sandbox = new CodemodeSandbox({
+			tools: [{ name: "echo", execute: (args) => args }],
+			workerUrl: new URL("./fixtures/raw-worker.ts", import.meta.url),
+		});
 		sandboxes.push(sandbox);
 		const result = await sandbox.execute(JSON.stringify(message));
-		expect(result).toMatchObject({ ok: false, error: { kind: "sandbox" } });
+		expect(result).toMatchObject({ ok: false, error: { kind: "sandbox" }, calls: [] });
 		expect(result.ok ? undefined : result.error.message).toContain(`Sandbox bridge broken: ${reason}`);
 	});
 });

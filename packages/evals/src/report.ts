@@ -133,6 +133,17 @@ async function persistSession(caseResult: ReportCase, task: EvalTask, artifactDi
 	await writeFile(join(directory, "session.jsonl"), session, { mode: 0o600 });
 }
 
+function matchesTask(
+	candidate: { readonly ancestorTitles: readonly string[]; readonly title: string },
+	task: EvalTask,
+): boolean {
+	return (
+		candidate.ancestorTitles.length === 1 &&
+		candidate.ancestorTitles[0] === task.evalSet &&
+		candidate.title === task.caseId
+	);
+}
+
 export async function readTaskObservation(
 	task: EvalTask,
 	reportPath: string,
@@ -144,15 +155,14 @@ export async function readTaskObservation(
 		.catch(() => undefined);
 	if (!loaded) return { ...identity, outcome: "errored" };
 	const { workspace, rawReport } = loaded;
-	const reportedFullName = `${task.evalSet} ${task.caseId}`;
 	const assertions = rawReport.testResults
 		.flatMap(({ assertionResults }) => assertionResults)
-		.filter(({ fullName }) => fullName === reportedFullName);
+		.filter((assertion) => matchesTask(assertion, task));
 	if (assertions.length !== 1) return { ...identity, outcome: "errored" };
 	const assertion = assertions[0];
 	const statusOutcome = classifyCaseStatus(assertion.status);
 	if (statusOutcome === "skipped" || statusOutcome === "pending") return { ...identity, outcome: statusOutcome };
-	const caseResults = workspace.cases.filter(({ fullName }) => fullName === reportedFullName);
+	const caseResults = workspace.cases.filter((caseResult) => matchesTask(caseResult, task));
 	if (caseResults.length !== 1) return { ...identity, outcome: "errored" };
 	const caseResult = caseResults[0];
 	if (caseResult.status !== assertion.status) return { ...identity, outcome: "errored" };
@@ -344,11 +354,11 @@ function comparisonFlags(pairs: readonly Pair[], controlPassRate: number | null,
 	}
 	const outcomes = new Map<string, Set<string>>();
 	for (const pair of pairs) {
-		const key = JSON.stringify([pair.control.caseId, pair.control.variant]);
+		const key = JSON.stringify([pair.control.model, pair.control.caseId, pair.control.variant]);
 		const control = outcomes.get(key) ?? new Set<string>();
 		control.add(String(pair.control.score >= 1));
 		outcomes.set(key, control);
-		const treatmentKey = JSON.stringify([pair.treatment.caseId, pair.treatment.variant]);
+		const treatmentKey = JSON.stringify([pair.treatment.model, pair.treatment.caseId, pair.treatment.variant]);
 		const treatment = outcomes.get(treatmentKey) ?? new Set<string>();
 		treatment.add(String(pair.treatment.score >= 1));
 		outcomes.set(treatmentKey, treatment);

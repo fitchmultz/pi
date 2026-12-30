@@ -202,14 +202,15 @@ export class Coercer {
 		if (Array.isArray(schema.allOf)) {
 			for (const member of schema.allOf) value = this.dropOptionalNulls(value, member, b);
 		}
+		const draft = this.c.draft;
 		if (Array.isArray(value)) {
-			if (schema.items !== undefined || Array.isArray(schema.prefixItems)) {
+			if (schema.items !== undefined || (draft !== "7" && Array.isArray(schema.prefixItems))) {
 				value = mapItems(value, (item, i) => {
-					const itemSchema = itemSchemaAt(schema, i);
+					const itemSchema = itemSchemaAt(schema, i, draft);
 					return itemSchema === undefined ? item : this.dropOptionalNulls(item, itemSchema, b);
 				});
 			}
-		} else if (isSchemaObject(schema.items) && isObject(value) && wrapsSingleton(schema)) {
+		} else if (isSchemaObject(schema.items) && isObject(value) && wrapsSingleton(schema, draft)) {
 			// Pass 2 will visit this same object as item zero. Keep its shape here so unions still
 			// select their own conversion. Repair drops locally before wrapping shifts error paths by /0.
 			const item = schema.items;
@@ -493,7 +494,8 @@ export class Coercer {
 				) {
 					return this.convertObject(node, b, value);
 				}
-				if (node.items !== undefined || node.prefixItems !== undefined) return this.convertArray(node, b, value);
+				if (node.items !== undefined || (this.c.draft !== "7" && Array.isArray(node.prefixItems)))
+					return this.convertArray(node, b, value);
 				return value;
 			default:
 				return value;
@@ -538,7 +540,7 @@ export class Coercer {
 	private convertArray(node: SchemaObject, base: string, value: unknown): unknown {
 		const prefix = Array.isArray(node.items)
 			? node.items
-			: Array.isArray(node.prefixItems)
+			: this.c.draft !== "7" && Array.isArray(node.prefixItems)
 				? node.prefixItems
 				: undefined;
 		if (prefix !== undefined) {
@@ -663,33 +665,36 @@ export class Coercer {
 	}
 
 	private coerceItems(value: unknown[], schema: SchemaObject, base: string): unknown[] {
-		if (schema.items === undefined && !Array.isArray(schema.prefixItems)) return value;
+		const draft = this.c.draft;
+		if (schema.items === undefined && (draft === "7" || !Array.isArray(schema.prefixItems))) return value;
 		return mapItems(value, (item, i) => {
-			const itemSchema = itemSchemaAt(schema, i);
+			const itemSchema = itemSchemaAt(schema, i, draft);
 			return isSchemaObject(itemSchema) ? this.coerceTypes(item, itemSchema, base) : item;
 		});
 	}
 }
 
 /**
- * The schema of an array's item at `index`: a tuple's (`prefixItems`, or a draft-7 `items` array) for its prefix,
- * `items` after `prefixItems`, or `items` for every item. Undefined when nothing applies.
+ * The schema of an array's item at `index`: a tuple's (`prefixItems` outside draft 7, or a draft-7 `items` array) for
+ * its prefix, `items` after `prefixItems`, or `items` for every item. Undefined when nothing applies.
  */
-function itemSchemaAt(schema: SchemaObject, index: number): unknown {
+function itemSchemaAt(schema: SchemaObject, index: number, draft: "2020-12" | "7"): unknown {
 	if (Array.isArray(schema.items)) return schema.items[index];
-	if (Array.isArray(schema.prefixItems) && index < schema.prefixItems.length) return schema.prefixItems[index];
+	if (draft !== "7" && Array.isArray(schema.prefixItems) && index < schema.prefixItems.length) {
+		return schema.prefixItems[index];
+	}
 	return schema.items;
 }
 
 /** Only homogeneous arrays wrap a singleton; unions and intersections delegate conversion to their members. */
-function wrapsSingleton(schema: SchemaObject): boolean {
+function wrapsSingleton(schema: SchemaObject, draft: "2020-12" | "7"): boolean {
 	return (
 		(schema.type === "array" ||
 			(schema.type === undefined &&
 				schema.properties === undefined &&
 				schema.patternProperties === undefined &&
 				!isSchemaObject(schema.additionalProperties))) &&
-		!Array.isArray(schema.prefixItems) &&
+		!(draft !== "7" && Array.isArray(schema.prefixItems)) &&
 		!Array.isArray(schema.anyOf) &&
 		!Array.isArray(schema.oneOf) &&
 		!Array.isArray(schema.allOf) &&

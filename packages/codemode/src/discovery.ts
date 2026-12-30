@@ -689,7 +689,12 @@ class Answer {
 		const tools = detail === "full" && full.size ? group.filter((tool) => !full.has(tool)) : group;
 		const signatures = tools.map((tool) => signature(tool, this.index.keys.get(tool.name)!, detail, trialTypes));
 		const text = [this.header(namespace.name), ...signatures].filter(Boolean).join("\n");
-		if (text.length > NAMESPACE_BUDGET) {
+		const addedTypes = trialTypes.declarationsSince(types);
+		const totalLength =
+			addedTypes.reduce((sum, declaration) => sum + declaration.length, 0) +
+			text.length +
+			Math.max(0, addedTypes.length + (text ? 1 : 0) - 1) * 2;
+		if (totalLength > NAMESPACE_BUDGET) {
 			if (!shown) headers.delete(namespace.name);
 			return false;
 		}
@@ -851,6 +856,14 @@ class TypeWriter {
 		return [...this.named].map(([name, { text }]) => `type ${name} = ${text};`);
 	}
 
+	declarationsSince(previous: TypeWriter): string[] {
+		const added: string[] = [];
+		for (const [name, { text }] of this.named) {
+			if (!previous.named.has(name)) added.push(`type ${name} = ${text};`);
+		}
+		return added;
+	}
+
 	/** Inputs show parameter notes; outputs show field notes only in full, and summaries outline them. */
 	render(schema: unknown, detail: "summary" | "full", role: "input" | "output"): string {
 		const context: RenderContext = {
@@ -911,13 +924,18 @@ class TypeWriter {
 	private array(schema: Record<string, unknown>, depth: number, context: RenderContext): string {
 		const hasPrefix = Array.isArray(schema.prefixItems);
 		const items = hasPrefix ? schema.prefixItems : schema.items;
-		if (Array.isArray(items) && items.length > 0) {
-			const parts = items.map((item) => this.type(item, depth, context));
+		if (Array.isArray(items)) {
 			const tail = hasPrefix ? schema.items : schema.additionalItems;
-			if (isObject(tail)) parts.push(`...${this.arrayOf(tail, depth, context)}`);
+			if (items.length === 0) {
+				if (tail === false) return "[]";
+				if (tail === true || isObject(tail)) return this.arrayOf(tail, depth, context);
+				return "unknown[]";
+			}
+			const parts = items.map((item) => this.type(item, depth, context));
+			if (tail === true || isObject(tail)) parts.push(`...${this.arrayOf(tail, depth, context)}`);
 			return `[${parts.join(", ")}]`;
 		}
-		return this.arrayOf(Array.isArray(items) ? undefined : items, depth, context);
+		return this.arrayOf(items, depth, context);
 	}
 
 	private arrayOf(schema: unknown, depth: number, context: RenderContext): string {
