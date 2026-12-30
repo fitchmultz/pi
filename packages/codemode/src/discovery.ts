@@ -611,14 +611,24 @@ class Answer {
 	private readonly beforeWait: DiscoveryCatalog;
 	private readonly index: CatalogIndex;
 	private readonly blocks: string[] = [];
-	private readonly headers = new Set<string>();
-	private readonly full = new Set<DiscoveryTool>();
-	private readonly types = new TypeWriter();
+	private state = {
+		headers: new Set<string>(),
+		full: new Set<DiscoveryTool>(),
+		listed: new Set<string>(),
+		types: new TypeWriter(),
+	};
 
-	constructor(catalog: DiscoveryCatalog, beforeWait: DiscoveryCatalog = catalog) {
+	constructor(catalog: DiscoveryCatalog, beforeWait: DiscoveryCatalog, index = catalogIndex(catalog)) {
 		this.catalog = catalog;
 		this.beforeWait = beforeWait;
-		this.index = catalogIndex(catalog);
+		this.index = index;
+	}
+
+	private fork(): Answer {
+		const answer = new Answer(this.catalog, this.beforeWait, this.index);
+		const { headers, full, listed, types } = this.state;
+		answer.state = { headers: new Set(headers), full: new Set(full), listed: new Set(listed), types: types.fork() };
+		return answer;
 	}
 
 	line(text: string): void {
@@ -645,7 +655,10 @@ class Answer {
 
 	/** A namespace: whole documentation when it fits the budget, else its signatures, else an index of its tools. */
 	namespaceView(namespace: DiscoveryNamespace): void {
-		if (this.fitting(namespace, "full") || this.fitting(namespace, "summary")) return;
+		const { listed } = this.state;
+		if (this.fitting(namespace, "full") || listed.has(namespace.name)) return;
+		listed.add(namespace.name);
+		if (this.fitting(namespace, "summary")) return;
 		const tools = this.toolsOf(namespace);
 		const header = this.header(namespace.name);
 		const prefix = toCodemodeIdentifier(`${namespace.name}__`);
@@ -669,31 +682,33 @@ class Answer {
 
 	/** Adds the namespace's tools at `detail` when they fit the budget; whether they did. */
 	private fitting(namespace: DiscoveryNamespace, detail: Detail): boolean {
-		const types = this.types.fork();
-		const shown = this.headers.has(namespace.name);
+		const { headers, full, types } = this.state;
+		const trialTypes = types.fork();
+		const shown = headers.has(namespace.name);
 		const group = this.toolsOf(namespace);
-		const tools = detail === "full" && this.full.size ? group.filter((tool) => !this.full.has(tool)) : group;
-		const signatures = tools.map((tool) => signature(tool, this.index.keys.get(tool.name)!, detail, types));
+		const tools = detail === "full" && full.size ? group.filter((tool) => !full.has(tool)) : group;
+		const signatures = tools.map((tool) => signature(tool, this.index.keys.get(tool.name)!, detail, trialTypes));
 		const text = [this.header(namespace.name), ...signatures].filter(Boolean).join("\n");
 		if (text.length > NAMESPACE_BUDGET) {
-			if (!shown) this.headers.delete(namespace.name);
+			if (!shown) headers.delete(namespace.name);
 			return false;
 		}
-		this.types.adopt(types);
-		if (detail === "full") for (const tool of tools) this.full.add(tool);
+		types.adopt(trialTypes);
+		if (detail === "full") for (const tool of tools) full.add(tool);
 		if (text) this.blocks.push(text);
 		return true;
 	}
 
 	/** Tools asked for by name, with their whole documentation, under their namespaces' headers. */
 	tools(tools: readonly DiscoveryTool[]): void {
+		const { full, types } = this.state;
 		const lines: string[] = [];
 		for (const tool of tools) {
-			if (this.full.has(tool)) continue;
-			this.full.add(tool);
+			if (full.has(tool)) continue;
+			full.add(tool);
 			const header = this.header(tool.namespace);
 			if (header) lines.push(header);
-			lines.push(signature(tool, this.index.keys.get(tool.name)!, "full", this.types));
+			lines.push(signature(tool, this.index.keys.get(tool.name)!, "full", types));
 		}
 		if (lines.length) this.blocks.push(lines.join("\n"));
 	}
@@ -706,9 +721,10 @@ class Answer {
 	search(query: string, namespace: string | undefined, limit: number): void {
 		const within = namespace === undefined ? undefined : this.scope(namespace);
 		if (within !== undefined && within.length > 0) {
-			const answer = new Answer(this.catalog);
+			const answer = this.fork();
 			if (within.every((candidate) => answer.fitting(candidate, "full"))) {
-				for (const candidate of within) this.fitting(candidate, "full");
+				this.state = answer.state;
+				for (const block of answer.blocks) this.line(block);
 				return;
 			}
 		}
@@ -726,7 +742,7 @@ class Answer {
 			const header = index < FULL_SEARCH_HITS ? this.header(tool.namespace) : "";
 			if (header !== "") lines.push(header);
 			const key = this.index.keys.get(tool.name)!;
-			lines.push(index < FULL_SEARCH_HITS ? signature(tool, key, "hit", this.types) : brief(tool, key));
+			lines.push(index < FULL_SEARCH_HITS ? signature(tool, key, "hit", this.state.types) : brief(tool, key));
 		}
 		if (found.length > FULL_SEARCH_HITS) lines.push(`// full signatures: api("<name>")`);
 		this.blocks.push(lines.join("\n"));
@@ -748,8 +764,8 @@ class Answer {
 	 * instructions are left to `describeNamespace()`.
 	 */
 	private header(name: string | undefined): string {
-		if (name === undefined || this.headers.has(name)) return "";
-		this.headers.add(name);
+		if (name === undefined || this.state.headers.has(name)) return "";
+		this.state.headers.add(name);
 		const namespace = this.catalog.namespaces.find((candidate) => candidate.name === name);
 		const connecting = namespace !== undefined && isConnecting(namespace, this.toolsOf(namespace));
 		const title = connecting ? `// ${name} (${PENDING_NOTE})` : `// ${name}`;
@@ -760,7 +776,7 @@ class Answer {
 	}
 
 	text(): string {
-		return [...this.types.declarations(), ...this.blocks].join("\n\n");
+		return [...this.state.types.declarations(), ...this.blocks].join("\n\n");
 	}
 }
 
@@ -878,20 +894,35 @@ class TypeWriter {
 				return "boolean";
 			case "null":
 				return "null";
-			case "array": {
-				const item = this.type(Array.isArray(schema.items) ? undefined : schema.items, depth, context);
-				return isCompound(item) ? `(${item})[]` : `${item}[]`;
-			}
+			case "array":
+				return this.array(schema, depth, context);
 			case "object":
 				return this.object(schema, depth, context);
 			case undefined:
 				if (isObject(schema.properties) || "additionalProperties" in schema)
 					return this.object(schema, depth, context);
-				if ("items" in schema) return this.type({ ...schema, type: "array" }, depth, context);
+				if ("items" in schema || "prefixItems" in schema) return this.array(schema, depth, context);
 				return "unknown";
 			default:
 				return "unknown";
 		}
+	}
+
+	private array(schema: Record<string, unknown>, depth: number, context: RenderContext): string {
+		const hasPrefix = Array.isArray(schema.prefixItems);
+		const items = hasPrefix ? schema.prefixItems : schema.items;
+		if (Array.isArray(items) && items.length > 0) {
+			const parts = items.map((item) => this.type(item, depth, context));
+			const tail = hasPrefix ? schema.items : schema.additionalItems;
+			if (isObject(tail)) parts.push(`...${this.arrayOf(tail, depth, context)}`);
+			return `[${parts.join(", ")}]`;
+		}
+		return this.arrayOf(Array.isArray(items) ? undefined : items, depth, context);
+	}
+
+	private arrayOf(schema: unknown, depth: number, context: RenderContext): string {
+		const item = this.type(schema, depth, context);
+		return isCompound(item) ? `(${item})[]` : `${item}[]`;
 	}
 
 	private reference(ref: string, depth: number, context: RenderContext): string {

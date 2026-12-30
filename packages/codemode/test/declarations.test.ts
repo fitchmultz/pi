@@ -218,7 +218,30 @@ describe("schemaToType", () => {
 		expect(schemaToType({ type: "array", prefixItems: [{ type: "string" }, { type: "number" }] })).toBe(
 			"[string, number]",
 		);
+		expect(schemaToType({ prefixItems: [{ type: "string" }, { type: "number" }], items: false })).toBe(
+			"[string, number]",
+		);
+		expect(schemaToType({ items: [{ type: "string" }], additionalItems: false })).toBe("[string]");
 		expect(schemaToType({ type: "array" })).toBe("unknown[]");
+	});
+
+	it.each([
+		[
+			"modern",
+			{ type: "array", minItems: 1, prefixItems: [{ type: "string" }], items: { type: "number" } },
+			"[string, ...Array<number>]",
+		],
+		[
+			"legacy",
+			{
+				items: [{ type: "string" }],
+				additionalItems: { $ref: "#/definitions/Value" },
+				definitions: { Value: { type: ["number", "null"] } },
+			},
+			"[string, ...Array<number | null>]",
+		],
+	] as const)("renders the typed tail of a %s tuple", (_dialect, schema, expected) => {
+		expect(schemaToType(schema)).toBe(expected);
 	});
 
 	it("renders types over the budget as unknown", () => {
@@ -245,6 +268,15 @@ describe("resolveSchemaRef", () => {
 		expect(resolveSchemaRef("other.json#/$defs/item", root)).toBeUndefined();
 		expect(resolveSchemaRef("#/$defs/missing", root)).toBeUndefined();
 		expect(resolveSchemaRef("#/$defs/%E0%A4%A", root)).toBeUndefined();
+	});
+
+	it("preserves empty JSON Pointer segments", () => {
+		const nested = { foo: item };
+		const schema = { "": nested, foo: { type: "number" } };
+		expect(resolveSchemaRef("#", schema)).toBe(schema);
+		expect(resolveSchemaRef("#/", schema)).toBe(nested);
+		expect(resolveSchemaRef("#//foo", schema)).toBe(item);
+		expect(resolveSchemaRef("#/", root)).toBeUndefined();
 	});
 });
 
@@ -275,6 +307,18 @@ describe("describeToolOutput", () => {
 			],
 		};
 		expect(describeToolOutput("read", mixed)).toBe('`string | { type: "image", data, note }`');
+	});
+
+	it("summarizes object fields without an explicit type and ignores array-valued properties", () => {
+		expect(
+			describeToolOutput("read", {
+				properties: { body: { type: "string" }, meta: { properties: { next: { type: "string" } } } },
+				required: ["body"],
+			}),
+		).toBe("`{ body, meta?: { next? } }`");
+		expect(describeToolOutput("malformed", { type: "object", properties: [{ type: "string" }] })).toBe(
+			"`{ [key: string]: unknown; }`",
+		);
 	});
 
 	it("renders a short type whole and points to api() for a long one (#11501)", () => {

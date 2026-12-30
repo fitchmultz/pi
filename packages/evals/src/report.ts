@@ -158,9 +158,9 @@ export async function readTaskObservation(
 	if (caseResult.status !== assertion.status) return { ...identity, outcome: "errored" };
 	const run = caseResult.harness?.run;
 	if (!run) return { ...identity, outcome: "errored" };
-	await persistSession(caseResult, task, artifactDirectory);
 	const actualModel = run.usage.provider && run.usage.model ? `${run.usage.provider}/${run.usage.model}` : undefined;
 	if (actualModel !== task.model) return { ...identity, outcome: "errored" };
+	await persistSession(caseResult, task, artifactDirectory);
 	let metrics: EvalMetrics = {};
 	try {
 		metrics = {

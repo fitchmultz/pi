@@ -317,6 +317,23 @@ for (const [backend, create] of Object.entries(BACKENDS)) {
 			).toThrow("script names must be unique");
 		});
 
+		it("rejects a script name that shadows another tool's raw name in either registration order", async () => {
+			const sandbox = create();
+			const tools = [
+				{ name: "first", jsName: "second" },
+				{ name: "second", jsName: "renamed" },
+			];
+			try {
+				for (const order of [tools, tools.toReversed()]) {
+					expect(() => start(sandbox, "return await tools.second()", { tools: order })).toThrow(
+						'Tool script name "second" conflicts with another tool name',
+					);
+				}
+			} finally {
+				await sandbox.close();
+			}
+		});
+
 		it("uses the script names the run passes", async () => {
 			const sandbox = create();
 			const recorded = start(

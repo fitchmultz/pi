@@ -209,9 +209,10 @@ describe("readTaskObservation", () => {
 		expect(observation).toMatchObject({ outcome: "unscored" });
 	});
 
-	it("records an errored outcome when the reported model does not match the task", async () => {
-		const { observation } = await readObservation({ meta: scoredMeta({ model: "other" }) });
+	it("records an errored outcome without saving the session when the reported model does not match the task", async () => {
+		const { directory, observation } = await readObservation({ meta: scoredMeta({ model: "other" }) });
 		expect(observation).toMatchObject({ outcome: "errored" });
+		expect(await readdir(directory)).toEqual(["vitest.json"]);
 	});
 
 	it("records an errored outcome when a completed harness run contains errors", async () => {
