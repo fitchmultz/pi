@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT, type Context, withoutAbortSignal } from "@earendil-
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { Watch, type WatchCall, type WatchHandle } from "@earendil-works/chord/watch";
+import { equal } from "@earendil-works/pi-schema";
 import {
 	closeEndOf,
 	closeEnds,
@@ -272,7 +273,7 @@ function advance(
 		const subject = blockedSubject(record);
 		mount.records.set(key, subject);
 		const next = nodeOf(record, previous?.conversations ?? [], blocked(subject));
-		if (previous !== undefined && JSON.stringify(next) === JSON.stringify(previous)) continue;
+		if (previous !== undefined && equal(next, previous)) continue;
 		ops.push(["s", ["tasks", key], next as unknown as JsonValue]);
 		changed.set(key, next);
 	}

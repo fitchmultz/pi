@@ -787,15 +787,30 @@ export class Transaction implements Tx {
 			const resolved = resolveAddress(definition, args);
 			const latest = this.#latestDocumentByAddress.get(resolved.id);
 			if (latest?.retireOnCommit) return Promise.resolve();
+			if (latest?.draftPromise !== undefined) {
+				const record = latest.target === undefined ? undefined : targetRecord(latest.target);
+				if (record !== undefined) {
+					checkRecordScope(definition, record);
+					latest.retireOnCommit = true;
+					return this.#track(latest.draftPromise.then(() => undefined));
+				}
+				// Acquisition is still in flight; reject mismatched conversation semantics once its record resolves
+				// without marking the draft for retirement.
+				const mismatch =
+					latest.definition !== undefined &&
+					latest.definition.scope === "conversation" &&
+					(latest.definition.history !== definition.history || latest.definition.fork !== definition.fork);
+				if (!mismatch) latest.retireOnCommit = true;
+				return this.#track(
+					latest.draftPromise.then(() => {
+						if (latest.target !== undefined) checkRecordScope(definition, targetRecord(latest.target));
+					}),
+				);
+			}
 			if (latest?.target?.kind === "fork-copy") {
 				checkRecordScope(definition, latest.target.record);
 				latest.retireOnCommit = true;
 				return Promise.resolve();
-			}
-			if (latest?.draftPromise !== undefined) {
-				// Retirement of an acquired draft persists its final content before retirement.
-				latest.retireOnCommit = true;
-				return this.#track(latest.draftPromise.then(() => undefined));
 			}
 			const entry: DocumentEntry = {
 				addressId: resolved.id,
@@ -1354,6 +1369,11 @@ export class Transaction implements Tx {
 		task.committedRead ??= this.#host.storage.task(id, this.#context);
 		return task.committedRead;
 	}
+}
+
+/** Record of a resolved document target. */
+function targetRecord(target: DocumentTarget): DocumentCreate | DocumentRecord {
+	return target.kind === "loaded" ? target.document.record : target.record;
 }
 
 /** Plan of one staged document: its record, content write, and prepared change. Retirement is decided later. */

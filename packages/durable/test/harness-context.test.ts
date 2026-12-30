@@ -10,9 +10,11 @@ import {
 	Harness,
 	type HarnessSettings,
 	MemoryStorage,
+	type SetTimer,
 	type Storage,
 } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveSettings } from "../src/harness/agent.ts";
 import { addTask, assistant, describeMessage, openHarness, system, toolResult, user } from "./harness-support.ts";
 import { context } from "./session-support.ts";
 
@@ -26,7 +28,13 @@ async function setup() {
 }
 
 /** A Harness over MemoryStorage that counts scanned entry rows, with a 21-entry root transcript. */
-async function countingSetup(options: { readonly settings?: HarnessSettings; readonly now?: () => number } = {}) {
+async function countingSetup(
+	options: {
+		readonly settings?: HarnessSettings | (() => HarnessSettings);
+		readonly now?: () => number;
+		readonly setTimer?: SetTimer;
+	} = {},
+) {
 	const scanned = { rows: 0 };
 	/** When set, the next range scan waits for it; bounds probes (one row, on the Session line) do not. */
 	const hold: { scan?: Promise<void> } = {};
@@ -955,6 +963,74 @@ describe("conversation context", () => {
 			await root.waitForIdle(context);
 		}
 		expect(rows).toEqual({ first: 21, second: 21 });
+		await harness.close(context);
+	});
+
+	it("normalizes contextRetentionMs and skips expiry timers for Infinity", async () => {
+		expect(resolveSettings({ contextRetentionMs: Number.NaN }).contextRetentionMs).toBe(600_000);
+		expect(resolveSettings({ contextRetentionMs: -1 }).contextRetentionMs).toBe(600_000);
+		expect(resolveSettings({ contextRetentionMs: 0 }).contextRetentionMs).toBe(0);
+		expect(resolveSettings({ contextRetentionMs: Number.POSITIVE_INFINITY }).contextRetentionMs).toBe(
+			Number.POSITIVE_INFINITY,
+		);
+
+		let retention = Number.POSITIVE_INFINITY;
+		let activeTimers = 0;
+		const backgroundDelays: number[] = [];
+		const { harness, registry, root, scanned } = await countingSetup({
+			settings: () => ({ contextRetentionMs: retention, documentRetentionMs: Number.POSITIVE_INFINITY }),
+			setTimer: (callback, delayMs, options) => {
+				if (options.background) {
+					activeTimers++;
+					backgroundDelays.push(delayMs);
+					return () => {
+						activeTimers--;
+					};
+				}
+				const handle = setTimeout(callback, delayMs);
+				return () => clearTimeout(handle);
+			},
+		});
+		const rows: Record<string, number> = {};
+		const Probe = probeTask(async (name, load) => {
+			const before = scanned.rows;
+			await load();
+			rows[name] = scanned.rows - before;
+		});
+		addTask(registry, Probe);
+		harness.resume();
+		const options = { ownership: { kind: "conversation" }, conversationId: root.id } as const;
+		const runProbe = async (name: string) => {
+			const id = await harness.commit((tx) => tx.createTask(Probe, { name }, options), context);
+			expect((await harness.waitForTask(id, context)).state.outcome).toEqual(DONE.outcome);
+			await root.waitForIdle(context);
+		};
+
+		// Infinity keeps context cached without arming any background expiry timer.
+		await runProbe("first");
+		await runProbe("second");
+		expect(rows).toEqual({ first: 21, second: 0 });
+		expect(backgroundDelays).toEqual([]);
+		expect(activeTimers).toBe(0);
+
+		// Switching to a finite retention arms an active timer; switching back to Infinity disarms it without re-arming.
+		retention = 1_000;
+		await runProbe("third");
+		expect(activeTimers).toBe(1);
+		expect(backgroundDelays.at(-1)).toBeLessThanOrEqual(1_000);
+		const armedBeforeInfinity = backgroundDelays.length;
+
+		retention = Number.POSITIVE_INFINITY;
+		await runProbe("fourth");
+		expect(activeTimers).toBe(0);
+		expect(backgroundDelays).toHaveLength(armedBeforeInfinity);
+
+		// NaN normalizes to default (600_000) rather than producing NaN or zero-delay timer loops.
+		retention = Number.NaN;
+		await runProbe("fifth");
+		expect(activeTimers).toBe(1);
+		expect(Number.isFinite(backgroundDelays.at(-1))).toBe(true);
+		expect(backgroundDelays.at(-1)).toBeGreaterThan(500_000);
 		await harness.close(context);
 	});
 });

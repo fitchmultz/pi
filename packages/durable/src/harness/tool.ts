@@ -1073,16 +1073,24 @@ async function cancel(
 	const refused = (): never => {
 		throw new Error(`Tool ${call.name} cannot start nested calls or tasks in cancel`);
 	};
+	let aborted: { readonly error: unknown } | undefined;
 	try {
 		attempt.env = await runtime.env(context);
 		// Spread once the environment is built: the copy reads the getters once.
 		await tool.cancel(args, { ...attempt.api, executeTool: refused, createTask: refused }, context);
 	} catch (error) {
 		// Only the Harness's close cancels a cleanup.
-		if (context.abortSignal?.aborted === true) throw error;
+		if (context.abortSignal?.aborted === true) {
+			aborted = { error };
+			throw error;
+		}
 		await reportToolError(runtime, tool, error, context);
+	} finally {
+		for (const waiter of await attempt.end()) {
+			if (aborted !== undefined) waiter.reject(aborted.error);
+			else waiter.resolve();
+		}
 	}
-	for (const waiter of await attempt.end()) waiter.resolve();
 }
 
 /**
@@ -1356,6 +1364,7 @@ async function settle(
 			}
 			result = { ...result, structuredOutput };
 		} catch (error) {
+			refs.clear();
 			payloads.length = 0;
 			result = harnessError("invalid_media", errorMessage(error));
 		}

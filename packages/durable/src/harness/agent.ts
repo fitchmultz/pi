@@ -63,6 +63,14 @@ export const AgentDoc = defineDoc<AgentState>({
 /** Default `settings.contextRetentionMs`: ten minutes. */
 const DEFAULT_CONTEXT_RETENTION_MS = 600_000;
 
+/**
+ * A context retention as given, when it is a number of milliseconds, `0` or more (`Infinity` keeps contexts); otherwise
+ * the default.
+ */
+function contextRetention(ms: number | undefined): number {
+	return typeof ms === "number" && ms >= 0 ? ms : DEFAULT_CONTEXT_RETENTION_MS;
+}
+
 /** Default `settings.restartLimit`. */
 export const DEFAULT_RESTART_LIMIT = 5;
 
@@ -115,7 +123,7 @@ export function resolveSettings(settings: HarnessSettings | undefined): Settings
 		toolExecution: settings?.toolExecution ?? "parallel",
 		steeringMode: settings?.steeringMode ?? "one-at-a-time",
 		followUpMode: settings?.followUpMode ?? "one-at-a-time",
-		contextRetentionMs: settings?.contextRetentionMs ?? DEFAULT_CONTEXT_RETENTION_MS,
+		contextRetentionMs: contextRetention(settings?.contextRetentionMs),
 		documentRetentionMs: documentRetention(settings?.documentRetentionMs),
 		afterFailedRun: settings?.afterFailedRun ?? "keep",
 		restartLimit: restartLimit(settings?.restartLimit),

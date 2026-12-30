@@ -1069,11 +1069,12 @@ export class TaskScheduler {
 	 */
 	#scheduleExpiry(): void {
 		const oldest = this.#idleOrder.values().next();
-		const at = oldest.done === true ? undefined : oldest.value + this.#contextRetentionMs();
+		const retention = this.#contextRetentionMs();
+		const at = oldest.done === true || !Number.isFinite(retention) ? undefined : oldest.value + retention;
 		if (this.#expiry !== undefined && this.#expiry.at === at) return;
 		this.#expiry?.disarm();
 		this.#expiry = undefined;
-		if (at === undefined || this.#closing) return;
+		if (at === undefined || !Number.isFinite(at) || this.#closing) return;
 		const disarm = this.#timers.background(() => {
 			this.#expiry = undefined;
 			this.#expireContexts(this.#now(), this.#contextRetentionMs());
@@ -3054,16 +3055,19 @@ export class TaskScheduler {
 						if (!this.#inactive(conversationId)) {
 							this.#contexts.set(conversationId, { range, idleSince: undefined });
 							this.#idleOrder.delete(conversationId);
-						} else if (this.#contextRetentionMs() > 0) {
-							// An idle period that already started keeps its expiry and its place; a new one starts now.
-							const idleSince = kept?.idleSince ?? this.#now();
-							const expiresAt =
-								kept?.idleSince !== undefined && kept.expiresAt !== undefined
-									? kept.expiresAt
-									: idleSince + this.#contextRetentionMs();
-							this.#contexts.set(conversationId, { range, idleSince, expiresAt });
-							if (kept?.idleSince === undefined) this.#markIdle(conversationId, idleSince);
-							this.#scheduleExpiry();
+						} else {
+							const retention = this.#contextRetentionMs();
+							if (retention > 0) {
+								// An idle period that already started keeps its expiry and its place; a new one starts now.
+								const idleSince = kept?.idleSince ?? this.#now();
+								const expiresAt =
+									kept?.idleSince !== undefined && kept.expiresAt !== undefined
+										? kept.expiresAt
+										: idleSince + retention;
+								this.#contexts.set(conversationId, { range, idleSince, expiresAt });
+								if (kept?.idleSince === undefined) this.#markIdle(conversationId, idleSince);
+								this.#scheduleExpiry();
+							}
 						}
 					}
 					return view;

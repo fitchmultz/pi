@@ -10,6 +10,7 @@ import {
 	type HarnessSettings,
 	type LiveState,
 	MemoryStorage,
+	type SetTimer,
 	type StorageWrite,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
@@ -606,6 +607,42 @@ describe("document cache retention", () => {
 		await settleLine(session);
 		expect(session.documentCacheSizes.cached).toBe(0);
 		expect(session.documentCacheSizes.sweeps - before).toBeLessThanOrEqual(2);
+		await session.close(context);
+	});
+
+	it("skips arming a background sweep timer when documentRetentionMs is Infinity and disarms an existing sweep", async () => {
+		let retention = Number.POSITIVE_INFINITY;
+		let disarmed = 0;
+		const armed: { delayMs: number; background: boolean }[] = [];
+		const setTimer: SetTimer = (_callback, delayMs, options) => {
+			armed.push({ delayMs, background: options.background });
+			return () => {
+				disarmed++;
+			};
+		};
+		const storage = new ControlledStorage();
+		const session = new SessionImpl(
+			storage,
+			() => 1_000,
+			() => retention,
+			setTimer,
+		);
+		const conversationId = await createConversation(session);
+		await bump(session, conversationId);
+		expect(armed.filter((timer) => timer.background)).toEqual([]);
+		expect(session.documentCacheSizes.cached).toBe(1);
+
+		// Switching to a finite retention arms a sweep timer; switching back to Infinity disarms it without re-arming.
+		retention = 60_000;
+		await bump(session, conversationId);
+		expect(armed.filter((timer) => timer.background)).toEqual([{ delayMs: 60_000, background: true }]);
+		expect(disarmed).toBe(0);
+
+		retention = Number.POSITIVE_INFINITY;
+		await bump(session, conversationId);
+		expect(disarmed).toBe(1);
+		expect(armed.filter((timer) => timer.background)).toEqual([{ delayMs: 60_000, background: true }]);
+		expect(session.documentCacheSizes.cached).toBe(1);
 		await session.close(context);
 	});
 });

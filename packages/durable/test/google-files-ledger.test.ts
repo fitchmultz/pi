@@ -1,16 +1,23 @@
 // Exercise real Session document commits and blob reads with a local Google Files transport.
-import { type Api, fauxAssistantMessage, fauxProvider, type Model, type StreamOptions } from "@earendil-works/pi-ai";
+import {
+	type Api,
+	createAssistantMessageEventStream,
+	fauxAssistantMessage,
+	fauxProvider,
+	type Model,
+	type StreamOptions,
+} from "@earendil-works/pi-ai";
 import type { GoogleInteractionsThreadAnchor } from "@earendil-works/pi-ai/api/google-interactions-thread";
-import { GenerationTask } from "@earendil-works/pi-durable";
+import { AgentDoc, GenerationTask, type StorageWrite } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
-import { GoogleFilesLedgerDoc, GoogleFilesRuntime } from "../src/harness/google-files.ts";
+import { GoogleFilesLedgerDoc, GoogleFilesRuntime, requestGoogleFiles } from "../src/harness/google-files.ts";
 import { prepareGenerationRequest } from "../src/harness/request-media-budget.ts";
 import type { PersistedMessage } from "../src/media/content.ts";
 import { digest, FILE_LIFETIME_MS, fileUri, googleFilesRoute, type UploadSource } from "../src/media/google-files.ts";
 import { MemoryStorage } from "../src/storage/memory.ts";
 import { chatSetup, openChat } from "./chat-support.ts";
 import { addHooks } from "./harness-support.ts";
-import { context } from "./session-support.ts";
+import { ControlledStorage, context } from "./session-support.ts";
 import { deferred } from "./task-support.ts";
 
 const google: Model<Api> = {
@@ -348,6 +355,240 @@ describe("Google Files ledger", () => {
 				{ offset: "8388608", length: 31, key: null, command: "upload, finalize" },
 			]);
 		} finally {
+			await f.harness.close(context);
+		}
+	});
+
+	it("forwards options.env to models.getAuth in requestGoogleFiles", async () => {
+		const f = await fixture();
+		try {
+			const setup = chatSetup({
+				api: "google-interactions",
+				models: [{ id: "faux-1", input: ["text", "document"], inputLimits: { maxRequestBytes: 500 } }],
+			});
+			const model = setup.faux.getModel();
+			model.baseUrl = google.baseUrl;
+			const env = { GEMINI_API_KEY: "env-resolved-key" };
+			const getAuth = vi.spyOn(setup.models, "getAuth").mockResolvedValue({ auth: { apiKey: env.GEMINI_API_KEY } });
+			const host = {
+				signal: new AbortController().signal,
+				now: () => 1_000,
+				commit: f.harness.commit.bind(f.harness),
+			};
+			const runtime = await requestGoogleFiles(model, { env }, host, context, setup.models);
+			expect(runtime).toBeDefined();
+			expect(getAuth).toHaveBeenCalledWith(model, { env, signal: host.signal });
+		} finally {
+			await f.harness.close(context);
+		}
+	});
+
+	it.each([false, true] as const)(
+		"commits Google Files denials inside persistentDeadline (renew=%s)",
+		async (renewPersistentDeadline) => {
+			const f = await fixture();
+			const setup = chatSetup({
+				api: "google-interactions",
+				models: [{ id: "faux-1", input: ["text", "document"], inputLimits: { maxRequestBytes: 500 } }],
+			});
+			const model = setup.faux.getModel();
+			model.baseUrl = google.baseUrl;
+			vi.spyOn(setup.models, "getAuth").mockResolvedValue({ auth: { apiKey, baseUrl: google.baseUrl } });
+			const doc = {
+				type: "document",
+				filename: "test.pdf",
+				mimeType,
+				data: btoa(`%PDF-1.7\n${"x".repeat(1500)}`),
+			} as const;
+			let calls = 0;
+			let pinDuringRequest: (() => Promise<void>) | undefined;
+			setup.faux.setResponses([
+				async (_request, options) => {
+					calls++;
+					await pinDuringRequest?.();
+					expect(options?.googleFiles?.invalidate("files/item-1", false)).toBe(true);
+					return {
+						...fauxAssistantMessage("deadline hit", { stopReason: "length" }),
+						rawStopReason: "incomplete.reasoning_deadline_exceeded",
+					};
+				},
+			]);
+			vi.stubGlobal("fetch", f.fetch);
+			const { harness, root } = await openChat(new MemoryStorage(), setup);
+			let atomicRenewalAndDenial = false;
+			const obs = harness.observeCommits({
+				advance: (publication) => {
+					let sawRenewal = false;
+					let sawDenied = false;
+					for (const change of publication.changes) {
+						if (change.type !== "document" || change.kind !== "change") {
+							continue;
+						}
+						if (change.record.kind === "pi.agent") {
+							const pin = (change.value as { persistentReasoning?: { renewal?: unknown } }).persistentReasoning;
+							if (pin?.renewal !== undefined) {
+								sawRenewal = true;
+							}
+						}
+						if (change.record.kind === "pi.google-files") {
+							const entries = Object.values(
+								(change.value as { entries?: Record<string, { state?: string }> }).entries ?? {},
+							);
+							if (entries.some((entry) => entry.state === "denied")) {
+								sawDenied = true;
+							}
+						}
+					}
+					if (sawRenewal && sawDenied) {
+						atomicRenewalAndDenial = true;
+					}
+				},
+				end: () => {},
+			});
+			try {
+				if (renewPersistentDeadline) {
+					await root.commit(async (tx) => {
+						(await tx.doc(AgentDoc, root.id)).renewPersistentDeadline = true;
+					}, context);
+					pinDuringRequest = async () => {
+						await root.commit(async (tx) => {
+							(await tx.doc(AgentDoc, root.id)).persistentReasoning = {
+								provider: model.provider,
+								model: model.id,
+								thinkingLevel: "off",
+								clock: "hosted",
+								startedAt: 1_000,
+							};
+						}, context);
+					};
+				}
+				harness.resume();
+				const submission = await root.submit({ type: "input", content: [doc] }, context);
+				const outcome = await submission.wait(context);
+				const entries = Object.values((await harness.snapshot(GoogleFilesLedgerDoc, context))?.entries ?? {});
+				expect(calls).toBe(1);
+				expect(entries).toHaveLength(1);
+				expect(entries[0]?.state).toBe("denied");
+				const expected = renewPersistentDeadline
+					? { atomicRenewalAndDenial: true, status: "unanswered" }
+					: { atomicRenewalAndDenial: false, status: "unanswered", reason: "persistent_deadline" };
+				expect({
+					atomicRenewalAndDenial,
+					status: outcome.status,
+					...(renewPersistentDeadline || outcome.status !== "unanswered" ? {} : { reason: outcome.reason }),
+				}).toEqual(expected);
+			} finally {
+				obs.detach();
+				await harness.close(context);
+				await f.harness.close(context);
+			}
+		},
+	);
+
+	it("persists Google Files denials when the request phase throws without abort", async () => {
+		const f = await fixture();
+		const setup = chatSetup({
+			api: "google-interactions",
+			models: [{ id: "faux-1", input: ["text", "document"], inputLimits: { maxRequestBytes: 500 } }],
+		});
+		const model = setup.faux.getModel();
+		model.baseUrl = google.baseUrl;
+		vi.spyOn(setup.models, "getAuth").mockResolvedValue({ auth: { apiKey, baseUrl: google.baseUrl } });
+		vi.spyOn(setup.models, "streamSimple").mockImplementationOnce((_model, _transcript, options) => {
+			expect(options?.googleFiles?.invalidate("files/item-1", false)).toBe(true);
+			throw new Error("provider socket boom");
+		});
+		const doc = {
+			type: "document",
+			filename: "test.pdf",
+			mimeType,
+			data: btoa(`%PDF-1.7\n${"x".repeat(1500)}`),
+		} as const;
+		vi.stubGlobal("fetch", f.fetch);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			harness.resume();
+			const submission = await root.submit({ type: "input", content: [doc] }, context);
+			const outcome = await submission.wait(context);
+			expect(outcome.status).toBe("unanswered");
+			const entries = Object.values((await harness.snapshot(GoogleFilesLedgerDoc, context))?.entries ?? {});
+			expect(entries).toHaveLength(1);
+			expect(entries[0]?.state).toBe("denied");
+		} finally {
+			await harness.close(context);
+			await f.harness.close(context);
+		}
+	});
+
+	it("persists Google Files denials on the early !response steering return", async () => {
+		class RejectKindStorage extends ControlledStorage {
+			rejected = new Set<string>();
+			async checkAdmission(writes: readonly StorageWrite[]): Promise<boolean> {
+				return !writes.some((write) => write.type === "entry" && this.rejected.has(write.value.kind));
+			}
+		}
+		const f = await fixture();
+		const storage = new RejectKindStorage();
+		const setup = chatSetup({
+			api: "google-interactions",
+			models: [{ id: "faux-1", input: ["text", "document"], inputLimits: { maxRequestBytes: 500 } }],
+		});
+		const model = setup.faux.getModel();
+		model.baseUrl = google.baseUrl;
+		vi.spyOn(setup.models, "getAuth").mockResolvedValue({ auth: { apiKey, baseUrl: google.baseUrl } });
+		const doc = {
+			type: "document",
+			filename: "test.pdf",
+			mimeType,
+			data: btoa(`%PDF-1.7\n${"x".repeat(1500)}`),
+		} as const;
+		const started = Promise.withResolvers<StreamOptions | undefined>();
+		const events = createAssistantMessageEventStream();
+		vi.spyOn(setup.models, "streamSimple").mockImplementationOnce((_model, _transcript, options) => {
+			started.resolve(options);
+			return events;
+		});
+		setup.faux.setResponses([() => fauxAssistantMessage("recovered")]);
+		vi.stubGlobal("fetch", f.fetch);
+		const { harness, root } = await openChat(storage, setup);
+		try {
+			harness.resume();
+			const original = await root.submit({ type: "input", content: [doc] }, context);
+			const options = await started.promise;
+			expect(options?.googleFiles?.invalidate("files/item-1", false)).toBe(true);
+			const steered = await root.submit(
+				{ type: "input", content: "too big", whenBusy: "steer", entry: { kind: "app.too-big" } },
+				context,
+			);
+			let offered: Parameters<Parameters<NonNullable<StreamOptions["steering"]>["offer"]>[0]>[0] | undefined;
+			const steering = options?.steering;
+			if (!steering) {
+				throw new Error("Expected live steering queue");
+			}
+			await steering.offer((input) => {
+				offered = input;
+				return true;
+			});
+			if (!offered) {
+				throw new Error("Expected offered steering batch");
+			}
+			// Trigger a late admission refusal during accept() so streamResponse() returns undefined (`if (!response) return`).
+			storage.rejected.add("app.too-big");
+			events.push({
+				type: "steered",
+				message: fauxAssistantMessage("partial"),
+				input: offered,
+				partial: fauxAssistantMessage([]),
+			});
+			expect((await steered.wait(context)).status).toBe("unanswered");
+			expect((await original.wait(context)).status).toBe("done");
+			// Because the denial was committed on the early `!response` exit, the follow-up request uploaded a fresh file.
+			expect(f.state.starts).toBe(2);
+			const entries = Object.values((await harness.snapshot(GoogleFilesLedgerDoc, context))?.entries ?? {});
+			expect(entries[0]?.uri).toBe(fileUri("files/item-2"));
+			expect(entries[0]?.state).toBe("active");
+		} finally {
+			await harness.close(context);
 			await f.harness.close(context);
 		}
 	});

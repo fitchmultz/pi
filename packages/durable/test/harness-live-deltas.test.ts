@@ -1,4 +1,4 @@
-import type { Op } from "@earendil-works/chord/delta";
+import { type Op, track } from "@earendil-works/chord/delta";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import {
 	type CommitPublication,
@@ -8,11 +8,14 @@ import {
 	LiveDoc,
 	type LiveState,
 	MemoryStorage,
+	type NestedToolSlot,
+	type TaskId,
 	type ToolExecutionApi,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
+import { removeNestedSlots } from "../src/harness/live.ts";
 import { chatSetup, openChat, waitFor } from "./chat-support.ts";
 import { addTool } from "./harness-support.ts";
 import { context, documentChanges, documentValues, followCommits } from "./session-support.ts";
@@ -482,5 +485,52 @@ describe("pi.live deltas", () => {
 		expect(base({ run, tools: [slot("pending"), slot("done")] })).toBe(true);
 		expect(base({ run, tools: [slot("done"), slot("running")] })).toBe(false);
 		expect(base({ run })).toBe(true);
+	});
+
+	it("batches contiguous removed nested slot runs into range splices while preserving transitive removal", () => {
+		const id = (n: number) => n as TaskId;
+		const nestedSlot = (taskId: number, parentTaskId: number): NestedToolSlot => ({
+			callId: `c/${taskId}`,
+			parentCallId: `c/${parentTaskId}`,
+			parentTaskId: id(parentTaskId),
+			taskId: id(taskId),
+			name: "child",
+			arguments: {},
+			status: "done",
+		});
+		// 3 contiguous runs belonging transitively to parent 1 (sizes 4, 3, 2 = 9 slots) interleaved with parent 2 (3 slots).
+		const slots: NestedToolSlot[] = [
+			nestedSlot(10, 1),
+			nestedSlot(11, 1),
+			nestedSlot(12, 1),
+			nestedSlot(13, 10),
+			nestedSlot(20, 2),
+			nestedSlot(21, 20),
+			nestedSlot(14, 11),
+			nestedSlot(15, 14),
+			nestedSlot(16, 15),
+			nestedSlot(22, 2),
+			nestedSlot(17, 1),
+			nestedSlot(18, 17),
+		];
+		const tracker = track<LiveState>({ nestedTools: slots });
+		const change = tracker.beginChange();
+		removeNestedSlots(change.state, id(1));
+		const prepared = change.prepare();
+		expect(prepared.value.nestedTools?.map((slot) => slot.taskId)).toEqual([id(20), id(21), id(22)]);
+		// Exactly one range splice per contiguous removed run (3 ops, not 9 per-element ops).
+		expect(prepared.ops).toEqual([
+			["p", ["nestedTools"], 10, 2, []],
+			["p", ["nestedTools"], 6, 3, []],
+			["p", ["nestedTools"], 0, 4, []],
+		]);
+		tracker.adopt(prepared);
+
+		// Removing the remaining parent deletes nestedTools directly in one op.
+		const clear = tracker.beginChange();
+		removeNestedSlots(clear.state, id(2));
+		const cleared = clear.prepare();
+		expect(cleared.value.nestedTools).toBeUndefined();
+		expect(cleared.ops).toEqual([["d", ["nestedTools"]]]);
 	});
 });

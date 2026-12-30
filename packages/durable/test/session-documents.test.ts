@@ -673,4 +673,29 @@ describe("Session document transactions", () => {
 			.catch((error: unknown) => error);
 		expect(stored).toBeInstanceOf(Error);
 	});
+
+	it("rejects retiring an acquired draft with mismatched history/fork semantics", async () => {
+		const { session, conversationId } = await setupLive();
+		// Case 1: draft already resolved before retireDoc() is called with mismatched token.
+		await session.commit(async (tx) => {
+			const draft = await tx.doc(LiveDoc, conversationId);
+			draft.message = "kept";
+			await expect(tx.retireDoc(RewindableLiveDoc, conversationId)).rejects.toThrow(
+				/does not match the supplied definition semantics/,
+			);
+		}, context);
+		expect((await session.snapshot(LiveDoc, conversationId, context))?.message).toBe("kept");
+
+		// Case 2: draft still in flight when retireDoc() is called with mismatched token.
+		await session.unloadDocuments();
+		await session.commit(async (tx) => {
+			const draftPromise = tx.doc(LiveDoc, conversationId);
+			const retirePromise = tx.retireDoc(RewindableLiveDoc, conversationId);
+			const draft = await draftPromise;
+			draft.message = "still-kept";
+			await expect(retirePromise).rejects.toThrow(/does not match the supplied definition semantics/);
+		}, context);
+		expect((await session.snapshot(LiveDoc, conversationId, context))?.message).toBe("still-kept");
+		await session.close(context);
+	});
 });
