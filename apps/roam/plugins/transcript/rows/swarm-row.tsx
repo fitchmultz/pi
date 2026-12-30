@@ -503,13 +503,11 @@ function SwarmStrip({
 		}
 		scrollPreviewOnSelect.current = false;
 		const preview = previewRef.current;
-		if (preview !== null && typeof preview.scrollIntoView === "function") {
-			const reducedMotion =
-				typeof window !== "undefined" &&
-				typeof window.matchMedia === "function" &&
-				window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-			preview.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+		if (preview === null) {
+			return;
 		}
+		const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		preview.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
 	}, [selected]);
 
 	return (

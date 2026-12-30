@@ -165,7 +165,7 @@
 	pointer-events: none;
 }
 
-/* Subtle bottom scroll-fade scrim above the composer so scrolled text softens instead of shearing into its border. */
+/* Subtle bottom scroll-fade scrim above the composer while scrolled off the end so prose softens instead of shearing. */
 .actions::before {
 	content: "";
 	position: absolute;
@@ -175,7 +175,13 @@
 	block-size: calc(var(--semantic-dimension-space-padding-large) + var(--transcript-dock-overlap, 0px));
 	background-color: var(--semantic-color-background-canvas);
 	mask-image: linear-gradient(to top, rgb(0 0 0 / 0.9), rgb(0 0 0 / 0.35) 35%, transparent);
+	opacity: 0;
+	transition: opacity var(--semantic-transition-fade);
 	pointer-events: none;
+}
+
+.actions:has(> .toEnd[data-shown])::before {
+	opacity: 1;
 }
 
 .actions > * {

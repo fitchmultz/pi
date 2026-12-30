@@ -93,9 +93,8 @@ await it("omits done status text on completed tiles, deduplicates the preview he
 		});
 		const failedTile = document.querySelector<HTMLElement>('[data-swarm-tile="scout"]');
 		assert.ok(failedTile !== null);
-		assert.equal(
-			doneTile.querySelector("[data-swarm-tile-status]"),
-			null,
+		assert.ok(
+			doneTile.querySelector("[data-swarm-tile-status]") === null,
 			"done tiles omit visible redundant Done text",
 		);
 		assert.equal(
@@ -103,9 +102,8 @@ await it("omits done status text on completed tiles, deduplicates the preview he
 			"Done",
 			"done tiles keep screen-reader status text",
 		);
-		assert.equal(
-			page.screen.getByRole("button", { name: /reviewer.*Done/ }),
-			doneTile,
+		assert.ok(
+			page.screen.getByRole("button", { name: /reviewer.*Done/ }) === doneTile,
 			"done tile accessible name includes completion status",
 		);
 		assert.equal(
