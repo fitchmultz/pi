@@ -909,11 +909,19 @@ class TypeWriter {
 	}
 
 	private array(schema: Record<string, unknown>, depth: number, context: RenderContext): string {
-		const items = Array.isArray(schema.prefixItems) ? schema.prefixItems : schema.items;
+		const hasPrefix = Array.isArray(schema.prefixItems);
+		const items = hasPrefix ? schema.prefixItems : schema.items;
 		if (Array.isArray(items) && items.length > 0) {
-			return `[${items.map((item) => this.type(item, depth, context)).join(", ")}]`;
+			const parts = items.map((item) => this.type(item, depth, context));
+			const tail = hasPrefix ? schema.items : schema.additionalItems;
+			if (isObject(tail)) parts.push(`...${this.arrayOf(tail, depth, context)}`);
+			return `[${parts.join(", ")}]`;
 		}
-		const item = this.type(Array.isArray(items) ? undefined : items, depth, context);
+		return this.arrayOf(Array.isArray(items) ? undefined : items, depth, context);
+	}
+
+	private arrayOf(schema: unknown, depth: number, context: RenderContext): string {
+		const item = this.type(schema, depth, context);
 		return isCompound(item) ? `(${item})[]` : `${item}[]`;
 	}
 

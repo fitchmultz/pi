@@ -344,9 +344,15 @@ function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 }
 
 function arrayType(schema: Record<string, unknown>, context: SchemaContext): string {
-	const items = Array.isArray(schema.prefixItems) ? schema.prefixItems : schema.items;
+	const hasPrefix = Array.isArray(schema.prefixItems);
+	const items = hasPrefix ? schema.prefixItems : schema.items;
 	if (Array.isArray(items) && items.length > 0) {
-		return `[${items.map((item) => toType(item as CodemodeJsonSchema, context)).join(", ")}]`;
+		const parts = items.map((item) => toType(item as CodemodeJsonSchema, context));
+		const tail = hasPrefix ? schema.items : schema.additionalItems;
+		if (typeof tail === "object" && tail !== null && !Array.isArray(tail)) {
+			parts.push(`...Array<${toType(tail as CodemodeJsonSchema, context)}>`);
+		}
+		return `[${parts.join(", ")}]`;
 	}
 	if (items !== undefined && !Array.isArray(items)) {
 		return `Array<${toType(items as CodemodeJsonSchema, context)}>`;

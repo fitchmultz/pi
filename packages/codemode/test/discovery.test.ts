@@ -315,11 +315,33 @@ describe("discover", () => {
 				inputSchema: { prefixItems: tuple },
 				outputSchema: { type: "array", prefixItems: tuple, items: false },
 			},
-			{ name: "legacy", outputSchema: { items: tuple } },
+			{ name: "legacy", outputSchema: { items: tuple, additionalItems: false } },
 		];
 		expect(discover({ tools, namespaces: [] }, "api", ["coordinates", "legacy"])).toBe(
 			"tools.coordinates(args: [string, number]): Promise<[string, number]>;\n\n" +
 				"tools.legacy(args: unknown): Promise<[string, number]>;",
+		);
+	});
+
+	it.each([
+		[
+			"modern",
+			{ type: "array", minItems: 1, prefixItems: [{ type: "string" }], items: { type: "number" } },
+			"[string, ...number[]]",
+		],
+		[
+			"legacy",
+			{
+				items: [{ type: "string" }],
+				additionalItems: { $ref: "#/definitions/Value" },
+				definitions: { Value: { type: ["number", "null"] } },
+			},
+			"[string, ...(number | null)[]]",
+		],
+	] as const)("renders the typed tail of a %s tuple", (_dialect, schema, expected) => {
+		const tools = [{ name: "coordinates", inputSchema: schema }];
+		expect(discover({ tools, namespaces: [] }, "api", ["coordinates"])).toBe(
+			`tools.coordinates(args: ${expected}): Promise<unknown>;`,
 		);
 	});
 

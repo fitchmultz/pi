@@ -221,7 +221,27 @@ describe("schemaToType", () => {
 		expect(schemaToType({ prefixItems: [{ type: "string" }, { type: "number" }], items: false })).toBe(
 			"[string, number]",
 		);
+		expect(schemaToType({ items: [{ type: "string" }], additionalItems: false })).toBe("[string]");
 		expect(schemaToType({ type: "array" })).toBe("unknown[]");
+	});
+
+	it.each([
+		[
+			"modern",
+			{ type: "array", minItems: 1, prefixItems: [{ type: "string" }], items: { type: "number" } },
+			"[string, ...Array<number>]",
+		],
+		[
+			"legacy",
+			{
+				items: [{ type: "string" }],
+				additionalItems: { $ref: "#/definitions/Value" },
+				definitions: { Value: { type: ["number", "null"] } },
+			},
+			"[string, ...Array<number | null>]",
+		],
+	] as const)("renders the typed tail of a %s tuple", (_dialect, schema, expected) => {
+		expect(schemaToType(schema)).toBe(expected);
 	});
 
 	it("renders types over the budget as unknown", () => {
