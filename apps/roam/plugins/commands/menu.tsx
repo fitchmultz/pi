@@ -61,6 +61,7 @@ import { type GoToItem, useGoTo } from "./go-to.tsx";
 import { FirstKeyCaps } from "./key-caps.tsx";
 import { openKeysFor } from "./keys-section.tsx";
 import styles from "./menu.module.css";
+import { commandGroup } from "./menu-groups.ts";
 import {
 	CommandGroupPart,
 	CommandResultContentPart,
@@ -233,8 +234,8 @@ function Popup(props: {
 					<SearchDialog.Input onKeyDown={onKeyDown} placeholder={props.placeholder} ref={field} />
 					<SearchDialog.Close aria-label={props.closeLabel} data-command-close="" />
 				</SearchDialog.Form>
-				<SearchDialog.Results>
-					<SearchDialog.List aria-label={props.label}>
+				<SearchDialog.Results className={styles.results}>
+					<SearchDialog.List aria-label={props.label} className={styles.list}>
 						<MenuInput value={input}>
 							<MenuQuery value={query}>
 								{top.kind === "root" ? (
@@ -451,6 +452,8 @@ function RootPage(
 		return query === "" ? found : found.sort(byRank);
 	}, [handled, declared, query, text]);
 	const session = kind !== undefined && Source !== undefined && reported?.actionsFor === kind;
+	const groups =
+		query === "" ? Object.groupBy(offered, ({ handled }) => (session ? commandGroup(handled) : "commands")) : {};
 	return (
 		<>
 			{query === "" ? null : (
@@ -467,9 +470,16 @@ function RootPage(
 			)}
 			{/* Keep the source mounted when typing or clearing a query, including its in-flight reads and retries. */}
 			{destinations}
-			{query !== "" || offered.length === 0 ? null : (
-				<CommandGroupPart title={messages.message(session ? "actionsForSession" : "commands")}>
-					{offered.map((each) => (
+			{groups.session === undefined ? null : (
+				<CommandGroupPart title={messages.message("actionsForSession")}>
+					{groups.session.map((each) => (
+						<CommandRow key={each.handled.command} offered={each} />
+					))}
+				</CommandGroupPart>
+			)}
+			{groups.commands === undefined ? null : (
+				<CommandGroupPart title={messages.message("commands")}>
+					{groups.commands.map((each) => (
 						<CommandRow key={each.handled.command} offered={each} />
 					))}
 				</CommandGroupPart>

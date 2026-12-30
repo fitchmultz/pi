@@ -75,6 +75,7 @@
 		--semantic-color-background-surface: #14161a;
 		--semantic-color-background-canvas: #191b20;
 		--semantic-color-background-elevated: #22252c;
+		--semantic-color-background-backdrop: rgb(0 0 0 / 0.54);
 		--semantic-color-border-edge: oklch(96% 0.01 255 / 0.11);
 		--roam-rim-top: oklch(100% 0 0 / 0.06);
 		--roam-signal-live: #79beff;
@@ -107,6 +108,7 @@
 	--semantic-color-background-surface: #14161a;
 	--semantic-color-background-canvas: #191b20;
 	--semantic-color-background-elevated: #22252c;
+	--semantic-color-background-backdrop: rgb(0 0 0 / 0.54);
 	--semantic-color-border-edge: oklch(96% 0.01 255 / 0.11);
 	--roam-rim-top: oklch(100% 0 0 / 0.06);
 	--roam-signal-live: #79beff;
@@ -184,6 +186,11 @@
  * whose nested panels keep the recessed surface tier. */
 :where([data-side][data-align]):not([role="dialog"], :has(> [role="dialog"])) {
 	--semantic-color-background-surface: var(--semantic-color-background-elevated);
+}
+
+/* Give floating positioners one layer, so a nested menu or tooltip paints over its parent in portal order. */
+:where([data-side][data-align]) {
+	z-index: var(--semantic-number-layer-floating);
 }
 
 /* Popovers, modals, and search dialogs sit on the elevated surface without changing nested surface panels. */

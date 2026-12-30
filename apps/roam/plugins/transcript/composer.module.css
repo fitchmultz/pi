@@ -91,6 +91,11 @@
 	row-gap: var(--semantic-dimension-space-gap-x-small);
 }
 
+.controls [data-composer-send]:is(:disabled, [data-disabled]) {
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-fill-secondary);
+}
+
 /* Dedicated action slots while the agent is working: Queue and Steer appear to the left of Stop while Stop stays
  * anchored at the end without shifting position when typing begins. Wraps cleanly onto a right-aligned row on
  * narrow 320px/360px phones so Stop never overflows off the right edge. */

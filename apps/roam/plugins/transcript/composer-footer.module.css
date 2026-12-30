@@ -31,6 +31,7 @@
 .details {
 	flex-wrap: wrap;
 	justify-content: flex-end;
+	gap: var(--semantic-dimension-space-gap-small);
 	margin-inline-start: auto;
 }
 

@@ -476,6 +476,8 @@ describe("the command menu", () => {
 		const selected = document.querySelector("[data-command-row][data-highlighted]");
 		assert.ok(selected);
 		const before = rows();
+		const inputTop = field().getBoundingClientRect().top;
+		const selectedTop = selected.getBoundingClientRect().top;
 		reporters.at(-1)?.({
 			query: "a",
 			items: [
@@ -486,6 +488,8 @@ describe("the command menu", () => {
 		});
 		await row("A");
 		assert.deepEqual(rows(), [...before, "A"]);
+		assert.equal(field().getBoundingClientRect().top, inputTop, "late matches don't move the search field");
+		assert.equal(selected.getBoundingClientRect().top, selectedTop, "late matches don't move the selected row");
 		assert.ok(
 			document.querySelector("[data-command-row][data-highlighted]") === selected,
 			"late matches leave the selected row highlighted",

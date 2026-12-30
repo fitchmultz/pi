@@ -1,8 +1,34 @@
 /* Elanor's search dialog on desktop and the same field and results in a bottom drawer on phones. */
 
-/* Its one column as wide as the dialog, never its content's least width: the field's chips shrink within it. */
+/* Keep Elanor's top inset so late results resize the dialog below the field without moving it. */
 .popup {
+	--semantic-dimension-size-max-height-search-dialog: min(34rem, 75dvh);
+
 	grid-template-columns: minmax(0, 1fr);
+	max-inline-size: min(38rem, calc(100vw - 2rem));
+	/* ⋯ menus portal into the dialog; let them extend past the results and the dialog edge. */
+	overflow: visible;
+}
+
+.popup .list {
+	padding-block-end: var(--semantic-dimension-space-padding-x-large);
+}
+
+.popup .results {
+	--results-radius: calc(var(--semantic-dimension-radius-medium) - var(--semantic-dimension-border-width-default));
+
+	overflow: hidden;
+	border-end-start-radius: var(--results-radius);
+	border-end-end-radius: var(--results-radius);
+}
+
+@media (forced-colors: none) {
+	.popup .results > [data-overflow-y-end] {
+		mask-image: linear-gradient(
+			#000 calc(100% - min(var(--semantic-dimension-size-scroll-area-fade), var(--scroll-area-overflow-y-end))),
+			transparent
+		);
+	}
 }
 
 /* The field's row reads search icon, chips, query: Elanor draws the icon inside the input's own span, after the
@@ -27,9 +53,10 @@
 	max-inline-size: 12rem;
 }
 
-/* The result fills the row, including the area behind its separate ⋯ button. Reserve that space
- * even while the button is hidden so key caps never move on hover. */
+/* A command keeps one compact slot for its ⋯ so key caps don't move on hover. Other results need no slot. */
 .line {
+	--command-row-end: calc(var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-padding-small));
+
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	align-items: center;
@@ -38,7 +65,14 @@
 
 .line > [data-command-row] {
 	grid-area: 1 / 1;
-	padding-inline-end: calc(var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-padding-large));
+	padding-inline-end: var(--command-row-end);
+}
+
+.popup .list [data-command-row] {
+	min-block-size: 2.375rem;
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-medium)
+		var(--command-row-end, var(--semantic-dimension-space-padding-medium));
 }
 
 .more {
@@ -63,9 +97,19 @@
 	}
 }
 
-@media (width >= 42rem) and (hover: hover) {
-	.line:not(:hover, :focus-within) .more:not([aria-expanded="true"]) {
+@media (hover: hover) and (pointer: fine) {
+	.line:not(:hover, :focus-within) .more:not([aria-expanded="true"], [data-popup-open]) {
 		opacity: 0;
+	}
+}
+
+@media (pointer: coarse) {
+	.popup .list [data-command-row] {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+
+	.more:not(:focus-visible, [aria-expanded="true"], [data-popup-open]) {
+		opacity: 0.65;
 	}
 }
 

@@ -101,6 +101,26 @@ async function at(browser: Browser, path: string): Promise<void> {
 }
 
 describe("the command menu", { skip: BROWSER_SKIP }, () => {
+	it("puts session actions before workspace commands without labeling both as session actions", async () => {
+		const { page, session } = await opened(DESKTOP);
+		const { browser } = page;
+		await page.open(`/at/w/${session}?app=pi.coding.app`);
+		await browser.wait(`document.querySelector("[data-composer] [data-message]") !== null`);
+		await browser.evaluate(`document.querySelector("[data-composer] [data-message]").focus()`);
+		await press(browser, KEY_K, await modOf(browser));
+		await browser.wait(OPEN);
+		await browser.wait(`(() => {
+			const groupOf = (name) => document.querySelector(\`[data-command-row="\${name}"]\`)?.closest("[data-command-group]");
+			const session = groupOf("Change model…");
+			const workspace = groupOf("Restore project…");
+			const heading = (group) => document.getElementById(group.getAttribute("aria-labelledby"))?.textContent;
+			return session && workspace &&
+				groupOf("Rename session") === session && groupOf("Archive session") === session &&
+				heading(session) === "Actions for this session" && heading(workspace) === "Commands" &&
+				(session.compareDocumentPosition(workspace) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+		})()`);
+	});
+
 	it("opens the highlighted session in a split when Split result is bound to Shift+Tab", async () => {
 		const { page, session } = await opened(DESKTOP);
 		const { browser, server } = page;

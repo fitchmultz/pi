@@ -201,7 +201,7 @@ function Figure({
 				{children}
 			</Popover.Trigger>
 			<Popover.Portal>
-				<Popover.Positioner align="end" side="top" sideOffset={4}>
+				<Popover.Positioner align="end" side="top" sideOffset={8}>
 					<Popover.Popup data-figure-detail={kind}>
 						{typeof detail === "function" ? detail(close) : detail}
 					</Popover.Popup>
@@ -331,7 +331,6 @@ function CompactNowAction({
 			<Button
 				className={styles.compactButton}
 				data-context-compact=""
-				density="compact"
 				disabled={isCompacting}
 				hierarchy="secondary"
 				iconStart={<CompressIcon />}
