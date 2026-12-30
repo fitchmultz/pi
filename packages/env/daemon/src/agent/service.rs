@@ -225,8 +225,21 @@ fn stop_process(state: &State) {
     let _ = state;
 }
 
+/// Quote a systemd `ExecStart=` executable path (specifiers, backslashes and quotes are escaped; systemd does not
+/// expand environment variables in the executable path, so `$` must stay literal).
 #[cfg(any(target_os = "linux", test))]
-fn systemd_quote(text: &str) -> String {
+fn systemd_quote_executable(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    )
+}
+
+/// Quote a systemd `ExecStart=` argument (also doubling `$` so systemd does not expand environment variables).
+#[cfg(any(target_os = "linux", test))]
+fn systemd_quote_arg(text: &str) -> String {
     format!(
         "\"{}\"",
         text.replace('\\', "\\\\")
@@ -234,6 +247,15 @@ fn systemd_quote(text: &str) -> String {
             .replace('%', "%%")
             .replace('$', "$$")
     )
+}
+
+/// Format a systemd `ExecStart=` command line from the executable path and its arguments.
+#[cfg(any(target_os = "linux", test))]
+fn systemd_exec_start(binary: &str, args: &[String]) -> String {
+    std::iter::once(systemd_quote_executable(binary))
+        .chain(args.iter().map(|arg| systemd_quote_arg(arg)))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Run a command; its stdout, or an error with its stderr. (Termux needs no service manager.)
@@ -494,15 +516,11 @@ mod platform {
                 linger: None,
             });
         }
-        let command: Vec<String> = std::iter::once(state.binary().to_string_lossy().into_owned())
-            .chain(agent_args(state))
-            .map(|word| systemd_quote(&word))
-            .collect();
+        let exec_start = systemd_exec_start(&state.binary().to_string_lossy(), &agent_args(state));
         let text = format!(
             "[Unit]\nDescription=pi-env agent (Radius)\nAfter=network-online.target\nWants=network-online.target\n\n\
-             [Service]\nExecStart={}\nRestart=always\nRestartSec=2\n\n\
-             [Install]\nWantedBy=default.target\n",
-            command.join(" ")
+             [Service]\nExecStart={exec_start}\nRestart=always\nRestartSec=2\n\n\
+             [Install]\nWantedBy=default.target\n"
         );
         write(&unit_path(&name), text.as_bytes())?;
         let unit = format!("{name}.service");
@@ -758,18 +776,25 @@ mod tests {
     }
 
     #[test]
-    fn systemd_quote_escapes_backslashes_quotes_specifiers_and_dollars() {
+    fn systemd_exec_start_doubles_dollars_only_in_arguments() {
         assert_eq!(
-            systemd_quote("/usr/local/bin/pi-env"),
-            "\"/usr/local/bin/pi-env\""
+            systemd_exec_start(
+                "/home/me/$USER/bin/pi-env",
+                &[
+                    "agent".into(),
+                    "--state".into(),
+                    "/tmp/$HOME/100%/a\"b\\c".into(),
+                ],
+            ),
+            r#""/home/me/$USER/bin/pi-env" "agent" "--state" "/tmp/$$HOME/100%%/a\"b\\c""#
         );
         assert_eq!(
-            systemd_quote("/home/me/$USER/bin/pi-env"),
-            "\"/home/me/$$USER/bin/pi-env\""
+            systemd_exec_start("/home/me/$USER/100%/a\"b\\c/pi-env", &["agent".into()]),
+            r#""/home/me/$USER/100%%/a\"b\\c/pi-env" "agent""#
         );
         assert_eq!(
-            systemd_quote(r#"/tmp/${HOME}/100%/a"b\c"#),
-            r#""/tmp/$${HOME}/100%%/a\"b\\c""#
+            systemd_quote_arg("/tmp/${HOME}/$VAR"),
+            r#""/tmp/$${HOME}/$$VAR""#
         );
     }
 

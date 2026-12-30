@@ -333,13 +333,31 @@ fn install(options: &Options) -> Result<(), String> {
     // Stopped before enrolling, so it cannot write its old grant over the new one, and before the binary is replaced
     // (on Windows a running binary cannot be).
     let stopped = service::stop_agent(state, previous.as_ref());
+    let snapshot = match EnrollmentSnapshot::capture(state) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            if let Some(record) = previous
+                .as_ref()
+                .filter(|record| record.kind != service::NONE)
+            {
+                let _ = service::install(state, Some(&record.name));
+            }
+            return Err(error);
+        }
+    };
     let (mut config, binary, installed) = install_steps(
+        state,
+        &snapshot,
         previous.as_ref(),
-        options.no_service,
-        options.service_name.as_deref(),
         || enroll(options),
         |config| copy_binary(state, config.version.as_deref(), options.force),
-        |name| service::install(state, name),
+        || {
+            if options.no_service {
+                Ok(None)
+            } else {
+                service::install(state, options.service_name.as_deref()).map(Some)
+            }
+        },
         |name| {
             let _ = service::install(state, Some(name));
         },
@@ -379,47 +397,91 @@ fn install(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// Run the post-stop install steps and restore the previously managed service if any step fails.
+/// Snapshot of `agent.json` and `credentials.json` before `install` mutates them, so a failed install restores the
+/// exact previous identity (or removes newly created files) before restarting the previous managed service.
+struct EnrollmentSnapshot {
+    agent: Option<Vec<u8>>,
+    credentials: Option<Vec<u8>>,
+}
+
+impl EnrollmentSnapshot {
+    fn capture(state: &State) -> Result<EnrollmentSnapshot, String> {
+        Ok(EnrollmentSnapshot {
+            agent: read_optional(&state.path("agent.json"))?,
+            credentials: read_optional(&state.path("credentials.json"))?,
+        })
+    }
+
+    fn restore(&self, state: &State) -> Result<(), String> {
+        restore_file(&state.path("agent.json"), self.agent.as_deref(), false)?;
+        restore_file(
+            &state.path("credentials.json"),
+            self.credentials.as_deref(),
+            true,
+        )
+    }
+}
+
+fn read_optional(path: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn restore_file(path: &std::path::Path, bytes: Option<&[u8]>, private: bool) -> Result<(), String> {
+    match bytes {
+        Some(bytes) => state::write_atomic(path, bytes, private)
+            .map_err(|error| format!("{}: {error}", path.display())),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        },
+    }
+}
+
+/// Run the post-stop install steps; if any step fails, restore the pre-install enrollment state before restarting the
+/// previously managed service (skipping service restart if restoring state itself fails).
 fn install_steps<C, B, I, R>(
+    state: &State,
+    snapshot: &EnrollmentSnapshot,
     previous: Option<&state::ServiceRecord>,
-    no_service: bool,
-    service_name: Option<&str>,
     enroll_step: impl FnOnce() -> Result<C, String>,
     copy_step: impl FnOnce(&C) -> Result<B, String>,
-    install_step: impl FnOnce(Option<&str>) -> Result<I, String>,
+    install_step: impl FnOnce() -> Result<Option<I>, String>,
     mut restore: R,
 ) -> Result<(C, B, Option<I>), String>
 where
     R: FnMut(&str),
 {
-    let restore_previous = |restore: &mut R| {
-        if let Some(record) = previous.filter(|record| record.kind != service::NONE) {
+    let rollback = |restore: &mut R| {
+        if snapshot.restore(state).is_ok()
+            && let Some(record) = previous.filter(|record| record.kind != service::NONE)
+        {
             restore(&record.name);
         }
     };
     let config = match enroll_step() {
         Ok(config) => config,
         Err(error) => {
-            restore_previous(&mut restore);
+            rollback(&mut restore);
             return Err(error);
         }
     };
     let binary = match copy_step(&config) {
         Ok(binary) => binary,
         Err(error) => {
-            restore_previous(&mut restore);
+            rollback(&mut restore);
             return Err(error);
         }
     };
-    let installed = if no_service {
-        None
-    } else {
-        match install_step(service_name) {
-            Ok(installed) => Some(installed),
-            Err(error) => {
-                restore_previous(&mut restore);
-                return Err(error);
-            }
+    let installed = match install_step() {
+        Ok(installed) => installed,
+        Err(error) => {
+            rollback(&mut restore);
+            return Err(error);
         }
     };
     Ok((config, binary, installed))
@@ -837,87 +899,220 @@ mod tests {
     }
 
     #[test]
-    fn install_steps_restores_previous_managed_service_on_any_post_stop_failure() {
+    fn install_steps_restores_previous_identity_before_restarting_managed_service() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let temp_state = || {
+            let dir = std::env::temp_dir().join(format!(
+                "pi-env-install-rollback-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let state = State::new(Some(dir.to_str().unwrap()));
+            state.create().unwrap();
+            (dir, state)
+        };
         let managed = state::ServiceRecord {
             kind: "launchd".into(),
             name: "dev.pi.env.custom".into(),
         };
-        let unmanaged = state::ServiceRecord {
-            kind: service::NONE.into(),
-            name: "pi-env".into(),
+        let old_config = AgentConfig {
+            gateway: "https://old.example".into(),
+            server_id: "srv-old".into(),
+            organization_id: "org-old".into(),
+            principal_id: "usr-old".into(),
+            public_origin: Some("https://old.rdtun.example".into()),
+            name: Some("old-machine".into()),
+            service: Some(managed.clone()),
+            managed_by: Some("pi-roam".into()),
+            version: Some("1.0.0".into()),
+        };
+        let old_creds = Credentials {
+            access_token: "old-access".into(),
+            refresh_token: "old-refresh".into(),
+            expires_at: 111_000,
+        };
+        let new_config = AgentConfig {
+            gateway: "https://new.example".into(),
+            server_id: "srv-new".into(),
+            organization_id: "org-new".into(),
+            principal_id: "usr-new".into(),
+            public_origin: Some("https://new.rdtun.example".into()),
+            name: Some("new-machine".into()),
+            service: Some(managed.clone()),
+            managed_by: None,
+            version: Some("1.0.0".into()),
+        };
+        let new_creds = Credentials {
+            access_token: "new-access".into(),
+            refresh_token: "new-refresh".into(),
+            expires_at: 222_000,
         };
 
-        // Failure in `enroll` restores managed service.
-        let mut restored = Vec::new();
-        let err = install_steps::<(), (), (), _>(
-            Some(&managed),
-            false,
-            None,
-            || Err("enroll failed".into()),
-            |_| Ok(()),
-            |_| Ok(()),
-            |name| restored.push(name.to_string()),
-        )
-        .unwrap_err();
-        assert_eq!(err, "enroll failed");
-        assert_eq!(restored, ["dev.pi.env.custom"]);
+        // 1. Re-enrolling under a new owner and failing in `copy_binary` or `service::install` must restore the
+        //    previous persisted config & credentials (with mode 0600 on Unix) BEFORE restarting the old service.
+        for fail_in_copy in [true, false] {
+            let (dir, state) = temp_state();
+            state.write_agent(&old_config).unwrap();
+            state.write_credentials(&old_creds).unwrap();
+            let snapshot = EnrollmentSnapshot::capture(&state).unwrap();
 
-        // Failure in `copy_binary` restores managed service.
+            let mut restored = Vec::new();
+            let err = install_steps::<_, (), (), _>(
+                &state,
+                &snapshot,
+                Some(&managed),
+                || {
+                    state.write_credentials(&new_creds)?;
+                    state.write_agent(&new_config)?;
+                    Ok(new_config.clone())
+                },
+                |_| {
+                    if fail_in_copy {
+                        Err("copy failed".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || Err("service install failed".into()),
+                |name| {
+                    // Verify disk identity is already restored when the service restart runs.
+                    assert_eq!(state.agent().unwrap(), Some(old_config.clone()));
+                    assert_eq!(state.credentials().unwrap(), Some(old_creds.clone()));
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mode = std::fs::metadata(state.path("credentials.json"))
+                            .unwrap()
+                            .permissions()
+                            .mode();
+                        assert_eq!(mode & 0o777, 0o600);
+                    }
+                    restored.push(name.to_string());
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                if fail_in_copy {
+                    "copy failed"
+                } else {
+                    "service install failed"
+                }
+            );
+            assert_eq!(restored, ["dev.pi.env.custom"]);
+            assert_eq!(state.agent().unwrap(), Some(old_config.clone()));
+            assert_eq!(state.credentials().unwrap(), Some(old_creds.clone()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // 2. Fresh install failing after `enroll` removes newly created files and does not restart any service.
+        let (dir, state) = temp_state();
+        let snapshot = EnrollmentSnapshot::capture(&state).unwrap();
         let mut restored = Vec::new();
-        let err = install_steps::<(), (), (), _>(
-            Some(&managed),
-            false,
+        let err = install_steps::<_, (), (), _>(
+            &state,
+            &snapshot,
             None,
-            || Ok(()),
+            || {
+                state.write_credentials(&new_creds)?;
+                state.write_agent(&new_config)?;
+                Ok(new_config.clone())
+            },
             |_| Err("copy failed".into()),
-            |_| Ok(()),
+            || Ok(None),
             |name| restored.push(name.to_string()),
         )
         .unwrap_err();
         assert_eq!(err, "copy failed");
-        assert_eq!(restored, ["dev.pi.env.custom"]);
+        assert!(restored.is_empty());
+        assert_eq!(state.agent().unwrap(), None);
+        assert_eq!(state.credentials().unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
 
-        // Failure in `service::install` restores managed service.
+        // 3. If restoring the previous state fails, never restart the old service with mismatched credentials.
+        let (dir, state) = temp_state();
+        state.write_agent(&old_config).unwrap();
+        state.write_credentials(&old_creds).unwrap();
+        let snapshot = EnrollmentSnapshot::capture(&state).unwrap();
         let mut restored = Vec::new();
-        let err = install_steps::<(), (), (), _>(
+        let err = install_steps::<_, (), (), _>(
+            &state,
+            &snapshot,
             Some(&managed),
-            false,
-            Some("new.label"),
-            || Ok(()),
-            |_| Ok(()),
-            |_| Err("service install failed".into()),
+            || {
+                state.write_credentials(&new_creds)?;
+                state.write_agent(&new_config)?;
+                // Replace `credentials.json` with a non-empty directory so atomic rename rollback fails.
+                let creds_path = state.path("credentials.json");
+                std::fs::remove_file(&creds_path).unwrap();
+                std::fs::create_dir(&creds_path).unwrap();
+                std::fs::write(creds_path.join("blocker"), b"x").unwrap();
+                Ok(new_config.clone())
+            },
+            |_| Err("copy failed".into()),
+            || Ok(None),
             |name| restored.push(name.to_string()),
         )
         .unwrap_err();
-        assert_eq!(err, "service install failed");
-        assert_eq!(restored, ["dev.pi.env.custom"]);
+        assert_eq!(err, "copy failed");
+        assert!(restored.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
 
-        // Unmanaged (`kind == none`) is never restored.
+        // 4. Unmanaged (`kind == none`) restores state but does not invoke service restart.
+        let (dir, state) = temp_state();
+        let unmanaged = state::ServiceRecord {
+            kind: service::NONE.into(),
+            name: "pi-env".into(),
+        };
+        state.write_agent(&old_config).unwrap();
+        state.write_credentials(&old_creds).unwrap();
+        let snapshot = EnrollmentSnapshot::capture(&state).unwrap();
         let mut restored = Vec::new();
-        let _ = install_steps::<(), (), (), _>(
+        let _ = install_steps::<_, (), (), _>(
+            &state,
+            &snapshot,
             Some(&unmanaged),
-            false,
-            None,
-            || Ok(()),
+            || {
+                state.write_credentials(&new_creds)?;
+                state.write_agent(&new_config)?;
+                Ok(new_config.clone())
+            },
             |_| Err("copy failed".into()),
-            |_| Ok(()),
+            || Ok(None),
             |name| restored.push(name.to_string()),
         );
         assert!(restored.is_empty());
+        assert_eq!(state.agent().unwrap(), Some(old_config.clone()));
+        assert_eq!(state.credentials().unwrap(), Some(old_creds.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
 
-        // Success never triggers restore.
+        // 5. Success keeps the new enrollment and never triggers rollback.
+        let (dir, state) = temp_state();
+        state.write_agent(&old_config).unwrap();
+        state.write_credentials(&old_creds).unwrap();
+        let snapshot = EnrollmentSnapshot::capture(&state).unwrap();
         let mut restored = Vec::new();
         let ok = install_steps(
+            &state,
+            &snapshot,
             Some(&managed),
-            false,
-            Some("new.label"),
-            || Ok(1u8),
+            || {
+                state.write_credentials(&new_creds)?;
+                state.write_agent(&new_config)?;
+                Ok(new_config.clone())
+            },
             |_| Ok(2u8),
-            |name| Ok(name.unwrap().to_string()),
+            || Ok(Some("new.label".to_string())),
             |name| restored.push(name.to_string()),
         )
         .unwrap();
-        assert_eq!(ok, (1, 2, Some("new.label".to_string())));
+        assert_eq!(ok.1, 2);
+        assert_eq!(ok.2, Some("new.label".to_string()));
         assert!(restored.is_empty());
+        assert_eq!(state.agent().unwrap(), Some(new_config));
+        assert_eq!(state.credentials().unwrap(), Some(new_creds));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
