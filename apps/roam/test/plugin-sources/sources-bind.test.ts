@@ -116,10 +116,12 @@ await describe("SourcesBase.bind follower teardown", async () => {
 		assert.deepEqual(marksDetaches, [1, 1], "active marks handle detached once");
 
 		// Overlapping bind: if A's marks attachment settles after B supersedes A, A's late handle detaches immediately.
+		const marksStarted = Promise.withResolvers<undefined>();
 		const lateMarksGate = Promise.withResolvers<undefined>();
 		let lateMarksDetached = 0;
 		const bindA = sources.bind(
 			makeBinding(async () => {
+				marksStarted.resolve(undefined);
 				await lateMarksGate.promise;
 				return {
 					value: EMPTY_MARKS,
@@ -130,12 +132,10 @@ await describe("SourcesBase.bind follower teardown", async () => {
 			}),
 			context,
 		);
-		// Let bindA finish `config.attach` and park on `lateMarksGate`, then supersede it with bindB.
-		while (configDetaches.length < 3) {
-			await new Promise((resolve) => {
-				setImmediate(resolve);
-			});
-		}
+		await Promise.race([
+			marksStarted.promise,
+			bindA.then(() => assert.fail("bindA completed before entering marks")),
+		]);
 		const detachB = await sources.bind(makeBinding(marksOk), context);
 		assert.deepEqual(configDetaches, [1, 1, 1, 0], "bindB detached bindA's config handle and attached its own");
 		assert.deepEqual(marksDetaches, [1, 1, 0], "bindB's marks handle is live");
