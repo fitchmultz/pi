@@ -170,7 +170,7 @@ class ShellLexer {
 		if (char === "=" && word.bare && assignmentName.test(word.text)) {
 			word.assignment = true;
 		}
-		if (this.heredoc === undefined && (char === "$" || (!this.powershell && "*?[~".includes(char)))) {
+		if (this.heredoc === undefined && (char === "$" || (!this.powershell && "*?[~{}".includes(char)))) {
 			word.literal = false;
 		}
 		word.text += char;
@@ -914,7 +914,7 @@ function classifyTokens(tokens: readonly Token[], shell: Shell, input: PipelineI
 			list = parent.list;
 		} else if (redirection.test(op)) {
 			const target = tokens.at(++i);
-			if (!isValidRedirection(list, op, target)) {
+			if (!isValidRedirection(op, target)) {
 				return "general";
 			}
 		} else {
@@ -935,15 +935,16 @@ function classifySeparator(list: CommandList, shell: Shell, op: string): void {
 	}
 }
 
-function isValidRedirection(list: CommandList, op: string, target: Token | undefined): boolean {
+function isValidRedirection(op: string, target: Token | undefined): boolean {
 	if (target?.kind !== "word") {
 		return false;
 	}
+	if (!op.includes(">")) {
+		return true;
+	}
 	return (
-		!list.input.search ||
-		!op.includes(">") ||
-		target.text === "/dev/null" ||
-		(op === ">&" && /^(?:\d+|-)$/.test(target.text))
+		target.literal &&
+		((op !== "<>" && target.text === "/dev/null") || (op === ">&" && /^(?:\d+-?|-)$/.test(target.text)))
 	);
 }
 

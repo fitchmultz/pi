@@ -51,8 +51,11 @@ export function isPassiveUniq(args: readonly CommandArgument[]): boolean {
 			if (takesWrapperOperand(text, uniqOperands) && literalText(args.at(++i)) === undefined) {
 				return false;
 			}
-		} else if (++positional > 1) {
-			return false;
+		} else {
+			if (++positional > 1) {
+				return false;
+			}
+			options = false;
 		}
 	}
 	return true;
