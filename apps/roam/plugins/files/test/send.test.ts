@@ -65,6 +65,8 @@ const FILE = new File(["bytes"], "crash.log");
 const LARGE = new File([new Uint8Array(CHUNK_THRESHOLD + 1)], "large.bin");
 const ID = "a".repeat(32);
 const START = { status: 200, json: { uploadId: ID, url: "/up?day=token", chunkSize: CHUNK_SIZE, offset: 0 } };
+const SINGLE_CHUNK = { ...START, json: { ...START.json, chunkSize: LARGE.size } };
+const CHUNK_IDLE_MS = 60_000;
 
 /** A `putFile` with a live signal, as it settles: its status, or what it rejected with. */
 const settled = () =>
@@ -185,6 +187,49 @@ describe("putFile", () => {
 				["POST"],
 			);
 		}
+	});
+
+	it("aborts an inactive chunk as a network failure and retries the same offset", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const aborted = t.mock.method(FakeRequest.prototype, "abort");
+		script = [SINGLE_CHUNK, "held", { status: 200, json: { offset: LARGE.size } }, 200];
+		const sending = putFile("/up", LARGE, () => {}, new AbortController().signal);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		const stalled = last;
+		assert.equal(stalled?.method, "PUT");
+		t.mock.timers.tick(CHUNK_IDLE_MS);
+		assert.equal(aborted.mock.callCount(), 1, "an XHR with no events must be aborted before the session expires");
+		assert.equal(aborted.mock.calls[0]?.this, stalled);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(1000); // Past the first retry's backoff.
+		assert.equal(await sending, 200);
+		assert.deepEqual(
+			requests.map(({ method }) => method),
+			["POST", "PUT", "PUT", "POST"],
+		);
+		assert.equal(requests[2]?.url, stalled?.url);
+		assert.equal(aborted.mock.callCount(), 1);
+	});
+
+	it("gives an actively progressing chunk a fresh inactivity deadline and clears it on success", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const aborted = t.mock.method(FakeRequest.prototype, "abort");
+		script = [SINGLE_CHUNK, "held", 200];
+		const sending = putFile("/up", LARGE, () => {}, new AbortController().signal);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		const active = last;
+		assert.ok(active !== undefined);
+		assert.equal(active.method, "PUT");
+		t.mock.timers.tick(CHUNK_IDLE_MS - 1000);
+		active.upload.onprogress?.({ loaded: 1 });
+		t.mock.timers.tick(CHUNK_IDLE_MS - 1000);
+		assert.equal(aborted.mock.callCount(), 0, "progress since the original deadline keeps the request alive");
+		active.status = 200;
+		active.responseText = JSON.stringify({ offset: LARGE.size });
+		active.onload?.();
+		assert.equal(await sending, 200);
+		t.mock.timers.tick(CHUNK_IDLE_MS);
+		assert.equal(aborted.mock.callCount(), 0, "the settled chunk leaves no watchdog behind");
 	});
 
 	it("discards abandoned sessions after refusals or exhausted chunk retries", async (t) => {

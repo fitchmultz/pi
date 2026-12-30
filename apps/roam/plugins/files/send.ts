@@ -62,6 +62,8 @@ export async function putFile(
 type Reply = { readonly status: number; readonly text: string };
 const RETRYABLE = new Set([0, 408, 429, 500, 502, 503, 504, 520, 522, 524]);
 const RETRIES = 3;
+// Retry a stalled chunk while the server still has its upload session.
+const CHUNK_IDLE_MS = 60_000;
 
 /** Sends chunks in order, using the server's committed offset when a previous request's answer was lost. */
 async function chunked(
@@ -100,8 +102,13 @@ async function chunked(
 			const chunk = completing ? undefined : file.slice(offset, offset + chunkSize);
 			const reply = await retry(async () => {
 				if (chunk !== undefined) {
-					return await xhr("PUT", `${upload}&${OFFSET_PARAM}=${offset}`, chunk, signal, (loaded) =>
-						progress(offset + Math.min(loaded, chunk.size)),
+					return await xhr(
+						"PUT",
+						`${upload}&${OFFSET_PARAM}=${offset}`,
+						chunk,
+						signal,
+						(loaded) => progress(offset + Math.min(loaded, chunk.size)),
+						CHUNK_IDLE_MS,
 					);
 				}
 				const uncertain = state === "completing";
@@ -163,26 +170,52 @@ function xhr(
 	body: Blob | string | null,
 	signal: AbortSignal,
 	onProgress?: (sent: number) => void,
+	idleMs?: number,
 ): Promise<Reply> {
 	return new Promise<Reply>((answer, fail) => {
 		const request = new XMLHttpRequest();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let timedOut = false;
+		let settled = false;
 		const done = () => {
+			if (settled) return false;
+			settled = true;
+			clearTimeout(timer);
 			signal.removeEventListener("abort", abort);
 			request.upload.onprogress = null;
+			return true;
 		};
 		const resolve = (status: number) => {
-			done();
-			answer({ status, text: status === 0 ? "" : request.responseText });
+			if (!done()) return;
+			answer(timedOut || status === 0 ? { status: 0, text: "" } : { status, text: request.responseText });
 		};
 		const reject = (reason: unknown) => {
-			done();
-			fail(reason);
+			if (timedOut) resolve(0);
+			else if (done()) fail(reason);
 		};
 		const abort = () => {
 			request.abort();
 			reject(signal.reason);
 		};
-		if (onProgress !== undefined) request.upload.onprogress = (event) => onProgress(event.loaded);
+		const watch = () => {
+			if (idleMs === undefined) return;
+			clearTimeout(timer);
+			timer = setTimeout(() => {
+				timedOut = true;
+				request.abort();
+				// Some aborts dispatch `onabort` synchronously; others have no event to settle the request.
+				resolve(0);
+			}, idleMs);
+		};
+		let bytes = 0;
+		if (onProgress !== undefined)
+			request.upload.onprogress = ({ loaded }) => {
+				if (loaded > bytes) {
+					bytes = loaded;
+					watch();
+				}
+				onProgress(loaded);
+			};
 		request.onload = () => resolve(request.status);
 		request.onerror = () => resolve(0);
 		request.ontimeout = () => resolve(0);
@@ -192,6 +225,7 @@ function xhr(
 		try {
 			request.open(method, url);
 			if (typeof body === "string") request.setRequestHeader("content-type", "application/json");
+			watch();
 			request.send(body);
 		} catch (error) {
 			// A request that couldn't be sent has no answer either; why is a bug's, for the log.

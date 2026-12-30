@@ -456,15 +456,19 @@ describe("generation request media budget", () => {
 		expect(docPart.text).toMatch(/^\[Document [0-9a-f]+\]$/);
 	});
 
-	it("keeps stored media over HOOK_MEDIA_INLINE_MAX_BYTES as lightweight proxies without calling blobs.read, while inlining small media", async () => {
+	it("keeps >1 MiB video/document as file proxies without calling blobs.read, while materializing real base64 for small files and image/audio", async () => {
 		const blobs = new MemoryStorage().media;
 		const smallPdfBytes = new TextEncoder().encode("%PDF-1.7\n% small\n%%EOF\n");
 		const smallPdf = await blobs.put(smallPdfBytes, { mimeType: "application/pdf" });
 		const bigSize = HOOK_MEDIA_INLINE_MAX_BYTES + 1;
+		const bigImageBytes = new Uint8Array(bigSize);
+		bigImageBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const bigImage = await blobs.put(bigImageBytes, { mimeType: "image/png" });
+		const bigAudioBytes = new Uint8Array(bigSize);
+		bigAudioBytes.set(new TextEncoder().encode("RIFF1234WAVE"));
+		const bigAudio = await blobs.put(bigAudioBytes, { mimeType: "audio/wav" });
 		const bigVideoSha = "1".repeat(64);
 		const bigDocSha = "2".repeat(64);
-		const bigImageSha = "3".repeat(64);
-		const bigAudioSha = "4".repeat(64);
 		const storedSmallPdf = {
 			type: "document" as const,
 			filename: "small.pdf",
@@ -492,16 +496,16 @@ describe("generation request media budget", () => {
 		const storedBigImage = {
 			type: "image" as const,
 			mimeType: "image/png",
-			blobRef: `sha256-${bigImageSha}` as const,
-			sha256: bigImageSha,
-			size: bigSize,
+			blobRef: bigImage.ref,
+			sha256: bigImage.sha256,
+			size: bigImage.size,
 		};
 		const storedBigAudio = {
 			type: "audio" as const,
 			mimeType: "audio/wav",
-			blobRef: `sha256-${bigAudioSha}` as const,
-			sha256: bigAudioSha,
-			size: bigSize,
+			blobRef: bigAudio.ref,
+			sha256: bigAudio.sha256,
+			size: bigAudio.size,
 		};
 		const messages: PersistedMessage[] = [
 			{
@@ -518,7 +522,9 @@ describe("generation request media budget", () => {
 			blobs,
 			files,
 		);
-		expect(read).toHaveBeenCalledExactlyOnceWith(smallPdf.ref);
+		expect(read.mock.calls.map(([ref]) => ref)).toEqual([smallPdf.ref, bigImage.ref, bigAudio.ref]);
+		expect(read).not.toHaveBeenCalledWith(storedBigVideo.blobRef);
+		expect(read).not.toHaveBeenCalledWith(storedBigDoc.blobRef);
 		const content = hook[0]?.content;
 		if (!Array.isArray(content)) {
 			throw new Error("Expected array content");
@@ -542,8 +548,16 @@ describe("generation request media budget", () => {
 				mimeType: "application/pdf",
 				source: { kind: "file", path: storedBigDoc.blobRef, size: bigSize, mtimeMs: 0 },
 			},
-			{ type: "image", mimeType: "image/png", data: storedBigImage.blobRef },
-			{ type: "audio", mimeType: "audio/wav", data: storedBigAudio.blobRef },
+			{
+				type: "image",
+				mimeType: "image/png",
+				data: Buffer.from(bigImageBytes).toString("base64"),
+			},
+			{
+				type: "audio",
+				mimeType: "audio/wav",
+				data: Buffer.from(bigAudioBytes).toString("base64"),
+			},
 		]);
 		expect(files.get(content[0])).toEqual(storedSmallPdf);
 		expect(files.get(content[1])).toEqual(storedBigVideo);

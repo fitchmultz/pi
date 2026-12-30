@@ -1033,8 +1033,8 @@ async function requestMessages(
 	let messages: readonly Message[] | undefined;
 	const files = new WeakMap<object, StoredMedia>();
 	const snapshots = new WeakMap<object, JsonValue>();
-	// Keep the original base64 strings (or deferred blobRef tokens for >1 MiB image/audio) as keys rather than
-	// concatenating a second copy of each payload.
+	// Keep the original base64 strings as keys rather than concatenating a second copy of each payload.
+	// Keying by `part.type` (not `mimeType`) lets a hook correct `mimeType` while preserving blob identity.
 	const payloads = new Map<string, Map<string, StoredMedia>>();
 	// Deferred video/document proxies carry `source: { kind: "file", path: blobRef, ... }`.
 	const deferredFiles = new Map<string, StoredMedia>();
@@ -1043,47 +1043,67 @@ async function requestMessages(
 			const working = copyJson(committed, { omitUndefinedProperties: true }) as unknown as PersistedMessage[];
 			messages = await materializeHookMessages(model, working, runtime.media, files);
 			for (const message of messages) {
-				if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+				if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
 					continue;
+				}
 				for (const part of message.content) {
 					const stored = files.get(part);
-					if (!stored) continue;
+					if (!stored) {
+						continue;
+					}
 					snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
-					if (part.type === "text") continue;
+					if (part.type === "text") {
+						continue;
+					}
 					if (part.data === undefined) {
 						if (part.source.kind === "file") {
 							deferredFiles.set(`${part.type}:${part.source.path}`, stored);
 						}
 						continue;
 					}
-					const key = `${part.type}:${part.mimeType}`;
-					const group = payloads.get(key) ?? new Map<string, StoredMedia>();
+					const group = payloads.get(part.type) ?? new Map<string, StoredMedia>();
 					group.set(part.data, stored);
-					payloads.set(key, group);
+					payloads.set(part.type, group);
 				}
 			}
 		}
 		const replaced = await hook({ messages }, runtime, context);
-		if (replaced !== undefined) messages = replaced.messages;
+		if (replaced !== undefined) {
+			messages = replaced.messages;
+		}
 	});
-	if (!messages) return committed;
+	if (!messages) {
+		return committed;
+	}
 	return messages.map((message) => {
-		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
 			return message;
+		}
 		const content = message.content.map((part) => {
 			const saved = files.get(part);
-			if (saved && jsonEqual(snapshots.get(part)!, part as unknown as JsonValue)) return saved;
-			if (part.type === "text") return part;
+			const snapshot = snapshots.get(part);
+			if (saved && snapshot !== undefined && jsonEqual(snapshot, part as unknown as JsonValue)) {
+				return saved;
+			}
+			if (part.type === "text") {
+				return part;
+			}
 			if (part.data === undefined) {
-				if (part.source.kind !== "file") return part;
+				if (part.source.kind !== "file") {
+					return part;
+				}
 				const stored = deferredFiles.get(`${part.type}:${part.source.path}`);
-				if (!stored) return part;
+				if (!stored) {
+					return part;
+				}
 				const { source: _source, ...metadata } = part;
 				const { blobRef, sha256, size } = stored;
 				return { ...metadata, blobRef, sha256, size };
 			}
-			const stored = payloads.get(`${part.type}:${part.mimeType}`)?.get(part.data);
-			if (!stored) return part;
+			const stored = payloads.get(part.type)?.get(part.data);
+			if (!stored) {
+				return part;
+			}
 			const { data: _data, ...metadata } = part;
 			const { blobRef, sha256, size } = stored;
 			return { ...metadata, blobRef, sha256, size };

@@ -242,13 +242,13 @@ describe("generation recovery", () => {
 		}
 	});
 
-	it("never reads blobs over HOOK_MEDIA_INLINE_MAX_BYTES for beforeRequest hooks and restores canonical StoredMedia across deep clones", async () => {
+	it("never reads >1 MiB video/document blobs for beforeRequest hooks and restores canonical StoredMedia across deep clones", async () => {
 		const setup = chatSetup({
 			api: "google-interactions",
 			models: [
 				{
 					id: "faux-1",
-					input: ["text", "image", "video"],
+					input: ["text", "video", "document"],
 					inputLimits: { maxRequestBytes: 500 },
 				},
 			],
@@ -257,13 +257,10 @@ describe("generation recovery", () => {
 		const over = HOOK_MEDIA_INLINE_MAX_BYTES + 1024;
 		const videoBytes = new Uint8Array(over);
 		videoBytes.set([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20, 0, 0, 0, 0, 0x71, 0x74, 0x20, 0x20]);
-		const png1 = new Uint8Array(over);
-		png1.set([137, 80, 78, 71, 13, 10, 26, 10, 1]);
-		const png2 = new Uint8Array(over);
-		png2.set([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+		const pdfBytes = new Uint8Array(over);
+		pdfBytes.set(new TextEncoder().encode("%PDF-1.7\n"));
 		const storedVideo = await storage.media.put(videoBytes, { mimeType: "video/quicktime", filename: "clip.mov" });
-		const storedPng1 = await storage.media.put(png1, { mimeType: "image/png" });
-		const storedPng2 = await storage.media.put(png2, { mimeType: "image/png" });
+		const storedDoc = await storage.media.put(pdfBytes, { mimeType: "application/pdf", filename: "deck.pdf" });
 		const mediaParts = [
 			{
 				type: "video" as const,
@@ -274,18 +271,12 @@ describe("generation recovery", () => {
 				size: storedVideo.size,
 			},
 			{
-				type: "image" as const,
-				mimeType: "image/png",
-				blobRef: storedPng1.ref,
-				sha256: storedPng1.sha256,
-				size: storedPng1.size,
-			},
-			{
-				type: "image" as const,
-				mimeType: "image/png",
-				blobRef: storedPng2.ref,
-				sha256: storedPng2.sha256,
-				size: storedPng2.size,
+				type: "document" as const,
+				filename: "deck.pdf",
+				mimeType: "application/pdf",
+				blobRef: storedDoc.ref,
+				sha256: storedDoc.sha256,
+				size: storedDoc.size,
 			},
 		];
 		const readSpy = vi.spyOn(storage.media, "read");
@@ -294,10 +285,14 @@ describe("generation recovery", () => {
 		addHooks(setup.registry, GenerationTask, {
 			beforeRequest: ({ messages }) => {
 				hookSeen.push(messages[0]?.content);
-				if (hookSeen.length === 1) return undefined;
+				if (hookSeen.length === 1) {
+					return undefined;
+				}
 				return {
 					messages: structuredClone(messages).map((message, i) => {
-						if (i !== 0 || message.role !== "user" || typeof message.content === "string") return message;
+						if (i !== 0 || message.role !== "user" || typeof message.content === "string") {
+							return message;
+						}
 						return { ...message, content: [...message.content, { type: "text" as const, text: "cloned" }] };
 					}),
 				};
@@ -324,30 +319,35 @@ describe("generation recovery", () => {
 					mimeType: "video/quicktime",
 					source: { kind: "file", path: storedVideo.ref, size: storedVideo.size, mtimeMs: 0 },
 				},
-				{ type: "image", mimeType: "image/png", data: storedPng1.ref },
-				{ type: "image", mimeType: "image/png", data: storedPng2.ref },
+				{
+					type: "document",
+					filename: "deck.pdf",
+					mimeType: "application/pdf",
+					source: { kind: "file", path: storedDoc.ref, size: storedDoc.size, mtimeMs: 0 },
+				},
 			];
 			expect(hookSeen).toEqual([expectedProxy, expectedProxy]);
 			expect(canonicalSeen[0]).toMatchObject([
 				{ type: "text", text: expect.stringMatching(/^\[Video /) },
-				{ type: "text", text: expect.stringMatching(/^\[Image /) },
-				{ type: "text", text: expect.stringMatching(/^\[Image /) },
+				{ type: "text", text: expect.stringMatching(/^\[Document /) },
 			]);
-			const firstCanonical = canonicalSeen[0] as { type: string; text: string }[];
-			expect(firstCanonical[1]!.text).not.toBe(firstCanonical[2]!.text);
+			const firstCanonical = canonicalSeen[0];
+			if (!Array.isArray(firstCanonical)) {
+				throw new Error("Expected array canonical content");
+			}
 			expect(canonicalSeen[1]).toEqual([...firstCanonical, { type: "text", text: "cloned" }]);
 		} finally {
 			await harness.close(context);
 		}
 	});
 
-	it("preserves exact StoredMedia bindings for >1 MiB attachments across reorder, duplication, metadata edits, and fresh empty inserts", async () => {
+	it("restores >1 MiB video/document across reorder, duplication, and metadata/mimeType edits, while passing real base64 for >1 MiB image/audio", async () => {
 		const setup = chatSetup({
 			api: "google-interactions",
 			models: [
 				{
 					id: "faux-1",
-					input: ["text", "image", "video", "document"],
+					input: ["text", "image", "audio", "video", "document"],
 					inputLimits: { maxRequestBytes: 500 },
 				},
 			],
@@ -381,15 +381,20 @@ describe("generation recovery", () => {
 			]);
 			return bytes;
 		};
-		const makePng = (tag: number) => {
+		const makePdf = (tag: number) => {
 			const bytes = new Uint8Array(over);
-			bytes.set([137, 80, 78, 71, 13, 10, 26, 10, tag]);
+			bytes.set(new TextEncoder().encode(`%PDF-1.7\n%${tag}\n`));
 			return bytes;
 		};
+		const pngBytes = new Uint8Array(over);
+		pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+		const wavBytes = new Uint8Array(over);
+		wavBytes.set(new TextEncoder().encode("RIFF1234WAVE"));
 		const vidA = await storage.media.put(makeMp4(1), { mimeType: "video/mp4", filename: "a.mp4" });
 		const vidB = await storage.media.put(makeMp4(2), { mimeType: "video/mp4", filename: "b.mp4" });
-		const pngA = await storage.media.put(makePng(1), { mimeType: "image/png" });
-		const pngB = await storage.media.put(makePng(2), { mimeType: "image/png" });
+		const docA = await storage.media.put(makePdf(1), { mimeType: "application/pdf", filename: "a.pdf" });
+		const pngA = await storage.media.put(pngBytes, { mimeType: "image/png" });
+		const wavA = await storage.media.put(wavBytes, { mimeType: "audio/wav" });
 		const initialParts = [
 			{
 				type: "video" as const,
@@ -408,6 +413,14 @@ describe("generation recovery", () => {
 				size: vidB.size,
 			},
 			{
+				type: "document" as const,
+				filename: "a.pdf",
+				mimeType: "application/pdf",
+				blobRef: docA.ref,
+				sha256: docA.sha256,
+				size: docA.size,
+			},
+			{
 				type: "image" as const,
 				mimeType: "image/png",
 				blobRef: pngA.ref,
@@ -415,44 +428,74 @@ describe("generation recovery", () => {
 				size: pngA.size,
 			},
 			{
-				type: "image" as const,
-				mimeType: "image/png",
-				blobRef: pngB.ref,
-				sha256: pngB.sha256,
-				size: pngB.size,
+				type: "audio" as const,
+				mimeType: "audio/wav",
+				blobRef: wavA.ref,
+				sha256: wavA.sha256,
+				size: wavA.size,
 			},
 		];
 		const readSpy = vi.spyOn(storage.media, "read");
 		let turn = 0;
+		let hookImageData: string | undefined;
+		let hookAudioData: string | undefined;
 		const canonicalTurns: unknown[] = [];
 		const sentTurns: unknown[] = [];
 		addHooks(setup.registry, GenerationTask, {
 			beforeRequest: ({ messages }) => {
 				turn += 1;
-				if (turn === 1) return undefined;
+				const firstOriginal = messages[0];
+				if (turn === 1 && firstOriginal?.role === "user" && Array.isArray(firstOriginal.content)) {
+					const imgPart = firstOriginal.content[3];
+					const audPart = firstOriginal.content[4];
+					if (imgPart?.type === "image") {
+						hookImageData = imgPart.data;
+					}
+					if (audPart?.type === "audio") {
+						hookAudioData = audPart.data;
+					}
+					return undefined;
+				}
 				const cloned = structuredClone(messages);
 				const first = cloned[0];
-				if (first?.role !== "user" || typeof first.content === "string") return { messages: cloned };
+				if (first?.role !== "user" || typeof first.content === "string") {
+					return { messages: cloned };
+				}
+				const [p0, p1, p2, p3, p4] = first.content;
+				if (!p0 || !p1 || !p2 || !p3 || !p4) {
+					return { messages: cloned };
+				}
 				if (turn === 2) {
-					// Reorder both videos and both >1 MiB PNGs after structuredClone.
-					first.content = [first.content[1]!, first.content[0]!, first.content[3]!, first.content[2]!];
+					// Reorder >1 MiB videos and document after structuredClone.
+					first.content = [p1, p0, p2];
 				} else if (turn === 3) {
-					// Duplicate both a >1 MiB video and a >1 MiB PNG after structuredClone.
-					first.content = [
-						first.content[0]!,
-						structuredClone(first.content[0]!),
-						first.content[2]!,
-						structuredClone(first.content[2]!),
-					];
+					// Duplicate >1 MiB video and document after structuredClone.
+					first.content = [p0, structuredClone(p0), p2, structuredClone(p2)];
 				} else if (turn === 4) {
-					// Mutate options on a >1 MiB video (must restore StoredMedia with edited metadata, never leak source.kind === "file").
-					const video = first.content[0]!;
-					if (video.type === "video") {
-						first.content = [{ ...video, options: { fps: 2 } }];
+					// Edit mimeType, filename, and options on >1 MiB video and document (must restore StoredMedia, never leak file source).
+					const edited: typeof first.content = [];
+					if (p0.type === "video") {
+						edited.push({ ...p0, mimeType: "video/quicktime", options: { fps: 2 } });
 					}
+					if (p2.type === "document") {
+						edited.push({
+							...p2,
+							mimeType: "application/pdf",
+							filename: "renamed.pdf",
+							options: { startPage: 1, endPage: 1 },
+						});
+					}
+					first.content = edited;
 				} else if (turn === 5) {
-					// Drop all deferred PNGs and insert a brand-new empty image part (must NOT steal dropped blobs).
-					first.content = [{ type: "image", mimeType: "image/png", data: "" }];
+					// Edit mimeType on >1 MiB image and audio (real base64 bytes must still restore canonical StoredMedia).
+					const edited: typeof first.content = [];
+					if (p3.type === "image") {
+						edited.push({ ...p3, mimeType: "image/webp" });
+					}
+					if (p4.type === "audio") {
+						edited.push({ ...p4, mimeType: "audio/mpeg" });
+					}
+					first.content = edited;
 				}
 				return { messages: cloned };
 			},
@@ -471,29 +514,52 @@ describe("generation recovery", () => {
 				const submission = await root.submit({ type: "input", content }, context);
 				expect((await submission.wait(context)).status).toBe("done");
 			}
-			expect(readSpy).not.toHaveBeenCalled();
+			// Zero blobs.read calls for >1 MiB video and document across all 5 turns.
+			expect(readSpy).not.toHaveBeenCalledWith(vidA.ref);
+			expect(readSpy).not.toHaveBeenCalledWith(vidB.ref);
+			expect(readSpy).not.toHaveBeenCalledWith(docA.ref);
+			// >1 MiB image and audio received valid real base64 bytes in hooks, never a blobRef token.
+			expect(hookImageData).toBe(Buffer.from(pngBytes).toString("base64"));
+			expect(hookAudioData).toBe(Buffer.from(wavBytes).toString("base64"));
 
-			const baseline = canonicalTurns[0] as { type: string; text: string }[];
-			expect(baseline).toHaveLength(4);
-			expect(baseline[0]!.text).not.toBe(baseline[1]!.text);
-			expect(baseline[2]!.text).not.toBe(baseline[3]!.text);
+			const baseline = canonicalTurns[0];
+			if (!Array.isArray(baseline)) {
+				throw new Error("Expected array canonical content");
+			}
+			expect(baseline).toHaveLength(5);
+			expect(baseline[0]).not.toEqual(baseline[1]);
 
-			// Turn 2: reordered videos and PNGs kept their exact original blob identities.
-			expect(canonicalTurns[1]).toEqual([baseline[1], baseline[0], baseline[3], baseline[2]]);
+			// Turn 2: reordered >1 MiB videos and document kept exact original blob identities.
+			expect(canonicalTurns[1]).toEqual([baseline[1], baseline[0], baseline[2]]);
 
-			// Turn 3: duplicated video and PNG both restored as canonical StoredMedia (zero data:"" or file-source leaks).
+			// Turn 3: duplicated >1 MiB video and document both restored cleanly as canonical StoredMedia.
 			expect(canonicalTurns[2]).toEqual([baseline[0], baseline[0], baseline[2], baseline[2]]);
 
-			// Turn 4: metadata edit on >1 MiB video restored StoredMedia with edited options/filename and never leaked source.kind === "file".
-			const editedCanonical = canonicalTurns[3] as { type: string; text: string }[];
-			expect(editedCanonical).toHaveLength(1);
-			expect(editedCanonical[0]!.text).toMatch(/^\[Video [0-9a-f]+\]$/);
-			expect(editedCanonical[0]!.text).not.toBe(baseline[0]!.text);
+			// Turn 4: mimeType/filename/options edits on >1 MiB video and document restored StoredMedia and never leaked file sources.
+			const editedFiles = canonicalTurns[3];
+			if (!Array.isArray(editedFiles)) {
+				throw new Error("Expected array canonical content");
+			}
+			expect(editedFiles).toMatchObject([
+				{ type: "text", text: expect.stringMatching(/^\[Video [0-9a-f]+\]$/) },
+				{ type: "text", text: expect.stringMatching(/^\[Document [0-9a-f]+\]$/) },
+			]);
+			expect(editedFiles[0]).not.toEqual(baseline[0]);
+			expect(editedFiles[1]).not.toEqual(baseline[2]);
 			expect(JSON.stringify(sentTurns[3])).not.toContain(vidA.ref);
+			expect(JSON.stringify(sentTurns[3])).not.toContain(docA.ref);
 
-			// Turn 5: fresh empty image did not steal any dropped deferred PNG blob (no StoredMedia left, so canonicalContext is omitted and wire message carries literal empty image).
-			expect(canonicalTurns[4]).toBeUndefined();
-			expect(sentTurns[4]).toEqual([{ type: "image", mimeType: "image/png", data: "" }]);
+			// Turn 5: mimeType edits on >1 MiB image and audio restored canonical StoredMedia with corrected mimeType.
+			const editedMedia = canonicalTurns[4];
+			if (!Array.isArray(editedMedia)) {
+				throw new Error("Expected array canonical content");
+			}
+			expect(editedMedia).toMatchObject([
+				{ type: "text", text: expect.stringMatching(/^\[Image [0-9a-f]+\]$/) },
+				{ type: "text", text: expect.stringMatching(/^\[Audio [0-9a-f]+\]$/) },
+			]);
+			expect(editedMedia[0]).not.toEqual(baseline[3]);
+			expect(editedMedia[1]).not.toEqual(baseline[4]);
 		} finally {
 			await harness.close(context);
 		}
