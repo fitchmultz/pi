@@ -293,17 +293,17 @@ await it("owns Option+R and Escape in the selected pane while a sibling composer
 	assert.ok(sibling.contains(focused));
 	select(paragraph);
 	await present(FLOATING);
-	assert.equal(document.activeElement, focused, "the selection did not move keyboard focus");
+	assert.ok(document.activeElement === focused, "the selection did not move keyboard focus");
 	assert.equal(optionR(), true);
 	await present(`[data-selected-pane] ${PREVIEW}`);
 	assert.ok(recipient.contains(document.activeElement));
-	assert.equal(document.querySelector(`[data-other-pane] ${PREVIEW}`), null);
+	assert.ok(document.querySelector(`[data-other-pane] ${PREVIEW}`) === null);
 	assert.equal(sibling.textContent, "");
 
 	await w.page.user.click(sibling);
 	select(paragraph);
 	await present(FLOATING);
-	assert.equal(document.activeElement, focused);
+	assert.ok(document.activeElement === focused);
 	await w.page.user.keyboard("{Escape}");
 	await gone(FLOATING);
 	assert.equal(stopped, 0, "Escape did not stop the other pane");
@@ -325,12 +325,12 @@ await it("does not offer temporary selection actions in the command menu", async
 
 await it("keeps the selection and Reply if the host's composer is unavailable", async () => {
 	const w = await opened({ composer: false });
-	assert.equal(document.querySelector(COMPOSER), null);
+	assert.ok(document.querySelector(COMPOSER) === null);
 	select(w.first);
 	const reply = await present(FLOATING);
 	await w.page.user.click(reply);
 	assert.equal(document.getSelection()?.toString().trim(), FIRST);
-	assert.equal(document.querySelector(FLOATING), reply);
+	assert.ok(document.querySelector(FLOATING) === reply);
 });
 
 await it("quotes an inline mention using its full copy text without an extra line break", async () => {
@@ -452,7 +452,7 @@ await it("removing both quotes after a quote-only refusal leaves an empty compos
 	}
 	await gone(PREVIEW);
 	assert.equal((await present(COMPOSER)).textContent, "");
-	assert.equal(w.page.screen.queryByRole("button", { name: "Send" }), null);
+	assert.ok(w.page.screen.queryByRole("button", { name: "Send" }) === null);
 	await w.page.screen.findByRole("button", { name: "Stop" });
 	await w.page.user.keyboard("{Escape}");
 	await waitFor(() => assert.equal(stops, 1));
@@ -493,7 +493,7 @@ await it("ignores text selected in controls and leaves collapsed details out of 
 		select(await w.page.screen.findByText(text));
 		assert.equal(document.getSelection()?.toString().trim(), text);
 		await w.page.loaded();
-		assert.equal(document.querySelector(FLOATING), null);
+		assert.ok(document.querySelector(FLOATING) === null);
 	}
 	select(w.page.screen.getByText("Part of the transcript"), w.page.screen.getByText("End of passage"));
 	const visible = selection().toString().trim();
