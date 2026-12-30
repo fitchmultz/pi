@@ -106,13 +106,18 @@ describe("InteractiveMode compaction events", () => {
 			],
 			expect.any(Map),
 			{},
+			expect.any(Map),
 		);
-		const [items, messageMeta] = fakeThis.renderSessionItems.mock.calls[0] as [
+		const [items, messageMeta, , sourceEntries] = fakeThis.renderSessionItems.mock.calls[0] as [
 			unknown[],
 			Map<unknown, { id: string; timestamp: string }>,
+			unknown,
+			Map<unknown, SessionEntry>,
 		];
 		expect(messageMeta.get(items[0])).toEqual({ id: "current", timestamp: "2025-01-02T00:00:00Z" });
 		expect(messageMeta.get(items[2])).toEqual({ id: "previous", timestamp: "2025-01-01T00:00:00Z" });
+		expect(sourceEntries.get(items[0])).toBe(entries[0]);
+		expect(sourceEntries.get(items[2])).toBe(entries[1]);
 	});
 
 	test("appends the latest compaction summary and cost without clearing earlier entries", async () => {

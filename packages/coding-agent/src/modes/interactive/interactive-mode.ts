@@ -522,6 +522,15 @@ function disposeChatContainer(chatContainer: Container | undefined, preserve?: R
 	chatContainer.clear();
 }
 
+function disposeTranscript(
+	chatContainer: Container | undefined,
+	pendingTools: Map<string, ToolExecutionComponent> | undefined,
+): void {
+	const pending = pendingTools ? new Set(pendingTools.values()) : undefined;
+	disposePendingTools(pendingTools);
+	disposeChatContainer(chatContainer, pending);
+}
+
 /** Keep the spacer and total together so adjacent notices can join at either end of the transcript. */
 class CacheWarmingNotice extends Container {
 	private readonly entry: UsageEntry;
@@ -665,9 +674,11 @@ function projectSessionEntriesToRenderItems(
 	transcriptExit = false,
 ): {
 	items: RenderSessionItem[];
-	messageEntries: Map<AgentMessage, SessionEntry>;
+	messageMeta: Map<AgentMessage, Pick<SessionEntry, "id" | "timestamp">>;
+	sourceEntries: Map<AgentMessage, SessionEntry>;
 } {
-	const messageEntries = new Map<AgentMessage, SessionEntry>();
+	const messageMeta = new Map<AgentMessage, Pick<SessionEntry, "id" | "timestamp">>();
+	const sourceEntries = new Map<AgentMessage, SessionEntry>();
 	const visible = omittedEntryIds.size > 0 ? entries.filter((entry) => !omittedEntryIds.has(entry.id)) : entries;
 	const project = (entry: SessionEntry, source: SessionEntry): RenderSessionItem[] => {
 		if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
@@ -675,7 +686,8 @@ function projectSessionEntriesToRenderItems(
 		}
 		const messages = sessionEntryToContextMessages(entry);
 		for (const msg of messages) {
-			messageEntries.set(msg, source);
+			messageMeta.set(msg, { id: source.id, timestamp: source.timestamp });
+			sourceEntries.set(msg, source);
 		}
 		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage && messages.length > 0) {
 			return [...messages, { type: "compaction_cost", kind: entry.type, usage: entry.usage }];
@@ -684,7 +696,7 @@ function projectSessionEntriesToRenderItems(
 	};
 	const hydrated = transcriptExit ? visible : materializeJournalEntries(visible);
 	if (!diagnostics?.size)
-		return { items: hydrated.flatMap((entry, index) => project(entry, visible[index]!)), messageEntries };
+		return { items: hydrated.flatMap((entry, index) => project(entry, visible[index]!)), messageMeta, sourceEntries };
 	// A context edit can hide a failed reply without hiding the diagnostic printed after it.
 	const items: RenderSessionItem[] = [];
 	if (entries[0]?.parentId === null) {
@@ -696,7 +708,7 @@ function projectSessionEntriesToRenderItems(
 		const rows = diagnostics.get(entry.id);
 		if (rows) for (const row of rows) items.push(row);
 	}
-	return { items, messageEntries };
+	return { items, messageMeta, sourceEntries };
 }
 
 function transcriptExitMessage(message: AgentMessage, entry: SessionEntry, needsImageData: boolean): AgentMessage {
@@ -3059,7 +3071,7 @@ export class InteractiveMode {
 
 	private renderCurrentSessionState(): void {
 		this.loadedResourcesContainer.clear();
-		this.disposeTranscript();
+		disposeTranscript(this.chatContainer, this.pendingTools);
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
 		this.pendingMessagesContainer.clear();
@@ -5113,8 +5125,9 @@ export class InteractiveMode {
 
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
-		messageEntries: ReadonlyMap<AgentMessage, SessionEntry>,
+		messageMeta: ReadonlyMap<AgentMessage, Pick<SessionEntry, "id" | "timestamp">> | undefined,
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
+		sourceEntries?: ReadonlyMap<AgentMessage, SessionEntry>,
 	): void {
 		const renderedPendingTools = new Map<string, { component: ToolExecutionComponent; customResult: boolean }>();
 		const showMisses = this.settingsManager.getNotices().cacheMisses;
@@ -5145,12 +5158,13 @@ export class InteractiveMode {
 			}
 
 			const message = item;
-			const entry = messageEntries.get(message);
+			const meta = messageMeta?.get(message);
+			const entry = sourceEntries?.get(message);
 			// Assistant messages need special handling for tool calls
 			if (message.role === "assistant") {
 				this.addMessageToChat(message, {
-					messageId: entry?.id,
-					timestamp: entry?.timestamp,
+					messageId: meta?.id,
+					timestamp: meta?.timestamp,
 				});
 				// Render tool call components
 				for (const content of message.content) {
@@ -5234,8 +5248,8 @@ export class InteractiveMode {
 			} else {
 				// All other messages use standard rendering
 				this.addMessageToChat(message, {
-					messageId: entry?.id,
-					timestamp: entry?.timestamp,
+					messageId: meta?.id,
+					timestamp: meta?.timestamp,
 					entry,
 					transcriptExit: options.transcriptExit,
 				});
@@ -5256,13 +5270,13 @@ export class InteractiveMode {
 		entries: readonly SessionEntry[],
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
 	): void {
-		const { items, messageEntries } = projectSessionEntriesToRenderItems(
+		const { items, messageMeta, sourceEntries } = projectSessionEntriesToRenderItems(
 			entries,
 			this.transcriptIndex.omitted,
 			this.deferredDiagnostics,
 			options.transcriptExit,
 		);
-		this.renderSessionItems(items, messageEntries, options);
+		this.renderSessionItems(items, messageMeta, options, sourceEntries);
 	}
 
 	private prependDeferredTranscriptFrom(chunkStart: number, preserveViewport = true): boolean {
@@ -5499,8 +5513,11 @@ export class InteractiveMode {
 			return;
 		}
 
-		const { items, messageEntries } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
-		this.renderSessionItems(items, messageEntries, options);
+		const { items, messageMeta, sourceEntries } = projectSessionEntriesToRenderItems(
+			entries,
+			this.transcriptIndex.omitted,
+		);
+		this.renderSessionItems(items, messageMeta, options, sourceEntries);
 	}
 
 	/** The last two summaries bound mounted rows, never the history available to the reader. */
@@ -9137,13 +9154,7 @@ export class InteractiveMode {
 			this.isInitialized = false;
 			await this.stopInteractiveTui(fullscreenExitOutput);
 		}
-		this.disposeTranscript();
+		disposeTranscript(this.chatContainer, this.pendingTools);
 		this.unregisterSignalHandlers();
-	}
-
-	private disposeTranscript(): void {
-		const pending = new Set(this.pendingTools.values());
-		disposePendingTools(this.pendingTools);
-		disposeChatContainer(this.chatContainer, pending);
 	}
 }

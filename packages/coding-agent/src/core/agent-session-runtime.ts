@@ -664,7 +664,7 @@ export class AgentSessionRuntime {
 					if (this.strictFinalization || disposition === "handoff") {
 						if (disposition === "handoff") session.abortBash();
 						await session.abort();
-						if (disposition === "handoff") await session.waitForIdle();
+						if (disposition === "handoff") await session.waitForSettled();
 						if (this.strictFinalization) await session.extensionRunner.emitShutdownStrict(event);
 						else await emitSessionShutdownEvent(session.extensionRunner, event);
 					} else {

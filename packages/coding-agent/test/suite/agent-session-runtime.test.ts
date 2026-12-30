@@ -576,24 +576,24 @@ describe("AgentSessionRuntime characterization", () => {
 			const closing = runtime.dispose({ disposition: () => "handoff" });
 			const completion = Promise.allSettled([work, closing]);
 			await blocked.promise;
-			const idle = vi.fn();
-			const waiting = session.waitForIdle().then(idle);
+			const settled = vi.fn();
+			const waiting = session.waitForSettled().then(settled);
 			try {
 				await new Promise<void>((resolve) => setImmediate(resolve));
 				if (phase === "agent settlement") {
 					expect(session.isSettling).toBe(true);
-					expect(session.isIdle).toBe(false);
+					expect(session.isIdle).toBe(true);
 				} else {
 					expect(session.workingSessionGate.busy).toBe(true);
 				}
-				expect(idle.mock.calls.length).toBe(0);
+				expect(settled.mock.calls.length).toBe(0);
 				expect(capture.mock.calls.length).toBe(0);
 			} finally {
 				release.resolve();
 				await completion;
 			}
 			await Promise.all([work, closing, waiting]);
-			expect(idle).toHaveBeenCalledOnce();
+			expect(settled).toHaveBeenCalledOnce();
 			expect(capture).toHaveBeenCalledOnce();
 		},
 	);

@@ -979,7 +979,7 @@ export class AgentSession {
 		) {
 			return false;
 		}
-		return boundary === "settled" ? this.isIdle : !this.isCompacting && !this.isRetrying;
+		return boundary === "settled" ? this.isIdle && !this.isSettling : !this.isCompacting && !this.isRetrying;
 	}
 
 	private async _grantWorkingSession(boundary: WorkingSessionBoundary): Promise<void> {
@@ -3155,10 +3155,6 @@ export class AgentSession {
 	}
 
 	get isIdle(): boolean {
-		return this._isForegroundIdle && !this.isSettling;
-	}
-
-	private get _isForegroundIdle(): boolean {
 		return (
 			!this._isAgentRunActive &&
 			!this.agent.state.isStreaming &&
@@ -3168,7 +3164,7 @@ export class AgentSession {
 		);
 	}
 
-	/** Settled handlers and the turns they deferred. */
+	/** Settled handlers and the turns they deferred can still be pending when the foreground is idle. */
 	get isSettling(): boolean {
 		return this._isEmittingAgentSettled || this._deferredSettledActions.length > 0 || this._settledBatches.size > 0;
 	}
@@ -4897,12 +4893,16 @@ export class AgentSession {
 	}
 
 	waitForIdle(): Promise<void> {
-		// A command inside the gate cannot wait for its own admission or settled batch to end.
-		return this._waitForIdle(this.workingSessionGate.inActivity ? "foreground" : "settled");
+		return this._waitForIdle("foreground");
+	}
+
+	/** Handoff must join settled handlers and admitted activity before it can capture. */
+	waitForSettled(): Promise<void> {
+		return this._waitForIdle("settled");
 	}
 
 	private _isIdleAt(boundary: "foreground" | "settled"): boolean {
-		return boundary === "foreground" ? this._isForegroundIdle : this.isIdle && !this.workingSessionGate.busy;
+		return this.isIdle && (boundary === "foreground" || (!this.isSettling && !this.workingSessionGate.busy));
 	}
 
 	private _waitForIdle(boundary: "foreground" | "settled"): Promise<void> {
@@ -6209,8 +6209,7 @@ export class AgentSession {
 				getScopedModels: () => this._scopedModels,
 				getPendingTools: () => this._pendingTools(),
 				getPendingMcpTools: () => this._pendingSavedMcpTools(),
-				// Extension contexts report foreground idleness even inside agent_settled handlers.
-				isIdle: () => this._isForegroundIdle,
+				isIdle: () => this.isIdle,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 				getSignal: () => this.agent.signal ?? this._agentRunAbortController?.signal,
 				abort: () => {
