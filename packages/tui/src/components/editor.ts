@@ -1,6 +1,6 @@
 import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } from "../autocomplete.ts";
 import { getKeybindings } from "../keybindings.ts";
-import { decodePrintableKey, matchesKey } from "../keys.ts";
+import { decodePrintableKey, isControlCodepoint, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
 import {
 	type Component,
@@ -29,13 +29,9 @@ import { SelectList, type SelectListLayoutOptions, type SelectListTheme } from "
 const graphemeSegmenter = getGraphemeSegmenter();
 const wordSegmenter = getWordSegmenter();
 
-function isControlCodeUnit(code: number): boolean {
-	return code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f);
-}
-
 function hasControlChars(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
-		if (isControlCodeUnit(text.charCodeAt(i))) return true;
+		if (isControlCodepoint(text.charCodeAt(i))) return true;
 	}
 	return false;
 }
@@ -1407,7 +1403,7 @@ export class Editor implements Component, Focusable {
 		// Filter out non-printable control characters except newlines (C0, DEL 0x7F, C1 0x80-0x9F)
 		let filteredText = cleanText
 			.split("")
-			.filter((char) => char === "\n" || !isControlCodeUnit(char.charCodeAt(0)))
+			.filter((char) => char === "\n" || !isControlCodepoint(char.charCodeAt(0)))
 			.join("");
 
 		// If pasting a file path (starts with /, ~, or .) and the character before
@@ -1720,18 +1716,14 @@ export class Editor implements Component, Focusable {
 	private moveToLineStart(): void {
 		this.lastAction = null;
 		this.setCursorCol(0);
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	private moveToLineEnd(): void {
 		this.lastAction = null;
 		const currentLine = this.state.lines[this.state.cursorLine] || "";
 		this.setCursorCol(currentLine.length);
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	private deleteToStartOfLine(): void {
@@ -1768,9 +1760,7 @@ export class Editor implements Component, Focusable {
 			this.onChange(this.getText());
 		}
 
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	private deleteToEndOfLine(): void {
@@ -1804,9 +1794,7 @@ export class Editor implements Component, Focusable {
 			this.onChange(this.getText());
 		}
 
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	private deleteWordBackwards(): void {
@@ -1851,9 +1839,7 @@ export class Editor implements Component, Focusable {
 			this.onChange(this.getText());
 		}
 
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	private deleteWordForward(): void {
@@ -1895,9 +1881,7 @@ export class Editor implements Component, Focusable {
 			this.onChange(this.getText());
 		}
 
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	private handleForwardDelete(): void {
@@ -2093,9 +2077,7 @@ export class Editor implements Component, Focusable {
 		const targetVisualLine = Math.max(0, Math.min(layout.rows.length - 1, currentVisualLine + direction * pageSize));
 
 		this.moveToVisualLine(layout, currentVisualLine, targetVisualLine);
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	private moveWordBackwards(): void {
@@ -2108,9 +2090,7 @@ export class Editor implements Component, Focusable {
 				this.state.cursorLine--;
 				const prevLine = this.state.lines[this.state.cursorLine] || "";
 				this.setCursorCol(prevLine.length);
-				if (this.autocompleteState) {
-					this.updateAutocomplete();
-				}
+				this.updateAutocomplete();
 			}
 			return;
 		}
@@ -2121,9 +2101,7 @@ export class Editor implements Component, Focusable {
 				isAtomicSegment: this.isAtomicSegment,
 			}),
 		);
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	/**
@@ -2204,9 +2182,7 @@ export class Editor implements Component, Focusable {
 			this.onChange(this.getText());
 		}
 
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	/**
@@ -2304,9 +2280,7 @@ export class Editor implements Component, Focusable {
 			if (idx !== -1) {
 				this.state.cursorLine = lineIdx;
 				this.setCursorCol(idx);
-				if (this.autocompleteState) {
-					this.updateAutocomplete();
-				}
+				this.updateAutocomplete();
 				return;
 			}
 		}
@@ -2322,9 +2296,7 @@ export class Editor implements Component, Focusable {
 			if (this.state.cursorLine < this.state.lines.length - 1) {
 				this.state.cursorLine++;
 				this.setCursorCol(0);
-				if (this.autocompleteState) {
-					this.updateAutocomplete();
-				}
+				this.updateAutocomplete();
 			}
 			return;
 		}
@@ -2335,9 +2307,7 @@ export class Editor implements Component, Focusable {
 				isAtomicSegment: this.isAtomicSegment,
 			}),
 		);
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
+		this.updateAutocomplete();
 	}
 
 	// Slash menu only allowed on the first line of the editor

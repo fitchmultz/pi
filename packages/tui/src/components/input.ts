@@ -1,5 +1,5 @@
 import { getKeybindings } from "../keybindings.ts";
-import { decodePrintableKey } from "../keys.ts";
+import { decodePrintableKey, isControlCodepoint } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
 import {
 	type Component,
@@ -14,10 +14,6 @@ import { getGraphemeSegmenter, isWhitespaceChar, sliceByColumn, truncateToWidth,
 import { findWordBackward, findWordForward } from "../word-navigation.ts";
 
 const segmenter = getGraphemeSegmenter();
-
-function isControlCodeUnit(code: number): boolean {
-	return code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f);
-}
 
 interface InputState {
 	value: string;
@@ -230,7 +226,7 @@ export class Input implements Component, Focusable {
 
 		// Regular character input - accept printable characters including Unicode,
 		// but reject control characters (C0: 0x00-0x1F, DEL: 0x7F, C1: 0x80-0x9F)
-		const hasControlChars = [...data].some((ch) => isControlCodeUnit(ch.charCodeAt(0)));
+		const hasControlChars = [...data].some((ch) => isControlCodepoint(ch.charCodeAt(0)));
 		if (!hasControlChars) {
 			this.insertCharacter(data);
 		}
@@ -410,7 +406,7 @@ export class Input implements Component, Focusable {
 		const normalized = pastedText.replace(/\r\n/g, "").replace(/\r/g, "").replace(/\n/g, "").replace(/\t/g, "    ");
 		let cleanText = "";
 		for (let i = 0; i < normalized.length; i++) {
-			if (!isControlCodeUnit(normalized.charCodeAt(i))) {
+			if (!isControlCodepoint(normalized.charCodeAt(i))) {
 				cleanText += normalized[i];
 			}
 		}
