@@ -4,10 +4,30 @@
  */
 
 .transcript {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	flex: 1;
 	min-block-size: 0;
+}
+
+/* A sibling of the list: rows' content-visibility and the scroller don't clip the action. */
+.selectionReply {
+	position: absolute;
+	z-index: 2;
+	display: flex;
+	padding: var(--semantic-dimension-space-gap-x-small);
+	pointer-events: none;
+}
+
+.selectionReply > button {
+	pointer-events: auto;
+}
+
+@media (pointer: coarse) {
+	.selectionReply > button {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
 }
 
 .loading,

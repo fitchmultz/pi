@@ -227,6 +227,9 @@ export const catalog = {
 			`${name}、${description}、選択済み。${key}キーで外せます`,
 		chipRemoved: (name: string) => `${name}を外しました`,
 		quote: "引用",
+		reply: "返信",
+		replyingTo: "返信先：",
+		removeReplyQuote: (snippet: string) => `引用を削除：${snippet}`,
 		upload: "アップロード",
 		uploadedFile: "ファイル",
 		attach: "ファイルを添付",
@@ -369,5 +372,7 @@ export const catalog = {
 		swarmFailed: (count: number) => `${formatNumber(count)}件失敗`,
 		swarmStopped: (count: number) => `${formatNumber(count)}件停止`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)}件失敗 · ${reason}`,
+		activityItem: (name: string) => `アクティビティ · ${name}`,
+		activityUpdates: (count: number) => `アクティビティ · ${formatNumber(count)}件の更新`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

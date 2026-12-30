@@ -14,6 +14,8 @@ import {
 	type ComposerActions,
 	type ComposerAttachDetails,
 	type ComposerSubmitDetails,
+	Message as ElanorMessage,
+	IconButton,
 	Notice,
 } from "@earendil-works/elanor-react";
 import { type Context, checkValue, isChordError, type PersonId, type SessionId } from "@earendil-works/pi-roam/v1";
@@ -57,6 +59,8 @@ import {
 	ChipPlaceContext,
 	chipDeletion,
 	chipSelectable,
+	editorWords,
+	isAttachedQuote,
 	isUpload,
 	type Message,
 	type MessageChip,
@@ -68,6 +72,7 @@ import {
 	toParts,
 	toText,
 	type UploadChip,
+	withAttachedQuotes,
 } from "./chips.tsx";
 import styles from "./composer.module.css";
 import { ComposerButtons, keepFocusOnControls } from "./composer-buttons.tsx";
@@ -417,7 +422,8 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			// says.
 			const whenBusy = picked.current?.whenBusy ?? "steer";
 			const how = { whenBusy, to: picked.current?.to ?? modeTo(latest.current.props.chat) };
-			const message = (at === undefined ? undefined : withChipAt(value, at.at, at.chip)) ?? value;
+			const words = (at === undefined ? undefined : withChipAt(value, at.at, at.chip)) ?? value;
+			const message = withAttachedQuotes(words, store.read().value);
 			// Enter submits even when the send button is disabled: drop an empty message here. A file is something sent,
 			// whatever its name (its chip reads as its name until it lands).
 			const parts = toParts(message);
@@ -583,11 +589,16 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			attach: attachable ? (files) => actions.current?.attach([...files]) : undefined,
 			quote: (quote) => {
 				const composer = actions.current;
-				if (composer === null) return;
-				const value = quotedValue(quote, composer.getValue());
-				if (value.length > 0) composer.insert(value, { startLine: true });
+				if (composer === null) return false;
+				const draft = store.read().value;
+				const value = quotedValue(quote, draft);
+				let accepted = value.length > 0;
+				if (accepted && quote.kind === "text")
+					store.edit(withAttachedQuotes(editorWords(draft), [...draft, ...value]));
+				else if (accepted) accepted = composer.insert(value, { startLine: true });
 				// Not `focusText`: focus on a touch screen too, as the person asked to reply (spec, "Focus and keyboard").
 				composer.focus({ at: "caret" });
+				return accepted;
 			},
 			insert: (value) => {
 				const content = typeof value === "string" ? value : [...value];
@@ -742,7 +753,12 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	const content = useMemo(
 		() => (
 			<>
-				<StoppingPanel keyboardUp={keyboardUp} stop={stoppable ? stop : undefined} onFocus={marks.recheck}>
+				<StoppingPanel
+					keyboardUp={keyboardUp}
+					stop={stoppable ? stop : undefined}
+					onFocus={marks.recheck}
+					store={store}
+				>
 					{/* A press on a notice's ×, Retry or action keeps the focus in the text: a phone's keyboard stays up, and
 					    nothing moves under the tap. */}
 					<Composer.Header className={styles.notices} onMouseDown={keepFocusOnControls}>
@@ -758,6 +774,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 						{dictateError === undefined ? null : <EventNotice onClose={closeDictateError} text={dictateError} />}
 						<DraftNotices onClose={onClose} store={store} />
 						<UploadNotices focus={focusText} retry={retry} uploads={uploads} />
+						<ReplyingTo focus={focusText} store={store} />
 					</Composer.Header>
 					{field}
 					{footed ? (
@@ -849,6 +866,7 @@ const DraftRoot = memo(function DraftRoot(props: {
 	const types = useRegistry(MentionTypes);
 	const { store, actions, marks, where, uploads } = props;
 	const value = useSyncExternalStore(store.subscribe, () => store.read().value);
+	const words = useMemo(() => editorWords(value), [value]);
 	const marked = useSyncExternalStore(marks.subscribe, marks.read);
 	useEffect(() => marks.track(value), [marks, value]);
 	const place = useMemo(() => ({ where, marks: marked, uploads }), [where, marked, uploads]);
@@ -896,13 +914,13 @@ const DraftRoot = memo(function DraftRoot(props: {
 					historyKey={props.draft}
 					onAttach={props.onAttach}
 					onSubmit={props.onSubmit}
-					onValueChange={store.edit}
+					onValueChange={(words) => store.edit(withAttachedQuotes(words, store.read().value))}
 					renderChip={renderChip}
 					// Elanor's own key, which the field holds back unless it is Send or Queue (`onPromptKey`): Enter adds a line
 					// unless the person's Send is Enter.
 					submitShortcut="mod-enter"
 					toText={toText}
-					value={value}
+					value={words}
 				>
 					{props.children}
 				</Composer.Root>
@@ -921,15 +939,18 @@ function StoppingPanel({
 	stop,
 	keyboardUp,
 	onFocus,
+	store,
 	children,
 }: {
 	readonly stop: (() => void) | undefined;
 	/** Whether an on-screen keyboard takes room from the page: `data-keyboard-up`, read with the field's focus by CSS. */
 	readonly keyboardUp: boolean;
 	readonly onFocus: () => void;
+	readonly store: DraftStore;
 	readonly children: ReactNode;
 }) {
 	const { empty } = Composer.useStatus();
+	const hasQuote = useSyncExternalStore(store.subscribe, () => store.read().value.some(isAttachedQuote));
 	const isStop = useKeyMatch(Stop);
 	return (
 		<Composer.Panel
@@ -943,7 +964,7 @@ function StoppingPanel({
 			onKeyDown={(event) => {
 				const { isComposing, keyCode } = event.nativeEvent;
 				if (!isStop(event.nativeEvent) || isComposing || keyCode === 229 || event.defaultPrevented) return;
-				if (stop === undefined || !empty) return;
+				if (stop === undefined || !empty || hasQuote) return;
 				event.preventDefault();
 				stop();
 			}}
@@ -977,7 +998,9 @@ function SendOrStop({
 }) {
 	const { t } = useMessages(messages);
 	const { empty } = Composer.useStatus();
-	const disabled = useContext(ChatPending) || empty;
+	const hasQuote = useSyncExternalStore(store.subscribe, () => store.read().value.some(isAttachedQuote));
+	const ready = !empty || hasQuote;
+	const disabled = useContext(ChatPending) || !ready;
 	// Boolean selector: React skips re-renders unless chat-mode targeting actually flips (inserting/removing @Pi).
 	const targetsAgent = useSyncExternalStore(
 		store.subscribe,
@@ -986,7 +1009,7 @@ function SendOrStop({
 	if (stop !== undefined) {
 		return (
 			<div className={styles.workingActions} data-composer-working-actions="">
-				{!empty ? (
+				{ready ? (
 					sendAs === undefined ? (
 						<Composer.Submit
 							aria-label={t("send")}
@@ -1031,6 +1054,38 @@ function SendOrStop({
 		<Composer.Submit aria-label={t("send")} data-composer-send="" disabled={disabled} key="send" />
 	) : (
 		<SendMenu disabled={disabled} key="send" other={other} sendAs={sendAs} />
+	);
+}
+
+/** Selected passages attached to the draft above the editor, each removable without changing the typed reply. */
+function ReplyingTo({ store, focus }: { readonly store: DraftStore; readonly focus: () => void }) {
+	const { t } = useMessages(messages);
+	const draft = useSyncExternalStore(store.subscribe, () => store.read().value);
+	const quotes = draft.filter(isAttachedQuote);
+	if (quotes.length === 0) return null;
+	return (
+		<section aria-label={t("replyingTo")} className={styles.replyingTo} data-composer-reply="">
+			<div className={styles.replyingToLabel}>{t("replyingTo")}</div>
+			{quotes.map((quote) => (
+				<div className={styles.replyingToRow} key={quote.id}>
+					<ElanorMessage.Quote className={styles.replyingToText}>{quote.label}</ElanorMessage.Quote>
+					<IconButton
+						aria-label={t("removeReplyQuote", spokenLabel(quote))}
+						density="compact"
+						hierarchy="tertiary"
+						onClick={() => {
+							store.edit(
+								store.read().value.filter((segment) => !isAttachedQuote(segment) || segment.id !== quote.id),
+							);
+							focus();
+						}}
+						type="button"
+					>
+						<CloseIcon />
+					</IconButton>
+				</div>
+			))}
+		</section>
 	);
 }
 

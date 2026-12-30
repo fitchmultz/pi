@@ -20,7 +20,7 @@ import { type ConversationKey, ModelChoice, sameModelChoice } from "@earendil-wo
 import { SendTo, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import { type SlotHandle, slotOf, useHost } from "@earendil-works/pi-roam/v1/web";
 import { useLayoutEffect } from "react";
-import { isUpload, Message } from "./chips.tsx";
+import { editorWords, isAttachedQuote, isUpload, Message } from "./chips.tsx";
 import type { SendHow } from "./contract.web.ts";
 import { transcriptWeb } from "./web-plugin.ts";
 
@@ -805,16 +805,36 @@ function sameMessage(a: Message, b: Message): boolean {
 /** `first` and `second` on lines of their own (either may be empty). */
 function lines(first: Message, second: Message): Message {
 	if (first.length === 0) return second;
-	// Adjacent words are not merged here: Elanor merges them when it shows the value.
-	return second.length === 0 ? first : [...first, "\n", ...second];
+	if (second.length === 0) return first;
+	const above = editorWords(first);
+	const below = editorWords(second);
+	// A delimiter separates two editor bodies, not two quote lists. Elanor merges adjacent strings itself.
+	const words = above.length === 0 ? below : below.length === 0 ? above : [...above, "\n", ...below];
+	return [...first.filter(isAttachedQuote), ...second.filter(isAttachedQuote), ...words];
 }
 
 /**
- * What follows `value`'s start when it is `restored`'s messages, each on a line of its own, else `undefined`. Words are
- * compared unit by unit (Elanor merges adjacent words), chips by identity (the editor keeps the objects it
- * was given).
+ * The draft apart from still-whole restored sends, or `undefined` once one has been edited. Restored quotes have
+ * their own prefix above the editor; comparing them inline would lose send order on the next keystroke.
  */
 function afterLines(value: Message, restored: readonly Restored[]): Message | undefined {
+	if (restored.length === 0) return value;
+	const quotes = value.filter(isAttachedQuote);
+	const words: Message[] = [];
+	let quoted = 0;
+	for (const { message } of restored) {
+		for (const segment of message) {
+			if (isAttachedQuote(segment) && quotes[quoted++] !== segment) return undefined;
+		}
+		const body = editorWords(message);
+		if (body.length > 0) words.push(body);
+	}
+	const rest = afterWordLines(editorWords(value), words);
+	return rest === undefined ? undefined : quoted === quotes.length ? rest : [...quotes.slice(quoted), ...rest];
+}
+
+/** After the restored editor bodies, compared unit by unit because Elanor merges adjacent strings. */
+function afterWordLines(value: Message, restored: readonly Message[]): Message | undefined {
 	if (restored.length === 0) return value;
 	let item = 0;
 	let offset = 0;
@@ -828,7 +848,7 @@ function afterLines(value: Message, restored: readonly Restored[]): Message | un
 	};
 	for (const [index, each] of restored.entries()) {
 		if (index > 0 && !word("\n")) return undefined;
-		for (const segment of each.message) {
+		for (const segment of each) {
 			if (typeof segment !== "string") {
 				if (offset > 0 || value[item] !== segment) return undefined;
 				item++;

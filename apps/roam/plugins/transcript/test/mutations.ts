@@ -291,10 +291,18 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "Escape stops only while nothing is written",
 		file: `${T}/composer.tsx`,
-		find: "if (stop === undefined || !empty) return;",
+		find: "if (stop === undefined || !empty || hasQuote) return;",
 		replace: "if (stop === undefined) return;",
 		tests: COMPOSER_COMPONENT,
 		fails: "Escape stops nothing",
+	},
+	{
+		rule: "reply to a selection follows the physical R key",
+		file: `${T}/selection-reply.tsx`,
+		find: 'event.code === "KeyR"',
+		replace: 'event.key.toLowerCase() === "r"',
+		tests: [`${T}/test/quote-reply.component.test.tsx`],
+		fails: "a character from another physical key does not reply",
 	},
 	{
 		rule: "only a committed answer reports itself shown",

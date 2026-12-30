@@ -1145,11 +1145,27 @@
 }
 
 /* Dissolve the nested report card box inside the swarm preview so only the outer swarm frame carries a border. */
-.swarmPreview .eventCard {
+.swarmPreview .eventCard,
+.updatesList .eventCard {
 	max-inline-size: none;
 	padding: 0;
 	border: 0;
 	border-radius: 0;
 	background: transparent;
 	box-shadow: none;
+}
+
+.updatesList {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium)
+		var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	background: var(--roam-canvas, var(--semantic-color-background-canvas));
+}
+
+.updatesItem + .updatesItem {
+	padding-block-start: var(--semantic-dimension-space-padding-small);
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
 }

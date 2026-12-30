@@ -57,7 +57,7 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 		}),
 		[area, onOpen],
 	);
-	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
+	const { ref: composerRef, attach: attachComposer, quote, retry: composerRetry } = useSessionComposerRef();
 	const mainHold = useMainConversation(id);
 	const main = mainHold.kind === "ready" ? mainHold.main : undefined;
 	// The object the composer holds too: the composer shows only for a reader who may send.
@@ -73,7 +73,7 @@ export function TourChat({ session, intro, children, onOpen, share, asked }: Tou
 		<Transcript
 			conversation={main}
 			onPickModel={writes ? () => composerRef.current?.pickModel() : undefined}
-			onQuote={writes ? (quote) => composerRef.current?.quote(quote) : undefined}
+			onQuote={writes ? quote : undefined}
 			onRetry={composerRetry}
 			onShown={onShown}
 			session={id}

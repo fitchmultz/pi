@@ -456,8 +456,12 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 			if (drawn(target)) return;
 			const view = element.clientHeight;
 			const row = rowAt(target)!;
+			const destination = row.querySelector<HTMLElement>(`[data-updates-entry="${visit.entry}"]`) ?? row;
 			const wanted =
-				element.scrollTop + row.getBoundingClientRect().top - element.getBoundingClientRect().top - view / 4;
+				element.scrollTop +
+				destination.getBoundingClientRect().top -
+				element.getBoundingClientRect().top -
+				view / 4;
 			const top = Math.max(startTop(element), Math.min(wanted, endTop(element)));
 			const still = Math.abs(element.scrollTop - top) <= 1;
 			if (!still && s.gesture?.pressed !== true) write(top);

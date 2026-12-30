@@ -52,6 +52,9 @@ import { WorkingMarkView } from "./working-mark.tsx";
 /** No steps: the run's line before anything of it is committed. */
 export const NO_STEPS: readonly Step[] = [];
 
+/** Brief pause after a completed step before rolling the Ticker to "Thinking…" so each finished call stays readable. */
+const THINKING_DWELL_MS = 1_000;
+
 /** What a run's line is of: its row (`RowView`). */
 export type ActivityRowProps = {
 	readonly line: string;
@@ -103,7 +106,8 @@ export function ActivityRow(props: ActivityRowProps) {
 		...stepItems(steps, statuses, cards, session, kept),
 		...streaming.map((step) => streamingItem(step, cards)),
 	];
-	const waits = going && items.length === 0;
+	const hasSteps = items.length > 0;
+	const waits = going && !hasSteps;
 	useLayoutEffect(
 		() => (waits && root.current !== null ? waiting.show(props.line, root.current) : undefined),
 		[waiting, waits, props.line],
@@ -115,6 +119,38 @@ export function ActivityRow(props: ActivityRowProps) {
 				{t("working")}
 			</Ticker.Item>,
 		);
+	const last = steps.at(-1);
+	const lastStreaming = streaming.at(-1);
+	const newest =
+		lastStreaming !== undefined ? streamingId(lastStreaming) : last === undefined ? undefined : stepId(last);
+	const inFlight =
+		streaming.some((step) => step.kind === "call" || (step.kind === "thought" && step.streaming)) ||
+		steps.some((step) => step.kind === "call" && step.call.result === undefined);
+	const shouldDwell = going && hasSteps && !inFlight && newest !== undefined;
+	// Give each post-step waiting pause its own monotonic key after a brief dwell so newly completed calls remain visible
+	// and a rapid call cannot collide with an exiting Ticker item's key.
+	const thinkingTurn = useRef(0);
+	const [thinkingReady, setThinkingReady] = useState<{ readonly step: string; readonly key: string }>();
+	useEffect(() => {
+		if (!shouldDwell) {
+			setThinkingReady(undefined);
+			return;
+		}
+		const timer = setTimeout(() => {
+			thinkingTurn.current += 1;
+			setThinkingReady({ step: newest, key: `thinking:${thinkingTurn.current}` });
+		}, THINKING_DWELL_MS);
+		return () => clearTimeout(timer);
+	}, [shouldDwell, newest]);
+	const showThinking = shouldDwell && thinkingReady?.step === newest;
+	if (showThinking) {
+		items.push(
+			<Ticker.Item key={thinkingReady.key} value={thinkingReady.key}>
+				<ThoughtIcon />
+				<ThoughtWords streaming />
+			</Ticker.Item>,
+		);
+	}
 	if (!going) {
 		const failed = statuses.filter(callFailed).length;
 		// Thinking is named only when it is all the run did: nearly every model thinks before it acts (the spec's).
@@ -141,10 +177,6 @@ export function ActivityRow(props: ActivityRowProps) {
 	const first = steps[0];
 	const firstLive = streaming[0];
 	const run = first !== undefined ? stepId(first) : firstLive === undefined ? undefined : streamingId(firstLive);
-	const last = steps.at(-1);
-	const lastStreaming = streaming.at(-1);
-	const newest =
-		lastStreaming !== undefined ? streamingId(lastStreaming) : last === undefined ? undefined : stepId(last);
 	const open = useRunShown(
 		session,
 		conversation,
@@ -158,8 +190,14 @@ export function ActivityRow(props: ActivityRowProps) {
 					openSteps({
 						conversation,
 						run,
-						// At the newest step or the summary the view opens at its end (the spec's).
-						...(value === undefined || value === newest || value === "done" ? {} : { step: value }),
+						// At the newest step, the live thinking placeholder, or the summary the view opens at its end (the spec's).
+						...(value === undefined ||
+						value === newest ||
+						value === "done" ||
+						value === "waiting" ||
+						value.startsWith("thinking:")
+							? {}
+							: { step: value }),
 					});
 	return (
 		<Ticker.Root ref={root} active={going} live={watched}>

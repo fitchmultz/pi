@@ -389,6 +389,8 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 						await probe.say({ text: "continue" }, context);
 					});
 					await w.show(senders);
+					// Internal subagent/agent updates collapse behind an Activity strip; expand to inspect all 7 rows.
+					await w.page.browser.click("[data-updates-toggle]");
 					// The subagent's two reports are messages too, its output drawn as Markdown (ERNDL-1631).
 					await w.page.browser.wait(`document.querySelectorAll("[data-transcript-user]").length === 7`);
 					await w.page.browser.wait(
@@ -644,8 +646,8 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 						}[]
 					>(
 						w,
-						// The foot's buttons, not a code block's Copy in the answer above it.
-						`[...[...document.querySelectorAll('[data-transcript-answer="final"]')].at(-1).querySelectorAll("button")]
+						// Copy and Quote, not the independent branch action or a code block's Copy.
+						`[...[...document.querySelectorAll('[data-transcript-answer="final"]')].at(-1).querySelectorAll("button:not([data-transcript-fork])")]
 							.filter((button) => button.closest("[data-code-snippet]") === null)
 							.map((button) => {
 								button.scrollIntoView({ block: "center" });

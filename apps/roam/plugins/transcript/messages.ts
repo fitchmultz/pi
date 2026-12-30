@@ -264,6 +264,9 @@ export const messages = transcriptPlugin.messages({
 			`${name}, ${description}, selected. Press ${key} to remove it`,
 		chipRemoved: (name: string) => `Removed ${name}`,
 		quote: "Quote",
+		reply: "Reply",
+		replyingTo: "Replying to:",
+		removeReplyQuote: (snippet: string) => `Remove quote: ${snippet}`,
 		/** A file attached from this browser (`uploads.ts`): its chip's place, its look while it goes, the notices. */
 		upload: "Upload",
 		uploadedFile: "file",
@@ -449,6 +452,10 @@ export const messages = transcriptPlugin.messages({
 		swarmFailed: (count: number) => `${formatNumber(count)} failed`,
 		swarmStopped: (count: number) => `${formatNumber(count)} stopped`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} failed · ${reason}`,
+		/** Collapsible Activity strip for internal updates (`updates` row and queued internal updates). */
+		activityItem: (name: string) => `Activity · ${name}`,
+		activityUpdates: (count: number) =>
+			count === 1 ? "Activity · 1 update" : `Activity · ${formatNumber(count)} updates`,
 	},
 });
 

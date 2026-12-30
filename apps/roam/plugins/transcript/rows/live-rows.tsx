@@ -33,11 +33,13 @@ import { conversationDraft, useDraftStore } from "../draft.ts";
 import { type QueuedInput, showsQueuedInput } from "../live-store.ts";
 import { useMessageLabels } from "../message-labels.ts";
 import { messages } from "../messages.ts";
+import { isInternalUpdateAuthor } from "../rows.ts";
 import { SendersContext, SOMEONE, sameAuthor, senderOf } from "../senders.ts";
 import { type TranscriptShared, useLiveSelection, useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { DrawnBody } from "./entry-row.tsx";
 import { Media } from "./media.tsx";
 import { NoticeStripView } from "./notice-strip.tsx";
+import { QueuedUpdateStrip } from "./swarm-row.tsx";
 import { type MessageAction, UserMessage } from "./user-row.tsx";
 
 /**
@@ -58,6 +60,7 @@ export function QueuedRow({ item }: { readonly item: number }) {
 	const { author, content, mentions } = saidOf(queued.entry, queued.content);
 	const drawn = drawnInput(queued.entry);
 	const Render = drawn === undefined ? undefined : renderers?.get(queued.entry!.kind)?.value.component;
+	const note = shared ? undefined : labels.queued(queued.mode);
 	const message = {
 		// An entry of another plugin's kind (no harness author): "Someone", as once committed; no entry at all is a
 		// plain input, placed as Durable's own `pi.user`.
@@ -66,7 +69,7 @@ export function QueuedRow({ item }: { readonly item: number }) {
 		mentions,
 		media: <Media content={content} />,
 		pending: true,
-		note: shared ? undefined : labels.queued(queued.mode),
+		note,
 		// A drawn input (a page's send) shows its renderer's body, without the words its model message holds.
 		...(drawn === undefined || Render === undefined
 			? {}
@@ -76,6 +79,13 @@ export function QueuedRow({ item }: { readonly item: number }) {
 					body: <DrawnBody committed={undefined} data={drawn.data} kind={queued.entry!.kind} Render={Render} />,
 				}),
 	};
+	if (isInternalUpdateAuthor(author)) {
+		return (
+			<QueuedUpdateStrip author={author} note={note}>
+				<UserMessage {...message} note={undefined} agentOutput={author.kind === "subagent"} />
+			</QueuedUpdateStrip>
+		);
+	}
 	if (message.sender.kind !== "reader" || withdraw === undefined || me?.kind !== "person")
 		return <UserMessage {...message} />;
 	// A drawn input holds no words of the reader's to edit: Cancel alone.

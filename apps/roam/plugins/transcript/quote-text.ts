@@ -17,6 +17,23 @@ export type QuotedLine = { readonly text: string; readonly at: number };
 /** A code fence's line: up to three spaces, then a run of three or more backticks or tildes. */
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
+/** Selected display text, preserving line breaks and fencing a passage selected entirely within a code block. */
+export function selectionMarkdown(selected: string, kind: "code" | "text"): string {
+	const normalized = selected.replace(/\r\n?/g, "\n");
+	if (kind === "text") return normalized.trim();
+	const lines = normalized.split("\n");
+	let first = 0;
+	let last = lines.length;
+	while (first < last && lines[first]!.trim() === "") first++;
+	while (last > first && lines[last - 1]!.trim() === "") last--;
+	if (first === last) return "";
+	const text = lines.slice(first, last).join("\n");
+	let length = 3;
+	for (const run of text.matchAll(/`+/g)) length = Math.max(length, run[0].length + 1);
+	const fence = "`".repeat(length);
+	return `${fence}\n${text}\n${fence}`;
+}
+
 /**
  * `text` in its parts: each run of lines that start with `>` is a quote; the rest is the message's own. A code fence
  * of the message's own (an unquoted line opening with three or more backticks or tildes, also right after a quote)
@@ -65,6 +82,17 @@ function closes(marker: string, opener: string, line: string): boolean {
 	return marker[0] === opener[0] && marker.length >= opener.length && line.trim() === marker;
 }
 
+/** Markdown's visible lines, with fence delimiters omitted and the code between them kept verbatim. */
+export function* quoteLines(markdown: string): Generator<{ readonly kind: "prose" | "code"; readonly text: string }> {
+	let open: string | undefined;
+	for (const text of markdown.split("\n")) {
+		const marker = FENCE.exec(text)?.[1];
+		if (open === undefined && marker !== undefined) open = marker;
+		else if (open !== undefined && marker !== undefined && closes(marker, open, text)) open = undefined;
+		else yield { kind: open === undefined ? "prose" : "code", text };
+	}
+}
+
 /**
  * Markdown as plain text on one line, as a reference shows it: no markers of emphasis, links (a link shows its
  * label), headings, lists, quotes (nested ones too) or fences, its lines joined by spaces. A code span keeps its words
@@ -72,16 +100,27 @@ function closes(marker: string, opener: string, line: string): boolean {
  * code span keeps its markers.
  */
 export function plainText(markdown: string): string {
-	const joined = markdown
-		.split("\n")
-		.filter((line) => !FENCE.test(line))
-		.map((line) =>
-			line
-				.replace(/^\s{0,3}#{1,6}\s+/, "")
-				.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
-				.replace(/^\s*(?:>\s?)+/, ""),
-		)
-		.join(" ");
+	const parts: string[] = [];
+	let prose: string[] = [];
+	for (const line of quoteLines(markdown)) {
+		if (line.kind === "code") {
+			if (prose.length > 0) parts.push(plainInlineProse(prose.join(" ")));
+			prose = [];
+			parts.push(line.text);
+		} else {
+			prose.push(
+				line.text
+					.replace(/^\s{0,3}#{1,6}\s+/, "")
+					.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
+					.replace(/^\s*(?:>\s?)+/, ""),
+			);
+		}
+	}
+	if (prose.length > 0) parts.push(plainInlineProse(prose.join(" ")));
+	return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+function plainInlineProse(joined: string): string {
 	// Links first, read past the code spans (a span in a label stays in it, a link written inside a span stays code),
 	// then the line in code spans and text: only the text loses its emphasis.
 	const linked = withLinkLabels(joined);
@@ -102,7 +141,7 @@ export function plainText(markdown: string): string {
 		i = span.end;
 		at = i;
 	}
-	return (plain + unemphasized(linked.slice(at))).replace(/\s+/g, " ").trim();
+	return plain + unemphasized(linked.slice(at));
 }
 
 // The scanners below read a person's text in linear time: a backtracking regex over the same rules (a link's label

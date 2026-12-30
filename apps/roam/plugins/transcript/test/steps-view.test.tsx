@@ -410,4 +410,82 @@ describe("the steps view's run", () => {
 		assert.equal(retries, 1);
 		assert.deepEqual(page.errors, []);
 	});
+
+	it("shows a live Thinking… indicator before deltas arrive and auto-expands streaming thinking in real time", async () => {
+		id = 0;
+		const first = [entry("pi.user", { role: "user", content: "go", timestamp: 1 }), calling(["c0"]), result("c0")];
+		const { live, flush } = liveStore();
+		const conversation = items(first);
+		const shared = {
+			model: { live, subscribe: conversation.subscribe, items: conversation.items, earlier: () => "start" },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const opened = () =>
+			Array.from(document.querySelectorAll<HTMLElement>("[data-step][data-open]"), (step) => step.dataset.step);
+		const page = await componentPage({ builtIns: [] });
+		page.render(
+			<TranscriptContext value={shared}>
+				<Steps spot={{ conversation: ids.conversation("1"), run: "c0" }} />
+			</TranscriptContext>,
+		);
+		// After c0 completes, run is still going while waiting for the model's next response.
+		live.set({ "pi.live": { run: { taskId: 1, inputs: [], turns: 1 } } });
+		flush();
+		await waitFor(() =>
+			assert.equal(document.querySelector("[data-transcript-steps-thinking]")?.textContent, "Thinking…"),
+		);
+		// Streaming thinking arrives: placeholder disappears and the streaming thought auto-expands!
+		live.set({
+			"pi.live": {
+				run: { taskId: 1, inputs: [], turns: 1 },
+				generation: {
+					attempt: 1,
+					message: { timestamp: 2000, content: [{ type: "thinking", thinking: "Inspecting the diff…" }] },
+				},
+			},
+		});
+		flush();
+		await waitFor(() => assert.deepEqual(opened(), ["t:2000"]));
+		assert.ok(document.querySelector("[data-transcript-steps-thinking]") === null);
+		assert.match(document.querySelector('[data-step="t:2000"]')?.textContent ?? "", /Inspecting the diff…/);
+		// Once answer text begins streaming (no active thought or call), do not show the waiting Thinking… indicator.
+		live.set({
+			"pi.live": {
+				run: { taskId: 1, inputs: [], turns: 1 },
+				generation: {
+					attempt: 1,
+					message: {
+						timestamp: 2000,
+						content: [
+							{ type: "thinking", thinking: "Inspecting the diff…" },
+							{ type: "text", text: "Here is the summary." },
+						],
+					},
+				},
+			},
+		});
+		flush();
+		await waitFor(() => assert.deepEqual(opened(), []));
+		assert.ok(document.querySelector("[data-transcript-steps-thinking]") === null);
+		// A streaming tool call follows the thought: auto-open switches to the streaming call.
+		live.set({
+			"pi.live": {
+				run: { taskId: 1, inputs: [], turns: 1 },
+				generation: {
+					attempt: 1,
+					message: {
+						timestamp: 2000,
+						content: [
+							{ type: "thinking", thinking: "Inspecting the diff…" },
+							{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "git diff" } },
+						],
+					},
+				},
+			},
+		});
+		flush();
+		await waitFor(() => assert.deepEqual(opened(), ["c1"]));
+		assert.deepEqual(page.errors, []);
+	});
 });

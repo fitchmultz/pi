@@ -6,7 +6,7 @@
 import { githubTags, repairOpenEnd } from "@earendil-works/elanor-markdown/core";
 import type { EntryId } from "@earendil-works/pi-durable";
 import { type EpochMs, epochOf, type JsonObject, SilentTurnEntry } from "@earendil-works/pi-roam/v1";
-import { drawnInput, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
+import { drawnInput, INPUT_ENTRY, type InputAuthor, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type AssistantMessage,
@@ -152,6 +152,11 @@ export type Row =
 	| { readonly kind: "swarm-calls"; readonly key: string; readonly items: readonly SwarmCallItem[] }
 	/** Two or more consecutive reports from distinct subagents collapsed into one scannable swarm summary strip. */
 	| { readonly kind: "swarm-reports"; readonly key: string; readonly entries: readonly EntryRecord[] }
+	/**
+	 * One or more consecutive internal updates (single subagent report, agent/Intercom message, plugin notice, or mixed
+	 * non-person updates) collapsed into an Activity strip.
+	 */
+	| { readonly kind: "updates"; readonly key: string; readonly entries: readonly EntryRecord[] }
 	/** Another plugin's entry kind, drawn by its renderer (or its model message). */
 	| { readonly kind: "entry"; readonly key: string; readonly entry: EntryRecord }
 	| {
@@ -228,10 +233,10 @@ export function messageEntry(row: AnyRow): EntryId | undefined {
 	return row.kind === "answer" || row.kind === "user" || row.kind === "entry" ? row.entry.id : undefined;
 }
 
-/** Whether `row` renders committed entry `entry` (directly or inside a collapsed `swarm-reports` strip). */
+/** Whether `row` renders committed entry `entry` (directly or inside a collapsed `swarm-reports` / `updates` strip). */
 export function rowHasEntry(row: AnyRow, entry: EntryId): boolean {
 	if (messageEntry(row) === entry) return true;
-	return row.kind === "swarm-reports" && row.entries.some((each) => each.id === entry);
+	return (row.kind === "swarm-reports" || row.kind === "updates") && row.entries.some((each) => each.id === entry);
 }
 
 /**
@@ -241,7 +246,7 @@ export function rowHasEntry(row: AnyRow, entry: EntryId): boolean {
  */
 export function scrollAnchor(row: AnyRow): string {
 	if (row.kind === "activity") return `run:${stepId(row.steps.at(-1)!)}`;
-	if (row.kind === "swarm-reports") return `entry:${row.entries[0]!.id}`;
+	if (row.kind === "swarm-reports" || row.kind === "updates") return `entry:${row.entries[0]!.id}`;
 	const entry = messageEntry(row);
 	return entry === undefined ? row.key : `entry:${entry}`;
 }
@@ -532,7 +537,9 @@ export function committedRows(
 	const replacedSwarms =
 		before === undefined
 			? []
-			: presented.slice(presentedFrom).filter((row) => row.kind === "swarm-calls" || row.kind === "swarm-reports");
+			: presented
+					.slice(presentedFrom)
+					.filter((row) => row.kind === "swarm-calls" || row.kind === "swarm-reports" || row.kind === "updates");
 	presented.length = presentedFrom;
 	for (const row of collapseSwarms(placed.slice(collapseFrom), cache, nestedIndex)) presented.push(row);
 	if (state.preview !== undefined) rows.pop();
@@ -573,28 +580,28 @@ function swarmCallItemOf(
 	return undefined;
 }
 
-/** Extracts the subagent conversation key when `row` is a subagent report entry (standard or plugin-drawn input). */
-function subagentReportConversation(row: Row): string | undefined {
-	if (row.kind === "user") {
-		const author = inputAuthor(row.entry);
-		return author?.kind === "subagent" ? author.conversation : undefined;
-	}
-	if (row.kind === "entry") {
-		const author = drawnInput(row.entry)?.author;
-		return author?.kind === "subagent" ? author.conversation : undefined;
-	}
-	return undefined;
+/** Whether `author` is an internal non-person update (subagent report, agent/Intercom message, or plugin notice). */
+export type InternalUpdateAuthor = Extract<InputAuthor, { readonly kind: "subagent" | "agent" | "plugin" }>;
+
+/** Type guard matching internal non-person update authors (`subagent`, `agent`, `plugin`); never human/chat/conversation. */
+export function isInternalUpdateAuthor(author: InputAuthor | undefined): author is InternalUpdateAuthor {
+	return author !== undefined && (author.kind === "subagent" || author.kind === "agent" || author.kind === "plugin");
 }
 
-/** Classifies whether `row` participates in a collapsible swarm run (`spawn` or `report`). */
+/** Extracts the internal update author when `row` is a foldable internal update (`user` or plugin-drawn `entry`). */
+function internalUpdateAuthor(row: Row): InternalUpdateAuthor | undefined {
+	if (row.kind !== "user" && row.kind !== "entry") return undefined;
+	const author = inputAuthor(row.entry);
+	return isInternalUpdateAuthor(author) ? author : undefined;
+}
+
+/** Classifies whether `row` participates in a collapsible swarm/update run (`spawn` or `update`). */
 function swarmKindOf(
 	row: Row,
 	nestedIndex: Map<CallRef, ReadonlyMap<string, ListedCall>>,
-): "spawn" | "report" | undefined {
+): "spawn" | "update" | undefined {
 	if (swarmCallItemOf(row, nestedIndex) !== undefined) return "spawn";
-	if (subagentReportConversation(row) !== undefined && (row.kind === "user" || row.kind === "entry")) {
-		return "report";
-	}
+	if (internalUpdateAuthor(row) !== undefined) return "update";
 	return undefined;
 }
 
@@ -607,9 +614,10 @@ function findPresentedAnchor(presented: readonly Row[], anchor: Row): number {
 }
 
 /**
- * Collapses runs of `>= 2` consecutive subagent spawn rows into one `swarm-calls` strip, and runs of `>= 2` consecutive
- * subagent report entries into one `swarm-reports` strip. Single spawns and single standalone reports stay individual
- * rows.
+ * Collapses runs of `>= 2` consecutive subagent spawn rows into one `swarm-calls` strip, runs of `>= 2` consecutive
+ * pure subagent report entries into one `swarm-reports` strip, and any other run of `>= 1` consecutive internal
+ * non-person updates (single subagent report, agent/Intercom messages, plugin notices, or mixed runs) into one
+ * collapsed-by-default `updates` Activity strip. Single spawns and all human/chat/conversation rows stay individual.
  */
 function collapseSwarms(
 	rows: readonly Row[],
@@ -639,26 +647,29 @@ function collapseSwarms(
 				continue;
 			}
 		}
-		const reportConv = subagentReportConversation(row);
-		if (reportConv !== undefined && (row.kind === "user" || row.kind === "entry")) {
+		const updateAuthor = internalUpdateAuthor(row);
+		if (updateAuthor !== undefined && (row.kind === "user" || row.kind === "entry")) {
 			const entries: EntryRecord[] = [row.entry];
+			let allSubagent = updateAuthor.kind === "subagent";
 			let end = index + 1;
 			while (end < rows.length) {
 				const nextRow = rows[end]!;
-				if (
-					subagentReportConversation(nextRow) === undefined ||
-					(nextRow.kind !== "user" && nextRow.kind !== "entry")
-				)
-					break;
+				const nextAuthor = internalUpdateAuthor(nextRow);
+				if (nextAuthor === undefined || (nextRow.kind !== "user" && nextRow.kind !== "entry")) break;
+				allSubagent &&= nextAuthor.kind === "subagent";
 				entries.push(nextRow.entry);
 				end++;
 			}
-			if (entries.length >= 2) {
-				const key = `swarm-r:${row.entry.id}`;
+			// Share one stable key across 1-entry `updates` and 2+ `swarm-reports` anchored at the same first entry so
+			// growing from 1 report to 2 preserves expanded state and focus.
+			const key = `u:${row.entry.id}`;
+			if (allSubagent && entries.length >= 2) {
 				out.push(cache.row(key, entries, () => ({ kind: "swarm-reports", key, entries })));
-				index = end;
-				continue;
+			} else {
+				out.push(cache.row(key, entries, () => ({ kind: "updates", key, entries })));
 			}
+			index = end;
+			continue;
 		}
 		out.push(row);
 		index++;
@@ -1119,6 +1130,42 @@ export function goingRow(row: Row, busy: boolean, answering: boolean): Row {
 }
 
 /**
+ * Combines committed rows (with `current` at `index`) and live `tail` rows so an active committed `going` activity row
+ * stays below queued pending messages (matching TUI `output -> queued -> working` with zero jump when the first tool
+ * commits).
+ */
+export function orderLiveRows(
+	committed: readonly Row[],
+	index: number,
+	current: Row,
+	tail: readonly TailRow[],
+): readonly AnyRow[] {
+	if (tail.length === 0 && current === committed[index]) return committed;
+	if (current.kind === "activity" && current.state === "going") {
+		const queued = tail.filter((row) => row.kind === "queued");
+		if (queued.length > 0) {
+			const otherTail = tail.filter((row) => row.kind !== "queued");
+			return [...committed.slice(0, index), ...committed.slice(index + 1), ...queued, current, ...otherTail];
+		}
+	}
+	return [...committed.slice(0, index), current, ...committed.slice(index + 1), ...tail];
+}
+
+/**
+ * The pre-collapse row key of `last`, matching the key `committedRows` and `inPlaceOf` see before `collapseSwarms` runs.
+ * Keeps live `working`/`compacting` keys and direct-answer handoffs identical across collapsed `updates`, `swarm-reports`,
+ * and `swarm-calls` boundaries.
+ */
+function tailBeforeKey(last: Row): string {
+	if (last.kind === "updates" || last.kind === "swarm-reports") return `e:${last.entries.at(-1)!.id}`;
+	if (last.kind === "swarm-calls") {
+		const item = last.items.at(-1)!;
+		return item.kind === "call" ? `c:${item.call.toolCall}` : nestedKey(item.toolCall);
+	}
+	return last.key;
+}
+
+/**
  * The live tail's rows: running scripts' calls of `standalone` tools (keyed as their settled rows will be), a
  * compaction running (the first keyed as its marker will be), the run's line while no committed activity stands for it
  * (`working`), the streaming answer from its first words that show (keyed as its committed answer will be, so the list
@@ -1177,12 +1224,13 @@ export function tailRows(
 			at++;
 		}
 	}
+	const beforeKey = tailBeforeKey(last);
 	for (const [index, compaction] of (slices.compactions ?? []).entries()) {
 		// The live slices lag the entries by a frame: a compaction marker last is the running one's, committed already.
 		if (index === 0 && last.kind === "marker" && last.marks === "compacted") continue;
 		rows.push({
 			kind: "compacting",
-			key: index === 0 ? afterKey("cmp", last.key) : `cmp:task:${compaction.taskId}`,
+			key: index === 0 ? afterKey("cmp", beforeKey) : `cmp:task:${compaction.taskId}`,
 			task: compaction.taskId,
 		});
 	}
@@ -1192,20 +1240,23 @@ export function tailRows(
 	const parts = answer === undefined || !fresh ? undefined : streamingParts(answer, hidden);
 	const shown = answer !== undefined && showsWords(answer, previous);
 	// An answer that begins with its words stands where the run's line waited, with no line before it.
-	const line = afterKey("act", last.key);
+	const line = afterKey("act", beforeKey);
 	const waited = slices.busy && goesOn(last, fresh);
 	const words = detail !== 1 && parts !== undefined && shown;
 	const alone = waited && words && parts?.thinking === false;
-	if (waited && !alone) rows.push({ kind: "working", key: line, after: false, state: words ? "answered" : "going" });
+	// A pre-text activity line whose answer already has words stays above its streaming answer.
+	if (waited && !alone && words) rows.push({ kind: "working", key: line, after: false, state: "answered" });
 	// The answer's row comes with its first words: its thinking is the run's line's.
 	if (detail !== 1 && answer !== undefined && !committed.has(answerKey(answer)) && shown)
 		rows.push({ kind: "streaming", key: answerKey(answer), alone: alone ? line : undefined });
-	const after = answer === undefined ? undefined : afterKey("act", answerKey(answer));
-	if (slices.busy && words && (parts?.calls ?? 0) > 0 && after !== undefined && !committed.has(after))
-		rows.push({ kind: "working", key: after, after: true, state: "going" });
+	// Queued pending messages render above active working indicators (TUI parity: output -> queued -> working).
 	for (const input of slices.queued) {
 		if (showsQueuedInput(input)) rows.push({ kind: "queued", key: `q:${input.id}`, item: input.id });
 	}
+	if (waited && !alone && !words) rows.push({ kind: "working", key: line, after: false, state: "going" });
+	const after = answer === undefined ? undefined : afterKey("act", answerKey(answer));
+	if (slices.busy && words && (parts?.calls ?? 0) > 0 && after !== undefined && !committed.has(after))
+		rows.push({ kind: "working", key: after, after: true, state: "going" });
 	// A stopped run shows as the "Stopped" marker of its committed answer; a model error already shown by a trailing
 	// failed answer needs no second banner; any other failure shows as a notice here.
 	if (
@@ -1303,6 +1354,7 @@ function isAgents(row: AnyRow): boolean {
 		case "gap":
 		case "user":
 		case "swarm-reports":
+		case "updates":
 		case "entry":
 		case "queued":
 		case "handed":
@@ -1323,6 +1375,7 @@ function runBoundary(row: AnyRow): EntryId | undefined {
 			// Said to the people here (chat mode), not to the agent: its run goes on.
 			return row.entry.kind === KNOWN.chat ? undefined : row.entry.id;
 		case "swarm-reports":
+		case "updates":
 			return row.entries.at(-1)?.id;
 		case "entry":
 			return drawnInput(row.entry) === undefined ? undefined : row.entry.id;

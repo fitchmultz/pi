@@ -49,7 +49,6 @@ import {
 	type OpenConversation,
 	OpenConversationProvider,
 	preHoldSessionComposer,
-	type Quote,
 	SessionCommands,
 	SessionComposer,
 	SessionParts,
@@ -247,7 +246,7 @@ const FrameBody = memo(function FrameBody({
 		[things, session],
 	);
 	const { onShown, error: markError } = useMarkRead(session);
-	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
+	const { ref: composerRef, attach: attachComposer, quote, retry: composerRetry } = useSessionComposerRef();
 	const revealEntry = message?.conversation === main ? message?.entry : undefined;
 	const subagentReveal = message?.conversation !== main ? message : undefined;
 	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer, so
@@ -271,8 +270,6 @@ const FrameBody = memo(function FrameBody({
 		},
 		[act, side, main],
 	);
-	// One function while the reader writes: the transcript renders again only for what it shows, not for the area.
-	const quote = useCallback((quoted: Quote) => composerRef.current?.quote(quoted), [composerRef]);
 	const pickModel = useCallback(() => composerRef.current?.pickModel(), [composerRef]);
 	// One element for the frame's life but for what it shows: the transcript pane renders it wherever the pane moves.
 	const conversation = useMemo(

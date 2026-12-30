@@ -121,7 +121,7 @@ function ProbePage() {
 					session={session}
 					conversation={conversation}
 					onShown={(at) => window.transcriptShown.push(at)}
-					onQuote={(quote) => composer.current?.quote(quote)}
+					onQuote={(quote) => (composer.current === null ? false : composer.current.quote(quote))}
 					onRetry={
 						params.get("composer") === "0"
 							? params.get("retry") === "null"

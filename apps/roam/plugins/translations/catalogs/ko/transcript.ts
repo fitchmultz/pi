@@ -227,6 +227,9 @@ export const catalog = {
 			`${name}, ${description}, 선택됨. 제거하려면 ${key} 키를 누르세요`,
 		chipRemoved: (name: string) => `${name} 제거됨`,
 		quote: "인용",
+		reply: "답글",
+		replyingTo: "답글 대상:",
+		removeReplyQuote: (snippet: string) => `인용 제거: ${snippet}`,
 		upload: "업로드",
 		uploadedFile: "파일",
 		attach: "파일 첨부",
@@ -369,5 +372,7 @@ export const catalog = {
 		swarmFailed: (count: number) => `${formatNumber(count)}개 실패`,
 		swarmStopped: (count: number) => `${formatNumber(count)}개 중지됨`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)}개 실패 · ${reason}`,
+		activityItem: (name: string) => `활동 · ${name}`,
+		activityUpdates: (count: number) => `활동 · 업데이트 ${formatNumber(count)}건`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;
