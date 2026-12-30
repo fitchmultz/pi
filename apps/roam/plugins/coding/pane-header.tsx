@@ -18,7 +18,8 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
 import { markOf, reasonOf } from "@earendil-works/pi-roam/v1/web/sessions";
-import { createContext, type ReactElement, type ReactNode } from "react";
+import { createContext, type ReactElement, type ReactNode, useContext } from "react";
+import { SessionHere } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { useRequestAt } from "./rail-inbox.tsx";
 import styles from "./session-grid.module.css";
@@ -27,6 +28,7 @@ import { hostOf } from "./session-list-data.ts";
 import { SplitPicker } from "./session-palette.tsx";
 import { SESSION_SETTINGS_DESTINATION } from "./session-settings-route.ts";
 import { SessionStatusMark } from "./session-status.tsx";
+import { StartOpener } from "./start.tsx";
 
 export type PaneControls = {
 	readonly root: WorkspaceId;
@@ -63,7 +65,9 @@ export function PaneHeader({
 	const { t } = useMessages(messages);
 	const links = useLinks();
 	const menu = useOpenCommandMenu();
-	const { name, context, status, reason } = usePaneHeading(session);
+	const openStart = useContext(StartOpener);
+	const { name, context, parent, status, reason } = usePaneHeading(session);
+	const startPlace = parent ?? controls.root;
 	return (
 		<header className={styles.paneHeader} data-coding-pane-header={session}>
 			<SessionStatusMark reason={reason} status={status} />
@@ -77,6 +81,7 @@ export function PaneHeader({
 					</span>
 				)}
 			</div>
+			<SessionHere session={session} />
 			{add}
 			{menu === undefined ? null : (
 				<IconButton
@@ -87,7 +92,14 @@ export function PaneHeader({
 					onClick={() =>
 						menu({
 							title: t("split"),
-							page: <SplitPicker except={session} open={controls.split} root={controls.root} />,
+							page: (
+								<SplitPicker
+									except={session}
+									onNewSession={() => openStart(startPlace)}
+									open={controls.split}
+									root={controls.root}
+								/>
+							),
 						})
 					}
 					title={t("split")}
@@ -189,6 +201,7 @@ function usePaneHeading(session: SessionId) {
 	return {
 		name: info?.name ?? t(unavailable ? "notAvailable" : "loading"),
 		context: [projectName, host].filter(Boolean).join(" · "),
+		parent: info?.parent ?? undefined,
 		status: status !== "failed" && request !== undefined ? ("needs-you" as const) : status,
 		reason: row === undefined ? undefined : reasonOf(row),
 	};

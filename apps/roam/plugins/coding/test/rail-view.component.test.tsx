@@ -204,15 +204,21 @@ for (const viewport of [DESKTOP, PHONE]) {
 			await present(`${rail} ${row(p3)}`);
 			const actions = `${rail} [data-coding-rail-actions]`;
 			const create = await present(`${actions} [data-coding-new]`);
-			const kinds = await present(`${actions} [data-coding-new] + [data-coding-new-more]`);
+			const kinds = viewport.phone ? null : await present(`${actions} [data-coding-new] + [data-coding-new-more]`);
 			const search = await present(`${actions} [data-command-menu-button]`);
 			const needs = await present(`${actions} [data-coding-needs-you]`);
 			await page.loaded();
+			if (viewport.phone) {
+				assert.ok(
+					absent(`${actions} [data-coding-new-more]`),
+					"no extraneous overflow button on + New in phone drawer",
+				);
+			}
 			assert.equal(search.textContent, "Search");
 			assert.match(needs.getAttribute("aria-label") ?? "", /^Needs you/);
 			assert.ok(needs.nextElementSibling?.matches(RAIL_OPTIONS), "attention beside Show files");
 			create.focus();
-			for (const next of [kinds, search]) {
+			for (const next of kinds === null ? [search] : [kinds, search]) {
 				await page.user.keyboard("{Tab}");
 				assert.ok(document.activeElement === next, "Tab follows the displayed order");
 			}
@@ -263,39 +269,43 @@ for (const viewport of [DESKTOP, PHONE]) {
 			assert.equal(here(), start);
 		});
 
-		it(`lists the recommended kinds and New Thing… in + New's ⋯; New Thing… opens the add sheet, Back closes it (${form})`, async () => {
-			const { page, pi } = await railAtPi();
-			const start = here();
-			await page.user.click(await present(`[data-coding-rail='${pi}'] > div [data-coding-new-more]`));
-			const entry = "[data-coding-new-menu] [data-coding-new-entry]";
-			await present(`${entry}[data-coding-new-entry='any']`);
-			await page.loaded();
-			const listed = [...document.querySelectorAll<HTMLElement>(entry)];
-			// Recommended at Pi in the coding app, as the reader may make them, then New Thing… last.
-			assert.deepEqual(
-				listed.map((e) => e.dataset.codingNewEntry),
-				["pi.sessions.session", "pi.coding.project", "any"],
-			);
-			// A session and a project by their own words, which a language can make agree with the noun.
-			assert.deepEqual(
-				listed.map((e) => e.textContent?.trim()),
-				["New session", "New project…", "New thing…"],
-			);
-			await page.user.click(await present(`${entry}[data-coding-new-entry='any']`));
-			await present(`[data-things-add-thing='${pi}'] [data-things-recommended]`);
-			await back();
-			await gone("[data-things-add-thing]");
-			assert.equal(here(), start);
-		});
+		if (!viewport.phone) {
+			it(`lists the recommended kinds and New Thing… in + New's ⋯; New Thing… opens the add sheet, Back closes it (${form})`, async () => {
+				const { page, pi } = await railAtPi();
+				const start = here();
+				await page.user.click(await present(`[data-coding-rail='${pi}'] > div [data-coding-new-more]`));
+				const entry = "[data-coding-new-menu] [data-coding-new-entry]";
+				await present(`${entry}[data-coding-new-entry='any']`);
+				await page.loaded();
+				const listed = [...document.querySelectorAll<HTMLElement>(entry)];
+				// Recommended at Pi in the coding app, as the reader may make them, then New Thing… last.
+				assert.deepEqual(
+					listed.map((e) => e.dataset.codingNewEntry),
+					["pi.sessions.session", "pi.coding.project", "any"],
+				);
+				// A session and a project by their own words, which a language can make agree with the noun.
+				assert.deepEqual(
+					listed.map((e) => e.textContent?.trim()),
+					["New session", "New project…", "New thing…"],
+				);
+				await page.user.click(await present(`${entry}[data-coding-new-entry='any']`));
+				await present(`[data-things-add-thing='${pi}'] [data-things-recommended]`);
+				await back();
+				await gone("[data-things-add-thing]");
+				assert.equal(here(), start);
+			});
 
-		it(`starts a session from + New's ⋯ New Session (${form})`, async () => {
-			const { page, pi } = await railAtPi();
-			await page.user.click(await present(`[data-coding-rail='${pi}'] > div [data-coding-new-more]`));
-			await page.user.click(await present("[data-coding-new-menu] [data-coding-new-entry='pi.sessions.session']"));
-			await present("[data-coding-start-composer]");
-			await gone("[data-coding-new-menu]");
-			assert.equal(here(), pieceAt([pi], `/-/~new/${pi}`));
-		});
+			it(`starts a session from + New's ⋯ New Session (${form})`, async () => {
+				const { page, pi } = await railAtPi();
+				await page.user.click(await present(`[data-coding-rail='${pi}'] > div [data-coding-new-more]`));
+				await page.user.click(
+					await present("[data-coding-new-menu] [data-coding-new-entry='pi.sessions.session']"),
+				);
+				await present("[data-coding-start-composer]");
+				await gone("[data-coding-new-menu]");
+				assert.equal(here(), pieceAt([pi], `/-/~new/${pi}`));
+			});
+		}
 	});
 }
 

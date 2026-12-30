@@ -6,21 +6,36 @@
 
 import { IconButton, Tabs } from "@earendil-works/elanor-react";
 import { CloseIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { type PaneId, PaneTabMenu } from "@earendil-works/pi-roam/v1/web/layout";
-import { useLayoutEffect, useRef } from "react";
+import { useContext, useLayoutEffect, useRef } from "react";
 import { hasAddChoices } from "./add-view.tsx";
 import styles from "./coding.module.css";
+import { SessionAddItem } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { FramePlace } from "./session-frame.tsx";
 import type { SessionTab, SessionTabs } from "./session-tabs.ts";
 import { StripPicker } from "./strip-picker.tsx";
 
-/** The strip over `tabs` (see the file's head): drawn while there is a view besides the transcript or one to add. */
+/**
+ * The strip over `tabs` (see the file's head): suppresses the redundant single-tab `Chat | +` strip on narrow
+ * coding-app sessions (lifting `+` cleanly into the phone title bar so no capability is lost), and draws the full
+ * multi-tab strip once two or more views are open.
+ */
 export function SessionStripViewImpl({ tabs }: { readonly tabs: SessionTabs }) {
 	const { t } = useMessages(messages);
+	const placed = useContext(FramePlace) === "placed";
 	const [chat, ...views] = tabs.views;
 	const row = useTabScroll(views, tabs.shown, chat?.pane);
 	const canAdd = hasAddChoices(tabs);
 	if (chat === undefined || (views.length === 0 && !canAdd)) return null;
+	if (views.length === 0 && !placed) {
+		return canAdd ? (
+			<TitleBarItem id={SessionAddItem}>
+				<StripPicker entries={tabs.entries} make={tabs.make} things={tabs.things} onAdd={tabs.open} />
+			</TitleBarItem>
+		) : null;
+	}
 	const tab = (view: SessionTab) => (
 		<span
 			className={styles.stripTab}

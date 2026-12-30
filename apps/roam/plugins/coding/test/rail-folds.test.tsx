@@ -107,14 +107,16 @@ describe("the rail's other folds across a page load", () => {
 		await waitFor(() => assert.deepEqual(recordsOf(person, "rail-fold"), { [archive]: true, [providers]: true }));
 	});
 
-	it("open both again", async () => {
+	it("keeps Archive collapsed on initial load when active sessions exist while reopening thing groups", async () => {
 		const { page } = await codingPage({}, async (tree) => {
 			await twoProviders(tree);
 			for (const key of keys(tree.pi)) stored(tree.person, "rail-fold", key, true);
 			return { address: at([tree.pi]) };
 		});
-		await present("[data-coding-archive='open']");
+		await present("[data-coding-archive='folded']");
 		await page.loaded();
+		await page.user.click(await present("[data-coding-archive-fold]"));
+		await present("[data-coding-archive='open']");
 		await showFiles(page, "all");
 		await waitFor(() => assert.equal(expanded(group), "true"));
 	});

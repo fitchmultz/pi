@@ -24,15 +24,15 @@
 }
 
 /* The rows' fills and the search field leave room for focus rings inside the scroller. Their content and the
- * desktop footer share the same columns, with extra padding at the start. */
+ * desktop footer share the same compact columns across sidebar and drawer. */
 :is(.sidebar, .drawer, .railHome) {
-	--rail-inset: var(--semantic-dimension-space-padding-medium);
-	--rail-row-end: var(--semantic-dimension-space-control-padding-inline-small);
-	--rail-row-start: calc(var(--rail-row-end) + var(--semantic-dimension-space-padding-small));
+	--rail-inset: var(--semantic-dimension-space-padding-x-small);
+	--rail-row-end: var(--semantic-dimension-space-padding-small);
+	--rail-row-start: var(--rail-row-end);
 }
 
 .sidebar {
-	inline-size: var(--rail-width, calc(18rem + var(--semantic-dimension-space-padding-x-large)));
+	inline-size: var(--rail-width, 16.5rem);
 	gap: 0;
 	/* The rail's actions start level with the session tabs. */
 	padding-block: 0 var(--semantic-dimension-space-padding-x-large);
@@ -169,12 +169,11 @@
 	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
 }
 
-/* The desktop footer's rule spans the rail like the header's; only its controls are inset. As far below the rule as
- * the sidebar's bottom padding below them. */
+/* The desktop footer's rule spans the rail like the header's; align its controls cleanly with the composer footer baseline. */
 .sidebar .railFoot {
 	--foot-start: calc(var(--foot-inset) + var(--rail-row-start));
 
-	padding-block-start: var(--semantic-dimension-space-padding-x-large);
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
 	padding-inline-start: var(--foot-start);
 }
 
@@ -495,9 +494,32 @@
 	margin-inline-start: var(--semantic-dimension-space-padding-large);
 }
 
+.drawerBackdrop {
+	background: rgb(0 0 0 / 0.58);
+}
+
+@media (forced-colors: active) {
+	.drawerBackdrop {
+		background: Canvas;
+	}
+}
+
+.drawerHead {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+	padding-inline: var(--rail-inset);
+}
+
+.drawerClose {
+	min-inline-size: max(var(--semantic-dimension-size-large), 44px);
+	min-block-size: max(var(--semantic-dimension-size-large), 44px);
+}
+
 .drawer {
 	padding-block-start: max(
-		var(--semantic-dimension-space-padding-medium),
+		var(--semantic-dimension-space-padding-x-small),
 		var(--safe-area-inset-top, 0px),
 		calc(var(--titlebar-area-y, 0px) + var(--titlebar-area-height, 0px))
 	);
@@ -529,7 +551,7 @@
 }
 
 .sidebar:not([data-collapsed]) {
-	min-inline-size: calc(14rem + var(--semantic-dimension-space-padding-x-large));
+	min-inline-size: 13.5rem;
 	max-inline-size: 50%;
 }
 
@@ -670,30 +692,6 @@
 /* No band between the transcript and the dock: the rows scroll on down to the composer's top edge. */
 .conversation > .notice {
 	margin-block-end: var(--semantic-dimension-space-gap-small);
-}
-
-/* Floating top-right overlay inside the transcript's existing top fade (`--semantic-dimension-space-padding-xxx-large`)
- * for Share / presence: mounting or updating Share never shifts the transcript down, keeping both the chrome title bar
- * and the bottom composer dock uncluttered across single, phone, and split-grid views. */
-.sessionTopBar {
-	position: absolute;
-	inset-block-start: var(--semantic-dimension-space-padding-xx-small);
-	inset-inline: 0;
-	z-index: 3;
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	min-inline-size: 0;
-	padding-inline: var(--semantic-dimension-space-padding-medium);
-	pointer-events: none;
-}
-
-.sessionTopBar > * {
-	pointer-events: auto;
-}
-
-.sessionTopBar:not(:has([data-coding-here])) {
-	display: none;
 }
 
 /* A view of the area (a side entry, a thing) filling its pane, which scrolls it. In the pane grid its content starts
@@ -855,8 +853,15 @@
 	border-inline-end: var(--line) solid var(--edge);
 }
 
-.stripTab[data-active]::before {
-	border-block-start: var(--line) solid var(--semantic-color-background-fill-selected);
+.stripTab[data-active]::after {
+	content: "";
+	position: absolute;
+	inset-inline: var(--semantic-dimension-space-padding-small);
+	inset-block-end: 0;
+	block-size: 2px;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--roam-signal-live, var(--semantic-color-background-fill-selected));
+	pointer-events: none;
 }
 
 .tabButton {
@@ -948,8 +953,8 @@
 		mask-image: none;
 	}
 
-	.stripTab[data-active]::before {
-		border-block-start-color: Highlight;
+	.stripTab[data-active]::after {
+		background: Highlight;
 		forced-color-adjust: none;
 	}
 
@@ -1279,7 +1284,7 @@
 	margin-inline-end: var(--transcript-composer-hang-inset, 0px);
 }
 
-/* Share: Elanor's chip with ghost control fills in the session top bar and placed session header. */
+/* Share: Elanor's chip with ghost control fills in the pane header, phone title bar, and placed session header. */
 .here {
 	--chip-fill: var(--semantic-color-background-fill-ghost-neutral);
 	--chip-edge: transparent;
@@ -1294,6 +1299,12 @@
 	font: var(--semantic-typography-ui-secondary);
 	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
 	font-variant-numeric: tabular-nums;
+}
+
+@media (width < 42rem) {
+	[data-title-bar-item] .here {
+		max-inline-size: min(12rem, 45vw);
+	}
 }
 
 /* The invitation alone has a square hover fill. Keep the same glyph and painted edge in every state. */

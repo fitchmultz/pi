@@ -22,7 +22,7 @@ export function RailCompactTop({ model }: { readonly model: RailModel }) {
 			<RailNewIcon model={model} />
 			<CommandMenuButton tipSide="inline-end" />
 			<NeedsYouButton compact />
-			<RailOptions model={model} />
+			<RailOptions compact model={model} />
 		</Stack>
 	);
 }

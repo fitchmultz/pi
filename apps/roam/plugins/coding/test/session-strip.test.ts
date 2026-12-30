@@ -59,7 +59,6 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 			await checkSides("[data-coding-start] [data-composer-field]", 12);
 			const doc = await makeDocument(w, "Release notes");
 			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
-			await checkSides("[data-coding-strip]", 0);
 			const column = "[data-transcript-scroller] [data-selectable]";
 			await checkSides(column, 0);
 			assert.equal(
@@ -68,6 +67,7 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 			);
 			await checkSides("[data-coding-session] [data-composer-field]", 12);
 			await recall(w, doc);
+			await checkSides("[data-coding-strip]", 0);
 			await checkSides(`[data-coding-view='${thingPane(doc)}']`, 0);
 			const strip = await browser.box("[data-coding-strip]");
 			const view = await browser.box(`[data-coding-view='${thingPane(doc)}']`);

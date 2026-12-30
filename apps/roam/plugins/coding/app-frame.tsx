@@ -13,6 +13,7 @@
 import { Drawer, IconButton, Sidebar } from "@earendil-works/elanor-react";
 import { bool } from "@earendil-works/pi-roam/v1";
 import {
+	CloseIcon,
 	createPortal,
 	DockToRightIcon,
 	MenuIcon,
@@ -35,6 +36,7 @@ import {
 	useLayoutEffect,
 	useMemo,
 	useRef,
+	useSyncExternalStore,
 } from "react";
 import styles from "./coding.module.css";
 import { RailOpenItem } from "./contract.web.ts";
@@ -67,6 +69,30 @@ export const RailDisplay = createContext<RailFootProps["frame"] | typeof hidden 
  */
 export const RailHidden = createContext(false);
 
+/** Minimum viewport width (52rem = 832px) before docking the sidebar beside a tablet split. */
+const SIDEBAR_DOCK_QUERY = "(width >= 52rem)";
+
+let sidebarDockMedia: MediaQueryList | undefined;
+
+function sidebarDockQuery(): MediaQueryList {
+	sidebarDockMedia ??= matchMedia(SIDEBAR_DOCK_QUERY);
+	return sidebarDockMedia;
+}
+
+function subscribeSidebarDock(changed: () => void): () => void {
+	const list = sidebarDockQuery();
+	list.addEventListener("change", changed);
+	return () => list.removeEventListener("change", changed);
+}
+
+function fitsSidebarDock(): boolean {
+	return sidebarDockQuery().matches;
+}
+
+function useFitsDockedSidebar(): boolean {
+	return useSyncExternalStore(subscribeSidebarDock, fitsSidebarDock);
+}
+
 /** The frame: the rail and the main area by the viewport. */
 export function AppFrame({
 	drawer: sheet,
@@ -89,7 +115,8 @@ export function AppFrame({
 	const tier = useViewportTier();
 	const posture = useViewportSegmentsPosture();
 	const coarse = useCoarsePointer();
-	const railMode = railPresentationFor(tier, posture, coarse);
+	const fitsDockedSidebar = useFitsDockedSidebar();
+	const railMode = railPresentationFor(tier, posture, coarse, fitsDockedSidebar);
 	const usesDrawer = railMode === "drawer";
 	// While deciding whether the root has sessions, the rail shell shows (never a blank phone screen); Start takes its
 	// place when there are none.
@@ -229,7 +256,10 @@ export function AppFrame({
 					swipeDirection="left"
 				>
 					<Drawer.Portal keepMounted>
-						<Drawer.Backdrop className={belowBar} ref={swipe.backdrop} />
+						<Drawer.Backdrop
+							className={belowBar ? `${styles.drawerBackdrop} ${belowBar}` : styles.drawerBackdrop}
+							ref={swipe.backdrop}
+						/>
 						<Drawer.Viewport className={belowBar}>
 							<Drawer.Popup
 								className={styles.drawer}
@@ -243,7 +273,18 @@ export function AppFrame({
 							>
 								{/* Marked with the frame's command scope: the rail it shows is the app's (target §21). */}
 								<CommandScopeMark>
-									<Drawer.Title className={styles.drawerTitle}>{t("rail")}</Drawer.Title>
+									<div className={styles.drawerHead}>
+										<Drawer.Title className={styles.drawerTitle}>{t("rail")}</Drawer.Title>
+										<IconButton
+											aria-label={t("close")}
+											className={styles.drawerClose}
+											data-coding-drawer-close=""
+											hierarchy="tertiary"
+											onClick={sheet.close}
+										>
+											<CloseIcon />
+										</IconButton>
+									</div>
 									{atHome ? null : <div className={styles.railSlot} ref={place} />}
 									{atHome ? null : foot(drawer)}
 									{createPortal(

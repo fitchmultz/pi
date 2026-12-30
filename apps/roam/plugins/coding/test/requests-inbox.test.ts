@@ -620,9 +620,13 @@ describe("Coding Inbox in Chromium", { skip: BROWSER_SKIP }, () => {
 				const find = await browser.box(search);
 				const inbox = await browser.box(ENTRY);
 				const create = await browser.box("[data-coding-new]");
-				const more = await browser.box("[data-coding-new-more]");
 				assert.equal(find.y, create.y + create.height, "Search immediately follows New");
-				assert.ok(create.x + create.width <= more.x && create.y + create.height / 2 === more.y + more.height / 2);
+				if (!phone) {
+					const more = await browser.box("[data-coding-new-more]");
+					assert.ok(
+						create.x + create.width <= more.x && create.y + create.height / 2 === more.y + more.height / 2,
+					);
+				}
 				assert.equal(await browser.evaluate(absent(`[data-title-bar] ${ENTRY}`)), true);
 				await browser.wait(label(ENTRY, "Needs you: 0"));
 				await openHistory();

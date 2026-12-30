@@ -20,6 +20,16 @@
 	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 }
 
+.paneHeader [data-coding-here] {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	max-inline-size: min(14rem, 45%);
+}
+
+.paneHeader [data-coding-here]:has([data-coding-here-glyph="share"]:only-child) {
+	flex: none;
+}
+
 @media (pointer: coarse) {
 	.paneHeader {
 		block-size: auto;

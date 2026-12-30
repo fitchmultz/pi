@@ -59,7 +59,7 @@ import { type RailRow, RailRowView } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
 import { APP_SCREEN, useRailParked, useRailPins } from "./rail-data.tsx";
-import { type RailFold, useRailFold } from "./rail-folds.ts";
+import { useArchiveFold, useRailFold } from "./rail-folds.ts";
 import { LineEnd, MenuActions, useMenuState } from "./rail-menu.tsx";
 import type {
 	HeldLevel,
@@ -85,20 +85,26 @@ export function PlacesSection({ root, model }: { readonly root: WorkspaceId; rea
 }
 
 /** The root's Archive, below the tree. */
-export function ArchiveSection({ root }: { readonly root: WorkspaceId }) {
-	return <ArchiveFold root={root} />;
+export function ArchiveSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }) {
+	return <ArchiveFold model={model} root={root} />;
 }
-
-/** The root's Archive fold. */
-const ARCHIVE: RailFold = { kind: "archive" };
 
 /**
  * The root's Archive: a fold that opens the archived places and sessions below it in place, read only while open.
+ * Defaults to collapsed on initial load when active sessions exist, preserving user click-to-expand toggles.
  * Memoized: toggling Things changes the rail model but shouldn't redraw every loaded Archive row.
  */
-const ArchiveFold = memo(function ArchiveFold({ root }: { readonly root: WorkspaceId }) {
+const ArchiveFold = memo(function ArchiveFold({
+	root,
+	model,
+}: {
+	readonly root: WorkspaceId;
+	readonly model: RailModel;
+}) {
 	const { t } = useMessages(messages);
-	const [open, setOpen] = useRailFold(root, ARCHIVE);
+	const level = model.source.useLevel(root, model.rootPath);
+	const hasActiveSessions = level.kind !== "ready" || (level.value.children?.length ?? 0) > 0;
+	const [open, setOpen] = useArchiveFold(root, hasActiveSessions);
 	return (
 		<div data-coding-archive={open ? "open" : "folded"}>
 			<SideNavigation.Root>
@@ -214,11 +220,9 @@ function ArchivedItem({ row, root }: { readonly row: ArchivedRow; readonly root:
 	const move = held?.can.move;
 	const Icon = kindIcon(row.kind);
 	const kind = names.kind(row.kind);
-	// A session starts with its name, as a live session's row does.
+	// Archived sessions carry no status icon; omit the empty lead column so titles reclaim the full width.
 	const lead =
-		row.kind === SessionWorkspace.name ? (
-			<span className={styles.lead} />
-		) : (
+		row.kind === SessionWorkspace.name ? null : (
 			<span className={styles.lead}>
 				<Icon />
 			</span>

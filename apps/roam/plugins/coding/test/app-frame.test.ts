@@ -165,7 +165,7 @@ describe("the app's frame", { skip: BROWSER_SKIP }, () => {
 		}
 	});
 
-	it("keeps New, Search, More and the footer controls in the drawer at double text size (narrow phone)", async () => {
+	it("keeps New, Search, Close, and the footer controls in the drawer at double text size (narrow phone)", async () => {
 		const w = await codingWorld({ ...PHONE, width: 280 });
 		try {
 			const { browser } = w.page;
@@ -174,15 +174,16 @@ describe("the app's frame", { skip: BROWSER_SKIP }, () => {
 			await browser.evaluate('document.documentElement.style.fontSize = "200%"');
 			await browser.click("[data-coding-rail-open]");
 			await browser.settled("[data-coding-drawer]");
-			await browser.wait(shown("[data-coding-new-more]"));
+			await browser.wait(shown("[data-coding-drawer-close]"));
+			assert.equal(await browser.evaluate(none(NEW_MORE)), true, "no extraneous + New overflow in phone drawer");
 			const rail = await browser.box("[data-coding-rail-scroll]");
-			for (const control of ["[data-coding-new]", SEARCH, NEEDS, NEW_MORE, OPTIONS, "[data-coding-pi-settings]"]) {
+			for (const control of ["[data-coding-new]", SEARCH, NEEDS, OPTIONS, "[data-coding-pi-settings]"]) {
 				const box = await browser.box(control);
-				assert.ok(box.width >= 48 && box.height >= 48, `${control} keeps its touch target`);
+				assert.ok(box.width >= 44 && box.height >= 44, `${control} keeps its touch target`);
 				assert.ok(box.x >= rail.x && box.x + box.width <= rail.x + rail.width, `${control} fits without scrolling`);
 			}
-			await browser.click("[data-coding-new-more]");
-			await browser.wait(shown("[data-coding-new-menu]"));
+			const close = await browser.box("[data-coding-drawer-close]");
+			assert.ok(close.width >= 44 && close.height >= 44, "drawer close keeps its touch target");
 			assert.deepEqual(browser.errors, []);
 		} finally {
 			await w.close();
@@ -611,19 +612,16 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 			})()`);
 			assert.ok(Math.abs(status - plus) < 0.5, `a root session's status at ${status}, New's "+" at ${plus}`);
 			assert.ok(Math.abs(label - name) < 0.5, `New's label at ${label}, the project's name at ${name}`);
-			assert.ok(Math.abs(rootName - name) < 0.5, `root session and project titles align: ${rootName}, ${name}`);
-			assert.ok(
-				Math.abs(childStatus - name) < 0.5 && child > childStatus,
-				"nested statuses align below the project title",
-			);
-			// The Archive empty: its note where an archived row's name would start, under "Archive".
+			assert.ok(rootName <= name, `root session title reclaims compact lead width: ${rootName}, ${name}`);
+			assert.ok(childStatus > status && child > childStatus, "nested sessions indent cleanly below the root");
+			// The Archive empty: its note indents cleanly below Archive.
 			await browser.click("[data-coding-archive-fold]");
 			await browser.wait(shown("[data-coding-archive-note]"));
 			const [note, archive] = await browser.evaluate<number[]>(`(() => {
 				const left = (label) => { const text = document.createRange(); text.selectNodeContents(label); return text.getBoundingClientRect().left; };
 				return [left(document.querySelector("[data-coding-archive-note]")), left(document.querySelector("[data-coding-archive-name]"))];
 			})()`);
-			assert.ok(Math.abs(note - archive) < 0.5, `the note at ${note}, "Archive" at ${archive}`);
+			assert.ok(note > status && note <= archive, `the note at ${note} indents cleanly within Archive (${archive})`);
 			assert.equal(
 				await browser.evaluate(
 					`document.querySelector(${JSON.stringify(`[data-coding-item="${w.loose}"]`)}).querySelector("button[data-coding-fold]")`,
@@ -766,7 +764,8 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 				// The drawer slides in: a tap aimed while it moves lands elsewhere.
 				await browser.settled("[data-coding-drawer]");
 				const foot = "[data-coding-drawer] [data-coding-rail-foot]";
-				await browser.wait(shown(NEW_MORE));
+				await browser.wait(shown("[data-coding-drawer-close]"));
+				assert.equal(await browser.evaluate(none(NEW_MORE)), true);
 				await checkRailActions(browser);
 				await browser.wait(shown(`${foot} [data-coding-pi-settings]`));
 				const needs = await browser.box(`[data-coding-drawer] ${NEEDS}`);

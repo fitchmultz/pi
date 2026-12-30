@@ -29,6 +29,7 @@ import {
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
+import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import {
 	MainConversationOf,
@@ -75,7 +76,7 @@ import { Areas, type StoredArea, TRANSCRIPT } from "./area-grid.ts";
 import { useAreaMoves } from "./area-moves.ts";
 import styles from "./coding.module.css";
 import { SessionPinCommands } from "./commands.tsx";
-import { type SessionFrameProps, SessionHere } from "./contract.web.ts";
+import { type SessionFrameProps, SessionHere, SessionHereItem } from "./contract.web.ts";
 import { SidePanelCommand } from "./pane-commands.tsx";
 import { SessionTitle } from "./screen-title.tsx";
 import { SessionArea } from "./session-area.tsx";
@@ -87,7 +88,7 @@ import { SessionThings, useSessionThings } from "./session-things.tsx";
 import { useShownThings } from "./shown-things.ts";
 
 /** Where the frame is drawn: in the coding app, or placed by another app, which gives it its header. */
-const FramePlace = createContext<"app" | "placed">("app");
+export const FramePlace = createContext<"app" | "placed">("app");
 
 /** Session `session`'s frame placed by another app: `SessionFrame`'s implementation (see the file's head). */
 export function PlacedSessionFrame({ session }: SessionFrameProps) {
@@ -276,14 +277,6 @@ const FrameBody = memo(function FrameBody({
 		() => (
 			<AttachDrop to={composerRef}>
 				<div className={styles.conversation}>
-					{/* Share and presence sit cleanly at the top of the conversation pane (and in SessionHeader when placed),
-					    working identically in single sessions, phone views, and multi-session splits without cluttering the
-					    bottom composer dock or chrome title bar. */}
-					{!placed && !loading ? (
-						<div className={styles.sessionTopBar} data-coding-session-bar="">
-							<SessionHere session={session} />
-						</div>
-					) : null}
 					{/* A read mark the server refused (not for being lower: that one is done). */}
 					{markError === undefined ? null : (
 						<Notice.Root className={styles.notice} data-notice="warning" semantic="warning">
@@ -322,7 +315,6 @@ const FrameBody = memo(function FrameBody({
 			main,
 			writes,
 			loading,
-			placed,
 			pickModel,
 			quote,
 			onShown,
@@ -341,7 +333,12 @@ const FrameBody = memo(function FrameBody({
 					{placed ? (
 						<SessionHeader conversation={main} items={parts.header} session={session} things={thingsButton} />
 					) : split === undefined ? (
-						<SessionTitle session={session} />
+						<>
+							<SessionTitle session={session} />
+							<TitleBarItem id={SessionHereItem}>
+								<SessionHere session={session} />
+							</TitleBarItem>
+						</>
 					) : null}
 					<SubagentAddress value={subagentReveal ?? null}>
 						<SessionArea

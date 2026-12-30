@@ -10,14 +10,12 @@ import { Button, IconButton, Stack } from "@earendil-works/elanor-react";
 import type { KindName } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
-	ActionRow,
 	AddIcon,
 	AddThing,
 	Menu,
 	MoreHorizIcon,
 	Recommended,
-	RowList,
-	RowSheet,
+	useCoarsePointer,
 	useKindIcon,
 	useMessages,
 	useNames,
@@ -25,6 +23,7 @@ import {
 	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { type ComponentType, useContext, useMemo, useRef, useState } from "react";
+import { RailDisplay } from "./app-frame.tsx";
 import { Project } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { CodingApp } from "./plugin.ts";
@@ -50,9 +49,13 @@ type Adding = { readonly start: KindName | undefined };
 export function RailNew({ model }: { readonly model: RailModel }) {
 	const { t } = useMessages(messages);
 	const narrow = useNarrowViewport();
+	const coarse = useCoarsePointer();
+	const frame = useContext(RailDisplay);
 	const action = useNewAction(model);
 	const entries = useEntries(action.root);
 	if (!action.offered) return null;
+	// Omit the extraneous overflow button in touch/narrow drawers; desktop sidebar keeps it on hover/focus.
+	const showMore = !narrow && !coarse && frame.kind === "sidebar";
 	return (
 		<Stack align="center" className={styles.top} direction="row">
 			<Button
@@ -66,11 +69,7 @@ export function RailNew({ model }: { readonly model: RailModel }) {
 					{t("new")}
 				</span>
 			</Button>
-			{narrow ? (
-				<PhoneMore entries={entries} onChoose={action.choose} />
-			) : (
-				<DesktopMore entries={entries} onChoose={action.choose} />
-			)}
+			{showMore ? <DesktopMore entries={entries} onChoose={action.choose} /> : null}
 			{action.sheet}
 		</Stack>
 	);
@@ -225,65 +224,5 @@ function DesktopMore({
 				</Menu.Positioner>
 			</Menu.Portal>
 		</Menu.Root>
-	);
-}
-
-/**
- * The phone's ⋯: the row sheet. A session's start goes with the sheet open (the page takes its entry); the add sheet
- * opens once this sheet ended.
- */
-function PhoneMore({
-	entries,
-	onChoose,
-}: {
-	readonly entries: readonly NewEntry[];
-	readonly onChoose: (entry: NewEntry) => void;
-}) {
-	const { t } = useMessages(messages);
-	const [open, setOpen] = useState(false);
-	// The entry whose add sheet opens once this sheet ended.
-	const asked = useRef<NewEntry | undefined>(undefined);
-	const ended = () => {
-		setOpen(false);
-		const entry = asked.current;
-		asked.current = undefined;
-		if (entry !== undefined) onChoose(entry);
-	};
-	return (
-		<>
-			<IconButton
-				aria-label={t("newMore")}
-				className={styles.touch}
-				data-coding-new-more=""
-				hierarchy="tertiary"
-				onClick={() => setOpen(true)}
-			>
-				<MoreHorizIcon />
-			</IconButton>
-			{open ? (
-				<RowSheet data={{ "data-coding-new-menu": "" }} Icon={AddIcon} line={null} onClose={ended} title={t("new")}>
-					{({ close }) => (
-						<RowList>
-							{entries.map((entry) => (
-								<ActionRow
-									data={{ "data-coding-new-entry": keyOf(entry) }}
-									Icon={entry.kind === "kind" ? entry.Icon : AddIcon}
-									key={keyOf(entry)}
-									label={entry.title}
-									onChoose={() => {
-										if (entry.kind === "kind" && entry.name === SessionWorkspace.name) onChoose(entry);
-										else {
-											asked.current = entry;
-											close();
-										}
-									}}
-									plain
-								/>
-							))}
-						</RowList>
-					)}
-				</RowSheet>
-			) : null}
-		</>
 	);
 }

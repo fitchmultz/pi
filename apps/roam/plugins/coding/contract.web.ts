@@ -193,6 +193,12 @@ const codingWeb = plugin("pi.coding");
  */
 export const RailOpenItem = "pi.coding.rail-open";
 
+/** The id of the coding app's title bar item holding Share / presence on narrow phones. */
+export const SessionHereItem = "pi.coding.session-here";
+
+/** The id of the coding app's title bar item adding a view on narrow phones when only Chat is open. */
+export const SessionAddItem = "pi.coding.session-add";
+
 /** The rail: the sections its model gives, the switches, "+ New" at its root; desktop sidebar or phone drawer. */
 export const RailView = codingWeb.component<{ readonly model: RailModel }>("rail-view");
 
