@@ -3,6 +3,7 @@
  * the browser redirects to, or a redirect URL the user pastes from the browser address bar.
  */
 
+import { explicitHttpPort, isLoopbackHost } from "../config.ts";
 import { type OAuthCallbackPage, OAuthCallbackServer } from "./callback.ts";
 import {
 	loopbackSettings,
@@ -44,7 +45,12 @@ export async function listenForLoopbackSignIn(options: {
 	const { settings } = options;
 	const loopback = loopbackSettings(settings);
 	const registered = registeredRedirectUrls((await options.store.load())?.clientInformation)[0];
-	const port = loopback.port ?? (registered ? Number(new URL(registered).port) || undefined : undefined);
+	const redirect = registered !== undefined && URL.canParse(registered) ? new URL(registered) : undefined;
+	const preferredPort =
+		registered !== undefined && redirect?.protocol === "http:" && isLoopbackHost(redirect.hostname)
+			? explicitHttpPort(registered) || undefined
+			: undefined;
+	const port = loopback.port ?? preferredPort;
 	const offersDocument = offersClientMetadataDocument(settings, options.clientMetadataDocuments, loopback.url);
 	const listenOptions = {
 		host: loopback.host,
@@ -85,25 +91,24 @@ export async function waitForLoopbackSignIn(options: {
 	const { authorization } = options;
 	const controller = new AbortController();
 	const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-	const fromBrowser = options.callback.waitForCallback(
-		authorization.state,
-		new URL(authorization.redirectUrl).pathname,
-	);
-	const fromUser = options.promptForRedirectUrl
-		? options.promptForRedirectUrl(signal).then((input) => {
+	try {
+		return await cancellable(options.signal, () => {
+			const fromBrowser = options.callback.waitForCallback(
+				authorization.state,
+				new URL(authorization.redirectUrl).pathname,
+				signal,
+			);
+			const prompt = options.promptForRedirectUrl;
+			if (!prompt) return fromBrowser;
+			const fromUser = (async () => prompt(signal))().then((input) => {
 				if (!input?.trim()) throw new McpSignInCancelledError();
 				return responseFromRedirectUrl(input, authorization);
-			})
-		: new Promise<never>((_, reject) => {
-				signal.addEventListener("abort", () => reject(new McpSignInCancelledError()), { once: true });
 			});
-	try {
-		return await cancellable(options.signal, () => Promise.race([fromBrowser, fromUser]));
+			return Promise.race([fromBrowser, fromUser]);
+		});
 	} finally {
-		// The losing side rejects once the prompt is aborted or the callback server closes.
+		// Abort whichever side is still waiting.
 		controller.abort();
-		fromBrowser.catch(() => undefined);
-		fromUser.catch(() => undefined);
 	}
 }
 

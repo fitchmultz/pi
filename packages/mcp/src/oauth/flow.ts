@@ -5,6 +5,7 @@
  */
 
 import type { AuthProvider, McpFetch, UnauthorizedContext } from "../auth-provider.ts";
+import { isLoopbackHost } from "../config.ts";
 import { isObject } from "../protocol/jsonrpc.ts";
 import {
 	discoverAuthorizationServerMetadata,
@@ -12,6 +13,7 @@ import {
 	parseWwwAuthenticate,
 	selectResource,
 } from "./discovery.ts";
+import { secureEndpoint } from "./endpoints.ts";
 import {
 	McpOAuthAuthorizationRequiredError,
 	OAuthError,
@@ -113,10 +115,6 @@ export interface TokenRequestOptions {
 	signal?: AbortSignal;
 }
 
-function loopback(hostname: string): boolean {
-	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
-}
-
 /**
  * The OpenID Connect `application_type` for `redirect_uris` (MCP SEP-837). Without one, OpenID Connect servers
  * assume `web`, which rejects http loopback redirect URIs. Loopback hosts and custom schemes are native (RFC 8252).
@@ -125,15 +123,9 @@ function applicationType(redirectUris: readonly string[]): "native" | "web" {
 	const native = redirectUris.some((uri) => {
 		if (!URL.canParse(uri)) return false;
 		const url = new URL(uri);
-		return (url.protocol !== "http:" && url.protocol !== "https:") || loopback(url.hostname);
+		return !isHttpUrl(url) || isLoopbackHost(url.hostname);
 	});
 	return native ? "native" : "web";
-}
-
-function secureEndpoint(value: string | URL): URL {
-	const url = new URL(value);
-	if (url.protocol !== "https:" && !loopback(url.hostname)) throw new OAuthInsecureEndpointError(url.href);
-	return url;
 }
 
 /** Form-urlencoding per RFC 6749 §2.3.1 + Appendix B (`application/x-www-form-urlencoded`). */
@@ -202,6 +194,7 @@ export async function startAuthorization(
 	const url = new URL(metadata?.authorization_endpoint ?? new URL("/authorize", authorizationServerUrl));
 	// Callers open this URL with the platform URL handler, which also launches files and custom protocols.
 	if (!isHttpUrl(url)) throw new Error(`Invalid authorization endpoint ${url.href}`);
+	secureEndpoint(url);
 	const { verifier, challenge } = await pkce();
 	url.searchParams.set("response_type", "code");
 	url.searchParams.set("client_id", options.clientInformation.client_id);
@@ -343,8 +336,12 @@ async function runFlow(
 	use: FlowUse = {},
 ): Promise<OAuthFlowResult> {
 	const metadataUrl = options.authorizationServerMetadataUrl && secureEndpoint(options.authorizationServerMetadataUrl);
+	const resourceMetadataUrl = options.resourceMetadataUrl && secureEndpoint(options.resourceMetadataUrl);
 	// With a configured metadata URL, discovery is not cached, so changing the URL applies at once.
-	const cached = metadataUrl ? undefined : await provider.discoveryState?.();
+	let cached = metadataUrl ? undefined : await provider.discoveryState?.();
+	// No challenge URL means no announced change, so keep the discovery used for earlier requests.
+	if (resourceMetadataUrl !== undefined && cached?.resourceMetadataUrl !== resourceMetadataUrl.href)
+		cached = undefined;
 	const discovered = cached?.authorizationServerUrl
 		? {
 				authorizationServerUrl: cached.authorizationServerUrl,
@@ -358,16 +355,17 @@ async function runFlow(
 				resourceMetadata: cached.resourceMetadata,
 			}
 		: await discoverOAuthServerInfo(options.serverUrl, {
-				resourceMetadataUrl: options.resourceMetadataUrl,
+				resourceMetadataUrl,
 				authorizationServerMetadataUrl: metadataUrl,
 				fetch: options.fetch,
 				skipIssuerValidation: options.skipIssuerValidation,
 				signal: options.signal,
 			});
+	secureEndpoint(discovered.authorizationServerUrl);
 	if (!metadataUrl) {
 		await provider.saveDiscoveryState?.({
 			...discovered,
-			...(options.resourceMetadataUrl ? { resourceMetadataUrl: options.resourceMetadataUrl.href } : {}),
+			resourceMetadataUrl: resourceMetadataUrl?.href ?? cached?.resourceMetadataUrl,
 		});
 	}
 	const metadata = discovered.authorizationServerMetadata;

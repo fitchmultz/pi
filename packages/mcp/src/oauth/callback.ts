@@ -49,7 +49,6 @@ export class OAuthCallbackServer {
 		{
 			resolve: (callback: OAuthCallback) => void;
 			reject: (error: Error) => void;
-			timer: ReturnType<typeof setTimeout>;
 			path: string | undefined;
 		}
 	>();
@@ -96,24 +95,39 @@ export class OAuthCallbackServer {
 	/**
 	 * Wait for the authorization response with `state`. With `path`, a response on another path fails, so
 	 * a server-specific redirect URI can tell authorization servers apart (RFC 9700 section 4.4.2.2).
+	 * Aborting `signal` stops waiting for this state without closing the callback server.
 	 */
-	waitForCallback(state: string, path?: string): Promise<OAuthCallback> {
+	waitForCallback(state: string, path?: string, signal?: AbortSignal): Promise<OAuthCallback> {
 		if (this.pending.has(state)) throw new Error("OAuth state is already pending");
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
+			signal?.throwIfAborted();
+			const done = () => {
+				clearTimeout(timer);
 				this.pending.delete(state);
-				reject(new Error("OAuth callback timed out"));
-			}, this.timeoutMs);
-			this.pending.set(state, { resolve, reject, timer, path });
+				signal?.removeEventListener("abort", onAbort);
+			};
+			const fail = (error: unknown) => {
+				done();
+				reject(error);
+			};
+			const onAbort = () => fail(signal?.reason);
+			const timer = setTimeout(() => fail(new Error("OAuth callback timed out")), this.timeoutMs);
+			this.pending.set(state, {
+				resolve: (callback) => {
+					done();
+					resolve(callback);
+				},
+				reject: fail,
+				path,
+			});
+			signal?.addEventListener("abort", onAbort, { once: true });
 		});
 	}
 
 	async close(): Promise<void> {
 		for (const pending of this.pending.values()) {
-			clearTimeout(pending.timer);
 			pending.reject(new Error("OAuth callback server closed"));
 		}
-		this.pending.clear();
 		const closed = new Promise<void>((resolve, reject) => {
 			this.server.close((error) => (error ? reject(error) : resolve()));
 		});
@@ -151,8 +165,6 @@ export class OAuthCallbackServer {
 			this.reply(response, 400, { ok: false, message: "Invalid or expired OAuth state" });
 			return;
 		}
-		clearTimeout(pending.timer);
-		this.pending.delete(state);
 		if (pending.path !== undefined && url.pathname !== pending.path) {
 			pending.reject(new Error("The authorization response arrived on another redirect URI"));
 			this.reply(response, 400, { ok: false, message: "Unexpected redirect URI" });

@@ -123,7 +123,20 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 	return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
 }
 
-const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+export function isLoopbackHost(hostname: string): boolean {
+	return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+export function isSecureOAuthUrl(url: URL): boolean {
+	return url.protocol === "https:" || (url.protocol === "http:" && isLoopbackHost(url.hostname));
+}
+
+/** The explicit port of a validated HTTP(S) URL, including a default port that `URL.port` elides. */
+export function explicitHttpPort(value: string): number | undefined {
+	const authority = /^https?:[/\\]*([^/\\?#]*)/i.exec(value.trim().replace(/[\t\r\n]/g, ""))?.[1];
+	const port = authority?.match(/:(\d+)$/)?.[1];
+	return port === undefined ? undefined : Number(port);
+}
 
 function validateOAuth(value: unknown, options: McpServerConfigOptions): string | undefined {
 	if (value === undefined) return undefined;
@@ -140,8 +153,8 @@ function validateOAuth(value: unknown, options: McpServerConfigOptions): string 
 		if (typeof value.callbackUrl !== "string" || !isLoopbackRedirectUri(value.callbackUrl)) {
 			return "oauth.callbackUrl must be an http URI on localhost, 127.0.0.1, or [::1] without query or fragment";
 		}
-		const urlPort = new URL(value.callbackUrl).port;
-		if (urlPort && port !== undefined && Number(urlPort) !== port) {
+		const urlPort = explicitHttpPort(value.callbackUrl);
+		if (urlPort !== undefined && port !== undefined && urlPort !== port) {
 			return "oauth.callbackUrl and oauth.callbackPort name different ports";
 		}
 	}
@@ -166,7 +179,7 @@ function validateOAuth(value: unknown, options: McpServerConfigOptions): string 
 	const metadataUrl = value.authServerMetadataUrl;
 	if (metadataUrl !== undefined) {
 		const url = typeof metadataUrl === "string" && URL.canParse(metadataUrl) ? new URL(metadataUrl) : undefined;
-		if (!url || !(url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname)))) {
+		if (!url || !isSecureOAuthUrl(url)) {
 			return "oauth.authServerMetadataUrl must be an https URL, or http on localhost, 127.0.0.1, or [::1]";
 		}
 	}
@@ -177,7 +190,7 @@ function validateOAuth(value: unknown, options: McpServerConfigOptions): string 
 function isLoopbackRedirectUri(value: string): boolean {
 	if (!URL.canParse(value)) return false;
 	const url = new URL(value);
-	return url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname) && url.search === "" && url.hash === "";
+	return url.protocol === "http:" && isLoopbackHost(url.hostname) && url.search === "" && url.hash === "";
 }
 
 /**

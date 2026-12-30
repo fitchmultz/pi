@@ -161,6 +161,7 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 		child.on("error", (error) => {
 			if (!this.closed) this.emitError(error);
 		});
+		if (this.closed) throw new McpConnectionClosedError();
 	}
 
 	async send(message: JsonRpcMessage): Promise<void> {

@@ -1,5 +1,3 @@
-// HTTP headers that MCP 2026-07-28 mirrors from the request body: `Mcp-Method`, `Mcp-Name`, and
-// `Mcp-Param-*` for tool arguments a tool's input schema marks with `x-mcp-header`.
 import { isObject } from "./jsonrpc.ts";
 
 /** One tool argument mirrored into a header: the `properties` path to it and the header name part. */
@@ -14,7 +12,11 @@ export type ToolHeaderBindings = { kind: "valid"; bindings: ToolHeaderBinding[] 
 const HEADER_ANNOTATION = "x-mcp-header";
 const BASE64_SENTINEL = /^=\?base64\?.*\?=$/s;
 // RFC 9110 token characters.
-const HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const HEADER_TOKEN = new RegExp(`^${TOKEN}$`);
+const CHALLENGE = new RegExp(`^(${TOKEN})(?: +(.+))?$`);
+const AUTH_PARAM = new RegExp(String.raw`^(${TOKEN})[ \t]*=[ \t]*(${TOKEN}|"(?:[^"\\]|\\.)*")$`);
+const TOKEN68 = /^[A-Za-z0-9._~+/-]+=*$/;
 const PRIMITIVE_TYPES = new Set(["string", "integer", "boolean"]);
 // Input schemas come from the server; deeper nesting is not worth walking.
 const MAX_SCHEMA_DEPTH = 64;
@@ -130,5 +132,63 @@ function paramHeaderValue(value: unknown): string | undefined {
 	if (typeof value === "string") return encodeHeaderValue(value);
 	if (typeof value === "boolean") return String(value);
 	if (typeof value === "number" && Number.isInteger(value)) return String(value);
+	return undefined;
+}
+
+/** Commas separate list elements, except inside a quoted string (RFC 9110 §5.6). */
+function* authListItems(header: string): IterableIterator<string> {
+	let start = 0;
+	let quoted = false;
+	for (let i = 0; i < header.length; i++) {
+		const char = header[i];
+		if (quoted && char === "\\") {
+			i++;
+		} else if (char === '"') {
+			quoted = !quoted;
+		} else if (!quoted && char === ",") {
+			yield header.slice(start, i).trim();
+			start = i + 1;
+		}
+	}
+	if (!quoted) yield header.slice(start).trim();
+}
+
+function authParam(item: string): [string, string] | undefined {
+	const match = AUTH_PARAM.exec(item);
+	const name = match?.[1];
+	const value = match?.[2];
+	if (name === undefined || value === undefined) return undefined;
+	return [name.toLowerCase(), value.startsWith('"') ? value.slice(1, -1).replace(/\\(.)/g, "$1") : value];
+}
+
+function challengeParams(item: string, rest: Iterable<string>): Map<string, string> | undefined {
+	const challenge = CHALLENGE.exec(item);
+	const scheme = challenge?.[1]?.toLowerCase();
+	if (scheme !== "bearer" && scheme !== "dpop") return undefined;
+	const params = new Map<string, string>();
+	const credentials = challenge?.[2];
+	if (credentials !== undefined) {
+		const param = authParam(credentials);
+		if (!param) return TOKEN68.test(credentials) ? params : undefined;
+		params.set(...param);
+	}
+	for (const next of rest) {
+		if (next === "") continue;
+		const param = authParam(next);
+		// A list element beginning with a scheme rather than `name=` starts a new challenge.
+		if (!param) break;
+		if (!params.has(param[0])) params.set(...param);
+	}
+	return params;
+}
+
+/** Parameters of the first Bearer or DPoP challenge, ignoring other schemes (RFC 9110 §11). */
+export function oauthChallengeParams(header: string | null): Map<string, string> | undefined {
+	if (header === null) return undefined;
+	const items = authListItems(header);
+	for (const item of items) {
+		const params = challengeParams(item, items);
+		if (params) return params;
+	}
 	return undefined;
 }

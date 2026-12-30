@@ -172,7 +172,15 @@ export interface RequestOptions {
 
 /** Lone surrogates become U+FFFD, as Node encodes strings for system calls. */
 function wellFormed(_key: string, value: unknown): unknown {
-	return typeof value === "string" ? value.toWellFormed() : value;
+	if (typeof value === "string") return value.toWellFormed();
+	if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+		const keys = Object.keys(value);
+		if (keys.some((key) => !key.isWellFormed())) {
+			const object = value as Json;
+			return Object.fromEntries(keys.map((key) => [key.toWellFormed(), object[key]]));
+		}
+	}
+	return value;
 }
 
 const EMPTY_BYTES = new Uint8Array(0);
@@ -343,6 +351,7 @@ export class Connection {
 	 * start (code `aborted`), not the start itself.
 	 */
 	async info(signal?: AbortSignal): Promise<RemoteInfo> {
+		if (signal?.aborted) throw aborted();
 		return (await untilAborted(this.#connect(), signal)).info;
 	}
 
@@ -352,6 +361,7 @@ export class Connection {
 	}
 
 	async request(op: string, json: Json, options: RequestOptions = {}): Promise<Reply> {
+		if (options.signal?.aborted) throw aborted();
 		if (options.session !== undefined) {
 			const current = this.#session;
 			if (current === undefined || current.id !== options.session || !current.live) {
@@ -433,11 +443,18 @@ export class Connection {
 				},
 				...(options.onEvent ? { onEvent: options.onEvent } : {}),
 			};
-			session.pending.set(id, pending);
-			options.signal?.addEventListener("abort", onAbort, { once: true });
-			options.onStart?.(id, session.id);
-			this.#write(session, frame(REQUEST, id, { ...json, op }, options.payload));
-			if (options.signal?.aborted) onAbort();
+			try {
+				const data = frame(REQUEST, id, { ...json, op }, options.payload);
+				session.pending.set(id, pending);
+				options.signal?.addEventListener("abort", onAbort, { once: true });
+				options.onStart?.(id, session.id);
+				this.#write(session, data);
+				if (options.signal?.aborted) onAbort();
+			} catch (error) {
+				session.pending.delete(id);
+				done();
+				reject(error);
+			}
 		});
 	}
 
@@ -449,6 +466,7 @@ export class Connection {
 		const token = randomBytes(16).toString("hex");
 		const session = new Session(++this.#sessions, token);
 		let ready = false;
+		let endError: RemoteError | undefined;
 		let fail: (error: Error) => void = () => {};
 		const failed = new Promise<never>((_resolve, reject) => {
 			fail = reject;
@@ -463,7 +481,10 @@ export class Connection {
 			end: (reason) => {
 				const error = typeof reason === "string" ? lost(reason) : reason;
 				if (ready) this.#teardown(session, error);
-				else fail(error);
+				else {
+					endError ??= error;
+					fail(error);
+				}
 			},
 		};
 		const option = this.#options;
@@ -502,6 +523,7 @@ export class Connection {
 		session.timer.unref();
 		try {
 			const { json } = await Promise.race([this.#send(session, "hello", { protocol: 1 }, {}), failed]);
+			if (endError !== undefined) throw endError;
 			if (json.protocol !== 1) throw lost(`Unsupported protocol ${json.protocol}`);
 			ready = true;
 			session.stderrTail = "";
@@ -538,7 +560,12 @@ export class Connection {
 
 	/** Closes `transport`, keeping its end for `close` until it is gone. */
 	#closeTransport(transport: Transport): void {
-		const gone = Promise.resolve(transport.close()).catch(() => {});
+		let gone: Promise<void>;
+		try {
+			gone = Promise.resolve(transport.close()).catch(() => {});
+		} catch {
+			return;
+		}
 		this.#closing.add(gone);
 		void gone.then(() => this.#closing.delete(gone));
 	}
