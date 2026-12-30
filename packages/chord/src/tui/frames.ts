@@ -2,6 +2,8 @@
 // it could hide is never written in parts), so the sandbox splits a large write into frames, each cut only between
 // escape sequences and never inside a surrogate pair: a first paint of a large true-colour screen arrives whole.
 
+import { scanEscape } from "./escapes.ts";
+
 /** The most UTF-16 units of one frame: at most 3 UTF-8 bytes each, so under the launcher's 64 KiB. */
 export const FRAME_UNITS = 16 * 1024;
 
@@ -14,8 +16,7 @@ export function splitFrames(data: string): string[] {
 	let safe = 0;
 	let index = 0;
 	while (index < data.length) {
-		const code = data.charCodeAt(index);
-		const end = code === 27 || (code >= 0x80 && code <= 0x9f) ? sequenceEnd(data, index) : unitEnd(data, index);
+		const end = scanEscape(data, index)?.end ?? unitEnd(data, index);
 		if (end - start > FRAME_UNITS && safe > start) {
 			frames.push(data.slice(start, safe));
 			start = safe;
@@ -32,25 +33,4 @@ function unitEnd(data: string, index: number): number {
 	const code = data.charCodeAt(index);
 	const low = data.charCodeAt(index + 1);
 	return code >= 0xd800 && code <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? index + 2 : index + 1;
-}
-
-/** The index after the escape sequence at `index` (CSI to its final; OSC, DCS and the like to their terminator). */
-function sequenceEnd(data: string, index: number): number {
-	const code = data.charCodeAt(index);
-	let at = code === 27 ? index + 1 : index;
-	const introducer = data[at];
-	if (introducer === "[" || code === 0x9b) {
-		at++;
-		while (at < data.length && data.charCodeAt(at) >= 0x20 && data.charCodeAt(at) <= 0x3f) at++;
-		return Math.min(at + 1, data.length);
-	}
-	if ((introducer !== undefined && "]PX^_".includes(introducer)) || [0x90, 0x98, 0x9d, 0x9e, 0x9f].includes(code)) {
-		for (at++; at < data.length; at++) {
-			if (data.charCodeAt(at) === 7 || data.charCodeAt(at) === 0x9c) return at + 1;
-			if (data[at] === "\x1b" && data[at + 1] === "\\") return at + 2;
-		}
-		return data.length;
-	}
-	while (at < data.length && data.charCodeAt(at) >= 0x20 && data.charCodeAt(at) <= 0x2f) at++;
-	return Math.min(at + 1, data.length);
 }
