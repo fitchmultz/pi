@@ -55,6 +55,32 @@ describe("recording", () => {
 });
 
 describe("the queue", () => {
+	it("W2-S07-10: counts both pending and in-flight metric rows against the recorder's bound", () => {
+		const recorder = new TelemetryRecorder(() => "s", 2);
+		const hits = recorder.metrics.counter("hits");
+		hits.add(1, { id: "first" });
+		hits.add(1, { id: "second" });
+		expect(recorder.take(true, 0, 1).metrics.map(({ attributes }) => attributes.id)).toEqual(["first"]);
+		hits.add(1, { id: "overflow" });
+		expect(recorder.droppedMeasurements).toBe(1);
+		recorder.release();
+		hits.add(1, { id: "third" });
+		expect(recorder.take(true).metrics.map(({ attributes }) => attributes.id)).toEqual(["second", "third"]);
+	});
+
+	it("W2-S07-12: metrics in the previous interval are ready after a backward clock jump", () => {
+		const now = vi.spyOn(Date, "now").mockReturnValue(30_001);
+		const recorder = new TelemetryRecorder(() => "s", 2);
+		const hits = recorder.metrics.counter("hits");
+		hits.add(2);
+		now.mockReturnValue(20_001);
+		hits.add(3);
+		expect(recorder.pending(false)).toBe(true);
+		expect(recorder.take(false).metrics.map(({ intervalMs, sum }) => [intervalMs, sum])).toEqual([[30_000, 2]]);
+		recorder.release();
+		expect(recorder.pending(false)).toBe(false);
+	});
+
 	it("counts a taken batch against its bound until released, dropping and counting past it", async () => {
 		const recorder = new TelemetryRecorder(() => "s", 2);
 		await recorder.startSpan({ name: "a" }, () => {});

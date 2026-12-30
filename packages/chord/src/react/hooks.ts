@@ -58,14 +58,16 @@ export function useHost<P extends Principal = Principal>(): Host<P> {
 export function useHold<C extends Contract>(Type: C, params: ParamsOf<C>): Reference<C> | undefined {
 	const host = useHost();
 	const key = canonicalJson(params as never, BACKGROUND_CONTEXT);
-	const [held, setHeld] = useState<{ readonly key: string; readonly ref: Reference<C> } | undefined>(undefined);
+	const [held, setHeld] = useState<
+		{ readonly host: Host; readonly Type: C; readonly key: string; readonly ref: Reference<C> } | undefined
+	>(undefined);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `key` is `params` by value: an inline object must not re-hold.
 	useEffect(() => {
 		const ref = host.hold(Type, params, BACKGROUND_CONTEXT);
-		setHeld({ key, ref });
+		setHeld({ host, Type, key, ref });
 		return () => ref.release();
 	}, [host, Type, key]);
-	return held !== undefined && held.key === key ? held.ref : undefined;
+	return held?.host === host && held.Type === Type && held.key === key ? held.ref : undefined;
 }
 
 /** The current value of `watchable` (a state member, a derive), re-rendering on change; `undefined` while it has none. */

@@ -95,7 +95,7 @@ const METRIC = obj({
 	kind: union([lit("counter"), lit("upDownCounter"), lit("histogram")]),
 	unit: opt(text(64)),
 	attributes: attributes(64, union([str({ max: 4096 }), num(), { type: "boolean" } as Schema<boolean>])),
-	count: int({ min: 0 }),
+	count: int({ min: 1 }),
 	sum: num(),
 	min: num(),
 	max: num(),

@@ -12,7 +12,14 @@ import type { Backend } from "../store/backend.ts";
 import { importStore } from "../store/import.ts";
 import type { OutboxCommit } from "../store/outbox.ts";
 import { type ChordStore, openStore, type Store } from "../store/store.ts";
-import { decodeBatchLines, decodeSnapshot, encodeLogLines, encodeSnapshot, type SyncBody } from "./batch.ts";
+import {
+	bodyIterator,
+	decodeBatchLines,
+	decodeSnapshot,
+	encodeLogLines,
+	encodeSnapshot,
+	type SyncBody,
+} from "./batch.ts";
 import { encodeLogLine, LogFormatError } from "./lines.ts";
 import {
 	type BatchInfo,
@@ -215,6 +222,8 @@ export async function uploadSession(options: {
 		const commit = await commitAt(source, synced, context);
 		const syncedHash = commit === undefined ? undefined : await fingerprint(commit);
 		await state.set(sessionId, { syncedHead: synced, ...(syncedHash === undefined ? {} : { syncedHash }) }, context);
+		if (result.type === "exists" && synced > source.lastSeq)
+			return { type: "behind", head: source.lastSeq, syncedHead: synced };
 		const trimmable = Math.min(synced, source.lastSeq);
 		if (trimmable > outbox.floor) await outbox.trim(trimmable, context);
 		if (result.type === "created") uploaded = to;
@@ -408,18 +417,20 @@ export async function pullSession(options: {
 		}
 		for (const body of bodies) {
 			if (body.to <= at()) continue;
+			// An archive restores a whole store: only into an empty backend.
+			if (body.archive && (target !== undefined || local.kind !== "empty")) throw new HistoryUnavailableError(at());
 			const opened = await body.read();
 			if (opened === undefined) throw new HistoryUnavailableError(at());
 			await readBody(opened, async (bytes) => {
 				marked = true;
 				await state.set(sessionId, { syncedHead: at(), pulling: body.to }, context);
-				if (body.archive) {
-					// An archive restores a whole store: only into an empty backend.
-					if (target !== undefined || local.kind !== "empty") throw new HistoryUnavailableError(at());
-					target = await importStore(local.backend, decodeSnapshot(bytes), context, { outbox: true });
-					if (target.lastSeq !== body.to) {
-						throw new LogFormatError(`A store archive ending at ${body.to} holds ${target.lastSeq}`);
+				if (body.archive && local.kind === "empty") {
+					const imported = await importStore(local.backend, decodeSnapshot(bytes), context, { outbox: true });
+					if (imported.lastSeq !== body.to) {
+						await imported.close(context).catch(() => {});
+						throw new LogFormatError(`A store archive ending at ${body.to} holds ${imported.lastSeq}`);
 					}
+					target = imported;
 				} else {
 					// Every `Store` is a `ChordStore` (its public face), and applying a batch takes the store's own steps.
 					await applyBody((await targetStore()) as ChordStore, bytes, body.to, context);
@@ -451,11 +462,17 @@ export async function pullSession(options: {
  * may hold a file or a connection until its iterator's `return()`, which `for await` calls only once it started.
  */
 async function readBody(body: SyncBody, read: (body: SyncBody) => Promise<void>): Promise<void> {
-	const iterator = body[Symbol.asyncIterator]();
+	const iterator = bodyIterator(body);
+	// The decoder also closes its input when it stops early. Forward both releases only once.
+	let returning: Promise<IteratorResult<Uint8Array, unknown>> | undefined;
+	const close = () => {
+		returning ??= Promise.resolve().then(() => iterator.return?.() ?? { done: true, value: undefined });
+		return returning;
+	};
 	try {
-		await read({ [Symbol.asyncIterator]: () => iterator });
+		await read({ [Symbol.asyncIterator]: () => ({ next: () => iterator.next(), return: close }) });
 	} finally {
-		await iterator.return?.();
+		await close();
 	}
 }
 
@@ -552,7 +569,7 @@ export class FlushScheduler {
 	/** When the commits that arrived during a flush want the next one. */
 	#pendingDue: number | undefined;
 	#failures = 0;
-	/** After a failed flush, the retry's time: no flush is armed before it. Once the retry ran it lies in the past. */
+	/** After a failed flush, the retry's time: no flush is armed before it until a flush succeeds. */
 	#notBefore: number | undefined;
 	#closed = false;
 
@@ -598,6 +615,7 @@ export class FlushScheduler {
 			try {
 				await this.#options.flush();
 				this.#failures = 0;
+				this.#notBefore = undefined;
 			} catch (error) {
 				this.#options.onError(error);
 				const delay = (this.#options.retryMs ?? 1000) * 2 ** this.#failures;

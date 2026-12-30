@@ -8,11 +8,16 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderTrace } from "@earendil-works/pi-telemetry/render";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { JSDOM } from "jsdom";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
+import { ChordHost } from "../../../src/host/host.ts";
 import { ThemeChoice } from "../../../src/index.ts";
+import type { WebSocketLike } from "../../../src/link/index.ts";
 import { openNodeSqliteDatabase } from "../../../src/sqlite/node.ts";
+import { REGISTER } from "../../../src/surfaces/index.ts";
 import { createSqliteTelemetry } from "../../../src/telemetry-sqlite/index.ts";
+import { startPage } from "../../../src/web/index.ts";
 import { tempRoot } from "../plugins/support.ts";
 import { Browser, CHROMIUM, poll } from "./browser.ts";
 import { freePort, panelPlugin, signIn, versionedEntry, webApp } from "./support.ts";
@@ -33,6 +38,69 @@ const NOTES_PLUGIN = {
 		"});",
 	].join("\n"),
 };
+
+describe("a page's resources", () => {
+	it.each(["stop", "render failure"] as const)("W2-S07-03: releases page resources on %s", async (exit) => {
+		const dom = new JSDOM();
+		const { window } = dom;
+		const scheme = new window.EventTarget();
+		vi.useFakeTimers();
+		vi.stubGlobal("window", window);
+		vi.stubGlobal("document", window.document);
+		vi.stubGlobal("navigator", window.navigator);
+		vi.stubGlobal("matchMedia", () => scheme);
+		vi.stubGlobal("chordPage", { base: "base", styles: {}, links: {}, watching: () => {}, queued: [] });
+		vi.stubGlobal(REGISTER, undefined);
+		const addVisibility = vi.spyOn(window.document, "addEventListener");
+		const removeVisibility = vi.spyOn(window.document, "removeEventListener");
+		const addLanguage = vi.spyOn(window, "addEventListener");
+		const removeLanguage = vi.spyOn(window, "removeEventListener");
+		vi.stubGlobal("addEventListener", addLanguage.bind(window));
+		vi.stubGlobal("removeEventListener", removeLanguage.bind(window));
+		const addScheme = vi.spyOn(scheme, "addEventListener");
+		const removeScheme = vi.spyOn(scheme, "removeEventListener");
+		const holds = vi.spyOn(ChordHost.prototype, "hold");
+		const close = vi.fn(() =>
+			holds.mock.results.flatMap((result) => (result.type === "return" ? [result.value.state.value.kind] : [])),
+		);
+		const socket: WebSocketLike = {
+			readyState: 0,
+			binaryType: "blob",
+			send: () => {},
+			close,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		};
+		const failure = new Error("render failed");
+		try {
+			const started = startPage({
+				connect: () => socket,
+				modules: {},
+				follow: false,
+				telemetry: true,
+				render: () => {
+					if (exit === "render failure") throw failure;
+				},
+			});
+			if (exit === "render failure") await expect(started).rejects.toBe(failure);
+			else await (await started).stop(context);
+			expect(close.mock.results).toEqual([{ type: "return", value: ["ended", "ended", "ended"] }]);
+			expect(vi.getTimerCount()).toBe(0);
+			const visibility = addVisibility.mock.calls.filter(([event]) => event === "visibilitychange");
+			expect(visibility).toHaveLength(2);
+			for (const call of visibility) expect(removeVisibility.mock.calls).toContainEqual(call);
+			const language = addLanguage.mock.calls.filter(([event]) => event === "languagechange");
+			expect(language).toHaveLength(1);
+			expect(removeLanguage.mock.calls).toContainEqual(language[0]);
+			expect(addScheme).toHaveBeenCalledOnce();
+			expect(removeScheme.mock.calls).toEqual(addScheme.mock.calls);
+		} finally {
+			window.close();
+			vi.useRealTimers();
+			vi.unstubAllGlobals();
+		}
+	});
+});
 
 describe.skipIf(CHROMIUM === undefined)("a page", () => {
 	let browser: Browser;

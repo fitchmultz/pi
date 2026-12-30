@@ -184,6 +184,7 @@ export function remoteHistory(listing: RemoteListing, from?: Seq): RemoteHistory
 		}
 	}
 	for (let next = chain.get(at); next !== undefined; next = chain.get(at)) {
+		if (next.to <= at) break;
 		batches.push(next);
 		at = next.to;
 	}
@@ -199,6 +200,9 @@ export function remoteHistory(listing: RemoteListing, from?: Seq): RemoteHistory
 export function remoteHead(listing: RemoteListing): Seq {
 	const chain = new Map(listing.batches.map((batch) => [batch.after, batch]));
 	let at: Seq = LOG_START;
-	for (let next = chain.get(at); next !== undefined; next = chain.get(at)) at = next.to;
+	for (let next = chain.get(at); next !== undefined; next = chain.get(at)) {
+		if (next.to <= at) break;
+		at = next.to;
+	}
 	return at;
 }

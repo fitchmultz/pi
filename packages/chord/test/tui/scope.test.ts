@@ -5,7 +5,7 @@
 // "A call's answer follows its state"), a reference read while live (`live`, slice 15 §1.5), and a registry usable at
 // the first draw, else read once usable (ERNDL-1744).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
 import {
 	createHost,
@@ -14,9 +14,11 @@ import {
 	defineMessages,
 	defineRegistry,
 	event,
+	hostKind,
 	hostLanguage,
 	local,
 	method,
+	remote,
 	str,
 } from "../../src/index.ts";
 import { NO_TRANSLATIONS } from "../../src/surfaces/translations.ts";
@@ -70,6 +72,32 @@ async function until(check: () => boolean): Promise<void> {
 }
 
 describe("a component's scope", () => {
+	it("W2-S07-17: a disposed scope reads without subscribing and cannot create another hold", async () => {
+		const h = await host();
+		const changes = vi.fn();
+		const scope = new TuiScope(h, changes);
+		const notes = defineMessages("notes", { en: { title: "Notes" }, de: { title: "Notizen" } });
+		const language = hostLanguage(h);
+		const subscribe = vi.spyOn(language, "subscribe");
+		const page = scope.pageState("draft", "");
+		const followPage = vi.spyOn(page, "subscribe");
+		const held = vi.spyOn(h, "hold");
+		const registry = vi.spyOn(h, "usableRegistry");
+		scope.dispose();
+		expect(() => scope.hold(Notes, {})).toThrow();
+		expect(held).not.toHaveBeenCalled();
+		expect(scope.registry(Panels)()).toBeUndefined();
+		expect(registry).not.toHaveBeenCalled();
+		expect(scope.pageState("draft", "")).toBe(page);
+		expect(scope.messages(notes)("title")).toBe("Notes");
+		expect(subscribe).not.toHaveBeenCalled();
+		expect(followPage).not.toHaveBeenCalled();
+		page.set("new");
+		language.set(createLanguage("de", NO_TRANSLATIONS, () => {}));
+		expect(changes).not.toHaveBeenCalled();
+		await h.close(context);
+	});
+
 	it("holds, follows and calls changed on every change; releases everything at dispose", async () => {
 		const h = await host();
 		let changes = 0;
@@ -86,6 +114,25 @@ describe("a component's scope", () => {
 		const after = changes;
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(changes).toBe(after);
+		await h.close(context);
+	});
+
+	it("W2-S07-17: releases a reference if routing it disposed the scope", async () => {
+		const h = await host();
+		const changed = vi.fn();
+		const scope = new TuiScope(h, changed);
+		const Server = hostKind("server");
+		const Routed = remote("test.routed", {
+			version: 1,
+			params: {},
+			hostAddress: () => {
+				scope.dispose();
+				return Server();
+			},
+		});
+		const ref = scope.hold(Routed, {});
+		expect(ref.state.value.kind).toBe("ended");
+		expect(changed).not.toHaveBeenCalled();
 		await h.close(context);
 	});
 

@@ -12,13 +12,14 @@ import {
 	type TelemetryBatch,
 	TelemetryRecorder,
 	telemetryIngestFacet,
+	WORKER_BATCH_ROWS,
 } from "../../src/telemetry-ingest/index.ts";
 import { testCodec, transported } from "../support.ts";
 
 const Server = hostKind("server");
 
 /** A server with the ingest facet (its batches collected) and a client of `principal` recording to `recorder`. */
-async function sending(principal: Principal, scope: (incarnation: string) => string) {
+async function sending(principal: Principal, scope: (incarnation: string) => string, capacity = 100) {
 	const batches: TelemetryBatch[] = [];
 	const server = createHost({ address: Server(), principal: { kind: "server" }, onError: () => {} });
 	const facet = telemetryIngestFacet({
@@ -34,7 +35,7 @@ async function sending(principal: Principal, scope: (incarnation: string) => str
 	});
 	await server.load([{ name: "chord.telemetry", facet }], context);
 	let incarnation = "";
-	const recorder = new TelemetryRecorder(() => scope(incarnation), 100);
+	const recorder = new TelemetryRecorder(() => scope(incarnation), capacity);
 	const client = createHost({ telemetry: recorder, onError: () => {} });
 	incarnation = client.incarnation;
 	await client.load([], context);
@@ -55,6 +56,8 @@ describe("a page's sender", () => {
 		recorder.metrics.counter("clicks").add(1);
 		await sender.send(true);
 		expect(batches).toEqual([]);
+		expect(recorder.take(true, 0).metrics).toEqual([]);
+		recorder.release();
 		connect();
 		await transported();
 		await sender.send(true);
@@ -67,6 +70,31 @@ describe("a page's sender", () => {
 		await sender.send(true);
 		expect(batches).toHaveLength(1);
 		sender.stop();
+	});
+
+	it("W2-S07-11: drains completed metrics without making an empty page ingest call", async () => {
+		const { batches, recorder, client, connect } = await sending({ kind: "owner" }, (inc) => `browser:${inc}`);
+		connect();
+		const sender = sendPageTelemetry(client, recorder, context);
+		await transported();
+		await sender.send(true); // the sender's own hold
+		const before = batches.length;
+		const now = vi.spyOn(Date, "now").mockReturnValue(20_001);
+		try {
+			const clicks = recorder.metrics.counter("clicks");
+			clicks.add(2);
+			now.mockReturnValue(30_001);
+			clicks.add(3);
+			expect(recorder.queuedSpans).toBe(0);
+			await sender.send(false);
+			expect(batches).toHaveLength(before);
+			expect(recorder.pending(false)).toBe(false);
+			expect(recorder.take(true).metrics.map(({ sum }) => sum)).toEqual([3]);
+		} finally {
+			now.mockRestore();
+			recorder.release();
+			sender.stop();
+		}
 	});
 
 	it("gives a refused batch up", async () => {
@@ -98,6 +126,29 @@ describe("a page's sender", () => {
 });
 
 describe("a worker's sender", () => {
+	it("W2-S07-10: sends every metric series across bounded batches without losing the overflow", async () => {
+		const limit = WORKER_BATCH_ROWS;
+		const { batches, recorder, client, connect } = await sending({ kind: "worker" }, () => "w", limit + 20);
+		connect();
+		const sender = sendWorkerTelemetry(client, recorder, context);
+		await transported();
+		try {
+			const items = recorder.metrics.counter("items");
+			for (let n = 0; n < limit + 1; n++) items.add(1, { n });
+			await sender.send(true);
+			expect(batches[0]?.metrics).toHaveLength(limit);
+			expect(recorder.pending(true)).toBe(true);
+			await sender.send(true);
+			expect(
+				batches.flatMap(({ metrics }) =>
+					metrics.filter(({ name }) => name === "items").map(({ attributes }) => attributes.n),
+				),
+			).toEqual(Array.from({ length: limit + 1 }, (_, n) => n));
+		} finally {
+			sender.stop();
+		}
+	});
+
 	it("sends spans and metrics to the worker variant", async () => {
 		const { batches, recorder, client, connect } = await sending({ kind: "worker" }, () => "w");
 		connect();

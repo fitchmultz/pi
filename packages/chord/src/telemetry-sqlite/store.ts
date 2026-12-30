@@ -98,11 +98,11 @@ export async function findTraces(
 	}
 	if (query.startMin !== undefined) {
 		conditions.push("started_us >= ?");
-		params.push(query.startMin * 1000);
+		params.push(Math.round(query.startMin * 1000));
 	}
 	if (query.startMax !== undefined) {
 		conditions.push("started_us <= ?");
-		params.push(query.startMax * 1000);
+		params.push(Math.round(query.startMax * 1000));
 	}
 	if (query.errors)
 		conditions.push(

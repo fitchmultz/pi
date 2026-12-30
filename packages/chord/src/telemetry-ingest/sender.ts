@@ -22,12 +22,10 @@ export function sendPageTelemetry<P extends Principal>(
 	context: Context,
 ): TelemetrySender {
 	const held = host.hold(PageTelemetry, {}, context);
-	// Spans only: its metrics are taken with them and dropped.
-	const waiting = (_partial: boolean) => recorder.queuedSpans > 0;
 	return sender(
 		recorder,
 		PAGE_BATCH_SPANS,
-		waiting,
+		false,
 		() => held.release(),
 		(batch) => {
 			if (held.state.value.kind !== "live") return undefined;
@@ -36,7 +34,7 @@ export function sendPageTelemetry<P extends Principal>(
 	);
 }
 
-/** Sends a worker's spans and metrics to the server's `WorkerTelemetry`, at most `WORKER_BATCH_ROWS` spans a batch. */
+/** Sends a worker's spans and metrics to `WorkerTelemetry`, up to `WORKER_BATCH_ROWS` of each per batch. */
 export function sendWorkerTelemetry<P extends Principal>(
 	host: Host<P>,
 	recorder: TelemetryRecorder,
@@ -46,44 +44,47 @@ export function sendWorkerTelemetry<P extends Principal>(
 	return sender(
 		recorder,
 		WORKER_BATCH_ROWS,
-		(partial) => recorder.pending(partial),
+		true,
 		() => held.release(),
 		(batch) => {
 			if (held.state.value.kind !== "live") return undefined;
 			const { ingest } = held;
 			if (ingest === undefined) return undefined;
-			// A batch takes at most `WORKER_BATCH_ROWS` metric rows; more series in one interval are dropped.
-			return ingest({ spans: batch.spans, metrics: batch.metrics.slice(0, WORKER_BATCH_ROWS) }, BACKGROUND_CONTEXT);
+			return ingest(batch, BACKGROUND_CONTEXT);
 		},
 	);
 }
 
 /**
  * The send loop over `call`, which sends a batch, or answers `undefined` when it cannot now (the batch then waits); a
- * send does nothing while `waiting` says nothing waits.
+ * page discards the metrics it takes even when no spans wait. An empty batch makes no call.
  */
 function sender(
 	recorder: TelemetryRecorder,
 	limit: number,
-	waiting: (partial: boolean) => boolean,
+	includeMetrics: boolean,
 	release: () => void,
 	call: (batch: TelemetryBatch) => Promise<unknown> | undefined,
 ): TelemetrySender {
 	let sending: Promise<void> | undefined;
 	let stopped = false;
 	const once = async (partial: boolean): Promise<void> => {
-		if (stopped || !waiting(partial)) return;
-		const batch = recorder.take(partial, limit);
-		const sent = call(batch);
-		if (sent === undefined) {
-			// Not bound now: the batch is queued again (at the back), within the recorder's bound.
+		if (stopped || !recorder.pending(partial)) return;
+		const batch = recorder.take(partial, limit, includeMetrics ? limit : undefined);
+		if (!includeMetrics) batch.metrics.length = 0;
+		const hasRows = batch.spans.length > 0 || batch.metrics.length > 0;
+		let sent: Promise<unknown> | undefined;
+		try {
+			if (hasRows) sent = call(batch);
+			// Best effort: a refused or lost batch is given up.
+			if (sent !== undefined) await sent.catch(() => {});
+		} finally {
 			recorder.release();
-			recorder.ingest(batch);
-			return;
 		}
-		// Best effort: a refused or lost batch is given up.
-		await sent.catch(() => {});
-		recorder.release();
+		if (hasRows && sent === undefined) {
+			// Not bound now: the batch is queued again (at the back), within the recorder's bound.
+			recorder.ingest(batch);
+		}
 	};
 	return {
 		send: (partial) => {

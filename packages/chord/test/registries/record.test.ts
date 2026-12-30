@@ -288,6 +288,35 @@ describe("compose", () => {
 		await host.close(context);
 	});
 
+	it("W2-S07-19: a replacement provider can report the same conflict again", async () => {
+		const a = { name: "a", facet: defineFacet((_host, self) => self.contribute(Names, "a")) };
+		const b = { name: "b", facet: defineFacet((_host, self) => self.contribute(Names, "b")) };
+		const serving = () => ({
+			name: "provider",
+			facet: defineFacet((host) =>
+				host.serve(Names, {
+					compose: (table, { report }) => {
+						report({ message: "duplicate entry", plugins: table.map(({ plugin }) => plugin) });
+						return listed(table);
+					},
+				}),
+			),
+		});
+		const errors: HostError[] = [];
+		const host = createHost({ onError: (error) => errors.push(error) });
+		await host.load([serving(), a, b], context);
+		const conflict = {
+			kind: "registry_conflict",
+			registry: "app.names",
+			message: "duplicate entry",
+			plugins: ["a", "b"],
+		};
+		expect(errors).toEqual([conflict]);
+		await host.reload([serving(), a, b], context);
+		expect(errors).toEqual([conflict, conflict]);
+		await host.close(context);
+	});
+
 	it("a throwing compose: reported once, a failed call, `.value` keeps the last good composition; the next good one heals", async () => {
 		const Count = defineRegistry<number, number>("app.count", { version: 1 });
 		const { host, errors } = await loadedPlugins({
@@ -812,6 +841,19 @@ describe('registry_undeclared (decision "Mistakes that wait are reported at once
 		await host.reload([{ name: "@app/setter", facet: defineFacet(setter(Names, "y", String)) }], context);
 		await flushed();
 		expect(undeclared(errors)).toHaveLength(1);
+		await host.close(context);
+	});
+
+	it("W2-S07-19: reports the same contributors again after a publication with none", async () => {
+		const errors: HostError[] = [];
+		const host = createHost({ onError: (error) => errors.push(error) });
+		const a = contributing("a");
+		await host.load([a], context);
+		await host.reload([], context);
+		expect(undeclared(errors)).toHaveLength(1);
+		await host.reload([a], context);
+		const report = { kind: "registry_undeclared", registry: "app.names", plugins: ["a"] };
+		expect(undeclared(errors)).toEqual([report, report]);
 		await host.close(context);
 	});
 

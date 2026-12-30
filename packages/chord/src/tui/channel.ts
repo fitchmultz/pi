@@ -143,7 +143,8 @@ export class RelayLink extends LinkEnd {
 
 	/** The launcher's socket opened: what was sent meanwhile goes out. */
 	opened(): void {
-		const queued = this.#connecting ?? [];
+		const queued = this.#connecting;
+		if (this.closed || queued === undefined) return;
 		this.#connecting = undefined;
 		this.#events.opened();
 		for (const message of queued) this.send(message);
@@ -157,6 +158,7 @@ export class RelayLink extends LinkEnd {
 
 	/** The socket closed (either side): the link ends. */
 	dropped(): void {
+		this.#connecting = undefined;
 		this.#forget();
 		this.ended();
 	}
