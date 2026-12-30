@@ -498,6 +498,129 @@ describe("RemoteExecutionEnv", () => {
 		await reader.close(context);
 		expect(Buffer.compare(Buffer.from(range), Buffer.from(read.subarray(1_000_003, 3_000_003)))).toBe(0);
 	}, 60_000);
+
+	it("returns zero-copy Buffer views in readBinaryFile and decodes subarray/multi-chunk UTF-8 in readTextFile", async () => {
+		const { env, connection } = environment();
+		const backing = Buffer.from("XXXXhello 🌍!YYYY", "utf8");
+		const view = new Uint8Array(backing.buffer, backing.byteOffset + 4, backing.byteLength - 8);
+		const request = connection.request.bind(connection);
+		const spy = vi.spyOn(connection, "request").mockImplementation(async (op, json, options) => {
+			if (op === "open") {
+				return {
+					json: {
+						handle: 99,
+						stat: { name: "zero.bin", kind: "file", size: view.byteLength, mtimeSec: 0, mtimeNsec: 0 },
+					},
+					payload: new Uint8Array(0),
+					session: await connection.session(),
+				};
+			}
+			if (op === "pread") {
+				return { json: {}, payload: view, session: await connection.session() };
+			}
+			if (op === "close") {
+				return { json: {}, payload: new Uint8Array(0), session: await connection.session() };
+			}
+			return request(op, json, options);
+		});
+		try {
+			const binary = getOrThrow(await env.readBinaryFile("zero.bin", context));
+			expect(Buffer.isBuffer(binary)).toBe(true);
+			expect(binary.buffer).toBe(view.buffer);
+			expect(binary.byteOffset).toBe(view.byteOffset);
+			expect(binary.byteLength).toBe(view.byteLength);
+			expect(getOrThrow(await env.readTextFile("zero.bin", context))).toBe("hello 🌍!");
+		} finally {
+			spy.mockRestore();
+		}
+
+		// Multi-chunk readTextFile with a 4-byte UTF-8 character split across the 512 KiB boundary.
+		const multi = `${"a".repeat(512 * 1024 - 2)}🌍${"b".repeat(100)}`;
+		getOrThrow(await env.writeFile("split-utf8.txt", multi, context));
+		expect(getOrThrow(await env.readTextFile("split-utf8.txt", context))).toBe(multi);
+	});
+
+	it("skips UTF-8 decoding of exec output events when onOutput is omitted or payload is empty", async () => {
+		const replyFrame = (type: number, id: number, json: Record<string, unknown>, payload?: Uint8Array): Buffer => {
+			const body = Buffer.from(JSON.stringify(json));
+			const extra = payload ?? new Uint8Array(0);
+			const header = Buffer.alloc(13);
+			header.writeUInt32BE(9 + body.length + extra.length, 0);
+			header.writeUInt8(type, 4);
+			header.writeUInt32BE(id, 5);
+			header.writeUInt32BE(body.length, 9);
+			return Buffer.concat([header, body, extra]);
+		};
+		let decodeCalls = 0;
+		const origToString = Buffer.prototype.toString;
+		const connection = new Connection({
+			transport: async (token, events) => {
+				events.data(Buffer.from(`PI-ENV ${token}\n`));
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						const { op, command } = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as {
+							op: string;
+							command?: string;
+						};
+						if (op === "hello") {
+							events.data(
+								replyFrame(2, id, {
+									protocol: 1,
+									os: "linux",
+									arch: "x86_64",
+									home: "/",
+									tmpdir: "/tmp",
+									separator: "/",
+									cwd: "/",
+									driveCwds: {},
+									pid: 1,
+								}),
+							);
+						} else if (op === "exec") {
+							const payload = command === "empty" ? new Uint8Array(0) : Buffer.from("output-bytes");
+							const spy = vi.spyOn(Buffer.prototype, "toString").mockImplementation(function (
+								this: Buffer,
+								...args: unknown[]
+							): string {
+								if (args.length === 1 && args[0] === "utf8") {
+									decodeCalls++;
+								}
+								return Reflect.apply(origToString, this, args) as string;
+							});
+							try {
+								events.data(replyFrame(4, id, { kind: "output", stream: "stdout" }, payload));
+							} finally {
+								spy.mockRestore();
+							}
+							events.data(replyFrame(2, id, { exitCode: 0 }));
+						}
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const env = new RemoteExecutionEnv({ os: "linux", arch: "x64", connection, id: "pi-env:no-decode", cwd: "/" });
+		// Without onOutput: payload is never decoded to UTF-8.
+		expect(getOrThrow(await env.exec("noisy", undefined, context)).exitCode).toBe(0);
+		expect(decodeCalls).toBe(0);
+		// With onOutput and empty payload: neither decoded nor delivered.
+		const received: string[] = [];
+		expect(getOrThrow(await env.exec("empty", { onOutput: (text) => received.push(text) }, context)).exitCode).toBe(
+			0,
+		);
+		expect(decodeCalls).toBe(0);
+		expect(received).toEqual([]);
+		// With onOutput and non-empty payload: decoded once and delivered.
+		expect(getOrThrow(await env.exec("noisy", { onOutput: (text) => received.push(text) }, context)).exitCode).toBe(
+			0,
+		);
+		expect(decodeCalls).toBe(1);
+		expect(received).toEqual(["output-bytes"]);
+	});
 });
 
 // ERNDL-2001: a large edit over a dropped connection used to leave the remote file truncated.

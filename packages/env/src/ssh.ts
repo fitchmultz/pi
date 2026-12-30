@@ -276,12 +276,27 @@ export async function scanHostKey(target: SshTarget): Promise<{ lines: string[];
 				stdio: ["ignore", "pipe", "pipe"],
 				windowsHide: true,
 			});
-			let output = "";
-			child.stdout.on("data", (chunk: Buffer) => {
-				output += chunk.toString("utf8");
-			});
+			const stdout: Buffer[] = [];
+			const stderr: Buffer[] = [];
+			child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+			child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
 			child.on("error", reject);
-			child.on("close", () => resolve(output.split("\n").filter((line) => line.trim() !== "")));
+			child.on("close", (code, signal) => {
+				const output = Buffer.concat(stdout).toString("utf8");
+				const diagnostics = Buffer.concat(stderr).toString("utf8").trim();
+				if (code !== 0) {
+					const status = code !== null ? `exit code ${code}` : `signal ${signal}`;
+					reject(
+						new Error(
+							diagnostics === ""
+								? `ssh-keygen failed with ${status}`
+								: `ssh-keygen failed with ${status}: ${diagnostics}`,
+						),
+					);
+					return;
+				}
+				resolve(output.split(/\r?\n/).filter((line) => line.trim() !== ""));
+			});
 		});
 		return { lines, fingerprints };
 	} finally {
@@ -458,7 +473,14 @@ export async function detectPlatform(target: SshTarget, signal?: AbortSignal): P
 		probe = parseProbe(target, await runSsh(target, POSIX_PROBE, { signal }));
 	} catch (error) {
 		// cmd.exe or PowerShell as the remote shell: no `sh`, or one that gets the probe's quotes wrong.
-		if (error instanceof HostKeyUnknownError || error instanceof HostKeyChangedError) throw error;
+		if (
+			error instanceof HostKeyUnknownError ||
+			error instanceof HostKeyChangedError ||
+			signal?.aborted ||
+			(error instanceof SshError && (error.exitCode === null || error.exitCode === 255))
+		) {
+			throw error;
+		}
 		probe = parseProbe(target, await runSsh(target, WINDOWS_PROBE, { signal }));
 	}
 	// Git Bash as Windows' default SSH shell: ask PowerShell for Windows' own architecture and home spelling.

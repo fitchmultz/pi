@@ -588,6 +588,35 @@ setInterval(() => {}, 1000);
 		expect((await starting) as Error).toMatchObject({ message: "Connection closed" });
 	});
 
+	it.skipIf(process.platform === "win32")(
+		"escalates SIGTERM to SIGKILL when a daemon ignores SIGTERM on close",
+		async () => {
+			const directory = mkdtempSync(join(tmpdir(), "pi-env-close-sigkill-"));
+			const started = join(directory, "started");
+			try {
+				const connection = connect(`
+const { renameSync, writeFileSync } = require("node:fs");
+process.on("SIGTERM", () => {});
+process.stdin.resume();
+writeFileSync(${JSON.stringify(`${started}.tmp`)}, String(process.pid));
+renameSync(${JSON.stringify(`${started}.tmp`)}, ${JSON.stringify(started)});
+setInterval(() => {}, 1000);
+`);
+				const starting = connection.info().catch((error: unknown) => error);
+				while (!existsSync(started)) await new Promise((resolve) => setTimeout(resolve, 10));
+				const pid = Number(readFileSync(started, "utf8"));
+				const closedAt = Date.now();
+				await connection.close();
+				expect(Date.now() - closedAt).toBeLessThan(8000);
+				expect(isRunning(pid)).toBe(false);
+				expect((await starting) instanceof RemoteError).toBe(true);
+			} finally {
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+		15_000,
+	);
+
 	it("never starts a daemon whose command resolves after close, and stays closed", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "pi-env-close-"));
 		const started = join(directory, "started");
@@ -741,5 +770,62 @@ describe("Connection over a transport", () => {
 		const error = await startError(connection);
 		expect(isConnectionLost(error)).toBe(true);
 		expect(error.message).toBe("channel closed (1011)\nremote stderr:\nmachine is offline");
+	});
+
+	it("scans >1 MiB unsynced banner incrementally and parses split markers and many-chunk frames", async () => {
+		const frame = (type: number, id: number, json: Record<string, unknown>, payload?: Uint8Array): Buffer => {
+			const body = Buffer.from(JSON.stringify(json));
+			const extra = payload ?? new Uint8Array(0);
+			const header = Buffer.alloc(13);
+			header.writeUInt32BE(9 + body.length + extra.length, 0);
+			header.writeUInt8(type, 4);
+			header.writeUInt32BE(id, 5);
+			header.writeUInt32BE(body.length, 9);
+			return Buffer.concat([header, body, extra]);
+		};
+		const expectedPayload = new Uint8Array(16_384);
+		for (let i = 0; i < expectedPayload.length; i++) expectedPayload[i] = (i * 31) & 0xff;
+		const logged: string[] = [];
+		const connection = new Connection({
+			onLog: (text) => logged.push(text),
+			transport: async (token, events) => {
+				let helloId = 0;
+				const marker = Buffer.from(`PI-ENV ${token}\n`, "utf8");
+				return {
+					write(data) {
+						const bytes = Buffer.from(data);
+						if (bytes[4] !== 1) return;
+						const id = bytes.readUInt32BE(5);
+						if (helloId === 0) {
+							helloId = id;
+							// Deliver >1 MiB of banner noise in 4 KiB chunks, with an empty chunk and a marker split
+							// across the boundary, immediately followed by the hello frame in the final chunk.
+							const noiseChunk = Buffer.alloc(4096, 0x61);
+							for (let i = 0; i < 300; i++) events.data(noiseChunk);
+							events.data(new Uint8Array(0));
+							const hello = frame(2, id, { protocol: 1, os: "linux", arch: "x86_64" });
+							events.data(Buffer.concat([Buffer.from("tail-noise\n"), marker.subarray(0, 11)]));
+							events.data(Buffer.concat([marker.subarray(11), hello]));
+							return;
+						}
+						// Deliver two frames split across thousands of tiny 1-byte/4-byte chunks to exercise consume().
+						const first = frame(2, id, { seq: 1 }, expectedPayload);
+						for (let offset = 0; offset < first.length; offset += 2) {
+							events.data(first.subarray(offset, Math.min(offset + 2, first.length)));
+						}
+					},
+					close() {},
+				};
+			},
+		});
+		connections.push(connection);
+		const started = Date.now();
+		const info = await connection.info();
+		expect(info.protocol).toBe(1);
+		expect(logged.join("")).toContain("tail-noise");
+		const reply = await connection.request("read", {});
+		expect(reply.json).toEqual({ seq: 1 });
+		expect(Buffer.compare(Buffer.from(reply.payload), Buffer.from(expectedPayload))).toBe(0);
+		expect(Date.now() - started).toBeLessThan(5000);
 	});
 });

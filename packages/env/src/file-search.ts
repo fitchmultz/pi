@@ -40,6 +40,13 @@ export async function openFileSearchOver(
 			{ path, gitignore: options?.gitignore, exclude: options?.exclude, defer: options?.defer, maxEntries },
 			context.abortSignal ? { signal: context.abortSignal } : {},
 		);
+		const afterOpen = abortResult<FileSearch>(context.abortSignal, path);
+		if (afterOpen) {
+			void connection
+				.request("close", { handle: json.handle }, { session, signal: context.abortSignal })
+				.catch(() => undefined);
+			return afterOpen;
+		}
 		return ok(new RemoteFileSearch(connection, json.handle as number, session, path));
 	} catch (error) {
 		return err(toFileError(error, path));

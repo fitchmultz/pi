@@ -483,9 +483,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		}
 	}
 
-	async joinPath(parts: string[], _context: Context): Promise<Result<string, FileError>> {
+	async joinPath(parts: string[], context: Context): Promise<Result<string, FileError>> {
 		try {
-			return ok((await remotePath(this.connection)).join(...parts));
+			return ok((await remotePath(this.connection, context.abortSignal)).join(...parts));
 		} catch (error) {
 			return err(toFileError(error));
 		}
@@ -525,7 +525,10 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 				}
 				if (!encoding) {
 					// A single read of the whole size, or reads of 512 KiB until the size or the end of the file.
-					if (size <= READ_FILE_CHUNK) return Buffer.from(await handle.pread(0, size, signal));
+					if (size <= READ_FILE_CHUNK) {
+						const bytes = await handle.pread(0, size, signal);
+						return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+					}
 					const read = await readRange(
 						(at, length) => handle.pread(at, length, signal),
 						0,
@@ -556,9 +559,11 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 					if (aborted()) throw abort();
 					total += bytes.length;
 					if (bytes.length === 0 || total === size || bytes.length !== length) {
-						return first ? Buffer.from(bytes).toString("utf8") : text + decoder.end(Buffer.from(bytes));
+						return first
+							? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8")
+							: text + decoder.end(bytes);
 					}
-					text += decoder.write(Buffer.from(bytes));
+					text += decoder.write(bytes);
 					first = false;
 				}
 			} finally {
@@ -770,8 +775,12 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
 	async fileInfo(path: string, context: Context): Promise<Result<FileInfo, FileError>> {
 		const result = await this.#fileOp(path, context, async (resolved) => {
-			const { json } = await this.connection.request("lstat", { path: resolved });
-			return toInfo(resolved, json as unknown as RemoteFileInfo, await remotePath(this.connection));
+			const { json } = await this.connection.request("lstat", { path: resolved }, { signal: context.abortSignal });
+			return toInfo(
+				resolved,
+				json as unknown as RemoteFileInfo,
+				await remotePath(this.connection, context.abortSignal),
+			);
 		});
 		return result.ok ? result.value : result;
 	}
@@ -865,7 +874,11 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
 	canonicalPath(path: string, context: Context): Promise<Result<string, FileError>> {
 		return this.#fileOp(path, context, async (resolved) => {
-			const { json } = await this.connection.request("realpath", { path: resolved });
+			const { json } = await this.connection.request(
+				"realpath",
+				{ path: resolved },
+				{ signal: context.abortSignal },
+			);
 			return json.path as string;
 		});
 	}
@@ -901,29 +914,38 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 		});
 	}
 
-	async createTempDir(prefix: string | undefined, context: Context): Promise<Result<string, FileError>> {
-		const aborted = abortResult<string>(context.abortSignal);
+	async #createTempDir(
+		prefix: string | undefined,
+		context: Context,
+	): Promise<Result<{ path: string; paths: PlatformPath }, FileError>> {
+		const aborted = abortResult<{ path: string; paths: PlatformPath }>(context.abortSignal);
 		if (aborted) return aborted;
 		try {
-			const { tmpdir } = await this.connection.info(context.abortSignal);
-			const paths = await remotePath(this.connection);
-			const { json } = await this.connection.request("mkdtemp", { path: paths.join(tmpdir, prefix ?? "tmp-") });
-			return ok(json.path as string);
+			const info = await this.connection.info(context.abortSignal);
+			const paths = nodePlatform(info).platform === "win32" ? win32 : posix;
+			const { json } = await this.connection.request("mkdtemp", { path: paths.join(info.tmpdir, prefix ?? "tmp-") });
+			return ok({ path: json.path as string, paths });
 		} catch (error) {
 			return err(toFileError(error));
 		}
+	}
+
+	async createTempDir(prefix: string | undefined, context: Context): Promise<Result<string, FileError>> {
+		const created = await this.#createTempDir(prefix, context);
+		return created.ok ? ok(created.value.path) : created;
 	}
 
 	async createTempFile(
 		options: { prefix?: string; suffix?: string } | undefined,
 		context: Context,
 	): Promise<Result<string, FileError>> {
-		const dir = await this.createTempDir("tmp-", context);
+		const dir = await this.#createTempDir("tmp-", context);
 		if (!dir.ok) return dir;
-		let filePath = "";
+		const filePath = dir.value.paths.join(
+			dir.value.path,
+			`${options?.prefix ?? ""}${randomUUID()}${options?.suffix ?? ""}`,
+		);
 		try {
-			const paths = await remotePath(this.connection);
-			filePath = paths.join(dir.value, `${options?.prefix ?? ""}${randomUUID()}${options?.suffix ?? ""}`);
 			// Node's `writeFile(filePath, "")`, which does not create parents.
 			await this.connection.request(
 				"write",

@@ -29,6 +29,7 @@ import {
 	HostKeyChangedError,
 	HostKeyUnknownError,
 	runDaemon,
+	SshError,
 	type SshTarget,
 	scanHostKey,
 	sshArguments,
@@ -535,6 +536,104 @@ describe.skipIf(process.platform === "win32")("detecting a remote system", () =>
 				/cmd.exe cannot start pi-env/,
 			);
 		}));
+
+	it("does not run the Windows fallback probe on SSH exit 255, spawn failure, or abort", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-env-ssh-nofallback-"));
+		const calls = join(dir, "calls.log");
+		const ssh = join(dir, "ssh");
+		writeFileSync(
+			ssh,
+			`#!/bin/sh\necho call >> ${JSON.stringify(calls)}\necho "Permission denied (publickey)." >&2\nexit 255\n`,
+			{ mode: 0o755 },
+		);
+		const base: SshTarget = {
+			host: "probe.invalid",
+			knownHostsFile: join(dir, "known_hosts"),
+			hostKeyAlias: "probe",
+			ssh,
+		};
+		try {
+			const authError = await detectPlatform(base).catch((error: unknown) => error);
+			expect(authError).toBeInstanceOf(SshError);
+			expect((authError as SshError).exitCode).toBe(255);
+			expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(1);
+
+			const spawnError = await detectPlatform({ ...base, ssh: join(dir, "missing-ssh") }).catch(
+				(error: unknown) => error,
+			);
+			expect(spawnError).toBeInstanceOf(SshError);
+			expect((spawnError as SshError).exitCode).toBeNull();
+
+			const controller = new AbortController();
+			controller.abort();
+			const abortError = await detectPlatform(base, controller.signal).catch((error: unknown) => error);
+			expect(abortError).toBeInstanceOf(SshError);
+			expect((abortError as SshError).exitCode).toBeNull();
+			expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects scanHostKey with diagnostics when ssh-keygen fails and decodes split UTF-8 without stderr deadlock", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-env-ssh-keygen-"));
+		const binDir = join(dir, "bin");
+		mkdirSync(binDir);
+		const fakeSsh = join(dir, "ssh");
+		// Extract the UserKnownHostsFile="..." path passed to ssh and write a synthetic host key line to it.
+		writeFileSync(
+			fakeSsh,
+			`#!/bin/sh
+for arg in "$@"; do
+	case "$arg" in
+		UserKnownHostsFile=*)
+			file=$(printf '%s' "$arg" | sed 's/^UserKnownHostsFile="//; s/"$//')
+			printf 'probe ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\n' > "$file"
+			;;
+	esac
+done
+exit 0
+`,
+			{ mode: 0o755 },
+		);
+		const fakeKeygen = join(binDir, "ssh-keygen");
+		const originalPath = process.env.PATH ?? "";
+		const target: SshTarget = {
+			host: "probe.invalid",
+			knownHostsFile: join(dir, "known_hosts"),
+			hostKeyAlias: "probe",
+			ssh: fakeSsh,
+		};
+		try {
+			// 1. Non-zero exit code rejects with stderr diagnostic.
+			writeFileSync(fakeKeygen, '#!/bin/sh\necho "invalid known_hosts line" >&2\nexit 1\n', { mode: 0o755 });
+			process.env.PATH = `${binDir}:${originalPath}`;
+			await expect(scanHostKey(target)).rejects.toThrow(
+				/ssh-keygen failed with exit code 1: invalid known_hosts line/,
+			);
+
+			// 2. Multi-byte UTF-8 split across stdout chunks + large stderr (>128 KiB) drains cleanly.
+			writeFileSync(
+				fakeKeygen,
+				`#!${process.execPath}
+const line = Buffer.from("256 SHA256:abc probe (café)\\n", "utf8");
+const split = line.indexOf(0xc3) + 1;
+process.stderr.write(Buffer.alloc(140 * 1024, 0x78));
+process.stdout.write(line.subarray(0, split), () => {
+	setTimeout(() => {
+		process.stdout.write(line.subarray(split), () => process.exit(0));
+	}, 20);
+});
+`,
+				{ mode: 0o755 },
+			);
+			const scanned = await scanHostKey(target);
+			expect(scanned.fingerprints).toEqual(["256 SHA256:abc probe (café)"]);
+		} finally {
+			process.env.PATH = originalPath;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("sshArguments", () => {

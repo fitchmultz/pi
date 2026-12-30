@@ -20,8 +20,7 @@ const SILENCE_LIMIT_MS = 30_000;
 /** How long starting the daemon and its `hello` may take. */
 const START_TIMEOUT_MS = 60_000;
 /**
- * How long a closed connection's daemon has on Windows to end what its commands started and exit before it is
- * terminated. Elsewhere `kill` sends `SIGTERM`, on which the daemon does the same; Windows has no such signal.
+ * How long a closed connection's daemon has to end what its commands started and exit before it is forcibly terminated.
  */
 const STOP_GRACE_MS = 2000;
 /**
@@ -177,6 +176,7 @@ function wellFormed(_key: string, value: unknown): unknown {
 }
 
 const EMPTY_BYTES = new Uint8Array(0);
+const EMPTY_BUFFER = Buffer.alloc(0);
 
 function frame(type: number, id: number, json: Json, payload: Uint8Array = EMPTY_BYTES): Buffer {
 	const jsonString = JSON.stringify(json, wellFormed);
@@ -244,12 +244,15 @@ class Session {
 	/** Set once the transport is open, before anything is written. */
 	transport: Transport | undefined;
 	readonly token: string;
+	readonly marker: Buffer;
 	readonly pending = new Map<number, Pending>();
 	readonly abandonedOpens = new Set<number>();
 	/** Received bytes not yet parsed, without concatenating on every chunk. */
 	chunks: Buffer[] = [];
 	buffered = 0;
 	synced = false;
+	/** Trailing bytes of the unsynced stream kept to match a marker split across chunks. */
+	syncTail: Buffer = EMPTY_BUFFER;
 	lastSeen = Date.now();
 	timer: ReturnType<typeof setInterval> | undefined;
 	live = true;
@@ -259,14 +262,7 @@ class Session {
 	constructor(id: number, token: string) {
 		this.id = id;
 		this.token = token;
-	}
-
-	/** The first `length` buffered bytes as one buffer, without consuming them. */
-	peek(length: number): Buffer {
-		if (this.chunks[0]!.length < length) {
-			this.chunks = [Buffer.concat(this.chunks)];
-		}
-		return this.chunks[0]!.subarray(0, length);
+		this.marker = Buffer.from(`PI-ENV ${token}\n`, "utf8");
 	}
 
 	/** Copy `length` bytes starting at `offset` directly from buffered chunks into `target`. */
@@ -302,15 +298,22 @@ class Session {
 
 	consume(length: number): void {
 		this.buffered -= length;
-		while (length > 0) {
-			const first = this.chunks[0]!;
-			if (first.length <= length) {
-				this.chunks.shift();
-				length -= first.length;
+		let remaining = length;
+		let drop = 0;
+		while (remaining > 0 && drop < this.chunks.length) {
+			const chunk = this.chunks[drop]!;
+			if (chunk.length <= remaining) {
+				remaining -= chunk.length;
+				drop++;
 			} else {
-				this.chunks[0] = first.subarray(length);
-				length = 0;
+				this.chunks[drop] = chunk.subarray(remaining);
+				remaining = 0;
 			}
+		}
+		if (drop === this.chunks.length) {
+			this.chunks.length = 0;
+		} else if (drop > 0) {
+			this.chunks.splice(0, drop);
 		}
 	}
 }
@@ -543,22 +546,28 @@ export class Connection {
 	#onData(session: Session, chunk: Buffer): void {
 		if (!session.live) return;
 		session.lastSeen = Date.now();
+		if (chunk.length === 0) return;
+		const prevBuffered = session.buffered;
 		session.chunks.push(chunk);
 		session.buffered += chunk.length;
 		if (!session.synced) {
 			// Shell startup files may print before the daemon runs; skip everything before its sync line.
-			const marker = Buffer.from(`PI-ENV ${session.token}\n`, "utf8");
-			const all = session.peek(session.buffered);
-			const index = all.indexOf(marker);
-			if (index === -1) {
+			const marker = session.marker;
+			const overlap = marker.length - 1;
+			const window = session.syncTail.length === 0 ? chunk : Buffer.concat([session.syncTail, chunk]);
+			const found = window.indexOf(marker);
+			if (found === -1) {
+				session.syncTail = Buffer.from(window.subarray(Math.max(0, window.length - overlap)));
 				if (session.buffered > 1024 * 1024) {
-					session.consume(session.buffered - marker.length);
+					session.consume(session.buffered - overlap);
 				}
 				return;
 			}
-			const noise = all.subarray(0, index).toString("utf8").trim();
+			const index = prevBuffered - session.syncTail.length + found;
+			const noise = session.readUtf8(0, index).trim();
 			if (noise !== "") this.#options.onLog?.(noise);
 			session.consume(index + marker.length);
+			session.syncTail = EMPTY_BUFFER;
 			session.synced = true;
 		}
 		while (session.live && session.buffered >= 4) {
@@ -685,12 +694,13 @@ function spawnTransport(
 		close: () => {
 			// The end of its input stops the daemon as `SIGTERM` does.
 			child.stdin.end();
-			if (process.platform === "win32") {
-				const stop = setTimeout(() => child.kill(), STOP_GRACE_MS);
-				void exited.then(() => clearTimeout(stop));
-			} else {
-				child.kill();
-			}
+			if (process.platform !== "win32") child.kill();
+			const stop = setTimeout(() => {
+				if (process.platform === "win32") child.kill();
+				else child.kill("SIGKILL");
+			}, STOP_GRACE_MS);
+			stop.unref();
+			void exited.then(() => clearTimeout(stop));
 			return exited;
 		},
 	};

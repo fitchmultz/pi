@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { type AddressInfo, createServer as createTcpServer, type Socket, type Server as TcpServer } from "node:net";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { Connection, isConnectionLost, RemoteError, type RemoteInfo } from "../src/connection.ts";
 import { type ConnectionFetch, connectionFetch, type MachineHttp, openHttp } from "../src/http.ts";
 import { daemon } from "./daemon.ts";
@@ -308,6 +308,29 @@ describe("openHttp", () => {
 		// Only `info` is reached before the refusal.
 		const old = { info: async () => info } as unknown as Connection;
 		expect(await rejection(openHttp(old))).toMatchObject({ code: "not_supported" });
+	});
+
+	it("forwards the nested connection's abort signal to openProcess", async () => {
+		const signals: Array<AbortSignal | undefined> = [];
+		const connection = new Connection({ command: [daemon] });
+		connections.push(connection);
+		const info = connection.info.bind(connection);
+		const spy = vi.spyOn(connection, "info").mockImplementation((signal) => {
+			signals.push(signal);
+			return info(signal);
+		});
+		try {
+			const http = await openHttp(connection);
+			programs.push(http);
+			expect(signals).toHaveLength(2);
+			expect(signals[0]).toBeUndefined();
+			expect(signals[1]).toBeInstanceOf(AbortSignal);
+			expect(signals[1]?.aborted).toBe(false);
+			http.close();
+			expect(signals[1]?.aborted).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });
 
