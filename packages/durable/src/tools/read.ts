@@ -35,13 +35,7 @@ import {
 	type MediaKind,
 	readMediaRange,
 } from "../media/contract.ts";
-import {
-	assertSupportedMedia,
-	detectMediaMime,
-	documentFilename,
-	documentMetadata,
-	supportedMediaKind,
-} from "../media/mime.ts";
+import { assertSupportedMedia, detectMediaMime, documentFilename, documentMetadata } from "../media/mime.ts";
 import { sha256Hex } from "../media/sha256.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -733,21 +727,17 @@ async function readBlob(
 	}
 	const { descriptor } = state;
 	const reader = blobMediaReader(blobs, descriptor);
-	let detected: string | undefined = descriptor.mimeType;
-	let kind = supportedMediaKind(detected);
-	if (kind === undefined) {
-		detected = await detectMediaMime(reader, descriptor.mimeType, descriptor.filename);
-		if (detected === undefined) {
-			return {
-				output: [],
-				isError: true,
-				diagnostics: [
-					{ severity: "error", code: "unsupported_media", message: `${subject} has an unsupported format.` },
-				],
-			};
-		}
-		kind = assertSupportedMedia(detected);
+	const detected = await detectMediaMime(reader, descriptor.mimeType, descriptor.filename);
+	if (detected === undefined) {
+		return {
+			output: [],
+			isError: true,
+			diagnostics: [
+				{ severity: "error", code: "unsupported_media", message: `${subject} has an unsupported format.` },
+			],
+		};
 	}
+	const kind = assertSupportedMedia(detected);
 	if (hasVideoArg && kind !== "video") {
 		throw new Error("The video option requires a supported video file.");
 	}

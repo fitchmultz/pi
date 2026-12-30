@@ -57,12 +57,8 @@ export function normalizeMediaMime(mimeType: string): string {
 	return ALIASES.get(base) ?? base;
 }
 
-export function supportedMediaKind(mimeType: string): MediaKind | undefined {
-	return MIME.get(mimeType);
-}
-
 export function assertSupportedMedia(mimeType: string): MediaKind {
-	const kind = supportedMediaKind(mimeType);
+	const kind = MIME.get(mimeType);
 	if (kind === undefined) {
 		throw new TypeError(`Unsupported media type: ${mimeType}`);
 	}

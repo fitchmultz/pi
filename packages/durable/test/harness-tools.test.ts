@@ -1208,6 +1208,31 @@ describe("coding tools", () => {
 		}
 	});
 
+	it("drops the stale partial-line diagnostic when trimming trailing spaces makes a single-line error fit", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-durable-coding-"));
+		try {
+			const setup = chatSetup();
+			addTool(setup.registry, createBashTool({ maxBytes: 128, maxLines: 10 }));
+			const command = "printf 'short error%*s' 300 ''; exit 3";
+			setup.faux.setResponses([calls(["bash", { command }, "b"]), DONE]);
+			const env = new NodeExecutionEnv({ cwd: directory });
+			const { harness, root } = await openChat(new MemoryStorage(), setup, { env });
+			await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+			const entry = (await allEntries(root)).find((candidate) => ToolResultEntry.is(candidate))!;
+			const [result] = results([entry]);
+			expect(result!.isError).toBe(true);
+			const text = resultText(result!);
+			expect(text.startsWith("short error|<harness>")).toBe(true);
+			expect(ToolResultEntry.is(entry) && entry.data.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
+				"full_output",
+				"exit_code",
+			]);
+			await harness.close(context);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it("reads, edits, and runs a command in one run, then answers", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "pi-durable-coding-"));
 		try {

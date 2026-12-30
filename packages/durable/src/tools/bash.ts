@@ -257,13 +257,7 @@ async function runCommand(
 			};
 			return { output, structuredOutput, isError: true, diagnostics: [exited, notice] };
 		}
-		const partial = partialLineDiagnostic(retained, spillPath);
-		return {
-			output,
-			structuredOutput,
-			isError: true,
-			diagnostics: partial === undefined ? [exited] : [partial, exited],
-		};
+		return { output, structuredOutput, isError: true, diagnostics: [exited] };
 	}
 	const partial = partialLineDiagnostic(retained, spillPath);
 	return {

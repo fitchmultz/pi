@@ -792,7 +792,7 @@ describe("multimodal read tool", () => {
 		expect(largeReads).toBeLessThanOrEqual(5);
 	});
 
-	it("readBlob skips redundant re-sniffing for verified canonical descriptors and caches chunk reads", async () => {
+	it("readBlob verifies MIME from blob bytes on a cached chunk reader and rejects sidecar MIME mismatches", async () => {
 		const storage = new MemoryStorage();
 		const mp4 = buildMp4(256);
 		const wav = buildWav(1600, 8000);
@@ -802,15 +802,15 @@ describe("multimodal read tool", () => {
 		const readSpy = vi.spyOn(storage.media, "read");
 		const verifySpy = vi.spyOn(storage.media, "verify");
 
-		// Verified video/mp4 blob: verify() runs once, blobs.read() is NOT called at all.
+		// Verified video/mp4 blob: verify() runs once and detectMediaMime shares one 64 KiB cached blobs.read().
 		readSpy.mockClear();
 		verifySpy.mockClear();
 		const videoRes = await runRead({ blobRef: videoDesc.ref }, { media: storage.media });
 		expect(videoRes.isError).not.toBe(true);
 		expect(verifySpy).toHaveBeenCalledTimes(1);
-		expect(readSpy).toHaveBeenCalledTimes(0);
+		expect(readSpy).toHaveBeenCalledTimes(1);
 
-		// Verified inline audio/wav blob: header duration + inline body share ONE cached blobs.read() call.
+		// Verified inline audio/wav blob: detectMediaMime + WAV header duration + inline body share ONE cached blobs.read().
 		readSpy.mockClear();
 		verifySpy.mockClear();
 		const wavRes = await runRead({ blobRef: wavDesc.ref }, { media: storage.media });
@@ -819,7 +819,22 @@ describe("multimodal read tool", () => {
 		expect(readSpy).toHaveBeenCalledTimes(1);
 		expect(onlyPart(wavRes)).toMatchObject({ type: "audio", mimeType: "audio/wav", durationSec: 0.1 });
 
-		// Non-canonical descriptor MIME (e.g., legacy alias "image/jpg") still falls back to detectMediaMime().
+		// Tampered sidecar claiming video/mp4 for PNG bytes must be rejected instead of trusted as video/mp4.
+		const mismatchStorage = new MemoryStorage();
+		const pngBytes = encode(12, 8, "png");
+		const pngDesc = await mismatchStorage.media.put(pngBytes, { mimeType: "image/png", filename: "fake.mp4" });
+		const origMismatchVerify = mismatchStorage.media.verify.bind(mismatchStorage.media);
+		vi.spyOn(mismatchStorage.media, "verify").mockImplementation(async (ref) => {
+			const state = await origMismatchVerify(ref);
+			return state.kind === "present"
+				? { kind: "present", descriptor: { ...state.descriptor, mimeType: "video/mp4" } }
+				: state;
+		});
+		await expect(runRead({ blobRef: pngDesc.ref }, { media: mismatchStorage.media })).rejects.toThrow(
+			"declared video/mp4, detected image/png",
+		);
+
+		// Non-canonical descriptor MIME (e.g., legacy alias "image/jpg") still canonicalizes via detectMediaMime().
 		const aliasStorage = new MemoryStorage();
 		const jpegBytes = encode(12, 8, "jpeg");
 		const jpegDesc = await aliasStorage.media.put(jpegBytes, { mimeType: "image/jpeg", filename: "legacy.jpg" });
