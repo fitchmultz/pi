@@ -221,19 +221,19 @@ final class Collected: Sendable {
 	}
 
 	/// Moves `fd` above the standard streams (0, 1, 2) if needed and sets `FD_CLOEXEC`.
-	private static func prepareDescriptor(_ fd: Int32) throws -> Int32 {
+	///
+	/// On failure, leaves `fd` open so the caller cleans it up once.
+	static func prepareDescriptor(
+		_ fd: Int32, duplicate: (Int32) -> Int32 = { fcntl($0, F_DUPFD_CLOEXEC, 3) },
+		setCloseOnExec: (Int32) -> Int32 = { fcntl($0, F_SETFD, FD_CLOEXEC) }
+	) throws -> Int32 {
 		if fd <= 2 {
-			let moved = fcntl(fd, F_DUPFD_CLOEXEC, 3)
-			let error = errno
+			let moved = duplicate(fd)
+			guard moved >= 0 else { throw ChildStartError(code: errno) }
 			close(fd)
-			guard moved >= 0 else { throw ChildStartError(code: error) }
 			return moved
 		}
-		guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else {
-			let error = errno
-			close(fd)
-			throw ChildStartError(code: error)
-		}
+		guard setCloseOnExec(fd) == 0 else { throw ChildStartError(code: errno) }
 		return fd
 	}
 

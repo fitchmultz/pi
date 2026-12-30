@@ -36,11 +36,6 @@ final class FileDrag: WebViewDragHandler {
 	private var offer: (files: [DraggedFile], at: ContinuousClock.Instant)?
 	/// Whether the app carries a drag it started for the page, until its end.
 	private var carrying = false
-	/// Unstarted file promises kept across drags (bounded so cancelled drags cannot grow without limit): a provider
-	/// holds its delegate weakly, and the destination may ask for a file after a later drag starts.
-	private var pendingPromises: [(id: UUID, promise: FilePromise)] = []
-	/// File promises whose write is currently in progress, retained until completion.
-	private var activePromises: [UUID: FilePromise] = [:]
 	/// One in-flight ask for a file's download address, paired with its timeout task.
 	private struct PendingAsk {
 		let continuation: CheckedContinuation<URL?, Never>
@@ -55,8 +50,6 @@ final class FileDrag: WebViewDragHandler {
 	static let offerLasts = Duration.seconds(2)
 	/// How long an ask waits for the page's answer.
 	static let askLasts = Duration.seconds(60)
-	/// Maximum number of unstarted promises retained from past drags before the oldest are pruned.
-	static let maxPendingPromises = 32
 
 	isolated deinit {
 		reset()
@@ -128,35 +121,15 @@ final class FileDrag: WebViewDragHandler {
 		pending.continuation.resume(returning: address)
 	}
 
-	/// Creates and retains `FilePromise` instances for `files`, keeping active writes alive across later drags and
-	/// bounding unstarted promises from cancelled drags.
-	func makePromises(for files: [DraggedFile]) -> [FilePromise] {
-		let created = files.map { file -> (id: UUID, promise: FilePromise) in
-			let id = UUID()
-			let promise = FilePromise(
-				file: file,
-				address: { [weak self] in await self?.address(of: file.file) },
-				onWriteStart: { [weak self] in self?.promiseWriteStarted(id) },
-				onWriteEnd: { [weak self] in self?.promiseWriteEnded(id) })
-			return (id, promise)
+	/// Creates `NSFilePromiseProvider` instances for `files`, each retaining its own `FilePromise` delegate so all
+	/// files of a drag stay alive for the lifetime of their providers and in-flight writes.
+	func makeProviders(
+		for files: [DraggedFile], carrying data: [(NSPasteboard.PasteboardType, Data)] = []
+	) -> [NSFilePromiseProvider] {
+		files.enumerated().map { index, file in
+			let promise = FilePromise(file: file) { [weak self] in await self?.address(of: file.file) }
+			return promise.provider(carrying: index == 0 ? data : [])
 		}
-		pendingPromises.append(contentsOf: created)
-		if pendingPromises.count > Self.maxPendingPromises {
-			pendingPromises.removeFirst(pendingPromises.count - Self.maxPendingPromises)
-		}
-		return created.map(\.promise)
-	}
-
-	private func promiseWriteStarted(_ id: UUID) {
-		if let index = pendingPromises.firstIndex(where: { $0.id == id }) {
-			let entry = pendingPromises.remove(at: index)
-			activePromises[id] = entry.promise
-		}
-	}
-
-	private func promiseWriteEnded(_ id: UUID) {
-		activePromises.removeValue(forKey: id)
-		pendingPromises.removeAll { $0.id == id }
 	}
 
 	// MARK: - WebKit's drag calls
@@ -174,9 +147,7 @@ final class FileDrag: WebViewDragHandler {
 		var origin = location
 		if view.isFlipped { origin.y -= image.size.height }
 		let frame = NSRect(origin: origin, size: image.size)
-		let promises = makePromises(for: offer.files)
-		let items = promises.enumerated().map { index, promise in
-			let provider = promise.provider(carrying: index == 0 ? data : [])
+		let items = makeProviders(for: offer.files, carrying: data).enumerated().map { index, provider in
 			let item = NSDraggingItem(pasteboardWriter: provider)
 			// Each file a little apart, the first with WebKit's image.
 			let offset = CGFloat(index) * 6

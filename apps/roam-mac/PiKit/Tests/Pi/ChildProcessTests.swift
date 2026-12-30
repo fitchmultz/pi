@@ -300,6 +300,33 @@ import Testing
 		#expect(fcntl(collected.writer, F_GETFD) & FD_CLOEXEC != 0)
 	}
 
+	@Test func prepareDescriptorLeavesFailedDescriptorOpenForCallerCleanup() throws {
+		var ends: [Int32] = [-1, -1]
+		try #require(pipe(&ends) == 0)
+		defer {
+			close(ends[0])
+			close(ends[1])
+		}
+		#expect(throws: ChildStartError(code: EIO)) {
+			try Collected.prepareDescriptor(
+				ends[0],
+				setCloseOnExec: { _ in
+					errno = EIO
+					return -1
+				})
+		}
+		#expect(fcntl(ends[0], F_GETFD) >= 0, "failed prepareDescriptor must leave fd open so init closes it once")
+		#expect(throws: ChildStartError(code: EMFILE)) {
+			try Collected.prepareDescriptor(
+				0,
+				duplicate: { _ in
+					errno = EMFILE
+					return -1
+				})
+		}
+		#expect(fcntl(0, F_GETFD) >= 0, "failed duplicate on low descriptor must not close it")
+	}
+
 	@Test func closingStandardStreamsInParentDoesNotClobberChildStderrWhenKeepOutputIsFalse() async throws {
 		let folder = try Self.folder()
 		defer { try? FileManager.default.removeItem(at: folder) }

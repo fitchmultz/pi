@@ -82,7 +82,25 @@ import WebKit
 	}
 
 	@Test
-	func `active file promises stay retained across later drags until completion and cancelled drags stay bounded`()
+	func `providers retain all 100 offered promises across drags without evicting earlier files`() async throws {
+		let page = AskedPage()
+		let drag = drag(over: page)
+		// 100-file offer (matching HostBridgeWire's cap) with only the providers retained: every delegate stays alive.
+		let hundredFiles = (1...100).map { DraggedFile(file: "f.\($0)", name: "file-\($0).txt") }
+		var providers: [NSFilePromiseProvider]?
+		autoreleasepool {
+			providers = drag.makeProviders(for: hundredFiles)
+		}
+		let firstBatch = try #require(providers)
+		#expect(firstBatch.count == 100)
+		#expect(firstBatch.allSatisfy { $0.delegate != nil }, "every provider in a 100-file drag retains its delegate")
+		// A later drag must not evict or overwrite any delegate from the earlier drag.
+		let secondBatch = drag.makeProviders(for: [DraggedFile(file: "later.1", name: "later.txt")])
+		#expect(secondBatch.first?.delegate != nil)
+		#expect(firstBatch.allSatisfy { $0.delegate != nil })
+	}
+
+	@Test func `dropped providers release unstarted promises immediately and release writing promises on completion`()
 		async throws
 	{
 		let page = AskedPage()
@@ -90,34 +108,27 @@ import WebKit
 		let folder = FileManager.default.temporaryDirectory.appending(path: "file-drag-\(UUID().uuidString)")
 		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: folder) }
-		weak var activePromise: FilePromise?
-		var writeFinished = false
-		do {
-			let first = try #require(drag.makePromises(for: [DraggedFile(file: "1.1", name: "first.txt")]).first)
-			activePromise = first
-			// A second drag starting before the first even begins writing must not drop the first promise.
-			_ = drag.makePromises(for: [DraggedFile(file: "1.2", name: "second.txt")])
-			#expect(activePromise != nil)
-			let provider = first.provider(carrying: [])
-			first.filePromiseProvider(provider, writePromiseTo: folder.appending(path: "first.txt")) { _ in
-				Task { @MainActor in writeFinished = true }
+		weak var writingPromise: FilePromise?
+		weak var unstartedPromise: FilePromise?
+		let writeFinished = Latch<Void>()
+		autoreleasepool {
+			let providers = drag.makeProviders(for: [
+				DraggedFile(file: "1.1", name: "writing.txt"), DraggedFile(file: "1.2", name: "unstarted.txt"),
+			])
+			writingPromise = providers[0].delegate as? FilePromise
+			unstartedPromise = providers[1].delegate as? FilePromise
+			providers[0].delegate?.filePromiseProvider(
+				providers[0], writePromiseTo: folder.appending(path: "writing.txt")
+			) { _ in
+				writeFinished.set(())
 			}
 		}
+		#expect(unstartedPromise == nil, "dropping a cancelled drag's provider releases its unstarted promise")
+		#expect(writingPromise != nil, "in-flight write retains its promise even after its provider is dropped")
 		try await until("active write asked for address") { page.asks == [1] }
-		// Flood with more cancelled drags than the pending cap: oldest unstarted promises get pruned, active stays.
-		weak var oldestCancelled: FilePromise?
-		do {
-			let cancelled = try #require(drag.makePromises(for: [DraggedFile(file: "c.0", name: "c0.txt")]).first)
-			oldestCancelled = cancelled
-		}
-		for i in 1...(FileDrag.maxPendingPromises + 2) {
-			_ = drag.makePromises(for: [DraggedFile(file: "c.\(i)", name: "c\(i).txt")])
-		}
-		#expect(oldestCancelled == nil, "unstarted promises from cancelled drags are bounded")
-		#expect(activePromise != nil, "in-flight promise remains retained across subsequent drags")
-		// Answering nil ends the active write and releases the promise.
 		drag.answered(ask: 1, url: nil)
-		try await until("active write finished and released") { writeFinished && activePromise == nil }
+		#expect(await writeFinished.value(within: .seconds(5)) != nil)
+		try await until("active write released its promise") { writingPromise == nil }
 	}
 }
 

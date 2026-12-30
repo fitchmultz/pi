@@ -89,13 +89,14 @@ feed_bytes=1048576
 
 # All of this run's files, beside <folder> (on its volume, so the last step is a rename of out/).
 work="$(mktemp -d "$target.XXXXXX")"
-mounts=()
+mounted_point=""
+detach_mount() {
+	hdiutil detach -quiet "$1" || hdiutil detach -quiet -force "$1"
+}
 cleanup() {
-	local point
-	if [ "${#mounts[@]}" -gt 0 ]; then
-		for point in "${mounts[@]}"; do
-			hdiutil detach -quiet "$point" 2>/dev/null || hdiutil detach -quiet -force "$point" 2>/dev/null || true
-		done
+	if [ -n "$mounted_point" ]; then
+		detach_mount "$mounted_point" 2>/dev/null || true
+		mounted_point=""
 	fi
 	rm -rf "$work"
 }
@@ -155,22 +156,14 @@ settle() {
 
 # Copies the variant's app out of DMG $1 to $2.
 copy_app() {
-	local point item
-	local remaining=()
+	local point
 	settle
 	point="$(mktemp -d "$work/mount-XXXXXX")"
 	hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$point" "$1" || fail "cannot mount $1"
-	mounts+=("$point")
+	mounted_point="$point"
 	ditto "$point/$app_name" "$2" || fail "cannot copy the app out of $1"
-	hdiutil detach -quiet "$point" || hdiutil detach -quiet -force "$point"
-	for item in "${mounts[@]}"; do
-		[ "$item" = "$point" ] || remaining+=("$item")
-	done
-	if [ "${#remaining[@]}" -gt 0 ]; then
-		mounts=("${remaining[@]}")
-	else
-		mounts=()
-	fi
+	detach_mount "$point"
+	mounted_point=""
 }
 
 # 1. The new app.

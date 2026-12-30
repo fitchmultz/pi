@@ -16,8 +16,6 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	// Immutable after `init`: the delegate's calls come on its own queue.
 	private let file: DraggedFile
 	private let address: @MainActor @Sendable () async -> URL?
-	private let onWriteStart: (@MainActor @Sendable () -> Void)?
-	private let onWriteEnd: (@MainActor @Sendable () -> Void)?
 	private let queue: OperationQueue = {
 		let queue = OperationQueue()
 		queue.qualityOfService = .userInitiated
@@ -25,20 +23,16 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	}()
 
 	/// The promise of `file`, its address asked with `address` when the destination asks for it.
-	init(
-		file: DraggedFile, address: @escaping @MainActor @Sendable () async -> URL?,
-		onWriteStart: (@MainActor @Sendable () -> Void)? = nil, onWriteEnd: (@MainActor @Sendable () -> Void)? = nil
-	) {
+	init(file: DraggedFile, address: @escaping @MainActor @Sendable () async -> URL?) {
 		self.file = file
 		self.address = address
-		self.onWriteStart = onWriteStart
-		self.onWriteEnd = onWriteEnd
 	}
 
 	/// The promise's provider for a drag, carrying `data` (the page's own types) too.
 	@MainActor func provider(carrying data: [(NSPasteboard.PasteboardType, Data)]) -> NSFilePromiseProvider {
 		let type = UTType(filenameExtension: (file.name as NSString).pathExtension) ?? .data
 		let provider = Provider(fileType: type.identifier, delegate: self)
+		provider.kept = self
 		provider.data = data
 		return provider
 	}
@@ -52,17 +46,9 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	func filePromiseProvider(
 		_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void
 	) {
-		let onWriteEnd = onWriteEnd
-		let done = Done(completionHandler) { [self] in
-			_ = self
-			if let onWriteEnd {
-				Task { @MainActor in onWriteEnd() }
-			}
-		}
+		let done = Done(completionHandler) { [self] in _ = self }
 		let address = address
-		let onWriteStart = onWriteStart
 		Task { @MainActor in
-			onWriteStart?()
 			guard let source = await address() else {
 				Logger.window.error("drag: no address for a file the page dragged")
 				done.call(CocoaError(.fileReadUnknown))
@@ -137,8 +123,10 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 		}
 	}
 
-	/// A promise's provider that writes the page's own data (`data`) too.
+	/// A promise's provider that writes the page's own data (`data`) too, and retains its `FilePromise` delegate
+	/// (AppKit holds `delegate` weakly, and `FilePromise` holds no reference back to the provider).
 	private final class Provider: NSFilePromiseProvider {
+		var kept: FilePromise?
 		var data: [(NSPasteboard.PasteboardType, Data)] = []
 
 		override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
