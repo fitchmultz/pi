@@ -61,6 +61,11 @@ export type ExpandAt = {
 	 * writing a blob. Resolves to `undefined` when earlier mentions already fill the input's attachment limit.
 	 */
 	readonly reserveMedia?: (kind: MediaKind, context: Context) => Promise<MediaSlot | undefined>;
+	/**
+	 * Signals active streaming progress for this mention so long healthy transfers switch from the initial deadline
+	 * to an activity-based idle timeout.
+	 */
+	readonly touch?: () => void;
 };
 
 /** Where a conversation's tools run: its location (a machine and a folder) and their environment there. */

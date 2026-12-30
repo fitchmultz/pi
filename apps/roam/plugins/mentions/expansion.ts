@@ -185,6 +185,12 @@ async function rewritten(
  */
 const FALLBACK_HEADROOM_MS = 2_500;
 
+/** Per-mention inactivity bound once an expander signals active streaming progress via `ExpandAt.touch`. */
+export const STREAMING_IDLE_MS = 10_000;
+
+/** Absolute ceiling for any single mention's streaming expansion, even with continuous progress. */
+const STREAMING_MAX_MS = 10 * 60_000;
+
 /** Per-mention reservation state for message-ordered pre-transfer media budgeting. */
 type ReservationState =
 	| { readonly status: "pending" }
@@ -211,6 +217,12 @@ async function expandAll(
 	const waiting = new Set<number>();
 	const cancelled = new Set<number>();
 	const cancels: ((reason?: unknown) => void)[] = [];
+	const lastTouched: (number | undefined)[] = mentions.map(() => undefined);
+	const absoluteCeilingAt = Date.now() + STREAMING_MAX_MS;
+	const isActivelyProgressing = (index: number): boolean => {
+		const touchedAt = lastTouched[index];
+		return touchedAt !== undefined && Date.now() < Math.min(touchedAt + STREAMING_IDLE_MS, absoluteCeilingAt);
+	};
 	let headroomElapsed = false;
 	const releaseStalledForWaiters = (): void => {
 		if (!headroomElapsed || waiting.size === 0) return;
@@ -227,7 +239,13 @@ async function expandAll(
 		let toCancel = activeMedia - (INPUT_BUDGET.media - 1) - alreadyCancelled;
 		for (let j = states.length - 1; j >= 0 && toCancel > 0; j--) {
 			const state = states[j];
-			if (!waiting.has(j) && !cancelled.has(j) && state?.status === "reserved" && state.beforeHeadroom) {
+			if (
+				!waiting.has(j) &&
+				!cancelled.has(j) &&
+				!isActivelyProgressing(j) &&
+				state?.status === "reserved" &&
+				state.beforeHeadroom
+			) {
 				cancelled.add(j);
 				cancels[j]?.(PAST_DEADLINE);
 				toCancel -= 1;
@@ -289,12 +307,14 @@ async function expandAll(
 						keep: () => {
 							if (settled) return;
 							settled = true;
+							if (ctx.abortSignal?.aborted === true || states[index]?.status !== "reserved") return;
 							states[index] = { status: "kept", kind };
 							bump();
 						},
 						release: () => {
 							if (settled) return;
 							settled = true;
+							if (states[index]?.status !== "reserved") return;
 							states[index] = { status: "done_empty" };
 							bump();
 						},
@@ -321,41 +341,79 @@ async function expandAll(
 	const remaining = Math.max(0, deadline - Date.now());
 	const headroom =
 		mentions.length > INPUT_BUDGET.media ? Math.min(FALLBACK_HEADROOM_MS, Math.floor(remaining / 4)) : 0;
-	return untilDeadline(deadline, send, async (bound) => {
-		const headroomTimer =
-			headroom > 0
-				? setTimeout(
-						() => {
-							headroomElapsed = true;
-							releaseStalledForWaiters();
-							bump();
-						},
-						Math.max(0, epochPlus(deadline, -headroom) - Date.now()),
-					)
-				: undefined;
-		try {
-			return await Promise.all(
-				mentions.map(async (mention, index) => {
-					const { context: mentionBound, cancel } = withCancel(bound);
-					cancels[index] = cancel;
-					const scoped: AsAgents = {
-						...agents,
-						at: { ...agents.at, reserveMedia: reserveFor(index) },
-					};
-					let result: Expanded | undefined;
-					try {
-						result = await expandOne(mention, entries[index], scoped, budget, mentionBound, send);
-						return result;
-					} finally {
-						cancel();
-						settle(index, result);
+	const headroomTimer =
+		headroom > 0
+			? setTimeout(
+					() => {
+						headroomElapsed = true;
+						releaseStalledForWaiters();
+						bump();
+					},
+					Math.max(0, epochPlus(deadline, -headroom) - Date.now()),
+				)
+			: undefined;
+	try {
+		return await Promise.all(
+			mentions.map(async (mention, index) => {
+				const { context: mentionBound, cancel } = withCancel(send);
+				cancels[index] = cancel;
+				let settledMention = false;
+				let timerAt = Number(deadline);
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const onTimeout = (): void => {
+					timer = undefined;
+					if (settledMention || mentionBound.abortSignal?.aborted === true) return;
+					const touchedAt = lastTouched[index];
+					if (touchedAt === undefined) {
+						cancel(PAST_DEADLINE);
+						return;
 					}
-				}),
-			);
-		} finally {
-			if (headroomTimer !== undefined) clearTimeout(headroomTimer);
-		}
-	});
+					const now = Date.now();
+					const target = Math.min(touchedAt + STREAMING_IDLE_MS, absoluteCeilingAt);
+					const left = target - now;
+					if (left <= 0) {
+						cancel(PAST_DEADLINE);
+						return;
+					}
+					timerAt = target;
+					timer = setTimeout(onTimeout, left);
+				};
+				if (mentionBound.abortSignal?.aborted !== true) {
+					timer = setTimeout(onTimeout, Math.max(0, timerAt - Date.now()));
+				}
+				const touch = (): void => {
+					if (settledMention || mentionBound.abortSignal?.aborted === true) return;
+					const now = Date.now();
+					lastTouched[index] = now;
+					const target = Math.min(now + STREAMING_IDLE_MS, absoluteCeilingAt);
+					if (target < timerAt) {
+						if (timer !== undefined) clearTimeout(timer);
+						timerAt = target;
+						timer = setTimeout(onTimeout, Math.max(0, target - now));
+					}
+				};
+				const scoped: AsAgents = {
+					...agents,
+					at: { ...agents.at, reserveMedia: reserveFor(index), touch },
+				};
+				let result: Expanded | undefined;
+				try {
+					result = await expandOne(mention, entries[index], scoped, budget, mentionBound, send);
+					return result;
+				} finally {
+					settledMention = true;
+					if (timer !== undefined) {
+						clearTimeout(timer);
+						timer = undefined;
+					}
+					cancel();
+					settle(index, result);
+				}
+			}),
+		);
+	} finally {
+		if (headroomTimer !== undefined) clearTimeout(headroomTimer);
+	}
 }
 
 /** `work` given a context (`bound`) that the send's context (`send`) and `deadline` both end. */

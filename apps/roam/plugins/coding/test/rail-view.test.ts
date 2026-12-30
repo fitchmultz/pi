@@ -205,7 +205,7 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 			await setRowFacts(things, SessionWorkspace, { row: w.loose, ...loose }, ctx);
 			await setRowFacts(things, SessionWorkspace, { row: w.deployFix, ...fix }, ctx);
 			const old = { touchedAt: at(-120 * 86_400_000), attention: "none" } as const;
-			const rest = { run: "idle", busy: 0, answeredAt: 0, main: ROOT_MAIN } as const;
+			const rest = { run: "idle", busy: 0, answeredAt: 0, main: ROOT_MAIN, backgroundJobs: 2 } as const;
 			await setRowFacts(things, SessionWorkspace, { row: idle, ...old, summary: rest }, ctx);
 		}, context);
 	}
@@ -236,7 +236,15 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 				assert.deepEqual([failed.x, failed.width], [blank.x, blank.width], "the idle row keeps the column");
 				assert.equal((await browser.box(caption(w.deployFix))).x, (await browser.box(caption(idle))).x);
 				assert.ok(failed.x + failed.width <= (await browser.box(caption(w.deployFix))).x);
-				assert.ok((await browser.box(time(idle))).x > (await browser.box(caption(idle))).x);
+				const idleTimeBox = await browser.box(time(idle));
+				assert.ok(idleTimeBox.x > (await browser.box(caption(idle))).x);
+				const idleBg = `[data-coding-item='${idle}'] [data-coding-background-jobs='2']`;
+				await browser.wait(seen(idleBg));
+				const idleBgBox = await browser.box(idleBg);
+				assert.ok(
+					idleBgBox.x > idleTimeBox.x + idleTimeBox.width,
+					"idle timestamp and background count stay separated",
+				);
 				assert.ok(
 					(await browser.text(row(w.deployFix))).includes(`${REMOTE_HOST} · Failed: ${REASON}`),
 					"the failed session still says where it ran",

@@ -64,11 +64,12 @@ function at(
 		readonly work?: readonly MachineId[];
 		readonly media?: MediaBlobStore;
 		readonly reserveMedia?: (kind: MediaKind) => Promise<MediaSlot | undefined>;
+		readonly touch?: () => void;
 	} = {},
 ): ExpandAt & {
 	readonly asked: LocationInput[];
 } {
-	const { tools = true, work = [MACHINE], media, reserveMedia } = options;
+	const { tools = true, work = [MACHINE], media, reserveMedia, touch } = options;
 	const asked: LocationInput[] = [];
 	return {
 		// The file type reads nothing of the session's objects.
@@ -76,6 +77,7 @@ function at(
 		conversation: ROOT_CONVERSATION,
 		...(media === undefined ? {} : { media }),
 		...(reserveMedia === undefined ? {} : { reserveMedia }),
+		...(touch === undefined ? {} : { touch }),
 		tools: async () =>
 			tools
 				? { location: { machine: MACHINE, folder: ids.folder(dir) }, env: new NodeExecutionEnv({ cwd: dir }) }
@@ -460,6 +462,69 @@ describe("PDF, Office, audio, and video attachments", () => {
 		assert.equal(fifth.kind, "expanded");
 		assert.deepEqual(fifth.content, []);
 		assert.match(fifth.cut ?? "", /past this message's attachment limit/);
+	});
+
+	it("calls ExpandAt.touch on chunk reads across both passes of media.putReader", async () => {
+		const backing = new MemoryStorage().media;
+		// 600 KiB spans 3 chunks (256 KiB each in MemoryMediaStore) across both Pass 1 (hash) and Pass 2 (publish).
+		const payload = Buffer.concat([ftypBytes("qt  "), Buffer.alloc(600 * 1024, 0x2a)]);
+		const filePath = join(dir, "recording.mov");
+		await writeFile(filePath, payload);
+		let touches = 0;
+		let touchesBeforePut = 0;
+		const spyMedia: MediaBlobStore = {
+			...backing,
+			put: (bytes, info) => backing.put(bytes, info),
+			putReader: (reader, size, info) => {
+				touchesBeforePut = touches;
+				return backing.putReader(reader, size, info);
+			},
+			stat: (ref) => backing.stat(ref),
+			read: (ref, range) => backing.read(ref, range),
+			readStream: (ref, range) => backing.readStream(ref, range),
+			verify: (ref) => backing.verify(ref),
+			claim: (refs, owner) => backing.claim(refs, owner),
+			release: (owner) => backing.release(owner),
+			refCount: (ref) => backing.refCount(ref),
+			copyTo: (ref, target, owner) => backing.copyTo(ref, target, owner),
+			gc: (options) => backing.gc(options),
+		};
+		const expanded = await FILE_EXPANDER.expand(
+			{ machine: MACHINE, path: filePath },
+			at({
+				media: spyMedia,
+				touch: () => {
+					touches += 1;
+				},
+			}),
+			BUDGET,
+			ctx,
+		);
+		assert.equal(expanded.kind, "expanded");
+		const [videoPart] = expanded.content;
+		assert.ok(videoPart !== undefined && videoPart.type === "video" && isStoredMedia(videoPart));
+		assert.equal(videoPart.size, payload.length);
+		assert.equal(touchesBeforePut, 0, "pre-reservation MIME sniffing must not invoke touch()");
+		const touchesDuringPut = touches - touchesBeforePut;
+		assert.ok(touchesDuringPut >= 6, `expected >= 6 touch calls across Pass 1 and Pass 2, got ${touchesDuringPut}`);
+
+		// Re-expanding the identical file hits dedup verify() inside putReader; onProgress must still invoke touch().
+		touches = 0;
+		touchesBeforePut = 0;
+		const dedup = await FILE_EXPANDER.expand(
+			{ machine: MACHINE, path: filePath },
+			at({
+				media: spyMedia,
+				touch: () => {
+					touches += 1;
+				},
+			}),
+			BUDGET,
+			ctx,
+		);
+		assert.equal(dedup.kind, "expanded");
+		assert.equal(touchesBeforePut, 0, "dedup MIME sniffing must not invoke touch()");
+		assert.ok(touches >= 6, `expected touch calls during dedup putReader verification, got ${touches}`);
 	});
 });
 

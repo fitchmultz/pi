@@ -1033,8 +1033,11 @@ async function requestMessages(
 	let messages: readonly Message[] | undefined;
 	const files = new WeakMap<object, StoredMedia>();
 	const snapshots = new WeakMap<object, JsonValue>();
-	// Keep the original base64 strings as keys rather than concatenating a second copy of each payload.
+	// Keep the original base64 strings (or deferred blobRef tokens for >1 MiB image/audio) as keys rather than
+	// concatenating a second copy of each payload.
 	const payloads = new Map<string, Map<string, StoredMedia>>();
+	// Deferred video/document proxies carry `source: { kind: "file", path: blobRef, ... }`.
+	const deferredFiles = new Map<string, StoredMedia>();
 	await runtime.hooks.each("beforeRequest", async (hook) => {
 		if (messages === undefined) {
 			const working = copyJson(committed, { omitUndefinedProperties: true }) as unknown as PersistedMessage[];
@@ -1046,7 +1049,13 @@ async function requestMessages(
 					const stored = files.get(part);
 					if (!stored) continue;
 					snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
-					if (part.type === "text" || part.data === undefined) continue;
+					if (part.type === "text") continue;
+					if (part.data === undefined) {
+						if (part.source.kind === "file") {
+							deferredFiles.set(`${part.type}:${part.source.path}`, stored);
+						}
+						continue;
+					}
 					const key = `${part.type}:${part.mimeType}`;
 					const group = payloads.get(key) ?? new Map<string, StoredMedia>();
 					group.set(part.data, stored);
@@ -1064,7 +1073,15 @@ async function requestMessages(
 		const content = message.content.map((part) => {
 			const saved = files.get(part);
 			if (saved && jsonEqual(snapshots.get(part)!, part as unknown as JsonValue)) return saved;
-			if (part.type === "text" || part.data === undefined) return part;
+			if (part.type === "text") return part;
+			if (part.data === undefined) {
+				if (part.source.kind !== "file") return part;
+				const stored = deferredFiles.get(`${part.type}:${part.source.path}`);
+				if (!stored) return part;
+				const { source: _source, ...metadata } = part;
+				const { blobRef, sha256, size } = stored;
+				return { ...metadata, blobRef, sha256, size };
+			}
 			const stored = payloads.get(`${part.type}:${part.mimeType}`)?.get(part.data);
 			if (!stored) return part;
 			const { data: _data, ...metadata } = part;

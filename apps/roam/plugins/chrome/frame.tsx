@@ -12,7 +12,7 @@
 // shows, from the page's start; the frame reads only the page's part of the address and keeps the main area's history
 // entries apart (`EntryScroll`), so a modal route opened, changed or closed renders nothing of the frame or the page.
 
-import { ButtonLink, EmptyState, Layout } from "@earendil-works/elanor-react";
+import { ButtonLink, EmptyState, Layout, Tooltip } from "@earendil-works/elanor-react";
 import {
 	Components,
 	homePath,
@@ -63,12 +63,14 @@ export function Frame() {
 	// sheet.
 	useLayoutEffect(() => document.documentElement.classList.add(styles.document), []);
 	return (
-		<TitleBarProvider>
-			<Chrome />
-			{holds.map(({ key, plugin, component }) => (
-				<HoldBoundary Hold={component} key={key} plugin={plugin} />
-			))}
-		</TitleBarProvider>
+		<Tooltip.Provider delay={150} closeDelay={0}>
+			<TitleBarProvider>
+				<Chrome />
+				{holds.map(({ key, plugin, component }) => (
+					<HoldBoundary Hold={component} key={key} plugin={plugin} />
+				))}
+			</TitleBarProvider>
+		</Tooltip.Provider>
 	);
 }
 

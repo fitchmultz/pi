@@ -4,7 +4,7 @@
 // after ⋯'s is gone), but for a control opening a popup of its own, anchored to it. ⋯ closes too when nothing is left
 // folded, and when the viewport crosses the phone's width (its form's component goes, and with it its sheet or popup).
 
-import { IconButton, Popover } from "@earendil-works/elanor-react";
+import { IconButton, Popover, Tooltip } from "@earendil-works/elanor-react";
 import { MoreHorizIcon, SheetFrame, useMessages, usePopup, useSheet } from "@earendil-works/pi-roam/v1/web";
 import { type MouseEvent, useEffect } from "react";
 import { messages } from "./messages.ts";
@@ -33,6 +33,7 @@ type FormProps = { readonly folded: number; readonly onPanel: (element: HTMLElem
 /** The desktop's ⋯: a popover under it. */
 function MorePopover({ folded, onPanel }: FormProps) {
 	const { t } = useMessages(messages);
+	const label = t("more");
 	const popup = usePopup();
 	const { open, onOpenChange } = popup;
 	useEffect(() => {
@@ -40,22 +41,33 @@ function MorePopover({ folded, onPanel }: FormProps) {
 	}, [open, folded, onOpenChange]);
 	return (
 		<Popover.Root {...popup}>
-			<Popover.Trigger
-				render={
-					<IconButton
-						aria-label={t("more")}
-						className={styles.more}
-						data-title-bar-more=""
-						hidden={folded === 0}
-						hierarchy="tertiary"
-					/>
-				}
-			>
-				<MoreHorizIcon />
-			</Popover.Trigger>
+			<Tooltip.Root disabled={open}>
+				<Tooltip.Trigger
+					render={
+						<Popover.Trigger
+							render={
+								<IconButton
+									aria-label={label}
+									className={styles.more}
+									data-title-bar-more=""
+									hidden={folded === 0}
+									hierarchy="tertiary"
+								/>
+							}
+						/>
+					}
+				>
+					<MoreHorizIcon />
+				</Tooltip.Trigger>
+				<Tooltip.Portal>
+					<Tooltip.Positioner>
+						<Tooltip.Popup data-title-bar-more-tip="">{label}</Tooltip.Popup>
+					</Tooltip.Positioner>
+				</Tooltip.Portal>
+			</Tooltip.Root>
 			<Popover.Portal>
 				<Popover.Positioner align="end" sideOffset={4}>
-					<Popover.Popup aria-label={t("more")} data-title-bar-panel="">
+					<Popover.Popup aria-label={label} data-title-bar-panel="">
 						<div
 							className={styles.panel}
 							onClickCapture={(event) => closing(event) && onOpenChange(false)}
@@ -74,6 +86,7 @@ const PHONE_MORE = `${styles.more} ${touch.touch}`;
 /** The phone's ⋯: a sheet, a history entry Back closes. */
 function MoreSheet({ folded, onPanel }: FormProps) {
 	const { t } = useMessages(messages);
+	const label = t("more");
 	const sheet = useSheet();
 	const open = sheet.isOpen("more");
 	const { close } = sheet;
@@ -82,18 +95,29 @@ function MoreSheet({ folded, onPanel }: FormProps) {
 	}, [open, folded, close]);
 	return (
 		<>
-			<IconButton
-				aria-label={t("more")}
-				className={PHONE_MORE}
-				data-title-bar-more=""
-				hidden={folded === 0}
-				hierarchy="tertiary"
-				onClick={() => sheet.open("more")}
-			>
-				<MoreHorizIcon />
-			</IconButton>
+			<Tooltip.Root disabled={open}>
+				<Tooltip.Trigger
+					render={
+						<IconButton
+							aria-label={label}
+							className={PHONE_MORE}
+							data-title-bar-more=""
+							hidden={folded === 0}
+							hierarchy="tertiary"
+							onClick={() => sheet.open("more")}
+						/>
+					}
+				>
+					<MoreHorizIcon />
+				</Tooltip.Trigger>
+				<Tooltip.Portal>
+					<Tooltip.Positioner>
+						<Tooltip.Popup data-title-bar-more-tip="">{label}</Tooltip.Popup>
+					</Tooltip.Positioner>
+				</Tooltip.Portal>
+			</Tooltip.Root>
 			{open ? (
-				<SheetFrame onClose={close} title={t("more")}>
+				<SheetFrame onClose={close} title={label}>
 					<div
 						className={styles.panel}
 						data-title-bar-panel=""

@@ -18,7 +18,7 @@ export function isMediaBlobRef(value: string): value is MediaBlobRef {
 }
 export type MediaKind = "image" | "audio" | "video" | "document";
 
-export type MediaBlobInfo = { mimeType: string; filename?: string };
+export type MediaBlobInfo = { mimeType: string; filename?: string; readonly onProgress?: () => void };
 
 export type MediaBlobDescriptor = {
 	ref: MediaBlobRef;

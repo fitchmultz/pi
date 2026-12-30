@@ -26,6 +26,7 @@ export type BlobChunk = { readonly bytes: Uint8Array; readonly sha256: string };
 
 export abstract class ChunkedMediaStore implements MediaBlobStore {
 	readonly #publishing = new Map<MediaBlobRef, Promise<MediaBlobDescriptor>>();
+	readonly #progress = new Map<MediaBlobRef, Set<() => void>>();
 	protected publishingRefs(): Iterable<MediaBlobRef> {
 		return this.#publishing.keys();
 	}
@@ -57,16 +58,27 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 			const chunk = await readMediaRange(reader, offset, this.chunkSize);
 			hash.update(chunk);
 			digests.push(sha256Hex(chunk));
+			info.onProgress?.();
 		}
 		const sha256 = hash.digest();
 		const ref: MediaBlobRef = `sha256-${sha256}`;
-		const snapshot = checkedReader(reader, this.chunkSize, digests);
+		const snapshot = checkedReader(reader, this.chunkSize, digests, info.onProgress);
 		const mimeType = await detectMediaMime(snapshot, info.mimeType, info.filename);
 		if (mimeType === undefined) {
 			throw new TypeError("Unknown media format");
 		}
 		const pending = this.#publishing.get(ref);
 		if (pending) {
+			const listeners = this.#progress.get(ref);
+			const onProgress = info.onProgress;
+			if (onProgress !== undefined && listeners !== undefined) {
+				listeners.add(onProgress);
+				try {
+					return await pending;
+				} finally {
+					listeners.delete(onProgress);
+				}
+			}
 			return pending;
 		}
 		const descriptor: MediaBlobDescriptor = {
@@ -77,12 +89,23 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 			createdAt: Date.now(),
 			...(info.filename === undefined ? {} : { filename: info.filename }),
 		};
-		const writing = this.#store(snapshot, descriptor, digests);
+		const listeners = new Set<() => void>();
+		if (info.onProgress !== undefined) {
+			listeners.add(info.onProgress);
+		}
+		const notifyProgress = (): void => {
+			for (const listener of listeners) {
+				listener();
+			}
+		};
+		const writing = this.#store(snapshot, descriptor, digests, notifyProgress);
 		this.#publishing.set(ref, writing);
+		this.#progress.set(ref, listeners);
 		try {
 			return await writing;
 		} finally {
 			this.#publishing.delete(ref);
+			this.#progress.delete(ref);
 		}
 	}
 
@@ -90,26 +113,36 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 		reader: MediaByteReader,
 		candidate: MediaBlobDescriptor,
 		digests: readonly string[],
+		onProgress?: () => void,
 	): Promise<MediaBlobDescriptor> {
 		let descriptor = candidate;
-		const existing = await this.verify(descriptor.ref);
+		const existing = await this.#verify(descriptor.ref, onProgress);
 		if (existing.kind === "present") {
 			descriptor = existing.descriptor;
 		} else {
-			await this.publish(descriptor, this.#verifiedChunks(reader, digests));
+			onProgress?.();
+			await this.publish(descriptor, this.#verifiedChunks(reader, digests, onProgress));
+			onProgress?.();
 		}
 		// Refresh stale deduplicated objects and long uploads before the caller starts its owning commit.
 		const now = Date.now();
 		if (now - descriptor.createdAt >= DEFAULT_MEDIA_GC_GRACE_MS / 2) {
 			descriptor = { ...descriptor, createdAt: now };
 			await this.renew(descriptor);
+			onProgress?.();
 		}
 		return descriptor;
 	}
 
-	async *#verifiedChunks(reader: MediaByteReader, digests: readonly string[]): AsyncIterable<BlobChunk> {
+	async *#verifiedChunks(
+		reader: MediaByteReader,
+		digests: readonly string[],
+		onProgress?: () => void,
+	): AsyncIterable<BlobChunk> {
 		for (const [index, sha256] of digests.entries()) {
-			yield { bytes: await readMediaRange(reader, index * this.chunkSize, this.chunkSize), sha256 };
+			const bytes = await readMediaRange(reader, index * this.chunkSize, this.chunkSize);
+			onProgress?.();
+			yield { bytes, sha256 };
 		}
 	}
 
@@ -165,6 +198,10 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 	}
 
 	async verify(ref: MediaBlobRef): Promise<MediaBlobState> {
+		return this.#verify(ref);
+	}
+
+	async #verify(ref: MediaBlobRef, onProgress?: () => void): Promise<MediaBlobState> {
 		try {
 			const descriptor = await this.stat(ref);
 			if (!descriptor) {
@@ -173,6 +210,7 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 			const { length } = rangeOf(ref, descriptor);
 			for await (const _chunk of this.#read(ref, descriptor.size, 0, length)) {
 				// Drain to verify each chunk and the aggregate digest, without collecting the file.
+				onProgress?.();
 			}
 			return { kind: "present", descriptor };
 		} catch (error) {
@@ -216,7 +254,12 @@ export abstract class ChunkedMediaStore implements MediaBlobStore {
 }
 
 // Tie arbitrary detector ranges and publication to the same hashed chunks, retaining only one chunk of bytes.
-function checkedReader(source: MediaByteReader, chunkSize: number, digests: readonly string[]): MediaByteReader {
+function checkedReader(
+	source: MediaByteReader,
+	chunkSize: number,
+	digests: readonly string[],
+	onProgress?: () => void,
+): MediaByteReader {
 	let last = -1;
 	let cached = new Uint8Array();
 	return {
@@ -232,6 +275,7 @@ function checkedReader(source: MediaByteReader, chunkSize: number, digests: read
 				cached = chunk;
 				last = index;
 			}
+			onProgress?.();
 			return cached.subarray(offset - start, offset - start + length);
 		},
 	};

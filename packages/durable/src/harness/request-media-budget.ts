@@ -191,7 +191,10 @@ export async function prepareMediaDispatch(
 	return { transcript: prepared.context, googleFiles };
 }
 
-/** Give hooks real pi-ai data, with a distinct object for every stored attachment, even when omitted. */
+/** Maximum stored blob size materialized inline for `beforeRequest` hooks; larger media stays a lightweight proxy. */
+export const HOOK_MEDIA_INLINE_MAX_BYTES = 1024 * 1024;
+
+/** Give hooks pi-ai data for stored attachments, keeping attachments over `HOOK_MEDIA_INLINE_MAX_BYTES` as proxies. */
 export async function materializeHookMessages(
 	model: Model<Api>,
 	messages: readonly PersistedMessage[],
@@ -240,7 +243,17 @@ export async function materializeHookMessages(
 				content.push(part);
 				continue;
 			}
-			const inline = part.type === "text" ? part : (await materializeContent([stored], blobs))[0];
+			let inline: InputContent;
+			if (part.type === "text") {
+				inline = part;
+			} else if (stored.size > HOOK_MEDIA_INLINE_MAX_BYTES) {
+				// Video and document proxies already carry unique `source.path = blobRef`. Give image and audio proxies
+				// their non-base64 `blobRef` token in `data` so cloned, reordered, duplicated, or metadata-edited proxies
+				// still map unambiguously back to the canonical `StoredMedia` without reading the blob.
+				inline = part.type === "image" || part.type === "audio" ? { ...part, data: stored.blobRef } : part;
+			} else {
+				inline = (await materializeContent([stored], blobs))[0];
+			}
 			files.set(inline, stored);
 			content.push(inline);
 		}

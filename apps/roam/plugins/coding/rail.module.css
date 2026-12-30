@@ -484,6 +484,10 @@
 	white-space: nowrap;
 }
 
+.sessionTime + [data-coding-background-jobs] {
+	margin-inline-start: var(--semantic-dimension-space-gap-x-small);
+}
+
 /* A phone's drawer reads at the transcript's size beside it: names in the primary type, their end in the secondary
  * (the desktop's sidebar keeps the compact pair above). The current row's weight still wins (`aria-current`). */
 @media (width < 42rem) {

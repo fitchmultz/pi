@@ -74,7 +74,7 @@ the transcript about other folders those people can't open.
   a line has the line marked and in sight.
 - **The composer**: `@` finds files and folders below where the session works (a path-shaped query, `~/…`, `../…` or one
   holding a `/`, completes a folder at a time, as a shell does); Attach, a drop or a paste uploads files from the
-  browser (at most 25 MB each). A sent chip opens its file in the File pane, a folder's in the Files pane; a picture's
+  browser (at most 2 GiB each). A sent chip opens its file in the File pane, a folder's in the Files pane; a picture's
   shows full screen. Before a session exists, the start screen finds files where its session will work.
 - **Links in the transcript**: a path an answer writes in backticks is a chip, and a path at a line in a step's output
   a link, drawn from the path's form alone; a press asks the machine and opens the file (a folder's chip the Files
@@ -100,7 +100,9 @@ the transcript about other folders those people can't open.
   set): a place kind without a source has only its uploads folder, a source installed later counts from then on, and
   a source that fails or ends counts as none (Read reaches less, never more) until it recovers.
 - A file opens as text up to 1 MiB of UTF-8; past that, or not text, it is downloaded or shown by a viewer for its
-  bytes. An upload is at most 2 GiB and lands whole, replacing a file of its name; a cut upload lands nothing.
+  bytes. An upload is at most 2 GiB and lands whole, replacing a file of its name. The browser sends files over
+  16 MiB in chunks, retrying interrupted chunks without sending the file again from the beginning. The signed
+  continuation address can write only to that active upload, never directly to the target file.
 - A download address is signed for that file only, for one request within 60 s, or for every request within an hour
   or a day (a sound or a video seeking). A download is an attachment: it never runs on Pi's origin.
 - The panes read a folder once while it shows, and again after an upload landed in it or on Retry: a change made

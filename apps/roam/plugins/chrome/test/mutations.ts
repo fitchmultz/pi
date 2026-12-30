@@ -1578,8 +1578,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the title bar: ⋯ shows only with items folded",
 		file: `${C}/title-bar-more.tsx`,
-		find: "hidden={folded === 0}\n\t\t\t\t\t\thierarchy",
-		replace: "hidden={false}\n\t\t\t\t\t\thierarchy",
+		find: "hidden={folded === 0}\n\t\t\t\t\t\t\t\t\thierarchy",
+		replace: "hidden={false}\n\t\t\t\t\t\t\t\t\thierarchy",
 		tests: [`${C}/test/title-bar-fold.test.ts`],
 		fails: '!(document.querySelector("[data-title-bar-more]")',
 	},

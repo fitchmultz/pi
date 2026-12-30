@@ -11,7 +11,8 @@ import {
 	LiveDoc,
 	type TaskId,
 } from "@earendil-works/pi-durable";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HOOK_MEDIA_INLINE_MAX_BYTES } from "../src/harness/request-media-budget.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import {
 	allEntries,
@@ -236,6 +237,263 @@ describe("generation recovery", () => {
 				{ type: "text", text: expect.stringMatching(/^\[Document /) },
 			]);
 			expect(prefixes[1]).toEqual([...(prefixes[0] as unknown[]), { type: "text", text: "extra" }]);
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("never reads blobs over HOOK_MEDIA_INLINE_MAX_BYTES for beforeRequest hooks and restores canonical StoredMedia across deep clones", async () => {
+		const setup = chatSetup({
+			api: "google-interactions",
+			models: [
+				{
+					id: "faux-1",
+					input: ["text", "image", "video"],
+					inputLimits: { maxRequestBytes: 500 },
+				},
+			],
+		});
+		const storage = await openNodeSqliteStorage(await sqlitePath());
+		const over = HOOK_MEDIA_INLINE_MAX_BYTES + 1024;
+		const videoBytes = new Uint8Array(over);
+		videoBytes.set([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20, 0, 0, 0, 0, 0x71, 0x74, 0x20, 0x20]);
+		const png1 = new Uint8Array(over);
+		png1.set([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+		const png2 = new Uint8Array(over);
+		png2.set([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+		const storedVideo = await storage.media.put(videoBytes, { mimeType: "video/quicktime", filename: "clip.mov" });
+		const storedPng1 = await storage.media.put(png1, { mimeType: "image/png" });
+		const storedPng2 = await storage.media.put(png2, { mimeType: "image/png" });
+		const mediaParts = [
+			{
+				type: "video" as const,
+				filename: "clip.mov",
+				mimeType: "video/quicktime",
+				blobRef: storedVideo.ref,
+				sha256: storedVideo.sha256,
+				size: storedVideo.size,
+			},
+			{
+				type: "image" as const,
+				mimeType: "image/png",
+				blobRef: storedPng1.ref,
+				sha256: storedPng1.sha256,
+				size: storedPng1.size,
+			},
+			{
+				type: "image" as const,
+				mimeType: "image/png",
+				blobRef: storedPng2.ref,
+				sha256: storedPng2.sha256,
+				size: storedPng2.size,
+			},
+		];
+		const readSpy = vi.spyOn(storage.media, "read");
+		const hookSeen: unknown[] = [];
+		const canonicalSeen: unknown[] = [];
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => {
+				hookSeen.push(messages[0]?.content);
+				if (hookSeen.length === 1) return undefined;
+				return {
+					messages: structuredClone(messages).map((message, i) => {
+						if (i !== 0 || message.role !== "user" || typeof message.content === "string") return message;
+						return { ...message, content: [...message.content, { type: "text" as const, text: "cloned" }] };
+					}),
+				};
+			},
+		});
+		setup.faux.setResponses(
+			[0, 1].map(() => (_request, options) => {
+				canonicalSeen.push(options?.canonicalContext?.messages[0]?.content);
+				return fauxAssistantMessage("ok");
+			}),
+		);
+		const { harness, root } = await openChat(storage, setup);
+		try {
+			harness.resume();
+			for (const content of [mediaParts, "next"]) {
+				const submission = await root.submit({ type: "input", content }, context);
+				expect((await submission.wait(context)).status).toBe("done");
+			}
+			expect(readSpy).not.toHaveBeenCalled();
+			const expectedProxy = [
+				{
+					type: "video",
+					filename: "clip.mov",
+					mimeType: "video/quicktime",
+					source: { kind: "file", path: storedVideo.ref, size: storedVideo.size, mtimeMs: 0 },
+				},
+				{ type: "image", mimeType: "image/png", data: storedPng1.ref },
+				{ type: "image", mimeType: "image/png", data: storedPng2.ref },
+			];
+			expect(hookSeen).toEqual([expectedProxy, expectedProxy]);
+			expect(canonicalSeen[0]).toMatchObject([
+				{ type: "text", text: expect.stringMatching(/^\[Video /) },
+				{ type: "text", text: expect.stringMatching(/^\[Image /) },
+				{ type: "text", text: expect.stringMatching(/^\[Image /) },
+			]);
+			const firstCanonical = canonicalSeen[0] as { type: string; text: string }[];
+			expect(firstCanonical[1]!.text).not.toBe(firstCanonical[2]!.text);
+			expect(canonicalSeen[1]).toEqual([...firstCanonical, { type: "text", text: "cloned" }]);
+		} finally {
+			await harness.close(context);
+		}
+	});
+
+	it("preserves exact StoredMedia bindings for >1 MiB attachments across reorder, duplication, metadata edits, and fresh empty inserts", async () => {
+		const setup = chatSetup({
+			api: "google-interactions",
+			models: [
+				{
+					id: "faux-1",
+					input: ["text", "image", "video", "document"],
+					inputLimits: { maxRequestBytes: 500 },
+				},
+			],
+		});
+		const storage = await openNodeSqliteStorage(await sqlitePath());
+		const over = HOOK_MEDIA_INLINE_MAX_BYTES + 1024;
+		const makeMp4 = (tag: number) => {
+			const bytes = new Uint8Array(over);
+			bytes.set([
+				0,
+				0,
+				0,
+				20,
+				0x66,
+				0x74,
+				0x79,
+				0x70,
+				0x69,
+				0x73,
+				0x6f,
+				0x6d,
+				0,
+				0,
+				0,
+				0,
+				0x69,
+				0x73,
+				0x6f,
+				0x6d,
+				tag,
+			]);
+			return bytes;
+		};
+		const makePng = (tag: number) => {
+			const bytes = new Uint8Array(over);
+			bytes.set([137, 80, 78, 71, 13, 10, 26, 10, tag]);
+			return bytes;
+		};
+		const vidA = await storage.media.put(makeMp4(1), { mimeType: "video/mp4", filename: "a.mp4" });
+		const vidB = await storage.media.put(makeMp4(2), { mimeType: "video/mp4", filename: "b.mp4" });
+		const pngA = await storage.media.put(makePng(1), { mimeType: "image/png" });
+		const pngB = await storage.media.put(makePng(2), { mimeType: "image/png" });
+		const initialParts = [
+			{
+				type: "video" as const,
+				filename: "a.mp4",
+				mimeType: "video/mp4",
+				blobRef: vidA.ref,
+				sha256: vidA.sha256,
+				size: vidA.size,
+			},
+			{
+				type: "video" as const,
+				filename: "b.mp4",
+				mimeType: "video/mp4",
+				blobRef: vidB.ref,
+				sha256: vidB.sha256,
+				size: vidB.size,
+			},
+			{
+				type: "image" as const,
+				mimeType: "image/png",
+				blobRef: pngA.ref,
+				sha256: pngA.sha256,
+				size: pngA.size,
+			},
+			{
+				type: "image" as const,
+				mimeType: "image/png",
+				blobRef: pngB.ref,
+				sha256: pngB.sha256,
+				size: pngB.size,
+			},
+		];
+		const readSpy = vi.spyOn(storage.media, "read");
+		let turn = 0;
+		const canonicalTurns: unknown[] = [];
+		const sentTurns: unknown[] = [];
+		addHooks(setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => {
+				turn += 1;
+				if (turn === 1) return undefined;
+				const cloned = structuredClone(messages);
+				const first = cloned[0];
+				if (first?.role !== "user" || typeof first.content === "string") return { messages: cloned };
+				if (turn === 2) {
+					// Reorder both videos and both >1 MiB PNGs after structuredClone.
+					first.content = [first.content[1]!, first.content[0]!, first.content[3]!, first.content[2]!];
+				} else if (turn === 3) {
+					// Duplicate both a >1 MiB video and a >1 MiB PNG after structuredClone.
+					first.content = [
+						first.content[0]!,
+						structuredClone(first.content[0]!),
+						first.content[2]!,
+						structuredClone(first.content[2]!),
+					];
+				} else if (turn === 4) {
+					// Mutate options on a >1 MiB video (must restore StoredMedia with edited metadata, never leak source.kind === "file").
+					const video = first.content[0]!;
+					if (video.type === "video") {
+						first.content = [{ ...video, options: { fps: 2 } }];
+					}
+				} else if (turn === 5) {
+					// Drop all deferred PNGs and insert a brand-new empty image part (must NOT steal dropped blobs).
+					first.content = [{ type: "image", mimeType: "image/png", data: "" }];
+				}
+				return { messages: cloned };
+			},
+		});
+		setup.faux.setResponses(
+			[0, 1, 2, 3, 4].map(() => (request, options) => {
+				sentTurns.push(request.messages[0]?.content);
+				canonicalTurns.push(options?.canonicalContext?.messages[0]?.content);
+				return fauxAssistantMessage("ok");
+			}),
+		);
+		const { harness, root } = await openChat(storage, setup);
+		try {
+			harness.resume();
+			for (const content of [initialParts, "t2", "t3", "t4", "t5"]) {
+				const submission = await root.submit({ type: "input", content }, context);
+				expect((await submission.wait(context)).status).toBe("done");
+			}
+			expect(readSpy).not.toHaveBeenCalled();
+
+			const baseline = canonicalTurns[0] as { type: string; text: string }[];
+			expect(baseline).toHaveLength(4);
+			expect(baseline[0]!.text).not.toBe(baseline[1]!.text);
+			expect(baseline[2]!.text).not.toBe(baseline[3]!.text);
+
+			// Turn 2: reordered videos and PNGs kept their exact original blob identities.
+			expect(canonicalTurns[1]).toEqual([baseline[1], baseline[0], baseline[3], baseline[2]]);
+
+			// Turn 3: duplicated video and PNG both restored as canonical StoredMedia (zero data:"" or file-source leaks).
+			expect(canonicalTurns[2]).toEqual([baseline[0], baseline[0], baseline[2], baseline[2]]);
+
+			// Turn 4: metadata edit on >1 MiB video restored StoredMedia with edited options/filename and never leaked source.kind === "file".
+			const editedCanonical = canonicalTurns[3] as { type: string; text: string }[];
+			expect(editedCanonical).toHaveLength(1);
+			expect(editedCanonical[0]!.text).toMatch(/^\[Video [0-9a-f]+\]$/);
+			expect(editedCanonical[0]!.text).not.toBe(baseline[0]!.text);
+			expect(JSON.stringify(sentTurns[3])).not.toContain(vidA.ref);
+
+			// Turn 5: fresh empty image did not steal any dropped deferred PNG blob (no StoredMedia left, so canonicalContext is omitted and wire message carries literal empty image).
+			expect(canonicalTurns[4]).toBeUndefined();
+			expect(sentTurns[4]).toEqual([{ type: "image", mimeType: "image/png", data: "" }]);
 		} finally {
 			await harness.close(context);
 		}

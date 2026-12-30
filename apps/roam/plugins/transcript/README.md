@@ -51,7 +51,7 @@ their own entries and tool cards.
   people, things and files; `/` offers prompt templates and session commands. The draft is kept per device across page
   loads.
 - **Files**: pasted, dropped on the conversation or picked with Attach, each uploads at once into the session's
-  uploads folder on the conversation's machine and becomes a mention; files over 25 MB are left out.
+  uploads folder on the conversation's machine and becomes a mention; files over 2 GiB are left out.
 - **The footer**: the model picker (with Configure), where the session runs, and the conversation's figures: how full
   the context is ("9.3K/128K"), the cache hit rate ("CH 99%") and what the session cost, its subagents included; each
   opens its detail. The cost's lists the session by kind and its agents, the costliest first; press one to see only its

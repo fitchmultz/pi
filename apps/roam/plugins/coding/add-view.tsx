@@ -3,8 +3,8 @@
 // The phone's strip-picker.tsx uses the same choices and the same dot: a "+" offering a thing not open marks it in its
 // corner (`UnopenedDot`), so the person knows something of the session is hidden behind it; side entries alone don't.
 
-import { IconButton } from "@earendil-works/elanor-react";
-import { AddIcon, Menu, useKindIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { IconButton, Tooltip } from "@earendil-works/elanor-react";
+import { AddIcon, Menu, useKindIcon, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
 import type { PaneGroupId } from "@earendil-works/pi-roam/v1/web/layout";
 import type { AddPick } from "./area-moves.ts";
 import { messages } from "./messages.ts";
@@ -55,20 +55,27 @@ export function AddViewButton({
 	readonly onMake: (group: PaneGroupId) => void;
 }) {
 	const { t } = useMessages(messages);
+	const popup = usePopup();
+	const label = t(hasUnopened(things) ? "addViewUnopened" : "addView");
 	return (
-		<Menu.Root>
-			<Menu.Trigger
-				render={
-					<IconButton
-						aria-label={t(hasUnopened(things) ? "addViewUnopened" : "addView")}
-						data-coding-add={group}
-						hierarchy="tertiary"
-					/>
-				}
-			>
-				<AddIcon />
-				<UnopenedDot things={things} />
-			</Menu.Trigger>
+		<Menu.Root popup={popup}>
+			<Tooltip.Root disabled={popup.open}>
+				<Tooltip.Trigger
+					render={
+						<Menu.Trigger
+							render={<IconButton aria-label={label} data-coding-add={group} hierarchy="tertiary" />}
+						/>
+					}
+				>
+					<AddIcon />
+					<UnopenedDot things={things} />
+				</Tooltip.Trigger>
+				<Tooltip.Portal>
+					<Tooltip.Positioner>
+						<Tooltip.Popup data-coding-tip="">{label}</Tooltip.Popup>
+					</Tooltip.Positioner>
+				</Tooltip.Portal>
+			</Tooltip.Root>
 			<Menu.Portal>
 				<Menu.Positioner align="start" sideOffset={4}>
 					<Menu.Popup className={styles.menu} data-coding-add-menu="">

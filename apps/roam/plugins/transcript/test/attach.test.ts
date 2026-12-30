@@ -3,7 +3,7 @@
 // case's own, desktop and phone: a pasted image goes in as an upload chip at once, its bar filling, lands in the
 // session's uploads folder and becomes its file's mention (the person's name of it, never the stored one), reading
 // "Upload › screen.png", and the send gives the model an image block; files dragged over the conversation show the drop
-// zone (dragged text shows none) and a drop attaches them, in the session's own view too; a file over 25 MB is left
+// zone (dragged text shows none) and a drop attaches them, in the session's own view too; a file over 2 GiB is left
 // out, said once until closed; a failed upload turns its chip negative, says why with Retry, and a send holding it
 // sends nothing, Retry landing it (a PUT the browser aborted, or one that couldn't be sent, fails the same way, never
 // left uploading); a send while its file uploads goes once the file landed; Backspace on an upload selects it, a second
@@ -14,7 +14,7 @@
 // named by its state and form. Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -309,19 +309,44 @@ describe("a file attached in the composer", { skip: BROWSER_SKIP }, () => {
 			}
 		});
 
-		it(`over 25 MB, is left out, said once until closed (${form})`, async () => {
+		it(`uploads a 26 MB file as a mention (${form})`, async () => {
+			const w = await attachWorld(viewport);
+			try {
+				const size = 26 * 1024 * 1024;
+				await pasteFiles(w.page.browser, FIELD, [`new File([new Uint8Array(${size})], "large.log")`]);
+				await landed(w, 1);
+				const { folder, names } = await uploaded(w);
+				assert.equal(names.length, 1, "no temp file was left");
+				assert.equal((await stat(join(folder, names[0]!))).size, size);
+				assert.equal(await w.page.browser.text(said(`${FIELD} [data-mention-type="pi.files.file"]`)), "@large.log");
+				noErrors(w);
+			} finally {
+				await w.close();
+			}
+		});
+
+		it(`a file over 2 GiB is left out, said once until closed (${form})`, async () => {
 			const w = await attachWorld(viewport);
 			try {
 				const { browser } = w.page;
 				await browser.type(FIELD, "Here are the logs ");
-				await pasteFiles(w.page.browser, FIELD, [
-					`new File([new Uint8Array(26 * 1024 * 1024)], "big.zip")`,
-					plainFile("crash.log", "panic at 0x0"),
-				]);
+				// DataTransfer rewraps files. Stub the oversized file's metadata without allocating 2 GiB.
+				await browser.evaluate(`(() => {
+					const size = Object.getOwnPropertyDescriptor(Blob.prototype, "size").get;
+					Object.defineProperty(File.prototype, "size", {
+						configurable: true,
+						get() { return this.name === "big.zip" ? 2 * 1024 ** 3 + 1 : size.call(this); },
+					});
+				})()`);
+				try {
+					await pasteFiles(browser, FIELD, [plainFile("big.zip", ""), plainFile("crash.log", "panic at 0x0")]);
+				} finally {
+					await browser.evaluate("delete File.prototype.size");
+				}
 				const notice = "[data-coding-session] [data-upload-left-out]";
 				await shows(w, notice);
 				assert.ok(
-					(await browser.text(notice)).includes("1 file wasn't attached: big.zip is larger than 25 MB."),
+					(await browser.text(notice)).includes("1 file wasn't attached: big.zip is larger than 2 GiB."),
 					"the notice names the file left out and why",
 				);
 				await landed(w, 1);

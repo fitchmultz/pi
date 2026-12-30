@@ -111,6 +111,17 @@ describe("a draft's uploads", () => {
 		return { uploads: draftUploadsOf(host!, page.person, "target", target), store: target };
 	}
 
+	it("holds a 2 GiB file and leaves out one byte more", async () => {
+		const { uploads } = await opened();
+		const max = 2 * 1024 * 1024 * 1024;
+		const chips = uploads.hold([{ name: "fits.zip", size: max } as File, { name: "big.zip", size: max + 1 } as File]);
+		assert.deepEqual(
+			chips.map((chip) => chip.label),
+			["fits.zip"],
+		);
+		assert.deepEqual(uploads.notices().leftOut, ["big.zip"]);
+	});
+
 	it("holds files until a send, leaving out one over the limit; handed over, they upload where they went and land as their mentions", async () => {
 		const { uploads, store } = await opened();
 		const big = { name: "big.zip", size: ATTACH_MAX + 1 } as File;
