@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { getPathComparisonKey } from "../../utils/paths.ts";
 
 const fileMutationQueues = new Map<string, Promise<void>>();
@@ -15,18 +15,27 @@ function isMissingPathError(error: unknown): boolean {
 	);
 }
 
+async function canonicalizeQueuePath(absolutePath: string): Promise<string> {
+	try {
+		return await realpath(absolutePath);
+	} catch (error) {
+		if (!isMissingPathError(error)) {
+			throw error;
+		}
+		const parent = dirname(absolutePath);
+		if (parent === absolutePath) {
+			return absolutePath;
+		}
+		return join(await canonicalizeQueuePath(parent), basename(absolutePath));
+	}
+}
+
 // Platform casing too: a file that does not exist yet has no real path, so on
 // Windows `a.txt` and `A.txt` would otherwise get separate queues for one file.
+// Canonicalizing the deepest existing ancestor also ensures missing files under
+// symlinked directories (e.g. `/var` vs `/private/var`) share one queue key.
 async function getMutationQueueKey(filePath: string): Promise<string> {
-	const resolvedPath = resolve(filePath);
-	try {
-		return getPathComparisonKey(await realpath(resolvedPath));
-	} catch (error) {
-		if (isMissingPathError(error)) {
-			return getPathComparisonKey(resolvedPath);
-		}
-		throw error;
-	}
+	return getPathComparisonKey(await canonicalizeQueuePath(resolve(filePath)));
 }
 
 /**

@@ -48,10 +48,10 @@ export async function computeEditsDiff(
 	cwd: string,
 ): Promise<EditDiffResult | EditDiffError> {
 	try {
-		// Find the file as the edit tool does, and check it exists and is readable
+		// Find the file as the edit tool does, and check it exists and is readable and writable
 		const lookup = await findFile(
 			readCandidates(path, cwd),
-			(candidate) => access(candidate, constants.R_OK),
+			(candidate) => access(candidate, constants.R_OK | constants.W_OK),
 			"local",
 		);
 		const { spelling: shown, absolutePath } = lookup.candidate;

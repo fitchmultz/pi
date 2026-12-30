@@ -303,5 +303,5 @@ export function targetsGitPath(pattern: string): boolean {
  * Return true when a path contains a `.git` path segment.
  */
 export function hasGitPathSegment(searchPath: string): boolean {
-	return searchPath.split("/").includes(".git");
+	return searchPath.split(process.platform === "win32" ? /[\\/]/ : "/").includes(".git");
 }

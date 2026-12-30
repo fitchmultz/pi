@@ -333,6 +333,14 @@ export class InMemoryAuthStorageBackend implements AuthStorageBackend {
 	}
 }
 
+function parseAuthStorageObject(content: string): AuthStorageData {
+	const parsed: unknown = JSON.parse(stripBom(content));
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Invalid auth.json: expected a JSON object");
+	}
+	return parsed as AuthStorageData;
+}
+
 /**
  * Credential storage backed by a JSON file.
  */
@@ -375,7 +383,7 @@ export class AuthStorage implements CredentialStore {
 		if (!content) {
 			return {};
 		}
-		return JSON.parse(stripBom(content)) as AuthStorageData;
+		return parseAuthStorageObject(content);
 	}
 
 	private updateReadState(data: AuthStorageData, revision?: string): void {
@@ -522,8 +530,8 @@ export function readStoredCredential(
 	authPath: string = join(getAgentDir(), "auth.json"),
 ): Credential | undefined {
 	try {
-		const data = JSON.parse(stripBom(readFileSync(normalizePath(authPath), "utf-8"))) as AuthStorageData;
-		return data[providerId];
+		const data = parseAuthStorageObject(readFileSync(normalizePath(authPath), "utf-8"));
+		return Object.hasOwn(data, providerId) ? data[providerId] : undefined;
 	} catch {
 		return undefined;
 	}

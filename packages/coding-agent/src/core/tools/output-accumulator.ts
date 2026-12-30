@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises";
+import { type FileHandle, open } from "node:fs/promises";
 import { createOutputFileStream, type OutputFileResult, type OutputFileStream } from "../../utils/output-files.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateTail } from "./truncate.ts";
 
@@ -23,6 +23,19 @@ export interface FullOutput {
 
 function byteLength(text: string): number {
 	return Buffer.byteLength(text, "utf-8");
+}
+
+async function readSpanBytes(file: FileHandle, length: number, position: number): Promise<Buffer> {
+	const buffer = Buffer.allocUnsafe(length);
+	let offset = 0;
+	while (offset < length) {
+		const { bytesRead } = await file.read(buffer, offset, length - offset, position + offset);
+		if (bytesRead === 0) {
+			return buffer.subarray(0, offset);
+		}
+		offset += bytesRead;
+	}
+	return buffer;
 }
 
 /**
@@ -145,17 +158,15 @@ export class OutputAccumulator {
 			}
 			const headBytes = Math.floor(maxBytes / 2);
 			const tailBytes = maxBytes - headBytes;
-			const head = Buffer.alloc(headBytes);
-			const tail = Buffer.alloc(tailBytes);
-			await file.read(head, 0, headBytes, 0);
-			await file.read(tail, 0, tailBytes, size - tailBytes);
+			const head = await readSpanBytes(file, headBytes, 0);
+			const tail = await readSpanBytes(file, tailBytes, size - tailBytes);
 			// Cut at character boundaries: streaming decode holds back an incomplete trailing sequence,
 			// and the tail skips leading continuation bytes.
 			const headText = new TextDecoder().decode(head, { stream: true });
 			let tailStart = 0;
 			while (tailStart < tail.length && (tail[tailStart] & 0xc0) === 0x80) tailStart++;
 			const tailText = new TextDecoder().decode(tail.subarray(tailStart));
-			const omitted = size - headBytes - tailBytes;
+			const omitted = Math.max(0, size - head.length - tail.length);
 			return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 		} finally {
 			await file.close();

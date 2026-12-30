@@ -1187,8 +1187,17 @@ export class SettingsManager {
 	}
 
 	getBranchSummarySettings(): { reserveTokens: number; skipPrompt: boolean } {
+		const reserveTokens = this.settings.branchSummary?.reserveTokens;
+		if (
+			reserveTokens !== undefined &&
+			(typeof reserveTokens !== "number" || !Number.isSafeInteger(reserveTokens) || reserveTokens < 0)
+		) {
+			throw new Error(
+				`Invalid branchSummary.reserveTokens setting: ${String(reserveTokens)}. Expected a non-negative safe integer.`,
+			);
+		}
 		return {
-			reserveTokens: this.settings.branchSummary?.reserveTokens ?? SETTINGS_DEFAULTS.branchSummary.reserveTokens,
+			reserveTokens: reserveTokens ?? SETTINGS_DEFAULTS.branchSummary.reserveTokens,
 			skipPrompt: this.settings.branchSummary?.skipPrompt ?? SETTINGS_DEFAULTS.branchSummary.skipPrompt,
 		};
 	}
@@ -1822,6 +1831,7 @@ export class SettingsManager {
 	}
 
 	setShowLinkUrls(show: boolean): void {
+		this.beforeMutation?.();
 		this.globalSettings.markdown ??= {};
 		this.globalSettings.markdown.showLinkUrls = show;
 		this.markModified("markdown", "showLinkUrls");

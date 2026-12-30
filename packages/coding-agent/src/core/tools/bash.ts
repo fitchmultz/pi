@@ -242,9 +242,12 @@ export function createShellToolDefinition(
 				acceptingOutput = false;
 				output.finish();
 				clearUpdateTimer();
-				emitOutputUpdate();
-				// The file path is only final after closing: a write can still fail while the file flushes.
-				await output.closeTempFile();
+				try {
+					emitOutputUpdate();
+				} finally {
+					// The file path is only final after closing: a write can still fail while the file flushes.
+					await output.closeTempFile();
+				}
 				return output.snapshot({ persistIfTruncated: true });
 			};
 

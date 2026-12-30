@@ -129,8 +129,8 @@ async function addDirectoryFilters(
 		basename !== "**" &&
 		!basename.startsWith("!") &&
 		!basename.includes(":") &&
-		// globset treats ? as one byte rather than one character; keep minimatch for path patterns with ?.
-		!(prune && basename.includes("?")) &&
+		// globset treats ? as one byte rather than one character; keep minimatch for patterns with ?.
+		!basename.includes("?") &&
 		!(prune ? remainder : remainder.slice(0, slash + 1)).includes("{");
 	if (typeFilter) {
 		args.push("--type-add", `pifilter:${basename}`, "--type", "pifilter");
