@@ -92,6 +92,26 @@ describe("EventStream", () => {
 		expect(await firstEvent).toEqual({ value: undefined, done: true });
 		expect(await secondEvent).toEqual({ value: undefined, done: true });
 	});
+
+	it("drains remaining waiting consumers when a terminal event is pushed", async () => {
+		const stream = new EventStream<number, number>(
+			(event) => event === 99,
+			(event) => event,
+		);
+		const firstIterator = stream[Symbol.asyncIterator]();
+		const secondIterator = stream[Symbol.asyncIterator]();
+		const thirdIterator = stream[Symbol.asyncIterator]();
+		const firstEvent = firstIterator.next();
+		const secondEvent = secondIterator.next();
+		const thirdEvent = thirdIterator.next();
+
+		stream.push(99);
+
+		expect(await firstEvent).toEqual({ value: 99, done: false });
+		expect(await secondEvent).toEqual({ value: undefined, done: true });
+		expect(await thirdEvent).toEqual({ value: undefined, done: true });
+		expect(await stream.result()).toBe(99);
+	});
 });
 
 function message(timestamp: number, durationMs?: number): AssistantMessage {

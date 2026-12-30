@@ -542,6 +542,11 @@ export function isEmptyTruncatedTurn(message: AssistantMessage): boolean {
 	);
 }
 
+/** Incomplete or unusable assistant turns are kept in the transcript but never replayed. */
+function isSkippedAssistantTurn(message: AssistantMessage): boolean {
+	return message.stopReason === "error" || message.stopReason === "aborted" || isEmptyTruncatedTurn(message);
+}
+
 /**
  * Normalize tool call ID for cross-provider compatibility.
  * OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
@@ -552,7 +557,7 @@ export function transformMessages<TApi extends Api>(
 	model: Model<TApi>,
 	normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantMessage) => string,
 ): Message[] {
-	// Build a map of original tool call IDs to normalized IDs
+	// Build a map of original tool call IDs to normalized IDs for the active replayed assistant turn.
 	const toolCallIdMap = new Map<string, string>();
 	const normalizedMessages = downgradeUnsupportedMedia(messages, model);
 
@@ -570,6 +575,10 @@ export function transformMessages<TApi extends Api>(
 				: { ...msg, toolCallId };
 		}
 		const assistantMsg = msg;
+		if (isSkippedAssistantTurn(assistantMsg)) {
+			return assistantMsg;
+		}
+		toolCallIdMap.clear();
 		const isSameModel = matchesModel(assistantMsg, model);
 		const keepReasoning = isSameModel || canReplayGoogleThoughtSignature(assistantMsg, model);
 
@@ -648,7 +657,12 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 	};
 
 	for (const msg of transformed) {
-		if (msg.role === "assistant" && isEmptyTruncatedTurn(msg)) {
+		if (msg.role === "assistant" && isSkippedAssistantTurn(msg)) {
+			// Skip errored, aborted, and empty-truncated assistant messages entirely before closing
+			// pending tool calls. These are incomplete turns that shouldn't be replayed:
+			// - May have partial content (reasoning without message, incomplete tool calls)
+			// - Replaying them can cause API errors (e.g., OpenAI "reasoning without following item")
+			// - The model should retry from the last valid state
 			continue;
 		}
 		if (msg.role === "assistant" || msg.role === "user") {
@@ -656,15 +670,6 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 			closePendingToolCalls();
 		}
 		if (msg.role === "assistant") {
-			// Skip errored/aborted assistant messages entirely.
-			// These are incomplete turns that shouldn't be replayed:
-			// - May have partial content (reasoning without message, incomplete tool calls)
-			// - Replaying them can cause API errors (e.g., OpenAI "reasoning without following item")
-			// - The model should retry from the last valid state
-			if (msg.stopReason === "error" || msg.stopReason === "aborted") {
-				continue;
-			}
-
 			pendingToolCalls = msg.content.filter((block) => block.type === "toolCall");
 			existingToolResultIds.clear();
 		} else if (msg.role === "toolResult") {

@@ -141,10 +141,15 @@ function videoOptionsIssue(model: Model<Api>, options: VideoOptions | undefined)
 }
 
 function videoIntervalIssue({ startSec, endSec, fps }: VideoOptions): string | undefined {
-	if (fps !== undefined && (fps <= 0 || fps > 24)) {
+	if (fps !== undefined && (!Number.isFinite(fps) || fps <= 0 || fps > 24)) {
 		return "Gemini requires fps greater than 0 and at most 24";
 	}
-	if ((startSec ?? 0) < 0 || (endSec !== undefined && endSec <= (startSec ?? 0))) {
+	if (
+		(startSec !== undefined && !Number.isFinite(startSec)) ||
+		(endSec !== undefined && !Number.isFinite(endSec)) ||
+		(startSec ?? 0) < 0 ||
+		(endSec !== undefined && endSec <= (startSec ?? 0))
+	) {
 		return "invalid video interval";
 	}
 

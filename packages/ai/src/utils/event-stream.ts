@@ -25,7 +25,7 @@ class FifoQueue<T> {
 // Generic event stream class for async iteration
 export class EventStream<T, R = T> implements AsyncIterable<T> {
 	private queue = new FifoQueue<T>();
-	private waiting = new FifoQueue<(value: IteratorResult<T>) => void>();
+	private waiting = new FifoQueue<(value: IteratorResult<T, undefined>) => void>();
 	protected done = false;
 	private finalResultPromise: Promise<R>;
 	private resolveFinalResult!: (result: R) => void;
@@ -38,6 +38,13 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		this.finalResultPromise = new Promise((resolve) => {
 			this.resolveFinalResult = resolve;
 		});
+	}
+
+	private drainWaiting(): void {
+		while (this.waiting.length > 0) {
+			const waiter = this.waiting.dequeue()!;
+			waiter({ value: undefined, done: true });
+		}
 	}
 
 	push(event: T): void {
@@ -55,6 +62,10 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		} else {
 			this.queue.enqueue(event);
 		}
+
+		if (this.done) {
+			this.drainWaiting();
+		}
 	}
 
 	end(result?: R): void {
@@ -63,10 +74,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 			this.resolveFinalResult(result);
 		}
 		// Notify all waiting consumers that we're done
-		while (this.waiting.length > 0) {
-			const waiter = this.waiting.dequeue()!;
-			waiter({ value: undefined as any, done: true });
-		}
+		this.drainWaiting();
 	}
 
 	async *[Symbol.asyncIterator](): AsyncIterator<T> {
@@ -76,7 +84,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 			} else if (this.done) {
 				return;
 			} else {
-				const result = await new Promise<IteratorResult<T>>((resolve) => this.waiting.enqueue(resolve));
+				const result = await new Promise<IteratorResult<T, undefined>>((resolve) => this.waiting.enqueue(resolve));
 				if (result.done) return;
 				yield result.value;
 			}

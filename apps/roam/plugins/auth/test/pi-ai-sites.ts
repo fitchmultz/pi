@@ -136,6 +136,14 @@ export const SITES: readonly Site[] = [
 		key: "notUnderstood",
 	},
 	{
+		file: `${A}anthropic.ts`,
+		source: "`${operation} response missing required fields: expected access_token, refresh_token and expires_in`,",
+		said: "Token exchange response missing required fields: expected access_token, refresh_token and expires_in",
+		kind: "failure",
+		key: "notUnderstood",
+		with: [[`${A}anthropic.ts`, 'return parseAnthropicTokenResponse(tokenData, "Token exchange");']],
+	},
+	{
 		file: `${A}callback-server.ts`,
 		source: "finish({ error: new Error(`${providerName} authorization failed: ${description}`) });",
 		said: "Anthropic authorization failed: tok-SECRET",
@@ -204,50 +212,49 @@ export const SITES: readonly Site[] = [
 	},
 	{
 		file: `${A}openai-codex.ts`,
-		source:
-			'`OpenAI Codex device code request failed with status ${response.status}${responseBody ? `: ${responseBody}` : ""}`,',
-		said: "OpenAI Codex device code request failed with status 500: tok-SECRET",
-		kind: "failure",
-		key: "notCompleted",
-	},
-	{
-		file: `${A}openai-codex.ts`,
-		source: "throw new Error(`Invalid OpenAI Codex device code response: ${JSON.stringify(json)}`);",
-		said: 'Invalid OpenAI Codex device code response: {"user_code":"tok-SECRET"}',
-		kind: "failure",
-		key: "notUnderstood",
-	},
-	{
-		file: `${A}openai-codex.ts`,
-		source: "message: `Invalid OpenAI Codex device auth token response: ${JSON.stringify(json)}`,",
-		said: 'Invalid OpenAI Codex device auth token response: {"authorization_code":"tok-SECRET"}',
-		kind: "failure",
-		key: "notUnderstood",
-	},
-	{
-		file: `${A}openai-codex.ts`,
-		source:
-			'message: `OpenAI Codex device auth failed with status ${response.status}${responseBody ? `: ${responseBody}` : ""}`,',
-		said: "OpenAI Codex device auth failed with status 500: tok-SECRET",
+		source: "throw new Error(`OpenAI Codex device code request failed with status ${response.status}`);",
+		said: "OpenAI Codex device code request failed with status 500",
 		kind: "failure",
 		key: "notCompleted",
 	},
 	{
 		file: `${A}openai-codex.ts`,
 		source:
-			"throw new Error(`OpenAI Codex token ${operation} failed (${response.status}): ${text || response.statusText}`);",
-		said: 'OpenAI Codex token exchange failed (400): {"access_token":"tok-SECRET"}',
+			'throw new Error("Invalid OpenAI Codex device code response: expected device_auth_id, user_code and interval");',
+		said: "Invalid OpenAI Codex device code response: expected device_auth_id, user_code and interval",
 		kind: "failure",
-		key: "notCompleted",
-		with: [[`${A}openai-codex.ts`, 'return readTokenResponse(response, "exchange");']],
+		key: "notUnderstood",
 	},
 	{
 		file: `${A}openai-codex.ts`,
-		source: "throw new Error(`OpenAI Codex token ${operation} response missing fields: ${JSON.stringify(json)}`);",
-		said: 'OpenAI Codex token exchange response missing fields: {"access_token":"tok-SECRET","refresh_token":"tok-SECRET"}',
+		source: '"Invalid OpenAI Codex device auth token response: expected authorization_code and code_verifier",',
+		said: "Invalid OpenAI Codex device auth token response: expected authorization_code and code_verifier",
 		kind: "failure",
 		key: "notUnderstood",
-		with: [[`${A}openai-codex.ts`, 'return readTokenResponse(response, "exchange");']],
+	},
+	{
+		file: `${A}openai-codex.ts`,
+		source: "message: `OpenAI Codex device auth failed with status ${response.status}`,",
+		said: "OpenAI Codex device auth failed with status 500",
+		kind: "failure",
+		key: "notCompleted",
+	},
+	{
+		file: `${A}openai-codex.ts`,
+		source: "throw new Error(`OpenAI Codex token ${operation} failed (${response.status})`);",
+		said: "OpenAI Codex token exchange failed (400)",
+		kind: "failure",
+		key: "notCompleted",
+		with: [[`${A}openai-codex.ts`, 'return readTokenResponse(response, "exchange", signal);']],
+	},
+	{
+		file: `${A}openai-codex.ts`,
+		source:
+			"`OpenAI Codex token ${operation} response missing fields: expected access_token, refresh_token and expires_in`,",
+		said: "OpenAI Codex token exchange response missing fields: expected access_token, refresh_token and expires_in",
+		kind: "failure",
+		key: "notUnderstood",
+		with: [[`${A}openai-codex.ts`, 'return readTokenResponse(response, "exchange", signal);']],
 	},
 	{
 		file: `${A}openai-codex.ts`,
@@ -528,41 +535,40 @@ export const SITES: readonly Site[] = [
 	// Kimi For Coding.
 	{
 		file: `${A}kimi-coding.ts`,
-		source:
-			'throw new Error(`Kimi Code device authorization failed with status ${response.status}${text ? `: ${text}` : ""}`);',
-		said: "Kimi Code device authorization failed with status 500: tok-SECRET",
+		source: "throw new Error(`Kimi Code device authorization failed with status ${response.status}`);",
+		said: "Kimi Code device authorization failed with status 500",
 		kind: "failure",
 		key: "notCompleted",
 	},
 	{
 		file: `${A}kimi-coding.ts`,
-		source: "throw new Error(`Invalid Kimi Code device authorization response: ${JSON.stringify(json)}`);",
-		said: 'Invalid Kimi Code device authorization response: {"x":"tok-SECRET"}',
+		source:
+			'"Invalid Kimi Code device authorization response: expected device_code, user_code, verification_uri and verification_uri_complete",',
+		said: "Invalid Kimi Code device authorization response: expected device_code, user_code, verification_uri and verification_uri_complete",
 		kind: "failure",
 		key: "notUnderstood",
 	},
 	{
 		file: `${A}kimi-coding.ts`,
-		source: "throw new Error(`Kimi Code token ${operation} response missing fields: ${JSON.stringify(json)}`);",
+		source:
+			"`Kimi Code token ${operation} response missing fields: expected access_token, refresh_token and expires_in`,",
 		// The device poll's parse of the token endpoint's answer, the one a sign-in makes.
-		said: 'Kimi Code token poll response missing fields: {"access_token":"tok-SECRET","refresh_token":"tok-SECRET"}',
+		said: "Kimi Code token poll response missing fields: expected access_token, refresh_token and expires_in",
 		kind: "failure",
 		key: "notUnderstood",
 		with: [[`${A}kimi-coding.ts`, 'return { status: "complete", value: parseTokenResponse(json, "poll") };']],
 	},
 	{
 		file: `${A}kimi-coding.ts`,
-		source:
-			'message: `Kimi Code device token request failed with status ${response.status}${text ? `: ${text}` : ""}`,',
-		said: "Kimi Code device token request failed with status 502: tok-SECRET",
+		source: "message: `Kimi Code device token request failed with status ${response.status}`,",
+		said: "Kimi Code device token request failed with status 502",
 		kind: "failure",
 		key: "notCompleted",
 	},
 	{
 		file: `${A}kimi-coding.ts`,
-		source:
-			'message: `Kimi Code device token request failed (status ${response.status})${typeof error === "string" ? `: ${error}${description}` : ""}`,',
-		said: "Kimi Code device token request failed (status 400): invalid_request: tok-SECRET",
+		source: "message: `Kimi Code device token request failed (status ${response.status})`,",
+		said: "Kimi Code device token request failed (status 400)",
 		kind: "failure",
 		key: "notCompleted",
 	},
@@ -584,15 +590,15 @@ export const SITES: readonly Site[] = [
 	// Meta.
 	{
 		file: `${A}meta.ts`,
-		source: "throw new Error(`Meta device authorization failed with status ${response.status}${errorDetail(json)}`);",
-		said: "Meta device authorization failed with status 500: tok-SECRET",
+		source: "throw new Error(`Meta device authorization failed with status ${response.status}`);",
+		said: "Meta device authorization failed with status 500",
 		kind: "failure",
 		key: "notCompleted",
 	},
 	{
 		file: `${A}meta.ts`,
-		source: "throw new Error(`Invalid Meta device authorization response: ${JSON.stringify(json)}`);",
-		said: 'Invalid Meta device authorization response: {"x":"tok-SECRET"}',
+		source: '"Invalid Meta device authorization response: expected device_code, user_code and a verification URI",',
+		said: "Invalid Meta device authorization response: expected device_code, user_code and a verification URI",
 		kind: "failure",
 		key: "notUnderstood",
 	},
@@ -612,23 +618,23 @@ export const SITES: readonly Site[] = [
 	},
 	{
 		file: `${A}meta.ts`,
-		source: "message: `Meta device token request failed with status ${response.status}${errorDetail(json)}`,",
-		said: "Meta device token request failed with status 500: tok-SECRET",
+		source: "message: `Meta device token request failed with status ${response.status}`,",
+		said: "Meta device token request failed with status 500",
 		kind: "failure",
 		key: "notCompleted",
 	},
 	{
 		file: `${A}meta.ts`,
 		source:
-			"`Meta session expired (status ${response.status}). Run \\`/login meta\\` to sign in again.${errorDetail(json)}`,",
-		said: "Meta session expired (status 401). Run `/login meta` to sign in again.: tok-SECRET",
+			"throw new Error(`Meta session expired (status ${response.status}). Run \\`/login meta\\` to sign in again.`);",
+		said: "Meta session expired (status 401). Run `/login meta` to sign in again.",
 		kind: "failure",
 		key: "notAccepted",
 	},
 	{
 		file: `${A}meta.ts`,
-		source: "throw new Error(`Meta API key mint failed with status ${response.status}${errorDetail(json)}`);",
-		said: "Meta API key mint failed with status 500: tok-SECRET",
+		source: "throw new Error(`Meta API key mint failed with status ${response.status}`);",
+		said: "Meta API key mint failed with status 500",
 		kind: "failure",
 		key: "notCompleted",
 	},
@@ -827,6 +833,13 @@ export const SITES: readonly Site[] = [
 		file: `${A}radius.ts`,
 		source: 'throw new Error("Radius OAuth device authorization response is missing required fields");',
 		said: "Radius OAuth device authorization response is missing required fields",
+		kind: "failure",
+		key: "notUnderstood",
+	},
+	{
+		file: `${A}radius.ts`,
+		source: 'throw new Error("Radius OAuth token response is missing required fields");',
+		said: "Radius OAuth token response is missing required fields",
 		kind: "failure",
 		key: "notUnderstood",
 	},
@@ -1100,11 +1113,6 @@ export const UNREACHED: readonly (readonly [file: string, source: string, why: s
 	],
 	[
 		`${A}openai-codex.ts`,
-		'"OpenAI Codex OAuth is only available in Node.js environments"',
-		"Pi Roam's server runs on Node",
-	],
-	[
-		`${A}openai-codex.ts`,
 		"`OpenAI Codex token refresh error: ${error instanceof Error ? error.message : String(error)}`",
 		"a refresh, never a sign-in",
 	],
@@ -1126,17 +1134,12 @@ export const UNREACHED: readonly (readonly [file: string, source: string, why: s
 	[`${A}kimi-coding.ts`, '"Kimi Code token refresh aborted"', "a refresh, never a sign-in"],
 	[
 		`${A}kimi-coding.ts`,
-		"`Kimi Code token refresh unauthorized (status ${response.status})${description}`",
+		"`Kimi Code token refresh unauthorized (status ${response.status})`",
 		"a refresh, never a sign-in",
 	],
 	[
 		`${A}kimi-coding.ts`,
 		"`Kimi Code token refresh failed with status ${response.status}`",
-		"a refresh, never a sign-in",
-	],
-	[
-		`${A}kimi-coding.ts`,
-		'`Kimi Code token refresh failed with status ${response.status}${text ? `: ${text}` : ""}`',
 		"a refresh, never a sign-in",
 	],
 	[`${A}kimi-coding.ts`, '"Kimi Code token refresh failed"', "a refresh, never a sign-in"],

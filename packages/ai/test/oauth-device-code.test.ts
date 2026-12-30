@@ -142,4 +142,53 @@ describe("OAuth device-code polling", () => {
 		controller.abort();
 		await expect(resultPromise).rejects.toThrow("Login cancelled");
 	});
+
+	it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5])(
+		"falls back to the default 5s interval when intervalSeconds is %s",
+		async (badInterval) => {
+			vi.useFakeTimers();
+			vi.setSystemTime(new Date("2026-03-09T00:00:00Z"));
+			const startTime = Date.now();
+			const pollTimes: number[] = [];
+
+			const resultPromise = pollOAuthDeviceCodeFlow({
+				intervalSeconds: badInterval,
+				expiresInSeconds: 30,
+				poll: async () => {
+					pollTimes.push(Date.now());
+					return pollTimes.length === 1
+						? { status: "pending" as const }
+						: { status: "complete" as const, value: "token" };
+				},
+				signal: neverAbortedSignal,
+			});
+
+			await vi.advanceTimersByTimeAsync(0);
+			expect(pollTimes).toEqual([startTime]);
+			await vi.advanceTimersByTimeAsync(4999);
+			expect(pollTimes).toEqual([startTime]);
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(resultPromise).resolves.toBe("token");
+			expect(pollTimes).toEqual([startTime, startTime + 5000]);
+		},
+	);
+
+	it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5])(
+		"fails immediately without polling when expiresInSeconds is %s",
+		async (badExpiresIn) => {
+			vi.useFakeTimers();
+			const poll = vi.fn(async () => ({ status: "pending" as const }));
+
+			await expect(
+				pollOAuthDeviceCodeFlow({
+					intervalSeconds: 2,
+					expiresInSeconds: badExpiresIn,
+					waitBeforeFirstPoll: true,
+					poll,
+					signal: neverAbortedSignal,
+				}),
+			).rejects.toThrow("Device flow timed out");
+			expect(poll).not.toHaveBeenCalled();
+		},
+	);
 });

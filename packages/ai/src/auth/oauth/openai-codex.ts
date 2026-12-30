@@ -1,17 +1,9 @@
 /**
  * OpenAI Codex (ChatGPT OAuth) flow
  *
- * NOTE: This module uses Node.js crypto and http (via callback-server.ts) for the OAuth callback.
+ * NOTE: This module uses Node.js http (via callback-server.ts) for the OAuth callback.
  * It is only intended for CLI use, not browser environments.
  */
-
-// NEVER convert to top-level imports - breaks browser/Vite builds
-let _randomBytes: typeof import("node:crypto").randomBytes | null = null;
-if (typeof process !== "undefined" && (process.versions?.node || process.versions?.bun)) {
-	import("node:crypto").then((m) => {
-		_randomBytes = m.randomBytes;
-	});
-}
 
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import type { LoginOptions, OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
@@ -61,10 +53,9 @@ type JwtPayload = {
 };
 
 function createState(): string {
-	if (!_randomBytes) {
-		throw new Error("OpenAI Codex OAuth is only available in Node.js environments");
-	}
-	return _randomBytes(16).toString("hex");
+	const bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function parseAuthorizationInput(input: string): { code?: string; state?: string } {
@@ -102,7 +93,11 @@ function decodeJwt(token: string): JwtPayload | null {
 		const parts = token.split(".");
 		if (parts.length !== 3) return null;
 		const payload = parts[1] ?? "";
-		const decoded = atob(payload);
+		const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+		const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+		const binary = atob(padded);
+		const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+		const decoded = new TextDecoder().decode(bytes);
 		return JSON.parse(decoded) as JwtPayload;
 	} catch {
 		return null;
@@ -266,6 +261,7 @@ async function pollOpenAICodexDeviceAuth(device: DeviceAuthInfo, signal: AbortSi
 			}
 
 			if (response.status === 403 || response.status === 404) {
+				await response.body?.cancel().catch(() => {});
 				return { status: "pending" };
 			}
 

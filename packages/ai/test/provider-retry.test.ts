@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderResponse } from "../src/types.ts";
+import { parseRetryAfterMs } from "../src/utils/headers.ts";
 import { retryProviderRequest } from "../src/utils/provider-retry.ts";
 
 function providerError(status: number | undefined, headers?: Record<string, string>): Error {
@@ -117,6 +118,45 @@ describe("provider request retries", () => {
 		await expect(result).rejects.toMatchObject({ name: "AbortError" });
 		expect(request).toHaveBeenCalledTimes(1);
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("parses Retry-After numeric delays strictly and falls back to HTTP dates instead of leading digits", async () => {
+		const now = Date.parse("2026-12-30T00:00:00Z");
+		expect(parseRetryAfterMs("2", now)).toBe(2000);
+		expect(parseRetryAfterMs(" 1.5 ", now)).toBe(1500);
+		expect(parseRetryAfterMs("2026-12-30T00:00:02Z", now)).toBe(2000);
+		expect(parseRetryAfterMs("30 Dec 2026 00:00:02 GMT", now)).toBe(2000);
+		expect(parseRetryAfterMs("123abc", now)).toBeUndefined();
+		expect(parseRetryAfterMs("9".repeat(400), now)).toBeUndefined();
+
+		vi.useFakeTimers();
+		vi.setSystemTime(now);
+		const request = vi
+			.fn<() => Promise<string>>()
+			.mockRejectedValueOnce(providerError(429, { "retry-after": "30 Dec 2026 00:00:02 GMT" }))
+			.mockResolvedValue("ok");
+
+		const result = retryProviderRequest(request, { maxRetries: 1, maxRetryDelayMs: 5000 });
+		await vi.advanceTimersByTimeAsync(1999);
+		expect(request).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(result).resolves.toBe("ok");
+		expect(request).toHaveBeenCalledTimes(2);
+	});
+
+	it("ignores malformed digit-prefixed Retry-After headers instead of treating them as seconds", async () => {
+		vi.useFakeTimers();
+		vi.spyOn(Math, "random").mockReturnValue(0);
+		const request = vi
+			.fn<() => Promise<string>>()
+			.mockRejectedValueOnce(providerError(429, { "retry-after": "123abc" }))
+			.mockResolvedValue("ok");
+
+		const result = retryProviderRequest(request, { maxRetries: 1, maxRetryDelayMs: 1000 });
+		await vi.advanceTimersByTimeAsync(500);
+		await expect(result).resolves.toBe("ok");
+		expect(request).toHaveBeenCalledTimes(2);
+		vi.restoreAllMocks();
 	});
 });
 

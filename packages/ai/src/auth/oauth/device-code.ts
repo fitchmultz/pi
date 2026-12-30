@@ -44,14 +44,21 @@ export function abortableSleep(ms: number, signal: AbortSignal, cancelMessage: s
 }
 
 export async function pollOAuthDeviceCodeFlow<T>(options: OAuthDeviceCodePollOptions<T>): Promise<T> {
-	const deadline =
-		typeof options.expiresInSeconds === "number"
-			? Date.now() + options.expiresInSeconds * 1000
-			: Number.POSITIVE_INFINITY;
-	let intervalMs = Math.max(
-		MINIMUM_INTERVAL_MS,
-		Math.floor((options.intervalSeconds ?? DEFAULT_POLL_INTERVAL_SECONDS) * 1000),
-	);
+	let deadline = Number.POSITIVE_INFINITY;
+	if (options.expiresInSeconds !== undefined) {
+		const expiresInMs = options.expiresInSeconds * 1000;
+		deadline =
+			Number.isFinite(options.expiresInSeconds) && options.expiresInSeconds > 0 && Number.isFinite(expiresInMs)
+				? Date.now() + expiresInMs
+				: 0;
+	}
+	const initialIntervalMs =
+		options.intervalSeconds !== undefined && Number.isFinite(options.intervalSeconds) && options.intervalSeconds > 0
+			? options.intervalSeconds * 1000
+			: DEFAULT_POLL_INTERVAL_SECONDS * 1000;
+	let intervalMs = Number.isFinite(initialIntervalMs)
+		? Math.max(MINIMUM_INTERVAL_MS, Math.floor(initialIntervalMs))
+		: DEFAULT_POLL_INTERVAL_SECONDS * 1000;
 
 	let slowDownResponses = 0;
 	if (options.waitBeforeFirstPoll) {

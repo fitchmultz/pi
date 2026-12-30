@@ -267,6 +267,72 @@ describe("OpenAI ChatGPT OAuth", () => {
 			scopes: REQUIRED_SCOPE.split(" "),
 		});
 	});
+
+	it("rejects non-GET callback requests, sets cache-control no-store, and blocks post-settlement replays", async () => {
+		const tokenExchangeGate = Promise.withResolvers<Response>();
+		let exchangeStarted = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				exchangeStarted = true;
+				return tokenExchangeGate.promise;
+			}),
+		);
+
+		let authorizeUrl: URL | undefined;
+		let callbackChecksDone: Promise<void> | undefined;
+		const loginPromise = openaiChatGPTOAuth.login(
+			{
+				signal: neverAbortedSignal,
+				notify: (event) => {
+					if (event.type !== "auth_url") return;
+					authorizeUrl = new URL(event.url);
+					const redirectUri = authorizeUrl.searchParams.get("redirect_uri") ?? "";
+					const state = authorizeUrl.searchParams.get("state") ?? "";
+					const validUrl = new URL(redirectUri);
+					validUrl.searchParams.set("code", "authorization-code");
+					validUrl.searchParams.set("state", state);
+					validUrl.searchParams.set("client_id", "oaiapp_issued");
+
+					const wrongStateUrl = new URL(redirectUri);
+					wrongStateUrl.searchParams.set("code", "authorization-code");
+					wrongStateUrl.searchParams.set("state", "wrong-state");
+					wrongStateUrl.searchParams.set("client_id", "oaiapp_issued");
+
+					callbackChecksDone = (async () => {
+						const post = await nativeFetch(validUrl, { method: "POST" });
+						expect(post.status).toBe(404);
+						expect(post.headers.get("cache-control")).toBe("no-store");
+
+						const badState = await nativeFetch(wrongStateUrl);
+						expect(badState.status).toBe(400);
+						expect(badState.headers.get("cache-control")).toBe("no-store");
+
+						const first = await nativeFetch(validUrl);
+						expect(first.status).toBe(200);
+						expect(first.headers.get("cache-control")).toBe("no-store");
+
+						await vi.waitFor(() => expect(exchangeStarted).toBe(true));
+
+						const replay = await nativeFetch(validUrl);
+						expect(replay.status).toBe(409);
+						expect(replay.headers.get("cache-control")).toBe("no-store");
+
+						tokenExchangeGate.resolve(jsonResponse(tokenResponse()));
+					})();
+				},
+				prompt: (prompt) =>
+					new Promise((_, reject) => {
+						prompt.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					}),
+			},
+			{ getDeviceId: () => DEVICE_ID },
+		);
+
+		const credential = await loginPromise;
+		await callbackChecksDone;
+		expect(credential.clientId).toBe("oaiapp_issued");
+	});
 });
 
 // Both browser flows bind port 1455; keep their tests in one sequential file.

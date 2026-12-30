@@ -469,4 +469,93 @@ describe("Radius OAuth", () => {
 		await expect(login).rejects.toThrow("Login cancelled");
 		expect(app.requests[0]?.signal.aborted).toBe(true);
 	});
+
+	it.each([
+		{ name: "invalid JSON", response: () => new Response("{bad", { status: 200 }) },
+		{ name: "JSON array", response: () => jsonResponse([]) },
+		{
+			name: "whitespace device_code",
+			response: () =>
+				jsonResponse({
+					device_code: "   ",
+					user_code: "ABCD-1234",
+					verification_uri: "https://radius-ui.example/pair",
+					expires_in: 600,
+				}),
+		},
+		{
+			name: "non-positive expires_in",
+			response: () =>
+				jsonResponse({
+					device_code: "device-code",
+					user_code: "ABCD-1234",
+					verification_uri: "https://radius-ui.example/pair",
+					expires_in: 0,
+				}),
+		},
+		{
+			name: "string expires_in",
+			response: () =>
+				jsonResponse({
+					device_code: "device-code",
+					user_code: "ABCD-1234",
+					verification_uri: "https://radius-ui.example/pair",
+					expires_in: "600",
+				}),
+		},
+		{
+			name: "invalid optional interval",
+			response: () =>
+				jsonResponse({
+					device_code: "device-code",
+					user_code: "ABCD-1234",
+					verification_uri: "https://radius-ui.example/pair",
+					expires_in: 600,
+					interval: -1,
+				}),
+		},
+	])("rejects malformed device authorization response ($name)", async ({ response }) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => response()),
+		);
+		const oauth = createRadiusOAuth({ name: "Radius", gateway: GATEWAY });
+		await expect(oauth.login(interaction("device-code"))).rejects.toThrow(
+			"Radius OAuth device authorization response is missing required fields",
+		);
+	});
+
+	it.each([
+		{ name: "invalid JSON", response: () => new Response("{bad", { status: 200 }) },
+		{ name: "JSON array", response: () => jsonResponse([]) },
+		{
+			name: "empty access_token",
+			response: () => jsonResponse({ access_token: "  ", refresh_token: "refresh", expires_in: 3600 }),
+		},
+		{
+			name: "missing refresh_token",
+			response: () => jsonResponse({ access_token: "access", expires_in: 3600 }),
+		},
+		{
+			name: "non-positive expires_in",
+			response: () => jsonResponse({ access_token: "access", refresh_token: "refresh", expires_in: -10 }),
+		},
+		{
+			name: "non-string scope",
+			response: () =>
+				jsonResponse({ access_token: "access", refresh_token: "refresh", expires_in: 3600, scope: 123 }),
+		},
+	])("rejects malformed token response ($name)", async ({ response }) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => response()),
+		);
+		const oauth = createRadiusOAuth({ name: "Radius", gateway: GATEWAY });
+		await expect(
+			oauth.refresh(
+				{ type: "oauth", access: "old", refresh: "old-refresh", expires: 0 },
+				new AbortController().signal,
+			),
+		).rejects.toThrow("Radius OAuth token response is missing required fields");
+	});
 });

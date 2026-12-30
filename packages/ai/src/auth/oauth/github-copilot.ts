@@ -3,6 +3,7 @@
  */
 
 import { GITHUB_COPILOT_MODELS } from "../../providers/github-copilot.models.ts";
+import { parseRetryAfterMs } from "../../utils/headers.ts";
 import { sleep } from "../../utils/sleep.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
@@ -160,9 +161,9 @@ async function fetchWithRateLimitRetry(
 		const retryAfter = response.headers.get("retry-after");
 		let delayMs = 500 * 2 ** retry;
 		if (retryAfter) {
-			const seconds = Number.parseFloat(retryAfter);
-			delayMs = Number.isNaN(seconds) ? Date.parse(retryAfter) - Date.now() : seconds * 1000;
-			if (!Number.isFinite(delayMs)) return response;
+			const parsedDelayMs = parseRetryAfterMs(retryAfter);
+			if (parsedDelayMs === undefined) return response;
+			delayMs = parsedDelayMs;
 		}
 		delayMs = Math.max(0, delayMs);
 		if (retryDeadline !== undefined && delayMs >= retryDeadline - Date.now()) return response;
@@ -406,6 +407,7 @@ async function enableGitHubCopilotModel(
 	if (response.status === 429) {
 		throw new Error(`${response.status} ${response.statusText}: ${await response.text()}`);
 	}
+	await response.body?.cancel().catch(() => {});
 	return response.ok;
 }
 

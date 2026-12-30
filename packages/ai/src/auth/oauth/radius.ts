@@ -31,6 +31,7 @@ import {
 } from "./callback-server.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
 import { generatePKCE } from "./pkce.ts";
+import { readJsonResponse } from "./response-json.ts";
 import { trustedHttpUrl } from "./trusted-url.ts";
 
 const CALLBACK_HOST = "127.0.0.1";
@@ -134,19 +135,30 @@ async function requestOAuthToken(
 		throw await readOAuthResponseError(response, "Radius OAuth token request failed");
 	}
 
-	const data = (await response.json()) as {
-		access_token: string;
-		refresh_token: string;
-		expires_in: number;
-		scope?: string;
-	};
+	const data = await readJsonResponse(response, signal);
+	const accessToken = data?.access_token;
+	const refreshToken = data?.refresh_token;
+	const expiresIn = data?.expires_in;
+	const scope = data?.scope;
+	if (
+		typeof accessToken !== "string" ||
+		accessToken.trim().length === 0 ||
+		typeof refreshToken !== "string" ||
+		refreshToken.trim().length === 0 ||
+		typeof expiresIn !== "number" ||
+		!Number.isFinite(expiresIn) ||
+		expiresIn <= 0 ||
+		(scope !== undefined && typeof scope !== "string")
+	) {
+		throw new Error("Radius OAuth token response is missing required fields");
+	}
 
 	return {
 		type: "oauth",
-		access: data.access_token,
-		refresh: data.refresh_token,
-		expires: Date.now() + data.expires_in * 1000 - TOKEN_EXPIRY_SKEW_MS,
-		scope: data.scope,
+		access: accessToken,
+		refresh: refreshToken,
+		expires: Date.now() + expiresIn * 1000 - TOKEN_EXPIRY_SKEW_MS,
+		scope,
 		// The issuer, so another configured gateway later never gets these tokens.
 		gateway: new URL(gateway).origin,
 	};
@@ -256,24 +268,40 @@ async function requestDeviceAuthorization(
 		throw await readOAuthResponseError(response, "Radius OAuth device authorization failed");
 	}
 
-	const data = (await response.json()) as Partial<DeviceAuthorizationResponse>;
-	if (!data.device_code || !data.user_code || !data.verification_uri || !data.expires_in) {
+	const data = await readJsonResponse(response, signal);
+	const deviceCode = data?.device_code;
+	const userCode = data?.user_code;
+	const rawVerificationUri = data?.verification_uri;
+	const expiresIn = data?.expires_in;
+	const interval = data?.interval;
+	if (
+		typeof deviceCode !== "string" ||
+		deviceCode.trim().length === 0 ||
+		typeof userCode !== "string" ||
+		userCode.trim().length === 0 ||
+		typeof rawVerificationUri !== "string" ||
+		rawVerificationUri.trim().length === 0 ||
+		typeof expiresIn !== "number" ||
+		!Number.isFinite(expiresIn) ||
+		expiresIn <= 0 ||
+		(interval !== undefined && (typeof interval !== "number" || !Number.isFinite(interval) || interval <= 0))
+	) {
 		throw new Error("Radius OAuth device authorization response is missing required fields");
 	}
-	const verificationUri = trustedHttpUrl(data.verification_uri);
+	const verificationUri = trustedHttpUrl(rawVerificationUri);
 	if (!verificationUri) {
 		throw new Error("Untrusted verification_uri in Radius OAuth device authorization response");
 	}
 
-	const verificationUriComplete = trustedHttpUrl(data.verification_uri_complete);
+	const verificationUriComplete = trustedHttpUrl(data?.verification_uri_complete);
 
 	return {
-		device_code: data.device_code,
-		user_code: data.user_code,
+		device_code: deviceCode,
+		user_code: userCode,
 		verification_uri: verificationUri,
 		...(verificationUriComplete === null ? {} : { verification_uri_complete: verificationUriComplete }),
-		expires_in: data.expires_in,
-		interval: data.interval,
+		expires_in: expiresIn,
+		...(interval === undefined ? {} : { interval }),
 	};
 }
 

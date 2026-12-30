@@ -6,6 +6,7 @@ import { kimiCodingOAuth } from "../src/auth/oauth/kimi-coding.ts";
 import { openaiChatGPTOAuth } from "../src/auth/oauth/openai-chatgpt.ts";
 import { openaiCodexOAuth } from "../src/auth/oauth/openai-codex.ts";
 import { openRouterOAuth } from "../src/auth/oauth/openrouter.ts";
+import { readJsonResponse } from "../src/auth/oauth/response-json.ts";
 import { xaiOAuth } from "../src/auth/oauth/xai.ts";
 import { createModels } from "../src/models.ts";
 import * as extensionOAuthCompatibility from "../src/oauth.ts";
@@ -198,5 +199,15 @@ describe("OAuth through Models.getAuth (lazy load chain)", () => {
 		const result = await models.getAuth(model.provider);
 		expect(result?.auth.apiKey).toBe(access);
 		expect(result?.auth.baseUrl).toBe("https://api.business.githubcopilot.com");
+	});
+
+	it("readJsonResponse rejects JSON arrays and primitives while accepting plain objects", async () => {
+		expect(await readJsonResponse(jsonResponse([]))).toBeNull();
+		expect(await readJsonResponse(jsonResponse([1, 2, 3]))).toBeNull();
+		expect(await readJsonResponse(jsonResponse("text"))).toBeNull();
+		expect(await readJsonResponse(jsonResponse(42))).toBeNull();
+		expect(await readJsonResponse(jsonResponse(null))).toBeNull();
+		expect(await readJsonResponse(new Response("{invalid"))).toBeNull();
+		expect(await readJsonResponse(jsonResponse({ access_token: "ok" }))).toEqual({ access_token: "ok" });
 	});
 });

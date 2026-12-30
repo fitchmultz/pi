@@ -122,4 +122,21 @@ describe("node HTTP proxy resolution", () => {
 		expect(resolveHttpProxyUrlForTarget("https://127.0.0.1:8080")).toBeUndefined();
 		expect(resolveHttpProxyUrlForTarget("https://127.0.0.1:3000")?.toString()).toBe("http://proxy.example:8080/");
 	});
+
+	it("bypasses proxy when wildcard * appears with whitespace or inside a NO_PROXY list", () => {
+		resetProxyEnv();
+		const proxy = "http://proxy.example:8080";
+		for (const noProxy of [" * ", "localhost,*", "*,localhost", "localhost, * ,example.com"]) {
+			expect(
+				resolveHttpProxyUrlForTarget("https://api.example.com", { HTTPS_PROXY: proxy, NO_PROXY: noProxy }),
+			).toBeUndefined();
+		}
+		expect(
+			resolveHttpProxyUrlForTarget("https://api.example.com", { HTTPS_PROXY: proxy, NO_PROXY: "*:443" }),
+		).toBeUndefined();
+		expect(
+			resolveHttpProxyUrlForTarget("https://api.example.com:8443", { HTTPS_PROXY: proxy, NO_PROXY: "*:443" })
+				?.hostname,
+		).toBe("proxy.example");
+	});
 });

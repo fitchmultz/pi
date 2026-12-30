@@ -90,6 +90,10 @@ function shouldProxyHostname(hostname: string, port: number, env?: ProviderEnv):
 			return true;
 		}
 
+		if (parsed.host === "*") {
+			return false;
+		}
+
 		let domain = stripBrackets(parsed.host).replace(/\.$/, "");
 		if (domain.startsWith("*.")) {
 			domain = domain.slice(2);
