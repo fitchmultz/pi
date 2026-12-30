@@ -169,6 +169,24 @@ impl<R: BufRead> Body<R> {
         }
         Ok(String::from_utf8_lossy(&line).trim_end().to_string())
     }
+
+    /// Consume the exact CRLF that terminates a chunk's data (RFC 9112, 7.1).
+    fn read_crlf(&mut self) -> io::Result<()> {
+        let mut byte = [0u8; 1];
+        for expected in *b"\r\n" {
+            self.reader.read_exact(&mut byte).map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    truncated()
+                } else {
+                    error
+                }
+            })?;
+            if byte[0] != expected {
+                return Err(invalid("invalid chunk terminator"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<R: BufRead> Read for Body<R> {
@@ -215,9 +233,7 @@ impl<R: BufRead> Read for Body<R> {
             if self.remaining == 0 {
                 match self.framing {
                     Framing::Length(_) => self.done = true,
-                    _ => {
-                        self.line()?;
-                    }
+                    _ => self.read_crlf()?,
                 }
             }
         }
@@ -380,5 +396,46 @@ mod tests {
             ),
             Framing::Empty
         );
+    }
+
+    #[test]
+    fn requires_exact_crlf_chunk_terminator() {
+        for malformed in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcjunk\r\n0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc \r\n0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\n0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\rx0\r\n\r\n"[..],
+        ] {
+            let mut reader = BufReader::new(malformed);
+            let head = read_head(&mut reader).unwrap();
+            let mut bytes = Vec::new();
+            let error = Body::new(reader, framing("GET", &head))
+                .read_to_end(&mut bytes)
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::InvalidData,
+                "{}",
+                String::from_utf8_lossy(malformed)
+            );
+        }
+        for truncated_body in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r"[..],
+        ] {
+            let mut reader = BufReader::new(truncated_body);
+            let head = read_head(&mut reader).unwrap();
+            let mut bytes = Vec::new();
+            let error = Body::new(reader, framing("GET", &head))
+                .read_to_end(&mut bytes)
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof,
+                "{}",
+                String::from_utf8_lossy(truncated_body)
+            );
+        }
     }
 }

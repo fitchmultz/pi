@@ -153,7 +153,12 @@ pub fn exit(agent: &Agent, why: &str, code: i32) -> ! {
 
 /// Write `status.json`: the relay state with the time, the process and the server.
 fn report(agent: &Agent, mut status: Value) {
-    status["pid"] = json!(std::process::id());
+    let pid = std::process::id();
+    status["pid"] = json!(pid);
+    #[cfg(unix)]
+    if let Some(stamp) = crate::sys::process_stamp(pid) {
+        status["pidStamp"] = json!(stamp);
+    }
     status["serverId"] = json!(agent.config.server_id);
     status["updatedAt"] = json!(log::timestamp(log::now_ms()));
     if let Err(error) = agent.state.write_status(&status) {
@@ -653,10 +658,11 @@ impl Tokens {
         }
         match oauth::refresh(&self.gateway, &current.refresh_token) {
             Ok(grant) => {
+                let expires_at = grant.expires_at(now);
                 let refreshed = Credentials {
                     access_token: grant.access_token,
                     refresh_token: grant.refresh_token.unwrap_or(current.refresh_token),
-                    expires_at: now + grant.expires_in * 1000,
+                    expires_at,
                 };
                 if let Err(error) = self.state.write_credentials(&refreshed) {
                     log::line(&format!("writing credentials.json: {error}"));
@@ -720,5 +726,50 @@ mod tests {
         assert!(valid_connection_id(id));
         assert!(!valid_connection_id("0123ABCD-4567-4890-abcd-ef0123456789"));
         assert_eq!(format_uuid(&parse_uuid(id)), id);
+    }
+
+    #[test]
+    fn report_persists_pid_and_unix_pid_stamp() {
+        let dir = std::env::temp_dir().join(format!("pi-env-relay-report-{}", std::process::id()));
+        let state = State::new(Some(dir.to_str().unwrap()));
+        state.create().unwrap();
+        let gateway = Origin::parse("http://127.0.0.1:8080").unwrap();
+        let agent = Agent {
+            state: state.clone(),
+            config: AgentConfig {
+                gateway: gateway.text(),
+                server_id: "srv-1".into(),
+                organization_id: "org-1".into(),
+                principal_id: "usr-1".into(),
+                public_origin: None,
+                name: None,
+                service: None,
+                managed_by: None,
+                version: None,
+            },
+            gateway: gateway.clone(),
+            tokens: Tokens::new(
+                state.clone(),
+                gateway,
+                Credentials {
+                    access_token: "a".into(),
+                    refresh_token: "r".into(),
+                    expires_at: 0,
+                },
+            ),
+            forwards: Arc::new(Forwards::open(state.path("forwards.json"), None).unwrap()),
+            sessions: Mutex::new(Vec::new()),
+        };
+        report(&agent, json!({ "relay": "connected" }));
+        let written = state.status().expect("status.json written");
+        assert_eq!(written["relay"], "connected");
+        assert_eq!(written["pid"], std::process::id());
+        assert_eq!(written["serverId"], "srv-1");
+        #[cfg(unix)]
+        assert_eq!(
+            written["pidStamp"].as_u64(),
+            crate::sys::process_stamp(std::process::id())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

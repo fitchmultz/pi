@@ -36,6 +36,14 @@ impl Stream {
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         self.0.set_read_timeout(timeout)
     }
+
+    #[cfg(test)]
+    pub fn pair() -> (Stream, UnixStream) {
+        #[cfg(target_os = "macos")]
+        let _fd = crate::sys::fd_guard();
+        let (client, holder) = UnixStream::pair().expect("UnixStream::pair");
+        (Stream(client), holder)
+    }
 }
 
 impl Read for Stream {

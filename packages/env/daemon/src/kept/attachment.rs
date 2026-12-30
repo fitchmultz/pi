@@ -83,25 +83,13 @@ pub fn follow(
 ) -> Result<Value, Failure> {
     let (sender, receiver) = mpsc::channel();
     control.attach(sender);
-    if control.aborted.load(Ordering::SeqCst) {
+    if control.aborted.load(Ordering::SeqCst) || control.killed.load(Ordering::SeqCst) {
         return Err(Failure::new("aborted", "aborted"));
     }
     let broken = |error: std::io::Error| Failure::new("ECONNRESET", error.to_string());
     let failed = |error: std::io::Error| Failure::new("spawn_error", error.to_string());
-    let mut writer = BufWriter::new(stream.try_clone().map_err(broken)?);
-    frame::write_frame(&mut writer, &Frame::new(REQUEST, 0, request)).map_err(broken)?;
-    let mut reader = BufReader::new(stream.try_clone().map_err(broken)?);
-    let first = frame::read_frame(&mut reader)
-        .map_err(broken)?
-        .ok_or_else(|| Failure::new("ECONNRESET", "the kept terminal's holder ended"))?;
-    if first.kind == ERROR {
-        return Err(Failure::new(
-            first.json["code"].as_str().unwrap_or("unknown"),
-            first.json["message"].as_str().unwrap_or(""),
-        ));
-    }
-    // Cancelling (either mode) detaches: shutting the connection down ends the reads below. The thread ends with the
-    // request's control.
+    // Cancelling (either mode) detaches: shutting the connection down ends the handshake and reads below. The thread
+    // ends with the request's control.
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stream = stream.try_clone().map_err(broken)?;
@@ -117,6 +105,42 @@ pub fn follow(
                 }
             })
             .map_err(failed)?;
+    }
+    let aborted_or = |failure: Failure| {
+        if stop.load(Ordering::SeqCst) {
+            Failure::new("aborted", "aborted")
+        } else {
+            failure
+        }
+    };
+    let mut writer = BufWriter::new(
+        stream
+            .try_clone()
+            .map_err(|error| aborted_or(broken(error)))?,
+    );
+    frame::write_frame(&mut writer, &Frame::new(REQUEST, 0, request))
+        .map_err(|error| aborted_or(broken(error)))?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|error| aborted_or(broken(error)))?,
+    );
+    let first = frame::read_frame(&mut reader)
+        .map_err(|error| aborted_or(broken(error)))?
+        .ok_or_else(|| {
+            aborted_or(Failure::new(
+                "ECONNRESET",
+                "the kept terminal's holder ended",
+            ))
+        })?;
+    if stop.load(Ordering::SeqCst) {
+        return Err(Failure::new("aborted", "aborted"));
+    }
+    if first.kind == ERROR {
+        return Err(Failure::new(
+            first.json["code"].as_str().unwrap_or("unknown"),
+            first.json["message"].as_str().unwrap_or(""),
+        ));
     }
     // Reachable by `ptyWrite` and the rest before the client learns of it (as `pty` does): input sent right after
     // `started` or `attached` would otherwise find no terminal and be dropped.
@@ -185,5 +209,88 @@ pub fn follow(
             "ECONNRESET",
             "the kept terminal's holder ended before its program",
         )),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    #[test]
+    fn cancel_during_first_holder_frame_returns_aborted() {
+        for kill_mode in [false, true] {
+            let (client, holder) = Stream::pair();
+            let output = Arc::new(Output::default());
+            let control = Arc::new(Control::default());
+            let terminals: Terminals = Arc::new(Mutex::new(HashMap::new()));
+            let (done_tx, done_rx) = mpsc::channel();
+            let worker = {
+                let output = output.clone();
+                let control = control.clone();
+                let terminals = terminals.clone();
+                thread::spawn(move || {
+                    let result = follow(
+                        1,
+                        client,
+                        json!({ "op": "attach" }),
+                        None,
+                        &output,
+                        &control,
+                        &terminals,
+                    );
+                    let _ = done_tx.send(result);
+                })
+            };
+            // Reading the attach request proves `follow` is now blocked waiting for the holder's first reply frame.
+            let mut holder_reader = BufReader::new(holder);
+            let request = frame::read_frame(&mut holder_reader)
+                .unwrap()
+                .expect("attach request frame");
+            assert_eq!(request.json["op"], "attach");
+
+            control.cancel(kill_mode);
+            let result = done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("cancel must unblock first holder read");
+            assert_eq!(result.unwrap_err().code, "aborted");
+            worker.join().unwrap();
+            drop(holder_reader);
+        }
+    }
+
+    #[test]
+    fn holder_eof_without_cancel_still_returns_econnreset() {
+        let (client, holder) = Stream::pair();
+        let output = Arc::new(Output::default());
+        let control = Arc::new(Control::default());
+        let terminals: Terminals = Arc::new(Mutex::new(HashMap::new()));
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = {
+            let output = output.clone();
+            let control = control.clone();
+            let terminals = terminals.clone();
+            thread::spawn(move || {
+                let result = follow(
+                    1,
+                    client,
+                    json!({ "op": "attach" }),
+                    None,
+                    &output,
+                    &control,
+                    &terminals,
+                );
+                let _ = done_tx.send(result);
+            })
+        };
+        let mut holder_reader = BufReader::new(holder);
+        assert!(frame::read_frame(&mut holder_reader).unwrap().is_some());
+        drop(holder_reader);
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("holder EOF must unblock follow");
+        assert_eq!(result.unwrap_err().code, "ECONNRESET");
+        worker.join().unwrap();
     }
 }

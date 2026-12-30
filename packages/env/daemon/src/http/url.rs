@@ -33,7 +33,14 @@ pub fn parse(text: &str) -> Result<(Origin, String), Failure> {
             {
                 return Err(invalid("invalid IPv6 address"));
             }
-            (host, after.strip_prefix(':'))
+            let port = if after.is_empty() {
+                None
+            } else if let Some(port) = after.strip_prefix(':') {
+                Some(port)
+            } else {
+                return Err(invalid("invalid host"));
+            };
+            (host, port)
         }
         None => match authority.rsplit_once(':') {
             Some((host, port)) => (host, Some(port)),
@@ -94,6 +101,31 @@ mod tests {
             "http:///path",
             "http://x/ä",
             "http://x/a b",
+        ] {
+            assert_eq!(parse(invalid).unwrap_err().code, "EINVAL", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn rejects_trailing_garbage_after_bracketed_ipv6() {
+        let (origin, target) = parse("http://[::1]/ok").unwrap();
+        assert_eq!(
+            (origin.authority().as_str(), target.as_str()),
+            ("[::1]", "/ok")
+        );
+        let (origin, target) = parse("https://[::1]:8443/ok").unwrap();
+        assert_eq!(
+            (origin.authority().as_str(), target.as_str()),
+            ("[::1]:8443", "/ok")
+        );
+        for invalid in [
+            "http://[::1]evil.example/",
+            "http://[::1]evil:80/",
+            "http://[::1]]/",
+            "http://[::1] /",
+            "http://[::1]:/",
+            "http://[::1]:bad/",
+            "http://[::1]:70000/",
         ] {
             assert_eq!(parse(invalid).unwrap_err().code, "EINVAL", "{invalid}");
         }

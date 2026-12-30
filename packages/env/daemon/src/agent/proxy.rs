@@ -159,7 +159,8 @@ impl HttpChannel {
     }
 
     pub fn credit(&self, bytes: u64) {
-        *self.credit.lock().unwrap() += bytes;
+        let mut credit = self.credit.lock().unwrap();
+        *credit = credit.saturating_add(bytes);
         self.credited.notify_all();
     }
 
@@ -741,5 +742,20 @@ mod tests {
             assert_eq!(result, None);
             waiter.join().unwrap();
         }
+    }
+
+    #[test]
+    fn credit_saturates_instead_of_overflowing() {
+        let channel = HttpChannel {
+            body: Mutex::new(None),
+            credit: Mutex::new(u64::MAX - 5),
+            credited: Condvar::new(),
+            ended: AtomicBool::new(false),
+            local: Mutex::new(None),
+        };
+        channel.credit(10);
+        assert_eq!(*channel.credit.lock().unwrap(), u64::MAX);
+        assert_eq!(channel.take_credit(10), Some(10));
+        assert_eq!(*channel.credit.lock().unwrap(), u64::MAX - 10);
     }
 }

@@ -205,6 +205,7 @@ struct Spill {
     seen_newlines: u64,
     prefix: Vec<Vec<u8>>,
     file: Option<File>,
+    dir: Option<String>,
     path: Option<String>,
     failed: Option<String>,
 }
@@ -230,12 +231,38 @@ impl Spill {
         if let Some(file) = &mut self.file
             && let Err(error) = file.write_all(chunk)
         {
-            self.failed = Some(error.to_string());
+            self.fail(error.to_string());
+        }
+    }
+
+    /// Record a mid-spill failure, drop the open handle before removing the spill directory, and clear `path` so a
+    /// concurrent timeout or abort never reports a deleted or partial `spillPath`.
+    fn fail(&mut self, error: String) {
+        self.failed = Some(error);
+        drop(self.file.take());
+        let dir = self.dir.take();
+        let path = self.path.take();
+        if let Some(dir) = dir {
+            let _ = std::fs::remove_dir_all(&dir);
+        } else if let Some(path) = path
+            && let Some(dir) = Path::new(&path).parent()
+        {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
     /// `createTempFile({ prefix: "pi-output-", suffix: ".log" })`: a fresh `tmp-` directory holding the file.
     fn start(&mut self, tmpdir: &str) -> Result<(), String> {
+        self.start_with(tmpdir, |path| {
+            OpenOptions::new().append(true).create(true).open(path)
+        })
+    }
+
+    fn start_with(
+        &mut self,
+        tmpdir: &str,
+        open: impl FnOnce(&Path) -> std::io::Result<File>,
+    ) -> Result<(), String> {
         let prefix = Path::new(tmpdir)
             .join("tmp-")
             .to_string_lossy()
@@ -245,17 +272,25 @@ impl Spill {
             .join(format!("pi-output-{}.log", random_uuid()))
             .to_string_lossy()
             .into_owned();
-        let mut file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&path)
-            .map_err(|error| error.to_string())?;
-        for chunk in self.prefix.drain(..) {
-            file.write_all(&chunk).map_err(|error| error.to_string())?;
+        let opened = (|| -> std::io::Result<File> {
+            let mut file = open(Path::new(&path))?;
+            for chunk in self.prefix.drain(..) {
+                file.write_all(&chunk)?;
+            }
+            Ok(file)
+        })();
+        match opened {
+            Ok(file) => {
+                self.file = Some(file);
+                self.dir = Some(directory);
+                self.path = Some(path);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&directory);
+                Err(error.to_string())
+            }
         }
-        self.file = Some(file);
-        self.path = Some(path);
-        Ok(())
     }
 }
 
@@ -547,6 +582,7 @@ pub fn run(
         seen_newlines: 0,
         prefix: Vec::new(),
         file: None,
+        dir: None,
         path: None,
         failed: None,
     });
@@ -703,7 +739,10 @@ pub fn run(
     {
         deliver(pending);
     }
-    let spill_path = spill.as_ref().and_then(|spill| spill.path.clone());
+    let spill_path = spill
+        .as_ref()
+        .filter(|spill| spill.failed.is_none())
+        .and_then(|spill| spill.path.clone());
     // A timeout or abort carries the spill file and, when the process had exited before it, its exit code and run time.
     let interrupted = |code: &str| {
         let mut extra = json!({});
@@ -1263,6 +1302,90 @@ mod tests {
         second_child.wait().unwrap();
         assert!(second.forget(&groups).is_some());
         assert!(groups.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn spill_cleans_up_temp_dir_on_start_and_mid_spill_write_failures() {
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-spill-cleanup-");
+        let root = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+
+        // 1. Failure opening the spill file after `mkdtemp` removes the created directory.
+        let mut spill = Spill {
+            after_bytes: 1,
+            after_lines: 100,
+            seen_bytes: 0,
+            seen_newlines: 0,
+            prefix: vec![b"seed".to_vec()],
+            file: None,
+            dir: None,
+            path: None,
+            failed: None,
+        };
+        assert!(
+            spill
+                .start_with(&root, |_| Err(std::io::Error::other("open failed")))
+                .is_err()
+        );
+        assert!(spill.file.is_none());
+        assert!(spill.dir.is_none());
+        assert!(spill.path.is_none());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        // 2. Failure flushing prefix chunks drops the file handle before removing the directory.
+        let mut spill = Spill {
+            after_bytes: 1,
+            after_lines: 100,
+            seen_bytes: 0,
+            seen_newlines: 0,
+            prefix: vec![b"seed".to_vec()],
+            file: None,
+            dir: None,
+            path: None,
+            failed: None,
+        };
+        assert!(
+            spill
+                .start_with(&root, |path| {
+                    File::create(path)?;
+                    File::open(path)
+                })
+                .is_err()
+        );
+        assert!(spill.file.is_none());
+        assert!(spill.dir.is_none());
+        assert!(spill.path.is_none());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        // 3. Mid-spill write_all failure drops the file handle, deletes the temp dir, and clears path.
+        let mut spill = Spill {
+            after_bytes: 2,
+            after_lines: 100,
+            seen_bytes: 0,
+            seen_newlines: 0,
+            prefix: Vec::new(),
+            file: None,
+            dir: None,
+            path: None,
+            failed: None,
+        };
+        spill.push(b"abc", &root);
+        let path = spill.path.clone().expect("spill started");
+        assert!(Path::new(&path).exists());
+        // Replace with a read-only handle so the next `write_all` deterministically fails.
+        spill.file = Some(File::open(&path).unwrap());
+        spill.push(b"more", &root);
+        assert!(spill.failed.is_some());
+        assert!(spill.file.is_none());
+        assert!(spill.dir.is_none());
+        assert!(spill.path.is_none());
+        assert!(!Path::new(&path).exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        // Later chunks after failure are ignored and create no new temp dirs.
+        spill.push(b"after-failure", &root);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Commands whose grandchild outlives its parent, which a walk of the process tree from the command's pid misses.
