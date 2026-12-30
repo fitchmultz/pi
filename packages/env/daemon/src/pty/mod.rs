@@ -249,12 +249,10 @@ fn run_with(
             crate::sys::kill_group_after_exit(pid);
         }
         let _ = child.wait();
-        let terminal = terminals.lock().unwrap().remove(&id);
         if let Some(reader) = reader {
             let _ = reader.join();
         }
         drop(input);
-        drop(terminal);
         drop(pty);
         if let Some(writer) = writer {
             let _ = writer.join();
@@ -677,5 +675,46 @@ mod tests {
                 );
             }
         }
+
+        // Pre-registration failure must not touch `terminals` or evict an existing entry.
+        let existing = start(Some(argv));
+        let target = existing.target();
+        let sentinel = existing.terminals.lock().unwrap().get(&1).unwrap().clone();
+        let request = PtyRequest::from_json(&json!({
+            "cwd": crate::sys::tmpdir(),
+            "cols": 80,
+            "rows": 24,
+            "argv": argv,
+        }))
+        .unwrap();
+        let output = Arc::new(Output::default());
+        let groups: Groups = Arc::new(Mutex::new(HashMap::new()));
+        let err = run_with(
+            1,
+            request,
+            &output,
+            &Control::default(),
+            &groups,
+            &existing.terminals,
+            IoSpawns {
+                reader: fail_thread,
+                ..IoSpawns::REAL
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "spawn_error");
+        assert!(groups.lock().unwrap().is_empty());
+        assert!(
+            existing
+                .terminals
+                .lock()
+                .unwrap()
+                .get(&1)
+                .is_some_and(|current| Arc::ptr_eq(current, &sentinel)),
+            "pre-registration failure removed an unowned terminal entry"
+        );
+        drop(sentinel);
+        write(&existing.terminals, &target, b"exit\r".to_vec()).unwrap();
+        existing.finish().0.unwrap();
     }
 }
