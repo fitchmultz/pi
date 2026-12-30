@@ -7,6 +7,7 @@
 // the page's types finds them, and a drag of one file is one item.
 
 import AppKit
+import Foundation
 import OSLog
 import UniformTypeIdentifiers
 
@@ -31,6 +32,7 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	@MainActor func provider(carrying data: [(NSPasteboard.PasteboardType, Data)]) -> NSFilePromiseProvider {
 		let type = UTType(filenameExtension: (file.name as NSString).pathExtension) ?? .data
 		let provider = Provider(fileType: type.identifier, delegate: self)
+		provider.kept = self
 		provider.data = data
 		return provider
 	}
@@ -44,7 +46,7 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	func filePromiseProvider(
 		_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void
 	) {
-		let done = Done(completionHandler)
+		let done = Done(completionHandler) { [self] in _ = self }
 		let address = address
 		Task { @MainActor in
 			guard let source = await address() else {
@@ -68,8 +70,16 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 		progress.fileURL = destination
 		progress.fileOperationKind = .downloading
 		progress.publish()
-		let task = URLSession.shared.downloadTask(with: source) { temporary, response, error in
-			defer { progress.unpublish() }
+		let configuration = URLSessionConfiguration.ephemeral
+		configuration.httpShouldSetCookies = false
+		configuration.httpCookieAcceptPolicy = .never
+		configuration.urlCache = nil
+		let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+		let task = session.downloadTask(with: source) { temporary, response, error in
+			defer {
+				progress.unpublish()
+				session.finishTasksAndInvalidate()
+			}
 			do {
 				if let error { throw error }
 				guard let temporary, (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -87,17 +97,36 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 		task.resume()
 	}
 
+	/// Refuses HTTP redirects so a drag download never follows off the single-use address.
+	private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+		func urlSession(
+			_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+			newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+		) {
+			completionHandler(nil)
+		}
+	}
+
 	/// The destination's completion handler, called once from whichever queue the download ends on.
 	private final class Done: @unchecked Sendable {
 		private let handler: (Error?) -> Void
+		private let after: @Sendable () -> Void
 
-		init(_ handler: @escaping (Error?) -> Void) { self.handler = handler }
+		init(_ handler: @escaping (Error?) -> Void, after: @escaping @Sendable () -> Void) {
+			self.handler = handler
+			self.after = after
+		}
 
-		func call(_ error: Error?) { handler(error) }
+		func call(_ error: Error?) {
+			handler(error)
+			after()
+		}
 	}
 
-	/// A promise's provider that writes the page's own data (`data`) too.
+	/// A promise's provider that writes the page's own data (`data`) too, and retains its `FilePromise` delegate
+	/// (AppKit holds `delegate` weakly, and `FilePromise` holds no reference back to the provider).
 	private final class Provider: NSFilePromiseProvider {
+		var kept: FilePromise?
 		var data: [(NSPasteboard.PasteboardType, Data)] = []
 
 		override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {

@@ -9,7 +9,7 @@ use warnings;
 use POSIX qw(WNOHANG);
 
 my $seconds = shift;
-die "usage: bounded <seconds> <command> [arguments…]\n" unless defined $seconds && $seconds =~ /^\d+$/ && @ARGV;
+die "usage: bounded <seconds> <command> [arguments…]\n" unless defined $seconds && $seconds =~ /^[1-9]\d*$/ && @ARGV;
 my $pid = fork() // die "bounded: fork: $!\n";
 if ($pid == 0) {
 	setpgrp(0, 0);

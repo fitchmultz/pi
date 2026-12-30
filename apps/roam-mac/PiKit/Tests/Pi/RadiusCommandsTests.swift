@@ -272,4 +272,19 @@ import Testing
 			try await CommandChannel(dataDirectory: held.directory).radiusLogin()
 		}
 	}
+
+	@Test func uppercaseSchemesAndLoopbackHostsAreAcceptedInRadiusAddressesAndGateways() async throws {
+		#expect(isRadiusGateway("HTTPS://RADIUS.PI.DEV"))
+		#expect(isRadiusGateway("HTTP://LOCALHOST:8080"))
+		#expect(
+			try await Self.open(#"{"kind":"grant","url":"HTTPS://ABC.RDTUN.COM/__grant?token=t"}"#).0
+				== .grant(URL(string: "HTTPS://ABC.RDTUN.COM/__grant?token=t")!))
+		#expect(
+			try await Self.open(#"{"kind":"grant","url":"HTTP://LOCALHOST:8080/__grant"}"#).0
+				== .grant(URL(string: "HTTP://LOCALHOST:8080/__grant")!))
+		let (channel, held) = try Self.channel(
+			answering: #"{"status":"signingIn","way":"browser","url":"HTTP://LOCALHOST:8080/authorize"}"#)
+		defer { held.close() }
+		#expect(try await channel.radiusLogin() == URL(string: "HTTP://LOCALHOST:8080/authorize"))
+	}
 }

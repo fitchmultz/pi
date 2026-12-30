@@ -70,11 +70,13 @@ enum LocalSocket {
 			var sent = 0
 			while sent < buffer.count {
 				try wait(fd, for: Int16(POLLOUT), until: deadline)
-				// Checked after the wait too, which can report ready past the deadline: no request goes out late.
-				guard ContinuousClock.now < deadline else { throw CommandChannelError.silent }
-				try cancellation.check()
-				let n = write(fd, buffer.baseAddress! + sent, buffer.count - sent)
-				guard n > 0 else { throw CommandChannelError.noPi }
+				let n = try transfer(until: deadline) {
+					// Checked after the wait too, which can report ready past the deadline: no request goes out late.
+					guard ContinuousClock.now < deadline else { throw CommandChannelError.silent }
+					try cancellation.check()
+				} perform: {
+					write(fd, buffer.baseAddress! + sent, buffer.count - sent)
+				}
 				sent += n
 			}
 		}
@@ -82,9 +84,9 @@ enum LocalSocket {
 		var chunk = [UInt8](repeating: 0, count: 4096)
 		while true {
 			try wait(fd, for: Int16(POLLIN), until: deadline)
-			let n = read(fd, &chunk, chunk.count)
-			// The holder went away before it answered.
-			guard n > 0 else { throw CommandChannelError.noPi }
+			let n = try transfer(until: deadline) {
+				read(fd, &chunk, chunk.count)
+			}
 			let end = chunk[0..<n].firstIndex(of: UInt8(ascii: "\n"))
 			answer.append(contentsOf: chunk[0..<(end ?? n)])
 			if answer.count > 1 << 20 { throw CommandChannelError.unexpected("an answer over 1 MiB") }
@@ -146,13 +148,42 @@ enum LocalSocket {
 		return address
 	}
 
+	/// Calls a `read`/`write` `perform` closure, retrying on `EINTR` while before `deadline`.
+	static func transfer(
+		until deadline: ContinuousClock.Instant, beforeAttempt: () throws -> Void = {}, perform: () -> Int
+	) throws -> Int {
+		while true {
+			try beforeAttempt()
+			let n = perform()
+			if n < 0, errno == EINTR {
+				guard ContinuousClock.now < deadline else { throw CommandChannelError.silent }
+				continue
+			}
+			// The holder went away before it answered, or the transfer failed.
+			guard n > 0 else { throw CommandChannelError.noPi }
+			return n
+		}
+	}
+
+	/// Poll timeout in milliseconds for a remaining duration `left`: ceiled to at least 1 ms while positive, and
+	/// clamped to `Int32.max`.
+	static func pollTimeoutMilliseconds(for left: Duration) -> Int32 {
+		guard left > .zero else { return 0 }
+		let (seconds, attoseconds) = left.components
+		let maxMilliseconds = Int64(Int32.max)
+		if seconds > maxMilliseconds / 1_000 { return Int32.max }
+		let subMilliseconds = (attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000
+		let total = seconds * 1_000 + subMilliseconds
+		return Int32(min(max(total, 1), maxMilliseconds))
+	}
+
 	/// Waits until `fd` is ready for `events`, or throws `silent` once `deadline` passed.
 	private static func wait(_ fd: Int32, for events: Int16, until deadline: ContinuousClock.Instant) throws {
 		var entry = pollfd(fd: fd, events: events, revents: 0)
 		while true {
 			let left = deadline - ContinuousClock.now
 			guard left > .zero else { throw CommandChannelError.silent }
-			let ready = poll(&entry, 1, Int32(left / .milliseconds(1)))
+			let ready = poll(&entry, 1, pollTimeoutMilliseconds(for: left))
 			if ready > 0 { return }
 			if ready < 0, errno != EINTR { throw CommandChannelError.unexpected("poll: \(errno)") }
 		}

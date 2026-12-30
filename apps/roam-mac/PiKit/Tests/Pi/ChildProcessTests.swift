@@ -290,4 +290,75 @@ import Testing
 		#expect(outcome.end == .exited(0))
 		#expect(outcome.lastErrorLine == nil)
 	}
+
+	@Test func collectedPipeEndsAreAboveStandardStreamsAndMarkedCloseOnExec() throws {
+		let collected = try Collected()
+		defer { collected.abandon() }
+		#expect(collected.readerDescriptor > 2)
+		#expect(collected.writer > 2)
+		#expect(fcntl(collected.readerDescriptor, F_GETFD) & FD_CLOEXEC != 0)
+		#expect(fcntl(collected.writer, F_GETFD) & FD_CLOEXEC != 0)
+	}
+
+	@Test func prepareDescriptorLeavesFailedDescriptorOpenForCallerCleanup() throws {
+		var ends: [Int32] = [-1, -1]
+		try #require(pipe(&ends) == 0)
+		defer {
+			close(ends[0])
+			close(ends[1])
+		}
+		#expect(throws: ChildStartError(code: EIO)) {
+			try Collected.prepareDescriptor(
+				ends[0],
+				setCloseOnExec: { _ in
+					errno = EIO
+					return -1
+				})
+		}
+		#expect(fcntl(ends[0], F_GETFD) >= 0, "failed prepareDescriptor must leave fd open so init closes it once")
+		#expect(throws: ChildStartError(code: EMFILE)) {
+			try Collected.prepareDescriptor(
+				0,
+				duplicate: { _ in
+					errno = EMFILE
+					return -1
+				})
+		}
+		#expect(fcntl(0, F_GETFD) >= 0, "failed duplicate on low descriptor must not close it")
+	}
+
+	@Test func closingStandardStreamsInParentDoesNotClobberChildStderrWhenKeepOutputIsFalse() async throws {
+		let folder = try Self.folder()
+		defer { try? FileManager.default.removeItem(at: folder) }
+		let resultFile = folder.appending(path: "result.txt")
+		let main = folder.appending(path: "main.swift")
+		try Data(
+			#"""
+			import Darwin
+			import Foundation
+			let resultPath = CommandLine.arguments[1]
+			// Close stdin and stdout so a raw `pipe()` would allocate fds 0 and 1.
+			close(0)
+			close(1)
+			let outcome = try await ChildProcess.run(
+				URL(filePath: "/bin/sh"), ["-c", "echo err-captured >&2"], keepOutput: false, deadline: .seconds(30))
+			let line = outcome.lastErrorLine ?? "<nil>"
+			try Data(line.utf8).write(to: URL(filePath: resultPath))
+			"""#.utf8
+		).write(to: main)
+		let program = folder.appending(path: "program")
+		let source = Checkout.appFolder.appending(path: "PiKit/Sources/Pi/ChildProcess.swift")
+		let swiftc = try await ChildProcess.run(
+			URL(filePath: "/usr/bin/xcrun"),
+			[
+				"swiftc", main.path(percentEncoded: false), source.path(percentEncoded: false), "-o",
+				program.path(percentEncoded: false),
+			],
+			deadline: .seconds(240))
+		try #require(swiftc.end == .exited(0), "compiled: \(swiftc.lastErrorLine ?? "")")
+		let run = try await ChildProcess.run(
+			program, [resultFile.path(percentEncoded: false)], deadline: .seconds(60))
+		#expect(run.end == .exited(0))
+		#expect(try String(contentsOf: resultFile, encoding: .utf8) == "err-captured")
+	}
 }

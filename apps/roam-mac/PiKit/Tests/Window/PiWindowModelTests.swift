@@ -1379,6 +1379,12 @@ extension OnScreen {
 			}
 		}
 
+		/// A window whose miniaturized state a test controls directly.
+		private final class MiniaturizableWindow: NSWindow {
+			var stubMiniaturized = false
+			override var isMiniaturized: Bool { stubMiniaturized }
+		}
+
 		@Test func aWindowWaitingForAnOfflineRadiusPiAsksAtOnceAsItBecomesKey() async throws {
 			let pi = try TestPi()
 			defer { pi.close() }
@@ -1394,6 +1400,60 @@ extension OnScreen {
 				try await until("asked at once") { pi.channel.requests.count > asks }
 				#expect(ContinuousClock.now - since < .seconds(3), "not at the end of the wait")
 			}
+		}
+
+		@Test func aMiniaturizedWindowDoesNotPollWhenTheAppBecomesActive() async throws {
+			let pi = try TestPi()
+			defer { pi.close() }
+			let origin = try StandInRadiusOrigin()
+			defer { origin.close() }
+			_ = NSApplication.shared
+			pi.answer("radius-open", with: origin.grantAnswer)
+			let server = UUID().uuidString.lowercased()
+			pi.answer("radius-pis", with: StandInRadiusOrigin.listing([(server, "offline")]))
+			let route = Pi.Route.radius(
+				gateway: "https://radius.example", organization: "org", server: server, via: pi.dataDirectory)
+			let window = MiniaturizableWindow(
+				contentRect: CGRect(x: 0, y: 0, width: 600, height: 400),
+				styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+				backing: .buffered, defer: false)
+			window.stubMiniaturized = true
+			var failure: (any Error)?
+			do {
+				let model = PiWindowModel(route: route, open: { Issue.record("opened \($0)") })
+				model.attach(to: window)
+				let run = Task { await model.pageModel.run() }
+				do {
+					try await until("waiting for the Pi") { model.state == .waitingForPi }
+					let asks = pi.channel.requests.count
+					postNotification(NSApplication.didBecomeActiveNotification, object: NSApp).end()
+					try await Task.sleep(for: .milliseconds(250))
+					#expect(
+						pi.channel.requests.count == asks,
+						"minimized window must not call attended() on didBecomeActive")
+					window.stubMiniaturized = false
+					let since = ContinuousClock.now
+					postNotification(NSApplication.didBecomeActiveNotification, object: NSApp).end()
+					try await until("asked at once when visible") { pi.channel.requests.count > asks }
+					#expect(ContinuousClock.now - since < .seconds(3))
+				} catch {
+					failure = error
+				}
+				model.page.stopLoading()
+				run.cancel()
+				await run.value
+				NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+			}
+			let id = piDataStoreID(gateway: "https://radius.example", organization: "org", server: server)
+			while true {
+				do {
+					try await WKWebsiteDataStore.remove(forIdentifier: id)
+					break
+				} catch let error as NSError where error.domain == "WKWebSiteDataStore" && error.code == 1 {
+					try await Task.sleep(for: .milliseconds(50))
+				}
+			}
+			if let failure { throw failure }
 		}
 
 		/// The app's downloads into a folder of the test's own, removed once `body` ended.

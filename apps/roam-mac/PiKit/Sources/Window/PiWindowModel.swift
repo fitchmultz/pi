@@ -138,7 +138,7 @@ final class PiWindowModel {
 		closing.observe(.didBecomeKey, of: window) { $0.pageModel.attended() }
 		closing.observe(.didBecomeActive) { model in
 			model.followWatched()
-			model.pageModel.attended()
+			if model.window?.isMiniaturized == false { model.pageModel.attended() }
 		}
 		closing.observe(.didResignActive) { $0.followWatched() }
 		closing.observe(.didMiniaturize, of: window) { $0.followWatched() }

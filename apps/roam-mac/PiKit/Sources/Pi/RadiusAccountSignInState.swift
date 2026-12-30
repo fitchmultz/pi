@@ -40,8 +40,8 @@ struct RadiusAccountSignInMachine: Equatable {
 	enum Event: Equatable {
 		/// The status is to be read: a menu opened, the app became active, or the default Pi came up.
 		case statusAsked
-		/// The status was read.
-		case read(RadiusAccountAnswer)
+		/// The status was read for `generation`.
+		case read(generation: Int, RadiusAccountAnswer)
 		/// The person confirmed the sign-out.
 		case signOutConfirmed
 		/// `radius-logout` answered.
@@ -50,31 +50,41 @@ struct RadiusAccountSignInMachine: Equatable {
 
 	/// What the model does for a transition; each brings its result back as an event.
 	enum Effect: Equatable {
-		/// Read the status: `read`.
-		case read
+		/// Read the status for `generation`: `read`.
+		case read(generation: Int)
 		/// Sign out: `logoutAnswered`.
 		case logout
 	}
 
 	/// The default Pi's account as the menu shows it.
 	private(set) var account = Account.unknown
+	/// Monotonic generation token for status reads; incremented on sign-out so stale reads are ignored.
+	private(set) var readGeneration = 0
+	/// The generation of the in-flight status read, if any.
+	private var activeRead: Int?
 	/// Whether a read of the status runs.
-	private(set) var reading = false
+	var reading: Bool { activeRead != nil }
 
 	/// Takes `event`: the state it leads to, and what the model does for it.
 	mutating func take(_ event: Event) -> [Effect] {
 		switch event {
 		case .statusAsked:
-			guard !reading else { return [] }
-			reading = true
-			return [.read]
-		case .read(let answer):
-			reading = false
+			guard activeRead == nil else { return [] }
+			let generation = readGeneration
+			activeRead = generation
+			return [.read(generation: generation)]
+		case .read(let generation, let answer):
+			guard activeRead == generation, generation == readGeneration else { return [] }
+			activeRead = nil
 			update(answer)
 			return []
 		case .signOutConfirmed:
+			readGeneration += 1
+			activeRead = nil
 			return [.logout]
 		case .logoutAnswered(let answer):
+			readGeneration += 1
+			activeRead = nil
 			update(answer)
 			return []
 		}

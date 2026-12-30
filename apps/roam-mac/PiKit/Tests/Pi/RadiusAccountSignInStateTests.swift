@@ -23,10 +23,12 @@ import Testing
 
 	@Test func theStatusIsReadWhenAskedOneReadAtATime() {
 		var (machine, effects) = Self.taking([.statusAsked])
-		#expect(effects == [.read])
+		#expect(effects == [.read(generation: 0)])
+		#expect(machine.reading)
 		#expect(machine.take(.statusAsked) == [], "one read at a time")
-		#expect(machine.take(.read(Self.signedOut)) == [])
-		#expect(machine.take(.statusAsked) == [.read])
+		#expect(machine.take(.read(generation: 0, Self.signedOut)) == [])
+		#expect(!machine.reading)
+		#expect(machine.take(.statusAsked) == [.read(generation: 0)])
 	}
 
 	@Test func theAccountIsWhatTheLastAnswerSaid() {
@@ -35,16 +37,46 @@ import Testing
 		]
 		#expect(RadiusAccountSignInMachine().account == .unknown)
 		for (answer, account) in cases {
-			#expect(Self.taking([.statusAsked, .read(answer)]).0.account == account, "\(answer)")
+			#expect(Self.taking([.statusAsked, .read(generation: 0, answer)]).0.account == account, "\(answer)")
 			#expect(Self.taking([.signOutConfirmed, .logoutAnswered(answer)]).0.account == account, "\(answer)")
 		}
 	}
 
 	@Test func aConfirmedSignOutSignsOut() {
-		var (machine, effects) = Self.taking([.statusAsked, .read(Self.signedIn), .signOutConfirmed])
+		var (machine, effects) = Self.taking([.statusAsked, .read(generation: 0, Self.signedIn), .signOutConfirmed])
 		#expect(effects == [.logout])
 		effects = machine.take(.logoutAnswered(Self.signedOut))
 		#expect(machine.account == .signedOut)
 		#expect(effects == [])
+	}
+
+	@Test func staleReadsCannotOverwriteSignedOutOrClearNewerRead() {
+		// Read started before sign-out arrives after logout completed: ignored, account stays signedOut.
+		var (machine, effects) = Self.taking([.statusAsked, .read(generation: 0, Self.signedIn)])
+		#expect(machine.take(.statusAsked) == [.read(generation: 0)])
+		#expect(machine.reading)
+		#expect(machine.take(.signOutConfirmed) == [.logout])
+		#expect(!machine.reading, "signOutConfirmed invalidates in-flight read cleanly")
+		// A read started while logout is in flight gets generation 1 and is also invalidated when logout answers.
+		#expect(machine.take(.statusAsked) == [.read(generation: 1)])
+		#expect(machine.reading)
+		#expect(machine.take(.logoutAnswered(Self.signedOut)) == [])
+		#expect(machine.account == .signedOut)
+		#expect(!machine.reading)
+		// Stale answers from generation 0 and generation 1 must not overwrite signedOut.
+		#expect(machine.take(.read(generation: 0, Self.signedIn)) == [])
+		#expect(machine.take(.read(generation: 1, Self.signedIn)) == [])
+		#expect(machine.account == .signedOut)
+		#expect(!machine.reading)
+		// A new post-logout read gets generation 2; stale generation 0 arriving mid-flight must not clear it.
+		effects = machine.take(.statusAsked)
+		#expect(effects == [.read(generation: 2)])
+		#expect(machine.reading)
+		#expect(machine.take(.read(generation: 0, Self.signedIn)) == [])
+		#expect(machine.reading)
+		#expect(machine.account == .signedOut)
+		#expect(machine.take(.read(generation: 2, Self.signedOut)) == [])
+		#expect(!machine.reading)
+		#expect(machine.account == .signedOut)
 	}
 }

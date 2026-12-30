@@ -168,6 +168,34 @@ extension OnScreen {
 			item.menuDidClose(menu)
 		}
 
+		@Test func staleRowsAbsentFromRebuildArePruned() throws {
+			let pi = try TestPi()
+			defer { pi.close() }
+			let fixture = try StandInRuntime()
+			defer { fixture.done() }
+			let defaults = TestDefaults()
+			defer { defaults.done() }
+			let thisMac = Self.source("This Mac", .loaded([.standIn("default"), .standIn("dev")]))
+			let item = item(
+				thisMac: thisMac, account: Self.source("Radius", .notEnabled), pi: pi, fixture: fixture,
+				opened: Opened(), defaults: defaults)
+			let menu = item.menu
+			var kept: NSMenuItem?
+			weak var removed: NSMenuItem?
+			autoreleasepool {
+				item.menuNeedsUpdate(menu)
+				kept = menu.items.first { $0.title == "default" }
+				removed = menu.items.first { $0.title == "dev" }
+			}
+			#expect(kept != nil && removed != nil)
+			autoreleasepool {
+				thisMac.listing = .loaded([.standIn("default")])
+				item.menuNeedsUpdate(menu)
+			}
+			#expect(menu.items.first { $0.title == "default" } === kept, "still present row kept")
+			#expect(removed == nil, "stale row pruned and released")
+		}
+
 		@Test func returnOnARowOpensItsPiAndStartsItIfItDoesNotRunAndItsHighlightReachesTheRow() async throws {
 			let pi = try TestPi()
 			defer { pi.close() }

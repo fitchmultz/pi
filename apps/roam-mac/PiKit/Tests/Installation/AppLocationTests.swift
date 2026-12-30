@@ -66,7 +66,9 @@ import Testing
 		/// stand-in Trash what goes to the Trash.
 		@concurrent func move(isRunning: (URL) -> Bool = { _ in false }) async throws -> URL {
 			try await AppLocation.move(app, into: destination, isRunning: isRunning) { [trash] in
-				try FileManager.default.moveItem(at: $0, to: trash.appending(path: $0.lastPathComponent))
+				let trashed = trash.appending(path: $0.lastPathComponent)
+				try FileManager.default.moveItem(at: $0, to: trashed)
+				return trashed
 			}
 		}
 
@@ -247,6 +249,54 @@ import Testing
 			AppMoveError.otherApp(other, bundleID: "com.earendil.pi").localizedDescription
 				== "Another app named “Pi Roam” is already in Applications. Move it to the Trash or rename it, then open \(AppName.display) again."
 		)
+	}
+
+	@Test func aDanglingSymlinkAtTheDestinationStopsTheMoveImmediatelyAsAnotherApp() async throws {
+		let linkPath = fixture.moved.standardizedFileURL.path
+		try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: "/nonexistent/dangling.app")
+		try #require(!FileManager.default.fileExists(atPath: linkPath))
+		await #expect(throws: AppMoveError.otherApp(fixture.moved, bundleID: nil)) { try await fixture.move() }
+		#expect(try FileManager.default.destinationOfSymbolicLink(atPath: linkPath) == "/nonexistent/dangling.app")
+		#expect(fixture.destinationNames == [fixture.name])
+	}
+
+	@Test func aFailedFinalMoveRestoresTheTrashedCopyUnlessSomethingRacedIntoPlace() async throws {
+		try fixture.occupied(marker: "older")
+		let trash = fixture.trash
+		let destination = fixture.destination
+		// Simulate moveItem failure after trash succeeded by removing the staging directory inside `trash`.
+		await #expect(throws: (any Error).self) {
+			try await AppLocation.move(
+				fixture.app, into: destination, isRunning: { _ in false },
+				trash: { url in
+					let trashed = trash.appending(path: url.lastPathComponent)
+					try FileManager.default.moveItem(at: url, to: trashed)
+					for name in try FileManager.default.contentsOfDirectory(
+						atPath: destination.path(percentEncoded: false))
+					where name.hasPrefix(".\(url.lastPathComponent)-") {
+						try FileManager.default.removeItem(at: destination.appending(path: name))
+					}
+					return trashed
+				})
+		}
+		#expect(fixture.stillThere("older"), "trashed copy restored to destination when nothing raced into place")
+		#expect(try FileManager.default.contentsOfDirectory(atPath: trash.path(percentEncoded: false)).isEmpty)
+		// If something raced into destination before moveItem failed, keep the raced occupant untouched.
+		let raced = fixture.moved
+		await #expect(throws: (any Error).self) {
+			try await AppLocation.move(
+				fixture.app, into: destination, isRunning: { _ in false },
+				trash: { url in
+					let trashed = trash.appending(path: url.lastPathComponent)
+					try FileManager.default.moveItem(at: url, to: trashed)
+					try FileManager.default.createDirectory(at: raced, withIntermediateDirectories: true)
+					try Data("raced".utf8).write(to: raced.appending(path: "raced"))
+					return trashed
+				})
+		}
+		#expect(fixture.stillThere("raced"), "raced occupant preserved")
+		#expect(!fixture.stillThere("older"))
+		#expect(FileManager.default.fileExists(atPath: trash.appending(path: "\(fixture.name)/older").path))
 	}
 }
 

@@ -20,7 +20,7 @@ import AppKit
 import QuartzCore
 
 @MainActor
-final class ChromeTracker: NSObject {
+final class ChromeTracker {
 	private weak var window: NSWindow?
 	private lazy var observers = Observers(self)
 	private var displayLink: CADisplayLink?
@@ -34,6 +34,10 @@ final class ChromeTracker: NSObject {
 
 	/// Gets every change of the safe areas, once per change.
 	var onChange: ((SafeAreas) -> Void)?
+
+	isolated deinit {
+		followFrames(false)
+	}
 
 	/// Follows `window` until `detach`.
 	func attach(_ window: NSWindow) {
@@ -74,12 +78,28 @@ final class ChromeTracker: NSObject {
 		update()
 	}
 
-	@objc private func tick(_ link: CADisplayLink) { update() }
+	/// Weak-referencing target for `CADisplayLink` so the link does not retain the tracker.
+	@MainActor
+	private final class DisplayLinkTarget: NSObject {
+		private weak var tracker: ChromeTracker?
+
+		init(_ tracker: ChromeTracker) {
+			self.tracker = tracker
+		}
+
+		@objc func tick(_ link: CADisplayLink) {
+			guard let tracker else {
+				link.invalidate()
+				return
+			}
+			tracker.update()
+		}
+	}
 
 	/// Runs the display link while `needed` (in full screen, on the way there or back, or while the buttons fade).
 	private func followFrames(_ needed: Bool) {
 		if needed, displayLink == nil, let view = window?.contentView {
-			let link = view.displayLink(target: self, selector: #selector(tick))
+			let link = view.displayLink(target: DisplayLinkTarget(self), selector: #selector(DisplayLinkTarget.tick))
 			link.add(to: .main, forMode: .common)
 			displayLink = link
 		} else if !needed {

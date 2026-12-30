@@ -114,7 +114,7 @@ struct SafeAreas: Equatable, Encodable {
 			}
 		let width = max(0, viewport.width - left - right)
 		areas.titlebarArea = CGRect(x: left, y: top, width: width, height: bottom - top).quantized
-		areas.titlebarAreaInsetRight = (viewport.width - left - width).quantized
+		areas.titlebarAreaInsetRight = max(0, viewport.width - left - width).quantized
 		// Only what is inside the viewport: the bar slides in from above it, and the bridge takes no negative lengths.
 		let viewportRect = CGRect(origin: .zero, size: viewport)
 		let placed: [(id: String, rect: CGRect?)] =

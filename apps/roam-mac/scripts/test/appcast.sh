@@ -300,3 +300,23 @@ test_a_key_that_is_no_sparkle_key_is_refused_unsaid() {
 		[ ! -e "$scratch/out" ] || fail "wrote its folder"
 	done
 }
+
+test_a_failed_copy_detaches_its_mounted_dmg_and_removes_its_work_folder() {
+	local stage empty_dmg attempt said leftover
+	stand_in_channel
+	stage="$scratch/stage-empty"
+	mkdir -p "$stage"
+	echo "no app here" >"$stage/README.txt"
+	empty_dmg="$scratch/empty.dmg"
+	for attempt in 1 2 3 4 5; do
+		said="$(hdiutil create -volname "Empty" -srcfolder "$stage" -fs HFS+ -format ULFO "$empty_dmg" 2>&1)" && break
+		[ "$attempt" != 5 ] || fail "hdiutil create: $said"
+		rm -f "$empty_dmg"
+		sleep 2
+	done
+	expect_failure "cannot copy the app out of" env SPARKLE_PRIVATE_KEY="$secret" scripts/appcast.sh "$tools" \
+		"$empty_dmg" "$feed" "$current" "$scratch/out-empty"
+	leftover="$(find "$scratch" -maxdepth 1 -name 'out-empty.*')"
+	[ -z "$leftover" ] || fail "left behind work folder: $leftover"
+	! hdiutil info | grep -qF "$scratch/out-empty." || fail "left a mounted DMG behind in hdiutil info"
+}

@@ -238,5 +238,34 @@ extension OnScreen {
 				#expect(page.received.map(\.type) == [.leftMouseDown, .leftMouseUp, .scrollWheel])
 			}
 		}
+
+		@Test func aMouseUpOrMouseDownTargetingThePageWindowClearsForwardingWhileScrollDoesNot() throws {
+			try forwarding { page, bar, forwarder in
+				// Press on bar -> forwarded to page; release directly on page -> clears forwarding so later bar drags
+				// and releases stay on bar.
+				try send(.leftMouseDown, at: onPage, to: bar, through: forwarder)
+				try send(.leftMouseUp, at: onPage, to: page, through: forwarder)
+				try send(.leftMouseDragged, at: onPage, to: bar, through: forwarder)
+				try send(.leftMouseUp, at: onPage, to: bar, through: forwarder)
+				#expect(page.received.map(\.type) == [.leftMouseDown, .leftMouseUp])
+				#expect(bar.received.map(\.type) == [.leftMouseDragged, .leftMouseUp])
+				page.received.removeAll()
+				bar.received.removeAll()
+				// Scroll targeting the page window must not touch buttonNumber or clear active forwarding.
+				try send(.leftMouseDown, at: onPage, to: bar, through: forwarder)
+				try scroll(at: onPage, to: page, through: forwarder)
+				try send(.leftMouseUp, at: onPage, to: bar, through: forwarder)
+				#expect(page.received.map(\.type) == [.leftMouseDown, .scrollWheel, .leftMouseUp])
+				#expect(bar.received.isEmpty)
+				page.received.removeAll()
+				bar.received.removeAll()
+				// A mouse-down targeting the page window also clears any stale forwarded button.
+				try send(.rightMouseDown, at: onPage, to: bar, through: forwarder, button: 1)
+				try send(.rightMouseDown, at: onPage, to: page, through: forwarder, button: 1)
+				try send(.rightMouseDragged, at: onPage, to: bar, through: forwarder, button: 1)
+				#expect(page.received.map(\.type) == [.rightMouseDown, .rightMouseDown])
+				#expect(bar.received.map(\.type) == [.rightMouseDragged])
+			}
+		}
 	}
 }

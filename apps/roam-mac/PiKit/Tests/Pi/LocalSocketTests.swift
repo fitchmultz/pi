@@ -119,6 +119,57 @@ private let answer = #"{"kind":"answer"}"#
 		}
 	}
 
+	@Test func `Poll timeout milliseconds ceil sub-millisecond remainders and clamp huge durations`() async throws {
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .zero) == 0)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .milliseconds(-5)) == 0)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .nanoseconds(1)) == 1)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .microseconds(500)) == 1)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .milliseconds(1)) == 1)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .milliseconds(1) + .nanoseconds(1)) == 2)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .seconds(1)) == 1_000)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .seconds(2_147_483) + .milliseconds(647)) == Int32.max)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .seconds(2_147_483) + .milliseconds(648)) == Int32.max)
+		#expect(LocalSocket.pollTimeoutMilliseconds(for: .seconds(3_000_000)) == Int32.max)
+		// Live exchange with a timeout exceeding Int32.max milliseconds must not trap.
+		let held = try HeldSocket(status: answer, command: answer)
+		defer { held.close() }
+		#expect(
+			String(decoding: try await exchange(in: held.directory, timeout: .seconds(3_000_000)), as: UTF8.self)
+				== answer)
+	}
+
+	@Test func `Transfer retries on EINTR while before the deadline and fails cleanly past it or on other errors`()
+		throws
+	{
+		var attempts = 0
+		let bytes = try LocalSocket.transfer(until: ContinuousClock.now + .seconds(5)) {
+			attempts += 1
+			if attempts <= 2 {
+				errno = EINTR
+				return -1
+			}
+			return 12
+		}
+		#expect(bytes == 12 && attempts == 3)
+		// Past deadline on EINTR throws silent.
+		#expect(throws: CommandChannelError.silent) {
+			try LocalSocket.transfer(until: ContinuousClock.now - .milliseconds(1)) {
+				errno = EINTR
+				return -1
+			}
+		}
+		// Non-EINTR error throws noPi without retrying.
+		var failedAttempts = 0
+		#expect(throws: CommandChannelError.noPi) {
+			try LocalSocket.transfer(until: ContinuousClock.now + .seconds(5)) {
+				failedAttempts += 1
+				errno = EPIPE
+				return -1
+			}
+		}
+		#expect(failedAttempts == 1)
+	}
+
 	/// The exchange of `{}` with the socket in `directory`.
 	private func exchange(in directory: URL, timeout: Duration = .seconds(2)) async throws -> Data {
 		try await LocalSocket.exchange(
