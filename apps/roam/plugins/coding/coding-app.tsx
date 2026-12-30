@@ -52,7 +52,7 @@ import { RailFoot, type RailFootFrame } from "./rail-foot.tsx";
 import { NeedsYou } from "./rail-inbox.tsx";
 import { FocusTitle } from "./screen-title.tsx";
 import { ReopenEmptyPane, SessionGrid } from "./session-grid.tsx";
-import { OpenSessionSplit, SessionSplitAvailable, SessionSplits, type SplitHost } from "./session-splits.ts";
+import { OpenSessionSplit, SessionSplits, type SplitHost } from "./session-splits.ts";
 import { codingManage, useRailExit } from "./settings-route.tsx";
 import { SplitScreen } from "./split-screen.tsx";
 import { Start, StartOpener } from "./start.tsx";
@@ -175,34 +175,32 @@ function Frame({
 		<RailRootProvider value={railRoot}>
 			<StartOpener.Provider value={openStart}>
 				<StartPlaceProvider value={setStartPlace}>
-					<SessionSplitAvailable value={canSplit}>
-						<NeedsYou focus={focus?.workspace} inbox={inbox} root={railRoot} route={route} waiting={waiting}>
-							<InboxDeclines inbox={inbox} />
-							<AppFrame compact={compact} drawer={drawer} foot={foot} landing={landing} rail={rail}>
-								<AppCommands focus={focus} path={path} railRoot={railRoot} route={route} />
-								<RailThingsCommands show={showThings} shown={thingsShown} />
-								{routedInbox ? (
-									<Inset>
-										{person === undefined ? (
-											<NotAvailable />
-										) : (
-											<InboxView
-												back={() => route.replace(INBOX)}
-												inbox={inbox}
-												key={person}
-												request={route.value.request}
-												waiting={waiting}
-											/>
-										)}
-									</Inset>
-								) : landing === "screen" ? (
-									<CanPinProvider value={pins !== undefined}>
-										<CanParkProvider value={parked !== undefined}>{children}</CanParkProvider>
-									</CanPinProvider>
-								) : null}
-							</AppFrame>
-						</NeedsYou>
-					</SessionSplitAvailable>
+					<NeedsYou focus={focus?.workspace} inbox={inbox} root={railRoot} route={route} waiting={waiting}>
+						<InboxDeclines inbox={inbox} />
+						<AppFrame compact={compact} drawer={drawer} foot={foot} landing={landing} rail={rail}>
+							<AppCommands focus={focus} path={path} railRoot={railRoot} route={route} />
+							<RailThingsCommands show={showThings} shown={thingsShown} />
+							{routedInbox ? (
+								<Inset>
+									{person === undefined ? (
+										<NotAvailable />
+									) : (
+										<InboxView
+											back={() => route.replace(INBOX)}
+											inbox={inbox}
+											key={person}
+											request={route.value.request}
+											waiting={waiting}
+										/>
+									)}
+								</Inset>
+							) : landing === "screen" ? (
+								<CanPinProvider value={pins !== undefined}>
+									<CanParkProvider value={parked !== undefined}>{children}</CanParkProvider>
+								</CanPinProvider>
+							) : null}
+						</AppFrame>
+					</NeedsYou>
 				</StartPlaceProvider>
 			</StartOpener.Provider>
 		</RailRootProvider>

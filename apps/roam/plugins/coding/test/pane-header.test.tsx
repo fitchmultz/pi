@@ -52,6 +52,10 @@ await it("uses styled tooltips on pane actions and dismisses each tip when its a
 	}
 
 	await page.user.hover(await present(`[data-coding-row="${loose}"]`));
-	await hoverTip(`[data-coding-item="${loose}"] [data-coding-row-split]`, "Open to the right");
+	const item = await present(`[data-coding-item="${loose}"]`);
+	assert.ok(item.querySelector("[data-coding-row-split]") === null, "hovering the row shows no split button");
+	await page.user.click(await present(`[data-coding-item="${loose}"] [data-coding-more]`));
+	await page.user.click(await present('[data-coding-action="pi.coding.split-right"]'));
+	await present(`[data-coding-pane-header="${loose}"]`);
 	assert.deepEqual(page.errors, []);
 });

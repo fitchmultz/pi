@@ -885,7 +885,6 @@
 	.controls > [data-icon-button],
 	.attentionButton[data-compact],
 	.more,
-	.line [data-coding-row-split],
 	.reveal > button {
 		min-block-size: 44px;
 		min-inline-size: 44px;

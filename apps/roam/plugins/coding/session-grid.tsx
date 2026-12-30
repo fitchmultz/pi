@@ -38,9 +38,9 @@ import {
 import {
 	Activity,
 	type ReactElement,
+	type RefObject,
 	useCallback,
 	useContext,
-	useEffect,
 	useEffectEvent,
 	useLayoutEffect,
 	useRef,
@@ -158,19 +158,6 @@ function useHandoffFocus(addressed: PaneId) {
 	return { focused: activeHandoff?.to ?? addressed, activeHandoff, setHandoff };
 }
 
-function usePaneDragOver() {
-	const [dragged, setDragged] = useState<SessionId>();
-	const [over, setOver] = useState<DragOverState>();
-	const drag = useCallback((next: SessionId | undefined) => {
-		setDragged(next);
-		if (next === undefined) {
-			setOver(undefined);
-		}
-	}, []);
-	const activeOver = dragged !== undefined && over?.dragged === dragged ? over : undefined;
-	return { dragged, drag, activeOver, setOver };
-}
-
 function Desktop({ root, session, route }: GridProps) {
 	const host = useHost();
 	const links = useLinks();
@@ -178,7 +165,14 @@ function Desktop({ root, session, route }: GridProps) {
 	const [stored, setStored] = usePageSlot(Sessions, root);
 	const [closedPanes, setClosedPanes] = usePageSlot(ClosedPanes, root);
 	const splitsRef = useContext(SessionSplits);
-	const { dragged, drag, activeOver, setOver } = usePaneDragOver();
+	const latestSplit = useRef<typeof split>(null);
+	// Native dragover can arrive before React commits the state from dragstart. Only the preview needs state.
+	const dragged = useRef<SessionId | undefined>(undefined);
+	const [over, setOver] = useState<DragOverState>();
+	const drag = useCallback((next: SessionId | undefined) => {
+		dragged.current = next;
+		setOver(undefined);
+	}, []);
 	const names = useReported<string>();
 	const deniedNeighbors = useReported<true>();
 	const addressed = paneOf(session);
@@ -277,7 +271,7 @@ function Desktop({ root, session, route }: GridProps) {
 			canEqualize: groupCount > 1,
 			paneCount: ids.length,
 			close: () => close([pane]),
-			split: (other) => split(other, pane, "right"),
+			split: (other) => latestSplit.current?.(other, pane, "right"),
 			layout: (preset) => {
 				if (!multiple) {
 					return;
@@ -294,12 +288,20 @@ function Desktop({ root, session, route }: GridProps) {
 		};
 	}
 	useLayoutEffect(() => {
-		if (!splitsRef) {
-			return;
+		// A picker can finish making a session after other panes have changed.
+		latestSplit.current = split;
+		if (splitsRef !== null) {
+			splitsRef.current = {
+				session: sessionOfPane(focused),
+				drag,
+				split: (from, edge) => split(from, focused, edge),
+			};
 		}
-		splitsRef.current = { session: sessionOfPane(focused), drag, split: (from, edge) => split(from, focused, edge) };
 		return () => {
-			splitsRef.current = null;
+			latestSplit.current = null;
+			if (splitsRef !== null) {
+				splitsRef.current = null;
+			}
 		};
 	});
 	return (
@@ -312,35 +314,34 @@ function Desktop({ root, session, route }: GridProps) {
 				extendIntoTitleBar
 				focused={focused}
 				tree={tree}
-				panes={ids.map((pane) => {
-					const incoming = dragged !== undefined && paneOf(dragged) !== pane ? dragged : undefined;
-					return {
-						pane,
-						title: names.of.get(pane) ?? t("loading"),
-						closable: multiple,
-						keepMounted: true,
-						content: (
-							<SessionPaneDropTarget
-								pane={pane}
-								label={names.of.get(pane) ?? t("loading")}
-								incoming={incoming}
-								overEdge={activeOver?.pane === pane ? activeOver.edge : undefined}
-								onOverChange={setOver}
-								onDrop={(from, targetPane, edge) => {
-									drag(undefined);
+				panes={ids.map((pane) => ({
+					pane,
+					title: names.of.get(pane) ?? t("loading"),
+					closable: multiple,
+					keepMounted: true,
+					content: (
+						<SessionPaneDropTarget
+							pane={pane}
+							label={names.of.get(pane) ?? t("loading")}
+							dragged={dragged}
+							overEdge={over?.pane === pane ? over.edge : undefined}
+							onOverChange={setOver}
+							onDrop={(from, targetPane, edge) => {
+								drag(undefined);
+								if (edge !== undefined) {
 									split(from, targetPane, edge);
-								}}
-							>
-								<SessionPane
-									controls={paneControls(pane)}
-									session={sessionOfPane(pane)}
-									route={pane === addressed ? route : undefined}
-									multiple={multiple}
-								/>
-							</SessionPaneDropTarget>
-						),
-					};
-				})}
+								}
+							}}
+						>
+							<SessionPane
+								controls={paneControls(pane)}
+								session={sessionOfPane(pane)}
+								route={pane === addressed ? route : undefined}
+								multiple={multiple}
+							/>
+						</SessionPaneDropTarget>
+					),
+				}))}
 				onFocus={(pane, how) => visit(pane, how.by === "press" ? "replace" : "push")}
 				onChange={(edit) => {
 					if (edit.kind === "activate") {
@@ -359,12 +360,12 @@ function Desktop({ root, session, route }: GridProps) {
 	);
 }
 
-type DragOverState = { readonly dragged: SessionId; readonly pane: PaneId; readonly edge: PaneEdge };
+type DragOverState = { readonly pane: PaneId; readonly edge: PaneEdge };
 
 function SessionPaneDropTarget({
 	pane,
 	label,
-	incoming,
+	dragged,
 	overEdge,
 	onOverChange,
 	onDrop,
@@ -372,21 +373,21 @@ function SessionPaneDropTarget({
 }: {
 	readonly pane: PaneId;
 	readonly label: string;
-	readonly incoming: SessionId | undefined;
+	readonly dragged: RefObject<SessionId | undefined>;
 	readonly overEdge: PaneEdge | undefined;
 	readonly onOverChange: (
 		update: DragOverState | undefined | ((current: DragOverState | undefined) => DragOverState | undefined),
 	) => void;
-	readonly onDrop: (from: SessionId, targetPane: PaneId, edge: PaneEdge) => void;
+	readonly onDrop: (from: SessionId, targetPane: PaneId, edge: PaneEdge | undefined) => void;
 	readonly children: ReactElement;
 }) {
 	const sectionRef = useRef<HTMLElement>(null);
-	const handleDrop = useEffectEvent((from: SessionId, edge: PaneEdge) => {
+	const handleDrop = useEffectEvent((from: SessionId, edge: PaneEdge | undefined) => {
 		onDrop(from, pane, edge);
 	});
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const element = sectionRef.current;
-		if (element === null || incoming === undefined) {
+		if (element === null) {
 			return;
 		}
 		const doc = element.ownerDocument;
@@ -394,59 +395,53 @@ function SessionPaneDropTarget({
 		const clearIfPane = () => {
 			onOverChange((current) => (current?.pane === pane ? undefined : current));
 		};
-		doc.addEventListener(
-			"dragover",
-			(event) => {
-				if (!(event.target instanceof Node) || !element.contains(event.target)) {
-					return;
+		const handleDrag = (event: DragEvent) => {
+			const incoming = dragged.current;
+			if (incoming === undefined || !(event.target instanceof Node) || !element.contains(event.target)) {
+				return;
+			}
+			const edge = paneOf(incoming) === pane ? undefined : edgeAt(event, element);
+			if (event.type === "drop") {
+				if (edge !== undefined) {
+					event.preventDefault();
+					// Drop must be intercepted before React's root capture listener inserts a mention.
+					event.stopPropagation();
 				}
-				const edge = edgeAt(event, element);
-				if (edge === undefined) {
-					clearIfPane();
-					return;
-				}
-				event.preventDefault();
-				event.stopPropagation();
-				onOverChange((current) =>
-					current?.dragged === incoming && current.pane === pane && current.edge === edge
-						? current
-						: { dragged: incoming, pane, edge },
-				);
-			},
-			{ capture: true, signal: controller.signal },
-		);
+				handleDrop(incoming, edge);
+				return;
+			}
+			if (edge === undefined) {
+				clearIfPane();
+				return;
+			}
+			// Let the transcript see that this dragover was claimed, so it can clear its mention preview.
+			event.preventDefault();
+			if (event.dataTransfer !== null) {
+				event.dataTransfer.dropEffect = "copy";
+			}
+			onOverChange((current) => (current?.pane === pane && current.edge === edge ? current : { pane, edge }));
+		};
+		const capture = { capture: true, signal: controller.signal };
+		doc.addEventListener("dragover", handleDrag, capture);
+		doc.addEventListener("drop", handleDrag, capture);
 		element.addEventListener(
 			"dragleave",
 			(event) => {
-				if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget)) {
+				if (
+					dragged.current !== undefined &&
+					(!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget))
+				) {
 					clearIfPane();
 				}
 			},
 			{ signal: controller.signal },
 		);
-		doc.addEventListener(
-			"drop",
-			(event) => {
-				if (!(event.target instanceof Node) || !element.contains(event.target)) {
-					return;
-				}
-				const edge = edgeAt(event, element);
-				if (edge === undefined) {
-					clearIfPane();
-					return;
-				}
-				event.preventDefault();
-				event.stopPropagation();
-				handleDrop(incoming, edge);
-			},
-			{ capture: true, signal: controller.signal },
-		);
 		return () => controller.abort();
-	}, [incoming, onOverChange, pane]);
+	}, [dragged, onOverChange, pane]);
 	return (
 		<section ref={sectionRef} aria-label={label} className={styles.session}>
 			{children}
-			{incoming === undefined ? null : <DropEdges over={overEdge} />}
+			{overEdge === undefined ? null : <div className={styles.edges} data-over={overEdge} aria-hidden="true" />}
 		</section>
 	);
 }
@@ -534,22 +529,19 @@ function edgeAt(event: DragEvent, container: HTMLElement): PaneEdge | undefined 
 	}
 	const x = (event.clientX - rect.left) / rect.width;
 	const y = (event.clientY - rect.top) / rect.height;
-	if (x < 0.25) {
-		return "left";
+	const edges: readonly (readonly [PaneEdge, number])[] = [
+		["left", x],
+		["right", 1 - x],
+		["top", y],
+		["bottom", 1 - y],
+	];
+	let nearest: PaneEdge | undefined;
+	let distance = 0.25;
+	for (const [edge, toEdge] of edges) {
+		if (toEdge < distance) {
+			nearest = edge;
+			distance = toEdge;
+		}
 	}
-	if (x > 0.75) {
-		return "right";
-	}
-	if (y < 0.25) {
-		return "top";
-	}
-	if (y > 0.75) {
-		return "bottom";
-	}
-	return undefined;
-}
-
-/** Only the edges take the rail's drag. The middle and the composer still accept a session mention. */
-function DropEdges({ over }: { readonly over: PaneEdge | undefined }) {
-	return <div className={styles.edges} data-over={over} aria-hidden="true" />;
+	return nearest;
 }

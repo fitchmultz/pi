@@ -115,6 +115,12 @@ export function AttachDropZone({ to, children }: AttachDropProps) {
 				// Leaving the zone itself, not crossing its children.
 				if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(undefined);
 			}}
+			onDragOverCapture={(event) => {
+				// An ancestor already claimed this location, e.g. the pane's split edge.
+				if (!event.defaultPrevented) return;
+				setOver(undefined);
+				event.stopPropagation();
+			}}
 			onDragOver={(event) => {
 				// The composer no longer attaching mid-drag (its attach part gone, or no composer): the scrim goes too.
 				const taken = takes(event, to.current);

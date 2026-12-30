@@ -1,7 +1,8 @@
 /*
  * A conversation's view as a drop zone (`attach-drop.tsx`, Max's Composer spec "Files dragged over the view"): its
  * children a column filling the zone; over them, while files or mentions are dragged over, a scrim holding a dashed
- * outline in the information colour with an icon and "Drop files to attach" or "Drop to mention", fading in and out.
+ * outline in the information colour with an icon and "Drop files to attach" or "Drop to mention". It disappears as
+ * soon as another target takes the drag.
  * Elanor's tokens only.
  */
 
@@ -25,14 +26,12 @@
 	pointer-events: none;
 	opacity: 0;
 	visibility: hidden;
-	transition:
-		opacity var(--semantic-transition-fade),
-		visibility var(--semantic-transition-fade);
 }
 
 .scrim[data-shown] {
 	opacity: 1;
 	visibility: visible;
+	transition: opacity var(--semantic-transition-fade);
 }
 
 .outline {
