@@ -77,16 +77,13 @@ export function useRailFold(root: WorkspaceId, fold: RailFold): readonly [boolea
 }
 
 /**
- * Archive fold state for `root`: defaults to collapsed on initial page load whenever active sessions exist (even if a
- * previous visit expanded it), while preserving the user's click-to-expand toggle within the page.
+ * Archive fold state for `root`: always starts collapsed on initial page load (never flashing open while levels load),
+ * while preserving the user's click-to-expand toggle within the page and recording the preference in `rail-fold`.
  */
-export function useArchiveFold(
-	root: WorkspaceId,
-	hasActiveSessions: boolean,
-): readonly [boolean, (open: boolean) => void] {
-	const [storedOpen, setStoredOpen] = useRailFold(root, ARCHIVE_FOLD);
+export function useArchiveFold(root: WorkspaceId): readonly [boolean, (open: boolean) => void] {
+	const [, setStoredOpen] = useRailFold(root, ARCHIVE_FOLD);
 	const [sessionOpen, setSessionOpen] = usePageSlot(ArchiveSessionFold, root);
-	const open = sessionOpen ?? (hasActiveSessions ? false : storedOpen);
+	const open = sessionOpen ?? false;
 	const toggle = (next: boolean) => {
 		setSessionOpen(next);
 		setStoredOpen(next);

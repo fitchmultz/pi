@@ -24,19 +24,11 @@
 }
 
 /* The rows' fills and the search field leave room for focus rings inside the scroller. Their content and the
- * desktop footer share the same compact columns across sidebar and drawer. Coarse pointers keep enough leading inset
- * for 44px fold targets centered on the lead icon without clipping at the viewport edge. */
+ * desktop footer share the same compact columns across sidebar and drawer. */
 :is(.sidebar, .drawer, .railHome) {
 	--rail-inset: var(--semantic-dimension-space-padding-small);
 	--rail-row-end: var(--semantic-dimension-space-padding-small);
 	--rail-row-start: var(--semantic-dimension-space-padding-medium);
-}
-
-@media (pointer: coarse) {
-	:is(.sidebar, .drawer, .railHome) {
-		--rail-inset: var(--semantic-dimension-space-padding-medium);
-		--rail-row-start: var(--semantic-dimension-space-padding-large);
-	}
 }
 
 .sidebar {
@@ -479,17 +471,29 @@
 }
 
 /* The drawer reaches the window's top; in an app its content starts below the top inset and the titlebar area, so the
- * window's own buttons never cover its head (as the chrome's sheets: things/sheet-frame.module.css). Its rows' fills
- * stand as the sidebar's do, a row's icon 16 px from its edge. */
+ * window's own buttons never cover its head (as the chrome's sheets: things/sheet-frame.module.css). Coarse pointers
+ * keep enough leading inset for 44px fold targets centered on the lead icon without clipping at the viewport edge. */
 .railHome,
 .drawer {
-	--rail-row-start: var(--rail-row-end);
-
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-small);
 	padding-block: var(--semantic-dimension-space-padding-medium);
 	padding-inline: 0;
+}
+
+@media (pointer: fine) {
+	.railHome,
+	.drawer {
+		--rail-row-start: var(--rail-row-end);
+	}
+}
+
+@media (pointer: coarse) {
+	:is(.sidebar, .drawer, .railHome) {
+		--rail-inset: var(--semantic-dimension-space-padding-medium);
+		--rail-row-start: var(--semantic-dimension-space-padding-large);
+	}
 }
 
 .railHome {

@@ -216,26 +216,7 @@ function useSplitCandidates(root: WorkspaceId, except: SessionId, query: string)
 	};
 }
 
-const NO_ARCHIVED: readonly ArchivedRow[] = [];
-
-/** Restorable archived sessions matching `query` for the Split picker fallback. */
-function useSplitArchivedFallback(root: WorkspaceId, query: string) {
-	const archived = useArchived(root, APP_SCREEN);
-	if (archived.kind === "loading") {
-		return { rows: NO_ARCHIVED, loading: true };
-	}
-	if (archived.kind !== "ready") {
-		return { rows: NO_ARCHIVED, loading: false };
-	}
-	return {
-		rows: archived.rows.filter(
-			(row) => row.kind === SessionWorkspace.name && (query === "" || rankLabel(query, row.name) > 0),
-		),
-		loading: false,
-	};
-}
-
-/** The same search used by a pane header's explicit Split button, with restorable Archive fallback. */
+/** The same search used by a pane header's explicit Split button, with lazy restorable Archive fallback. */
 export function SplitPicker({
 	root,
 	except,
@@ -248,25 +229,61 @@ export function SplitPicker({
 	const query = useCommandMenuQuery().trim();
 	const { t } = useMessages(messages);
 	const { rows, pending, error, retry } = useSplitCandidates(root, except, query);
-	const archived = useSplitArchivedFallback(root, query);
-	const showArchiveFallback = error === undefined && rows.length === 0 && !pending && archived.rows.length > 0;
-	if (showArchiveFallback) {
-		return (
-			<CommandGroup title={messages.message("archive")}>
-				{archived.rows.map((row) => (
-					<ArchivedSplitChoice key={row.workspace} open={open} row={row} />
-				))}
-			</CommandGroup>
-		);
+	const groupTitle = query === "" ? "recentSessions" : "sessionResults";
+	// Only subscribe to ArchivedList once active search settles empty without error.
+	if (error === undefined && rows.length === 0 && !pending) {
+		return <ArchivedSplitFallback groupTitle={groupTitle} open={open} query={query} root={root} />;
 	}
-	const waiting = pending || (rows.length === 0 && archived.loading);
 	return (
-		<CommandGroup title={messages.message(query === "" ? "recentSessions" : "sessionResults")}>
+		<CommandGroup title={messages.message(groupTitle)}>
 			{rows.map((choice) => (
 				<SessionChoice choice={choice} key={choice.session} open={open} />
 			))}
 			<SearchRetry error={error} retry={retry} />
-			{error === undefined && rows.length === 0 ? <p>{t(waiting ? "loading" : "noSplitSessions")}</p> : null}
+			{error === undefined && rows.length === 0 ? <p>{t("loading")}</p> : null}
+		</CommandGroup>
+	);
+}
+
+/** Lazily loaded restorable archived sessions when active split search settles empty. */
+function ArchivedSplitFallback({
+	root,
+	query,
+	groupTitle,
+	open,
+}: {
+	readonly root: WorkspaceId;
+	readonly query: string;
+	readonly groupTitle: "recentSessions" | "sessionResults";
+	readonly open: (session: SessionId) => void;
+}): ReactElement {
+	const { t } = useMessages(messages);
+	const archived = useArchived(root, APP_SCREEN);
+	if (archived.kind === "loading") {
+		return (
+			<CommandGroup title={messages.message(groupTitle)}>
+				<p>{t("loading")}</p>
+			</CommandGroup>
+		);
+	}
+	const rows =
+		archived.kind === "ready"
+			? archived.rows.filter(
+					(row) => row.kind === SessionWorkspace.name && (query === "" || rankLabel(query, row.name) > 0),
+				)
+			: [];
+	if (rows.length === 0) {
+		return (
+			<CommandGroup title={messages.message(groupTitle)}>
+				<p>{t("noSplitSessions")}</p>
+			</CommandGroup>
+		);
+	}
+	return (
+		<CommandGroup title={messages.message("archive")}>
+			{rows.map((row) => (
+				<ArchivedSplitChoice key={row.workspace} open={open} row={row} />
+			))}
 		</CommandGroup>
 	);
 }
@@ -278,23 +295,24 @@ function ArchivedSplitChoice({
 }: {
 	readonly row: ArchivedRow;
 	readonly open: (session: SessionId) => void;
-}): ReactElement | null {
+}): ReactElement {
 	const { t } = useMessages(messages);
 	const parent = useWorkspace(row.parent, NO_READ);
 	const held = parent.kind === "ready" ? parent.held : undefined;
 	const move = held?.can.move;
 	const action = useAction(held);
-	if (move === undefined) {
-		return null;
-	}
 	return (
 		<CommandItem
+			disabled={move === undefined}
 			icon={UnarchiveIcon}
 			itemId={`archived:${row.workspace}`}
 			title={row.name}
-			hint={t("restore")}
+			hint={move === undefined ? undefined : t("restore")}
 			detail={<TimeAgo at={row.archivedAt} />}
 			onPick={async () => {
+				if (move === undefined) {
+					return;
+				}
 				const settled = await action.run((ctx) =>
 					move.archiveWorkspace({ workspace: row.workspace, archived: false }, ctx),
 				);

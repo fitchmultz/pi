@@ -85,31 +85,18 @@ export function PlacesSection({ root, model }: { readonly root: WorkspaceId; rea
 }
 
 /** The root's Archive, below the tree. */
-export function ArchiveSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }) {
-	return <ArchiveFold model={model} root={root} />;
+export function ArchiveSection({ root }: { readonly root: WorkspaceId }) {
+	return <ArchiveFold root={root} />;
 }
 
 /**
  * The root's Archive: a fold that opens the archived places and sessions below it in place, read only while open.
- * Defaults to collapsed on initial load when active sessions exist, preserving user click-to-expand toggles.
+ * Always starts collapsed on initial page load, preserving user click-to-expand toggles.
  * Memoized: toggling Things changes the rail model but shouldn't redraw every loaded Archive row.
  */
-const ArchiveFold = memo(function ArchiveFold({
-	root,
-	model,
-}: {
-	readonly root: WorkspaceId;
-	readonly model: RailModel;
-}) {
+const ArchiveFold = memo(function ArchiveFold({ root }: { readonly root: WorkspaceId }) {
 	const { t } = useMessages(messages);
-	const level = model.source.useLevel(root, model.rootPath);
-	const pins = useRailPins();
-	const parked = useRailParked();
-	const hasActiveSessions =
-		(pins !== undefined && pins.size > 0) ||
-		(parked !== undefined && parked.size > 0) ||
-		(level.kind === "ready" && (level.value.children?.some((row) => row.kind === SessionWorkspace.name) ?? false));
-	const [open, setOpen] = useArchiveFold(root, hasActiveSessions);
+	const [open, setOpen] = useArchiveFold(root);
 	return (
 		<div data-coding-archive={open ? "open" : "folded"}>
 			<SideNavigation.Root>
