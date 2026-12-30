@@ -2,9 +2,10 @@
 // and after the data step, their checks, the editor rule shared with contracts, and the types along the chain.
 
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { bool, int, obj, opt, str } from "../../src/contracts/index.ts";
+import { bool, hostKind, int, obj, opt, str } from "../../src/contracts/index.ts";
 import type { RowOf } from "../../src/store/columns.ts";
-import { add, eq } from "../../src/store/expression.ts";
+import { add, eq, NODE_DEPTH, not } from "../../src/store/expression.ts";
+import { host } from "../../src/store/host-column.ts";
 import { json } from "../../src/store/json-column.ts";
 import { defineTable, type TableDefinition } from "../../src/store/table.ts";
 import { evolveTable } from "../../src/store/table-evolve.ts";
@@ -102,6 +103,22 @@ describe("edits", () => {
 		).toThrow('key column "id" cannot change');
 	});
 
+	it("counts the recorded row-version check in a migration's condition depth", () => {
+		const next = (depth: number) =>
+			evolveTable(EditsV1, (t) =>
+				t.update({
+					where: (e) => {
+						let condition = eq(e.file, "a");
+						for (let i = 0; i < depth; i++) condition = not(condition);
+						return condition;
+					},
+					set: { file: "b" },
+				}),
+			);
+		expect(() => next(NODE_DEPTH - 1)).not.toThrow();
+		expect(() => next(NODE_DEPTH)).toThrow("nested deeper");
+	});
+
 	it("a json edit changes the column's version and keeps its nullability", () => {
 		const V2 = evolveTable(EditsV1, (t) =>
 			t.json(
@@ -122,6 +139,18 @@ describe("edits", () => {
 describe("checks", () => {
 	it("a rename may change only the case of its own column", () => {
 		expect(evolveTable(EditsV1, (t) => t.rename("at", "AT")).byName.has("AT")).toBe(true);
+	});
+
+	it("keeps the automatic host index while its column remains, and drops it with the column", () => {
+		const Hosts = defineTable("hosts", {
+			version: 1,
+			columns: { id: str(), site: host(hostKind("site", { id: str() })) },
+			key: ["id"],
+		});
+		expect(() => evolveTable(Hosts, (t) => t.rename("site", "place").dropIndex("host"))).toThrow(
+			/host.*index|index.*host/,
+		);
+		expect(evolveTable(Hosts, (t) => t.drop("site")).indexes.has("host")).toBe(false);
 	});
 
 	it.each<[string, () => unknown, string]>([

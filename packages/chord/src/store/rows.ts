@@ -21,6 +21,8 @@ export type EncodedRow = {
 	readonly row: StoredRow;
 	/** Each written `json(...)` column's version. */
 	readonly columns: { readonly [column: string]: number };
+	/** The row's key parameters in key order, as `EncodedKey.params`. */
+	readonly keyParams: readonly SqliteValue[];
 	/** The row's key identity, as `EncodedKey.id`. */
 	readonly id: string;
 };
@@ -115,8 +117,8 @@ export class RowCodec {
 			params.push(present ? column.json.version : null);
 		}
 		params.push(version);
-		const id = JSON.stringify(this.#keyPositions.map((position) => params[position]));
-		return { params, row: stored, columns: versions, id };
+		const keyParams = this.#keyPositions.map((position) => params[position]!);
+		return { params, row: stored, columns: versions, keyParams, id: JSON.stringify(keyParams) };
 	}
 
 	/** Checks and encodes a key (a trust boundary): an object with exactly the key columns; `invalid/args` otherwise. */

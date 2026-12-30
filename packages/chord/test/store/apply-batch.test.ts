@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
-import { bool, int, str } from "../../src/contracts/index.ts";
+import { bool, hostKind, int, str } from "../../src/contracts/index.ts";
 import { applyBatch } from "../../src/store/apply-batch.ts";
 import {
 	changeDocument,
@@ -18,6 +18,7 @@ import {
 	writeContent,
 } from "../../src/store/engine.ts";
 import { add, type ColumnRef, lt, prefix } from "../../src/store/expression.ts";
+import { host } from "../../src/store/host-column.ts";
 import type { OutboxCommit } from "../../src/store/outbox.ts";
 import type { StagedWrite } from "../../src/store/step.ts";
 import type { ChordStore } from "../../src/store/store.ts";
@@ -130,6 +131,84 @@ async function commits(store: ChordStore): Promise<OutboxCommit[]> {
 }
 
 describe("replay", () => {
+	it("refuses dropping an automatic host index alone but replays dropping its column", async () => {
+		const Sites = defineTable("sites", {
+			version: 1,
+			columns: { id: str(), site: host(hostKind("site", { id: str() })) },
+			key: ["id"],
+		});
+		const source = await memoryStore({ outbox: true });
+		const replica = await memoryStore();
+		await tableIn(source, Sites);
+		await applyBatch(replica, await commits(source), context);
+		const table = "app.store:sites";
+		await expect(
+			applyBatch(
+				replica,
+				[{ seq: 2, nextId: replica.nextId, writes: [{ kind: "dropIndex", table, name: "host" }] }],
+				context,
+			),
+		).rejects.toMatchObject({ code: "invalid", reason: "args" });
+		expect(replica.table(table)?.indexes).toEqual({ host: ["site"] });
+		expect(
+			await replica.read((db) => db.get("SELECT name FROM sqlite_schema WHERE name = ?", `${table}:host`), context),
+		).toEqual({ name: `${table}:host` });
+		await tableIn(
+			source,
+			evolveTable(Sites, (t) => t.drop("site")),
+		);
+		await applyBatch(replica, (await commits(source)).slice(1), context);
+		expect(await exported(replica)).toEqual(await exported(source));
+		await replica.close(context);
+		await source.close(context);
+	});
+
+	it("refuses a host index drop when a rename gives the host column's old name to a different dropped column", async () => {
+		const Sites = defineTable("sites", {
+			version: 1,
+			columns: { id: str(), h: host(hostKind("site", { id: str() })), x: str() },
+			key: ["id"],
+		});
+		const replica = await memoryStore({ outbox: true });
+		try {
+			const {
+				sql: { table },
+			} = await tableIn(replica, Sites);
+			const before = await exported(replica);
+			const original = await commits(replica);
+			const edits = [
+				{ kind: "dropIndex", table, name: "host" },
+				{ kind: "alter", table, version: 2, edit: { kind: "rename", from: "h", to: "h2" } },
+				{ kind: "alter", table, version: 2, edit: { kind: "rename", from: "x", to: "h" } },
+				{ kind: "alter", table, version: 2, edit: { kind: "drop", name: "h" } },
+			] as const satisfies OutboxCommit["writes"];
+			const commit = { seq: 2, nextId: replica.nextId, writes: edits };
+			await expect(applyBatch(replica, [commit], context)).rejects.toMatchObject({
+				code: "invalid",
+				reason: "args",
+				message: expect.stringContaining('"h2"'),
+			});
+			expect(await exported(replica)).toEqual(before);
+			expect(await commits(replica)).toEqual(original);
+			expect(
+				await replica.read(
+					(db) => db.get("SELECT name FROM sqlite_schema WHERE name = ?", `${table}:host`),
+					context,
+				),
+			).toEqual({ name: `${table}:host` });
+
+			// The same edits are valid if the index is restored on the actual host column by the end of the commit.
+			await applyBatch(
+				replica,
+				[{ ...commit, writes: [...edits, { kind: "index", table, name: "host", columns: ["h2"] }] }],
+				context,
+			);
+			expect(replica.table(table)?.indexes).toEqual({ host: ["h2"] });
+		} finally {
+			await replica.close(context);
+		}
+	});
+
 	it("a store's outbox replayed into an empty store gives the same archive, manifest included", async () => {
 		const source = await everyKind();
 		const all = await commits(source);
@@ -194,6 +273,39 @@ describe("replay", () => {
 });
 
 describe("refusals", () => {
+	it.each(["owner", "namespace", "kind", "key", "host", "meta"] as const)(
+		"does not apply a document with malformed text in %s",
+		async (field) => {
+			const replica = await memoryStore();
+			try {
+				const record: DocumentRecord = {
+					id: 2,
+					owner: "app.store",
+					namespace: "chord",
+					kind: "notes",
+					key: "a",
+					history: "none",
+					createdAt: 1,
+					revision: 1,
+					version: 1,
+					fingerprint: "",
+				};
+				const base = { value: {}, version: 1, fingerprint: "" };
+				for (const bad of ["a\0b", "\ud800"]) {
+					const create = { kind: "document.create", record: { ...record, [field]: bad }, base } as const;
+					await expect(
+						applyBatch(replica, [{ seq: 1, nextId: 3, writes: [create] }], context),
+					).rejects.toMatchObject({
+						code: "invalid",
+						reason: "args",
+					});
+					expect(replica.lastSeq).toBe(0);
+				}
+			} finally {
+				await replica.close(context);
+			}
+		},
+	);
 	it("while an owner holds a claim on the store (its memory would go stale)", async () => {
 		const replica = await memoryStore();
 		replica.claims.documents("app.store", "chord", { label: "an object" });

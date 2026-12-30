@@ -255,15 +255,40 @@ describe("the chunk yield", () => {
 	it("yields between chunks without Node's setImmediate (Workers, browsers), through a message, not a timer", async () => {
 		await filled(3 * MIGRATION_CHUNK);
 		const saved = globalThis.setImmediate;
+		const channels: MessageChannel[] = [];
+		const closed: number[] = [];
+		vi.stubGlobal(
+			"MessageChannel",
+			class extends MessageChannel {
+				constructor() {
+					super();
+					channels.push(this);
+					for (const [index, port] of [this.port1, this.port2].entries()) {
+						const close = port.close.bind(port);
+						vi.spyOn(port, "close").mockImplementation(() => {
+							closed.push(index + 1);
+							close();
+						});
+					}
+				}
+			},
+		);
 		// Runtimes without it: Cloudflare Workers, browsers.
 		Reflect.deleteProperty(globalThis, "setImmediate");
 		const timers = migrationTimers();
 		try {
 			await prepared(EditsV2);
 			expect(timers.calls).toEqual([]);
+			expect(channels).toHaveLength(1);
+			expect(closed.sort()).toEqual([1, 2]);
 		} finally {
 			timers.restore();
 			globalThis.setImmediate = saved;
+			vi.unstubAllGlobals();
+			for (const { port1, port2 } of channels) {
+				port1.close();
+				port2.close();
+			}
 		}
 		expect(store.table(TABLE)).toMatchObject({ version: 2, state: "ready" });
 	});

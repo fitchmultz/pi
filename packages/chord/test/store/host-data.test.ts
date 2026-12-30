@@ -209,6 +209,37 @@ describe("export", () => {
 });
 
 describe("import", () => {
+	it("does not copy a row with an inherited rather than recorded host cell", async () => {
+		const source = await track(populated());
+		const archive = await readArchive(await exportedHost(source, "S1"));
+		const { tables } = archive;
+		const pins = tables.find((table) => table.write.table.endsWith(":pins"))!;
+		const put = pins.puts[0]!;
+		const row = Object.assign(Object.create({ session: "session|S1" }) as object, { id: "test" });
+		const changed = { ...archive, tables: [{ ...pins, puts: [{ ...put, row }] }] };
+		const target = await track(memoryStore());
+		await expect(importInto(target, changed, { address: Session({ id: "S3" }) })).rejects.toMatchObject({
+			code: "invalid",
+			reason: "args",
+			message: expect.stringContaining("a row that does not belong"),
+		});
+		expect(target.lastSeq).toBe(0);
+	});
+
+	it("rejects an inherited key before looking up another host's row", async () => {
+		const source = await track(populated());
+		const archive = await readArchive(await exportedHost(source, "S1"));
+		const pins = archive.tables.find((table) => table.write.table.endsWith(":pins"))!;
+		const put = pins.puts[0]!;
+		const row = Object.assign(Object.create({ id: "p2" }) as object, { session: "session|S1" });
+		const changed = { ...archive, tables: [{ ...pins, puts: [{ ...put, row }] }], documents: [] };
+		await expect(importInto(source, changed, { existing: "replace" })).rejects.toMatchObject({
+			code: "invalid",
+			reason: "args",
+			message: expect.stringContaining("key: undefined is not a str value"),
+		});
+	});
+
 	it("makes the data in an empty store: fresh ids and seqs, the values as bases", async () => {
 		const archive = await readArchive(await exportedHost(await track(populated()), "S1"));
 		const target = await track(memoryStore());
@@ -315,6 +346,19 @@ describe("import", () => {
 describe("archive checks", () => {
 	const manifest = { kind: "manifest", format: 1, schema: 3, lastSeq: 5, nextId: 9, host: "session|S1" };
 
+	it("does not read an inherited host as a row cell", async () => {
+		const parts = (await exportedHost(await track(populated()), "S1")).map((part) =>
+			part.kind === "put" && part.table.endsWith(":pins")
+				? { ...part, row: Object.assign(Object.create({ session: "session|S1" }) as object, { id: "p1" }) }
+				: part,
+		);
+		await expect(readHostArchive(parts, context)).rejects.toMatchObject({
+			code: "invalid",
+			reason: "args",
+			message: expect.stringContaining("a row that does not belong"),
+		});
+	});
+
 	it.each<[string, unknown[], string]>([
 		[
 			"no host",
@@ -378,6 +422,16 @@ describe("archive checks", () => {
 			"a record without a base",
 			[manifest, { kind: "document.create", record: record({}) }, { kind: "end", writes: 1 }],
 			"has no base at its version",
+		],
+		[
+			"a revision before its record was created",
+			[
+				manifest,
+				{ kind: "document.create", record: record({}) },
+				{ kind: "document.revision", id: 3, seq: 1, content: { kind: "base", version: 1, value: {} } },
+				{ kind: "end", writes: 2 },
+			],
+			"a revision follows its record's create, in seq order",
 		],
 	])("refuses %s", async (_name, parts, message) => {
 		expect(await rejection(readHostArchive(parts, context))).toMatchObject({

@@ -9,7 +9,7 @@ import type { SqliteValue } from "../sqlite/index.ts";
 import type { KeptKeysWatcher, Read } from "./read.ts";
 import { identity, identityOf } from "./read-plan.ts";
 import type { KeyedChange } from "./skip.ts";
-import { quote } from "./sql.ts";
+import { TableSql } from "./sql.ts";
 import type { Step } from "./step.ts";
 
 /**
@@ -147,20 +147,12 @@ export class ReadIndex implements KeptKeysWatcher {
 		// No read was ever filed by a bucket here: every read of the table is unindexed.
 		if (key === undefined) return index.unindexed;
 		const lookup = index.lookup(table);
-		const after = new Map<unknown, RowValues | undefined>();
-		for (const change of changes) {
-			const id = identityOf(key.map((name) => change.key[name]!));
+		const after = lookup === undefined ? undefined : await readBack(lookup, key, changes, step);
+		for (const [at, change] of changes.entries()) {
+			const id = after === undefined ? identity(key, change.key) : after.ids[at];
 			addChanges(into, index.kept.get(id), change);
 			if (change.kind === "delete" || index.groups.size === 0) continue;
-			let row = after.get(id);
-			if (!after.has(id)) {
-				// One lookup per written key, only when a bucket fixes a column outside the key.
-				row =
-					lookup === undefined
-						? change.key
-						: await step.get<RowValues>(lookup, ...key.map((name) => change.key[name]!));
-				after.set(id, row);
-			}
+			const row = after === undefined ? change.key : after.rows[after.positions.get(id)!];
 			if (row === undefined) continue;
 			for (const group of index.groups.values())
 				addChanges(into, group.byValues.get(identity(group.columns, row)), change);
@@ -180,6 +172,28 @@ export class ReadIndex implements KeptKeysWatcher {
 
 /** A row's values by column, as read back after a write (or its key, when the buckets need nothing else). */
 type RowValues = { readonly [column: string]: SqliteValue };
+
+/** Reads the final row of each distinct non-delete key in one statement, using the bound array's key order. */
+async function readBack(sql: string, key: readonly string[], changes: readonly KeyedChange[], step: Step) {
+	const positions = new Map<unknown, number>();
+	const keys: SqliteValue[][] = [];
+	const ids = changes.map((change) => {
+		if (change.kind === "delete") return identity(key, change.key);
+		const params = key.map((name) => change.key[name]!);
+		const id = identityOf(params);
+		if (!positions.has(id)) {
+			positions.set(id, keys.length);
+			keys.push(params);
+		}
+		return id;
+	});
+	const rows: (RowValues | undefined)[] = new Array(keys.length);
+	if (keys.length > 0) {
+		const found = await step.all<RowValues & { readonly "~at": number }>(sql, JSON.stringify(keys));
+		for (const row of found) rows[row["~at"]] = row;
+	}
+	return { ids, positions, rows };
+}
 
 const NO_READS: ReadonlySet<Read> = new Set();
 const NO_KEYS: readonly KeyView[] = [];
@@ -229,10 +243,9 @@ class TableIndex {
 		if (this.#lookup?.changes === changes) return this.#lookup.sql;
 		const key = this.key!;
 		const columns = [...new Set([...this.groups.values()].flatMap((group) => group.columns))];
-		const where = key.map((column) => `${quote(column)} = ?`).join(" AND ");
 		const sql = columns.every((column) => key.includes(column))
 			? undefined
-			: `SELECT ${columns.map(quote).join(", ")} FROM ${quote(table)} WHERE ${where}`;
+			: new TableSql(table, [], [], key).getManyColumns(columns);
 		this.#lookup = { changes, sql };
 		return sql;
 	}

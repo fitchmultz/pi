@@ -124,11 +124,8 @@ abstract class NodeSqliteExecutor implements SqliteExecutor {
 		const statements = this.statements;
 		let statement = statements.get(sql);
 		if (statement !== undefined) {
-			// Recency matters only once evictions come near: a small cache keeps one lookup per statement.
-			if (statements.size > STATEMENT_CACHE_LIMIT / 2) {
-				statements.delete(sql);
-				statements.set(sql, statement);
-			}
+			statements.delete(sql);
+			statements.set(sql, statement);
 			return statement;
 		}
 		statement = this.database.prepare(sql);

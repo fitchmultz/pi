@@ -180,6 +180,7 @@ async function rowsStep(
 		}
 	} finally {
 		channel?.port1.close();
+		channel?.port2.close();
 	}
 }
 

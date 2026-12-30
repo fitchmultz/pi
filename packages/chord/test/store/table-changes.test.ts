@@ -1,11 +1,15 @@
 // A transaction's table writes (slice 6a §6, §7): staging, and the `tx.get` overlay over committed rows (a `host(...)`
 // cell read as its address).
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
 import { hostKind, int, opt, str } from "../../src/contracts/index.ts";
+import type { SqliteValue } from "../../src/sqlite/index.ts";
+import { TableCache } from "../../src/store/cache.ts";
+import { CommitFeed } from "../../src/store/cache-commit.ts";
 import { add, eq, prefix, when } from "../../src/store/expression.ts";
 import { host } from "../../src/store/host-column.ts";
+import { Interner } from "../../src/store/interner.ts";
 import type { StagedWrite } from "../../src/store/step.ts";
 import type { ChordStore } from "../../src/store/store.ts";
 import { defineTable } from "../../src/store/table.ts";
@@ -36,6 +40,40 @@ async function seeded(): Promise<{ readonly changes: TableChanges; readonly stag
 }
 
 describe("staging", () => {
+	it("shares already-encoded composite keys with read and cache refreshes, in key order", async () => {
+		const Rows = defineTable("rows", {
+			version: 1,
+			columns: { n: int(), label: str(), id: str() },
+			key: ["id", "n"],
+		});
+		store = await memoryStore();
+		const handle = await tableIn(store, Rows);
+		const changes = new TableChanges(handle, []);
+		changes.put({ n: 7, label: "one", id: "put" });
+		changes.update({ n: 8, id: "update" }, { label: "two" });
+		changes.delete({ n: 9, id: "delete" });
+		const cache = new TableCache(Rows, handle.sql.table, {}, new Interner(), new CommitFeed(), "test");
+		const keys = new Map<string, readonly SqliteValue[]>();
+		const parse = vi.spyOn(JSON, "parse");
+		try {
+			const keyed = changes.changes();
+			changes.addChangedKeys(cache, keys);
+			expect(parse.mock.calls.filter(([text]) => keys.has(text))).toEqual([]);
+			expect(keyed).toMatchObject([
+				{ kind: "put", key: { id: "put", n: 7 } },
+				{ kind: "update", key: { id: "update", n: 8 } },
+				{ kind: "delete", key: { id: "delete", n: 9 } },
+			]);
+			expect([...keys]).toEqual([
+				['["put",7]', ["put", 7]],
+				['["update",8]', ["update", 8]],
+				['["delete",9]', ["delete", 9]],
+			]);
+		} finally {
+			parse.mockRestore();
+		}
+	});
+
 	it("checks at the call, appends in order, and touches no backend before the commit", async () => {
 		const { changes, staged } = await seeded();
 		changes.put({ id: "e2", path: "a/2" });

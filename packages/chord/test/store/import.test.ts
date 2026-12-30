@@ -526,4 +526,23 @@ describe("refusals", () => {
 		expect(await rejection(importing)).toMatchObject({ code: "aborted" });
 		expect(closed).toBe(true);
 	});
+
+	it("reports the archive refusal when the iterator's cleanup throws synchronously", async () => {
+		let closed = false;
+		const malformed: Iterable<unknown> = {
+			[Symbol.iterator]: () => ({
+				next: () => ({ done: false, value: { kind: "malformed" } }),
+				return: () => {
+					closed = true;
+					throw new Error("iterator cleanup failed");
+				},
+			}),
+		};
+		await expect(imported(malformed)).rejects.toMatchObject({
+			code: "invalid",
+			reason: "args",
+			message: expect.stringContaining("not an archive part"),
+		});
+		expect(closed).toBe(true);
+	});
 });

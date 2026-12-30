@@ -10,7 +10,7 @@ import { ChordError } from "../data/index.ts";
 import { invalid } from "../data/internal.ts";
 import type { SqliteDatabase, SqliteExecutor } from "../sqlite/index.ts";
 import { IdAllocator } from "./allocator.ts";
-import { applyWrite } from "./applier.ts";
+import { applyWrite, checkDocumentText } from "./applier.ts";
 import { ARCHIVE_FORMAT, type ArchiveManifest, type ArchivePart, checkPart } from "./archive.ts";
 import type { Backend } from "./backend.ts";
 import { readCatalog, writeCatalog } from "./catalog.ts";
@@ -18,7 +18,6 @@ import type { DocumentRecord } from "./engine.ts";
 import { applyStoreSchema, type MetaRow, STORE_SCHEMA, TABLES } from "./schema.ts";
 import { Step } from "./step.ts";
 import { ChordStore, type StoreOptions } from "./store.ts";
-import { storedText } from "./text.ts";
 
 /**
  * A store holding the archive `parts` on `backend`, which must not hold a store yet: at the manifest's `lastSeq`, its
@@ -203,15 +202,10 @@ class ArchiveImport {
 		if (createdAt > lastSeq || (retiredAt !== undefined && (retiredAt < createdAt || retiredAt > lastSeq))) {
 			throw invalid("args", `${what}: a lifetime outside the manifest's lastSeq`);
 		}
-		const { namespace, owner, kind, meta, host } = record;
+		checkDocumentText(record, what);
+		const { namespace, owner, kind } = record;
 		// A singleton's record has no key; its column keeps `""`.
 		const key = record.key ?? "";
-		for (const text of [namespace, owner, kind, key, ...(host === undefined ? [] : [host])]) {
-			if (storedText(text, what) !== text) throw invalid("args", `${what}: an address is not well-formed text`);
-		}
-		if (meta !== undefined && storedText(meta, what) !== meta) {
-			throw invalid("args", `${what}: the meta is not well-formed text`);
-		}
 		const address = JSON.stringify([owner, namespace, kind, key]);
 		const lifetime: [number, number] = [createdAt, retiredAt ?? Number.POSITIVE_INFINITY];
 		const lifetimes = this.#lifetimes.get(address) ?? [];
@@ -297,6 +291,12 @@ export async function each(
 		}
 	} finally {
 		// A stalled input is not awaited: the backend transaction ends now.
-		if (!done) void Promise.resolve(iterator.return?.()).catch(() => {});
+		if (!done) {
+			try {
+				void Promise.resolve(iterator.return?.()).catch(() => {});
+			} catch {
+				// The import's own failure is the one to report.
+			}
+		}
 	}
 }

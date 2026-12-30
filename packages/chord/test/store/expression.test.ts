@@ -4,6 +4,7 @@ import { type Brand, bool, hostKind, int, nul, num, obj, opt, str } from "../../
 import {
 	add,
 	and,
+	checkNode,
 	coalesce,
 	compileSet,
 	compileWhere,
@@ -17,6 +18,7 @@ import {
 	lt,
 	lte,
 	max,
+	NODE_DEPTH,
 	ne,
 	not,
 	or,
@@ -92,6 +94,11 @@ describe("compiling conditions", () => {
 		expect(compileWhere(T, eq(refs.path, "a\uD800"), "where")).toEqual({ eq: ["path", "a\uFFFD"] });
 		expect(() => compileWhere(T, prefix(refs.path, "a\0"), "where")).toThrow("NUL");
 	});
+
+	it.each(["a\0b", "\ud800", "\udfff"])("rejects a data prefix that changes when stored (%j)", (text) => {
+		expect(() => checkNode({ prefix: ["path", text] }, T, "whereNode")).toThrow(args);
+		expect(() => checkNode({ prefix: ["path", "📁/"] }, T, "whereNode")).not.toThrow();
+	});
 });
 
 describe("the values a condition lists (ERNDL-1403)", () => {
@@ -113,6 +120,16 @@ describe("the values a condition lists (ERNDL-1403)", () => {
 });
 
 describe("compiling sets", () => {
+	it("bounds local writes at the replay limit, including conditions inside when", () => {
+		let condition = eq(refs.path, "a");
+		for (let i = 0; i < NODE_DEPTH - 1; i++) condition = not(condition);
+		const value = when<string, "str">(condition, "one", "two");
+		expect(() => compileSet(T, { path: value }, "update")).not.toThrow();
+		expect(() => compileSet(T, { path: concat(value, "!") }, "update")).toThrow("nested deeper");
+		expect(() => compileWhere(T, not(condition), "deleteWhere")).not.toThrow();
+		expect(() => compileWhere(T, not(not(condition)), "deleteWhere")).toThrow("nested deeper");
+	});
+
 	it("compiles plain values and expressions into one vocabulary, a clear as null (rule 14)", () => {
 		expect(compileSet(T, { path: "p", note: undefined, b: true, meta: { a: 1 } }, "update")).toEqual({
 			path: "p",

@@ -17,6 +17,7 @@ import {
 import type { HostColumn } from "./host-column.ts";
 import { checkScalar, encodeCell, type Scalar } from "./rows.ts";
 import type { TableDefinition } from "./table.ts";
+import { storedText } from "./text.ts";
 
 /**
  * A compiled condition: column comparisons with checked operands, combined by `and`, `or`, `not`. A query's
@@ -332,8 +333,8 @@ export function joinedScope(own: Scope, set: Side): Scope {
  * columns, operands of their type made storable (`invalid/args` otherwise, `undefined` included: ask with `isNull`,
  * rule 16). No `exists`.
  */
-export function compileWhere(table: TableDefinition, condition: unknown, what: string): WhereNode {
-	return compileCondition(tableScope(table, false), condition, what);
+export function compileWhere(table: TableDefinition, condition: unknown, what: string, depth = 0): WhereNode {
+	return compileCondition(tableScope(table, false), condition, what, undefined, depth);
 }
 
 /** A condition over `set`'s columns as plain data (slice 14 §6), for `whereNode` and `existsNode`. */
@@ -357,17 +358,21 @@ export function compileCondition(
 	condition: unknown,
 	what: string,
 	expected: Expected = new Map(),
+	depth = 0,
 ): WhereNode {
+	// A locally staged write must stay within the same bound as an outbox replay.
+	if (depth > NODE_DEPTH && !scope.exists)
+		throw invalid("args", `${scope.name}: ${what}: nested deeper than ${NODE_DEPTH}`);
 	if (!(condition instanceof Condition)) throw invalid("args", `${scope.name}: ${what}: expected a condition`);
 	const { op, args } = condition;
 	switch (op) {
 		case "and":
 		case "or": {
-			const nodes = args.map((each) => compileCondition(scope, each, what, expected));
+			const nodes = args.map((each) => compileCondition(scope, each, what, expected, depth + 1));
 			return op === "and" ? { and: nodes } : { or: nodes };
 		}
 		case "not":
-			return { not: compileCondition(scope, args[0], what, expected) };
+			return { not: compileCondition(scope, args[0], what, expected, depth + 1) };
 		case "exists":
 		case "existsNode":
 			return { exists: compileExists(scope, condition, what, expected) };
@@ -393,7 +398,7 @@ export function compileCondition(
 	}
 }
 
-/** How deep a condition handed over as data may nest (`and`, `or`, `not`, `exists`). */
+/** How deep a recorded write or a condition handed over as data may nest. */
 export const NODE_DEPTH = 16;
 
 /**
@@ -581,7 +586,8 @@ export function checkNode(node: unknown, side: Side | undefined, what: string, d
 			const of = column(name);
 			ordered(of);
 			if (typeof text !== "string" || (of !== undefined && of.type !== "str"))
-				refuse("prefix takes a str() column and a string");
+				return refuse("prefix takes a str() column and a string");
+			if (storedText(text, what) !== text) refuse("prefix is not well-formed text");
 			return;
 		}
 		case "eq":
@@ -665,7 +671,8 @@ export function compileSet(table: TableDefinition, set: unknown, what: string): 
 /** A compiled expression and whether its result may be `NULL`. */
 type Compiled = { readonly node: ExprNode; readonly nullable: boolean };
 
-function compileExpr(table: TableDefinition, value: unknown, type: ScalarType, what: string): Compiled {
+function compileExpr(table: TableDefinition, value: unknown, type: ScalarType, what: string, depth = 0): Compiled {
+	if (depth > NODE_DEPTH) throw invalid("args", `${table.name}: ${what}: nested deeper than ${NODE_DEPTH}`);
 	if (!(value instanceof Expression)) {
 		if (value === undefined || value === null) return { node: null, nullable: true };
 		return { node: checkScalar(type, value, `${table.name}: ${what}`), nullable: false };
@@ -690,25 +697,28 @@ function compileExpr(table: TableDefinition, value: unknown, type: ScalarType, w
 			const types: readonly ScalarType[] =
 				op === "concat" ? ["str"] : op === "add" || op === "sub" ? ["int"] : ["int", "num"];
 			if (!types.includes(type)) refuse(`${op} gives ${types.join(" or ")}, the column is ${type}`);
-			const [a, b] = [compileExpr(table, args[0], type, what), compileExpr(table, args[1], type, what)];
+			const a = compileExpr(table, args[0], type, what, depth + 1);
+			const b = compileExpr(table, args[1], type, what, depth + 1);
 			// The operation's shape is `{ [op]: [a, b] }`.
 			return { node: { [op]: [a.node, b.node] } as ExprNode, nullable: a.nullable || b.nullable };
 		}
 		case "coalesce": {
-			const [a, b] = [compileExpr(table, args[0], type, what), compileExpr(table, args[1], type, what)];
+			const a = compileExpr(table, args[0], type, what, depth + 1);
+			const b = compileExpr(table, args[1], type, what, depth + 1);
 			return { node: { coalesce: [a.node, b.node] }, nullable: a.nullable && b.nullable };
 		}
 		case "replacePrefix": {
 			if (type !== "str") refuse(`replacePrefix gives str, the column is ${type}`);
-			const subject = compileExpr(table, args[0], type, what);
+			const subject = compileExpr(table, args[0], type, what, depth + 1);
 			const [from, to] = [args[1], args[2]].map(
 				(each) => checkScalar("str", each, `${table.name}: ${what}`) as string,
 			);
 			return { node: { replacePrefix: [subject.node, from!, to!] }, nullable: subject.nullable };
 		}
 		case "when": {
-			const condition = compileWhere(table, args[0], what);
-			const [a, b] = [compileExpr(table, args[1], type, what), compileExpr(table, args[2], type, what)];
+			const condition = compileWhere(table, args[0], what, depth + 1);
+			const a = compileExpr(table, args[1], type, what, depth + 1);
+			const b = compileExpr(table, args[2], type, what, depth + 1);
 			return { node: { when: [condition, a.node, b.node] }, nullable: a.nullable || b.nullable };
 		}
 	}

@@ -183,7 +183,7 @@ class HostArchiveReader {
 		if (this.#place !== "tables" || table?.write.table !== write.table || table.indexes.length > 0) {
 			throw invalid("args", `${what}: a put follows its table's table write, before its indexes`);
 		}
-		if (write.row[table.column] !== this.#host) {
+		if (!Object.hasOwn(write.row, table.column) || write.row[table.column] !== this.#host) {
 			throw invalid("args", `${what}: a row that does not belong to ${this.#host}`);
 		}
 		table.puts.push(write);
@@ -224,7 +224,12 @@ class HostArchiveReader {
 	/** A revision of the record before it, in seq order, from a base, each delta at its base's version, applied. */
 	#revision(part: Extract<ArchivePart, { readonly kind: "document.revision" }>, what: string): void {
 		const document = this.#document;
-		if (document === undefined || document.record.id !== part.id || part.seq <= document.seq) {
+		if (
+			document === undefined ||
+			document.record.id !== part.id ||
+			part.seq <= document.seq ||
+			part.seq < document.record.createdAt
+		) {
 			throw invalid("args", `${what}: a revision follows its record's create, in seq order`);
 		}
 		const { content } = part;
@@ -418,9 +423,12 @@ async function importTable(
 	const { write, indexes } = table;
 	const what = `importHostData: table ${write.table}`;
 	// The copy's rewrite, on the archive's own host column (a migration's renames carry it along).
-	const puts = table.puts.map((put) =>
-		put.row[table.column] === plan.target ? put : { ...put, row: { ...put.row, [table.column]: plan.target } },
-	);
+	const puts = table.puts.map((put) => {
+		if (!Object.hasOwn(put.row, table.column)) {
+			throw invalid("args", `${what}: a row that does not belong to ${source}`);
+		}
+		return put.row[table.column] === plan.target ? put : { ...put, row: { ...put.row, [table.column]: plan.target } };
+	});
 	const recorded = step.table(write.table);
 	let placed: readonly Extract<TableWrite, { readonly kind: "put" }>[] = puts;
 	if (recorded === undefined) {
@@ -455,12 +463,13 @@ async function importTable(
 	const cache = step.cached(write.table);
 	const changed = cache === undefined ? undefined : step.changedKeys(cache);
 	for (const put of placed) {
-		if (put.row[column] !== plan.target) {
+		if (!Object.hasOwn(put.row, column) || put.row[column] !== plan.target) {
 			throw invalid("args", `${what}: a row that does not belong to ${plan.target}`);
 		}
-		const key: SqliteValue[] = record.key.map((name) =>
-			toSqlite(checkScalar(record.columns[name]!.type as "str" | "int", put.row[name], `${what}: key`)),
-		);
+		const key: SqliteValue[] = record.key.map((name) => {
+			const value = Object.hasOwn(put.row, name) ? put.row[name] : undefined;
+			return toSqlite(checkScalar(record.columns[name]!.type as "str" | "int", value, `${what}: key`));
+		});
 		if ((await step.get(exists, ...key)) !== undefined) {
 			throw invalid("args", `${what}: a row with key ${JSON.stringify(key)} exists (of another address)`);
 		}

@@ -154,7 +154,7 @@ export class TableSql {
 	}
 
 	/** `UPDATE` of one row by key; `versions` gives each `json(...)` column's version to stamp. */
-	update(set: SetNode, key: readonly SqliteValue[], versions: ReadonlyMap<string, number>): Statement {
+	update(set: SetNode, key: readonly SqliteValue[], versions: ReadonlyMap<string, number | null>): Statement {
 		const params: SqliteValue[] = [];
 		const assignments = setSql(set, versions, params);
 		params.push(...key);
@@ -162,7 +162,7 @@ export class TableSql {
 	}
 
 	/** `UPDATE` of every row matching `where`. */
-	updateWhere(where: WhereNode, set: SetNode, versions: ReadonlyMap<string, number>): Statement {
+	updateWhere(where: WhereNode, set: SetNode, versions: ReadonlyMap<string, number | null>): Statement {
 		const params: SqliteValue[] = [];
 		const assignments = setSql(set, versions, params);
 		const condition = whereSql(where, params);
@@ -228,7 +228,7 @@ export class TableSql {
 }
 
 /** The assignments of `set`; a written `json(...)` column also stamps its version (a clear stamps `NULL`). */
-function setSql(set: SetNode, versions: ReadonlyMap<string, number>, params: SqliteValue[]): string {
+function setSql(set: SetNode, versions: ReadonlyMap<string, number | null>, params: SqliteValue[]): string {
 	const assignments: string[] = [];
 	for (const [column, node] of Object.entries(set)) {
 		assignments.push(`${quote(column)} = ${exprSql(node, params)}`);
@@ -261,13 +261,13 @@ function exprSql(node: ExprNode, params: SqliteValue[]): string {
 		const [subject, from, to] = node.replacePrefix;
 		const length = [...from].length;
 		// SQLite's `substr` counts characters of UTF-8 text: code points, as the prefix's length does.
-		// Parameters in the order their `?` occur in the text.
-		const value = exprSql(subject, params);
-		params.push(length, from, to);
-		const rest = exprSql(subject, params);
-		params.push(length + 1);
-		const unchanged = exprSql(subject, params);
-		return `(CASE WHEN substr(${value}, 1, ?) = ? THEN ? || substr(${rest}, ?) ELSE ${unchanged} END)`;
+		params.push(length, from, to, length + 1);
+		if (typeof subject === "object" && subject !== null && "col" in subject) {
+			const col = quote(subject.col);
+			return `(CASE WHEN substr(${col}, 1, ?) = ? THEN ? || substr(${col}, ?) ELSE ${col} END)`;
+		}
+		// A FROM subquery with no FROM of its own is not flattened; the subject is evaluated once.
+		return `(SELECT CASE WHEN substr(_s, 1, ?) = ? THEN ? || substr(_s, ?) ELSE _s END FROM (SELECT ${exprSql(subject, params)} AS _s))`;
 	}
 	if ("coalesce" in node)
 		return `coalesce(${exprSql(node.coalesce[0], params)}, ${exprSql(node.coalesce[1], params)})`;

@@ -6,13 +6,14 @@ import type { Context } from "../context/index.ts";
 import { invalid } from "../data/internal.ts";
 import type { SqliteExecutor } from "../sqlite/index.ts";
 import { IdAllocator } from "./allocator.ts";
-import { applyWrite, Diverged } from "./applier.ts";
+import { applyWrite, checkDocumentText, Diverged } from "./applier.ts";
 import { checkWrite } from "./archive.ts";
 import { type TableRecord, writeCatalog } from "./catalog.ts";
 import { OUTBOX_FORMAT, type OutboxCommit } from "./outbox.ts";
 import { TABLES } from "./schema.ts";
 import { Step } from "./step.ts";
 import type { ChordStore, Replayed } from "./store.ts";
+import { HOST_INDEX } from "./table.ts";
 
 /**
  * Applies `commits` (from an outbox, in seq order) to `store`: refused while an owner holds a claim on it, once it
@@ -63,10 +64,21 @@ async function replay(
 		if (commit.seq !== lastSeq + 1) throw invalid("args", `${what}: does not follow seq ${lastSeq}`);
 		if (commit.nextId < nextId) throw invalid("args", `${what}: its next id ${commit.nextId} is below ${nextId}`);
 		const step = new Step(executor, commit.seq, new IdAllocator(commit.nextId), tables);
+		let droppedHostIndexes: Set<string> | undefined;
 		for (const [position, write] of commit.writes.entries()) {
 			const where = `${what}: write ${position} (${write.kind})`;
-			if (write.kind === "document.create") checkCreated(write.record.id, commit.nextId, where);
+			if (write.kind === "document.create") {
+				checkCreated(write.record.id, commit.nextId, where);
+				checkDocumentText(write.record, where);
+			}
 			await applyWrite(step, write, where);
+			if (write.kind === "dropIndex" && write.name === HOST_INDEX) {
+				droppedHostIndexes ??= new Set();
+				droppedHostIndexes.add(write.table);
+			}
+		}
+		if (droppedHostIndexes !== undefined) {
+			for (const table of droppedHostIndexes) checkHostIndex(step.tables.get(table)!, what);
 		}
 		await writeCatalog(step);
 		for (const [name, record] of step.tables) {
@@ -87,6 +99,16 @@ async function replay(
 	}
 	await executor.run(`UPDATE ${TABLES.meta} SET last_seq = ?, next_id = ? WHERE singleton = 1`, lastSeq, nextId);
 	return { lastSeq, nextId, tables: changed };
+}
+
+/** Checks the automatic index against the column that actually remains after the commit's edits. */
+function checkHostIndex(record: TableRecord, what: string): void {
+	const host = Object.keys(record.columns).find((name) => record.columns[name]!.host !== undefined);
+	if (host === undefined || record.key[0] === host) return;
+	const index = record.indexes[HOST_INDEX];
+	if (index?.length !== 1 || index[0] !== host) {
+		throw invalid("args", `${what}: ${record.table} needs its host index on ${JSON.stringify(host)}`);
+	}
 }
 
 /**
