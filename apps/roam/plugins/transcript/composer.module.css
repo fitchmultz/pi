@@ -7,8 +7,8 @@
  */
 
 /*
- * The field hangs out of its place by its text inset where the place asks (`--transcript-composer-hang: 1`, inherited:
- * the conversation's column in a wide view), as Elanor's alignment does it: `--composer-hang` set to the panel's own
+ * The field hangs out of its place by its text inset where the place asks (`--transcript-composer-hang: 1`, inherited),
+ * except in the conversation dock. Elanor's alignment sets `--composer-hang` to the panel's own
  * `--composer-text-inset`, so its text and the footer's first and last texts line up with the content around it.
  * Elanor's margin hangs it, and its footer reads the hang for its edges. What stands beside the composer and hangs with
  * it (the subagents' bar, the start composer's first-login card) can't read the panel's inset: the conversation's
@@ -22,6 +22,12 @@
 	--composer-hang: calc(var(--transcript-composer-hang, 0) * var(--composer-text-inset));
 
 	padding-block: var(--semantic-dimension-space-padding-small);
+}
+
+/* The dock and its Swarm bar share the transcript's measure with the composer frame. */
+[data-main-foot]:has(.panel) {
+	--transcript-composer-hang: 0;
+	--transcript-composer-hang-inset: 0px;
 }
 
 /* The notices above the field (Elanor's `Notice`): their words select; their buttons don't (Elanor's own rule). */
@@ -89,6 +95,11 @@
 	justify-content: flex-end;
 	align-items: center;
 	row-gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.controls [data-composer-send]:is(:disabled, [data-disabled]) {
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-fill-secondary);
 }
 
 /* Dedicated action slots while the agent is working: Queue and Steer appear to the left of Stop while Stop stays

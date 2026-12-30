@@ -233,8 +233,8 @@ function Popup(props: {
 					<SearchDialog.Input onKeyDown={onKeyDown} placeholder={props.placeholder} ref={field} />
 					<SearchDialog.Close aria-label={props.closeLabel} data-command-close="" />
 				</SearchDialog.Form>
-				<SearchDialog.Results>
-					<SearchDialog.List aria-label={props.label}>
+				<SearchDialog.Results className={styles.results}>
+					<SearchDialog.List aria-label={props.label} className={styles.list}>
 						<MenuInput value={input}>
 							<MenuQuery value={query}>
 								{top.kind === "root" ? (
@@ -451,6 +451,10 @@ function RootPage(
 		return query === "" ? found : found.sort(byRank);
 	}, [handled, declared, query, text]);
 	const session = kind !== undefined && Source !== undefined && reported?.actionsFor === kind;
+	const groups =
+		query === ""
+			? Object.groupBy(offered, ({ handled }) => (session && inAppContent(handled.scope) ? "session" : "commands"))
+			: {};
 	return (
 		<>
 			{query === "" ? null : (
@@ -467,9 +471,16 @@ function RootPage(
 			)}
 			{/* Keep the source mounted when typing or clearing a query, including its in-flight reads and retries. */}
 			{destinations}
-			{query !== "" || offered.length === 0 ? null : (
-				<CommandGroupPart title={messages.message(session ? "actionsForSession" : "commands")}>
-					{offered.map((each) => (
+			{groups.session === undefined ? null : (
+				<CommandGroupPart title={messages.message("actionsForSession")}>
+					{groups.session.map((each) => (
+						<CommandRow key={each.handled.command} offered={each} />
+					))}
+				</CommandGroupPart>
+			)}
+			{groups.commands === undefined ? null : (
+				<CommandGroupPart title={messages.message("commands")}>
+					{groups.commands.map((each) => (
 						<CommandRow key={each.handled.command} offered={each} />
 					))}
 				</CommandGroupPart>
@@ -479,6 +490,14 @@ function RootPage(
 }
 
 type SourceReport = Parameters<PaletteSourceProps["report"]>[0] & { readonly query: string };
+
+/** At a session route, its panes and hosted views are beneath the app's view scope, where app commands live. */
+function inAppContent(scope: Scope): boolean {
+	for (let parent = scope.parent; parent !== undefined; parent = parent.parent) {
+		if (parent.kind === "view" && parent.parent?.kind === "main") return true;
+	}
+	return false;
+}
 
 /** How well `query` matches a command: the best `rankLabel` of its title and search terms (read by `text`). */
 function bestMatch(
@@ -551,7 +570,7 @@ function RowMore({ command, title }: { readonly command: string; readonly title:
 						aria-label={t("more", title)}
 						className={styles.more}
 						data-command-more={command}
-						density="default"
+						density="compact"
 						hierarchy="tertiary"
 						onKeyDown={(event) => {
 							// The list takes Enter as a click on its highlighted command, not on this button.

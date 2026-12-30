@@ -15,6 +15,16 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
+@media (width >= 42rem) {
+	.group {
+		gap: var(--semantic-dimension-space-gap-x-small);
+	}
+
+	.heading {
+		padding-inline: var(--semantic-dimension-space-padding-medium);
+	}
+}
+
 /* A button in a result's place: the result's highlight, none of a button's own look. */
 .row {
 	display: flex;

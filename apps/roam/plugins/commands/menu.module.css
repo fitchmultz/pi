@@ -2,7 +2,27 @@
 
 /* Its one column as wide as the dialog, never its content's least width: the field's chips shrink within it. */
 .popup {
+	inset-block: 0;
+	inset-inline: 0;
 	grid-template-columns: minmax(0, 1fr);
+	inline-size: min(38rem, calc(100vw - 2rem));
+	block-size: fit-content;
+	max-inline-size: none;
+	max-block-size: min(34rem, 75dvh);
+	margin: auto;
+	/* ⋯ menus portal into the dialog; let them extend past the results and the dialog edge. */
+	overflow: visible;
+}
+
+.popup .list {
+	padding-block-end: var(--semantic-dimension-space-padding-x-large);
+}
+
+.popup .results > [data-overflow-y-end] {
+	mask-image: linear-gradient(
+		#000 calc(100% - min(var(--semantic-dimension-size-scroll-area-fade), var(--scroll-area-overflow-y-end))),
+		transparent
+	);
 }
 
 /* The field's row reads search icon, chips, query: Elanor draws the icon inside the input's own span, after the
@@ -27,9 +47,11 @@
 	max-inline-size: 12rem;
 }
 
-/* The result fills the row, including the area behind its separate ⋯ button. Reserve that space
- * even while the button is hidden so key caps never move on hover. */
+/* A command keeps one compact slot for its ⋯ so key caps don't move on hover. Other results need no slot. */
 .line {
+	--more-size: var(--semantic-dimension-size-small);
+	--command-row-end: calc(var(--more-size) + var(--semantic-dimension-space-padding-small));
+
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	align-items: center;
@@ -38,12 +60,21 @@
 
 .line > [data-command-row] {
 	grid-area: 1 / 1;
-	padding-inline-end: calc(var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-padding-large));
+	padding-inline-end: var(--command-row-end);
+}
+
+.popup .list [data-command-row] {
+	min-block-size: 2.375rem;
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-medium)
+		var(--command-row-end, var(--semantic-dimension-space-padding-medium));
 }
 
 .more {
 	grid-area: 1 / 1;
 	justify-self: end;
+	inline-size: var(--more-size);
+	block-size: var(--more-size);
 	margin-inline-end: var(--semantic-dimension-space-gap-x-small);
 }
 
@@ -63,9 +94,23 @@
 	}
 }
 
-@media (width >= 42rem) and (hover: hover) {
-	.line:not(:hover, :focus-within) .more:not([aria-expanded="true"]) {
+@media (hover: hover) and (pointer: fine) {
+	.line:not(:hover, :focus-within) .more:not([aria-expanded="true"], [data-popup-open]) {
 		opacity: 0;
+	}
+}
+
+@media (pointer: coarse) {
+	.line {
+		--more-size: var(--semantic-dimension-size-medium);
+	}
+
+	.popup .list [data-command-row] {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+
+	.more:not(:focus-visible, [aria-expanded="true"], [data-popup-open]) {
+		opacity: 0.65;
 	}
 }
 

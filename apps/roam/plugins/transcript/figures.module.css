@@ -9,10 +9,7 @@
 
 /*
  * At the footer's end with the location (`composer-footer.module.css`): `flex: none` keeps the figures whole.
- * Tertiary text with tabular figures, which hold still as they change, on the pickers' baseline. A figure's fill
- * reaches `--figure-reach` past its text, so two texts are twice that apart (16px), and the last text ends on the
- * column's edge: Elanor's footer box ends a small control's padding (8px) past it, the reach and the margin making
- * that up. A narrow composer keeps all three, shorter (below).
+ * Tertiary text with tabular figures on the pickers' baseline. Leave a gap between the controls' hover fills.
  */
 .figures {
 	--figure-reach: var(--semantic-dimension-space-control-padding-inline-small);
@@ -20,7 +17,7 @@
 	display: flex;
 	flex: none;
 	align-items: baseline;
-	gap: 0;
+	gap: var(--semantic-dimension-space-gap-small);
 	margin-inline-end: calc(var(--semantic-dimension-space-control-padding-inline-small) - var(--figure-reach));
 	overflow: visible;
 	color: var(--semantic-color-text-secondary);
@@ -98,6 +95,11 @@
 	display: block;
 	inline-size: var(--semantic-dimension-size-x-large);
 	block-size: var(--semantic-dimension-size-xxx-small);
+	background: color-mix(
+		in srgb,
+		var(--semantic-color-background-fill-secondary),
+		var(--semantic-color-text-secondary) 16%
+	);
 }
 
 .track > span {
@@ -120,10 +122,8 @@
 /*
  * A narrow composer (its panel up to 40rem, as Elanor's footer switches: a phone's, a narrow pane's). The panel is the
  * figures' nearest container, Elanor's `composer`, which a CSS module can't name (its names are scoped to the file).
- * The figures stand 8px apart; the context shows its meter only, no figure (the meter shows how full the window is;
- * its name and its popover say the tokens used and the size; while loading the meter stands empty), and the cache hit
- * rate goes (the context's popover shows the cache's detail then, `WhileHidden` in `figures.tsx`), so the model picker
- * and the figures fit one line on a phone.
+ * The context shows its meter only (the trigger's name and popover still say the tokens used and the size), leaving
+ * room for the model picker and figures on a phone.
  */
 @container (inline-size <= 40rem) {
 	.figures {
@@ -138,6 +138,13 @@
 	.figure[data-figure="context"] :is([data-figure-value], [data-figure-loading]) {
 		display: none;
 	}
+}
+
+[data-figure-detail] {
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+	box-shadow:
+		inset 0 1px var(--roam-rim-top),
+		var(--semantic-shadow-popup);
 }
 
 /*
@@ -191,6 +198,8 @@
 /* A second figure's detail below the first (the cache's below the context's): a separate block. */
 .section + .section {
 	margin-block-start: var(--semantic-dimension-space-gap-large);
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
 }
 
 /* The heading of a second figure's detail, in the look of the popover's title (Elanor's). */
@@ -260,12 +269,19 @@
 
 .actions {
 	display: flex;
-	margin-block-start: var(--semantic-dimension-space-gap-x-small);
+	margin-block-start: var(--semantic-dimension-space-gap-small);
 }
 
 .compactButton {
+	--button-fill: var(--semantic-color-background-fill-secondary);
+	--button-fill-hover: var(--semantic-color-background-fill-secondary-hover);
+	--button-fill-active: var(--semantic-color-background-fill-ghost-neutral-active);
+
 	inline-size: 100%;
+	min-block-size: 2rem;
 	justify-content: center;
+	box-shadow: inset 0 0 0 var(--semantic-dimension-border-width-default) var(--semantic-color-border-edge);
+	color: var(--semantic-color-text-primary);
 }
 
 @media (forced-colors: active) {
@@ -285,7 +301,7 @@
 	}
 }
 
-/* A row per part: its dot and name, its amount at the end; the row about the whole without a dot. */
+/* Use one legend column, even for rows with no swatch. */
 .rows {
 	display: flex;
 	flex-direction: column;
@@ -312,13 +328,26 @@
 	color: var(--semantic-color-text-primary);
 }
 
-.rows > [data-part] > dt::before {
+.rows dt::before {
 	content: "";
 	flex: none;
 	inline-size: var(--semantic-dimension-size-xx-small);
 	block-size: var(--semantic-dimension-size-xx-small);
 	border-radius: var(--semantic-dimension-radius-full);
-	background: var(--part);
+	background: var(--part, transparent);
+}
+
+.rows > [data-context-rollover] > dt::before {
+	background:
+		linear-gradient(var(--semantic-color-border-warning) 0 0) center / var(--semantic-dimension-border-width-large)
+		100% no-repeat;
+}
+
+@media (forced-colors: active) {
+	.rows > [data-context-rollover] > dt::before {
+		background: linear-gradient(CanvasText 0 0) center / var(--semantic-dimension-border-width-large) 100% no-repeat;
+		forced-color-adjust: none;
+	}
 }
 
 /* The window's size after the room left: "of 128K". */
