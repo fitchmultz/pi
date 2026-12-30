@@ -582,6 +582,9 @@ function SourcesRows({
 						</Button>
 					}
 				/>
+			</RowList>
+			<ErrorLine text={check.error} />
+			<RowList>
 				<SwitchRow
 					checked={updates.automatic}
 					data={{ "data-chrome-plugins-automatic": "" }}
@@ -595,7 +598,6 @@ function SourcesRows({
 					}
 				/>
 			</RowList>
-			<ErrorLine text={check.error} />
 			<ErrorLine text={automatic.error} />
 			{available.length === 0 ? null : <SourceUpdates available={available} plugins={plugins} />}
 		</div>

@@ -315,8 +315,8 @@ describe("the Plugins page's plugin sources", () => {
 		const check = await present("[data-chrome-plugins-check]");
 		const automatic = await present("[data-chrome-plugins-automatic]");
 		assert.ok(
-			automatic.closest("li") === check.closest("li")?.nextElementSibling,
-			"automatic checks are grouped with Check now",
+			automatic.closest("ul") === check.closest("ul")?.nextElementSibling,
+			"automatic checks follow the check controls",
 		);
 		assert.ok(
 			automatic.compareDocumentPosition(await present(preview)) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -373,14 +373,15 @@ describe("the Plugins page's plugin sources", () => {
 		);
 	});
 
-	it("keeps a failed check with the update controls and clears it on retry", async () => {
+	it("shows a failed check directly after Check now and clears it on retry", async () => {
 		const page = await pluginsApp();
 		page.calls.refuse(ControlPlugins, "checkUpdates", new Error("offline"));
 		const button = await present("[data-chrome-plugins-check] button");
 		await page.loaded();
 		await page.user.click(button);
 		const error = await present("[data-chrome-plugins-sources] [data-error-line]");
-		assert.ok(error.previousElementSibling?.querySelector("[data-chrome-plugins-check]"));
+		assert.ok(error.previousElementSibling?.lastElementChild?.contains(button));
+		assert.ok(error.nextElementSibling?.querySelector("[data-chrome-plugins-automatic]"));
 		await page.user.click(await present("[data-chrome-plugins-check] button"));
 		await waitFor(() => assert.ok(!error.isConnected));
 	});

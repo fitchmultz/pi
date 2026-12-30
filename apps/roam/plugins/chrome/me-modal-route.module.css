@@ -1,13 +1,11 @@
 /*
  * The person's own modal route (me-modal-route.tsx). On a desktop a modal of one size whatever its section, so moving
- * between sections never resizes it: as wide as the navigation and a medium content column beside it (the settings'
- * rows, the keys editor's commands and keys), as tall as a long section wants, and never more than the window
- * less the viewport's margins; the head and the groups of sections in a side navigation at its start, on the surface
- * and set off by a hairline, Sign out at its foot over a hairline; the chosen section beside it under a one-line head
- * (its heading, the close button), scrolling within the modal; a sheet opened over it dims it. On a phone a sheet at the
- * window's height on the page's own colour, in pages, its bar's buttons touch targets. Two kinds of line: the frame's
- * (the modal's edge, the navigation's, the line over Sign out) run edge to edge; the phone's rows are the kit's, with
- * its lines, as a Settings face's. Elanor's tokens only.
+ * between sections never resizes it: the sidebar beside a medium content column, within the viewport's margins.
+ * Built-in forms and lists use a narrower measure; plugin sections such as the keys editor can use the full column.
+ * The navigation sits on the surface, with Sign out at its foot over a hairline; the chosen section scrolls below its
+ * heading and close button. A sheet opened over the modal dims it. On a phone a sheet at the window's height uses the
+ * page's own colour, with touch targets in the bar. The frame's lines run edge to edge; the phone's rows use the
+ * kit's lines as on a Settings face.
  */
 .modal.modal {
 	/* The section's inset: its rows' text starts where its heading's does, a row's fill reaching past it. */
@@ -19,8 +17,15 @@
 	display: grid;
 	grid-template-columns: var(--semantic-dimension-size-sidebar) minmax(0, 1fr);
 	gap: 0;
-	inline-size: 100%;
-	max-inline-size: min(56rem, calc(100vw - 3rem));
+	inline-size: min(
+		calc(
+			var(--semantic-dimension-size-sidebar) +
+			var(--semantic-dimension-size-max-width-content-medium) +
+			2 *
+			var(--me-pane-inset)
+		),
+		100%
+	);
 	block-size: min(38rem, calc(100dvh - 4rem));
 	padding: 0;
 	overflow: hidden;
@@ -140,7 +145,7 @@
 }
 
 .paneContent {
-	max-inline-size: 32rem;
+	max-inline-size: 36rem;
 }
 
 /* A group of the phone's list of sections: its small heading close over its rows. */
@@ -185,8 +190,11 @@
 
 .back {
 	grid-column: 1;
-	/* Align the glyph's box with the dividers without reducing the button's touch target. */
-	margin-inline-start: calc((var(--semantic-dimension-size-icon) - var(--semantic-dimension-size-x-large)) / 2);
+	/* Bring the glyph toward the dividers, keeping the full focus halo inside the sheet. */
+	margin-inline-start: max(
+		calc(var(--semantic-dimension-border-width-focus-halo) - var(--me-sheet-inset)),
+		calc((var(--semantic-dimension-size-icon) - var(--semantic-dimension-size-x-large)) / 2)
+	);
 }
 
 .sheetTitle.sheetTitle {

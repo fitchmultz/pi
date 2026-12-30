@@ -213,6 +213,7 @@ function DesktopMe({ groups, shown, signOut, close, route }: FormProps) {
 	const title = useRef<HTMLHeadingElement>(null);
 	// The modal is a modal command scope on its popup, as a sheet's frame: a press inside never reaches the page under it.
 	const scope = useOverlayCommandScope();
+	const body = chosen === undefined ? null : <Body heading={title} listed={chosen} route={route} />;
 	return (
 		<Modal.Root onOpenChange={(open) => closed(open, close)} open>
 			<Modal.Portal>
@@ -281,9 +282,7 @@ function DesktopMe({ groups, shown, signOut, close, route }: FormProps) {
 									</div>
 								) : (
 									<section aria-labelledby={heading} className={styles.paneBody} data-me-shown={chosen.key}>
-										<div className={styles.paneContent}>
-											<Body heading={title} listed={chosen} route={route} />
-										</div>
+										{chosen.kind === "section" ? body : <div className={styles.paneContent}>{body}</div>}
 									</section>
 								)}
 							</div>
