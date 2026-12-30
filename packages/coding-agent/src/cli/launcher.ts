@@ -711,7 +711,7 @@ function prepareRestartTransition(
 	} catch (error) {
 		const failure = `Could not select the updated runtime: ${error instanceof Error ? error.message : String(error)}`;
 		console.error(failure);
-		return { launch: previous, fallback: undefined, handoff: { ...handoff, failure } };
+		return { launch: previous, fallback: undefined, handoff: { ...handoff, failure, extensions: undefined } };
 	}
 }
 

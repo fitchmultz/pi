@@ -2559,7 +2559,11 @@ describe("Native working sessions", () => {
 	it.each([false, true].flatMap((nullLeaf) => [false, true].map((native) => ({ nullLeaf, native }))))(
 		"restores all branches, context edits, full queues and loadout without replay; null leaf=$nullLeaf, native=$native",
 		async ({ nullLeaf, native }) => {
-			const h = await createHarness({ allowedToolNames: ["read", "bash"], excludedToolNames: ["bash"] });
+			const h = await createHarness({
+				allowedToolNames: ["read", "bash"],
+				excludedToolNames: ["bash"],
+				extensionFactories: native ? undefined : [(pi) => pi.registerFlag("saved-flag", { type: "string" })],
+			});
 			harnesses.push(h);
 			const selected = h.sessionManager.appendMessage({ role: "user", content: "selected branch", timestamp: 10 });
 			const abandoned = h.sessionManager.appendMessage({ role: "user", content: "abandoned branch", timestamp: 11 });
@@ -2618,6 +2622,14 @@ describe("Native working sessions", () => {
 			expect(hold.state.followUp).toEqual(followUp);
 			const state = parseWorkingSession(JSON.stringify(hold.state));
 			await hold.release();
+			if (native) {
+				if (!state.launch) {
+					throw new Error("Expected saved launch");
+				}
+				const flagExtension = join(h.tempDir, "saved-flag.ts");
+				writeFileSync(flagExtension, `export default (pi) => pi.registerFlag("saved-flag", { type: "string" });`);
+				state.launch.extensions.push(flagExtension);
+			}
 			const { session } = await createAgentSession({
 				workingSession: state,
 				modelRuntime: h.session.modelRuntime,

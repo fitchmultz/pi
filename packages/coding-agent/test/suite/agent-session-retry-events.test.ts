@@ -53,6 +53,30 @@ describe("AgentSession retry and event characterization", () => {
 		expect(harness.session.retryAttempt).toBe(0);
 	});
 
+	it("joins cancelled retry before granting a waiting native save", async () => {
+		const h = await createHarness({ settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 60_000 } } });
+		harnesses.push(h);
+		const retryStarted = Promise.withResolvers<void>();
+		const unsubscribe = h.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") {
+				retryStarted.resolve();
+			}
+		});
+		h.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" })]);
+		const prompt = h.session.prompt("trigger backoff");
+		await retryStarted.promise;
+		unsubscribe();
+		const save = h.session.acquireWorkingSession();
+		await h.session.abort();
+		const hold = await save;
+		await hold.release();
+		await prompt;
+		expect(h.session.isRetrying).toBe(false);
+		expect(h.session.retryAttempt).toBe(0);
+		expect(h.eventsOfType("auto_retry_end")).toMatchObject([{ success: false, finalError: "Retry cancelled" }]);
+		expect(h.faux.state.callCount).toBe(1);
+	});
+
 	it("retries multiple transient failures and succeeds on the final attempt", async () => {
 		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 } } });
 		harnesses.push(harness);

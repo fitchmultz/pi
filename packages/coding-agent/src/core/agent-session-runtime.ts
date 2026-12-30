@@ -627,8 +627,8 @@ export class AgentSessionRuntime {
 
 	/**
 	 * Dispose the session for process exit. The active turn is aborted first, so that the results of
-	 * the tools it interrupts are saved before the session disconnects (#9124). Strict shutdown waits
-	 * for the turn without a limit; an ordinary quit waits at most {@link QUIT_TURN_SETTLE_MS} and runs
+	 * the tools it interrupts are saved before the session disconnects (#9124). Strict shutdown and handoff
+	 * wait for the turn without a limit; an ordinary quit waits at most {@link QUIT_TURN_SETTLE_MS} and runs
 	 * the shutdown handlers meanwhile. Also waits for credential writes in progress: an OAuth refresh
 	 * may already have spent the old single-use refresh token, so exiting before the new one is saved
 	 * would lose the login (#11692). `disposition` is read when the quit event is built; see
@@ -658,9 +658,12 @@ export class AgentSessionRuntime {
 						reason: "quit",
 						...(disposition ? { disposition } : {}),
 					};
-					if (this.strictFinalization) {
+					if (this.strictFinalization || disposition === "handoff") {
+						if (disposition === "handoff") session.abortBash();
 						await session.abort();
-						await session.extensionRunner.emitShutdownStrict(event);
+						if (disposition === "handoff") await session.waitForIdle();
+						if (this.strictFinalization) await session.extensionRunner.emitShutdownStrict(event);
+						else await emitSessionShutdownEvent(session.extensionRunner, event);
 					} else {
 						// The handlers run while the turn settles: a tool that ignores cancellation must not
 						// delay them, and one that ends when a handler stops its work still gets its result saved.

@@ -736,6 +736,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
  * Action methods delegate to the shared runtime.
  */
 const DEFAULT_MARKDOWN_MESSAGE_TYPES: readonly MarkdownMessageType[] = ["user", "assistant", "assistant-thinking"];
+const runtimeFlagOwners = new WeakMap<ExtensionRuntime, Map<string, Extension>>();
 
 function createExtensionAPI(
 	extension: Extension,
@@ -743,6 +744,8 @@ function createExtensionAPI(
 	cwd: string,
 	eventBus: EventBus,
 ): { api: ExtensionAPI; commit: () => void; discard: () => void } {
+	const flagOwners = runtimeFlagOwners.get(runtime) ?? new Map<string, Extension>();
+	runtimeFlagOwners.set(runtime, flagOwners);
 	const pendingFlagValues = new Map<string, boolean | string>();
 	const pendingRuntimeChanges: Array<() => void> = [];
 	let state: "loading" | "active" | "failed" = "loading";
@@ -863,6 +866,9 @@ function createExtensionAPI(
 				);
 			}
 			extension.flags.set(name, { name, extensionPath: extension.path, ...options });
+			const owner = flagOwners.get(name);
+			if (owner && owner !== extension) return;
+			if (state === "active") flagOwners.set(name, extension);
 			if (options.default !== undefined && !runtime.flagValues.has(name)) {
 				if (state === "loading") {
 					if (!pendingFlagValues.has(name)) pendingFlagValues.set(name, options.default);
@@ -914,6 +920,7 @@ function createExtensionAPI(
 			if (state === "loading") throw new Error("Cannot reset flags before the extension has loaded.");
 			const flag = extension.flags.get(name);
 			if (!flag) throw new Error(`Flag "${name}" is not registered by this extension.`);
+			if (flagOwners.get(name) !== extension) return;
 			runtime.beforeMutation?.();
 			if (flag.default === undefined) runtime.flagValues.delete(name);
 			else runtime.flagValues.set(name, flag.default);
@@ -1158,10 +1165,13 @@ function createExtensionAPI(
 		commit: () => {
 			if (state !== "loading") return;
 			runtime.assertActive();
-			for (const [name, value] of pendingFlagValues) {
-				if (!runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
-			}
 			for (const apply of pendingRuntimeChanges) apply();
+			for (const name of extension.flags.keys()) {
+				if (flagOwners.has(name)) continue;
+				flagOwners.set(name, extension);
+				const value = pendingFlagValues.get(name);
+				if (value !== undefined && !runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
+			}
 			state = "active";
 			clearPending();
 		},
