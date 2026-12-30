@@ -18,6 +18,7 @@ const bedrockMock = vi.hoisted(() => ({
 vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 	const original = await importOriginal<typeof Bedrock>();
 	class RecordingClient {
+		destroy = vi.fn<() => void>();
 		middlewareStack = {
 			add: (handler: MiddlewareHandler, opts: { step?: string; name?: string; priority?: string }) => {
 				bedrockMock.middlewareRegistrations.push({ handler, opts });
@@ -76,6 +77,7 @@ beforeEach(() => {
 describe("bedrock custom headers middleware", () => {
 	it("sends the prepared payload's signed headers on the initial request and SDK retry", async () => {
 		const attempts: Record<string, string>[] = [];
+		const destroy = vi.fn<() => void>();
 		const stop = new EventStreamCodec(toUtf8, fromUtf8).encode({
 			headers: {
 				":message-type": { type: "string", value: "event" },
@@ -85,6 +87,7 @@ describe("bedrock custom headers middleware", () => {
 			body: fromUtf8('{"stopReason":"end_turn"}'),
 		});
 		bedrockMock.requestHandler = {
+			destroy,
 			async handle(request: HttpRequest) {
 				attempts.push({ ...request.headers });
 				if (attempts.length === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
@@ -102,6 +105,7 @@ describe("bedrock custom headers middleware", () => {
 		}).result();
 		expect(result.stopReason, result.errorMessage).toBe("stop");
 		expect(attempts).toHaveLength(2);
+		expect(destroy).toHaveBeenCalledOnce();
 		for (const headers of attempts) {
 			expect(headers["x-signature"]).toBe("first");
 			expect(headers.authorization).toContain("x-signature");

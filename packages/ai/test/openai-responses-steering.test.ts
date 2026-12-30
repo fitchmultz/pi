@@ -529,6 +529,29 @@ describe("Responses WebSocket steering", () => {
 		expect(frame.payload.input).toContainEqual(steerInput[0]);
 	});
 
+	it("IMP-131: retries on a fresh WebSocket when pending steering fails before continuation", async () => {
+		const { steering } = queue([update]);
+		harness.onSend((socket) => created(socket));
+		harness.onSend((socket) => {
+			socket.emitMessage(accepted);
+			complete(socket, "parent", [call]);
+			socket.emitMessage(pending);
+		});
+		const parent = await request([prompt], { steering }).result();
+		expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
+
+		harness.onSend((socket) => socket.emitMessage(failed));
+		harness.onSend((socket) => emitSimpleReply(socket, "child", "msg_child", "Done"));
+		const child = await request([prompt, parent, result, update]).result();
+		expect(child.stopReason, child.errorMessage).toBe("stop");
+		expect(fetch).not.toHaveBeenCalled();
+		expect(harness.sent[2].socketId).toBe(harness.sent[0].socketId);
+		expect(harness.sent[2].payload.previous_response_id).toBe("parent");
+		expect(harness.sent[3].socketId).not.toBe(harness.sent[2].socketId);
+		expect(harness.sent[3].payload.previous_response_id).toBeUndefined();
+		expect(harness.sent[3].payload.input).toContainEqual(steerInput[0]);
+	});
+
 	it.each(["missing result", "lost socket"] as const)(
 		"reconciles pending steering and saved tool results: %s",
 		async (scenario) => {

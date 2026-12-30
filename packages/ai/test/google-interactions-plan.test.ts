@@ -400,12 +400,11 @@ describe("Google AI Ultra plan requests", () => {
 		expect(sent).toBe(false);
 	});
 
-	it("records a diagnostic when a rejected preferred schema is retried without strict sampling", async () => {
-		const choices: unknown[] = [];
+	it("IMP-126: reruns the payload hook when retrying a rejected preferred schema", async () => {
+		const requests: Record<string, unknown>[] = [];
 		const fetch: FetchFunction = async (_url, init) => {
-			const body = parseJsonObject(init?.body);
-			choices.push(isRecord(body.generation_config) ? body.generation_config.tool_choice : undefined);
-			return choices.length === 1
+			requests.push(parseJsonObject(init?.body));
+			return requests.length === 1
 				? Response.json(
 						{ error: { code: 400, message: "VALIDATED constraint has too many states" } },
 						{ status: 400 },
@@ -424,9 +423,39 @@ describe("Google AI Ultra plan requests", () => {
 			messages: [{ role: "user", content: "Hi", timestamp: 0 }],
 		});
 
-		const result = await streamSimple(model, toolContext, { headers, fetch, maxRetries: 0 }).result();
+		const onPayload = vi.fn<(payload: unknown) => Record<string, unknown>>((payload) => {
+			if (!isRecord(payload) || !Array.isArray(payload.input) || !Array.isArray(payload.tools)) {
+				throw new Error("Expected input and tools");
+			}
+			const [tool] = Array.from<unknown>(payload.tools);
+			if (!isRecord(tool)) {
+				throw new Error("Expected tool");
+			}
+			const strict = isRecord(payload.generation_config) && payload.generation_config.tool_choice === "validated";
+			const label = strict ? "strict hook" : "fallback hook";
+			payload.input.push({ type: "user_input", content: [{ type: "text", text: label }] });
+			tool.description = label;
+			return { ...payload, system_instruction: label };
+		});
+		const result = await streamSimple(model, toolContext, { headers, fetch, maxRetries: 0, onPayload }).result();
 		expect(result.stopReason).toBe("stop");
-		expect(choices).toEqual(["validated", undefined]);
+		expect(onPayload).toHaveBeenCalledTimes(2);
+		expect(requests).toHaveLength(2);
+		expect(requests[0]).toMatchObject({
+			generation_config: { tool_choice: "validated" },
+			system_instruction: "strict hook",
+			tools: [{ description: "strict hook", parameters: { additionalProperties: false } }],
+		});
+		expect(requests[1]).toMatchObject({
+			system_instruction: "fallback hook",
+			tools: [{ description: "fallback hook" }],
+		});
+		expect(requests[1]?.generation_config).not.toHaveProperty("tool_choice");
+		expect(requests[1]?.tools).not.toMatchObject([{ parameters: { additionalProperties: false } }]);
+		expect(requests[1]?.input).toMatchObject([
+			{ content: [{ text: "Hi" }] },
+			{ content: [{ text: "fallback hook" }] },
+		]);
 		const messageMatcher: unknown = expect.stringContaining("VALIDATED constraint has too many states");
 		expect(result.diagnostics).toMatchObject([
 			{

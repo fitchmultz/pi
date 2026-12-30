@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimple as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { streamSimple as streamAzureOpenAIResponses } from "../src/api/azure-openai-responses.ts";
 import { streamSimple as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
+import { createGoogleFetch } from "../src/api/google-client.ts";
 import { streamSimple as streamGoogleGenerativeAI } from "../src/api/google-generative-ai.ts";
 import { streamSimple as streamGoogleVertex } from "../src/api/google-vertex.ts";
 import { streamSimple as streamMistral } from "../src/api/mistral-conversations.ts";
@@ -62,6 +63,56 @@ afterEach(() => {
 });
 
 describe("fetch stream option", () => {
+	it("IMP-123: times out a Google fetch that ignores abort and cancels its late body", async () => {
+		vi.useFakeTimers();
+		const late = Promise.withResolvers<Response>();
+		const cancel = vi.fn<() => void>();
+		try {
+			const fetch = createGoogleFetch("Google", createModel("google-generative-ai"), {
+				fetch: () => late.promise,
+				timeoutMs: 20,
+			});
+			const result = fetch("https://upstream.test/");
+			const rejection = vi.fn<(error: unknown) => void>();
+			void result.catch(rejection);
+			await vi.advanceTimersByTimeAsync(20);
+			expect(rejection).toHaveBeenCalledWith(new Error("Google response headers timed out after 20ms"));
+
+			late.resolve(new Response(new ReadableStream({ cancel })));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(cancel).toHaveBeenCalledOnce();
+		} finally {
+			late.resolve(new Response());
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		["IMP-132", "azure-openai-responses"],
+		["IMP-133", "openai-completions"],
+	] as const)("%s: cancels the unread %s body when onResponse rejects", async (_id, api) => {
+		const cancel = vi.fn<() => void>();
+		const onResponse = vi.fn(async () => {
+			throw new Error("response hook failed");
+		});
+		const options = {
+			apiKey: "test-key",
+			maxRetries: 0,
+			fetch: async () =>
+				new Response(new ReadableStream({ cancel }), { headers: { "content-type": "text/event-stream" } }),
+			onResponse,
+		};
+		const stream =
+			api === "azure-openai-responses"
+				? streamAzureOpenAIResponses(createModel(api), context, options)
+				: streamOpenAICompletions(createModel(api), context, options);
+		const result = await stream.result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("response hook failed");
+		expect(onResponse).toHaveBeenCalledOnce();
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it("passes fetch through to the Anthropic SDK with Pi's existing request format", async () => {
 		const { custom, fallback } = mockFetches();
 		await streamAnthropic(createModel("anthropic-messages"), context, {

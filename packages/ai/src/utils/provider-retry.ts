@@ -1,4 +1,4 @@
-import type { AssistantMessageEventStream, ProviderResponse } from "../types.ts";
+import type { AnyModel, AssistantMessageEventStream, ProviderRequestOptions, ProviderResponse } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "./error-body.ts";
 import { headersToRecord } from "./headers.ts";
 import { isProviderLimitError } from "./retry.ts";
@@ -156,5 +156,19 @@ export async function retryProviderRequest<T>(
 			retriesRemaining--;
 			await abortableSleep(getRetryDelayMs(error, retryIndex, options.maxRetryDelayMs), options);
 		}
+	}
+}
+
+/** Report headers before consuming a fetch response, and release the body if the hook fails. */
+export async function notifyResponse<TModel extends AnyModel>(
+	response: Response,
+	model: TModel,
+	onResponse: ProviderRequestOptions<TModel>["onResponse"],
+): Promise<void> {
+	try {
+		await onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+	} catch (error) {
+		void response.body?.cancel().catch(() => undefined);
+		throw error;
 	}
 }

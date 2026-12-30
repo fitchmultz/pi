@@ -288,13 +288,14 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 		// Kept outside the try so the catch can still correlate a mid-stream failure:
 		// exceptions delivered as stream events carry no HTTP metadata of their own.
 		let responseRequestId: string | undefined;
+		let client: BedrockRuntimeClient | undefined;
 
 		try {
 			// The AWS SDK sends through its own request handler and has no fetch hook.
 			if (options.fetch && options.fetch !== globalThis.fetch && !isTransportFetch(options.fetch)) {
 				throw new Error("Custom fetch is not supported by the Amazon Bedrock adapter");
 			}
-			const client = new BedrockRuntimeClient(config);
+			client = new BedrockRuntimeClient(config);
 			let observedRawResponse = false;
 			if (options.onResponse) {
 				addResponseHeadersMiddleware(client, options.onResponse, model, () => {
@@ -416,11 +417,11 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			}
 
 			// A stream can settle without stopping every block, so finalize here too.
-			flushOpenBlocks(openBlocks);
+			flushOpenBlocks(openBlocks, output, stream);
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
-			flushOpenBlocks(openBlocks);
+			for (const open of openBlocks.values()) if (open.kind === "thinking") flushRedactedContent(open);
 			output.stopReason = options.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatBedrockError(error);
 			if (output.stopReason === "error") {
@@ -428,6 +429,8 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			}
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();
+		} finally {
+			client?.destroy();
 		}
 	})();
 
@@ -800,8 +803,8 @@ function flushRedactedContent(open: Extract<OpenBlock, { kind: "thinking" }>): v
 }
 
 /** Ends the stream state of blocks a stream settled without stopping. */
-function flushOpenBlocks(openBlocks: OpenBlocks): void {
-	for (const open of openBlocks.values()) if (open.kind === "thinking") flushRedactedContent(open);
+function flushOpenBlocks(openBlocks: OpenBlocks, output: AssistantMessage, stream: AssistantMessageEventStream): void {
+	for (const open of openBlocks.values()) finishOpenBlock(open, output, stream);
 	openBlocks.clear();
 }
 
@@ -819,7 +822,9 @@ function handleMetadata(
 			(total, detail) => total + (detail.ttl === CacheTTL.ONE_HOUR ? (detail.inputTokens ?? 0) : 0),
 			0,
 		);
-		output.usage.totalTokens = event.usage.totalTokens || output.usage.input + output.usage.output;
+		output.usage.totalTokens =
+			event.usage.totalTokens ||
+			output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
 		calculateCost(model, output.usage);
 	}
 }
@@ -833,6 +838,10 @@ function handleContentBlockStop(
 	const open = openBlocks.get(event.contentBlockIndex!);
 	if (!open) return;
 	openBlocks.delete(event.contentBlockIndex!);
+	finishOpenBlock(open, output, stream);
+}
+
+function finishOpenBlock(open: OpenBlock, output: AssistantMessage, stream: AssistantMessageEventStream): void {
 	const index = open.contentIndex;
 
 	switch (open.kind) {

@@ -299,19 +299,27 @@ class NativeWebSocketAdapter {
 		}
 		const { data } = event;
 		const decoded = decodeSyncWebSocketPayload(data);
-		if (decoded !== undefined) {
-			if (this._blobQueue) {
-				this._blobQueue = this._dispatchQueued(this._blobQueue, decoded, listener);
-			} else {
-				try {
-					listener(decoded, false);
-				} catch (error) {
-					this._reportSocketError(error);
-				}
+		if (decoded !== undefined && !this._blobQueue) {
+			try {
+				listener(decoded, false);
+			} catch (error) {
+				this._reportSocketError(error);
 			}
-		} else if (isBlobFrame(data)) {
-			this._blobQueue = this._dispatchQueued(this._blobQueue ?? Promise.resolve(), data, listener);
+			return;
 		}
+		const frame = decoded ?? (isBlobFrame(data) ? data : undefined);
+		if (frame === undefined) {
+			return;
+		}
+		const next = this._dispatchQueued(this._blobQueue ?? Promise.resolve(), frame, listener);
+		this._blobQueue = next;
+		void next
+			.finally(() => {
+				if (this._blobQueue === next) {
+					this._blobQueue = undefined;
+				}
+			})
+			.catch(() => undefined);
 	}
 
 	private async _dispatchQueued(

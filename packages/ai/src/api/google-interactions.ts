@@ -675,38 +675,41 @@ async function openPlanStream(
 	headers.delete("dpop");
 	headers.delete("x-goog-api-key");
 
-	const strict = prepareTranscript(model, context, options);
-	const { instruction, steps } = strict;
-	const planToolChoice = (prepared: ReturnType<typeof prepareTranscript>) =>
-		options?.toolChoice || prepared.choice === "validated" ? prepared.choice : undefined;
-	const toolChoice = planToolChoice(strict);
 	const thinkingSummaries = options?.thinkingSummaries ?? (options?.thinkingLevel ? "auto" : undefined);
-	const config: Interactions.GenerationConfig = {
-		...(options?.maxTokens !== undefined && { max_output_tokens: options.maxTokens }),
-		...(toolChoice && { tool_choice: toolChoice }),
-		...(options?.thinkingLevel && { thinking_level: options.thinkingLevel }),
-		...(thinkingSummaries && { thinking_summaries: thinkingSummaries }),
+	const buildWireRequest = async (relaxed = false) => {
+		const { instruction, steps, tools, choice, hasPreferred } = prepareTranscript(model, context, options, relaxed);
+		const toolChoice = options?.toolChoice || choice === "validated" ? choice : undefined;
+		const config: Interactions.GenerationConfig = {
+			...(options?.maxTokens !== undefined && { max_output_tokens: options.maxTokens }),
+			...(toolChoice && { tool_choice: toolChoice }),
+			...(options?.thinkingLevel && { thinking_level: options.thinkingLevel }),
+			...(thinkingSummaries && { thinking_summaries: thinkingSummaries }),
+		};
+		const wireInput = options?.onPayload ? structuredClone(steps) : steps;
+		const wireTools = options?.onPayload && tools ? structuredClone(tools) : tools;
+		const original: Request = {
+			model: model.id,
+			store: false,
+			stream: true,
+			input: wireInput,
+			...(instruction && { system_instruction: instruction }),
+			...(wireTools && { tools: wireTools }),
+			...(Object.keys(config).length > 0 && { generation_config: config }),
+		};
+		const replacement = await options?.onPayload?.(original, model);
+		const payload = replacement === undefined ? original : { ...(replacement as Request) };
+		const preferred =
+			hasPreferred &&
+			payload.input === wireInput &&
+			payload.tools === wireTools &&
+			payload.generation_config?.tool_choice === "validated";
+		return { payload, preferred };
 	};
-	const original: Request = {
-		model: model.id,
-		store: false,
-		stream: true,
-		input: steps,
-		...(instruction && { system_instruction: instruction }),
-		...(strict.tools && { tools: strict.tools }),
-		...(Object.keys(config).length > 0 && { generation_config: config }),
-	};
-	const replacement = await options?.onPayload?.(original, model);
-	const payload = replacement === undefined ? original : { ...(replacement as Request) };
-	let preferred =
-		strict.hasPreferred &&
-		payload.input === steps &&
-		payload.tools === strict.tools &&
-		payload.generation_config?.tool_choice === "validated";
 	const url = `${model.baseUrl.replace(/\/+$/u, "")}/interactions:createPerUserQuota`;
 	const googleFetch = createGoogleFetch("Google", model, options, undefined, events);
+	let wire = await buildWireRequest();
 	for (;;) {
-		const body = JSON.stringify(payload);
+		const body = JSON.stringify(wire.payload);
 		try {
 			const response = await retryProviderRequest(
 				async () => {
@@ -733,21 +736,10 @@ async function openPlanStream(
 			if (!response.body) throw new Error(`${model.provider} response has no body`);
 			return readPlanSse(response.body, signal);
 		} catch (error) {
-			if (!preferred || !isGoogleStrictToolRejectionError(error)) throw error;
-			preferred = false;
+			if (!wire.preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 			strictToolSessions.markExceeded(options?.sessionId);
 			appendGoogleStrictToolFallbackDiagnostic(output, error);
-			const fallback = prepareTranscript(model, context, options, true);
-			payload.input = fallback.steps;
-			payload.tools = fallback.tools;
-			const fallbackChoice = planToolChoice(fallback);
-			if (fallbackChoice) {
-				payload.generation_config = { ...payload.generation_config, tool_choice: fallbackChoice };
-			} else if (payload.generation_config) {
-				const { tool_choice: _, ...rest } = payload.generation_config;
-				if (Object.keys(rest).length > 0) payload.generation_config = rest;
-				else delete payload.generation_config;
-			}
+			wire = await buildWireRequest(true);
 		}
 	}
 }

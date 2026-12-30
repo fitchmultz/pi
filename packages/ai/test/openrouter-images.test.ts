@@ -15,6 +15,27 @@ const fluxModel: ImageModel<"openrouter-images"> = {
 };
 
 describe("openrouter-images", () => {
+	it("IMP-138: counts cached and newly written image-request tokens separately", async () => {
+		const output = await generateImages(
+			fluxModel,
+			{ input: [{ type: "text", text: "Draw a dog" }] },
+			{
+				apiKey: "test",
+				fetch: async () =>
+					Response.json({
+						data: [{ b64_json: "ZmFrZS1wbmc=", media_type: "image/png" }],
+						usage: {
+							prompt_tokens: 100,
+							prompt_tokens_details: { cached_tokens: 30, cache_write_tokens: 20 },
+							completion_tokens: 40,
+						},
+					}),
+			},
+		);
+		expect(output.stopReason).toBe("stop");
+		expect(output.usage).toMatchObject({ input: 50, cacheRead: 30, cacheWrite: 20, output: 40, totalTokens: 140 });
+	});
+
 	it("posts prompt, options, and input_references to POST /api/v1/images and parses inline images and usage", async () => {
 		const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
 		const customFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {

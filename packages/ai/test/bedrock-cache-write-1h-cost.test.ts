@@ -4,6 +4,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 	class BedrockRuntimeServiceException extends Error {}
 
 	class BedrockRuntimeClient {
+		destroy = vi.fn<() => void>();
 		middlewareStack = { add: () => undefined };
 
 		async send(): Promise<unknown> {

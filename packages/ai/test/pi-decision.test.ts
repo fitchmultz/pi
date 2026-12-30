@@ -151,6 +151,20 @@ describe("Pi Decision", () => {
 		expect(onResponse.mock.calls[0][0]).toMatchObject({ status: 503, headers: { "retry-after": "7" } });
 	});
 
+	it("IMP-134: cancels the unread JSON body when onResponse rejects", async () => {
+		const cancel = vi.fn<() => void>();
+		const result = await classify(model, context, {
+			apiKey: "test",
+			fetch: async () => new Response(new ReadableStream({ cancel })),
+			onResponse: async () => {
+				throw new Error("response hook failed");
+			},
+		});
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("response hook failed");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it("rejects out-of-range probabilities and unknown choices", async () => {
 		const badChoiceFetch = vi.fn<typeof fetch>().mockResolvedValue(
 			new Response(

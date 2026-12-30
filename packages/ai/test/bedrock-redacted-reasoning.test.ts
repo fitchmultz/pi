@@ -20,6 +20,8 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 	class BedrockRuntimeServiceException extends Error {}
 
 	class BedrockRuntimeClient {
+		destroy = vi.fn<() => void>();
+
 		send(): Promise<unknown> {
 			if (bedrockMock.streamEvents) {
 				const events = bedrockMock.streamEvents;

@@ -9,6 +9,8 @@ const bedrockMock = vi.hoisted(() => ({
 
 vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 	class BedrockRuntimeClient {
+		destroy = vi.fn<() => void>();
+
 		send(command: { input: unknown }): Promise<unknown> {
 			bedrockMock.inputs.push(structuredClone(command.input));
 			return bedrockMock.respond!(bedrockMock.inputs.length);

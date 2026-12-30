@@ -8,6 +8,7 @@ import type {
 	ProviderHeaders,
 	ProviderRequestOptions,
 } from "../types.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { headersToRecord, providerHeadersToRecord, removedProviderHeaderNames } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
@@ -175,9 +176,17 @@ async function fetchWithHeaderTimeout(
 		headerTimeoutController.abort();
 	}, effectiveHeaderTimeoutMs);
 	unrefTimer(timer);
+	let pending: Promise<Response> | undefined;
 	try {
-		return await baseFetch(requestInput, { ...requestInit, signal });
+		pending = baseFetch(requestInput, { ...requestInit, signal });
+		return await raceWithAbortSignal(pending, signal);
 	} catch (error) {
+		if (signal.aborted) {
+			void pending?.then(
+				(response) => response.body?.cancel().catch(() => undefined),
+				() => undefined,
+			);
+		}
 		if (timeoutError && existingSignal?.aborted !== true) {
 			throw timeoutError;
 		}

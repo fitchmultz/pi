@@ -175,15 +175,15 @@ const MAX_SESSIONS_OVER_STRICT_TOOL_LIMITS = 10_000;
 export function createStrictToolLimitSessionTracker(): StrictToolLimitSessionTracker {
 	const sessions = new Set<string>();
 	registerSessionResourceCleanup((sessionId) => {
-		if (sessionId !== undefined && sessionId !== "") {
-			sessions.delete(sessionId);
-		} else {
+		if (sessionId === undefined) {
 			sessions.clear();
+		} else {
+			sessions.delete(sessionId);
 		}
 	});
 	return {
 		markExceeded: (sessionId) => {
-			if (sessionId === undefined) {
+			if (sessionId === undefined || sessionId === "") {
 				return;
 			}
 			sessions.add(sessionId);
@@ -194,6 +194,6 @@ export function createStrictToolLimitSessionTracker(): StrictToolLimitSessionTra
 				}
 			}
 		},
-		hasExceeded: (sessionId) => sessionId !== undefined && sessions.has(sessionId),
+		hasExceeded: (sessionId) => sessionId !== undefined && sessionId !== "" && sessions.has(sessionId),
 	};
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	answerFromProbabilities,
 	classify,
@@ -303,6 +303,51 @@ describe("llama.cpp classifier", () => {
 		expect(server.requests.filter((request) => request.url.endsWith("/tokenize"))).toHaveLength(firstTokenizations);
 	});
 
+	it("IMP-139: does not share tokenization from an in-flight request that aborts", async () => {
+		const classifierModel = model();
+		const server = fakeServer();
+		const abort = new AbortController();
+		const tokenizing = Promise.withResolvers<void>();
+		const request: ClassifierContext = {
+			state: {},
+			questions: { pick: { type: "choice", instructions: "Pick", criteria: { a: "", b: "" } } },
+		};
+		const first = classify(classifierModel, request, {
+			apiKey: "first",
+			signal: abort.signal,
+			fetch(input, init) {
+				if (new URL(String(input)).pathname !== "/tokenize") return server.fetch(input, init);
+				tokenizing.resolve();
+				return new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+				});
+			},
+		});
+		await tokenizing.promise;
+		const second = classify(classifierModel, request, { apiKey: "second", fetch: server.fetch });
+		abort.abort();
+
+		expect((await first).stopReason).toBe("aborted");
+		const result = await second;
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(result.answers.pick).toMatchObject({ type: "choice", choice: "a" });
+		const tokenizations = server.requests.filter((request) => request.url.endsWith("/tokenize"));
+		expect(tokenizations.length).toBeGreaterThan(0);
+		expect(tokenizations.every(({ headers }) => headers.get("authorization") === "Bearer second")).toBe(true);
+	});
+
+	it("IMP-139: caches a settled multi-token label result", async () => {
+		const classifierModel = model();
+		const server = fakeServer();
+		const request: ClassifierContext = { state: {}, questions: { urgent: context.questions.urgent } };
+		const first = await classify(classifierModel, request, { fetch: server.fetch });
+		expect(first.errorMessage).toContain('Label "Yes" is not a single token');
+		const calls = server.requests.filter((request) => request.url.endsWith("/tokenize")).length;
+		const second = await classify(classifierModel, request, { fetch: server.fetch });
+		expect(second.errorMessage).toBe(first.errorMessage);
+		expect(server.requests.filter((request) => request.url.endsWith("/tokenize"))).toHaveLength(calls);
+	});
+
 	it("validates option counts before sending requests", async () => {
 		const server = fakeServer();
 		const criteria = Object.fromEntries(Array.from({ length: 63 }, (_value, index) => [`option${index}`, ""]));
@@ -313,13 +358,51 @@ describe("llama.cpp classifier", () => {
 		);
 		const tooFew = await classify(
 			model(),
-			{ state: {}, questions: { rate: { type: "score", instructions: "Rate", criteria: ["only"] } } },
+			{
+				state: {},
+				questions: {
+					team: context.questions.team,
+					rate: { type: "score", instructions: "Rate", criteria: ["only"] },
+				},
+			},
 			{ fetch: server.fetch },
 		);
 
 		expect(tooMany.errorMessage).toContain("A choice question needs 2 to 62 options, got 63");
 		expect(tooFew.errorMessage).toContain("A score question needs 2 to 10 levels, got 1");
 		expect(server.requests).toEqual([]);
+	});
+
+	it("IMP-141: renders the state and overview once and reuses the validated questions", async () => {
+		const server = fakeServer({ next: answerByPrompt, tokenize: wordTokens });
+		const state = vi.fn(() => context.state);
+		const instructions = vi.fn(() => context.questions.team.instructions);
+		const result = await classify(
+			model(),
+			{
+				get state() {
+					return state();
+				},
+				questions: {
+					...context.questions,
+					team: {
+						...context.questions.team,
+						get instructions() {
+							return instructions();
+						},
+					},
+				},
+			},
+			{ fetch: server.fetch },
+		);
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		const prompts = server.requests
+			.filter((request) => request.url.endsWith("/apply-template"))
+			.map(({ body }) => (body.messages as Array<{ content: string }>)[1]?.content);
+		expect(prompts).toEqual(Object.keys(context.questions).map((id) => renderQuestion(context, id).content));
+		expect(state).toHaveBeenCalledOnce();
+		// Once in the overview, once as the labeled question.
+		expect(instructions).toHaveBeenCalledTimes(2);
 	});
 
 	it("passes completion payloads and responses through the request hooks", async () => {
@@ -347,6 +430,27 @@ describe("llama.cpp classifier", () => {
 		expect(payloads[0]).toMatchObject({ n_predict: 1 });
 		expect(statuses).toEqual([200]);
 		expect(server.requests.find((request) => request.url.endsWith("/completion"))?.body.id_slot).toBe(1);
+	});
+
+	it("IMP-140: cancels the unread completion body when onResponse rejects", async () => {
+		const server = fakeServer();
+		const cancel = vi.fn<() => void>();
+		const result = await classify(
+			model(),
+			{ state: {}, questions: { team: context.questions.team } },
+			{
+				fetch: (input, init) =>
+					new URL(String(input)).pathname === "/completion"
+						? Promise.resolve(new Response(new ReadableStream({ cancel })))
+						: server.fetch(input, init),
+				onResponse: async () => {
+					throw new Error("response hook failed");
+				},
+			},
+		);
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("response hook failed");
+		expect(cancel).toHaveBeenCalledOnce();
 	});
 
 	// #12376
