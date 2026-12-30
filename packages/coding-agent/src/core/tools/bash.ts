@@ -1,3 +1,9 @@
+import {
+	DEFAULT_SEARCH_TIMEOUT_SECONDS,
+	formatShellSearchTimeoutMessage,
+	MAX_SEARCH_TIMEOUT_SECONDS,
+	resolveShellTimeout,
+} from "@earendil-works/pi-durable/tools/search-bounds";
 import { type Static, Type } from "typebox";
 import { getShellEnv } from "../../utils/shell.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
@@ -43,7 +49,7 @@ const bashSchema = Type.Object({
 });
 
 export const bashToolSystemPromptContribution = {
-	snippet: "Execute bash commands (ls, grep, find, etc.)",
+	snippet: "Execute bash commands",
 	guidelines: ["You can inspect PI_* environment variables for current model and session details."],
 } as const;
 
@@ -163,7 +169,7 @@ export function createShellToolDefinition(
 	return {
 		name: config.name,
 		label: config.label,
-		description: `Execute a ${config.shellName} command in the current working directory. Returns up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB of stdout and stderr. Truncated output shows the end, plus the beginning on nonzero exit, with the full log saved to a temp file. For builds, test suites or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work, or use background_command for commands expected to exceed ${MAX_TIMEOUT_SECONDS} seconds.`,
+		description: `Execute a ${config.shellName} command in the current working directory. Returns up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB of stdout and stderr. Truncated output shows the end, plus the beginning on nonzero exit, with the full log saved to a temp file. For builds, test suites or watches expected to exceed 60 seconds, use background_command from the start. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass a timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work, or use background_command for commands expected to exceed ${MAX_TIMEOUT_SECONDS} seconds. Filesystem and content searches time out after ${DEFAULT_SEARCH_TIMEOUT_SECONDS} seconds by default and at most ${MAX_SEARCH_TIMEOUT_SECONDS} seconds.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
@@ -177,6 +183,12 @@ export function createShellToolDefinition(
 			ctx?: ExtensionContext,
 		) {
 			validateTimeout(timeout);
+			const resolvedTimeout = resolveShellTimeout({
+				command,
+				shell: config.name === "powershell" ? "powershell" : "bash",
+				requestedTimeout: timeout,
+				defaultTimeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
+			});
 			const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
 			const spawnContext = resolveSpawnContext(
 				resolvedCommand,
@@ -292,7 +304,7 @@ export function createShellToolDefinition(
 					const result = await ops.exec(spawnContext.command, spawnContext.cwd, {
 						onData: handleData,
 						signal,
-						timeout: timeout ?? DEFAULT_TIMEOUT_SECONDS,
+						timeout: resolvedTimeout.effectiveTimeoutSeconds,
 						env: spawnContext.env,
 					});
 					exitCode = result.exitCode;
@@ -303,6 +315,19 @@ export function createShellToolDefinition(
 						throw new Error(appendStatus(text, "Command aborted"));
 					}
 					if (err instanceof Error && err.message.startsWith("timeout:")) {
+						if (resolvedTimeout.kind === "search") {
+							const status = formatShellSearchTimeoutMessage({
+								timeoutSeconds: resolvedTimeout.effectiveTimeoutSeconds,
+								isDefaultTimeout: resolvedTimeout.isDefaultTimeout,
+								clampedFromSeconds: resolvedTimeout.clampedFromSeconds,
+								shellExit: err instanceof ShellTimeoutError ? err.shellExit : undefined,
+							});
+							return {
+								content: [{ type: "text", text: appendStatus(text, status) }],
+								details,
+								isError: true,
+							};
+						}
 						const timeoutSecs = err.message.split(":")[1];
 						let status = `Command timed out after ${timeoutSecs} seconds`;
 						if (timeout === undefined) {

@@ -1,10 +1,10 @@
 import { isUtf8 } from "node:buffer";
 import { realpath, stat } from "node:fs/promises";
 import type { Readable } from "node:stream";
+import { formatSearchToolTimeoutMessage } from "@earendil-works/pi-durable/tools/search-bounds";
 import { Minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
-import { spawnSearchTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { buildPrefixExclusions } from "./glob-prune.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
@@ -21,6 +21,13 @@ import {
 	targetsGitPath,
 } from "./path-utils.ts";
 import { findRenderers } from "./renderers/find.ts";
+import {
+	launchSearchProcess,
+	resolveSearchToolTimeout,
+	type SearchExecution,
+	SearchTimeoutError,
+	startSearchExecution,
+} from "./search-process.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, formatCountLimit, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
@@ -80,6 +87,8 @@ const defaultFindOperations: FindOperations = {
 export interface FindToolOptions {
 	/** Custom operations for find. Default: local filesystem plus fd */
 	operations?: FindOperations;
+	/** Maximum local search time in seconds. Default: 30. */
+	timeoutSeconds?: number;
 }
 
 /** A bad search root can fail at realpath, at chdir before fd starts, or in fd itself. */
@@ -139,6 +148,7 @@ export function createFindToolDefinition(
 	options?: FindToolOptions,
 ): ToolDefinition<typeof findSchema, FindToolDetails | undefined> {
 	const customOps = options?.operations;
+	const timeoutSeconds = resolveSearchToolTimeout(options?.timeoutSeconds);
 	return {
 		name: "find",
 		label: "find",
@@ -159,17 +169,17 @@ export function createFindToolDefinition(
 				}
 
 				let settled = false;
-				let stopChild: (() => void) | undefined;
+				let execution: SearchExecution | undefined;
+				let resultCount = 0;
 				const settle = (fn: () => void) => {
 					if (settled) return;
 					settled = true;
 					signal?.removeEventListener("abort", onAbort);
-					stopChild = undefined;
 					fn();
 				};
 				const onAbort = () => {
-					stopChild?.();
-					settle(() => reject(new Error("Operation aborted")));
+					// Once fd starts, wait for its bounded process-group teardown before settling.
+					if (execution === undefined) settle(() => reject(new Error("Operation aborted")));
 				};
 				signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -191,7 +201,8 @@ export function createFindToolDefinition(
 						}
 						const searchPath = lookup.candidate.absolutePath;
 						// fd treats --max-results 0 as unlimited, so a limit below 1 means 1.
-						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
+						const effectiveLimit =
+							limit !== undefined && Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : DEFAULT_LIMIT;
 						// On Windows `\` is a path separator, so native patterns like 'src\**\*.ts' are
 						// normalized to '/' (#9262). On POSIX `\` stays a glob escape character.
 						// fd's full paths never contain "/./", so "./src/*.ts" would find nothing; drop the "./".
@@ -265,6 +276,8 @@ export function createFindToolDefinition(
 						}
 
 						// Default implementation uses fd.
+						const search = startSearchExecution(timeoutSeconds, signal);
+						execution = search;
 						const args: string[] = ["--color=never", "--hidden", "-0"];
 						if (excludeGit) args.push("--exclude", ".git");
 
@@ -273,7 +286,7 @@ export function createFindToolDefinition(
 						const realSearchPath = await realpath(searchPath).catch(async (error: Error) => {
 							throw await searchError(searchPath, error.message);
 						});
-						if (signal?.aborted) return;
+						search.check();
 						if (!isInsideGitRepoSync(realSearchPath)) args.push("--no-require-git");
 
 						// fd --glob matches against the basename unless --full-path is set; in --full-path
@@ -342,37 +355,22 @@ export function createFindToolDefinition(
 							if (!relativeOutput) args.push(searchPath);
 						}
 
-						// An abort during the .git lookup above already rejected the call, but there was no
-						// child to stop yet. Do not start fd.
-						if (signal?.aborted) return;
 						const fdCwd = relativeOutput ? searchPath : undefined;
-						const child = await spawnSearchTool("fd", args, signal, fdCwd).catch(async (error: Error) => {
-							if (!relativeOutput || signal?.aborted) throw error;
+						const child = await launchSearchProcess("fd", args, fdCwd, search).catch(async (error: Error) => {
+							if (!relativeOutput || signal?.aborted || error instanceof SearchTimeoutError) throw error;
 							throw await searchError(searchPath, error.message);
 						});
 						if (!child) {
+							search.check();
 							settle(() => reject(new Error("fd is not available and could not be downloaded")));
 							return;
 						}
-						let stderr = "";
 						// Results within the limit, stored only up to the first one past the byte cap:
 						// truncateHead drops the rest anyway, so they are counted but not kept.
 						const storedResults: string[] = [];
-						let resultCount = 0;
 						// Byte size of all results within the limit, each counted with a trailing newline.
 						let outputBytes = 0;
 						let resultLimitReached = false;
-
-						stopChild = () => {
-							if (!child.killed) {
-								child.kill();
-							}
-						};
-						if (signal?.aborted) stopChild();
-
-						child.stderr?.on("data", (chunk) => {
-							stderr += chunk.toString();
-						});
 
 						const rootPrefix = searchPath.endsWith("/") ? searchPath : `${searchPath}/`;
 						scanFindEntries(child.stdout, (buffer, start, end, validUtf8) => {
@@ -398,8 +396,8 @@ export function createFindToolDefinition(
 							}
 							if (resultCount === effectiveLimit) {
 								resultLimitReached = true;
-								// Without --max-results, fd keeps listing after the limit.
-								if (minimatchMatcher) stopChild?.();
+								search.stopEarly();
+								child.terminate();
 								return;
 							}
 							resultCount++;
@@ -407,65 +405,72 @@ export function createFindToolDefinition(
 							outputBytes += bytes + 1;
 						});
 
-						child.on("error", (error) => {
-							settle(() => reject(new Error(`Failed to run fd: ${error.message}`)));
-						});
-
-						child.on("close", async (code) => {
-							if (signal?.aborted) {
-								settle(() => reject(new Error("Operation aborted")));
-								return;
-							}
-							if (code !== 0 && resultCount === 0) {
-								const error = await searchError(searchPath, `fd exited with code ${code}`, stderr.trim());
-								settle(() => reject(error));
-								return;
-							}
-							if (resultCount === 0) {
-								settle(() =>
-									resolve({
-										content: [{ type: "text", text: "No files found matching pattern" }],
-										details: undefined,
-									}),
-								);
-								return;
-							}
-
-							// Stored results extend past the byte cap when more exist, so truncateHead decides
-							// truncation as for the full output; only the totals need the unstored rest.
-							const truncation = {
-								...truncateHead(storedResults.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER }),
-								totalLines: resultCount,
-								totalBytes: outputBytes - 1,
-							};
-							let resultOutput = truncation.content;
-							const details: FindToolDetails = {};
-							const notices: string[] = [];
-							if (resultLimitReached) {
-								notices.push(formatCountLimit("results", effectiveLimit, truncation));
-								details.resultLimitReached = effectiveLimit;
-							}
-							if (truncation.truncated) {
-								notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
-								details.truncation = truncation;
-							}
-							if (notices.length > 0) {
-								resultOutput += `\n\n[${notices.join(". ")}]`;
-							}
+						const { code, stderr, error: failure } = await child.settled;
+						search.check();
+						if (failure) throw new Error(`Failed to run fd: ${failure.message}`, { cause: failure });
+						if (code !== 0 && resultCount === 0) {
+							const error = await searchError(searchPath, `fd exited with code ${code}`, stderr.trim());
+							settle(() => reject(error));
+							return;
+						}
+						if (resultCount === 0) {
 							settle(() =>
 								resolve({
-									content: [{ type: "text", text: resultOutput }],
-									details: Object.keys(details).length > 0 ? details : undefined,
+									content: [{ type: "text", text: "No files found matching pattern" }],
+									details: undefined,
 								}),
 							);
-						});
+							return;
+						}
+
+						// Stored results extend past the byte cap when more exist, so truncateHead decides
+						// truncation as for the full output; only the totals need the unstored rest.
+						const truncation = {
+							...truncateHead(storedResults.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER }),
+							totalLines: resultCount,
+							totalBytes: outputBytes - 1,
+						};
+						let resultOutput = truncation.content;
+						const details: FindToolDetails = {};
+						const notices: string[] = [];
+						if (resultLimitReached) {
+							notices.push(formatCountLimit("results", effectiveLimit, truncation));
+							details.resultLimitReached = effectiveLimit;
+						}
+						if (truncation.truncated) {
+							notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+							details.truncation = truncation;
+						}
+						if (notices.length > 0) {
+							resultOutput += `\n\n[${notices.join(". ")}]`;
+						}
+						settle(() =>
+							resolve({
+								content: [{ type: "text", text: resultOutput }],
+								details: Object.keys(details).length > 0 ? details : undefined,
+							}),
+						);
 					} catch (e) {
 						if (signal?.aborted) {
 							settle(() => reject(new Error("Operation aborted")));
 							return;
 						}
-						const error = e instanceof Error ? e : new Error(String(e));
+						const error =
+							e instanceof SearchTimeoutError
+								? new Error(
+										formatSearchToolTimeoutMessage({
+											tool: "find",
+											timeoutSeconds,
+											displayPath: searchDir || ".",
+											count: resultCount,
+										}),
+									)
+								: e instanceof Error
+									? e
+									: new Error(String(e));
 						settle(() => reject(error));
+					} finally {
+						execution?.close();
 					}
 				})();
 			});

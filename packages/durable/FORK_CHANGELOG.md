@@ -29,6 +29,7 @@
 
 ### Changed
 
+- `bash` and `powershell` give pure searches 30 seconds by default and cap explicit search timeouts at 60 seconds. Search timeouts suggest narrowing the directory, glob, or pattern instead of retrying a broad scan. Hosts can import the shared classifier and timeout messages through `./tools/search-bounds`.
 - Foreground `bash` and `powershell` tools use a default timeout of 120 seconds and a hard maximum of 300 seconds; larger explicit timeouts are rejected before starting a program, and timeout messages say when the default limit was the cause.
 - Reduced historical-read work, skipped redundant SQLite writes and avoided repeated copying of partial lines.
 - Code mode now shows 6000 estimated output tokens by default and saves the omitted middle as well as the full output. Read `details.omittedOutputPath` to recover just the missing text. Code mode journal version 5 adds the `api()` global, pending namespaces, and removes the saved namespace list. Scripts started under older journal versions cannot resume.

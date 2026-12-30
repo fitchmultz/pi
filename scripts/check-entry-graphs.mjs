@@ -153,7 +153,17 @@ const BUDGETS = {
 		// Harness definitions they need, not the Harness itself, and pi-schema's root for their schema builders
 		// (11 files; its format checks stay out).
 		// Ranged reads add the blob contract, container walkers, and provider-specific media limits.
-		"./tools": { maxFiles: 42, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
+		// Search bounds reach a dependency-free command option scanner.
+		"./tools": { maxFiles: 44, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
+		"./tools/search-bounds": {
+			maxFiles: 2,
+			forbid: [
+				"packages/durable/src/images/",
+				"packages/durable/src/env/",
+				"packages/durable/src/harness/",
+				"packages/durable/src/index.ts",
+			],
+		},
 		"./tools/stay-silent": { maxFiles: 13, forbid: ["packages/durable/src/harness/harness.ts", "packages/schema/src/formats/"] },
 		// pi-images' processor (6 files, 7 for the Workers entry): the shared policy and the header readers, never
 		// Photon's processor, whose 1.9 MB wasm a Workers bundle of `/images/pi-images/cloudflare` would otherwise carry.

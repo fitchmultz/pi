@@ -258,6 +258,37 @@ class ExitedBeforeTimeoutEnv extends NodeExecutionEnv {
 }
 
 describe("durable tools", () => {
+	it.each([
+		{ create: createBashTool, command: "rg needle src", label: "bash" },
+		{ create: createPowerShellTool, command: "Get-ChildItem src -Recurse", label: "PowerShell" },
+	])("passes the bounded search timeout to the $label environment", async ({ create, command }) => {
+		const timeouts: (number | undefined)[] = [];
+		const env = new (class extends NodeExecutionEnv {
+			override async exec(
+				_command: string | readonly string[],
+				options: ShellExecOptions | undefined,
+			): Promise<Result<ShellExecResult, ExecutionError>> {
+				timeouts.push(options?.timeout);
+				const error = new ExecutionError("timeout", `timeout:${options?.timeout}`);
+				error.exited = { exitCode: 3, afterMs: 240 };
+				return err(error);
+			}
+		})({ cwd: process.cwd() });
+		const tool = create({ commandPrefix: "prepare-runtime" });
+		const defaulted = await runFailing(tool, { command }, env);
+		const explicit = await runFailing(tool, { command, timeout: 0.5 }, env);
+		const capped = await runFailing(tool, { command, timeout: 200 }, env);
+		expect(timeouts).toEqual([30, 0.5, 60]);
+		expect(defaulted.error.message).toMatch(/^Command timed out after 30 seconds \(search command limit\)/);
+		expect(explicit.error.message).toMatch(/^Command timed out after 0.5 seconds\./);
+		expect(capped.error.message).toMatch(
+			/^Command timed out after 60 seconds \(maximum search command limit; requested 200s was capped\)\. The shell exited with code 3 after 0.2 seconds/,
+		);
+		expect(capped.error.message).toContain("The search process group was terminated.\n\n");
+		expect(capped.error.message).toContain("Narrow the root path to a specific subdirectory");
+		expect(capped.error.message).not.toContain("background_command");
+	});
+
 	it("fail with an ordinary error when no environment is configured", async () => {
 		await expect(run(createReadTool(), { path: "x" }, undefined)).rejects.toThrow("No execution environment");
 	});

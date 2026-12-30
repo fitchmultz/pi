@@ -1,7 +1,7 @@
 import type { ChildProcessByStdio } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import type { Socket } from "node:net";
-import { delimiter, join, win32 } from "node:path";
+import { delimiter, isAbsolute, join, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
@@ -282,6 +282,8 @@ function watchdogScript(darwin: boolean): string {
 	// macOS can miss a member that is mid-fork when a group kill lands, so wait until ps reports
 	// every member stopped or zombie. Other POSIX hosts have no portable group-state listing, so
 	// freeze and kill in bounded waves until kill -0 reports that the group is empty.
+	// Android watchdogs inherit the owner's environment, which may omit PATH.
+	const sleep = process.platform === "android" ? "/system/bin/sleep" : "sleep";
 	const termination = darwin
 		? `csv=
 for id in $groups; do
@@ -316,7 +318,7 @@ done`
 		: `attempt=0
 while [ "$attempt" -le 2 ]; do
 	for id in $groups; do kill -STOP "-$id" 2>/dev/null || :; done
-	sleep 0.005
+	${sleep} 0.005
 	for id in $groups; do kill -STOP "-$id" 2>/dev/null || :; done
 	for id in $groups; do kill -KILL "-$id" 2>/dev/null || :; done
 	alive=0
@@ -324,7 +326,7 @@ while [ "$attempt" -le 2 ]; do
 		if kill -0 "-$id" 2>/dev/null; then alive=1; fi
 	done
 	if [ "$alive" -eq 0 ]; then break; fi
-	sleep 0.01
+	${sleep} 0.01
 	attempt=$((attempt + 1))
 done`;
 	return `trap '' INT HUP TERM
@@ -345,6 +347,22 @@ export interface OwnedProcessGroupLauncher {
 	shell: string;
 	args: string[];
 	path: string;
+}
+
+function getOwnedProcessGroupLauncher(): OwnedProcessGroupLauncher {
+	if (process.platform !== "android") return { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" };
+	const prefix = process.env.PREFIX;
+	if (prefix && isAbsolute(prefix)) {
+		const bin = join(prefix, "bin");
+		const shell = join(bin, "sh");
+		try {
+			accessSync(shell, constants.X_OK);
+			return { shell, args: [], path: `${bin}:/system/bin` };
+		} catch {
+			// A malformed or unavailable Termux prefix must not prevent watchdog startup.
+		}
+	}
+	return { shell: "/system/bin/sh", args: [], path: "/system/bin" };
 }
 
 function watchdogEnvironment(path: string): NodeJS.ProcessEnv {
@@ -501,25 +519,18 @@ export function untrackDetachedChildPid(pid: number): void {
 }
 
 /** Guard a foreground shell's process group so it is killed when this process dies without releasing it. */
-export function watchOwnedProcessGroup(
-	pid: number,
-	launcher: OwnedProcessGroupLauncher = { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" },
-): void {
-	if (process.platform === "win32") {
-		return;
-	}
-	detachedChildWatchdog ??= new DetachedChildWatchdog(launcher);
-	detachedChildWatchdog.watch(pid);
+export function watchOwnedProcessGroup(pid: number, launcher?: OwnedProcessGroupLauncher): void {
+	ownedProcessGroupWatchdog(launcher)?.watch(pid);
 }
 
-export function ensureOwnedProcessGroupWatchdog(
-	launcher: OwnedProcessGroupLauncher = { shell: "/bin/sh", args: [], path: "/bin:/usr/bin" },
-): void {
-	if (process.platform === "win32") {
-		return;
-	}
-	detachedChildWatchdog ??= new DetachedChildWatchdog(launcher);
-	detachedChildWatchdog.ensureChild();
+export function ensureOwnedProcessGroupWatchdog(launcher?: OwnedProcessGroupLauncher): void {
+	ownedProcessGroupWatchdog(launcher)?.ensureChild();
+}
+
+function ownedProcessGroupWatchdog(launcher: OwnedProcessGroupLauncher | undefined): DetachedChildWatchdog | undefined {
+	if (process.platform === "win32") return undefined;
+	detachedChildWatchdog ??= new DetachedChildWatchdog(launcher ?? getOwnedProcessGroupLauncher());
+	return detachedChildWatchdog;
 }
 
 export function releaseOwnedProcessGroup(pid: number): void {
