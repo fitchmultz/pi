@@ -1,6 +1,6 @@
 import type { AnyModel, AssistantMessageEventStream, ProviderRequestOptions, ProviderResponse } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "./error-body.ts";
-import { headersToRecord } from "./headers.ts";
+import { headersToRecord, parseRetryAfterMs } from "./headers.ts";
 import { isProviderLimitError } from "./retry.ts";
 
 const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
@@ -72,9 +72,8 @@ function getRetryDelayMs(error: ProviderError, retryIndex: number, maxRetryDelay
 
 	const retryAfter = error.headers?.get("retry-after");
 	if (retryAfter) {
-		const seconds = Number.parseFloat(retryAfter);
-		const delayMs = Number.isNaN(seconds) ? Date.parse(retryAfter) - Date.now() : seconds * 1000;
-		if (Number.isFinite(delayMs)) return validateServerRetryDelayMs(delayMs, maxRetryDelayMs, error.message);
+		const delayMs = parseRetryAfterMs(retryAfter);
+		if (delayMs !== undefined) return validateServerRetryDelayMs(delayMs, maxRetryDelayMs, error.message);
 	}
 
 	const exponentialDelay = Math.min(0.5 * 2 ** retryIndex, 8) * 1000;

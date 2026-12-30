@@ -788,4 +788,74 @@ describe("GitHub Copilot OAuth device flow", () => {
 
 		expect(accessTokenPollTimes).toEqual([startTime.getTime() + 5000, startTime.getTime() + 15000]);
 	});
+
+	it("parses digit-prefixed HTTP dates in Retry-After instead of leading digits", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-12-30T00:00:00Z"));
+
+		const modelId = requireModelId(githubCopilotProvider().getModels(), 0);
+		let policyRequestCount = 0;
+		stubGitHubCopilotLoginFetch({
+			models: () =>
+				jsonResponse({
+					data: [{ id: modelId, model_picker_enabled: true, policy: { state: "unconfigured" } }],
+				}),
+			policy: () => {
+				policyRequestCount += 1;
+				return policyRequestCount === 1
+					? jsonResponse({ error: "too many requests" }, 429, { "Retry-After": "30 Dec 2026 00:00:03 GMT" })
+					: new Response("", { status: 200 });
+			},
+		});
+
+		const loginPromise = loginGitHubCopilotForTest({
+			onDeviceCode: () => {},
+			onPrompt: async () => "",
+		});
+		// Device flow waits 1s before first poll -> now 00:00:01Z, so 00:00:03Z is 2s away.
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(policyRequestCount).toBe(1);
+		await vi.advanceTimersByTimeAsync(1999);
+		expect(policyRequestCount).toBe(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await loginPromise;
+
+		expect(policyRequestCount).toBe(2);
+	});
+
+	it("cancels unread response bodies for policy enable requests", async () => {
+		vi.useFakeTimers();
+
+		const providerModels = githubCopilotProvider().getModels();
+		const firstModelId = requireModelId(providerModels, 0);
+		const secondModelId = requireModelId(providerModels, 1);
+		const canceledModels: string[] = [];
+		stubGitHubCopilotLoginFetch({
+			models: () =>
+				jsonResponse({
+					data: [
+						{ id: firstModelId, model_picker_enabled: true, policy: { state: "unconfigured" } },
+						{ id: secondModelId, model_picker_enabled: true, policy: { state: "unconfigured" } },
+					],
+				}),
+			policy: (modelId) =>
+				new Response(
+					new ReadableStream({
+						cancel() {
+							canceledModels.push(modelId);
+						},
+					}),
+					{ status: modelId === firstModelId ? 200 : 500 },
+				),
+		});
+
+		const loginPromise = loginGitHubCopilotForTest({
+			onDeviceCode: () => {},
+			onPrompt: async () => "",
+		});
+		await vi.advanceTimersByTimeAsync(1000);
+		await loginPromise;
+
+		expect(canceledModels).toEqual([firstModelId, secondModelId]);
+	});
 });

@@ -61,4 +61,85 @@ describe("truncated assistant replay", () => {
 		const messages = [user, partial, call, result, done];
 		expect(transformMessages(messages, model)).toEqual(messages);
 	});
+
+	it("scopes toolCallIdMap per replayed assistant turn without letting skipped turns clear or mutate it", () => {
+		const foreignCall = (id: string): AssistantMessage => ({
+			...length([{ type: "toolCall", id, name: "lookup", arguments: {} }]),
+			api: "openai-responses",
+			provider: "openai",
+			model: "gpt-5",
+			stopReason: "toolUse",
+		});
+		const sameModelCall = (id: string): AssistantMessage => ({
+			...length([{ type: "toolCall", id, name: "lookup", arguments: {} }]),
+			stopReason: "toolUse",
+		});
+		const erroredTurn: AssistantMessage = {
+			...length([{ type: "toolCall", id: "call|1", name: "lookup", arguments: {} }]),
+			stopReason: "error",
+			errorMessage: "transient",
+		};
+		const emptyTruncatedTurn = length([thought]);
+		const resultFor = (toolCallId: string, text: string): Message => ({
+			role: "toolResult",
+			toolCallId,
+			toolName: "lookup",
+			content: [{ type: "text", text }],
+			isError: false,
+			timestamp: 2,
+		});
+
+		const messages: Message[] = [
+			user,
+			foreignCall("call|1"),
+			erroredTurn,
+			emptyTruncatedTurn,
+			resultFor("call|1", "first"),
+			sameModelCall("call|1"),
+			resultFor("call|1", "second"),
+		];
+
+		const transformed = transformMessages(messages, model, (id) => id.replace("|", "_"));
+		const toolResults = transformed.filter((msg) => msg.role === "toolResult");
+		expect(toolResults).toHaveLength(2);
+		expect(toolResults[0]).toMatchObject({ toolCallId: "call_1", isError: false });
+		expect(toolResults[1]).toMatchObject({ toolCallId: "call|1", isError: false });
+	});
+
+	it.each(["error", "aborted"] as const)(
+		"skips %s assistant turns before closing pending tool calls so real tool results are preserved",
+		(stopReason) => {
+			const call: AssistantMessage = {
+				...length([{ type: "toolCall", id: "call-1", name: "lookup", arguments: {} }]),
+				stopReason: "toolUse",
+			};
+			const skipped: AssistantMessage = {
+				...length([thought]),
+				stopReason,
+				...(stopReason === "error" ? { errorMessage: "transient failure" } : {}),
+			};
+			const realResult: Message = {
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "lookup",
+				content: [{ type: "text", text: "Found" }],
+				isError: false,
+				timestamp: 2,
+			};
+
+			const withResult = transformMessages([user, call, skipped, realResult], model);
+			expect(withResult).toEqual([user, call, realResult]);
+
+			// If no tool result follows, the orphaned call still gets a synthetic error result.
+			const withoutResult = transformMessages([user, call, skipped, user], model);
+			expect(withoutResult).toHaveLength(4);
+			expect(withoutResult[2]).toMatchObject({
+				role: "toolResult",
+				toolCallId: "call-1",
+				isError: true,
+				content: [{ type: "text", text: "No result provided" }],
+			});
+			expect(withoutResult[3]).toEqual(user);
+		},
+	);
 });

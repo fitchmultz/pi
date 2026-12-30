@@ -242,6 +242,35 @@ describe("Anthropic OAuth", { concurrent: false }, () => {
 			if (blocked) await new Promise<void>((resolve) => blocker.close(() => resolve()));
 		}
 	});
+
+	it.each([
+		{ name: "JSON array", body: [] },
+		{ name: "null", body: null },
+		{ name: "empty access_token", body: { access_token: " ", refresh_token: "secret-r", expires_in: 3600 } },
+		{ name: "missing refresh_token", body: { access_token: "secret-a", expires_in: 3600 } },
+		{ name: "non-positive expires_in", body: { access_token: "secret-a", refresh_token: "secret-r", expires_in: 0 } },
+		{ name: "string expires_in", body: { access_token: "secret-a", refresh_token: "secret-r", expires_in: "3600" } },
+	])("rejects malformed token responses in both exchange and refresh ($name)", async ({ body }) => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => jsonResponse(body)),
+		);
+
+		await expect(
+			anthropicOAuth.refresh(
+				{ type: "oauth", access: "old", refresh: "old-refresh", expires: 0 },
+				neverAbortedSignal,
+			),
+		).rejects.toThrow(/^Anthropic token refresh response missing required fields(?!.*secret)/);
+
+		await expect(
+			anthropicOAuth.login({
+				signal: neverAbortedSignal,
+				notify: () => {},
+				prompt: async (prompt) => (prompt.type === "select" ? "copy_code" : "copied-code"),
+			}),
+		).rejects.toThrow(/^Token exchange response missing required fields(?!.*secret)/);
+	});
 });
 
 // Binds the port, or resolves false when another socket holds it already: either way the port is taken. 53692 is

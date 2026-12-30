@@ -668,4 +668,126 @@ describe("OpenAI Codex OAuth", () => {
 			blocker.close();
 		}
 	});
+
+	it("decodes base64url JWT payloads with -, _, missing padding, and multi-byte UTF-8 characters", async () => {
+		// Craft a payload whose base64url encoding contains '-', '_', no '=' padding, and UTF-8 bytes.
+		const accountId = "acct-🚀-café-???";
+		const header = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
+		const payload = Buffer.from(
+			JSON.stringify({
+				"https://api.openai.com/auth": {
+					chatgpt_account_id: accountId,
+				},
+				pad: ">>>???",
+			}),
+		).toString("base64url");
+		expect(payload).toContain("-");
+		expect(payload).toContain("_");
+		expect(payload.length % 4).not.toBe(0);
+		const token = `${header}.${payload}.signature`;
+
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				jsonResponse({
+					access_token: token,
+					refresh_token: "refresh-token",
+					expires_in: 3600,
+				}),
+			),
+		);
+
+		const refreshed = await openaiCodexOAuth.refresh(
+			{ type: "oauth", access: "old", refresh: "old-refresh", expires: 0 },
+			neverAbortedSignal,
+		);
+		expect(refreshed.accountId).toBe(accountId);
+	});
+
+	it("generates browser OAuth state synchronously with Web Crypto getRandomValues", async () => {
+		const originalGetRandomValues = crypto.getRandomValues.bind(crypto);
+		vi.spyOn(crypto, "getRandomValues").mockImplementation(((array: ArrayBufferView<ArrayBuffer>) => {
+			if (array instanceof Uint8Array && array.length === 16) {
+				for (let i = 0; i < array.length; i++) array[i] = i;
+				return array;
+			}
+			return originalGetRandomValues(array);
+		}) as typeof crypto.getRandomValues);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				jsonResponse({
+					access_token: createAccessToken("acct-state"),
+					refresh_token: "refresh",
+					expires_in: 3600,
+				}),
+			),
+		);
+
+		let authUrl = "";
+		await openaiCodexOAuth.login({
+			signal: neverAbortedSignal,
+			notify: (event) => {
+				if (event.type === "auth_url") authUrl = event.url;
+			},
+			prompt: async (prompt) => {
+				if (prompt.type === "select") return "browser";
+				if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
+				const state = new URL(authUrl).searchParams.get("state");
+				return `http://localhost:1455/auth/callback?code=code&state=${state}`;
+			},
+		});
+
+		expect(new URL(authUrl).searchParams.get("state")).toBe("000102030405060708090a0b0c0d0e0f");
+	});
+
+	it("cancels unread response bodies for 403 and 404 pending device-auth polls", async () => {
+		vi.useFakeTimers();
+		const accessToken = createAccessToken("acct-cancel");
+		const canceledStatuses: number[] = [];
+		const makeTrackedPendingResponse = (status: number) =>
+			new Response(
+				new ReadableStream({
+					cancel() {
+						canceledStatuses.push(status);
+					},
+				}),
+				{ status },
+			);
+		const pollResponses = [
+			makeTrackedPendingResponse(403),
+			makeTrackedPendingResponse(404),
+			jsonResponse({
+				authorization_code: "oauth-code",
+				code_verifier: "device-code-verifier",
+			}),
+		];
+
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: unknown): Promise<Response> => {
+				const url = getUrl(input);
+				if (url === "https://auth.openai.com/api/accounts/deviceauth/usercode") {
+					return jsonResponse({ device_auth_id: "id", user_code: "ABCD-1234", interval: 1 });
+				}
+				if (url === "https://auth.openai.com/api/accounts/deviceauth/token") {
+					const response = pollResponses.shift();
+					if (!response) throw new Error("Unexpected extra poll");
+					return response;
+				}
+				if (url === "https://auth.openai.com/oauth/token") {
+					return jsonResponse({ access_token: accessToken, refresh_token: "refresh", expires_in: 3600 });
+				}
+				throw new Error(`Unexpected fetch URL: ${url}`);
+			}),
+		);
+
+		const loginPromise = loginOpenAICodexDeviceCodeForTest({ onDeviceCode: () => {} });
+		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(1000);
+		await vi.advanceTimersByTimeAsync(1000);
+
+		await expect(loginPromise).resolves.toMatchObject({ accountId: "acct-cancel" });
+		expect(canceledStatuses).toEqual([403, 404]);
+	});
 });

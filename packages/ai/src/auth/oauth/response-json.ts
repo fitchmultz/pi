@@ -1,5 +1,5 @@
-function isJsonObject(json: unknown): json is Record<string, unknown> {
-	return typeof json === "object" && json !== null;
+export function isJsonObject(json: unknown): json is Record<string, unknown> {
+	return typeof json === "object" && json !== null && !Array.isArray(json);
 }
 
 /**

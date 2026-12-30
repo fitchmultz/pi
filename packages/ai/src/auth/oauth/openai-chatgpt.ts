@@ -79,12 +79,13 @@ function authorizationResultFromManualInput(input: string, expectedState: string
 }
 
 function sendHtml(response: ServerResponse, status: number, body: string): void {
-	response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+	response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
 	response.end(body);
 }
 
 function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 	return new Promise((resolve, reject) => {
+		let settled = false;
 		let resolveResult!: (result: AuthorizationResult) => void;
 		let rejectResult!: (error: Error) => void;
 		const result = new Promise<AuthorizationResult>((resolveAuthorization, rejectAuthorization) => {
@@ -96,7 +97,7 @@ function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 		const server = createServer((request, response) => {
 			try {
 				const url = new URL(request.url || "", REDIRECT_URI);
-				if (url.pathname !== CALLBACK_PATH) {
+				if (request.method !== "GET" || url.pathname !== CALLBACK_PATH) {
 					sendHtml(response, 404, oauthErrorHtml("Callback route not found."));
 					return;
 				}
@@ -105,8 +106,13 @@ function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 					sendHtml(response, 400, oauthErrorHtml("OAuth state mismatch"));
 					return;
 				}
+				if (settled) {
+					sendHtml(response, 409, oauthErrorHtml("This sign-in has already been handled."));
+					return;
+				}
 				const error = url.searchParams.get("error");
 				if (error) {
+					settled = true;
 					sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
 					rejectResult(new Error(`ChatGPT authorization failed: ${error}`));
 					return;
@@ -121,6 +127,7 @@ function startCallbackServer(expectedState: string): Promise<CallbackServer> {
 					return;
 				}
 
+				settled = true;
 				sendHtml(response, 200, oauthSuccessHtml("Signed in to ChatGPT. You may now close this page."));
 				resolveResult(authorizationResult);
 			} catch {

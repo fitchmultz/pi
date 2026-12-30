@@ -36,6 +36,20 @@ export function removedProviderHeaderNames(...headerSources: (ProviderHeaders | 
 }
 
 const CREDENTIAL_HEADERS = new Set(["authorization", "cf-aig-authorization"]);
+const RETRY_AFTER_SECONDS_PATTERN = /^\s*-?\d+(?:\.\d+)?\s*$/;
+
+/**
+ * Parse an HTTP `Retry-After` header value (delay-seconds or HTTP-date) into milliseconds.
+ * Returns `undefined` when the value is neither a finite number of seconds nor a valid date.
+ */
+export function parseRetryAfterMs(retryAfter: string, now = Date.now()): number | undefined {
+	if (RETRY_AFTER_SECONDS_PATTERN.test(retryAfter)) {
+		const delayMs = Number(retryAfter) * 1000;
+		return Number.isFinite(delayMs) ? delayMs : undefined;
+	}
+	const timestamp = Date.parse(retryAfter);
+	return Number.isFinite(timestamp) ? timestamp - now : undefined;
+}
 
 /**
  * Whether `headers` carry a request credential that stands in for an API key: a non-empty

@@ -337,4 +337,18 @@ describe("Gemini native video", () => {
 		expect(response?.parts).toBeUndefined();
 		expect(response?.response?.output).toContain("(tool video omitted:");
 	});
+
+	it("rejects non-finite fps, startSec, and endSec video options", () => {
+		for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+			expect(googleVideoUnsupportedReason(model, { ...inline, options: { fps: bad } })).toBe(
+				"Gemini requires fps greater than 0 and at most 24",
+			);
+			expect(googleVideoUnsupportedReason(model, { ...inline, options: { startSec: bad } })).toBe(
+				"invalid video interval",
+			);
+			expect(googleVideoUnsupportedReason(model, { ...inline, options: { endSec: bad } })).toBe(
+				"invalid video interval",
+			);
+		}
+	});
 });

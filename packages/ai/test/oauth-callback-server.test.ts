@@ -205,6 +205,95 @@ describe("OAuth callback server", { concurrent: false }, () => {
 			spare.destroy();
 		}
 	});
+
+	it("replies HTTP 400 without unhandled rejections for malformed request targets", async () => {
+		const server = await start<string>();
+		const port = Number(new URL(server.redirectUri).port);
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const rawResponse = await new Promise<string>((resolve, reject) => {
+				const socket = createConnection({ host: "127.0.0.1", port }, () => {
+					socket.write("GET http://[invalid/callback HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+				});
+				let chunks = "";
+				socket.setEncoding("utf8");
+				socket.on("data", (chunk) => {
+					chunks += chunk;
+				});
+				socket.on("end", () => resolve(chunks));
+				socket.on("error", reject);
+			});
+			expect(rawResponse).toContain("HTTP/1.1 400");
+			expect(rawResponse).toContain("Invalid callback request.");
+			expect(unhandled).toEqual([]);
+
+			// Server remains healthy and still accepts the real callback.
+			const valid = await nativeFetch(callbackUrl(server.redirectUri, { code: "ok", state: "expected-state" }));
+			expect(valid.status).toBe(200);
+			await expect(server.wait()).resolves.toBe("completed:ok");
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
+
+	it.each(["resolve", "reject"] as const)(
+		"sends HTTP 409 instead of 200/502 when complete settles (%s) after abort",
+		async (outcome) => {
+			const controller = new AbortController();
+			const deferred = Promise.withResolvers<string>();
+			let completeStarted = false;
+			const server = await start<string>({
+				signal: controller.signal,
+				complete: () => {
+					completeStarted = true;
+					return deferred.promise;
+				},
+			});
+
+			const responsePromise = nativeFetch(callbackUrl(server.redirectUri, { code: "c", state: "expected-state" }));
+			await vi.waitFor(() => expect(completeStarted).toBe(true));
+
+			controller.abort();
+			await expect(server.wait()).rejects.toThrow("Login cancelled");
+
+			if (outcome === "resolve") deferred.resolve("late-value");
+			else deferred.reject(new Error("late-failure"));
+
+			const result = await page(await responsePromise);
+			expect(result.status).toBe(409);
+			expect(result.body).toContain("This sign-in has already ended.");
+			expect(result.body).not.toContain("Signed in to Example.");
+		},
+	);
+
+	it("does not throw when the socket is destroyed before complete settles", async () => {
+		const deferred = Promise.withResolvers<string>();
+		let completeStarted = false;
+		const server = await start<string>({
+			complete: () => {
+				completeStarted = true;
+				return deferred.promise;
+			},
+		});
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const responsePromise = nativeFetch(
+				callbackUrl(server.redirectUri, { code: "c", state: "expected-state" }),
+			).catch(() => undefined);
+			await vi.waitFor(() => expect(completeStarted).toBe(true));
+			server.close();
+			await responsePromise;
+			deferred.resolve("too-late");
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
 });
 
 describe("waitForCallbackOrManualInput", { concurrent: false }, () => {
