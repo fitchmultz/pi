@@ -399,7 +399,7 @@ class DetachedChildWatchdog {
 		if (liveWatchdog) {
 			child.stdin.end();
 		} else {
-			child?.stdin.destroy();
+			child?.stdin.destroy?.();
 			for (const pid of this.ownedProcessGroups) {
 				try {
 					process.kill(-pid, "SIGSTOP");

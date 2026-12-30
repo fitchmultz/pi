@@ -1,11 +1,7 @@
 import { convertImageBytesToPng } from "./image-convert.ts";
 import { compressImageLosslessly } from "./image-lossless.ts";
-import {
-	DEFAULT_IMAGE_RESIZE_MAX_BYTES,
-	formatDimensionNote,
-	type ImageResizeOptions,
-	resizeImage,
-} from "./image-resize.ts";
+import { formatDimensionNote, type ImageResizeOptions, resizeImage } from "./image-resize.ts";
+import { DEFAULT_IMAGE_RESIZE_MAX_BYTES } from "./image-resize-core.ts";
 import { getPngBytesDimensions } from "./mime.ts";
 
 export interface ProcessImageOptions {

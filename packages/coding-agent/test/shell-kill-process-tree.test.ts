@@ -144,12 +144,16 @@ describe("killTrackedDetachedChildren", () => {
 	])("installs a stop-before-kill watchdog script on $platform", ({ platform, expectedScript }) => {
 		Object.defineProperty(process, "platform", { configurable: true, value: platform });
 		spawnMock.mockReturnValue({
+			pid: 9001,
+			exitCode: null,
+			signalCode: null,
 			stdin: {
 				destroyed: false,
 				on: vi.fn(),
 				unref: vi.fn(),
 				write: vi.fn(() => true),
 				end: vi.fn(),
+				destroy: vi.fn(),
 			},
 			unref: vi.fn(),
 			once: vi.fn(),
@@ -172,6 +176,9 @@ describe("killTrackedDetachedChildren", () => {
 		const writes: string[] = [];
 		const end = vi.fn();
 		spawnMock.mockReturnValue({
+			pid: 9002,
+			exitCode: null,
+			signalCode: null,
 			stdin: {
 				destroyed: false,
 				on: vi.fn(),
@@ -181,6 +188,7 @@ describe("killTrackedDetachedChildren", () => {
 					return true;
 				}),
 				end,
+				destroy: vi.fn(),
 			},
 			unref: vi.fn(),
 			once: vi.fn(),
@@ -207,12 +215,16 @@ describe("killTrackedDetachedChildren", () => {
 				const handlers = new Map<string, () => void>();
 				children.push(handlers);
 				return {
+					pid: 9000 + children.length,
+					exitCode: null,
+					signalCode: null,
 					stdin: {
 						destroyed: false,
 						on: vi.fn(),
 						unref: vi.fn(),
 						write: vi.fn(() => true),
 						end: vi.fn(),
+						destroy: vi.fn(),
 					},
 					unref: vi.fn(),
 					once: vi.fn((event: string, handler: () => void) => {
@@ -251,5 +263,40 @@ describe("killTrackedDetachedChildren", () => {
 			killTrackedDetachedChildren();
 			vi.useRealTimers();
 		}
+	});
+
+	it("falls back to direct group kills when shutdown races an unspawned watchdog child", () => {
+		Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+		vi.spyOn(process, "kill").mockReturnValue(true);
+		const write = vi.fn(() => true);
+		const end = vi.fn();
+		const destroy = vi.fn();
+		spawnMock.mockReturnValue({
+			pid: undefined,
+			exitCode: null,
+			signalCode: null,
+			stdin: {
+				destroyed: false,
+				on: vi.fn(),
+				unref: vi.fn(),
+				write,
+				end,
+				destroy,
+			},
+			unref: vi.fn(),
+			once: vi.fn(),
+		});
+
+		watchOwnedProcessGroup(1234, { shell: "/nonexistent/sh", args: [], path: "/bin" });
+		expect(write).not.toHaveBeenCalled();
+
+		killTrackedDetachedChildren();
+
+		expect(end).not.toHaveBeenCalled();
+		expect(destroy).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(process.kill).mock.calls).toEqual([
+			[-1234, "SIGSTOP"],
+			[-1234, "SIGKILL"],
+		]);
 	});
 });
