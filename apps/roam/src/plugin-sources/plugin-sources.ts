@@ -230,6 +230,7 @@ const FAILED_LOAD = "it failed to load at the last start";
 export class SourcesBase implements PluginSources {
 	readonly #options: SourcesOptions;
 	#binding: SourcesBinding | undefined;
+	#activeBind: ActiveBind | undefined;
 	/** The app's rows and the records as committed (bootstrap rows until the startup commit read them whole). */
 	#app: readonly (AppSource | AppSourceBootstrap)[] = [];
 	#records: readonly (SourceRecord | SourceRecordBootstrap)[] = [];
@@ -578,30 +579,72 @@ export class SourcesBase implements PluginSources {
 		return { kind: "source", sources, publish: (own) => this.#startupCommit(own) };
 	}
 
+	/** Stops following `pi.json` and Chord's plugin marks. */
+	close(): void {
+		this.#activeBind?.dispose();
+	}
+
 	/** The plugins loaded: changes go through `binding`; `pi.json` is followed from now on. */
-	async bind(binding: SourcesBinding, context: Context): Promise<void> {
+	async bind(binding: SourcesBinding, context: Context): Promise<() => void> {
+		this.#activeBind?.dispose();
+		const current: ActiveBind = {
+			disposed: false,
+			detachConfig: undefined,
+			detachMarks: undefined,
+			dispose: () => {
+				if (current.disposed) return;
+				current.disposed = true;
+				if (this.#activeBind === current) this.#activeBind = undefined;
+				current.detachConfig?.();
+				current.detachConfig = undefined;
+				current.detachMarks?.();
+				current.detachMarks = undefined;
+			},
+		};
+		this.#activeBind = current;
 		this.#binding = binding;
 		const observer: FollowObserver<unknown> = {
 			advance: (call) => {
 				// `pi.json`'s state: the schema the reader checked.
-				if (call.kind === "value") this.#configChanged(call.value as ConfigState<PiConfig, unknown>);
+				if (!current.disposed && call.kind === "value")
+					this.#configChanged(call.value as ConfigState<PiConfig, unknown>);
 			},
 			end: () => {},
 		};
-		const attached = await this.#options.config.attach(PiConfigFile)(observer, context);
-		// `pi.json`'s state now: a generation may have come since the boot state the start read.
-		if (attached !== undefined) this.#configChanged(attached.value);
-		const marks = await binding.marks(
-			{
-				advance: (call) => {
-					// Chord's marks, as `marks` follows them.
-					if (call.kind === "value") this.#marksChanged(call.value as PluginMarks);
+		try {
+			const attached = await this.#options.config.attach(PiConfigFile)(observer, context);
+			if (attached !== undefined) {
+				if (current.disposed) {
+					attached.detach();
+					return current.dispose;
+				}
+				current.detachConfig = attached.detach;
+				// `pi.json`'s state now: a generation may have come since the boot state the start read.
+				this.#configChanged(attached.value);
+			}
+			const marks = await binding.marks(
+				{
+					advance: (call) => {
+						// Chord's marks, as `marks` follows them.
+						if (!current.disposed && call.kind === "value") this.#marksChanged(call.value as PluginMarks);
+					},
+					end: () => {},
 				},
-				end: () => {},
-			},
-			context,
-		);
-		if (marks !== undefined) this.#marksChanged(marks.value);
+				context,
+			);
+			if (marks !== undefined) {
+				if (current.disposed) {
+					marks.detach();
+					return current.dispose;
+				}
+				current.detachMarks = marks.detach;
+				this.#marksChanged(marks.value);
+			}
+		} catch (error) {
+			current.dispose();
+			throw error;
+		}
+		return current.dispose;
 	}
 
 	/**
@@ -1512,6 +1555,14 @@ export class SourcesBase implements PluginSources {
 		}
 	}
 }
+
+/** Per-bind disposable state for `SourcesBase.bind`. */
+type ActiveBind = {
+	disposed: boolean;
+	detachConfig: (() => void) | undefined;
+	detachMarks: (() => void) | undefined;
+	dispose(): void;
+};
 
 /** How long installing a copy's dependencies may take (`npm install` per install top): a large tree on a slow link. */
 const INSTALL_MS = 10 * 60_000;

@@ -82,6 +82,41 @@ describe("app pages", () => {
 		assert.match((await sw.shell()) ?? "", /base\.v2\.js/, "the network's page is kept once it came");
 	});
 
+	it("returns the HTML response without waiting for keepPage bundle prefetching and clears the PAGE_WAIT timer", async () => {
+		serving("v1");
+		await sw.install();
+		serving("v2");
+		const heldBundle = sw.hold("/_chord/web/base.v2.js");
+		const { answer, done } = sw.fetch(navigation("/w/pi/team"));
+		// HTML arrives immediately even though bundle prefetch inside keepPage is still blocked.
+		const response = await answer!;
+		assert.match(await response.text(), /base\.v2\.js/, "HTML response returned before bundle prefetch completed");
+		assert.deepEqual(sw.timers, [], "PAGE_WAIT timer cleared once the race settled");
+		let finished = false;
+		const waiting = done.then(() => {
+			finished = true;
+		});
+		await turn();
+		assert.equal(finished, false, "event.waitUntil stays open while keepPage finishes prefetching");
+		heldBundle.release(file("/* /_chord/web/base.v2.js */")());
+		await waiting;
+		assert.match((await sw.shell()) ?? "", /base\.v2\.js/, "shell updated by background keepPage");
+		assert.ok(
+			keptIn(sw, "pi-roam-app-bundle-v2")?.includes("/_chord/web/base.v2.js"),
+			"bundle prefetched in background",
+		);
+	});
+
+	it("clears the PAGE_WAIT timer when the network fetch fails", async () => {
+		serving("v1");
+		await sw.install();
+		sw.fail("/w/pi/team");
+		const { answer, done } = sw.fetch(navigation("/w/pi/team"));
+		assert.match(await (await answer!).text(), /base\.v1\.js/);
+		assert.deepEqual(sw.timers, [], "PAGE_WAIT timer cleared after network failure");
+		await done;
+	});
+
 	it("with no page kept, a failed network is a network error", async () => {
 		sw.fail("/");
 		assert.equal((await opened("/")).type, "error", "a network error, as without the worker");

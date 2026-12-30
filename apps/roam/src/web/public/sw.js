@@ -56,7 +56,7 @@ async function keepPage(response) {
 	const html = await response.clone().text();
 	const version = versionOf(html);
 	if (!version) return;
-	await (await caches.open(SHELL)).put("/", response.clone());
+	await (await caches.open(SHELL)).put("/", response);
 	const cache = await caches.open(bundleCache(version));
 	const files = [...html.matchAll(/(?:src|href)="(\/_chord\/web\/[^"]+)"/g)].map((match) => match[1]);
 	await Promise.all(
@@ -77,15 +77,16 @@ const isAppPage = (response) =>
 
 async function page(event) {
 	const request = event.request;
-	const network = fetch(request).then(async (response) => {
-		if (isAppPage(response)) await keepPage(response).catch(() => {});
-		return response;
-	});
-	// When the kept page answers first, the worker stays alive until the network's page is kept too: the next start
-	// gets the current version, instead of the kept one again whenever the network is slower than PAGE_WAIT.
-	event.waitUntil(network.catch(() => {}));
+	const network = fetch(request);
+	const keeping = network.then((response) => (isAppPage(response) ? keepPage(response.clone()) : undefined));
+	// Keep the worker alive until the network's page and its bundle files are kept, even when the HTML response or the
+	// kept shell already answered the navigation.
+	event.waitUntil(keeping.catch(() => {}));
 	const kept = () => caches.open(SHELL).then((cache) => cache.match("/"));
-	const waited = new Promise((resolve) => setTimeout(resolve, PAGE_WAIT, "waited"));
+	let timer;
+	const waited = new Promise((resolve) => {
+		timer = setTimeout(resolve, PAGE_WAIT, "waited");
+	});
 	try {
 		const first = await Promise.race([network, waited]);
 		if (first !== "waited") return first;
@@ -93,6 +94,8 @@ async function page(event) {
 		return (await kept()) ?? (await network);
 	} catch {
 		return (await kept()) ?? Response.error();
+	} finally {
+		clearTimeout(timer);
 	}
 }
 

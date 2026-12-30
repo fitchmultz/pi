@@ -58,6 +58,7 @@ import {
 	isPluginAbsent,
 	type PluginAbsenceState,
 	samePluginAbsenceState,
+	samePluginSet,
 } from "../plugin-absence.ts";
 import type { Asks } from "./access-rules.ts";
 import { ArchiveWrites } from "./archive.ts";
@@ -634,10 +635,23 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			const rows = pluginsView.rows();
 			const next = computePluginAbsence(rows.discovery, rows.applied(), rememberedApplied);
 			if (!samePluginAbsenceState(pluginAbsence, next)) {
+				const excludedChanged = !samePluginSet(pluginAbsence?.excluded ?? NO_PLUGINS, next?.excluded ?? NO_PLUGINS);
 				pluginAbsence = next;
-				world?.excludedChanged();
+				if (excludedChanged) world?.excludedChanged();
+				else world?.absenceChanged();
 				absenceRevision?.set(absenceRevision.value + 1);
 			}
+		};
+		const cleanupOpen = (error: Error): void => {
+			detachConfig?.();
+			detachConfig = undefined;
+			detachPlugins?.();
+			detachPlugins = undefined;
+			detachApplied?.();
+			detachApplied = undefined;
+			absenceRevision?.end({ kind: "failed", error });
+			absenceRevision = undefined;
+			resetDiscovery();
 		};
 		const uninstalledPlugin = (kind: KindName): boolean => {
 			if (kinds.value.has(kind)) return false;
@@ -664,95 +678,92 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					await tellEnded(tx, await elevationWrites.expire(tx, epochNow(), { archivedUnder: new Set() }), EXPIRED);
 					return owner.person;
 				}, ctx);
-				// `pi.json`'s state attached first and its first value installed before the World is made: no gap, and
-				// nothing is served before a policy is in place. A later state installs only when it is newer.
-				const attached = await runtime.value.config.attach(PiConfigFile)(
-					{
-						advance: (call) => {
-							// The file's states, as the config reader publishes them (a follow observer sees values untyped).
-							// A record removal's transaction runs under the store's live context once it is live.
-							if (call.kind === "value") installConfig(call.value as PiConfigState, live ?? ctx);
-						},
-						end: () => {},
-					},
-					ctx,
-				);
-				if (attached === undefined) throw new Error("things: pi.json's state can't be followed");
-				detachConfig = attached.detach;
-				installConfig(attached.value, ctx);
-				// Minimal test hosts omit `runtime.value.plugins`; real servers and testServer provide live discovery.
-				resetDiscovery();
-				absenceRevision = new FollowedValue<number>(0);
-				const gen = discoveryGeneration;
-				const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
-				if (pluginsView !== undefined) {
-					const attachedPlugins = await pluginsView.discovery(
+				try {
+					// `pi.json`'s state attached first and its first value installed before the World is made: no gap, and
+					// nothing is served before a policy is in place. A later state installs only when it is newer.
+					const attached = await runtime.value.config.attach(PiConfigFile)(
 						{
 							advance: (call) => {
-								if (call.kind !== "value" || gen !== discoveryGeneration) return;
-								readDiscovery(pluginsView);
+								// The file's states, as the config reader publishes them (a follow observer sees values untyped).
+								// A record removal's transaction runs under the store's live context once it is live.
+								if (call.kind === "value") installConfig(call.value as PiConfigState, live ?? ctx);
 							},
 							end: () => {},
 						},
 						ctx,
 					);
-					if (attachedPlugins !== undefined) {
-						detachPlugins = attachedPlugins.detach;
-						readDiscovery(pluginsView);
-					}
-					const attachedApplied = await pluginsView.applied(
-						{
-							advance: (call) => {
-								if (call.kind !== "value" || gen !== discoveryGeneration || !hasDiscovery) return;
-								readDiscovery(pluginsView);
+					if (attached === undefined) throw new Error("things: pi.json's state can't be followed");
+					detachConfig = attached.detach;
+					installConfig(attached.value, ctx);
+					// Minimal test hosts omit `runtime.value.plugins`; real servers and testServer provide live discovery.
+					resetDiscovery();
+					absenceRevision = new FollowedValue<number>(0);
+					const gen = discoveryGeneration;
+					const pluginsView = runtime.value.plugins as ServerRuntime["plugins"] | undefined;
+					if (pluginsView !== undefined) {
+						const attachedPlugins = await pluginsView.discovery(
+							{
+								advance: (call) => {
+									if (call.kind !== "value" || gen !== discoveryGeneration) return;
+									readDiscovery(pluginsView);
+								},
+								end: () => {},
 							},
-							end: () => {},
+							ctx,
+						);
+						if (attachedPlugins !== undefined) {
+							detachPlugins = attachedPlugins.detach;
+							readDiscovery(pluginsView);
+						}
+						const attachedApplied = await pluginsView.applied(
+							{
+								advance: (call) => {
+									if (call.kind !== "value" || gen !== discoveryGeneration || !hasDiscovery) return;
+									readDiscovery(pluginsView);
+								},
+								end: () => {},
+							},
+							ctx,
+						);
+						if (attachedApplied !== undefined) {
+							detachApplied = attachedApplied.detach;
+							if (hasDiscovery) readDiscovery(pluginsView);
+						}
+					}
+					const catalog = () => catalogOf(kindTable(), workspaceKinds.value, policy.now!);
+					world = new World(
+						caches,
+						{
+							kinds: kindsNow,
+							policy: () => policy.now!,
+							catalog,
+							marks: () => marksRegistry.value,
+							summaries,
+							selections: () => selectionsRegistry.value,
+							verifiedGroupSource,
+							// At the store's turn: the caches and the World's memos are those of every earlier commit.
+							archived: (source, read) =>
+								self.tx(async (tx) => {
+									read.started();
+									const found = await archivedRows(tx, t, world!.listReads(), source);
+									read.depends(found.depends);
+									return found.rows;
+								}, ctx),
+							clock: SYSTEM_CLOCK,
+							machineOwner: () => machineOwner!,
+							excluded: () => pluginAbsence?.excluded ?? NO_PLUGINS,
+							uninstalledPlugin,
 						},
 						ctx,
 					);
-					if (attachedApplied !== undefined) {
-						detachApplied = attachedApplied.detach;
-						if (hasDiscovery) readDiscovery(pluginsView);
-					}
+					return world;
+				} catch (error) {
+					cleanupOpen(error instanceof Error ? error : new Error("things: store open failed"));
+					throw error;
 				}
-				const catalog = () => catalogOf(kindTable(), workspaceKinds.value, policy.now!);
-				world = new World(
-					caches,
-					{
-						kinds: kindsNow,
-						policy: () => policy.now!,
-						catalog,
-						marks: () => marksRegistry.value,
-						summaries,
-						selections: () => selectionsRegistry.value,
-						verifiedGroupSource,
-						// At the store's turn: the caches and the World's memos are those of every earlier commit.
-						archived: (source, read) =>
-							self.tx(async (tx) => {
-								read.started();
-								const found = await archivedRows(tx, t, world!.listReads(), source);
-								read.depends(found.depends);
-								return found.rows;
-							}, ctx),
-						clock: SYSTEM_CLOCK,
-						machineOwner: () => machineOwner!,
-						excluded: () => pluginAbsence?.excluded ?? NO_PLUGINS,
-						uninstalledPlugin,
-					},
-					ctx,
-				);
-				return world;
 			},
 			(opened) => {
-				detachConfig?.();
-				detachConfig = undefined;
-				detachPlugins?.();
-				detachPlugins = undefined;
-				detachApplied?.();
-				detachApplied = undefined;
-				absenceRevision?.end({ kind: "failed", error: new Error("things: store closed") });
-				absenceRevision = undefined;
-				resetDiscovery();
+				cleanupOpen(new Error("things: store closed"));
 				opened.close();
 			},
 		);
