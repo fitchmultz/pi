@@ -211,6 +211,26 @@ describe("a page's batches", () => {
 });
 
 describe("a worker's batches", () => {
+	it("W2-S07-13: rejects zero-observation metrics before they can reach the store", async () => {
+		const worker = { kind: "worker", key: "project|p1" };
+		const { client, batches } = await ingesting(worker, { [JSON.stringify(worker)]: worker.key });
+		const { ingest } = await client.get(WorkerTelemetry, {}, context);
+		const metrics = [
+			{
+				intervalMs: 10_000,
+				name: "hits",
+				kind: "counter" as const,
+				attributes: {},
+				count: 0,
+				sum: 0,
+				min: -1,
+				max: 1,
+			},
+		];
+		await expect(ingest!({ spans: [], metrics }, context)).rejects.toMatchObject({ code: "invalid" });
+		expect(batches).toEqual([]);
+	});
+
 	it("writes a worker's spans and metrics as they are, stamped with its host; anyone else has nothing to call", async () => {
 		const worker = { kind: "worker", key: "project|p1" };
 		const { client, batches } = await ingesting(worker, { [JSON.stringify(worker)]: "project|p1" });

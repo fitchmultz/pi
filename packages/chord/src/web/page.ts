@@ -5,7 +5,7 @@
 // the server's base bundle changed, records its telemetry when asked (sent to the server's `PageTelemetry`), and hands
 // the host to the app's render.
 
-import { BACKGROUND_CONTEXT } from "../context/index.ts";
+import { BACKGROUND_CONTEXT, type Context } from "../context/index.ts";
 import type { Principal } from "../data/index.ts";
 import type { PluginFacet } from "../host/index.ts";
 import { type PartLimits, type WebSocketLike, webSocketLink } from "../link/index.ts";
@@ -114,11 +114,27 @@ export async function startPage<P extends Principal>(options: PageOptions<P>): P
 		...(options.follow === false ? { follow: false } : {}),
 		onError,
 	});
-	if (recorder !== undefined) sendEvery(sendPageTelemetry(client.host, recorder, BACKGROUND_CONTEXT));
-	if (themes) await followThemes(client.host, BACKGROUND_CONTEXT);
-	await followLanguage(client.host, (report) => onError({ kind: "messages", report }), BACKGROUND_CONTEXT);
-	options.render(client.host);
-	return client;
+	const teardowns: (() => void)[] = [];
+	const stop = async (context: Context): Promise<void> => {
+		try {
+			await Promise.all(teardowns.splice(0).map(async (teardown) => teardown()));
+		} finally {
+			await client.stop(context);
+		}
+	};
+	try {
+		if (recorder !== undefined)
+			teardowns.push(sendEvery(sendPageTelemetry(client.host, recorder, BACKGROUND_CONTEXT)));
+		if (themes) teardowns.push(await followThemes(client.host, BACKGROUND_CONTEXT));
+		teardowns.push(
+			await followLanguage(client.host, (report) => onError({ kind: "messages", report }), BACKGROUND_CONTEXT),
+		);
+		options.render(client.host);
+		return { host: client.host, stop };
+	} catch (error) {
+		await stop(BACKGROUND_CONTEXT).catch(() => {});
+		throw error;
+	}
 }
 
 /** How many finished spans a page keeps while it cannot send (past it new ones are dropped). */
@@ -128,11 +144,17 @@ const PAGE_QUEUE = 1000;
 const PAGE_SEND_MS = 3000;
 
 /** Sends with `sender` every `PAGE_SEND_MS` and at once when the page is hidden (it may not come back). */
-function sendEvery(sender: TelemetrySender): void {
-	setInterval(() => void sender.send(false), PAGE_SEND_MS);
-	document.addEventListener("visibilitychange", () => {
+function sendEvery(sender: TelemetrySender): () => void {
+	const timer = setInterval(() => void sender.send(false), PAGE_SEND_MS);
+	const visible = (): void => {
 		if (document.visibilityState === "hidden") void sender.send(true);
-	});
+	};
+	document.addEventListener("visibilitychange", visible);
+	return () => {
+		clearInterval(timer);
+		document.removeEventListener("visibilitychange", visible);
+		sender.stop();
+	};
 }
 
 /** The server's current base bundle hash (`undefined` when it cannot be asked: offline, restarting). */

@@ -48,6 +48,30 @@ telemetryStoreConformance("Durable Object SQLite telemetry store conformance", a
 });
 
 describe("SQLite telemetry reads", () => {
+	it.each([1.005, 2.007])("W2-S07-14: includes a trace exactly at both rounded bounds (%d ms)", async (startedMs) => {
+		vi.spyOn(Date, "now").mockReturnValue(1000);
+		await using f = await fixture();
+		f.context.ingest({
+			spans: [
+				{
+					id: "s:1",
+					traceId: "s:1",
+					name: "root",
+					startedMs,
+					endedMs: startedMs,
+					attributes: {},
+					events: [],
+					links: [],
+					status: { status: "ok" },
+				},
+			],
+			metrics: [],
+		});
+		await f.flush();
+		const { traces } = await f.store.findTraces({ startMin: startedMs, startMax: startedMs });
+		expect(traces.map(({ traceId }) => traceId)).toEqual(["s:1"]);
+	});
+
 	it("uses two span queries for a page, not one query per trace", async () => {
 		await using f = await fixture();
 		for (let index = 0; index < 25; index++) await f.context.startSpan({ name: "root" }, () => {});

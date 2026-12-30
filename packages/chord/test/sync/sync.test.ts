@@ -11,7 +11,7 @@ import { int, opt, str } from "../../src/contracts/index.ts";
 import { openNodeSqliteDatabase } from "../../src/sqlite/node.ts";
 import { type Backend, sqliteBackend } from "../../src/store/backend.ts";
 import type { StagedWrite } from "../../src/store/step.ts";
-import { type ChordStore, openStore, type Store } from "../../src/store/store.ts";
+import { ChordStore, openStore, type Store } from "../../src/store/store.ts";
 import { defineTable } from "../../src/store/table.ts";
 import { TableChanges } from "../../src/store/table-changes.ts";
 import { TableHandle } from "../../src/store/table-handle.ts";
@@ -297,6 +297,13 @@ describe("remoteHistory", () => {
 		snapshots: [4],
 	};
 
+	it("W2-S07-07: stops the history at a regressing slot", () => {
+		const first = slot(0, 4, "laptop");
+		const corrupt = { batches: [first, slot(4, 2, "laptop")], snapshots: [] };
+		expect(remoteHistory(corrupt)).toEqual({ batches: [first], head: 4 });
+		expect(remoteHead(corrupt)).toBe(4);
+	});
+
 	it("restores from the newest snapshot along the chain of slots", () => {
 		expect(remoteHistory(listing)).toEqual({ snapshot: 4, batches: [slot(4, 10, "a"), slot(10, 12, "b")], head: 12 });
 		expect(remoteHead(listing)).toBe(12);
@@ -544,6 +551,29 @@ describe("syncing a session between devices", () => {
 		expect((await upload()).type).toBe("uploaded");
 	});
 
+	it("W2-S07-08: leaves the outbox alone when its own existing slot reaches past the local head", async () => {
+		const store = await remote();
+		const batches = seedBatches();
+		const uploader = device("laptop", store);
+		await uploader.commit(batches.slice(0, 5));
+		await uploader.upload();
+		const remoteStore = await uploader.store();
+		const recovered = device("laptop", store);
+		await recovered.commit(batches.slice(0, 3));
+		const local = await recovered.store();
+		const before = await readOutbox(local, 0, 100, context);
+		expect(await recovered.upload()).toEqual({
+			type: "behind",
+			head: local.lastSeq,
+			syncedHead: remoteStore.lastSeq,
+		});
+		expect(await recovered.state.get(SESSION, context)).toEqual({ syncedHead: remoteStore.lastSeq });
+		expect(local.outbox!.floor).toBe(0);
+		expect(await readOutbox(local, 0, 100, context)).toEqual(before);
+		expect(await recovered.pull()).toBe(remoteStore.lastSeq);
+		expect(await reads(local)).toEqual(await reads(remoteStore));
+	});
+
 	it("creates slots only where the history ends", async () => {
 		const store = await remote();
 		const batches = seedBatches();
@@ -712,7 +742,7 @@ describe("syncing a session between devices", () => {
 		}
 	});
 
-	it("refuses a store archive that does not end at its slot's end", async () => {
+	it("W2-S07-04: refuses an archive with the wrong head without bookmarking it and closes it once", async () => {
 		const laptop = device("laptop", await remote());
 		await laptop.commit(seedBatches().slice(0, 3));
 		const source = await laptop.store();
@@ -720,15 +750,21 @@ describe("syncing a session between devices", () => {
 		await store.putBatch(SESSION, 0, source.lastSeq - 1, "laptop", encodeSnapshot(source.export(context)), context, {
 			archive: true,
 		});
+		const target = await backend();
+		const close = vi.spyOn(ChordStore.prototype, "close");
+		const state = new MemoryState();
 		await expect(
 			pullSession({
 				sessionId: SESSION,
 				store,
-				local: { kind: "empty", backend: await backend() },
-				state: new MemoryState(),
+				local: { kind: "empty", backend: target },
+				state,
 				context,
 			}),
 		).rejects.toThrow(LogFormatError);
+		expect(await state.get(SESSION, context)).toEqual({ syncedHead: 0 });
+		expect(close).toHaveBeenCalledOnce();
+		close.mockRestore();
 	});
 
 	it("folds the history into a snapshot that restores the session, and keeps its slots taken", async () => {
@@ -930,13 +966,38 @@ describe("remote bodies", () => {
 		await laptop.upload();
 		const replica = device("replica", store);
 		await replica.pull();
-		// An archive slot after the replica's head: a full state, which does not apply on top of its store.
+		// A log batch that stops before its slot's end.
 		const head = remoteHead(await store.list(SESSION, context));
-		await store.putBatch(SESSION, head, head + 1, "laptop", encodeBatch([]), context, { archive: true });
+		await store.putBatch(SESSION, head, head + 1, "laptop", encodeBatch([]), context);
 
-		await expect(replica.pull()).rejects.toThrow(HistoryUnavailableError);
+		await expect(replica.pull()).rejects.toThrow(LogFormatError);
 		expect(readers.opened).toBeGreaterThan(1);
 		expect(readers.closed).toBe(readers.opened);
+	});
+
+	it("W2-S07-05: refuses an archive for an open copy before opening its body or writing pull state", async () => {
+		const store = await remote();
+		const copy = device("laptop", store);
+		await copy.commit(seedBatches().slice(0, 2));
+		await copy.upload();
+		const local = await copy.store();
+		const head = local.lastSeq;
+		await store.putBatch(SESSION, head, head + 1, "laptop", encodeBatch([]), context, { archive: true });
+		const getBatch = vi.fn(async () => {
+			throw new Error("unreachable remote body");
+		});
+		const bookmarks = vi.spyOn(copy.state, "set");
+		await expect(
+			pullSession({
+				sessionId: SESSION,
+				store: overriding(store, { getBatch }),
+				local: { kind: "store", store: local },
+				state: copy.state,
+				context,
+			}),
+		).rejects.toThrow(HistoryUnavailableError);
+		expect(getBatch).not.toHaveBeenCalled();
+		expect(bookmarks).not.toHaveBeenCalled();
 	});
 });
 
@@ -1077,6 +1138,32 @@ describe("host pieces", () => {
 		for (const id of ["..", "../x", "a/b", "", ".hidden"]) {
 			await expect(store.list(id, context)).rejects.toThrow("Invalid session ID");
 		}
+	});
+
+	it("W2-S07-07: refuses invalid slot sequences before reading a body", async () => {
+		const store = await remote();
+		const body = { [Symbol.asyncIterator]: vi.fn(() => encodeBatch([])[Symbol.asyncIterator]()) };
+		for (const [after, to] of [
+			[0, 0],
+			[0, 0.5],
+			[0, Number.MAX_SAFE_INTEGER + 1],
+			[-1, 1],
+			[0.5, 1],
+		] as const) {
+			await expect(store.putBatch(SESSION, after, to, "laptop", body, context)).rejects.toThrow(RangeError);
+		}
+		expect(body[Symbol.asyncIterator]).not.toHaveBeenCalled();
+		expect(await store.list(SESSION, context)).toEqual({ batches: [], snapshots: [] });
+	});
+
+	it("W2-S07-07: refuses a non-advancing on-disk slot", async () => {
+		const store = await remote();
+		await store.putMeta(SESSION, {}, context);
+		await writeFile(
+			join(directories.at(-1)!, SESSION, "slots", "0000000000000000.json"),
+			JSON.stringify(slot(0, 0, "laptop")),
+		);
+		await expect(store.list(SESSION, context)).rejects.toThrow(LogFormatError);
 	});
 
 	it("keeps sync state in files", async () => {
@@ -1416,6 +1503,26 @@ describe("FlushScheduler", () => {
 		expect(errors).toHaveLength(2);
 		await time.advance(60_000);
 		expect(attempts).toHaveLength(3);
+	});
+
+	it("W2-S07-09: a successful retry clears backoff even if the wall clock later goes backwards", async () => {
+		const time = clock();
+		const attempts: number[] = [];
+		const scheduler = new FlushScheduler({
+			...time,
+			flush: async () => {
+				attempts.push(time.now());
+				if (attempts.length === 1) throw new Error("offline");
+			},
+			onError: () => {},
+		});
+		scheduler.notify(true);
+		await time.advance(1200);
+		expect(attempts).toEqual([200, 1200]);
+		await time.advance(-1200);
+		scheduler.notify(true);
+		await time.advance(200);
+		expect(attempts).toEqual([200, 1200, 200]);
 	});
 
 	it("closes after the flush underway with one more flush, and schedules nothing after it", async () => {

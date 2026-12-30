@@ -98,17 +98,19 @@ export class TelemetryRecorder implements TelemetryContext, TelemetryPropagation
 	}
 
 	/**
-	 * Takes the queued spans (at most `limit`, the oldest) and the metric intervals that are over (every one with
-	 * `partial`); the spans keep counting against the capacity until `release`.
+	 * Takes the queued spans (at most `limit`, the oldest) and metrics outside the current interval (all intervals
+	 * with `partial`), up to `metricLimit` rows. Both keep counting against their capacity until `release`.
 	 */
-	take(partial: boolean, limit = Number.POSITIVE_INFINITY): TelemetryBatch {
+	take(partial: boolean, limit = Number.POSITIVE_INFINITY, metricLimit = Number.POSITIVE_INFINITY): TelemetryBatch {
 		const spans = this.#spans.length <= limit ? this.#spans : this.#spans.slice(0, limit);
 		this.#spans = spans === this.#spans ? [] : this.#spans.slice(limit);
 		this.#inFlight = spans.length;
 		const metrics: StoredMetric[] = [];
 		const current = intervalOf(Date.now());
-		for (const [key, { key: _series, ...metric }] of this.#measurements) {
-			if (!partial && metric.intervalMs >= current) continue;
+		for (const [key, row] of this.#measurements) {
+			if (metrics.length >= metricLimit) break;
+			if (!partial && row.intervalMs === current) continue;
+			const { key: _series, ...metric } = row;
 			metrics.push(metric);
 			this.#measurements.delete(key);
 		}
@@ -131,7 +133,7 @@ export class TelemetryRecorder implements TelemetryContext, TelemetryPropagation
 	pending(partial: boolean): boolean {
 		if (this.#spans.length > 0) return true;
 		const current = intervalOf(Date.now());
-		for (const metric of this.#measurements.values()) if (partial || metric.intervalMs < current) return true;
+		for (const metric of this.#measurements.values()) if (partial || metric.intervalMs !== current) return true;
 		return false;
 	}
 

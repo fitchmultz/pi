@@ -1,6 +1,6 @@
 // The sync wire format, as streams: outbox commits as versioned, gzip-compressed JSON lines, snapshots as store
 // archives, and decoding that holds one line at a time.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
 import { createDocument } from "../../src/store/engine.ts";
 import type { ChordStore } from "../../src/store/store.ts";
@@ -72,6 +72,45 @@ async function* chunked(bytes: Uint8Array, size: number): SyncBody {
 }
 
 describe("batch bodies", () => {
+	it("W2-S07-06: closes a stalled source and waits for its cleanup when decoding stops", async () => {
+		const bytes = await bytesOf(encodeBatch([{ seq: 1, nextId: 2, writes: [] }]));
+		const reading = Promise.withResolvers<void>();
+		const pending = Promise.withResolvers<IteratorResult<Uint8Array>>();
+		const cleanup = Promise.withResolvers<void>();
+		const close = vi.fn(async (): Promise<IteratorResult<Uint8Array>> => {
+			await cleanup.promise;
+			return { done: true, value: undefined };
+		});
+		let reads = 0;
+		const body: SyncBody = {
+			[Symbol.asyncIterator]: () => ({
+				next: async () => {
+					if (++reads === 1) return { done: false, value: bytes };
+					reading.resolve();
+					return pending.promise;
+				},
+				return: close,
+			}),
+		};
+		const commits = decodeBatch(body);
+		expect((await commits.next()).value).toMatchObject({ seq: 1 });
+		await reading.promise;
+		let stopped = false;
+		const stopping = commits.return(undefined).then(() => {
+			stopped = true;
+		});
+		try {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(close).toHaveBeenCalledOnce();
+			expect(stopped).toBe(false);
+		} finally {
+			cleanup.resolve();
+			await stopping;
+			pending.resolve({ done: true, value: undefined });
+		}
+		expect(reads).toBe(2);
+	});
+
 	it("round-trip outbox commits, whatever the chunks", async () => {
 		const store = await seeded();
 		try {
@@ -85,6 +124,30 @@ describe("batch bodies", () => {
 		} finally {
 			await store.close(context);
 		}
+	});
+
+	it("W2-S07-06: cancels a response stream whose next network chunk never arrives", async () => {
+		const bytes = await bytesOf(encodeBatch([{ seq: 1, nextId: 2, writes: [] }]));
+		const controller = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+		const cancel = vi.fn();
+		const body = new ReadableStream<Uint8Array>({
+			start: (stream) => {
+				controller.resolve(stream);
+				stream.enqueue(bytes);
+			},
+			cancel,
+		});
+		const commits = decodeBatch(body as unknown as SyncBody);
+		expect((await commits.next()).value).toMatchObject({ seq: 1 });
+		const stopped = commits.return(undefined);
+		try {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(cancel).toHaveBeenCalledOnce();
+		} finally {
+			if (cancel.mock.calls.length === 0) (await controller.promise).close();
+			await stopped;
+		}
+		expect(body.locked).toBe(false);
 	});
 
 	it("refuse a body that ends inside a line", async () => {

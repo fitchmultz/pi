@@ -46,7 +46,7 @@ import {
 	type PluginFacet,
 	str,
 } from "../../../src/index.ts";
-import { HostProvider, useMessages, usePageState, useRegistry } from "../../../src/react/index.ts";
+import { HostProvider, useHold, useMessages, usePageState, useRegistry } from "../../../src/react/index.ts";
 import { pageState } from "../../../src/surfaces/page-state.ts";
 import { applying } from "../../../src/surfaces/reloads.ts";
 import { NO_TRANSLATIONS } from "../../../src/surfaces/translations.ts";
@@ -455,6 +455,37 @@ describe("readers after a client reload (hot swap)", () => {
 				await applied;
 			});
 	}
+
+	it("W2-S07-01: the first render after changing the host or contract never sees the previous hold", async () => {
+		const OtherMode = local("test.other.mode", {
+			version: 1,
+			params: {},
+			members: { mode: str(), set: method(str()) },
+		});
+		const seen: unknown[] = [];
+		function Reader({ type }: { readonly type: typeof DeskMode | typeof OtherMode }): null {
+			const ref = useHold(type, {});
+			useLayoutEffect(() => void seen.push(ref));
+			return null;
+		}
+		const shown = await mount([], () => h(Reader, { type: DeskMode }));
+		const other = createHost({ onError: () => {} });
+		await other.load([], context);
+		try {
+			expect(seen.at(-1)).toBeDefined();
+			for (const type of [DeskMode, OtherMode]) {
+				const previous = seen.at(-1);
+				seen.length = 0;
+				await flushed(() => shown.root.render(h(HostProvider, { host: other }, h(Reader, { type }))));
+				expect(seen[0]).toBeUndefined();
+				expect(seen.at(-1)).toBeDefined();
+				expect(seen.at(-1)).not.toBe(previous);
+			}
+		} finally {
+			await flushed(() => shown.root.unmount());
+			await other.close(context);
+		}
+	});
 
 	it("renders a reader that changed during an apply twice more: the replaced generation is collected", async () => {
 		const tokens = new Map<number, WeakRef<object>>();

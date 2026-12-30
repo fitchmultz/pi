@@ -3,6 +3,7 @@
 import type { Context } from "../context/index.ts";
 import type { SyncBody } from "./batch.ts";
 import { isNotFound, type SyncFileReader, type SyncFileSystem, unwrap } from "./files.ts";
+import { LogFormatError } from "./lines.ts";
 import {
 	type BatchInfo,
 	type JsonObject,
@@ -109,6 +110,8 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 		context: Context,
 		options: { readonly archive?: boolean },
 	): Promise<PutBatchResult> {
+		if (!Number.isSafeInteger(after) || after < LOG_START || !Number.isSafeInteger(to) || to <= after)
+			throw new RangeError(`Invalid sync slot: ${after} to ${to}`);
 		const existing = await this.#slot(sessionId, after, context);
 		if (existing !== undefined) return { type: "exists", to: existing.to, device: existing.device };
 		const filed = await this.#headFile(sessionId, context);
@@ -184,10 +187,12 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 	async #chainEnd(sessionId: string, at: Seq, context: Context): Promise<{ head: Seq; last?: BatchInfo }> {
 		let last: BatchInfo | undefined;
 		for (let next = await this.#slot(sessionId, at, context); next !== undefined; ) {
+			if (next.to <= at) break;
 			last = next;
-			next = await this.#slot(sessionId, next.to, context);
+			at = next.to;
+			next = await this.#slot(sessionId, at, context);
 		}
-		return { head: last?.to ?? at, ...(last === undefined ? {} : { last }) };
+		return { head: at, ...(last === undefined ? {} : { last }) };
 	}
 
 	/**
@@ -315,7 +320,23 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 
 	async #slot(sessionId: string, after: Seq, context: Context): Promise<BatchInfo | undefined> {
 		const bytes = await this.#read(context, sessionId, "slots", `${pad(after)}.json`);
-		return bytes === undefined ? undefined : (JSON.parse(new TextDecoder().decode(bytes)) as BatchInfo);
+		if (bytes === undefined) return undefined;
+		const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+		const slot = parsed as Partial<Record<keyof BatchInfo, unknown>> | null;
+		if (
+			!Number.isSafeInteger(after) ||
+			after < LOG_START ||
+			slot?.after !== after ||
+			typeof slot.to !== "number" ||
+			!Number.isSafeInteger(slot.to) ||
+			slot.to <= after ||
+			typeof slot.device !== "string" ||
+			(slot.archive !== undefined && slot.archive !== true) ||
+			(slot.folded !== undefined && slot.folded !== true)
+		) {
+			throw new LogFormatError(`Invalid sync slot after ${after}`);
+		}
+		return slot as BatchInfo;
 	}
 
 	async #names(context: Context, sessionId: string, ...parts: string[]): Promise<string[]> {

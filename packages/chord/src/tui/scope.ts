@@ -37,9 +37,14 @@ export class TuiScope<P extends Principal = Principal> {
 		this.#changed = changed;
 	}
 
-	/** A reference to `Type` with `params`, held until `dispose`; its state changes call `changed`. */
+	/** A reference to `Type` with `params`, held until `dispose`; throws if already disposed. */
 	hold<C extends Contract>(Type: C, params: ParamsOf<C>): Reference<C> {
+		this.#abort.signal.throwIfAborted();
 		const held = this.#host.hold(Type, params, this.#context());
+		if (this.#abort.signal.aborted) {
+			held.release();
+			return held;
+		}
 		this.#releases.push(() => held.release());
 		this.#follow(held.state);
 		return held;
@@ -95,11 +100,14 @@ export class TuiScope<P extends Principal = Principal> {
 	 * (`host.usableRegistry`) is read at once, so the first draw has it; otherwise it comes once usable (`host.registry`).
 	 */
 	registry<C, V>(R: Registry<C, V>): () => V | undefined {
+		if (this.#abort.signal.aborted) return () => undefined;
 		const now = this.#host.usableRegistry(R);
+		if (this.#abort.signal.aborted) return () => undefined;
 		if (now !== undefined) return this.watch(now);
 		let read: () => V | undefined = () => undefined;
 		this.#host.registry(R, this.#context()).then(
 			(value) => {
+				if (this.#abort.signal.aborted) return;
 				read = this.watch(value);
 				if (!this.#abort.signal.aborted) this.#changed();
 			},
@@ -164,7 +172,13 @@ export class TuiScope<P extends Principal = Principal> {
 	pageState<T>(key: string, initial: T): PageState<T> {
 		const state = pageState(this.#host, key, initial);
 		// A closure of its own: two scopes may share one `changed`, and subscribers are a set of functions.
-		this.#releases.push(state.subscribe(() => this.#changed()));
+		if (!this.#abort.signal.aborted) {
+			this.#releases.push(
+				state.subscribe(() => {
+					if (!this.#abort.signal.aborted) this.#changed();
+				}),
+			);
+		}
 		return state;
 	}
 
@@ -174,7 +188,13 @@ export class TuiScope<P extends Principal = Principal> {
 	 */
 	messages<N extends string, M>(messages: Messages<N, M>): Translator<N, M> {
 		const language = hostLanguage(this.#host);
-		this.#releases.push(language.subscribe(() => this.#changed()));
+		if (!this.#abort.signal.aborted) {
+			this.#releases.push(
+				language.subscribe(() => {
+					if (!this.#abort.signal.aborted) this.#changed();
+				}),
+			);
+		}
 		return messages.reading(language.read);
 	}
 

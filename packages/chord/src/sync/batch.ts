@@ -10,6 +10,37 @@ import { decodeLogLine, encodeLogLine, LogFormatError } from "./lines.ts";
 /** A body on the remote: its bytes in chunks, read once. */
 export type SyncBody = AsyncIterable<Uint8Array>;
 
+/** Takes a body once; cancel a native stream's reader directly so `return()` does not queue behind a stalled read. */
+export function bodyIterator(body: SyncBody): AsyncIterator<Uint8Array, unknown> {
+	if (!(body instanceof ReadableStream)) return body[Symbol.asyncIterator]();
+	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined = body.getReader();
+	const release = () => {
+		reader?.releaseLock();
+		reader = undefined;
+	};
+	return {
+		async next() {
+			try {
+				const result = await reader?.read();
+				if (result !== undefined && !result.done) return result;
+				release();
+				return { done: true, value: undefined };
+			} catch (error) {
+				release();
+				throw error;
+			}
+		},
+		async return() {
+			try {
+				await reader?.cancel();
+			} finally {
+				release();
+			}
+			return { done: true, value: undefined };
+		},
+	};
+}
+
 /** The bytes a chunk of encoded lines collects before it is compressed. */
 const CHUNK = 64 * 1024;
 
@@ -113,12 +144,25 @@ async function* pipe(
 	chunks: AsyncIterable<Uint8Array>,
 	transform: CompressionStream | DecompressionStream,
 ): AsyncGenerator<Uint8Array> {
+	const iterator = bodyIterator(chunks);
 	const writer = transform.writable.getWriter();
 	const reader = transform.readable.getReader();
+	let cancelled = false;
+	let cancelRead: (() => void) | undefined;
 	const writing = (async () => {
 		try {
-			for await (const chunk of chunks) await writer.write(chunk as Uint8Array<ArrayBuffer>);
-			await writer.close();
+			while (!cancelled) {
+				const result = await new Promise<IteratorResult<Uint8Array, unknown>>((resolve, reject) => {
+					// Returning an iterator need not settle a read already in progress.
+					cancelRead = () => resolve({ done: true, value: undefined });
+					iterator.next().then(resolve, reject);
+				});
+				cancelRead = undefined;
+				if (cancelled) return;
+				if (result.done) break;
+				await writer.write(result.value as Uint8Array<ArrayBuffer>);
+			}
+			if (!cancelled) await writer.close();
 		} catch (error) {
 			await writer.abort(error).catch(() => {});
 			throw error;
@@ -136,7 +180,16 @@ async function* pipe(
 		done = true;
 		await writing;
 	} finally {
-		if (!done) await reader.cancel().catch(() => {});
+		if (!done) {
+			cancelled = true;
+			cancelRead?.();
+			await reader.cancel().catch(() => {});
+			await Promise.resolve()
+				.then(() => iterator.return?.())
+				.catch(() => {});
+			await writing.catch(() => {});
+		}
 		reader.releaseLock();
+		writer.releaseLock();
 	}
 }

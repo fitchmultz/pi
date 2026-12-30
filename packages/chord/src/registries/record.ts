@@ -106,7 +106,7 @@ export class RegistryRecord {
 	readonly #values = new Map<number, RegistryValueSource>();
 	/** The host's clock of unbound waits: a value of it waited for while it has none is on it. */
 	readonly clock: UnboundClock;
-	/** The contributing plugins `registry_undeclared` named last (joined); `undefined` since a provider served it. */
+	/** The plugins `registry_undeclared` named last; cleared when a report finds it served or empty. */
 	#undeclared: string | undefined;
 
 	constructor(name: string, batch: Batch, report: (error: RegistryError) => void, clock: UnboundClock) {
@@ -175,14 +175,13 @@ export class RegistryRecord {
 	/**
 	 * After a publication's batch, or a batch where an object's contributions entered: with contributions and no
 	 * provider, reports `registry_undeclared` naming the contributing plugins, unless the same ones were reported since
-	 * a provider last served it.
+	 * the last report check that found it served or empty.
 	 */
 	reportUndeclared(): void {
-		if (this.#provider !== undefined) {
+		if (this.#provider !== undefined || this.#contributions.length === 0) {
 			this.#undeclared = undefined;
 			return;
 		}
-		if (this.#contributions.length === 0) return;
 		const plugins = [...new Set(this.#contributions.map(({ contributor }) => contributor.plugin))];
 		const key = plugins.join("\u0000");
 		if (key === this.#undeclared) return;
@@ -319,6 +318,7 @@ export class RegistryRecord {
 		this.#good = undefined;
 		this.#failure = undefined;
 		this.#failing = false;
+		this.#conflicts.clear();
 		for (const contribution of this.#contributions) contribution.providerChanged();
 		for (const value of this.#values.values()) value.providerChanged();
 		// What other registries made of what the provider before computed (their tables name it among their inputs).
