@@ -848,6 +848,116 @@ require("./extensions/${name}.js");`,
 			expect(existsSync(state)).toBe(false);
 		});
 
+		it("pins bare generation directories and paths with nested .pi-git-* segments", async () => {
+			await installFresh();
+			const gen1 = realpathSync(installedDir);
+			const gen1Pin = join(`${gen1}.state`, String(process.pid));
+			expect(existsSync(gen1Pin)).toBe(false);
+			expect(gitCheckout.pinGitImport(installedDir)).toBe(gen1);
+			expect(existsSync(gen1Pin)).toBe(true);
+
+			// Fresh generation with nested .pi-git-* directory and file inside the managed checkout.
+			mkdirSync(join(remoteDir, "sub", ".pi-git-fake01"), { recursive: true });
+			createCommit(remoteDir, "sub/.pi-git-fake01/index.js", "module.exports = 1;", "Add nested .pi-git-* dir");
+			createCommit(remoteDir, "sub/.pi-git-notes.txt", "notes", "Add nested .pi-git-* file");
+			await packageManager.update();
+			const gen2 = realpathSync(installedDir);
+			const gen2Pin = join(`${gen2}.state`, String(process.pid));
+			expect(existsSync(gen2Pin)).toBe(false);
+			expect(gitCheckout.pinGitImport(join(installedDir, "sub/.pi-git-fake01/index.js"))).toBe(
+				join(gen2, "sub/.pi-git-fake01/index.js"),
+			);
+			expect(existsSync(gen2Pin)).toBe(true);
+
+			createCommit(remoteDir, "sub/.pi-git-notes.txt", "notes v2", "Update nested .pi-git-* file");
+			await packageManager.update();
+			const gen3 = realpathSync(installedDir);
+			const gen3Pin = join(`${gen3}.state`, String(process.pid));
+			expect(existsSync(gen3Pin)).toBe(false);
+			expect(gitCheckout.pinGitImport(join(installedDir, "sub/.pi-git-notes.txt"))).toBe(
+				join(gen3, "sub/.pi-git-notes.txt"),
+			);
+			expect(existsSync(gen3Pin)).toBe(true);
+		});
+
+		it("re-resolves and pins a virtual import entry across a concurrent checkout swap", async () => {
+			await installFresh();
+			const gen1 = realpathSync(installedDir);
+			createCommit(remoteDir, "late.mjs", "export default 'second';", "Advance to second generation");
+			await packageManager.update();
+			const gen2 = realpathSync(installedDir);
+			const virtualEntry = join(installedDir, "extensions", "virtual-entry.ts");
+			const realNative = realpathSync.native;
+			let simulatedSwap = false;
+			const spy = vi.spyOn(realpathSync, "native").mockImplementation((target) => {
+				if (!simulatedSwap && String(target) === dirname(virtualEntry)) {
+					simulatedSwap = true;
+					return join(gen1, "extensions");
+				}
+				return realNative(target);
+			});
+			try {
+				const pinned = gitCheckout.pinGitImport(virtualEntry);
+				expect(simulatedSwap).toBe(true);
+				expect(pinned).toBe(join(gen2, "extensions", "virtual-entry.ts"));
+				expect(existsSync(join(`${gen1}.state`, String(process.pid)))).toBe(false);
+				expect(existsSync(join(`${gen2}.state`, String(process.pid)))).toBe(true);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+
+		it("caches git ls-files failure across multiple .DS_Store files while still hashing them", async () => {
+			await installFresh();
+			const gen1 = realpathSync(installedDir);
+			// Pin gen1 across updates so it remains owned until we explicitly prune it.
+			const pin1 = join(`${gen1}.state`, String(process.pid));
+			mkdirSync(pin1);
+			createCommit(remoteDir, "late.mjs", "export default 'v2';", "v2");
+			await packageManager.update();
+			const gen2 = realpathSync(installedDir);
+			createCommit(remoteDir, "late.mjs", "export default 'v3';", "v3");
+			await packageManager.update();
+			rmSync(pin1, { recursive: true });
+
+			// Add multiple .DS_Store files to gen1.
+			writeFileSync(join(gen1, ".DS_Store"), "finder-root");
+			writeFileSync(join(gen1, "extensions", ".DS_Store"), "finder-sub1");
+			mkdirSync(join(gen1, "nested"), { recursive: true });
+			writeFileSync(join(gen1, "nested", ".DS_Store"), "finder-sub2");
+
+			// Shadow git with a wrapper that fails `ls-files` and logs every invocation.
+			const shimDir = join(tempDir, "git-shim");
+			const logFile = join(tempDir, "ls-files.log");
+			mkdirSync(shimDir, { recursive: true });
+			const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+			const shimGit = join(shimDir, "git");
+			writeFileSync(
+				shimGit,
+				`#!/bin/sh
+case " $* " in
+  *" ls-files "*)
+    printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}
+    exit 1
+    ;;
+esac
+exec ${JSON.stringify(realGit)} "$@"
+`,
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PATH", `${shimDir}:${process.env.PATH ?? ""}`);
+
+			const retained: string[] = [];
+			await gitCheckout.pruneGitCheckouts(installedDir, gen2, (path) => retained.push(path));
+
+			const calls = readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean);
+			expect(calls).toHaveLength(1);
+			expect(calls[0]).toContain("--no-optional-locks");
+			// Because git ls-files failed, .DS_Store files were still hashed and gen1 was retained as edited.
+			expect(retained.map((path) => realpathSync(path))).toEqual([gen1]);
+			expect(existsSync(gen1)).toBe(true);
+		});
+
 		it.each(["configured", "unlisted"])("preserves pins and rollback on %s installs (PIF-450)", async (kind) => {
 			await installFresh();
 			const gen1 = realpathSync(installedDir);

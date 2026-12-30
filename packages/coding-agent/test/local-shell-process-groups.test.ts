@@ -585,4 +585,51 @@ process.stdout.write(JSON.stringify({ exitCode: result.exitCode, out: Buffer.con
 		expect(invalidPrefix.status).not.toBe(0);
 		expect(invalidPrefix.stderr).toContain("Termux requires an absolute PREFIX");
 	}, 15_000);
+
+	it("falls back to direct process-group kills when shutdown races an async watchdog spawn failure", async () => {
+		const cleanup = registerCleanup("pi-local-shell-watchdog-spawn-race-");
+		const fixture = join(cleanup.cwd, "watchdog-race.ts");
+		const shellSource = pathToFileURL(fileURLToPath(new URL("../src/utils/shell.ts", import.meta.url)));
+		writeFileSync(
+			fixture,
+			`import { spawn } from "node:child_process";
+import { killTrackedDetachedChildren, watchOwnedProcessGroup } from ${JSON.stringify(shellSource.href)};
+
+const child = spawn("/bin/sh", ["-c", "sleep 30 & wait"], {
+	detached: true,
+	stdio: "ignore",
+});
+if (child.pid === undefined) {
+	throw new Error("Expected detached target process to spawn");
+}
+child.unref();
+watchOwnedProcessGroup(child.pid, {
+	shell: "/nonexistent/pi-watchdog-missing",
+	args: [],
+	path: "/bin:/usr/bin",
+});
+// Shut down on the same tick, before the missing watchdog emits its asynchronous error event.
+killTrackedDetachedChildren();
+process.stdout.write(JSON.stringify({ groupPid: child.pid }));
+`,
+		);
+		const resolver = fileURLToPath(new URL("../src/experimental/source-resolver.ts", import.meta.url));
+		const result = spawnSync(process.execPath, ["--import", resolver, fixture], {
+			cwd: cleanup.cwd,
+			encoding: "utf8",
+			env: { ...process.env, PI_OFFLINE: "1" },
+			timeout: 10_000,
+		});
+		expect(result.status, result.stderr).toBe(0);
+		const parsed: unknown = JSON.parse(result.stdout);
+		const groupPid =
+			typeof parsed === "object" && parsed !== null && "groupPid" in parsed && typeof parsed.groupPid === "number"
+				? parsed.groupPid
+				: 0;
+		expect(groupPid).toBeGreaterThan(0);
+		cleanup.groups.add(groupPid);
+		await waitForGroupDisappearance(groupPid, 2000, "the target group to be killed by shutdown fallback");
+		cleanup.groups.delete(groupPid);
+		expect(isAlive(groupPid)).toBe(false);
+	}, 15_000);
 });

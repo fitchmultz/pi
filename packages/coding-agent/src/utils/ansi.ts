@@ -31,6 +31,7 @@ const ST = "(?:\\u0007|\\u001B\\u005C|\\u009C)";
 
 // OSC sequences: ESC ] ... ST
 const OSC_START = "\\u001B\\]";
+const OSC_BODY = "(?:[^\\u0007\\u009C\\u001B]|\\u001B(?!\\\\))*";
 
 // CSI and related: ESC/C1, optional intermediates, optional params (supports ; and :), then final byte.
 // A private prefix (<, =, >) is accepted only right after a real CSI introducer (ESC [ or 0x9B), so
@@ -39,14 +40,13 @@ const OSC_START = "\\u001B\\]";
 const CSI_START = "(?:(?:\\u001B\\[|\\u009B)[<=>]|[\\u001B\\u009B][[\\]()#;?]*)(?:\\d{1,4}(?:[;:]\\d{0,4})*)?";
 const CSI_FINAL = "[\\dA-PR-TZcf-nq-uy=><~]";
 
-// Complete sequences. OSC is non-greedy until the first ST.
-const ansiRegex = new RegExp(`(?:${OSC_START}[\\s\\S]*?${ST})|${CSI_START}${CSI_FINAL}`, "g");
+// Complete sequences. OSC consumes non-terminator bytes linearly until the first ST.
+const ansiRegex = new RegExp(`(?:${OSC_START}${OSC_BODY}${ST})|${CSI_START}${CSI_FINAL}`, "g");
+const csiOnlyRegex = new RegExp(`${CSI_START}${CSI_FINAL}`, "g");
 
 // Unfinished sequence at the end of the text: OSC without its ST (a trailing ESC may start ESC\),
 // or CSI without its final byte.
-const unfinishedAnsiAtEndRegex = new RegExp(
-	`(?:${OSC_START}(?:[^\\u0007\\u009C\\u001B]|\\u001B(?!\\\\))*|${CSI_START})$`,
-);
+const unfinishedAnsiAtEndRegex = new RegExp(`(?:${OSC_START}${OSC_BODY}|${CSI_START})$`);
 
 // Longest unfinished sequence held back while streaming. Longer ones are processed as-is.
 export const MAX_PENDING_ANSI_LENGTH = 256;
@@ -68,6 +68,13 @@ export function splitIncompleteAnsiSuffix(value: string): { complete: string; pe
 	return { complete: value.slice(0, splitAt), pending: value.slice(splitAt) };
 }
 
+function findLastStEnd(value: string): number {
+	const bel = value.lastIndexOf("\u0007");
+	const c1 = value.lastIndexOf("\u009C");
+	const escSt = value.lastIndexOf("\u001B\\");
+	return Math.max(bel >= 0 ? bel + 1 : 0, c1 >= 0 ? c1 + 1 : 0, escSt >= 0 ? escSt + 2 : 0);
+}
+
 export function stripAnsi(value: string): string {
 	if (typeof value !== "string") {
 		throw new TypeError(`Expected a \`string\`, got \`${typeof value}\``);
@@ -78,8 +85,14 @@ export function stripAnsi(value: string): string {
 		return value;
 	}
 
-	// Even though the regex is global, we don't need to reset the `.lastIndex`
-	// because unlike `.exec()` and `.test()`, `.replace()` does it automatically
-	// and doing it manually has a performance penalty.
-	return value.replace(ansiRegex, "");
+	// No OSC sequence can match after the last string terminator; restricting OSC matching to
+	// the prefix up to the last ST guarantees every OSC attempt terminates in linear time.
+	const lastStEnd = findLastStEnd(value);
+	if (lastStEnd === 0) {
+		return value.replace(csiOnlyRegex, "");
+	}
+	if (lastStEnd === value.length) {
+		return value.replace(ansiRegex, "");
+	}
+	return value.slice(0, lastStEnd).replace(ansiRegex, "") + value.slice(lastStEnd).replace(csiOnlyRegex, "");
 }

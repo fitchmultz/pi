@@ -1,14 +1,24 @@
 import { crc32, deflateSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { compressImageLosslessly, encodeLosslessWebp, transcodeWebpToPng } from "../src/utils/image-lossless.ts";
 import { processImage } from "../src/utils/image-process.ts";
+import type * as ImageResize from "../src/utils/image-resize.ts";
+import { resizeImage } from "../src/utils/image-resize.ts";
 import { encodeLosslessWebpInProcess } from "../src/utils/image-resize-core.ts";
 import { isLosslessWebpEligiblePng } from "../src/utils/mime.ts";
 import { loadSharp } from "../src/utils/sharp.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
+
+vi.mock("../src/utils/image-resize.ts", async (importOriginal) => {
+	const actual = await importOriginal<typeof ImageResize>();
+	return {
+		...actual,
+		resizeImage: vi.fn<typeof ImageResize.resizeImage>(actual.resizeImage),
+	};
+});
 
 function requireSharp() {
 	const sharp = loadSharp();
@@ -202,11 +212,13 @@ describe("lossless WebP image compression", () => {
 
 		// Cap between the WebP and PNG base64 sizes: lossless WebP fits without lossy resize.
 		const capBetween = Math.floor((webpBase64Size + pngBase64Size) / 2);
+		vi.mocked(resizeImage).mockClear();
 		const result = await processImage(png, "image/png", {
 			autoResizeImages: true,
 			resizeOptions: { maxWidth: 2000, maxHeight: 2000, maxBytes: capBetween },
 		});
 
+		expect(resizeImage).not.toHaveBeenCalled();
 		expect(result.ok).toBe(true);
 		if (!result.ok) {
 			return;
@@ -216,6 +228,30 @@ describe("lossless WebP image compression", () => {
 		const outPixels = await sharp(Buffer.from(result.data, "base64")).ensureAlpha().raw().toBuffer();
 		const origPixels = await sharp(png).ensureAlpha().raw().toBuffer();
 		expect(outPixels.equals(origPixels)).toBe(true);
+	});
+
+	it("preserves abort signal checks on the lossless WebP fast path and still resizes direct WebP inputs", async () => {
+		const sharp = requireSharp();
+		const rgba = createScreenshotLikeRgba(128, 128);
+		const png = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
+			.png()
+			.toBuffer();
+		const webp = await sharp(rgba, { raw: { width: 128, height: 128, channels: 4 } })
+			.webp({ lossless: true })
+			.toBuffer();
+
+		const aborted = new AbortController();
+		aborted.abort(new Error("user cancelled"));
+		vi.mocked(resizeImage).mockClear();
+		await expect(processImage(png, "image/png", { autoResizeImages: true, signal: aborted.signal })).rejects.toThrow(
+			"user cancelled",
+		);
+		expect(resizeImage).not.toHaveBeenCalled();
+
+		vi.mocked(resizeImage).mockClear();
+		const webpResult = await processImage(webp, "image/webp", { autoResizeImages: true });
+		expect(webpResult.ok).toBe(true);
+		expect(resizeImage).toHaveBeenCalledTimes(1);
 	});
 
 	it("compresses PNG images inside custom extension messages before appending to session history", async () => {

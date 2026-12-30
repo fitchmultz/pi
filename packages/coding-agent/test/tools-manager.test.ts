@@ -2,18 +2,33 @@ import type * as ChildProcess from "node:child_process";
 import type * as Fs from "node:fs";
 import type * as Os from "node:os";
 import { spawn, spawnSync } from "child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "fs";
 import { arch, platform, tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureTool, getLatestVersion, spawnSearchTool, type ToolStatus } from "../src/utils/tools-manager.ts";
 
 const originalOffline = process.env.PI_OFFLINE;
+const actualFsRef = vi.hoisted(() => ({ current: undefined as typeof Fs | undefined }));
 
 vi.mock("fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof Fs>();
+	actualFsRef.current = actual;
 	return {
 		...actual,
 		existsSync: vi.fn(() => false),
+		chmodSync: vi.fn(actual.chmodSync),
+		renameSync: vi.fn(actual.renameSync),
 	};
 });
 
@@ -39,8 +54,17 @@ afterEach(() => {
 	if (originalOffline === undefined) delete process.env.PI_OFFLINE;
 	else process.env.PI_OFFLINE = originalOffline;
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	vi.mocked(arch).mockReturnValue("x64");
 	vi.mocked(platform).mockReturnValue("linux");
+	vi.mocked(existsSync).mockReset().mockReturnValue(false);
+	if (actualFsRef.current) {
+		vi.mocked(chmodSync).mockReset().mockImplementation(actualFsRef.current.chmodSync);
+		vi.mocked(renameSync).mockReset().mockImplementation(actualFsRef.current.renameSync);
+	}
+	vi.mocked(spawnSync)
+		.mockReset()
+		.mockReturnValue({ error: new Error("not found") } as ReturnType<typeof spawnSync>);
 });
 
 function redirectResponse(location: string): Response {
@@ -207,5 +231,96 @@ describe("ensureTool", () => {
 				message: `ripgrep not found. Automatic download is not supported on linux/${architecture}. Install ripgrep with your system package manager.`,
 			},
 		]);
+	});
+
+	it("cleans up temporary download artifacts when a download stream fails mid-transfer", async () => {
+		delete process.env.PI_OFFLINE;
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-tools-fail-"));
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		const binDir = join(agentDir, "bin");
+		let observedEntriesDuringDownload: string[] = [];
+		try {
+			const fetchMock = vi.fn(async (url: string | URL | Request) => {
+				const urlStr = String(url);
+				if (urlStr.endsWith("/releases/latest")) {
+					return redirectResponse("https://github.com/sharkdp/fd/releases/tag/v10.4.2");
+				}
+				const stream = new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode("partial-archive-bytes"));
+						setTimeout(() => {
+							observedEntriesDuringDownload = readdirSync(binDir);
+							controller.error(new Error("connection reset"));
+						}, 10);
+					},
+				});
+				return new Response(stream, { status: 200 });
+			});
+			vi.stubGlobal("fetch", fetchMock);
+
+			const result = await ensureTool("fd");
+			expect(result).toBeUndefined();
+			expect(observedEntriesDuringDownload).toHaveLength(1);
+			expect(observedEntriesDuringDownload[0]).not.toBe("fd-v10.4.2-x86_64-unknown-linux-musl.tar.gz");
+			expect(readdirSync(binDir)).toEqual([]);
+		} finally {
+			rmSync(agentDir, { recursive: true, force: true });
+		}
+	});
+
+	it("sets executable permissions before atomic rename on POSIX and cleans temporary artifacts", async () => {
+		delete process.env.PI_OFFLINE;
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-tools-install-"));
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		const binDir = join(agentDir, "bin");
+		const expectedBinary = join(binDir, "fd");
+		const actualFs = actualFsRef.current!;
+		const events: Array<{ op: "chmod"; path: string; mode: number } | { op: "rename"; src: string; dest: string }> =
+			[];
+		try {
+			vi.mocked(existsSync).mockImplementation((p) => {
+				const str = String(p);
+				return str !== expectedBinary && str.startsWith(binDir) ? actualFs.existsSync(p) : false;
+			});
+			vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+				const argList = (args ?? []).map(String);
+				const extractDir = argList[argList.indexOf("-C") + 1];
+				const nested = join(extractDir, "fd-v10.4.2-x86_64-unknown-linux-musl");
+				mkdirSync(nested, { recursive: true });
+				writeFileSync(join(nested, "fd"), "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+				return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) } as ReturnType<typeof spawnSync>;
+			});
+			vi.mocked(chmodSync).mockImplementation((p, mode) => {
+				events.push({ op: "chmod", path: String(p), mode: Number(mode) });
+				actualFs.chmodSync(p, mode);
+			});
+			vi.mocked(renameSync).mockImplementation((src, dest) => {
+				events.push({ op: "rename", src: String(src), dest: String(dest) });
+				actualFs.renameSync(src, dest);
+			});
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async (url: string | URL | Request) => {
+					if (String(url).endsWith("/releases/latest")) {
+						return redirectResponse("https://github.com/sharkdp/fd/releases/tag/v10.4.2");
+					}
+					return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+				}),
+			);
+
+			const installed = await ensureTool("fd");
+			expect(installed).toBe(expectedBinary);
+			expect(events).toHaveLength(2);
+			expect(events[0]).toMatchObject({ op: "chmod", mode: 0o755 });
+			expect(events[1]).toMatchObject({ op: "rename", dest: expectedBinary });
+			if (events[0].op === "chmod" && events[1].op === "rename") {
+				expect(events[0].path).toBe(events[1].src);
+				expect(events[0].path).not.toBe(expectedBinary);
+			}
+			expect(statSync(expectedBinary).mode & 0o777).toBe(0o755);
+			expect(readdirSync(binDir)).toEqual(["fd"]);
+		} finally {
+			rmSync(agentDir, { recursive: true, force: true });
+		}
 	});
 });

@@ -393,10 +393,13 @@ class DetachedChildWatchdog {
 			this.respawnTimer = undefined;
 		}
 		const child = this.child;
+		const liveWatchdog =
+			child !== undefined && child.pid !== undefined && child.exitCode === null && child.signalCode === null;
 		this.child = undefined;
-		if (child) {
+		if (liveWatchdog) {
 			child.stdin.end();
 		} else {
+			child?.stdin.destroy();
 			for (const pid of this.ownedProcessGroups) {
 				try {
 					process.kill(-pid, "SIGSTOP");
@@ -448,7 +451,9 @@ class DetachedChildWatchdog {
 		child.stdin.on("error", () => {});
 		(child.stdin as Socket).unref();
 		child.unref();
-		for (const pid of this.ownedProcessGroups) this.send(`+${pid}`);
+		if (child.pid !== undefined) {
+			for (const pid of this.ownedProcessGroups) this.send(`+${pid}`);
+		}
 		child.once("error", () => this.onWatchdogFailure(child));
 		child.once("exit", () => this.onWatchdogFailure(child));
 	}

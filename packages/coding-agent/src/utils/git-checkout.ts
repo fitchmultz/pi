@@ -16,7 +16,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { chmod, cp, mkdtemp, rename, rm, symlink } from "node:fs/promises";
-import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve } from "node:path";
 import { threadId } from "node:worker_threads";
 import { atomicWriteFileSync, fileErrorCode } from "./atomic-file.ts";
 import { spawnProcessSync } from "./child-process.ts";
@@ -167,28 +167,36 @@ function tryPinManagedCheckout(dir: string, state: string, pin: string): "pinned
 export function pinGitImport(file: string): string {
 	let resolved = resolveImportPath(file);
 	for (;;) {
-		const start = resolved.lastIndexOf(`${sep}${GIT_STAGE_PREFIX}`);
-		if (start < 0) {
+		if (!resolved.includes(GIT_STAGE_PREFIX)) {
 			return resolved;
 		}
-		const dir = resolved.slice(0, resolved.indexOf(sep, start + 1));
-		const state = `${dir}.state`;
-		const pin = join(state, reader);
-		if (!generationName.test(basename(dir)) || pins.has(pin)) {
-			return resolved;
-		}
-		const status = tryPinManagedCheckout(dir, state, pin);
-		if (status === "pinned") {
-			return resolved;
-		}
-		const next = realpathSync.native(file);
-		if (next === resolved) {
+		let swapped = false;
+		for (let dir = resolve(resolved); dir !== dirname(dir); dir = dirname(dir)) {
+			if (!generationName.test(basename(dir))) {
+				continue;
+			}
+			const state = `${dir}.state`;
+			const pin = join(state, reader);
+			if (pins.has(pin)) {
+				return resolved;
+			}
+			const status = tryPinManagedCheckout(dir, state, pin);
+			if (status === "pinned") {
+				return resolved;
+			}
+			const next = resolveImportPath(file);
+			if (next !== resolved) {
+				resolved = next;
+				swapped = true;
+				break;
+			}
 			if (status === "unselected") {
 				throw new Error(`Git checkout is no longer selected: ${dir}`);
 			}
-			return resolved; // An unrelated directory with a generation-like name.
 		}
-		resolved = next;
+		if (!swapped) {
+			return resolved;
+		}
 	}
 }
 
@@ -602,6 +610,7 @@ function removeEmptyDirectory(path: string): void {
 // from local work added since installation. Fetches and index refreshes are not local edits.
 function checkoutStamp(dir: string): string {
 	const hash = createHash("sha256");
+	let checkedFinderFiles = false;
 	let trackedFinderFiles: Set<string> | undefined;
 	function visit(path: string): void {
 		const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -616,14 +625,16 @@ function checkoutStamp(dir: string): string {
 		}
 		// Finder writes metadata just by opening a folder. Preserve deliberately versioned files.
 		if (stat.isFile() && basename(path) === ".DS_Store") {
-			if (!trackedFinderFiles) {
-				const tracked = spawnProcessSync("git", ["ls-files", "-z", "--", ".DS_Store", "*/.DS_Store"], {
-					cwd: dir,
-					encoding: "utf8",
-					stdio: "pipe",
-				});
-				if (tracked.status === 0) {
-					trackedFinderFiles = new Set(tracked.stdout.split("\0").map(normalize));
+			if (!checkedFinderFiles) {
+				checkedFinderFiles = true;
+				const tracked = inspectGit(dir, ["ls-files", "-z", "--", ".DS_Store", "*/.DS_Store"]);
+				if (tracked !== undefined) {
+					trackedFinderFiles = new Set(
+						tracked
+							.split("\0")
+							.filter((entry) => entry.length > 0)
+							.map(normalize),
+					);
 				}
 			}
 			if (trackedFinderFiles && !trackedFinderFiles.has(relative(dir, path))) {

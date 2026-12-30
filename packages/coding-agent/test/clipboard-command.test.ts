@@ -1,4 +1,7 @@
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 import { runClipboardCommand } from "../src/utils/clipboard-command.ts";
 
@@ -51,5 +54,45 @@ describe("clipboard commands", () => {
 				maxBufferBytes: 16,
 			}),
 		).toBeUndefined();
+	});
+	test.skipIf(process.platform === "win32")("kills detached process group descendants on abort", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-clipboard-pgid-"));
+		const pidFile = join(dir, "descendant.pid");
+		let descendantPid: number | undefined;
+		try {
+			const result = await runClipboardCommand(
+				"sh",
+				["-c", 'sleep 30 & printf "%s" "$!" > "$1"; wait', "_", pidFile],
+				{
+					timeoutMs: 300,
+				},
+			);
+			expect(result).toBeUndefined();
+			expect(existsSync(pidFile)).toBe(true);
+			descendantPid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+			expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true);
+
+			const deadline = Date.now() + 2000;
+			let alive = true;
+			while (Date.now() < deadline) {
+				try {
+					process.kill(descendantPid, 0);
+				} catch {
+					alive = false;
+					break;
+				}
+				await delay(20);
+			}
+			expect(alive).toBe(false);
+		} finally {
+			if (descendantPid !== undefined && Number.isInteger(descendantPid) && descendantPid > 0) {
+				try {
+					process.kill(descendantPid, "SIGKILL");
+				} catch {
+					// Already exited.
+				}
+			}
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

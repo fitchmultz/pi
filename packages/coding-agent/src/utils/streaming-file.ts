@@ -121,18 +121,27 @@ function stringifyScalar(value: unknown): string {
 	return text;
 }
 
-interface JsonFrame {
-	items: Iterator<[string | number, unknown]>;
-	open: "[" | "{";
-	close: "]" | "}";
-	first: boolean;
+interface ArrayFrame {
+	kind: "array";
+	items: readonly unknown[];
+	index: number;
 }
+
+interface ObjectFrame {
+	kind: "object";
+	object: object;
+	keys: readonly string[];
+	index: number;
+}
+
+type JsonFrame = ArrayFrame | ObjectFrame;
 
 function openContainer(value: object): JsonFrame {
 	if (Array.isArray(value)) {
-		return { items: value.entries(), open: "[", close: "]", first: true };
+		const items: readonly unknown[] = value;
+		return { kind: "array", items, index: 0 };
 	}
-	return { items: Object.entries(value)[Symbol.iterator](), open: "{", close: "}", first: true };
+	return { kind: "object", object: value, keys: Object.keys(value), index: 0 };
 }
 
 /** Serialize an already validated JSON tree with JSON.stringify's ordering and escaping, in bounded chunks. */
@@ -144,7 +153,7 @@ export function* jsonChunks(value: unknown): Generator<string> {
 			yield* jsonStringChunks(current);
 		} else if (current !== null && typeof current === "object") {
 			const frame = openContainer(current);
-			yield frame.open;
+			yield frame.kind === "array" ? "[" : "{";
 			stack.push(frame);
 		} else {
 			yield stringifyScalar(current);
@@ -154,21 +163,32 @@ export function* jsonChunks(value: unknown): Generator<string> {
 			if (!frame) {
 				return;
 			}
-			const item = frame.items.next();
-			if (item.done === true) {
-				yield frame.close;
+			if (frame.kind === "array") {
+				if (frame.index >= frame.items.length) {
+					yield "]";
+					stack.pop();
+					continue;
+				}
+				if (frame.index > 0) {
+					yield ",";
+				}
+				current = frame.items[frame.index];
+				frame.index++;
+				break;
+			}
+			if (frame.index >= frame.keys.length) {
+				yield "}";
 				stack.pop();
 				continue;
 			}
-			if (!frame.first) {
+			const key = frame.keys[frame.index];
+			if (frame.index > 0) {
 				yield ",";
 			}
-			frame.first = false;
-			if (frame.open === "{") {
-				yield* jsonStringChunks(String(item.value[0]));
-				yield ":";
-			}
-			current = item.value[1];
+			yield* jsonStringChunks(key);
+			yield ":";
+			current = Reflect.get(frame.object, key);
+			frame.index++;
 			break;
 		}
 	}
