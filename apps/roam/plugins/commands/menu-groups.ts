@@ -25,17 +25,25 @@ const MODEL_ACTIONS = new Set(["pi.providers.change-model", "pi.providers.thinki
 
 /** Classifies the active handler for an empty-query palette group. */
 export function commandGroup({ command, scope }: Pick<HandledCommand, "command" | "scope">): "session" | "commands" {
-	if (scope.kind !== "view" && scope.kind !== "part") return "commands";
-	if (SESSION_ACTIONS.has(command)) return "session";
+	if (scope.kind !== "view" && scope.kind !== "part") {
+		return "commands";
+	}
+	if (SESSION_ACTIONS.has(command)) {
+		return "session";
+	}
 
 	// The frame and the standalone transcript co-locate their target commands with their Switch session handler.
 	// A hosted file or document mounts its own target handlers in a different scope.
-	if (TARGET_ACTIONS.has(command)) return scope.handlers.has(SWITCH_SESSION) ? "session" : "commands";
+	if (TARGET_ACTIONS.has(command)) {
+		return scope.handlers.has(SWITCH_SESSION) ? "session" : "commands";
+	}
 
 	// The start composer also offers model choices, but only a session composer sits under a session handler.
 	if (MODEL_ACTIONS.has(command)) {
 		for (let at: Scope | undefined = scope; at?.kind === "view" || at?.kind === "part"; at = at.parent) {
-			if (at.handlers.has(SWITCH_SESSION)) return "session";
+			if (at.handlers.has(SWITCH_SESSION)) {
+				return "session";
+			}
 		}
 	}
 	return "commands";

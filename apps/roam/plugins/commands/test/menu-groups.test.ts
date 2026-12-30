@@ -14,11 +14,11 @@ function scope(kind: Scope["kind"], parent: Scope | undefined, ...commands: stri
 	};
 }
 
-describe("empty command palette groups", () => {
+await describe("empty command palette groups", async () => {
 	const page = scope("page", undefined, "pi.sessions.switch");
 	const main = scope("main", page);
 
-	it("groups frame and model actions apart from workspace commands in the same scope", () => {
+	await it("groups frame and model actions apart from workspace commands in the same scope", () => {
 		const frame = scope(
 			"view",
 			main,
@@ -49,7 +49,7 @@ describe("empty command palette groups", () => {
 		);
 	});
 
-	it("recognizes a standalone session view without treating its hosted document as the session", () => {
+	await it("recognizes a standalone session view without treating its hosted document as the session", () => {
 		const session = scope("view", main, "pi.sessions.switch", "pi.things.share");
 		const document = scope("view", session, "pi.things.share");
 		assert.equal(commandGroup({ command: "pi.sessions.switch", scope: session }), "session");
@@ -57,7 +57,7 @@ describe("empty command palette groups", () => {
 		assert.equal(commandGroup({ command: "pi.things.share", scope: document }), "commands");
 	});
 
-	it("does not use the global Switch session fallback to label the start composer's Change model", () => {
+	await it("does not use the global Switch session fallback to label the start composer's Change model", () => {
 		const start = scope("view", main, "pi.providers.change-model");
 		assert.equal(commandGroup({ command: "pi.providers.change-model", scope: start }), "commands");
 		assert.equal(commandGroup({ command: "pi.sessions.switch", scope: page }), "commands");
