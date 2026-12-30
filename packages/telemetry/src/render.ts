@@ -16,14 +16,14 @@ function microseconds(ms: number): number {
 
 function formatAttributes(attributes: Readonly<SpanAttributes> = {}): string {
 	return Object.entries(attributes)
-		.map(([key, value]) => ` ${escaped(key)}=${JSON.stringify(value)}`)
+		.map(([key, value]) => ` ${escaped(key)}=${value === undefined ? "undefined" : escaped(JSON.stringify(value))}`)
 		.join("");
 }
 
 /**
  * Render stored spans as a chronological forest, treating absent parents as roots. Lengths of time are milliseconds to
- * the microsecond. Control characters in ids, names, attribute keys and error messages are escaped (attribute values
- * are JSON).
+ * the microsecond. Control characters in ids, names, attributes, and error messages are escaped. Attribute values
+ * are rendered as JSON.
  */
 export function renderTrace(spans: readonly StoredSpan[]): string {
 	const byId = new Map(spans.map((span) => [span.id, span]));

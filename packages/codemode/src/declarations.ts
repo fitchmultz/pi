@@ -142,7 +142,14 @@ function describeFields(schema: unknown, root: CodemodeJsonSchema, depth: number
 	const resolved = followRef(schema, root);
 	if (typeof resolved !== "object" || resolved === null) return undefined;
 	const { type, properties, required } = resolved as Record<string, unknown>;
-	if (type !== "object" || typeof properties !== "object" || properties === null) return undefined;
+	if (
+		(type !== "object" && type !== undefined) ||
+		typeof properties !== "object" ||
+		properties === null ||
+		Array.isArray(properties)
+	) {
+		return undefined;
+	}
 	const requiredNames = new Set(Array.isArray(required) ? required : []);
 	const fields = Object.entries(properties).map(([name, field]) => {
 		const constValue = (followRef(field, root) as Record<string, unknown> | null)?.const;
@@ -255,8 +262,9 @@ interface SchemaContext {
  */
 export function resolveSchemaRef(ref: string, root: unknown): CodemodeJsonSchema | undefined {
 	if (ref !== "#" && !ref.startsWith("#/")) return undefined;
+	const segments = ref === "#" ? [] : ref.slice(2).split("/");
 	let current: unknown = root;
-	for (const segment of ref.slice(2).split("/").filter(Boolean)) {
+	for (const segment of segments) {
 		let decoded: string;
 		try {
 			decoded = decodeURIComponent(segment);
@@ -336,15 +344,13 @@ function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 }
 
 function arrayType(schema: Record<string, unknown>, context: SchemaContext): string {
-	if (schema.items !== undefined && !Array.isArray(schema.items)) {
-		return `Array<${toType(schema.items as CodemodeJsonSchema, context)}>`;
+	const items = Array.isArray(schema.prefixItems) ? schema.prefixItems : schema.items;
+	if (Array.isArray(items) && items.length > 0) {
+		return `[${items.map((item) => toType(item as CodemodeJsonSchema, context)).join(", ")}]`;
 	}
-	const tuple = Array.isArray(schema.prefixItems)
-		? schema.prefixItems
-		: Array.isArray(schema.items)
-			? schema.items
-			: [];
-	if (tuple.length > 0) return `[${tuple.map((item) => toType(item as CodemodeJsonSchema, context)).join(", ")}]`;
+	if (items !== undefined && !Array.isArray(items)) {
+		return `Array<${toType(items as CodemodeJsonSchema, context)}>`;
+	}
 	return "unknown[]";
 }
 

@@ -59,6 +59,23 @@ describe("in-memory store snapshots", () => {
 		]);
 	});
 
+	it("keeps spans with the same start time in numeric creation order", async () => {
+		vi.spyOn(Date, "now").mockReturnValue(1000);
+		vi.spyOn(performance, "now").mockReturnValue(100);
+		const telemetry = new InMemoryTelemetryContext();
+		const children = Array.from({ length: 10 }, (_, index) => `child-${index + 1}`);
+		await telemetry.startSpan({ name: "root" }, async (root) => {
+			await Promise.all(children.map((name) => root.startSpan({ name }, () => undefined)));
+		});
+		const { traces } = await telemetry.findTraces();
+		expect(traces).toHaveLength(1);
+		const trace = traces[0]!;
+		expect(trace.spans.map(({ name, startedMs }) => [name, startedMs])).toEqual(
+			["root", ...children].map((name) => [name, 1000]),
+		);
+		expect(await telemetry.getTrace(trace.traceId)).toEqual(trace);
+	});
+
 	it("maps raw metric measurements to count-one rows without exposing private timing in getMetrics", async () => {
 		vi.spyOn(Date, "now").mockReturnValue(20_001);
 		const telemetry = new InMemoryTelemetryContext();

@@ -127,8 +127,21 @@ describe("renderTrace", () => {
 	});
 
 	it("escapes string attribute values without hiding their contents", () => {
-		expect(renderTrace([span("root", { attributes: { text: 'line one\n"line two"' } })])).toBe(
-			'root text="line one\\n\\"line two\\"" (10ms)',
+		expect(renderTrace([span("root", { attributes: { text: 'line one\n"line two"', absent: undefined } })])).toBe(
+			'root text="line one\\n\\"line two\\"" absent=undefined (10ms)',
+		);
+	});
+
+	it("escapes DEL and C1 controls in scalar and array attributes on spans, events, and links", () => {
+		const controls = "\u007f\u0085\u009b\u009f";
+		const escaped = "\\u007f\\u0085\\u009b\\u009f";
+		const root = span("root", {
+			attributes: { text: controls },
+			events: [{ name: "event", timeMs: 1, attributes: { texts: [controls] } }],
+			links: [{ traceId: "trace", spanId: "other", attributes: { text: controls } }],
+		});
+		expect(renderTrace([root])).toBe(
+			`root text="${escaped}" (10ms)\n  · event texts=["${escaped}"] (+1ms)\n  → link trace trace span other text="${escaped}"`,
 		);
 	});
 

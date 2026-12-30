@@ -368,6 +368,7 @@ export class InMemoryTelemetryContext
 	private storedSpans(): StoredSpan[] {
 		return this.state.spans
 			.filter((span) => span.settled)
+			.sort((a, b) => a.startedMs - b.startedMs || a.id - b.id)
 			.map((span) => ({
 				id: carrierId(span.context),
 				traceId: span.context["pi-memory-trace"]!,
@@ -387,8 +388,7 @@ export class InMemoryTelemetryContext
 					attributes: copyAttributes(link.attributes),
 				})),
 				status: copyStatus(span.status),
-			}))
-			.sort((a, b) => a.startedMs - b.startedMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+			}));
 	}
 
 	async getTrace(traceId: string): Promise<StoredTrace | undefined> {

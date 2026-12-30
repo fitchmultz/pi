@@ -617,6 +617,10 @@ class Execution {
 		// Already cancelled by finish(): the record keeps "cancelled" and the
 		// VM is gone or going.
 		if (!this.pending.delete(id)) return;
+		if (record) {
+			record.status = status;
+			record.durationMs = performance.now() - pending.startedAt;
+		}
 		try {
 			const updates = this.executors.getToolUpdates?.();
 			if (updates) {
@@ -626,10 +630,6 @@ class Execution {
 		} catch (error) {
 			this.finish({ kind: "sandbox", message: errorMessage(error) });
 			return;
-		}
-		if (record) {
-			record.status = status;
-			record.durationMs = performance.now() - pending.startedAt;
 		}
 		this.post(reply);
 	}
@@ -805,9 +805,14 @@ export class CodemodeSandboxBase {
 			throw new Error("seed must be a 32-bit unsigned integer");
 		}
 		const tools = options.tools ?? [];
-		if (new Set(tools.map((tool) => tool.name)).size !== tools.length) throw new Error("Tool names must be unique");
+		const rawNames = new Set(tools.map((tool) => tool.name));
+		if (rawNames.size !== tools.length) throw new Error("Tool names must be unique");
 		const scriptNames = tools.map((tool) => tool.jsName ?? toCodemodeIdentifier(tool.name));
 		if (new Set(scriptNames).size !== tools.length) throw new Error("Tool script names must be unique");
+		const shadowed = scriptNames.find(
+			(scriptName, index) => scriptName !== tools[index]!.name && rawNames.has(scriptName),
+		);
+		if (shadowed !== undefined) throw new Error(`Tool script name "${shadowed}" conflicts with another tool name`);
 		const globals = options.globals ?? [];
 		checkGlobals(globals);
 		const execution = new Execution({

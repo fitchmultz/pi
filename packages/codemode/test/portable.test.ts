@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	type CodemodeRemote,
 	type CodemodeRemoteExchange,
@@ -54,6 +54,39 @@ describe("InlineCodemodeSandbox", () => {
 		const result = await sandbox.execute("for (;;) { for (let i = 0; i < 1e5; i++); await tools.tick(); }");
 		expect(result).toMatchObject({ ok: false, error: { kind: "timeout" } });
 		expect(result.calls.length).toBeGreaterThan(1);
+	});
+
+	it.each(["ok", "error"] as const)("keeps a completed %s call when the tool update hook throws", async (status) => {
+		const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+		const sandbox = new InlineCodemodeSandbox({
+			wasm,
+			tools: [
+				{
+					name: "read",
+					execute: () => {
+						clock.mockReturnValue(125);
+						if (status === "error") throw new Error("read failed");
+						return "done";
+					},
+				},
+			],
+		});
+		try {
+			const result = await sandbox.execute("return await tools.read()", {
+				getToolUpdates: () => {
+					clock.mockReturnValue(140);
+					throw new Error("tool update failed");
+				},
+			});
+			expect(result).toMatchObject({
+				ok: false,
+				error: { kind: "sandbox", message: "tool update failed" },
+				calls: [{ name: "read", status, durationMs: 25 }],
+			});
+		} finally {
+			clock.mockRestore();
+			await sandbox.close();
+		}
 	});
 
 	// The VM's messages arrive in microtasks, so its second call is already queued when the first call's tool aborts.

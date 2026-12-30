@@ -247,7 +247,20 @@ describe("discover", () => {
 		expect(api("money")).toContain("tools.list_invoices(");
 	});
 
-	it("shows a large namespace as an index of its tool names", () => {
+	it("shows a namespace summary once without suppressing a requested full signature", () => {
+		const docs: DiscoveryCatalog = {
+			namespaces: [{ name: "docs" }],
+			tools: [{ name: "docs__read", namespace: "docs", description: `Read. ${"detail ".repeat(900)}End.` }],
+		};
+		const summary = discover(docs, "api", ["docs"]);
+		expect(summary).toContain("// Read. …");
+		expect(discover(docs, "api", ["docs", "docs"])).toBe(summary);
+		const text = discover(docs, "api", ["docs", "docs.read"]) as string;
+		expect(text.match(/tools\.docs__read\(/g)).toHaveLength(2);
+		expect(text).toContain("End.");
+	});
+
+	it("shows a large namespace as an index of its tool names only once", () => {
 		const many: DiscoveryCatalog = {
 			namespaces: [{ name: "big" }],
 			tools: Array.from({ length: 300 }, (_, index) => ({
@@ -261,6 +274,7 @@ describe("discover", () => {
 		expect(text).toMatch(
 			/^\/\/ big\n\/\/ 300 tools, called as tools\.big__<name>\(args\)\. Signatures, several names at once: api\("tool_0", "tool_1"\); search: api\(\{ query: "what you want to do", namespace: "big" \}\)\.\ntool_0, tool_1, /,
 		);
+		expect(discover(many, "api", ["big", "big"])).toBe(text);
 		// An object that is neither a search nor a namespace says what api() takes.
 		expect(discover(many, "api", [{ tool: "tool_7" }])).toBe(
 			"// api() takes tool and namespace names, { query, namespace?, limit? } and { namespace }",
@@ -291,6 +305,48 @@ describe("discover", () => {
 		// The search hit shows short notes; the tool asked for by name in the same answer shows them whole.
 		const text = discover(shop, "api", [{ query: "create item" }, "shop_create"]) as string;
 		expect(text).toContain(`${note.slice(0, -1)} */`);
+	});
+
+	it("renders prefix items and legacy array-valued items as tuples", () => {
+		const tuple = [{ type: "string" }, { type: "number" }];
+		const tools: DiscoveryTool[] = [
+			{
+				name: "coordinates",
+				inputSchema: { prefixItems: tuple },
+				outputSchema: { type: "array", prefixItems: tuple, items: false },
+			},
+			{ name: "legacy", outputSchema: { items: tuple } },
+		];
+		expect(discover({ tools, namespaces: [] }, "api", ["coordinates", "legacy"])).toBe(
+			"tools.coordinates(args: [string, number]): Promise<[string, number]>;\n\n" +
+				"tools.legacy(args: unknown): Promise<[string, number]>;",
+		);
+	});
+
+	it("falls back to ranked hits when an earlier hit makes a scoped namespace too large", () => {
+		const inputSchema = {
+			properties: {
+				item: {
+					title: "Item",
+					properties: { name: { type: "string", description: "Detailed parameter note. ".repeat(260) } },
+				},
+			},
+		};
+		const catalogs: DiscoveryCatalog = {
+			namespaces: [{ name: "docs" }],
+			tools: [
+				{ name: "create", inputSchema },
+				{ name: "docs__read", namespace: "docs", inputSchema },
+				{ name: "docs__save", namespace: "docs" },
+			],
+		};
+		const scoped = { query: "read", namespace: "docs", limit: 1 };
+		expect(discover(catalogs, "api", [scoped])).toContain("tools.docs__save(");
+
+		const text = discover(catalogs, "api", [{ query: "create" }, scoped]) as string;
+		expect(text).toContain("tools.create(");
+		expect(text).toContain('// best matches for "read" in docs\n// docs\ntools.docs__read(');
+		expect(text).not.toContain("tools.docs__save(");
 	});
 
 	it("finds a tool by its name within its namespace, and every tool a spelling fits", () => {
