@@ -7,7 +7,15 @@
 // What the title shows is the `CodingScreenTitle` token's (the built-in here, or a plugin's replacement).
 
 import { Pi, type SessionId } from "@earendil-works/pi-roam/v1";
-import { GroupIcon, PersonIcon, type Target, useKindIcon, useLocate, useNames } from "@earendil-works/pi-roam/v1/web";
+import {
+	GroupIcon,
+	PersonIcon,
+	type Target,
+	useKindIcon,
+	useLocate,
+	useNames,
+	useNarrowViewport,
+} from "@earendil-works/pi-roam/v1/web";
 import { TitleBarTitle } from "@earendil-works/pi-roam/v1/web/chrome";
 import { type ComponentType, useContext, useMemo } from "react";
 import { RailHidden } from "./app-frame.tsx";
@@ -16,12 +24,16 @@ import { type CodingScreenShows, CodingScreenTitle, type CodingScreenTitleProps 
 import { HeaderMark } from "./session-header.tsx";
 
 /**
- * Session `session`'s title in the title bar while the rail is out of view (`CodingScreenTitle`; the built-in: its
- * status mark, name and place).
+ * Name the session in a phone bar or when the docked sidebar is collapsed. A wider drawer layout already names
+ * it in the pane header immediately below its bar.
  */
 export function SessionTitle({ session }: { readonly session: SessionId }) {
 	const shows = useMemo(() => ({ kind: "session", session }) as const, [session]);
-	return useContext(RailHidden) ? <CodingScreenTitle BuiltIn={BuiltInTitle} shows={shows} /> : null;
+	const rail = useContext(RailHidden);
+	const narrow = useNarrowViewport();
+	return rail === "collapsed" || (rail === "drawer" && narrow) ? (
+		<CodingScreenTitle BuiltIn={BuiltInTitle} shows={shows} />
+	) : null;
 }
 
 /** The focus `target`'s title in the title bar while the rail is out of view (`CodingScreenTitle`). */

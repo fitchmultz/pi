@@ -1,7 +1,7 @@
 // The built-in `TitleBarView` (target §21 "The chrome") over the model `title-bar.tsx` gathers: the given items in
 // tree order with ⋯ for those that don't fit (`title-bar-fold.ts`, `title-bar-more.tsx`), the page's title where it
-// gives one (the latest mounted, taking only the room the items leave), then the chrome's end pieces (the statuses and
-// the account, never folded; on a phone the statuses grouped, the account or the shared bar's menu after them), and at
+// gives one (the latest mounted, taking only the room the items leave), then the phone's session actions and the
+// chrome's own end pieces (the statuses and the account, never folded; on a phone the statuses grouped), and at
 // its start the Pi mark to Home where the model gives it. In
 // the row's form (an app sharing the window's top row) the same bar lies over the app's top across the titlebar area's
 // span, its slots alone at the row's right end: it places itself on the row (`SharedRow`) and its slots, the title's
@@ -9,6 +9,7 @@
 // host, the app's rail button (`usePhoneNavigation`), else ⋯, takes the host's left slot.
 
 import { Layout, TopNavigation } from "@earendil-works/elanor-react";
+import { SessionAddItem, SessionHereItem } from "@earendil-works/pi-roam/v1/web/coding";
 import { useContext, useLayoutEffect, useMemo, useState } from "react";
 import type { TitleBarViewProps } from "./contract.web.ts";
 import styles from "./title-bar.module.css";
@@ -28,16 +29,51 @@ export function TitleBarViewImpl({ form, items, title, plugins, connection, acco
 	const [holder, setHolder] = useState<HTMLElement | null>(null);
 	const [itemsSlot, setItemsSlot] = useState<HTMLElement | null>(null);
 	const [ending, setEnding] = useState<HTMLElement | null>(null);
+	const [trailing, setTrailing] = useState<HTMLElement | null>(null);
 	const [panel, setPanel] = useState<HTMLElement | null>(null);
 	// The items the model gives, as the bar mounted them (an entry is the item the bar keeps: by identity).
-	const kept = useMemo(() => {
+	const phoneActions = form === "phone" && !shared;
+	const { leading, actions } = useMemo(() => {
 		const given = new Set(items);
-		return mounted.filter((item) => given.has(item));
-	}, [items, mounted]);
-	const folded = useFold({ elements: { header, row, holder, end: ending, panel, span }, items: kept });
+		const leading = [];
+		const actions = [];
+		for (const item of mounted) {
+			if (!given.has(item)) continue;
+			if (phoneActions && (item.id === SessionHereItem || item.id === SessionAddItem)) actions.push(item);
+			else leading.push(item);
+		}
+		return { leading, actions };
+	}, [items, mounted, phoneActions]);
+	const folded = useFold({
+		elements: { header, row, holder, end: ending, panel, span, trailing },
+		items: leading,
+		actions,
+	});
 	// Without a sidebar the host's left slot can take More, even when the statuses and menu fill the centre.
 	const moreOnLeft = shared && navigation === undefined;
 	const more = <MoreItems folded={folded} form={form === "phone" ? "phone" : "desktop"} onPanel={setPanel} />;
+	const end =
+		form === "phone" ? (
+			<>
+				<div className={top.statuses}>
+					{plugins}
+					{connection}
+				</div>
+				{shared ? (
+					<div className={top.span} ref={setSpan}>
+						{account}
+					</div>
+				) : (
+					account
+				)}
+			</>
+		) : (
+			<>
+				{plugins}
+				{connection}
+				{account}
+			</>
+		);
 	useLayoutEffect(
 		() => (sharedRow === null || header === null ? undefined : sharedRow.place(header)),
 		[sharedRow, header],
@@ -72,28 +108,17 @@ export function TitleBarViewImpl({ form, items, title, plugins, connection, acco
 			<div
 				className={form === "phone" ? styles.slot : `${styles.slot} ${styles.bounded}`}
 				data-title-bar-slot="end"
-				ref={setEnding}
+				ref={phoneActions ? undefined : setEnding}
 			>
-				{form === "phone" ? (
+				{phoneActions ? (
 					<>
-						<div className={top.statuses}>
-							{plugins}
-							{connection}
+						<div className={styles.row} ref={setTrailing} />
+						<div className={styles.slot} ref={setEnding} style={{ gap: "inherit" }}>
+							{end}
 						</div>
-						{left === null ? (
-							account
-						) : (
-							<div className={top.span} ref={setSpan}>
-								{account}
-							</div>
-						)}
 					</>
 				) : (
-					<>
-						{plugins}
-						{connection}
-						{account}
-					</>
+					end
 				)}
 			</div>
 		</Layout.Header>

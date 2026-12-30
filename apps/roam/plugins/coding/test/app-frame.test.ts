@@ -3,8 +3,8 @@
 // takes the focus from the composer behind (a phone's caret handle would float over the drawer); the desktop's sidebar
 // resizes by its border, its width kept in the browser. The window's title bar holds the chrome's end items (the
 // owner's Plugins chip while something changed, the connection only while not connected, the account) and of the app
-// only ☰ on a phone, a touch target opening the drawer with Search below New and Inbox in its foot. A desktop's bar
-// holds no item of the app; in an app's window that row lies in the titlebar area, beside the window's controls, and
+// on a phone, ☰ before the title and the session actions after it. The drawer opens with Search below New and Inbox
+// in its foot. A desktop's bar holds no item of the app; in an app's window that row lies in the titlebar area, beside the window's controls, and
 // the phone's drawer starts its content below them. A desktop browser or Radius shell shares the window's top row
 // (`extendIntoTitleBar`): the bar lies over the app, and a browser's sidebar uses the row when free. The grid's
 // placement is covered in `title-row.test.ts`. Native windows keep a separate bar.
@@ -734,6 +734,21 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 		});
 	}
 
+	it("leaves the session name in its pane header on a tablet with a rail drawer", async () => {
+		const w = await codingWorld({ ...PHONE, width: 717 });
+		try {
+			const { browser } = w.page;
+			await w.page.open(pathTo([w.pi, w.p3, w.deployFix]));
+			await browser.wait(shown(`${ITEMS} [data-coding-rail-open]`));
+			const header = `[data-coding-pane-header="${w.deployFix}"]`;
+			await browser.wait(`document.querySelector(${JSON.stringify(`${header} h2`)})?.textContent === "Deploy fix"`);
+			assert.equal(await browser.evaluate(none(`${BAR} [data-title-bar-title]`)), true);
+			assert.equal(await browser.evaluate(none(`${BAR} :is([data-coding-here], [data-coding-add])`)), true);
+		} finally {
+			await w.close();
+		}
+	});
+
 	for (const colorScheme of ["light", "dark"] as const) {
 		it(`opens the drawer from ☰ with Search below New and attention in its header (phone, ${colorScheme})`, async () => {
 			const w = await codingWorld(PHONE, colorScheme);
@@ -741,14 +756,14 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 				const { browser } = w.page;
 				await w.page.open(pathTo([w.pi, w.p3, w.deployFix]));
 				await browser.wait(shown(`${ITEMS} [data-coding-rail-open]`));
-				await browser.wait(shown(`${ITEMS} [data-coding-here]`));
-				await browser.wait(shown(`${ITEMS} [data-coding-add]`));
+				await browser.wait(shown(`${END} [data-coding-here]`));
+				await browser.wait(shown(`${END} [data-coding-add]`));
 				assert.deepEqual(
 					await browser.evaluate(
-						`[...document.querySelectorAll(${JSON.stringify(`${ITEMS} :is(button, a):not([hidden])`)})].filter((e) => e.checkVisibility()).map((e) => e.hasAttribute("data-coding-rail-open") ? "☰" : e.hasAttribute("data-coding-here") ? "here" : e.hasAttribute("data-coding-add") ? "+" : e.outerHTML.slice(0, 60))`,
+						`[...document.querySelectorAll(${JSON.stringify(`${BAR} :is([data-coding-rail-open], [data-title-bar-title], [data-coding-here], [data-coding-add], [data-account])`)})].map((e) => e.getAttributeNames().find((name) => ["data-coding-rail-open", "data-title-bar-title", "data-coding-here", "data-coding-add", "data-account"].includes(name)))`,
 					),
-					["☰", "here", "+"],
-					"☰, Share, and + sit in the phone bar with no floating canvas overlays",
+					["data-coding-rail-open", "data-title-bar-title", "data-coding-here", "data-coding-add", "data-account"],
+					"the drawer leads the title, then Share, Add, and Account in keyboard order",
 				);
 				// Every button of the bar a touch target, as the chrome's own (phone-bar.test.ts).
 				assert.deepEqual(
