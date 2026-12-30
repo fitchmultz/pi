@@ -330,7 +330,12 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				},
 			);
 			stream.recordResponse();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			try {
+				await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			} catch (error) {
+				void response.body?.cancel().catch(() => {});
+				throw error;
+			}
 			stream.push({ type: "start", partial: output });
 
 			// Stream state of a tool call, kept off the content block so it never reaches partials: JSON arguments, or

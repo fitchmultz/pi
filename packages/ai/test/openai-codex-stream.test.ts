@@ -3049,8 +3049,9 @@ describe("openai-codex streaming", () => {
 	});
 
 	// Regressions for #12269 and #12444.
-	it("keeps sending cached WebSocket deltas when thinking level and output limit change", async () => {
+	it("IMP-135: sends cached WebSocket deltas without cloning the serialized reply", async () => {
 		const token = mockToken();
+		const clone = vi.spyOn(globalThis, "structuredClone");
 		const sentBodies: Array<{
 			input: unknown[];
 			previous_response_id?: string;
@@ -3146,6 +3147,7 @@ describe("openai-codex streaming", () => {
 			["user"],
 		]);
 		expect(getOpenAICodexWebSocketDebugStats(sessionId)).toMatchObject({ fullContextRequests: 1, deltaRequests: 2 });
+		expect(clone).not.toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: "msg_1" })]));
 	});
 
 	it.each([false, true])("sends cached deltas with retained-payload mutation: %s", async (mutatePayload) => {

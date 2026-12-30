@@ -80,7 +80,12 @@ export async function postJsonRequest<TModel extends AnyModel>(
 					signal,
 				});
 				// Reported before the body is read, so a body that fails to arrive still reports its status.
-				await options.onResponse?.({ status: next.status, headers: headersToRecord(next.headers) }, model);
+				try {
+					await options.onResponse?.({ status: next.status, headers: headersToRecord(next.headers) }, model);
+				} catch (error) {
+					void next.body?.cancel().catch(() => {});
+					throw error;
+				}
 				if (!next.ok) throw httpError(label, next, await next.text());
 				return (await next.json()) as unknown;
 			} catch (error) {

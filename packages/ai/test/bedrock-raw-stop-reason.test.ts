@@ -8,6 +8,7 @@ const bedrockMock = vi.hoisted(() => ({
 
 vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 	class BedrockRuntimeClient {
+		destroy = vi.fn<() => void>();
 		middlewareStack = {
 			add: () => undefined,
 		};

@@ -365,7 +365,7 @@ describe("Mistral HTTP transport", () => {
 		},
 	);
 
-	it("parses native thinking, text, fragmented tool calls, and cached-token usage", async () => {
+	it("IMP-130: parses thinking, text, fragmented tool calls with late names, and cached-token usage", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
 		const context = normalizeContext({
 			messages: [{ role: "user", content: "hello", timestamp: 1 }],
@@ -405,7 +405,7 @@ describe("Mistral HTTP transport", () => {
 								{
 									id: "abc123456",
 									index: 0,
-									function: { name: "lookup", arguments: '{"query":' },
+									function: { arguments: '{"query":' },
 								},
 							],
 						},
@@ -423,7 +423,7 @@ describe("Mistral HTTP transport", () => {
 							tool_calls: [
 								{
 									index: 0,
-									function: { name: "", arguments: '"pi"}' },
+									function: { name: "lookup", arguments: '"pi"}' },
 								},
 							],
 						},
@@ -791,6 +791,37 @@ describe("Mistral HTTP transport", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toBe("Mistral response headers timed out after 5ms");
+	});
+
+	it("IMP-124: times out a fetch that ignores abort and cancels its late body", async () => {
+		vi.useFakeTimers();
+		const late = Promise.withResolvers<Response>();
+		const cancel = vi.fn<() => void>();
+		try {
+			const model = getModel("mistral", "mistral-large-latest");
+			const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+			const result = streamMistral(model, context, {
+				apiKey: "test",
+				fetch: () => late.promise,
+				timeoutMs: 20,
+			}).result();
+			const settled = vi.fn();
+			void result.then(settled);
+			await vi.advanceTimersByTimeAsync(20);
+			expect(settled).toHaveBeenCalledWith(
+				expect.objectContaining({
+					stopReason: "error",
+					errorMessage: "Mistral response headers timed out after 20ms",
+				}),
+			);
+
+			late.resolve(new Response(new ReadableStream({ cancel })));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(cancel).toHaveBeenCalledOnce();
+		} finally {
+			late.resolve(Response.json({}, { status: 400 }));
+			vi.useRealTimers();
+		}
 	});
 
 	// Regression test for #10609: an active stream must not be cut off after timeoutMs.

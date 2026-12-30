@@ -1208,14 +1208,7 @@ async function processWebSocketStream(
 				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
 				{ grammarToolInputProperties, toolSupport: "none" },
 			);
-			recordWebSocketContinuationState(
-				entry,
-				fullBody,
-				output.responseId,
-				structuredClone(responseItems),
-				undefined,
-				snapshot,
-			);
+			recordWebSocketContinuationState(entry, fullBody, output.responseId, responseItems, undefined, snapshot);
 		}
 	} catch (error) {
 		if (entry) {

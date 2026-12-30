@@ -4,12 +4,18 @@ import { allocatedBytes } from "./memory-helpers.ts";
 // #9265: Bedrock kept `index`, `partialJson` and the encrypted reasoning bytes on the content blocks while streaming,
 // and re-parsed the accumulated tool-call arguments on every delta.
 
-const bedrockMock = vi.hoisted(() => ({ streamEvents: undefined as (() => Iterable<unknown>) | undefined }));
+const bedrockMock = vi.hoisted(() => ({
+	streamEvents: undefined as (() => Iterable<unknown>) | undefined,
+	destroy: vi.fn<() => void>(),
+}));
 
 vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 	class BedrockRuntimeServiceException extends Error {}
+	class ModelStreamErrorException extends Error {}
 
 	class BedrockRuntimeClient {
+		destroy = bedrockMock.destroy;
+
 		send(): Promise<unknown> {
 			const events = bedrockMock.streamEvents;
 			if (!events) return Promise.reject(new Error("mock send"));
@@ -33,6 +39,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 	return {
 		BedrockRuntimeClient,
 		BedrockRuntimeServiceException,
+		ModelStreamErrorException,
 		ConverseStreamCommand,
 		StopReason: {
 			END_TURN: "end_turn",
@@ -77,7 +84,7 @@ function writeCall(size: number) {
 }
 
 /** Encrypted reasoning, then a `write` tool call whose arguments arrive in 32-character deltas. */
-function* events(text: string): Generator<unknown> {
+function* events(text: string, stopBlocks = true): Generator<unknown> {
 	yield { messageStart: { role: "assistant" } };
 	yield {
 		contentBlockDelta: {
@@ -91,15 +98,17 @@ function* events(text: string): Generator<unknown> {
 			delta: { reasoningContent: { redactedContent: new Uint8Array([3]) } },
 		},
 	};
-	yield { contentBlockStop: { contentBlockIndex: 0 } };
+	if (stopBlocks) yield { contentBlockStop: { contentBlockIndex: 0 } };
 	yield { contentBlockStart: { contentBlockIndex: 1, start: { toolUse: { toolUseId: "tool_1", name: "write" } } } };
 	for (let index = 0; index < text.length; index += 32) {
 		yield {
 			contentBlockDelta: { contentBlockIndex: 1, delta: { toolUse: { input: text.slice(index, index + 32) } } },
 		};
 	}
-	yield { contentBlockStop: { contentBlockIndex: 1 } };
-	yield { messageStop: { stopReason: "tool_use" } };
+	if (stopBlocks) {
+		yield { contentBlockStop: { contentBlockIndex: 1 } };
+		yield { messageStop: { stopReason: "tool_use" } };
+	}
 }
 
 const BLOCK_KEYS: Record<string, readonly string[]> = {
@@ -117,7 +126,79 @@ function expectNoStreamState(message: AssistantMessage): void {
 describe("Bedrock stream state", () => {
 	beforeEach(() => {
 		bedrockMock.streamEvents = undefined;
+		bedrockMock.destroy.mockClear();
 	});
+
+	it.each(["complete", "stream error", "send error"])("IMP-125: destroys the client after %s", async (outcome) => {
+		if (outcome !== "send error") {
+			bedrockMock.streamEvents = function* () {
+				expect(bedrockMock.destroy).not.toHaveBeenCalled();
+				yield { messageStop: { stopReason: "end_turn" } };
+				expect(bedrockMock.destroy).not.toHaveBeenCalled();
+				if (outcome === "stream error") throw new Error("mock stream");
+			};
+		}
+		const result = await streamBedrock(model, context).result();
+		expect(result.stopReason, result.errorMessage).toBe(outcome === "complete" ? "stop" : "error");
+		if (outcome === "stream error") expect(result.errorMessage).toContain("mock stream");
+		if (outcome === "send error") expect(result.errorMessage).toContain("mock send");
+		expect(bedrockMock.destroy).toHaveBeenCalledOnce();
+	});
+
+	it.each(["complete", "error", "abort"])("IMP-127: flushes unfinished blocks on %s", async (outcome) => {
+		const abort = new AbortController();
+		bedrockMock.streamEvents = function* () {
+			yield* events('{"path":', false);
+			yield { contentBlockDelta: { contentBlockIndex: 2, delta: { text: "answer" } } };
+			if (outcome === "error") throw new Error("mock stream");
+			if (outcome === "abort") {
+				abort.abort();
+				return;
+			}
+			yield { messageStop: { stopReason: "tool_use" } };
+		};
+		const stream = streamBedrock(model, context, { signal: abort.signal });
+		const ends: string[] = [];
+		for await (const event of stream) if (event.type.endsWith("_end")) ends.push(event.type);
+		const result = await stream.result();
+		expect(result.stopReason).toBe(outcome === "complete" ? "toolUse" : outcome === "abort" ? "aborted" : "error");
+		expect(result.content[0]).toMatchObject({ type: "thinking", thinkingSignature: "AQID" });
+		expect(result.content[2]).toEqual({ type: "text", text: "answer" });
+		if (outcome === "complete") {
+			expect(ends).toEqual(["thinking_end", "toolcall_end", "text_end"]);
+			expect(result.content[1]).toHaveProperty("argumentsError");
+		} else {
+			expect(ends).toEqual([]);
+			expect(result.content[1]).not.toHaveProperty("argumentsError");
+		}
+	});
+
+	it.each([
+		[undefined, 20],
+		[0, 20],
+		[22, 22],
+	] as const)(
+		"IMP-128: uses the reported total %s or sums all token categories to %s",
+		async (totalTokens, expected) => {
+			bedrockMock.streamEvents = function* () {
+				yield { messageStop: { stopReason: "end_turn" } };
+				yield {
+					metadata: {
+						usage: {
+							inputTokens: 4,
+							outputTokens: 3,
+							cacheReadInputTokens: 5,
+							cacheWriteInputTokens: 8,
+							totalTokens,
+						},
+					},
+				};
+			};
+			const result = await streamBedrock(model, context).result();
+			expect(result.stopReason).toBe("stop");
+			expect(result.usage.totalTokens).toBe(expected);
+		},
+	);
 
 	it("keeps stream state off partial blocks and finishes the tool call with its exact arguments", async () => {
 		const { args, text } = writeCall(5_000);

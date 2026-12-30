@@ -157,6 +157,17 @@ function renderOverview(context: ClassifierContext): string {
 	return [intro, ...questions.map((question) => renderTask(question, undefined))].join("\n\n");
 }
 
+function renderQuestionPrefix(context: ClassifierContext): string {
+	const state = renderState(context.state);
+	return [state, renderOverview(context), state].join("\n\n");
+}
+
+function renderLabeledQuestion(question: ClassifierQuestion, prefix: string): LabeledQuestion {
+	const { labels, keys } = questionLabels(question);
+	const content = `${prefix}\n\n${renderTask(question, labels)}\n\n${answerInstruction(question)}`;
+	return { content, labels, keys };
+}
+
 /**
  * Writes one question of the request as a user message and picks its labels.
  * Throws for unsupported option counts.
@@ -171,10 +182,7 @@ function renderOverview(context: ClassifierContext): string {
 export function renderQuestion(context: ClassifierContext, id: string): LabeledQuestion {
 	const question = context.questions[id];
 	if (!question) throw new Error(`Unknown question: ${id}`);
-	const { labels, keys } = questionLabels(question);
-	const state = renderState(context.state);
-	const final = `${renderTask(question, labels)}\n\n${answerInstruction(question)}`;
-	return { content: [state, renderOverview(context), state, final].join("\n\n"), labels, keys };
+	return renderLabeledQuestion(question, renderQuestionPrefix(context));
 }
 
 /** Softmax over label log-probabilities after dividing them by `temperature`. */
@@ -259,7 +267,12 @@ async function post(request: RequestContext, path: string, body: unknown, observ
 				});
 				// Reported before the body is read, so a body that fails to arrive still reports its status.
 				if (observe) {
-					await options?.onResponse?.({ status: next.status, headers: headersToRecord(next.headers) }, model);
+					try {
+						await options?.onResponse?.({ status: next.status, headers: headersToRecord(next.headers) }, model);
+					} catch (error) {
+						void next.body?.cancel().catch(() => {});
+						throw error;
+					}
 				}
 				if (!next.ok) throw httpError(next, await next.text());
 				return (await next.json()) as unknown;
@@ -294,10 +307,10 @@ async function tokenize(request: RequestContext, content: string): Promise<numbe
 
 /**
  * Label token IDs per server, model and label. A label is `undefined` when the
- * model's vocabulary splits it into several tokens. Failed lookups are evicted
- * so a later call retries them.
+ * model's vocabulary splits it into several tokens. Only completed lookups are
+ * shared, so one request's timeout or abort cannot fail another request.
  */
-const labelTokenCache = new Map<string, Promise<number | undefined>>();
+const labelTokenCache = new Map<string, number | undefined>();
 
 /**
  * The token the model emits for `label` at the start of its reply. The reply
@@ -316,15 +329,12 @@ async function resolveLabelToken(request: RequestContext, label: string): Promis
 
 async function labelTokens(request: RequestContext, labels: readonly string[]): Promise<number[]> {
 	const ids = await Promise.all(
-		labels.map((label) => {
+		labels.map(async (label) => {
 			const key = `${request.root}\u0000${request.model.id}\u0000${label}`;
-			let pending = labelTokenCache.get(key);
-			if (!pending) {
-				pending = resolveLabelToken(request, label);
-				labelTokenCache.set(key, pending);
-				pending.catch(() => labelTokenCache.delete(key));
-			}
-			return pending;
+			if (labelTokenCache.has(key)) return labelTokenCache.get(key);
+			const token = await resolveLabelToken(request, label);
+			labelTokenCache.set(key, token);
+			return token;
 		}),
 	);
 	const tokens: number[] = [];
@@ -394,12 +404,11 @@ async function nextTokenLogprobs(
 
 async function classifyQuestion(
 	request: RequestContext,
-	context: ClassifierContext,
 	id: string,
 	question: ClassifierQuestion,
+	rendered: LabeledQuestion,
 	temperature: number,
 ): Promise<ClassifierAnswer> {
-	const rendered = renderQuestion(context, id);
 	const [tokens, prompt] = await Promise.all([
 		labelTokens(request, rendered.labels),
 		renderPrompt(request, rendered.content),
@@ -442,13 +451,20 @@ export const classify: ClassifierFunction<ClassifierOptions> = async (model, con
 			throw new Error(`Temperature must be a positive number, got ${temperature}`);
 		}
 		// Validate every question before the first request.
-		for (const id of Object.keys(context.questions)) renderQuestion(context, id);
+		const questions = Object.entries(context.questions);
+		if (questions.length === 0) return output;
+		const prefix = renderQuestionPrefix(context);
+		const renderedQuestions = questions.map(([id, question]) => ({
+			id,
+			question,
+			rendered: renderLabeledQuestion(question, prefix),
+		}));
 		const request: RequestContext = { model, root: llamaServerRoot(model.baseUrl), options };
 		const answers: Array<[string, ClassifierAnswer]> = [];
 		// One question at a time: each prompt starts with the same text up to its final
 		// question, which the server's prompt cache then evaluates only once.
-		for (const [id, question] of Object.entries(context.questions)) {
-			answers.push([id, await classifyQuestion(request, context, id, question, temperature)]);
+		for (const { id, question, rendered } of renderedQuestions) {
+			answers.push([id, await classifyQuestion(request, id, question, rendered, temperature)]);
 		}
 		output.answers = Object.fromEntries(answers);
 		return output;

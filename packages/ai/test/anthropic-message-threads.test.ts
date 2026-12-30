@@ -536,7 +536,7 @@ describe("Anthropic message threads", () => {
 	});
 
 	// #11987
-	it("uses threads for any provider on api.anthropic.com, not for other endpoints", async () => {
+	it("IMP-129: uses threads for any provider on the exact api.anthropic.com hostname", async () => {
 		const alias = harness();
 		const aliasModel = { ...baseModel, provider: "anthropic-1-api" };
 		const aliasMessages = [user("first")];
@@ -546,10 +546,16 @@ describe("Anthropic message threads", () => {
 		expect(threadOf(alias.requests[0])).toEqual({ type: "create" });
 		expect(threadOf(alias.requests[1])).toEqual({ type: "continue", previous_message_id: "msg_1" });
 
-		const gateway = harness();
-		await say(gateway, [user("first")], { model: { ...baseModel, baseUrl: "https://gateway.example.com" } });
-		expect(gateway.requests[0].body).not.toHaveProperty("thread");
-		expect(gateway.requests[0].betas).not.toContain(THREADS_BETA);
+		for (const baseUrl of [
+			"https://gateway.example.com",
+			"https://api.anthropic.com.gateway.example.com",
+			"https://gateway.example.com/api.anthropic.com",
+		]) {
+			const gateway = harness();
+			await say(gateway, [user("first")], { model: { ...baseModel, baseUrl } });
+			expect(gateway.requests[0].body).not.toHaveProperty("thread");
+			expect(gateway.requests[0].betas).not.toContain(THREADS_BETA);
+		}
 	});
 
 	it("matches Claude Code tool names across turns with OAuth", async () => {

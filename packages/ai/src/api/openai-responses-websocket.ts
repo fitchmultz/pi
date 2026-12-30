@@ -553,7 +553,7 @@ function turnReader(
 			event.type === "response.steer.failed" &&
 			event.steer.id === turn.queued?.id
 		) {
-			throw new APIConnectionError({ message: "OpenAI rejected pending steering before continuation" });
+			throw new ReusedWebSocketDisconnected({ message: "OpenAI rejected pending steering before continuation" });
 		}
 		state.observe(event);
 	};

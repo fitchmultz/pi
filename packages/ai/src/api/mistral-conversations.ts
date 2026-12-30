@@ -14,6 +14,7 @@ import type {
 	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { documentFilename, documentOmission } from "../utils/document.ts";
 import { truncateErrorText } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
@@ -311,14 +312,22 @@ async function requestMistralStream(
 	const headerTimeout = setTimeout(() => headerTimeoutController.abort(), timeoutMs);
 	headerTimeout.unref?.();
 	let response: Response;
+	let pending: Promise<Response> | undefined;
 	try {
-		response = await (options?.fetch ?? globalThis.fetch)(url, {
+		pending = (options?.fetch ?? globalThis.fetch)(url, {
 			method: "POST",
 			headers,
 			body: JSON.stringify(toMistralWirePayload(payload)),
 			signal,
 		});
+		response = await raceWithAbortSignal(pending, signal);
 	} catch (error) {
+		if (signal.aborted) {
+			void pending?.then(
+				(response) => response.body?.cancel().catch(() => {}),
+				() => {},
+			);
+		}
 		if (headerTimeoutController.signal.aborted && !options?.signal?.aborted) {
 			throw new Error(`Mistral response headers timed out after ${timeoutMs}ms`);
 		}
@@ -721,9 +730,13 @@ async function consumeChatStream(
 				stream.push({ type: "toolcall_start", contentIndex: open.contentIndex, partial: output });
 			}
 
+			const block = output.content[open.contentIndex] as ToolCall;
+			if (block.name === "" && toolCall.function.name) {
+				block.name = toolCall.function.name;
+			}
 			const argsDelta = serializeMistralToolArgumentsDelta(toolCall.function.arguments);
 			if (argsDelta !== undefined) {
-				(output.content[open.contentIndex] as ToolCall).arguments = open.arguments.append(argsDelta);
+				block.arguments = open.arguments.append(argsDelta);
 				stream.push({
 					type: "toolcall_delta",
 					contentIndex: open.contentIndex,

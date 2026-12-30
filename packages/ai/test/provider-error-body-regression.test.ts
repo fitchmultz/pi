@@ -55,6 +55,7 @@ vi.mock("openai", () => {
 
 vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
 	class BedrockRuntimeClient {
+		destroy = vi.fn<() => void>();
 		middlewareStack = { add: () => {} };
 		send(): Promise<never> {
 			return Promise.reject(bedrockMock.sendError);

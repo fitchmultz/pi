@@ -1334,6 +1334,51 @@ describe("openai-responses WebSocket mode", () => {
 		expect([...headers.keys()]).toEqual(["retry-after"]);
 	});
 
+	it("IMP-136: dispatches text and binary synchronously again after queued Blob frames", async () => {
+		const rawSockets: TestRawMessageWebSocket[] = [];
+		vi.stubGlobal(
+			"WebSocket",
+			class extends TestRawMessageWebSocket {
+				constructor() {
+					super();
+					rawSockets.push(this);
+				}
+			},
+		);
+		const ws = new NativeResponsesWS(new OpenAI({ apiKey: "sk-test" }), { headers: {} });
+		try {
+			const raw = rawSockets.at(0);
+			if (!raw) {
+				throw new Error("Expected raw socket");
+			}
+			raw.emitOpen();
+			const bytes = Promise.withResolvers<ArrayBuffer>();
+			const frames: unknown[] = [];
+			ws.socket.on("message", (data: unknown) => {
+				frames.push(data);
+			});
+			const encoder = new TextEncoder();
+			const frame = (id: string) => JSON.stringify({ type: "response.created", response: { id } });
+			const blob = new Blob([frame("blob")]);
+			vi.spyOn(blob, "arrayBuffer").mockReturnValue(bytes.promise);
+			raw.emitData(blob);
+			raw.emitData(frame("queued"));
+			expect(frames).toEqual([]);
+
+			bytes.resolve(encoder.encode(frame("blob")).buffer);
+			await new Promise<void>((resolve) => {
+				setImmediate(resolve);
+			});
+			expect(frames).toEqual([frame("blob"), frame("queued")]);
+
+			raw.emitData(frame("text"));
+			raw.emitData(encoder.encode(frame("binary")).buffer);
+			expect(frames).toEqual([frame("blob"), frame("queued"), frame("text"), frame("binary")]);
+		} finally {
+			ws.dispose();
+		}
+	});
+
 	it("routes blob decode failures to the socket error handler and keeps later frames flowing", async () => {
 		const rawSockets: TestRawMessageWebSocket[] = [];
 		vi.stubGlobal(
