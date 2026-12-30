@@ -6,10 +6,12 @@ import { describe, it, type TestContext } from "node:test";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Image } from "../src/components/image.ts";
 import { Input } from "../src/components/input.ts";
+import { registerKittyUnicodeImage, renderKittyUnicodePlaceholderLines } from "../src/kitty-unicode.ts";
 import type { Terminal } from "../src/terminal.ts";
 import {
 	deleteKittyImage,
 	encodeKitty,
+	getCellDimensions,
 	getMaxKittyImageRows,
 	registerKittyImageMetadata,
 	resetCapabilitiesCache,
@@ -485,6 +487,57 @@ describe("TUI bounded render output", () => {
 		assert.ok(output.startsWith("\x1b[?2026h"));
 		assert.ok(output.endsWith("\x1b[?2026l"));
 		assert.ok(!output.includes("\x1b[2J"), "the update should stay on the differential render path");
+	});
+
+	it("ends a partially written synchronized update before restoring the terminal on width overflow", (t) => {
+		const logDirectory = mkdtempSync(join(tmpdir(), "pi-tui-crash-"));
+		t.after(() => rmSync(logDirectory, { recursive: true, force: true }));
+		const terminal = new BoundedWriteTerminal();
+		const stop = t.mock.method(terminal, "stop", () => {
+			const output = terminal.writes.join("");
+			assert.ok(output.startsWith("\x1b[?2026h"));
+			assert.ok(output.endsWith("\x1b[?2026l \x1b[1A\r\n"), "stop uses the cursor row of the aborted update");
+		});
+		const tui = new TuiMainScreen(terminal, false, logDirectory);
+		const component = new TestComponent();
+		tui.addChild(component);
+		component.lines = ["before"];
+		tui.renderNow();
+		terminal.writes.length = 0;
+
+		const kittyLine = `\x1b_Ga=T,f=100;${"A".repeat(MAX_RENDER_WRITE_CHARS)}\x1b\\`;
+		component.lines = ["before", kittyLine, "x".repeat(terminal.columns + 1)];
+		assert.throws(() => tui.renderNow(), /exceeds terminal width/);
+		assert.equal(stop.mock.callCount(), 1);
+	});
+
+	it("checks whether Sixel fits before a large Kitty upload can flush an abandoned differential frame", (t) => {
+		setCapabilities({ images: "kitty", kittyPlaceholders: true, trueColor: true, hyperlinks: true });
+		t.after(resetCapabilitiesCache);
+		const terminal = new BoundedWriteTerminal();
+		terminal.rows = 3;
+		const tui = new TuiMainScreen(terminal);
+		const component = new TestComponent();
+		tui.addChild(component);
+		component.lines = ["before", "middle", "bottom"];
+		tui.renderNow();
+		terminal.writes.length = 0;
+
+		const kittyLine = `\x1b_Ga=T,f=100;${"A".repeat(MAX_RENDER_WRITE_CHARS)}\x1b\\`;
+		const buildUpload = t.mock.fn(() => kittyLine);
+		const imageId = 84752;
+		registerKittyUnicodeImage(component, imageId, buildUpload, 4, false);
+		const [placeholder] = renderKittyUnicodePlaceholderLines(imageId, 1, 1);
+		const sixel = `\x1bPq"1;1;9;${getCellDimensions().heightPx * 2}~\x1b\\`;
+		component.lines = ["before", placeholder, sixel, "reserved"];
+		tui.renderNow();
+
+		const output = terminal.writes.join("");
+		assert.equal(tui.fullRedraws, 2);
+		assert.equal(output.split("\x1b[?2026h").length, 2, "only the fallback frame begins synchronized output");
+		assert.equal(output.split(kittyLine).length, 2);
+		assert.equal(buildUpload.mock.callCount(), 1);
+		assert.ok(output.endsWith("\x1b[?2026l"));
 	});
 });
 

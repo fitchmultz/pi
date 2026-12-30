@@ -209,12 +209,17 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	start(onInput: (data: string) => void, onResize: () => void): void {
+		if (this.resizeHandler || this.stdinDataHandler) {
+			this.detachInputListeners();
+			this.disableKeyboardProtocol();
+		} else {
+			this.wasRaw = process.stdin.isRaw || false;
+		}
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
 		this.lastInputAt = -Infinity;
 
-		// Save previous state and enable raw mode
-		this.wasRaw = process.stdin.isRaw || false;
+		// Enable raw mode, retaining the original mode across repeated start() calls.
 		if (process.stdin.setRawMode) {
 			process.stdin.setRawMode(true);
 		}
@@ -431,6 +436,16 @@ export class ProcessTerminal implements Terminal {
 		this.keyboardProtocol = "legacy";
 	}
 
+	private disableKeyboardProtocol(): void {
+		if (this.keyboardProtocolPushed || this.kittyProtocolActive) {
+			process.stdout.write("\x1b[<u");
+			this.keyboardProtocolPushed = false;
+			if (this.kittyProtocolActive) this.keyboardProtocol = "legacy";
+			setKittyProtocolActive(false);
+		}
+		this.disableModifyOtherKeys();
+	}
+
 	/**
 	 * On Windows, add ENABLE_VIRTUAL_TERMINAL_INPUT (0x0200) to the stdin
 	 * console handle so the terminal sends VT sequences for modified keys
@@ -454,21 +469,15 @@ export class ProcessTerminal implements Terminal {
 			this.pendingKeyboardProtocolDeviceAttributes > 0 ||
 			this.stdinBuffer?.getBuffer();
 		this.clearKeyboardProtocolNegotiationBuffer();
-		if (shouldDisableKittyProtocol) {
-			// Disable Kitty keyboard protocol first so any late key releases
-			// do not generate new Kitty escape sequences.
-			process.stdout.write("\x1b[<u");
-			this.keyboardProtocolPushed = false;
-			if (this.kittyProtocolActive) this.keyboardProtocol = "legacy";
-			setKittyProtocolActive(false);
-		}
-		this.disableModifyOtherKeys();
+		// Disable Kitty keyboard protocol before any late key releases can generate new sequences.
+		this.disableKeyboardProtocol();
 
 		const now = Date.now();
 		const drainedAfter = needsIdleWindow ? now : this.lastInputAt;
 		if (now - drainedAfter >= idleMs) return;
 
 		const previousHandler = this.inputHandler;
+		const dataHandler = this.stdinDataHandler;
 		this.inputHandler = undefined;
 		const endTime = now + maxMs;
 
@@ -482,7 +491,9 @@ export class ProcessTerminal implements Terminal {
 				await new Promise((resolve) => setTimeout(resolve, Math.min(idleLeft, timeLeft)));
 			}
 		} finally {
-			this.inputHandler = previousHandler;
+			if (this.inputHandler === undefined && dataHandler && this.stdinDataHandler === dataHandler) {
+				this.inputHandler = previousHandler;
+			}
 		}
 	}
 
@@ -501,34 +512,9 @@ export class ProcessTerminal implements Terminal {
 		// Disable bracketed paste mode
 		process.stdout.write("\x1b[?2004l");
 
-		const shouldDisableKittyProtocol = this.keyboardProtocolPushed || this.kittyProtocolActive;
-		this.clearKeyboardProtocolNegotiationBuffer();
-
 		// Disable Kitty keyboard protocol if not already done by drainInput()
-		if (shouldDisableKittyProtocol) {
-			process.stdout.write("\x1b[<u");
-			this.keyboardProtocolPushed = false;
-			if (this.kittyProtocolActive) this.keyboardProtocol = "legacy";
-			setKittyProtocolActive(false);
-		}
-		this.disableModifyOtherKeys();
-
-		// Clean up StdinBuffer
-		if (this.stdinBuffer) {
-			this.stdinBuffer.destroy();
-			this.stdinBuffer = undefined;
-		}
-
-		// Remove event handlers
-		if (this.stdinDataHandler) {
-			process.stdin.removeListener("data", this.stdinDataHandler);
-			this.stdinDataHandler = undefined;
-		}
-		this.inputHandler = undefined;
-		if (this.resizeHandler) {
-			process.stdout.removeListener("resize", this.resizeHandler);
-			this.resizeHandler = undefined;
-		}
+		this.disableKeyboardProtocol();
+		this.detachInputListeners();
 
 		// Pause stdin to prevent any buffered input (e.g., Ctrl+D) from being
 		// re-interpreted after raw mode is disabled. This fixes a race condition
@@ -541,9 +527,25 @@ export class ProcessTerminal implements Terminal {
 		}
 	}
 
+	private detachInputListeners(): void {
+		this.clearKeyboardProtocolNegotiationBuffer();
+		this.stdinBuffer?.destroy();
+		this.stdinBuffer = undefined;
+		if (this.stdinDataHandler) {
+			process.stdin.removeListener("data", this.stdinDataHandler);
+			this.stdinDataHandler = undefined;
+		}
+		this.inputHandler = undefined;
+		if (this.resizeHandler) {
+			process.stdout.removeListener("resize", this.resizeHandler);
+			this.resizeHandler = undefined;
+		}
+	}
+
 	restoreOnExit(before: string, after: string): void {
 		let sequence = before;
 		if (this.progressInterval) sequence += TERMINAL_PROGRESS_CLEAR_SEQUENCE;
+		if (this.programStatusSupported && this.programStatus) sequence += formatProgramStatus({ state: "clear" });
 		sequence += "\x1b[?2004l";
 		if (this.keyboardProtocolPushed || this.kittyProtocolActive) sequence += "\x1b[<u";
 		if (this.modifyOtherKeysActive) sequence += "\x1b[>4;0m";

@@ -88,7 +88,7 @@ import {
 	type ViewportTUI,
 } from "./tui.ts";
 import {
-	extractAnsiCode,
+	AnsiScanner,
 	getGraphemeCellRange,
 	getOsc8LinkAtColumn,
 	getWordSegmenter,
@@ -1759,8 +1759,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private parseSgrMouseEvent(data: string): SgrMouseEvent | undefined {
 		const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
 		if (!match) return undefined;
+		const button = Number.parseInt(match[1], 10);
+		if ((button & 64) !== 0) return undefined;
 		return {
-			button: Number.parseInt(match[1], 10),
+			button,
 			x: Number.parseInt(match[2], 10) - 1,
 			y: Number.parseInt(match[3], 10) - 1,
 			release: match[4] === "m",
@@ -2228,18 +2230,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private applySearchTextHighlight(text: string, current: boolean): string {
 		const style = current ? this.searchCurrentMatchStyle : this.searchMatchStyle;
 		let result = "";
+		const scanner = new AnsiScanner(text);
 		let plainStart = 0;
-		let index = 0;
-		while (index < text.length) {
-			const ansi = extractAnsiCode(text, index);
-			if (!ansi) {
-				index += 1;
-				continue;
-			}
+		for (let index = scanner.find(0); index < text.length; index = scanner.find(plainStart)) {
 			if (index > plainStart) result += style(text.slice(plainStart, index));
-			result += ansi.code;
-			index += ansi.length;
-			plainStart = index;
+			plainStart = index + scanner.length;
+			result += text.slice(index, plainStart);
 		}
 		if (plainStart < text.length) result += style(text.slice(plainStart));
 		return result;
@@ -2310,19 +2306,15 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private applySelectionHighlight(text: string): string {
 		let result = "\x1b[7m";
-		let index = 0;
-		while (index < text.length) {
-			const ansi = extractAnsiCode(text, index);
-			if (!ansi) {
-				result += text[index];
-				index += 1;
-				continue;
-			}
-			result += ansi.code;
-			if (ansi.code.endsWith("m")) result += "\x1b[7m";
-			index += ansi.length;
+		const scanner = new AnsiScanner(text);
+		let start = 0;
+		for (let index = scanner.find(0); index < text.length; index = scanner.find(start)) {
+			const end = index + scanner.length;
+			result += text.slice(start, end);
+			if (text[end - 1] === "m") result += "\x1b[7m";
+			start = end;
 		}
-		return `${result}\x1b[27m`;
+		return `${result}${text.slice(start)}\x1b[27m`;
 	}
 
 	private applySelection(screen: string[], layout = this.currentLayout): string[] {

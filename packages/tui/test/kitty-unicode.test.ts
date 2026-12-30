@@ -43,6 +43,22 @@ async function cacheHome(t: TestContext): Promise<string> {
 	return home;
 }
 
+await it("tracks foreground resets and ignores unknown high-byte marks in Kitty placeholders", () => {
+	const cell = "\u{10eeee}\u0305\u0305";
+	for (const reset of ["", "0", "1;39", "38;5;21", "31", "97"]) {
+		const visible = new Set<number>();
+		prepareKittyUnicodeUploads([`\x1b[38;2;0;0;42m\x1b[${reset}m${cell}`], new Map(), visible);
+		assert.deepStrictEqual([...visible], [0], `SGR ${reset}`);
+	}
+	const visible = new Set<number>();
+	prepareKittyUnicodeUploads(
+		[`\x1b[38;2;0;0;42m\x1b[48;5;0;58;2;0;0;0m${cell}\u0301`, `\x1b[38;2;0;0;43m\x1b[48;5;0m${cell}`],
+		new Map(),
+		visible,
+	);
+	assert.deepStrictEqual([...visible], [43]);
+});
+
 await test("Kitty placeholder disk cache", async (suite) => {
 	await suite.test("persists each visible upload only once across frames", async (t) => {
 		const home = await cacheHome(t);

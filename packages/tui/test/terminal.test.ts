@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { describe, it, mock } from "node:test";
+import { describe, it, mock, type TestContext } from "node:test";
 import { setKittyProtocolActive } from "../src/keys.ts";
 import {
 	normalizeAppleTerminalInput,
@@ -455,6 +455,98 @@ describe("ProcessTerminal Kitty keyboard protocol negotiation", () => {
 			harness.cleanup();
 			mock.timers.reset();
 		}
+	});
+});
+
+describe("ProcessTerminal lifecycle", () => {
+	function setupTerminal(t: TestContext): { terminal: ProcessTerminal; writes: string[]; isRaw: () => boolean } {
+		const writes: string[] = [];
+		const terminal = new ProcessTerminal();
+		const rawDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isRaw");
+		const setRawModeDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "setRawMode");
+		let raw = false;
+		Object.defineProperty(process.stdin, "isRaw", { configurable: true, get: () => raw });
+		Object.defineProperty(process.stdin, "setRawMode", {
+			configurable: true,
+			value: (value: boolean) => {
+				raw = value;
+				return process.stdin;
+			},
+		});
+		t.mock.method(process, "kill", () => true);
+		t.mock.method(process.stdin, "resume", () => process.stdin);
+		t.mock.method(process.stdin, "pause", () => process.stdin);
+		t.mock.method(process.stdout, "write", (chunk: string) => {
+			writes.push(chunk);
+			return true;
+		});
+		t.after(() => {
+			terminal.stop();
+			for (const [name, descriptor] of [
+				["isRaw", rawDescriptor],
+				["setRawMode", setRawModeDescriptor],
+			] as const) {
+				if (descriptor) Object.defineProperty(process.stdin, name, descriptor);
+				else Reflect.deleteProperty(process.stdin, name);
+			}
+		});
+		return { terminal, writes, isRaw: () => raw };
+	}
+
+	it("does not restore a stale input callback when the terminal restarts during drain", async (t) => {
+		const { terminal } = setupTerminal(t);
+		t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+		const first = t.mock.fn();
+		const second = t.mock.fn();
+		terminal.start(first, () => {});
+		const drain = terminal.drainInput(10, 10);
+		terminal.stop();
+		terminal.start(second, () => {});
+
+		t.mock.timers.tick(10);
+		await drain;
+		process.stdin.emit("data", "a");
+		assert.equal(first.mock.callCount(), 0);
+		assert.deepStrictEqual(
+			second.mock.calls.map((call) => call.arguments),
+			[["a"]],
+		);
+	});
+
+	it("replaces input and resize listeners and clears the old buffer without changing the original raw mode", (t) => {
+		const { terminal, writes, isRaw } = setupTerminal(t);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const firstResize = t.mock.fn();
+		const secondResize = t.mock.fn();
+		const firstInput = t.mock.fn();
+		const secondInput = t.mock.fn();
+		const stdinListeners = process.stdin.listenerCount("data");
+		const resizeListeners = process.stdout.listenerCount("resize");
+
+		terminal.start(firstInput, firstResize);
+		process.stdin.emit("data", "\x1b[");
+		t.mock.timers.tick(50); // Leave only the old negotiation fragment timer pending.
+		process.stdin.emit("data", "\x1b["); // Also leave bytes in the old stdin buffer.
+		terminal.start(secondInput, secondResize);
+		t.mock.timers.tick(200);
+		process.stdin.emit("data", "a");
+		process.stdout.emit("resize");
+		assert.equal(process.stdin.listenerCount("data"), stdinListeners + 1);
+		assert.equal(process.stdout.listenerCount("resize"), resizeListeners + 1);
+		assert.equal(firstResize.mock.callCount(), 0);
+		assert.equal(secondResize.mock.callCount(), 1);
+		assert.equal(firstInput.mock.callCount(), 0);
+		assert.deepStrictEqual(
+			secondInput.mock.calls.map((call) => call.arguments),
+			[["a"]],
+		);
+		assert.equal(isRaw(), true);
+
+		terminal.stop();
+		assert.equal(isRaw(), false);
+		assert.equal(process.stdin.listenerCount("data"), stdinListeners);
+		assert.equal(process.stdout.listenerCount("resize"), resizeListeners);
+		assert.equal(writes.join("").split("\x1b[>7u").length, writes.join("").split("\x1b[<u").length);
 	});
 });
 

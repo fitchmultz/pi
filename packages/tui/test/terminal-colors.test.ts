@@ -136,6 +136,47 @@ function setup(): { terminal: TestTerminal; tui: TUI; component: InputRecorder }
 }
 
 describe("TUI.queryTerminalColors", () => {
+	it("unrefs its timeout and settles active queries with partial results at stop", async (t) => {
+		const setTimeoutSpy = t.mock.method(globalThis, "setTimeout");
+		const clearTimeoutSpy = t.mock.method(globalThis, "clearTimeout");
+		const { terminal, tui, component } = setup();
+		const late = t.mock.fn();
+		const query = tui.queryTerminalColors({ timeoutMs: 1000, onLateReply: late });
+		const timer = setTimeoutSpy.mock.calls.at(-1)?.result;
+		assert.equal(timer?.hasRef(), false);
+
+		terminal.sendInput("\x1b]11;#000000\x07");
+		tui.stop();
+		assert.ok(clearTimeoutSpy.mock.calls.some((call) => call.arguments[0] === timer));
+		assert.deepStrictEqual(await query, { foreground: undefined, background: BLACK, palette: undefined });
+
+		tui.start();
+		try {
+			terminal.sendInput(DA1);
+			assert.deepStrictEqual(component.inputs, [DA1]);
+			assert.equal(late.mock.callCount(), 0);
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("routes new color replies after a completed query whose DA1 was dropped", async () => {
+		const { terminal, tui } = setup();
+		try {
+			const first = tui.queryTerminalColors({ timeoutMs: 1000 });
+			const second = tui.queryTerminalColors({ timeoutMs: 1000 });
+			terminal.sendInput("\x1b]10;#ffffff\x07");
+			terminal.sendInput("\x1b]11;#000000\x07");
+			for (const reply of PALETTE_REPLIES) terminal.sendInput(reply);
+			assert.deepStrictEqual((await first).background, BLACK);
+			terminal.sendInput("\x1b]11;#ffffff\x07");
+			terminal.sendInput(DA1);
+			assert.deepStrictEqual(await second, { foreground: undefined, background: WHITE, palette: undefined });
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("queries all colors in one write and consumes the replies", async () => {
 		const { terminal, tui, component } = setup();
 		try {

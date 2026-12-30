@@ -2,9 +2,15 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import { selectionRunMarker, stripSelectionMetadata } from "../src/selection-markers.ts";
 import { SelectionSource, SourceText } from "../src/selection-source.ts";
-import { visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
+import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
 
 describe("wrapTextWithAnsi", () => {
+	it("keeps a grapheme wider than the line without inserting a blank row", () => {
+		const lines = wrapTextWithAnsi("\x1b[4m🙂🙂\x1b[24m", 1);
+		assert.deepStrictEqual(lines.map(stripTerminalSequences), ["🙂", "🙂"]);
+		assert.ok(lines.every((line) => line.startsWith("\x1b[4m")));
+	});
+
 	describe("underline styling", () => {
 		it("should not apply underline style before the styled text", () => {
 			const underlineOn = "\x1b[4m";
