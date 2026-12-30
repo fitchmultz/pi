@@ -204,6 +204,14 @@ describe("core tools hardening (IMP-142..IMP-149, IMP-151)", () => {
 			expect(text, glob).toContain("a.ts:1: needle ascii");
 			expect(text, glob).not.toContain("ab.ts");
 		}
+
+		for (const glob of ["!?.ts", "!**/?.ts"]) {
+			const res = await grep.execute(`grep-${glob}`, { pattern: "needle", glob });
+			const text = getText(res);
+			expect(text, glob).toContain("ab.ts:1: needle two");
+			expect(text, glob).not.toContain("é.ts");
+			expect(text, glob).not.toContain("a.ts");
+		}
 	});
 
 	it("IMP-144: find matches multibyte UTF-8 filenames for basename and path ? globs and respects limits", async () => {
@@ -788,6 +796,52 @@ describe("core subsystems hardening (IMP-152..IMP-161)", () => {
 			finishCheck.resolve();
 			await inflight;
 			expect(runtime.hasConfiguredAuth("slow-ext")).toBe(false);
+
+			// Credential isolation reuses clearProviderAuthSnapshot, clearing stale authCheckErrors synchronously.
+			const failingProvider = createProvider({
+				id: "isolated-ext",
+				auth: {
+					apiKey: {
+						name: "Failing",
+						check: async () => {
+							throw new Error("stale stored auth error");
+						},
+						resolve: async () => ({ auth: {} }),
+					},
+				},
+				models: [makeModel("isolated-ext", "m1")],
+				api: {
+					stream: () => {
+						throw new Error("not used");
+					},
+					streamSimple: () => {
+						throw new Error("not used");
+					},
+				},
+			});
+			runtime.registerNativeProvider(failingProvider);
+			await runtime.refresh({ allowNetwork: false });
+			expect(runtime.getAuthCheckError("isolated-ext")?.message).toContain("stale stored auth error");
+
+			runtime.registerProvider("isolated-ext", {
+				baseUrl: "https://isolated.test/v1",
+				api: "openai-completions",
+				ignoreStoredCredentials: true,
+				models: [
+					{
+						id: "m1",
+						name: "M1",
+						reasoning: false,
+						input: ["text"],
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						contextWindow: 16_000,
+						maxTokens: 1000,
+					},
+				],
+			});
+			expect(runtime.getAuthCheckError("isolated-ext")).toBeUndefined();
+			expect(runtime.hasConfiguredAuth("isolated-ext")).toBe(false);
+			expect(runtime.getError()).toBeUndefined();
 		} finally {
 			await runtime.dispose();
 		}

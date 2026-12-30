@@ -1949,12 +1949,7 @@ export class ModelRuntime implements Models {
 		this.extensionProviders.set(providerId, effective);
 		if (this.ignoresStoredCredentials(providerId)) {
 			// A saved credential's old check must not survive isolation or an in-flight refresh.
-			this.providerAvailabilitySeq.set(providerId, (this.providerAvailabilitySeq.get(providerId) ?? 0) + 1);
-			const configuredProviders = new Set(this.snapshot.configuredProviders);
-			const auth = new Map(this.snapshot.auth);
-			configuredProviders.delete(providerId);
-			auth.delete(providerId);
-			this.snapshot = { ...this.snapshot, configuredProviders, auth };
+			this.clearProviderAuthSnapshot(providerId);
 		}
 		this.recomposeProvider(providerId);
 		this.updateModelSnapshot([providerId]);

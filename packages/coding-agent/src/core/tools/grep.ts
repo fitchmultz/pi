@@ -91,12 +91,27 @@ async function hasDirectoryPrefix(root: string, segments: readonly string[]): Pr
 	return true;
 }
 
+type PathFilter = {
+	readonly matcher: Minimatch;
+	readonly negated: boolean;
+};
+
+function createPathMatcher(pattern: string): Minimatch {
+	return new Minimatch(pattern.replace(/^\//, ""), {
+		dot: true,
+		noext: true,
+		nocomment: true,
+		nonegate: true,
+		matchBase: !pattern.includes("/"),
+	});
+}
+
 /** Narrow the search without overriding ignore files. Return any path filter rg cannot apply by file type. */
 async function addDirectoryFilters(
 	args: string[],
 	root: string,
 	glob: string | undefined,
-): Promise<Minimatch | undefined> {
+): Promise<PathFilter | undefined> {
 	// rg walks the physical cwd's ancestors, even when the search root is a symlink.
 	const directory = await realpath(root);
 	if (!isInsideGitRepoSync(directory)) args.push("--no-require-git");
@@ -104,6 +119,10 @@ async function addDirectoryFilters(
 	if (!pattern || !targetsGitPath(pattern)) args.push("--glob", "!.git");
 	if (!pattern || /^(?:\*\*\/)*\*{1,2}$/.test(pattern)) return undefined;
 	if (pattern.startsWith("!")) {
+		if (pattern.includes("?")) {
+			// globset treats ? as one byte rather than one character; keep minimatch for negated ? patterns too.
+			return { matcher: createPathMatcher(pattern.slice(1)), negated: true };
+		}
 		args.push("--glob", pattern);
 		return undefined;
 	}
@@ -143,13 +162,7 @@ async function addDirectoryFilters(
 		if (prune) args.push("--glob", `!/${prune.dirPrefix}*/`, "--binary");
 		return undefined;
 	}
-	return new Minimatch(pattern.replace(/^\//, ""), {
-		dot: true,
-		noext: true,
-		nocomment: true,
-		nonegate: true,
-		matchBase: !pattern.includes("/"),
-	});
+	return { matcher: createPathMatcher(pattern), negated: false };
 }
 
 // Keep each path list well below the host's command-line budget, including space for the
@@ -166,7 +179,7 @@ function relativeFilePath(file: string): string {
 async function* matchingBatches(
 	cwd: string,
 	filters: string[],
-	matcher: Minimatch,
+	pathFilter: PathFilter,
 	signal: AbortSignal | undefined,
 ): AsyncGenerator<string[]> {
 	let files: string[] = [];
@@ -175,7 +188,8 @@ async function* matchingBatches(
 		// A replacement character is safe for matching, but passing it back could open a different file.
 		const valid = isUtf8(record);
 		const file = record.toString("utf8");
-		if (!matcher.match(relativeFilePath(file))) continue;
+		const matched = pathFilter.matcher.match(relativeFilePath(file));
+		if (pathFilter.negated ? matched : !matched) continue;
 		if (!valid) {
 			throw new Error(
 				"grep cannot pass a non-UTF-8 filename matched by this path glob to ripgrep. Omit glob or run rg directly via bash.",
