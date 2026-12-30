@@ -33,22 +33,52 @@ pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str
         .map(|(_, value)| value.as_str())
 }
 
+/// Position in `window` right after the earliest `\r\n\r\n` formed by appending `window` to `raw`.
+fn find_head_end(raw: &[u8], window: &[u8]) -> Option<usize> {
+    let sep = b"\r\n\r\n";
+    for k in 1..=3.min(window.len()) {
+        if raw.len() >= 4 - k
+            && raw[raw.len() - (4 - k)..] == sep[..4 - k]
+            && window[..k] == sep[4 - k..]
+        {
+            return Some(k);
+        }
+    }
+    window
+        .windows(4)
+        .position(|chunk| chunk == sep)
+        .map(|pos| pos + 4)
+}
+
 /// Read one response head; interim (1xx) responses other than 101 are skipped.
 pub fn read_head(reader: &mut impl BufRead) -> io::Result<Head> {
     loop {
         let mut raw = Vec::new();
-        while !raw.ends_with(b"\r\n\r\n") {
-            if raw.len() >= MAX_HEAD {
+        loop {
+            let remaining = MAX_HEAD - raw.len();
+            if remaining == 0 {
                 return Err(invalid("response head too large"));
             }
-            let mut byte = [0u8];
-            if reader.read(&mut byte)? == 0 {
+            let buf = match reader.fill_buf() {
+                Ok(buf) => buf,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            if buf.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "connection closed before a response",
                 ));
             }
-            raw.push(byte[0]);
+            let window = &buf[..buf.len().min(remaining)];
+            if let Some(take) = find_head_end(&raw, window) {
+                raw.extend_from_slice(&window[..take]);
+                reader.consume(take);
+                break;
+            }
+            let take = window.len();
+            raw.extend_from_slice(window);
+            reader.consume(take);
         }
         let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut response = httparse::Response::new(&mut headers);
@@ -437,5 +467,112 @@ mod tests {
                 String::from_utf8_lossy(truncated_body)
             );
         }
+    }
+
+    #[test]
+    fn read_head_handles_split_terminators_exact_max_head_and_preserves_body() {
+        struct ChunkedReader<'a> {
+            chunks: Vec<&'a [u8]>,
+            index: usize,
+            offset: usize,
+            inject_eintr: bool,
+        }
+
+        impl Read for ChunkedReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let avail = self.fill_buf()?;
+                let n = avail.len().min(buf.len());
+                buf[..n].copy_from_slice(&avail[..n]);
+                self.consume(n);
+                Ok(n)
+            }
+        }
+
+        impl BufRead for ChunkedReader<'_> {
+            fn fill_buf(&mut self) -> io::Result<&[u8]> {
+                if self.inject_eintr {
+                    self.inject_eintr = false;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "eintr"));
+                }
+                while self.index < self.chunks.len() && self.offset >= self.chunks[self.index].len()
+                {
+                    self.index += 1;
+                    self.offset = 0;
+                }
+                if self.index >= self.chunks.len() {
+                    return Ok(&[]);
+                }
+                Ok(&self.chunks[self.index][self.offset..])
+            }
+
+            fn consume(&mut self, amt: usize) {
+                self.offset += amt;
+            }
+        }
+
+        // Split `\r\n\r\n` at every boundary across chunks, including interim 100 Continue + leftover body.
+        let full =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX-Test: ok\r\n\r\nleftover-body";
+        for split in 1..full.len() {
+            let mut reader = ChunkedReader {
+                chunks: vec![&full[..split], &full[split..]],
+                index: 0,
+                offset: 0,
+                inject_eintr: split % 5 == 0,
+            };
+            let head = read_head(&mut reader).unwrap();
+            assert_eq!(head.status, 200, "split={split}");
+            assert_eq!(head.header("x-test"), Some("ok"), "split={split}");
+            let mut rest = Vec::new();
+            reader.read_to_end(&mut rest).unwrap();
+            assert_eq!(rest, b"leftover-body", "split={split}");
+        }
+
+        // 1-byte chunks across everything.
+        let byte_chunks: Vec<&[u8]> = full.chunks(1).collect();
+        let mut reader = ChunkedReader {
+            chunks: byte_chunks,
+            index: 0,
+            offset: 0,
+            inject_eintr: true,
+        };
+        let head = read_head(&mut reader).unwrap();
+        assert_eq!(head.status, 200);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"leftover-body");
+
+        // Exact MAX_HEAD (64 KiB) succeeds and preserves following body bytes.
+        let prefix = b"HTTP/1.1 200 OK\r\nX-Pad: ";
+        let suffix = b"\r\n\r\n";
+        let pad_len = MAX_HEAD - prefix.len() - suffix.len();
+        let mut exact = Vec::with_capacity(MAX_HEAD + 4);
+        exact.extend_from_slice(prefix);
+        exact.resize(prefix.len() + pad_len, b'a');
+        exact.extend_from_slice(suffix);
+        assert_eq!(exact.len(), MAX_HEAD);
+        exact.extend_from_slice(b"tail");
+        let mut reader = BufReader::with_capacity(4096, exact.as_slice());
+        let head = read_head(&mut reader).unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(head.header("x-pad").unwrap().len(), pad_len);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"tail");
+
+        // MAX_HEAD + 1 bytes fails with InvalidData.
+        let mut too_big = Vec::with_capacity(MAX_HEAD + 1);
+        too_big.extend_from_slice(prefix);
+        too_big.resize(prefix.len() + pad_len + 1, b'a');
+        too_big.extend_from_slice(suffix);
+        assert_eq!(too_big.len(), MAX_HEAD + 1);
+        let mut reader = BufReader::with_capacity(4096, too_big.as_slice());
+        let err = read_head(&mut reader).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // EOF before terminator fails with UnexpectedEof.
+        let mut reader = BufReader::new(&b"HTTP/1.1 200 OK\r\nX-Cut: yes\r\n\r"[..]);
+        let err = read_head(&mut reader).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

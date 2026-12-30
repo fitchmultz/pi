@@ -106,6 +106,21 @@ struct Skipped {
     trailing_line_bytes: u64,
 }
 
+impl Skipped {
+    fn record(&mut self, text: &str, newlines: usize) {
+        if text.is_empty() {
+            return;
+        }
+        self.bytes += text.len() as u64;
+        self.newlines += newlines as u64;
+        self.ends_with_newline = text.ends_with('\n');
+        self.trailing_line_bytes = match text.rfind('\n') {
+            Some(last_nl) => (text.len() - last_nl - 1) as u64,
+            None => self.trailing_line_bytes + text.len() as u64,
+        };
+    }
+}
+
 /// One output event: its stream, text, and the output omitted right before it.
 pub struct Event {
     pub stream: &'static str,
@@ -173,7 +188,6 @@ impl Pending {
 
     /// Replace the longest prefix whose remainder still proves exclusion by counts.
     fn trim(&mut self) {
-        let mut removed = String::new();
         // Whole segments first.
         while self.segments.len() > 1 {
             let (bytes, newlines) = {
@@ -186,7 +200,9 @@ impl Pending {
             let (_, text) = self.segments.remove(0);
             self.bytes -= bytes;
             self.newlines -= newlines;
-            removed.push_str(&text);
+            self.skipped
+                .get_or_insert_with(Skipped::default)
+                .record(&text, newlines);
         }
         // Then a prefix of the first remaining segment, at a character boundary.
         let rest_bytes = self.bytes - self.segments[0].1.len();
@@ -213,37 +229,31 @@ impl Pending {
             .saturating_add(1)
             .saturating_sub(rest_newlines);
         if keep_newlines > 0 {
-            let positions: Vec<usize> = first
+            if let Some((index, _)) = first
                 .bytes()
                 .enumerate()
+                .rev()
                 .filter(|(_, byte)| *byte == b'\n')
-                .map(|(index, _)| index)
-                .collect();
-            if positions.len() >= keep_newlines {
-                cut = cut.max(positions[positions.len() - keep_newlines]);
+                .nth(keep_newlines - 1)
+            {
+                cut = cut.max(index);
             }
         } else {
             cut = first.len();
         }
         if cut > 0 {
             let first = &mut self.segments[0].1;
-            let prefix: String = first.drain(..cut).collect();
+            let prefix = &first[..cut];
+            let newlines = newline_count(prefix);
             self.bytes -= prefix.len();
-            self.newlines -= newline_count(&prefix);
-            removed.push_str(&prefix);
+            self.newlines -= newlines;
+            self.skipped
+                .get_or_insert_with(Skipped::default)
+                .record(prefix, newlines);
+            first.drain(..cut);
             if first.is_empty() {
                 self.segments.remove(0);
             }
-        }
-        if !removed.is_empty() {
-            let skipped = self.skipped.get_or_insert_with(Skipped::default);
-            skipped.bytes += removed.len() as u64;
-            skipped.newlines += newline_count(&removed) as u64;
-            skipped.ends_with_newline = removed.ends_with('\n');
-            skipped.trailing_line_bytes = match removed.rfind('\n') {
-                Some(last_nl) => (removed.len() - last_nl - 1) as u64,
-                None => skipped.trailing_line_bytes + removed.len() as u64,
-            };
         }
     }
 
@@ -519,5 +529,50 @@ mod tests {
             expected_multi_trailing + multi_events[0].text.len() as u64,
             50
         );
+    }
+
+    #[test]
+    fn multi_segment_trim_preserves_skipped_counts_and_reverse_newline_cut() {
+        // Alternating stdout/stderr segments removed whole + partial prefix in one trim().
+        let mut pending = Pending::new(window(12, 100));
+        let chunks = [
+            ("stdout", "first\nseg"),
+            ("stderr", "ment-no-nl"),
+            ("stdout", "-still-same-line"),
+            ("stderr", "-end-of-long-segment-é😀-tail"),
+        ];
+        let mut full = String::new();
+        for (stream, text) in chunks {
+            full.push_str(text);
+            pending.push(stream, text.into());
+        }
+        let events = pending.take();
+        assert_eq!(events.len(), 1);
+        let skipped = events[0].skipped.as_ref().expect("expected skip");
+        let omitted_len = skipped["bytes"].as_u64().unwrap() as usize;
+        let omitted = &full[..omitted_len];
+        assert_eq!(omitted_len + events[0].text.len(), full.len());
+        assert_eq!(&full[omitted_len..], events[0].text);
+        assert_eq!(skipped["newlines"], json!(newline_count(omitted) as u64));
+        assert_eq!(skipped["endsWithNewline"], json!(omitted.ends_with('\n')));
+        let expected_trailing = omitted
+            .rfind('\n')
+            .map_or(omitted.len(), |idx| omitted.len() - idx - 1)
+            as u64;
+        assert_eq!(skipped["trailingLineBytes"], json!(expected_trailing));
+
+        // Line-based trim uses reverse newline scan to keep exactly max_lines + 1 newlines.
+        let mut by_lines = Pending::new(window(10_000, 2));
+        let text = "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n";
+        by_lines.push("stdout", text.into());
+        let events = by_lines.take();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].text, "\nl11\nl12\n");
+        let skipped = events[0].skipped.as_ref().expect("expected skip");
+        let omitted = &text[..text.len() - events[0].text.len()];
+        assert_eq!(skipped["bytes"], json!(omitted.len() as u64));
+        assert_eq!(skipped["newlines"], json!(newline_count(omitted) as u64));
+        assert_eq!(skipped["endsWithNewline"], json!(false));
+        assert_eq!(skipped["trailingLineBytes"], json!(3));
     }
 }

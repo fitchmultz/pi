@@ -34,8 +34,8 @@ use crate::pty::{PtyRequest, Terminals};
 use serde_json::{Value, json};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -48,6 +48,10 @@ const PROTOCOL: u64 = 1;
 const INFO_LIMIT: Duration = Duration::from_secs(5);
 /// How long `ptyClose` waits for a holder's answer; it waits up to 15 seconds for the program and attachments.
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
+/// How long `start_holder` waits for stdin delivery and the holder's startup reply line.
+const STARTUP_LIMIT: Duration = Duration::from_secs(30);
+/// Largest startup reply line accepted from a holder process.
+const MAX_STARTUP_LINE: usize = 64 * 1024;
 
 fn scope(json: &Value) -> Result<&str, Failure> {
     json.as_str()
@@ -90,6 +94,32 @@ pub fn start(
     )
 }
 
+struct StartupTimer {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for StartupTimer {
+    fn drop(&mut self) {
+        {
+            let mut done = self.done.0.lock().unwrap();
+            *done = true;
+            self.done.1.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn kill_and_reap(child: &mut crate::sys::Child) {
+    #[cfg(unix)]
+    crate::sys::kill_tree(child.id());
+    #[cfg(windows)]
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Start `pi-env hold` outside the daemon's groups (`sys::spawn_detached`), so neither the daemon's exit nor its
 /// killing of what it started reaches it; it reads the request on stdin and answers one line once the program runs.
 fn start_holder(mode: &str, folder: &Path, terminal: &str, json: &Value) -> Result<(), Failure> {
@@ -100,28 +130,93 @@ fn start_holder(mode: &str, folder: &Path, terminal: &str, json: &Value) -> Resu
         folder.to_string_lossy().into_owned(),
         terminal.to_string(),
     ];
-    let mut child =
-        crate::sys::spawn_detached(&executable.to_string_lossy(), &args).map_err(failed)?;
+    let child = crate::sys::spawn_detached(&executable.to_string_lossy(), &args).map_err(failed)?;
     let request = serde_json::to_vec(json).unwrap_or_default();
-    let never = AtomicBool::new(false);
+    exchange_startup(child, &request, STARTUP_LIMIT)
+}
+
+fn exchange_startup(
+    mut child: crate::sys::Child,
+    request: &[u8],
+    limit: Duration,
+) -> Result<(), Failure> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let timer_handle = {
+        let stop = stop.clone();
+        let done = done.clone();
+        match thread::Builder::new().spawn(move || {
+            let guard = done.0.lock().unwrap();
+            let (guard, _) = done
+                .1
+                .wait_timeout_while(guard, limit, |finished| !*finished)
+                .unwrap();
+            if !*guard {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                kill_and_reap(&mut child);
+                return Err(Failure::new("spawn_error", error.to_string()));
+            }
+        }
+    };
+    let timer = StartupTimer {
+        done,
+        handle: Some(timer_handle),
+    };
     // Dropping stdin after the request ends the holder's read of it.
     let written = child.stdin.take().map(|stdin| {
-        crate::sys::PipeWriter::new(stdin).is_ok_and(|mut stdin| stdin.write_all(&request, &never))
+        crate::sys::PipeWriter::new(stdin).is_ok_and(|mut stdin| stdin.write_all(request, &stop))
     });
     let mut line = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        crate::sys::read_pipe(stdout, &never, |bytes| {
+    let mut got_newline = false;
+    let mut too_large = false;
+    if !stop.load(Ordering::SeqCst)
+        && let Some(stdout) = child.stdout.take()
+    {
+        crate::sys::read_pipe(stdout, &stop, |bytes| {
+            if let Some(newline) = bytes.iter().position(|&byte| byte == b'\n') {
+                if line.len() + newline > MAX_STARTUP_LINE {
+                    too_large = true;
+                } else {
+                    line.extend_from_slice(&bytes[..newline]);
+                    got_newline = true;
+                }
+                return false;
+            }
+            if line.len() + bytes.len() > MAX_STARTUP_LINE {
+                too_large = true;
+                return false;
+            }
             line.extend_from_slice(bytes);
-            !line.contains(&b'\n')
+            true
         });
     }
-    // The holder is this process's child until it exits: reaped by a thread of its own, it leaves no zombie.
-    let _ = thread::Builder::new().spawn(move || child.wait());
+    drop(timer);
+    if too_large {
+        kill_and_reap(&mut child);
+        return Err(Failure::new(
+            "spawn_error",
+            "the holder startup reply was too large",
+        ));
+    }
+    if stop.load(Ordering::SeqCst) && !got_newline {
+        kill_and_reap(&mut child);
+        return Err(Failure::new(
+            "spawn_error",
+            "the holder did not start in time",
+        ));
+    }
     let report: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
     if report["pid"].is_u64() || report["existing"] == true {
+        // The holder is this process's child until it exits: reaped by a thread of its own, it leaves no zombie.
+        let _ = thread::Builder::new().spawn(move || child.wait());
         return Ok(());
     }
     if let Some(error) = report["error"].as_object() {
+        let _ = thread::Builder::new().spawn(move || child.wait());
         return Err(Failure::new(
             error
                 .get("code")
@@ -130,6 +225,7 @@ fn start_holder(mode: &str, folder: &Path, terminal: &str, json: &Value) -> Resu
             error.get("message").and_then(Value::as_str).unwrap_or(""),
         ));
     }
+    kill_and_reap(&mut child);
     Err(match written {
         Some(false) => Failure::new("spawn_error", "the holder took no request"),
         _ => Failure::new("spawn_error", "the holder did not start"),
@@ -232,4 +328,71 @@ pub fn close(json: &Value) -> Result<Value, Failure> {
     let request = json!({ "protocol": PROTOCOL, "scope": scope, "op": "close" });
     ask(stream, request, CLOSE_LIMIT)?;
     Ok(json!({}))
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn test_bind_silent_holder() -> (String, PathBuf, Listener) {
+    let scope = place::new_id();
+    let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+    let id = place::new_id();
+    let listener = Listener::bind(&folder, &id, &scope).unwrap();
+    (scope, folder, listener)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn spawn_sh(script: &str) -> crate::sys::Child {
+        crate::sys::spawn_detached("sh", &["-c".to_string(), script.to_string()]).unwrap()
+    }
+
+    fn assert_reaped(pid: u32) {
+        let mut status = 0;
+        // SAFETY: nonblocking waitpid on a child pid we spawned; -1 with ECHILD proves no zombie remains.
+        let waited = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        assert_eq!(waited, -1, "child {pid} was left unreaped");
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+    }
+
+    #[test]
+    fn exchange_startup_bounds_reply_enforces_deadline_and_reaps_child() {
+        // 1. Oversized startup reply (> MAX_STARTUP_LINE) is rejected and the child is killed/reaped.
+        let child = spawn_sh("head -c 131072 /dev/zero | tr '\\0' a; sleep 30");
+        let pid = child.id();
+        let err = exchange_startup(child, b"{}", Duration::from_secs(5)).unwrap_err();
+        assert_eq!(err.code, "spawn_error");
+        assert!(err.message.contains("too large"), "{}", err.message);
+        assert_reaped(pid);
+
+        // 2. Hanging reply read is bounded by startup deadline and kills/reaps the child.
+        let child = spawn_sh("cat >/dev/null; sleep 30");
+        let pid = child.id();
+        let started = Instant::now();
+        let err = exchange_startup(child, b"{}", Duration::from_millis(200)).unwrap_err();
+        assert_eq!(err.code, "spawn_error");
+        assert!(err.message.contains("in time"), "{}", err.message);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_reaped(pid);
+
+        // 3. Hanging stdin write (> pipe buffer) is bounded by startup deadline and kills/reaps the child.
+        let child = spawn_sh("sleep 30");
+        let pid = child.id();
+        let huge_request = vec![b'x'; 512 * 1024];
+        let started = Instant::now();
+        let err = exchange_startup(child, &huge_request, Duration::from_millis(200)).unwrap_err();
+        assert_eq!(err.code, "spawn_error");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_reaped(pid);
+
+        // 4. Valid startup reply succeeds promptly even when extra bytes follow the newline.
+        let child = spawn_sh(r#"cat >/dev/null; printf '{"pid":42}\nignored'"#);
+        let started = Instant::now();
+        exchange_startup(child, b"{}", Duration::from_secs(5)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 }

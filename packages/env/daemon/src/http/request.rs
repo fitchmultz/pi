@@ -96,19 +96,27 @@ impl Request {
         for (name, value) in &self.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
-        match http1::header(&self.headers, "content-length") {
-            Some(given) if given.trim().parse() != Ok(length) => {
-                return Err(Failure::new(
-                    "EINVAL",
-                    format!("Content-Length {given} for a body of {length} bytes"),
-                ));
+        let mut saw_content_length = false;
+        for (name, value) in &self.headers {
+            if name.eq_ignore_ascii_case("content-length") {
+                saw_content_length = true;
+                let trimmed = value.trim();
+                let valid = !trimmed.is_empty()
+                    && trimmed.bytes().all(|byte| byte.is_ascii_digit())
+                    && trimmed.parse::<usize>() == Ok(length);
+                if !valid {
+                    return Err(Failure::new(
+                        "EINVAL",
+                        format!("Content-Length {value} for a body of {length} bytes"),
+                    ));
+                }
             }
-            Some(_) => {}
-            // As Node: a body, or a method that expects one, gets its length.
-            None if length > 0 || matches!(self.method.as_str(), "POST" | "PUT" | "PATCH") => {
-                head.push_str(&format!("Content-Length: {length}\r\n"));
-            }
-            None => {}
+        }
+        // As Node: a body, or a method that expects one, gets its length.
+        if !saw_content_length
+            && (length > 0 || matches!(self.method.as_str(), "POST" | "PUT" | "PATCH"))
+        {
+            head.push_str(&format!("Content-Length: {length}\r\n"));
         }
         if let Route::Forward(proxy) = route
             && let Some(authorization) = &proxy.authorization
@@ -285,5 +293,56 @@ mod tests {
             timeout: DEFAULT_TIMEOUT,
         };
         assert_eq!(reuse(&get, &head, Framing::Length(0)), Some(IDLE_LIMIT));
+    }
+
+    #[test]
+    fn validates_every_content_length_header() {
+        let make = |method: &str, headers: &[(&str, &str)]| Request {
+            method: method.into(),
+            origin: Origin {
+                secure: false,
+                host: "127.0.0.1".into(),
+                port: 80,
+            },
+            target: "/".into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            timeout: DEFAULT_TIMEOUT,
+        };
+
+        // Matching single, trimmed digits, and duplicate matching headers are accepted.
+        assert!(
+            make("POST", &[("Content-Length", "3")])
+                .head(&Route::Direct, 3)
+                .is_ok()
+        );
+        assert!(
+            make("POST", &[("Content-Length", " 3 ")])
+                .head(&Route::Direct, 3)
+                .is_ok()
+        );
+        assert!(
+            make("POST", &[("Content-Length", "3"), ("content-length", "3")])
+                .head(&Route::Direct, 3)
+                .is_ok()
+        );
+
+        // Absent header adds Content-Length for POST.
+        let generated = make("POST", &[]).head(&Route::Direct, 0).unwrap();
+        assert!(generated.contains("Content-Length: 0\r\n"));
+
+        // Conflicting second header, signed values, non-digits, and empty values fail with EINVAL.
+        for (headers, len) in [
+            (&[("Content-Length", "3"), ("content-length", "4")][..], 3),
+            (&[("Content-Length", "3"), ("Content-Length", "+3")][..], 3),
+            (&[("Content-Length", "3"), ("Content-Length", "abc")][..], 3),
+            (&[("Content-Length", "+3")][..], 3),
+            (&[("Content-Length", "")][..], 0),
+        ] {
+            let err = make("POST", headers).head(&Route::Direct, len).unwrap_err();
+            assert_eq!(err.code, "EINVAL", "{headers:?}");
+        }
     }
 }

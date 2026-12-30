@@ -160,6 +160,28 @@ pub fn foreground(terminals: &Terminals, json: &Value, id: u32) -> Result<Option
     }
 }
 
+type IoTask = Box<dyn FnOnce() + Send>;
+type ThreadSpawner = fn(IoTask) -> std::io::Result<thread::JoinHandle<()>>;
+type WaiterSpawner = fn(
+    crate::sys::Child,
+    Option<Ending>,
+    Sender<Message>,
+) -> Result<(), (crate::sys::Child, std::io::Error)>;
+
+struct IoSpawns {
+    reader: ThreadSpawner,
+    writer: ThreadSpawner,
+    waiter: WaiterSpawner,
+}
+
+impl IoSpawns {
+    const REAL: IoSpawns = IoSpawns {
+        reader: |task| thread::Builder::new().spawn(task),
+        writer: |task| thread::Builder::new().spawn(task),
+        waiter: start_waiter,
+    };
+}
+
 /// Run the program in a new terminal, sending a `started` event and then its output, until it exits.
 pub fn run(
     id: u32,
@@ -168,6 +190,26 @@ pub fn run(
     control: &Control,
     groups: &Groups,
     terminals: &Terminals,
+) -> Result<Value, Failure> {
+    run_with(
+        id,
+        request,
+        output,
+        control,
+        groups,
+        terminals,
+        IoSpawns::REAL,
+    )
+}
+
+fn run_with(
+    id: u32,
+    request: PtyRequest,
+    output: &Arc<Output>,
+    control: &Control,
+    groups: &Groups,
+    terminals: &Terminals,
+    spawns: IoSpawns,
 ) -> Result<Value, Failure> {
     let (sender, receiver) = mpsc::channel();
     control.attach(sender.clone());
@@ -192,6 +234,83 @@ pub fn run(
     // as the jobs of a terminal that closes are: a background job does not outlive it.
     let registered = register(groups, group);
     let (input, inputs) = mpsc::channel::<Vec<u8>>();
+    let stop = Arc::new(AtomicBool::new(false));
+    // A thread that cannot start (a task limit) fails the terminal; the started program is killed and reaped,
+    // already-started I/O threads are joined, and the terminal is dropped outside any mutex lock.
+    let abandon = |mut child: crate::sys::Child,
+                   reader: Option<thread::JoinHandle<()>>,
+                   writer: Option<thread::JoinHandle<()>>,
+                   writer_pipe: Option<PipeWriter<File>>,
+                   input: Sender<Vec<u8>>,
+                   pty: Pty,
+                   error: std::io::Error| {
+        stop.store(true, Ordering::SeqCst);
+        registered.end(groups);
+        // Close every PTY master descriptor before waiting for exit: on macOS, an exiting child's
+        // `ttyclose` can wait for the master side to close, which would deadlock `wait_for_exit`.
+        drop(input);
+        drop(writer_pipe);
+        if let Some(reader) = reader {
+            let _ = reader.join();
+        }
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+        drop(pty);
+        if crate::sys::wait_for_exit(&mut child).is_ok() {
+            crate::sys::kill_group_after_exit(pid);
+        }
+        let _ = child.wait();
+        Failure::new("spawn_error", error.to_string())
+    };
+    // Like a full pipe: a program that writes faster than the link waits.
+    let gate = Gate::new(output);
+    let started = {
+        let sender = sender.clone();
+        let stop = stop.clone();
+        let gate = gate.clone();
+        (spawns.reader)(Box::new(move || {
+            crate::sys::read_pipe(reader, &stop, |bytes| {
+                gate.pass(&stop, || {
+                    sender.send(Message::Data(0, bytes.to_vec())).is_ok()
+                })
+            });
+            let _ = sender.send(Message::Eof(0));
+        }))
+    };
+    let reader = match started {
+        Ok(reader) => reader,
+        Err(error) => return Err(abandon(child, None, None, Some(writer), input, pty, error)),
+    };
+    let started = {
+        let stop = stop.clone();
+        (spawns.writer)(Box::new(move || {
+            for bytes in inputs {
+                if !writer.write_all(&bytes, &stop) {
+                    return;
+                }
+            }
+        }))
+    };
+    let writer = match started {
+        Ok(writer) => writer,
+        Err(error) => return Err(abandon(child, Some(reader), None, None, input, pty, error)),
+    };
+    let ending = Ending {
+        groups: groups.clone(),
+        registered,
+    };
+    if let Err((child, error)) = (spawns.waiter)(child, Some(ending), sender.clone()) {
+        return Err(abandon(
+            child,
+            Some(reader),
+            Some(writer),
+            None,
+            input,
+            pty,
+            error,
+        ));
+    }
     terminals
         .lock()
         .unwrap()
@@ -201,58 +320,6 @@ pub fn run(
         id,
         json!({ "kind": "started", "pid": pid }),
     ));
-
-    let stop = Arc::new(AtomicBool::new(false));
-    // A thread that cannot start (a task limit) fails the terminal; the started program is killed and reaped.
-    let abandon = |mut child: crate::sys::Child, error: std::io::Error| {
-        stop.store(true, Ordering::SeqCst);
-        registered.end(groups);
-        if crate::sys::wait_for_exit(&mut child).is_ok() {
-            crate::sys::kill_group_after_exit(pid);
-        }
-        let _ = child.wait();
-        terminals.lock().unwrap().remove(&id);
-        Failure::new("spawn_error", error.to_string())
-    };
-    // Like a full pipe: a program that writes faster than the link waits.
-    let gate = Gate::new(output);
-    let started = {
-        let sender = sender.clone();
-        let stop = stop.clone();
-        let gate = gate.clone();
-        thread::Builder::new().spawn(move || {
-            crate::sys::read_pipe(reader, &stop, |bytes| {
-                gate.pass(&stop, || {
-                    sender.send(Message::Data(0, bytes.to_vec())).is_ok()
-                })
-            });
-            let _ = sender.send(Message::Eof(0));
-        })
-    };
-    let reader = match started {
-        Ok(reader) => reader,
-        Err(error) => return Err(abandon(child, error)),
-    };
-    let started = {
-        let stop = stop.clone();
-        thread::Builder::new().spawn(move || {
-            for bytes in inputs {
-                if !writer.write_all(&bytes, &stop) {
-                    return;
-                }
-            }
-        })
-    };
-    if let Err(error) = started {
-        return Err(abandon(child, error));
-    }
-    let ending = Ending {
-        groups: groups.clone(),
-        registered,
-    };
-    if let Err((child, error)) = start_waiter(child, Some(ending), sender.clone()) {
-        return Err(abandon(child, error));
-    }
     drop(sender);
 
     let mut status = None;
@@ -321,6 +388,7 @@ pub fn run(
     registered.forget(groups);
     let _ = reader.join();
     drop(terminal);
+    let _ = writer.join();
     if aborted {
         return Err(Failure::new("aborted", "aborted"));
     }
@@ -512,5 +580,146 @@ mod tests {
         assert_eq!(answer, expected);
         write(&running.terminals, &target, b"exit\r".to_vec()).unwrap();
         running.finish().0.unwrap();
+    }
+
+    #[test]
+    fn spawn_failure_defers_started_joins_reader_and_cleans_up() {
+        static READER_EXITED: AtomicBool = AtomicBool::new(false);
+
+        fn tracked_reader(task: IoTask) -> std::io::Result<thread::JoinHandle<()>> {
+            READER_EXITED.store(false, Ordering::SeqCst);
+            thread::Builder::new().spawn(move || {
+                task();
+                READER_EXITED.store(true, Ordering::SeqCst);
+            })
+        }
+
+        fn fail_thread(_task: IoTask) -> std::io::Result<thread::JoinHandle<()>> {
+            Err(std::io::Error::other("simulated thread spawn failure"))
+        }
+
+        fn fail_waiter(
+            child: crate::sys::Child,
+            _ending: Option<Ending>,
+            _sender: Sender<Message>,
+        ) -> Result<(), (crate::sys::Child, std::io::Error)> {
+            Err((
+                child,
+                std::io::Error::other("simulated waiter spawn failure"),
+            ))
+        }
+
+        let cases: [(&str, IoSpawns, bool); 3] = [
+            (
+                "reader",
+                IoSpawns {
+                    reader: fail_thread,
+                    ..IoSpawns::REAL
+                },
+                false,
+            ),
+            (
+                "writer",
+                IoSpawns {
+                    reader: tracked_reader,
+                    writer: fail_thread,
+                    ..IoSpawns::REAL
+                },
+                true,
+            ),
+            (
+                "waiter",
+                IoSpawns {
+                    reader: tracked_reader,
+                    waiter: fail_waiter,
+                    ..IoSpawns::REAL
+                },
+                true,
+            ),
+        ];
+
+        let argv: &[&str] = if cfg!(windows) { &["cmd.exe"] } else { &["sh"] };
+        for (name, spawns, expect_reader_joined) in cases {
+            let output = Arc::new(Output::default());
+            let collector = {
+                let output = output.clone();
+                thread::spawn(move || {
+                    let mut bytes = Vec::new();
+                    output.run(&mut bytes);
+                    bytes
+                })
+            };
+            let request = PtyRequest::from_json(&json!({
+                "cwd": crate::sys::tmpdir(),
+                "cols": 80,
+                "rows": 24,
+                "argv": argv,
+            }))
+            .unwrap();
+            let control = Control::default();
+            let groups: Groups = Arc::new(Mutex::new(HashMap::new()));
+            let terminals: Terminals = Arc::new(Mutex::new(HashMap::new()));
+            let err =
+                run_with(1, request, &output, &control, &groups, &terminals, spawns).unwrap_err();
+            assert_eq!(err.code, "spawn_error", "{name}");
+            assert!(terminals.lock().unwrap().is_empty(), "{name}");
+            assert!(groups.lock().unwrap().is_empty(), "{name}");
+            if expect_reader_joined {
+                assert!(
+                    READER_EXITED.load(Ordering::SeqCst),
+                    "{name}: reader thread was not joined before returning"
+                );
+            }
+            output.close();
+            let bytes = collector.join().unwrap();
+            let mut frames = bytes.as_slice();
+            while let Some(frame) = read_frame(&mut frames).unwrap() {
+                assert_ne!(
+                    frame.json["kind"], "started",
+                    "{name}: emitted started before all threads spawned"
+                );
+            }
+        }
+
+        // Pre-registration failure must not touch `terminals` or evict an existing entry.
+        let existing = start(Some(argv));
+        let target = existing.target();
+        let sentinel = existing.terminals.lock().unwrap().get(&1).unwrap().clone();
+        let request = PtyRequest::from_json(&json!({
+            "cwd": crate::sys::tmpdir(),
+            "cols": 80,
+            "rows": 24,
+            "argv": argv,
+        }))
+        .unwrap();
+        let output = Arc::new(Output::default());
+        let groups: Groups = Arc::new(Mutex::new(HashMap::new()));
+        let err = run_with(
+            1,
+            request,
+            &output,
+            &Control::default(),
+            &groups,
+            &existing.terminals,
+            IoSpawns {
+                reader: fail_thread,
+                ..IoSpawns::REAL
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "spawn_error");
+        assert!(groups.lock().unwrap().is_empty());
+        assert!(
+            existing
+                .terminals
+                .lock()
+                .unwrap()
+                .get(&1)
+                .is_some_and(|current| Arc::ptr_eq(current, &sentinel)),
+            "pre-registration failure removed an unowned terminal entry"
+        );
+        drop(sentinel);
+        write(&existing.terminals, &target, b"exit\r".to_vec()).unwrap();
+        existing.finish().0.unwrap();
     }
 }
