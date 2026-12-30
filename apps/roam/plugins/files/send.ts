@@ -1,7 +1,7 @@
 // How a file's bytes reach a machine. Small files go in one PUT; larger ones use retryable chunks on the same route.
 // Both use XMLHttpRequest for upload progress. The Files pane owns its name check and Replace prompts.
 
-import { BACKGROUND_CONTEXT, type Context, reportError, sleep, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { type Context, reportError, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { FilesAccess } from "./machine-files.ts";
 import { CHUNK_SIZE, CHUNK_THRESHOLD, COMPLETE_PARAM, MAX_CHUNK_BYTES, OFFSET_PARAM, UPLOAD_PARAM } from "./own.ts";
 
@@ -154,13 +154,30 @@ function object(text: string): Readonly<Record<string, unknown>> | undefined {
 	}
 }
 
+function waitDelay(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		if (signal.aborted) {
+			reject(signal.reason);
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(signal.reason);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 async function retry(send: () => Promise<Reply>, signal: AbortSignal): Promise<Reply> {
-	const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
 	for (let attempt = 0; ; attempt++) {
 		signal.throwIfAborted();
 		const response = await send();
 		if (!RETRYABLE.has(response.status) || attempt === RETRIES) return response;
-		await sleep(200 * 2 ** attempt * (0.5 + Math.random()), context);
+		await waitDelay(200 * 2 ** attempt * (0.5 + Math.random()), signal);
 	}
 }
 

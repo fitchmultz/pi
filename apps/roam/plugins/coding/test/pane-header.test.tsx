@@ -42,7 +42,7 @@ await it("uses styled tooltips on pane actions and dismisses each tip when its a
 		if (action === "data-coding-layout") {
 			await page.user.hover(await present("[data-coding-layout-equalize]"));
 			await page.user.hover(button);
-			assert.equal(document.querySelector(tip), null);
+			assert.ok(document.querySelector(tip) === null);
 		}
 		if (action !== "data-coding-pane-split") {
 			assert.ok(button.hasAttribute("data-trigger-disabled"), `${label}'s open menu keeps its tooltip off`);

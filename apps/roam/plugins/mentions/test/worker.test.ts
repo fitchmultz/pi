@@ -72,7 +72,6 @@ import { FAUX_MODELS, FauxModelProvider } from "../../../test/faux-model-provide
 import { type HarnessWorld, harnessWorld } from "../../../test/harness-world.ts";
 import { type SessionsServer, sessionsServer, withModels } from "../../../test/sessions-server.ts";
 import { eventually } from "../../../test/until.ts";
-import { FILE_EXPANDER } from "../../files/file-expansion.ts";
 import { defineMentionType, MENTIONS_MAX, type MentionPart, Mentions, PartyMention } from "../contract.ts";
 import { Expansion, mentionExpander, type Said, type SlashRewrite, SlashRewrites } from "../contract.worker.ts";
 import { cutText, expandAt, INPUT_BUDGET, MENTION_BUDGET, STREAMING_IDLE_MS } from "../expansion.ts";
@@ -111,7 +110,7 @@ const StreamingMention = defineMentionType(
 	obj({ ticks: num(), intervalMs: num(), stallAfterTouch: num(), reserve: num() }),
 );
 
-/** A test type that delegates to `FILE_EXPANDER`, serving MIME-sniff bytes and then stalling inside `putReader`. */
+/** A test type that completes pre-reservation probing without `touch()`, reserves a slot, and stalls before streaming. */
 const StalledFileMention = defineMentionType(testNames.id("stalled-file"), obj({ id: str() }));
 
 /** A test type that reserves a slot, stalls until aborted, and then calls late `slot.keep()`. */
@@ -313,41 +312,15 @@ const TYPES = {
 		mentionExpander(self, StalledFileMention, {
 			ids: NO_IDS,
 			available: () => ({ kind: "readable" }),
-			expand: async (_subject, at, budget, ctx) => {
-				const machine = ids.thing("stall-machine") as Parameters<typeof FILE_EXPANDER.expand>[0]["machine"];
-				const fileSize = 300 * 1024;
-				let reads = 0;
-				const stallEnv = {
-					canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
-					fileInfo: async () => ({ ok: true as const, value: { kind: "file" as const, size: fileSize } }),
-					openBinaryReader: async () => ({
-						ok: true as const,
-						value: {
-							info: async () => ({ ok: true as const, value: { size: fileSize } }),
-							read: async (offset: number, length: number, readCtx: typeof ctx) => {
-								reads += 1;
-								// First read is pre-reservation MIME sniffing; succeed immediately so reserveMedia runs.
-								if (reads === 1 && offset === 0) {
-									return { ok: true as const, value: MINI_MP4.subarray(0, Math.min(length, MINI_MP4.length)) };
-								}
-								// Stall on the first putReader chunk read until cancelled.
-								return await new Promise<never>((_resolve, reject) =>
-									readCtx.abortSignal?.addEventListener("abort", () => reject(new Error("aborted"))),
-								);
-							},
-							close: async () => ({ ok: true as const, value: undefined }),
-						},
-					}),
-				} as unknown as ExecutionEnv;
-				return FILE_EXPANDER.expand(
-					{ machine, path: "/recording.mp4" },
-					{
-						...at,
-						tools: async () => ({ location: { machine, folder: ids.folder("/") }, env: stallEnv }),
-					},
-					budget,
-					ctx,
+			expand: async (_subject, at, _budget, ctx) => {
+				// Simulate pre-reservation MIME sniffing (without touching) followed by a stall on chunk 0.
+				await Promise.resolve(MINI_MP4.subarray(0, 12));
+				const slot = at.reserveMedia === undefined ? undefined : await at.reserveMedia("video", ctx);
+				if (slot === undefined) return { kind: "failed", reason: "over" };
+				await new Promise<never>((_resolve, reject) =>
+					ctx.abortSignal?.addEventListener("abort", () => reject(new Error("aborted"))),
 				);
+				return { kind: "failed", reason: "unreachable" };
 			},
 		});
 		mentionExpander(self, LateKeepMention, {

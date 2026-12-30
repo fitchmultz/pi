@@ -28,6 +28,6 @@ await it("shows a styled More tooltip on hover and dismisses it when the overflo
 	await page.user.hover(item);
 	await page.user.hover(more);
 	assert.ok(more.hasAttribute("data-trigger-disabled"), "the open popover keeps its trigger's tooltip off");
-	assert.equal(document.querySelector(tip), null);
+	assert.ok(document.querySelector(tip) === null);
 	assert.deepEqual(page.errors, []);
 });
