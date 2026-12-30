@@ -1031,4 +1031,46 @@ describe("Mistral HTTP transport", () => {
 		]);
 		expect(new Set(calls.map((c) => c.id)).size).toBe(2);
 	});
+
+	it("allows a late function name to complete an unnamed anonymous slot", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "lookup pi", timestamp: 1 }],
+		});
+		const events = [
+			{
+				id: "mistral-anon-late-name",
+				choices: [
+					{
+						index: 0,
+						delta: {
+							tool_calls: [{ function: { arguments: '{"query":' } }],
+						},
+					},
+				],
+			},
+			{
+				id: "mistral-anon-late-name",
+				choices: [
+					{
+						index: 0,
+						delta: {
+							tool_calls: [{ function: { name: "lookup", arguments: '"pi"}' } }],
+						},
+					},
+				],
+			},
+			createTerminalEvent("tool_calls"),
+		];
+
+		const message = await streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async () => createSseResponse(events),
+		}).result();
+
+		expect(message.stopReason, message.errorMessage).toBe("toolUse");
+		const calls = message.content.filter((b) => b.type === "toolCall");
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatchObject({ name: "lookup", arguments: { query: "pi" } });
+	});
 });

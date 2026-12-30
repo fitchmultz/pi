@@ -743,44 +743,41 @@ async function consumeChatStream(
 				currentBlock = null;
 			}
 			const hasExplicitId = Boolean(toolCall.id && toolCall.id !== "null");
-			const isAnonymous = !hasExplicitId && toolCall.index === undefined;
+			const anonymousSlot = !hasExplicitId && toolCall.index === undefined ? anonymousPosition++ : undefined;
+			const lookupKey = anonymousSlot === undefined ? (toolCall.index ?? toolCall.id!) : undefined;
 			let open: { contentIndex: number; arguments: ToolCallArgumentsStream } | undefined;
 
-			if (isAnonymous) {
-				const position = anonymousPosition++;
-				const existing = anonymousToolCallsByPosition.get(position);
-				// A non-empty function name starts a new anonymous call; argument-only deltas continue the open slot.
-				if (existing && !toolCall.function.name) {
+			if (anonymousSlot !== undefined) {
+				const existing = anonymousToolCallsByPosition.get(anonymousSlot);
+				const existingBlock = existing ? (output.content[existing.contentIndex] as ToolCall) : undefined;
+				// Continue the open anonymous slot for argument-only deltas or when a late name completes an unnamed slot.
+				if (existing && (!toolCall.function.name || existingBlock?.name === "")) {
 					open = existing;
-				} else {
-					const callId = allocateSyntheticToolCallId();
-					output.content.push({
-						type: "toolCall",
-						id: callId,
-						name: toolCall.function.name ?? "",
-						arguments: {},
-					});
-					open = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
-					toolCallsByKey.set(callId, open);
-					anonymousToolCallsByPosition.set(position, open);
-					stream.push({ type: "toolcall_start", contentIndex: open.contentIndex, partial: output });
 				}
 			} else {
-				const key = toolCall.index ?? toolCall.id!;
-				open = toolCallsByKey.get(key);
-				if (!open) {
-					const callId = hasExplicitId ? toolCall.id! : allocateSyntheticToolCallId(toolCall.index);
+				open = toolCallsByKey.get(lookupKey!);
+			}
+
+			if (!open) {
+				let callId: string;
+				if (hasExplicitId) {
+					callId = toolCall.id!;
 					usedToolCallIds.add(callId);
-					output.content.push({
-						type: "toolCall",
-						id: callId,
-						name: toolCall.function.name ?? "",
-						arguments: {},
-					});
-					open = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
-					toolCallsByKey.set(key, open);
-					stream.push({ type: "toolcall_start", contentIndex: open.contentIndex, partial: output });
+				} else {
+					callId = allocateSyntheticToolCallId(toolCall.index);
 				}
+				output.content.push({
+					type: "toolCall",
+					id: callId,
+					name: toolCall.function.name ?? "",
+					arguments: {},
+				});
+				open = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
+				toolCallsByKey.set(lookupKey ?? callId, open);
+				if (anonymousSlot !== undefined) {
+					anonymousToolCallsByPosition.set(anonymousSlot, open);
+				}
+				stream.push({ type: "toolcall_start", contentIndex: open.contentIndex, partial: output });
 			}
 
 			const block = output.content[open.contentIndex] as ToolCall;
