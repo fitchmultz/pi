@@ -146,7 +146,9 @@ function normalizeCost(cost: ModelsDevV2Model["cost"]): ModelsDevCost {
 	const imageOutputPrice = imageOutput && perToken(imageOutput.unit) ? imageOutput.price : undefined;
 	if (!input || !output || !perToken(input.unit) || !perToken(output.unit)) {
 		return {
-			...(input && perToken(input.unit) ? { input: input.price } : {}),
+			...(input && perToken(input.unit)
+				? { input: input.price, cacheRead: input.cache?.read, cacheWrite: cacheWritePrice(input.cache) }
+				: {}),
 			...(imageOutputPrice !== undefined ? { imageOutput: imageOutputPrice } : {}),
 		};
 	}

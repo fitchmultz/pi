@@ -14,15 +14,15 @@ export default defineProvider({
 			include: (source) => source.id.startsWith("gemini-"),
 			map: (model, source) => {
 				const thinkingLevelMap = googleThinkingLevels(model.id, source.reasoningOptions);
+				const { tiers, ...cost } = model.cost;
 				return {
 					...model,
 					...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 					cost: {
-						input: source.cost.input || 0,
-						output: source.cost.output || 0,
+						...cost,
 						// pi only accounts cachedContentTokenCount as cacheRead.
-						cacheRead: source.cost.cacheRead || 0,
 						cacheWrite: 0,
+						...(tiers && { tiers: tiers.map((tier) => ({ ...tier, cacheWrite: 0 })) }),
 					},
 				};
 			},

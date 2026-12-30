@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildCatalog } from "../catalog/build.ts";
 import { PROVIDERS } from "../catalog/providers/index.ts";
 import type { CatalogSources } from "../catalog/sources/index.ts";
+import type { ModelsDevV2Catalog } from "../catalog/sources/models-dev.ts";
 import {
 	CATALOG_SOURCES_SNAPSHOT_PATH,
 	CATALOG_SOURCES_SNAPSHOT_SCHEMA_VERSION,
@@ -15,7 +16,9 @@ import {
 	writeCatalogSourcesSnapshot,
 } from "../catalog/sources/snapshot.ts";
 import { readModelDataProviderIds } from "../scripts/model-data.ts";
+import { writeUpstreamMock } from "./catalog-generation-utils.ts";
 
+const packageRoot = join(import.meta.dirname, "..");
 const temporaryRoots: string[] = [];
 
 afterEach(() => {
@@ -37,6 +40,45 @@ function createMinimalSources(modelsDev: CatalogSources["modelsDev"]): CatalogSo
 		]),
 		radius: { chat: [], images: [], classifiers: [] },
 	};
+}
+
+function generateInFixture(modelsDev: ModelsDevV2Catalog, args: string[], failPublish = false) {
+	const root = mkdtempSync(join(tmpdir(), "pi-catalog-generate-"));
+	temporaryRoots.push(root);
+	for (const path of ["catalog", "scripts/model-data.ts", "src", "package.json"]) {
+		cpSync(join(packageRoot, path), join(root, path), {
+			recursive: true,
+			filter: (source) => source !== join(packageRoot, "src/providers/data"),
+		});
+	}
+	symlinkSync(join(packageRoot, "../../node_modules"), join(root, "node_modules"), "junction");
+	const preload = join(root, "upstream.mjs");
+	writeUpstreamMock(preload, modelsDev);
+	if (failPublish) {
+		appendFileSync(
+			preload,
+			`import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
+const rename = fs.renameSync;
+fs.renameSync = (source, target) => {
+	if (source.includes(".model-generation-") && basename(source) === "data") {
+		throw new Error("Test failure publishing staged model data");
+	}
+	rename(source, target);
+};
+syncBuiltinESMExports();
+`,
+		);
+	}
+	const fallbackPath = join(root, "catalog/google-images.generated.json");
+	const previousFallback = readFileSync(fallbackPath, "utf8");
+	const result = spawnSync(process.execPath, ["--import", preload, "catalog/generate.ts", ...args], {
+		cwd: root,
+		encoding: "utf8",
+		timeout: 10_000,
+	});
+	return { result, previousFallback, fallback: readFileSync(fallbackPath, "utf8") };
 }
 
 describe("catalog sources snapshot", () => {
@@ -387,5 +429,39 @@ describe("catalog sources snapshot", () => {
 		expect(result.status).not.toBe(0);
 		expect(result.stderr).toContain("Catalog snapshot produced no models for registered provider(s): groq.");
 		expect(result.stderr).toContain("npm run update:catalog-snapshot");
+	});
+
+	it.each(["lenient", "--strict", "--save-snapshot"])(
+		"preserves the Google image fallback when no images are generated in %s mode",
+		(mode) => {
+			const { result, fallback, previousFallback } = generateInFixture({}, mode === "lenient" ? [] : [mode]);
+			expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(mode === "lenient" ? 0 : 1);
+			expect(result.stderr.includes("no Google image models")).toBe(mode !== "lenient");
+			expect(fallback).toBe(previousFallback);
+		},
+	);
+
+	it("restores the Google image fallback when publishing the staged model data fails", () => {
+		const { result, fallback, previousFallback } = generateInFixture(
+			{
+				google: {
+					models: {
+						"test-image": {
+							id: "test-image",
+							name: "Test image",
+							type: "image",
+							modalities: { input: ["text"], output: ["image"] },
+							capabilities: { tools: { supported: false }, reasoning: { supported: false } },
+							api: { "generate-content": { base_url: "https://example.test" } },
+						},
+					},
+				},
+			},
+			["--strict"],
+			true,
+		);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("Test failure publishing staged model data");
+		expect(fallback).toBe(previousFallback);
 	});
 });

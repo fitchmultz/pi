@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { buildCatalog } from "../catalog/build.ts";
+import googleVertex from "../catalog/providers/google-vertex.ts";
 import { buildOpenRouterCatalog, type OpenRouterModelListItem } from "../catalog/sources/openrouter.ts";
+import { readCatalogSourcesSnapshot } from "../catalog/sources/snapshot.ts";
 import { getAiGatewayCost } from "../catalog/sources/vercel-ai-gateway.ts";
 
 function openRouterChatCost(pricing: OpenRouterModelListItem["pricing"]) {
@@ -61,6 +64,27 @@ describe("OpenRouter pricing overrides", () => {
 				],
 			}),
 		).toEqual({ input: 0.132, output: 0.528, cacheRead: 0, cacheWrite: 0 });
+	});
+});
+
+describe("Vertex pricing tiers", () => {
+	it("preserves the long-context tier but excludes cache writes from both price bands", () => {
+		const { sources } = readCatalogSourcesSnapshot();
+		const id = "gemini-3.1-pro-preview";
+		const input = sources.modelsDev["google-vertex"].models?.[id].cost?.text?.input;
+		const override = input?.overrides?.find(({ when }) => "context" in when);
+		if (!input || !override) throw new Error(`Missing pricing fixture for ${id}`);
+		input.cache = { ...input.cache, write: 0.25 };
+		override.cache = { ...override.cache, write: 0.5 };
+
+		const model = buildCatalog([googleVertex], sources, true)["google-vertex"].chat.find((model) => model.id === id);
+		expect(model?.cost).toEqual({
+			input: 2,
+			output: 12,
+			cacheRead: 0.2,
+			cacheWrite: 0,
+			tiers: [{ inputTokensAbove: 200000, input: 4, output: 18, cacheRead: 0.4, cacheWrite: 0 }],
+		});
 	});
 });
 

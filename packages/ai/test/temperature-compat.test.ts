@@ -347,6 +347,7 @@ describe("OpenRouter catalog supported_parameters temperature detection", () => 
 		applyOpenAiFamilyRules(model);
 
 		expect(model.reasoning).toBe(false);
+		expect(model.thinkingLevelMap).toBeUndefined();
 		expect(model.compat?.supportsTemperature).toBeUndefined();
 		const payload = await capturePayload(model, { temperature: 0.5 });
 		expect(payload.temperature).toBe(0.5);

@@ -1,5 +1,5 @@
 import type { Model, ModelCost } from "../../src/types.ts";
-import { type ChatModel, defineProvider, mergeCompat } from "../define.ts";
+import { type ChatModel, defineProvider, mergeCompat, type ProviderContext } from "../define.ts";
 import { enableOpenAiGrammarTools, enableOpenAiNoneEffort } from "../families/openai.ts";
 import { enableOpenAiMedia } from "./openai.ts";
 
@@ -26,22 +26,28 @@ const CONTEXT_WINDOW_OVERRIDES: Record<string, number> = {
 const DEEPSEEK_V4_PRO_COST: ModelCost = { input: 1.925, output: 3.828, cacheRead: 0.165, cacheWrite: 0 };
 
 /** OpenAI models as Azure deploys them, including OpenAI's long-context price tier above 272K input tokens. */
-function openAiModels(models: ChatModel[]): ChatModel[] {
-	return models
+function openAiModels(ctx: ProviderContext): ChatModel[] {
+	return ctx
+		.providerModels("openai")
 		.filter((model) => model.api === "openai-responses")
-		.map((model) => ({
-			...model,
-			api: "azure-openai-responses",
-			provider: "azure",
-			baseUrl: "",
-			contextWindow: CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
-		}));
+		.map((model) => {
+			const mapped: ChatModel = {
+				...model,
+				api: "azure-openai-responses",
+				provider: "azure",
+				baseUrl: "",
+				contextWindow: CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
+			};
+			const source = ctx.modelsDevSource(model);
+			if (source) ctx.recordModelsDevSource(mapped, source);
+			return mapped;
+		});
 }
 
 export default defineProvider({
 	id: "azure",
 	models: (ctx) => [
-		...openAiModels(ctx.providerModels("openai")),
+		...openAiModels(ctx),
 		...ctx
 			.providerModels("deepseek")
 			.filter((model) => model.id === "deepseek-v4-pro")
