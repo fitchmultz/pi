@@ -24,7 +24,7 @@ import { inspect } from "node:util";
 import { getBackgroundCommandWorker } from "../../config.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
 import { type BashSpawnContext, createLocalBashOperations, ShellTimeoutError } from "../../core/tools/local-shell.ts";
-import { atomicWriteFileSync } from "../../utils/atomic-file.ts";
+import { atomicWritePrivateFileSync } from "../../utils/atomic-file.ts";
 import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 
 const CONTROL_DIRECTORY = "control";
@@ -323,7 +323,7 @@ export function summarizeBackgroundCommand({ command, ...job }: BackgroundComman
 }
 
 function saveJson(path: string, value: unknown): void {
-	atomicWriteFileSync(path, JSON.stringify(value), 0o600);
+	atomicWritePrivateFileSync(path, JSON.stringify(value), 0o600);
 }
 
 function loadJobRecord(directory: string, id: string): JobRecord {

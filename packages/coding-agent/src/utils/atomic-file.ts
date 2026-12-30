@@ -127,18 +127,13 @@ function fsyncDirectorySync(directory: string): void {
 	}
 }
 
-/** Sync before publication by default. Only transient process pins can skip durability. */
-export function atomicWriteFileSync(
-	path: string,
+function writeDurableFileSync(
+	destination: string,
 	content: string | ((fd: number) => void),
-	createMode = 0o600,
-	{ fsync = true }: { fsync?: boolean } = {},
+	mode: number,
+	existing: Stats | undefined,
+	fsync: boolean,
 ): void {
-	const destination = resolveFileTarget(path);
-	const existing = statSync(destination, { throwIfNoEntry: false });
-	if (existing) {
-		accessSync(destination, constants.W_OK);
-	}
 	const temporary = `${destination}.${randomUUID()}.tmp`;
 	const fd = openSync(temporary, "wx", 0o600);
 	try {
@@ -153,7 +148,7 @@ export function atomicWriteFileSync(
 				content(fd);
 			}
 			// Writing or changing ownership can clear special mode bits.
-			fchmodSync(fd, existing ? existing.mode & 0o7777 : createMode);
+			fchmodSync(fd, mode);
 			if (fsync) {
 				fsyncSync(fd);
 			}
@@ -167,4 +162,32 @@ export function atomicWriteFileSync(
 	if (fsync) {
 		fsyncDirectorySync(dirname(destination));
 	}
+}
+
+/**
+ * Atomically writes a private file at the literal path without resolving symlinks or inheriting existing modes.
+ * Syncs both the temporary file and parent directory by default.
+ */
+export function atomicWritePrivateFileSync(
+	path: string,
+	content: string | ((fd: number) => void),
+	mode = 0o600,
+	{ fsync = true }: { fsync?: boolean } = {},
+): void {
+	writeDurableFileSync(path, content, mode, undefined, fsync);
+}
+
+/** Sync before publication by default. Only transient process pins can skip durability. */
+export function atomicWriteFileSync(
+	path: string,
+	content: string | ((fd: number) => void),
+	createMode = 0o600,
+	{ fsync = true }: { fsync?: boolean } = {},
+): void {
+	const destination = resolveFileTarget(path);
+	const existing = statSync(destination, { throwIfNoEntry: false });
+	if (existing) {
+		accessSync(destination, constants.W_OK);
+	}
+	writeDurableFileSync(destination, content, existing ? existing.mode & 0o7777 : createMode, existing, fsync);
 }

@@ -1,8 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	lstatSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { atomicWritePrivateFileSync } from "../src/utils/atomic-file.ts";
 
 const ATOMIC_FILE_MODULE = new URL("../src/utils/atomic-file.ts", import.meta.url).href;
 
@@ -214,6 +224,28 @@ describe("atomicWriteFileSync", () => {
 				assert.equal(dirClosed, true);
 			`);
 			expect(probe.status, probe.detail).toBe(0);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"atomicWritePrivateFileSync replaces a symlink without following it and enforces mode 0600",
+		() => {
+			const outsideTarget = join(tempDir, "outside.txt");
+			writeFileSync(outsideTarget, "untouched", { mode: 0o644 });
+			const statePath = join(tempDir, "state.json");
+			symlinkSync(outsideTarget, statePath);
+
+			atomicWritePrivateFileSync(statePath, '{"status":"succeeded"}', 0o600);
+
+			expect(readFileSync(outsideTarget, "utf8")).toBe("untouched");
+			expect(lstatSync(statePath).isSymbolicLink()).toBe(false);
+			expect(lstatSync(statePath).mode & 0o777).toBe(0o600);
+			expect(readFileSync(statePath, "utf8")).toBe('{"status":"succeeded"}');
+
+			chmodSync(statePath, 0o644);
+			atomicWritePrivateFileSync(statePath, '{"status":"updated"}', 0o600);
+			expect(lstatSync(statePath).mode & 0o777).toBe(0o600);
+			expect(readFileSync(statePath, "utf8")).toBe('{"status":"updated"}');
 		},
 	);
 });
