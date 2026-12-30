@@ -981,6 +981,7 @@ describe("ExtensionRunner", () => {
 				async (pi) => {
 					pi.registerFlag("shared", { type: "string", default: "pending" });
 					await finishFactory.promise;
+					expect(pi.getFlag("shared")).toBeUndefined();
 				},
 				tempDir,
 				eventBus,

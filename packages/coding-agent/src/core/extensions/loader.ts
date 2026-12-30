@@ -918,6 +918,7 @@ function createExtensionAPI(
 		getFlag(name: string): boolean | string | undefined {
 			assertActive();
 			const pending = pendingFlags.get(name);
+			if (pending && flagNames.has(name)) return undefined;
 			if (!pending && !extension.flags.has(name)) return undefined;
 			return runtime.flagValues.get(name) ?? pending?.default;
 		},
