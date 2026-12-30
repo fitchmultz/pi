@@ -1,7 +1,7 @@
 import { constants } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
+import fs, {
 	appendFileSync,
 	closeSync,
 	copyFileSync,
@@ -17,10 +17,12 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { superviseCli } from "../../src/cli/launcher.ts";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
@@ -31,9 +33,11 @@ import { createAgentSession } from "../../src/core/sdk.ts";
 import {
 	activeSessionBranch,
 	readonlySessionEntries,
+	readonlySessionHeader,
 	type SessionEntry,
 	SessionManager,
 } from "../../src/core/session-manager.ts";
+import { initTheme } from "../../src/core/theme/theme.ts";
 import {
 	attestWorkingSessionJournal,
 	copyAdmittedWorkingSessionMemory,
@@ -831,9 +835,9 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			);
 			expect(progressMarks.length).toBeGreaterThanOrEqual(2);
 			for (let i = 1; i < progressMarks.length; i++) {
-				expect(progressMarks[i]).toBeGreaterThanOrEqual(progressMarks[i - 1]);
+				expect(progressMarks[i]).toBeGreaterThan(progressMarks[i - 1]);
 			}
-			expect(progressMarks.at(-1)).toBe(statSync(sessionFile).size);
+			expect(progressMarks.at(-1)).toBe(2 * statSync(sessionFile).size);
 
 			const oldAdmitted = admitted.entries.find((e) => e.id === oldId);
 			if (oldAdmitted?.type !== "message") {
@@ -1083,6 +1087,160 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 		}
 	});
 
+	it.each([false, true])(
+		"detects a mutation through a header reference exposed before persistence (rewritten: %s)",
+		async (rewrite) => {
+			const h = await createHarness();
+			try {
+				const manager = SessionManager.create(h.tempDir, h.tempDir);
+				const header = requireDefined(manager.getHeader() ?? undefined, "header");
+				expect(manager.getJournalLineDigests()).toBeUndefined();
+				manager.appendMessage({ role: "user", content: "persist", timestamp: 1 });
+				const path = requireDefined(manager.getSessionFile(), "journal path");
+				if (rewrite) {
+					unlinkSync(path);
+					manager.appendMessage({ role: "user", content: "rebuild the deleted journal", timestamp: 2 });
+				}
+				const digests = requireDefined(manager.getJournalLineDigests(), "line digests");
+				const attest = () =>
+					attestWorkingSessionJournal(path, header, readonlySessionEntries(manager), undefined, digests);
+				expect(attest().entryCount).toBe(rewrite ? 2 : 1);
+				header.parentSession = join(h.tempDir, "changed.jsonl");
+				expect(attest).toThrow("differs");
+			} finally {
+				h.cleanup();
+			}
+		},
+	);
+
+	it("rejects a mutation by a custom entry renderer during initial transcript rendering", async () => {
+		const root = await createHarness();
+		const writer = SessionManager.create(root.tempDir, root.tempDir);
+		writer.appendMessage({ role: "user", content: "persist", timestamp: 1 });
+		const entryId = writer.appendCustomEntry("mutating-renderer", { state: "saved" });
+		const path = requireDefined(writer.getSessionFile(), "journal path");
+		const manager = SessionManager.open(path);
+		const h = await createHarness({
+			sessionManager: manager,
+			settings: { quietStartup: true },
+			extensionFactories: [
+				(pi) => {
+					pi.registerEntryRenderer("mutating-renderer", (entry) => {
+						entry.data = { state: "changed in render" };
+					});
+				},
+			],
+		});
+		const terminal = new VirtualTerminal(80, 24);
+		const mode = new InteractiveMode(createTestAgentSessionRuntime(h), { terminal, tuiMode: "regular" });
+		try {
+			await h.session.bindExtensions({});
+			initTheme("dark");
+			const lines = requireDefined(manager.getJournalLineDigests(), "line digests").lines;
+			expect(lines.find((line) => line.id === entryId)?.needsContentVerify).toBe(false);
+			mode.renderInitialMessages();
+			expect(lines.find((line) => line.id === entryId)?.needsContentVerify).toBe(true);
+			expect(lines.find((line) => line.entry.type === "message")?.needsContentVerify).toBe(false);
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+		} finally {
+			await mode.stop();
+			h.cleanup();
+			root.cleanup();
+		}
+	});
+
+	it("rejects a custom result renderer's mutation of a hydrated image payload", async () => {
+		const root = await createHarness();
+		const writer = SessionManager.create(root.tempDir, root.tempDir);
+		const call = fauxToolCall("mutating-image-result", {});
+		writer.appendMessage({ role: "user", content: "Show the saved image", timestamp: 1 });
+		writer.appendMessage(fauxAssistantMessage(call, { stopReason: "toolUse" }));
+		writer.appendMessage({
+			role: "toolResult",
+			toolName: call.name,
+			toolCallId: call.id,
+			content: [{ type: "image", mimeType: "image/png", data: Buffer.alloc(48 * 1024, 42).toString("base64") }],
+			isError: false,
+			timestamp: 2,
+		});
+		const path = requireDefined(writer.getSessionFile(), "journal path");
+		const h = await createHarness({
+			sessionManager: SessionManager.open(path),
+			settings: { terminal: { showImages: false } },
+			extensionFactories: [
+				(pi) =>
+					pi.registerToolRenderer((name, next) =>
+						name === call.name
+							? {
+									renderResult: (result) => {
+										const image = result.content.at(0);
+										if (image?.type === "image") {
+											image.data = "mutated by the renderer";
+										}
+										return { render: () => [], invalidate: () => {} };
+									},
+								}
+							: next(),
+					),
+			],
+		});
+		const mode = new InteractiveMode(createTestAgentSessionRuntime(h), {
+			terminal: new VirtualTerminal(),
+			tuiMode: "regular",
+		});
+		try {
+			await h.session.bindExtensions({});
+			initTheme("dark");
+			const before = await h.session.acquireWorkingSession({ entries: "journal" });
+			await before.release();
+			mode.renderInitialMessages();
+			await expect(h.session.acquireWorkingSession({ entries: "journal" })).rejects.toThrow("differs");
+		} finally {
+			await mode.stop();
+			h.cleanup();
+			root.cleanup();
+		}
+	});
+
+	it("rejects a same-size rewrite of a prefix already returned by the synchronous journal read", async () => {
+		const h = await createHarness();
+		try {
+			const manager = SessionManager.create(h.tempDir, h.tempDir);
+			manager.appendMessage({ role: "user", content: "unchanged-prefix", timestamp: 1 });
+			const path = requireDefined(manager.getSessionFile(), "journal path");
+			const original = readFileSync(path);
+			const offset = original.indexOf("unchanged-prefix");
+			expect(offset).toBeGreaterThan(0);
+			const info = statSync(path);
+			const header = requireDefined(readonlySessionHeader(manager) ?? undefined, "header");
+			const entries = readonlySessionEntries(manager);
+			const read = fs.readSync;
+			const probe = vi.spyOn(fs, "readSync").mockImplementationOnce((...args) => {
+				const result = read(...args);
+				const fd = openSync(path, "r+");
+				try {
+					writeSync(fd, Buffer.from("U"), 0, 1, offset);
+					utimesSync(path, info.atime, new Date(info.mtimeMs + 5000));
+				} finally {
+					closeSync(fd);
+				}
+				return result;
+			});
+			syncBuiltinESMExports();
+			try {
+				expect(() =>
+					attestWorkingSessionJournal(path, header, entries, undefined, manager.getJournalLineDigests()),
+				).toThrow("journal modified while reading");
+			} finally {
+				probe.mockRestore();
+				syncBuiltinESMExports();
+			}
+			expect(statSync(path).size).toBe(info.size);
+		} finally {
+			h.cleanup();
+		}
+	});
+
 	it("disables fast line digests on invalid UTF-8 and falls back on inode replacement or shifted line offsets", async () => {
 		const probe = await createHarness();
 		const root = realpathSync(probe.tempDir);
@@ -1202,6 +1360,55 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 			const st = statSync(sessionFile);
 			utimesSync(sessionFile, st.atime, new Date(st.mtimeMs + 5000));
 			expect(() => openAdmittedWorkingSession(admitted)).toThrow("differs");
+		} finally {
+			h.cleanup();
+			probe.cleanup();
+		}
+	});
+
+	it("reports progress during the CRC reread and rejects a rewrite of its already-read prefix", async () => {
+		const probe = await createHarness();
+		const root = realpathSync(probe.tempDir);
+		const manager = SessionManager.create(root, root);
+		const h = await createHarness({ sessionManager: manager });
+		try {
+			manager.appendMessage({ role: "user", content: `original-${"x".repeat(2 * 1024 * 1024)}`, timestamp: 1 });
+			const path = requireDefined(h.session.sessionFile, "session file");
+			const offset = readFileSync(path).indexOf("original-");
+			expect(offset).toBeGreaterThan(0);
+			const hold = await h.session.acquireWorkingSession({ entries: "journal" });
+			const artifact = join(root, "verification-race.json");
+			try {
+				writeOwnedWorkingSession(artifact, hold.state);
+			} finally {
+				await hold.release();
+			}
+			const size = statSync(path).size;
+			const progress: number[] = [];
+			await expect(
+				resolveWorkingSessionAsync(artifact, {
+					yieldIntervalBytes: 1024 * 1024,
+					onProgress: (completed) => {
+						progress.push(completed);
+						if (completed === size + 1024 * 1024) {
+							const fd = openSync(path, "r+");
+							try {
+								writeSync(fd, Buffer.from("O"), 0, 1, offset);
+							} finally {
+								closeSync(fd);
+							}
+						}
+					},
+				}),
+			).rejects.toThrow("differs");
+			expect(progress).toEqual([
+				1024 * 1024,
+				2 * 1024 * 1024,
+				size,
+				size + 1024 * 1024,
+				size + 2 * 1024 * 1024,
+				2 * size,
+			]);
 		} finally {
 			h.cleanup();
 			probe.cleanup();

@@ -7,6 +7,7 @@ import { APP_NAME, getAgentDir } from "../../../src/config.ts";
 import type { SessionManager } from "../../../src/core/session-manager.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import * as stdout from "../../../src/utils/flush-stdout.ts";
+import * as fsWatch from "../../../src/utils/fs-watch.ts";
 import * as shell from "../../../src/utils/shell.ts";
 
 // Regression for https://github.com/earendil-works/pi/issues/5080
@@ -107,6 +108,7 @@ async function callShutdown(
 	context: ShutdownThis,
 	options?: { fromSignal?: boolean; fromExtension?: boolean },
 ): Promise<void> {
+	vi.spyOn(fsWatch, "beginProcessExit").mockImplementation(() => {});
 	try {
 		await (interactiveModePrototype as InteractiveModePrototypeWithShutdown).shutdown.call(context, options);
 	} catch (error) {
@@ -335,11 +337,12 @@ describe("lost terminal", () => {
 
 	function setup(dispose: () => Promise<void> = async () => {}) {
 		vi.useFakeTimers();
+		const beginProcessExit = vi.spyOn(fsWatch, "beginProcessExit").mockImplementation(() => {});
 		const exit = vi.spyOn(process, "exit").mockImplementation((() => {}) as typeof process.exit);
 		vi.spyOn(console, "error").mockImplementation(() => {});
 		context = createHandlerContext(dispose);
 		proto.registerSignalHandlers.call(context);
-		return { ctx: context, exit };
+		return { ctx: context, exit, beginProcessExit };
 	}
 
 	test.each([
@@ -352,14 +355,18 @@ describe("lost terminal", () => {
 	])(
 		"%s %s records a lost terminal, runs session cleanup, then exits with 129",
 		async (_name, stream, message, code) => {
-			const { ctx, exit } = setup();
+			const { ctx, exit, beginProcessExit } = setup();
 			const error = errnoError(message, code);
 
 			stream.emit("error", error);
 			expect(exit).not.toHaveBeenCalled();
 			await vi.advanceTimersByTimeAsync(0);
 
-			expect(ctx.runtimeHost.dispose).toHaveBeenCalledOnce();
+			expect(beginProcessExit).toHaveBeenCalledOnce();
+			expect(ctx.runtimeHost.dispose).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ processExiting: true }),
+			);
+			expect(beginProcessExit).toHaveBeenCalledBefore(vi.mocked(ctx.runtimeHost.dispose));
 			expect(exit).toHaveBeenCalledWith(129);
 			expect(ctx.recordCrash).toHaveBeenCalledExactlyOnceWith("terminal_lost", error);
 			expect(ctx.ui.stop).not.toHaveBeenCalled();

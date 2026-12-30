@@ -1,11 +1,18 @@
+import { hash } from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Component, Terminal, TUI, WheelScrollLines } from "@earendil-works/pi-tui";
 import {
 	Container,
 	Editor,
 	getKeybindings,
 	isViewportTUI,
+	resetCapabilitiesCache,
 	ScrollView,
 	setAsyncImageTranscoder,
+	setCapabilities,
 	setKeybindings,
 	Text,
 	TuiAltScreen,
@@ -17,6 +24,7 @@ import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import type { SessionShutdownEvent } from "../src/core/extensions/types.ts";
 import { FooterDataProvider } from "../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../src/core/settings-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { getEditorTheme } from "../src/core/theme/widgets.ts";
@@ -37,6 +45,7 @@ import {
 	createInteractiveTuiReference,
 	InteractiveMode,
 } from "../src/modes/interactive/interactive-mode.ts";
+import { stripAnsi } from "../src/utils/ansi.ts";
 import * as fsWatch from "../src/utils/fs-watch.ts";
 import { createHarness } from "./suite/harness.ts";
 import { createTestAgentSessionRuntime, getInteractiveModeRenderer } from "./suite/ui-harness.ts";
@@ -299,6 +308,132 @@ describe("createInteractiveTui", () => {
 });
 
 describe("InteractiveMode fullscreen transcript exit", () => {
+	it.each(["text-only", "images-disabled", "compact", "custom-renderer"] as const)(
+		"reads only the image header when possible (%s)",
+		async (variant) => {
+			const fixture = await createHarness();
+			const manager = SessionManager.create(fixture.tempDir, fixture.tempDir);
+			const png = Buffer.alloc(3 * 1024 * 1024);
+			png.writeUInt32BE(0x89504e47, 0);
+			png.writeUInt32BE(32, 16);
+			png.writeUInt32BE(19, 20);
+			const data = png.toString("base64");
+			const blobRef = `${hash("sha256", png, "hex")}.png`;
+			png[24] = 42;
+			const missingRef = `${hash("sha256", png, "hex")}.png`;
+			const call = fauxToolCall("saved-image", {});
+			const missingCall = fauxToolCall("missing-image", {});
+			manager.appendMessage({ role: "user", content: "Show the saved screenshot", timestamp: 1 });
+			manager.appendMessage(fauxAssistantMessage(call, { stopReason: "toolUse" }));
+			manager.appendMessage({
+				role: "toolResult",
+				toolCallId: call.id,
+				toolName: call.name,
+				content: [{ type: "image", data, mimeType: "image/png" }],
+				isError: false,
+				timestamp: 2,
+			});
+			manager.appendMessage(fauxAssistantMessage(missingCall, { stopReason: "toolUse" }));
+			manager.appendMessage({
+				role: "toolResult",
+				toolCallId: missingCall.id,
+				toolName: missingCall.name,
+				content: [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }],
+				isError: false,
+				timestamp: 3,
+			});
+			const firstKept = manager.appendMessage({ role: "user", content: "Summarize the prior work", timestamp: 4 });
+			manager.appendCompaction("Prior images summarized", firstKept, 1000);
+			for (let i = 0; i < 30; i++) {
+				manager.appendMessage({ role: "user", content: `Newer prompt ${i}`, timestamp: i + 5 });
+			}
+			const path = manager.getSessionFile();
+			if (!path) throw new Error("Expected a persisted session");
+			const blob = join(fixture.tempDir, "blobs", blobRef);
+			const ino = fs.statSync(blob).ino;
+			fs.unlinkSync(join(fixture.tempDir, "blobs", missingRef));
+			let customDataLength: number | undefined;
+			const h = await createHarness({
+				sessionManager: SessionManager.open(path),
+				settings: {
+					quietStartup: true,
+					compactView: variant === "compact" ? "hybrid" : false,
+					terminal: { showImages: variant !== "images-disabled" },
+				},
+				extensionFactories:
+					variant === "custom-renderer"
+						? [
+								(pi) =>
+									pi.registerToolRenderer((name, next) =>
+										name === call.name
+											? {
+													renderResult: (result) => {
+														const first = result.content[0];
+														customDataLength = first?.type === "image" ? first.data.length : undefined;
+														return new Text("custom result");
+													},
+												}
+											: next(),
+									),
+							]
+						: [],
+			});
+			const terminal = new RecordingTerminal(160, 10);
+			const mode = new InteractiveMode(createTestAgentSessionRuntime(h), { terminal, tuiMode: "fullscreen" });
+			try {
+				await mode.init();
+				const alt = getInteractiveModeRenderer(mode);
+				await terminal.waitForRender(alt);
+				expect(terminal.getViewport().join("\n")).not.toContain("saved screenshot");
+				setCapabilities({
+					images: variant === "compact" || variant === "images-disabled" ? "kitty" : null,
+					trueColor: true,
+					hyperlinks: true,
+				});
+				const read = fs.readSync;
+				const readFile = fs.readFileSync;
+				let headerBytes = 0;
+				let fullReads = 0;
+				const isBlobFd = (fd: number) => fs.fstatSync(fd).ino === ino;
+				const header = vi.spyOn(fs, "readSync").mockImplementation((...args) => {
+					const size = read(...args);
+					if (isBlobFd(args[0])) headerBytes += size;
+					return size;
+				});
+				const body = vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
+					const source = args[0];
+					if (source === blob || (typeof source === "number" && isBlobFd(source))) fullReads++;
+					return readFile(...args);
+				});
+				syncBuiltinESMExports();
+				terminal.writes.length = 0;
+				try {
+					await mode.stop();
+				} finally {
+					body.mockRestore();
+					header.mockRestore();
+					syncBuiltinESMExports();
+				}
+				const output = stripAnsi(terminal.writes.join(""));
+				if (variant === "custom-renderer") {
+					expect(output).toContain("custom result");
+					expect(customDataLength).toBe(data.length);
+					expect(fullReads).toBe(1);
+				} else {
+					expect(output).toContain("[Image: [image/png] 32x19]");
+					expect(output).toContain(`[Image unavailable: missing blob ${missingRef}]`);
+					expect(fullReads).toBe(0);
+					expect(headerBytes).toBe(24);
+				}
+			} finally {
+				resetCapabilitiesCache();
+				await mode.stop("resume-hint");
+				h.cleanup();
+				fixture.cleanup();
+			}
+		},
+	);
+
 	it.each([false, true])("prints the same bytes without redundant work (resized: %s)", async (resized) => {
 		async function dump(reference: boolean): Promise<string> {
 			const h = await createHarness({ settings: { quietStartup: true } });

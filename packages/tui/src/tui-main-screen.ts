@@ -178,9 +178,12 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	async renderFinalTranscript(): Promise<void> {
 		this.deferOutputForImages = true;
 		try {
-			this.renderNow();
-			if (!hasPendingImageEncodings()) return;
-			await flushPendingImageEncodings();
+			// A resize while encoding can make the result obsolete before the next render.
+			for (let pass = 0; pass < 4; pass++) {
+				this.renderNow();
+				if (!hasPendingImageEncodings()) return;
+				await flushPendingImageEncodings();
+			}
 		} finally {
 			this.deferOutputForImages = false;
 		}

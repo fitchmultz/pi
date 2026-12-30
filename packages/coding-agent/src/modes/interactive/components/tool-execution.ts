@@ -124,6 +124,10 @@ export class ToolExecutionComponent extends Container {
 		return this.toolDefinition?.renderShell === "self";
 	}
 
+	willRenderInlineImages(): boolean {
+		return this.showImages && (!this.compactView || this.expanded) && getCapabilities().images !== null;
+	}
+
 	private getRenderContext(lastComponent: Component | undefined): ToolRenderContext {
 		return {
 			args: this.args,
@@ -447,12 +451,11 @@ export class ToolExecutionComponent extends Container {
 						this.retainedImages[index]?.mimeType === img.mimeType,
 				);
 			if (!retainedMatches) this.retainedImages = [];
-		} else {
+		} else if (this.willRenderInlineImages()) {
 			const previousRetained = this.retainedImages;
 			const nextRetained: Array<{ data: string; mimeType: string; widthCells: number; component: Image }> = [];
-			const caps = getCapabilities();
 			for (const img of imageBlocks) {
-				if (caps.images && this.showImages && img.data && img.mimeType) {
+				if (img.data && img.mimeType) {
 					const spacer = new Spacer(1);
 					this.addChild(spacer);
 					this.imageSpacers.push(spacer);
@@ -484,6 +487,8 @@ export class ToolExecutionComponent extends Container {
 				}
 			}
 			this.retainedImages = nextRetained;
+		} else {
+			this.retainedImages = [];
 		}
 	}
 

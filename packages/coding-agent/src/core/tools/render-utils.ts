@@ -14,6 +14,7 @@ import { stripAnsi } from "../../utils/ansi.ts";
 import { resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
 import type { KeybindingHints, ToolRenderContext } from "../extensions/types.ts";
+import { journalImagePreviews } from "../journal-image-preview.ts";
 import type { Theme } from "../theme/theme.ts";
 import { VisualLinePreview } from "./visual-line-preview.ts";
 
@@ -95,8 +96,8 @@ export function getTextOutput(result: { content: ToolOutputBlock[] } | undefined
 			.map((img) => {
 				const mimeType = img.mimeType ?? "image/unknown";
 				const dims =
-					img.data && img.mimeType ? (getImageDimensions(img.data, img.mimeType) ?? undefined) : undefined;
-				return imageFallback(mimeType, dims);
+					journalImagePreviews.get(img)?.dimensions ?? (img.data ? getImageDimensions(img.data, mimeType) : null);
+				return imageFallback(mimeType, dims ?? undefined);
 			})
 			.join("\n");
 		output = output ? `${output}\n${imageIndicators}` : imageIndicators;

@@ -101,6 +101,11 @@ function rebuildBashResultRenderComponent(
 
 type ShellRenderers = Required<Pick<ToolRenderers, "renderCall" | "renderResult">>;
 const shellResultsByCall = new WeakMap<ShellRenderers["renderCall"], ShellRenderers["renderResult"]>();
+const shellRenderers = new WeakSet<ShellRenderers[keyof ShellRenderers]>();
+
+export function isBuiltInShellRenderer(renderer: ShellRenderers[keyof ShellRenderers]): boolean {
+	return shellRenderers.has(renderer);
+}
 
 export function isBuiltInShellRendering(definition: ToolRenderers): boolean {
 	return (
@@ -128,5 +133,7 @@ export function createShellRenderers(prompt: string): ShellRenderers {
 		},
 	};
 	shellResultsByCall.set(renderers.renderCall, renderers.renderResult);
+	shellRenderers.add(renderers.renderCall);
+	shellRenderers.add(renderers.renderResult);
 	return renderers;
 }

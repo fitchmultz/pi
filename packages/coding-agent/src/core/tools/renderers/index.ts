@@ -8,7 +8,7 @@
 
 import type { ToolRenderers } from "../../extensions/types.ts";
 import type { ToolName } from "../index.ts";
-import { createShellRenderers, isBuiltInShellRendering } from "./bash.ts";
+import { createShellRenderers, isBuiltInShellRenderer, isBuiltInShellRendering } from "./bash.ts";
 import { editRenderers } from "./edit.ts";
 import { findRenderers } from "./find.ts";
 import { grepRenderers } from "./grep.ts";
@@ -43,6 +43,20 @@ export function createAllToolRenderers(): Record<ToolName, ToolRenderers> {
 }
 
 const builtInRenderers = createAllToolRenderers();
+
+/** Identify renderer phases that can see and mutate a live journal payload. */
+export function hasCustomToolRenderer(
+	toolName: string,
+	definition: ToolRenderers | undefined,
+	phase: "renderCall" | "renderResult",
+): boolean {
+	const renderer = definition?.[phase];
+	return (
+		renderer !== undefined &&
+		renderer !== builtInRenderers[toolName as ToolName]?.[phase] &&
+		!isBuiltInShellRenderer(renderer)
+	);
+}
 
 /** Extension renderers can depend on the earlier partial render and its state. */
 export function canRenderCompletedToolDirectly(toolName: string, definition: ToolRenderers | undefined): boolean {

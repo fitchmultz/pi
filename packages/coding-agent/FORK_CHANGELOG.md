@@ -14,6 +14,7 @@
 
 ### Added
 
+- [`SessionShutdownEvent.processExiting`](docs/extensions.md#session_shutdown) tells extensions when interactive shutdown will terminate the process, including after terminal loss.
 - `stay_silent` lets the top-level terminal agent skip an unnecessary follow-up on automated wakes or after it has visibly replied to the user. It waits for sibling calls to succeed and stays out of the transcript view.
 - TUI extensions can [run a slash command](docs/extensions.md#run-a-slash-command) independently of the editor draft. Pi reports what happened, including whether a model changed, a picker opened or a restart was refused.
 - Extensions can read the displayed text and source of a terminal selection with `ctx.ui.getTranscriptSelection?.(range)` in fullscreen mode.
@@ -149,6 +150,10 @@
 
 ### Fixed
 
+- Managed restart reconciles saved extension flags with the current definitions and launch overrides, preserves the current session if a handoff is canceled, and rolls back once if the replacement fails to start.
+- Restart verifies the saved journal against disk, including changes made by extension renderers, and reports progress through both passes of large-journal hydration without loading inactive history.
+- Restart watchers recover after watched paths change. On macOS, process exit lets the OS reclaim idle watchers instead of synchronously rebuilding their shared event stream.
+- Fullscreen exit restores terminal scrollback with images across resizes and reads only image headers when the final transcript needs text fallbacks.
 - Truncated (`stopReason: "length"`) assistant responses now show consistent, specific diagnostics across interactive mode, print mode, HTML exports, Durable recoverable-length compaction, and Pi Roam transcripts (distinguishing output token limits, context-window limits, continuation stops, persistent deadlines, and explicit provider messages). Retried attempts that end in `length` now emit `auto_retry_end` with `success: false`, remove the superseded attempt-1 error row, and hide superseded omitted recoverable `length` attempts on rebuild and resume.
 - Fixed Pi Roam provider configuration and remote catalog parity with Fitch Pi: provider-level `inputLimits` now validate, persist, and compose across built-in and custom models with model and override precedence; kept `models.json` entries honor configured display `name` values while retaining their file keys; and remote `pi.dev` catalog overlays in both coding-agent and Pi Roam share one normalization pipeline that preserves provider routing, native media inputs, shipped `maxRequestBytes`, and omitted persistent-mode and temperature compat defaults without overriding explicit values.
 - Foreground `bash` and `powershell` commands spawn directly as their own process-group leaders while containing owned process groups on exit, timeout, cancellation, or Pi owner loss, so surviving shell descendants and nested fork storms stop with the command. On Android/Termux without `PREFIX` (such as sanitized `env -i` environments), the watchdog falls back to `PATH` shell discovery.

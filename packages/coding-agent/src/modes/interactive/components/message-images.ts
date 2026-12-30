@@ -6,10 +6,12 @@ import {
 	Container,
 	getCapabilities,
 	Image,
+	type ImageDimensions,
 	type ImageProtocol,
 	Spacer,
 	type ViewportActivationOptions,
 } from "@earendil-works/pi-tui";
+import { journalImagePreviews } from "../../../core/journal-image-preview.ts";
 import { findExisting, localEntry, readCandidates } from "../../../core/tools/path-utils.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../../utils/mime.ts";
@@ -189,13 +191,15 @@ export async function loadLocalImage(rawPath: string, cwd: string): Promise<Load
 
 interface ImageSource {
 	data: string;
+	key: string;
+	dimensions?: ImageDimensions;
 	mimeType: string;
 	widthCells: number;
 	filename?: string;
 }
 
 function imageSourceKey(item: ImageSource): string {
-	return `${item.data}\0${item.mimeType}\0${item.widthCells}\0${item.filename ?? ""}`;
+	return `${item.key}\0${item.mimeType}\0${item.widthCells}\0${item.filename ?? ""}`;
 }
 
 /**
@@ -455,15 +459,28 @@ export class MessageImagesContainer extends Container {
 	private collectSources(): ImageSource[] {
 		const seenData = new Set<string>();
 		const nextSources: ImageSource[] = [];
-		const add = (data: string, mimeType: string, filename?: string) => {
-			if (data === "" || mimeType === "" || seenData.has(data)) {
+		const add = (
+			data: string,
+			mimeType: string,
+			filename?: string,
+			preview?: ReturnType<typeof journalImagePreviews.get>,
+		) => {
+			const key = preview ? `blob:${preview.id}` : data;
+			if (key === "" || mimeType === "" || seenData.has(key)) {
 				return;
 			}
-			seenData.add(data);
-			nextSources.push({ data, mimeType, widthCells: this.imageWidthCells, filename });
+			seenData.add(key);
+			nextSources.push({
+				data,
+				key,
+				dimensions: preview?.dimensions ?? undefined,
+				mimeType,
+				widthCells: this.imageWidthCells,
+				filename,
+			});
 		};
 		for (const img of this.lastAttached) {
-			add(img.data, img.mimeType);
+			add(img.data, img.mimeType, undefined, journalImagePreviews.get(img));
 		}
 		for (const img of this.loadedFileImages) {
 			add(img.data, img.mimeType, img.filename);
@@ -484,7 +501,7 @@ export class MessageImagesContainer extends Container {
 			nextSources.every((src, idx) => {
 				const prev = this.imageSources[idx];
 				return (
-					prev.data === src.data &&
+					prev.key === src.key &&
 					prev.mimeType === src.mimeType &&
 					prev.widthCells === src.widthCells &&
 					prev.filename === src.filename
@@ -512,14 +529,17 @@ export class MessageImagesContainer extends Container {
 					item.mimeType,
 					{ fallbackColor: this.fallbackColor },
 					{ maxWidthCells: item.widthCells, filename: item.filename },
+					item.dimensions,
 				);
 			this.addChild(new Spacer(1));
 			this.addChild(component);
 			nextComponents.push(component);
-			ensureImageEncoders(() => {
-				this.invalidate();
-				this.onImageLoaded?.();
-			});
+			if (item.data !== "") {
+				ensureImageEncoders(() => {
+					this.invalidate();
+					this.onImageLoaded?.();
+				});
+			}
 		}
 		this.imageSources = nextSources;
 		this.imageComponents = nextComponents;

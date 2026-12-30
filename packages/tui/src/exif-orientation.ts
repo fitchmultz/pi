@@ -19,45 +19,48 @@ function readTiffU32(bytes: Uint8Array, pos: number, littleEndian: boolean): num
 }
 
 function readIfdOrientation(
-	bytes: Uint8Array,
+	read: (offset: number, length: number) => Uint8Array,
 	ifdStart: number,
 	end: number,
 	littleEndian: boolean,
 ): number | undefined {
-	const entryCount = readTiffU16(bytes, ifdStart, littleEndian);
+	const entryCount = readTiffU16(read(ifdStart, 2), 0, littleEndian);
 	for (let i = 0; i < entryCount; i++) {
 		const entryStart = ifdStart + 2 + i * 12;
 		if (entryStart + 12 > end) {
 			break;
 		}
-		if (readTiffU16(bytes, entryStart, littleEndian) !== 0x0112) {
+		const entry = read(entryStart, 12);
+		if (readTiffU16(entry, 0, littleEndian) !== 0x0112) {
 			continue;
 		}
-		if (
-			readTiffU16(bytes, entryStart + 2, littleEndian) !== 3 ||
-			readTiffU32(bytes, entryStart + 4, littleEndian) !== 1
-		) {
+		if (readTiffU16(entry, 2, littleEndian) !== 3 || readTiffU32(entry, 4, littleEndian) !== 1) {
 			return undefined;
 		}
-		const value = readTiffU16(bytes, entryStart + 8, littleEndian);
+		const value = readTiffU16(entry, 8, littleEndian);
 		return value >= 1 && value <= 8 ? value : undefined;
 	}
 	return undefined;
 }
 
-function parseTiffOrientation(bytes: Uint8Array, tiffStart: number, end: number): number | undefined {
+function parseTiffOrientation(
+	read: (offset: number, length: number) => Uint8Array,
+	tiffStart: number,
+	end: number,
+): number | undefined {
 	if (end - tiffStart < 8) {
 		return undefined;
 	}
-	const littleEndian = detectTiffEndianness(bytes, tiffStart);
-	if (littleEndian === undefined || readTiffU16(bytes, tiffStart + 2, littleEndian) !== 42) {
+	const header = read(tiffStart, 8);
+	const littleEndian = detectTiffEndianness(header, 0);
+	if (littleEndian === undefined || readTiffU16(header, 2, littleEndian) !== 42) {
 		return undefined;
 	}
-	const ifdStart = tiffStart + readTiffU32(bytes, tiffStart + 4, littleEndian);
+	const ifdStart = tiffStart + readTiffU32(header, 4, littleEndian);
 	if (ifdStart < tiffStart || ifdStart + 2 > end) {
 		return undefined;
 	}
-	return readIfdOrientation(bytes, ifdStart, end, littleEndian);
+	return readIfdOrientation(read, ifdStart, end, littleEndian);
 }
 
 function hasExifHeader(bytes: Uint8Array, start: number, end: number): boolean {
@@ -76,28 +79,36 @@ export function parseExifOrientation(bytes: Uint8Array, start: number, end: numb
 	if (!hasExifHeader(bytes, start, end)) {
 		return undefined;
 	}
-	return parseTiffOrientation(bytes, start + 6, end);
+	return parseTiffOrientation((offset, length) => bytes.subarray(offset, offset + length), start + 6, end);
 }
 
-export function parseWebpExifOrientation(bytes: Uint8Array): number | undefined {
+export function readWebpExifOrientation(
+	size: number,
+	read: (offset: number, length: number) => Uint8Array,
+): number | undefined {
 	let offset = 12;
-	while (offset + 8 <= bytes.length) {
-		const chunkId = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
-		const chunkSize =
-			(bytes[offset + 4] | (bytes[offset + 5] << 8) | (bytes[offset + 6] << 16) | (bytes[offset + 7] << 24)) >>> 0;
+	while (offset + 8 <= size) {
+		const header = read(offset, 8);
+		const chunkId = String.fromCharCode(header[0], header[1], header[2], header[3]);
+		const chunkSize = readTiffU32(header, 4, true);
 		const dataStart = offset + 8;
 		const dataEnd = dataStart + chunkSize;
-		if (dataEnd > bytes.length) {
+		if (dataEnd > size) {
 			return undefined;
 		}
 		if (chunkId === "EXIF") {
-			const tiffStart = hasExifHeader(bytes, dataStart, dataEnd) ? dataStart + 6 : dataStart;
-			return parseTiffOrientation(bytes, tiffStart, dataEnd);
+			const prefix = read(dataStart, Math.min(6, chunkSize));
+			const tiffStart = hasExifHeader(prefix, 0, prefix.length) ? dataStart + 6 : dataStart;
+			return parseTiffOrientation(read, tiffStart, dataEnd);
 		}
 		// RIFF chunks are padded to an even byte boundary.
 		offset = dataEnd + (chunkSize % 2);
 	}
 	return undefined;
+}
+
+export function parseWebpExifOrientation(bytes: Uint8Array): number | undefined {
+	return readWebpExifOrientation(bytes.length, (offset, length) => bytes.subarray(offset, offset + length));
 }
 
 function hasBytes(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {

@@ -13,6 +13,7 @@ import {
 } from "./journal-entries.ts";
 import {
 	deferAttestedJournalImages,
+	exposedJournalMediaEntry,
 	hasDeferredJournalImages,
 	type Journal,
 	type JournalFileDescriptor,
@@ -116,7 +117,15 @@ function sameJournalEntry(actual: FileEntry, expected: SessionEntry): boolean {
 	const actualDeferred = hasDeferredJournalImages(actual);
 	const expectedDeferred = hasDeferredJournalImages(expected);
 	if (actualDeferred && expectedDeferred) {
-		return sameJournalEntryJson(actual, expected) && sameDeferredJournalImages(actual, expected);
+		if (!sameJournalEntryJson(actual, expected) || !sameDeferredJournalImages(actual, expected)) {
+			return false;
+		}
+		const exposed = exposedJournalMediaEntry(expected);
+		if (!exposed) {
+			return true;
+		}
+		const fromDisk = materializeIfDeferred(actual, actualDeferred);
+		return fromDisk !== undefined && sameJournalEntryJson(fromDisk, exposed);
 	}
 	const left = materializeIfDeferred(actual, actualDeferred);
 	const right = materializeIfDeferred(expected, expectedDeferred);

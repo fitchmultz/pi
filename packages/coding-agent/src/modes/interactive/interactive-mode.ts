@@ -114,7 +114,13 @@ import {
 	formatHttpIdleTimeoutMs,
 } from "../../core/http-dispatcher.ts";
 import { journalToolCallIds } from "../../core/journal-entries.ts";
-import { materializeJournalEntries } from "../../core/journal-images.ts";
+import {
+	hasDeferredJournalImages,
+	markHydratedJournalMediaExposed,
+	materializeJournalEntries,
+	materializeJournalEntry,
+	previewJournalEntryForTranscriptExit,
+} from "../../core/journal-images.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import {
@@ -169,7 +175,11 @@ import {
 } from "../../core/theme/theme.ts";
 import { getEditorTheme, getMarkdownTheme } from "../../core/theme/widgets.ts";
 import { isHiddenTranscriptTool } from "../../core/tool-presentation.ts";
-import { canRenderCompletedToolDirectly, withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+import {
+	canRenderCompletedToolDirectly,
+	hasCustomToolRenderer,
+	withBuiltInRenderers,
+} from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { usageCostBreakdown } from "../../core/usage-totals.ts";
@@ -652,27 +662,29 @@ function projectSessionEntriesToRenderItems(
 	entries: readonly SessionEntry[],
 	omittedEntryIds: ReadonlySet<string> = new Set(),
 	diagnostics?: ReadonlyMap<string | null, TranscriptDiagnostic[]>,
+	transcriptExit = false,
 ): {
 	items: RenderSessionItem[];
-	messageMeta: Map<AgentMessage, { id: string; timestamp: string }>;
+	messageEntries: Map<AgentMessage, SessionEntry>;
 } {
-	const messageMeta = new Map<AgentMessage, { id: string; timestamp: string }>();
+	const messageEntries = new Map<AgentMessage, SessionEntry>();
 	const visible = omittedEntryIds.size > 0 ? entries.filter((entry) => !omittedEntryIds.has(entry.id)) : entries;
-	const project = (entry: SessionEntry): RenderSessionItem[] => {
+	const project = (entry: SessionEntry, source: SessionEntry): RenderSessionItem[] => {
 		if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
 			return [entry];
 		}
 		const messages = sessionEntryToContextMessages(entry);
 		for (const msg of messages) {
-			messageMeta.set(msg, { id: entry.id, timestamp: entry.timestamp });
+			messageEntries.set(msg, source);
 		}
 		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage && messages.length > 0) {
 			return [...messages, { type: "compaction_cost", kind: entry.type, usage: entry.usage }];
 		}
 		return messages;
 	};
-	const hydrated = materializeJournalEntries(visible);
-	if (!diagnostics?.size) return { items: hydrated.flatMap(project), messageMeta };
+	const hydrated = transcriptExit ? visible : materializeJournalEntries(visible);
+	if (!diagnostics?.size)
+		return { items: hydrated.flatMap((entry, index) => project(entry, visible[index]!)), messageEntries };
 	// A context edit can hide a failed reply without hiding the diagnostic printed after it.
 	const items: RenderSessionItem[] = [];
 	if (entries[0]?.parentId === null) {
@@ -680,11 +692,17 @@ function projectSessionEntriesToRenderItems(
 	}
 	let next = 0;
 	for (const entry of entries) {
-		if (!omittedEntryIds.has(entry.id)) items.push(...project(hydrated[next++]!));
+		if (!omittedEntryIds.has(entry.id)) items.push(...project(hydrated[next++]!, entry));
 		const rows = diagnostics.get(entry.id);
 		if (rows) for (const row of rows) items.push(row);
 	}
-	return { items, messageMeta };
+	return { items, messageEntries };
+}
+
+function transcriptExitMessage(message: AgentMessage, entry: SessionEntry, needsImageData: boolean): AgentMessage {
+	if (!hasDeferredJournalImages(entry)) return message;
+	const projected = needsImageData ? materializeJournalEntry(entry) : previewJournalEntryForTranscriptExit(entry);
+	return sessionEntryToContextMessages(projected)[0] ?? message;
 }
 
 // Error codes on stdin, stdout or stderr that mean the terminal is gone:
@@ -4906,11 +4924,18 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	private markRendererEntryExposed(entry: SessionEntry | undefined): void {
+		if (!entry) return;
+		this.sessionManager.markEntryExposed(entry);
+		markHydratedJournalMediaExposed(entry);
+	}
+
 	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
 		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
 		if (!renderer) {
 			return;
 		}
+		this.markRendererEntryExposed(entry);
 		const component = new CustomEntryComponent(entry, renderer, this.outputPad, !!this.compactView);
 		component.setExpanded(this.toolOutputExpanded);
 		if (!component.hasContent()) {
@@ -4928,7 +4953,26 @@ export class InteractiveMode {
 		this.chatContainer.addChild(component);
 	}
 
-	private addMessageToChat(message: AgentMessage, options?: { messageId?: string; timestamp?: string }): void {
+	private addMessageToChat(
+		message: AgentMessage,
+		options?: { messageId?: string; timestamp?: string; entry?: SessionEntry; transcriptExit?: boolean },
+	): void {
+		const renderer =
+			message.role === "custom" && message.display
+				? this.session.extensionRunner.getMessageRenderer(message.customType)
+				: undefined;
+		if (
+			options?.transcriptExit &&
+			options.entry &&
+			(message.role === "user" || (message.role === "custom" && message.display))
+		) {
+			const inlineImages = getCapabilities().images !== null && this.settingsManager.getShowImages();
+			const needsImageData =
+				renderer !== undefined ||
+				(inlineImages && (message.role === "user" || !this.compactView || this.toolOutputExpanded));
+			message = transcriptExitMessage(message, options.entry, needsImageData);
+		}
+		if (renderer) this.markRendererEntryExposed(options?.entry);
 		switch (message.role) {
 			case "bashExecution": {
 				const component = new BashExecutionComponent(
@@ -4955,7 +4999,6 @@ export class InteractiveMode {
 			}
 			case "custom": {
 				if (message.display) {
-					const renderer = this.session.extensionRunner.getMessageRenderer(message.customType);
 					const component = new CustomMessageComponent(
 						message,
 						renderer,
@@ -5070,10 +5113,10 @@ export class InteractiveMode {
 
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
-		messageMeta?: Map<AgentMessage, { id: string; timestamp: string }>,
-		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
+		messageEntries: ReadonlyMap<AgentMessage, SessionEntry>,
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
 	): void {
-		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
+		const renderedPendingTools = new Map<string, { component: ToolExecutionComponent; customResult: boolean }>();
 		const showMisses = this.settingsManager.getNotices().cacheMisses;
 
 		if (options.updateFooter) {
@@ -5102,12 +5145,12 @@ export class InteractiveMode {
 			}
 
 			const message = item;
+			const entry = messageEntries.get(message);
 			// Assistant messages need special handling for tool calls
 			if (message.role === "assistant") {
-				const meta = messageMeta?.get(message);
 				this.addMessageToChat(message, {
-					messageId: meta?.id,
-					timestamp: meta?.timestamp,
+					messageId: entry?.id,
+					timestamp: entry?.timestamp,
 				});
 				// Render tool call components
 				for (const content of message.content) {
@@ -5121,6 +5164,9 @@ export class InteractiveMode {
 							continue;
 						}
 						const deferDisplay = canRenderCompletedToolDirectly(content.name, definition);
+						if (hasCustomToolRenderer(content.name, definition, "renderCall")) {
+							this.markRendererEntryExposed(entry);
+						}
 						const component = new ToolExecutionComponent(
 							content.name,
 							content.id,
@@ -5153,7 +5199,10 @@ export class InteractiveMode {
 							}
 							component.updateResult({ content: [{ type: "text", text: errorMessage }], isError: true });
 						} else {
-							renderedPendingTools.set(content.id, component);
+							renderedPendingTools.set(content.id, {
+								component,
+								customResult: hasCustomToolRenderer(content.name, definition, "renderResult"),
+							});
 						}
 					}
 				}
@@ -5168,24 +5217,34 @@ export class InteractiveMode {
 				}
 			} else if (message.role === "toolResult") {
 				// Match tool results to pending tool components
-				const component = renderedPendingTools.get(message.toolCallId);
-				if (component) {
-					component.updateResult(message);
+				const pending = renderedPendingTools.get(message.toolCallId);
+				if (pending) {
+					const result =
+						options.transcriptExit && entry
+							? transcriptExitMessage(
+									message,
+									entry,
+									pending.customResult || pending.component.willRenderInlineImages(),
+								)
+							: message;
+					if (pending.customResult) this.markRendererEntryExposed(entry);
+					pending.component.updateResult(result.role === "toolResult" ? result : message);
 					renderedPendingTools.delete(message.toolCallId);
 				}
 			} else {
 				// All other messages use standard rendering
-				const meta = messageMeta?.get(message);
 				this.addMessageToChat(message, {
-					messageId: meta?.id,
-					timestamp: meta?.timestamp,
+					messageId: entry?.id,
+					timestamp: entry?.timestamp,
+					entry,
+					transcriptExit: options.transcriptExit,
 				});
 			}
 		}
 
 		// No result can arrive for a call without a live row or saved result, e.g. after quitting while it ran.
 		// Show the error that the model gets for it (see transformMessages in pi-ai).
-		for (const component of renderedPendingTools.values()) {
+		for (const { component } of renderedPendingTools.values()) {
 			component.updateResult({ content: [{ type: "text", text: "No result provided" }], isError: true });
 		}
 		if (!options.suppressRequestRender) {
@@ -5195,14 +5254,15 @@ export class InteractiveMode {
 
 	private appendSessionEntriesSlice(
 		entries: readonly SessionEntry[],
-		options: { updateFooter?: boolean; suppressRequestRender?: boolean } = {},
+		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
 	): void {
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(
+		const { items, messageEntries } = projectSessionEntriesToRenderItems(
 			entries,
 			this.transcriptIndex.omitted,
 			this.deferredDiagnostics,
+			options.transcriptExit,
 		);
-		this.renderSessionItems(items, messageMeta, options);
+		this.renderSessionItems(items, messageEntries, options);
 	}
 
 	private prependDeferredTranscriptFrom(chunkStart: number, preserveViewport = true): boolean {
@@ -5218,6 +5278,7 @@ export class InteractiveMode {
 				const existingTranscript = this.chatContainer.children.splice(this.transcriptPrefixIndex);
 				this.appendSessionEntriesSlice(chunk, {
 					suppressRequestRender: true,
+					transcriptExit: !preserveViewport,
 				});
 				addedComponents = this.chatContainer.children.length > this.transcriptPrefixIndex;
 				const first = existingTranscript[0];
@@ -5438,8 +5499,8 @@ export class InteractiveMode {
 			return;
 		}
 
-		const { items, messageMeta } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
-		this.renderSessionItems(items, messageMeta, options);
+		const { items, messageEntries } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
+		this.renderSessionItems(items, messageEntries, options);
 	}
 
 	/** The last two summaries bound mounted rows, never the history available to the reader. */
@@ -5886,6 +5947,7 @@ export class InteractiveMode {
 	private handleTerminalLost(error: Error): void {
 		if (this.terminalLost) return;
 		this.terminalLost = true;
+		beginProcessExit();
 		const exit = () => {
 			// dispose() only starts killing a running `!` command (see shutdown()).
 			killTrackedDetachedChildren();
@@ -5898,7 +5960,7 @@ export class InteractiveMode {
 		this.recordCrash("terminal_lost", error);
 		killTrackedDetachedChildren();
 		void this.runtimeHost
-			.dispose({ disposition: () => this.options?.managedRestart?.disposition() })
+			.dispose({ disposition: () => this.options?.managedRestart?.disposition(), processExiting: true })
 			.then(exit, exit);
 	}
 

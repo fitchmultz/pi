@@ -55,6 +55,7 @@ export {
 	getTerminalColorMode,
 	hyperlink,
 	imageFallback,
+	readImageDimensions,
 	setCapabilityOverrides,
 } from "./terminal-image.ts";
 export { type Component, Container } from "./tui.ts";

@@ -2537,6 +2537,7 @@ export class SessionManager {
 	private agentDir: string;
 	private persist: boolean;
 	private journal: JournalState = { status: "deferred" };
+	private readonly exposedEntries = new WeakSet<FileEntry>();
 	private journalBlobDir?: string;
 	private appendHandle?: { fd: number; dev: bigint; ino: bigint; release: NodeJS.Immediate };
 	private fileEntries: FileEntry[] = [];
@@ -2813,7 +2814,8 @@ export class SessionManager {
 				crc32: crc32(lineBytes),
 				id: finalEntry.id,
 				entry: finalEntry,
-				needsContentVerify: finalEntry === stored && entryHasMutablePayload(finalEntry),
+				needsContentVerify:
+					this.exposedEntries.has(finalEntry) || (finalEntry === stored && entryHasMutablePayload(finalEntry)),
 				wasDeferredHistory: hasDeferredJournalHistory(finalEntry),
 			};
 			lines.push(digest);
@@ -3024,7 +3026,9 @@ export class SessionManager {
 						crc32: crc32(lineBytes),
 						id: finalEntry.id,
 						entry: finalEntry,
-						needsContentVerify: finalEntry === appended && entryHasMutablePayload(finalEntry),
+						needsContentVerify:
+							this.exposedEntries.has(finalEntry) ||
+							(finalEntry === appended && entryHasMutablePayload(finalEntry)),
 						wasDeferredHistory: false,
 					};
 					journal.lineDigests.lines.push(digest);
@@ -3378,18 +3382,17 @@ export class SessionManager {
 	// Tree Traversal
 	// =========================================================================
 
-	private _markEntryExposed(entry: FileEntry | undefined): void {
-		if (!entry || this.journal.status !== "owned" || !this.journal.lineDigests) return;
-		const digest = this.journal.lineDigests.byEntry.get(entry);
+	/** @internal Record a live entry handed to extension code. */
+	markEntryExposed(entry: FileEntry | undefined): void {
+		if (!entry) return;
+		this.exposedEntries.add(entry);
+		const digest = this.getJournalLineDigests()?.byEntry.get(entry);
 		if (digest) digest.needsContentVerify = true;
 	}
 
 	private _markEntriesExposed(entries: readonly FileEntry[]): void {
-		if (this.journal.status !== "owned" || !this.journal.lineDigests) return;
-		const { byEntry } = this.journal.lineDigests;
 		for (const entry of entries) {
-			const digest = byEntry.get(entry);
-			if (digest) digest.needsContentVerify = true;
+			this.markEntryExposed(entry);
 		}
 	}
 
@@ -3431,7 +3434,7 @@ export class SessionManager {
 	getEntry(id: string, options?: { images: "defer" }): SessionEntry | undefined {
 		const entry = this.byId.get(id);
 		if (!entry) return undefined;
-		this._markEntryExposed(entry);
+		this.markEntryExposed(entry);
 		return !options ? materializeJournalEntry(entry) : entry;
 	}
 
@@ -3636,7 +3639,7 @@ export class SessionManager {
 	 */
 	getHeader(): SessionHeader | null {
 		const h = this.fileEntries.find((e) => e.type === "session");
-		if (h) this._markEntryExposed(h);
+		if (h) this.markEntryExposed(h);
 		return h ? (h as SessionHeader) : null;
 	}
 

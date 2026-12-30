@@ -112,6 +112,7 @@ export class Image implements Component {
 			return this.cachedLines;
 		}
 		this.pendingEncode = undefined;
+		if (!this.base64Data) return this.placeholder(width, 1);
 
 		const maxWidth = Math.max(1, Math.min(width - 2, this.options.maxWidthCells ?? 60));
 		const cellDimensions = getCellDimensions();
@@ -131,7 +132,7 @@ export class Image implements Component {
 		if (caps.images === "sixel") {
 			return this.renderSixel(width, maxWidth, maxHeight, cellDimensions);
 		}
-		if (!caps.images || !this.base64Data) return this.placeholder(width, 1);
+		if (!caps.images) return this.placeholder(width, 1);
 		const result = renderImage(this.base64Data, this.dimensions, {
 			maxWidthCells: maxWidth,
 			maxHeightCells: maxHeight,
