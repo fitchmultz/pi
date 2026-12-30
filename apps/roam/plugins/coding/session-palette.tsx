@@ -3,6 +3,7 @@
 import {
 	type ArchivedRow,
 	type EpochMs,
+	mayMake,
 	PI_WORKSPACE,
 	type RolePlaceMatch,
 	type SessionId,
@@ -12,6 +13,7 @@ import {
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import { SessionMention, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	AddIcon,
 	ChatBubbleIcon,
 	ErrorLine,
 	InboxIcon,
@@ -21,6 +23,7 @@ import {
 	useLinks,
 	useMe,
 	useMessages,
+	useWatch,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import {
@@ -30,7 +33,7 @@ import {
 	type PaletteSourceProps,
 	useCommandMenuQuery,
 } from "@earendil-works/pi-roam/v1/web/commands";
-import { askOf, TimeAgo, useSessionSearch } from "@earendil-works/pi-roam/v1/web/sessions";
+import { askOf, TimeAgo, useNearestDefaults, useSessionSearch } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ReactElement, useCallback, useLayoutEffect, useMemo } from "react";
 import { useInbox, useInboxPage, useWaitingRequests, waitingRequestsPending } from "./inbox-data.ts";
 import { messages } from "./messages.ts";
@@ -230,18 +233,74 @@ export function SplitPicker({
 	const { t } = useMessages(messages);
 	const { rows, pending, error, retry } = useSplitCandidates(root, except, query);
 	const groupTitle = query === "" ? "recentSessions" : "sessionResults";
-	// Only subscribe to ArchivedList once active search settles empty without error.
-	if (error === undefined && rows.length === 0 && !pending) {
-		return <ArchivedSplitFallback groupTitle={groupTitle} open={open} query={query} root={root} />;
-	}
 	return (
-		<CommandGroup title={messages.message(groupTitle)}>
-			{rows.map((choice) => (
-				<SessionChoice choice={choice} key={choice.session} open={open} />
-			))}
-			<SearchRetry error={error} retry={retry} />
-			{error === undefined && rows.length === 0 ? <p>{t("loading")}</p> : null}
-		</CommandGroup>
+		<>
+			{query === "" || rankLabel(query, t("newSession")) > 0 ? (
+				<NewSplitChoice open={open} root={root} session={except} />
+			) : null}
+			{/* Subscribe to Archive only once the active search settles empty without error. */}
+			{error === undefined && rows.length === 0 && !pending ? (
+				<ArchivedSplitFallback groupTitle={groupTitle} open={open} query={query} root={root} />
+			) : (
+				<CommandGroup title={messages.message(groupTitle)}>
+					{rows.map((choice) => (
+						<SessionChoice choice={choice} key={choice.session} open={open} />
+					))}
+					<SearchRetry error={error} retry={retry} />
+					{error === undefined && rows.length === 0 ? <p>{t("loading")}</p> : null}
+				</CommandGroup>
+			)}
+		</>
+	);
+}
+
+/** Makes a session beside this one, with the place's defaults. */
+function NewSplitChoice({
+	session,
+	root,
+	open,
+}: {
+	readonly session: SessionId;
+	readonly root: WorkspaceId;
+	readonly open: (session: SessionId) => void;
+}): ReactElement {
+	const { t } = useMessages(messages);
+	const current = useWorkspace(session, INFO);
+	const place = current.kind === "ready" ? (current.held.data.info.parent ?? undefined) : undefined;
+	const parent = useWorkspace(place, NO_READ);
+	const can = parent.kind === "ready" ? parent.held.can : undefined;
+	const makes = useWatch(can?.present?.makes);
+	const make = makes !== undefined && mayMake(makes, SessionWorkspace) ? can?.make : undefined;
+	const nearest = useNearestDefaults(place ?? root);
+	const isPrivate = nearest.kind === "ready" && nearest.defaults?.shared === false;
+	const action = useAction(make);
+	return (
+		<CommandItem
+			disabled={make === undefined || action.pending}
+			icon={AddIcon}
+			title={t("newSession")}
+			onPick={async () => {
+				if (make === undefined) {
+					return;
+				}
+				const settled = await action.run((ctx) =>
+					make.makeWorkspace(
+						{
+							kind: SessionWorkspace.name,
+							name: t("sessionName"),
+							input: { nameFromFirstMessage: true, ...(isPrivate ? { shared: false } : {}) },
+						},
+						ctx,
+					),
+				);
+				if (settled.kind === "failed") {
+					throw new Error(settled.error);
+				}
+				if (settled.kind === "done") {
+					open(sessionOf(settled.value.workspace));
+				}
+			}}
+		/>
 	);
 }
 

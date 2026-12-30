@@ -1,9 +1,9 @@
-// A close must not remount the surviving session while the page resolves its address.
-// roam-test: plugins test/plugins/transcript-answer
+// Splitting, arranging and closing session panes in the coding app, with a real page and server.
+// roam-test: plugins test/plugins/transcript-answer test/plugins/mention-kind
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, Workspace } from "@earendil-works/pi-roam/v1";
 import { ReadAt } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
@@ -192,8 +192,8 @@ await it("reopens the last closed session beside the pane whose Layout menu is u
 		third: await world.session("Third session"),
 	}));
 	for (const session of [loose, third]) {
-		await page.user.hover(await present(`[data-coding-row="${session}"]`));
-		await page.user.click(await present(`[data-coding-item="${session}"] [data-coding-row-split]`));
+		await page.user.click(await present(`[data-coding-item="${session}"] [data-coding-more]`));
+		await page.user.click(await present('[data-coding-action="pi.coding.split-right"]'));
 		await present(`[data-coding-row="${session}"][data-active]`);
 		await page.loaded();
 	}
@@ -261,10 +261,8 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 	}));
 	for (const session of [loose, third, fourth]) {
 		const item = `[data-coding-item="${session}"]`;
-		const row = await present(`${item} [data-coding-row]`);
-		const split = await present(`${item} [data-coding-row-split]`);
-		await page.user.hover(row);
-		await page.user.click(split);
+		await page.user.click(await present(`${item} [data-coding-more]`));
+		await page.user.click(await present('[data-coding-action="pi.coding.split-right"]'));
 		await present(`${item} [data-coding-row][data-active]`);
 		await page.loaded();
 		if (session === third) {
@@ -307,6 +305,94 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 	assert.deepEqual(page.errors, []);
 });
 
+await it("opens Split from Side by side and makes a new session in the current project even with no other sessions", async () => {
+	const { page, pi, p3, deployFix } = await codingPage({ viewport: DESKTOP }, async (world) => {
+		await world.things.removeWorkspace({ workspace: world.loose });
+		return { address: at([world.pi, world.p3, world.deployFix]) };
+	});
+	const left = await present(`[data-coding-pane-header="${deployFix}"]`);
+	await page.user.click(await present(`[data-coding-pane-header="${deployFix}"] [data-coding-layout]`));
+	const columns = await present('[data-coding-layout-popup][data-open] [data-coding-layout-preset="columns"]');
+	assert.notEqual(columns.getAttribute("aria-disabled"), "true", "one pane can start a side-by-side split");
+	assert.equal((await present('[data-coding-layout-preset="grid"]')).getAttribute("aria-disabled"), "true");
+	await page.user.click(columns);
+	await gone("[data-coding-layout-popup]");
+	const choice = '[data-command-row="New session"]';
+	await present(choice);
+	const search = await present('[data-command-menu] [placeholder="Search…"]');
+	await page.user.type(search, "unrelated");
+	await gone(choice);
+	await page.user.clear(search);
+	await page.user.type(search, "new sess");
+	await page.user.click(await present(`${choice}:not([aria-disabled="true"])`));
+	const right = await present(`[data-coding-pane-header]:not([data-coding-pane-header="${deployFix}"])`);
+	const created = right.dataset.codingPaneHeader;
+	assert.ok(created !== undefined && created !== "");
+	await waitFor(() => {
+		assert.equal(here(), `/w/${pi}/${p3}/${created}?app=pi.coding.app`);
+		assert.equal(right.querySelector("h2")?.textContent, "Session");
+	});
+	assert.ok(left.getBoundingClientRect().right <= right.getBoundingClientRect().left, "fresh session is on the right");
+	assert.deepEqual(page.errors, []);
+});
+
+await it("disables New session for a participant who can make other kinds in the project", async () => {
+	const { page, deployFix } = await codingPage({ viewport: DESKTOP, as: "outsider" }, async (world) => {
+		// The mention-kind test plugin makes cards and pins available to participants.
+		await world.role(world.p3, "participant");
+		return { address: at([world.pi, world.p3, world.deployFix]) };
+	});
+	await page.user.click(await present(`[data-coding-pane-header="${deployFix}"] [data-coding-pane-split]`));
+	const choice = await present('[data-command-row="New session"]');
+	await page.loaded();
+	assert.equal(choice.getAttribute("aria-disabled"), "true");
+});
+
+await it("keeps a pane closed when another pane's New session make finishes", async () => {
+	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+	}));
+	await page.user.click(await present(`[data-coding-item="${loose}"] [data-coding-more]`));
+	await page.user.click(await present('[data-coding-action="pi.coding.split-right"]'));
+	const closed = `[data-coding-pane-header="${loose}"]`;
+	const kept = `[data-coding-pane-header="${deployFix}"]`;
+	await present(closed);
+	await page.loaded();
+	await page.user.click(await present(`${kept} [data-coding-pane-split]`));
+	const choice = await present('[data-command-row="New session"]:not([aria-disabled="true"])');
+	const make = page.calls.holdAnswer(Workspace, "makeWorkspace");
+	try {
+		await page.user.click(choice);
+		await make.answered;
+		await page.user.click(await present(`[data-pane-close="${loose}"]`));
+		await gone(closed);
+	} finally {
+		make.release();
+	}
+	await present(`[data-coding-pane-header]:not(${closed}, ${kept})`);
+	await page.loaded();
+	assert.ok(document.querySelector(closed) === null, "the completed split doesn't resurrect the closed pane");
+	assert.equal(document.querySelectorAll("[data-coding-pane-header]").length, 2);
+});
+
+await it("names a failed new split session with the picker's translated label", async () => {
+	const { page, deployFix } = await codingPage(
+		{
+			viewport: DESKTOP,
+			builtIns: ["translations"],
+			language: "de",
+			expectErrors: "the new session call is refused",
+		},
+		(world) => ({ address: at([world.pi, world.p3, world.deployFix]) }),
+	);
+	await page.user.click(await present(`[data-coding-pane-header="${deployFix}"] [data-coding-pane-split]`));
+	const choice = await present('[data-command-row="Neue Sitzung"]:not([aria-disabled="true"])');
+	page.calls.refuse(Workspace, "makeWorkspace", new Error("Disk full"));
+	await page.user.click(choice);
+	const failure = await present("[data-command-failure]");
+	assert.equal(failure.textContent, "Neue Sitzung ist fehlgeschlagen: Disk full");
+});
+
 await it("offers restorable archived sessions in Split picker when no other active sessions exist", async () => {
 	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
 		address: at([world.pi, world.p3, world.deployFix]),
@@ -315,6 +401,7 @@ await it("offers restorable archived sessions in Split picker when no other acti
 	await page.user.click(await present('[data-coding-menu] [data-coding-action="pi.coding.archive"]'));
 	await gone(`[data-coding-row="${loose}"]`);
 	await page.user.click(await present(`[data-coding-pane-header="${deployFix}"] [data-coding-pane-split]`));
+	await present('[data-command-row="New session"]');
 	const archived = await present('[data-command-row="Loose ends"]');
 	assert.equal(
 		document.querySelector("[data-command-menu]")?.textContent.includes("No other sessions found."),
@@ -352,6 +439,11 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 	const looseRow = await present(`[data-coding-row="${loose}"]`);
 	await page.loaded();
 
+	const deploySection = deployFrameEl.closest("section");
+	assert.ok(deploySection !== null, "pane drop target section mounted");
+	const deployBox = deploySection.getBoundingClientRect();
+	const headerBox = deployHeader.getBoundingClientRect();
+	const headerEdgePoint = { clientX: deployBox.right - 1, clientY: headerBox.top + headerBox.height / 2 };
 	const edgeData = new DataTransfer();
 	looseRow.dispatchEvent(
 		new DragEvent("dragstart", {
@@ -362,17 +454,21 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 		}),
 	);
 	assert.ok(edgeData.types.length > 0, "rail drag carries mention payload");
-	const deploySection = deployFrameEl.closest("section");
-	assert.ok(deploySection !== null, "pane drop target section mounted");
+	const firstDragOver = new DragEvent("dragover", {
+		bubbles: true,
+		cancelable: true,
+		composed: true,
+		dataTransfer: edgeData,
+		...headerEdgePoint,
+	});
+	deployHeader.dispatchEvent(firstDragOver);
+	assert.ok(firstDragOver.defaultPrevented, "the first edge dragover is claimed without waiting for a render");
 	await waitFor(() =>
-		assert.ok(deploySection.querySelector(":scope > [aria-hidden='true']") !== null, "drop edges mounted"),
+		assert.ok(deploySection.querySelector("[data-over='right']") !== null, "right edge highlighted"),
 	);
 
-	// 1. Edge dragover and drop on a child inside the same React container (PaneHeader) must be captured on
+	// 1. An edge drop on a child inside the same React container (PaneHeader) must be captured on
 	// ownerDocument BEFORE React's delegated root/portal capture listener runs.
-	const deployBox = deploySection.getBoundingClientRect();
-	const headerBox = deployHeader.getBoundingClientRect();
-	const headerEdgePoint = { clientX: deployBox.right - 20, clientY: headerBox.top + headerBox.height / 2 };
 	const rootEl = document.getElementById("root");
 	let rootEdgeDrops = 0;
 	const countRootDrop = () => {
@@ -380,19 +476,6 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 	};
 	rootEl?.addEventListener("drop", countRootDrop, { capture: true });
 	try {
-		deployHeader.dispatchEvent(
-			new DragEvent("dragover", {
-				bubbles: true,
-				cancelable: true,
-				composed: true,
-				dataTransfer: edgeData,
-				...headerEdgePoint,
-			}),
-		);
-		await waitFor(() =>
-			assert.ok(deploySection.querySelector("[data-over='right']") !== null, "right edge highlighted"),
-		);
-
 		deployHeader.dispatchEvent(
 			new DragEvent("drop", {
 				bubbles: true,
@@ -418,8 +501,7 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 	);
 	assert.equal(deployField.textContent.trim(), "", "composer field stays empty after edge split");
 
-	// 2. Dropping a rail session with mention payload on the transcript scroller's edge also prevents AttachDropZone
-	// from showing its scrim or inserting a mention chip.
+	// 2. Moving within the same transcript scroller from the center to a split edge must dismiss the mention scrim.
 	const looseFrame = `[data-coding-session="${loose}"]`;
 	const looseFrameEl = await present(looseFrame);
 	const looseScroller = await present(`${looseFrame} [data-transcript-scroller]`);
@@ -435,11 +517,23 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 	);
 	const looseSection = looseFrameEl.closest("section");
 	assert.ok(looseSection !== null, "second pane drop target section mounted");
-	await waitFor(() =>
-		assert.ok(looseSection.querySelector(":scope > [aria-hidden='true']") !== null, "second pane drop edges mounted"),
-	);
 	const looseBox = looseSection.getBoundingClientRect();
-	const looseEdgePoint = { clientX: looseBox.right - 20, clientY: looseBox.top + looseBox.height / 2 };
+	const centerPoint = { clientX: looseBox.left + looseBox.width / 2, clientY: looseBox.top + looseBox.height / 2 };
+	looseScroller.dispatchEvent(
+		new DragEvent("dragover", {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			dataTransfer: scrollerEdgeData,
+			...centerPoint,
+		}),
+	);
+	const scrim = await present(`${looseFrame} [data-attach-drop-scrim="mentions"][data-shown]`);
+	assert.equal(scrim.textContent, "Drop to mention");
+	const looseEdgePoint = {
+		clientX: looseBox.left + looseBox.width * 0.15,
+		clientY: looseBox.top + looseBox.height * 0.09,
+	};
 	looseScroller.dispatchEvent(
 		new DragEvent("dragover", {
 			bubbles: true,
@@ -449,14 +543,11 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 			...looseEdgePoint,
 		}),
 	);
-	await waitFor(() =>
-		assert.ok(looseSection.querySelector("[data-over='right']") !== null, "second pane right edge highlighted"),
-	);
-	assert.equal(
-		looseSection.querySelector("[data-attach-drop-scrim]")?.getAttribute("data-attach-drop-scrim"),
-		"",
-		"AttachDropZone scrim stays hidden on edge dragover",
-	);
+	await waitFor(() => {
+		assert.ok(looseSection.querySelector("[data-over='top']"), "top is closer than left at the corner");
+		assert.equal(scrim.hasAttribute("data-shown"), false, "split edge clears the mention scrim without dragleave");
+		assert.equal(getComputedStyle(scrim).visibility, "hidden", "no scrim fade-out over the split preview");
+	});
 	looseScroller.dispatchEvent(
 		new DragEvent("drop", {
 			bubbles: true,
@@ -467,6 +558,9 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 		}),
 	);
 	await page.loaded();
+	await waitFor(() => {
+		assert.ok(deployHeader.getBoundingClientRect().bottom < looseScroller.getBoundingClientRect().top);
+	});
 	assert.equal(reactDropCaptures, 0, "scroller edge drop does not reach React onDropCapture");
 	assert.equal(
 		document.querySelectorAll(`${looseFrame} [data-chip-kind="mention"]`).length,
@@ -474,41 +568,35 @@ await it("splits when a rail session with mention payload drops on a pane edge w
 		"scroller edge drop does not let AttachDropZone insert a mention chip",
 	);
 
-	// 3. Contrast: dropping the same rail payload in the middle of a pane still reaches AttachDropZone.
-	const centerData = new DataTransfer();
-	deployRow.dispatchEvent(
-		new DragEvent("dragstart", {
+	// 3. Both the pane center and the composer, even within the edge zone, still take session mentions.
+	const composer = await present(`${looseFrame} [data-composer]`);
+	const paneBox = looseSection.getBoundingClientRect();
+	const composerBox = composer.getBoundingClientRect();
+	const composerY = composerBox.bottom - 2;
+	assert.ok(composerY > paneBox.top + paneBox.height * 0.75, "the composer is in the bottom edge zone");
+	const mentionTargets = [
+		[looseScroller, paneBox.top + paneBox.height / 2],
+		[composer, composerY],
+	] as const;
+	for (const [i, [target, clientY]] of mentionTargets.entries()) {
+		const dragInit = {
 			bubbles: true,
 			cancelable: true,
 			composed: true,
-			dataTransfer: centerData,
-		}),
-	);
-	await waitFor(() =>
-		assert.ok(
-			looseSection.querySelector(":scope > [aria-hidden='true']") !== null,
-			"drop edges mounted for center drop",
-		),
-	);
-	const centerBox = looseSection.getBoundingClientRect();
-	const centerPoint = { clientX: centerBox.left + centerBox.width / 2, clientY: centerBox.top + centerBox.height / 2 };
-	looseScroller.dispatchEvent(
-		new DragEvent("drop", {
-			bubbles: true,
-			cancelable: true,
-			composed: true,
-			dataTransfer: centerData,
-			...centerPoint,
-		}),
-	);
-	await waitFor(() =>
-		assert.equal(
-			document.querySelectorAll(`${looseFrame} [data-chip-kind="mention"]`).length,
-			1,
-			"center drop still inserts a mention chip via AttachDropZone",
-		),
-	);
-	assert.equal(reactDropCaptures, 1, "center drop reaches React onDropCapture");
+			dataTransfer: new DataTransfer(),
+			clientX: paneBox.left + paneBox.width / 2,
+			clientY,
+		};
+		deployRow.dispatchEvent(new DragEvent("dragstart", dragInit));
+		target.dispatchEvent(new DragEvent("dragover", dragInit));
+		await present(`${looseFrame} [data-attach-drop-scrim="mentions"][data-shown]`);
+		assert.ok(looseSection.querySelector("[data-over]") === null, "mention preview takes precedence here");
+		target.dispatchEvent(new DragEvent("drop", dragInit));
+		await waitFor(() => {
+			assert.equal(document.querySelectorAll(`${looseFrame} [data-chip-kind="mention"]`).length, i + 1);
+		});
+	}
+	assert.equal(reactDropCaptures, 2, "both mention drops reach React onDropCapture");
 	assert.equal(deployScroller.isConnected, true);
 	assert.deepEqual(page.errors, []);
 });

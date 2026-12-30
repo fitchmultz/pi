@@ -14,7 +14,6 @@ import {
 	useMessages,
 	useMessageText,
 	usePreHold,
-	ViewColumn2Icon,
 } from "@earendil-works/pi-roam/v1/web";
 import { dragMentions } from "@earendil-works/pi-roam/v1/web/mentions";
 import {
@@ -32,13 +31,12 @@ import type { RailRow } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
 import { RailAccess } from "./rail-access.tsx";
-import { RailIconButton } from "./rail-icon-button.tsx";
 import { RowActions } from "./rail-menu.tsx";
 import type { LevelSource, RailMenus, RailModel, RowLook } from "./rail-model.ts";
 import { RailProject } from "./rail-project.tsx";
 import { hostOf } from "./session-list-data.ts";
 import { useFailure, useRowActivity } from "./session-rows.tsx";
-import { rowSession, SessionSplitAvailable, SessionSplits } from "./session-splits.ts";
+import { rowSession, SessionSplits } from "./session-splits.ts";
 
 /** One rail row over `model` (see the file's head). */
 export function RailRowViewImpl({ row, model }: { readonly row: RailRow; readonly model: RailModel }) {
@@ -120,7 +118,6 @@ const RowLine = memo(function RowLine({
 	const failure = useFailure(row);
 	const link = useRef<HTMLAnchorElement>(null);
 	const splits = useContext(SessionSplits);
-	const canSplit = useContext(SessionSplitAvailable);
 	const project = useContext(RailProject);
 	const session = rowSession(row);
 	const { presence, status, ask } = useRowActivity(row);
@@ -168,24 +165,7 @@ const RowLine = memo(function RowLine({
 			away={opensIn !== undefined}
 			access={row.kind === "workspace" && row.access !== undefined ? <RailAccess access={row.access} /> : undefined}
 			end={<RowEnd Line={Line} row={row} source={source} />}
-			lineActions={
-				session === undefined ? undefined : (
-					<>
-						{leadKind === "disclosure" ? fold : null}
-						{canSplit && !selected ? (
-							<RailIconButton
-								data-coding-row-split=""
-								hierarchy="tertiary"
-								label={t("splitRight")}
-								onClick={() => splits?.current?.split(session, "right")}
-								side="inline-end"
-							>
-								<ViewColumn2Icon />
-							</RailIconButton>
-						) : null}
-					</>
-				)
-			}
+			lineActions={session !== undefined && leadKind === "disclosure" ? fold : undefined}
 			menus={menus}
 			row={row}
 			status={session !== undefined || Mark === undefined ? undefined : <Mark row={row} />}
@@ -199,7 +179,7 @@ const RowLine = memo(function RowLine({
 					href={href}
 					onDragStart={(event) => {
 						if (mention !== undefined) dragRow(event, row, mention, address(href));
-						splits?.current?.drag(rowSession(row));
+						splits?.current?.drag(session);
 					}}
 					onDragEnd={() => splits?.current?.drag(undefined)}
 					onMouseEnter={(event) => titleClipped(event, row.name)}

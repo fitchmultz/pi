@@ -16,7 +16,6 @@ export type SplitHost = {
 };
 
 export const SessionSplits = createContext<RefObject<SplitHost | null> | null>(null);
-export const SessionSplitAvailable = createContext(false);
 
 /** The menu can invoke the focused desktop grid without reaching through its overlay. */
 export const OpenSessionSplit: Command<SessionId> = {

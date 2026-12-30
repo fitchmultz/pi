@@ -71,6 +71,14 @@ export function PaneHeader({
 	const splitLabel = t("split");
 	const layoutLabel = t("layout");
 	const actionsLabel = t("actions", name);
+	const openSplit =
+		menu === undefined
+			? undefined
+			: () =>
+					menu({
+						title: splitLabel,
+						page: <SplitPicker except={session} open={controls.split} root={controls.root} />,
+					});
 	return (
 		<header className={styles.paneHeader} data-coding-pane-header={session}>
 			<SessionStatusMark reason={reason} status={status} />
@@ -86,7 +94,7 @@ export function PaneHeader({
 			</div>
 			<SessionHere session={session} />
 			{add}
-			{menu === undefined ? null : (
+			{openSplit === undefined ? null : (
 				<Tooltip.Root>
 					<Tooltip.Trigger
 						render={
@@ -95,12 +103,7 @@ export function PaneHeader({
 								data-coding-pane-split=""
 								density="compact"
 								hierarchy="tertiary"
-								onClick={() =>
-									menu({
-										title: splitLabel,
-										page: <SplitPicker except={session} open={controls.split} root={controls.root} />,
-									})
-								}
+								onClick={openSplit}
 							/>
 						}
 					>
@@ -140,19 +143,22 @@ export function PaneHeader({
 				<Menu.Portal>
 					<Menu.Positioner align="end" sideOffset={4}>
 						<Menu.Popup data-coding-layout-popup="">
-							{PRESETS.map(([preset, label, required]) => (
-								<Menu.Item
-									aria-checked={controls.preset === preset}
-									disabled={controls.paneCount < required}
-									icon={controls.preset === preset ? <CheckIcon /> : undefined}
-									key={preset}
-									onClick={() => controls.layout(preset)}
-									role="menuitemradio"
-									data-coding-layout-preset={preset}
-								>
-									{t(label)}
-								</Menu.Item>
-							))}
+							{PRESETS.map(([preset, label, required]) => {
+								const needsSplit = preset === "columns" && controls.paneCount === 1;
+								return (
+									<Menu.Item
+										aria-checked={controls.preset === preset}
+										disabled={needsSplit ? openSplit === undefined : controls.paneCount < required}
+										icon={controls.preset === preset ? <CheckIcon /> : undefined}
+										key={preset}
+										onClick={needsSplit ? openSplit : () => controls.layout(preset)}
+										role="menuitemradio"
+										data-coding-layout-preset={preset}
+									>
+										{t(label)}
+									</Menu.Item>
+								);
+							})}
 							<Menu.Separator />
 							<Menu.Item
 								disabled={!controls.canEqualize}
