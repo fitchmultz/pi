@@ -113,7 +113,7 @@ describe("the Plugins page's plugin sources", () => {
 		await waitFor(() => assert.ok(page.frames.held().length > 0));
 		page.frames.release();
 		await present("[data-chrome-plugins-check]");
-		assert.equal(page.screen.queryByText("Loading…", { selector: "[role='status']" }), null);
+		assert.ok(page.screen.queryByText("Loading…", { selector: "[role='status']" }) === null);
 	});
 
 	it("says a plugin's update on its row, and its source, version, listing and other plugins in its section", async () => {
