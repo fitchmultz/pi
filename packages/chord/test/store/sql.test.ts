@@ -96,6 +96,38 @@ describe("statements", () => {
 		expect(sql.update({ meta: null }, ["k"], versions).params).toEqual([null, "k"]);
 	});
 
+	it("binds nested replacePrefix inputs once and in SQL order, preserving unmatched and NULL subjects", async () => {
+		const db = await openNodeSqliteDatabase(":memory:");
+		try {
+			await db.exec(`CREATE TABLE paths (id TEXT PRIMARY KEY, _s TEXT, result TEXT);
+				INSERT INTO paths VALUES ('a', '📁/file', NULL), ('b', 'plain', NULL), ('c', NULL, 'old'), ('keep', '📁/file', 'old');`);
+			const paths = new TableSql("paths", [], [], ["id"]);
+			const statement = paths.updateWhere(
+				{ ne: ["id", "keep"] },
+				{
+					result: {
+						replacePrefix: [
+							{ replacePrefix: [{ concat: [{ col: "_s" }, "!"] }, "📁/", "staging/"] },
+							"staging/",
+							"done/",
+						],
+					},
+				},
+				new Map(),
+			);
+			expect(statement.params).toEqual([8, "staging/", "done/", 9, 2, "📁/", "staging/", 3, "!", "keep"]);
+			expect(await db.runCounted(statement.sql, ...statement.params)).toBe(3);
+			expect(await db.all("SELECT result FROM paths ORDER BY id")).toEqual([
+				{ result: "done/file!" },
+				{ result: "plain!" },
+				{ result: null },
+				{ result: "old" },
+			]);
+		} finally {
+			await db.close();
+		}
+	});
+
 	it("binds every value: one text per query shape, whatever the values (rule 18)", () => {
 		const order = { columns: ["at", "id"], direction: "desc" as const };
 		const a = sql.select({ inArray: ["id", ["a", "b"]] }, order, [1, "x"], 10);

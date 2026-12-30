@@ -6,13 +6,14 @@ import type { Context } from "../context/index.ts";
 import { invalid } from "../data/internal.ts";
 import type { SqliteExecutor } from "../sqlite/index.ts";
 import { IdAllocator } from "./allocator.ts";
-import { applyWrite, Diverged } from "./applier.ts";
+import { applyWrite, checkDocumentText, Diverged } from "./applier.ts";
 import { checkWrite } from "./archive.ts";
 import { type TableRecord, writeCatalog } from "./catalog.ts";
 import { OUTBOX_FORMAT, type OutboxCommit } from "./outbox.ts";
 import { TABLES } from "./schema.ts";
 import { Step } from "./step.ts";
 import type { ChordStore, Replayed } from "./store.ts";
+import { HOST_INDEX } from "./table.ts";
 
 /**
  * Applies `commits` (from an outbox, in seq order) to `store`: refused while an owner holds a claim on it, once it
@@ -65,8 +66,13 @@ async function replay(
 		const step = new Step(executor, commit.seq, new IdAllocator(commit.nextId), tables);
 		for (const [position, write] of commit.writes.entries()) {
 			const where = `${what}: write ${position} (${write.kind})`;
-			if (write.kind === "document.create") checkCreated(write.record.id, commit.nextId, where);
-			await applyWrite(step, write, where);
+			if (write.kind === "document.create") {
+				checkCreated(write.record.id, commit.nextId, where);
+				checkDocumentText(write.record, where);
+			}
+			const following =
+				write.kind === "dropIndex" && write.name === HOST_INDEX ? commit.writes.slice(position + 1) : undefined;
+			await applyWrite(step, write, where, following);
 		}
 		await writeCatalog(step);
 		for (const [name, record] of step.tables) {

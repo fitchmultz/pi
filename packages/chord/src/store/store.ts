@@ -284,7 +284,8 @@ export class ChordStore implements Store {
 	/** The switch's turn in the commit queue: the setting written, and the outbox in memory with it. */
 	async #switchOutbox(on: boolean): Promise<void> {
 		this.assertUsable();
-		if (on === (this.#outbox !== undefined)) return;
+		const previous = this.#outbox;
+		if (on === (previous !== undefined)) return;
 		const floor = on ? this.#lastSeq : 0;
 		try {
 			await this.#db.transaction(async (executor) => {
@@ -294,6 +295,7 @@ export class ChordStore implements Store {
 				this.#outbox = on ? new Outbox(this, floor) : undefined;
 			});
 		} catch (error) {
+			this.#outbox = previous;
 			throw this.#fail(error);
 		}
 	}
@@ -310,7 +312,9 @@ export class ChordStore implements Store {
 		queueMicrotask(() => {
 			this.#announcing = false;
 			const seq = this.#lastSeq;
-			for (const [listener, onError] of [...this.#committedListeners]) {
+			for (const listener of [...this.#committedListeners.keys()]) {
+				const onError = this.#committedListeners.get(listener);
+				if (onError === undefined) continue;
 				try {
 					listener(seq);
 				} catch (error) {
@@ -542,13 +546,15 @@ export class ChordStore implements Store {
 
 	async #guarded<T>(run: () => Promise<T>, context: Context): Promise<T> {
 		this.assertUsable();
+		const signal = context.abortSignal;
+		if (signal?.aborted)
+			throw new ChordError({ code: "aborted", message: "store: read aborted" }, { cause: signal.reason });
 		this.#underway++;
 		let result: T;
 		try {
 			// A read throwing before its first await is the backend's too: inside the `try`.
 			result = await run();
 		} catch (error) {
-			const signal = context.abortSignal;
 			// Latched before the closed check: a backend failure while closing still refuses later admitted commits.
 			if (!signal?.aborted) this.#failure ??= { error };
 			this.assertUsable();

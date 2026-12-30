@@ -21,7 +21,7 @@ import { ReadIndex } from "../../src/store/read-index.ts";
 import { identityOf, ReadPlan } from "../../src/store/read-plan.ts";
 import { ReadRefresh } from "../../src/store/reads.ts";
 import type { KeyedChange } from "../../src/store/skip.ts";
-import type { StagedWrite } from "../../src/store/step.ts";
+import { type StagedWrite, Step } from "../../src/store/step.ts";
 import type { ChordStore } from "../../src/store/store.ts";
 import { openStore } from "../../src/store/store.ts";
 import { defineTable } from "../../src/store/table.ts";
@@ -155,6 +155,40 @@ describe("candidates", () => {
 		// Deleted: no row after, no lookup; the notes' read held it.
 		const deleted = (changes: TableChanges) => changes.delete({ session: "s0", id: 1 });
 		expect(await costOf(entries, batch, meter, deleted)).toEqual({ runs: 1, probes: 0, skips: 0, statements: 3 });
+	});
+
+	it("looks up multiple distinct compound keys in one statement, skipping deletes and tolerating a missing row", async () => {
+		store = await memoryStore();
+		const entries = await tableIn(store, Entries);
+		const { batch, runs } = await openReads(entries, 1, () => query(Entries).where((e) => eq(e.kind, "note")));
+		const meter = await metered();
+		const write = (changes: TableChanges) => {
+			changes.update({ session: "room", id: 0 }, { kind: "note" });
+			changes.put({ session: "room", id: 1, kind: "note", text: "one" });
+			changes.update({ session: "room", id: 1 }, { text: "updated" });
+			changes.put({ session: "room", id: 2, kind: "note", text: "two" });
+			changes.delete({ session: "room", id: 3 });
+		};
+		// Five writes, the metadata, one read-back, the probe, and the rerun.
+		const all = vi.spyOn(Step.prototype, "all");
+		try {
+			expect(await costOf(entries, batch, meter, write)).toEqual({ runs: 1, probes: 1, skips: 0, statements: 9 });
+			const readBack = all.mock.calls.filter(
+				([sql]) => sql.includes('AS "~at"') && sql.includes('"app.store:entries"'),
+			);
+			expect(readBack.map(([, ...params]) => params)).toEqual([['[["room",0],["room",1],["room",2]]']]);
+		} finally {
+			all.mockRestore();
+		}
+		expect(runs[0]!.at(-1)).toMatchObject({
+			kind: "rows",
+			result: {
+				rows: [
+					{ id: 1, text: "updated" },
+					{ id: 2, text: "two" },
+				],
+			},
+		});
 	});
 
 	it("a value filed by one read or several: candidates in the order filed, a closed one gone (hot-path pass)", async () => {

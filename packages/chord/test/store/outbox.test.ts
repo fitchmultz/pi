@@ -14,7 +14,7 @@ import { OUTBOX_FORMAT } from "../../src/store/outbox.ts";
 import { TABLES } from "../../src/store/schema.ts";
 import { type ChordStore, openStore } from "../../src/store/store.ts";
 import { COUNTS_COMPILES } from "../sqlite/helpers.ts";
-import { compileCountingStore, memoryStore, rejection } from "../support.ts";
+import { compileCountingStore, faultyDatabase, memoryStore, rejection } from "../support.ts";
 
 const ADDRESS = { namespace: "chord", owner: "app.store", kind: "notes", key: "" };
 const BASE = { version: 1, fingerprint: "0000000000000000", value: { n: 0 } };
@@ -159,6 +159,22 @@ describe("the outbox", () => {
 		const store = await memoryStore();
 		await store.close(context);
 		expect(await rejection(store.setOutbox(true, context))).toMatchObject({ code: "released" });
+	});
+
+	it.each([false, true])("restores the previous outbox when switching to %s fails at COMMIT", async (on) => {
+		const { db, fail } = faultyDatabase();
+		const store = await openStore(sqliteBackend(db), context, { outbox: !on });
+		try {
+			await created(store);
+			const previous = store.outbox;
+			fail("COMMIT");
+			await expect(store.setOutbox(on, context)).rejects.toMatchObject({ reason: "storage_failed" });
+			expect(store.outbox).toBe(previous);
+			expect(await db.get(`SELECT outbox FROM ${TABLES.meta}`)).toEqual({ outbox: on ? 0 : 1 });
+			expect(await db.all(`SELECT seq FROM ${TABLES.outbox}`)).toEqual(on ? [] : [{ seq: 1 }]);
+		} finally {
+			await store.close(context);
+		}
 	});
 
 	it("records creations with their ids and seqs; trim is idempotent and refuses beyond lastSeq", async () => {

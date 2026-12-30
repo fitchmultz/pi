@@ -21,7 +21,7 @@ import {
 import { type Condition, compileSet, compileWhere, type SetOf } from "./expression.ts";
 import type { HostColumnSchema } from "./host-column.ts";
 import type { ColumnRefs } from "./query.ts";
-import { INDEX_NAME, indexColumns, TableDefinition, type TableOptions } from "./table.ts";
+import { HOST_INDEX, INDEX_NAME, indexColumns, TableDefinition, type TableOptions } from "./table.ts";
 import type { DataStep, TableEdit } from "./table-history.ts";
 
 /** The edits after the data step: `drop`, `index` and `dropIndex`; `C` and `K` are the columns and key so far. */
@@ -223,7 +223,8 @@ class Editor {
 		this.#step = {
 			kind: "update",
 			table,
-			where: where === undefined ? undefined : compileWhere(table, where, what),
+			// The migration wraps the recorded condition with the row-version check.
+			where: where === undefined ? undefined : compileWhere(table, where, what, 1),
 			set: compileSet(table, set, what),
 		};
 		this.#phase = "after";
@@ -260,6 +261,14 @@ class Editor {
 
 	dropIndex(name: string): this {
 		this.#phase = "after";
+		if (
+			name === HOST_INDEX &&
+			describeColumns(this.#schemas, this.#what).some(
+				(column) => column.name !== this.#key[0] && column.type === "str" && column.host !== undefined,
+			)
+		) {
+			throw new Error(`${this.#what}: dropIndex: cannot drop the host index while its column remains`);
+		}
 		if (!this.#indexes.delete(name)) throw new Error(`${this.#what}: dropIndex: no index "${name}"`);
 		this.#after.push({ kind: "dropIndex", name });
 		return this;

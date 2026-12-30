@@ -28,6 +28,9 @@ type KeyWrite =
 	| { readonly kind: "update"; readonly set: SetNode }
 	| { readonly kind: "delete" };
 
+/** The overlay's writes and the values of their key in key order. */
+type KeyWrites = { readonly params: readonly SqliteValue[]; readonly writes: KeyWrite[] };
+
 /**
  * The writes of one transaction to one table: each appended to the transaction's staged list (`staged`, one order
  * across tables) and, for the single-key ones, to its key's overlay.
@@ -35,7 +38,7 @@ type KeyWrite =
 export class TableChanges {
 	readonly handle: TableHandle;
 	readonly #staged: StagedWrite[];
-	readonly #byKey = new Map<string, KeyWrite[]>();
+	readonly #byKey = new Map<string, KeyWrites>();
 	/** The columns each bulk write assigned (`undefined`: a `deleteWhere`), for `changes`. */
 	readonly #bulks: (readonly string[] | undefined)[] = [];
 	/** An `updateWhere` or `deleteWhere` was staged: `get` is refused from then on (W10). */
@@ -51,7 +54,7 @@ export class TableChanges {
 		const { definition, sql } = this.handle;
 		const encoded = definition.rows.put(row, definition.version);
 		this.#staged.push(stagePut(sql.put, sql.table, encoded, definition.version));
-		this.#write(encoded.id, { kind: "put", row: encoded.row });
+		this.#write(encoded.id, encoded.keyParams, { kind: "put", row: encoded.row });
 	}
 
 	/** Stages an `update` of the row with `key` (`set`: values, or a callback of column references). */
@@ -69,7 +72,7 @@ export class TableChanges {
 				recordedVersions(compiled, versions),
 			),
 		);
-		this.#write(encoded.id, { kind: "update", set: compiled });
+		this.#write(encoded.id, encoded.params, { kind: "update", set: compiled });
 	}
 
 	/** Stages a `delete` of the row with `key`. */
@@ -77,7 +80,7 @@ export class TableChanges {
 		const { definition, sql } = this.handle;
 		const encoded = definition.rows.key(key, "delete");
 		this.#staged.push(stageDelete({ sql: sql.delete, params: [...encoded.params] }, sql.table, encoded.key));
-		this.#write(encoded.id, { kind: "delete" });
+		this.#write(encoded.id, encoded.params, { kind: "delete" });
 	}
 
 	/** Stages an `updateWhere`: every row matching `where` gets `set`. */
@@ -128,7 +131,7 @@ export class TableChanges {
 			);
 		}
 		const encoded = definition.rows.key(key, "get");
-		const writes = this.#byKey.get(encoded.id) ?? [];
+		const writes = this.#byKey.get(encoded.id)?.writes ?? [];
 		let start = writes.length;
 		while (start > 0 && writes[start - 1]!.kind === "update") start--;
 		const from = writes[start - 1];
@@ -156,10 +159,8 @@ export class TableChanges {
 		const { definition, sql } = this.handle;
 		const table = sql.table;
 		const changes: Change[] = this.#bulks.map((assigned) => ({ table, kind: "bulk", assigned }));
-		for (const [id, writes] of this.#byKey) {
-			// A key's identity is the JSON of its values in key order (`EncodedKey.id`).
-			const values = JSON.parse(id) as SqliteValue[];
-			const key = Object.fromEntries(definition.key.map((name, index) => [name, values[index]!]));
+		for (const { params, writes } of this.#byKey.values()) {
+			const key = Object.fromEntries(definition.key.map((name, index) => [name, params[index]!]));
 			for (const write of writes) {
 				const assigned = write.kind === "update" ? Object.keys(write.set) : undefined;
 				changes.push({ table, kind: write.kind, key, assigned });
@@ -174,11 +175,10 @@ export class TableChanges {
 	 * ERNDL-1390).
 	 */
 	addChangedKeys(cache: TableCache, keys: Map<string, readonly SqliteValue[]>): void {
-		for (const [id, writes] of this.#byKey) {
+		for (const [id, { params, writes }] of this.#byKey) {
 			if (keys.has(id)) continue;
 			if (writes.every((write) => write.kind === "update" && !cache.caches(Object.keys(write.set)))) continue;
-			// A key's identity is the JSON of its values in key order (`EncodedKey.id`).
-			keys.set(id, JSON.parse(id) as SqliteValue[]);
+			keys.set(id, params);
 		}
 	}
 
@@ -187,9 +187,9 @@ export class TableChanges {
 		return compileSet(definition, typeof set === "function" ? set(definition.refs) : set, what);
 	}
 
-	#write(id: string, write: KeyWrite): void {
-		const writes = this.#byKey.get(id);
-		if (writes === undefined) this.#byKey.set(id, [write]);
-		else writes.push(write);
+	#write(id: string, params: readonly SqliteValue[], write: KeyWrite): void {
+		const keyed = this.#byKey.get(id);
+		if (keyed === undefined) this.#byKey.set(id, { params, writes: [write] });
+		else keyed.writes.push(write);
 	}
 }

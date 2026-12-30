@@ -19,19 +19,28 @@ import {
 	retireRecord,
 	writeContent,
 } from "./engine.ts";
-import type { ExprNode, SetNode, WhereNode } from "./expression.ts";
+import { type ExprNode, NODE_DEPTH, type SetNode, type WhereNode } from "./expression.ts";
 import { checkScalar, ROW_VERSION, toSqlite, versionColumn } from "./rows.ts";
 import { recordedPut, TableSql } from "./sql.ts";
 import type { Step } from "./step.ts";
-import { INDEX_COLUMN_TYPES, INDEX_NAME, KEY_COLUMN_TYPES } from "./table.ts";
+import { HOST_INDEX, INDEX_COLUMN_TYPES, INDEX_NAME, KEY_COLUMN_TYPES } from "./table.ts";
 import { applyAlter, applyDropIndex, applyIndex, applyTable, type StoredKey, type TableWrite } from "./table-writes.ts";
+import { storedText } from "./text.ts";
 import type { StoreWrite } from "./writes.ts";
 
 /** A recorded write the store does not reproduce (a count, a revision): applying stops, the store diverged (S17). */
 export class Diverged extends Error {}
 
-/** Applies `write` in `step`; a write the records refuse throws `invalid/args`, one they do not reproduce `Diverged`. */
-export async function applyWrite(step: Step, write: StoreWrite, what: string): Promise<void> {
+/**
+ * Applies `write` in `step`; a write the records refuse throws `invalid/args`, one they do not reproduce `Diverged`.
+ * `following` is the rest of the same commit when dropping the automatic host index.
+ */
+export async function applyWrite(
+	step: Step,
+	write: StoreWrite,
+	what: string,
+	following?: readonly StoreWrite[],
+): Promise<void> {
 	switch (write.kind) {
 		case "table":
 			checkTable(write, what);
@@ -42,9 +51,7 @@ export async function applyWrite(step: Step, write: StoreWrite, what: string): P
 			await applyIndex(step, write);
 			return;
 		case "dropIndex":
-			if (!Object.hasOwn(recordOf(step, write.table, what).indexes, write.name)) {
-				throw invalid("args", `${what}: no index ${JSON.stringify(write.name)}`);
-			}
+			checkDropIndex(recordOf(step, write.table, what), write.name, following, what);
 			await applyDropIndex(step, write);
 			return;
 		case "alter":
@@ -64,6 +71,19 @@ export async function applyWrite(step: Step, write: StoreWrite, what: string): P
 			return applyCounted(step, write, what);
 		default:
 			return applyDocument(step, write, what);
+	}
+}
+
+/** Checks that the address and metadata a creation records can be stored without changing their text. */
+export function checkDocumentText(record: DocumentRecord, what: string): void {
+	const { owner, namespace, kind, key, host, meta } = record;
+	for (const text of [owner, namespace, kind, key, host]) {
+		if (text !== undefined && storedText(text, what) !== text) {
+			throw invalid("args", `${what}: an address is not well-formed text`);
+		}
+	}
+	if (meta !== undefined && storedText(meta, what) !== meta) {
+		throw invalid("args", `${what}: the meta is not well-formed text`);
 	}
 }
 
@@ -187,13 +207,16 @@ function versionsOf(
 	record: TableRecord,
 	write: Extract<TableWrite, { readonly kind: "update" | "updateWhere" }>,
 	what: string,
-): Map<string, number> {
-	const versions = new Map<string, number>();
+): Map<string, number | null> {
+	const versions = new Map<string, number | null>();
 	for (const [name, column] of Object.entries(record.columns)) {
 		if (column.type !== "json" || !Object.hasOwn(write.set, name)) continue;
-		// A clear stamps `NULL` whatever the version; a value stamps its recorded version.
-		const version = write.columns[name] ?? column.version!;
-		if (!Number.isSafeInteger(version) || version < 1 || version > column.version!) {
+		if (write.set[name] === null) {
+			versions.set(name, null);
+			continue;
+		}
+		const version = Object.hasOwn(write.columns, name) ? write.columns[name] : undefined;
+		if (version === undefined || !Number.isSafeInteger(version) || version < 1 || version > column.version!) {
 			throw invalid("args", `${what}: no readable version for ${JSON.stringify(name)}`);
 		}
 		versions.set(name, version);
@@ -209,36 +232,41 @@ function scalarType(column: ColumnRecord): "str" | "int" | "num" | "bool" {
 const COMPARISONS = ["eq", "ne", "lt", "lte", "gt", "gte"] as const;
 
 /** A recorded condition: well-formed nodes over recorded scalar columns (and the row's `$v`). */
-function checkWhere(record: TableRecord, node: unknown, what: string): asserts node is WhereNode {
+function checkWhere(record: TableRecord, node: unknown, what: string, depth = 0): asserts node is WhereNode {
 	const refuse = (): never => {
 		throw invalid("args", `${what}: a malformed condition`);
 	};
+	if (depth > NODE_DEPTH) throw invalid("args", `${what}: nested deeper than ${NODE_DEPTH}`);
 	if (typeof node !== "object" || node === null || Object.keys(node).length !== 1) return refuse();
 	const [[op, operand]] = Object.entries(node) as [[string, unknown]];
 	const column = (name: unknown): void => {
 		if (name === ROW_VERSION) return;
-		if (typeof name !== "string" || record.columns[name] === undefined || record.columns[name]!.type === "json") {
+		if (typeof name !== "string" || !Object.hasOwn(record.columns, name) || record.columns[name]!.type === "json") {
 			refuse();
 		}
 	};
 	if (op === "and" || op === "or") {
 		if (!Array.isArray(operand)) return refuse();
-		for (const each of operand) checkWhere(record, each, what);
-	} else if (op === "not") checkWhere(record, operand, what);
+		for (const each of operand) checkWhere(record, each, what, depth + 1);
+	} else if (op === "not") checkWhere(record, operand, what, depth + 1);
 	else if (op === "isNull") column(operand);
 	else if (op === "inArray" || op === "prefix" || (COMPARISONS as readonly string[]).includes(op)) {
 		if (!Array.isArray(operand) || operand.length !== 2) return refuse();
 		column(operand[0]);
 		const values = op === "inArray" ? operand[1] : [operand[1]];
 		if (!Array.isArray(values)) return refuse();
-		for (const value of values) if (!isScalar(value) || (op === "prefix" && typeof value !== "string")) refuse();
+		for (const value of values) {
+			if (!isScalar(value)) refuse();
+			if (op === "prefix" && (typeof value !== "string" || storedText(value, what) !== value)) refuse();
+		}
 	} else refuse();
 }
 
 const OPERATIONS = ["add", "sub", "max", "min", "concat", "coalesce"] as const;
 
 /** A recorded expression: scalars, `null`, JSON literals, recorded columns and the vocabulary's operations. */
-function checkExpr(record: TableRecord, node: unknown, what: string): asserts node is ExprNode {
+function checkExpr(record: TableRecord, node: unknown, what: string, depth = 0): asserts node is ExprNode {
+	if (depth > NODE_DEPTH) throw invalid("args", `${what}: nested deeper than ${NODE_DEPTH}`);
 	if (node === null || isScalar(node)) return;
 	const refuse = (): never => {
 		throw invalid("args", `${what}: a malformed expression`);
@@ -252,14 +280,14 @@ function checkExpr(record: TableRecord, node: unknown, what: string): asserts no
 	if (op === "json") return;
 	if (!Array.isArray(operand)) return refuse();
 	if ((OPERATIONS as readonly string[]).includes(op) && operand.length === 2) {
-		for (const each of operand) checkExpr(record, each, what);
+		for (const each of operand) checkExpr(record, each, what, depth + 1);
 	} else if (op === "replacePrefix" && operand.length === 3) {
-		checkExpr(record, operand[0], what);
+		checkExpr(record, operand[0], what, depth + 1);
 		if (typeof operand[1] !== "string" || typeof operand[2] !== "string") refuse();
 	} else if (op === "when" && operand.length === 3) {
-		checkWhere(record, operand[0], what);
-		checkExpr(record, operand[1], what);
-		checkExpr(record, operand[2], what);
+		checkWhere(record, operand[0], what, depth + 1);
+		checkExpr(record, operand[1], what, depth + 1);
+		checkExpr(record, operand[2], what, depth + 1);
 	} else refuse();
 }
 
@@ -322,13 +350,14 @@ function checkAlter(record: TableRecord, write: Extract<TableWrite, { readonly k
 	}
 	const { edit } = write;
 	const has = (name: string): boolean => Object.hasOwn(record.columns, name);
-	const fresh = (name: string): boolean =>
-		COLUMN_NAME.test(name) && !Object.keys(record.columns).some((each) => each.toLowerCase() === name.toLowerCase());
+	const fresh = (name: string, except?: string): boolean =>
+		COLUMN_NAME.test(name) &&
+		!Object.keys(record.columns).some((each) => each !== except && each.toLowerCase() === name.toLowerCase());
 	const indexed = (name: string): boolean =>
 		record.key.includes(name) || Object.values(record.indexes).some((columns) => columns.includes(name));
 	const valid =
 		edit.kind === "rename"
-			? has(edit.from) && fresh(edit.to)
+			? has(edit.from) && fresh(edit.to, edit.from)
 			: edit.kind === "add"
 				? fresh(edit.name) && (edit.column.optional === true || edit.column.default !== undefined)
 				: edit.kind === "drop"
@@ -337,6 +366,16 @@ function checkAlter(record: TableRecord, write: Extract<TableWrite, { readonly k
 	if (!valid) throw invalid("args", `${what}: an ${edit.kind} edit the table cannot take`);
 	if (edit.kind === "add" || edit.kind === "json")
 		checkColumn(edit.column, `${what}: column ${JSON.stringify(edit.name)}`);
+	if (edit.kind === "json") {
+		const current = record.columns[edit.name]!;
+		if (
+			edit.column.version! < current.version! ||
+			(edit.column.version === current.version && edit.column.fingerprint !== current.fingerprint) ||
+			Boolean(edit.column.optional) !== Boolean(current.optional)
+		) {
+			throw invalid("args", `${what}: a json edit changes a cell's existing version, schema or nullability`);
+		}
+	}
 }
 
 /**
@@ -369,6 +408,30 @@ function checkIndex(record: TableRecord, write: Extract<TableWrite, { readonly k
 		INDEX_COLUMN_TYPES,
 		"a non-opt str, int or bool column",
 	);
+}
+
+/** The automatic host index can go only with its column, in the same commit. */
+function checkDropIndex(
+	record: TableRecord,
+	name: string,
+	following: readonly StoreWrite[] | undefined,
+	what: string,
+): void {
+	if (!Object.hasOwn(record.indexes, name)) throw invalid("args", `${what}: no index ${JSON.stringify(name)}`);
+	if (name !== HOST_INDEX) return;
+	const host = Object.keys(record.columns).find((column) => record.columns[column]!.host !== undefined);
+	if (host === undefined || record.key[0] === host) return;
+	if (
+		following?.some(
+			(write) =>
+				write.kind === "alter" &&
+				write.table === record.table &&
+				write.edit.kind === "drop" &&
+				write.edit.name === host,
+		)
+	)
+		return;
+	throw invalid("args", `${what}: cannot drop the host index while its column remains`);
 }
 
 /** The record of `table` in `step`; a write for a table not recorded is refused. */
@@ -408,18 +471,18 @@ function putParams(
 	const cells = new Map<string, SqliteValue>();
 	for (const [name, column] of Object.entries(record.columns)) {
 		const where = `${what}: column ${JSON.stringify(name)}`;
-		const value = row[name];
 		// A row has no explicit `null`: an absent field is `NULL`; a `json(...)` cell's `null` is the JSON value.
-		if (column.type === "json" ? !Object.hasOwn(row, name) : value === undefined) {
+		if (!Object.hasOwn(row, name)) {
 			if (!column.optional) throw invalid("args", `${where} is missing`);
 			cells.set(name, null);
 			continue;
 		}
+		const value = row[name];
 		if (column.type !== "json") {
 			cells.set(name, toSqlite(checkScalar(column.type, value, where)));
 			continue;
 		}
-		const version = versions[name];
+		const version = Object.hasOwn(versions, name) ? versions[name] : undefined;
 		if (version === undefined || version > column.version!) throw invalid("args", `${where}: no readable version`);
 		cells.set(name, json(value, where));
 		cells.set(versionColumn(name), version);

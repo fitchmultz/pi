@@ -258,6 +258,29 @@ describe("refusals and unknown outcomes (D4)", () => {
 		expect(await rejection(late)).toMatchObject({ reason: "storage_failed" });
 	});
 
+	it("refuses a pre-aborted read before entering SQLite, with its original abort reason", async () => {
+		const { store, fail } = await faultyStore();
+		const { context: cancelled, cancel } = withCancel(context);
+		const cause = new Error("cancelled before read");
+		cancel(cause);
+		let ran = false;
+		const read = async () => {
+			ran = true;
+			return true;
+		};
+		try {
+			fail("BEGIN IMMEDIATE");
+			const aborted = { code: "aborted", message: "store: read aborted", cause };
+			await expect(store.read(read, cancelled)).rejects.toMatchObject(aborted);
+			await expect(store.readTransaction(read, cancelled)).rejects.toMatchObject(aborted);
+			expect(ran).toBe(false);
+			// The failure was not consumed by an attempted BEGIN for the cancelled transaction.
+			await expect(store.readTransaction(read, context)).rejects.toMatchObject({ reason: "storage_failed" });
+		} finally {
+			await store.close(context);
+		}
+	});
+
 	it("runs a read transaction's queries on one state, guarded as a read", async () => {
 		const store = await memoryStore();
 		await created(store);
@@ -434,6 +457,35 @@ describe("settled", () => {
 });
 
 describe("onCommitted", () => {
+	it("skips a listener removed by another listener and uses updated error handlers", async () => {
+		const store = await memoryStore();
+		const called: string[] = [];
+		const failure = new Error("listener");
+		const throws = () => {
+			throw failure;
+		};
+		let remove = () => {};
+		store.onCommitted(
+			() => {
+				remove();
+				store.onCommitted(throws, (error) => called.push(error === failure ? "current" : "wrong error"));
+			},
+			() => {},
+		);
+		remove = store.onCommitted(
+			() => called.push("removed"),
+			() => {},
+		);
+		store.onCommitted(throws, () => called.push("old"));
+		try {
+			await created(store);
+			await flushed();
+			expect(called).toEqual(["current"]);
+		} finally {
+			await store.close(context);
+		}
+	});
+
 	it("announces the new lastSeq after commits are durable, once per microtask, never inside a commit", async () => {
 		const store = await memoryStore();
 		const seen: number[] = [];

@@ -39,6 +39,26 @@ describe("Node SQLite driver", () => {
 		}
 	});
 
+	it("promotes a statement hit before its cache is half full", async () => {
+		const sqlite = new DatabaseSync(":memory:");
+		const database = new NodeSqliteDatabase(sqlite);
+		const prepare = vi.spyOn(sqlite, "prepare");
+		const hot = "SELECT 0 AS lru_probe";
+		const cold = "SELECT 1 AS lru_probe";
+		try {
+			for (let i = 0; i < 100; i++) await database.get(`SELECT ${i} AS lru_probe`);
+			await database.get(hot);
+			for (let i = 100; i <= 256; i++) await database.get(`SELECT ${i} AS lru_probe`);
+			await database.get(hot);
+			await database.get(cold);
+			expect(prepare.mock.calls.filter(([sql]) => sql === hot)).toHaveLength(1);
+			expect(prepare.mock.calls.filter(([sql]) => sql === cold)).toHaveLength(2);
+		} finally {
+			prepare.mockRestore();
+			await database.close();
+		}
+	});
+
 	it("reports the rows a statement changed, without index writes", async () => {
 		const database = await openNodeSqliteDatabase(":memory:");
 		try {
