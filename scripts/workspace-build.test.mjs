@@ -32,8 +32,12 @@ function readWorkspacePackages(value) {
 	assert.ok(Array.isArray(value));
 	return value.map((entry) => {
 		assert.ok(isRecord(entry));
-		assert.ok(typeof entry.directory === "string" && typeof entry.name === "string" && typeof entry.version === "string");
-		return { directory: entry.directory, name: entry.name, version: entry.version };
+		assert.ok(
+			typeof entry["directory"] === "string" &&
+				typeof entry["name"] === "string" &&
+				typeof entry["version"] === "string",
+		);
+		return { directory: entry["directory"], name: entry["name"], version: entry["version"] };
 	});
 }
 
@@ -44,20 +48,20 @@ function readWorkspacePackages(value) {
 function parseManifest(text) {
 	/** @type {unknown} */
 	const parsed = JSON.parse(text);
-	assert.ok(isRecord(parsed) && typeof parsed.name === "string");
+	assert.ok(isRecord(parsed) && typeof parsed["name"] === "string");
 	/** @type {Record<string, string> | undefined} */
 	let dependencies;
-	if (parsed.dependencies !== undefined) {
-		assert.ok(isRecord(parsed.dependencies));
+	if (parsed["dependencies"] !== undefined) {
+		assert.ok(isRecord(parsed["dependencies"]));
 		dependencies = {};
-		for (const [key, version] of Object.entries(parsed.dependencies)) {
+		for (const [key, version] of Object.entries(parsed["dependencies"])) {
 			assert.ok(typeof version === "string");
 			dependencies[key] = version;
 		}
 	}
 	return dependencies === undefined
-		? { ...parsed, name: parsed.name }
-		: { ...parsed, name: parsed.name, dependencies };
+		? { ...parsed, name: parsed["name"] }
+		: { ...parsed, name: parsed["name"], dependencies };
 }
 
 /**
@@ -65,20 +69,29 @@ function parseManifest(text) {
  * @returns {BuildEvent[]}
  */
 function parseBuildEvents(text) {
-	return text.trim().split("\n").map((line) => {
-		/** @type {unknown} */
-		const parsed = JSON.parse(line);
-		assert.ok(isRecord(parsed));
-		assert.ok(
-			typeof parsed.phase === "string" &&
-				typeof parsed.name === "string" &&
-				typeof parsed.cwd === "string" &&
-				typeof parsed.pwd === "string" &&
-				Array.isArray(parsed.args) &&
-				parsed.args.every((arg) => typeof arg === "string"),
-		);
-		return { phase: parsed.phase, name: parsed.name, cwd: parsed.cwd, pwd: parsed.pwd, args: parsed.args };
-	});
+	return text
+		.trim()
+		.split("\n")
+		.map((line) => {
+			/** @type {unknown} */
+			const parsed = JSON.parse(line);
+			assert.ok(isRecord(parsed));
+			assert.ok(
+				typeof parsed["phase"] === "string" &&
+					typeof parsed["name"] === "string" &&
+					typeof parsed["cwd"] === "string" &&
+					typeof parsed["pwd"] === "string" &&
+					Array.isArray(parsed["args"]) &&
+					parsed["args"].every((arg) => typeof arg === "string"),
+			);
+			return {
+				phase: parsed["phase"],
+				name: parsed["name"],
+				cwd: parsed["cwd"],
+				pwd: parsed["pwd"],
+				args: parsed["args"],
+			};
+		});
 }
 
 /**
@@ -88,8 +101,8 @@ function parseBuildEvents(text) {
 function parsePeakMetrics(text) {
 	/** @type {unknown} */
 	const parsed = JSON.parse(text);
-	assert.ok(isRecord(parsed) && typeof parsed.active === "number" && typeof parsed.peak === "number");
-	return { active: parsed.active, peak: parsed.peak };
+	assert.ok(isRecord(parsed) && typeof parsed["active"] === "number" && typeof parsed["peak"] === "number");
+	return { active: parsed["active"], peak: parsed["peak"] };
 }
 
 /**
@@ -97,8 +110,12 @@ function parsePeakMetrics(text) {
  * @param {string} other
  */
 function compareText(text, other) {
-	if (text < other) {return -1;}
-	if (text > other) {return 1;}
+	if (text < other) {
+		return -1;
+	}
+	if (text > other) {
+		return 1;
+	}
 	return 0;
 }
 
@@ -115,7 +132,10 @@ await test("workspace root and subpath imports compile through a case-aliased ch
 	const files = {
 		"tsconfig.base.json": await readFile(join(repo, "tsconfig.base.json"), "utf8"),
 		// Copied verbatim: tsconfig files may contain comments.
-		"packages/durable/tsconfig.build.json": await readFile(join(repo, "packages/durable/tsconfig.build.json"), "utf8"),
+		"packages/durable/tsconfig.build.json": await readFile(
+			join(repo, "packages/durable/tsconfig.build.json"),
+			"utf8",
+		),
 		// The fixture exercises workspace resolution, without unrelated ambient Node types or declaration files.
 		"packages/durable/tsconfig.fixture.json": JSON.stringify({
 			extends: "./tsconfig.build.json",
@@ -144,12 +164,16 @@ export const identity = (delta: Delta): SubpathDelta => delta;
 	}
 	await mkdir(join(root, "node_modules/@earendil-works"), { recursive: true });
 	await symlink("../../packages/chord", join(root, "node_modules/@earendil-works/chord"));
-	const result = spawnSync(process.execPath, [
-		join(repo, "node_modules/typescript/bin/tsc"),
-		"--noEmit",
-		"--project",
-		join(alias, "packages/durable/tsconfig.fixture.json"),
-	], { cwd: root, encoding: "utf8" });
+	const result = spawnSync(
+		process.execPath,
+		[
+			join(repo, "node_modules/typescript/bin/tsc"),
+			"--noEmit",
+			"--project",
+			join(alias, "packages/durable/tsconfig.fixture.json"),
+		],
+		{ cwd: root, encoding: "utf8" },
+	);
 	assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 });
 
@@ -181,8 +205,12 @@ async function createBuildFixture(t) {
 		await writeFile(join(root, "packages", name, "package.json"), JSON.stringify(manifest));
 	}
 	const shell = join(root, "script-shell");
-	await writeFile(shell, '#!/bin/sh\nexport BUILD_SHELL_DEPTH=$((${BUILD_SHELL_DEPTH:-0} + 1))\nexec sh "$@"\n', { mode: 0o755 });
-	await writeFile(join(root, "record.cjs"), `
+	await writeFile(shell, '#!/bin/sh\nexport BUILD_SHELL_DEPTH=$((${BUILD_SHELL_DEPTH:-0} + 1))\nexec sh "$@"\n', {
+		mode: 0o755,
+	});
+	await writeFile(
+		join(root, "record.cjs"),
+		`
 const fs = require("node:fs");
 const path = require("node:path");
 const cwd = process.cwd();
@@ -205,22 +233,37 @@ function finish() {
 }
 if (process.env.FAIL_PACKAGE) setTimeout(finish, process.env.FAIL_PACKAGE === name ? 10 : 200);
 else finish();
-`);
+`,
+	);
 	const events = join(root, "events.jsonl");
-	return { root, events, packages, env: { ...process.env,
-		PWD: temporary, npm_config_script_shell: shell,
-		BUILD_EVENTS: events, BUILD_PACKAGE_DIRS: JSON.stringify(directories),
-	} };
+	return {
+		root,
+		events,
+		packages,
+		env: {
+			...process.env,
+			PWD: temporary,
+			npm_config_script_shell: shell,
+			BUILD_EVENTS: events,
+			BUILD_PACKAGE_DIRS: JSON.stringify(directories),
+		},
+	};
 }
 
 await test("builds every runtime package after its dependencies with bounded overlap, native PWD and AI model-data mode", async (t) => {
 	/** @type {readonly (readonly [string, number, number, boolean])[]} */
-	const matrix = [["android", 16, 2, false], ["linux", 6, 3, true], ["darwin", 8, 4, true]];
+	const matrix = [
+		["android", 16, 2, false],
+		["linux", 6, 3, true],
+		["darwin", 8, 4, true],
+	];
 	for (const [platform, cores, expectedPeak, offline] of matrix) {
 		const fixture = await createBuildFixture(t);
 		// Observe the scheduler's own children. Their nested compiler scripts can start far apart on a busy runner.
 		const observer = join(fixture.root, "observe.cjs");
-		await writeFile(observer, `
+		await writeFile(
+			observer,
+			`
 const { subscribe } = require("node:diagnostics_channel");
 Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
 require("node:os").availableParallelism = () => ${cores};
@@ -232,14 +275,24 @@ subscribe("child_process", ({ process: child }) => {
   child.once("close", () => { active--; });
 });
 process.once("exit", () => require("node:fs").writeFileSync(1, JSON.stringify({ active, peak })));
-`);
-		const result = spawnSync(process.execPath, ["--require", observer, join(fixture.root, "scripts/build.mjs"), ...(offline ? ["--offline"] : [])], {
-			cwd: fixture.root, env: fixture.env, encoding: "utf8",
-		});
+`,
+		);
+		const result = spawnSync(
+			process.execPath,
+			["--require", observer, join(fixture.root, "scripts/build.mjs"), ...(offline ? ["--offline"] : [])],
+			{
+				cwd: fixture.root,
+				env: fixture.env,
+				encoding: "utf8",
+			},
+		);
 		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 		const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 		const starts = events.filter((event) => event.phase === "start");
-		assert.deepEqual(starts.map((event) => event.name).sort(compareText), fixture.packages.map((pkg) => basename(pkg.directory)).sort(compareText));
+		assert.deepEqual(
+			starts.map((event) => event.name).sort(compareText),
+			fixture.packages.map((pkg) => basename(pkg.directory)).sort(compareText),
+		);
 		for (const event of events) {
 			assert.equal(event.pwd, event.cwd);
 			assert.deepEqual(event.args, [event.name === "ai" && offline ? "build:offline" : "build"]);
@@ -254,46 +307,70 @@ process.once("exit", () => require("node:fs").writeFileSync(1, JSON.stringify({ 
 await test("returns the failed build status after draining owned children without starting dependents", async (t) => {
 	const fixture = await createBuildFixture(t);
 	const result = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), "--offline"], {
-		cwd: fixture.root, env: { ...fixture.env, FAIL_PACKAGE: "chord" }, encoding: "utf8",
+		cwd: fixture.root,
+		env: { ...fixture.env, FAIL_PACKAGE: "chord" },
+		encoding: "utf8",
 	});
 	assert.equal(result.status, 17, `${result.stdout}${result.stderr}`);
 	const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 	const started = events.filter((event) => event.phase === "start").map((event) => event.name);
 	assert.ok(started.includes("chord"));
 	assert.ok(started.includes("ai"));
-	const manifests = new Map(fixture.packages.map((pkg) => [basename(pkg.directory), parseManifest(readFileSync(join(pkg.directory, "package.json"), "utf8"))]));
+	const manifests = new Map(
+		fixture.packages.map((pkg) => [
+			basename(pkg.directory),
+			parseManifest(readFileSync(join(pkg.directory, "package.json"), "utf8")),
+		]),
+	);
 	const dependents = new Set(["chord"]);
 	for (let changed = true; changed; ) {
 		changed = false;
 		for (const [name, manifest] of manifests) {
-			if (dependents.has(name)) {continue;}
+			if (dependents.has(name)) {
+				continue;
+			}
 			const dependencies = Object.keys(manifest.dependencies ?? {});
-			if ([...dependents].some((dependent) => {
-				const dependentManifest = manifests.get(dependent);
-				return dependentManifest !== undefined && dependencies.includes(dependentManifest.name);
-			})) {
+			if (
+				[...dependents].some((dependent) => {
+					const dependentManifest = manifests.get(dependent);
+					return dependentManifest !== undefined && dependencies.includes(dependentManifest.name);
+				})
+			) {
 				dependents.add(name);
 				changed = true;
 			}
 		}
 	}
-	assert.deepEqual(started.filter((name) => dependents.has(name)), ["chord"]);
+	assert.deepEqual(
+		started.filter((name) => dependents.has(name)),
+		["chord"],
+	);
 	assert.ok(events.some((event) => event.name === "chord" && event.phase === "failed"));
-	assert.ok(events.some((event) => event.name === "ai" && event.phase === "finish"), "the remaining child must finish before the root returns");
+	assert.ok(
+		events.some((event) => event.name === "ai" && event.phase === "finish"),
+		"the remaining child must finish before the root returns",
+	);
 });
 
 await test("builds only selected packages and their transitive local dependencies when package arguments are provided", async (t) => {
 	const fixture = await createBuildFixture(t);
 	const result = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), "chord"], {
-		cwd: fixture.root, env: fixture.env, encoding: "utf8",
+		cwd: fixture.root,
+		env: fixture.env,
+		encoding: "utf8",
 	});
 	assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 	const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
-	const started = events.filter((event) => event.phase === "start").map((event) => event.name).sort(compareText);
+	const started = events
+		.filter((event) => event.phase === "start")
+		.map((event) => event.name)
+		.sort(compareText);
 	assert.deepEqual(started, ["chord", "schema", "telemetry"]);
 
 	const bad = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), "nonexistent-pkg"], {
-		cwd: fixture.root, env: fixture.env, encoding: "utf8",
+		cwd: fixture.root,
+		env: fixture.env,
+		encoding: "utf8",
 	});
 	assert.equal(bad.status, 1);
 	assert.match(bad.stderr, /Unknown package: nonexistent-pkg/);
@@ -312,51 +389,90 @@ await test("Node profiling builds the CLI and its dependencies in both build mod
 		await writeFile(join(dist, bundle ? "bundle/cli.js" : "cli.js"), "");
 		const result = spawnSync(
 			process.execPath,
-			[join(scripts, "profile-coding-agent-node.mjs"), "--runtime", "node", "--mode", "rpc", "--runs", "0", ...(bundle ? ["--bundle"] : [])],
+			[
+				join(scripts, "profile-coding-agent-node.mjs"),
+				"--runtime",
+				"node",
+				"--mode",
+				"rpc",
+				"--runs",
+				"0",
+				...(bundle ? ["--bundle"] : []),
+			],
 			{ cwd: fixture.root, env: fixture.env, encoding: "utf8", timeout: 20_000 },
 		);
 		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 		const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 		const starts = events.filter((event) => event.phase === "start");
 		assert.deepEqual(starts.map((event) => event.name).sort(compareText), [
-			"agent", "ai", "chord", "codemode", "coding-agent", "durable", "mcp", "schema", "telemetry", "tui",
+			"agent",
+			"ai",
+			"chord",
+			"codemode",
+			"coding-agent",
+			"durable",
+			"mcp",
+			"schema",
+			"telemetry",
+			"tui",
 		]);
-		assert.deepEqual(starts.find((event) => event.name === "coding-agent")?.args, [bundle ? "build" : "build:unbundled"]);
+		assert.deepEqual(starts.find((event) => event.name === "coding-agent")?.args, [
+			bundle ? "build" : "build:unbundled",
+		]);
 	}
 });
 
-await test("workspace scripts report a missing or non-executable configured shell", { skip: process.platform === "win32" }, async (t) => {
-	const cwd = await mkdtemp(join(tmpdir(), "pi-workspace-shell-"));
-	t.after(() => rm(cwd, { recursive: true, force: true }));
-	await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { build: "exit 17" } }));
-	const shell = join(cwd, "fixture-shell");
-	const run = () => spawnSync(process.execPath, [join(repo, "scripts/run-script.mjs"), "build"], {
-		cwd, env: { ...process.env, npm_config_script_shell: shell }, encoding: "utf8",
-	});
-	const missing = run();
-	assert.equal(missing.status, 127, missing.stderr);
-	assert.match(missing.stderr, /ENOENT/);
-	await writeFile(shell, "#!/bin/sh\n", { mode: 0o644 });
-	const denied = run();
-	assert.equal(denied.status, 126, denied.stderr);
-	assert.match(denied.stderr, /EACCES/);
-});
+await test(
+	"workspace scripts report a missing or non-executable configured shell",
+	{ skip: process.platform === "win32" },
+	async (t) => {
+		const cwd = await mkdtemp(join(tmpdir(), "pi-workspace-shell-"));
+		t.after(() => rm(cwd, { recursive: true, force: true }));
+		await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { build: "exit 17" } }));
+		const shell = join(cwd, "fixture-shell");
+		const run = () =>
+			spawnSync(process.execPath, [join(repo, "scripts/run-script.mjs"), "build"], {
+				cwd,
+				env: { ...process.env, npm_config_script_shell: shell },
+				encoding: "utf8",
+			});
+		const missing = run();
+		assert.equal(missing.status, 127, missing.stderr);
+		assert.match(missing.stderr, /ENOENT/);
+		await writeFile(shell, "#!/bin/sh\n", { mode: 0o644 });
+		const denied = run();
+		assert.equal(denied.status, 126, denied.stderr);
+		assert.match(denied.stderr, /EACCES/);
+	},
+);
 
 await test("incremental compilation reuses intact outputs, repairs partial cleans and still reports type errors", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "pi-incremental-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const cwd = join(root, "packages", "fixture");
 	await mkdir(join(cwd, "src"), { recursive: true });
-	await writeFile(join(cwd, "tsconfig.build.json"), JSON.stringify({
-		compilerOptions: { outDir: "dist", rootDir: "src", sourceMap: true, declaration: true, declarationMap: true, types: [] },
-		include: ["src/*.ts"],
-	}));
+	await writeFile(
+		join(cwd, "tsconfig.build.json"),
+		JSON.stringify({
+			compilerOptions: {
+				outDir: "dist",
+				rootDir: "src",
+				sourceMap: true,
+				declaration: true,
+				declarationMap: true,
+				types: [],
+			},
+			include: ["src/*.ts"],
+		}),
+	);
 	const source = join(cwd, "src/index.ts");
 	const js = join(cwd, "dist/index.js");
 	const declaration = join(cwd, "dist/index.d.ts");
 	function compile() {
 		return spawnSync(process.execPath, [join(repo, "scripts/compile.mjs")], {
-			cwd, encoding: "utf8", env: { ...process.env, PATH: `${join(repo, "node_modules/.bin")}${delimiter}${process.env.PATH ?? ""}` },
+			cwd,
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${join(repo, "node_modules/.bin")}${delimiter}${process.env["PATH"] ?? ""}` },
 		});
 	}
 	function build() {

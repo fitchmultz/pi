@@ -338,6 +338,12 @@ static bool is_xdm(const Xauth* cookie) {
     return cookie->name_length == sizeof(XDM_AUTH) - 1 && !memcmp(cookie->name, XDM_AUTH, sizeof(XDM_AUTH) - 1);
 }
 
+static void dispose_cookie(Xauth* cookie) {
+    if (!cookie) return;
+    compat_c23_wipe(cookie->data, (size_t)cookie->data_length);
+    XauDisposeAuth(cookie);
+}
+
 // Match libxcb's authority lookup: Unix sockets and loopback use the local hostname.
 static Xauth* display_cookie(int fd, int display) {
     struct sockaddr_storage peer = {};
@@ -393,7 +399,7 @@ static Xauth* display_cookie(int fd, int display) {
         if (host_matches && display_matches) {
             // XDM stores an eight-byte identifier and a 56-bit key with a zero leading byte.
             if (is_xdm(entry) && entry->data_length == 16 && entry->data[8] == 0) {
-                if (best) XauDisposeAuth(best);
+                dispose_cookie(best);
                 best = entry;
                 break;
             }
@@ -403,20 +409,14 @@ static Xauth* display_cookie(int fd, int display) {
                 continue;
             }
         }
-        XauDisposeAuth(entry);
+        dispose_cookie(entry);
     }
     bool read_error = ferror(file) != 0;
     if (fclose(file) != 0 || read_error) {
-        if (best) XauDisposeAuth(best);
+        dispose_cookie(best);
         return nullptr;
     }
     return best;
-}
-
-// Neither memset_explicit nor explicit_bzero is available on every supported libc.
-static void wipe_bytes(void* data, size_t size) {
-    volatile unsigned char* bytes = data;
-    for (size_t index = 0; index < size; index++) bytes[index] = 0;
 }
 
 // Match libxcb's XDM-AUTHORIZATION-1 client identifier and use libXdmcp for the wire format.
@@ -452,23 +452,23 @@ static bool xdm_authorization(int fd, const Xauth* cookie, unsigned char output[
     uint32_t timestamp = htonl((uint32_t)now);
     memcpy(input + 14, &timestamp, 4);
     XdmcpWrap(input, (unsigned char*)cookie->data + 8, output, sizeof(input));
-    wipe_bytes(input, sizeof(input));
+    compat_c23_wipe(input, sizeof(input));
     return true;
 }
 
 static bool open_clipboard(x11_clipboard* clipboard, clipboard_request* request) {
     *clipboard = (x11_clipboard){};
-    int64_t now = monotonic_ms();
-    if (now < 0 || ckd_add(&clipboard->deadline, now, CLIPBOARD_TIMEOUT_MS)) return false;
     bool opened = false;
     char* host = nullptr;
     Xauth* cookie = nullptr;
     unsigned char wrapped[24] = {};
+    int fd = -1;
+    int64_t now = monotonic_ms();
+    if (now < 0 || ckd_add(&clipboard->deadline, now, CLIPBOARD_TIMEOUT_MS)) goto cleanup;
     int screen_number = 0;
     int display = -1;
     const char* name = getenv("DISPLAY");
-    if (!name || !*name) return false;
-    int fd;
+    if (!name || !*name) goto cleanup;
     // Retain the conventional unix:0[.screen] spelling alongside unix:<socket path>.
     bool unix_prefix = strncmp(name, "unix:", 5) == 0;
     bool unix_path = unix_prefix && strspn(name + 5, "0123456789.") != strlen(name + 5);
@@ -477,7 +477,7 @@ static bool open_clipboard(x11_clipboard* clipboard, clipboard_request* request)
     } else {
         // Since libxcb 1.16 unix:7 is parsed as the relative socket "7". Parse
         // only :7[.screen] and retain the explicit Unix transport in display_socket.
-        if (!xcb_parse_display(unix_prefix ? name + 4 : name, &host, &display, &screen_number)) return false;
+        if (!xcb_parse_display(unix_prefix ? name + 4 : name, &host, &display, &screen_number)) goto cleanup;
         fd = display_socket(name, host, display, clipboard->deadline);
     }
     if (fd < 0) goto cleanup;
@@ -523,8 +523,8 @@ cleanup:
         xcb_disconnect(clipboard->connection);
         clipboard->connection = nullptr;
     }
-    wipe_bytes(wrapped, sizeof(wrapped));
-    if (cookie) XauDisposeAuth(cookie);
+    compat_c23_wipe(wrapped, sizeof(wrapped));
+    dispose_cookie(cookie);
     if (fd >= 0) close(fd);
     free(host);
     return opened;
@@ -596,7 +596,6 @@ static void read_clipboard(clipboard_request* request) {
 }
 
 PI_NAPI_EXPORT napi_value napi_register_module_v1(napi_env env, napi_value exports) {
-    set_function_export(env, exports, "getText", get_clipboard_text);
-    set_function_export(env, exports, "getImage", get_clipboard_image);
-    return exports;
+    return set_function_export(env, exports, "getText", get_clipboard_text) &&
+        set_function_export(env, exports, "getImage", get_clipboard_image) ? exports : nullptr;
 }

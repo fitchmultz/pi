@@ -67,6 +67,7 @@ enum LocalSocket {
 		var group = gid_t()
 		guard getpeereid(fd, &peer, &group) == 0, peer == getuid() else { throw CommandChannelError.notOwners }
 		try line.withUnsafeBytes { buffer in
+			guard let baseAddress = buffer.baseAddress else { return }
 			var sent = 0
 			while sent < buffer.count {
 				try wait(fd, for: Int16(POLLOUT), until: deadline)
@@ -75,7 +76,7 @@ enum LocalSocket {
 					guard ContinuousClock.now < deadline else { throw CommandChannelError.silent }
 					try cancellation.check()
 				} perform: {
-					write(fd, buffer.baseAddress! + sent, buffer.count - sent)
+					write(fd, baseAddress + sent, buffer.count - sent)
 				}
 				sent += n
 			}

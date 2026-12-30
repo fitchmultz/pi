@@ -5,6 +5,7 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { ChevronRightIcon, TerminalIcon } from "@earendil-works/pi-roam/v1/web";
 import { NoticeStrip, ToolCardLine, ToolCardPanel } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
+import { createElement } from "react";
 
 function present<T>(value: T | null): T {
 	assert.ok(value !== null);
@@ -40,11 +41,9 @@ for (const [width, height, phone, colorScheme] of [
 						durationMs={450}
 						end={<ChevronRightIcon />}
 						render={
-							phone ? (
-								(line) => <button {...line} type="button" onClick={press} />
-							) : (
-								<button className="probe-button" type="button" onClick={press} />
-							)
+							phone
+								? (line) => <button {...line} type="button" onClick={press} />
+								: createElement("button", { className: "probe-button", type: "button", onClick: press })
 						}
 					>
 						<strong>Ran</strong> {name}

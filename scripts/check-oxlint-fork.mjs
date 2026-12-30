@@ -1,10 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { accessSync } from "node:fs";
+import { accessSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import oxlintPackage from "oxlint/package.json" with { type: "json" };
 import { API } from "typescript/sync";
 import { getForkSources } from "./fork-sources.mjs";
 import { termuxCompiler } from "./termux-compiler.ts";
+
+if (existsSync("oxlint-suppressions.json")) {
+	throw new Error("Remove oxlint-suppressions.json; fork lint does not allow bulk suppressions.");
+}
+const [, major, minor] = /^(\d+)\.(\d+)\.\d+(?:\+.*)?$/.exec(oxlintPackage.version) ?? [];
+if (!(Number(major) > 1 || (Number(major) === 1 && Number(minor) >= 100))) {
+	throw new Error(`Fork lint requires oxlint >= 1.100.0; found ${oxlintPackage.version}.`);
+}
 
 const forkSources = getForkSources();
 
@@ -37,6 +46,9 @@ const result = spawnSync(
 	process.execPath,
 	[
 		oxlint,
+		"-c",
+		".oxlintrc.json",
+		"--disable-nested-config",
 		"--type-aware",
 		"--deny-warnings",
 		"--report-unused-disable-directives-severity",

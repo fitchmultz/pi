@@ -664,10 +664,12 @@ fn all_pids() -> Vec<i32> {
 /// returned, so the step is an ordinary group member by then. Linux signals a group under the lock that fork takes to
 /// add the child, so it misses none. Call before reaping: even an empty group's id cannot be reused yet.
 pub fn kill_group_after_exit(pid: u32) {
-    if cfg!(target_os = "macos") {
-        // SAFETY: plain signal delivery.
+    if cfg!(target_os = "macos")
+        && let Some(pid @ 2..) = positive_pid(pid)
+    {
+        // SAFETY: negating a PID greater than 1 targets only that process group.
         unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(-pid, libc::SIGKILL);
         }
     }
 }
@@ -822,23 +824,30 @@ pub fn exit_signal(status: ExitStatus) -> Option<u32> {
     status.signal().map(|signal| signal as u32)
 }
 
+fn positive_pid(pid: u32) -> Option<i32> {
+    i32::try_from(pid).ok().filter(|&pid| pid > 0)
+}
+
 pub fn process_alive(pid: u32) -> bool {
+    let Some(pid) = positive_pid(pid) else {
+        return false;
+    };
     // SAFETY: signal zero only checks process existence and permissions.
     unsafe {
-        libc::kill(pid as i32, 0) == 0
-            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        libc::kill(pid, 0) == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 }
 
 /// The kernel's birth stamp, not wall time at the daemon: a pid may have been reused since a holder died.
 #[cfg(target_vendor = "apple")]
 pub fn process_stamp(pid: u32) -> Option<u64> {
+    let pid = positive_pid(pid)?;
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: the buffer is correctly aligned and sized for this flavor; use only a complete result.
     unsafe {
         if libc::proc_pidinfo(
-            pid as i32,
+            pid,
             libc::PROC_PIDTBSDINFO,
             0,
             info.as_mut_ptr().cast(),
@@ -854,6 +863,7 @@ pub fn process_stamp(pid: u32) -> Option<u64> {
 
 #[cfg(not(target_vendor = "apple"))]
 pub fn process_stamp(pid: u32) -> Option<u64> {
+    let pid = positive_pid(pid)?;
     // proc_pid_stat(5): field 22 (starttime), following the parenthesized comm, which may contain ')'.
     let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let fields = stat.rsplit(|&b| b == b')').next()?;
@@ -933,6 +943,14 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn process_queries_reject_invalid_pids() {
+        for pid in [0, u32::MAX] {
+            assert!(!process_alive(pid), "invalid PID {pid} appeared alive");
+            assert_eq!(process_stamp(pid), None);
+        }
+    }
 
     #[test]
     fn ending_a_group_kills_what_the_program_left_running() {

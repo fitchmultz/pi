@@ -71,6 +71,8 @@ const flags = [
 	"-Wpedantic",
 	"-Wswitch-enum",
 	"-Wformat=2",
+	"-Wmissing-prototypes",
+	"-Wundef",
 	"-Wconversion",
 	"-Wsign-conversion",
 	"-Wshadow",
@@ -86,22 +88,26 @@ const hasClang = supported && spawnSync("clang", ["--version"], { stdio: "ignore
 const platformSource = join(native, "src/linux-platform-x11.c");
 
 it("passes Clang static analysis", { skip: !dependenciesAvailable || !hasClang }, () => {
-	execFileSync("clang", [
-		...flags,
-		...optimized,
-		"--analyze",
-		"-Xanalyzer",
-		"-analyzer-output=text",
-		"-Xanalyzer",
-		"-analyzer-werror",
-		platformSource,
-		x11,
-		worker,
-		sanitizer,
-	]);
+	for (const source of [platformSource, x11, worker, sanitizer]) {
+		execFileSync("clang", [
+			...flags,
+			...optimized,
+			"--analyze",
+			"-o",
+			"/dev/null",
+			"-Xanalyzer",
+			"-analyzer-output=text",
+			"-Xanalyzer",
+			"-analyzer-werror",
+			source,
+		]);
+	}
 });
 
-const profiles = ["optimized", "address,undefined", "thread"] as const;
+const addressSanitizers = hasClang
+	? "address,undefined,float-divide-by-zero,function"
+	: "address,undefined,float-divide-by-zero";
+const profiles = ["optimized", addressSanitizers, "thread"] as const;
 for (const profile of profiles) {
 	describe(`native Linux clipboard (${profile})`, { skip: !dependenciesAvailable, timeout: 90000 }, () => {
 		clipboardSuite(profile);
@@ -114,10 +120,10 @@ function clipboardSuite(profile: (typeof profiles)[number]) {
 	// Even an empty Node 24 process leaks 24 bytes in OpenSSL's ossl_load_builtin_compressions.
 	// Node 26 has https://github.com/nodejs/node/commit/3bdd2a95b2. Always sanitize the C executables.
 	const testNode =
-		profile === "optimized" || (profile === "address,undefined" && Number(process.versions.node.split(".")[0]) >= 26);
+		profile === "optimized" || (profile === addressSanitizers && Number(process.versions.node.split(".")[0]) >= 26);
 	const runtime: NodeJS.ProcessEnv = {};
 	if (profile === "thread") runtime.TSAN_OPTIONS = "halt_on_error=1";
-	if (profile === "address,undefined") {
+	if (profile === addressSanitizers) {
 		runtime.ASAN_OPTIONS = "detect_leaks=1:halt_on_error=1";
 		runtime.UBSAN_OPTIONS = "halt_on_error=1:print_stacktrace=1";
 	}
@@ -172,7 +178,7 @@ function clipboardSuite(profile: (typeof profiles)[number]) {
 			execFileSync(compiler, [...build, "-rdynamic", sanitizer, ...libs, "-o", join(directory, "sanitizer-test")]);
 		}
 		if (testNode) {
-			if (profile === "address,undefined") {
+			if (profile === addressSanitizers) {
 				const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
 				const library = hasClang ? `libclang_rt.asan-${arch}.so` : "libasan.so";
 				runtime.LD_PRELOAD = execFileSync(compiler, [`-print-file-name=${library}`], { encoding: "utf8" }).trim();
@@ -305,7 +311,7 @@ function clipboardSuite(profile: (typeof profiles)[number]) {
 		}
 	});
 
-	const workerExit = profile === "address,undefined" ? "worker-natural-exit" : "worker-exit";
+	const workerExit = profile === addressSanitizers ? "worker-natural-exit" : "worker-exit";
 	for (const mode of ["concurrent", "process-exit", workerExit]) {
 		it(`bounds private clipboard work and preserves cleanup: ${mode}`, async () => {
 			const { stdout } = await exec(

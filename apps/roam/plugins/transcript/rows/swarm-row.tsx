@@ -2,13 +2,12 @@
 // subagent report batches (`swarm-reports`): one full-width scannable strip showing total count, semantic status
 // pills, deduplicated shared root error bar (visible even while collapsed), and an expandable dense responsive grid.
 
-import { drawnInput, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
+import { INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { type EntryRecord, ErrorIcon, ExpandMoreIcon, SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { callStatus, liveNested, settledNested, toolCallOf } from "../cards.ts";
-import { saidOf, sentAtOf, textOf } from "../content.ts";
 import { useOpenConversation } from "../contract.web.ts";
 import { useMessageTime } from "../message-time.ts";
 import { messages } from "../messages.ts";
@@ -17,7 +16,6 @@ import { useOpenSteps } from "../steps-sheet.tsx";
 import {
 	formatElapsedMs,
 	normalizeSwarmError,
-	readNumber,
 	type SubagentIndex,
 	type SwarmCounts,
 	type SwarmStatus,
@@ -28,6 +26,7 @@ import {
 import { useLiveSelection, useSliceSubscribe, useTranscript } from "../transcript-context.ts";
 import { EntryRow } from "./entry-row.tsx";
 import styles from "./rows.module.css";
+import { reportOutcomeStatus, reportTile } from "./swarm-row-helpers.ts";
 import { UserRow } from "./user-row.tsx";
 import { WorkingMarkView } from "./working-mark.tsx";
 
@@ -65,118 +64,6 @@ function useSubagentIndex(): SubagentIndex {
 	const hold = useSessionAgent(session, SUBAGENTS_READ);
 	const rows = hold.kind === "ready" ? hold.held.data.subagents.rows : undefined;
 	return subagentIndexOf(rows);
-}
-
-/** Extracts an object property from an untrusted JSON value. */
-function readObject(value: unknown, key: string): object | undefined {
-	if (typeof value !== "object" || value === null) {
-		return undefined;
-	}
-	const descriptor = Object.getOwnPropertyDescriptor(value, key);
-	const raw: unknown = descriptor?.value;
-	if (typeof raw !== "object" || raw === null) {
-		return undefined;
-	}
-	return raw;
-}
-
-/** Extracts total tokens from a usage object (`totalTokens` or sum of input/output/cache counts). */
-function readUsageTokens(usage: object): number | undefined {
-	const total = readNumber(usage, "totalTokens");
-	if (total !== undefined) {
-		return total;
-	}
-	const input = readNumber(usage, "input");
-	const output = readNumber(usage, "output");
-	if (input === undefined && output === undefined) {
-		return undefined;
-	}
-	const cacheRead = readNumber(usage, "cacheRead") ?? 0;
-	const cacheWrite = readNumber(usage, "cacheWrite") ?? 0;
-	return (input ?? 0) + (output ?? 0) + cacheRead + cacheWrite;
-}
-
-/** Joins two optional metadata segments with a middle dot. */
-function joinMeta(first: string | undefined, second: string | undefined): string | undefined {
-	if (first === undefined) {
-		return second;
-	}
-	if (second === undefined) {
-		return first;
-	}
-	return `${first} · ${second}`;
-}
-
-/** Extracts compact usage metadata (tokens and/or dollar cost) from a report entry's `usage` payload when present. */
-function formatReportUsage(entry: EntryRecord, t: ReturnType<typeof messages.in>): string | undefined {
-	const payload = drawnInput(entry)?.data ?? entry.data;
-	const usage = readObject(payload, "usage");
-	if (usage === undefined) {
-		return undefined;
-	}
-	const totalTokens = readUsageTokens(usage);
-	const costObj = readObject(usage, "cost");
-	const costTotal = readNumber(usage, "cost") ?? (costObj === undefined ? undefined : readNumber(costObj, "total"));
-	const parts: string[] = [];
-	if (totalTokens !== undefined && totalTokens > 0) {
-		parts.push(`${t("tokenCount", totalTokens)} tok`);
-	}
-	if (costTotal !== undefined && costTotal > 0) {
-		parts.push(t("money", costTotal));
-	}
-	return parts.length > 0 ? parts.join(" · ") : undefined;
-}
-
-/** Maps a subagent report outcome to its `SwarmStatus`. */
-function reportOutcomeStatus(outcome: string | undefined): SwarmStatus {
-	if (outcome === "failed") {
-		return "failed";
-	}
-	if (outcome === "stopped") {
-		return "stopped";
-	}
-	return "done";
-}
-
-/** Formats an optional entry timestamp safely, returning `undefined` for missing or non-finite values. */
-function formatEntrySent(entry: EntryRecord, formatSent: (at: number) => string): string | undefined {
-	const sentAt = sentAtOf(entry);
-	if (sentAt === undefined || !Number.isFinite(sentAt)) {
-		return undefined;
-	}
-	return formatSent(sentAt);
-}
-
-/** Extracts the subagent author metadata from a standard or plugin-drawn input entry. */
-function reportSubagentAuthor(entry: EntryRecord, fallbackAuthor: ReturnType<typeof saidOf>["author"]) {
-	const author = drawnInput(entry)?.author ?? fallbackAuthor;
-	return author?.kind === "subagent" ? author : undefined;
-}
-
-/** Maps a subagent report entry (standard or plugin-drawn input) into a `SwarmTile`. */
-function reportTile(
-	entry: EntryRecord,
-	index: SubagentIndex,
-	t: ReturnType<typeof messages.in>,
-	formatSent: (at: number) => string,
-): SwarmTile {
-	const said = saidOf(entry, entry.model?.[0]?.content);
-	const subagentAuthor = reportSubagentAuthor(entry, said.author);
-	const text = textOf(said.content);
-	const conversation = subagentAuthor?.conversation;
-	const live = conversation === undefined ? undefined : index.byConversation.get(conversation);
-	const status = reportOutcomeStatus(subagentAuthor?.outcome);
-	const meta = joinMeta(formatReportUsage(entry, t), formatEntrySent(entry, formatSent));
-	return {
-		key: String(entry.id),
-		name: live?.name ?? subagentAuthor?.name ?? t("anAgent"),
-		status,
-		model: live?.model?.model,
-		meta,
-		error: status === "failed" ? text : undefined,
-		conversation,
-		reportText: text,
-	};
 }
 
 /** Renders a grouped report entry using its original renderer (`EntryRow` for plugin-drawn entries, else `UserRow`). */
@@ -512,7 +399,7 @@ function SwarmReportsBody({
 	sharedReasonKey,
 	targetKey,
 	expand,
-	scrollOnSelect,
+	scrollOnSelectRef,
 	onSelect,
 }: {
 	readonly tiles: readonly SwarmTile[];
@@ -521,23 +408,23 @@ function SwarmReportsBody({
 	readonly sharedReasonKey: string | undefined;
 	readonly targetKey: string | undefined;
 	readonly expand: object | undefined;
-	readonly scrollOnSelect: { current: boolean };
+	readonly scrollOnSelectRef: { current: boolean };
 	readonly onSelect: (tileKey: string) => void;
 }): ReactNode {
 	const { t } = useMessages(messages);
 	const previewRef = useRef<HTMLDivElement | null>(null);
 	useEffect(() => {
-		if (!scrollOnSelect.current || selected === undefined) {
+		if (!scrollOnSelectRef.current || selected === undefined) {
 			return;
 		}
-		scrollOnSelect.current = false;
+		scrollOnSelectRef.current = false;
 		const preview = previewRef.current;
 		if (preview === null) {
 			return;
 		}
 		const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 		preview.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
-	}, [selected, scrollOnSelect]);
+	}, [selected, scrollOnSelectRef]);
 	const selectedEntry = selected === undefined ? undefined : entriesByKey.get(selected.key);
 	return (
 		<>
@@ -629,15 +516,16 @@ function useInternalUpdatesState(
 			setSelectedKey(String(firstEntry.id));
 		}
 	}
-	useEffect(() => {
-		if (expand === undefined) {
-			return;
+	const [previousExpand, setPreviousExpand] = useState(expand);
+	if (previousExpand !== expand) {
+		setPreviousExpand(expand);
+		if (expand !== undefined) {
+			setOpen(true);
+			if (targetKey !== undefined) {
+				setSelectedKey(targetKey);
+			}
 		}
-		setOpen(true);
-		if (targetKey !== undefined) {
-			setSelectedKey(targetKey);
-		}
-	}, [expand, targetKey]);
+	}
 	return { open, toggleOpen: () => setOpen((was) => !was), selectedKey, setSelectedKey, targetKey };
 }
 
@@ -659,7 +547,7 @@ export function InternalUpdatesRowView({
 	const subagents = useSubagentIndex();
 	const isReports = kind === "swarm-reports";
 	const { open, toggleOpen, selectedKey, setSelectedKey, targetKey } = useInternalUpdatesState(kind, entries, expand);
-	const scrollPreviewOnSelect = useRef(false);
+	const scrollPreviewOnSelectRef = useRef(false);
 
 	const tiles = useMemo<readonly SwarmTile[]>(
 		() => (isReports ? entries.map((entry) => reportTile(entry, subagents, t, (at) => time(at).label)) : []),
@@ -717,9 +605,9 @@ export function InternalUpdatesRowView({
 					sharedReasonKey={sharedError?.reason.toLowerCase()}
 					targetKey={targetKey}
 					expand={expand}
-					scrollOnSelect={scrollPreviewOnSelect}
+					scrollOnSelectRef={scrollPreviewOnSelectRef}
 					onSelect={(tileKey) => {
-						scrollPreviewOnSelect.current = selectedKey !== tileKey;
+						scrollPreviewOnSelectRef.current = selectedKey !== tileKey;
 						setSelectedKey((prev) => (prev === tileKey ? undefined : tileKey));
 					}}
 				/>
@@ -863,6 +751,17 @@ function SwarmStrip({
 	const { t } = useMessages(messages);
 	const [open, setOpen] = useState(reveal !== undefined);
 	const [selectedKey, setSelectedKey] = useState<string | undefined>(() => revealedEntryKey(reveal));
+	const [lastReveal, setLastReveal] = useState(reveal);
+	if (lastReveal !== reveal) {
+		setLastReveal(reveal);
+		if (reveal !== undefined) {
+			setOpen(true);
+			const target = revealedEntryKey(reveal);
+			if (target !== undefined) {
+				setSelectedKey(target);
+			}
+		}
+	}
 	const previewRef = useRef<HTMLDivElement | null>(null);
 	const scrollPreviewOnSelect = useRef(false);
 	const hasLiveClock = open && tiles.some((tile) => tile.startedAt !== undefined);
@@ -871,20 +770,13 @@ function SwarmStrip({
 		if (!hasLiveClock) {
 			return;
 		}
-		setNow(Date.now());
+		const sync = setTimeout(() => setNow(Date.now()), 0);
 		const timer = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(timer);
+		return () => {
+			clearTimeout(sync);
+			clearInterval(timer);
+		};
 	}, [hasLiveClock]);
-	useEffect(() => {
-		if (reveal === undefined) {
-			return;
-		}
-		setOpen(true);
-		const target = revealedEntryKey(reveal);
-		if (target !== undefined) {
-			setSelectedKey(target);
-		}
-	}, [reveal]);
 	const { counts, sharedError } = useMemo(() => summarizeSwarm(tiles), [tiles]);
 	const selected = selectedKey === undefined ? undefined : tiles.find((tile) => tile.key === selectedKey);
 	const sharedReasonKey = sharedError?.reason.toLowerCase();
@@ -908,7 +800,12 @@ function SwarmStrip({
 				className={styles.swarmHead}
 				aria-expanded={open}
 				data-swarm-toggle=""
-				onClick={() => setOpen((was) => !was)}
+				onClick={() => {
+					if (!open) {
+						setNow(Date.now());
+					}
+					setOpen((was) => !was);
+				}}
 			>
 				<span className={styles.swarmIcon} aria-hidden="true">
 					{counts.running > 0 ? <WorkingMarkView working /> : <SmartToyIcon />}

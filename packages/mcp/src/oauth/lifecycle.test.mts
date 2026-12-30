@@ -167,7 +167,10 @@ describe("MCP OAuth discovery", () => {
 		const plaintext = "http://metadata.example/resource";
 		const issuer = "https://untrusted-issuer.example";
 		const fetched: string[] = [];
-		const redirects = new Map([[initial, next], [next, plaintext]]);
+		const redirects = new Map([
+			[initial, next],
+			[next, plaintext],
+		]);
 		// Act like a fetch implementation with automatic redirects, unless explicitly asked not to follow them.
 		const fetch: McpFetch = async (input, init) => {
 			const url = String(input);

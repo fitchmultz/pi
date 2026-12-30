@@ -90,17 +90,36 @@ feed_bytes=1048576
 # All of this run's files, beside <folder> (on its volume, so the last step is a rename of out/).
 work="$(mktemp -d "$target.XXXXXX")"
 mounted_point=""
+delta_pids=()
+delta_olds=()
 detach_mount() {
 	hdiutil detach -quiet "$1" || hdiutil detach -quiet -force "$1"
 }
 cleanup() {
+	local exit_code="$?"
+	trap '' INT TERM
+	trap - EXIT
+	if [ "${#delta_pids[@]}" -gt 0 ]; then
+		local pid
+		for pid in "${delta_pids[@]}"; do
+			kill "$pid" 2>/dev/null || true
+		done
+		for pid in "${delta_pids[@]}"; do
+			wait "$pid" 2>/dev/null || true
+		done
+		delta_pids=()
+	fi
 	if [ -n "$mounted_point" ]; then
 		detach_mount "$mounted_point" 2>/dev/null || true
 		mounted_point=""
 	fi
 	rm -rf "$work"
+	trap - INT TERM
+	exit "$exit_code"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 out="$work/out"
 archives="$out/archives"
 mkdir -p "$archives"
@@ -219,20 +238,30 @@ took "the channel's builds downloaded"
 while IFS=$'\t' read -r old url _; do
 	copy_app "$archives/${url#"$prefix"}" "$work/old-$old/$app_name"
 done <"$work/old"
-running=0
-while IFS=$'\t' read -r old _; do
-	{
-		"$bin/BinaryDelta" create --version 4 "$work/old-$old/$app_name" "$new_app" \
-			"$archives/$product_name$version-$old.delta" >"$work/delta-$old.log" 2>&1 && touch "$work/delta-$old.made"
+wait_deltas() {
+	local i pid old
+	for ((i = 0; i < ${#delta_olds[@]}; i++)); do
+		pid="${delta_pids[$i]}"
+		old="${delta_olds[$i]}"
+		if wait "$pid"; then
+			touch "$work/delta-$old.made"
+		fi
+		unset "delta_pids[$i]"
 		took "the delta from $old made"
-	} &
-	running=$((running + 1))
-	if [ "$running" = 2 ]; then
-		wait
-		running=0
+	done
+	delta_pids=()
+	delta_olds=()
+}
+while IFS=$'\t' read -r old _; do
+	"$bin/BinaryDelta" create --version 4 "$work/old-$old/$app_name" "$new_app" \
+		"$archives/$product_name$version-$old.delta" >"$work/delta-$old.log" 2>&1 &
+	delta_pids+=("$!")
+	delta_olds+=("$old")
+	if [ "${#delta_pids[@]}" -eq 2 ]; then
+		wait_deltas
 	fi
 done <"$work/old"
-wait
+wait_deltas
 while IFS=$'\t' read -r old _; do
 	[ -f "$work/delta-$old.made" ] || fail "BinaryDelta made no delta from $old: $(cat "$work/delta-$old.log")"
 done <"$work/old"

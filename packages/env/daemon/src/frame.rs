@@ -78,10 +78,10 @@ pub fn read_frame(input: &mut (impl Read + ?Sized)) -> io::Result<Option<Frame>>
     let kind = header[0];
     let id = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
     let json_length = u32::from_be_bytes([header[5], header[6], header[7], header[8]]) as usize;
-    if HEADER_SIZE + json_length > length {
-        return Err(invalid("JSON length out of range"));
-    }
-    let payload_length = length - HEADER_SIZE - json_length;
+    let payload_length = length
+        .checked_sub(HEADER_SIZE)
+        .and_then(|body_length| body_length.checked_sub(json_length))
+        .ok_or_else(|| invalid("JSON length out of range"))?;
     // Unparseable JSON leaves the framing intact: the frame arrives with `Value::Null` and gets an error reply.
     let json = if json_length == 0 {
         Value::Object(Default::default())
@@ -204,6 +204,17 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         }
         Ok(())
+    }
+
+    #[test]
+    fn rejects_a_json_length_that_could_wrap_on_32_bit_targets() {
+        let mut wire = (HEADER_SIZE as u32).to_be_bytes().to_vec();
+        wire.push(REQUEST);
+        wire.extend_from_slice(&1u32.to_be_bytes());
+        wire.extend_from_slice(&u32::MAX.to_be_bytes());
+        let error = read_frame(&mut wire.as_slice()).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "JSON length out of range");
     }
 
     #[test]

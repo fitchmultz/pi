@@ -5,7 +5,7 @@ import net from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const root = process.env.PI_PERF_REPO;
+const root = process.env["PI_PERF_REPO"];
 if (root === undefined || root === "") {
 	throw new Error("Use scripts/performance/run.mjs to select and isolate the source root");
 }

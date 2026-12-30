@@ -17,7 +17,7 @@ Example: node scripts/smoke-test-background-command-bundle.mjs packages/coding-a
 Exit codes: 0 passed/help; 1 failed or invalid arguments.
 `;
 /** @param {string} value */
-const quote = value => `'${value.replaceAll("'", `'\\''`)}'`;
+const quote = (value) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** @param {number} pid */
 async function waitForWorker(pid) {
@@ -25,7 +25,9 @@ async function waitForWorker(pid) {
 		try {
 			process.kill(pid, 0);
 		} catch (error) {
-			if (error instanceof Error && "code" in error && error.code === "ESRCH") {return true;}
+			if (error instanceof Error && "code" in error && error.code === "ESRCH") {
+				return true;
+			}
 			throw error;
 		}
 		await delay(20);
@@ -46,18 +48,29 @@ function workerReceipt(stdout, interrupted) {
 	// Record the worker before parsing any later line: a timeout may truncate the final event.
 	const lines = stdout.split("\n");
 	for (const [index, line] of lines.entries()) {
-		if (line.trim() === "") {continue;}
+		if (line.trim() === "") {
+			continue;
+		}
 		/** @type {unknown} */
 		let event;
 		try {
 			event = JSON.parse(line);
 		} catch (error) {
-			if (interrupted && index === lines.length - 1) {break;}
+			if (interrupted && index === lines.length - 1) {
+				break;
+			}
 			throw error;
 		}
-		if (!isObject(event) || event.type !== "tool_execution_end" || event.toolName !== "background_command" || event.isError === true) {continue;}
-		assert.ok(isObject(event.result) && isObject(event.result.details), "Expected worker PID");
-		const { pid, logFile } = event.result.details;
+		if (
+			!isObject(event) ||
+			event["type"] !== "tool_execution_end" ||
+			event["toolName"] !== "background_command" ||
+			event["isError"] === true
+		) {
+			continue;
+		}
+		assert.ok(isObject(event["result"]) && isObject(event["result"]["details"]), "Expected worker PID");
+		const { pid, logFile } = event["result"]["details"];
 		assert.ok(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0, "Expected worker PID");
 		return { pid, logFile };
 	}
@@ -69,8 +82,10 @@ function workerReceipt(stdout, interrupted) {
  * @param {string} tmpRoot
  */
 function checkedLog(logFile, tmpRoot) {
-	assert.ok(typeof logFile === "string" && logFile.startsWith(join(tmpRoot, "pi-background-commands-")),
-		`Expected --no-session logFile inside isolated TMPDIR (${tmpRoot}), got: ${String(logFile)}`);
+	assert.ok(
+		typeof logFile === "string" && logFile.startsWith(join(tmpRoot, "pi-background-commands-")),
+		`Expected --no-session logFile inside isolated TMPDIR (${tmpRoot}), got: ${String(logFile)}`,
+	);
 	return logFile;
 }
 
@@ -79,7 +94,7 @@ async function workerStatus(stateFile) {
 	/** @type {unknown} */
 	const state = JSON.parse(await readFile(stateFile, "utf8"));
 	assert.ok(isObject(state));
-	return state.status;
+	return state["status"];
 }
 
 /** @param {string} stateFile */
@@ -87,7 +102,9 @@ async function finalStatus(stateFile) {
 	let status;
 	for (let i = 0; i < 250; i++) {
 		status = await workerStatus(stateFile);
-		if (status !== "running") {return status;}
+		if (status !== "running") {
+			return status;
+		}
 		await delay(20);
 	}
 	return status;
@@ -103,7 +120,7 @@ async function finishWorker(logFile, release, marker) {
 	assert.equal(await workerStatus(stateFile), "running");
 	await writeFile(release, "go");
 	assert.equal(await finalStatus(stateFile), "succeeded");
-	assert.ok(await readFile(logFile, "utf8") === `${marker}\n`);
+	assert.ok((await readFile(logFile, "utf8")) === `${marker}\n`);
 }
 
 /**
@@ -117,9 +134,13 @@ async function cleanupWorker(pid, root, release) {
 		try {
 			process.kill(pid, "SIGKILL");
 		} catch (error) {
-			if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) {throw error;}
+			if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) {
+				throw error;
+			}
 		}
-		if (!(await waitForWorker(pid))) {throw new Error(`Worker ${pid} still alive; keeping ${root}`);}
+		if (!(await waitForWorker(pid))) {
+			throw new Error(`Worker ${pid} still alive; keeping ${root}`);
+		}
 		await rm(root, { recursive: true, force: true });
 		throw new Error(`Background worker ${pid} did not exit in time`);
 	}
@@ -135,14 +156,20 @@ async function collectOutput(child, stop) {
 	let stdout = "";
 	let stderr = "";
 	child.stdout.setEncoding("utf8");
-	child.stdout.on("data", (chunk) => { stdout += String(chunk); });
-	child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+	child.stdout.on("data", (chunk) => {
+		stdout += String(chunk);
+	});
+	child.stderr.on("data", (chunk) => {
+		stderr += String(chunk);
+	});
 	/** @type {{failure?: Error}} */
 	const result = {};
 	/** @type {number | null} */
 	const exitCode = await new Promise((resolveExit) => {
 		const timer = setTimeout(stop, 30_000);
-		child.once("error", (error) => { result.failure = error; });
+		child.once("error", (error) => {
+			result.failure = error;
+		});
 		child.once("close", (code) => {
 			clearTimeout(timer);
 			resolveExit(code);
@@ -152,11 +179,13 @@ async function collectOutput(child, stop) {
 }
 
 async function main() {
-	if (process.argv.slice(2).some(argument => argument === "--help" || argument === "-h")) {
+	if (process.argv.slice(2).some((argument) => argument === "--help" || argument === "-h")) {
 		process.stdout.write(usage);
 		return;
 	}
-	if (process.argv.length > 3 || process.argv[2]?.startsWith("-") === true) {throw new Error(usage);}
+	if (process.argv.length > 3 || process.argv[2]?.startsWith("-") === true) {
+		throw new Error(usage);
+	}
 	const cli = resolve(process.argv[2] ?? "packages/coding-agent/dist/bundle/cli.js");
 	const root = await mkdtemp(join(await realpath(tmpdir()), "pi-background-bundle-"));
 	const tmpRoot = join(root, "tmp");
@@ -169,19 +198,27 @@ async function main() {
 	/** @type {{interrupted?: Error}} */
 	const state = {};
 	function checkInterrupted() {
-		if (state.interrupted) {throw state.interrupted;}
+		if (state.interrupted) {
+			throw state.interrupted;
+		}
 	}
 	/** @param {NodeJS.Signals} [signal] */
 	const stop = (signal) => {
-		state.interrupted ??= new Error(signal !== undefined ? `Bundled smoke interrupted by ${signal}` : "Bundled CLI timed out");
-		if (child) {terminate(child, "SIGKILL");}
+		state.interrupted ??= new Error(
+			signal !== undefined ? `Bundled smoke interrupted by ${signal}` : "Bundled CLI timed out",
+		);
+		if (child) {
+			terminate(child, "SIGKILL");
+		}
 	};
 	process.on("SIGINT", stop);
 	process.on("SIGTERM", stop);
 	try {
 		await mkdir(tmpRoot);
 		const extension = join(root, "faux.mjs");
-		await writeFile(extension, `
+		await writeFile(
+			extension,
+			`
 import { registerFauxProvider, getApiProvider, fauxAssistantMessage, fauxToolCall } from ${JSON.stringify(new URL("../packages/ai/dist/compat.js", import.meta.url).href)};
 export default function (pi) {
   const faux = registerFauxProvider({ provider: "background-smoke", api: "background-smoke", models: [{ id: "background-smoke" }] });
@@ -197,22 +234,60 @@ export default function (pi) {
       cost: model.cost, contextWindow: model.contextWindow, maxTokens: model.maxTokens }],
   });
 }
-`);
+`,
+		);
 		checkInterrupted();
-		child = spawn(process.execPath, [cli, "--provider", "background-smoke", "--model", "background-smoke",
-			"--mode", "json", "--tools", "background_command", "--no-session", "--offline", "--no-context-files",
-			"--no-skills", "--no-prompt-templates", "--no-themes", "--no-extensions", "-e", "builtin:background-command", "-e", extension, "Start the held job"], {
-			cwd: root,
-			env: { ...process.env, BASH_ENV: undefined, ENV: undefined, HOME: root, TMPDIR: tmpRoot, TMP: tmpRoot, TEMP: tmpRoot, PI_CODING_AGENT_DIR: root, PI_PACKAGE_DIR: resolve(dirname(cli), "../.."), PI_OFFLINE: "1" },
-			stdio: ["ignore", "pipe", "pipe"],
-			detached,
-		});
+		child = spawn(
+			process.execPath,
+			[
+				cli,
+				"--provider",
+				"background-smoke",
+				"--model",
+				"background-smoke",
+				"--mode",
+				"json",
+				"--tools",
+				"background_command",
+				"--no-session",
+				"--offline",
+				"--no-context-files",
+				"--no-skills",
+				"--no-prompt-templates",
+				"--no-themes",
+				"--no-extensions",
+				"-e",
+				"builtin:background-command",
+				"-e",
+				extension,
+				"Start the held job",
+			],
+			{
+				cwd: root,
+				env: {
+					...process.env,
+					BASH_ENV: undefined,
+					ENV: undefined,
+					HOME: root,
+					TMPDIR: tmpRoot,
+					TMP: tmpRoot,
+					TEMP: tmpRoot,
+					PI_CODING_AGENT_DIR: root,
+					PI_PACKAGE_DIR: resolve(dirname(cli), "../.."),
+					PI_OFFLINE: "1",
+				},
+				stdio: ["ignore", "pipe", "pipe"],
+				detached,
+			},
+		);
 		const { stdout, stderr, exitCode, failure } = await collectOutput(child, stop);
 		child = undefined;
 		job = workerReceipt(stdout, state.interrupted !== undefined);
 		checkInterrupted();
 		const logFile = job && checkedLog(job.logFile, tmpRoot);
-		if (failure) {throw failure;}
+		if (failure) {
+			throw failure;
+		}
 		assert.equal(exitCode, 0, `CLI failed: ${stderr.slice(-8192)}\n${stdout.slice(-8192)}`);
 		assert.ok(logFile !== undefined, `No successful background start: ${stdout.slice(-8192)}`);
 		await finishWorker(logFile, release, marker);
@@ -225,7 +300,9 @@ export default function (pi) {
 		}
 	}
 	checkInterrupted();
-	console.log("PASS: dist/bundle/cli.js launched its shipped worker; the job finished after CLI exit with intact raw output.");
+	console.log(
+		"PASS: dist/bundle/cli.js launched its shipped worker; the job finished after CLI exit with intact raw output.",
+	);
 }
 
 try {

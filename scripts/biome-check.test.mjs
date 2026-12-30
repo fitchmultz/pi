@@ -10,7 +10,8 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const script = join(root, "scripts/biome-check.mjs");
 const configuration = await readFile(join(root, "biome.json"), "utf8");
 const mockedSuite = "packages/ai/test/openai-completions-tool-choice.test.ts";
-const hasNativeBinary = ["win32", "darwin", "linux"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
+const hasNativeBinary =
+	["win32", "darwin", "linux"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
 
 // 0f7daf39e repaired two mocked tests after this catalog model was delisted.
 const discardedCompat = `export function withAssertion() {
@@ -106,7 +107,7 @@ async function project(t, engine) {
 	if (engine === "wasm") {
 		const preload = join(cwd, "android.mjs");
 		await writeFile(preload, 'Object.defineProperty(process, "platform", { value: "android" });\n');
-		env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`;
+		env["NODE_OPTIONS"] = `--import=${pathToFileURL(preload).href}`;
 	}
 	/** @type {ProjectOptions} */
 	const options = { cwd, encoding: "utf8", env };
@@ -136,12 +137,17 @@ await test("model type check catches direct chat comparisons across line breaks 
 	const result = check();
 	assert.equal(result.status, 1, result.stderr);
 	assert.match(result.stderr, /Chat models may omit type/);
-	for (const file of Object.keys(files)) {assert.ok(result.stderr.includes(`${file}:1:`), result.stderr);}
+	for (const file of Object.keys(files)) {
+		assert.ok(result.stderr.includes(`${file}:1:`), result.stderr);
+	}
 	assert.ok(result.stderr.includes(`${mockedSuite}:2:`), result.stderr);
 	assert.ok(result.stderr.includes("packages/coding-agent/src/core/model.ts:3:"), result.stderr);
 
 	for (const file of Object.keys(files)) {
-		await writeFile(join(options.cwd, file), `// model.type === "chat"\nisModelType(model, "chat");\ngetModelType(model) === "chat";\n`);
+		await writeFile(
+			join(options.cwd, file),
+			`// model.type === "chat"\nisModelType(model, "chat");\ngetModelType(model) === "chat";\n`,
+		);
 	}
 	const clean = check();
 	assert.equal(clean.status, 0, clean.stderr);
@@ -153,7 +159,7 @@ await test("model type check catches direct chat comparisons across line breaks 
 
 await test("lockfile guard requires approval for dependencies nested inside workspaces", async (t) => {
 	const options = await project(t, "native");
-	options.env.PI_ALLOW_LOCKFILE_CHANGE = "";
+	options.env["PI_ALLOW_LOCKFILE_CHANGE"] = "";
 	const path = join(options.cwd, "package-lock.json");
 	const lock = {
 		packages: {
@@ -168,10 +174,21 @@ await test("lockfile guard requires approval for dependencies nested inside work
 	const check = () => spawnSync(process.execPath, [join(root, "scripts/check-lockfile-commit.mjs")], options);
 
 	await stage();
-	execFileSync("git", [
-		"-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "core.hooksPath=/dev/null",
-		"commit", "-qm", "base",
-	], options);
+	execFileSync(
+		"git",
+		[
+			"-c",
+			"user.name=Test",
+			"-c",
+			"user.email=test@example.org",
+			"-c",
+			"core.hooksPath=/dev/null",
+			"commit",
+			"-qm",
+			"base",
+		],
+		options,
+	);
 	lock.packages["packages/fixture"].version = "1.0.1";
 	await stage();
 	assert.equal(check().status, 0);
@@ -188,16 +205,19 @@ for (const engine of /** @type {const} */ (["native", "wasm"])) {
 		await t.test("respects independent formatting and lint support in check and write mode", async (sub) => {
 			const options = await project(sub, engine);
 			const { cwd } = options;
-			await writeFile(join(cwd, "biome.json"), `{
+			await writeFile(
+				join(cwd, "biome.json"),
+				`{
 	"files": { "includes": ["plugins/**"] },
 	"overrides": [
 		{ "includes": ["plugins/format-only.ts"], "linter": { "enabled": false } }
 	]
 }
-`);
+`,
+			);
 			await mkdir(join(cwd, "plugins"));
 			// As in Pi Roam's host-bridge stand-ins, HTML lint is enabled but formatting is off by default.
-			const html = "<html lang=\"en\"><body><p>Stand-in</p></body></html>\n";
+			const html = '<html lang="en"><body><p>Stand-in</p></body></html>\n';
 			const standIn = join(cwd, "plugins/stand-in.html");
 			const source = join(cwd, "plugins/format-only.ts");
 			await writeFile(standIn, html);
@@ -324,30 +344,33 @@ for (const engine of /** @type {const} */ (["native", "wasm"])) {
 			assert.equal(result.status, 0, result.stdout + result.stderr);
 		});
 
-		await t.test("--changed checks quoted and untracked paths without formatting them or linting unchanged files", async (sub) => {
-			const options = await project(sub, engine);
-			/** @param {string[]} args */
-			const git = (...args) => execFileSync("git", args, options);
-			const check = () => spawnSync(process.execPath, [script, "--changed"], options);
-			const src = join(options.cwd, "packages/ai/src");
-			await mkdir(src, { recursive: true });
-			const changed = join(src, 'changed "π"\nfile.ts');
-			const clean = "export const value = 1;\n";
-			const dirty = "export const value=1\n";
-			await writeFile(changed, clean);
-			await writeFile(join(src, "unchanged.ts"), dirty);
-			git("add", "packages");
-			git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base");
-			git("update-ref", "refs/remotes/origin/main", "HEAD");
-			await writeFile(changed, dirty);
-			assert.equal(check().status, 1);
-			assert.equal(await readFile(changed, "utf8"), dirty);
-			await writeFile(changed, clean);
-			const result = check();
-			assert.equal(result.status, 0, result.stdout + result.stderr);
-			await writeFile(join(src, "untracked.ts"), dirty);
-			assert.equal(check().status, 1);
-		});
+		await t.test(
+			"--changed checks quoted and untracked paths without formatting them or linting unchanged files",
+			async (sub) => {
+				const options = await project(sub, engine);
+				/** @param {string[]} args */
+				const git = (...args) => execFileSync("git", args, options);
+				const check = () => spawnSync(process.execPath, [script, "--changed"], options);
+				const src = join(options.cwd, "packages/ai/src");
+				await mkdir(src, { recursive: true });
+				const changed = join(src, 'changed "π"\nfile.ts');
+				const clean = "export const value = 1;\n";
+				const dirty = "export const value=1\n";
+				await writeFile(changed, clean);
+				await writeFile(join(src, "unchanged.ts"), dirty);
+				git("add", "packages");
+				git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base");
+				git("update-ref", "refs/remotes/origin/main", "HEAD");
+				await writeFile(changed, dirty);
+				assert.equal(check().status, 1);
+				assert.equal(await readFile(changed, "utf8"), dirty);
+				await writeFile(changed, clean);
+				const result = check();
+				assert.equal(result.status, 0, result.stdout + result.stderr);
+				await writeFile(join(src, "untracked.ts"), dirty);
+				assert.equal(check().status, 1);
+			},
+		);
 
 		for (const fixture of cases) {
 			await t.test(fixture.name, async (sub) => {
@@ -360,7 +383,9 @@ for (const engine of /** @type {const} */ (["native", "wasm"])) {
 				const result = spawnSync(process.execPath, [script], options);
 				const output = result.stdout + result.stderr;
 				assert.equal(result.status, fixture.errors !== undefined ? 1 : 0, output);
-				if (fixture.message) {assert.equal([...output.matchAll(fixture.message)].length, fixture.errors, output);}
+				if (fixture.message) {
+					assert.equal([...output.matchAll(fixture.message)].length, fixture.errors, output);
+				}
 			});
 		}
 	});

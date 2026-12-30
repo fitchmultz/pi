@@ -22,3 +22,4 @@ allow = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+required-git-spec = "rev"

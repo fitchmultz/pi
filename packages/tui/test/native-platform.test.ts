@@ -23,6 +23,8 @@ test("Darwin handles empty data and pasteboard exceptions", { skip: process.plat
 		"-Wpedantic",
 		"-Wswitch-enum",
 		"-Wformat=2",
+		"-Wmissing-prototypes",
+		"-Wundef",
 		"-Wconversion",
 		"-Wsign-conversion",
 		"-Wshadow",
@@ -34,6 +36,8 @@ test("Darwin handles empty data and pasteboard exceptions", { skip: process.plat
 			"-O2",
 			"-DNDEBUG",
 			"--analyze",
+			"-o",
+			"/dev/null",
 			"-Xanalyzer",
 			"-analyzer-output=text",
 			"-Xanalyzer",
@@ -43,7 +47,7 @@ test("Darwin handles empty data and pasteboard exceptions", { skip: process.plat
 	}
 	const sanitizer = ["-O1", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"];
 	for (const profile of [
-		[...sanitizer, "-fsanitize=address,undefined"],
+		[...sanitizer, "-fsanitize=address,undefined,float-divide-by-zero"],
 		[...sanitizer, "-fsanitize=thread"],
 		["-O2", "-DNDEBUG"],
 	]) {
@@ -103,10 +107,18 @@ for (const arch of ["x64", "arm64"]) {
 			const entrySize = binary.readUInt16LE(54);
 			const count = binary.readUInt16LE(56);
 			let loadSegments = 0;
+			let stackSegments = 0;
+			let relro = false;
 			for (let index = 0; index < count; index++) {
 				const entry = offset + index * entrySize;
-				assert.notEqual(binary.readUInt32LE(entry), 3, "Addon must not have a PT_INTERP segment");
-				if (binary.readUInt32LE(entry) !== 1) continue;
+				const type = binary.readUInt32LE(entry);
+				assert.notEqual(type, 3, "Addon must not have a PT_INTERP segment");
+				if (type === 0x6474e551) {
+					stackSegments++;
+					assert.equal(binary.readUInt32LE(entry + 4), 6, "PT_GNU_STACK must be read/write only");
+				}
+				if (type === 0x6474e552) relro = true; // PT_GNU_RELRO
+				if (type !== 1) continue;
 				loadSegments++;
 				const fileOffset = binary.readBigUInt64LE(entry + 8);
 				const address = binary.readBigUInt64LE(entry + 16);
@@ -114,6 +126,8 @@ for (const arch of ["x64", "arm64"]) {
 				assert.ok(binary.readBigUInt64LE(entry + 48) >= pageSize);
 			}
 			assert.ok(loadSegments > 0);
+			assert.equal(stackSegments, 1, "Addon must declare one PT_GNU_STACK segment");
+			assert.ok(relro, "Addon must have a PT_GNU_RELRO segment");
 			const needed = linuxDependencies(binary);
 			for (const lib of ["libxcb.so.1", "libXau.so.6", "libXdmcp.so.6"]) assert.ok(needed.includes(lib));
 			const musl = arch === "arm64" ? "libc.musl-aarch64.so.1" : "libc.musl-x86_64.so.1";

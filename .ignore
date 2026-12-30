@@ -1,0 +1,16 @@
+# Generated and frozen source artifacts
+/packages/ai/src/providers/data/
+/packages/ai/src/models.generated.ts
+/packages/ai/catalog/google-images.generated.json
+/packages/ai/catalog/sources.snapshot.json.br
+/apps/roam/plugins/host-bridge/signed-out.generated.ts
+/apps/roam/plugins/html-widgets/state-bridge.generated.ts
+/apps/roam/plugins/host-bridge/spec/fixture/stand-in*.js
+/apps/roam/src/migrate/prereset.ts
+/apps/roam/src/migrate/reset.ts
+/packages/coding-agent/examples/extensions/doom-overlay/doom/build/
+
+# Vendored assets
+/apps/roam/plugins/providers/provider-logos.ts
+/apps/roam/plugins/terminals/vendor/
+/packages/coding-agent/src/core/export-html/vendor/

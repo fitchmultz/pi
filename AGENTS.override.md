@@ -54,6 +54,8 @@ Maintain feature, behavior, and capability parity across the Pi coding agent (`p
 
 ## Code Quality
 
+- Before writing new code, search the repository for existing functions that already do what you need, and call them instead of writing your own.
+- Keep generated, vendored, and hydrated paths excluded from agent searches via root `.ignore` (synchronized with `.gitattributes`).
 - Read relevant sections/functions first and read files in full before editing them. Follow sibling adapter/provider/command patterns unless stating why you deviate.
 - Never use `any` in fork-owned code. Use strict types internally and parse `unknown` at trust boundaries.
 - Distinguish union variants via tagged `kind` fields (`switch`), never `in` except at untyped trust boundaries or frozen wire formats.
@@ -85,18 +87,21 @@ Maintain feature, behavior, and capability parity across the Pi coding agent (`p
 
 ## Rule enforcement
 
-Keep this table aligned with executable checks and the [Standards Adoption Record](FORK.md#standards-adoption-record). Document negative runtime test exceptions there. Scope other exceptions in tool configuration or dated entries in `scripts/waivers.json` and record the reason and expiry date there.
+Keep this table aligned with executable checks and the [Standards Adoption Record](FORK.md#standards-adoption-record). Document negative runtime test exceptions there. Scope ordinary tool-level exceptions in tool configuration or per-path `sizeOverrides`, and record standing waivers in `.fitchhub/standards-record.json` (enforced by `scripts/check-waivers.mjs --probe`).
 
 | Rule | Enforcement |
 | --- | --- |
 | Default full-suite tests isolate HOME and credentials | `test.sh` + `scripts/test-runner.test.mjs` |
-| Fork-added TS/JS files satisfy strict type-aware Oxlint rules with zero warnings and belong to `tsconfig.json`, `scripts/tsconfig.json`, or `apps/roam/tsconfig.json` | `scripts/check-oxlint-fork.mjs` + `.oxlintrc.json` + `scripts/fork-sources.mjs` (`npm run check`) |
-| No explicit `any` in fork-added TS/JS (including JSDoc) and no inline suppressions in production. Only negative runtime tests may use rule-specific `oxlint-disable-next-line` immediately before the covered token, with a reason and a `QX-NNN` ID documented in `FORK.md`. Never disable `typescript/no-explicit-any`. Described `@ts-expect-error` is limited to `*.{test,spec}-d.{ts,mts,cts}`. Waivers must have unique IDs and be valid and unexpired. | `scripts/check-fork-standards.mjs` + `.oxlintrc.json` (`npm run check`) |
-| Fork-added scripts type-check under strict `checkJs`, `noUncheckedIndexedAccess`, and `exactOptionalPropertyTypes` | `tsc --build scripts/tsconfig.json` (`npm run check`) |
+| Fork-added TS/JS files satisfy strict type-aware Oxlint `v6.4` rules (`oxlint@1.100.0`, including React/JSX/JSX-a11y and test `max-lines: 2000`, `--disable-nested-config`, no `oxlint-suppressions.json`) with zero warnings and belong to `tsconfig.json`, `scripts/tsconfig.json`, or `apps/roam/tsconfig.json` | `scripts/check-oxlint-fork.mjs` + `.oxlintrc.json` + `scripts/fork-sources.mjs` (`npm run check`) |
+| No explicit `any` in fork-added TS/JS (including JSDoc) and no inline suppressions in production. Only negative runtime tests may use rule-specific `oxlint-disable-next-line` immediately before the covered token, with a reason and a `QX-NNN` ID documented in `FORK.md` (with stale `QX-*` checks). Never disable `typescript/no-explicit-any`. Described `@ts-expect-error` is limited to `*.{test,spec}-d.{ts,tsx,mts,cts}`. | `scripts/check-fork-standards.mjs` + `.oxlintrc.json` (`npm run check`) |
+| Repository standards record, standing waivers, and `sizeOverrides` satisfy `waivers.schema.json` with valid, unexpired, tracked entries and passing probes | `scripts/check-waivers.mjs --probe` against `.fitchhub/standards-record.json` (`npm run check`) |
+| Fork-added files stay within 48 KiB production / 80 KiB test raw-byte ceilings and per-stack physical line caps | `scripts/check-fork-size.mjs` -> `scripts/check-size.sh` (`npm run check`) |
+| Tier 1 untouched upstream paths never drift silently or gain untracked files | `scripts/check-tier1-upstream.mjs` (`npm run check`) |
+| Fork-added scripts type-check under `v6.4` strict `tsc` flags (`checkJs`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noPropertyAccessFromIndexSignature`, `ES2025`, `ESNext.Disposable`) | `tsc --build scripts/tsconfig.json` (`npm run check`) |
 | Tracked `*.d.ts` declarations and module-augmentation targets type-check with `skipLibCheck: false` | `scripts/check-declarations.mjs` + `tsconfig.declarations.json` + `tsconfig.declarations.roam.json` (`npm run check`) |
-| Fork-owned shell scripts and GitHub Actions workflows pass static analysis | `scripts/check-shell-and-workflows.mjs` (`shellcheck` + `actionlint`, `.github/actionlint.yaml`, `npm run check`) |
-| Linux clipboard prebuilds satisfy glibc 2.28 / musl 1.2.5 ELF, symbol-version, and arm64 64 KiB page-size invariants; Darwin and Linux C23 addons pass strict warnings, static analysis, ASan/UBSan, and TSan | `packages/tui/native/linux/build.sh --verify` (`.github/workflows/ci.yml`), `packages/tui/test/native-clipboard-linux.test.ts`, `packages/tui/test/native-platform.test.ts` |
-| Rust `pi-env` daemon enforces strict lints, zero build warnings, dependency/advisory/license policy, release tests, and Linux x64 ASan | `packages/env/daemon/Cargo.toml`, `packages/env/daemon/deny.toml`, `.github/workflows/env.yml` (`cargo clippy`, `cargo deny`, `cargo test --release`, nightly `-Zsanitizer=address`) |
+| Fork-owned shell scripts and GitHub Actions workflows pass static analysis, `command -v shellcheck`, and SHA-pin / container-digest / cross-OS `runs-on` verification | `scripts/check-shell-and-workflows.mjs` (dynamic fork shell discovery + `shellcheck`, `actionlint`, `.github/actionlint.yaml`, `npm run check`) |
+| Linux clipboard prebuilds satisfy glibc 2.28 / musl 1.2.5 ELF, symbol-version, arm64 64 KiB page-size, and `GNU_STACK`/`GNU_RELRO` `readelf` invariants; Darwin and Linux C23 `v1.4` addons (`compat_c23.h`) pass `-Wmissing-prototypes -Wundef`, static analysis, ASan/UBSan (`-fsanitize=undefined,float-divide-by-zero`, plus Linux `-fsanitize=function`), and TSan | `packages/tui/native/linux/build.sh --verify` (`.github/workflows/ci.yml`), `packages/tui/test/native-clipboard-linux.test.ts`, `packages/tui/test/native-platform.test.ts` |
+| Rust `v2.4` `pi-env` daemon (`1.101.0`) enforces `rustfmt.toml`, `clippy.toml`, strict lints (`--message-format=short`), zero build warnings, `deny.toml` `v2.4` dependency/advisory/license policy, release tests, and Linux x64 ASan | `packages/env/daemon/Cargo.toml`, `packages/env/daemon/rustfmt.toml`, `packages/env/daemon/clippy.toml`, `packages/env/daemon/deny.toml`, `.github/workflows/env.yml` (`cargo clippy`, `cargo deny`, `cargo test --release`, nightly `-Zsanitizer=address`) |
 | Mocked completions tests use typed fixtures instead of discarded catalog `compat` | `scripts/biome/stable-payload-fixtures.grit` + `scripts/biome-check.test.mjs` |
 | `packages/coding-agent` resolves package assets via `src/config.ts`, never `__dirname` / `import.meta.dirname` | `scripts/biome/coding-agent-asset-paths.grit` (`biome.json` override) + `scripts/biome-check.test.mjs` |
 | Chat-model checks handle omitted `type` | `scripts/check-model-type-comparison.mjs` (`npm run check`) + `scripts/biome-check.test.mjs` |

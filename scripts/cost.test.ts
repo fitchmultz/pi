@@ -224,10 +224,11 @@ await test("scopes copied fork usage to the original working directory", (t) => 
 	const parentSession = f.write("--work-one--/parent.jsonl", { id: "parent", cwd: "/work/one", timestamp: recent }, [
 		inherited,
 	]);
-	f.write("agent-runs/parent/child/session.jsonl", { id: "child", cwd: "/work/two", timestamp: recent, parentSession }, [
-		inherited,
-		assistant("child", { model: "child-model" }),
-	]);
+	f.write(
+		"agent-runs/parent/child/session.jsonl",
+		{ id: "child", cwd: "/work/two", timestamp: recent, parentSession },
+		[inherited, assistant("child", { model: "child-model" })],
+	);
 
 	assert.partialDeepStrictEqual(JSON.parse(f.run("--json")), { total: { requests: 2, cost: { total: 2 } } });
 	const scopedCases: readonly (readonly [string, string])[] = [

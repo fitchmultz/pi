@@ -15,7 +15,6 @@ import {
 	renameSync,
 	rmdirSync,
 	rmSync,
-	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +24,7 @@ import { inspect } from "node:util";
 import { getBackgroundCommandWorker } from "../../config.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
 import { type BashSpawnContext, createLocalBashOperations, ShellTimeoutError } from "../../core/tools/local-shell.ts";
+import { atomicWritePrivateFileSync } from "../../utils/atomic-file.ts";
 import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 
 const CONTROL_DIRECTORY = "control";
@@ -323,18 +323,7 @@ export function summarizeBackgroundCommand({ command, ...job }: BackgroundComman
 }
 
 function saveJson(path: string, value: unknown): void {
-	const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-	try {
-		writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
-		renameSync(temporary, path);
-	} catch (error) {
-		try {
-			unlinkSync(temporary);
-		} catch {
-			// The temporary file may not have been created or may already have been renamed.
-		}
-		throw error;
-	}
+	atomicWritePrivateFileSync(path, JSON.stringify(value));
 }
 
 function loadJobRecord(directory: string, id: string): JobRecord {

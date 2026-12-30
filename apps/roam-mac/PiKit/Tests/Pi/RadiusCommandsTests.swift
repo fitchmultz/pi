@@ -276,12 +276,14 @@ import Testing
 	@Test func uppercaseSchemesAndLoopbackHostsAreAcceptedInRadiusAddressesAndGateways() async throws {
 		#expect(isRadiusGateway("HTTPS://RADIUS.PI.DEV"))
 		#expect(isRadiusGateway("HTTP://LOCALHOST:8080"))
+		let grantURL = try #require(URL(string: "HTTPS://ABC.RDTUN.COM/__grant?token=t"))
+		let loopbackGrantURL = try #require(URL(string: "HTTP://LOCALHOST:8080/__grant"))
 		#expect(
 			try await Self.open(#"{"kind":"grant","url":"HTTPS://ABC.RDTUN.COM/__grant?token=t"}"#).0
-				== .grant(URL(string: "HTTPS://ABC.RDTUN.COM/__grant?token=t")!))
+				== .grant(grantURL))
 		#expect(
 			try await Self.open(#"{"kind":"grant","url":"HTTP://LOCALHOST:8080/__grant"}"#).0
-				== .grant(URL(string: "HTTP://LOCALHOST:8080/__grant")!))
+				== .grant(loopbackGrantURL))
 		let (channel, held) = try Self.channel(
 			answering: #"{"status":"signingIn","way":"browser","url":"HTTP://LOCALHOST:8080/authorize"}"#)
 		defer { held.close() }

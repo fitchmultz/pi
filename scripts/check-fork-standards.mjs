@@ -1,5 +1,5 @@
 // The synced upstream release owns existing files. Never infer ownership from the depth of a CI checkout.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getLeadingCommentRanges, isToken, SyntaxKind } from "typescript/ast";
@@ -12,19 +12,108 @@ const suppression = /\b(?:biome-ignore|eslint-disable|oxlint-disable)\b|@ts-(?:i
 const qualityException = /^\/\/\s*oxlint-disable-next-line\s+(.+?)\s+--\s+(QX-\d{3}):\s+\S/;
 const ruleName = /^(?:@?[a-z0-9-]+\/)*[a-z0-9][a-z0-9-]*$/;
 
+/** @typedef {{ kind: "source" } | { kind: "config"; files: ReadonlySet<string>; tokens: ReadonlySet<string> }} DocumentedException */
+
 /**
  * @param {string} markdown
- * @returns {Set<string>}
+ * @returns {Map<string, DocumentedException>}
  */
 export function readDocumentedExceptions(markdown) {
-	/** @type {Set<string>} */
-	const ids = new Set();
-	for (const match of markdown.matchAll(/^\*\*(QX-\d{3}):/gm)) {
-		if (match[1] !== undefined) {
-			ids.add(match[1]);
+	/** @type {Map<string, DocumentedException>} */
+	const records = new Map();
+	for (const section of markdown.split(/(?=^(?:\*\*QX-\d{3}:|#{1,6} ))/m)) {
+		const id = /^\*\*(QX-\d{3}):/.exec(section)?.[1];
+		if (id === undefined) {
+			continue;
+		}
+		const files = new Set(
+			Array.from(section.matchAll(/\]\(([^()\s#]+)(?:#[^()\s]*)?\)/g), (match) => match[1]).filter(
+				(file) => file !== undefined,
+			),
+		);
+		const tokens = new Set(
+			Array.from(section.matchAll(/`([^`\n]+)`/g), (match) => match[1]).filter((token) => token !== undefined),
+		);
+		records.set(id, files.has(".oxlintrc.json") ? { kind: "config", files, tokens } : { kind: "source" });
+	}
+	return records;
+}
+
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isMapping(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** @param {unknown} value @returns {readonly unknown[]} */
+function sequence(value) {
+	return Array.isArray(value) ? value : [];
+}
+
+/**
+ * @param {Extract<DocumentedException, {kind: "config"}>} record
+ * @param {unknown} config
+ */
+function hasConfigException({ files, tokens }, config) {
+	if (!isMapping(config)) {
+		return false;
+	}
+	const rules = config["rules"];
+	if (tokens.has("allowForKnownSafeCalls") && isMapping(rules)) {
+		const [severity, options] = sequence(rules["typescript/no-floating-promises"]);
+		if (
+			(severity === "error" || severity === "warn") &&
+			isMapping(options) &&
+			sequence(options["allowForKnownSafeCalls"]).some((call) => {
+				if (!isMapping(call) || call["from"] !== "file") {
+					return false;
+				}
+				const { name, path } = call;
+				return (
+					typeof path === "string" &&
+					files.has(path) &&
+					(typeof name === "string"
+						? tokens.has(name)
+						: sequence(name).some((symbol) => typeof symbol === "string" && tokens.has(symbol)))
+				);
+			})
+		) {
+			return true;
 		}
 	}
-	return ids;
+
+	return sequence(config["overrides"]).some((override) => {
+		if (
+			!isMapping(override) ||
+			!sequence(override["files"]).some((file) => typeof file === "string" && files.has(file))
+		) {
+			return false;
+		}
+		const overrideRules = override["rules"];
+		return (
+			isMapping(overrideRules) &&
+			Object.entries(overrideRules).some(
+				([rule, setting]) => tokens.has(rule) && (sequence(setting)[0] ?? setting) === "off",
+			)
+		);
+	});
+}
+
+/**
+ * @param {ReadonlyMap<string, DocumentedException>} documented
+ * @param {ReadonlySet<string>} used
+ * @param {unknown} config
+ */
+export function checkStaleExceptions(documented, used, config) {
+	/** @type {string[]} */
+	const failures = [];
+	for (const [id, record] of documented) {
+		if (record.kind === "source" && !used.has(id)) {
+			failures.push(`FORK.md: stale ${id}: no matching inline suppression in a fork-added runtime test`);
+		} else if (record.kind === "config" && !hasConfigException(record, config)) {
+			failures.push(`FORK.md: stale ${id}: no matching exception in .oxlintrc.json`);
+		}
+	}
+	return failures;
 }
 
 /**
@@ -37,12 +126,13 @@ function findAny(node) {
 
 /**
  * @param {readonly { file: string; text: string }[]} entries
- * @param {ReadonlySet<string>} documented
- * @returns {string[]}
+ * @param {ReadonlyMap<string, DocumentedException>} documented
  */
 export function checkSourceEntries(entries, documented) {
 	/** @type {string[]} */
 	const failures = [];
+	/** @type {Set<string>} */
+	const used = new Set();
 	const api = new API({ cwd: process.cwd(), tsserverPath: termuxCompiler });
 	try {
 		for (const { file, text } of entries) {
@@ -50,7 +140,7 @@ export function checkSourceEntries(entries, documented) {
 			const checkJsDoc = checkTypes && /\.[cm]?[jt]sx?$/.test(file);
 			const checkComments = text.search(suppression) !== -1;
 			const runtimeTest = /(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
-			const typeTest = /\.(?:test|spec)-d\.[cm]?ts$/.test(file);
+			const typeTest = /\.(?:test|spec)-d\.(?:[cm]?ts|tsx)$/.test(file);
 			if (!checkTypes && !checkComments) {
 				continue;
 			}
@@ -71,19 +161,27 @@ export function checkSourceEntries(entries, documented) {
 				 * @param {number} start
 				 */
 				function allowedException(from, position, start) {
-					const comment = getLeadingCommentRanges(text, from)?.find(({ pos, end }) => pos <= position && position < end);
+					const comment = getLeadingCommentRanges(text, from)?.find(
+						({ pos, end }) => pos <= position && position < end,
+					);
 					if (!comment || start === text.length || text.slice(comment.end, start).trim() !== "") {
 						return false;
 					}
 					const match = qualityException.exec(text.slice(comment.pos, comment.end));
-					return (
+					if (
 						match?.[1] !== undefined &&
 						match[2] !== undefined &&
-						documented.has(match[2]) &&
-						match[1].split(/\s*,\s*|\s+/).every((rule) => ruleName.test(rule) && !rule.endsWith("no-explicit-any")) &&
+						documented.get(match[2])?.kind === "source" &&
+						match[1]
+							.split(/\s*,\s*|\s+/)
+							.every((rule) => ruleName.test(rule) && !rule.endsWith("no-explicit-any")) &&
 						sourceFile.getLineAndCharacterOfPosition(comment.end).line + 1 ===
 							sourceFile.getLineAndCharacterOfPosition(start).line
-					);
+					) {
+						used.add(match[2]);
+						return true;
+					}
+					return false;
 				}
 				/**
 				 * @param {number} from
@@ -162,79 +260,17 @@ export function checkSourceEntries(entries, documented) {
 	} finally {
 		api.close();
 	}
-	return failures;
-}
-
-/**
- * @param {unknown} waivers
- * @param {string} [waiverPath]
- * @param {string} [today]
- * @returns {string[]}
- */
-export function checkWaivers(
-	waivers,
-	waiverPath = "scripts/waivers.json",
-	today = new Date().toISOString().slice(0, 10),
-) {
-	if (!Array.isArray(waivers)) {
-		throw new Error(`${waiverPath}: expected an array of waivers`);
-	}
-	/** @type {Set<string>} */
-	const waiverIds = new Set();
-	/** @type {string[]} */
-	const failures = [];
-	/**
-	 * @param {unknown} waiver
-	 * @param {number} index
-	 */
-	function checkWaiver(waiver, index) {
-		if (typeof waiver !== "object" || waiver === null || Array.isArray(waiver)) {
-			throw new Error(`${waiverPath}: waiver ${index} must be an object`);
-		}
-		/** @param {string} key */
-		const field = (key) => {
-			/** @type {unknown} */
-			const value = Reflect.get(waiver, key);
-			if (typeof value !== "string" || value.trim() === "") {
-				throw new Error(`${waiverPath}: waiver ${index} needs ${key}`);
-			}
-			return value;
-		};
-		const id = field("id");
-		if (waiverIds.has(id)) {
-			throw new Error(`${waiverPath}: duplicate waiver id ${id}`);
-		}
-		waiverIds.add(id);
-		for (const key of ["rule", "scope", "reason", "compensatingCheck"]) {
-			field(key);
-		}
-		const expiry = field("expiry");
-		if (
-			!/^\d{4}-\d\d-\d\d$/.test(expiry) ||
-			!Number.isFinite(Date.parse(expiry)) ||
-			new Date(expiry).toISOString().slice(0, 10) !== expiry
-		) {
-			throw new Error(`${waiverPath}: ${id} needs a valid YYYY-MM-DD expiry`);
-		}
-		if (expiry < today) {
-			failures.push(`${waiverPath}: ${id} expired on ${expiry}`);
-		}
-	}
-	waivers.forEach(checkWaiver);
-	return failures;
+	return { failures, used };
 }
 
 function main() {
 	const files = getForkSources();
 	const documented = readDocumentedExceptions(readFileSync("FORK.md", "utf8"));
+	/** @type {unknown} */
+	const config = JSON.parse(readFileSync(".oxlintrc.json", "utf8"));
 	const entries = files.map((file) => ({ file, text: readFileSync(file, "utf8") }));
-	const failures = checkSourceEntries(entries, documented);
-	const waiverPath = "scripts/waivers.json";
-	if (existsSync(waiverPath)) {
-		/** @type {unknown} */
-		const waivers = JSON.parse(readFileSync(waiverPath, "utf8"));
-		failures.push(...checkWaivers(waivers, waiverPath));
-	}
+	const { failures, used } = checkSourceEntries(entries, documented);
+	failures.push(...checkStaleExceptions(documented, used, config));
 	if (failures.length !== 0) {
 		console.error(failures.join("\n"));
 		process.exitCode = 1;

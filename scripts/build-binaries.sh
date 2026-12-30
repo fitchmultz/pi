@@ -182,23 +182,53 @@ if [[ "$NO_ARCHIVE" == "false" ]]; then
     # Create archives
     cd "$OUTPUT_DIR"
 
+    cleanup() {
+        local status=$?
+        trap '' INT TERM
+        trap - EXIT
+        if [[ -n "$child_pid" ]]; then
+            kill -TERM -- "-$child_pid" 2>/dev/null || kill -TERM "$child_pid" 2>/dev/null || :
+            wait "$child_pid" 2>/dev/null || :
+            child_pid=""
+        fi
+        if [[ -d pi && ! -e "$platform" ]]; then
+            mv pi "$platform" || :
+        fi
+        if [[ -n "$temporary_archive" ]]; then
+            rm -f "$temporary_archive"
+        fi
+        trap - INT TERM
+        exit "$status"
+    }
+
     for platform in "${PLATFORMS[@]}"; do
         # Use a wrapper directory for mise compatibility.
         echo "Creating pi-$platform.tar.gz..."
         (
             set -euo pipefail
             temporary_archive=""
-            trap '
-                if [[ -d pi && ! -e "$platform" ]]; then mv pi "$platform" || :; fi
-                if [[ -n "$temporary_archive" ]]; then rm -f "$temporary_archive"; fi
-            ' EXIT
+            child_pid=""
+            trap cleanup EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+
             temporary_archive="$(mktemp "./pi-$platform.tar.gz.XXXXXX")"
             mv "$platform" pi
-            tar -czf "$temporary_archive" pi
+            set -m
+            tar -czf "$temporary_archive" pi &
+            child_pid=$!
+            set +m
+            if wait "$child_pid"; then
+                child_pid=""
+            else
+                tar_status=$?
+                child_pid=""
+                exit "$tar_status"
+            fi
             mv pi "$platform"
             chmod '=rw' "$temporary_archive"
             mv "$temporary_archive" "pi-$platform.tar.gz"
-            trap - EXIT
+            temporary_archive=""
         )
     done
 

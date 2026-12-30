@@ -1,0 +1,10 @@
+allow-dbg-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
+allow-unwrap-types = ["std::sync::LockResult"]
+cognitive-complexity-threshold = 25
+
+disallowed-types = [{ path = "std::collections::LinkedList", reason = "Use Vec, VecDeque, or a slot pool instead of pointer-chasing linked lists" }]

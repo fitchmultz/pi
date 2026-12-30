@@ -10,7 +10,7 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
-#if __STDC_VERSION__ < 202311L
+#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L
 // The Windows-only build still uses C11.
 #define nullptr NULL
 #endif
@@ -29,6 +29,8 @@ typedef struct napi_value__* napi_value;
 typedef struct napi_callback_info__* napi_callback_info;
 typedef struct napi_async_work__* napi_async_work;
 typedef struct napi_deferred__* napi_deferred;
+
+PI_NAPI_EXPORT napi_value PI_NAPI_CALL napi_register_module_v1(napi_env env, napi_value exports);
 
 // Match Node's js_native_api_types.h, including the enum type in callback signatures.
 typedef enum {
@@ -136,16 +138,19 @@ static inline napi_value fail(napi_env env, const char* message) {
     return undefined_value(env);
 }
 
-static inline void set_function_export(napi_env env, napi_value exports, const char* name, napi_callback callback) {
+static inline bool set_function_export(napi_env env, napi_value exports, const char* name, napi_callback callback) {
     napi_create_function_fn create_function;
     napi_set_named_property_fn set_property;
     PI_LOAD_SYMBOL(create_function, "napi_create_function");
     PI_LOAD_SYMBOL(set_property, "napi_set_named_property");
     napi_value fn;
-    if (create_function && set_property &&
-        create_function(env, name, NAPI_AUTO_LENGTH, callback, nullptr, &fn) == napi_ok) {
-        set_property(env, exports, name, fn);
-    }
+    napi_status status = create_function && set_property
+        ? create_function(env, name, NAPI_AUTO_LENGTH, callback, nullptr, &fn)
+        : napi_generic_failure;
+    if (status == napi_ok) status = set_property(env, exports, name, fn);
+    if (status == napi_ok) return true;
+    if (status != napi_pending_exception) fail(env, "Could not export native function");
+    return false;
 }
 
 #endif

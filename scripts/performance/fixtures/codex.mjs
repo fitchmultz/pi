@@ -172,7 +172,10 @@ try {
 console.log(
 	JSON.stringify({
 		node: process.version,
-		revision: execFileSync("git", ["rev-parse", "HEAD"], { cwd: process.env.PI_PERF_REPO, encoding: "utf8" }).trim(),
+		revision: execFileSync("git", ["rev-parse", "HEAD"], {
+			cwd: process.env["PI_PERF_REPO"],
+			encoding: "utf8",
+		}).trim(),
 		smoke,
 		messages,
 		bytes,

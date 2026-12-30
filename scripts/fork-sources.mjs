@@ -43,11 +43,9 @@ export function ensureUpstreamBase() {
 	const ref = getUpstreamRef();
 	if (!hasCommit(ref)) {
 		const fetchRef = ref.startsWith("refs/tags/") ? `${ref}:${ref}` : ref;
-		execFileSync(
-			"git",
-			["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", upstreamRepo, fetchRef],
-			{ stdio: "inherit" },
-		);
+		execFileSync("git", ["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1", upstreamRepo, fetchRef], {
+			stdio: "inherit",
+		});
 	}
 }
 

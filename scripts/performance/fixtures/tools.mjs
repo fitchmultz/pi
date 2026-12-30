@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import fs, { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, {
+	accessSync,
+	constants,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -29,7 +38,7 @@ if (!(size > 0) || !Number.isInteger(runs) || runs < 1) {
  * @typedef {{execute(id:string, params: Parameters<T>[1], signal?:Parameters<T>[2], update?:Parameters<T>[3], context?:Parameters<T>[4]):ReturnType<T>}} DirectTool
  */
 function requireRipgrep() {
-	const found = (process.env.PATH ?? "").split(delimiter).some((dir) => {
+	const found = (process.env["PATH"] ?? "").split(delimiter).some((dir) => {
 		try {
 			const executable = join(dir, process.platform === "win32" ? "rg.exe" : "rg");
 			accessSync(executable, constants.X_OK);
@@ -266,7 +275,10 @@ try {
 		};
 		verification = (result) => {
 			assert.ok(
-				typeof result === "object" && result !== null && "queuedBytes" in result && typeof result.queuedBytes === "number",
+				typeof result === "object" &&
+					result !== null &&
+					"queuedBytes" in result &&
+					typeof result.queuedBytes === "number",
 				"spill write queue must be measured",
 			);
 			assert.ok(snapshot?.fullOutputFile?.kind === "saved");

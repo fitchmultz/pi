@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <xcb/xcb.h>
+#include <X11/Xauth.h>
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
@@ -38,13 +39,35 @@ static int worker_wait(pthread_cond_t* condition, pthread_mutex_t* mutex, const 
     return 0;
 }
 
+static void checked_dispose_auth(Xauth* cookie) {
+    for (size_t i = 0; i < cookie->data_length; i++) CHECK(cookie->data[i] == 0);
+    XauDisposeAuth(cookie);
+}
+
 #define pthread_cond_timedwait worker_wait
 #define xcb_connect_to_fd handshake
+#define XauDisposeAuth checked_dispose_auth
 #include "../../native/linux/src/linux-platform-x11.c"
+#undef XauDisposeAuth
 #undef xcb_connect_to_fd
 #undef pthread_cond_timedwait
 
 // The addon resolves these exported symbols through its normal dlsym path.
+napi_status napi_create_function(napi_env, const char*, size_t, napi_callback, void*, napi_value*);
+napi_status napi_set_named_property(napi_env, napi_value, const char*, napi_value);
+napi_status napi_create_string_utf8(napi_env, const char*, size_t, napi_value*);
+napi_status napi_create_buffer_copy(napi_env, size_t, const void*, void**, napi_value*);
+napi_status napi_create_error(napi_env, napi_value, napi_value, napi_value*);
+napi_status napi_get_undefined(napi_env, napi_value*);
+napi_status napi_create_async_work(napi_env, napi_value, napi_value, napi_async_execute_callback,
+    napi_async_complete_callback, void*, napi_async_work*);
+napi_status napi_create_promise(napi_env, napi_deferred*, napi_value*);
+napi_status napi_queue_async_work(napi_env, napi_async_work);
+napi_status napi_resolve_deferred(napi_env, napi_deferred, napi_value);
+napi_status napi_reject_deferred(napi_env, napi_deferred, napi_value);
+napi_status napi_delete_async_work(napi_env, napi_async_work);
+napi_status napi_throw_error(napi_env, const char*, const char*);
+
 // Only the calling thread interacts with the fake JS values and deferred.
 struct napi_value__ { napi_callback callback; };
 struct napi_deferred__ { napi_value settled; };
@@ -56,6 +79,8 @@ struct napi_async_work__ {
 };
 struct napi_env__ {
     napi_callback text, image;
+    napi_status property_status;
+    bool threw;
     struct napi_value__ function, name, promise, result, undefined, message, error;
     struct napi_deferred__ deferred;
     struct napi_async_work__ work;
@@ -71,11 +96,18 @@ napi_status napi_create_function(napi_env env, const char* name, size_t length, 
 
 napi_status napi_set_named_property(napi_env env, napi_value object, const char* name, napi_value value) {
     CHECK(object && value == &env->function);
+    if (env->property_status != napi_ok) return env->property_status;
     if (strcmp(name, "getText") == 0) env->text = value->callback;
     else {
         CHECK(strcmp(name, "getImage") == 0);
         env->image = value->callback;
     }
+    return napi_ok;
+}
+
+napi_status napi_throw_error(napi_env env, const char* code, const char* message) {
+    CHECK(!code && strcmp(message, "Could not export native function") == 0 && !env->threw);
+    env->threw = true;
     return napi_ok;
 }
 
@@ -189,7 +221,16 @@ static void test_addon(bool image, outcome expected) {
         case CONTENT: CHECK(env.deferred.settled == &env.result); break;
         case UNAVAILABLE: CHECK(env.deferred.settled == &env.undefined); break;
         case REJECTION: CHECK(env.deferred.settled == &env.error); break;
+        default: CHECK(false);
     }
+}
+
+static void test_export_failure(void) {
+    struct napi_env__ env = {.property_status = napi_generic_failure};
+    struct napi_value__ exports = {};
+    CHECK(!napi_register_module_v1(&env, &exports) && env.threw && !env.text && !env.image);
+    env = (struct napi_env__){.property_status = napi_pending_exception};
+    CHECK(!napi_register_module_v1(&env, &exports) && !env.threw && !env.text && !env.image);
 }
 
 static void* parallel_read(void* data) {
@@ -248,6 +289,7 @@ static void test_stalled(const char* retry_display) {
 
 int main(int argc, char** argv) {
     CHECK(argc >= 2);
+    test_export_failure();
     if (strcmp(argv[1], "stalled") == 0) {
         CHECK(argc == 3);
         test_stalled(argv[2]);

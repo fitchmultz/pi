@@ -15,7 +15,7 @@ import {
 import { validateToolArguments } from "#pi-performance-source/packages/ai/src/utils/validation.ts";
 import { witness } from "../proof.mjs";
 
-const root = process.env.PI_PERF_REPO;
+const root = process.env["PI_PERF_REPO"];
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
 const option = (name, fallback) => {
@@ -170,7 +170,7 @@ const cases = {
 		sink = validated;
 		assert.ok(validated.content === text);
 		assert.equal(validated.offset, undefined);
-		assert.equal(validationCall.arguments.offset, null);
+		assert.equal(validationCall.arguments["offset"], null);
 	},
 	queue: async () => {
 		/** @type {EventStream<number, number>} */

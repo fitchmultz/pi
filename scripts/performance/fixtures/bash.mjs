@@ -183,7 +183,7 @@ if (result.kind === "tool") {
 			"content" in truncated &&
 			typeof truncated.content === "string",
 	);
-	assert.ok(typeof data === "object" && data !== null && "output" in data && typeof data.output === "string");
+	assert.ok(typeof data === "object" && data !== null && "output" in data && typeof data["output"] === "string");
 	truncation = {
 		...truncated,
 		content: undefined,
@@ -191,11 +191,13 @@ if (result.kind === "tool") {
 	};
 	structured = {
 		...data,
-		outputSha256: createHash("sha256").update(data.output).digest("hex"),
+		outputSha256: createHash("sha256").update(data["output"]).digest("hex"),
 		output: undefined,
 		wall_time_seconds: undefined,
 		full_output_path:
-			typeof data.full_output_path === "string" && data.full_output_path.length > 0 ? "<output-path>" : undefined,
+			typeof data["full_output_path"] === "string" && data["full_output_path"].length > 0
+				? "<output-path>"
+				: undefined,
 	};
 } else {
 	truncation = result.value.truncated;

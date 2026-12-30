@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
@@ -18,10 +27,13 @@ await test("Node profiles retain and identify managed workers across repeated ru
 	writeFileSync(join(packageDir, "package.json"), '{"type":"module"}\n');
 	copyFileSync(new URL("./profile-coding-agent-node.mjs", import.meta.url), join(scripts, "profile.mjs"));
 	copyFileSync(new URL("./performance/terminate.mjs", import.meta.url), join(scripts, "performance", "terminate.mjs"));
-	writeFileSync(join(bundle, "cli.js"), `
+	writeFileSync(
+		join(bundle, "cli.js"),
+		`
 import { runCliLauncher } from ${JSON.stringify(new URL("../packages/coding-agent/src/cli/launcher.ts", import.meta.url).href)};
 process.exitCode = await runCliLauncher(process.argv.slice(2), process.argv[1]);
-`);
+`,
+	);
 	const worker = `
 import { createInterface } from "node:readline";
 function workerStartupProbe() {
@@ -44,15 +56,29 @@ input.on("close", () => process.disconnect?.());
 	const resolver = new URL("../packages/coding-agent/src/experimental/source-resolver.ts", import.meta.url).href;
 	/** @param {readonly string[]} args */
 	const run = (args) => {
-		const result = spawnSync(process.execPath, [
-			join(scripts, "profile.mjs"), "--runtime", "node", "--mode", "rpc", "--skip-build",
-			"--cpu-profile", "--profile-dir", profiles, "--label", "fixture", ...args,
-		], {
-			cwd: root,
-			env: { ...process.env, NODE_OPTIONS: `--import=${resolver}` },
-			encoding: "utf8",
-			timeout: 15_000,
-		});
+		const result = spawnSync(
+			process.execPath,
+			[
+				join(scripts, "profile.mjs"),
+				"--runtime",
+				"node",
+				"--mode",
+				"rpc",
+				"--skip-build",
+				"--cpu-profile",
+				"--profile-dir",
+				profiles,
+				"--label",
+				"fixture",
+				...args,
+			],
+			{
+				cwd: root,
+				env: { ...process.env, NODE_OPTIONS: `--import=${resolver}` },
+				encoding: "utf8",
+				timeout: 15_000,
+			},
+		);
 		assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 		assert.match(result.stdout, /METRIC startup_time_ms=\d+\.\d/);
 		assert.match(result.stdout, /METRIC fixture_ms=30\.0/);
@@ -63,16 +89,30 @@ input.on("close", () => process.disconnect?.());
 	 * @returns {boolean}
 	 */
 	const hasWorkerProbeFrame = (value) => {
-		assert.ok(typeof value === "object" && value !== null && "nodes" in value && Array.isArray(value.nodes), "expected profile with nodes array");
+		assert.ok(
+			typeof value === "object" && value !== null && "nodes" in value && Array.isArray(value.nodes),
+			"expected profile with nodes array",
+		);
 		/** @type {unknown[]} */
 		const nodes = value.nodes;
 		let found = false;
 		for (const node of nodes) {
-			assert.ok(typeof node === "object" && node !== null && "callFrame" in node, "expected profile node with callFrame");
+			assert.ok(
+				typeof node === "object" && node !== null && "callFrame" in node,
+				"expected profile node with callFrame",
+			);
 			/** @type {unknown} */
 			const frame = node.callFrame;
-			assert.ok(typeof frame === "object" && frame !== null && "functionName" in frame && typeof frame.functionName === "string", "expected callFrame with functionName");
-			if (frame.functionName === "workerStartupProbe") {found = true;}
+			assert.ok(
+				typeof frame === "object" &&
+					frame !== null &&
+					"functionName" in frame &&
+					typeof frame.functionName === "string",
+				"expected callFrame with functionName",
+			);
+			if (frame.functionName === "workerStartupProbe") {
+				found = true;
+			}
 		}
 		return found;
 	};
@@ -86,11 +126,25 @@ input.on("close", () => process.disconnect?.());
 			const hasWorkerFrames = hasWorkerProbeFrame(rawProfile);
 			return { path: relative(root, path).replaceAll("\\", "/"), hasWorkerFrames };
 		});
-	assert.equal(retained.filter((entry) => entry.hasWorkerFrames).length, 4, "every startup retains its actual worker frames");
+	assert.equal(
+		retained.filter((entry) => entry.hasWorkerFrames).length,
+		4,
+		"every startup retains its actual worker frames",
+	);
 	assert.equal(retained.length, 7, "three managed runs retain launcher and worker; unbundled retains its CLI");
-	const reported = outputs.flatMap((output) => Array.from(output.matchAll(/^  (launcher|worker|CLI) profile: (.+)$/gm)));
-	assert.equal(new Set(reported.map((match) => match[2])).size, 7, "all retained profiles are reported without stale-path reuse");
-	assert.equal(reported.filter(([, role]) => role === "worker").length, 3, "managed workers are identified as workers");
+	const reported = outputs.flatMap((output) =>
+		Array.from(output.matchAll(/^  (launcher|worker|CLI) profile: (.+)$/gm)),
+	);
+	assert.equal(
+		new Set(reported.map((match) => match[2])).size,
+		7,
+		"all retained profiles are reported without stale-path reuse",
+	);
+	assert.equal(
+		reported.filter(([, role]) => role === "worker").length,
+		3,
+		"managed workers are identified as workers",
+	);
 	for (const [, role, path] of reported) {
 		assert.ok(role !== undefined && path !== undefined, "profile line must capture role and path");
 		const entry = retained.find((candidate) => candidate.path === path);
@@ -108,7 +162,9 @@ await test("RPC failures close stdin, and a stalled startup is killed if EOF doe
 	mkdirSync(dist, { recursive: true });
 	copyFileSync(new URL("./profile-coding-agent-node.mjs", import.meta.url), join(scripts, "profile.mjs"));
 	copyFileSync(new URL("./performance/terminate.mjs", import.meta.url), join(scripts, "performance/terminate.mjs"));
-	writeFileSync(join(dist, "cli.js"), `
+	writeFileSync(
+		join(dist, "cli.js"),
+		`
 const { writeFileSync } = require("node:fs");
 const { createInterface } = require("node:readline");
 const type = process.env.FIXTURE_RESPONSE;
@@ -127,9 +183,12 @@ input.once("close", () => {
 		setTimeout(() => clearInterval(hold), 5000).unref();
 		console.log('{"event":"fixture-eof"}');
 	}
-});`);
+});`,
+	);
 	const preload = join(root, "advance-clock.cjs");
-	writeFileSync(preload, `
+	writeFileSync(
+		preload,
+		`
 const { subscribe } = require("node:diagnostics_channel");
 const { mock } = require("node:test");
 mock.timers.enable({ apis: ["setTimeout"] });
@@ -139,7 +198,8 @@ subscribe("child_process", ({ process: child }) => {
 		if (output.includes("fixture-ready")) setImmediate(() => mock.timers.tick(30_000));
 		if (output.includes("fixture-eof")) setImmediate(() => mock.timers.tick(1_000));
 	}));
-});`);
+});`,
+	);
 	for (const [response, diagnostic] of /** @type {const} */ ([
 		["malformed", /Invalid RPC JSON/],
 		["failure", /fixture rejected get_state/],
@@ -149,8 +209,16 @@ subscribe("child_process", ({ process: child }) => {
 		const result = spawnSync(
 			process.execPath,
 			[
-				"--require", preload, join(scripts, "profile.mjs"), "--runtime", "node", "--mode", "rpc",
-				"--skip-build", "--profile-dir", join(root, "profiles"),
+				"--require",
+				preload,
+				join(scripts, "profile.mjs"),
+				"--runtime",
+				"node",
+				"--mode",
+				"rpc",
+				"--skip-build",
+				"--profile-dir",
+				join(root, "profiles"),
 			],
 			{ env: { ...process.env, FIXTURE_RESPONSE: response, FIXTURE_EOF: eof }, encoding: "utf8", timeout: 10_000 },
 		);

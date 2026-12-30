@@ -9,11 +9,18 @@ import { delimiter, join } from "node:path";
  * @param {string} name
  */
 export function scriptCommand(manifest, name) {
-	if (typeof manifest === "object" && manifest !== null && "scripts" in manifest &&
-		typeof manifest.scripts === "object" && manifest.scripts !== null) {
+	if (
+		typeof manifest === "object" &&
+		manifest !== null &&
+		"scripts" in manifest &&
+		typeof manifest.scripts === "object" &&
+		manifest.scripts !== null
+	) {
 		/** @type {unknown} */
 		const command = Reflect.get(manifest.scripts, name);
-		if (typeof command === "string") {return command;}
+		if (typeof command === "string") {
+			return command;
+		}
 	}
 	return;
 }
@@ -24,7 +31,7 @@ export function scriptCommand(manifest, name) {
  * @returns {Promise<number>}
  */
 export function runScript(cwd, command) {
-	const shell = process.env.npm_config_script_shell ?? "";
+	const shell = process.env["npm_config_script_shell"] ?? "";
 	return new Promise((resolve) => {
 		// Preserve Node's native ERR_INVALID_ARG_TYPE for a missing workspace script.
 		if (command === undefined) {
@@ -39,7 +46,9 @@ export function runScript(cwd, command) {
 				...process.env,
 				// Go's os.Getwd honors inherited PWD even if its casing differs from native realpath.
 				PWD: cwd,
-				PATH: [join(cwd, "node_modules/.bin"), join(cwd, "../../node_modules/.bin"), process.env.PATH].join(delimiter),
+				PATH: [join(cwd, "node_modules/.bin"), join(cwd, "../../node_modules/.bin"), process.env["PATH"]].join(
+					delimiter,
+				),
 			},
 		});
 		/** @type {number | undefined} */

@@ -97,13 +97,13 @@ static void clipboard_execute(clipboard_job* job) {
                     const char* path = url.fileSystemRepresentation;
                     if (!path) continue;
                     size_t length = strlen(path);
-                    if (length >= remaining) {
+                    if (ckd_add(&length, length, 1u) || length > remaining) {
                         job->error = "Clipboard file paths changed";
                         return;
                     }
-                    memcpy(cursor, path, length + 1);
-                    remaining -= length + 1;
-                    cursor += length + 1;
+                    memcpy(cursor, path, length);
+                    remaining -= length;
+                    cursor += length;
                 }
                 job->length = total - remaining;
                 job->format = CLIPBOARD_PATHS;
@@ -136,10 +136,9 @@ static napi_value PI_NAPI_CALL get_clipboard_file_paths(napi_env env, napi_callb
 }
 
 PI_NAPI_EXPORT napi_value napi_register_module_v1(napi_env env, napi_value exports) {
-    set_function_export(env, exports, "isModifierPressed", is_modifier_pressed);
-    set_function_export(env, exports, "getText", get_clipboard_text);
-    set_function_export(env, exports, "setText", set_clipboard_text);
-    set_function_export(env, exports, "getImage", get_clipboard_image);
-    set_function_export(env, exports, "getFilePaths", get_clipboard_file_paths);
-    return exports;
+    return set_function_export(env, exports, "isModifierPressed", is_modifier_pressed) &&
+        set_function_export(env, exports, "getText", get_clipboard_text) &&
+        set_function_export(env, exports, "setText", set_clipboard_text) &&
+        set_function_export(env, exports, "getImage", get_clipboard_image) &&
+        set_function_export(env, exports, "getFilePaths", get_clipboard_file_paths) ? exports : nullptr;
 }

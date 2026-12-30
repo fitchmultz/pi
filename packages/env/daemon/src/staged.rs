@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(windows)]
@@ -21,6 +21,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const MAX_IN_MEMORY_WRITE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TOTAL_IN_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SYMLINK_HOPS: usize = 40;
 static AVAILABLE: AtomicUsize = AtomicUsize::new(MAX_TOTAL_IN_MEMORY_BYTES);
 
 /// One staged `writeFile`: its target, whether to create missing parents, and the content received so far.
@@ -205,13 +206,31 @@ fn publish(mut source: impl Read, path: &str, parents: bool) -> Outcome<()> {
     replace(&mut source, target).map_err(|e| Failure::io(&e, "write", path))
 }
 
+fn resolve_dangling(mut destination: PathBuf) -> io::Result<PathBuf> {
+    let mut hops = 0;
+    loop {
+        match std::fs::symlink_metadata(&destination) {
+            Ok(metadata) if metadata.is_symlink() => {
+                if hops == MAX_SYMLINK_HOPS {
+                    return Err(io::Error::other("too many symbolic links"));
+                }
+                let link = std::fs::read_link(&destination)?;
+                destination.pop();
+                destination.push(link);
+                hops += 1;
+            }
+            Ok(_) => return Ok(destination),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(destination),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn replace(source: &mut impl Read, target: &Path) -> io::Result<()> {
-    // Let the OS diagnose loops. A dangling relative link still names the file to create.
-    let mut destination = target.to_path_buf();
-    let permissions = match std::fs::metadata(target) {
+    let (destination, permissions) = match std::fs::metadata(target) {
         Ok(metadata) => {
-            destination = std::fs::canonicalize(target)?;
-            if metadata.is_file() {
+            let destination = std::fs::canonicalize(target)?;
+            let permissions = if metadata.is_file() {
                 // Preserve writeFile's permission check without truncating the original.
                 let file = OpenOptions::new().write(true).open(&destination)?;
                 Some(file.metadata()?.permissions())
@@ -221,15 +240,13 @@ fn replace(source: &mut impl Read, target: &Path) -> io::Result<()> {
                 // Never replace a device or pipe with a regular file.
                 let mut file = OpenOptions::new().write(true).open(&destination)?;
                 return io::copy(source, &mut file).map(drop);
-            }
+            };
+            (destination, permissions)
         }
+        // A dangling relative link still names the file to create. Bound this walk even if a
+        // previously missing destination is replaced with a symlink while we resolve it.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            while std::fs::symlink_metadata(&destination).is_ok_and(|m| m.is_symlink()) {
-                let link = std::fs::read_link(&destination)?;
-                destination.pop();
-                destination.push(link);
-            }
-            None
+            (resolve_dangling(target.to_path_buf())?, None)
         }
         Err(error) => return Err(error),
     };
@@ -434,6 +451,37 @@ mod tests {
             assert!(Path::new(&path).is_symlink());
             assert_eq!(std::fs::read(&destination).unwrap(), data);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_resolution_rejects_a_symlink_cycle() {
+        let (dir, _) = target();
+        let a = dir.0.join("a");
+        let b = dir.0.join("b");
+        std::os::unix::fs::symlink("b", &a).unwrap();
+        std::os::unix::fs::symlink("a", &b).unwrap();
+        let error = resolve_dangling(a.clone()).unwrap_err();
+        assert_eq!(error.to_string(), "too many symbolic links");
+        assert_eq!(
+            replace(&mut b"new".as_slice(), &a)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ELOOP)
+        );
+        assert_eq!(std::fs::read_link(a).unwrap(), Path::new("b"));
+        assert_eq!(std::fs::read_link(b).unwrap(), Path::new("a"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_resolution_propagates_non_not_found_errors() {
+        let (dir, path) = target();
+        let link = dir.0.join("link");
+        std::fs::write(&path, b"file").unwrap();
+        std::os::unix::fs::symlink(Path::new(&path).join("nested"), &link).unwrap();
+        let error = resolve_dangling(link).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
     }
 
     #[test]

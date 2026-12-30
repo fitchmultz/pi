@@ -326,3 +326,189 @@ await it("offers restorable archived sessions in Split picker when no other acti
 	await present(`[data-coding-pane-header="${deployFix}"]`);
 	assert.deepEqual(page.errors, []);
 });
+
+await it("splits when a rail session with mention payload drops on a pane edge without letting React onDropCapture intercept it", async () => {
+	const { page, deployFix, loose } = await codingPage(
+		{ viewport: DESKTOP, builtIns: ["sessions"], conversations: true },
+		(world) => ({
+			address: at([world.pi, world.p3, world.deployFix]),
+		}),
+	);
+	let reactDropCaptures = 0;
+	page.render(
+		<div
+			onDropCapture={() => {
+				reactDropCaptures += 1;
+			}}
+		>
+			<Root />
+		</div>,
+	);
+	const deployFrame = `[data-coding-session="${deployFix}"]`;
+	const deployFrameEl = await present(deployFrame);
+	const deployField = await present(`${deployFrame} [data-message]`);
+	const deployHeader = await present(`[data-coding-pane-header="${deployFix}"]`);
+	const deployScroller = await present(`${deployFrame} [data-transcript-scroller]`);
+	const looseRow = await present(`[data-coding-row="${loose}"]`);
+	await page.loaded();
+
+	const edgeData = new DataTransfer();
+	looseRow.dispatchEvent(
+		new DragEvent("dragstart", {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			dataTransfer: edgeData,
+		}),
+	);
+	assert.ok(edgeData.types.length > 0, "rail drag carries mention payload");
+	const deploySection = deployFrameEl.closest("section");
+	assert.ok(deploySection !== null, "pane drop target section mounted");
+	await waitFor(() =>
+		assert.ok(deploySection.querySelector(":scope > [aria-hidden='true']") !== null, "drop edges mounted"),
+	);
+
+	// 1. Edge dragover and drop on a child inside the same React container (PaneHeader) must be captured on
+	// ownerDocument BEFORE React's delegated root/portal capture listener runs.
+	const deployBox = deploySection.getBoundingClientRect();
+	const headerBox = deployHeader.getBoundingClientRect();
+	const headerEdgePoint = { clientX: deployBox.right - 20, clientY: headerBox.top + headerBox.height / 2 };
+	const rootEl = document.getElementById("root");
+	let rootEdgeDrops = 0;
+	const countRootDrop = () => {
+		rootEdgeDrops += 1;
+	};
+	rootEl?.addEventListener("drop", countRootDrop, { capture: true });
+	try {
+		deployHeader.dispatchEvent(
+			new DragEvent("dragover", {
+				bubbles: true,
+				cancelable: true,
+				composed: true,
+				dataTransfer: edgeData,
+				...headerEdgePoint,
+			}),
+		);
+		await waitFor(() =>
+			assert.ok(deploySection.querySelector("[data-over='right']") !== null, "right edge highlighted"),
+		);
+
+		deployHeader.dispatchEvent(
+			new DragEvent("drop", {
+				bubbles: true,
+				cancelable: true,
+				composed: true,
+				dataTransfer: edgeData,
+				...headerEdgePoint,
+			}),
+		);
+	} finally {
+		rootEl?.removeEventListener("drop", countRootDrop, { capture: true });
+	}
+	assert.equal(rootEdgeDrops, 0, "ownerDocument capture stops edge drop before React root container");
+	assert.equal(reactDropCaptures, 0, "React onDropCapture must not run before pane edge split capture");
+
+	await present(`[data-coding-session="${loose}"]`);
+	await present(`[data-coding-row="${loose}"][data-active]`);
+	await page.loaded();
+	assert.equal(
+		document.querySelectorAll(`${deployFrame} [data-chip-kind="mention"]`).length,
+		0,
+		"edge drop must not insert a mention chip",
+	);
+	assert.equal(deployField.textContent.trim(), "", "composer field stays empty after edge split");
+
+	// 2. Dropping a rail session with mention payload on the transcript scroller's edge also prevents AttachDropZone
+	// from showing its scrim or inserting a mention chip.
+	const looseFrame = `[data-coding-session="${loose}"]`;
+	const looseFrameEl = await present(looseFrame);
+	const looseScroller = await present(`${looseFrame} [data-transcript-scroller]`);
+	const deployRow = await present(`[data-coding-row="${deployFix}"]`);
+	const scrollerEdgeData = new DataTransfer();
+	deployRow.dispatchEvent(
+		new DragEvent("dragstart", {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			dataTransfer: scrollerEdgeData,
+		}),
+	);
+	const looseSection = looseFrameEl.closest("section");
+	assert.ok(looseSection !== null, "second pane drop target section mounted");
+	await waitFor(() =>
+		assert.ok(looseSection.querySelector(":scope > [aria-hidden='true']") !== null, "second pane drop edges mounted"),
+	);
+	const looseBox = looseSection.getBoundingClientRect();
+	const looseEdgePoint = { clientX: looseBox.right - 20, clientY: looseBox.top + looseBox.height / 2 };
+	looseScroller.dispatchEvent(
+		new DragEvent("dragover", {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			dataTransfer: scrollerEdgeData,
+			...looseEdgePoint,
+		}),
+	);
+	await waitFor(() =>
+		assert.ok(looseSection.querySelector("[data-over='right']") !== null, "second pane right edge highlighted"),
+	);
+	assert.equal(
+		looseSection.querySelector("[data-attach-drop-scrim]")?.getAttribute("data-attach-drop-scrim"),
+		"",
+		"AttachDropZone scrim stays hidden on edge dragover",
+	);
+	looseScroller.dispatchEvent(
+		new DragEvent("drop", {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			dataTransfer: scrollerEdgeData,
+			...looseEdgePoint,
+		}),
+	);
+	await page.loaded();
+	assert.equal(reactDropCaptures, 0, "scroller edge drop does not reach React onDropCapture");
+	assert.equal(
+		document.querySelectorAll(`${looseFrame} [data-chip-kind="mention"]`).length,
+		0,
+		"scroller edge drop does not let AttachDropZone insert a mention chip",
+	);
+
+	// 3. Contrast: dropping the same rail payload in the middle of a pane still reaches AttachDropZone.
+	const centerData = new DataTransfer();
+	deployRow.dispatchEvent(
+		new DragEvent("dragstart", {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			dataTransfer: centerData,
+		}),
+	);
+	await waitFor(() =>
+		assert.ok(
+			looseSection.querySelector(":scope > [aria-hidden='true']") !== null,
+			"drop edges mounted for center drop",
+		),
+	);
+	const centerBox = looseSection.getBoundingClientRect();
+	const centerPoint = { clientX: centerBox.left + centerBox.width / 2, clientY: centerBox.top + centerBox.height / 2 };
+	looseScroller.dispatchEvent(
+		new DragEvent("drop", {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			dataTransfer: centerData,
+			...centerPoint,
+		}),
+	);
+	await waitFor(() =>
+		assert.equal(
+			document.querySelectorAll(`${looseFrame} [data-chip-kind="mention"]`).length,
+			1,
+			"center drop still inserts a mention chip via AttachDropZone",
+		),
+	);
+	assert.equal(reactDropCaptures, 1, "center drop reaches React onDropCapture");
+	assert.equal(deployScroller.isConnected, true);
+	assert.deepEqual(page.errors, []);
+});

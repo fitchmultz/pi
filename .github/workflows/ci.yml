@@ -102,6 +102,12 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/actionlint" "$tools/actionlint"
           echo "$tools" >> "$GITHUB_PATH"
 
+      - name: Verify shellcheck is on PATH for actionlint
+        run: |
+          set -euo pipefail
+          command -v shellcheck >/dev/null
+          command -v actionlint >/dev/null
+
       # The checkout has no tags; compare released changelog sections against the upstream release tag this fork is synced to.
       - name: Fetch the synced release tag
         run: |

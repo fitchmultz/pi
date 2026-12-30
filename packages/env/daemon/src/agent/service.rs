@@ -193,18 +193,18 @@ fn agent_process(state: &State) -> Option<AgentProcess> {
 
 #[cfg(unix)]
 fn alive(process: AgentProcess) -> bool {
+    alive_with_stamp(process, crate::sys::process_stamp)
+}
+
+#[cfg(unix)]
+fn alive_with_stamp(process: AgentProcess, stamp: impl FnOnce(u32) -> Option<u64>) -> bool {
     // SAFETY: signal 0 only checks that the process exists; pid is strictly positive.
     if unsafe { libc::kill(process.pid.0, 0) } != 0 {
         return false;
     }
-    if let (Some(expected), Some(actual)) = (
-        process.stamp,
-        crate::sys::process_stamp(process.pid.as_u32()),
-    ) && expected != actual
-    {
-        return false;
-    }
-    true
+    process
+        .stamp
+        .is_none_or(|expected| stamp(process.pid.as_u32()) == Some(expected))
 }
 
 #[cfg(windows)]
@@ -810,6 +810,18 @@ mod tests {
         assert_eq!(active.pid, Pid(42));
         #[cfg(unix)]
         assert_eq!(active.stamp, Some(1234));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_pid_with_an_unverified_stamp_is_not_the_agent() {
+        let pid = std::process::id();
+        let process = parse_agent_process(&json!({"pid":pid,"pidStamp":1234})).unwrap();
+        assert!(alive_with_stamp(process, |_| Some(1234)));
+        assert!(!alive_with_stamp(process, |target| {
+            assert_eq!(target, pid);
+            None
+        }));
     }
 
     #[cfg(unix)]

@@ -97,12 +97,37 @@ temporary_archive=""
 temporary_index=""
 manifest=""
 validation_root=""
-trap '
+child_pid=""
+cleanup() {
+    local status=$?
+    trap '' INT TERM
+    trap - EXIT
+    if [[ -n "$child_pid" ]]; then
+        kill -TERM -- "-$child_pid" 2>/dev/null || kill -TERM "$child_pid" 2>/dev/null || :
+        wait "$child_pid" 2>/dev/null || :
+        child_pid=""
+    fi
     if [[ -n "$temporary_archive" ]]; then rm -f "$temporary_archive"; fi
     if [[ -n "$temporary_index" ]]; then rm -f "$temporary_index"; fi
     if [[ -n "$manifest" ]]; then rm -f "$manifest"; fi
     if [[ -n "$validation_root" ]]; then rm -rf "$validation_root"; fi
-' EXIT
+    trap - INT TERM
+    exit "$status"
+}
+wait_child() {
+    local pid="$1"
+    local wait_status=0
+    if wait "$pid"; then
+        child_pid=""
+    else
+        wait_status=$?
+        child_pid=""
+        exit "$wait_status"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 temporary_archive="$(mktemp "${output}.tmp.XXXXXX")"
 temporary_index="$(mktemp "${output}.index.XXXXXX")"
 manifest="$(mktemp "${output}.manifest.XXXXXX")"
@@ -118,9 +143,21 @@ archive_tree="$(GIT_INDEX_FILE="$temporary_index" git write-tree)"
 archive_mtime="$(git show -s --format=%ct "$commit")"
 
 archive_root="pi-${version}"
-git archive --format=tar --prefix="${archive_root}/" --mtime="@${archive_mtime}" "$archive_tree" \
-    | gzip -n -9 > "$temporary_archive"
-tar -tzf "$temporary_archive" > "$manifest"
+set -m
+(
+    set -euo pipefail
+    git archive --format=tar --prefix="${archive_root}/" --mtime="@${archive_mtime}" "$archive_tree" \
+        | gzip -n -9 > "$temporary_archive"
+) &
+child_pid=$!
+set +m
+wait_child "$child_pid"
+
+set -m
+tar -tzf "$temporary_archive" > "$manifest" &
+child_pid=$!
+set +m
+wait_child "$child_pid"
 
 required_paths=(
     "package.json"
@@ -130,6 +167,7 @@ required_paths=(
     "packages/ai/src/providers/data/.manifest.json"
     "packages/tui/native/napi.h"
     "packages/tui/native/clipboard.h"
+    "packages/tui/native/compat_c23.h"
     "packages/tui/native/darwin/src/darwin-platform.m"
     "packages/tui/native/darwin/prebuilds/darwin-arm64/darwin-platform.node"
     "packages/tui/native/linux/build.sh"
@@ -161,8 +199,17 @@ if grep -Eq '(^|/)node_modules/|(^|/)packages/coding-agent/binaries/' "$manifest
     exit 1
 fi
 
-tar -xzf "$temporary_archive" -C "$validation_root"
-node "${validation_root}/${archive_root}/packages/ai/scripts/check-model-data.ts"
+set -m
+tar -xzf "$temporary_archive" -C "$validation_root" &
+child_pid=$!
+set +m
+wait_child "$child_pid"
+
+set -m
+node "${validation_root}/${archive_root}/packages/ai/scripts/check-model-data.ts" &
+child_pid=$!
+set +m
+wait_child "$child_pid"
 
 mv "$temporary_archive" "$output"
 temporary_archive=""

@@ -231,3 +231,260 @@ function skipSedBracket(script: string, start: number): number {
 	}
 	return -1;
 }
+
+export type Shell = "bash" | "powershell";
+export type Word = CommandArgument & { kind: "word"; bare: boolean; assignment: boolean };
+export type Token = Word | { kind: "operator"; text: string };
+
+const operators = /<<<|<<-|<<|&>>|&>|>>|<>|<&|>&|>\||\|&|&&|\|\||[<>|;&()\n]|[{}](?=$|[\s;|&()<>])/y;
+const redirection = /[<>]/;
+const assignmentName = /^[A-Za-z_][A-Za-z_0-9]*\+?$/;
+const ansiEscapes: Readonly<Record<string, string>> = {
+	a: "\x07",
+	b: "\b",
+	e: "\x1b",
+	E: "\x1b",
+	f: "\f",
+	n: "\n",
+	r: "\r",
+	t: "\t",
+	v: "\v",
+	"\\": "\\",
+	"'": "'",
+	'"': '"',
+};
+const ansiNumeric = /x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})/y;
+
+type Quote = "'" | '"' | "ansi";
+type Heredoc = { delimiter: string; stripTabs: boolean; quoted: boolean };
+
+function skipHeredoc(script: string, start: number, { delimiter, stripTabs, quoted }: Heredoc): number {
+	let logicalLine = "";
+	for (let pos = start; pos <= script.length; ) {
+		const end = script.indexOf("\n", pos);
+		const line = script.slice(pos, end < 0 ? undefined : end);
+		logicalLine += stripTabs ? line.replace(/^\t+/, "") : line;
+		if (!quoted && end >= 0 && /(?:^|[^\\])(?:\\\\)*\\$/.test(logicalLine)) {
+			logicalLine = logicalLine.slice(0, -1);
+		} else {
+			if (logicalLine === delimiter) {
+				return end < 0 ? script.length : end;
+			}
+			if (!quoted && /(?:^|[^\\])(?:\\\\)*(?:\$\(|\x60)/.test(logicalLine)) {
+				return -1;
+			}
+			logicalLine = "";
+		}
+		pos = end < 0 ? script.length + 1 : end + 1;
+	}
+	return -1;
+}
+
+export class ShellLexer {
+	private pos = 0;
+	private readonly tokens: Token[] = [];
+	private quote: Quote | undefined;
+	private word: Word | undefined;
+	private heredoc: string | undefined;
+	private readonly heredocs: Heredoc[] = [];
+	private readonly powershell: boolean;
+	private readonly script: string;
+
+	constructor(script: string, shell: Shell) {
+		this.script = script;
+		this.powershell = shell === "powershell";
+	}
+
+	tokenize(): Token[] | undefined {
+		for (; this.pos < this.script.length; this.pos++) {
+			const char = this.script.charAt(this.pos);
+			const next = this.script.charAt(this.pos + 1);
+			const ok = this.quote === undefined ? this.unquoted(char, next) : this.quoted(this.quote, char, next);
+			if (!ok) {
+				return undefined;
+			}
+		}
+		this.finishWord();
+		if (this.quote !== undefined || this.heredoc !== undefined || this.heredocs.length > 0) {
+			return undefined;
+		}
+		return this.tokens;
+	}
+
+	private currentWord(): Word {
+		this.word ??= { kind: "word", text: "", bare: true, literal: true, assignment: false };
+		return this.word;
+	}
+
+	private finishWord(): void {
+		if (this.word === undefined) {
+			return;
+		}
+		this.tokens.push(this.word);
+		if (this.heredoc !== undefined) {
+			this.heredocs.push({ delimiter: this.word.text, stripTabs: this.heredoc === "<<-", quoted: !this.word.bare });
+			this.heredoc = undefined;
+		}
+		this.word = undefined;
+	}
+
+	private quoteAt(char: string, next: string): Quote | undefined {
+		if (char === "'" || char === '"') {
+			return char;
+		}
+		if (!this.powershell && char === "$" && next === "'") {
+			return "ansi";
+		}
+		return undefined;
+	}
+
+	private unquoted(char: string, next: string): boolean {
+		const quote = this.quoteAt(char, next);
+		if (quote !== undefined) {
+			this.quote = quote;
+			this.currentWord().bare = false;
+			if (quote === "ansi") {
+				this.pos++;
+			}
+			return true;
+		}
+		if (char === (this.powershell ? "`" : "\\") && next !== "") {
+			this.escape(next);
+			return true;
+		}
+		return this.unquotedWord(char, next);
+	}
+
+	private unquotedWord(char: string, next: string): boolean {
+		if (this.word === undefined && char === "#") {
+			const end = this.script.indexOf("\n", this.pos);
+			this.pos = end < 0 ? this.script.length : end - 1;
+			return true;
+		}
+		if (char === " " || char === "\t" || (this.powershell && char === "\r")) {
+			this.finishWord();
+			return true;
+		}
+		return this.readOperatorOrWord(char, next);
+	}
+
+	private readOperatorOrWord(char: string, next: string): boolean {
+		if (this.isSubstitution(char, next) || (!this.powershell && redirection.test(char) && next === "(")) {
+			return false;
+		}
+		operators.lastIndex = this.pos;
+		const operator = operators.exec(this.script)?.[0];
+		if (operator !== undefined && (this.word === undefined || (char !== "{" && char !== "}"))) {
+			return this.operator(operator);
+		}
+		this.appendUnquoted(char);
+		return true;
+	}
+
+	private isSubstitution(char: string, next: string): boolean {
+		return (!this.powershell && char === "`") || (char === "$" && next === "(");
+	}
+
+	private appendUnquoted(char: string): void {
+		const word = this.currentWord();
+		if (char === "=" && word.bare && assignmentName.test(word.text)) {
+			word.assignment = true;
+		}
+		if (this.heredoc === undefined && (char === "$" || (!this.powershell && "*?[~{}".includes(char)))) {
+			word.literal = false;
+		}
+		word.text += char;
+	}
+
+	private operator(op: string): boolean {
+		if (this.heredoc !== undefined && this.word === undefined) {
+			return false;
+		}
+		if (this.word?.bare === true && redirection.test(op) && /^\d+$/.test(this.word.text)) {
+			this.word = undefined;
+		}
+		this.finishWord();
+		this.tokens.push({ kind: "operator", text: op });
+		this.pos += op.length - 1;
+		if (!this.powershell && (op === "<<" || op === "<<-")) {
+			this.heredoc = op;
+		}
+		if (op === "\n") {
+			return this.skipHeredocs();
+		}
+		return true;
+	}
+
+	private skipHeredocs(): boolean {
+		for (const heredoc of this.heredocs) {
+			this.pos = skipHeredoc(this.script, this.pos + 1, heredoc);
+			if (this.pos < 0) {
+				return false;
+			}
+		}
+		this.heredocs.length = 0;
+		return true;
+	}
+
+	private escape(next: string): void {
+		if (next !== "\n") {
+			const word = this.currentWord();
+			word.bare = false;
+			word.text += next;
+		}
+		this.pos++;
+	}
+
+	private quoted(quote: Quote, char: string, next: string): boolean {
+		const word = this.currentWord();
+		if (char === (quote === "ansi" ? "'" : quote)) {
+			if (this.powershell && next === char) {
+				this.escape(char);
+			} else {
+				this.quote = undefined;
+			}
+		} else if (quote === "ansi" && char === "\\" && next !== "") {
+			return this.ansiEscape(word, next);
+		} else if (quote === '"') {
+			return this.doubleQuoted(word, char, next);
+		} else {
+			word.text += char;
+		}
+		return true;
+	}
+
+	private doubleQuoted(word: Word, char: string, next: string): boolean {
+		if (this.powershell ? char === "`" : char === "\\" && /["$\x60\\\n]/.test(next)) {
+			this.escape(next);
+			return true;
+		}
+		if (this.heredoc === undefined) {
+			if (this.isSubstitution(char, next)) {
+				return false;
+			}
+			if (char === "$") {
+				word.literal = false;
+			}
+		}
+		word.text += char;
+		return true;
+	}
+
+	private ansiEscape(word: Word, next: string): boolean {
+		ansiNumeric.lastIndex = this.pos + 1;
+		const numeric = ansiNumeric.exec(this.script);
+		if (numeric === null) {
+			word.text += ansiEscapes[next] ?? `\\${next}`;
+			this.pos++;
+			return true;
+		}
+		const octal = numeric.at(4);
+		const code = octal === undefined ? Number.parseInt(numeric[0].slice(1), 16) : Number.parseInt(octal, 8);
+		if (code === 0 || code > 0x10ffff) {
+			return false;
+		}
+		word.text += String.fromCodePoint(code);
+		this.pos += numeric[0].length;
+		return true;
+	}
+}

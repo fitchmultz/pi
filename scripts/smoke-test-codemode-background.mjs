@@ -21,9 +21,7 @@ Exit codes: 0 passed/help; 1 failed or invalid arguments.
 function resolveDist(argument) {
 	const directory = resolve(argument ?? "packages/coding-agent/dist");
 	if (!existsSync(join(directory, "index.js"))) {
-		throw new Error(
-			`No index.js in ${directory}. Build the workspaces first, or pass the package's dist directory.`,
-		);
+		throw new Error(`No index.js in ${directory}. Build the workspaces first, or pass the package's dist directory.`);
 	}
 	return directory;
 }
@@ -204,7 +202,9 @@ async function main() {
 		process.stdout.write(usage);
 		return;
 	}
-	if (process.argv.length > 4) {throw new Error(usage);}
+	if (process.argv.length > 4) {
+		throw new Error(usage);
+	}
 	const dist = resolveDist(process.argv[2]);
 	const aiCompat = resolveAiCompat(dist, process.argv[3]);
 	const root = await mkdtemp(join(tmpdir(), "pi-codemode-background-run-"));
@@ -216,7 +216,7 @@ async function main() {
 			cwd: root,
 			stdio: "inherit",
 			timeout: 60_000,
-			env: { PATH: process.env.PATH, HOME: root, PI_OFFLINE: "1" },
+			env: { PATH: process.env["PATH"], HOME: root, PI_OFFLINE: "1" },
 		});
 	} finally {
 		await rm(root, { recursive: true, force: true });

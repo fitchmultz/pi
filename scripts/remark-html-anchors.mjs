@@ -28,9 +28,13 @@ function extractHtmlIds(rawHtml) {
 export default function remarkHtmlAnchors() {
 	return (tree) => {
 		visit(tree, "html", (node, index, parent) => {
-			if (typeof index !== "number" || !parent) {return;}
+			if (typeof index !== "number" || !parent) {
+				return;
+			}
 			const [first, ...ids] = extractHtmlIds(node.value);
-			if (first === undefined) {return;}
+			if (first === undefined) {
+				return;
+			}
 			const properties = node.data && "hProperties" in node.data ? node.data.hProperties : undefined;
 			const hProperties = { ...(typeof properties === "object" ? properties : {}), id: first };
 			Object.assign(node, { data: { ...node.data, hProperties } });

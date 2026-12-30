@@ -9,9 +9,9 @@ import { produceArtifactSet } from "#pi-performance-source/scripts/package-artif
 import { getPublicWorkspacePackages } from "#pi-performance-source/scripts/release-packages.mjs";
 import { witness } from "../proof.mjs";
 
-const repo = process.env.PI_PERF_REPO;
+const repo = process.env["PI_PERF_REPO"];
 assert.ok(repo !== undefined);
-const payload = process.env.PI_PERF_ARTIFACT_REPO ?? repo;
+const payload = process.env["PI_PERF_ARTIFACT_REPO"] ?? repo;
 const packages = getPublicWorkspacePackages(join(payload, "packages")).map((pkg) => {
 	/** @type {unknown} */
 	const directory = pkg.directory;

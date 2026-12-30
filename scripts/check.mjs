@@ -20,7 +20,9 @@ const ROAM = join(ROOT, "apps", "roam");
 // tsc keeps what it checked in a build info file and rechecks only what an edit affects (5-6 s down to 1-2 s). The
 // files live in the worktree's own node_modules/.cache (gitignored, one per worktree), so they never travel in git.
 const CACHE = join(ROOT, "node_modules", ".cache", "check");
-const { values: { all, group } } = parseArgs({ options: { all: { type: "boolean" }, group: { type: "string" } } });
+const {
+	values: { all, group },
+} = parseArgs({ options: { all: { type: "boolean" }, group: { type: "string" } } });
 if (group !== undefined && group !== "types" && group !== "lint") throw new Error(`Unknown check group: ${group}`);
 const BIOME_SCOPE = process.env.CI || all ? [] : ["--changed"];
 const incremental = (name) => ["--incremental", "--tsBuildInfoFile", join(CACHE, `${name}.tsbuildinfo`)];
@@ -31,6 +33,9 @@ const STEPS = [
 	["declarations", ROOT, ["scripts/check-declarations.mjs"]],
 	["shell and workflows", ROOT, ["scripts/check-shell-and-workflows.mjs"]],
 	["fork standards", ROOT, ["scripts/check-fork-standards.mjs"]],
+	["waivers", ROOT, ["scripts/check-waivers.mjs", "--probe"]],
+	["fork size", ROOT, ["scripts/check-fork-size.mjs"]],
+	["tier 1 upstream", ROOT, ["scripts/check-tier1-upstream.mjs"]],
 	["fork oxlint", ROOT, ["scripts/check-oxlint-fork.mjs"]],
 	// Build imported workspace declarations under their own project settings before checking the stricter scripts.
 	["tsc fork scripts", ROOT, [TSC, "--build", "scripts/tsconfig.json"]],
@@ -74,9 +79,10 @@ function run(name, cwd, args) {
 	const started = performance.now();
 	return new Promise((done) => {
 		const options = { cwd, stdio: ["ignore", "pipe", "pipe"] };
-		const child = termuxCompiler && args[0] === TSC
-			? spawn(termuxCompiler, args.slice(1), options)
-			: spawn(process.execPath, args, options);
+		const child =
+			termuxCompiler && args[0] === TSC
+				? spawn(termuxCompiler, args.slice(1), options)
+				: spawn(process.execPath, args, options);
 		const output = [];
 		child.stdout.on("data", (chunk) => output.push(chunk));
 		child.stderr.on("data", (chunk) => output.push(chunk));

@@ -497,15 +497,21 @@ function StepNotes({ diagnostics }: { readonly diagnostics: readonly ToolDiagnos
 	const notes = diagnostics.filter(
 		(each) => each.severity === "warn" || (each.severity === "info" && each.code === "truncated"),
 	);
-	return notes.map((note, index) => (
-		<NoticeStripView
-			// biome-ignore lint/suspicious/noArrayIndexKey: a call's diagnostics never move.
-			key={index}
-			data-step-note=""
-			tone={note.severity === "warn" ? "warning" : "information"}
-			text={note.message.replace(MODEL_HINT, "")}
-		/>
-	));
+	const seen = new Map<string, number>();
+	return notes.map((note) => {
+		const base = `${note.severity}:${note.code ?? ""}:${note.message}`;
+		const count = seen.get(base) ?? 0;
+		seen.set(base, count + 1);
+		const key = count === 0 ? base : `${base}#${count}`;
+		return (
+			<NoticeStripView
+				key={key}
+				data-step-note=""
+				tone={note.severity === "warn" ? "warning" : "information"}
+				text={note.message.replace(MODEL_HINT, "")}
+			/>
+		);
+	});
 }
 
 /** A committed thought's step: "Thought", its first line, opening to the whole of it. */

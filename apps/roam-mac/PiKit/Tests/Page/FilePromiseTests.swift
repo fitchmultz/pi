@@ -29,7 +29,7 @@ import Testing
 				})
 		}
 
-		func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
+		func url(_ path: String) throws -> URL { try #require(URL(string: "http://127.0.0.1:\(port)\(path)")) }
 
 		func close() { serving.withLock { $0 = false } }
 	}
@@ -52,7 +52,7 @@ import Testing
 					+ "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)").utf8)
 		}
 		defer { server.close() }
-		let source = server.url("/file.txt")
+		let source = try server.url("/file.txt")
 		let seeded = try #require(
 			HTTPCookie(properties: [
 				.domain: "127.0.0.1", .path: "/", .name: "shared_auth", .value: "top-secret",
@@ -94,7 +94,8 @@ import Testing
 		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: folder) }
 		let destination = folder.appending(path: "file.txt")
-		let promise = FilePromise(file: DraggedFile(file: "1", name: "file.txt")) { server.url("/start") }
+		let source = try server.url("/start")
+		let promise = FilePromise(file: DraggedFile(file: "1", name: "file.txt")) { source }
 		let error = await write(promise, to: destination)
 		#expect(error != nil)
 		#expect(!FileManager.default.fileExists(atPath: destination.path))
