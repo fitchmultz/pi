@@ -554,6 +554,35 @@ describe("matchesKey", () => {
 });
 
 describe("Kitty key event classification", () => {
+	it("agrees with key parsing on the shape of arrow and function key reports", () => {
+		for (const [event, classify] of [
+			[3, isKeyRelease],
+			[2, isKeyRepeat],
+		] as const) {
+			for (const data of [`\x1b[1:${event}A`, `\x1b[99;1:${event}P`]) {
+				assert.equal(parseKey(data), undefined, data);
+				assert.equal(classify(data), false, data);
+			}
+			const f1 = `\x1b[1;1:${event}P`;
+			assert.equal(parseKey(f1), "f1");
+			assert.equal(classify(f1), true);
+
+			// Event filtering still works for well-formed functional reports without a key binding.
+			const unbound = `\x1b[99;1:${event}~`;
+			assert.equal(parseKey(unbound), undefined);
+			assert.equal(classify(unbound), true);
+		}
+	});
+
+	it("uses the same CSI-u event field for key parsing and filtering with associated text", () => {
+		const repeat = "\x1b[97;2:2;65:66u";
+		assert.equal(parseKey(repeat), "shift+a");
+		assert.equal(matchesKey(repeat, "shift+a"), true);
+		assert.equal(isKeyRepeat(repeat), true);
+		assert.equal(isKeyRelease(repeat), false);
+		assert.equal(decodeKittyPrintable(repeat), undefined, "associated text is not a single printable key");
+	});
+
 	it("recognizes an event type only in its CSI field", () => {
 		for (const [type, matches, other] of [
 			[3, isKeyRelease, isKeyRepeat],
