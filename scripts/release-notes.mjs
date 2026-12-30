@@ -4,6 +4,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { visit } from "unist-util-visit";
+
+/** @import { Image, Link } from "mdast" */
 
 const DEFAULT_REPO = "earendil-works/pi";
 const DEFAULT_BASE_PATH = "packages/coding-agent";
@@ -11,7 +15,6 @@ const DEFAULT_CHANGELOG = "packages/coding-agent/CHANGELOG.md";
 const DEFAULT_FIX_SINCE_TAG = "v0.74.0";
 const LEGACY_REPO_RE = /^https:\/\/github\.com\/(?:badlogic|earendil-works)\/pi-mono(?=\/|$)/;
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
-const INLINE_MARKDOWN_LINK_RE = /(!?\[[^\]\n]+\]\()([^\s)]+)((?:\s+[^)]*)?\))/g;
 
 function printUsage() {
 	console.log(`Usage: node scripts/release-notes.mjs <command> [options]
@@ -226,16 +229,46 @@ function normalizeLinkTarget(target, options) {
 }
 
 function normalizeReleaseNoteLinks(markdown, options) {
-	const changes = [];
-	const normalized = markdown.replace(INLINE_MARKDOWN_LINK_RE, (match, prefix, target, suffix) => {
-		const normalizedTarget = normalizeLinkTarget(target, options);
-		if (normalizedTarget !== target) {
-			changes.push({ from: target, to: normalizedTarget });
+	/** @type {WeakMap<Image | Link, { start: number; end: number }>} */
+	const destinations = new WeakMap();
+	const tree = fromMarkdown(markdown, {
+		mdastExtensions: [
+			{
+				// mdast locates the entire node. Keep the destination span to edit only its URL.
+				afterExit(token) {
+					if (token.type !== "resourceDestinationString") return;
+					const node = this.stack.at(-1);
+					if (node?.type === "link" || node?.type === "image") {
+						destinations.set(node, { start: token.start.offset, end: token.end.offset });
+					}
+				},
+			},
+		],
+	});
+	/** @type {{ start: number; end: number; from: string; to: string }[]} */
+	const edits = [];
+	visit(tree, ["link", "image"], (node) => {
+		const span = destinations.get(node);
+		if (!span) return;
+		const target = normalizeLinkTarget(node.url, options);
+		if (target !== node.url) {
+			edits.push({ ...span, from: node.url, to: target });
 		}
-		return `${prefix}${normalizedTarget}${suffix}`;
 	});
 
-	return { changes, markdown: normalized };
+	// A linked image's destination occurs before its enclosing link's destination.
+	edits.sort((a, b) => a.start - b.start);
+	let normalized = "";
+	let offset = 0;
+	for (const { start, end, to } of edits) {
+		let target = to.replace(/[\\<>]|&(?=[\w#]+;)/g, "\\$&").replace(/[\t\r\n]/g, encodeURIComponent);
+		if (markdown[start - 1] !== "<") {
+			target = target.replace(/[()]/g, "\\$&").replaceAll(" ", "%20");
+		}
+		normalized += markdown.slice(offset, start) + target;
+		offset = end;
+	}
+	return { changes: edits.map(({ from, to }) => ({ from, to })), markdown: normalized + markdown.slice(offset) };
 }
 
 function writeOutput(content, outPath) {

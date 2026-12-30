@@ -2,38 +2,71 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { getLeadingCommentRanges, isToken, SyntaxKind } from "typescript/ast";
 import { API } from "typescript/sync";
+import { visit as visitMarkdown } from "unist-util-visit";
 import { getForkSources } from "./fork-sources.mjs";
 import { termuxCompiler } from "./termux-compiler.ts";
 
+/** @import { Strong } from "mdast" */
 /** @import { Node } from "typescript/ast" */
 const suppression = /\b(?:biome-ignore|eslint-disable|oxlint-disable)\b|@ts-(?:ignore|nocheck|expect-error)\b/gi;
 const qualityException = /^\/\/\s*oxlint-disable-next-line\s+(.+?)\s+--\s+(QX-\d{3}):\s+\S/;
 const ruleName = /^(?:@?[a-z0-9-]+\/)*[a-z0-9][a-z0-9-]*$/;
 
 /** @typedef {{ kind: "source" } | { kind: "config"; files: ReadonlySet<string>; tokens: ReadonlySet<string> }} DocumentedException */
+/** @typedef {{ files: Set<string>; tokens: Set<string> }} ExceptionReferences */
+
+/** @param {Strong} node */
+function readExceptionId(node) {
+	const first = node.children[0];
+	return node.position?.start.column === 1 && first?.type === "text"
+		? /^QX-\d{3}(?=:)/.exec(first.value)?.[0]
+		: undefined;
+}
 
 /**
  * @param {string} markdown
  * @returns {Map<string, DocumentedException>}
  */
 export function readDocumentedExceptions(markdown) {
+	/** @type {Map<string, ExceptionReferences>} */
+	const sections = new Map();
+	/** @type {ExceptionReferences | undefined} */
+	let section;
+	const nodeTypes = /** @type {const} */ (["heading", "strong", "link", "inlineCode"]);
+	visitMarkdown(fromMarkdown(markdown), nodeTypes, (node, _index, parent) => {
+		switch (node.type) {
+			case "heading":
+				if (parent?.type === "root") {
+					section = undefined;
+				}
+				break;
+			case "strong": {
+				const id = parent?.type === "paragraph" ? readExceptionId(node) : undefined;
+				if (id !== undefined) {
+					section = { files: new Set(), tokens: new Set() };
+					sections.set(id, section);
+				}
+				break;
+			}
+			case "link": {
+				const [file = ""] = node.url.split("#", 1);
+				if (file !== "") {
+					section?.files.add(file);
+				}
+				break;
+			}
+			case "inlineCode":
+				section?.tokens.add(node.value);
+				break;
+		}
+	});
+
 	/** @type {Map<string, DocumentedException>} */
 	const records = new Map();
-	for (const section of markdown.split(/(?=^(?:\*\*QX-\d{3}:|#{1,6} ))/m)) {
-		const id = /^\*\*(QX-\d{3}):/.exec(section)?.[1];
-		if (id === undefined) {
-			continue;
-		}
-		const files = new Set(
-			Array.from(section.matchAll(/\]\(([^()\s#]+)(?:#[^()\s]*)?\)/g), (match) => match[1]).filter(
-				(file) => file !== undefined,
-			),
-		);
-		const tokens = new Set(
-			Array.from(section.matchAll(/`([^`\n]+)`/g), (match) => match[1]).filter((token) => token !== undefined),
-		);
+	for (const [id, { files, tokens }] of sections) {
 		records.set(id, files.has(".oxlintrc.json") ? { kind: "config", files, tokens } : { kind: "source" });
 	}
 	return records;
