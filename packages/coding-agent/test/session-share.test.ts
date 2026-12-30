@@ -1,3 +1,4 @@
+import type { ExecFileException } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 const childProcessMocks = vi.hoisted(() => ({
 	spawn: vi.fn(),
-	spawnSync: vi.fn(() => ({ status: 0 })),
+	execFile: vi.fn(),
 }));
 
 vi.mock("node:child_process", () => childProcessMocks);
@@ -25,8 +26,16 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 describe("shareSession", () => {
 	beforeAll(() => initTheme("dark"));
-	beforeEach(() => vi.clearAllMocks());
-	afterEach(() => vi.unstubAllEnvs());
+	beforeEach(() => {
+		vi.clearAllMocks();
+		childProcessMocks.execFile.mockImplementation((_command, _args, done: (error: null) => void) => {
+			queueMicrotask(() => done(null));
+		});
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.unstubAllGlobals();
+	});
 
 	it("keeps concurrent session exports isolated", async () => {
 		const uploads: string[] = [];
@@ -189,7 +198,82 @@ describe("shareSession", () => {
 		} as never);
 
 		expect(errors).toEqual(["Radius authentication is not configured. Run '/login radius' first."]);
-		expect(childProcessMocks.spawnSync).not.toHaveBeenCalled();
+		expect(childProcessMocks.execFile).not.toHaveBeenCalled();
 		expect(childProcessMocks.spawn).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		{ code: "ENOENT", message: "GitHub CLI (gh) is not installed. Install it from https://cli.github.com/" },
+		{ code: 1, message: "GitHub CLI is not logged in. Run 'gh auth login' first." },
+	])("reports GitHub auth check failure $code after the async check returns", async ({ code, message }) => {
+		const authChecked = Promise.withResolvers<(error: ExecFileException) => void>();
+		childProcessMocks.execFile.mockImplementationOnce((_command, _args, done: (error: ExecFileException) => void) =>
+			authChecked.resolve(done),
+		);
+		const context = shareContext();
+		const sharing = shareSession(context as never);
+		const finish = await authChecked.promise;
+		expect(childProcessMocks.execFile).toHaveBeenCalledWith("gh", ["auth", "status"], expect.any(Function));
+		expect(context.showError).not.toHaveBeenCalled();
+		finish(Object.assign(new Error("check failed"), { code }));
+		await sharing;
+		expect(context.showError).toHaveBeenCalledExactlyOnceWith(message);
+		expect(childProcessMocks.spawn).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["https://credential.example/v1", "https://provider.example/v1", "https://credential.example"],
+		[undefined, "provider.example/v1", "https://provider.example"],
+		[undefined, undefined, "https://fallback.example"],
+	])("uploads to the resolved Radius gateway (credential %s, provider %s)", async (credential, provider, origin) => {
+		vi.stubEnv("PI_RADIUS_GATEWAY", "fallback.example");
+		const context = shareContext("radius", {
+			getProvider: vi.fn(() => ({ baseUrl: provider })),
+			getAuth: vi.fn(async () => ({ auth: { baseUrl: credential, apiKey: "fixture-token" } })),
+		});
+		const upload = vi.fn<typeof fetch>(async () =>
+			Response.json({ artifact: { canonical_url: `${origin}/result` } }),
+		);
+		vi.stubGlobal("fetch", upload);
+		await shareSession(context as never);
+		expect(upload).toHaveBeenCalledExactlyOnceWith(
+			new URL(`${origin}/v1/artifacts?visibility=organization&title=Pi+session`),
+			expect.objectContaining({
+				method: "POST",
+				headers: expect.objectContaining({ Authorization: "Bearer fixture-token" }),
+			}),
+		);
+		expect(context.showStatus).toHaveBeenCalledWith(expect.stringContaining(`${origin}/result`));
+		expect(context.showError).not.toHaveBeenCalled();
+		expect(childProcessMocks.execFile).not.toHaveBeenCalled();
+	});
 });
+
+function shareContext(
+	destination: "gist" | "radius" = "gist",
+	modelRuntime: { getProvider: () => unknown; getAuth: () => Promise<unknown> } = {
+		getProvider: () => undefined,
+		getAuth: async () => undefined,
+	},
+) {
+	return {
+		session: {
+			sessionManager: {
+				getSessionId: () => "share",
+				getCwd: () => "/tmp",
+				getBranch: () => [],
+				getNormalizedBranch: () => [],
+				getHeader: () => null,
+				getSessionFile: () => undefined,
+			},
+			state: { systemPrompt: "", tools: [] },
+			settingsManager: { getSessionShareDestination: () => destination },
+			modelRuntime,
+		},
+		ui: { setFocus() {}, requestRender() {} },
+		editorContainer: { clear() {}, addChild() {} },
+		editor: {},
+		showStatus: vi.fn<(message: string) => void>(),
+		showError: vi.fn<(message: string) => void>(),
+	};
+}

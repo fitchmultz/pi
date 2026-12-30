@@ -17,6 +17,15 @@ async function createRuntime(credentials: AuthStorage): Promise<ModelRuntime> {
 }
 
 describe("credential print commands", () => {
+	test.each([
+		["3MS", 3],
+		["3S", 3_000],
+		["3M", 180_000],
+		["3H", 10_800_000],
+	])("parses --min-expiry %s case-insensitively", (duration, expected) => {
+		expect(parseAuthCommand(["auth", "print-bearer-token", "--min-expiry", duration])?.minExpiryMs).toBe(expected);
+	});
+
 	test("prints a resolved API key", async () => {
 		const runtime = await createRuntime(AuthStorage.inMemory({ openai: { type: "api_key", key: "test-api-key" } }));
 		const args = parseArgs(["--provider", "openai"]);

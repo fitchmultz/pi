@@ -128,6 +128,15 @@ export function parseArgs(args: string[], onOption?: (option: string, tokens: st
 	for (let i = 0; i < args.length; i++) {
 		const start = i;
 		const arg = args[i];
+		const withValue = (flag: string, apply: (value: string) => void) => {
+			const value = args[i + 1];
+			if (value === undefined) {
+				result.diagnostics.push({ type: "error", message: `${flag} requires a value` });
+			} else {
+				i++;
+				apply(value);
+			}
+		};
 
 		if (arg === "--") {
 			for (const positionalArg of args.slice(i + 1)) {
@@ -163,23 +172,31 @@ export function parseArgs(args: string[], onOption?: (option: string, tokens: st
 			result.continue = true;
 		} else if (arg === "--resume" || arg === "-r") {
 			result.resume = true;
-		} else if (arg === "--provider" && i + 1 < args.length) {
-			result.provider = args[++i];
-		} else if (arg === "--model" && i + 1 < args.length) {
-			result.model = args[++i];
-		} else if (arg === "--api-key" && i + 1 < args.length) {
-			result.apiKey = args[++i];
-		} else if (arg === "--system-prompt" && i + 1 < args.length) {
-			result.systemPrompt = args[++i];
-		} else if (arg === "--append-system-prompt" && i + 1 < args.length) {
-			result.appendSystemPrompt = result.appendSystemPrompt ?? [];
-			result.appendSystemPrompt.push(args[++i]);
+		} else if (arg === "--provider") {
+			withValue(arg, (value) => {
+				result.provider = value;
+			});
+		} else if (arg === "--model") {
+			withValue(arg, (value) => {
+				result.model = value;
+			});
+		} else if (arg === "--api-key") {
+			withValue(arg, (value) => {
+				result.apiKey = value;
+			});
+		} else if (arg === "--system-prompt") {
+			withValue(arg, (value) => {
+				result.systemPrompt = value;
+			});
+		} else if (arg === "--append-system-prompt") {
+			withValue(arg, (value) => {
+				result.appendSystemPrompt ??= [];
+				result.appendSystemPrompt.push(value);
+			});
 		} else if (arg === "--name" || arg === "-n") {
-			if (i + 1 < args.length) {
-				result.name = args[++i];
-			} else {
-				result.diagnostics.push({ type: "error", message: "--name requires a value" });
-			}
+			withValue("--name", (value) => {
+				result.name = value;
+			});
 		} else if (arg === "--no-session") {
 			result.noSession = true;
 		} else if (arg === "--working-session") {
@@ -187,51 +204,66 @@ export function parseArgs(args: string[], onOption?: (option: string, tokens: st
 			if (path === undefined || path.startsWith("-")) {
 				result.diagnostics.push({ type: "error", message: "--working-session requires a path" });
 			} else result.workingSession = args[++i];
-		} else if (arg === "--session" && i + 1 < args.length) {
-			result.session = args[++i];
-		} else if (arg === "--session-id" && i + 1 < args.length) {
-			result.sessionId = args[++i];
-		} else if (arg === "--fork" && i + 1 < args.length) {
-			result.fork = args[++i];
-		} else if (arg === "--session-dir" && i + 1 < args.length) {
-			result.sessionDir = args[++i];
-		} else if (arg === "--models" && i + 1 < args.length) {
-			result.models = args[++i]
-				.split(",")
-				.map((s) => s.trim())
-				.filter((pattern) => pattern.length > 0);
+		} else if (arg === "--session") {
+			withValue(arg, (value) => {
+				result.session = value;
+			});
+		} else if (arg === "--session-id") {
+			withValue(arg, (value) => {
+				result.sessionId = value;
+			});
+		} else if (arg === "--fork") {
+			withValue(arg, (value) => {
+				result.fork = value;
+			});
+		} else if (arg === "--session-dir") {
+			withValue(arg, (value) => {
+				result.sessionDir = value;
+			});
+		} else if (arg === "--models") {
+			withValue(arg, (value) => {
+				result.models = value
+					.split(",")
+					.map((s) => s.trim())
+					.filter((pattern) => pattern.length > 0);
+			});
 		} else if (arg === "--no-tools" || arg === "-nt") {
 			result.noTools = true;
 		} else if (arg === "--no-builtin-tools" || arg === "-nbt") {
 			result.noBuiltinTools = true;
-		} else if ((arg === "--tools" || arg === "-t") && i + 1 < args.length) {
-			const tools = args[++i]
-				.split(",")
-				.map((s) => s.trim())
-				.filter((name) => name.length > 0);
-			const error = getToolListError(tools);
-			if (error) {
-				result.diagnostics.push({ type: "error", message: `${arg}: ${error}` });
-			} else {
-				result.tools = tools;
-			}
-		} else if ((arg === "--exclude-tools" || arg === "-xt") && i + 1 < args.length) {
-			result.excludeTools = args[++i]
-				.split(",")
-				.map((s) => s.trim())
-				.filter((name) => name.length > 0);
+		} else if (arg === "--tools" || arg === "-t") {
+			withValue("--tools", (value) => {
+				const tools = value
+					.split(",")
+					.map((s) => s.trim())
+					.filter((name) => name.length > 0);
+				const error = getToolListError(tools);
+				if (error) {
+					result.diagnostics.push({ type: "error", message: `${arg}: ${error}` });
+				} else {
+					result.tools = tools;
+				}
+			});
+		} else if (arg === "--exclude-tools" || arg === "-xt") {
+			withValue("--exclude-tools", (value) => {
+				result.excludeTools = value
+					.split(",")
+					.map((s) => s.trim())
+					.filter((name) => name.length > 0);
+			});
 		} else if (arg === "--persistent") {
 			result.persistent = true;
-		} else if (arg === "--thinking" && i + 1 < args.length) {
-			const level = args[++i];
-			if (isValidThinkingLevel(level)) {
-				result.thinking = level;
-			} else {
-				result.diagnostics.push({
-					type: "warning",
-					message: `Invalid thinking level "${level}". Valid values: ${VALID_THINKING_LEVELS.join(", ")}`,
-				});
-			}
+		} else if (arg === "--thinking") {
+			withValue(arg, (level) => {
+				if (isValidThinkingLevel(level)) {
+					result.thinking = level;
+				} else {
+					result.diagnostics.push({
+						type: "warning",
+						message: `Invalid thinking level "${level}". Valid values: ${VALID_THINKING_LEVELS.join(", ")}`,
+					});
+				}
+			});
 		} else if (arg === "--print" || arg === "-p") {
 			result.print = true;
 			const next = args[i + 1];
@@ -239,8 +271,10 @@ export function parseArgs(args: string[], onOption?: (option: string, tokens: st
 				result.messages.push(next);
 				i++;
 			}
-		} else if (arg === "--export" && i + 1 < args.length) {
-			result.export = args[++i];
+		} else if (arg === "--export") {
+			withValue(arg, (value) => {
+				result.export = value;
+			});
 		} else if (arg === "--max-size") {
 			const value = args[i + 1];
 			if (value === undefined || value.startsWith("-")) {
@@ -256,22 +290,30 @@ export function parseArgs(args: string[], onOption?: (option: string, tokens: st
 			} else {
 				result.maxSize = value;
 			}
-		} else if ((arg === "--extension" || arg === "-e") && i + 1 < args.length) {
-			result.extensions = result.extensions ?? [];
-			result.extensions.push(args[++i]);
+		} else if (arg === "--extension" || arg === "-e") {
+			withValue("--extension", (value) => {
+				result.extensions ??= [];
+				result.extensions.push(value);
+			});
 		} else if (arg === "--no-extensions" || arg === "-ne") {
 			result.noExtensions = true;
 		} else if (arg === "--no-mcp") {
 			result.noMcp = true;
-		} else if (arg === "--skill" && i + 1 < args.length) {
-			result.skills = result.skills ?? [];
-			result.skills.push(args[++i]);
-		} else if (arg === "--prompt-template" && i + 1 < args.length) {
-			result.promptTemplates = result.promptTemplates ?? [];
-			result.promptTemplates.push(args[++i]);
-		} else if (arg === "--theme" && i + 1 < args.length) {
-			result.themes = result.themes ?? [];
-			result.themes.push(args[++i]);
+		} else if (arg === "--skill") {
+			withValue(arg, (value) => {
+				result.skills ??= [];
+				result.skills.push(value);
+			});
+		} else if (arg === "--prompt-template") {
+			withValue(arg, (value) => {
+				result.promptTemplates ??= [];
+				result.promptTemplates.push(value);
+			});
+		} else if (arg === "--theme") {
+			withValue(arg, (value) => {
+				result.themes ??= [];
+				result.themes.push(value);
+			});
 		} else if (arg === "--use-theme") {
 			const themeName = args[i + 1];
 			if (themeName === undefined || themeName.startsWith("-")) {

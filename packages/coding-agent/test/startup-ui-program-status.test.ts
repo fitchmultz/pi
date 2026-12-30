@@ -5,10 +5,17 @@ import type * as PiTui from "@earendil-works/pi-tui";
 import type { ProgramStatus, Terminal } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProjectTrustContext } from "../src/cli/project-trust.ts";
-import { showFirstTimeSetup, showStartupInput, showStartupSelector } from "../src/cli/startup-ui.ts";
+import {
+	createStartupTui,
+	showFirstTimeSetup,
+	showStartupInput,
+	showStartupSelector,
+	startStartupTui,
+} from "../src/cli/startup-ui.ts";
 import { ENV_AGENT_DIR } from "../src/config.ts";
 import { resolveProjectTrusted } from "../src/core/project-trust.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { getTerminalTheme, setTerminalColors, setTheme, theme } from "../src/core/theme/theme.ts";
 import { ProjectTrustStore } from "../src/core/trust-manager.ts";
 
 // Hoisted with vi.mock, which replaces the startup TUI's terminal.
@@ -180,5 +187,46 @@ describe("startup dialog program status", () => {
 		terminal.type("demo");
 		terminal.type("\r");
 		expect(await result).toBe("demo");
+	});
+
+	it.each(["pending", "timed out"])("ignores a %s startup color query after stop", async (state) => {
+		const settings = SettingsManager.inMemory({ theme: "dark" });
+		const ui = await createStartupTui(settings);
+		const terminal = await startedTerminal();
+		vi.useFakeTimers();
+		try {
+			startStartupTui(ui, settings);
+			if (state === "timed out") await vi.advanceTimersByTimeAsync(100);
+			ui.stop();
+
+			// The next UI owns the theme and reports a dark background regardless of the startup dialog's setting.
+			setTerminalColors({ background: { r: 0, g: 0, b: 0 } });
+			setTheme("light");
+			terminal.type("\x1b]11;rgb:ff/ff/ff\x07");
+			terminal.type("\x1b[?1;2c");
+			await vi.advanceTimersByTimeAsync(100);
+
+			expect(getTerminalTheme()).toBe("dark");
+			expect(theme.name).toBe("light");
+		} finally {
+			if (!terminal.stopped) ui.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("uses the current theme override when the terminal replies", async () => {
+		const settings = SettingsManager.inMemory({ theme: "dark" });
+		const ui = await createStartupTui(settings);
+		const terminal = await startedTerminal();
+		try {
+			startStartupTui(ui, settings);
+			settings.applyOverrides({ theme: "light" });
+			terminal.type("\x1b]11;rgb:00/00/00\x07");
+			terminal.type("\x1b[?1;2c");
+			await Promise.resolve();
+			expect(theme.name).toBe("light");
+		} finally {
+			ui.stop();
+		}
 	});
 });

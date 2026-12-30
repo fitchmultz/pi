@@ -146,26 +146,29 @@ export class RpcClient {
 	 * Stop the RPC agent process.
 	 */
 	async stop(): Promise<void> {
-		if (!this.process) return;
+		const child = this.process;
+		if (!child) return;
 
 		this.stopReadingStdout?.();
 		this.stopReadingStdout = null;
-		this.process.kill("SIGTERM");
-
-		// Wait for process to exit
-		await new Promise<void>((resolve) => {
-			const timeout = setTimeout(() => {
-				this.process?.kill("SIGKILL");
-				resolve();
-			}, 1000);
-
-			this.process?.on("exit", () => {
-				clearTimeout(timeout);
-				resolve();
+		if (child.exitCode === null && child.signalCode === null) {
+			await new Promise<void>((resolve) => {
+				const onExit = () => {
+					clearTimeout(timeout);
+					resolve();
+				};
+				const timeout = setTimeout(() => {
+					child.off("exit", onExit);
+					child.kill("SIGKILL");
+					resolve();
+				}, 1000);
+				child.once("exit", onExit);
+				child.kill("SIGTERM");
 			});
-		});
+		}
 
 		// SIGKILL can be queued before the child's exit event. Its listener ignores a detached process.
+		if (this.process !== child) return;
 		this.exitError ??= new Error(`Agent process stopped. Stderr: ${this.stderr}`);
 		this.rejectPendingRequests(this.exitError);
 		this.process = null;

@@ -16,12 +16,7 @@ import {
 import { bashTruncationNote } from "../../../core/messages.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { formatExpandKeyHint } from "../../../core/tools/render-utils.ts";
-import {
-	DEFAULT_MAX_BYTES,
-	DEFAULT_MAX_LINES,
-	type TruncationResult,
-	truncateTail,
-} from "../../../core/tools/truncate.ts";
+import { DEFAULT_MAX_BYTES, sliceTail, type TruncationResult, truncateTail } from "../../../core/tools/truncate.ts";
 import { VisualLinePreview } from "../../../core/tools/visual-line-preview.ts";
 import { stripAnsi } from "../../../utils/ansi.ts";
 import { handledMouseTarget } from "./compact-preview.ts";
@@ -30,10 +25,15 @@ import { keyHint, keyText } from "./keybinding-hints.ts";
 
 // Preview line limit when not expanded (matches tool execution behavior)
 const PREVIEW_LINES = 20;
+// Keep past the byte budget even when the cut skips a surrogate pair or truncation drops a final newline.
+const DISPLAY_TAIL_UNITS = DEFAULT_MAX_BYTES + 3;
 
 export class BashExecutionComponent extends Container {
 	private command: string;
 	private outputLines: string[] = [];
+	private lastNonblankLine = -1;
+	private displayTail = "";
+	private clippedNonblankPrefix = false;
 	private status: "running" | "complete" | "cancelled" | "error" = "running";
 	private exitCode: number | undefined = undefined;
 	private loader: Loader;
@@ -142,7 +142,7 @@ export class BashExecutionComponent extends Container {
 					: this.status === "error"
 						? theme.fg("error", `(exit ${this.exitCode})`)
 						: "";
-		const output = this.outputLines.findLast((line) => line.trim()) ?? "";
+		const output = this.outputLines[this.lastNonblankLine] ?? "";
 		const detail = [status, output ? theme.fg("muted", output) : ""].filter(Boolean).join(" ");
 		const components = (detail ? [command, detail] : [command]).map(
 			(line) => new Text(truncateToWidth(line, Math.max(1, width - this.outputPad * 2)), this.outputPad, 0),
@@ -165,16 +165,29 @@ export class BashExecutionComponent extends Container {
 		// Note: binary data is already sanitized in tui-renderer.ts executeBashCommand
 		const clean = stripAnsi(chunk).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
-		// Append to output lines
+		// Retain all normalized output for getOutput(), and track the compact summary without rescanning it.
 		const newLines = clean.split("\n");
-		if (this.outputLines.length > 0 && newLines.length > 0) {
+		const startLine = Math.max(0, this.outputLines.length - 1);
+		const lastNonblank = newLines.findLastIndex((line) => /\S/u.test(line));
+		if (lastNonblank >= 0) this.lastNonblankLine = startLine + lastNonblank;
+		if (this.outputLines.length > 0) {
 			// Append first chunk to last line (incomplete line continuation)
-			this.outputLines[this.outputLines.length - 1] += newLines[0];
-			this.outputLines.push(...newLines.slice(1));
+			this.outputLines[startLine] += newLines[0];
+			for (let i = 1; i < newLines.length; i++) this.outputLines.push(newLines[i]);
 		} else {
-			this.outputLines.push(...newLines);
+			this.outputLines = newLines;
 		}
 
+		const output = this.displayTail + clean;
+		if (output.length > DISPLAY_TAIL_UNITS * 2) {
+			this.displayTail = sliceTail(output, DISPLAY_TAIL_UNITS);
+			const cut = output.length - this.displayTail.length;
+			const lastNewline = output.lastIndexOf("\n", cut - 1);
+			this.clippedNonblankPrefix =
+				(lastNewline === -1 && this.clippedNonblankPrefix) || /\S/u.test(output.slice(lastNewline + 1, cut));
+		} else {
+			this.displayTail = output;
+		}
 		this.updateDisplay();
 	}
 
@@ -203,12 +216,9 @@ export class BashExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		this.compactPreview = undefined;
-		// Apply truncation for LLM context limits (same limits as bash tool)
-		const fullOutput = this.outputLines.join("\n");
-		const contextTruncation = truncateTail(fullOutput, {
-			maxLines: DEFAULT_MAX_LINES,
-			maxBytes: DEFAULT_MAX_BYTES,
-		});
+		// Preserve truncateTail's treatment of overlong nonblank lines followed by blank lines. The marker
+		// is outside the byte budget; only the blank-line check can see it.
+		const contextTruncation = truncateTail(this.clippedNonblankPrefix ? `x${this.displayTail}` : this.displayTail);
 
 		// Get the lines to potentially display (after context truncation)
 		const availableLines = contextTruncation.content ? contextTruncation.content.split("\n") : [];
