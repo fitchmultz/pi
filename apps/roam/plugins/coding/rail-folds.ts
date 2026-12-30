@@ -1,5 +1,5 @@
-// The rail's folds (target §20, "The rail"): how each level stands, the root's Archive and a level's folds of things,
-// kept per person on this device in stored page slots, per rail root.
+// The rail's folds (target §20, "The rail"): how each level stands and a level's folds of things are kept per person
+// on this device in stored page slots, per rail root; the root's Archive is page-local so initial load starts folded.
 // Only the person's own folds and expansions are stored. A level the address's path opened is page state alone: a page
 // load opens the path it starts at and what the person opened, never every place visited before. A stored record is
 // read once the page knows its person (page.md, "page slots"), so a fold the person chose shows from then on.
@@ -12,9 +12,8 @@ import { slotOf, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import type { Opening } from "./rail-model.ts";
 import { codingWeb } from "./web-plugin.ts";
 
-/** A fold of the rail other than a level's: the root's Archive, a level's things from above or disabled, a group. */
+/** A stored fold of the rail other than a level's: a level's things from above or disabled, or a group. */
 export type RailFold =
-	| { readonly kind: "archive" }
 	| { readonly kind: "above" | "hidden"; readonly level: WorkspaceId }
 	| {
 			readonly kind: "group";
@@ -77,24 +76,15 @@ export function useRailFold(root: WorkspaceId, fold: RailFold): readonly [boolea
 }
 
 /**
- * Archive fold state for `root`: always starts collapsed on initial page load (never flashing open while levels load),
- * while preserving the user's click-to-expand toggle within the page and recording the preference in `rail-fold`.
+ * Archive fold state for `root`: page-local boolean slot that starts collapsed on initial page load and preserves the
+ * user's click-to-expand toggle within the page without writing a device preference.
  */
 export function useArchiveFold(root: WorkspaceId): readonly [boolean, (open: boolean) => void] {
-	const [, setStoredOpen] = useRailFold(root, ARCHIVE_FOLD);
-	const [sessionOpen, setSessionOpen] = usePageSlot(ArchiveSessionFold, root);
-	const open = sessionOpen ?? false;
-	const toggle = (next: boolean) => {
-		setSessionOpen(next);
-		setStoredOpen(next);
-	};
-	return [open, toggle];
+	return usePageSlot(ArchiveSessionFold, root);
 }
 
-const ARCHIVE_FOLD: RailFold = { kind: "archive" };
-
-/** Per-page toggle for Archive so initial load starts collapsed when active sessions exist. */
-const ArchiveSessionFold = codingWeb.pageSlot<boolean | undefined>("rail-archive-session", { initial: undefined });
+/** Page-local toggle for Archive so initial load always starts collapsed. */
+const ArchiveSessionFold = codingWeb.pageSlot<boolean>("rail-archive-session", { initial: false });
 
 /** How the person left each level: open, folded; `null`: they never did, the path decides. */
 const Chosen = codingWeb.pageSlot<boolean | null>("rail-level", {
@@ -122,8 +112,6 @@ function levelKey(root: WorkspaceId, workspace: WorkspaceId): string {
 /** The part `fold` of the rail rooted at `root` keeps. */
 function foldKey(root: WorkspaceId, fold: RailFold): string {
 	switch (fold.kind) {
-		case "archive":
-			return `${root}:archive`;
 		case "above":
 		case "hidden":
 			return `${root}:${fold.level}:${fold.kind}`;
