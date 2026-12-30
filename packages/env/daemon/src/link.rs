@@ -156,11 +156,7 @@ mod tests {
     #[test]
     fn fires_silent_after_monotonic_inactivity_and_resets_on_reads() {
         // 1. Idle input triggers PING frames and `silent` once silence exceeds the limit.
-        let (input_read, input_write) = {
-            #[cfg(target_os = "macos")]
-            let _fd = crate::sys::fd_guard();
-            io::pipe().unwrap()
-        };
+        let (input_read, input_write) = crate::sys::pipe().unwrap();
         let writer_cell = Arc::new(Mutex::new(Some(input_write)));
         let silent_called = Arc::new(AtomicBool::new(false));
         let out_bytes = Arc::new(Mutex::new(Vec::new()));
@@ -206,16 +202,13 @@ mod tests {
         }
         assert!(saw_ping, "expected at least one PING frame");
 
-        // 2. Periodic reads update monotonic `last_seen` so `silent` does not fire.
-        let (input_read, mut input_write) = {
-            #[cfg(target_os = "macos")]
-            let _fd = crate::sys::fd_guard();
-            io::pipe().unwrap()
-        };
+        // 2. Periodic reads update monotonic `last_seen` so `silent` does not fire even past `silence_limit`.
+        let (input_read, mut input_write) = crate::sys::pipe().unwrap();
         let (done_tx, done_rx) = mpsc::channel();
         let feeder = thread::spawn(move || {
-            for _ in 0..6 {
-                thread::sleep(Duration::from_millis(20));
+            let _ = input_write.write_all(b"x");
+            for _ in 0..14 {
+                thread::sleep(Duration::from_millis(25));
                 if input_write.write_all(b"x").is_err() {
                     break;
                 }
@@ -236,8 +229,8 @@ mod tests {
                 while input.read(&mut buf)? > 0 {}
                 Ok(())
             },
-            Duration::from_millis(15),
-            Duration::from_millis(75),
+            Duration::from_millis(25),
+            Duration::from_millis(250),
         )
         .unwrap();
         feeder.join().unwrap();

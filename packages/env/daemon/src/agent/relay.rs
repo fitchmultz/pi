@@ -861,7 +861,7 @@ mod tests {
         assert_eq!(pings.load(Ordering::SeqCst), 0);
         assert_eq!(timeouts.load(Ordering::SeqCst), 0);
 
-        // 2. Receiving messages prevents timeout; silence triggers ping then monotonic timeout.
+        // 2. Receiving messages prevents timeout past the timeout window; silence then triggers ping and timeout.
         let heartbeat = Arc::new(Heartbeat::new());
         let pings = Arc::new(AtomicU64::new(0));
         let timed_out = Arc::new(Mutex::new(None));
@@ -871,9 +871,9 @@ mod tests {
             let timed_out = timed_out.clone();
             thread::spawn(move || {
                 heartbeat.run(
-                    Duration::from_millis(15),
-                    Duration::from_millis(50),
-                    Duration::from_millis(140),
+                    Duration::from_millis(20),
+                    Duration::from_millis(80),
+                    Duration::from_millis(250),
                     || {
                         pings.fetch_add(1, Ordering::SeqCst);
                     },
@@ -883,7 +883,7 @@ mod tests {
                 );
             })
         };
-        for _ in 0..4 {
+        for _ in 0..14 {
             thread::sleep(Duration::from_millis(25));
             heartbeat.note_received();
         }
@@ -894,7 +894,7 @@ mod tests {
             timed_out
                 .lock()
                 .unwrap()
-                .is_some_and(|silent| silent >= Duration::from_millis(140))
+                .is_some_and(|silent| silent >= Duration::from_millis(250))
         );
     }
 }

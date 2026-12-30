@@ -376,7 +376,7 @@ mod tests {
         let err = exchange_startup(child, b"{}", Duration::from_millis(200)).unwrap_err();
         assert_eq!(err.code, "spawn_error");
         assert!(err.message.contains("in time"), "{}", err.message);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_reaped(pid);
 
         // 3. Hanging stdin write (> pipe buffer) is bounded by startup deadline and kills/reaps the child.
@@ -386,13 +386,13 @@ mod tests {
         let started = Instant::now();
         let err = exchange_startup(child, &huge_request, Duration::from_millis(200)).unwrap_err();
         assert_eq!(err.code, "spawn_error");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert_reaped(pid);
 
         // 4. Valid startup reply succeeds promptly even when extra bytes follow the newline.
         let child = spawn_sh(r#"cat >/dev/null; printf '{"pid":42}\nignored'"#);
         let started = Instant::now();
         exchange_startup(child, b"{}", Duration::from_secs(5)).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

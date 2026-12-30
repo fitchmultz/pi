@@ -240,23 +240,27 @@ fn run_with(
     let abandon = |mut child: crate::sys::Child,
                    reader: Option<thread::JoinHandle<()>>,
                    writer: Option<thread::JoinHandle<()>>,
+                   writer_pipe: Option<PipeWriter<File>>,
                    input: Sender<Vec<u8>>,
                    pty: Pty,
                    error: std::io::Error| {
         stop.store(true, Ordering::SeqCst);
         registered.end(groups);
+        // Close every PTY master descriptor before waiting for exit: on macOS, an exiting child's
+        // `ttyclose` can wait for the master side to close, which would deadlock `wait_for_exit`.
+        drop(input);
+        drop(writer_pipe);
+        if let Some(reader) = reader {
+            let _ = reader.join();
+        }
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+        drop(pty);
         if crate::sys::wait_for_exit(&mut child).is_ok() {
             crate::sys::kill_group_after_exit(pid);
         }
         let _ = child.wait();
-        if let Some(reader) = reader {
-            let _ = reader.join();
-        }
-        drop(input);
-        drop(pty);
-        if let Some(writer) = writer {
-            let _ = writer.join();
-        }
         Failure::new("spawn_error", error.to_string())
     };
     // Like a full pipe: a program that writes faster than the link waits.
@@ -276,7 +280,7 @@ fn run_with(
     };
     let reader = match started {
         Ok(reader) => reader,
-        Err(error) => return Err(abandon(child, None, None, input, pty, error)),
+        Err(error) => return Err(abandon(child, None, None, Some(writer), input, pty, error)),
     };
     let started = {
         let stop = stop.clone();
@@ -290,7 +294,7 @@ fn run_with(
     };
     let writer = match started {
         Ok(writer) => writer,
-        Err(error) => return Err(abandon(child, Some(reader), None, input, pty, error)),
+        Err(error) => return Err(abandon(child, Some(reader), None, None, input, pty, error)),
     };
     let ending = Ending {
         groups: groups.clone(),
@@ -301,6 +305,7 @@ fn run_with(
             child,
             Some(reader),
             Some(writer),
+            None,
             input,
             pty,
             error,

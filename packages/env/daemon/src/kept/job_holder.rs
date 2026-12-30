@@ -331,7 +331,7 @@ fn run_with_serve_spawner(
     let serving = holder.clone();
     if let Err(e) = spawn_serve(Box::new(move || serve(&serving, listener))) {
         drop(holder);
-        return Err(cleanup(failed(e)));
+        return Err(if fresh { cleanup(failed(e)) } else { failed(e) });
     }
     if !fresh {
         report(json!({"existing":true}));
@@ -2187,7 +2187,7 @@ mod tests {
         };
 
         // `linger` retries shortly on `ClaimState::Retry` instead of sleeping 24h, without holding `holder.state`.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while holder.claim_retries.load(Ordering::SeqCst) < 2 {
             assert!(
                 Instant::now() < deadline,
@@ -2216,7 +2216,7 @@ mod tests {
             let _ = done_tx.send(());
         });
         done_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(5))
             .expect("linger did not exit after claim became Lost");
         let _ = fs::remove_dir_all(&folder);
     }

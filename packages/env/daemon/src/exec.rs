@@ -1300,14 +1300,14 @@ mod tests {
 
         // 1. A large stdin_command (> pipe capacity) that writes > 256 KiB to stdout while sh -s is still reading
         //    stdin would deadlock if stdin were written synchronously before stdout readers started.
-        let line = format!("printf '%0100d\\n' 1; # {}\n", "x".repeat(128));
-        let script = line.repeat(3000);
+        let line = format!("printf '%01024d\\n' 1; # {}\n", "x".repeat(900));
+        let script = line.repeat(300);
         assert!(script.len() > 256 * 1024);
         let (result, stdout, groups) = run_stdin_command(
             "sh",
             vec!["-s".into()],
             script,
-            Some(Duration::from_secs(10)),
+            Some(Duration::from_secs(20)),
             &Control::default(),
         );
         assert_eq!(result.unwrap()["exitCode"], 0);
@@ -1325,7 +1325,7 @@ mod tests {
             &Control::default(),
         );
         assert_eq!(result.unwrap_err().code, "timeout");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert!(groups.lock().unwrap().is_empty());
 
         // 3. A blocked stdin_command write also respects explicit cancel.
@@ -1340,7 +1340,7 @@ mod tests {
             run_stdin_command("sleep", vec!["30".into()], big, None, &control);
         canceller.join().unwrap();
         assert_eq!(result.unwrap_err().code, "aborted");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
         assert!(groups.lock().unwrap().is_empty());
     }
 

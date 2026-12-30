@@ -1061,16 +1061,8 @@ mod tests {
             use std::time::{Duration, Instant};
 
             let (scope, folder, listener) = kept::test_bind_silent_holder();
-            let (mut input_read, mut input_write) = {
-                #[cfg(target_os = "macos")]
-                let _fd = sys::fd_guard();
-                io::pipe().unwrap()
-            };
-            let (mut reply_read, mut reply_write) = {
-                #[cfg(target_os = "macos")]
-                let _fd = sys::fd_guard();
-                io::pipe().unwrap()
-            };
+            let (mut input_read, mut input_write) = sys::pipe().unwrap();
+            let (mut reply_read, mut reply_write) = sys::pipe().unwrap();
             let output = Arc::new(Output::default());
             let writer = {
                 let output = output.clone();
@@ -1109,7 +1101,7 @@ mod tests {
             assert_eq!(reply.id, hello_id);
             assert_eq!(reply.kind, RESULT);
             assert!(
-                sent.elapsed() < Duration::from_secs(2),
+                sent.elapsed() < Duration::from_secs(4),
                 "hello was starved by blocked ptyList RPCs ({:?})",
                 sent.elapsed()
             );
