@@ -69,8 +69,8 @@ export const RailDisplay = createContext<RailFootProps["frame"] | typeof hidden 
  */
 export const RailHidden = createContext(false);
 
-/** Minimum viewport width (52rem = 832px) before docking the sidebar beside a tablet split. */
-const SIDEBAR_DOCK_QUERY = "(width >= 52rem)";
+/** Minimum viewport width (48rem = 768px) before docking the sidebar beside a tablet split. */
+const SIDEBAR_DOCK_QUERY = "(width >= 48rem)";
 
 let sidebarDockMedia: MediaQueryList | undefined;
 

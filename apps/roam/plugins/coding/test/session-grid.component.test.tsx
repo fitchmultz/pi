@@ -307,18 +307,22 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 	assert.deepEqual(page.errors, []);
 });
 
-await it("offers actionable New session and archived sessions in Split picker when no other active sessions exist", async () => {
-	const { page, pi, p3, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
+await it("offers restorable archived sessions in Split picker when no other active sessions exist", async () => {
+	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
 		address: at([world.pi, world.p3, world.deployFix]),
 	}));
 	await page.user.click(await present(`[data-coding-item="${loose}"] [data-coding-more]`));
 	await page.user.click(await present('[data-coding-menu] [data-coding-action="pi.coding.archive"]'));
 	await gone(`[data-coding-row="${loose}"]`);
 	await page.user.click(await present(`[data-coding-pane-header="${deployFix}"] [data-coding-pane-split]`));
-	const newSession = await present('[data-command-row="New session"]');
-	await present('[data-command-row="Loose ends"]');
-	await page.user.click(newSession);
-	await present("[data-coding-start] [data-coding-start-composer]");
-	assert.ok(here().includes(`/-/~new/${p3}?`) || here().includes(`/-/~new/${pi}?`), here());
+	const archived = await present('[data-command-row="Loose ends"]');
+	assert.equal(
+		document.querySelector("[data-command-menu]")?.textContent.includes("No other sessions found."),
+		false,
+		"does not show empty-state message above matching archived sessions",
+	);
+	await page.user.click(archived);
+	await present(`[data-coding-pane-header="${loose}"]`);
+	await present(`[data-coding-pane-header="${deployFix}"]`);
 	assert.deepEqual(page.errors, []);
 });

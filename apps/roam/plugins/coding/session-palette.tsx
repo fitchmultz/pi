@@ -12,7 +12,6 @@ import {
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
 import { SessionMention, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
-	AddIcon,
 	ChatBubbleIcon,
 	ErrorLine,
 	InboxIcon,
@@ -217,73 +216,57 @@ function useSplitCandidates(root: WorkspaceId, except: SessionId, query: string)
 	};
 }
 
-/** The same search used by a pane header's explicit Split button, with New session and Archive fallback. */
+const NO_ARCHIVED: readonly ArchivedRow[] = [];
+
+/** Restorable archived sessions matching `query` for the Split picker fallback. */
+function useSplitArchivedFallback(root: WorkspaceId, query: string) {
+	const archived = useArchived(root, APP_SCREEN);
+	if (archived.kind === "loading") {
+		return { rows: NO_ARCHIVED, loading: true };
+	}
+	if (archived.kind !== "ready") {
+		return { rows: NO_ARCHIVED, loading: false };
+	}
+	return {
+		rows: archived.rows.filter(
+			(row) => row.kind === SessionWorkspace.name && (query === "" || rankLabel(query, row.name) > 0),
+		),
+		loading: false,
+	};
+}
+
+/** The same search used by a pane header's explicit Split button, with restorable Archive fallback. */
 export function SplitPicker({
 	root,
 	except,
 	open,
-	onNewSession,
 }: {
 	readonly root: WorkspaceId;
 	readonly except: SessionId;
 	readonly open: (session: SessionId) => void;
-	readonly onNewSession?: () => void;
 }): ReactElement {
 	const query = useCommandMenuQuery().trim();
 	const { t } = useMessages(messages);
 	const { rows, pending, error, retry } = useSplitCandidates(root, except, query);
-	const newLabel = t("newSession");
-	const showNew = onNewSession !== undefined && (query === "" || rankLabel(query, newLabel) > 0);
-	const showArchiveFallback = error === undefined && rows.length === 0 && !pending;
-	return (
-		<>
-			<CommandGroup title={messages.message(query === "" ? "recentSessions" : "sessionResults")}>
-				{rows.map((choice) => (
-					<SessionChoice choice={choice} key={choice.session} open={open} />
+	const archived = useSplitArchivedFallback(root, query);
+	const showArchiveFallback = error === undefined && rows.length === 0 && !pending && archived.rows.length > 0;
+	if (showArchiveFallback) {
+		return (
+			<CommandGroup title={messages.message("archive")}>
+				{archived.rows.map((row) => (
+					<ArchivedSplitChoice key={row.workspace} open={open} row={row} />
 				))}
-				{showNew ? (
-					<CommandItem
-						icon={AddIcon}
-						itemId="pi.coding.split-new-session"
-						title={newLabel}
-						onPick={onNewSession}
-					/>
-				) : null}
-				<SearchRetry error={error} retry={retry} />
-				{error === undefined && rows.length === 0 && !showNew ? (
-					<p>{t(pending ? "loading" : "noSplitSessions")}</p>
-				) : null}
 			</CommandGroup>
-			{showArchiveFallback ? <ArchivedSplitFallback open={open} query={query} root={root} /> : null}
-		</>
-	);
-}
-
-/** Restorable archived sessions offered in Split when no other active sessions match. */
-function ArchivedSplitFallback({
-	root,
-	query,
-	open,
-}: {
-	readonly root: WorkspaceId;
-	readonly query: string;
-	readonly open: (session: SessionId) => void;
-}): ReactElement | null {
-	const archived = useArchived(root, APP_SCREEN);
-	if (archived.kind !== "ready") {
-		return null;
+		);
 	}
-	const rows = archived.rows.filter(
-		(row) => row.kind === SessionWorkspace.name && (query === "" || rankLabel(query, row.name) > 0),
-	);
-	if (rows.length === 0) {
-		return null;
-	}
+	const waiting = pending || (rows.length === 0 && archived.loading);
 	return (
-		<CommandGroup title={messages.message("archive")}>
-			{rows.map((row) => (
-				<ArchivedSplitChoice key={row.workspace} open={open} row={row} />
+		<CommandGroup title={messages.message(query === "" ? "recentSessions" : "sessionResults")}>
+			{rows.map((choice) => (
+				<SessionChoice choice={choice} key={choice.session} open={open} />
 			))}
+			<SearchRetry error={error} retry={retry} />
+			{error === undefined && rows.length === 0 ? <p>{t(waiting ? "loading" : "noSplitSessions")}</p> : null}
 		</CommandGroup>
 	);
 }
@@ -311,13 +294,16 @@ function ArchivedSplitChoice({
 			title={row.name}
 			hint={t("restore")}
 			detail={<TimeAgo at={row.archivedAt} />}
-			onPick={() => {
-				action
-					.run(async (ctx) => {
-						await move.archiveWorkspace({ workspace: row.workspace, archived: false }, ctx);
-						open(sessionOf(row.workspace));
-					})
-					.catch(() => undefined);
+			onPick={async () => {
+				const settled = await action.run((ctx) =>
+					move.archiveWorkspace({ workspace: row.workspace, archived: false }, ctx),
+				);
+				if (settled.kind === "failed") {
+					throw new Error(settled.error);
+				}
+				if (settled.kind === "done") {
+					open(sessionOf(row.workspace));
+				}
 			}}
 		/>
 	);

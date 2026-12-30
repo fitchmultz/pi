@@ -24,11 +24,19 @@
 }
 
 /* The rows' fills and the search field leave room for focus rings inside the scroller. Their content and the
- * desktop footer share the same compact columns across sidebar and drawer. */
+ * desktop footer share the same compact columns across sidebar and drawer. Coarse pointers keep enough leading inset
+ * for 44px fold targets centered on the lead icon without clipping at the viewport edge. */
 :is(.sidebar, .drawer, .railHome) {
-	--rail-inset: var(--semantic-dimension-space-padding-x-small);
+	--rail-inset: var(--semantic-dimension-space-padding-small);
 	--rail-row-end: var(--semantic-dimension-space-padding-small);
-	--rail-row-start: var(--rail-row-end);
+	--rail-row-start: var(--semantic-dimension-space-padding-medium);
+}
+
+@media (pointer: coarse) {
+	:is(.sidebar, .drawer, .railHome) {
+		--rail-inset: var(--semantic-dimension-space-padding-medium);
+		--rail-row-start: var(--semantic-dimension-space-padding-large);
+	}
 }
 
 .sidebar {
@@ -1303,7 +1311,15 @@
 
 @media (width < 42rem) {
 	[data-title-bar-item] .here {
+		min-inline-size: max(44px, var(--semantic-dimension-size-large));
+		min-block-size: max(44px, var(--semantic-dimension-size-large));
 		max-inline-size: min(12rem, 45vw);
+		justify-content: center;
+	}
+
+	[data-title-bar-item] [data-coding-add] {
+		min-inline-size: max(44px, var(--semantic-dimension-size-large));
+		min-block-size: max(44px, var(--semantic-dimension-size-large));
 	}
 }
 

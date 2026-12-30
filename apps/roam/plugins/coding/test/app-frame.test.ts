@@ -741,12 +741,14 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 				const { browser } = w.page;
 				await w.page.open(pathTo([w.pi, w.p3, w.deployFix]));
 				await browser.wait(shown(`${ITEMS} [data-coding-rail-open]`));
+				await browser.wait(shown(`${ITEMS} [data-coding-here]`));
+				await browser.wait(shown(`${ITEMS} [data-coding-add]`));
 				assert.deepEqual(
 					await browser.evaluate(
-						`[...document.querySelectorAll(${JSON.stringify(`${ITEMS} :is(button, a):not([hidden])`)})].filter((e) => e.checkVisibility()).map((e) => e.hasAttribute("data-coding-rail-open") ? "☰" : e.outerHTML.slice(0, 60))`,
+						`[...document.querySelectorAll(${JSON.stringify(`${ITEMS} :is(button, a):not([hidden])`)})].filter((e) => e.checkVisibility()).map((e) => e.hasAttribute("data-coding-rail-open") ? "☰" : e.hasAttribute("data-coding-here") ? "here" : e.hasAttribute("data-coding-add") ? "+" : e.outerHTML.slice(0, 60))`,
 					),
-					["☰"],
-					"☰ the bar's one item of the app",
+					["☰", "here", "+"],
+					"☰, Share, and + sit in the phone bar with no floating canvas overlays",
 				);
 				// Every button of the bar a touch target, as the chrome's own (phone-bar.test.ts).
 				assert.deepEqual(

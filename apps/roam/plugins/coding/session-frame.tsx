@@ -78,6 +78,7 @@ import styles from "./coding.module.css";
 import { SessionPinCommands } from "./commands.tsx";
 import { type SessionFrameProps, SessionHere, SessionHereItem } from "./contract.web.ts";
 import { SidePanelCommand } from "./pane-commands.tsx";
+import { DesktopPane } from "./pane-header.tsx";
 import { SessionTitle } from "./screen-title.tsx";
 import { SessionArea } from "./session-area.tsx";
 import { SessionElevated } from "./session-elevated.tsx";
@@ -232,6 +233,7 @@ const FrameBody = memo(function FrameBody({
 }) {
 	const moves = useAreaMoves(route, parts.side, area);
 	const placed = useContext(FramePlace) === "placed";
+	const pane = useContext(DesktopPane);
 	// Showing the session is being here (`SessionPresence`), with or without a header to say who else is.
 	useHeld(SessionPresence, { session }, NO_READ);
 	// What the agents show the people viewing the session opens in this area.
@@ -332,14 +334,16 @@ const FrameBody = memo(function FrameBody({
 				<div className={styles.frame} data-coding-session={session}>
 					{placed ? (
 						<SessionHeader conversation={main} items={parts.header} session={session} things={thingsButton} />
-					) : split === undefined ? (
+					) : (
 						<>
-							<SessionTitle session={session} />
-							<TitleBarItem id={SessionHereItem}>
-								<SessionHere session={session} />
-							</TitleBarItem>
+							{split === undefined ? <SessionTitle session={session} /> : null}
+							{pane === undefined ? (
+								<TitleBarItem id={SessionHereItem}>
+									<SessionHere session={session} />
+								</TitleBarItem>
+							) : null}
 						</>
-					) : null}
+					)}
 					<SubagentAddress value={subagentReveal ?? null}>
 						<SessionArea
 							conversation={main}

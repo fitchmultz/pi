@@ -103,7 +103,12 @@ const ArchiveFold = memo(function ArchiveFold({
 }) {
 	const { t } = useMessages(messages);
 	const level = model.source.useLevel(root, model.rootPath);
-	const hasActiveSessions = level.kind !== "ready" || (level.value.children?.length ?? 0) > 0;
+	const pins = useRailPins();
+	const parked = useRailParked();
+	const hasActiveSessions =
+		(pins !== undefined && pins.size > 0) ||
+		(parked !== undefined && parked.size > 0) ||
+		(level.kind === "ready" && (level.value.children?.some((row) => row.kind === SessionWorkspace.name) ?? false));
 	const [open, setOpen] = useArchiveFold(root, hasActiveSessions);
 	return (
 		<div data-coding-archive={open ? "open" : "folded"}>
@@ -220,9 +225,11 @@ function ArchivedItem({ row, root }: { readonly row: ArchivedRow; readonly root:
 	const move = held?.can.move;
 	const Icon = kindIcon(row.kind);
 	const kind = names.kind(row.kind);
-	// Archived sessions carry no status icon; omit the empty lead column so titles reclaim the full width.
+	// A session has no kind icon of its own; its blank lead keeps archived session names aligned with active rows.
 	const lead =
-		row.kind === SessionWorkspace.name ? null : (
+		row.kind === SessionWorkspace.name ? (
+			<span className={styles.lead} />
+		) : (
 			<span className={styles.lead}>
 				<Icon />
 			</span>
