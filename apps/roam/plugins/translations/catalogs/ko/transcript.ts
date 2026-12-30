@@ -369,5 +369,7 @@ export const catalog = {
 		swarmFailed: (count: number) => `${formatNumber(count)}개 실패`,
 		swarmStopped: (count: number) => `${formatNumber(count)}개 중지됨`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)}개 실패 · ${reason}`,
+		activityItem: (name: string) => `활동 · ${name}`,
+		activityUpdates: (count: number) => `활동 · 업데이트 ${formatNumber(count)}건`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

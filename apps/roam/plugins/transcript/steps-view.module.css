@@ -44,6 +44,16 @@
 	overflow-wrap: anywhere;
 }
 
+/* Live waiting-for-model indicator at the bottom of an active run's steps before the next delta arrives. */
+.thinking {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-x-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
 .muted,
 .thought {
 	-webkit-user-select: text;

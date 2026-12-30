@@ -389,6 +389,8 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 						await probe.say({ text: "continue" }, context);
 					});
 					await w.show(senders);
+					// Internal subagent/agent updates collapse behind an Activity strip; expand to inspect all 7 rows.
+					await w.page.browser.click("[data-updates-toggle]");
 					// The subagent's two reports are messages too, its output drawn as Markdown (ERNDL-1631).
 					await w.page.browser.wait(`document.querySelectorAll("[data-transcript-user]").length === 7`);
 					await w.page.browser.wait(

@@ -2,7 +2,7 @@
 // subagent report batches (`swarm-reports`): one full-width scannable strip showing total count, semantic status
 // pills, deduplicated shared root error bar (visible even while collapsed), and an expandable dense responsive grid.
 
-import { drawnInput, INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
+import { drawnInput, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { type EntryRecord, ErrorIcon, ExpandMoreIcon, SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -12,7 +12,7 @@ import { saidOf, sentAtOf, textOf } from "../content.ts";
 import { useOpenConversation } from "../contract.web.ts";
 import { useMessageTime } from "../message-time.ts";
 import { messages } from "../messages.ts";
-import type { SwarmCallItem } from "../rows.ts";
+import { type InternalUpdateAuthor, isInternalUpdateAuthor, type SwarmCallItem } from "../rows.ts";
 import { useOpenSteps } from "../steps-sheet.tsx";
 import {
 	formatElapsedMs,
@@ -369,30 +369,427 @@ export function SwarmReportsRowView({
 	readonly entries: readonly EntryRecord[];
 	readonly expand?: object | undefined;
 }): ReactNode {
+	return <InternalUpdatesRowView kind="swarm-reports" entries={entries} expand={expand} />;
+}
+
+/**
+ * Collapsed-by-default Activity strip for internal non-person updates: single subagent reports, agent/Intercom
+ * messages, plugin notices, or mixed consecutive runs of internal updates. Expands inline to each entry's native row.
+ */
+export function UpdatesRowView({
+	entries,
+	expand,
+}: {
+	readonly entries: readonly EntryRecord[];
+	readonly expand?: object | undefined;
+}): ReactNode {
+	return <InternalUpdatesRowView kind="updates" entries={entries} expand={expand} />;
+}
+
+/** Display name of an internal update's author (`subagent`, `agent`, or `plugin`), preferring live subagent names. */
+function updateAuthorLabel(
+	author: InternalUpdateAuthor,
+	index: SubagentIndex,
+	t: ReturnType<typeof messages.in>,
+): string {
+	switch (author.kind) {
+		case "subagent": {
+			const name = index.byConversation.get(author.conversation)?.name ?? author.name;
+			return name === "" ? t("anAgent") : name;
+		}
+		case "agent":
+			return author.name === "" ? t("anAgent") : author.name;
+		case "plugin":
+			return author.name;
+	}
+}
+
+type UpdateBadge = { readonly key: string; readonly tone?: SwarmStatus | undefined; readonly label: string };
+
+/** Builds header badges for a single internal update (subagent outcome or agent tag, plus optional queued note). */
+function singleUpdateBadges(
+	author: InternalUpdateAuthor,
+	t: ReturnType<typeof messages.in>,
+	note?: string,
+): readonly UpdateBadge[] {
+	const badges: UpdateBadge[] = [];
+	if (author.kind === "subagent") {
+		const status = reportOutcomeStatus(author.outcome);
+		badges.push({ key: "status", tone: status, label: t(TILE_STATUS_KEY[status]) });
+	} else if (author.kind === "agent") {
+		badges.push({ key: "agent", label: t("anAgent") });
+	}
+	if (note !== undefined) {
+		badges.push({ key: "note", label: note });
+	}
+	return badges;
+}
+
+/** Summarizes subagent outcomes inside a multi-entry Activity strip so failures stay visible while collapsed. */
+function updatesSubagentCounts(entries: readonly EntryRecord[]): SwarmCounts {
+	let done = 0;
+	let failed = 0;
+	let stopped = 0;
+	for (const entry of entries) {
+		const author = inputAuthor(entry);
+		if (author?.kind !== "subagent") {
+			continue;
+		}
+		const status = reportOutcomeStatus(author.outcome);
+		if (status === "failed") {
+			failed++;
+		} else if (status === "stopped") {
+			stopped++;
+		} else {
+			done++;
+		}
+	}
+	return { running: 0, done, failed, stopped };
+}
+
+function entryExpandFor(
+	entry: EntryRecord,
+	entryCount: number,
+	expand: object | undefined,
+	targetKey: string | undefined,
+): object | undefined {
+	if (expand === undefined) {
+		return undefined;
+	}
+	if (targetKey === undefined) {
+		return entryCount === 1 ? expand : undefined;
+	}
+	return String(entry.id) === targetKey ? expand : undefined;
+}
+
+function resolveStripHeader(
+	isReports: boolean,
+	entries: readonly EntryRecord[],
+	reportSummary: ReturnType<typeof summarizeSwarm> | undefined,
+	subagents: SubagentIndex,
+	t: ReturnType<typeof messages.in>,
+): {
+	readonly title: string;
+	readonly badges?: readonly UpdateBadge[] | undefined;
+	readonly counts?: SwarmCounts | undefined;
+} {
+	if (isReports) {
+		return { title: t("swarmReportsTitle", entries.length), counts: reportSummary?.counts };
+	}
+	const singleAuthor = entries.length === 1 ? inputAuthor(entries[0]) : undefined;
+	const single = isInternalUpdateAuthor(singleAuthor) ? singleAuthor : undefined;
+	if (single !== undefined) {
+		return {
+			title: t("activityItem", updateAuthorLabel(single, subagents, t)),
+			badges: singleUpdateBadges(single, t),
+		};
+	}
+	return { title: t("activityUpdates", entries.length), counts: updatesSubagentCounts(entries) };
+}
+
+function StripHeaderIndicators({
+	badges,
+	counts,
+}: {
+	readonly badges?: readonly UpdateBadge[] | undefined;
+	readonly counts?: SwarmCounts | undefined;
+}): ReactNode {
+	if (badges !== undefined && badges.length > 0) {
+		return (
+			<span className={styles.swarmCounts} data-updates-badges="">
+				{badges.map((badge) => (
+					<span key={badge.key} className={styles.swarmBadge} data-swarm-tone={badge.tone}>
+						{badge.label}
+					</span>
+				))}
+			</span>
+		);
+	}
+	if (counts !== undefined && (counts.done > 0 || counts.failed > 0 || counts.stopped > 0)) {
+		return <SwarmCountBadges counts={counts} />;
+	}
+	return null;
+}
+
+function SwarmReportsBody({
+	tiles,
+	entriesByKey,
+	selected,
+	sharedReasonKey,
+	targetKey,
+	expand,
+	scrollOnSelect,
+	onSelect,
+}: {
+	readonly tiles: readonly SwarmTile[];
+	readonly entriesByKey: ReadonlyMap<string, EntryRecord>;
+	readonly selected: SwarmTile | undefined;
+	readonly sharedReasonKey: string | undefined;
+	readonly targetKey: string | undefined;
+	readonly expand: object | undefined;
+	readonly scrollOnSelect: { current: boolean };
+	readonly onSelect: (tileKey: string) => void;
+}): ReactNode {
+	const { t } = useMessages(messages);
+	const previewRef = useRef<HTMLDivElement | null>(null);
+	useEffect(() => {
+		if (!scrollOnSelect.current || selected === undefined) {
+			return;
+		}
+		scrollOnSelect.current = false;
+		const preview = previewRef.current;
+		if (preview === null) {
+			return;
+		}
+		const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		preview.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+	}, [selected, scrollOnSelect]);
+	const selectedEntry = selected === undefined ? undefined : entriesByKey.get(selected.key);
+	return (
+		<>
+			<div className={styles.swarmGrid} data-swarm-grid="">
+				{tiles.map((tile) => {
+					const isSelected = selected?.key === tile.key;
+					return (
+						<button
+							key={tile.key}
+							type="button"
+							className={styles.swarmTile}
+							aria-expanded={isSelected}
+							data-swarm-tile={tile.name}
+							data-swarm-status={tile.status}
+							data-swarm-selected={isSelected ? "" : undefined}
+							onClick={() => onSelect(tile.key)}
+						>
+							<span className={styles.swarmTileTop}>
+								<span className={styles.swarmDot} data-swarm-status={tile.status} aria-hidden="true" />
+								<span className={styles.swarmTileName}>{tile.name}</span>
+								{tile.status === "done" ? (
+									<span className={styles.hidden} data-swarm-tile-status-sr="done">
+										{t(TILE_STATUS_KEY[tile.status])}
+									</span>
+								) : (
+									<span className={styles.swarmTileStatus} data-swarm-tile-status={tile.status}>
+										{t(TILE_STATUS_KEY[tile.status])}
+									</span>
+								)}
+								{tile.meta !== undefined ? <span className={styles.swarmTileTime}>{tile.meta}</span> : null}
+							</span>
+							<TileSubtitle tile={tile} sharedReasonKey={sharedReasonKey} />
+						</button>
+					);
+				})}
+			</div>
+			{selected !== undefined && selectedEntry !== undefined ? (
+				<div ref={previewRef} className={styles.swarmPreview} data-swarm-preview={selected.name}>
+					<SwarmReportDetail
+						entry={selectedEntry}
+						expand={targetKey === undefined || selected.key === targetKey ? expand : undefined}
+					/>
+				</div>
+			) : null}
+		</>
+	);
+}
+
+function UpdatesListBody({
+	entries,
+	expand,
+	targetKey,
+}: {
+	readonly entries: readonly EntryRecord[];
+	readonly expand: object | undefined;
+	readonly targetKey: string | undefined;
+}): ReactNode {
+	return (
+		<div className={styles.updatesList} data-updates-list="">
+			{entries.map((entry) => (
+				<div key={entry.id} className={styles.updatesItem} data-updates-entry={entry.id}>
+					<SwarmReportDetail entry={entry} expand={entryExpandFor(entry, entries.length, expand, targetKey)} />
+				</div>
+			))}
+		</div>
+	);
+}
+
+function useInternalUpdatesState(
+	kind: "updates" | "swarm-reports",
+	entries: readonly EntryRecord[],
+	expand: object | undefined,
+): {
+	readonly open: boolean;
+	readonly toggleOpen: () => void;
+	readonly selectedKey: string | undefined;
+	readonly setSelectedKey: (next: string | undefined | ((prev: string | undefined) => string | undefined)) => void;
+	readonly targetKey: string | undefined;
+} {
+	const targetKey = revealedEntryKey(expand);
+	const [open, setOpen] = useState(expand !== undefined);
+	const [selectedKey, setSelectedKey] = useState<string | undefined>(() => targetKey);
+	const [previousKind, setPreviousKind] = useState(kind);
+	if (previousKind !== kind) {
+		setPreviousKind(kind);
+		// Preserve the reader's open first report when a 1-entry updates strip grows into a 2+ swarm-reports strip.
+		const firstEntry = entries.at(0);
+		if (kind === "swarm-reports" && open && selectedKey === undefined && firstEntry !== undefined) {
+			setSelectedKey(String(firstEntry.id));
+		}
+	}
+	useEffect(() => {
+		if (expand === undefined) {
+			return;
+		}
+		setOpen(true);
+		if (targetKey !== undefined) {
+			setSelectedKey(targetKey);
+		}
+	}, [expand, targetKey]);
+	return { open, toggleOpen: () => setOpen((was) => !was), selectedKey, setSelectedKey, targetKey };
+}
+
+/**
+ * Unified row component for `updates` and `swarm-reports` under their shared `u:<firstEntryId>` key so growing from 1
+ * expanded subagent report to 2+ swarm reports preserves open state, toggle focus, and the active report preview.
+ */
+export function InternalUpdatesRowView({
+	kind,
+	entries,
+	expand,
+}: {
+	readonly kind: "updates" | "swarm-reports";
+	readonly entries: readonly EntryRecord[];
+	readonly expand?: object | undefined;
+}): ReactNode {
 	const { t } = useMessages(messages);
 	const time = useMessageTime();
 	const subagents = useSubagentIndex();
-	const tiles = useMemo<readonly SwarmTile[]>(
-		() => entries.map((entry) => reportTile(entry, subagents, t, (at) => time(at).label)),
-		[entries, subagents, t, time],
-	);
+	const isReports = kind === "swarm-reports";
+	const { open, toggleOpen, selectedKey, setSelectedKey, targetKey } = useInternalUpdatesState(kind, entries, expand);
+	const scrollPreviewOnSelect = useRef(false);
 
+	const tiles = useMemo<readonly SwarmTile[]>(
+		() => (isReports ? entries.map((entry) => reportTile(entry, subagents, t, (at) => time(at).label)) : []),
+		[isReports, entries, subagents, t, time],
+	);
 	const entriesByKey = useMemo(() => new Map(entries.map((entry) => [String(entry.id), entry])), [entries]);
+	const reportSummary = useMemo(() => (isReports ? summarizeSwarm(tiles) : undefined), [isReports, tiles]);
+	const selected = isReports ? tiles.find((tile) => tile.key === selectedKey) : undefined;
+	const header = useMemo(
+		() => resolveStripHeader(isReports, entries, reportSummary, subagents, t),
+		[isReports, entries, reportSummary, subagents, t],
+	);
+	const sharedError = reportSummary?.sharedError;
 
 	return (
-		<SwarmStrip
-			kind="reports"
-			title={t("swarmReportsTitle", tiles.length)}
-			tiles={tiles}
-			reveal={expand}
-			renderPreview={(tile) => {
-				const entry = entriesByKey.get(tile.key);
-				if (entry === undefined) {
-					return null;
-				}
-				return <SwarmReportDetail entry={entry} expand={expand} />;
-			}}
-		/>
+		<section
+			className={styles.swarm}
+			data-transcript-swarm={isReports ? "reports" : undefined}
+			data-transcript-updates={isReports ? undefined : ""}
+		>
+			<button
+				type="button"
+				className={styles.swarmHead}
+				aria-expanded={open}
+				data-swarm-toggle={isReports ? "" : undefined}
+				data-updates-toggle={isReports ? undefined : ""}
+				onClick={toggleOpen}
+			>
+				<span className={styles.swarmIcon} aria-hidden="true">
+					<SmartToyIcon />
+				</span>
+				<span className={styles.swarmTitle}>{header.title}</span>
+				<StripHeaderIndicators badges={header.badges} counts={header.counts} />
+				<span className={styles.swarmChevron} aria-hidden="true">
+					<ExpandMoreIcon />
+				</span>
+			</button>
+
+			{sharedError !== undefined ? (
+				<output className={styles.swarmSharedError} data-swarm-shared-error="">
+					<span className={styles.swarmSharedErrorIcon} aria-hidden="true">
+						<ErrorIcon />
+					</span>
+					<span className={styles.swarmSharedErrorText}>
+						{t("swarmSharedError", sharedError.count, sharedError.reason)}
+					</span>
+				</output>
+			) : null}
+
+			{open && isReports ? (
+				<SwarmReportsBody
+					tiles={tiles}
+					entriesByKey={entriesByKey}
+					selected={selected}
+					sharedReasonKey={sharedError?.reason.toLowerCase()}
+					targetKey={targetKey}
+					expand={expand}
+					scrollOnSelect={scrollPreviewOnSelect}
+					onSelect={(tileKey) => {
+						scrollPreviewOnSelect.current = selectedKey !== tileKey;
+						setSelectedKey((prev) => (prev === tileKey ? undefined : tileKey));
+					}}
+				/>
+			) : null}
+			{open && !isReports ? <UpdatesListBody entries={entries} expand={expand} targetKey={targetKey} /> : null}
+		</section>
+	);
+}
+
+/**
+ * Compact collapsed-by-default Activity strip for a queued internal update (`subagent`, `agent`, or `plugin`) so large
+ * completion cards and Intercom messages stay quiet while queued and expand on click.
+ */
+export function QueuedUpdateStrip({
+	author,
+	note,
+	children,
+}: {
+	readonly author: InternalUpdateAuthor;
+	readonly note?: string | undefined;
+	readonly children: ReactNode;
+}): ReactNode {
+	const { t } = useMessages(messages);
+	const subagents = useSubagentIndex();
+	const [open, setOpen] = useState(false);
+	const title = t("activityItem", updateAuthorLabel(author, subagents, t));
+	const badges = singleUpdateBadges(author, t, note);
+	return (
+		<section className={styles.swarm} data-transcript-updates="queued" data-pending="">
+			<button
+				type="button"
+				className={styles.swarmHead}
+				aria-expanded={open}
+				data-updates-toggle=""
+				onClick={() => setOpen((was) => !was)}
+			>
+				<span className={styles.swarmIcon} aria-hidden="true">
+					<SmartToyIcon />
+				</span>
+				<span className={styles.swarmTitle}>{title}</span>
+				{badges.length > 0 ? (
+					<span className={styles.swarmCounts} data-updates-badges="">
+						{badges.map((badge) => (
+							<span
+								key={badge.key}
+								className={styles.swarmBadge}
+								data-swarm-tone={badge.tone}
+								data-transcript-note={badge.key === "note" ? "" : undefined}
+							>
+								{badge.label}
+							</span>
+						))}
+					</span>
+				) : null}
+				<span className={styles.swarmChevron} aria-hidden="true">
+					<ExpandMoreIcon />
+				</span>
+			</button>
+			{open ? (
+				<div className={styles.updatesList} data-updates-list="">
+					{children}
+				</div>
+			) : null}
+		</section>
 	);
 }
 

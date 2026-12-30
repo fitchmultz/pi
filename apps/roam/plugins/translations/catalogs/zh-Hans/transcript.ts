@@ -378,5 +378,7 @@ export const catalog = {
 		swarmFailed: (count: number) => `${formatNumber(count)} 个失败`,
 		swarmStopped: (count: number) => `${formatNumber(count)} 个已停止`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} 个失败 · ${reason}`,
+		activityItem: (name: string) => `动态 · ${name}`,
+		activityUpdates: (count: number) => `动态 · ${formatNumber(count)} 条更新`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

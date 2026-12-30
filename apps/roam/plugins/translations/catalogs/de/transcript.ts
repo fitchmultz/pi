@@ -397,5 +397,8 @@ export const catalog = {
 		swarmFailed: (count: number) => `${formatNumber(count)} fehlgeschlagen`,
 		swarmStopped: (count: number) => `${formatNumber(count)} gestoppt`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} fehlgeschlagen · ${reason}`,
+		activityItem: (name: string) => `Aktivität · ${name}`,
+		activityUpdates: (count: number) =>
+			count === 1 ? "Aktivität · 1 Aktualisierung" : `Aktivität · ${formatNumber(count)} Aktualisierungen`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

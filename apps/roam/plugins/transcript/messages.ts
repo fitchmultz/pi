@@ -449,6 +449,10 @@ export const messages = transcriptPlugin.messages({
 		swarmFailed: (count: number) => `${formatNumber(count)} failed`,
 		swarmStopped: (count: number) => `${formatNumber(count)} stopped`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} failed · ${reason}`,
+		/** Collapsible Activity strip for internal updates (`updates` row and queued internal updates). */
+		activityItem: (name: string) => `Activity · ${name}`,
+		activityUpdates: (count: number) =>
+			count === 1 ? "Activity · 1 update" : `Activity · ${formatNumber(count)} updates`,
 	},
 });
 

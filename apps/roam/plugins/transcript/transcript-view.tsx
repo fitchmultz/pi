@@ -74,6 +74,7 @@ import {
 	goingIndex,
 	goingRow,
 	nestedKey,
+	orderLiveRows,
 	type Row,
 	type RunHeadRow,
 	rowHasEntry,
@@ -434,13 +435,10 @@ function Conversation(
 	const hasRunHead = useComponent(RunHead) !== undefined;
 	const [heads] = useState(() => new RowCache<RunHeadRow>());
 	const rows = useMemo<readonly AnyRow[]>(() => {
-		const shown =
-			tail.length === 0 && current === line
-				? committed
-				: [...committed.slice(0, index), current, ...committed.slice(index + 1), ...tail];
+		const shown = orderLiveRows(committed, index, current, tail);
 		const all = handed.length === 0 ? shown : [...shown, ...handed.map(handedRow)];
 		return hasRunHead ? withRunHeads(all, heads) : all;
-	}, [committed, index, line, current, tail, handed, hasRunHead, heads]);
+	}, [committed, index, current, tail, handed, hasRunHead, heads]);
 	// The host's callbacks, read when used (an answer shown, a press): a new function each render of the host re-renders
 	// no row. Written after each commit: a render React drops never reaches them.
 	const host = useRef(props);

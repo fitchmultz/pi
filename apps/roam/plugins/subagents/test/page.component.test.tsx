@@ -29,7 +29,8 @@ describe("subagents on the page", () => {
 		it(`shows a report under its sender line; the summary only where a subagent opens (${host.name}, phone)`, async () => {
 			const { page, subagent } = await opened(host, PHONE);
 			const reviewer = await subagent("reviewer");
-			// The report: a message under its sender line, its words as Markdown.
+			// The report collapses behind an Activity strip by default; expand to inspect the message under its sender line.
+			await page.user.click(await present(`${host.root} [data-updates-toggle]`));
 			const output = await present(`${host.root} [data-transcript-agent-output]`);
 			assert.equal(
 				output.closest("[data-transcript-user]")?.querySelector("[data-transcript-sender]")?.textContent,
@@ -68,6 +69,7 @@ describe("subagents on the page", () => {
 			const host = HOSTS[1];
 			const { page, subagent, archive } = await opened(host, viewport);
 			const reviewer = await subagent("reviewer");
+			await page.user.click(await present(`${host.root} [data-updates-toggle]`));
 			const sender = `${host.root} [data-transcript-sender-open="${reviewer}"]`;
 			const opened_ = () =>
 				waitFor(() => assert.ok(location.href.includes(`/-/~side/pi.subagents.pane/${reviewer}`), "at its tab"));
