@@ -343,6 +343,7 @@ class SessionList implements Component, Focusable {
 	private showPath = false;
 	private confirmingDeletePath: string | null = null;
 	private currentSessionPathKey?: string;
+	private readonly deletingPaths: ReadonlySet<string>;
 	private readonly pathKeys = new Map<string, string>();
 	public onSelect?: (sessionPath: string) => void;
 	public onCancel?: () => void;
@@ -374,6 +375,7 @@ class SessionList implements Component, Focusable {
 		sortMode: SortMode,
 		nameFilter: NameFilter,
 		keybindings: KeybindingsManager,
+		deletingPaths: ReadonlySet<string>,
 		currentSessionFilePath?: string,
 	) {
 		this.allSessions = sessions;
@@ -382,20 +384,14 @@ class SessionList implements Component, Focusable {
 		this.sortMode = sortMode;
 		this.nameFilter = nameFilter;
 		this.keybindings = keybindings;
+		this.deletingPaths = deletingPaths;
 		this.currentSessionPathKey = currentSessionFilePath
 			? getSessionPathKey(currentSessionFilePath, this.pathKeys)
 			: undefined;
 		this.filterSessions("");
 
 		// Handle Enter in search input - select current item
-		this.searchInput.onSubmit = () => {
-			if (this.filteredSessions[this.selectedIndex]) {
-				const selected = this.filteredSessions[this.selectedIndex];
-				if (this.onSelect) {
-					this.onSelect(selected.session.path);
-				}
-			}
-		};
+		this.searchInput.onSubmit = () => this.selectSession(this.getSelectedSessionPath());
 	}
 
 	clearPathKeys(): void {
@@ -467,16 +463,16 @@ class SessionList implements Component, Focusable {
 	}
 
 	private startDeleteConfirmationForSelectedSession(): void {
-		const selected = this.filteredSessions[this.selectedIndex];
-		if (!selected) return;
+		const path = this.getSelectedSessionPath();
+		if (path === undefined || this.deletingPaths.has(path)) return;
 
 		// Prevent deleting current session
-		if (this.isCurrentSessionPath(selected.session.path)) {
+		if (this.isCurrentSessionPath(path)) {
 			this.onError?.("Cannot delete the currently active session");
 			return;
 		}
 
-		this.setConfirmingDeletePath(selected.session.path);
+		this.setConfirmingDeletePath(path);
 	}
 
 	private isCurrentSessionPath(path: string, keys?: Map<string, string>): boolean {
@@ -620,11 +616,16 @@ class SessionList implements Component, Focusable {
 		return this.mouseRows.handleMouse(
 			event,
 			(path) => {
+				if (this.deletingPaths.has(path)) return;
 				const index = this.filteredSessions.findIndex((node) => node.session.path === path);
 				if (index !== -1) this.highlight(index);
 			},
-			(path) => this.onSelect?.(path),
+			(path) => this.selectSession(path),
 		);
+	}
+
+	private selectSession(path: string | undefined): void {
+		if (path !== undefined && !this.deletingPaths.has(path)) this.onSelect?.(path);
 	}
 
 	private highlight(index: number): void {
@@ -684,9 +685,9 @@ class SessionList implements Component, Focusable {
 
 		// Rename selected session
 		if (kb.matches(keyData, "app.session.rename")) {
-			const selected = this.filteredSessions[this.selectedIndex];
-			if (selected) {
-				this.onRenameSession?.(selected.session.path);
+			const path = this.getSelectedSessionPath();
+			if (path !== undefined && !this.deletingPaths.has(path)) {
+				this.onRenameSession?.(path);
 			}
 			return;
 		}
@@ -723,10 +724,7 @@ class SessionList implements Component, Focusable {
 		}
 		// Enter
 		else if (kb.matches(keyData, "tui.select.confirm")) {
-			const selected = this.filteredSessions[this.selectedIndex];
-			if (selected && this.onSelect) {
-				this.onSelect(selected.session.path);
-			}
+			this.selectSession(this.getSelectedSessionPath());
 		}
 		// Escape - cancel
 		else if (kb.matches(keyData, "tui.select.cancel")) {
@@ -880,6 +878,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 	private currentFullTextLoaded = false;
 	private allFullTextLoaded = false;
 	private disposed = false;
+	private readonly deletingPaths = new Set<string>();
 
 	private mode: "list" | "rename" = "list";
 	private renameInput = new Input();
@@ -949,6 +948,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 			this.sortMode,
 			this.nameFilter,
 			this.keybindings,
+			this.deletingPaths,
 			currentSessionFilePath,
 		);
 
@@ -1004,30 +1004,36 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 
 		// Handle session deletion
 		this.sessionList.onDeleteSession = async (sessionPath: string) => {
-			const result = await deleteSessionFile(sessionPath);
-			if (this.disposed) return;
+			if (this.deletingPaths.has(sessionPath)) return;
+			this.deletingPaths.add(sessionPath);
+			try {
+				const result = await deleteSessionFile(sessionPath);
+				if (this.disposed) return;
 
-			if (result.ok) {
-				if (this.currentSessions) {
-					this.currentSessions = this.currentSessions.filter((s) => s.path !== sessionPath);
+				if (result.ok) {
+					if (this.currentSessions) {
+						this.currentSessions = this.currentSessions.filter((s) => s.path !== sessionPath);
+					}
+					if (this.allSessions) {
+						this.allSessions = this.allSessions.filter((s) => s.path !== sessionPath);
+					}
+
+					const sessions = this.scope === "all" ? (this.allSessions ?? []) : (this.currentSessions ?? []);
+					const showCwd = this.scope === "all";
+					this.sessionList.setSessions(sessions, showCwd);
+
+					const msg = result.method === "trash" ? "Session moved to trash" : "Session deleted";
+					this.header.setStatusMessage({ type: "info", message: msg }, 2000);
+					await this.refreshSessionsAfterMutation();
+				} else {
+					const errorMessage = result.error ?? "Unknown error";
+					this.header.setStatusMessage({ type: "error", message: `Failed to delete: ${errorMessage}` }, 3000);
 				}
-				if (this.allSessions) {
-					this.allSessions = this.allSessions.filter((s) => s.path !== sessionPath);
-				}
-
-				const sessions = this.scope === "all" ? (this.allSessions ?? []) : (this.currentSessions ?? []);
-				const showCwd = this.scope === "all";
-				this.sessionList.setSessions(sessions, showCwd);
-
-				const msg = result.method === "trash" ? "Session moved to trash" : "Session deleted";
-				this.header.setStatusMessage({ type: "info", message: msg }, 2000);
-				await this.refreshSessionsAfterMutation();
-			} else {
-				const errorMessage = result.error ?? "Unknown error";
-				this.header.setStatusMessage({ type: "error", message: `Failed to delete: ${errorMessage}` }, 3000);
+			} finally {
+				this.deletingPaths.delete(sessionPath);
 			}
 
-			this.requestRender();
+			if (!this.disposed) this.requestRender();
 		};
 
 		// Start loading current sessions immediately

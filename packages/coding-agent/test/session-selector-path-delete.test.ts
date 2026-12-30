@@ -498,6 +498,95 @@ describe("session selector path/delete interactions", () => {
 		}
 	});
 
+	it.each(["Enter", "click"])(
+		"blocks actions during deletion and allows opening with %s after failure",
+		async (open) => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-session-selector-"));
+			tempDirs.push(dir);
+			const sessionPath = join(dir, "replaced.jsonl");
+			mkdirSync(sessionPath); // Simulate another program replacing the journal, so unlink also fails.
+			const session = makeSession({
+				id: "replaced",
+				path: sessionPath,
+				name: "Target session",
+				modified: new Date(1),
+			});
+			const other = makeSession({ id: "other", name: "Other session" });
+			const started =
+				Promise.withResolvers<(error: ExecFileException | null, stdout: string, stderr: string) => void>();
+			trash.mockImplementationOnce((_args, done) => started.resolve(done));
+
+			const select = vi.fn();
+			const rename = vi.fn(async () => {});
+			const selector = new SessionSelectorComponent(
+				async () => [session, other],
+				async () => [],
+				select,
+				() => {},
+				() => {},
+				() => {},
+				{ keybindings, renameSession: rename },
+			);
+			try {
+				await flushPromises();
+				selector.handleInput(CTRL_D);
+				selector.handleInput("\r");
+				selector.handleInput("\r");
+				expect(select).not.toHaveBeenCalled();
+				const finish = await started.promise;
+
+				selector.handleInput("\x12"); // Ctrl+R
+				expect(selector.render(120).join("\n")).not.toContain("Rename Session");
+				selector.handleInput(CTRL_D);
+				expect(selector.render(120).join("\n")).not.toContain("Delete session?");
+				expect(trash).toHaveBeenCalledOnce();
+
+				selector.handleInput("\x1b[B");
+				const lines = selector.render(120);
+				const row = lines.findIndex((line) => line.includes("Target session"));
+				expect(row).toBeGreaterThanOrEqual(0);
+				const mouse = {
+					button: "left" as const,
+					x: 2,
+					y: row,
+					screenX: 2,
+					screenY: row,
+					width: 120,
+					height: lines.length,
+					shift: false,
+					alt: false,
+					ctrl: false,
+					clickCount: 1,
+				};
+				selector.handleMouse({ ...mouse, type: "press" });
+				expect(selector.getSessionList().getSelectedSessionPath()).toBe(other.path);
+				selector.handleMouse({ ...mouse, type: "click" });
+				expect(select).not.toHaveBeenCalled();
+
+				finish(Object.assign(new Error("nonzero exit"), { code: 1 }), "", "permission denied");
+				await vi.waitFor(() => expect(selector.render(120).join("\n")).toContain("Failed to delete:"));
+
+				selector.handleInput("\x1b[A");
+				selector.handleInput("\x12");
+				expect(selector.render(120).join("\n")).toContain("Rename Session");
+				selector.handleInput("\x1b");
+				selector.handleInput(CTRL_D);
+				expect(selector.render(120).join("\n")).toContain("Delete session?");
+				selector.handleInput("\x1b");
+				if (open === "Enter") {
+					selector.handleInput("\r");
+				} else {
+					selector.render(120);
+					selector.handleMouse({ ...mouse, type: "press" });
+					selector.handleMouse({ ...mouse, type: "click" });
+				}
+				expect(select).toHaveBeenCalledExactlyOnceWith(sessionPath);
+			} finally {
+				selector.dispose();
+			}
+		},
+	);
+
 	it("finishes a confirmed delete without updating the picker after it closes", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-session-selector-"));
 		tempDirs.push(dir);
