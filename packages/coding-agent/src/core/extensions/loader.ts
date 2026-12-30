@@ -39,6 +39,7 @@ import type {
 	Extension,
 	ExtensionAPI,
 	ExtensionFactory,
+	ExtensionFlag,
 	ExtensionRuntime,
 	ExtensionVirtualModel,
 	LoadExtensionsResult,
@@ -736,7 +737,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
  * Action methods delegate to the shared runtime.
  */
 const DEFAULT_MARKDOWN_MESSAGE_TYPES: readonly MarkdownMessageType[] = ["user", "assistant", "assistant-thinking"];
-const runtimeFlagOwners = new WeakMap<ExtensionRuntime, Map<string, Extension>>();
+const runtimeFlagNames = new WeakMap<ExtensionRuntime, Set<string>>();
 
 function createExtensionAPI(
 	extension: Extension,
@@ -744,9 +745,9 @@ function createExtensionAPI(
 	cwd: string,
 	eventBus: EventBus,
 ): { api: ExtensionAPI; commit: () => void; discard: () => void } {
-	const flagOwners = runtimeFlagOwners.get(runtime) ?? new Map<string, Extension>();
-	runtimeFlagOwners.set(runtime, flagOwners);
-	const pendingFlagValues = new Map<string, boolean | string>();
+	const flagNames = runtimeFlagNames.get(runtime) ?? new Set<string>();
+	runtimeFlagNames.set(runtime, flagNames);
+	const pendingFlags = new Map<string, ExtensionFlag>();
 	const pendingRuntimeChanges: Array<() => void> = [];
 	let state: "loading" | "active" | "failed" = "loading";
 	const assertActive = () => {
@@ -763,8 +764,17 @@ function createExtensionAPI(
 		}
 	};
 	const clearPending = () => {
-		pendingFlagValues.clear();
+		pendingFlags.clear();
 		pendingRuntimeChanges.length = 0;
+	};
+	const commitFlag = (flag: ExtensionFlag) => {
+		// Async factories can overlap. Only publish definitions that win ownership.
+		if (flagNames.has(flag.name)) return;
+		flagNames.add(flag.name);
+		extension.flags.set(flag.name, flag);
+		if (flag.default !== undefined && !runtime.flagValues.has(flag.name)) {
+			runtime.flagValues.set(flag.name, flag.default);
+		}
 	};
 
 	const api = {
@@ -860,21 +870,17 @@ function createExtensionAPI(
 			options: { description?: string; type: "boolean" | "string"; default?: boolean | string },
 		): void {
 			assertActive();
+			if (flagNames.has(name) || pendingFlags.has(name)) return;
 			if (options.default !== undefined && typeof options.default !== options.type) {
 				throw new Error(
 					`Invalid default for flag "${name}": expected ${options.type}, got ${typeof options.default}`,
 				);
 			}
-			extension.flags.set(name, { name, extensionPath: extension.path, ...options });
-			const owner = flagOwners.get(name);
-			if (owner && owner !== extension) return;
-			if (state === "active") flagOwners.set(name, extension);
-			if (options.default !== undefined && !runtime.flagValues.has(name)) {
-				if (state === "loading") {
-					if (!pendingFlagValues.has(name)) pendingFlagValues.set(name, options.default);
-				} else {
-					runtime.flagValues.set(name, options.default);
-				}
+			const flag = { ...options, name, extensionPath: extension.path };
+			if (state === "loading") {
+				pendingFlags.set(name, flag);
+			} else {
+				commitFlag(flag);
 			}
 		},
 
@@ -911,8 +917,9 @@ function createExtensionAPI(
 		// Flag access - checks extension registered it, reads from runtime
 		getFlag(name: string): boolean | string | undefined {
 			assertActive();
-			if (!extension.flags.has(name)) return undefined;
-			return runtime.flagValues.has(name) ? runtime.flagValues.get(name) : pendingFlagValues.get(name);
+			const pending = pendingFlags.get(name);
+			if (!pending && !extension.flags.has(name)) return undefined;
+			return runtime.flagValues.get(name) ?? pending?.default;
 		},
 
 		resetFlag(name: string): void {
@@ -920,7 +927,6 @@ function createExtensionAPI(
 			if (state === "loading") throw new Error("Cannot reset flags before the extension has loaded.");
 			const flag = extension.flags.get(name);
 			if (!flag) throw new Error(`Flag "${name}" is not registered by this extension.`);
-			if (flagOwners.get(name) !== extension) return;
 			runtime.beforeMutation?.();
 			if (flag.default === undefined) runtime.flagValues.delete(name);
 			else runtime.flagValues.set(name, flag.default);
@@ -1166,12 +1172,7 @@ function createExtensionAPI(
 			if (state !== "loading") return;
 			runtime.assertActive();
 			for (const apply of pendingRuntimeChanges) apply();
-			for (const name of extension.flags.keys()) {
-				if (flagOwners.has(name)) continue;
-				flagOwners.set(name, extension);
-				const value = pendingFlagValues.get(name);
-				if (value !== undefined && !runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
-			}
+			for (const flag of pendingFlags.values()) commitFlag(flag);
 			state = "active";
 			clearPending();
 		},

@@ -1,6 +1,6 @@
 import type { Extension, ExtensionFlag } from "./types.ts";
 
-/** Flag ownership follows extension load order. */
+/** Collect committed flag definitions for CLI parsing and session reconciliation. */
 export function registeredFlags(extensions: readonly Extension[]): Map<string, ExtensionFlag> {
 	const flags = new Map<string, ExtensionFlag>();
 	for (const extension of extensions) {

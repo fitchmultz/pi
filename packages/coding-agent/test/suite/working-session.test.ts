@@ -469,6 +469,54 @@ describe("Native working sessions", () => {
 		}
 	});
 
+	it("restores and reloads the owning flag after an earlier extension registers a conflicting flag", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const options = { cwd: h.tempDir, agentDir: h.tempDir, settingsManager: h.settingsManager };
+		let registrationAttempts = 0;
+		const resourceLoader = new DefaultResourceLoader({
+			...options,
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", () => {
+						registrationAttempts++;
+						pi.registerFlag("shared", { type: "string", default: "later" });
+					});
+				},
+				(pi) => pi.registerFlag("shared", { type: "boolean", default: false }),
+			],
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			...options,
+			resourceLoader,
+			model: h.getModel(),
+			modelRuntime: h.session.modelRuntime,
+			sessionManager: SessionManager.inMemory(h.tempDir),
+		});
+		try {
+			await session.bindExtensions({});
+			expect(registrationAttempts).toBe(1);
+			expect(session.extensionRunner.getFlagValues().get("shared")).toBe(false);
+			session.extensionRunner.setFlagValue("shared", true);
+			const saved = await session.acquireWorkingSession();
+			await saved.release();
+			session.extensionRunner.setFlagValue("shared", false);
+
+			session.restoreWorkingSession(saved.state);
+
+			expect(session.extensionRunner.getFlagValues().get("shared")).toBe(true);
+			expect(session.extensionRunner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: false });
+
+			await session.reload();
+			expect(registrationAttempts).toBe(2);
+			expect(session.extensionRunner.getFlagValues().get("shared")).toBe(true);
+			expect(session.extensionRunner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: false });
+		} finally {
+			await session.dispose();
+		}
+	});
+
 	it("saves a consumed flag without resetting another extension's launch options (PIF-362)", async () => {
 		let owner!: ExtensionAPI;
 		let other!: ExtensionAPI;
