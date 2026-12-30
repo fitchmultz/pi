@@ -361,14 +361,15 @@ export class Connection {
 	}
 
 	async request(op: string, json: Json, options: RequestOptions = {}): Promise<Reply> {
-		if (options.signal?.aborted) throw aborted();
 		if (options.session !== undefined) {
 			const current = this.#session;
 			if (current === undefined || current.id !== options.session || !current.live) {
 				throw lost("pi-env connection lost");
 			}
+			// Even after abort, cleanup must reach the session that owns the handle.
 			return this.#send(current, op, json, options);
 		}
+		if (options.signal?.aborted) throw aborted();
 		const { session } = await untilAborted(this.#connect(), options.signal);
 		return this.#send(session, op, json, options);
 	}
