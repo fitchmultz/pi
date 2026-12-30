@@ -246,10 +246,12 @@ extension CommandChannel {
 /// an authorize address, for the browser): https with a host, or http on this Mac's loopback (a stand-in's), with no
 /// user or password.
 private func isRadiusAddress(_ url: URL) -> Bool {
-	guard let host = url.host(), !host.isEmpty, url.user == nil, url.password == nil, Origin(url) != nil else {
+	guard let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased(), !host.isEmpty, url.user == nil,
+		url.password == nil, Origin(url) != nil
+	else {
 		return false
 	}
-	return url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost"].contains(host))
+	return scheme == "https" || (scheme == "http" && ["127.0.0.1", "localhost"].contains(host))
 }
 
 /// A listed Pi's identity at Radius: a server id is unique within its organization.
@@ -280,6 +282,8 @@ func isRadiusServerID(_ text: String) -> Bool {
 
 /// Whether `text` is a Radius gateway's address: http or https, with a host.
 func isRadiusGateway(_ text: String) -> Bool {
-	guard let url = URL(string: text), let host = url.host(), !host.isEmpty else { return false }
-	return url.scheme == "https" || url.scheme == "http"
+	guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased(),
+		!host.isEmpty
+	else { return false }
+	return scheme == "https" || scheme == "http"
 }

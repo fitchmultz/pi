@@ -102,10 +102,17 @@ enum AppLocation {
 		case copy
 	}
 
+	/// Path string without a trailing slash so `lstat` inspects a symlink itself instead of following it.
+	private static func symlinkPath(of url: URL) -> String {
+		let path = url.path(percentEncoded: false)
+		return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+	}
+
 	/// What is at `path`, for an app of the bundle id `own` (nil: none, so nothing is its copy); `isRunning` says
 	/// whether an app runs from a path.
 	private static func occupant(of path: URL, own: String?, isRunning: (URL) -> Bool) -> Occupant {
-		guard FileManager.default.fileExists(atPath: path.path(percentEncoded: false)) else { return .none }
+		var info = stat()
+		guard lstat(symlinkPath(of: path), &info) == 0 else { return .none }
 		let there = bundleID(of: path)
 		guard let own, there == own else { return .other(bundleID: there) }
 		return isRunning(path) ? .running : .copy
@@ -116,12 +123,16 @@ enum AppLocation {
 	///
 	/// Only a copy of itself is replaced, an app of the same bundle id, and not while it runs (`isRunning` says whether
 	/// an app runs from a path); anything else there stops the move, untouched (`otherApp`). `trash` puts what is at a
-	/// path in the Trash.
+	/// path in the Trash and returns its resulting URL there (if known) so it can be restored if the final move fails.
 	/// Off the caller's actor (`@concurrent`): the walk that takes the quarantine off, the trash and the rename block
 	/// their thread.
 	@concurrent static func move(
 		_ bundle: URL, into folder: URL, isRunning: (URL) -> Bool,
-		trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+		trash: (URL) throws -> URL? = { url in
+			var trashed: NSURL?
+			try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+			return trashed as URL?
+		}
 	) async throws -> URL {
 		let destination = folder.appending(path: bundle.lastPathComponent, directoryHint: .isDirectory)
 		let own = bundleID(of: bundle)
@@ -145,12 +156,19 @@ enum AppLocation {
 			try? FileManager.default.removeItem(at: staging)
 			throw AppMoveError.copyFailed(outcome.lastErrorLine ?? "ditto: \(outcome.end)")
 		}
+		var trashed: URL?
 		do {
 			try unquarantine(staging)
 			// Asked again: the copy took half a minute, in which the person may have opened or replaced what is there.
-			if try replaceable() { try trash(destination) }
+			if try replaceable() { trashed = try trash(destination) }
 			try FileManager.default.moveItem(at: staging, to: destination)
 		} catch {
+			if let trashed {
+				var info = stat()
+				if lstat(symlinkPath(of: destination), &info) != 0 {
+					try? FileManager.default.moveItem(at: trashed, to: destination)
+				}
+			}
 			try? FileManager.default.removeItem(at: staging)
 			throw error
 		}

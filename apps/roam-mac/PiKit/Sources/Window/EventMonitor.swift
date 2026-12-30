@@ -18,6 +18,10 @@ final class EventMonitor {
 		monitor = NSEvent.addLocalMonitorForEvents(matching: types) { @MainActor event in handle(event) }
 	}
 
+	isolated deinit {
+		stop()
+	}
+
 	/// Stops looking.
 	func stop() {
 		if let monitor { NSEvent.removeMonitor(monitor) }

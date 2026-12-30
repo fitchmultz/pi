@@ -56,8 +56,17 @@ final class FullScreenClickForwarder {
 			forwarding.removeAll()
 			return event
 		}
-		guard let source = event.window, source !== window, window.standardWindowButton(.closeButton)?.window === source
-		else { return event }
+		guard let source = event.window else { return event }
+		if source === window {
+			switch event.type {
+			case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp:
+				forwarding.remove(event.buttonNumber)
+			default:
+				break
+			}
+			return event
+		}
+		guard window.standardWindowButton(.closeButton)?.window === source else { return event }
 		// The mouse's side buttons go through the page's history instead (SideButtons.swift).
 		if event.type.isOtherMouse, SideButtons.direction(of: event.buttonNumber) != nil { return event }
 		let inWindow = window.convertPoint(fromScreen: source.convertPoint(toScreen: event.locationInWindow))

@@ -31,6 +31,15 @@ import WebKit
 				serve: { head, client in
 					let path = String(head.split(separator: " ").dropFirst().first ?? "")
 					let parts = path.split(separator: "/").map(String.init)
+					if parts.first == "silent" {
+						// Never answers headers: lets a test stop a download before destination resolution.
+						var byte: UInt8 = 0
+						while isServing() {
+							var entry = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+							if poll(&entry, 1, 20) > 0, read(client, &byte, 1) <= 0 { return }
+						}
+						return
+					}
 					let name = parts.last ?? ""
 					let body = Data("the file \(name)".utf8)
 					let length = parts.first == "held" || parts.first == "cut" ? body.count + 100_000 : body.count
@@ -215,5 +224,51 @@ import WebKit
 		#expect(name("Pi-2026.12.10.dmg", taken: ["Pi-2026.12.10.dmg"]) == "Pi-2026.12.10 2.dmg")
 		#expect(name(".env", taken: [".env"]) == ".env 2")
 		#expect(name("README", taken: ["README"]) == "README 2")
+	}
+
+	@Test func `stopping a download before destination resolution keeps it stopped`() async throws {
+		let server = try FileServer()
+		defer { server.close() }
+		try await inFolder { folder in
+			let downloads = Downloads(folder: folder, finished: { _ in Issue.record("finished") })
+			let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+			let wkDownload = await withCheckedContinuation { (started: CheckedContinuation<WKDownload, Never>) in
+				view.startDownload(using: URLRequest(url: server.url("/silent/report.txt"))) { download in
+					downloads.take(download)
+					started.resume(returning: download)
+				}
+			}
+			let item = try #require(downloads.items.first)
+			item.stop()
+			#expect(item.state == .stopped)
+			let destination = await item.download(
+				wkDownload, decideDestinationUsing: URLResponse(), suggestedFilename: "report.txt")
+			#expect(destination == nil)
+			#expect(item.state == .stopped, "decideDestinationUsing after stop() must stay .stopped, not .failed")
+			#expect(item.file == nil)
+		}
+	}
+
+	@Test func `a dangling symlink in Downloads is treated as taken`() async throws {
+		let server = try FileServer()
+		defer { server.close() }
+		try await inFolder { folder in
+			try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+			let dangling = folder.appending(path: "report.txt")
+			try FileManager.default.createSymbolicLink(
+				atPath: dangling.path(percentEncoded: false), withDestinationPath: "/nonexistent/dangling-target")
+			try #require(!FileManager.default.fileExists(atPath: dangling.path(percentEncoded: false)))
+			let downloads = Downloads(folder: folder, finished: { _ in })
+			let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+			await downloads.started(server.url("/report.txt"), in: view)
+			let item = try #require(downloads.items.first)
+			try await until("finished") {
+				if case .finished = item.state { true } else { false }
+			}
+			#expect(item.name == "report 2.txt")
+			#expect(
+				try FileManager.default.destinationOfSymbolicLink(atPath: dangling.path(percentEncoded: false))
+					== "/nonexistent/dangling-target")
+		}
 	}
 }

@@ -62,7 +62,7 @@ public final class RadiusAccountSignIn {
 
 	private func run(_ effect: RadiusAccountSignInMachine.Effect) {
 		switch effect {
-		case .read: ask("radius-status") { .read($0) }
+		case .read(let generation): ask("radius-status") { .read(generation: generation, $0) }
 		case .logout: ask("radius-logout") { .logoutAnswered($0) }
 		}
 	}

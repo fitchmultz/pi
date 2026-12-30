@@ -19,6 +19,7 @@
 // - The list (DownloadsList.swift): opened in one window at a time (`shownIn`); Clear takes the downloads that ended
 //   out of it, never their files.
 
+import Darwin
 import Foundation
 import OSLog
 import Observation
@@ -100,7 +101,9 @@ public final class Downloads {
 		}
 		let running = Set(items.compactMap { $0.isRunning ? $0.file?.lastPathComponent : nil })
 		return Self.destination(for: suggested, in: folder) { name in
-			running.contains(name) || FileManager.default.fileExists(atPath: folder.appending(path: name).path)
+			var info = stat()
+			return running.contains(name)
+				|| lstat(folder.appending(path: name).path(percentEncoded: false), &info) == 0
 		}
 	}
 
@@ -229,7 +232,8 @@ final class Download: NSObject, Identifiable, WKDownloadDelegate {
 	func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String)
 		async -> URL?
 	{
-		guard isRunning, let destination = list?.destination(for: suggestedFilename) else {
+		guard isRunning else { return nil }
+		guard let destination = list?.destination(for: suggestedFilename) else {
 			ended(.failed)
 			return nil
 		}

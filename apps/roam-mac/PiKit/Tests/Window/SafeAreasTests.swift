@@ -233,4 +233,15 @@ import Testing
 		#expect(mirrored.titlebarArea == CGRect(x: 68, y: 0, width: 847, height: 52))
 		#expect(mirrored.titlebarAreaInsetRight == 185)
 	}
+
+	@Test func narrowViewportClampsTitlebarAreaInsetRightToZero() {
+		let narrow = CGSize(width: 120, height: 360)
+		let bar = CGRect(x: 0, y: 0, width: 120, height: 52)
+		let wideSwitcher = CGRect(x: 96, y: 8, width: 100, height: 36)
+		let areas = SafeAreas.measured(
+			viewport: narrow, bar: bar, buttons: buttons, shown: 1,
+			controls: [.init(id: "pi-switcher", rect: wideSwitcher)], trailing: [], leading: .left)
+		#expect(areas.titlebarArea.width == 0)
+		#expect(areas.titlebarAreaInsetRight == 0, "inset right must never go negative")
+	}
 }

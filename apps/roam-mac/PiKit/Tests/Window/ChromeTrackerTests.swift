@@ -22,10 +22,13 @@ extension OnScreen {
 		/// A content view that counts the display links made for it.
 		private final class CountingView: NSView {
 			var displayLinks = 0
+			weak var lastDisplayLink: CADisplayLink?
 
 			override func displayLink(target: Any, selector: Selector) -> CADisplayLink {
 				displayLinks += 1
-				return super.displayLink(target: target, selector: selector)
+				let link = super.displayLink(target: target, selector: selector)
+				lastDisplayLink = link
+				return link
 			}
 		}
 
@@ -339,6 +342,23 @@ extension OnScreen {
 			try await until("measured again without it") {
 				tracker.current?.regions.count == 4 && tracker.current?.titlebarAreaInsetRight == 0
 			}
+		}
+
+		@Test func aTrackerDroppedWithARunningDisplayLinkDeallocatesAndInvalidatesItsLink() {
+			_ = NSApplication.shared
+			let (win, view) = window()
+			weak var weakTracker: ChromeTracker?
+			autoreleasepool {
+				let tracker = ChromeTracker()
+				weakTracker = tracker
+				tracker.attach(win)
+				let transition = postNotification(NSWindow.willEnterFullScreenNotification, object: win)
+				defer { transition.end() }
+				#expect(view.displayLinks == 1, "display link started")
+				#expect(view.lastDisplayLink != nil)
+			}
+			#expect(weakTracker == nil, "display link target proxy must not retain ChromeTracker")
+			#expect(view.lastDisplayLink == nil, "isolated deinit invalidates the display link")
 		}
 	}
 }

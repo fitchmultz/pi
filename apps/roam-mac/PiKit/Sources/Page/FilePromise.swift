@@ -7,6 +7,7 @@
 // the page's types finds them, and a drag of one file is one item.
 
 import AppKit
+import Foundation
 import OSLog
 import UniformTypeIdentifiers
 
@@ -15,6 +16,8 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	// Immutable after `init`: the delegate's calls come on its own queue.
 	private let file: DraggedFile
 	private let address: @MainActor @Sendable () async -> URL?
+	private let onWriteStart: (@MainActor @Sendable () -> Void)?
+	private let onWriteEnd: (@MainActor @Sendable () -> Void)?
 	private let queue: OperationQueue = {
 		let queue = OperationQueue()
 		queue.qualityOfService = .userInitiated
@@ -22,9 +25,14 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	}()
 
 	/// The promise of `file`, its address asked with `address` when the destination asks for it.
-	init(file: DraggedFile, address: @escaping @MainActor @Sendable () async -> URL?) {
+	init(
+		file: DraggedFile, address: @escaping @MainActor @Sendable () async -> URL?,
+		onWriteStart: (@MainActor @Sendable () -> Void)? = nil, onWriteEnd: (@MainActor @Sendable () -> Void)? = nil
+	) {
 		self.file = file
 		self.address = address
+		self.onWriteStart = onWriteStart
+		self.onWriteEnd = onWriteEnd
 	}
 
 	/// The promise's provider for a drag, carrying `data` (the page's own types) too.
@@ -44,9 +52,17 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 	func filePromiseProvider(
 		_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void
 	) {
-		let done = Done(completionHandler)
+		let onWriteEnd = onWriteEnd
+		let done = Done(completionHandler) { [self] in
+			_ = self
+			if let onWriteEnd {
+				Task { @MainActor in onWriteEnd() }
+			}
+		}
 		let address = address
+		let onWriteStart = onWriteStart
 		Task { @MainActor in
+			onWriteStart?()
 			guard let source = await address() else {
 				Logger.window.error("drag: no address for a file the page dragged")
 				done.call(CocoaError(.fileReadUnknown))
@@ -68,8 +84,16 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 		progress.fileURL = destination
 		progress.fileOperationKind = .downloading
 		progress.publish()
-		let task = URLSession.shared.downloadTask(with: source) { temporary, response, error in
-			defer { progress.unpublish() }
+		let configuration = URLSessionConfiguration.ephemeral
+		configuration.httpShouldSetCookies = false
+		configuration.httpCookieAcceptPolicy = .never
+		configuration.urlCache = nil
+		let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+		let task = session.downloadTask(with: source) { temporary, response, error in
+			defer {
+				progress.unpublish()
+				session.finishTasksAndInvalidate()
+			}
 			do {
 				if let error { throw error }
 				guard let temporary, (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -87,13 +111,30 @@ final class FilePromise: NSObject, NSFilePromiseProviderDelegate, @unchecked Sen
 		task.resume()
 	}
 
+	/// Refuses HTTP redirects so a drag download never follows off the single-use address.
+	private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+		func urlSession(
+			_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+			newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+		) {
+			completionHandler(nil)
+		}
+	}
+
 	/// The destination's completion handler, called once from whichever queue the download ends on.
 	private final class Done: @unchecked Sendable {
 		private let handler: (Error?) -> Void
+		private let after: @Sendable () -> Void
 
-		init(_ handler: @escaping (Error?) -> Void) { self.handler = handler }
+		init(_ handler: @escaping (Error?) -> Void, after: @escaping @Sendable () -> Void) {
+			self.handler = handler
+			self.after = after
+		}
 
-		func call(_ error: Error?) { handler(error) }
+		func call(_ error: Error?) {
+			handler(error)
+			after()
+		}
 	}
 
 	/// A promise's provider that writes the page's own data (`data`) too.

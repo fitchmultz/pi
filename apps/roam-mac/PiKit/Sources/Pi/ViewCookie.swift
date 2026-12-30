@@ -31,7 +31,9 @@ enum ViewCookie {
 		guard var components = URLComponents(url: grant, resolvingAgainstBaseURL: false) else {
 			throw Failure.refused(0)
 		}
-		components.queryItems = components.queryItems?.filter { $0.name != "path" }
+		if let remaining = components.queryItems?.filter({ $0.name != "path" }) {
+			components.queryItems = remaining.isEmpty ? nil : remaining
+		}
 		guard let address = components.url else { throw Failure.refused(0) }
 		var request = URLRequest(url: address)
 		request.setValue("navigate", forHTTPHeaderField: "Sec-Fetch-Mode")
@@ -49,16 +51,25 @@ enum ViewCookie {
 		return cookie
 	}
 
-	/// The exchange's session: it keeps no cookie, the page's store takes it (`DataStoreCookies`).
-	///
-	/// A grant redirected elsewhere ends in another answer than 204, a refusal.
+	/// The exchange's session: it keeps no cookie, the page's store takes it (`DataStoreCookies`), and refuses
+	/// redirects directly so a 3xx never leaks the grant or follows to another endpoint.
 	private static let session: URLSession = {
 		let configuration = URLSessionConfiguration.ephemeral
 		configuration.httpShouldSetCookies = false
 		configuration.httpCookieAcceptPolicy = .never
 		configuration.timeoutIntervalForRequest = 15
-		return URLSession(configuration: configuration)
+		return URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
 	}()
+
+	/// Refuses HTTP redirects so `exchange` sees the 3xx response directly.
+	private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+		func urlSession(
+			_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+			newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+		) {
+			completionHandler(nil)
+		}
+	}
 }
 
 /// The cookies of the website data store with the identifier `id`: a Pi's own (PiDataStore.swift).

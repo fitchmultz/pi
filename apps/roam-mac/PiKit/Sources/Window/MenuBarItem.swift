@@ -144,6 +144,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
 				self.build()
 			}
 		}
+		let active = Set(items.map(ObjectIdentifier.init))
+		rows = rows.filter { active.contains(ObjectIdentifier($0.value)) }
 		// One by one: a row kept from before is in the menu still, and an item is in one menu at a time.
 		menu.removeAllItems()
 		for item in items { menu.addItem(item) }

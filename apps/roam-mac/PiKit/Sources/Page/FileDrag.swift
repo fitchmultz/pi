@@ -28,17 +28,26 @@ final class FileDrag: WebViewDragHandler {
 	private let origin: () -> Origin?
 	/// Whether a web view in the window is the page's.
 	private let isPage: (WKWebView) -> Bool
+	/// The clock ask timeouts sleep on.
+	private let clock: any Clock<Duration>
 	/// The window the page is in, while it is attached.
 	weak var window: NSWindow?
 	/// The page's latest `drag`, and when it came.
 	private var offer: (files: [DraggedFile], at: ContinuousClock.Instant)?
 	/// Whether the app carries a drag it started for the page, until its end.
 	private var carrying = false
-	/// The latest drag's file promises: a provider holds its delegate weakly, and the destination may ask for a file
-	/// after the drag ended.
-	private var promises: [FilePromise] = []
+	/// Unstarted file promises kept across drags (bounded so cancelled drags cannot grow without limit): a provider
+	/// holds its delegate weakly, and the destination may ask for a file after a later drag starts.
+	private var pendingPromises: [(id: UUID, promise: FilePromise)] = []
+	/// File promises whose write is currently in progress, retained until completion.
+	private var activePromises: [UUID: FilePromise] = [:]
+	/// One in-flight ask for a file's download address, paired with its timeout task.
+	private struct PendingAsk {
+		let continuation: CheckedContinuation<URL?, Never>
+		let timeout: Task<Void, Never>
+	}
 	/// The asks for an address on their way to the page, by number.
-	private var asks: [Int: CheckedContinuation<URL?, Never>] = [:]
+	private var asks: [Int: PendingAsk] = [:]
 	/// The number of the latest ask.
 	private var asked = 0
 
@@ -46,13 +55,23 @@ final class FileDrag: WebViewDragHandler {
 	static let offerLasts = Duration.seconds(2)
 	/// How long an ask waits for the page's answer.
 	static let askLasts = Duration.seconds(60)
+	/// Maximum number of unstarted promises retained from past drags before the oldest are pruned.
+	static let maxPendingPromises = 32
+
+	isolated deinit {
+		reset()
+	}
 
 	/// The files of the page in the web view `isPage` names, telling the page through `outbox`; addresses on `origin`
 	/// only.
-	init(outbox: BridgeOutbox, origin: @escaping () -> Origin?, isPage: @escaping (WKWebView) -> Bool) {
+	init(
+		outbox: BridgeOutbox, origin: @escaping () -> Origin?, isPage: @escaping (WKWebView) -> Bool,
+		clock: any Clock<Duration> = ContinuousClock()
+	) {
 		self.outbox = outbox
 		self.origin = origin
 		self.isPage = isPage
+		self.clock = clock
 	}
 
 	/// The page offers `files` for the drag it starts now.
@@ -68,14 +87,18 @@ final class FileDrag: WebViewDragHandler {
 			Origin(url) == origin() && ["http", "https"].contains(url.scheme?.lowercased()) ? url : nil
 		}
 		if url != nil, address == nil { Logger.window.error("drag: the page answered an address not of the Pi") }
-		asks.removeValue(forKey: ask)?.resume(returning: address)
+		finishAsk(ask, returning: address)
 	}
 
 	/// The document went away (`bye`, a new one's `hello`): its offer goes, and its asks answer none.
 	func reset() {
 		offer = nil
-		for ask in asks.values { ask.resume(returning: nil) }
+		let pending = asks
 		asks = [:]
+		for ask in pending.values {
+			ask.timeout.cancel()
+			ask.continuation.resume(returning: nil)
+		}
 	}
 
 	/// Asks the page for the single-use address of the file with the id `file`.
@@ -85,11 +108,55 @@ final class FileDrag: WebViewDragHandler {
 		asked += 1
 		let ask = asked
 		guard outbox.sendDownload(ask: ask, file: file) else { return nil }
-		Task { [weak self] in
-			try? await Task.sleep(for: Self.askLasts)
-			self?.asks.removeValue(forKey: ask)?.resume(returning: nil)
+		return await withCheckedContinuation { continuation in
+			let timeout = Task { [weak self, clock] in
+				do {
+					try await clock.sleep(for: Self.askLasts)
+				} catch {
+					return
+				}
+				self?.finishAsk(ask, returning: nil)
+			}
+			asks[ask] = PendingAsk(continuation: continuation, timeout: timeout)
 		}
-		return await withCheckedContinuation { asks[ask] = $0 }
+	}
+
+	/// Finishes `ask` once, cancelling its timeout task and resuming its continuation with `address`.
+	private func finishAsk(_ ask: Int, returning address: URL?) {
+		guard let pending = asks.removeValue(forKey: ask) else { return }
+		pending.timeout.cancel()
+		pending.continuation.resume(returning: address)
+	}
+
+	/// Creates and retains `FilePromise` instances for `files`, keeping active writes alive across later drags and
+	/// bounding unstarted promises from cancelled drags.
+	func makePromises(for files: [DraggedFile]) -> [FilePromise] {
+		let created = files.map { file -> (id: UUID, promise: FilePromise) in
+			let id = UUID()
+			let promise = FilePromise(
+				file: file,
+				address: { [weak self] in await self?.address(of: file.file) },
+				onWriteStart: { [weak self] in self?.promiseWriteStarted(id) },
+				onWriteEnd: { [weak self] in self?.promiseWriteEnded(id) })
+			return (id, promise)
+		}
+		pendingPromises.append(contentsOf: created)
+		if pendingPromises.count > Self.maxPendingPromises {
+			pendingPromises.removeFirst(pendingPromises.count - Self.maxPendingPromises)
+		}
+		return created.map(\.promise)
+	}
+
+	private func promiseWriteStarted(_ id: UUID) {
+		if let index = pendingPromises.firstIndex(where: { $0.id == id }) {
+			let entry = pendingPromises.remove(at: index)
+			activePromises[id] = entry.promise
+		}
+	}
+
+	private func promiseWriteEnded(_ id: UUID) {
+		activePromises.removeValue(forKey: id)
+		pendingPromises.removeAll { $0.id == id }
 	}
 
 	// MARK: - WebKit's drag calls
@@ -107,9 +174,7 @@ final class FileDrag: WebViewDragHandler {
 		var origin = location
 		if view.isFlipped { origin.y -= image.size.height }
 		let frame = NSRect(origin: origin, size: image.size)
-		promises = offer.files.map { file in
-			FilePromise(file: file) { [weak self] in await self?.address(of: file.file) }
-		}
+		let promises = makePromises(for: offer.files)
 		let items = promises.enumerated().map { index, promise in
 			let provider = promise.provider(carrying: index == 0 ? data : [])
 			let item = NSDraggingItem(pasteboardWriter: provider)

@@ -149,8 +149,22 @@ enum ChildProcess {
 		var actions: posix_spawn_file_actions_t?
 		posix_spawn_file_actions_init(&actions)
 		defer { posix_spawn_file_actions_destroy(&actions) }
+		// If a caller passed a stream on fd 0, 1 or 2, duplicate it above the standard streams so the actions below
+		// never clobber a later stream before `dup2` copies it.
+		var temporary: [Int32] = []
+		defer { for fd in temporary { close(fd) } }
+		func aboveStandard(_ stream: Int32?) throws -> Int32? {
+			guard let stream else { return nil }
+			guard stream <= 2 else { return stream }
+			let moved = fcntl(stream, F_DUPFD_CLOEXEC, 3)
+			guard moved >= 0 else { throw ChildStartError(code: errno) }
+			temporary.append(moved)
+			return moved
+		}
+		let safeOutput = try aboveStandard(output)
+		let safeErrors = try aboveStandard(errors)
 		posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-		for (stream, descriptor) in [(output, Int32(1)), (errors, Int32(2))] {
+		for (stream, descriptor) in [(safeOutput, Int32(1)), (safeErrors, Int32(2))] {
 			if let stream {
 				posix_spawn_file_actions_adddup2(&actions, stream, descriptor)
 			} else {
@@ -172,22 +186,55 @@ enum ChildProcess {
 }
 
 /// A pipe's data as it comes, at most `ChildProcess.outputLimit`.
-private final class Collected: Sendable {
+final class Collected: Sendable {
 	/// The end the program writes to, until it is closed here.
 	let writer: Int32
+	/// The end read here, kept above the standard descriptors and marked close-on-exec.
+	let readerDescriptor: Int32
 	private let reader: FileHandle
 	private let data = Mutex(Data())
 	private let closed = Latch<Void>()
 
 	init() throws {
-		var ends: [Int32] = [0, 0]
+		var ends: [Int32] = [-1, -1]
 		guard pipe(&ends) == 0 else { throw ChildStartError(code: errno) }
-		writer = ends[1]
-		reader = FileHandle(fileDescriptor: ends[0], closeOnDealloc: true)
+		var readEnd: Int32 = -1
+		let writeEnd: Int32
+		do {
+			readEnd = try Self.prepareDescriptor(ends[0])
+			ends[0] = -1
+			writeEnd = try Self.prepareDescriptor(ends[1])
+			ends[1] = -1
+		} catch {
+			if readEnd >= 0 { close(readEnd) }
+			if ends[0] >= 0 { close(ends[0]) }
+			if ends[1] >= 0 { close(ends[1]) }
+			throw error
+		}
+		writer = writeEnd
+		readerDescriptor = readEnd
+		reader = FileHandle(fileDescriptor: readEnd, closeOnDealloc: true)
 		reader.readabilityHandler = { [weak self] handle in
 			let piece = handle.availableData
 			self?.append(piece)
 		}
+	}
+
+	/// Moves `fd` above the standard streams (0, 1, 2) if needed and sets `FD_CLOEXEC`.
+	private static func prepareDescriptor(_ fd: Int32) throws -> Int32 {
+		if fd <= 2 {
+			let moved = fcntl(fd, F_DUPFD_CLOEXEC, 3)
+			let error = errno
+			close(fd)
+			guard moved >= 0 else { throw ChildStartError(code: error) }
+			return moved
+		}
+		guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else {
+			let error = errno
+			close(fd)
+			throw ChildStartError(code: error)
+		}
+		return fd
 	}
 
 	/// Closes the program's end here, once it has its own: the pipe ends when the program and its descendants close
