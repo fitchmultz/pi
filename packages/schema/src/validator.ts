@@ -49,6 +49,10 @@ export class Validator<T = unknown> {
 	 */
 	errors(value: unknown): ValidationError[] {
 		if (this.check(value)) return [];
+		return this.explainInvalid(value);
+	}
+
+	private explainInvalid(value: unknown): ValidationError[] {
 		this.explainer ??= new Explainer(compiler(this.schema, this.options), this.schema);
 		return this.explainer.errors(value);
 	}
@@ -62,7 +66,7 @@ export class Validator<T = unknown> {
 	 * `coerce: true` for conversion.
 	 */
 	validate(value: unknown): ParseResult<T> {
-		return this.check(value) ? { ok: true, value } : { ok: false, errors: this.errors(value) };
+		return this.check(value) ? { ok: true, value } : { ok: false, errors: this.explainInvalid(value) };
 	}
 }
 

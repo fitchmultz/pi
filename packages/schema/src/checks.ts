@@ -162,9 +162,11 @@ export function indirect(slot: { check: Check | undefined }): Check {
 export function scopedCheck(scope: string[], uri: string, check: Check): Check {
 	return (v) => {
 		scope.push(uri);
-		const ok = check(v);
-		scope.pop();
-		return ok;
+		try {
+			return check(v);
+		} finally {
+			scope.pop();
+		}
 	};
 }
 

@@ -31,6 +31,7 @@ export class Resolver {
 	private readonly rejectUnresolved: boolean;
 	/** The references that named nothing and resolved to `false` (with `unresolvedRefs: "reject"`). */
 	private readonly unresolved = new Set<string>();
+	private readonly resolutions = new Map<string, Map<string, Resolved>>();
 	private readonly resources = new Map<string, unknown>();
 	private readonly anchors = new Map<string, SchemaObject>();
 	private indexed = false;
@@ -78,18 +79,35 @@ export class Resolver {
 	 */
 	resolve(ref: string, base: string): Resolved {
 		this.ensureIndexed();
-		if (!this.rejectUnresolved) return this.find(ref, base);
+		const cached = this.resolutions.get(base)?.get(ref);
+		if (cached !== undefined) return cached;
+		const uri = resolveUri(ref, base);
+		let result: Resolved;
 		try {
-			return this.find(ref, base);
-		} catch {
-			this.unresolved.add(resolveUri(ref, base));
-			return { node: false, base };
+			result = this.find(uri, ref);
+			this.unresolved.delete(uri);
+		} catch (error) {
+			if (!this.rejectUnresolved) throw error;
+			this.unresolved.add(uri);
+			result = { node: false, base };
 		}
+		let refs = this.resolutions.get(base);
+		if (refs === undefined) {
+			refs = new Map();
+			this.resolutions.set(base, refs);
+		}
+		refs.set(ref, result);
+		return result;
 	}
 
 	/** Whether `ref`, from `base`, named nothing and resolved to `false`. */
 	isUnresolved(ref: string, base: string): boolean {
-		return this.unresolved.has(resolveUri(ref, base));
+		if (this.unresolved.size === 0) return false;
+		const uri = resolveUri(ref, base);
+		if (!this.unresolved.has(uri)) return false;
+		// A lazy document load may have invalidated the earlier rejection.
+		if (!this.resolutions.get(base)?.has(ref)) this.resolve(ref, base);
+		return this.unresolved.has(uri);
 	}
 
 	/** Whether any reference resolved to `false` with `unresolvedRefs: "reject"`. */
@@ -97,8 +115,7 @@ export class Resolver {
 		return this.unresolved.size > 0;
 	}
 
-	private find(ref: string, base: string): Resolved {
-		const uri = resolveUri(ref, base);
+	private find(uri: string, ref: string): Resolved {
 		const doc = documentOf(uri);
 		const fragment = uri.length > doc.length ? decodeURIComponent(uri.slice(doc.length + 1)) : "";
 		const root = this.resources.has(doc) ? this.resources.get(doc) : this.load(doc);
@@ -155,6 +172,8 @@ export class Resolver {
 		const schema = this.registry.get(doc);
 		if (schema === undefined) return undefined;
 		this.resources.set(doc, schema);
+		// A newly indexed document can define resources or anchors that change an earlier resolution.
+		this.resolutions.clear();
 		this.index(schema, doc);
 		return schema;
 	}

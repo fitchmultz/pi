@@ -61,9 +61,11 @@ export function withFreshAnnotations(check: AnnotatingCheck): Check {
 export function scopedAnnotating(scope: string[], uri: string, check: AnnotatingCheck): AnnotatingCheck {
 	return (v, a) => {
 		scope.push(uri);
-		const ok = check(v, a);
-		scope.pop();
-		return ok;
+		try {
+			return check(v, a);
+		} finally {
+			scope.pop();
+		}
 	};
 }
 
