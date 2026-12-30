@@ -477,9 +477,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				return prepared.transcript;
 			};
 			const deferred = deferBoundMedia(model, runtime.models, options, prepare);
-			const transcript = deferred
-				? await canonicalMediaContext(view.messages, runtime.media)
-				: await prepare(model, options);
+			const transcript = deferred ? canonicalMediaContext(view.messages) : await prepare(model, options);
 			// A restart or an asynchronous prompt hook can cross the deadline after prepare.
 			if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt)
 				return persistentDeadline(runtime, attempt, context);

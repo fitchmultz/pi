@@ -36,7 +36,7 @@ import {
 	wrapSection,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
-import { resolveSettings } from "../src/harness/agent.ts";
+import { configure, resolveSettings } from "../src/harness/agent.ts";
 import type { SessionImpl } from "../src/session/session.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
 import { addSection } from "./harness-support.ts";
@@ -317,6 +317,43 @@ describe("generation policy", () => {
 			await harness.close(context);
 		});
 	}
+
+	it("records persistentReasoning.renewal.requestedAt from the harness clock via configure()", async () => {
+		const setup = astra();
+		let clockNow = 1_700_000_123_456;
+		setup.now = () => clockNow;
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await root.configure(
+			{
+				setPersistentReasoning: {
+					provider: "faux",
+					model: "faux-1",
+					thinkingLevel: "high",
+					clock: "client",
+					startedAt: 1_700_000_000_000,
+					deadlineAt: 1_700_000_600_000,
+				},
+			},
+			context,
+		);
+		await root.configure({ requestPersistentRenewal: true }, context);
+		expect((await root.agent(context)).persistentReasoning?.renewal).toEqual({
+			requestedAt: 1_700_000_123_456,
+			reason: "deadline",
+			attempt: 1,
+		});
+		clockNow += 5_000;
+		await root.commit(
+			(tx) => configure(tx, root.id, { requestPersistentRenewal: true }, undefined, () => clockNow),
+			context,
+		);
+		expect((await root.agent(context)).persistentReasoning?.renewal).toEqual({
+			requestedAt: 1_700_000_128_456,
+			reason: "deadline",
+			attempt: 2,
+		});
+		await harness.close(context);
+	});
 });
 
 describe("generation", () => {

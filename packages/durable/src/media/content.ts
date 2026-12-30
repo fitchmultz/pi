@@ -124,7 +124,6 @@ export async function externalizeContent(
 		} else {
 			const { data, ...metadata } = part;
 			const bytes = fromBase64(data);
-			const dimensions = part.type === "image" ? imageDimensions(bytes, part.mimeType) : undefined;
 			const info = await blobs.put(bytes, {
 				mimeType: part.mimeType,
 				...(part.filename === undefined ? {} : { filename: part.filename }),
@@ -132,6 +131,7 @@ export async function externalizeContent(
 			if (assertSupportedMedia(info.mimeType) !== part.type) {
 				throw new TypeError(`Invalid ${part.type} MIME type`);
 			}
+			const dimensions = part.type === "image" ? imageDimensions(bytes, info.mimeType) : undefined;
 			result.push({
 				...dimensions,
 				...(part.type === "document" && part.pageCount === undefined

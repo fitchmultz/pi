@@ -11,6 +11,7 @@ import {
 } from "../src/index.ts";
 import { CorruptMediaError } from "../src/media/store.ts";
 import { toBase64 } from "../src/tools/image-processor.ts";
+import { encode, initPhoton } from "./image-fixtures.ts";
 
 const pdf = new TextEncoder().encode("%PDF-1.4\n");
 
@@ -187,6 +188,23 @@ endobj
 		result?.fill(0);
 		bytes.fill(0);
 		expect((await media.verify(large.blobRef)).kind).toBe("present");
+	});
+
+	it("computes image dimensions from sniffed MIME type when declared MIME is an alias or octet-stream", async () => {
+		initPhoton();
+		const { media } = new MemoryStorage();
+		const jpegBytes = encode(20, 14, "jpeg");
+		const pngBytes = encode(18, 10, "png");
+		const stored = await externalizeContent(
+			[
+				{ type: "image", mimeType: "image/jpg", data: toBase64(jpegBytes) },
+				{ type: "image", mimeType: "application/octet-stream", data: toBase64(pngBytes) },
+			],
+			media,
+			true,
+		);
+		expect(stored[0]).toMatchObject({ type: "image", mimeType: "image/jpeg", width: 20, height: 14 });
+		expect(stored[1]).toMatchObject({ type: "image", mimeType: "image/png", width: 18, height: 10 });
 	});
 });
 

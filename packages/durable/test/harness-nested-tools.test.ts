@@ -33,11 +33,12 @@ import {
 	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { commitWrites } from "../src/testing/commit-writes.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat } from "./chat-support.ts";
 import { addHooks, addTool } from "./harness-support.ts";
+import { initPhoton, noisyPng } from "./image-fixtures.ts";
 import { endedAt, nestedResultOf, nestedResults, slotsOf, startOrder, viewHistory } from "./live-support.ts";
 import { context, onValue } from "./session-support.ts";
 import { aborted, deferred, eventually } from "./task-support.ts";
@@ -1123,6 +1124,65 @@ describe("nested tool calls", () => {
 			diagnostics: [{ severity: "error", code: "faulted", message: expect.stringContaining("Tool echo failed") }],
 		});
 		await harness.close(context);
+	});
+
+	it("evicts cached liveValues payload on first nestedToolCall.result() and rehydrates repeat reads from media store", async () => {
+		initPhoton();
+		const storage = new MemoryStorage();
+		const readSpy = vi.spyOn(storage.media, "read");
+		const bigPngBase64 = Buffer.from(noisyPng(220, 220)).toString("base64");
+		expect(Math.floor((bigPngBase64.length * 3) / 4)).toBeGreaterThan(32 * 1024);
+
+		const setup = chatSetup();
+		const imgSchema = obj({
+			image: obj({
+				type: str(),
+				mimeType: str(),
+				data: str(),
+			}),
+		});
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "big_img",
+				description: "returns >32 KiB inline image",
+				parameters: Parameters,
+				structuredOutputSchema: imgSchema,
+				execute: async () => ({
+					structuredOutput: { image: { type: "image", mimeType: "image/png", data: bigPngBase64 } },
+				}),
+			}) as unknown as Tool,
+		);
+		let firstReadCount = -1;
+		let secondReadCount = -1;
+		let firstData = "";
+		let secondData = "";
+		addTool(
+			setup.registry,
+			tool("parent", async (_args, api, callContext) => {
+				const nested = await api.executeTool("big_img", {}, callContext, { wait: false });
+				readSpy.mockClear();
+				const first = await nested.result(callContext);
+				firstReadCount = readSpy.mock.calls.length;
+				firstData = (first.structuredOutput as { image: { data: string } }).image.data;
+
+				const second = await nested.result(callContext);
+				secondReadCount = readSpy.mock.calls.length;
+				secondData = (second.structuredOutput as { image: { data: string } }).image.data;
+				return {};
+			}),
+		);
+		setup.faux.setResponses([call("parent"), DONE]);
+		const { harness, root } = await openChat(storage, setup);
+		try {
+			await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+			expect(firstReadCount).toBe(0);
+			expect(secondReadCount).toBe(1);
+			expect(firstData).toBe(bigPngBase64);
+			expect(secondData).toBe(bigPngBase64);
+		} finally {
+			await harness.close(context);
+		}
 	});
 
 	it("gives callers what a schema-less tool streamed before it threw", async () => {

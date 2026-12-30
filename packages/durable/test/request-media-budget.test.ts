@@ -11,6 +11,7 @@ import {
 import { shortHash } from "@earendil-works/pi-ai/utils/hash";
 import { describe, expect, it, vi } from "vitest";
 import {
+	canonicalMediaContext,
 	materializeHookMessages,
 	measureInlineRequestBytes,
 	prepareGenerationRequest,
@@ -414,5 +415,43 @@ describe("generation request media budget", () => {
 		expect(full.messages[2]).toEqual(messages[2]);
 		expect(prepared.canonicalContext.messages).toEqual(messages);
 		expect(await prepared.prepareFullContext()).toBe(full);
+	});
+
+	it("canonicalMediaContext replaces StoredMedia synchronously with text digests without reading blobs", () => {
+		const sha = "a".repeat(64);
+		const ref = `sha256-${sha}` as const;
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 0,
+				content: [
+					{ type: "text", text: "look" },
+					{ type: "image", mimeType: "image/png", blobRef: ref, sha256: sha, size: 123 },
+					{
+						type: "document",
+						filename: "doc.pdf",
+						mimeType: "application/pdf",
+						blobRef: ref,
+						sha256: sha,
+						size: 456,
+					},
+				],
+			},
+			fauxAssistantMessage("noted"),
+		];
+		const result = canonicalMediaContext(messages);
+		expect(result.messages).toHaveLength(2);
+		const first = result.messages[0];
+		if (first.role !== "user" || typeof first.content === "string") {
+			throw new Error("Expected user message with content array");
+		}
+		expect(first.content[0]).toEqual({ type: "text", text: "look" });
+		const imgPart = first.content[1];
+		const docPart = first.content[2];
+		if (imgPart.type !== "text" || docPart.type !== "text") {
+			throw new Error("Expected text digest placeholders");
+		}
+		expect(imgPart.text).toMatch(/^\[Image [0-9a-f]+\]$/);
+		expect(docPart.text).toMatch(/^\[Document [0-9a-f]+\]$/);
 	});
 });

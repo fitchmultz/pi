@@ -134,7 +134,7 @@ export async function completeWithMedia(
 	};
 	const deferred = deferBoundMedia(model, models, dispatch, prepare);
 	try {
-		const transcript = deferred ? await canonicalMediaContext(messages, media) : await prepare(model, dispatch);
+		const transcript = deferred ? canonicalMediaContext(messages) : await prepare(model, dispatch);
 		return await models.completeSimple(model, transcript, dispatch);
 	} finally {
 		if (context.abortSignal?.aborted !== true) {
@@ -250,24 +250,24 @@ export async function materializeHookMessages(
 }
 
 /** Stable prefix identity for blob attachments, independent of model, fitting, and expiring URIs. */
-export async function canonicalMediaContext(
-	messages: readonly PersistedMessage[],
-	blobs: MediaBlobStore,
-): Promise<TranscriptContext> {
-	const projected = messages.map((message) => {
-		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
+export function canonicalMediaContext(messages: readonly PersistedMessage[]): TranscriptContext {
+	const projected: Message[] = messages.map((message): Message => {
+		if (message.role !== "user" && message.role !== "toolResult") {
 			return message;
 		}
-		const content = message.content.map((part) => {
+		if (typeof message.content === "string") {
+			return { ...message, role: "user", content: message.content };
+		}
+		const content: InputContent[] = message.content.map((part): InputContent => {
 			if (!isStoredMedia(part)) {
 				return part;
 			}
 			const label = part.type.charAt(0).toUpperCase() + part.type.slice(1);
-			return { type: "text" as const, text: `[${label} ${digest(part)}]` };
+			return { type: "text", text: `[${label} ${digest(part)}]` };
 		});
 		return { ...message, content };
 	});
-	return normalizeContext({ messages: await materializeMessages(projected, blobs) });
+	return normalizeContext({ messages: projected });
 }
 
 /** Fit only a continuation's suffix first. A rejected anchor triggers a fresh full-transcript fit. */
@@ -286,7 +286,7 @@ export async function prepareGenerationRequest(
 			typeof message.content !== "string" &&
 			message.content.some(isStoredMedia),
 	);
-	const canonicalContext = hasStored ? await canonicalMediaContext(messages, options.blobs) : input;
+	const canonicalContext = hasStored ? canonicalMediaContext(messages) : input;
 	const project = async (context: TranscriptContext) => {
 		const supported = downgradeUnsupportedMedia(context.messages, model);
 		let projected = supported === context.messages ? context : { ...context, messages: supported };

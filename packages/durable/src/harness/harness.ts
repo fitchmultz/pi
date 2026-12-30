@@ -129,7 +129,10 @@ class ConversationImpl<Tool extends ToolRegistration> implements Conversation {
 	}
 
 	configure(change: AgentChange, context: Context): Promise<void> {
-		return this.#host.harness.commitWith((tx) => configure(tx, this.id, change, this.#host.models()), context);
+		return this.#host.harness.commitWith(
+			(tx) => configure(tx, this.id, change, this.#host.models(), this.#host.now),
+			context,
+		);
 	}
 
 	submit(submission: SubmissionDraft, context: Context): Promise<Submission> {
@@ -506,7 +509,8 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 				else if (parent && identity.inheritConnectionKey)
 					provider.connectionKey = parent.connectionKey ?? parent.sessionId;
 			}
-			if (options.agent !== undefined) await configure(tx, record.id, options.agent, this.#host.models());
+			if (options.agent !== undefined)
+				await configure(tx, record.id, options.agent, this.#host.models(), this.#host.now);
 			if (options.init !== undefined) await options.init(tx, record.id);
 			return record.id;
 		}, context);

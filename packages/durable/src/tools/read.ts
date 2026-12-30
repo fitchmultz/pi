@@ -217,9 +217,26 @@ function binaryMediaReader(reader: BinaryReader, size: number, context: Context)
 }
 
 function blobMediaReader(blobs: MediaBlobStore, descriptor: MediaBlobDescriptor): MediaByteReader {
+	let cachedOffset = 0;
+	let cached: Uint8Array = new Uint8Array(0);
 	return {
 		size: descriptor.size,
-		read: async (offset, length) => (await blobs.read(descriptor.ref, { offset, length })) ?? new Uint8Array(),
+		read: async (offset, length) => {
+			const available = Math.max(0, Math.min(length, descriptor.size - offset));
+			if (available === 0) return new Uint8Array();
+			if (offset >= cachedOffset && offset + available <= cachedOffset + cached.length) {
+				const start = offset - cachedOffset;
+				return cached.subarray(start, start + available);
+			}
+			if (available <= READ_CHUNK) {
+				const readLength = Math.min(READ_CHUNK, descriptor.size - offset);
+				const bytes = (await blobs.read(descriptor.ref, { offset, length: readLength })) ?? new Uint8Array();
+				cachedOffset = offset;
+				cached = bytes;
+				return bytes.subarray(0, available);
+			}
+			return (await blobs.read(descriptor.ref, { offset, length: available })) ?? new Uint8Array();
+		},
 	};
 }
 
@@ -742,8 +759,11 @@ async function readBlob(
 			);
 		case "audio": {
 			rejectPageSelection(offset, limit, "audio");
-			const header = await readMediaRange(reader, 0, Math.min(WAV_HEADER_BYTES, descriptor.size));
-			const durationSec = detected === "audio/wav" ? pcmWavDuration(header, descriptor.size) : undefined;
+			const header =
+				detected === "audio/wav"
+					? await readMediaRange(reader, 0, Math.min(WAV_HEADER_BYTES, descriptor.size))
+					: undefined;
+			const durationSec = header === undefined ? undefined : pcmWavDuration(header, descriptor.size);
 			return buildAudioResult(reader, descriptor, label, detected, durationSec, api.caller, model);
 		}
 		case "video":

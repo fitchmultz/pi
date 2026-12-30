@@ -1662,8 +1662,12 @@ export function nestedToolCall(
 			const member = await runtime.snapshot(NestedCallDoc, runtime.taskId, key, resultContext);
 			if (!member?.result) return fallbackResult(id, name, settled.state.outcome);
 			const result = copyJson(member.result) as unknown as NestedToolExecutionResult;
-			const live = liveValues.get(runtime.media)?.get(runtime.taskId)?.get(id);
-			if (live !== undefined) return { ...result, structuredOutput: copyJson(live) };
+			const liveForTask = liveValues.get(runtime.media)?.get(runtime.taskId);
+			const live = liveForTask?.get(id);
+			if (live !== undefined) {
+				liveForTask!.delete(id);
+				return { ...result, structuredOutput: live };
+			}
 			for (const { path, ref } of member.media ?? []) {
 				const bytes = await runtime.media.read(ref);
 				if (!bytes)

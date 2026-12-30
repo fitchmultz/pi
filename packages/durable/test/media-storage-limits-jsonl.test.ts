@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
@@ -1217,5 +1217,181 @@ describe("JsonlStorage media blob sidecars and limits", () => {
 		expect(flushClaimsIdx).toBeLessThan(firstRemoveIdx);
 		expect(flushBlobsDirIdx).toBeGreaterThan(flushClaimsIdx);
 		expect(flushBlobsDirIdx).toBeLessThan(firstRemoveIdx);
+	});
+
+	it("coalesces concurrent republishVerified calls on MissingRenewBlobError and preserves activePublishes protection", async () => {
+		const directory = await tempDirectory();
+		const blobsDir = join(directory, "blobs");
+		const bytes = makePngBytes(1024, 121);
+
+		let removeBinOnNextRenewMetaWrite = false;
+		let targetBinPath = "";
+		let pauseNextRenewWrite = false;
+		let pauseNextPublishBinRename = false;
+		let binRenamesAfterInitial = 0;
+		const renewWriteEntered = Promise.withResolvers<undefined>();
+		const renewWriteRelease = Promise.withResolvers<undefined>();
+		const publishEntered = Promise.withResolvers<undefined>();
+		const publishRelease = Promise.withResolvers<undefined>();
+
+		class CoalesceRepublishEnv extends NodeExecutionEnv {
+			storage: JsonlStorage | undefined;
+
+			override async writeFile(
+				path: string,
+				content: string | Uint8Array,
+				callContext: Context,
+			): Promise<Result<void, FileError>> {
+				const result = await super.writeFile(path, content, callContext);
+				if (
+					removeBinOnNextRenewMetaWrite &&
+					basename(path).startsWith(".tmp-") &&
+					basename(path).endsWith(".json")
+				) {
+					removeBinOnNextRenewMetaWrite = false;
+					if (pauseNextRenewWrite) {
+						pauseNextRenewWrite = false;
+						renewWriteEntered.resolve(undefined);
+						await renewWriteRelease.promise;
+					}
+					await super.remove(targetBinPath, { force: true }, callContext);
+				}
+				return result;
+			}
+
+			override async renameFile(from: string, to: string, callContext: Context): Promise<Result<void, FileError>> {
+				if (to === targetBinPath) {
+					binRenamesAfterInitial += 1;
+					if (pauseNextPublishBinRename) {
+						pauseNextPublishBinRename = false;
+						publishEntered.resolve(undefined);
+						await publishRelease.promise;
+					}
+				}
+				return super.renameFile(from, to, callContext);
+			}
+		}
+
+		const env = new CoalesceRepublishEnv({ cwd: directory });
+		const storage = await openStorage(directory, env);
+		env.storage = storage;
+
+		const initial = await storage.media.put(bytes, { mimeType: "image/png" });
+		const metaPath = join(blobsDir, `${initial.sha256}.json`);
+		targetBinPath = join(blobsDir, `${initial.sha256}.bin`);
+		binRenamesAfterInitial = 0;
+
+		const staleCreatedAt = Date.now() - 10 * 60 * 1000;
+		await writeFile(
+			metaPath,
+			JSON.stringify({
+				sha256: initial.sha256,
+				size: initial.size,
+				mimeType: initial.mimeType,
+				createdAt: staleCreatedAt,
+			}),
+		);
+
+		let readerAReads = 0;
+		let readerBReads = 0;
+		const readerBSniffed = Promise.withResolvers<undefined>();
+		const readerA: MediaByteReader = {
+			size: bytes.length,
+			read: async (offset, length) => {
+				readerAReads += 1;
+				return bytes.subarray(offset, offset + length);
+			},
+		};
+		const readerB: MediaByteReader = {
+			size: bytes.length,
+			read: async (offset, length) => {
+				readerBReads += 1;
+				if (readerBReads === 2) {
+					readerBSniffed.resolve(undefined);
+				}
+				return bytes.subarray(offset, offset + length);
+			},
+		};
+
+		removeBinOnNextRenewMetaWrite = true;
+		pauseNextRenewWrite = true;
+		pauseNextPublishBinRename = true;
+
+		const putA = storage.media.putReader(readerA, bytes.length, { mimeType: "image/png" });
+		await renewWriteEntered.promise;
+
+		// Joiner B enters putReader while A is in renew(), so B joins #publishing and both catch MissingRenewBlobError.
+		const putB = storage.media.putReader(readerB, bytes.length, { mimeType: "image/png" });
+		await readerBSniffed.promise;
+		await Promise.resolve();
+		const readsBBeforeRelease = readerBReads;
+		renewWriteRelease.resolve(undefined);
+
+		// Wait until the single coalesced republish reaches bin rename, and verify GC sees it as protected.
+		await publishEntered.promise;
+		const gcDuringRepublish = storage.media.gc({ olderThanMs: 0 });
+		publishRelease.resolve(undefined);
+
+		const [descA, descB] = await Promise.all([putA, putB]);
+		expect(descA).toEqual(descB);
+		expect(descA.createdAt).toBeGreaterThan(staleCreatedAt);
+		// Only one republish occurred; joiner B never re-read its stream.
+		expect(binRenamesAfterInitial).toBe(1);
+		expect(readerAReads).toBeGreaterThan(2);
+		expect(readerBReads).toBe(readsBBeforeRelease);
+		// GC queued behind the publish lock runs strictly after publish; wait for it to finish cleanly.
+		await gcDuringRepublish;
+	});
+
+	it("propagates orphan removal failures and flushes blobsDir under fsync when only orphan files are swept", async () => {
+		const directory = await tempDirectory();
+		const blobsDir = join(directory, "blobs");
+		const flushDirs: string[] = [];
+		let failOrphanRemove = false;
+
+		class OrphanGcEnv extends NodeExecutionEnv {
+			override async flushDir(path: string, callContext: Context): Promise<Result<void, FileError>> {
+				flushDirs.push(path);
+				return super.flushDir(path, callContext);
+			}
+			override async remove(
+				path: string,
+				options: { recursive?: boolean; force?: boolean } | undefined,
+				callContext: Context,
+			): Promise<Result<void, FileError>> {
+				if (failOrphanRemove && path.endsWith(".bin")) {
+					return err(new FileError("unknown", "injected orphan unlink failure", path));
+				}
+				return super.remove(path, options, callContext);
+			}
+		}
+
+		const storage = await openStorage(directory, new OrphanGcEnv({ cwd: directory }), { fsync: true });
+		// Ensure blobs/ exists by putting and claiming one real blob.
+		const kept = await storage.media.put(makePngBytes(256, 131), { mimeType: "image/png" });
+		await storage.media.claim([kept.ref], "owner:keep");
+
+		const orphanHex = "a".repeat(64);
+		const orphanBin = join(blobsDir, `${orphanHex}.bin`);
+		const orphanSha = join(blobsDir, `${orphanHex}.sha256`);
+		const past = new Date(Date.now() - 10_000);
+		await writeFile(orphanBin, "orphan-bin");
+		await writeFile(orphanSha, "orphan-sha");
+		await utimes(orphanBin, past, past);
+		await utimes(orphanSha, past, past);
+
+		// Part A: Under fsync: true, sweeping only orphan files must flush blobsDir while returning descriptor count 0.
+		flushDirs.length = 0;
+		expect(await storage.media.gc({ olderThanMs: 0 })).toBe(0);
+		expect(await fileExists(orphanBin)).toBe(false);
+		expect(await fileExists(orphanSha)).toBe(false);
+		expect(flushDirs).toContain(blobsDir);
+
+		// Part B: Failing orphan removal must throw instead of silently swallowing the FileError.
+		await writeFile(orphanBin, "orphan-bin-2");
+		await utimes(orphanBin, past, past);
+		failOrphanRemove = true;
+		await expect(storage.media.gc({ olderThanMs: 0 })).rejects.toThrow("injected orphan unlink failure");
+		failOrphanRemove = false;
 	});
 });

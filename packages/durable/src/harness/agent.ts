@@ -128,9 +128,10 @@ export async function configure(
 	conversationId: ConversationId,
 	change: AgentChange,
 	models?: Models,
+	now: () => number = Date.now,
 ): Promise<void> {
 	const state = await tx.doc(AgentDoc, conversationId);
-	applyChange(state, change, models);
+	applyChange(state, change, models, now);
 }
 
 /**
@@ -253,7 +254,12 @@ export function requiresHostedPersistence(state: Readonly<AgentState>, models?: 
 	);
 }
 
-function applyChange(state: Draft<AgentState>, change: AgentChange, models?: Models): void {
+function applyChange(
+	state: Draft<AgentState>,
+	change: AgentChange,
+	models?: Models,
+	now: () => number = Date.now,
+): void {
 	const set = <K extends keyof AgentState>(key: K, value: AgentState[K] | null | undefined) => {
 		if (value === undefined) return;
 		if (value === null) delete state[key];
@@ -309,7 +315,7 @@ function applyChange(state: Draft<AgentState>, change: AgentChange, models?: Mod
 		);
 	if (change.requestPersistentRenewal && state.persistentReasoning) {
 		state.persistentReasoning.renewal = {
-			requestedAt: Date.now(),
+			requestedAt: now(),
 			reason: "deadline",
 			attempt: (state.persistentReasoning.renewal?.attempt ?? 0) + 1,
 		};
