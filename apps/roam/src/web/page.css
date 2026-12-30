@@ -188,8 +188,8 @@
 	--semantic-color-background-surface: var(--semantic-color-background-elevated);
 }
 
-/* Base UI positions the popover's outer element; lifting the dialog inside it can't lift that stacking context. */
-:where([data-side][data-align]:has(> [role="dialog"])) {
+/* Give floating positioners one layer, so a nested menu or tooltip paints over its parent in portal order. */
+:where([data-side][data-align]) {
 	z-index: var(--semantic-number-layer-floating);
 }
 

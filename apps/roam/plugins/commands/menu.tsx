@@ -61,6 +61,7 @@ import { type GoToItem, useGoTo } from "./go-to.tsx";
 import { FirstKeyCaps } from "./key-caps.tsx";
 import { openKeysFor } from "./keys-section.tsx";
 import styles from "./menu.module.css";
+import { commandGroup } from "./menu-groups.ts";
 import {
 	CommandGroupPart,
 	CommandResultContentPart,
@@ -403,8 +404,6 @@ function RootPage(
 	const Source = useComponent(PaletteContent);
 	const route = useRoute();
 	const focus = route.kind === "target" || route.kind === "at" ? route.target.workspace : undefined;
-	const workspace = useWorkspace(Source === undefined ? undefined : focus, INFO);
-	const kind = workspace.kind === "ready" ? workspace.held.data.info.kind : undefined;
 	const version = useCommandsVersion();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what tells the scopes changed
 	const handled = useMemo(() => commandsAt(focused, { beneath }), [focused, beneath, version]);
@@ -450,11 +449,7 @@ function RootPage(
 		// An empty query keeps the walk's order (the nearest scope's first); a typed one ranks.
 		return query === "" ? found : found.sort(byRank);
 	}, [handled, declared, query, text]);
-	const session = kind !== undefined && Source !== undefined && reported?.actionsFor === kind;
-	const groups =
-		query === ""
-			? Object.groupBy(offered, ({ handled }) => (session && inAppContent(handled.scope) ? "session" : "commands"))
-			: {};
+	const groups = query === "" ? Object.groupBy(offered, ({ handled }) => commandGroup(handled)) : {};
 	return (
 		<>
 			{query === "" ? null : (
@@ -490,14 +485,6 @@ function RootPage(
 }
 
 type SourceReport = Parameters<PaletteSourceProps["report"]>[0] & { readonly query: string };
-
-/** At a session route, its panes and hosted views are beneath the app's view scope, where app commands live. */
-function inAppContent(scope: Scope): boolean {
-	for (let parent = scope.parent; parent !== undefined; parent = parent.parent) {
-		if (parent.kind === "view" && parent.parent?.kind === "main") return true;
-	}
-	return false;
-}
 
 /** How well `query` matches a command: the best `rankLabel` of its title and search terms (read by `text`). */
 function bestMatch(
@@ -570,7 +557,7 @@ function RowMore({ command, title }: { readonly command: string; readonly title:
 						aria-label={t("more", title)}
 						className={styles.more}
 						data-command-more={command}
-						density="compact"
+						density="default"
 						hierarchy="tertiary"
 						onKeyDown={(event) => {
 							// The list takes Enter as a click on its highlighted command, not on this button.

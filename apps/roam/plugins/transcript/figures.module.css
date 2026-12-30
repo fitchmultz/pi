@@ -128,6 +128,8 @@
 @container (inline-size <= 40rem) {
 	.figures {
 		--figure-reach: calc(var(--semantic-dimension-space-gap-small) / 2);
+
+		gap: 0;
 	}
 
 	/* Without a text it has no baseline: it stands as tall as the row, the meter centred on the cost's line. */

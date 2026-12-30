@@ -115,6 +115,7 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 			const workspace = groupOf("Restore project…");
 			const heading = (group) => document.getElementById(group.getAttribute("aria-labelledby"))?.textContent;
 			return session && workspace &&
+				groupOf("Rename session") === session && groupOf("Archive session") === session &&
 				heading(session) === "Actions for this session" && heading(workspace) === "Commands" &&
 				(session.compareDocumentPosition(workspace) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 		})()`);
