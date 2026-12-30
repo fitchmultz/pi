@@ -418,9 +418,10 @@ function TileSubtitle({
 	return null;
 }
 
-/** Maps non-done `SwarmStatus` values to localized per-tile status labels (completed tiles show only the green dot). */
-const TILE_STATUS_KEY: Readonly<Record<Exclude<SwarmStatus, "done">, "runningNow" | "statusError" | "stopped">> = {
+/** Maps a `SwarmStatus` to its localized status message key (completed tiles keep it screen-reader only). */
+const TILE_STATUS_KEY: Readonly<Record<SwarmStatus, "runningNow" | "statusDone" | "statusError" | "stopped">> = {
 	running: "runningNow",
+	done: "statusDone",
 	failed: "statusError",
 	stopped: "stopped",
 };
@@ -573,11 +574,15 @@ function SwarmStrip({
 											<span className={styles.swarmDot} data-swarm-status={tile.status} aria-hidden="true" />
 										)}
 										<span className={styles.swarmTileName}>{tile.name}</span>
-										{tile.status !== "done" ? (
+										{tile.status === "done" ? (
+											<span className={styles.hidden} data-swarm-tile-status-sr="done">
+												{t(TILE_STATUS_KEY[tile.status])}
+											</span>
+										) : (
 											<span className={styles.swarmTileStatus} data-swarm-tile-status={tile.status}>
 												{t(TILE_STATUS_KEY[tile.status])}
 											</span>
-										) : null}
+										)}
 										{tileMeta !== undefined ? <span className={styles.swarmTileTime}>{tileMeta}</span> : null}
 									</span>
 									<TileSubtitle tile={tile} sharedReasonKey={sharedReasonKey} />

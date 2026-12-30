@@ -43,8 +43,8 @@
  */
 .content {
 	padding-block-start: var(--semantic-dimension-space-padding-xxx-large);
-	/* Room for the bottom scroll-fade scrim and what the dock stands over the list's lower edge: the last row ends clear. */
-	padding-block-end: calc(var(--semantic-dimension-space-padding-xx-large) + var(--transcript-dock-overlap, 0px));
+	/* Room for what the dock stands over the list's lower edge (the coding app's Share line): the last row ends above it. */
+	padding-block-end: var(--transcript-dock-overlap, 0px);
 }
 
 /*
@@ -172,9 +172,9 @@
 	inset-block-end: 0;
 	inset-inline: 0;
 	z-index: 0;
-	block-size: calc(var(--semantic-dimension-space-padding-xx-large) + var(--transcript-dock-overlap, 0px));
+	block-size: calc(var(--semantic-dimension-space-padding-large) + var(--transcript-dock-overlap, 0px));
 	background-color: var(--semantic-color-background-canvas);
-	mask-image: linear-gradient(to top, #000, rgb(0 0 0 / 0.55) 25%, rgb(0 0 0 / 0.15) 60%, transparent);
+	mask-image: linear-gradient(to top, rgb(0 0 0 / 0.9), rgb(0 0 0 / 0.35) 35%, transparent);
 	pointer-events: none;
 }
 

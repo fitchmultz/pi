@@ -4,7 +4,7 @@
 // missing conversation said; each message by its sender (the reader's at the end named You, anyone else's at the start
 // under its sender line, a subagent's and another agent's after a robot, the sender block never shown); another
 // plugin's message Someone's, committed and queued; one Queued note on each run of one sender queued the same way; a
-// finished answer an article of its own, its foot Copy, Quote, then its time (a plugin's `AnswerFoot` the whole row,
+// finished answer an article of its own, its foot time first, then Copy and Quote (a plugin's `AnswerFoot` the whole row,
 // drawn from the data and the copy piece); the loading skeleton of question bubbles
 // and answer lines; a quote as a short reference in plain text, the code after it the author's; the sender line of each
 // kind of sender; a failed answer a notice, never an alert; an empty conversation its start; a reference in another

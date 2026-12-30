@@ -737,7 +737,7 @@
 }
 
 /*
- * Another agent's message of the session (user-row.tsx), agent output as Markdown: cut at five lines, not Elanor's
+ * Another agent's message of the session (user-row.tsx), agent output as Markdown: cut at four lines, not Elanor's
  * twelve. Elanor's `Message.Text` measures its cut against its first child, a hidden span as tall as the cut, and clips
  * its text at the same height (both `12lh` in its own rules, which these, unlayered, override); its Show more toggles
  * it as for any message. Clamp nested headings so report headers stay subordinate to primary assistant prose and never
@@ -754,12 +754,12 @@
 }
 
 .agentText > span[aria-hidden]:first-child {
-	block-size: 5lh;
+	block-size: 4lh;
 }
 
 .agentText[data-truncated]:not([data-expanded]) {
-	max-block-size: 5lh;
-	mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
+	max-block-size: 4lh;
+	mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
 }
 
 /* What calls made for the reader: aligned on the unified 56rem conversation measure so cards never clamp at 32rem. */
@@ -1008,6 +1008,7 @@
 }
 
 .swarmTile {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
