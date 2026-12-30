@@ -73,9 +73,10 @@ fi
 
 if [[ -z "${PI_MAC_FULL:-}" && "${GITHUB_EVENT_NAME:-}" == "pull_request" ]] && git rev-parse --verify --quiet HEAD^1 >/dev/null 2>&1; then
 	runner_scripts=()
+	runner_scripts_output="$(node -e 'import("./scripts/ci-scope.mjs").then(({ MAC_RUNNER_SCRIPTS }) => { for (const p of MAC_RUNNER_SCRIPTS) console.log(p); })')"
 	while IFS= read -r path; do
 		[[ -n "$path" ]] && runner_scripts+=("$path")
-	done < <(node -e 'import("./scripts/ci-scope.mjs").then(({ MAC_RUNNER_SCRIPTS }) => { for (const p of MAC_RUNNER_SCRIPTS) console.log(p); })')
+	done <<<"$runner_scripts_output"
 	if (( ${#runner_scripts[@]} > 0 )) && ! git diff --quiet HEAD^1 HEAD -- "${runner_scripts[@]}"; then
 		PI_MAC_FULL=1
 	fi

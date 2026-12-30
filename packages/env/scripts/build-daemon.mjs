@@ -5,8 +5,8 @@
 // checkout whose daemon hashes the same gets a copy at `daemon/target/debug/`, where `localDaemon()` finds it.
 // Usage: node scripts/build-daemon.mjs
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,8 +74,12 @@ function cacheFolder() {
 /** Copies `from` to `to` through a temporary name, so a concurrent build never sees half a binary. */
 function place(from, to) {
 	mkdirSync(dirname(to), { recursive: true });
-	const temporary = `${to}.${process.pid}.tmp`;
-	copyFileSync(from, temporary);
-	chmodSync(temporary, 0o755);
-	renameSync(temporary, to);
+	const temporary = `${to}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		copyFileSync(from, temporary);
+		chmodSync(temporary, 0o755);
+		renameSync(temporary, to);
+	} finally {
+		rmSync(temporary, { force: true });
+	}
 }

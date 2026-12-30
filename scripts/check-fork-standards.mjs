@@ -47,7 +47,7 @@ export function checkSourceEntries(entries, documented) {
 	try {
 		for (const { file, text } of entries) {
 			const checkTypes = /\bany\b/.test(text);
-			const checkJsDoc = checkTypes && /\.[cm]?jsx?$/.test(file);
+			const checkJsDoc = checkTypes && /\.[cm]?[jt]sx?$/.test(file);
 			const checkComments = text.search(suppression) !== -1;
 			const runtimeTest = /(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
 			const typeTest = /\.(?:test|spec)-d\.[cm]?ts$/.test(file);

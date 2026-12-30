@@ -151,6 +151,38 @@ await test("model type check catches direct chat comparisons across line breaks 
 	assert.match(missing.stderr, /No model comparison files matched scripts\/model-catalog-protocol\.ts/);
 });
 
+await test("lockfile guard requires approval for dependencies nested inside workspaces", async (t) => {
+	const options = await project(t, "native");
+	options.env.PI_ALLOW_LOCKFILE_CHANGE = "";
+	const path = join(options.cwd, "package-lock.json");
+	const lock = {
+		packages: {
+			"packages/fixture": { version: "1.0.0" },
+			"packages/fixture/node_modules/example": { version: "1.0.0" },
+		},
+	};
+	const stage = async () => {
+		await writeFile(path, JSON.stringify(lock));
+		execFileSync("git", ["add", "package-lock.json"], options);
+	};
+	const check = () => spawnSync(process.execPath, [join(root, "scripts/check-lockfile-commit.mjs")], options);
+
+	await stage();
+	execFileSync("git", [
+		"-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "core.hooksPath=/dev/null",
+		"commit", "-qm", "base",
+	], options);
+	lock.packages["packages/fixture"].version = "1.0.1";
+	await stage();
+	assert.equal(check().status, 0);
+
+	lock.packages["packages/fixture/node_modules/example"].version = "2.0.0";
+	await stage();
+	const result = check();
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stderr, /changed example 1\.0\.0 -> 2\.0\.0/);
+});
+
 for (const engine of /** @type {const} */ (["native", "wasm"])) {
 	await test(`Biome ${engine} check`, { skip: engine === "native" && !hasNativeBinary }, async (t) => {
 		await t.test("respects independent formatting and lint support in check and write mode", async (sub) => {

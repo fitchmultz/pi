@@ -17,7 +17,9 @@ function sha256(bytes) {
 }
 
 async function fetchRevision(revision) {
-	const response = await fetch(`https://pi.dev/api/models/revisions/${revision}?${MODEL_TYPES}`);
+	const response = await fetch(`https://pi.dev/api/models/revisions/${revision}?${MODEL_TYPES}`, {
+		signal: AbortSignal.timeout(30_000),
+	});
 	if (!response.ok) throw new Error(`Catalog revision ${revision} is unavailable: HTTP ${response.status}`);
 	const bytes = Buffer.from(await response.arrayBuffer());
 	if (sha256(bytes) !== revision) throw new Error(`Catalog revision ${revision} does not match its content`);
@@ -31,7 +33,7 @@ async function fetchRevision(revision) {
  * clients, which predates any `MINIMUM_PI_VERSION` bump main depends on.
  */
 async function fetchLiveCatalog() {
-	const response = await fetch(`https://pi.dev/api/models?${MODEL_TYPES}`);
+	const response = await fetch(`https://pi.dev/api/models?${MODEL_TYPES}`, { signal: AbortSignal.timeout(30_000) });
 	if (!response.ok) throw new Error(`Catalog discovery failed: HTTP ${response.status}`);
 	const revision = response.headers.get("x-pi-model-catalog-revision");
 	if (typeof revision !== "string" || !REVISION_RE.test(revision)) {
@@ -55,7 +57,7 @@ function modelApiGroups(root, bytes) {
 	const catalog = JSON.parse(bytes.toString("utf8"));
 	const groups = new Set();
 	for (const provider of readModelDataProviderIds(join(root, "packages/ai"))) {
-		for (const model of catalog[provider] ?? []) groups.add(`${provider}/${model.type}/${model.api}`);
+		for (const model of catalog[provider] ?? []) groups.add(`${provider}/${model.type ?? "chat"}/${model.api}`);
 	}
 	return groups;
 }

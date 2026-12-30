@@ -41,13 +41,20 @@ function isObject(value) {
 	return typeof value === "object" && value !== null;
 }
 
-/** @param {string} stdout */
-function workerReceipt(stdout) {
+/** @param {string} stdout @param {boolean} interrupted */
+function workerReceipt(stdout, interrupted) {
 	// Record the worker before parsing any later line: a timeout may truncate the final event.
-	for (const line of stdout.split("\n")) {
+	const lines = stdout.split("\n");
+	for (const [index, line] of lines.entries()) {
 		if (line.trim() === "") {continue;}
 		/** @type {unknown} */
-		const event = JSON.parse(line);
+		let event;
+		try {
+			event = JSON.parse(line);
+		} catch (error) {
+			if (interrupted && index === lines.length - 1) {break;}
+			throw error;
+		}
 		if (!isObject(event) || event.type !== "tool_execution_end" || event.toolName !== "background_command" || event.isError === true) {continue;}
 		assert.ok(isObject(event.result) && isObject(event.result.details), "Expected worker PID");
 		const { pid, logFile } = event.result.details;
@@ -202,8 +209,8 @@ export default function (pi) {
 		});
 		const { stdout, stderr, exitCode, failure } = await collectOutput(child, stop);
 		child = undefined;
+		job = workerReceipt(stdout, state.interrupted !== undefined);
 		checkInterrupted();
-		job = workerReceipt(stdout);
 		const logFile = job && checkedLog(job.logFile, tmpRoot);
 		if (failure) {throw failure;}
 		assert.equal(exitCode, 0, `CLI failed: ${stderr.slice(-8192)}\n${stdout.slice(-8192)}`);
