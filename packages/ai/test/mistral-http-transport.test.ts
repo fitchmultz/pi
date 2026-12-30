@@ -933,4 +933,102 @@ describe("Mistral HTTP transport", () => {
 		]);
 		expect(new Set(calls.map((c) => c.id)).size).toBe(3);
 	});
+
+	it("keeps split JSON argument continuations on the same anonymous tool call", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "call both", timestamp: 1 }],
+		});
+		const events = [
+			{
+				id: "mistral-anon-split",
+				choices: [
+					{
+						index: 0,
+						delta: {
+							tool_calls: [
+								{ function: { name: "lookup", arguments: '{"query":' } },
+								{ id: "null", function: { name: "calc", arguments: '{"x":' } },
+							],
+						},
+					},
+				],
+			},
+			{
+				id: "mistral-anon-split",
+				choices: [
+					{
+						index: 0,
+						delta: {
+							tool_calls: [{ function: { arguments: '"pi"}' } }, { id: "null", function: { arguments: "42}" } }],
+						},
+					},
+				],
+			},
+			createTerminalEvent("tool_calls"),
+		];
+
+		const message = await streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async () => createSseResponse(events),
+		}).result();
+
+		expect(message.stopReason, message.errorMessage).toBe("toolUse");
+		const calls = message.content.filter((b) => b.type === "toolCall");
+		expect(calls).toHaveLength(2);
+		expect(calls.map((c) => ({ name: c.name, arguments: c.arguments }))).toEqual([
+			{ name: "lookup", arguments: { query: "pi" } },
+			{ name: "calc", arguments: { x: 42 } },
+		]);
+		expect(new Set(calls.map((c) => c.id)).size).toBe(2);
+	});
+
+	it("avoids ID collisions when an anonymous call precedes an ID-less call with index 0", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "call both", timestamp: 1 }],
+		});
+		const events = [
+			{
+				id: "mistral-anon-then-indexed",
+				choices: [
+					{
+						index: 0,
+						delta: {
+							tool_calls: [
+								{ function: { name: "anon", arguments: '{"a":1}' } },
+								{ id: "null", index: 0, function: { name: "indexed", arguments: '{"b":' } },
+							],
+						},
+					},
+				],
+			},
+			{
+				id: "mistral-anon-then-indexed",
+				choices: [
+					{
+						index: 0,
+						delta: {
+							tool_calls: [{ id: "null", index: 0, function: { arguments: "2}" } }],
+						},
+					},
+				],
+			},
+			createTerminalEvent("tool_calls"),
+		];
+
+		const message = await streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async () => createSseResponse(events),
+		}).result();
+
+		expect(message.stopReason, message.errorMessage).toBe("toolUse");
+		const calls = message.content.filter((b) => b.type === "toolCall");
+		expect(calls).toHaveLength(2);
+		expect(calls.map((c) => ({ name: c.name, arguments: c.arguments }))).toEqual([
+			{ name: "anon", arguments: { a: 1 } },
+			{ name: "indexed", arguments: { b: 2 } },
+		]);
+		expect(new Set(calls.map((c) => c.id)).size).toBe(2);
+	});
 });

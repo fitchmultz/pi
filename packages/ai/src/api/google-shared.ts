@@ -57,7 +57,6 @@ import {
 	hasVideoMetadata,
 	supportsVertexVideoToolResults,
 } from "../utils/google-video.ts";
-import { shortHash } from "../utils/hash.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -82,7 +81,7 @@ import {
 import { getGeminiMajorVersion, isGemini3OrLaterById, usesThinkingLevelById } from "./google-model-id.ts";
 import { clampThinkingBudgetToAnswerRoom, MIN_ANSWER_TOKENS } from "./simple-options.ts";
 import { createStrictToolLimitSessionTracker, planStrictTools, type StrictToolPlan } from "./strict-tool-limits.ts";
-import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-messages.ts";
+import { canReplayGoogleThoughtSignature, normalizeToolCallId64, transformMessages } from "./transform-messages.ts";
 
 export { isCloudflareGoogleAiStudioUrl, retryGoogleRequest };
 
@@ -1119,13 +1118,7 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 	const resolved = resolveTranscript(context, supportsGoogleMidConvoSystemMessages(model));
 	const conversation = withoutInitialSystemMessage(resolved.messages);
 	const contents: Content[] = [];
-	const normalizeToolCallId = (id: string): string => {
-		if (!requiresToolCallId(model)) return id;
-		const sanitized = id.replace(/[^a-zA-Z0-9_-]/g, "_");
-		if (sanitized.length <= 64) return sanitized;
-		const hash = shortHash(id).slice(0, 8);
-		return `${sanitized.slice(0, 64 - hash.length - 1)}_${hash}`;
-	};
+	const normalizeToolCallId = (id: string): string => (requiresToolCallId(model) ? normalizeToolCallId64(id) : id);
 
 	const transformedMessages = transformMessages(conversation, model, normalizeToolCallId);
 

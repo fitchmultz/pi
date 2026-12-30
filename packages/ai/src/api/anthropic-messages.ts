@@ -96,6 +96,7 @@ import {
 	markStrictToolsRejected,
 	strictToolRejectionReason,
 } from "./strict-tool-rejections.ts";
+import { normalizeToolCallId64 } from "./transform-messages.ts";
 
 /**
  * Resolve cache retention preference.
@@ -481,7 +482,7 @@ function recordThreadReply(
 	// Convert the reply like the next request will, keeping only the assistant message
 	// (transformMessages adds placeholder results for trailing tool calls).
 	const reply = convertMessages(
-		transformMessages([output], model, normalizeToolCallId),
+		transformMessages([output], model, normalizeToolCallId64),
 		model,
 		claudeCodeToolNames,
 		undefined,
@@ -1567,7 +1568,7 @@ function buildParams(
 	const claudeCodeToolNames = isOAuthToken && options?.claudeCodeToolNames !== false;
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
-	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
+	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId64);
 	const conversationMessages = initialSystemMessage ? transformedMessages.slice(1) : transformedMessages;
 	const nativeToolChanges = usesNativeToolChanges(model, compat, context);
 	const requestToolList = nativeToolChanges
@@ -1784,14 +1785,6 @@ function buildParams(
 		hasPreferredStrictTools: strictPlan.hasPreferredStrictTools,
 		providerThinkingLevel: effortMessages ? activeEffort : undefined,
 	};
-}
-
-// Normalize tool call IDs to match Anthropic's required pattern and length
-function normalizeToolCallId(id: string): string {
-	const sanitized = id.replace(/[^a-zA-Z0-9_-]/g, "_");
-	if (sanitized.length <= 64) return sanitized;
-	const hash = shortHash(id).slice(0, 8);
-	return `${sanitized.slice(0, 64 - hash.length - 1)}_${hash}`;
 }
 
 interface ConvertedAnthropicMessages {

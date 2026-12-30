@@ -54,7 +54,6 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { bedrockDocumentFormat, documentOmission } from "../utils/document.ts";
 import { normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { shortHash } from "../utils/hash.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getClientVersion } from "../utils/identity.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
@@ -93,6 +92,7 @@ import {
 	markStrictToolsRejected,
 	strictToolRejectionReason,
 } from "./strict-tool-rejections.ts";
+import { normalizeToolCallId64 } from "./transform-messages.ts";
 
 export type BedrockThinkingDisplay = "summarized" | "omitted";
 
@@ -1028,13 +1028,6 @@ function buildSystemPrompt(
 	return blocks;
 }
 
-function normalizeToolCallId(id: string): string {
-	const sanitized = id.replace(/[^a-zA-Z0-9_-]/g, "_");
-	if (sanitized.length <= 64) return sanitized;
-	const hash = shortHash(id).slice(0, 8);
-	return `${sanitized.slice(0, 64 - hash.length - 1)}_${hash}`;
-}
-
 function createNonBlankTextBlock(text: string): ContentBlock.TextMember | undefined {
 	const sanitized = sanitizeSurrogates(text);
 	return sanitized.trim().length === 0 ? undefined : { text: sanitized };
@@ -1086,7 +1079,7 @@ function convertMessages(
 	const transformedMessages = transformMessages(
 		withoutInitialSystemMessage(context.messages),
 		model,
-		normalizeToolCallId,
+		normalizeToolCallId64,
 	);
 	const claude = isAnthropicClaudeModel(model);
 	const isolatesToolResults = getModelMatchCandidates(model.id, model.name).some(
