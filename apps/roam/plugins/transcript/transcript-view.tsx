@@ -85,6 +85,7 @@ import {
 	tailRows,
 	withRunHeads,
 } from "./rows.ts";
+import { SelectionReply } from "./selection-reply.tsx";
 import { SendersContext, useSenders } from "./senders.ts";
 import { ShownTracker } from "./shown.ts";
 import { StepsSheet } from "./steps-sheet.tsx";
@@ -448,7 +449,16 @@ function Conversation(
 	const [shown] = useState(() => new ShownTracker((at) => host.current.onShown?.(at)));
 	useEffect(() => shown.listen(), [shown]);
 	const quoting = props.onQuote !== undefined;
-	const quote = useMemo(() => (quoting ? (q: Quote) => host.current.onQuote?.(q) : undefined), [quoting]);
+	const quote = useMemo(
+		() =>
+			quoting
+				? (q: Quote) => {
+						const onQuote = host.current.onQuote;
+						return onQuote === undefined ? false : onQuote(q);
+					}
+				: undefined,
+		[quoting],
+	);
 	const active = useMainConversation(session);
 	const isMain = active.kind === "ready" && active.main === conversation;
 	const agent = useSessionAgent(session, []);
@@ -584,6 +594,7 @@ function Conversation(
 											shown.root(element);
 										}}
 									/>
+									{quote === undefined ? null : <SelectionReply scroller={scroller} onQuote={quote} />}
 								</section>
 							</StepsSheet>
 						</ChipsProvider>

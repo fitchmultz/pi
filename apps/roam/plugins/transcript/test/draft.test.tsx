@@ -18,7 +18,7 @@ import type { MentionChip } from "@earendil-works/pi-roam/v1/web/mentions";
 import { waitFor } from "@testing-library/dom";
 import { useSyncExternalStore } from "react";
 import { Known, storedPage, withFullStorage } from "../../../test/stored-slots.tsx";
-import type { Message } from "../chips.tsx";
+import { editorWords, type Message, quotedValue, toParts, withAttachedQuotes } from "../chips.tsx";
 import { type DraftStore, useDraftStore } from "../draft.ts";
 
 /** The record of a draft's words, as the base names it. */
@@ -76,6 +76,10 @@ const MENTION: MentionChip = {
 };
 
 const WITH_MENTION: Message = ["see ", MENTION];
+
+const ATTACHED: Message = [
+	{ kind: "quote", id: "quote1", label: "First. Second. Third.", text: "First.\nSecond.\nThird.", attached: true },
+];
 
 describe("a draft", () => {
 	it("shows consecutive edits at once and writes only the final one when typing pauses", async () => {
@@ -148,6 +152,49 @@ describe("a draft", () => {
 	it("reads its stored words at its first render", async () => {
 		const { rendered } = await opened((person) => ({ [key(person)]: record(["kept"]) }));
 		assert.deepEqual(rendered[0], ["kept"], "the first render shows the stored words");
+	});
+
+	it("stores attached quotes in the draft and normalizes line endings before sending", async () => {
+		const { drafts, name } = await opened();
+		const attached = quotedValue({ kind: "text", markdown: "First.\r\nSecond.\rThird." }, []);
+		const chip = attached[0];
+		assert.ok(chip !== undefined && typeof chip !== "string");
+		const value = [{ ...chip, id: "quote1" }, "My reply."];
+		drafts.edit(value);
+		drafts.flush();
+		assertStored(name, [...ATTACHED, "My reply."]);
+		assert.deepEqual(toParts(drafts.read().value), ["> First.\n> Second.\n> Third.\n\nMy reply."]);
+	});
+
+	it("reloads the attached quote without putting it back inside the field", async () => {
+		const value = [...ATTACHED, "My reply."];
+		const { rendered } = await opened((person) => ({ [key(person)]: record(value) }));
+		assert.deepEqual(rendered[0], value);
+		assert.deepEqual(editorWords(rendered[0]!), ["My reply."]);
+	});
+
+	it("restores out-of-order refusals around the newer draft after the editor merges its text", async () => {
+		const { drafts } = await opened();
+		const quote = (text: string) => quotedValue({ kind: "text", markdown: text }, []);
+		const earlier = quote("First quote.");
+		const middle = quote("Second quote.");
+		const later = quote("Later quote.");
+		const one = drafts.sent([...earlier, "First reply."]);
+		const two = drafts.sent([...middle, "Second reply."]);
+		drafts.edit([...later, "Later"]);
+		drafts.refused(two.message, "Refused", two.number);
+		drafts.edit(withAttachedQuotes(["Second reply.\nLater draft."], drafts.read().value));
+		drafts.refused(one.message, "Refused", one.number);
+		assert.deepEqual(drafts.read().value, [
+			...earlier,
+			...middle,
+			...later,
+			"First reply.",
+			"\n",
+			"Second reply.",
+			"\n",
+			"Later draft.",
+		]);
 	});
 
 	it("drops a stored draft the chips' schema refuses", async () => {

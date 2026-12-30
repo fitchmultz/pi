@@ -264,6 +264,9 @@ export const messages = transcriptPlugin.messages({
 			`${name}, ${description}, selected. Press ${key} to remove it`,
 		chipRemoved: (name: string) => `Removed ${name}`,
 		quote: "Quote",
+		reply: "Reply",
+		replyingTo: "Replying to:",
+		removeReplyQuote: (snippet: string) => `Remove quote: ${snippet}`,
 		/** A file attached from this browser (`uploads.ts`): its chip's place, its look while it goes, the notices. */
 		upload: "Upload",
 		uploadedFile: "file",

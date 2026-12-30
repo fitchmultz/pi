@@ -4,7 +4,7 @@
 // the prompt renders every chip again when one changes identity.
 
 import { Chip, Composer, type ComposerValue } from "@earendil-works/elanor-react";
-import { arr, type JsonValue, lit, obj, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import { arr, type JsonValue, lit, obj, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
 import type { SentMention } from "@earendil-works/pi-roam/v1/harness";
 import { type MentionPart, type MentionWhere, PartyMention } from "@earendil-works/pi-roam/v1/mentions";
 import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
@@ -17,6 +17,7 @@ import type { Quote } from "./contract.web.ts";
 import { MentionChipView, WithTooltip } from "./mention-chip.tsx";
 import type { Marks } from "./mention-marks.ts";
 import { messages } from "./messages.ts";
+import { quoteLines } from "./quote-text.ts";
 import { useFailureText } from "./upload-notices.tsx";
 import type { DraftUploads } from "./uploads.ts";
 
@@ -24,11 +25,10 @@ import type { DraftUploads } from "./uploads.ts";
 const PasteChip = obj({ kind: lit("paste"), id: str(), label: str(), text: str() });
 
 /**
- * A long answer quoted whole, sent as a Markdown quote of `text`. `label` is the start of `text` as plain text on one
- * line: what the chip shows; its select and remove announcements say only its start (`spokenLabel`). `id` is
- * `quote:<answer key>`, so an answer is quoted once.
+ * A Markdown quote of `text`. `label` is its plain-text preview. A whole answer uses `quote:<answer key>` so its
+ * chip is inserted once; a selected passage is attached above the field rather than inserted at the caret.
  */
-const QuoteChip = obj({ kind: lit("quote"), id: str(), label: str(), text: str() });
+const QuoteChip = obj({ kind: lit("quote"), id: str(), label: str(), text: str(), attached: opt(lit(true)) });
 
 /**
  * A file from this browser while it uploads (or failed to): `label` is the file's name; how it goes is the draft's
@@ -50,6 +50,24 @@ export type Message = ComposerValue<MessageChip>;
 /** Whether `segment` is an upload's chip (`UploadChip`): a file from this browser, never stored. */
 export function isUpload(segment: Message[number]): segment is UploadChip {
 	return typeof segment !== "string" && segment.kind === "upload";
+}
+
+type AttachedQuote = Static<typeof QuoteChip> & { readonly attached: true };
+
+/** Whether the draft shows this quote above the field rather than at the caret. */
+export function isAttachedQuote(segment: Message[number]): segment is AttachedQuote {
+	return typeof segment !== "string" && segment.kind === "quote" && segment.attached === true;
+}
+
+/** Keep the attached passages first when editing or sending the words in the field. */
+export function withAttachedQuotes(value: Message, draft: Message): Message {
+	const quotes = draft.filter(isAttachedQuote);
+	return quotes.length === 0 ? value : [...quotes, ...value];
+}
+
+/** The editor's value: attached quotes are shown above it, not in its text. */
+export function editorWords(value: Message): Message {
+	return value.some(isAttachedQuote) ? value.filter((segment) => !isAttachedQuote(segment)) : value;
 }
 
 /**
@@ -196,20 +214,28 @@ export function pastedValue(text: string, label: (lines: number) => string, copi
 const LABEL_CHARACTERS = 200;
 
 /**
- * What `quote` inserts into `draft`: its Markdown quote, then a new paragraph; a long answer as its chip, then a line
- * break; nothing when that answer's chip is there already (spec, "Chips and quotes": once per answer).
+ * A selected passage attaches above the draft. An answer goes in as editable Markdown when short, or an inline
+ * chip when long (once per answer, as in "Chips and quotes").
  */
 export function quotedValue(quote: Quote, draft: Message): Message {
-	if (quote.kind === "text" || quotedInText(quote.markdown)) return [`${blockquote(quote.markdown)}\n\n`];
+	const text = quote.markdown.replace(/\r\n?/g, "\n").trim();
+	if (text === "") return [];
+	if (quote.kind === "text") {
+		return [{ kind: "quote", id: crypto.randomUUID(), label: quoteLabel(text), text, attached: true }];
+	}
+	if (quotedInText(text)) return [`${blockquote(text)}\n\n`];
 	const id = `quote:${quote.key}`;
 	if (draft.some((segment) => Composer.isChip(segment) && segment.id === id)) return [];
-	const text = quote.markdown.trim();
+	return [{ kind: "quote", id, label: quoteLabel(text), text }, "\n"];
+}
+
+function quoteLabel(text: string): string {
 	// The label needs only the start: stripping a whole long answer is costly (a 130 KB line of JSON took 160 ms).
 	// Drops a lone high surrogate the cut may leave at the end.
 	const head = text.slice(0, 4 * LABEL_CHARACTERS).replace(/[\uD800-\uDBFF]$/, "");
 	// An answer of only an image without alt text or a rule has no plain text: show its Markdown instead.
 	const plain = plainLine(head) || head.replace(/\s+/g, " ");
-	return [{ kind: "quote", id, label: cut(plain, LABEL_CHARACTERS), text }, "\n"];
+	return cut(plain, LABEL_CHARACTERS);
 }
 
 /**
@@ -218,12 +244,10 @@ export function quotedValue(quote: Quote, draft: Message): Message {
  */
 const QUOTED_IN_TEXT = { characters: 200, lines: 3 } as const;
 
-function quotedInText(markdown: string): boolean {
-	const text = markdown.trim();
+function quotedInText(text: string): boolean {
 	return text.length <= QUOTED_IN_TEXT.characters && text.split("\n").length <= QUOTED_IN_TEXT.lines;
 }
 
-const FENCE = /^\s*(```|~~~)/;
 const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
 const TABLE_DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 
@@ -234,11 +258,9 @@ const TABLE_DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
  */
 function plainLine(markdown: string): string {
 	const parts: string[] = [];
-	let fenced = false;
-	for (const line of markdown.split("\n")) {
-		if (FENCE.test(line)) fenced = !fenced;
-		else if (fenced) parts.push(line);
-		else if (!RULE.test(line) && !TABLE_DELIMITER.test(line)) parts.push(plainProse(line));
+	for (const { kind, text } of quoteLines(markdown)) {
+		if (kind === "code") parts.push(text);
+		else if (!RULE.test(text) && !TABLE_DELIMITER.test(text)) parts.push(plainProse(text));
 	}
 	return parts.join(" ").replace(/\s+/g, " ").trim();
 }

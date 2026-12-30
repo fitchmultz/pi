@@ -443,7 +443,10 @@ function Wired(
 	}, [afterPick, conversation, draftStore, restore, sender, retryRun]);
 	const handle = useMemo<SessionComposerHandle>(
 		() => ({
-			quote: (quote) => field.current?.quote(quote),
+			quote: (quote) => {
+				const composer = field.current;
+				return composer === null ? false : composer.quote(quote);
+			},
 			insert: (value) => field.current?.insert(value),
 			fill: (text) => {
 				if (field.current === null) pendingFill.current = text;

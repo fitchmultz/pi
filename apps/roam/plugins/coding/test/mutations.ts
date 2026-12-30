@@ -160,8 +160,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the frame quotes an answer into its composer",
 		file: `${C}/session-frame.tsx`,
-		find: "(quoted: Quote) => composerRef.current?.quote(quoted)",
-		replace: "() => undefined",
+		find: "onQuote={writes ? quote : undefined}",
+		replace: "onQuote={writes ? () => false : undefined}",
 		tests: FRAME_STAND_INS,
 	},
 	{
