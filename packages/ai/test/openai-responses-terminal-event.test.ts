@@ -518,4 +518,62 @@ describe("OpenAI Responses terminal event handling", () => {
 		expect(output.responseId).toBe("resp_failed");
 		expect(output.usage).toMatchObject({ input: 18, output: 7, cacheRead: 2, totalTokens: 27 });
 	});
+
+	it.each([
+		{
+			name: "missing status with max_output_tokens reason",
+			response: { id: "resp_inc_missing", incomplete_details: { reason: "max_output_tokens" } },
+			stopReason: "length",
+			rawStopReason: "incomplete.max_output_tokens",
+		},
+		{
+			name: "unknown status with max_output_tokens reason",
+			response: { id: "resp_inc_unknown", status: "paused", incomplete_details: { reason: "max_output_tokens" } },
+			stopReason: "length",
+			rawStopReason: "paused.max_output_tokens",
+		},
+		{
+			name: "missing status without incomplete_details",
+			response: { id: "resp_inc_empty" },
+			stopReason: "error",
+			rawStopReason: "incomplete",
+		},
+	] as const)("preserves response.incomplete semantics for $name", async ({ response, stopReason, rawStopReason }) => {
+		const model = createModel();
+		const output = createOutput(model);
+		async function* events(): AsyncIterable<ResponseStreamEvent> {
+			yield { type: "response.incomplete", sequence_number: 0, response } as unknown as ResponseStreamEvent;
+		}
+		await processResponsesStream(events(), output, new AssistantMessageEventStream(), model);
+		expect(output.stopReason).toBe(stopReason);
+		expect(output.rawStopReason).toBe(rawStopReason);
+	});
+
+	it.each([
+		{
+			name: "missing status",
+			response: { id: "resp_missing_status" },
+			expectedRaw: undefined,
+			expectedError: "Response ended without a status",
+		},
+		{
+			name: "unrecognized status",
+			response: { id: "resp_unknown_status", status: "expired" },
+			expectedRaw: "expired",
+			expectedError: "Unhandled response status: expired",
+		},
+	] as const)(
+		"maps response.completed with $name to error while retaining rawStopReason",
+		async ({ response, expectedRaw, expectedError }) => {
+			const model = createModel();
+			const output = createOutput(model);
+			async function* events(): AsyncIterable<ResponseStreamEvent> {
+				yield { type: "response.completed", sequence_number: 0, response } as unknown as ResponseStreamEvent;
+			}
+			await processResponsesStream(events(), output, new AssistantMessageEventStream(), model);
+			expect(output.stopReason).toBe("error");
+			expect(output.rawStopReason).toBe(expectedRaw);
+			expect(output.errorMessage).toBe(expectedError);
+		},
+	);
 });

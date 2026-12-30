@@ -57,6 +57,7 @@ import {
 	hasVideoMetadata,
 	supportsVertexVideoToolResults,
 } from "../utils/google-video.ts";
+import { shortHash } from "../utils/hash.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -615,7 +616,7 @@ function buildHopUsage(
 		// GenerateContent reports cache reads, not how much of the remaining input was written.
 		cacheWrite: 0,
 		reasoning: thoughts,
-		totalTokens: usageMetadata.totalTokenCount ?? promptTokens + toolTokens + output,
+		totalTokens: usageMetadata.totalTokenCount || promptTokens + toolTokens + output,
 		cost: {
 			input: 0,
 			output: 0,
@@ -1120,7 +1121,10 @@ export function convertMessages<T extends GoogleApiType>(model: Model<T>, contex
 	const contents: Content[] = [];
 	const normalizeToolCallId = (id: string): string => {
 		if (!requiresToolCallId(model)) return id;
-		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+		const sanitized = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+		if (sanitized.length <= 64) return sanitized;
+		const hash = shortHash(id).slice(0, 8);
+		return `${sanitized.slice(0, 64 - hash.length - 1)}_${hash}`;
 	};
 
 	const transformedMessages = transformMessages(conversation, model, normalizeToolCallId);

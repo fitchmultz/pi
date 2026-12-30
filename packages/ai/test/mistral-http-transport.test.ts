@@ -893,4 +893,44 @@ describe("Mistral HTTP transport", () => {
 		expect(message.errorMessage).toContain("hook rejected");
 		expect(cancel).toHaveBeenCalledOnce();
 	});
+
+	it("allocates distinct synthetic IDs for parallel tool calls omitting both id and index", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "call both", timestamp: 1 }],
+		});
+		const events = [
+			{
+				id: "mistral-parallel",
+				choices: [
+					{
+						index: 0,
+						delta: {
+							tool_calls: [
+								{ id: "null", index: 0, function: { name: "zero", arguments: '{"n":0}' } },
+								{ function: { name: "first", arguments: '{"n":1}' } },
+								{ id: "null", function: { name: "second", arguments: '{"n":2}' } },
+							],
+						},
+					},
+				],
+			},
+			createTerminalEvent("tool_calls"),
+		];
+
+		const message = await streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async () => createSseResponse(events),
+		}).result();
+
+		expect(message.stopReason, message.errorMessage).toBe("toolUse");
+		const calls = message.content.filter((b) => b.type === "toolCall");
+		expect(calls).toHaveLength(3);
+		expect(calls.map((c) => ({ name: c.name, arguments: c.arguments }))).toEqual([
+			{ name: "zero", arguments: { n: 0 } },
+			{ name: "first", arguments: { n: 1 } },
+			{ name: "second", arguments: { n: 2 } },
+		]);
+		expect(new Set(calls.map((c) => c.id)).size).toBe(3);
+	});
 });

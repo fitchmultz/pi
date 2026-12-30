@@ -337,7 +337,12 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			// the input of a grammar (custom) tool.
 			type ToolCallInput =
 				| { readonly kind: "json"; readonly arguments: ToolCallArgumentsStream }
-				| { readonly kind: "custom"; readonly property: string; readonly buffer: GrammarToolInputJsonBuffer };
+				| {
+						readonly kind: "custom";
+						property: string | undefined;
+						readonly buffer: GrammarToolInputJsonBuffer;
+						pendingInput: string;
+				  };
 			type OpenText = { readonly kind: "text"; readonly block: TextContent; readonly contentIndex: number };
 			type OpenThinking = {
 				readonly kind: "thinking";
@@ -378,10 +383,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				output.content.push(open.block);
 				openBlocks.push(open);
 			};
-			const customInput = (property: string): ToolCallInput => ({
+			const customInput = (property: string | undefined): ToolCallInput => ({
 				kind: "custom",
 				property,
 				buffer: { input: "", started: false, closed: false },
+				pendingInput: "",
 			});
 			const finishBlock = (open: OpenBlock) => {
 				const { contentIndex } = open;
@@ -403,7 +409,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				} else {
 					const { block, input } = open;
 					if (input.kind === "custom") {
-						const delta = closeGrammarToolInputJson(input.buffer, input.property, undefined);
+						const property =
+							input.property ?? (block.name ? (grammarToolInputProperties.get(block.name) ?? "input") : "input");
+						input.property = property;
+						const finalInput =
+							input.pendingInput.length > 0 ? input.buffer.input + input.pendingInput : undefined;
+						input.pendingInput = "";
+						const delta = closeGrammarToolInputJson(input.buffer, property, finalInput);
+						block.arguments = { [property]: input.buffer.input };
 						if (delta !== undefined) {
 							stream.push({
 								type: "toolcall_delta",
@@ -457,8 +470,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				if (!open) {
 					// Note: the "input" fallback here should/must not be taken.  in case the LLM makes up
 					// a tool we don't knwo about, we at least have a place to stash our stuff.
+					const isCustom = Boolean(toolCall.custom && !toolCall.function);
 					const customInputProperty =
-						toolCall.custom && !toolCall.function ? (grammarToolInputProperties.get(name) ?? "input") : undefined;
+						isCustom && name ? (grammarToolInputProperties.get(name) ?? "input") : undefined;
 					open = {
 						kind: "toolCall",
 						block: {
@@ -469,10 +483,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						},
 						contentIndex: output.content.length,
 						streamIndex,
-						input:
-							customInputProperty !== undefined
-								? customInput(customInputProperty)
-								: { kind: "json", arguments: new ToolCallArgumentsStream() },
+						input: isCustom
+							? customInput(customInputProperty)
+							: { kind: "json", arguments: new ToolCallArgumentsStream() },
 					};
 					if (streamIndex !== undefined) {
 						toolCallsByIndex.set(streamIndex, open);
@@ -502,9 +515,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					block.name = name;
 				}
 				if (toolCall.custom && !toolCall.function && open.input.kind !== "custom") {
-					const customInputProperty = grammarToolInputProperties.get(block.name) ?? "input";
-					block.arguments = { [customInputProperty]: "" };
+					const customInputProperty = block.name
+						? (grammarToolInputProperties.get(block.name) ?? "input")
+						: undefined;
+					block.arguments = customInputProperty !== undefined ? { [customInputProperty]: "" } : {};
 					open.input = customInput(customInputProperty);
+				} else if (open.input.kind === "custom" && open.input.property === undefined && block.name) {
+					open.input.property = grammarToolInputProperties.get(block.name) ?? "input";
+					block.arguments = { [open.input.property]: open.input.buffer.input };
 				}
 				return open;
 			};
@@ -624,10 +642,20 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							if (toolCall.function?.arguments && input.kind === "json") {
 								delta = toolCall.function.arguments;
 								block.arguments = input.arguments.append(delta);
-							} else if (toolCall.custom?.input && input.kind === "custom") {
-								delta =
-									appendGrammarToolInputJsonDelta(input.buffer, input.property, toolCall.custom.input) ?? "";
-								block.arguments = { [input.property]: input.buffer.input };
+							} else if (input.kind === "custom") {
+								const chunkInput = toolCall.custom?.input ?? "";
+								if (input.property === undefined) {
+									if (chunkInput.length > 0) {
+										input.pendingInput += chunkInput;
+									}
+								} else {
+									const combined = input.pendingInput + chunkInput;
+									input.pendingInput = "";
+									if (combined.length > 0) {
+										delta = appendGrammarToolInputJsonDelta(input.buffer, input.property, combined) ?? "";
+									}
+									block.arguments = { [input.property]: input.buffer.input };
+								}
 							}
 							stream.push({
 								type: "toolcall_delta",

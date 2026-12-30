@@ -236,4 +236,18 @@ describe("Bedrock stream state", () => {
 		expect(large / small).toBeLessThan(25);
 		expect(large / writeCall(250_000).text.length).toBeLessThan(5_000);
 	});
+
+	it("emits an error event and ends the stream when synchronous proxy setup throws", async () => {
+		const stream = streamBedrock(model, context, {
+			env: { HTTPS_PROXY: "socks5://127.0.0.1:1080" },
+		});
+		const events: string[] = [];
+		for await (const event of stream) {
+			events.push(event.type);
+		}
+		const result = await stream.result();
+		expect(events).toEqual(["error"]);
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("Unsupported proxy protocol");
+	});
 });

@@ -56,10 +56,10 @@ describe("streamProxy", () => {
 		expect(body.locked).toBe(false);
 	});
 
-	it("ignores malformed lines after a terminal event in the same chunk", async () => {
+	it("ignores malformed events after a terminal event in the same chunk", async () => {
 		vi.stubGlobal(
 			"fetch",
-			async () => new Response(`data: ${JSON.stringify({ type: "done", reason: "stop", usage })}\ndata: {\n`),
+			async () => new Response(`data: ${JSON.stringify({ type: "done", reason: "stop", usage })}\n\ndata: {\n\n`),
 		);
 		const result = await streamProxy(model, normalizeContext({ messages: [] }), {
 			authToken: "test",
@@ -77,7 +77,7 @@ describe("streamProxy", () => {
 			});
 			const body = new ReadableStream({
 				start(controller) {
-					controller.enqueue(new TextEncoder().encode(`${line}\n`));
+					controller.enqueue(new TextEncoder().encode(`${line}\n\n`));
 				},
 				cancel,
 			});
@@ -323,5 +323,31 @@ describe("streamProxy", () => {
 		]);
 		// Re-parsing the accumulated 520 KB of arguments on each of its 16,000 deltas took minutes.
 		expect(performance.now() - started).toBeLessThan(10_000);
+	});
+
+	it("decodes SSE data lines without a space after colon and multi-line data events", async () => {
+		const body = [
+			`data:${JSON.stringify({ type: "start" })}`,
+			"",
+			`data:${JSON.stringify({ type: "text_start", contentIndex: 0 })}`,
+			"",
+			'data: {"type":"text_delta",',
+			'data:"contentIndex":0,',
+			'data: "delta":"hello world"}',
+			"",
+			`data:${JSON.stringify({ type: "text_end", contentIndex: 0 })}`,
+			"",
+			`data:${JSON.stringify({ type: "done", reason: "stop", usage })}`,
+			"",
+		].join("\r\n");
+		vi.stubGlobal("fetch", async () => new Response(body, { status: 200 }));
+
+		const result = await streamProxy(model, normalizeContext({ systemPrompt: "", messages: [] }), {
+			authToken: "test-token",
+			proxyUrl: "https://proxy.example.com",
+		}).result();
+
+		expect(result.stopReason).toBe("stop");
+		expect(result.content).toEqual([{ type: "text", text: "hello world", textSignature: undefined }]);
 	});
 });

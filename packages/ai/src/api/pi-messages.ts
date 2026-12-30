@@ -210,8 +210,12 @@ function createEventConverter(partial: AssistantMessage) {
 			// The index comes from the wire and keys the content array: `__proto__` would reach Array.prototype, and a huge
 			// index would make a sparse array of billions of holes. A start adds the next block; other events need one.
 			const index: unknown = event.contentIndex;
-			const limit = event.type.endsWith("_start") ? partial.content.length : partial.content.length - 1;
-			if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > limit) {
+			const isStart = event.type.endsWith("_start");
+			const validIndex =
+				typeof index === "number" &&
+				Number.isInteger(index) &&
+				(isStart ? index === partial.content.length : index >= 0 && index < partial.content.length);
+			if (!validIndex) {
 				throw new Error(`Invalid contentIndex ${JSON.stringify(index)} in pi-messages ${event.type} event`);
 			}
 		}
@@ -256,28 +260,44 @@ function createEventConverter(partial: AssistantMessage) {
 			case "text_start":
 				partial.content[event.contentIndex] = { type: "text", text: "" };
 				break;
-			case "text_delta":
-				(partial.content[event.contentIndex] as { text: string }).text += event.delta;
+			case "text_delta": {
+				const block = partial.content[event.contentIndex];
+				if (block?.type !== "text") {
+					throw new Error(`Received text_delta for non-text content at index ${event.contentIndex}`);
+				}
+				block.text += event.delta;
 				break;
-			case "text_end":
-				Object.assign(partial.content[event.contentIndex]!, {
-					text: event.content,
-					textSignature: event.contentSignature,
-				});
+			}
+			case "text_end": {
+				const block = partial.content[event.contentIndex];
+				if (block?.type !== "text") {
+					throw new Error(`Received text_end for non-text content at index ${event.contentIndex}`);
+				}
+				block.text = event.content;
+				block.textSignature = event.contentSignature;
 				break;
+			}
 			case "thinking_start":
 				partial.content[event.contentIndex] = { type: "thinking", thinking: "" };
 				break;
-			case "thinking_delta":
-				(partial.content[event.contentIndex] as { thinking: string }).thinking += event.delta;
+			case "thinking_delta": {
+				const block = partial.content[event.contentIndex];
+				if (block?.type !== "thinking") {
+					throw new Error(`Received thinking_delta for non-thinking content at index ${event.contentIndex}`);
+				}
+				block.thinking += event.delta;
 				break;
-			case "thinking_end":
-				Object.assign(partial.content[event.contentIndex]!, {
-					thinking: event.content,
-					thinkingSignature: event.contentSignature,
-					redacted: event.redacted,
-				});
+			}
+			case "thinking_end": {
+				const block = partial.content[event.contentIndex];
+				if (block?.type !== "thinking") {
+					throw new Error(`Received thinking_end for non-thinking content at index ${event.contentIndex}`);
+				}
+				block.thinking = event.content;
+				block.thinkingSignature = event.contentSignature;
+				block.redacted = event.redacted;
 				break;
+			}
 			case "toolcall_start":
 				partial.content[event.contentIndex] = {
 					type: "toolCall",
@@ -288,20 +308,34 @@ function createEventConverter(partial: AssistantMessage) {
 				toolArguments.set(event.contentIndex, new ToolCallArgumentsStream());
 				break;
 			case "toolcall_delta": {
+				const block = partial.content[event.contentIndex];
+				if (block?.type !== "toolCall") {
+					throw new Error(`Received toolcall_delta for non-toolCall content at index ${event.contentIndex}`);
+				}
 				const args = toolArguments.get(event.contentIndex);
-				if (args !== undefined)
-					(partial.content[event.contentIndex] as ToolCall).arguments = args.append(event.delta);
+				if (args === undefined) {
+					throw new Error(`Received toolcall_delta for closed toolCall at index ${event.contentIndex}`);
+				}
+				block.arguments = args.append(event.delta);
 				break;
 			}
-			case "toolcall_end":
-				Object.assign(partial.content[event.contentIndex]!, event.toolCall);
+			case "toolcall_end": {
+				const block = partial.content[event.contentIndex];
+				if (block?.type !== "toolCall") {
+					throw new Error(`Received toolcall_end for non-toolCall content at index ${event.contentIndex}`);
+				}
+				if (!toolArguments.has(event.contentIndex)) {
+					throw new Error(`Received toolcall_end for closed toolCall at index ${event.contentIndex}`);
+				}
+				Object.assign(block, event.toolCall);
 				toolArguments.delete(event.contentIndex);
 				return {
 					type: "toolcall_end",
 					contentIndex: event.contentIndex,
-					toolCall: partial.content[event.contentIndex] as ToolCall,
+					toolCall: block,
 					partial,
 				};
+			}
 		}
 
 		return { ...event, partial } as AssistantMessageEvent;

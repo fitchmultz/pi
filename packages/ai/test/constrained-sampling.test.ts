@@ -7,6 +7,7 @@ import {
 	makeStrictJsonSchema,
 	resolveJsonSchemaStrictSampling,
 } from "../src/api/constrained-sampling.ts";
+import { stream as streamOpenAICompletions } from "../src/api/openai-completions.ts";
 import {
 	convertResponsesMessages,
 	convertResponsesTools,
@@ -479,4 +480,99 @@ describe("constrained tool sampling", () => {
 		]);
 		expect(JSON.parse(deltas.join(""))).toEqual({ payload: "abc" });
 	});
+
+	it.each([
+		{
+			name: "name arrives with later input",
+			chunks: [
+				{
+					id: "c1",
+					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", custom: { input: "SEL" } }] } }],
+				},
+				{
+					id: "c1",
+					choices: [
+						{ index: 0, delta: { tool_calls: [{ index: 0, custom: { name: "sample_tool", input: "ECT 1" } }] } },
+					],
+				},
+				{ id: "c1", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, custom: { input: ";" } }] } }] },
+				{ id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+			],
+			expectedName: "sample_tool",
+			expectedArgs: { payload: "SELECT 1;" },
+		},
+		{
+			name: "name arrives after input with no further input",
+			chunks: [
+				{
+					id: "c2",
+					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_2", custom: { input: "abc" } }] } }],
+				},
+				{
+					id: "c2",
+					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, custom: { name: "sample_tool" } }] } }],
+				},
+				{ id: "c2", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+			],
+			expectedName: "sample_tool",
+			expectedArgs: { payload: "abc" },
+		},
+		{
+			name: "name never arrives before finish",
+			chunks: [
+				{
+					id: "c3",
+					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_3", custom: { input: "raw" } }] } }],
+				},
+				{ id: "c3", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+			],
+			expectedName: "",
+			expectedArgs: { input: "raw" },
+		},
+	])(
+		"defers openai-completions custom tool grammar property until name arrives: $name",
+		async ({ chunks, expectedName, expectedArgs }) => {
+			const completionsModel: Model<"openai-completions"> = {
+				id: "gpt-test",
+				name: "GPT Test",
+				api: "openai-completions",
+				provider: "openai",
+				baseUrl: "https://api.openai.com/v1",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 128000,
+				maxTokens: 4096,
+				compat: { supportsOpenAIGrammarTools: true },
+			};
+			const grammarTool = makeTool({
+				constrainedSampling: { type: "grammar", variants: { openai_lark: 'start: "SELECT 1;"' } },
+			});
+			const sseBody = `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
+			const eventStream = streamOpenAICompletions(
+				completionsModel,
+				normalizeContext({
+					messages: [{ role: "user", content: "run", timestamp: 1 }],
+					tools: [grammarTool],
+				}),
+				{
+					apiKey: "test-key",
+					fetch: async () =>
+						new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } }),
+				},
+			);
+
+			const deltas: string[] = [];
+			for await (const event of eventStream) {
+				if (event.type === "toolcall_delta") deltas.push(event.delta);
+			}
+			const result = await eventStream.result();
+
+			expect(result.stopReason, result.errorMessage).toBe("toolUse");
+			expect(result.content).toEqual([
+				{ type: "toolCall", id: expect.any(String), name: expectedName, arguments: expectedArgs },
+			]);
+			expect(JSON.parse(deltas.join(""))).toEqual(expectedArgs);
+		},
+	);
 });

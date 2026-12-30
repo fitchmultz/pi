@@ -326,8 +326,8 @@ function setThreadState(sessionId: string, value: ThreadEntry | "off"): void {
 }
 
 registerSessionResourceCleanup((sessionId) => {
-	if (sessionId) threadState.delete(sessionId);
-	else threadState.clear();
+	if (sessionId === undefined) threadState.clear();
+	else threadState.delete(sessionId);
 });
 
 /**
@@ -1788,7 +1788,10 @@ function buildParams(
 
 // Normalize tool call IDs to match Anthropic's required pattern and length
 function normalizeToolCallId(id: string): string {
-	return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+	const sanitized = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+	if (sanitized.length <= 64) return sanitized;
+	const hash = shortHash(id).slice(0, 8);
+	return `${sanitized.slice(0, 64 - hash.length - 1)}_${hash}`;
 }
 
 interface ConvertedAnthropicMessages {

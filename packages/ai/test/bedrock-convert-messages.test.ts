@@ -743,4 +743,66 @@ describe("Bedrock reasoning replay", () => {
 			]);
 		}
 	});
+
+	it("hashes over-64-char parallel tool call IDs deterministically while leaving <=64-char IDs unchanged", async () => {
+		const sharedPrefix = `call_${"a".repeat(55)}|fc_shared_`;
+		const longIdA = `${sharedPrefix}item_one_suffix`;
+		const longIdB = `${sharedPrefix}item_two_suffix`;
+		const shortId = "call_short|fc_1";
+		const messages: Message[] = [
+			{ role: "user", content: "Run tools", timestamp: 1 },
+			{
+				...assistant([
+					{ type: "toolCall", id: shortId, name: "read", arguments: { path: "s" } },
+					{ type: "toolCall", id: longIdA, name: "read", arguments: { path: "a" } },
+					{ type: "toolCall", id: longIdB, name: "read", arguments: { path: "b" } },
+				]),
+				api: "openai-responses",
+				provider: "openai",
+				model: "gpt-5.4",
+				stopReason: "toolUse",
+			},
+			{
+				role: "toolResult",
+				toolCallId: shortId,
+				toolName: "read",
+				content: [{ type: "text", text: "s" }],
+				isError: false,
+				timestamp: 2,
+			},
+			{
+				role: "toolResult",
+				toolCallId: longIdA,
+				toolName: "read",
+				content: [{ type: "text", text: "a" }],
+				isError: false,
+				timestamp: 3,
+			},
+			{
+				role: "toolResult",
+				toolCallId: longIdB,
+				toolName: "read",
+				content: [{ type: "text", text: "b" }],
+				isError: false,
+				timestamp: 4,
+			},
+		];
+
+		const payload = (await capturePayload({ messages })) as {
+			messages: Array<{
+				role: string;
+				content: Array<{ toolUse?: { toolUseId: string }; toolResult?: { toolUseId: string } }>;
+			}>;
+		};
+		const callIds = payload.messages[1].content.map((b) => b.toolUse!.toolUseId);
+		const resultIds = payload.messages[2].content.map((b) => b.toolResult!.toolUseId);
+
+		expect(callIds).toEqual(resultIds);
+		expect(callIds[0]).toBe("call_short_fc_1");
+		expect(callIds[1].length).toBeLessThanOrEqual(64);
+		expect(callIds[2].length).toBeLessThanOrEqual(64);
+		expect(callIds[1]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+		expect(callIds[2]).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+		expect(callIds[1]).not.toBe(callIds[2]);
+	});
 });

@@ -588,6 +588,8 @@ async function consumeChatStream(
 	const blockIndex = () => blocks.length - 1;
 	// Stream state per Mistral tool call, kept off the content blocks so it never reaches partials.
 	const toolCallsByKey = new Map<string | number, { contentIndex: number; arguments: ToolCallArgumentsStream }>();
+	const usedToolCallIds = new Set<string>();
+	let nextSyntheticToolCallIndex = 0;
 
 	const finishCurrentBlock = (block?: typeof currentBlock) => {
 		if (!block) return;
@@ -717,13 +719,21 @@ async function consumeChatStream(
 				finishCurrentBlock(currentBlock);
 				currentBlock = null;
 			}
-			const callId =
-				toolCall.id && toolCall.id !== "null"
-					? toolCall.id
-					: deriveMistralToolCallId(`toolcall:${toolCall.index ?? 0}`, 0);
+			const hasExplicitId = Boolean(toolCall.id && toolCall.id !== "null");
+			let callId: string;
+			if (hasExplicitId) {
+				callId = toolCall.id!;
+			} else if (toolCall.index !== undefined) {
+				callId = deriveMistralToolCallId(`toolcall:${toolCall.index}`, 0);
+			} else {
+				do {
+					callId = deriveMistralToolCallId(`toolcall:${nextSyntheticToolCallIndex++}`, 0);
+				} while (usedToolCallIds.has(callId));
+			}
 			const key = toolCall.index ?? callId;
 			let open = toolCallsByKey.get(key);
 			if (!open) {
+				usedToolCallIds.add(callId);
 				output.content.push({ type: "toolCall", id: callId, name: toolCall.function.name ?? "", arguments: {} });
 				open = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
 				toolCallsByKey.set(key, open);
