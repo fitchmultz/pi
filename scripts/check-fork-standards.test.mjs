@@ -4,6 +4,31 @@ import { checkSourceEntries, checkStaleExceptions, readDocumentedExceptions } fr
 
 const documented = readDocumentedExceptions("**QX-001:** synthetic exception\n");
 
+await test("reads exception links and inline code without treating fenced examples as documentation", () => {
+	const records = readDocumentedExceptions(
+		[
+			'**QX-001: Config exception.** [`safeCall` \\[example\\]](src/call(v2).ts#L5 "source") in [config](.oxlintrc.json).',
+			"",
+			"~~~md",
+			"**QX-999: Not an exception.** [config](.oxlintrc.json) `fakeCall`",
+			"~~~",
+			"",
+			"## Next section",
+			"",
+			"[Unrelated link](other.ts) `otherCall`",
+		].join("\n"),
+	);
+	assert.deepEqual(
+		records,
+		new Map([
+			[
+				"QX-001",
+				{ kind: "config", files: new Set(["src/call(v2).ts", ".oxlintrc.json"]), tokens: new Set(["safeCall"]) },
+			],
+		]),
+	);
+});
+
 await test("rejects explicit any in TypeScript syntax and in JSDoc across TypeScript and JavaScript", () => {
 	const { failures } = checkSourceEntries(
 		[

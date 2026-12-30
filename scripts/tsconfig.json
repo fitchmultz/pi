@@ -109,6 +109,7 @@
 		"performance/source-hook.mjs",
 		"performance/terminate.mjs",
 		"profile-coding-agent-node.test.mjs",
+		"release-notes.test.mjs",
 		"remark-html-anchors.mjs",
 		"run-script.mjs",
 		"script-process-lifetime.test.mjs",

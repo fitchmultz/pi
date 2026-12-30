@@ -62,6 +62,7 @@
 			"scripts/performance.test.mjs",
 			"scripts/performance/**/*.{mjs,ts,mts,cjs}",
 			"scripts/profile-coding-agent-node.test.mjs",
+			"scripts/release-notes.test.mjs",
 			"scripts/remark-html-anchors.mjs",
 			"scripts/run-script.mjs",
 			"scripts/script-process-lifetime.test.mjs",
