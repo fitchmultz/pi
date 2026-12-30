@@ -900,6 +900,8 @@ function setGlobalTheme(t: Theme): void {
 	(globalThis as Record<symbol, Theme>)[THEME_KEY_OLD] = t;
 }
 
+const IN_MEMORY_THEME_NAME = "<in-memory>";
+
 let currentThemeName: string | undefined;
 let themeWatcher: fs.FSWatcher | undefined;
 let themeReloadTimer: NodeJS.Timeout | undefined;
@@ -928,7 +930,7 @@ export function initTheme(themeName?: string, enableWatcher: boolean = false): v
 		// Theme is invalid - fall back to the system theme silently
 		currentThemeName = SYSTEM_THEME_NAME;
 		setGlobalTheme(loadTheme(SYSTEM_THEME_NAME));
-		// Don't start watcher for fallback theme
+		stopThemeWatcher();
 	}
 }
 
@@ -947,7 +949,7 @@ export function setTheme(name: string, enableWatcher: boolean = false): { succes
 		// Theme is invalid - fall back to the system theme
 		currentThemeName = SYSTEM_THEME_NAME;
 		setGlobalTheme(loadTheme(SYSTEM_THEME_NAME));
-		// Don't start watcher for fallback theme
+		stopThemeWatcher();
 		return {
 			success: false,
 			error: error instanceof Error ? error.message : String(error),
@@ -957,7 +959,7 @@ export function setTheme(name: string, enableWatcher: boolean = false): { succes
 
 export function setThemeInstance(themeInstance: Theme): void {
 	setGlobalTheme(themeInstance);
-	currentThemeName = "<in-memory>";
+	currentThemeName = IN_MEMORY_THEME_NAME;
 	stopThemeWatcher(); // Can't watch a direct instance
 	if (onThemeChangeCallback) {
 		onThemeChangeCallback();
@@ -1056,12 +1058,23 @@ export function stopThemeWatcher(): void {
 // HTML Export Helpers
 // ============================================================================
 
+function resolveThemeForExport(themeName?: string): Theme {
+	const name = themeName ?? currentThemeName ?? SYSTEM_THEME_NAME;
+	if (name === IN_MEMORY_THEME_NAME) {
+		const activeTheme = getGlobalTheme();
+		if (activeTheme !== undefined) {
+			return activeTheme;
+		}
+	}
+	return loadTheme(name);
+}
+
 /**
  * Get resolved theme colors as CSS-compatible hex strings.
  * Used by HTML export to generate CSS custom properties.
  */
 export function getResolvedThemeColors(themeName?: string): Record<string, string> {
-	const colors = loadTheme(themeName ?? currentThemeName ?? SYSTEM_THEME_NAME).colors;
+	const colors = resolveThemeForExport(themeName).colors;
 	return Object.fromEntries(Object.entries(colors).map(([token, color]) => [token, colorToHex(color)]));
 }
 
@@ -1069,7 +1082,7 @@ export function getResolvedThemeColors(themeName?: string): Record<string, strin
  * Check if a theme is a "light" theme (for CSS that needs light/dark variants).
  */
 export function isLightTheme(themeName?: string): boolean {
-	return loadTheme(themeName ?? currentThemeName ?? SYSTEM_THEME_NAME).appearance === "light";
+	return resolveThemeForExport(themeName).appearance === "light";
 }
 
 /**
@@ -1082,7 +1095,7 @@ export function getThemeExportColors(themeName?: string): {
 	infoBg?: string;
 } {
 	const name = themeName ?? currentThemeName ?? SYSTEM_THEME_NAME;
-	if (name === SYSTEM_THEME_NAME) {
+	if (name === SYSTEM_THEME_NAME || name === IN_MEMORY_THEME_NAME) {
 		return {};
 	}
 	try {

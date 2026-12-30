@@ -115,6 +115,14 @@ function isPathInside(parent: string, child: string): boolean {
 	);
 }
 
+function isPathWithinRoot(root: string, target: string, allowRoot: boolean): boolean {
+	const relativePath = relative(resolve(root), resolve(target));
+	if (relativePath === "") {
+		return allowRoot;
+	}
+	return relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
+}
+
 function resolvePackageChangelogPath(
 	packageRoot: string,
 	manifest: PiManifest | null,
@@ -614,26 +622,31 @@ export class ResourceAccumulator {
 }
 
 function collectFilesFromManifestEntries(entries: string[], root: string, resourceType: ResourceType): string[] {
+	const resolvedRoot = resolve(root);
 	const sourceEntries = entries.filter((entry) => !isOverridePattern(entry));
 	const resolved = sourceEntries.flatMap((entry) => {
 		if (!hasGlobPattern(entry)) {
-			return [resolve(root, entry)];
+			const candidate = resolve(resolvedRoot, entry);
+			return isPathWithinRoot(resolvedRoot, candidate, true) ? [candidate] : [];
 		}
 
-		return expandPackageGlob(entry, root);
+		return expandPackageGlob(entry, resolvedRoot);
 	});
 	return collectFilesFromPaths(resolved, resourceType);
 }
 
 /** Glob entries discover visible paths; exact entries can target dot paths or symlinked trees. */
 function expandPackageGlob(pattern: string, root: string): string[] {
-	return globSync(pattern, { cwd: root })
-		.map((match) => resolve(root, match))
-		.filter((path) =>
-			relative(root, path)
-				.split(sep)
-				.every((segment) => segment === ".." || !segment.startsWith(".")),
-		)
+	const resolvedRoot = resolve(root);
+	return globSync(pattern, { cwd: resolvedRoot })
+		.map((match) => resolve(resolvedRoot, match))
+		.filter((path) => {
+			if (!isPathWithinRoot(resolvedRoot, path, true)) {
+				return false;
+			}
+			const rel = relative(resolvedRoot, path);
+			return rel === "" || rel.split(sep).every((segment) => !segment.startsWith("."));
+		})
 		.sort();
 }
 
@@ -768,10 +781,13 @@ function collectAncestorAgentsSkillDirs(startDir: string): string[] {
 }
 
 function resolveExtensionEntries(dir: string): string[] {
-	const packageJsonPath = join(dir, "package.json");
+	const resolvedDir = resolve(dir);
+	const packageJsonPath = join(resolvedDir, "package.json");
 	if (existsSync(packageJsonPath)) {
 		const manifest = readPiManifest(packageJsonPath);
-		const entries = (manifest?.extensions ?? []).map((path) => resolve(dir, path)).filter((path) => existsSync(path));
+		const entries = (manifest?.extensions ?? [])
+			.map((path) => resolve(resolvedDir, path))
+			.filter((path) => isPathWithinRoot(resolvedDir, path, true) && existsSync(path));
 		if (entries.length > 0) {
 			return entries;
 		}

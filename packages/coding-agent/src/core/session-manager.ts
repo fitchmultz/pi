@@ -453,7 +453,7 @@ function migrateV2ToV3(entries: FileEntry[]): void {
 		// Update message entries with hookMessage role
 		if (entry.type === "message") {
 			const msgEntry = entry as SessionMessageEntry;
-			if (msgEntry.message && (msgEntry.message as { role: string }).role === "hookMessage") {
+			if (isValidSessionMessage(msgEntry.message) && (msgEntry.message as { role: string }).role === "hookMessage") {
 				(msgEntry.message as { role: string }).role = "custom";
 			}
 		}
@@ -554,6 +554,22 @@ function compactionRetainsConversation(
 	return kept >= 0 && entries.slice(kept).some((item) => item.messages.some((message) => message.role !== "system"));
 }
 
+function isValidSessionMessage(message: unknown): message is AgentMessage {
+	return (
+		typeof message === "object" &&
+		message !== null &&
+		!Array.isArray(message) &&
+		typeof (message as { role?: unknown }).role === "string"
+	);
+}
+
+function isValidParsedEntry(entry: unknown): entry is FileEntry {
+	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+	const candidate = entry as { type?: unknown; message?: unknown };
+	if (candidate.type === "message" && !isValidSessionMessage(candidate.message)) return false;
+	return true;
+}
+
 function applySessionContextSettings(settings: SessionContextSettings, entry: SessionEntry): void {
 	if (entry.type === "thinking_level_change") {
 		settings.thinkingLevel = entry.thinkingLevel;
@@ -565,7 +581,7 @@ function applySessionContextSettings(settings: SessionContextSettings, entry: Se
 			typeof entry.data === "string" ? { target: entry.data, entryId: entry.id } : undefined;
 	} else if (entry.type === "model_change") {
 		settings.model = { provider: entry.provider, modelId: entry.modelId };
-	} else if (entry.type === "message" && entry.message.role === "assistant") {
+	} else if (entry.type === "message" && isValidSessionMessage(entry.message) && entry.message.role === "assistant") {
 		settings.model = { provider: entry.message.provider, modelId: entry.message.model };
 	}
 }
@@ -577,6 +593,7 @@ function applySessionContextSettings(settings: SessionContextSettings, entry: Se
 export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage[] {
 	if (entry.type === "message") {
 		const message = entry.message;
+		if (!isValidSessionMessage(message)) return [];
 		// Session files are parsed without validation; old versions, forks, or
 		// hand-edited files can contain messages with null/missing content.
 		if (message.role === "system" && message.content == null) return [{ ...message, content: "" }];
@@ -768,7 +785,7 @@ function withoutSummaryPosition(contextEntries: SessionEntry[]): SessionEntry[] 
 
 function contributesConversation(entry: SessionEntry): boolean {
 	return (
-		(entry.type === "message" && entry.message.role !== "system") ||
+		(entry.type === "message" && isValidSessionMessage(entry.message) && entry.message.role !== "system") ||
 		entry.type === "custom_message" ||
 		(entry.type === "branch_summary" && !!entry.summary)
 	);
@@ -805,7 +822,12 @@ function buildBranchContext(path: SessionEntry[]): Pick<ActiveBranch, "contextEn
 			const inSuffix =
 				kept >= start &&
 				kept !== plain &&
-				!(kept < plain && first.type === "message" && first.message.role === "system");
+				!(
+					kept < plain &&
+					first.type === "message" &&
+					isValidSessionMessage(first.message) &&
+					first.message.role === "system"
+				);
 			// A renewal survives only if the previous projection still has a non-system
 			// contribution at or after the boundary. Never hydrate discarded content here.
 			if (
@@ -850,7 +872,14 @@ function buildBranchContext(path: SessionEntry[]): Pick<ActiveBranch, "contextEn
 	if (keepPlain) contextEntries.push(path[plain]);
 	for (let i = start; i < path.length; i++) {
 		const entry = path[i];
-		if (i === plain || (i < plain && entry.type === "message" && entry.message.role === "system")) continue;
+		if (
+			i === plain ||
+			(i < plain &&
+				entry.type === "message" &&
+				isValidSessionMessage(entry.message) &&
+				entry.message.role === "system")
+		)
+			continue;
 		contextEntries.push(entry);
 	}
 	return { contextEntries, settings };
@@ -1231,7 +1260,7 @@ function parseSessionEntryLine(line: string | Buffer): FileEntry | null {
 			typeof line === "string"
 				? line.trim() && JSON.parse(line)
 				: parseDeferredJournalLine(line, 0, undefined, (slice) => slice.toString("utf8"));
-		return typeof entry === "object" ? (entry as FileEntry | null) : null;
+		return isValidParsedEntry(entry) ? entry : null;
 	} catch {
 		// Skip malformed lines
 		return null;
@@ -1372,7 +1401,7 @@ function readResolvedJournalEntriesWithDigests(
 		if (images && header?.type === "session" && header.version === CURRENT_SESSION_VERSION) {
 			try {
 				const deferred = parseDeferredJournalLine(bytes, offset, journal, decodeUtf8);
-				if (deferred && typeof deferred === "object") {
+				if (isValidParsedEntry(deferred)) {
 					const hydrated = decoder.hydrate(deferred);
 					entries.push(hydrated);
 					history.track(deferred, bytes, offset, journal.path);
@@ -1506,11 +1535,17 @@ export function findMostRecentSession(sessionDir: string, cwd?: string): string 
 	const resolvedSessionDir = normalizePath(sessionDir);
 	const resolvedCwd = cwd ? resolvePath(cwd) : undefined;
 	try {
-		const files = readdirSync(resolvedSessionDir)
-			.filter((file) => file.endsWith(".jsonl"))
-			.map((file) => join(resolvedSessionDir, file))
-			.map((path) => ({ path, mtime: statSync(path).mtimeMs }))
-			.sort((a, b) => b.mtime - a.mtime);
+		const files: Array<{ path: string; mtime: number }> = [];
+		for (const file of readdirSync(resolvedSessionDir)) {
+			if (!file.endsWith(".jsonl")) continue;
+			const path = join(resolvedSessionDir, file);
+			try {
+				files.push({ path, mtime: statSync(path).mtimeMs });
+			} catch {
+				// Skip broken symlinks, concurrently removed files, or inaccessible candidates.
+			}
+		}
+		files.sort((a, b) => b.mtime - a.mtime);
 
 		for (const { path } of files) {
 			const header = readSessionHeaderForDiscovery(path);
@@ -1524,7 +1559,7 @@ export function findMostRecentSession(sessionDir: string, cwd?: string): string 
 }
 
 function isMessageWithContent(message: AgentMessage): message is Message {
-	return typeof (message as Message).role === "string" && "content" in message;
+	return isValidSessionMessage(message) && "content" in message;
 }
 
 function extractTextContent(message: Message): string {
@@ -1532,8 +1567,11 @@ function extractTextContent(message: Message): string {
 	if (typeof content === "string") {
 		return content;
 	}
+	if (!Array.isArray(content)) {
+		return "";
+	}
 	return content
-		.filter((block): block is TextContent => block.type === "text")
+		.filter((block): block is TextContent => typeof block === "object" && block !== null && block.type === "text")
 		.map((block) => block.text)
 		.join(" ");
 }
@@ -1998,8 +2036,9 @@ class SessionActivity {
 	private scanned = 1;
 
 	add(entry: SessionMessageEntry): void {
+		if (!isValidSessionMessage(entry.message)) return;
 		this.messageCount++;
-		if (entry.message?.role !== "user" && entry.message?.role !== "assistant") return;
+		if (entry.message.role !== "user" && entry.message.role !== "assistant") return;
 		const time = getMessageActivityTime(entry);
 		if (time !== undefined) this.lastActivityTime = Math.max(this.lastActivityTime ?? 0, time);
 	}
@@ -2009,7 +2048,7 @@ class SessionActivity {
 		if (header?.type !== "session" || typeof (header as { id?: unknown }).id !== "string") return undefined;
 		while (!this.firstMessage && this.scanned < entries.length) {
 			const entry = entries[this.scanned]!;
-			if (entry.type === "message" && entry.message?.role === "user" && isMessageWithContent(entry.message)) {
+			if (entry.type === "message" && isMessageWithContent(entry.message) && entry.message.role === "user") {
 				this.firstMessage = truncateFirstMessagePreview(extractTextContent(entry.message));
 			}
 			this.scanned++;
@@ -2705,7 +2744,7 @@ export class SessionManager {
 	private _indexEntry(entry: SessionEntry): void {
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
-		if (entry.type === "message") this.activity.add(entry);
+		if (entry.type === "message" && isValidSessionMessage(entry.message)) this.activity.add(entry);
 		if (entry.type === "session_info") this.latestSessionInfo = entry;
 		if (entry.type === "label") {
 			if (entry.label) {
@@ -2874,7 +2913,10 @@ export class SessionManager {
 	 */
 	private _hasConversation(): boolean {
 		return this.fileEntries.some(
-			(e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"),
+			(e) =>
+				e.type === "message" &&
+				isValidSessionMessage(e.message) &&
+				(e.message.role === "user" || e.message.role === "assistant"),
 		);
 	}
 
@@ -2900,7 +2942,7 @@ export class SessionManager {
 			const path = this.sessionFile;
 			let written: { entries: FileEntry[]; lineDigests: JournalLineDigests };
 			const encoder = new JournalEntryEncoder();
-			const fd = openSync(path, "wx");
+			const fd = openSync(path, "wx", 0o600);
 			// Creating the file made it this session's journal: a failed write below is repaired, not created again.
 			this.journal = { status: "owned", writtenEntryCount: 0, encoder };
 			try {
@@ -3355,6 +3397,7 @@ export class SessionManager {
 		const editable =
 			target.type === "custom_message" ||
 			(target.type === "message" &&
+				isValidSessionMessage(target.message) &&
 				(target.message.role === "user" ||
 					target.message.role === "assistant" ||
 					target.message.role === "toolResult"));
@@ -3627,7 +3670,11 @@ export class SessionManager {
 		for (let index = 0; index < contextEntries.length; index++) {
 			const entry = contextEntries[index]!;
 			if (deletedIds?.has(entry.id)) continue;
-			if (entry.type === "message" || entry.type === "custom_message") return true;
+			if (entry.type === "message") {
+				if (isValidSessionMessage(entry.message)) return true;
+				continue;
+			}
+			if (entry.type === "custom_message") return true;
 			if (entry.type === "branch_summary" && entry.summary) return true;
 			if (entry.type === "compaction" && index === 0) return true;
 		}
@@ -3881,7 +3928,7 @@ export class SessionManager {
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
 			let fd: number;
 			try {
-				fd = openSync(this.sessionFile, "wx");
+				fd = openSync(this.sessionFile, "wx", 0o600);
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
 					throw new Error("Native working session journal differs from saved state; refusing to overwrite it");
