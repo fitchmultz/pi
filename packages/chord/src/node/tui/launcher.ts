@@ -41,6 +41,9 @@ export type TerminalOptions = {
 /** A running terminal client: its exit code once it ends, and its stop. */
 export type RunningTerminal = { readonly exited: Promise<number>; stop(): Promise<void> };
 
+/** One sandbox's action being confirmed, and the frames it cannot draw over the prompt. */
+type Confirmation = { readonly held: string[]; heldBytes: number };
+
 /** The terminal surface's files (the server's `TUI_PREFIX`). */
 const PREFIX = "/_chord/tui/";
 
@@ -128,19 +131,14 @@ class Launcher {
 	#restarting = false;
 	/** The running base bundle's hash: an `outdated` sandbox restarts only for another. */
 	#base = "";
-	/**
-	 * Whether an action is being confirmed (one at a time), from its request to its end: meanwhile the sandbox's frames
-	 * are held (`#held`, at most `MAX_HELD` bytes), so nothing draws over the prompt, even before it appears.
-	 */
-	#confirming = false;
+	/** The current sandbox can confirm one action at a time, holding its output from request to completion. */
+	#confirmation: Confirmation | undefined;
 	/** The running sandbox's requests being answered (at most `MAX_REQUESTS`). */
 	#requests = 0;
 	/** The prompt open: its lines, its answer, and when its keys start to count. Keys go to it, not the sandbox. */
 	#prompt:
 		| { readonly lines: readonly string[]; readonly answer: (yes: boolean) => void; readonly ready: number }
 		| undefined;
-	#held: string[] = [];
-	#heldBytes = 0;
 	#finished = false;
 	#exit!: (code: number) => void;
 	readonly exited = new Promise<number>((resolve) => {
@@ -219,8 +217,7 @@ class Launcher {
 		if (this.#input.isTTY === true) this.#input.setRawMode?.(false);
 		this.#prompt?.answer(false);
 		this.#prompt = undefined;
-		this.#held = [];
-		this.#heldBytes = 0;
+		this.#discardConfirmation();
 		this.#output.write(RESET_MODES);
 		this.#closeSockets();
 		await this.#sandbox?.terminate();
@@ -296,10 +293,11 @@ class Launcher {
 
 	/** Writes the sandbox's frame through the output filter (held while a prompt is open); one over 64 KiB is dropped. */
 	#write(data: string): void {
-		if (this.#confirming) {
-			if (typeof data === "string" && this.#heldBytes + data.length <= MAX_HELD) {
-				this.#held.push(data);
-				this.#heldBytes += data.length;
+		const confirmation = this.#confirmation;
+		if (confirmation !== undefined) {
+			if (typeof data === "string" && confirmation.heldBytes + data.length <= MAX_HELD) {
+				confirmation.held.push(data);
+				confirmation.heldBytes += data.length;
 			}
 			return;
 		}
@@ -366,13 +364,13 @@ class Launcher {
 			if (request.kind === "fetch") value = await this.#get(terminalFile(request.path, this.#url));
 			else if (request.kind === "base") value = JSON.parse(await this.#get(`${PREFIX}base`));
 			else if (request.kind === "attach") {
-				const file = await this.#confirm(() => attach(request.path, this.#prompter()));
+				const file = await this.#confirm((terminal) => attach(request.path, terminal));
 				if (file !== null) {
 					sandbox.post({ kind: "attached", id, name: file.name, bytes: file.bytes });
 					return;
 				}
 				value = null;
-			} else value = await this.#confirm(() => act(request, this.#prompter(), this.#options.opener));
+			} else value = await this.#confirm((terminal) => act(request, terminal, this.#options.opener));
 			sandbox.post({ kind: "reply", id, value });
 		} catch (error) {
 			sandbox.post({ kind: "refused", id, message: error instanceof Error ? error.message : String(error) });
@@ -385,29 +383,36 @@ class Launcher {
 	 * Runs the action `run` (it asks the user), one at a time: a second is refused while one runs. Afterwards the held
 	 * frames are written and the sandbox asked to redraw.
 	 */
-	async #confirm<T>(run: () => Promise<T>): Promise<T> {
-		if (this.#confirming) throw new Error("terminal: a prompt is open");
+	async #confirm<T>(run: (terminal: PromptTerminal) => Promise<T>): Promise<T> {
+		if (this.#confirmation !== undefined) throw new Error("terminal: a prompt is open");
 		const sandbox = this.#sandbox;
-		this.#confirming = true;
+		const confirmation: Confirmation = { held: [], heldBytes: 0 };
+		this.#confirmation = confirmation;
 		try {
-			return await run();
+			return await run(this.#prompter(confirmation));
 		} finally {
-			this.#confirming = false;
-			const held = this.#held;
-			this.#held = [];
-			this.#heldBytes = 0;
-			if (!this.#finished && this.#sandbox === sandbox) {
-				for (const frame of held) this.#write(frame);
-				this.#onResize();
+			if (this.#confirmation === confirmation) {
+				this.#confirmation = undefined;
+				if (!this.#finished && this.#sandbox === sandbox) {
+					for (const frame of confirmation.held) this.#write(frame);
+					this.#onResize();
+				}
 			}
 		}
 	}
 
+	/** Release held frames even when a retired action is still waiting on its opener. */
+	#discardConfirmation(): void {
+		if (this.#confirmation !== undefined) this.#confirmation.held.length = 0;
+		this.#confirmation = undefined;
+	}
+
 	/** The launcher's own prompt on the real terminal, for the action being confirmed: its key not the sandbox's. */
-	#prompter(): PromptTerminal {
+	#prompter(confirmation: Confirmation): PromptTerminal {
 		return {
 			columns: this.#columns,
 			ask: (lines) => {
+				if (this.#confirmation !== confirmation) return Promise.resolve(false);
 				// Shown whole or not at all: a prompt is never cut.
 				if (promptLines(lines, this.#columns).length >= this.#rows) {
 					return Promise.reject(new Error("terminal: the prompt does not fit the terminal"));
@@ -417,7 +422,9 @@ class Launcher {
 					this.#drawPrompt();
 				});
 			},
-			write: (data) => this.#output.write(data),
+			write: (data) => {
+				if (this.#confirmation === confirmation) this.#output.write(data);
+			},
 		};
 	}
 
@@ -461,6 +468,8 @@ class Launcher {
 		if (this.#finished || this.#restarting) return;
 		this.#restarting = true;
 		try {
+			this.#discardConfirmation();
+			if (this.#prompt !== undefined) this.#answered(false);
 			this.#closeSockets();
 			await this.#sandbox?.terminate();
 			this.#sandbox = undefined;

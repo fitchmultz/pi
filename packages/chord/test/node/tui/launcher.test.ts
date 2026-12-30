@@ -236,7 +236,7 @@ describe.skipIf(!currentNodeSupportsSandbox())("launcher lifecycle", () => {
 		expect(probe.post.mock.calls.some(([message]) => message.kind === "resize")).toBe(false);
 	});
 
-	it("does not flush old frames or redraw a replacement when the old confirmation completes", async () => {
+	it("renders the replacement while an old opener is pending and leaves its new prompt alone", async () => {
 		const opening = Promise.withResolvers<void>();
 		const opened = Promise.withResolvers<void>();
 		await using probe = await terminalProbe({
@@ -259,13 +259,44 @@ describe.skipIf(!currentNodeSupportsSandbox())("launcher lifecycle", () => {
 			probe.update();
 			probe.send({ kind: "outdated" });
 			await waitFor(() => expect(probe.post).toHaveBeenCalledWith({ kind: "resize", columns: 80, rows: 24 }));
+			probe.send({ kind: "write", data: "replacement first frame" }, 1);
+			expect(probe.printed()).toContain("replacement first frame");
+			expect(probe.printed()).not.toContain("old frame");
 			probe.post.mockClear();
+			probe.send({ kind: "request", id: 2, request: { kind: "copy", text: "replacement" } }, 1);
+			expect(probe.printed()).toContain("Copy these 11 characters");
+			probe.send({ kind: "write", data: "replacement held frame" }, 1);
 		} finally {
 			opened.resolve();
 		}
 		await setImmediate();
 		expect(probe.printed()).not.toContain("old frame");
+		expect(probe.printed()).not.toContain("replacement held frame");
 		expect(probe.post.mock.calls.some(([message]) => message.kind === "resize")).toBe(false);
+		const answerClock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301);
+		try {
+			probe.input.write("n");
+		} finally {
+			answerClock.mockRestore();
+		}
+		await waitFor(() => expect(probe.post).toHaveBeenCalledWith({ kind: "reply", id: 2, value: false }));
+		expect(probe.printed()).toContain("replacement held frame");
+	});
+
+	it("dismisses an unanswered prompt on restart so the replacement receives input", async () => {
+		await using probe = await terminalProbe({ url: LOCAL });
+		probe.send({ kind: "request", id: 1, request: { kind: "copy", text: "old" } });
+		expect(probe.printed()).toContain("Copy these 3 characters");
+		probe.send({ kind: "write", data: "old frame" });
+		const oldPrompt = probe.printed().length;
+		probe.update();
+		probe.send({ kind: "outdated" });
+		await waitFor(() => expect(probe.start).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(probe.post).toHaveBeenCalledWith({ kind: "resize", columns: 80, rows: 24 }));
+		expect(probe.printed().slice(oldPrompt)).not.toContain("Copy these 3 characters");
+		expect(probe.printed()).not.toContain("old frame");
+		probe.input.write("k");
+		expect(probe.post).toHaveBeenCalledWith({ kind: "input", data: "k" });
 	});
 
 	it("ignores a non-JSON base response and can still restart on a later change", async () => {
