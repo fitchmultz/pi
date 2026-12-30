@@ -268,4 +268,39 @@ describe("reporters", () => {
 		store.report(LEO, one("Error: next minute"));
 		assert.ok(rows().some(({ message }) => message === "Error: next minute"));
 	});
+
+	it("evicts expired reporter entries from the rate table without disturbing active windows", (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+		const reporter = (id: string): Reporter => ({
+			by: { kind: "person", person: ids.person(id) },
+			key: callerKey({ kind: "person", person: ids.person(id), name: id }),
+			name: id,
+			owner: false,
+		});
+		const empty = { page: "p1", errors: [], counts: [], dropped: 0 };
+
+		for (let i = 0; i < 20; i++) store.report(reporter(`old-${i}`), empty);
+		assert.equal(store.trackedReporters, 20);
+
+		t.mock.timers.tick(30_000);
+		const mid = reporter("mid-0");
+		for (let i = 0; i < REPORTS_PER_MINUTE; i++) store.report(mid, empty);
+		for (let i = 1; i < 5; i++) store.report(reporter(`mid-${i}`), empty);
+		assert.equal(store.trackedReporters, 25);
+
+		// At t = 60s, all 20 `old-*` entries are expired and evicted from the front on the next admission.
+		t.mock.timers.tick(30_000);
+		store.report(reporter("fresh"), empty);
+		assert.equal(store.trackedReporters, 6, "expired reporters evicted, 5 mid + 1 fresh retained");
+
+		// `mid-0` is still within its 60s window (30s elapsed) and remains rate-limited.
+		const droppedBefore = store.followed.value.dropped;
+		store.report(mid, { page: "p1", errors: [error("over quota", [frame("f", BASE, 1)])], counts: [], dropped: 0 });
+		assert.equal(store.followed.value.dropped, droppedBefore + 1, "active mid window still enforced");
+
+		// Resetting `fresh`'s window later moves it to the back while `mid-*` expires and evicts cleanly.
+		t.mock.timers.tick(30_000);
+		store.report(reporter("newer"), empty);
+		assert.equal(store.trackedReporters, 2, "mid reporters evicted after 60s, fresh + newer retained");
+	});
 });

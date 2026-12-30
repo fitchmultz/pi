@@ -161,7 +161,8 @@ export function workerScope(): WorkerScope {
 	const caches = new MemoryCaches();
 	const answers = new Map<string, Answer>();
 	const fetched: string[] = [];
-	const timers: { readonly delay: number; readonly run: () => void }[] = [];
+	let nextTimerId = 1;
+	const timers = new Map<number, { readonly delay: number; readonly run: () => void }>();
 	const listeners = new Map<string, (event: unknown) => void>();
 	const network = async (input: string | WorkerRequest): Promise<Response> => {
 		const path = new URL(keyOf(input)).pathname;
@@ -188,8 +189,12 @@ export function workerScope(): WorkerScope {
 		caches,
 		fetch: network,
 		setTimeout: (run: (...args: unknown[]) => void, delay: number, ...args: unknown[]) => {
-			timers.push({ delay, run: () => run(...args) });
-			return timers.length;
+			const id = nextTimerId++;
+			timers.set(id, { delay, run: () => run(...args) });
+			return id;
+		},
+		clearTimeout: (id: number) => {
+			timers.delete(id);
 		},
 		Response,
 		URL,
@@ -217,7 +222,7 @@ export function workerScope(): WorkerScope {
 		caches,
 		fetched,
 		get timers() {
-			return timers.map((timer) => timer.delay);
+			return [...timers.values()].map((timer) => timer.delay);
 		},
 		answer: (path, make) => void answers.set(path, { kind: "answer", make }),
 		fail: (path) => void answers.set(path, { kind: "fail" }),
@@ -227,7 +232,9 @@ export function workerScope(): WorkerScope {
 			return { release: (response) => waiting.resolve(response) };
 		},
 		fire: () => {
-			for (const timer of timers.splice(0)) timer.run();
+			const pending = [...timers.values()];
+			timers.clear();
+			for (const timer of pending) timer.run();
 		},
 		install: () => dispatch("install", {}).done,
 		skippedWaiting: () => skipped,

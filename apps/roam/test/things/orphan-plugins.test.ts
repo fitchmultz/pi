@@ -62,7 +62,7 @@ import { Locate } from "../../src/things/locate.ts";
 import { PluginAbsence } from "../../src/things/plugin-info.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import { TestArea } from "./kinds.ts";
-import { type World, world } from "./world.ts";
+import { engineOf, type World, world } from "./world.ts";
 
 const acme = {
 	plugin: ids.plugin("acme.widgets"),
@@ -1097,6 +1097,68 @@ await describe("orphaned fixed things from disabled vs uninstalled plugins", asy
 		);
 		assert.equal(brokenAgain?.present.has(oldPlugin), false, "stale acme.old identity was not resurrected");
 		assert.equal(isPluginAbsent(brokenAgain, newPlugin), false, "unidentified broken folder protects third-party");
+	});
+
+	await it("non-excluded PluginAbsenceState changes refresh only lists and absenceRevision without dropping memos or re-asking views", async () => {
+		const { w, pi, asOwner, discovery } = await setupWithDiscovery({
+			initial: [pluginRow()],
+		});
+		const engine = await engineOf(w.host, context);
+
+		await w.host.root(
+			async (ctx) => {
+				const ws = await ctx.get(Workspace, { workspace: pi }, { readyTimeout: 500 });
+				const managed = await ctx.get(ManagedThingsList, { workspace: pi, kind: NO_KIND, from: "" });
+				const absence = await ctx.get(PluginAbsence, { name: ids.plugin("acme.other") });
+				await until(ws.state, (s) => s.kind === "live", within("workspace live", ctx));
+				(await managed.list.watch(ctx)).start(async () => {});
+				(await absence.absent.watch(ctx)).start(async () => {});
+				await until(managed.list, (l) => l.rows.length > 0, within("list ready", ctx));
+				assert.equal(absence.absent.value, true, "unrelated plugin initially absent");
+				assert.ok(engine.held().memos > 0, "workspace memos populated");
+
+				const asksBefore = w.count("pi.things.world-asks");
+				const computesBefore = w.count("pi.things.world-computes");
+				const listsBefore = w.count("pi.things.world-lists");
+
+				// Change `obscureThirdParty` via a discovery problem while keeping `excluded` unchanged (empty).
+				discovery.set({
+					plugins: [pluginRow()],
+					problems: [{ path: "/installed/broken", root: "/installed", error: "bad json" }],
+				});
+				await until(absence.absent, (v) => !v, within("absence flips to false", ctx));
+
+				assert.equal(
+					w.count("pi.things.world-asks") - asksBefore,
+					0,
+					"non-excluded absence change must not re-ask Gives views",
+				);
+				assert.equal(
+					w.count("pi.things.world-computes") - computesBefore,
+					0,
+					"non-excluded absence change must not clear workspace access memos",
+				);
+				assert.ok(
+					w.count("pi.things.world-lists") - listsBefore > 0,
+					"non-excluded absence change still refreshes computed lists",
+				);
+
+				// Changing `excluded` (disabling a plugin) DOES trigger excludedChanged() / #accessAnew().
+				const asksBeforeExclude = w.count("pi.things.world-asks");
+				const computesBeforeExclude = w.count("pi.things.world-computes");
+				discovery.set({
+					plugins: [pluginRow({ kind: "chosen" }, { kind: "free", on: false, from: "app" })],
+					problems: [{ path: "/installed/broken", root: "/installed", error: "bad json" }],
+				});
+				assert.ok(w.count("pi.things.world-asks") - asksBeforeExclude > 0, "excluded change re-asks Gives views");
+				assert.ok(
+					w.count("pi.things.world-computes") - computesBeforeExclude > 0,
+					"excluded change recomputes cleared memos",
+				);
+			},
+			context,
+			{ principal: asOwner },
+		);
 	});
 
 	await it("fails closed on idlePluginsView (discovery: null) and when runtime omits plugins", async () => {

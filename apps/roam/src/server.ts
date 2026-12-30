@@ -830,7 +830,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 				? requiredFailed(error, (path) => plugins.rows().byPath(path)?.manifest?.name)
 				: error;
 		});
-		await sources.bind(
+		const detachSources = await sources.bind(
 			{
 				store: await host.get(PluginStateStore, {}, context),
 				change: changes.change.bind(changes),
@@ -857,6 +857,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			},
 			context,
 		);
+		closers.push(detachSources);
 		changes.bind({
 			applying,
 			applied: plugins.applied,

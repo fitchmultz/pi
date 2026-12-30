@@ -37,6 +37,7 @@ type Entry = {
 	readonly recipients: Set<PersonId>;
 	readonly visible: Set<PersonId>;
 	readonly disarm: () => void;
+	readonly stopWatches: () => void;
 	readonly resolve: (outcome: SecretPromptOutcome) => void;
 };
 
@@ -132,15 +133,28 @@ export class SecretPromptOffice {
 							expiresAt: epochPlus(epochNow(), expiresInMs),
 						};
 						const { promise, resolve } = Promise.withResolvers<SecretPromptOutcome>();
+						const watches = withCancel(ctx);
 						const disarm = SYSTEM_CLOCK.setTimer(() => this.#finish(entry, { kind: "expired" }), expiresInMs);
-						const entry: Entry = { recipients, view, disarm, resolve, visible: new Set() };
+						const entry: Entry = {
+							recipients,
+							view,
+							disarm,
+							stopWatches: () => watches.cancel(),
+							resolve,
+							visible: new Set(),
+						};
 						this.#entries.set(prompt, entry);
 						const cancel = () => this.#finish(entry, { kind: "closed", why: "worker gone" });
 						ctx.abortSignal?.addEventListener("abort", cancel, { once: true });
-						const watches = withCancel(ctx);
 						try {
 							// No prompt is visible until it has a receiver and a live grant to its reader.
-							await this.#followAccess(entry, ctx, watches.context);
+							try {
+								await this.#followAccess(entry, ctx, watches.context);
+							} catch (error) {
+								if (this.#entries.has(prompt)) {
+									throw error;
+								}
+							}
 							return await promise;
 						} finally {
 							watches.cancel();
@@ -164,14 +178,27 @@ export class SecretPromptOffice {
 
 	async #followAccess(entry: Entry, ctx: Ctx<PiRoamPrincipal>, lifetime: Context): Promise<void> {
 		const {
-			view: { session, workspace },
+			view: { prompt, session, workspace },
 			recipients,
 			visible,
 		} = entry;
 		const follow = async (caller: Caller, update: (answer: Answer | undefined) => void) => {
+			if (!this.#entries.has(prompt)) {
+				return;
+			}
 			const gives = await ctx.get(Gives, { workspace, callerKey: callerKeyOf(caller) });
+			if (!this.#entries.has(prompt)) {
+				return;
+			}
 			const watch = await gives.answers.watch(lifetime);
+			if (!this.#entries.has(prompt)) {
+				await watch.stop();
+				return;
+			}
 			watch.start(async (change) => {
+				if (!this.#entries.has(prompt)) {
+					return;
+				}
 				update(change.kind === "value" ? change.value[workspace] : undefined);
 			});
 			update(watch.value[workspace]);
@@ -185,7 +212,7 @@ export class SecretPromptOffice {
 			});
 		}
 		for (const person of recipients) {
-			if (!this.#entries.has(entry.view.prompt)) {
+			if (!this.#entries.has(prompt)) {
 				return;
 			}
 			await follow({ kind: "person", person }, (answer) => {
@@ -236,6 +263,7 @@ export class SecretPromptOffice {
 			return false;
 		}
 		entry.disarm();
+		entry.stopWatches();
 		entry.resolve(outcome);
 		for (const person of entry.recipients) {
 			this.#notify(person);

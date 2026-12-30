@@ -652,9 +652,14 @@ export class World {
 		this.views.redeclared();
 	}
 
-	/** The excluded or discovered plugins changed: every memo dropped, every view, group view and list asked anew. */
+	/** The excluded plugins changed: every memo dropped, every view, group view and list asked anew. */
 	excludedChanged(): void {
 		this.#accessAnew();
+	}
+
+	/** Non-excluded plugin-absence state changed: refresh computed lists without dropping memos or re-asking views. */
+	absenceChanged(): void {
+		for (const list of this.#lists) this.#askList(list);
 	}
 
 	/** Every memo of what workspaces have available dropped; every view, group view and list asked anew. */
@@ -1949,15 +1954,11 @@ export class World {
 				const prior = before!;
 				const now = after!;
 				const activity = activityChanged(prior, now);
-				let summary: boolean | undefined;
 				for (const view of this.#rolePlacesActive) {
 					if (!view.lists(now.workspace)) continue;
 					if (!activity) {
-						if (view.source.searchFields === undefined) continue;
-						summary ??=
-							prior.summaryVersion !== now.summaryVersion ||
-							!sameValue(prior.summary as JsonValue, now.summary as JsonValue);
-						if (!summary) continue;
+						const fields = view.source.searchFields;
+						if (fields === undefined || !searchFieldsChanged(prior, now, fields)) continue;
 					}
 					change(view).touched.add(now.workspace);
 				}
@@ -2829,6 +2830,27 @@ function placesChange(
 /** Whether a line's change, in place, changed what a `RolePlaces` row's activity shows (its touch or attention). */
 function activityChanged(before: WorkspaceLine, after: WorkspaceLine): boolean {
 	return before.touchedAt !== after.touchedAt || before.attention !== after.attention;
+}
+
+function summaryRecord(value: unknown): Readonly<Record<string, unknown>> | undefined {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Readonly<Record<string, unknown>>)
+		: undefined;
+}
+
+/** Whether a line's summary change affects any field in `fields` (or changed summary schema version). */
+function searchFieldsChanged(before: WorkspaceLine, after: WorkspaceLine, fields: readonly string[]): boolean {
+	if (fields.length === 0) return false;
+	if (before.summaryVersion !== after.summaryVersion) return true;
+	if (after.summaryVersion === 0 || before.summary === after.summary) return false;
+	const prior = summaryRecord(before.summary);
+	const now = summaryRecord(after.summary);
+	for (const field of fields) {
+		const a = prior !== undefined && Object.hasOwn(prior, field) ? prior[field] : undefined;
+		const b = now !== undefined && Object.hasOwn(now, field) ? now[field] : undefined;
+		if (!sameValue(a as JsonValue | undefined, b as JsonValue | undefined)) return true;
+	}
+	return false;
 }
 
 /** A computed value never patched by key, only asked (`ThingPlace`'s: what a row shows changes nothing of it). */

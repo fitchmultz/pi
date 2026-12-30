@@ -113,10 +113,20 @@ export class PageErrorsStore {
 		if (changed) this.#publish();
 	}
 
+	/** Number of reporters currently tracked in the per-minute rate window. */
+	get trackedReporters(): number {
+		return this.#rates.size;
+	}
+
 	/** Whether `key` may report now: at most `REPORTS_PER_MINUTE` a minute. */
 	#admit(key: CallerKey, now: EpochMs): boolean {
+		for (const [older, entry] of this.#rates) {
+			if (now - entry.from < MINUTE) break;
+			this.#rates.delete(older);
+		}
 		const rate = this.#rates.get(key);
 		if (rate === undefined || now - rate.from >= MINUTE) {
+			this.#rates.delete(key);
 			this.#rates.set(key, { from: now, reports: 1 });
 			return true;
 		}

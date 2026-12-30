@@ -186,7 +186,7 @@ function applyDiscoveryProblems(
 	}
 }
 
-function samePluginSet(a: ReadonlySet<PluginName>, b: ReadonlySet<PluginName>): boolean {
+export function samePluginSet(a: ReadonlySet<PluginName>, b: ReadonlySet<PluginName>): boolean {
 	if (a.size !== b.size) {
 		return false;
 	}

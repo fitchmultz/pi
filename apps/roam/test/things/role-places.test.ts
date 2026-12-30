@@ -15,8 +15,10 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
+	defineSummary,
 	editor,
 	type FollowObserver,
+	int,
 	obj,
 	type Party,
 	type PiRoamPrincipal,
@@ -27,6 +29,7 @@ import {
 	RolePlaces,
 	type Source,
 	sessionOf,
+	str,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -75,12 +78,17 @@ async function places(t: TestContext, tree: readonly [string, string][], more: P
 			readonly containers?: true;
 			readonly makes?: string;
 			readonly activity?: true;
+			readonly searchFields?: readonly string[];
 		} = {},
 	) {
 		let rows: readonly RolePlaceRow[] = [];
+		let updates = 0;
 		const observer = {
 			advance: (call: { readonly kind: string; readonly value?: unknown }) => {
-				if (call.kind === "value") rows = call.value as readonly RolePlaceRow[];
+				if (call.kind === "value") {
+					updates++;
+					rows = call.value as readonly RolePlaceRow[];
+				}
 			},
 			end: () => {},
 		} as FollowObserver<unknown>;
@@ -92,11 +100,12 @@ async function places(t: TestContext, tree: readonly [string, string][], more: P
 				containers: filter.containers === true,
 				makes: filter.makes === undefined ? undefined : ids.kind(filter.makes),
 				activity: filter.activity === true,
+				searchFields: filter.searchFields,
 			},
 			observer,
 		))!;
 		rows = attached.value;
-		return { rows: () => rows.map(shown), raw: () => rows, detach: attached.detach };
+		return { rows: () => rows.map(shown), raw: () => rows, updates: () => updates, detach: attached.detach };
 	}
 	async function fresh(under: string, asker: PathAsker = ADA) {
 		const view = await held(under, asker);
@@ -540,6 +549,69 @@ describe("RolePlaces with activity", () => {
 			"rows carry no activity unasked",
 		);
 		view.detach();
+	});
+
+	it("touches SearchRolePlaces views only when a field in their searchFields or summaryVersion changes", async (t) => {
+		const SummarizedLeaf = plugin("test").workspace("summarized", {
+			leaf: true,
+			make: { atLeast: editor },
+			input: obj({}),
+			summary: defineSummary({
+				version: 2,
+				schema: obj({ title: str(), subtitle: str(), extra: int() }),
+				fields: [],
+				migrate: () => ({ title: "LegacyTitle", subtitle: "LegacySub", extra: 0 }),
+			}),
+		});
+		const { role, write, put, tables, held } = await places(t, [["w", "pi"]], probeKinds([SummarizedLeaf]));
+		await write((tx) => {
+			put.line(tx, id("s"), id("w"), { kind: SummarizedLeaf.name });
+			tx.update(
+				tables.workspaces,
+				{ workspace: id("s") },
+				{ summary: { title: "Alpha", subtitle: "One", extra: 1 }, summaryVersion: 2 },
+			);
+		});
+		await role("w", ADA, "editor");
+		const byTitle = await held("w", ADA, { activity: true, searchFields: ["title"] });
+		const bySubtitle = await held("w", ADA, { activity: true, searchFields: ["subtitle"] });
+		try {
+			// Changing only an unsearched field (`extra`) must not touch either view.
+			await write((tx) =>
+				tx.update(
+					tables.workspaces,
+					{ workspace: id("s") },
+					{ summary: { title: "Alpha", subtitle: "One", extra: 2 }, summaryVersion: 2 },
+				),
+			);
+			assert.equal(byTitle.updates(), 0, "unrelated summary field did not touch title view");
+			assert.equal(bySubtitle.updates(), 0, "unrelated summary field did not touch subtitle view");
+
+			// Changing only `subtitle` touches only `bySubtitle`, leaving `byTitle` untouched.
+			await write((tx) =>
+				tx.update(
+					tables.workspaces,
+					{ workspace: id("s") },
+					{ summary: { title: "Alpha", subtitle: "Two", extra: 2 }, summaryVersion: 2 },
+				),
+			);
+			assert.equal(byTitle.updates(), 0, "subtitle change did not touch title view");
+			assert.equal(bySubtitle.updates(), 1, "subtitle change touched subtitle view");
+
+			// Changing `summaryVersion` (schema version change) touches both views.
+			await write((tx) =>
+				tx.update(
+					tables.workspaces,
+					{ workspace: id("s") },
+					{ summary: { title: "Alpha", subtitle: "Two", extra: 2 }, summaryVersion: 1 },
+				),
+			);
+			assert.equal(byTitle.updates(), 1, "summaryVersion change touched title view");
+			assert.equal(bySubtitle.updates(), 2, "summaryVersion change touched subtitle view");
+		} finally {
+			byTitle.detach();
+			bySubtitle.detach();
+		}
 	});
 });
 

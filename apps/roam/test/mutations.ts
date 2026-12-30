@@ -1398,7 +1398,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1599: the network's page is kept after the kept one answered",
 		file: "src/web/public/sw.js",
-		find: "\tevent.waitUntil(network.catch(() => {}));\n",
+		find: "\tevent.waitUntil(keeping.catch(() => {}));\n",
 		replace: "",
 		tests: ["test/service-worker.test.ts"],
 		fails: "the network's page is kept once it came",

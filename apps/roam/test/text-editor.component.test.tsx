@@ -15,6 +15,7 @@ import { TextEditor, useCollabText, useThing } from "@earendil-works/pi-roam/v1/
 import { waitFor } from "@testing-library/dom";
 import { PadKind, PadText, PadView } from "../docs/recipes/rc-pad/contract.ts";
 import padWeb from "../docs/recipes/rc-pad/web.tsx";
+import { heldStoreOf } from "../src/api/v1/web/held-store.ts";
 import { messages as thingsMessages } from "../src/things/messages.ts";
 import { benSelects, replaces, textOf } from "./text-editor.node.ts";
 import { BY } from "./world-page.tsx";
@@ -221,6 +222,39 @@ describe("the session's reference", () => {
 		page.render(<View second />);
 		await waitFor(() => assert.ok(batches(page).length > 0));
 		assert.deepEqual(batches(page), [one]);
+	});
+
+	it("releases its kept reference hold immediately when opening the text session fails, and does not double-release on unmount", async () => {
+		const page = await componentPage({ as: "participant", builtIns: ["things"] });
+		const { team } = page;
+		const pad = await padSaying(page, "aaa");
+		const store = heldStoreOf(page.host);
+		const origKeep = store.keep.bind(store);
+		let keeps = 0;
+		let gives = 0;
+		store.keep = (ref) => {
+			keeps++;
+			const give = origKeep(ref);
+			return () => {
+				gives++;
+				give();
+			};
+		};
+		page.calls.refuse(PadKind, "textOpen", invalid("args", "cannot open text"));
+		function View() {
+			const hold = useThing(PadKind, team, pad as never, NOTHING);
+			const ready = hold.kind === "ready" ? hold.held.can : undefined;
+			const text = useCollabText(PadText, ready?.read, ready?.write);
+			return <p data-collab-state={text.kind} />;
+		}
+		page.render(<View />);
+		await waitFor(() =>
+			assert.equal(document.querySelector("[data-collab-state]")?.getAttribute("data-collab-state"), "failed"),
+		);
+		assert.equal(keeps, 1, "reference kept while opening");
+		assert.equal(gives, 1, "keep released immediately on open rejection while still mounted");
+		page.render(null);
+		assert.equal(gives, 1, "unmount after failed open does not double-release");
 	});
 });
 

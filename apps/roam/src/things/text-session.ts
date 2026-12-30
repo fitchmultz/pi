@@ -145,7 +145,12 @@ export class TextSession {
 		context: Context,
 	): Promise<TextSession> {
 		const session = new TextSession(port, await port.open({}, context), listener, schedule, context);
-		await session.#start();
+		try {
+			await session.#start();
+		} catch (error) {
+			await session.close().catch(() => {});
+			throw error;
+		}
 		return session;
 	}
 

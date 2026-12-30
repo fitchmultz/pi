@@ -114,7 +114,10 @@ export function useCollabText<S extends string>(
 		// The reference stays held while its session lives, through the drain of its close (as `useAction` keeps a
 		// call's), even once the page holds it no more.
 		const give = store.keep(reference);
+		let ended = false;
 		const end = () => {
+			if (ended) return;
+			ended = true;
 			cancel(GONE);
 			give();
 		};
@@ -133,6 +136,7 @@ export function useCollabText<S extends string>(
 				else setState({ text, reference, opening: { kind: "open", session: opened } });
 			},
 			(error: unknown) => {
+				end();
 				if (!gone) setState({ text, reference, opening: { kind: "failed", error } });
 			},
 		);
