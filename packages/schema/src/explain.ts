@@ -86,7 +86,7 @@ export class Explainer {
 		if (Array.isArray(node.enum) && !enumCheck(node.enum)(v))
 			push("enum", `expected one of ${listValues(node.enum)}`);
 		if (Object.hasOwn(node, "const") && !constCheck(node.const)(v))
-			push("const", `expected ${JSON.stringify(node.const)}`);
+			push("const", `expected ${formatValue(node.const)}`);
 		if (typeof v === "string" && node.type !== "bytes") this.walkString(node, v, push);
 		if (v instanceof Uint8Array && node.type === "bytes") this.walkBytes(node, v, push);
 		if (typeof v === "number" || typeof v === "bigint") this.walkNumber(node, v, push);
@@ -137,12 +137,15 @@ export class Explainer {
 	}
 
 	private walkString(node: SchemaObject, v: string, push: Push): void {
-		const n = codePoints(v);
-		if (typeof node.minLength === "number" && n < node.minLength) {
-			push("minLength", `expected at least ${node.minLength} characters`);
-		}
-		if (typeof node.maxLength === "number" && n > node.maxLength) {
-			push("maxLength", `expected at most ${node.maxLength} characters`);
+		const { minLength, maxLength } = node;
+		if (typeof minLength === "number" || typeof maxLength === "number") {
+			const n = codePoints(v);
+			if (typeof minLength === "number" && n < minLength) {
+				push("minLength", `expected at least ${minLength} characters`);
+			}
+			if (typeof maxLength === "number" && n > maxLength) {
+				push("maxLength", `expected at most ${maxLength} characters`);
+			}
 		}
 		if (typeof node.pattern === "string" && !sharedRegex(node.pattern).test(v)) {
 			push("pattern", `expected to match ${node.pattern}`);
@@ -188,19 +191,23 @@ export class Explainer {
 		const required = Array.isArray(node.required) ? node.required : [];
 		for (const k of required) {
 			if (typeof k !== "string") continue;
-			// Present and set to undefined: missing unless its schema takes undefined (see declaredObject).
-			const accepted = v[k] === undefined && Object.hasOwn(properties, k) && this.ok(properties[k], b, undefined);
+			// An own undefined value is accepted if the property is undeclared or its schema takes undefined.
+			const accepted = v[k] === undefined && (!Object.hasOwn(properties, k) || this.ok(properties[k], b, undefined));
 			if (!Object.hasOwn(v, k) || (v[k] === undefined && !accepted))
 				push("required", "missing", appendPointer(path, k));
 		}
 		for (const k of Object.keys(properties)) {
 			if (Object.hasOwn(v, k) && v[k] !== undefined) this.walk(properties[k], b, v[k], appendPointer(path, k), out);
 		}
-		const patterns = isSchemaObject(node.patternProperties) ? Object.entries(node.patternProperties) : [];
-		for (const k of Object.keys(v)) {
+		const keys = Object.keys(v);
+		const patterns =
+			keys.length > 0 && isSchemaObject(node.patternProperties)
+				? Object.entries(node.patternProperties).map(([p, s]) => [sharedRegex(p), s] as const)
+				: [];
+		for (const k of keys) {
 			let matched = Object.hasOwn(properties, k);
 			for (const [p, s] of patterns) {
-				if (sharedRegex(p).test(k)) {
+				if (p.test(k)) {
 					matched = true;
 					this.walk(s, b, v[k], appendPointer(path, k), out);
 				}
@@ -214,7 +221,7 @@ export class Explainer {
 				push("propertyNames", "invalid property name", appendPointer(path, k));
 			}
 		}
-		const count = Object.keys(v).length;
+		const count = keys.length;
 		if (typeof node.minProperties === "number" && count < node.minProperties) {
 			push("minProperties", `expected at least ${node.minProperties} properties`);
 		}
@@ -362,10 +369,9 @@ export class Explainer {
 	}
 
 	private walkUnevaluated(node: SchemaObject, b: string, v: unknown, path: string, out: ValidationError[]): void {
-		// `b` already applies the node's `$id`; the copy must not apply it again.
-		const { unevaluatedProperties, unevaluatedItems, $id: _id, ...rest } = node;
+		const { unevaluatedProperties, unevaluatedItems } = node;
 		const a = newAnnotations();
-		this.c.annotating(rest, b)(v, a);
+		this.c.annotatingWithoutUnevaluated(node, b)(v, a);
 		if (isObject(v) && unevaluatedProperties !== undefined && !a.allProps) {
 			for (const k of Object.keys(v)) {
 				if (a.props?.has(k)) continue;
@@ -394,10 +400,33 @@ type Push = (keyword: string, message: string, at?: string) => void;
 // Enum errors name the allowed values; a long list (an enum of thousands) is cut, so the message stays readable.
 const LISTED_VALUES = 20;
 
-/** `values` as JSON, at most LISTED_VALUES of them, then how many more there are. */
+/** JSON-style diagnostics, with unquoted JavaScript literals for bigints. */
+function formatValue(value: unknown): string | undefined {
+	if (typeof value === "bigint") return `${value}n`;
+	if (Array.isArray(value)) return formatArray(value);
+	if (isObject(value)) {
+		const entries: string[] = [];
+		for (const key of Object.keys(value)) {
+			const formatted = formatValue(value[key]);
+			if (formatted !== undefined) entries.push(`${JSON.stringify(key)}:${formatted}`);
+		}
+		return `{${entries.join(",")}}`;
+	}
+	return JSON.stringify(value);
+}
+
+function formatArray(values: readonly unknown[]): string {
+	const items: string[] = [];
+	for (let i = 0, length = values.length; i < length; i++) {
+		items.push(formatValue(values[i]) ?? "null");
+	}
+	return `[${items.join(",")}]`;
+}
+
+/** At most LISTED_VALUES values, then how many more there are. */
 function listValues(values: readonly unknown[]): string {
-	if (values.length <= LISTED_VALUES) return JSON.stringify(values);
-	const listed = JSON.stringify(values.slice(0, LISTED_VALUES));
+	if (values.length <= LISTED_VALUES) return formatArray(values);
+	const listed = formatArray(values.slice(0, LISTED_VALUES));
 	return `${listed.slice(0, -1)}, ... and ${values.length - LISTED_VALUES} more]`;
 }
 

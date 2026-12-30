@@ -82,6 +82,7 @@ export class Compiler {
 	private readonly scope: string[];
 	private readonly cache = new Map<object, Check>();
 	private readonly annotatingCache = new Map<object, AnnotatingCheck>();
+	private readonly withoutUnevaluatedCache = new WeakMap<SchemaObject, AnnotatingCheck>();
 
 	constructor(schema: JsonSchema, options: CompileOptions, dynamic: boolean) {
 		this.schema = schema;
@@ -410,6 +411,18 @@ export class Compiler {
 		const check = this.buildAnnotating(node, this.r.baseFor(node, base));
 		slot.check = check;
 		this.annotatingCache.set(node, check);
+		return check;
+	}
+
+	/** The check that collects annotations before this node's own unevaluated keywords run. */
+	annotatingWithoutUnevaluated(node: SchemaObject, base: string): AnnotatingCheck {
+		let check = this.withoutUnevaluatedCache.get(node);
+		if (check === undefined) {
+			// `base` already includes the node's `$id`.
+			const { unevaluatedProperties: _properties, unevaluatedItems: _items, $id: _id, ...rest } = node;
+			check = this.annotating(rest, base);
+			this.withoutUnevaluatedCache.set(node, check);
+		}
 		return check;
 	}
 

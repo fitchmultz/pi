@@ -160,8 +160,10 @@ Three passes run in order:
    `allOf` members, and any combined union) accepts after whole-schema conversion — even if a different union branch
    matches the converted result — so an optional `null` is not turned into a value (`"null"` for a string) and `oneOf`
    or sibling constraints are not broken.
-2. **Conversions**, ported from TypeBox 1.3.27's `Value.Convert` and keyed on JSON Schema keywords (the first that
-   applies to a schema): `$ref` follows the reference; `const` and `enum` take the member the value converts to;
+2. **Conversions**, ported from TypeBox 1.3.27's `Value.Convert` and keyed on JSON Schema keywords. `$ref` converts
+   against its target first, then continues with sibling keywords in draft 2020-12. Draft 7 ignores those siblings,
+   and an unresolved reference leaves the value unchanged in this pass. Of the remaining keywords, the first that
+   applies is used: `const` and `enum` take the member the value converts to;
    `anyOf`/`oneOf` keep a value one branch accepts, else take the first branch's conversion the whole schema
    accepts; `allOf` converts with each member in turn; then by `type`:
    - `string`: numbers and booleans to their text, `null` to `"null"`.

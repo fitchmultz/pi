@@ -32,6 +32,14 @@ interface PassState {
 	memo: Map<object, Map<unknown, unknown>> | undefined;
 }
 
+interface ObjectMeta {
+	readonly properties: SchemaObject | undefined;
+	readonly propertyEntries: readonly (readonly [string, unknown])[];
+	readonly patterns: readonly (readonly [RegExp, unknown])[];
+	readonly required: ReadonlySet<unknown>;
+	readonly additional: SchemaObject | undefined;
+}
+
 function newPassState(): PassState {
 	return { entered: [], cuts: 0, memo: undefined };
 }
@@ -46,6 +54,7 @@ function resetPassState(state: PassState): void {
 export class Coercer {
 	private readonly c: Compiler;
 	private readonly schema: unknown;
+	private readonly objectMetas = new WeakMap<SchemaObject, ObjectMeta>();
 	/**
 	 * Re-entry stacks and `$ref` target memos per pass: each pass can enter a node again with the same value through a
 	 * `$ref` (and pass 2 by wrapping a single value into an array), and recursive unions would otherwise walk the same
@@ -160,11 +169,31 @@ export class Coercer {
 		return isSchemaObject(node) ? this.c.r.baseFor(node, base) : base;
 	}
 
+	/** Member metadata is built only when a pass visits an object value at this node. */
+	private objectMeta(node: SchemaObject): ObjectMeta {
+		let meta = this.objectMetas.get(node);
+		if (meta !== undefined) return meta;
+		const properties = isSchemaObject(node.properties) ? node.properties : undefined;
+		const patterns = isSchemaObject(node.patternProperties)
+			? Object.entries(node.patternProperties).map(([pattern, schema]) => [sharedRegex(pattern), schema] as const)
+			: [];
+		meta = {
+			properties,
+			propertyEntries: properties === undefined ? [] : Object.entries(properties),
+			patterns,
+			required: new Set(Array.isArray(node.required) ? node.required : []),
+			additional: isSchemaObject(node.additionalProperties) ? node.additionalProperties : undefined,
+		};
+		this.objectMetas.set(node, meta);
+		return meta;
+	}
+
 	// ---------------------------------------------------------------------------------------------------------------
 	// Pass 1: optional nulls
 	// ---------------------------------------------------------------------------------------------------------------
 
 	private dropOptionalNulls(value: unknown, schema: unknown, base: string): unknown {
+		if (!Array.isArray(value) && !isObject(value)) return value;
 		if (!isSchemaObject(schema)) return value;
 		const b = this.baseOf(schema, base);
 		if (this.c.draft === "7" && typeof schema.$ref === "string") {
@@ -338,20 +367,14 @@ export class Coercer {
 		schema: SchemaObject,
 		base: string,
 	): Record<string, unknown> {
-		const properties = isSchemaObject(schema.properties) ? schema.properties : {};
-		const patterns = isSchemaObject(schema.patternProperties)
-			? Object.entries(schema.patternProperties).map(([pattern, item]) => [sharedRegex(pattern), item] as const)
-			: [];
-		const additional = isSchemaObject(schema.additionalProperties) ? schema.additionalProperties : undefined;
-		if (patterns.length === 0 && additional === undefined && !isSchemaObject(schema.properties)) return value;
-		const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+		const { properties, propertyEntries, patterns, additional, required } = this.objectMeta(schema);
 		let out: Record<string, unknown> | undefined;
 		const set = (key: string, next: unknown) => {
 			if (next === (out ?? value)[key]) return;
 			out ??= { ...value };
 			out[key] = next;
 		};
-		for (const [key, property] of Object.entries(properties)) {
+		for (const [key, property] of propertyEntries) {
 			if (!Object.hasOwn(value, key)) continue;
 			if (
 				value[key] === null &&
@@ -369,7 +392,7 @@ export class Coercer {
 		// are not optional properties, so they stay.
 		if (patterns.length > 0 || additional !== undefined) {
 			for (const key of Object.keys(value)) {
-				let matched = Object.hasOwn(properties, key);
+				let matched = properties !== undefined && Object.hasOwn(properties, key);
 				for (const [pattern, item] of patterns) {
 					if (!pattern.test(key)) continue;
 					matched = true;
@@ -406,18 +429,26 @@ export class Coercer {
 	// Pass 2: TypeBox's conversion rules
 	// ---------------------------------------------------------------------------------------------------------------
 
-	private convert(node: unknown, base: string, value: unknown): unknown {
+	private convert(node: unknown, base: string, value: unknown, entry?: "target" | "singleton"): unknown {
 		if (!isSchemaObject(node)) return value;
-		const b = this.baseOf(node, base);
-		if (typeof node.$ref === "string") {
-			const target = this.resolveRef(node.$ref, b);
-			if (target === undefined || !isSchemaObject(target.node)) return value;
-			const { node: targetNode, base: targetBase } = target;
-			return this.reenter(this.convertState, targetNode, value, true, () =>
-				this.convert(targetNode, targetBase, value),
+		if (entry !== undefined || (this.c.draft !== "7" && typeof node.$ref === "string")) {
+			return this.reenter(this.convertState, node, value, entry === "target", () =>
+				this.convertAt(node, base, value),
 			);
 		}
-		return this.convertNode(node, b, value);
+		return this.convertAt(node, base, value);
+	}
+
+	private convertAt(node: SchemaObject, base: string, value: unknown): unknown {
+		const b = this.baseOf(node, base);
+		if (typeof node.$ref !== "string") return this.convertNode(node, b, value);
+		const target = this.resolveRef(node.$ref, b);
+		if (target === undefined) return value;
+		const next = this.convert(target.node, target.base, value, "target");
+		if (this.c.draft === "7") return next;
+		if (Object.is(next, value)) return this.convertNode(node, b, next);
+		// In-place siblings may refer back to this node with the converted value.
+		return this.reenter(this.convertState, node, next, false, () => this.convertNode(node, b, next));
 	}
 
 	/** One schema node's conversion: its first keyword among `const`, `enum`, the unions, `allOf` and `type`. */
@@ -523,28 +554,23 @@ export class Coercer {
 			return node.items === undefined ? value : mapItems(value, (item) => this.convert(node.items, base, item));
 		}
 		// The wrapped single value is converted by the item schema with the same value: a re-entry point.
-		const item = node.items;
-		return [
-			isSchemaObject(item)
-				? this.reenter(this.convertState, item, value, false, () => this.convert(item, base, value))
-				: value,
-		];
+		return [this.convert(node.items, base, value, "singleton")];
 	}
 
 	private convertObject(node: SchemaObject, base: string, value: unknown): unknown {
 		if (!isObject(value)) return value;
-		const properties = isSchemaObject(node.properties) ? node.properties : {};
-		const patterns = isSchemaObject(node.patternProperties)
-			? Object.entries(node.patternProperties).map(([pattern, schema]) => [sharedRegex(pattern), schema] as const)
-			: [];
-		const additional = isSchemaObject(node.additionalProperties) ? node.additionalProperties : undefined;
+		const { properties, patterns, additional } = this.objectMeta(node);
+		if (properties === undefined && patterns.length === 0 && additional === undefined) return value;
 		let out: Record<string, unknown> | undefined;
 		for (const key of Object.keys(value)) {
 			// An undefined property counts as absent.
 			if (value[key] === undefined) continue;
 			let next: unknown = value[key];
-			let matched = Object.hasOwn(properties, key);
-			if (matched) next = this.convert(properties[key], base, next);
+			let matched = false;
+			if (properties !== undefined && Object.hasOwn(properties, key)) {
+				matched = true;
+				next = this.convert(properties[key], base, next);
+			}
 			for (const [pattern, schema] of patterns) {
 				if (!pattern.test(key)) continue;
 				matched = true;
@@ -613,23 +639,19 @@ export class Coercer {
 		schema: SchemaObject,
 		base: string,
 	): Record<string, unknown> {
-		const properties = isSchemaObject(schema.properties) ? schema.properties : {};
-		const patterns = isSchemaObject(schema.patternProperties)
-			? Object.entries(schema.patternProperties).map(([pattern, item]) => [sharedRegex(pattern), item] as const)
-			: [];
-		const additional = isSchemaObject(schema.additionalProperties) ? schema.additionalProperties : undefined;
-		if (patterns.length === 0 && additional === undefined && !isSchemaObject(schema.properties)) return value;
+		const { properties, propertyEntries, patterns, additional } = this.objectMeta(schema);
+		if (properties === undefined && patterns.length === 0 && additional === undefined) return value;
 		let out: Record<string, unknown> | undefined;
 		const set = (key: string, next: unknown) => {
 			if (next === (out ?? value)[key]) return;
 			out ??= { ...value };
 			out[key] = next;
 		};
-		for (const [key, property] of Object.entries(properties)) {
+		for (const [key, property] of propertyEntries) {
 			if (key in value) set(key, this.coerceTypes(value[key], property, base));
 		}
 		for (const key of Object.keys(value)) {
-			let matched = Object.hasOwn(properties, key);
+			let matched = properties !== undefined && Object.hasOwn(properties, key);
 			for (const [pattern, item] of patterns) {
 				if (!pattern.test(key)) continue;
 				matched = true;
