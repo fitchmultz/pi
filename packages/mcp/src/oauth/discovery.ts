@@ -164,7 +164,13 @@ export async function discoverOAuthServerInfo(
 			signal: options.signal,
 		});
 	} catch (error) {
-		if (error instanceof TypeError) throw error;
+		if (
+			options.signal?.aborted ||
+			error instanceof TypeError ||
+			(error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))
+		) {
+			throw error;
+		}
 	}
 	if (options.authorizationServerMetadataUrl) {
 		const url = options.authorizationServerMetadataUrl;

@@ -16,3 +16,8 @@
 
 - Fixed `createMcpResultSchema()` hoisting root `$id` and preserving nested subschema `$id` resource boundaries when relocating `$ref`/`$dynamicRef`, form-urlencoded `client_id` and `client_secret` in `client_secret_basic` per RFC 6749 §2.3.1, and validated `registration_endpoint` through `secureEndpoint()` in `registerClient()`.
 - Fixed `McpClient.connect()` reporting success after the connection closed during initialization. It now rejects with `McpConnectionClosedError`, keeps the client closed, and notifies close listeners only once.
+- Legacy HTTP response streams now stop on request cancellation or timeout, stop retrying after a 405, and count only valid JSON-RPC messages as progress.
+- OAuth discovery stops on cancellation or timeout, failed code exchanges keep existing credentials, and a failed state write no longer blocks later writes.
+- Stdio and pipe transports discard oversized stdout lines through their newline, capture a bounded stderr tail without copying earlier chunks on every write, and wait for teardown on every `close()` call.
+- MCP clients reject already-cancelled subscriptions, drop late requests and replies after closure, and use the tool call's timeout when refreshing tool headers.
+- Embedded image resources are recognized even when their MIME type uses mixed case.

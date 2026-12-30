@@ -181,12 +181,17 @@ describe("PipeTransport lifecycle", () => {
 		expect(program.errors).toEqual([]);
 	});
 
-	it("shuts down once when closed twice", async () => {
+	it("waits for the same shutdown when closed twice", async () => {
 		const program = await startFake();
 		const first = program.transport.close();
-		const second = program.transport.close();
+		const settled = vi.fn();
+		const second = program.transport.close().then(settled);
+		await Promise.resolve();
+		const settledBeforeExit = settled.mock.calls.length;
 		program.exit();
 		await Promise.all([first, second]);
+		expect(settledBeforeExit).toBe(0);
+		expect(settled).toHaveBeenCalledOnce();
 		await program.transport.close();
 		expect(program.calls).toEqual(["closeStdin"]);
 		expect(program.closed()).toBe(true);

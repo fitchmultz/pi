@@ -86,6 +86,7 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 	private readonly lines: JsonRpcLineReader;
 	private started = false;
 	private closed = false;
+	private closing: Promise<void> | undefined;
 
 	constructor(options: StdioTransportOptions) {
 		super();
@@ -171,9 +172,16 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 		});
 	}
 
-	async close(): Promise<void> {
-		if (this.closed) return;
+	close(): Promise<void> {
+		if (this.closing) return this.closing;
 		this.closed = true;
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		this.closing = promise;
+		void this.closeChild().then(resolve, reject);
+		return promise;
+	}
+
+	private async closeChild(): Promise<void> {
 		const child = this.child;
 		if (!child) {
 			this.emitClose();

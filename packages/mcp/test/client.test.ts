@@ -335,6 +335,22 @@ describe("McpClient", () => {
 		expect(closed).toHaveBeenCalledTimes(1);
 	});
 
+	it("detaches transport listeners before reporting a dropped connection", async () => {
+		const { clientTransport, server } = await createServer();
+		const client = new McpClient({ name: "test-client", version: "1.0.0" });
+		await client.connect(clientTransport);
+		const errors = vi.fn();
+		client.onError(errors);
+		client.onClose(() => clientTransport.emitError(new Error("late error inside close listener")));
+		await server.transport.close();
+		clientTransport.emitError(new Error("late error after close"));
+		expect(errors).not.toHaveBeenCalled();
+		// The transport remains available for explicit cleanup after reporting that it closed.
+		const close = vi.spyOn(clientTransport, "close");
+		await client.close();
+		expect(close).toHaveBeenCalledOnce();
+	});
+
 	// PR #338: a synchronous cleanup error must not strand repeated closes or connect()'s failure cleanup.
 	it.each(["transport", "error listener"] as const)(
 		"settles every close and the pending connect when the %s throws synchronously",
@@ -439,6 +455,72 @@ describe("McpClient", () => {
 		});
 		expect(changed).toHaveBeenCalledWith(undefined);
 		await client.close();
+	});
+
+	it.each([
+		["cancelled", "resolved"],
+		["cancelled", "rejected"],
+		["closed", "resolved"],
+		["closed", "rejected"],
+	])("does not reply to a %s server request when its handler has %s", async (state, outcome) => {
+		const { clientTransport, server } = await createServer();
+		const client = new McpClient({ name: "test-client", version: "1.0.0" });
+		await client.connect(clientTransport);
+		const send = vi.spyOn(clientTransport, "send");
+		const errors = vi.fn();
+		client.onError(errors);
+		const entered = Promise.withResolvers<AbortSignal>();
+		const result = Promise.withResolvers<unknown>();
+		client.setRequestHandler("roots/list", (_params, { signal }) => {
+			entered.resolve(signal);
+			return result.promise;
+		});
+		try {
+			await server.transport.send({ jsonrpc: "2.0", id: "roots", method: "roots/list" });
+			const signal = await entered.promise;
+			if (state === "closed") await server.transport.close();
+			else {
+				await server.transport.send({
+					jsonrpc: "2.0",
+					method: "notifications/cancelled",
+					params: { requestId: "roots" },
+				});
+			}
+			expect(signal.aborted).toBe(true);
+			if (outcome === "resolved") result.resolve({ roots: [] });
+			else result.reject(new Error("handler failed"));
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(send).not.toHaveBeenCalled();
+			expect(errors).not.toHaveBeenCalled();
+		} finally {
+			await client.close();
+		}
+	});
+
+	it.each(["open", "closed"])("does not retry a failed reply send when the connection is %s", async (state) => {
+		const { clientTransport, server } = await createServer();
+		const client = new McpClient({ name: "test-client", version: "1.0.0" });
+		await client.connect(clientTransport);
+		const errors = vi.fn();
+		client.onError(errors);
+		const sent = Promise.withResolvers<void>();
+		const sending = Promise.withResolvers<void>();
+		const send = vi.spyOn(clientTransport, "send").mockImplementation(() => {
+			sent.resolve();
+			return sending.promise;
+		});
+		try {
+			await server.transport.send({ jsonrpc: "2.0", id: "ping", method: "ping" });
+			await sent.promise;
+			if (state === "closed") await client.close();
+			const failure = new Error("reply send failed");
+			sending.reject(failure);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(send).toHaveBeenCalledExactlyOnceWith({ jsonrpc: "2.0", id: "ping", result: {} });
+			expect(errors.mock.calls).toEqual(state === "open" ? [[failure]] : []);
+		} finally {
+			await client.close();
+		}
 	});
 });
 
@@ -942,6 +1024,30 @@ describe("McpClient on the stateless revision (2026-07-28)", () => {
 		await expect(client.callTool("deploy", { region: "eu" })).rejects.toThrow("Header mismatch");
 		await client.close();
 	});
+
+	it("applies the tool call's timeout to the catalog refresh after a header mismatch", async () => {
+		vi.useFakeTimers();
+		const { client, server, sent } = await connectStateless();
+		server.setHandler("tools/call", () => {
+			throw new McpError(-32020, "Header mismatch");
+		});
+		server.setHandler("tools/list", () => new Promise(() => {}));
+		try {
+			const outcome = client.callTool("deploy", {}, { timeoutMs: 20 }).catch((error: unknown) => error);
+			await vi.advanceTimersByTimeAsync(19);
+			expect(sent.slice(-2).map(({ method }) => method)).toEqual(["tools/call", "tools/list"]);
+			await vi.advanceTimersByTimeAsync(1);
+			// The timeout also cancels the catalog request on the wire.
+			const list = requestsOf(server).at(-1);
+			expect(server.messages.at(-1)).toMatchObject({
+				method: "notifications/cancelled",
+				params: { requestId: list?.id, reason: "Request timed out" },
+			});
+			expect(await outcome).toBeInstanceOf(McpTimeoutError);
+		} finally {
+			await client.close();
+		}
+	});
 });
 
 describe("McpClient subscriptions (2026-07-28)", () => {
@@ -992,6 +1098,16 @@ describe("McpClient subscriptions (2026-07-28)", () => {
 			),
 		);
 		await client.close();
+	});
+
+	it("rejects an already-aborted subscription without opening a stream", async () => {
+		const { client, listens } = await listening();
+		try {
+			await expect(client.listen({}, { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(McpAbortError);
+			expect(listens).toEqual([]);
+		} finally {
+			await client.close();
+		}
 	});
 
 	it("ends when the server ends it, with a result or notifications/cancelled", async () => {

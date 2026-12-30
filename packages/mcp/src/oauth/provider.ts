@@ -155,10 +155,11 @@ export class McpOAuthProvider implements OAuthClientProvider {
 	}
 
 	private async update(update: (state: McpOAuthState) => McpOAuthState): Promise<void> {
-		this.writes = this.writes.then(async () => {
+		const write = this.writes.then(async () => {
 			await this.store.save(update(this.own(await this.store.load())));
 		});
-		await this.writes;
+		this.writes = write.catch(() => undefined);
+		await write;
 	}
 
 	/** Stored state for another server URL is ignored so credentials never leak across servers. */
