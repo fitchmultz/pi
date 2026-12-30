@@ -163,6 +163,52 @@ describe("replay", () => {
 		await source.close(context);
 	});
 
+	it("refuses a host index drop when a rename gives the host column's old name to a different dropped column", async () => {
+		const Sites = defineTable("sites", {
+			version: 1,
+			columns: { id: str(), h: host(hostKind("site", { id: str() })), x: str() },
+			key: ["id"],
+		});
+		const replica = await memoryStore({ outbox: true });
+		try {
+			const {
+				sql: { table },
+			} = await tableIn(replica, Sites);
+			const before = await exported(replica);
+			const original = await commits(replica);
+			const edits = [
+				{ kind: "dropIndex", table, name: "host" },
+				{ kind: "alter", table, version: 2, edit: { kind: "rename", from: "h", to: "h2" } },
+				{ kind: "alter", table, version: 2, edit: { kind: "rename", from: "x", to: "h" } },
+				{ kind: "alter", table, version: 2, edit: { kind: "drop", name: "h" } },
+			] as const satisfies OutboxCommit["writes"];
+			const commit = { seq: 2, nextId: replica.nextId, writes: edits };
+			await expect(applyBatch(replica, [commit], context)).rejects.toMatchObject({
+				code: "invalid",
+				reason: "args",
+				message: expect.stringContaining('"h2"'),
+			});
+			expect(await exported(replica)).toEqual(before);
+			expect(await commits(replica)).toEqual(original);
+			expect(
+				await replica.read(
+					(db) => db.get("SELECT name FROM sqlite_schema WHERE name = ?", `${table}:host`),
+					context,
+				),
+			).toEqual({ name: `${table}:host` });
+
+			// The same edits are valid if the index is restored on the actual host column by the end of the commit.
+			await applyBatch(
+				replica,
+				[{ ...commit, writes: [...edits, { kind: "index", table, name: "host", columns: ["h2"] }] }],
+				context,
+			);
+			expect(replica.table(table)?.indexes).toEqual({ host: ["h2"] });
+		} finally {
+			await replica.close(context);
+		}
+	});
+
 	it("a store's outbox replayed into an empty store gives the same archive, manifest included", async () => {
 		const source = await everyKind();
 		const all = await commits(source);

@@ -64,15 +64,21 @@ async function replay(
 		if (commit.seq !== lastSeq + 1) throw invalid("args", `${what}: does not follow seq ${lastSeq}`);
 		if (commit.nextId < nextId) throw invalid("args", `${what}: its next id ${commit.nextId} is below ${nextId}`);
 		const step = new Step(executor, commit.seq, new IdAllocator(commit.nextId), tables);
+		let droppedHostIndexes: Set<string> | undefined;
 		for (const [position, write] of commit.writes.entries()) {
 			const where = `${what}: write ${position} (${write.kind})`;
 			if (write.kind === "document.create") {
 				checkCreated(write.record.id, commit.nextId, where);
 				checkDocumentText(write.record, where);
 			}
-			const following =
-				write.kind === "dropIndex" && write.name === HOST_INDEX ? commit.writes.slice(position + 1) : undefined;
-			await applyWrite(step, write, where, following);
+			await applyWrite(step, write, where);
+			if (write.kind === "dropIndex" && write.name === HOST_INDEX) {
+				droppedHostIndexes ??= new Set();
+				droppedHostIndexes.add(write.table);
+			}
+		}
+		if (droppedHostIndexes !== undefined) {
+			for (const table of droppedHostIndexes) checkHostIndex(step.tables.get(table)!, what);
 		}
 		await writeCatalog(step);
 		for (const [name, record] of step.tables) {
@@ -93,6 +99,16 @@ async function replay(
 	}
 	await executor.run(`UPDATE ${TABLES.meta} SET last_seq = ?, next_id = ? WHERE singleton = 1`, lastSeq, nextId);
 	return { lastSeq, nextId, tables: changed };
+}
+
+/** Checks the automatic index against the column that actually remains after the commit's edits. */
+function checkHostIndex(record: TableRecord, what: string): void {
+	const host = Object.keys(record.columns).find((name) => record.columns[name]!.host !== undefined);
+	if (host === undefined || record.key[0] === host) return;
+	const index = record.indexes[HOST_INDEX];
+	if (index?.length !== 1 || index[0] !== host) {
+		throw invalid("args", `${what}: ${record.table} needs its host index on ${JSON.stringify(host)}`);
+	}
 }
 
 /**

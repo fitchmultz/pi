@@ -23,7 +23,7 @@ import { type ExprNode, NODE_DEPTH, type SetNode, type WhereNode } from "./expre
 import { checkScalar, ROW_VERSION, toSqlite, versionColumn } from "./rows.ts";
 import { recordedPut, TableSql } from "./sql.ts";
 import type { Step } from "./step.ts";
-import { HOST_INDEX, INDEX_COLUMN_TYPES, INDEX_NAME, KEY_COLUMN_TYPES } from "./table.ts";
+import { INDEX_COLUMN_TYPES, INDEX_NAME, KEY_COLUMN_TYPES } from "./table.ts";
 import { applyAlter, applyDropIndex, applyIndex, applyTable, type StoredKey, type TableWrite } from "./table-writes.ts";
 import { storedText } from "./text.ts";
 import type { StoreWrite } from "./writes.ts";
@@ -31,16 +31,8 @@ import type { StoreWrite } from "./writes.ts";
 /** A recorded write the store does not reproduce (a count, a revision): applying stops, the store diverged (S17). */
 export class Diverged extends Error {}
 
-/**
- * Applies `write` in `step`; a write the records refuse throws `invalid/args`, one they do not reproduce `Diverged`.
- * `following` is the rest of the same commit when dropping the automatic host index.
- */
-export async function applyWrite(
-	step: Step,
-	write: StoreWrite,
-	what: string,
-	following?: readonly StoreWrite[],
-): Promise<void> {
+/** Applies `write` in `step`; a write the records refuse throws `invalid/args`, one they do not reproduce `Diverged`. */
+export async function applyWrite(step: Step, write: StoreWrite, what: string): Promise<void> {
 	switch (write.kind) {
 		case "table":
 			checkTable(write, what);
@@ -50,10 +42,14 @@ export async function applyWrite(
 			checkIndex(recordOf(step, write.table, what), write, what);
 			await applyIndex(step, write);
 			return;
-		case "dropIndex":
-			checkDropIndex(recordOf(step, write.table, what), write.name, following, what);
+		case "dropIndex": {
+			const record = recordOf(step, write.table, what);
+			if (!Object.hasOwn(record.indexes, write.name)) {
+				throw invalid("args", `${what}: no index ${JSON.stringify(write.name)}`);
+			}
 			await applyDropIndex(step, write);
 			return;
+		}
 		case "alter":
 			checkAlter(recordOf(step, write.table, what), write, what);
 			await applyAlter(step, write);
@@ -408,30 +404,6 @@ function checkIndex(record: TableRecord, write: Extract<TableWrite, { readonly k
 		INDEX_COLUMN_TYPES,
 		"a non-opt str, int or bool column",
 	);
-}
-
-/** The automatic host index can go only with its column, in the same commit. */
-function checkDropIndex(
-	record: TableRecord,
-	name: string,
-	following: readonly StoreWrite[] | undefined,
-	what: string,
-): void {
-	if (!Object.hasOwn(record.indexes, name)) throw invalid("args", `${what}: no index ${JSON.stringify(name)}`);
-	if (name !== HOST_INDEX) return;
-	const host = Object.keys(record.columns).find((column) => record.columns[column]!.host !== undefined);
-	if (host === undefined || record.key[0] === host) return;
-	if (
-		following?.some(
-			(write) =>
-				write.kind === "alter" &&
-				write.table === record.table &&
-				write.edit.kind === "drop" &&
-				write.edit.name === host,
-		)
-	)
-		return;
-	throw invalid("args", `${what}: cannot drop the host index while its column remains`);
 }
 
 /** The record of `table` in `step`; a write for a table not recorded is refused. */
