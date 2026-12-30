@@ -38,7 +38,13 @@ export type DeferredMedia<T extends MediaContent> = T extends MediaContent
 		}
 	: never;
 export type StoredMedia = DeferredMedia<MediaContent>;
-export type PersistedAudio = NamedContent<AudioContent> | DeferredMedia<AudioContent>;
+export type StoredAudio = DeferredMedia<AudioContent>;
+export type PersistedAudio = NamedContent<AudioContent> | StoredAudio;
+export type HookContent = InputContent | StoredAudio;
+export type HookMessage =
+	| Exclude<Message, UserMessage | ToolResultMessage>
+	| (Omit<UserMessage, "content"> & { content: string | HookContent[] })
+	| (Omit<ToolResultMessage, "content"> & { content: HookContent[] });
 export type PersistedContent = NamedContent<InputContent> | StoredMedia;
 export type PersistedMessage =
 	| Exclude<Message, UserMessage | ToolResultMessage>

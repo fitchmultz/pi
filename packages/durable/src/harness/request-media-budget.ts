@@ -46,7 +46,14 @@ import {
 } from "@earendil-works/pi-ai/utils/transcript";
 import { downgradeUnsupportedMedia, videoOmission } from "@earendil-works/pi-ai/utils/transform-messages";
 import { videoWireMimeType } from "@earendil-works/pi-ai/utils/video";
-import { isStoredMedia, mediaPlaceholder, type PersistedMessage, type StoredMedia } from "../media/content.ts";
+import {
+	type HookContent,
+	type HookMessage,
+	isStoredMedia,
+	mediaPlaceholder,
+	type PersistedMessage,
+	type StoredMedia,
+} from "../media/content.ts";
 import type { MediaBlobRef, MediaBlobState, MediaBlobStore } from "../media/contract.ts";
 import { digest, type UploadSource } from "../media/google-files.ts";
 import { materializeContent, materializeMessages } from "../media/materialize.ts";
@@ -191,16 +198,16 @@ export async function prepareMediaDispatch(
 	return { transcript: prepared.context, googleFiles };
 }
 
-/** Maximum stored video/document size materialized inline for `beforeRequest` hooks; larger files stay file proxies. */
+/** Maximum stored video/document/audio size materialized inline for `beforeRequest` hooks; larger files stay deferred. */
 export const HOOK_MEDIA_INLINE_MAX_BYTES = 1024 * 1024;
 
-/** Give hooks pi-ai data for stored attachments, keeping video/document attachments over `HOOK_MEDIA_INLINE_MAX_BYTES` as file proxies. */
+/** Give hooks pi-ai data for stored attachments, keeping video/document/audio attachments over `HOOK_MEDIA_INLINE_MAX_BYTES` deferred. */
 export async function materializeHookMessages(
 	model: Model<Api>,
 	messages: readonly PersistedMessage[],
 	blobs: MediaBlobStore,
 	files: WeakMap<object, StoredMedia>,
-): Promise<Message[]> {
+): Promise<HookMessage[]> {
 	const pending: Pending = new Map();
 	const deferred = await deferMedia(model, messages, blobs, pending);
 	// pi-ai merges adjacent unsupported blocks into a single omission. Separate them during projection only,
@@ -221,13 +228,13 @@ export async function materializeHookMessages(
 		}
 	}
 	const projected = downgradeUnsupportedMedia(deferred, model);
-	const result: Message[] = [];
+	const result: HookMessage[] = [];
 	for (const message of projected) {
 		if (!isMediaBearingMessage(message)) {
 			result.push(message);
 			continue;
 		}
-		const content: InputContent[] = [];
+		const content: HookContent[] = [];
 		let stored: StoredMedia | undefined;
 		for (const part of message.content) {
 			if (part === end) {
@@ -243,15 +250,32 @@ export async function materializeHookMessages(
 				content.push(part);
 				continue;
 			}
-			const keepFileProxy =
-				(part.type === "video" || part.type === "document") && stored.size > HOOK_MEDIA_INLINE_MAX_BYTES;
-			const inline = part.type === "text" || keepFileProxy ? part : (await materializeContent([stored], blobs))[0];
+			const inline = await materializeHookPart(part, stored, blobs);
 			files.set(inline, stored);
 			content.push(inline);
 		}
 		result.push({ ...message, content });
 	}
 	return result;
+}
+
+async function materializeHookPart(
+	part: InputContent,
+	stored: StoredMedia,
+	blobs: MediaBlobStore,
+): Promise<HookContent> {
+	if (part.type === "text") {
+		return part;
+	}
+	if (stored.size > HOOK_MEDIA_INLINE_MAX_BYTES) {
+		if (part.type === "video" || part.type === "document") {
+			return part;
+		}
+		if (part.type === "audio" && stored.type === "audio") {
+			return { ...stored };
+		}
+	}
+	return (await materializeContent([stored], blobs))[0];
 }
 
 /** Stable prefix identity for blob attachments, independent of model, fitting, and expiring URIs. */

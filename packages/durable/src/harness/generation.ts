@@ -6,7 +6,6 @@ import type {
 	AssistantMessage,
 	AssistantMessageEvent,
 	DeferredHandle,
-	Message,
 	Model,
 	ModelsSimpleStreamOptions,
 	ModelThinkingLevel,
@@ -37,7 +36,7 @@ import { equal } from "@earendil-works/pi-schema";
 import { AssistantEntry, CompactionEntry, ResetEntry, SilentTurnEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { StorageCapacityError } from "../errors.ts";
-import type { PersistedMessage, StoredMedia } from "../media/content.ts";
+import { type HookMessage, isStoredMedia, type PersistedMessage, type StoredMedia } from "../media/content.ts";
 import { isMediaBlobRef } from "../media/contract.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
 import { defineTask } from "../tasks.ts";
@@ -1030,13 +1029,13 @@ async function requestMessages(
 	committed: readonly PersistedMessage[],
 	context: Context,
 ): Promise<readonly PersistedMessage[]> {
-	let messages: readonly Message[] | undefined;
+	let messages: readonly HookMessage[] | undefined;
 	const files = new WeakMap<object, StoredMedia>();
 	const snapshots = new WeakMap<object, JsonValue>();
 	// Keep the original base64 strings as keys rather than concatenating a second copy of each payload.
 	// Keying by `part.type` (not `mimeType`) lets a hook correct `mimeType` while preserving blob identity.
 	const payloads = new Map<string, Map<string, StoredMedia>>();
-	// Deferred video/document proxies carry `source: { kind: "file", path: blobRef, ... }`.
+	// Deferred video/document file proxies (`source.path = blobRef`) and oversized `StoredAudio` (`blobRef`).
 	const deferredFiles = new Map<string, StoredMedia>();
 	await runtime.hooks.each("beforeRequest", async (hook) => {
 		if (messages === undefined) {
@@ -1053,6 +1052,10 @@ async function requestMessages(
 					}
 					snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
 					if (part.type === "text") {
+						continue;
+					}
+					if (isStoredMedia(part)) {
+						deferredFiles.set(`${part.type}:${part.blobRef}`, stored);
 						continue;
 					}
 					if (part.data === undefined) {
@@ -1087,6 +1090,14 @@ async function requestMessages(
 			}
 			if (part.type === "text") {
 				return part;
+			}
+			if (isStoredMedia(part)) {
+				const stored = deferredFiles.get(`${part.type}:${part.blobRef}`);
+				if (!stored) {
+					return part;
+				}
+				const { blobRef, sha256, size } = stored;
+				return { ...part, blobRef, sha256, size };
 			}
 			if (part.data === undefined) {
 				if (part.source.kind !== "file") {

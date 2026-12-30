@@ -7,7 +7,6 @@ import type {
 	AssistantMessage,
 	CacheRetention,
 	ClientIdentity,
-	Message,
 	Model,
 	Models,
 	ModelThinkingLevel,
@@ -21,7 +20,7 @@ import type {
 import type { Static } from "@earendil-works/pi-schema";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import type { ExecutionEnv, ShellOutputSkip, ShellOutputWindow } from "../env/index.ts";
-import type { PersistedContent, PersistedMessage } from "../media/content.ts";
+import type { HookMessage, PersistedContent, PersistedMessage } from "../media/content.ts";
 import type { MediaBlobStore } from "../media/contract.ts";
 import type { SignalKey, SignalResult, SignalState, SignalToken } from "../signals.ts";
 import type { ImageProcessor } from "../tools/image-processor.ts";
@@ -1290,10 +1289,10 @@ export type HookResult<T> = T | undefined | Promise<T | undefined>;
 export interface GenerationHooks {
 	/** Before every request attempt, including recovery; the result is used for that request only. */
 	beforeRequest(
-		request: { readonly messages: readonly Message[] },
+		request: { readonly messages: readonly HookMessage[] },
 		api: HookApi,
 		context: Context,
-	): HookResult<{ readonly messages: readonly Message[] }>;
+	): HookResult<{ readonly messages: readonly HookMessage[] }>;
 	/**
 	 * After pi-ai builds the provider request body, before it is sent; the result replaces the body and/or updates
 	 * outbound request headers for that prepared request (preserved across SDK retries until a new body is built).
