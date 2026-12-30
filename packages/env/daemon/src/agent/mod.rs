@@ -339,7 +339,7 @@ fn install(options: &Options) -> Result<(), String> {
             if let Some(record) = previous
                 .as_ref()
                 .filter(|record| record.kind != service::NONE)
-                && let Err(rollback_error) = service::install(state, Some(&record.name))
+                && let Err(rollback_error) = restart_managed_service(state, &record.name)
             {
                 return Err(format!("{error}; rollback failed: {rollback_error}"));
             }
@@ -359,7 +359,7 @@ fn install(options: &Options) -> Result<(), String> {
                 service::install(state, options.service_name.as_deref()).map(Some)
             }
         },
-        |name| service::install(state, Some(name)).map(|_| ()),
+        |name| restart_managed_service(state, name),
     )?;
     // A kept binary without a recorded version is this one, run from its installed place.
     if binary == Binary::Replaced || config.version.is_none() {
@@ -439,6 +439,23 @@ fn restore_file(path: &std::path::Path, bytes: Option<&[u8]>, private: bool) -> 
             Err(error) => Err(format!("{}: {error}", path.display())),
         },
     }
+}
+
+/// Restart a previously managed service during rollback; a manual-install fallback (`kind == NONE`, as on Linux when
+/// user systemd is unavailable) leaves the agent stopped, so treat it as a rollback failure carrying its manual notes.
+fn restart_managed_service(state: &State, name: &str) -> Result<(), String> {
+    verify_managed_restart(service::install(state, Some(name)))
+}
+
+fn verify_managed_restart(result: Result<service::Installed, String>) -> Result<(), String> {
+    let installed = result?;
+    if installed.record.kind == service::NONE {
+        if installed.notes.is_empty() {
+            return Err("service manager unavailable; agent was not restarted".into());
+        }
+        return Err(installed.notes.join("; "));
+    }
+    Ok(())
 }
 
 /// Run the post-stop install steps; if any step fails, restore the pre-install enrollment state before restarting the
@@ -1095,6 +1112,66 @@ mod tests {
         assert_eq!(restored, ["dev.pi.env.custom"]);
         assert_eq!(state.agent().unwrap(), Some(old_config.clone()));
         assert_eq!(state.credentials().unwrap(), Some(old_creds.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 4b. A manual-install fallback (`kind == none`) during rollback leaves the managed agent stopped and must be
+        //     reported as a rollback failure carrying its manual notes.
+        let (dir, state) = temp_state();
+        state.write_agent(&old_config).unwrap();
+        state.write_credentials(&old_creds).unwrap();
+        let snapshot = EnrollmentSnapshot::capture(&state).unwrap();
+        let err = install_steps::<_, (), (), _>(
+            &state,
+            &snapshot,
+            Some(&managed),
+            || {
+                state.write_credentials(&new_creds)?;
+                state.write_agent(&new_config)?;
+                Ok(new_config.clone())
+            },
+            |_| Err("copy failed".into()),
+            || Ok(None),
+            |name| {
+                verify_managed_restart(Ok(service::Installed {
+                    record: state::ServiceRecord {
+                        kind: service::NONE.into(),
+                        name: name.to_string(),
+                    },
+                    notes: vec![
+                        "No user service manager found. Start the agent manually.".into(),
+                        "Add to crontab.".into(),
+                    ],
+                    linger: None,
+                }))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "copy failed; rollback failed: No user service manager found. Start the agent manually.; Add to crontab."
+        );
+        assert_eq!(state.agent().unwrap(), Some(old_config.clone()));
+        assert_eq!(state.credentials().unwrap(), Some(old_creds.clone()));
+        assert_eq!(
+            verify_managed_restart(Ok(service::Installed {
+                record: state::ServiceRecord {
+                    kind: service::NONE.into(),
+                    name: "pi-env".into(),
+                },
+                notes: Vec::new(),
+                linger: None,
+            }))
+            .unwrap_err(),
+            "service manager unavailable; agent was not restarted"
+        );
+        assert!(
+            verify_managed_restart(Ok(service::Installed {
+                record: managed.clone(),
+                notes: Vec::new(),
+                linger: None,
+            }))
+            .is_ok()
+        );
         let _ = std::fs::remove_dir_all(&dir);
 
         // 5. Unmanaged (`kind == none`) restores state but does not invoke service restart.
