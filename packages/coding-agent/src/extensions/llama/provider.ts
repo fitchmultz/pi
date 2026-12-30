@@ -391,11 +391,20 @@ export function createLlamaProvider(): LlamaProviderController {
 					.map(async (entry) => {
 						const { id, status } = entry.model;
 						const cachedContextWindow = cachedContextWindows.get(id);
-						if (status.value !== "loaded" && status.value !== "sleeping") {
-							return toPiModel(entry, serverUrl, cachedThinking.get(id), cachedContextWindow);
+						let props: LlamaServerProps | undefined;
+						if (status.value === "loaded" || status.value === "sleeping") {
+							try {
+								props = await client.props({ model: id, signal: context.signal });
+							} catch (error) {
+								if (context.signal.aborted) throw error;
+							}
 						}
-						const props = await client.props({ model: id, signal: context.signal });
-						return toPiModel(entry, serverUrl, thinkingFromProps(props), cachedContextWindow);
+						return toPiModel(
+							entry,
+							serverUrl,
+							props ? thinkingFromProps(props) : cachedThinking.get(id),
+							cachedContextWindow,
+						);
 					}),
 			);
 			const refreshedClassifiers = selectable.map((entry) =>

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,6 +43,55 @@ describe("pi mcp", () => {
 		parked: { command: process.execPath, args: [FIXTURE], enabled: false },
 		bad: { args: ["no command"] },
 	};
+
+	it("W2-S17-10: passes through help flags belonging to the stdio server", async () => {
+		expect(await run(["--help"], undefined)).toMatchObject({
+			exitCode: 0,
+			output: expect.stringContaining("Usage:"),
+		});
+		expect(await run(["add", "--help"], undefined)).toMatchObject({
+			exitCode: 0,
+			output: expect.stringContaining("Usage:"),
+		});
+		for (const command of [
+			["--", "npx", "-h"],
+			["cmd", "--help"],
+			["--description", "demo", "cmd", "-h"],
+		]) {
+			const { exitCode, agentDir } = await run(["add", "x", ...command], undefined);
+			expect(exitCode).toBe(0);
+			expect(readConfig(join(agentDir, "mcp.json"))).toMatchObject({
+				mcpServers: { x: { command: command.at(-2), args: [command.at(-1)] } },
+			});
+		}
+	});
+
+	it.each(["2147483.648", "0.0001"])("W2-S17-11: rejects an unrepresentable login timeout of %s", async (seconds) => {
+		const result = await run(["login", "remote", "--timeout", seconds], {
+			remote: { url: "http://127.0.0.1:1/mcp" },
+		});
+		expect(result).toMatchObject({ exitCode: 1, output: expect.stringContaining("--timeout") });
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"W2-S17-12: atomically saves MCP config and creates it with private permissions",
+		async () => {
+			const { exitCode, agentDir } = await run(
+				["add", "remote", "--url", "https://example.com/mcp", "--header", "Authorization=Bearer example"],
+				undefined,
+			);
+			expect(exitCode).toBe(0);
+			const path = join(agentDir, "mcp.json");
+			const original = statSync(path);
+			expect(original.mode & 0o777).toBe(0o600);
+			const added = await run(["add", "x", "--", "cmd"], undefined, agentDir);
+			expect(added.exitCode).toBe(0);
+			expect(statSync(path).ino).not.toBe(original.ino);
+			expect(readConfig(path)).toMatchObject({
+				mcpServers: { remote: { headers: { Authorization: "Bearer example" } }, x: { command: "cmd" } },
+			});
+		},
+	);
 
 	it("lists servers with their state, tools, and errors, and fails while anything is wrong", async () => {
 		const { exitCode, output } = await run(["list"], servers);

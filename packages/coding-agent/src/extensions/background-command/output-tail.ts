@@ -18,15 +18,24 @@ function trimIncompleteAnsi(
 ): { cursor: number; beforePending: number } {
 	let cursor = initialCursor;
 	const scan = skipUtf8Continuation(bytes, 0, cursor);
-	const pending = splitIncompleteAnsiSuffix(bytes.subarray(scan, cursor).toString("utf8")).pending;
-	const pendingBytes = pending.length > 0 ? Buffer.byteLength(pending, "utf8") : 0;
-	if (pendingBytes === 0 || pendingBytes > cursor) {
+	const lookbehind = bytes.subarray(scan, cursor);
+	const { pending } = splitIncompleteAnsiSuffix(lookbehind.toString("utf8"));
+	if (pending.length === 0) {
 		return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending: cursor };
 	}
 	const leadStart = skipUtf8Continuation(bytes, cursor, count);
 	const lead = bytes.subarray(leadStart, Math.min(count, leadStart + MAX_PENDING_ANSI_LENGTH)).toString("utf8");
-	const beforePending = cursor - pendingBytes;
-	if (!stripAnsi(pending + lead).startsWith("\u001b")) {
+	// Count matching introducers from the end. Invalid UTF-8 cannot create ESC or C1 CSI,
+	// and an OSC payload can contain more than one ESC.
+	const introducer = pending[0];
+	let offset = lookbehind.length;
+	for (const character of pending) {
+		if (character === introducer) {
+			offset = lookbehind.lastIndexOf(introducer, offset - 1);
+		}
+	}
+	const beforePending = scan + offset;
+	if (!stripAnsi(pending + lead).startsWith(introducer)) {
 		cursor = beforePending;
 	}
 	return { cursor: skipUtf8Continuation(bytes, cursor, count), beforePending };

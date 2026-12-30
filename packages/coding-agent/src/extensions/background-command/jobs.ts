@@ -448,7 +448,7 @@ function cleanupFailedWorker(child: ReturnType<typeof spawn> | undefined): void 
 		return;
 	}
 	try {
-		child.kill("SIGKILL");
+		child.kill("SIGTERM");
 	} catch {
 		// The worker may already have exited or failed to spawn.
 	}

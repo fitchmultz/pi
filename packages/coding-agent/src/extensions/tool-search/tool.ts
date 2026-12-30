@@ -541,6 +541,7 @@ async function searchAndLoad(
 	tools: NonNullable<ToolSearchToolOptions["tools"]>,
 	query: string,
 	limit: number,
+	signal: AbortSignal | undefined,
 	ctx?: ExtensionToolContext,
 ): Promise<ToolSearchOutcome> {
 	const requestModel = ctx?.model && (await resolveRequestModel(ctx.model, ctx.agentDir, ctx.signal));
@@ -636,7 +637,11 @@ async function searchAndLoad(
 		foundCount > 0 || active.length > 0
 			? []
 			: matches.slice(0, limit).map(({ tool }) => ({ tool, active: declared.has(tool.name) }));
-	if (loaded.length > 0) tools.setActiveTools([...activeNames, ...loaded.map((tool) => tool.name)]);
+	if (loaded.length > 0) {
+		signal?.throwIfAborted();
+		ctx?.signal?.throwIfAborted();
+		tools.setActiveTools([...activeNames, ...loaded.map((tool) => tool.name)]);
+	}
 	return { loaded, inline, closest, active: [...new Set(active)], notOffered, unknown: [...new Set(unknown)] };
 }
 
@@ -737,13 +742,15 @@ export function createToolSearchToolDefinition(
 		callers: ["model"],
 		// A query can match any tool that is not declared yet.
 		reachesTools: () => "all",
-		async execute(_toolCallId, { query, limit }, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, { query, limit }, signal, _onUpdate, ctx) {
+			signal?.throwIfAborted();
+			ctx?.signal?.throwIfAborted();
 			if (query.trim() === "") throw new Error("query must not be empty");
 			const max = limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
 			if (!Number.isInteger(max) || max <= 0) throw new Error("limit must be a positive integer");
 			if (!options.tools)
 				return { content: [{ type: "text", text: "No matching tools found." }], details: { loaded: [] } };
-			const outcome = await searchAndLoad(options.tools, query, max, ctx);
+			const outcome = await searchAndLoad(options.tools, query, max, signal, ctx);
 			const unavailable = [...outcome.notOffered, ...outcome.unknown];
 			return {
 				content: [{ type: "text", text: describeOutcome(outcome, ctx?.tools ?? []) }],

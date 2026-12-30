@@ -852,6 +852,24 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		expect(getMessageText(nextTurnRead)).toContain("from-sub");
 	});
 
+	it("W2-S17-19: lets a namespaced SDK call through after a local change_dir failure", async () => {
+		const h = await createHarness({ extensionFactories: [createChangeWorkingDirExtension()] });
+		harnesses.push(h);
+		await h.session.bindExtensions({ uiContext: createTestUiContext() });
+		const runner = h.session.extensionRunner;
+		await runner.emit({
+			type: "tool_execution_end",
+			toolName: "change_dir",
+			toolCallId: "local-change",
+			isError: true,
+			result: { content: [{ type: "text", text: "Missing directory" }] },
+		});
+		const localCall = { type: "tool_call", toolName: "read", toolCallId: "read", input: { path: "test" } } as const;
+		const namespaced = { ...localCall, toolCallId: "remote-read", namespace: "remote" };
+		await expect(runner.emitToolCall(localCall)).resolves.toMatchObject({ block: true });
+		await expect(runner.emitToolCall(namespaced)).resolves.toBeUndefined();
+	});
+
 	it("PIF-385: direct and nested reads give the same runnable long-line hint without rewriting file data", async () => {
 		const h = await createHarness({
 			initialActiveToolNames: ["read", "codemode", "change_dir"],

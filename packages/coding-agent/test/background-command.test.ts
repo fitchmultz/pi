@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
+import { ChildProcess, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -266,6 +267,45 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		expect(readBackgroundCommand(jobs, job.id)).toEqual(job);
 		expect(existsSync(marker)).toBe(false);
 	});
+	it("W2-S17-04: tears down the shell when the worker handshake fails after it started", async () => {
+		const shellPidFile = join(root, "shell.pid");
+		const release = join(root, "release");
+		const ready = Promise.withResolvers<ChildProcess>();
+		const holdReady = vi.spyOn(ChildProcess.prototype, "emit").mockImplementation(function (
+			this: ChildProcess,
+			event: string | symbol,
+			...args: unknown[]
+		) {
+			if (event === "message" && args[0] === "ready") {
+				ready.resolve(this);
+				return false;
+			}
+			return EventEmitter.prototype.emit.call(this, event, ...args);
+		});
+		const launching = start(
+			`echo "$$" > ${quote(shellPidFile)}; while [ -d ${quote(root)} ] && [ ! -f ${quote(release)} ]; do sleep 0.02; done`,
+			{ timeout: 60 },
+		);
+		try {
+			const child = await ready.promise;
+			await until(() => existsSync(shellPidFile) && readFileSync(shellPidFile, "utf8").trim() !== "");
+			const shellPid = Number(readFileSync(shellPidFile, "utf8"));
+			const exited = new Promise((resolve) => {
+				child.once("exit", (code, signal) => resolve([code, signal]));
+			});
+			const error = new Error("Worker handshake failed");
+			child.emit("error", error);
+			await expect(launching).rejects.toBe(error);
+			child.ref();
+
+			expect(await exited).toEqual([0, null]);
+			expect(listBackgroundCommands(jobs)).toMatchObject([{ status: "cancelled" }]);
+			expect(() => process.kill(shellPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+		} finally {
+			holdReady.mockRestore();
+			writeFileSync(release, "");
+		}
+	});
 	it("does not launch the shell if cancellation is already on disk when the worker boots", async () => {
 		const marker = join(root, "shell-launched");
 		const { id, directory } = writeStartingJob(`printf unexpected > ${quote(marker)}`);
@@ -292,6 +332,42 @@ syncBuiltinESMExports();`,
 		expect((await cancelBackgroundCommand(jobs, id)).status).toBe("cancelled");
 		await exited;
 		expect(existsSync(join(directory, "cancel"))).toBe(true);
+	});
+	it("W2-S17-05: starts at the OSC introducer when the byte window splits a UTF-8 character", () => {
+		const logFile = join(root, "output.log");
+		const suffix = "tail\n";
+		writeFileSync(logFile, `prior text\u001b]0;🙂\u0007${suffix}`);
+		expect(
+			backgroundCommandOutputTail(
+				{ id: "test", command: "test", cwd: root, createdAt: "", logFile, status: "succeeded" },
+				{ maxBytes: Buffer.byteLength(suffix) + 4 },
+			),
+		).toBe(suffix);
+	});
+	it("W2-S17-05: does not reach back into an incomplete C1 escape", () => {
+		const logFile = join(root, "output.log");
+		const suffix = "!\u001b[0mtail\n";
+		writeFileSync(logFile, `prior text\u009b${suffix}`);
+		expect(
+			backgroundCommandOutputTail(
+				{ id: "test", command: "test", cwd: root, createdAt: "", logFile, status: "succeeded" },
+				{ maxBytes: Buffer.byteLength(suffix) },
+			),
+		).toBe("!tail\n");
+	});
+	it.each([
+		{ kind: "ESC CSI", sequence: "\u001b[31m", maxBytes: 4 },
+		{ kind: "C1 CSI", sequence: "\u009b31m", maxBytes: 4 },
+		{ kind: "OSC with an embedded ESC and split emoji", sequence: "\u001b]0;title\u001btext🙂\u0007", maxBytes: 7 },
+	])("W2-S17-05: finds the $kind introducer after a malformed UTF-8 prefix", ({ sequence, maxBytes }) => {
+		const logFile = join(root, "output.log");
+		writeFileSync(logFile, Buffer.concat([Buffer.from([0x41, 0xff]), Buffer.from(`${sequence}red`)]));
+		expect(
+			backgroundCommandOutputTail(
+				{ id: "test", command: "test", cwd: root, createdAt: "", logFile, status: "succeeded" },
+				{ maxBytes },
+			),
+		).toBe("red");
 	});
 	it("caps readable UTF-8 status tails without modifying raw logs", async () => {
 		const output = `\u001b[32m${"😀".repeat(5000)}\u001b[0m\n`;

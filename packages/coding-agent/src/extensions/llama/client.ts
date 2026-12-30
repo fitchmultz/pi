@@ -274,22 +274,30 @@ export class LlamaClient {
 		const headers = new Headers();
 		if (this.apiKey) headers.set("Authorization", `Bearer ${this.apiKey}`);
 		const response = await this.fetchServer("/models/sse", { headers, signal });
-		if (!response.ok || !response.body) throw new Error(`llama.cpp SSE returned HTTP ${response.status}`);
+		if (!response.ok || !response.body) {
+			await response.body?.cancel().catch(() => {});
+			throw new Error(`llama.cpp SSE returned HTTP ${response.status}`);
+		}
 		const reader = response.body.getReader();
 		const sse = new SseDecoder();
-		while (true) {
-			const chunk = await reader.read();
-			if (chunk.done) break;
-			for (const { data } of sse.push(chunk.value)) {
-				if (data) {
-					try {
-						const event = JSON.parse(data) as LlamaModelEvent;
-						if (event && typeof event.model === "string" && typeof event.event === "string") onEvent(event);
-					} catch {
-						// Ignore malformed events; catalog polling remains authoritative.
+		try {
+			while (true) {
+				const chunk = await reader.read();
+				if (chunk.done) break;
+				for (const { data } of sse.push(chunk.value)) {
+					if (data) {
+						try {
+							const event = JSON.parse(data) as LlamaModelEvent;
+							if (event && typeof event.model === "string" && typeof event.event === "string") onEvent(event);
+						} catch {
+							// Ignore malformed events; catalog polling remains authoritative.
+						}
 					}
 				}
 			}
+		} finally {
+			await reader.cancel().catch(() => {});
+			reader.releaseLock();
 		}
 	}
 

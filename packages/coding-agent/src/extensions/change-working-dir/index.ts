@@ -113,15 +113,15 @@ function registerAdmission(deps: {
 		};
 	});
 	pi.on("tool_call", (event, ctx) => {
+		// An SDK host may dispatch namespaced calls with the same short names as local tools.
+		if ("namespace" in event && event.namespace !== undefined) {
+			return;
+		}
 		if (failed && event.parentToolCallId === undefined) {
 			return {
 				block: true,
 				reason: "Skipped because change_dir failed earlier in this tool batch.",
 			};
-		}
-		// An SDK host may dispatch namespaced calls with the same short names as local tools.
-		if ("namespace" in event && event.namespace !== undefined) {
-			return;
 		}
 		// Extensions can replace a builtin with registerTool even after the session starts.
 		if (

@@ -599,8 +599,8 @@ export async function runWithProgress<T>(
 			await options.cancel();
 		} finally {
 			controller.abort(new Error("Cancelled"));
+			await settled;
 		}
-		await settled;
 		return { cancelled: true };
 	}
 
