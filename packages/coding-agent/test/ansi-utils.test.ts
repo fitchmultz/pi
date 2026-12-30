@@ -124,6 +124,18 @@ describe("stripAnsi", () => {
 		expect(stripAnsi("\x1b[?1l\x1b>42 files")).toBe("42 files");
 		expect(stripAnsi("\x1b<10 items")).toBe("10 items");
 	});
+
+	it("strips closed OSC sequences with embedded ESC bytes and stays linear on unclosed OSC bursts", () => {
+		expect(stripAnsi("before\x1b]0;title\x1bmore\x1b\\after")).toBe("beforeafter");
+		expect(stripAnsi("\x1b]0;t\x07\x1b[31mhi\x1b]zunclosed\x1b[0m")).toBe("hi\x1b]zunclosed");
+
+		const unclosedOnly = "\x1b]".repeat(20_000);
+		const mixedUnclosed = `\x1b]8;;https://example.com\x07ok${"\x1b]".repeat(20_000)}`;
+		const start = performance.now();
+		expect(stripAnsi(unclosedOnly)).toBe(unclosedOnly);
+		expect(stripAnsi(mixedUnclosed)).toBe(`ok${unclosedOnly}`);
+		expect(performance.now() - start).toBeLessThan(500);
+	});
 });
 
 describe("splitIncompleteAnsiSuffix", () => {

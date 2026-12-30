@@ -305,22 +305,20 @@ async function downloadTool(tool: "fd" | "rg"): Promise<string> {
 	mkdirSync(toolsDir, { recursive: true });
 
 	const downloadUrl = `https://github.com/${config.repo}/releases/download/${config.tagPrefix}${version}/${assetName}`;
-	const archivePath = join(toolsDir, assetName);
+	const uniqueSuffix = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+	const archivePath = join(toolsDir, `download_tmp_${uniqueSuffix}_${assetName}`);
 	const binaryExt = plat === "win32" ? ".exe" : "";
 	const binaryPath = join(toolsDir, config.binaryName + binaryExt);
 
-	// Download
-	await downloadFile(downloadUrl, archivePath);
-
 	// Extract into a unique temp directory. fd and rg downloads can run concurrently
 	// during startup, so sharing a fixed directory causes races.
-	const extractDir = join(
-		toolsDir,
-		`extract_tmp_${config.binaryName}_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
-	);
-	mkdirSync(extractDir, { recursive: true });
+	const extractDir = join(toolsDir, `extract_tmp_${config.binaryName}_${uniqueSuffix}`);
 
 	try {
+		// Download
+		await downloadFile(downloadUrl, archivePath);
+
+		mkdirSync(extractDir, { recursive: true });
 		if (assetName.endsWith(".tar.gz")) {
 			extractTarGzArchive(archivePath, extractDir, assetName);
 		} else if (assetName.endsWith(".zip")) {
@@ -340,16 +338,15 @@ async function downloadTool(tool: "fd" | "rg"): Promise<string> {
 			extractedBinary = findBinaryRecursively(extractDir, binaryFileName) ?? undefined;
 		}
 
-		if (extractedBinary) {
-			renameSync(extractedBinary, binaryPath);
-		} else {
+		if (!extractedBinary) {
 			throw new Error(`Binary not found in archive: expected ${binaryFileName} under ${extractDir}`);
 		}
 
-		// Make executable (Unix only)
+		// Make executable before atomic publish so a non-executable binary is never exposed (Unix only)
 		if (plat !== "win32") {
-			chmodSync(binaryPath, 0o755);
+			chmodSync(extractedBinary, 0o755);
 		}
+		renameSync(extractedBinary, binaryPath);
 	} finally {
 		// Cleanup
 		rmSync(archivePath, { force: true });

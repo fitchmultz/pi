@@ -11,19 +11,25 @@ const normalizeNewlines = (value: string): string => value.replace(/\r\n/g, "\n"
 const extractFrontmatter = (content: string): { yamlString: string | null; body: string } => {
 	const normalized = normalizeNewlines(stripBom(content));
 
-	if (!normalized.startsWith("---")) {
+	if (!normalized.startsWith("---\n")) {
 		return { yamlString: null, body: normalized };
 	}
 
-	const endIndex = normalized.indexOf("\n---", 3);
-	if (endIndex === -1) {
-		return { yamlString: null, body: normalized };
+	let searchFrom = 3;
+	while (true) {
+		const endIndex = normalized.indexOf("\n---", searchFrom);
+		if (endIndex === -1) {
+			return { yamlString: null, body: normalized };
+		}
+		const afterClose = endIndex + 4;
+		if (afterClose === normalized.length || normalized[afterClose] === "\n") {
+			return {
+				yamlString: normalized.slice(4, endIndex),
+				body: normalized.slice(afterClose).trim(),
+			};
+		}
+		searchFrom = afterClose;
 	}
-
-	return {
-		yamlString: normalized.slice(4, endIndex),
-		body: normalized.slice(endIndex + 4).trim(),
-	};
 };
 
 export const parseFrontmatter = <T extends Record<string, unknown> = Record<string, unknown>>(

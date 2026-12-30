@@ -360,6 +360,7 @@ function watchdogEnvironment(path: string): NodeJS.ProcessEnv {
  */
 class DetachedChildWatchdog {
 	private child: ChildProcessByStdio<Writable, null, null> | undefined;
+	private childSpawned = false;
 	private readonly ownedProcessGroups = new Set<number>();
 	private readonly launcher: OwnedProcessGroupLauncher;
 	private closing = false;
@@ -393,10 +394,18 @@ class DetachedChildWatchdog {
 			this.respawnTimer = undefined;
 		}
 		const child = this.child;
+		const liveWatchdog =
+			child !== undefined &&
+			this.childSpawned &&
+			child.pid !== undefined &&
+			child.exitCode === null &&
+			child.signalCode === null;
 		this.child = undefined;
-		if (child) {
+		this.childSpawned = false;
+		if (liveWatchdog) {
 			child.stdin.end();
 		} else {
+			child?.stdin.destroy();
 			for (const pid of this.ownedProcessGroups) {
 				try {
 					process.kill(-pid, "SIGSTOP");
@@ -444,11 +453,22 @@ class DetachedChildWatchdog {
 			return;
 		}
 		this.child = child;
+		this.childSpawned = child.pid !== undefined;
 		this.childStartedAt = Date.now();
 		child.stdin.on("error", () => {});
 		(child.stdin as Socket).unref();
 		child.unref();
-		for (const pid of this.ownedProcessGroups) this.send(`+${pid}`);
+		child.once("spawn", () => {
+			if (this.child !== child) return;
+			const wasSpawned = this.childSpawned;
+			this.childSpawned = true;
+			if (!wasSpawned) {
+				for (const pid of this.ownedProcessGroups) this.send(`+${pid}`);
+			}
+		});
+		if (this.childSpawned) {
+			for (const pid of this.ownedProcessGroups) this.send(`+${pid}`);
+		}
 		child.once("error", () => this.onWatchdogFailure(child));
 		child.once("exit", () => this.onWatchdogFailure(child));
 	}
@@ -456,6 +476,7 @@ class DetachedChildWatchdog {
 	private onWatchdogFailure(child?: ChildProcessByStdio<Writable, null, null>): void {
 		if (child !== undefined && this.child !== child) return;
 		this.child = undefined;
+		this.childSpawned = false;
 		if (this.closing || this.respawnTimer || this.ownedProcessGroups.size === 0) return;
 		if (child !== undefined && Date.now() - this.childStartedAt >= WATCHDOG_HEALTHY_LIFETIME_MS) {
 			this.respawnAttempts = 0;

@@ -1,6 +1,11 @@
 import { convertImageBytesToPng } from "./image-convert.ts";
 import { compressImageLosslessly } from "./image-lossless.ts";
-import { formatDimensionNote, type ImageResizeOptions, resizeImage } from "./image-resize.ts";
+import {
+	DEFAULT_IMAGE_RESIZE_MAX_BYTES,
+	formatDimensionNote,
+	type ImageResizeOptions,
+	resizeImage,
+} from "./image-resize.ts";
 import { getPngBytesDimensions } from "./mime.ts";
 
 export interface ProcessImageOptions {
@@ -92,11 +97,32 @@ export async function processImage(
 		// losslessly without falling back to lossy JPEG re-encoding.
 		const maxWidth = options?.resizeOptions?.maxWidth ?? 2000;
 		const maxHeight = options?.resizeOptions?.maxHeight ?? 2000;
+		const maxBytes = options?.resizeOptions?.maxBytes ?? DEFAULT_IMAGE_RESIZE_MAX_BYTES;
 		const pngDims = normalized.mimeType === "image/png" ? getPngBytesDimensions(normalized.bytes) : null;
 		const needsDimensionResize = pngDims !== null && (pngDims.width > maxWidth || pngDims.height > maxHeight);
+		options?.signal?.throwIfAborted();
 		const candidate = needsDimensionResize
 			? normalized
 			: await compressImageLosslessly(normalized.bytes, normalized.mimeType);
+		options?.signal?.throwIfAborted();
+
+		const candidateBase64Size = Math.ceil(candidate.bytes.byteLength / 3) * 4;
+		if (
+			pngDims !== null &&
+			!needsDimensionResize &&
+			candidate.mimeType === "image/webp" &&
+			candidateBase64Size < maxBytes
+		) {
+			const hints: string[] = [];
+			const convertedHint = conversionHint(normalized.convertedFrom, candidate.mimeType);
+			if (convertedHint) hints.push(convertedHint);
+			return {
+				ok: true,
+				data: Buffer.from(candidate.bytes).toString("base64"),
+				mimeType: candidate.mimeType,
+				hints,
+			};
+		}
 
 		const resized = await resizeImage(candidate.bytes, candidate.mimeType, options?.resizeOptions, options?.signal);
 		if (!resized) {

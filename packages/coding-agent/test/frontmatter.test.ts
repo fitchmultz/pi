@@ -44,6 +44,34 @@ describe("parseFrontmatter", () => {
 		const input = "---\n# just a comment\n---\nBody";
 		const { frontmatter } = parseFrontmatter(input);
 		expect(frontmatter).toEqual({});
+
+		expect(parseFrontmatter("---\n---")).toEqual({ frontmatter: {}, body: "" });
+		expect(parseFrontmatter("---\n---\n\nBody")).toEqual({ frontmatter: {}, body: "Body" });
+		expect(parseFrontmatter("---\nname: test\n---")).toEqual({ frontmatter: { name: "test" }, body: "" });
+	});
+
+	it("requires standalone opening and closing --- delimiter lines", () => {
+		for (const nonFrontmatter of [
+			"----\nname: test\n---\nBody",
+			"---title\nname: test\n---\nBody",
+			"---\nname: test\n----\nBody",
+			"---\nname: test\n---suffix\nBody",
+			"---",
+		]) {
+			expect(parseFrontmatter(nonFrontmatter)).toEqual({ frontmatter: {}, body: nonFrontmatter });
+		}
+
+		const withEmbeddedRule = '---\nvalue: "before\\n----\\nafter"\n# ----\n---\nBody';
+		expect(parseFrontmatter<Record<string, string>>(withEmbeddedRule)).toEqual({
+			frontmatter: { value: "before\n----\nafter" },
+			body: "Body",
+		});
+
+		const withNonStandaloneDashLines = "---\n----: divider\n---title: heading\n---\nBody";
+		expect(parseFrontmatter<Record<string, string>>(withNonStandaloneDashLines)).toEqual({
+			frontmatter: { "----": "divider", "---title": "heading" },
+			body: "Body",
+		});
 	});
 });
 

@@ -29,7 +29,15 @@ export function runClipboardCommand(
 			resolve(result);
 		};
 		const abort = (): void => {
-			child.kill("SIGKILL");
+			if (process.platform !== "win32" && child.pid !== undefined) {
+				try {
+					process.kill(-child.pid, "SIGKILL");
+				} catch {
+					child.kill("SIGKILL");
+				}
+			} else {
+				child.kill("SIGKILL");
+			}
 			child.stdout?.destroy();
 			child.stdin?.destroy();
 			finish(undefined);

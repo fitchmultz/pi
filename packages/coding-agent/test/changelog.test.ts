@@ -55,6 +55,24 @@ describe("normalizeChangelogLinks", () => {
 			].join("\n"),
 		);
 	});
+
+	test("preserves balanced single-level parentheses in markdown link targets", () => {
+		const markdown = [
+			"[Guide](docs/guide(v2).md)",
+			'[Guide titled](docs/guide(v2).md "v2 guide")',
+			"([Guide anchored](docs/guide(v2).md#sec(1)))",
+			"[Wiki](https://en.wikipedia.org/wiki/Foo_(bar))",
+		].join("\n");
+
+		expect(normalizeChangelogLinks(markdown, entry)).toBe(
+			[
+				"[Guide](https://github.com/earendil-works/pi/blob/v0.79.0/packages/coding-agent/docs/guide(v2).md)",
+				'[Guide titled](https://github.com/earendil-works/pi/blob/v0.79.0/packages/coding-agent/docs/guide(v2).md "v2 guide")',
+				"([Guide anchored](https://github.com/earendil-works/pi/blob/v0.79.0/packages/coding-agent/docs/guide(v2).md#sec(1)))",
+				"[Wiki](https://en.wikipedia.org/wiki/Foo_(bar))",
+			].join("\n"),
+		);
+	});
 });
 
 describe("getForkChangelog", () => {
