@@ -237,14 +237,10 @@ async function readBodyText(
 ): Promise<{ text: string; truncated: boolean }> {
 	signal.throwIfAborted();
 	if (!response.body) return { text: "", truncated: false };
-	const reader = response.body.getReader();
+	const reader = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal }).getReader();
 	const decoder = new TextDecoder();
 	let text = "";
 	let remaining = maxBytes;
-	const onAbort = () => {
-		void reader.cancel(signal.reason).catch(() => {});
-	};
-	signal.addEventListener("abort", onAbort, { once: true });
 	try {
 		while (true) {
 			const { done, value } = await reader.read();
@@ -259,7 +255,6 @@ async function readBodyText(
 			text += decoder.decode(value, { stream: true });
 		}
 	} finally {
-		signal.removeEventListener("abort", onAbort);
 		reader.releaseLock();
 	}
 }

@@ -230,7 +230,12 @@ async function followRedirects(
 	const headers = new Headers(request.headers);
 	// Reading a body that is a stream waits for its writer, which an abort must not.
 	signal.throwIfAborted();
-	let body = request.body === null ? undefined : await readRequestBody(request.body, signal);
+	let body =
+		request.body === null
+			? undefined
+			: await new Response(
+					request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal }),
+				).bytes();
 	for (let redirects = 0; ; redirects++) {
 		const response = await dispatch({ method, url, headers, body, signal, redirected: redirects > 0 });
 		if (!REDIRECT_STATUSES.has(response.status) || request.redirect === "manual") return response;
@@ -256,38 +261,6 @@ async function followRedirects(
 			for (const name of strip) headers.delete(name);
 		}
 		url = next;
-	}
-}
-
-async function readRequestBody(
-	body: ReadableStream<Uint8Array>,
-	signal: AbortSignal,
-): Promise<Uint8Array<ArrayBuffer>> {
-	const reader = body.getReader();
-	const onAbort = () => {
-		void reader.cancel(signal.reason).catch(() => {});
-	};
-	signal.addEventListener("abort", onAbort, { once: true });
-	try {
-		const chunks: Uint8Array[] = [];
-		let size = 0;
-		while (true) {
-			const { done, value } = await reader.read();
-			signal.throwIfAborted();
-			if (done) break;
-			chunks.push(value);
-			size += value.byteLength;
-		}
-		const bytes = new Uint8Array(size);
-		let offset = 0;
-		for (const chunk of chunks) {
-			bytes.set(chunk, offset);
-			offset += chunk.byteLength;
-		}
-		return bytes;
-	} finally {
-		signal.removeEventListener("abort", onAbort);
-		reader.releaseLock();
 	}
 }
 
