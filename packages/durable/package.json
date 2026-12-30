@@ -48,6 +48,12 @@
 			"import": "./dist/tools/edit-diff.js",
 			"default": "./dist/tools/edit-diff.js"
 		},
+		"./tools/search-bounds": {
+			"source": "./src/tools/search-bounds.ts",
+			"types": "./dist/tools/search-bounds.d.ts",
+			"import": "./dist/tools/search-bounds.js",
+			"default": "./dist/tools/search-bounds.js"
+		},
 		"./tools/stay-silent": {
 			"source": "./src/tools/stay-silent.ts",
 			"types": "./dist/tools/stay-silent.d.ts",

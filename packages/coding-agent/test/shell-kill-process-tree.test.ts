@@ -132,6 +132,34 @@ describe("killTrackedDetachedChildren", () => {
 		expect(vi.mocked(process.kill).mock.calls).toEqual([[-1234, "SIGKILL"]]);
 	});
 
+	it("starts the search watchdog with the Android system shell when PREFIX is invalid", () => {
+		Object.defineProperty(process, "platform", { configurable: true, value: "android" });
+		vi.stubEnv("PREFIX", "relative/termux");
+		const write = vi.fn<(line: string) => void>();
+		spawnMock.mockReturnValue({
+			pid: 9001,
+			exitCode: null,
+			signalCode: null,
+			stdin: { destroyed: false, on: () => {}, unref: () => {}, end: () => {}, write },
+			unref: () => {},
+			once: () => {},
+		});
+		try {
+			watchOwnedProcessGroup(1234);
+			watchOwnedProcessGroup(5678);
+			expect(spawnMock).toHaveBeenCalledTimes(1);
+			expect(spawnMock).toHaveBeenCalledWith(
+				"/system/bin/sh",
+				["-c", expect.stringContaining("/system/bin/sleep"), "pi-watchdog"],
+				expect.objectContaining({ env: process.env }),
+			);
+			expect(write.mock.calls).toEqual([["+1234\n"], ["+5678\n"]]);
+		} finally {
+			killTrackedDetachedChildren();
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it.each([
 		{
 			platform: "linux" as const,

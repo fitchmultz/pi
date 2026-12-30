@@ -27,6 +27,13 @@ import {
 	utf8ByteLength,
 } from "../truncate.ts";
 import { requireEnv } from "./env.ts";
+import {
+	DEFAULT_SEARCH_TIMEOUT_SECONDS,
+	formatShellSearchTimeoutMessage,
+	MAX_SEARCH_TIMEOUT_SECONDS,
+	resolveShellTimeout,
+	type ShellTimeout,
+} from "./search-bounds.ts";
 
 /** Default foreground timeout in seconds when no explicit `timeout` argument is supplied. */
 export const DEFAULT_TIMEOUT_SECONDS = 120;
@@ -173,8 +180,7 @@ async function prepareExecution(
 async function runCommand(
 	commands: readonly (string | readonly string[])[],
 	execution: BashExecution,
-	timeout: number,
-	isDefaultTimeout: boolean,
+	timeout: ShellTimeout,
 	limits: ShellLimits,
 	api: ToolExecutionApi,
 	context: Context,
@@ -188,7 +194,7 @@ async function runCommand(
 				cwd: execution.cwd,
 				env: execution.env,
 				inheritEnv: execution.inheritEnv,
-				timeout,
+				timeout: timeout.effectiveTimeoutSeconds,
 				onOutput: (text, _context, info) => api.output(text, info.skipped),
 				spill: { afterBytes: limits.maxBytes, afterLines: limits.maxLines },
 				// An environment may then omit output outside the retained tail and report the omission.
@@ -207,7 +213,25 @@ async function runCommand(
 	if (!result.ok) {
 		if (result.error.code === "aborted" && context.abortSignal?.aborted) throw result.error;
 		if (result.error.code === "timeout") {
-			throw new Error(timeoutMessage(timeout, result.error.exited, isDefaultTimeout));
+			const { effectiveTimeoutSeconds, isDefaultTimeout, clampedFromSeconds } = timeout;
+			const { exited } = result.error;
+			throw new Error(
+				timeout.kind === "search"
+					? formatShellSearchTimeoutMessage({
+							timeoutSeconds: effectiveTimeoutSeconds,
+							isDefaultTimeout,
+							...(clampedFromSeconds === undefined ? {} : { clampedFromSeconds }),
+							...(exited === undefined
+								? {}
+								: {
+										shellExit: {
+											exitCode: exited.exitCode,
+											afterSeconds: Math.round(exited.afterMs / 100) / 10,
+										},
+									}),
+						})
+					: timeoutMessage(effectiveTimeoutSeconds, exited, isDefaultTimeout),
+			);
 		}
 		if (result.error.code === "aborted") throw new Error("Command aborted");
 		throw result.error;
@@ -370,6 +394,8 @@ function timeoutMessage(timeout: number, exited: ExecutionError["exited"], isDef
 	return `${detail}\n\nPass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds if you need the foreground result in this turn, or split longer work into shorter commands.`;
 }
 
+const searchLimitDescription = `Filesystem and content searches time out after ${DEFAULT_SEARCH_TIMEOUT_SECONDS} seconds by default and at most ${MAX_SEARCH_TIMEOUT_SECONDS} seconds.`;
+
 /**
  * Runs a command through the environment's shell. Its output streams to `api.output()`, where the Harness keeps the
  * tail within the limits (`maxLines`, `maxBytes`; the defaults without them); the result content is that retained output. The retained window goes to the
@@ -381,15 +407,19 @@ export function createBashTool(options?: BashToolOptions): ToolRegistration<type
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "bash",
-		description: `Execute a bash command in the current working directory. ${outputLine(limits)} If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work.`,
+		description: `Execute a bash command in the current working directory. ${outputLine(limits)} If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work. ${searchLimitDescription}`,
 		parameters: bashSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
 		async execute(args, api, context) {
 			validateTimeout(args.timeout);
-			const timeout = args.timeout ?? DEFAULT_TIMEOUT_SECONDS;
+			const timeout = resolveShellTimeout({
+				command: args.command,
+				requestedTimeout: args.timeout,
+				defaultTimeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
+			});
 			const execution = await prepareExecution(args.command, options, api, context);
-			return runCommand([execution.command], execution, timeout, args.timeout === undefined, limits, api, context);
+			return runCommand([execution.command], execution, timeout, limits, api, context);
 		},
 	});
 }
@@ -408,19 +438,24 @@ export function createPowerShellTool(options?: PowerShellToolOptions): ToolRegis
 	const limits = shellLimits(options);
 	return defineTool({
 		name: "powershell",
-		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work.`,
+		description: `Execute a PowerShell command in the current working directory. ${outputLine(limits)} If a background command tool is available, use it for builds, test suites, or watches expected to exceed 60 seconds. Commands without an explicit timeout stop after ${DEFAULT_TIMEOUT_SECONDS} seconds; pass an explicit timeout up to ${MAX_TIMEOUT_SECONDS} seconds for longer foreground work. ${searchLimitDescription}`,
 		parameters: powershellSchema,
 		structuredOutputSchema: shellStructuredOutputSchema,
 		outputLimits: { ...limits, retain: "tail" },
 		async execute(args, api, context) {
 			validateTimeout(args.timeout);
-			const timeout = args.timeout ?? DEFAULT_TIMEOUT_SECONDS;
+			const timeout = resolveShellTimeout({
+				command: args.command,
+				shell: "powershell",
+				requestedTimeout: args.timeout,
+				defaultTimeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
+			});
 			const execution = await prepareExecution(args.command, options, api, context);
 			const script = `${UTF8_OUTPUT}\n${execution.command}`;
 			const commands = programs.map((program) => [program, ...POWERSHELL_ARGS, script]);
 			// pwsh spends ~25 ms of every start on telemetry, and this starts one per command.
 			const env = { POWERSHELL_TELEMETRY_OPTOUT: "1", ...execution.env };
-			return runCommand(commands, { ...execution, env }, timeout, args.timeout === undefined, limits, api, context);
+			return runCommand(commands, { ...execution, env }, timeout, limits, api, context);
 		},
 	});
 }

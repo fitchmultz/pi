@@ -96,7 +96,12 @@ export async function spawnSearchTool(tool: "fd" | "rg", args: string[], signal?
 	const config = TOOLS[tool];
 	const start = async (command: string) => {
 		if (signal?.aborted) throw new Error("Operation aborted");
-		const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(command, args, {
+			cwd,
+			detached: process.platform !== "win32",
+			stdio: ["ignore", "pipe", "pipe"],
+			windowsHide: true,
+		});
 		try {
 			await once(child, "spawn");
 		} catch (error) {
