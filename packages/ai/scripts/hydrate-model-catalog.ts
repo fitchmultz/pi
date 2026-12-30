@@ -110,6 +110,7 @@ export function hydrateModelCatalog(
 	const providersDir = join(packageRoot, "src", "providers");
 	const stagingRoot = mkdtempSync(join(providersDir, ".model-hydration-"));
 	const stagedData = join(stagingRoot, "data");
+	let keepBackup = false;
 	try {
 		mkdirSync(stagedData);
 		for (const [name, content] of Object.entries(files)) writeFileSync(join(stagedData, name), content);
@@ -117,10 +118,24 @@ export function hydrateModelCatalog(
 		validateModelDataDirectory(structure, stagedData);
 		if (options.validateOnly) return;
 		const dataDir = join(providersDir, "data");
-		rmSync(dataDir, { recursive: true, force: true });
-		renameSync(stagedData, dataDir);
+		const backup = join(stagingRoot, "backup");
+		const hadData = existsSync(dataDir);
+		if (hadData) renameSync(dataDir, backup);
+		try {
+			renameSync(stagedData, dataDir);
+		} catch (error) {
+			if (hadData) {
+				try {
+					renameSync(backup, dataDir);
+				} catch (restoreError) {
+					keepBackup = true;
+					throw new AggregateError([error, restoreError], `Could not restore model data; backup is at ${backup}`);
+				}
+			}
+			throw error;
+		}
 	} finally {
-		rmSync(stagingRoot, { recursive: true, force: true });
+		if (!keepBackup) rmSync(stagingRoot, { recursive: true, force: true });
 	}
 }
 

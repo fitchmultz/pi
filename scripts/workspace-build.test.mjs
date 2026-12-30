@@ -325,6 +325,23 @@ await test("Node profiling builds the CLI and its dependencies in both build mod
 	}
 });
 
+await test("workspace scripts report a missing or non-executable configured shell", { skip: process.platform === "win32" }, async (t) => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-workspace-shell-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	await writeFile(join(cwd, "package.json"), JSON.stringify({ scripts: { build: "exit 17" } }));
+	const shell = join(cwd, "fixture-shell");
+	const run = () => spawnSync(process.execPath, [join(repo, "scripts/run-script.mjs"), "build"], {
+		cwd, env: { ...process.env, npm_config_script_shell: shell }, encoding: "utf8",
+	});
+	const missing = run();
+	assert.equal(missing.status, 127, missing.stderr);
+	assert.match(missing.stderr, /ENOENT/);
+	await writeFile(shell, "#!/bin/sh\n", { mode: 0o644 });
+	const denied = run();
+	assert.equal(denied.status, 126, denied.stderr);
+	assert.match(denied.stderr, /EACCES/);
+});
+
 await test("incremental compilation reuses intact outputs, repairs partial cleans and still reports type errors", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "pi-incremental-"));
 	t.after(() => rm(root, { recursive: true, force: true }));

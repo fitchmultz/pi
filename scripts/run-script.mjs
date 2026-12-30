@@ -42,8 +42,23 @@ export function runScript(cwd, command) {
 				PATH: [join(cwd, "node_modules/.bin"), join(cwd, "../../node_modules/.bin"), process.env.PATH].join(delimiter),
 			},
 		});
-		child.once("error", (error) => console.error(error.message));
-		child.once("close", (code) => resolve(code ?? 1));
+		/** @type {number | undefined} */
+		let spawnErrorCode;
+		child.once("error", (error) => {
+			console.error(error.message);
+			switch ("code" in error ? error.code : undefined) {
+				case "ENOENT":
+					spawnErrorCode = 127;
+					break;
+				case "EACCES":
+				case "EISDIR":
+					spawnErrorCode = 126;
+					break;
+				default:
+					spawnErrorCode = 1;
+			}
+		});
+		child.once("close", (code) => resolve(spawnErrorCode ?? code ?? 1));
 	});
 }
 

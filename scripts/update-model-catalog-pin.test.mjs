@@ -32,6 +32,9 @@ const liveBody = catalog([model, { ...model, id: "model-b" }]);
 const liveRevision = revisionOf(liveBody);
 const currentBody = catalog([model]);
 const currentRevision = revisionOf(currentBody);
+const { type: _type, ...implicitChatModel } = model;
+const implicitChatBody = catalog([implicitChatModel]);
+const implicitChatRevision = revisionOf(implicitChatBody);
 // Hydration fails when a checkout provider is missing, e.g. after main adds one.
 const staleBody = `${JSON.stringify({ "other-provider": [model] })}\n`;
 const staleRevision = revisionOf(staleBody);
@@ -47,6 +50,7 @@ const switchedRevision = revisionOf(switchedBody);
 const bodies = new Map([
 	[liveRevision, liveBody],
 	[currentRevision, currentBody],
+	[implicitChatRevision, implicitChatBody],
 	[staleRevision, staleBody],
 	[classifierRevision, classifierBody],
 	[switchedRevision, switchedBody],
@@ -76,7 +80,8 @@ function readPin() {
 
 function mockPiDev({ live = liveRevision, failure } = {}) {
 	const requests = [];
-	mock.method(globalThis, "fetch", async (url) => {
+	mock.method(globalThis, "fetch", async (url, options) => {
+		assert.ok(options?.signal instanceof AbortSignal);
 		requests.push(url);
 		const revision = /\/revisions\/(sha256-[0-9a-f]+)\?/.exec(url)?.[1];
 		if (revision) {
@@ -115,6 +120,16 @@ test("keeps a pin that still hydrates the checkout and has the live model groups
 		`https://pi.dev/api/models/revisions/${liveRevision}?${typed}`,
 	]);
 	assert.equal(readPin(), pinFile(currentRevision));
+});
+
+test("keeps a pin with an implicit chat type when the live catalog names that type explicitly", async () => {
+	writeFileSync(join(root, "nix/model-catalog.json"), pinFile(implicitChatRevision));
+	mockPiDev();
+	assert.deepEqual(await pinned(updateModelCatalogPin(root, { ifStale: true })), {
+		revision: implicitChatRevision,
+		updated: false,
+	});
+	assert.equal(readPin(), pinFile(implicitChatRevision));
 });
 
 test("replaces a pin that lacks a model type of the live catalog", async (t) => {

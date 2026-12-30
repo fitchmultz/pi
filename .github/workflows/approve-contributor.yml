@@ -17,7 +17,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - name: Update contributor approval
+      - name: Update contributor approval and push
         id: update
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -130,57 +130,68 @@ jobs:
                 .join('\n')}\n`;
             }
 
-            const content = fs.readFileSync(APPROVED_FILE, 'utf8');
-            const { entries, users } = parseApprovedUsers(content);
             const mentionedUsers = parseMentionedUsers(commentBody);
             const approvalTargets = mentionedUsers.length > 0 ? mentionedUsers : [issueAuthor];
-            const changedTargets = [];
-            const alreadyTargets = [];
+            function applyApprovals() {
+              const content = fs.readFileSync(APPROVED_FILE, 'utf8');
+              const { entries, users } = parseApprovedUsers(content);
+              const changedTargets = [];
+              const alreadyTargets = [];
+              for (const username of approvalTargets) {
+                const normalizedUser = username.toLowerCase();
+                const existingEntry = users.get(normalizedUser);
+                const existingCapability = existingEntry?.capability ?? null;
 
-            for (const username of approvalTargets) {
-              const normalizedUser = username.toLowerCase();
-              const existingEntry = users.get(normalizedUser);
-              const existingCapability = existingEntry?.capability ?? null;
+                if (existingCapability === 'pr' || existingCapability === targetCapability) {
+                  alreadyTargets.push(existingEntry?.username ?? username);
+                  console.log(`${username} is already approved for ${existingCapability}`);
+                  continue;
+                }
 
-              if (existingCapability === 'pr' || existingCapability === targetCapability) {
-                alreadyTargets.push(existingEntry?.username ?? username);
-                console.log(`${username} is already approved for ${existingCapability}`);
-                continue;
+                if (existingEntry) {
+                  existingEntry.capability = targetCapability;
+                  changedTargets.push(existingEntry.username);
+                } else {
+                  const entry = { type: 'user', username, normalizedUser, capability: targetCapability };
+                  entries.push(entry);
+                  users.set(normalizedUser, entry);
+                  changedTargets.push(username);
+                }
+
+                console.log(`Set ${username} capability to ${targetCapability}`);
               }
 
-              if (existingEntry) {
-                existingEntry.capability = targetCapability;
-                changedTargets.push(existingEntry.username);
-              } else {
-                const entry = { type: 'user', username, normalizedUser, capability: targetCapability };
-                entries.push(entry);
-                users.set(normalizedUser, entry);
-                changedTargets.push(username);
-              }
-
-              console.log(`Set ${username} capability to ${targetCapability}`);
+              if (changedTargets.length > 0) fs.writeFileSync(APPROVED_FILE, stringifyApprovedUsers(entries));
+              return { changedTargets, alreadyTargets };
             }
 
-            core.setOutput('capability', targetCapability);
-            core.setOutput('changed_targets', JSON.stringify(changedTargets));
-            core.setOutput('already_targets', JSON.stringify(alreadyTargets));
-
-            if (changedTargets.length === 0) {
-              core.setOutput('status', 'already');
+            const defaultBranch = context.payload.repository.default_branch;
+            const { setTimeout: delay } = require('node:timers/promises');
+            await exec.exec('git', ['config', 'user.name', 'github-actions[bot]']);
+            await exec.exec('git', ['config', 'user.email', 'github-actions[bot]@users.noreply.github.com']);
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              const { changedTargets, alreadyTargets } = applyApprovals();
+              if (changedTargets.length > 0) {
+                await exec.exec('git', ['add', APPROVED_FILE]);
+                await exec.exec('git', ['commit', '-m', `chore: approve contributors from issue #${context.issue.number}`]);
+                const result = await exec.exec('git', ['push'], { ignoreReturnCode: true });
+                if (result !== 0) {
+                  if (attempt === 3) break;
+                  // Concurrent approvals can edit the same line or both append. Replay this approval
+                  // on the latest file rather than rebasing a patch that can conflict.
+                  await exec.exec('git', ['reset', '--keep', 'HEAD^']);
+                  await delay(attempt * 5_000);
+                  await exec.exec('git', ['pull', '--rebase', 'origin', defaultBranch]);
+                  continue;
+                }
+              }
+              core.setOutput('capability', targetCapability);
+              core.setOutput('changed_targets', JSON.stringify(changedTargets));
+              core.setOutput('already_targets', JSON.stringify(alreadyTargets));
+              core.setOutput('status', changedTargets.length === 0 ? 'already' : 'changed');
               return;
             }
-
-            fs.writeFileSync(APPROVED_FILE, stringifyApprovedUsers(entries));
-            core.setOutput('status', 'changed');
-
-      - name: Commit and push
-        if: steps.update.outputs.status == 'changed'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add .github/APPROVED_CONTRIBUTORS
-          git diff --staged --quiet || git commit -m "chore: approve contributors from issue #${{ github.event.issue.number }}"
-          git push
+            throw new Error('Could not push contributor approval after 3 attempts');
 
       - name: Comment on issue
         if: steps.update.outputs.status == 'changed' || steps.update.outputs.status == 'already'

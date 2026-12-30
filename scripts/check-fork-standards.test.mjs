@@ -4,16 +4,20 @@ import { checkSourceEntries, checkWaivers, readDocumentedExceptions } from "./ch
 
 const documented = readDocumentedExceptions("**QX-001:** synthetic exception\n");
 
-await test("rejects TypeScript any and JavaScript JSDoc any", () => {
+await test("rejects explicit any in TypeScript syntax and in JSDoc across TypeScript and JavaScript", () => {
 	const failures = checkSourceEntries(
 		[
 			{ file: "packages/example/src/prod.ts", text: "export const value: any = 1;\n" },
+			{ file: "packages/example/src/doc.ts", text: "/** @param {any} value */\nexport function take(value: unknown) {}\n" },
+			{ file: "packages/example/src/view.tsx", text: "/** @type {Array<any>} */\nexport const value = <div />;\n" },
 			{ file: "scripts/example.mjs", text: "/** @type {any} */\nexport const value = 1;\n" },
 		],
 		documented,
 	);
 	assert.deepEqual(failures, [
 		"packages/example/src/prod.ts:1: explicit any",
+		"packages/example/src/doc.ts:1: explicit any",
+		"packages/example/src/view.tsx:1: explicit any",
 		"scripts/example.mjs:1: explicit any",
 	]);
 });

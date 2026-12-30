@@ -93,12 +93,21 @@ if [[ ${#model_data_files[@]} -eq 1 ]]; then
     exit 1
 fi
 
+temporary_archive=""
+temporary_index=""
+manifest=""
+validation_root=""
+trap '
+    if [[ -n "$temporary_archive" ]]; then rm -f "$temporary_archive"; fi
+    if [[ -n "$temporary_index" ]]; then rm -f "$temporary_index"; fi
+    if [[ -n "$manifest" ]]; then rm -f "$manifest"; fi
+    if [[ -n "$validation_root" ]]; then rm -rf "$validation_root"; fi
+' EXIT
 temporary_archive="$(mktemp "${output}.tmp.XXXXXX")"
 temporary_index="$(mktemp "${output}.index.XXXXXX")"
 manifest="$(mktemp "${output}.manifest.XXXXXX")"
 validation_root="$(mktemp -d "${output}.validation.XXXXXX")"
 rm -f "$temporary_index"
-trap 'rm -f "$temporary_archive" "$temporary_index" "$manifest"; rm -rf "$validation_root"' EXIT
 
 # Add the ignored release model-data snapshot to a temporary index based on the
 # release commit. Archiving the resulting tree keeps the source artifact
@@ -156,5 +165,5 @@ tar -xzf "$temporary_archive" -C "$validation_root"
 node "${validation_root}/${archive_root}/packages/ai/scripts/check-model-data.ts"
 
 mv "$temporary_archive" "$output"
-trap 'rm -f "$temporary_index" "$manifest"; rm -rf "$validation_root"' EXIT
+temporary_archive=""
 printf '%s\n' "$output"

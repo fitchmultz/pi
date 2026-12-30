@@ -59,38 +59,44 @@ async function main() {
 	const tempDir = await mkdtemp(join(tmpdir(), "pi-codemode-binary-smoke-"));
 	let requestCount = 0;
 	const server = createServer(async (request, response) => {
-		if (request.method !== "POST" || !request.url?.endsWith("/chat/completions")) {
-			response.writeHead(404).end();
-			return;
-		}
-		const body = await readRequest(request);
-		requestCount++;
-		const id = `chatcmpl-codemode-smoke-${requestCount}`;
-		if (requestCount === 1) {
-			sendCompletion(response, [
-				completionChunk(id, {
-					role: "assistant",
-					tool_calls: [
-						{
-							index: 0,
-							id: "call_codemode_smoke",
-							type: "function",
-							function: {
-								name: "codemode",
-								arguments: JSON.stringify({ code: `text("${WORKER_MARKER}")` }),
+		try {
+			if (request.method !== "POST" || !request.url?.endsWith("/chat/completions")) {
+				response.writeHead(404).end();
+				return;
+			}
+			const body = await readRequest(request);
+			requestCount++;
+			const id = `chatcmpl-codemode-smoke-${requestCount}`;
+			if (requestCount === 1) {
+				sendCompletion(response, [
+					completionChunk(id, {
+						role: "assistant",
+						tool_calls: [
+							{
+								index: 0,
+								id: "call_codemode_smoke",
+								type: "function",
+								function: {
+									name: "codemode",
+									arguments: JSON.stringify({ code: `text("${WORKER_MARKER}")` }),
+								},
 							},
-						},
-					],
-				}),
-				completionChunk(id, {}, "tool_calls", { prompt_tokens: 1, completion_tokens: 1 }),
+						],
+					}),
+					completionChunk(id, {}, "tool_calls", { prompt_tokens: 1, completion_tokens: 1 }),
+				]);
+				return;
+			}
+			const marker = toolResultContainsMarker(body) ? SUCCESS_MARKER : FAILURE_MARKER;
+			sendCompletion(response, [
+				completionChunk(id, { role: "assistant", content: marker }),
+				completionChunk(id, {}, "stop", { prompt_tokens: 1, completion_tokens: 1 }),
 			]);
-			return;
+		} catch (error) {
+			console.error(error instanceof Error ? error.message : error);
+			if (response.headersSent) response.destroy();
+			else response.writeHead(500).end();
 		}
-		const marker = toolResultContainsMarker(body) ? SUCCESS_MARKER : FAILURE_MARKER;
-		sendCompletion(response, [
-			completionChunk(id, { role: "assistant", content: marker }),
-			completionChunk(id, {}, "stop", { prompt_tokens: 1, completion_tokens: 1 }),
-		]);
 	});
 
 	try {
@@ -156,7 +162,7 @@ async function main() {
 			let killTimer;
 			const timer = setTimeout(() => {
 				failure = new Error(`Smoke test timed out after ${TIMEOUT_MS} ms`);
-				child.kill("SIGTERM");
+				terminate(child, "SIGTERM");
 				killTimer = setTimeout(terminate, KILL_GRACE_MS, child, "SIGKILL");
 			}, TIMEOUT_MS);
 			child.on("error", (error) => {
@@ -176,7 +182,10 @@ async function main() {
 		}
 		process.stdout.write(stdout);
 	} finally {
-		await new Promise((resolveClose) => server.close(resolveClose));
+		await new Promise((resolveClose) => {
+			server.close(resolveClose);
+			server.closeAllConnections();
+		});
 		await rm(tempDir, { recursive: true, force: true });
 	}
 }

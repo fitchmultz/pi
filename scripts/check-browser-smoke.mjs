@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { build } from "esbuild";
@@ -6,7 +6,6 @@ import { build } from "esbuild";
 const outputPath = join(tmpdir(), "pi-browser-smoke.js");
 const durableOutputPath = join(tmpdir(), "pi-durable-browser-smoke.js");
 const agentTreeshakeOutputPath = join(tmpdir(), "pi-agent-treeshake-smoke.js");
-const errorLogPath = join(tmpdir(), "pi-browser-smoke-errors.log");
 const generatedCatalogDataDir = join(process.cwd(), "packages/ai/src/providers/data");
 
 // Fresh checkouts do not materialize provider JSON until model data is hydrated.
@@ -50,6 +49,7 @@ try {
 		logLevel: "silent",
 		outfile: outputPath,
 		plugins: [generatedCatalogDataPlugin],
+		write: false,
 	});
 
 	const durableBuild = await build({
@@ -156,7 +156,6 @@ try {
 	}
 
 	const baseError = error instanceof Error ? (error.stack ?? error.message) : String(error);
-	writeFileSync(errorLogPath, [detailedErrors, baseError].filter(Boolean).join("\n\n"), "utf-8");
-	console.error(`Browser smoke check failed. See ${errorLogPath}`);
-	process.exit(1);
+	console.error(["Browser smoke check failed.", detailedErrors, baseError].filter(Boolean).join("\n\n"));
+	process.exitCode = 1;
 }

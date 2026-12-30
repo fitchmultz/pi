@@ -187,9 +187,18 @@ if [[ "$NO_ARCHIVE" == "false" ]]; then
         echo "Creating pi-$platform.tar.gz..."
         (
             set -euo pipefail
+            temporary_archive=""
+            trap '
+                if [[ -d pi && ! -e "$platform" ]]; then mv pi "$platform" || :; fi
+                if [[ -n "$temporary_archive" ]]; then rm -f "$temporary_archive"; fi
+            ' EXIT
+            temporary_archive="$(mktemp "./pi-$platform.tar.gz.XXXXXX")"
             mv "$platform" pi
-            tar -czf "pi-$platform.tar.gz" pi
+            tar -czf "$temporary_archive" pi
             mv pi "$platform"
+            chmod '=rw' "$temporary_archive"
+            mv "$temporary_archive" "pi-$platform.tar.gz"
+            trap - EXIT
         )
     done
 

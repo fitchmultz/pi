@@ -52,6 +52,7 @@
 // facets are built once a run.
 
 import { type ChildProcess, fork, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
 	appendFileSync,
@@ -64,6 +65,7 @@ import {
 	readFileSync,
 	realpathSync,
 	renameSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
@@ -650,8 +652,13 @@ function note(job: Job, seconds: number): void {
 function writeTimings(path: string): void {
 	const merged: Record<string, FileTiming> = { ...readTimings(path), ...recorded };
 	const sorted = Object.fromEntries(Object.entries(merged).sort(([a], [b]) => (a < b ? -1 : 1)));
-	writeFileSync(`${path}.tmp`, `${JSON.stringify(sorted, null, "\t")}\n`);
-	renameSync(`${path}.tmp`, path);
+	const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(temporary, `${JSON.stringify(sorted, null, "\t")}\n`);
+		renameSync(temporary, path);
+	} finally {
+		rmSync(temporary, { force: true });
+	}
 	console.log(`Pi Roam tests: recorded ${Object.keys(recorded).length} files' timings in ${path}`);
 }
 

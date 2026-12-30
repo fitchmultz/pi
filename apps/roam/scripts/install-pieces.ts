@@ -13,7 +13,7 @@
 //   npm run pieces:roam:local -- --out /tmp/pi-roam-pieces [--force]
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -285,10 +285,14 @@ async function cached(
 	if (!response.ok) throw new Error(`install-pieces: ${url}: ${response.status}`);
 	const bytes = Buffer.from(await response.arrayBuffer());
 	if (!valid(bytes)) throw new Error(`install-pieces: ${url} is not the pinned file`);
-	const part = `${file}.${process.pid}.part`;
-	await writeFile(part, bytes);
-	await rename(part, file);
-	return file;
+	const part = `${file}.${process.pid}.${randomUUID()}.part`;
+	try {
+		await writeFile(part, bytes);
+		await rename(part, file);
+		return file;
+	} finally {
+		await rm(part, { force: true });
+	}
 }
 
 /** `bytes`' SHA-256, hex. */
@@ -469,16 +473,20 @@ export async function writeLinuxNodePiece(
 	library: string,
 	notice: string,
 ): Promise<Piece> {
-	const staging = join(files, `${base}.part`);
-	const written = await writeTarGz(staging, [
-		...entries,
-		{ kind: "folder", path: "lib" },
-		{ kind: "file", path: "lib/libatomic.so.1", source: library, executable: false },
-		{ kind: "file", path: "LICENSE.libatomic", source: notice, executable: false },
-	]);
-	const file = `${base}-atomic-${written.sha256.slice(0, 24)}.tar.gz`;
-	await rename(staging, join(files, file));
-	return { file, ...written };
+	const staging = join(files, `${base}.${randomUUID()}.part`);
+	try {
+		const written = await writeTarGz(staging, [
+			...entries,
+			{ kind: "folder", path: "lib" },
+			{ kind: "file", path: "lib/libatomic.so.1", source: library, executable: false },
+			{ kind: "file", path: "LICENSE.libatomic", source: notice, executable: false },
+		]);
+		const file = `${base}-atomic-${written.sha256.slice(0, 24)}.tar.gz`;
+		await rename(staging, join(files, file));
+		return { file, ...written };
+	} finally {
+		await rm(staging, { force: true });
+	}
 }
 
 /**

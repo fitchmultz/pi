@@ -80,11 +80,19 @@ function run(name, cwd, args) {
 		const output = [];
 		child.stdout.on("data", (chunk) => output.push(chunk));
 		child.stderr.on("data", (chunk) => output.push(chunk));
-		child.on("close", (code) => {
+		let settled = false;
+		function finish(code) {
+			if (settled) return;
+			settled = true;
 			const seconds = ((performance.now() - started) / 1000).toFixed(1);
 			const text = Buffer.concat(output).toString().trimEnd();
 			console.log(`── ${name} (${seconds} s)${code === 0 ? "" : `: exit ${code}`}${text === "" ? "" : `\n${text}`}`);
-			done({ name, code: code ?? 1 });
+			done({ name, code });
+		}
+		child.once("error", (error) => {
+			output.push(Buffer.from(error.message));
+			finish(1);
 		});
+		child.once("close", (code) => finish(code ?? 1));
 	});
 }
