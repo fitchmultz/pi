@@ -59,7 +59,7 @@ or stay in `~/.pi/env` on a machine enrolled there ("Files" below).
   service: {kind, name, state}, relay, managedBy, version}` (each `null` when unknown), where `managedBy` and
   `version` are what `agent.json` records, and `service.state` is `running`, `stopped`, `not_installed` or `unknown` and `relay` is what the
   agent last wrote to `status.json` (`{relay: "connecting"|"connected"|"retrying"|"revoked"|"stopped", error?, pid,
-  serverId, updatedAt}`). An agent writes `stopped`, with the reason (`signal 15`, ...), when it exits.
+  pidStamp?, serverId, updatedAt}`). An agent writes `stopped`, with the reason (`signal 15`, ...), when it exits.
 - `uninstall` unregisters the machine, then stops and removes the service and, unless `--keep-state`, the data and
   state directories, and prints `{"uninstalled": true, "stateRemoved", "unregistered"}`. To unregister, it stops the
   agent (so it cannot refresh its token meanwhile) and revokes its own grant (RFC 7009):

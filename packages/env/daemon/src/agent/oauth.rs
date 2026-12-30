@@ -25,6 +25,13 @@ pub struct Grant {
     pub public_origin: Option<String>,
 }
 
+impl Grant {
+    /// Expiry timestamp in milliseconds since the epoch, saturating on overflow.
+    pub fn expires_at(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_add(self.expires_in.saturating_mul(1000))
+    }
+}
+
 /// Why a token request failed.
 #[derive(Debug, PartialEq)]
 pub enum TokenError {
@@ -146,10 +153,8 @@ pub fn device_flow(
         .as_str()
         .or(value["verification_uri"].as_str())
         .unwrap_or_default();
+    let (mut interval, deadline) = device_timing(&value, std::time::Instant::now())?;
     show(url, user_code);
-    let mut interval = Duration::from_secs_f64(value["interval"].as_f64().unwrap_or(5.0).max(1.0));
-    let deadline = std::time::Instant::now()
-        + Duration::from_secs(value["expires_in"].as_u64().unwrap_or(900));
     while std::time::Instant::now() < deadline {
         std::thread::sleep(interval);
         let fields = [
@@ -161,7 +166,7 @@ pub fn device_flow(
             Ok(grant) => return Ok(grant),
             Err(TokenError::Pending { slow_down }) => {
                 if slow_down {
-                    interval += Duration::from_secs(5);
+                    interval = interval.saturating_add(Duration::from_secs(5));
                 }
             }
             // A network failure while waiting is retried with the next poll.
@@ -170,6 +175,33 @@ pub fn device_flow(
         }
     }
     Err("the device code expired before it was approved".into())
+}
+
+fn device_timing(
+    value: &Value,
+    now: std::time::Instant,
+) -> Result<(Duration, std::time::Instant), String> {
+    let interval = match value.get("interval") {
+        None | Some(Value::Null) => Duration::from_secs(5),
+        Some(raw) => {
+            let seconds = raw
+                .as_f64()
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                .ok_or_else(|| "device authorization: invalid interval".to_string())?;
+            Duration::try_from_secs_f64(seconds.max(1.0))
+                .map_err(|_| "device authorization: invalid interval".to_string())?
+        }
+    };
+    let expires_in = match value.get("expires_in") {
+        None | Some(Value::Null) => 900,
+        Some(raw) => raw
+            .as_u64()
+            .ok_or_else(|| "device authorization: invalid expires_in".to_string())?,
+    };
+    let deadline = now
+        .checked_add(Duration::from_secs(expires_in))
+        .ok_or_else(|| "device authorization: invalid expires_in".to_string())?;
+    Ok((interval, deadline))
 }
 
 fn token(gateway: &Origin, fields: &[(&str, &str)]) -> Result<Grant, TokenError> {
@@ -271,5 +303,55 @@ mod tests {
         assert_eq!(grant.expires_in, 60);
         assert_eq!(grant.principal_id.as_deref(), Some("p"));
         assert!(parse_grant(&serde_json::json!({ "refresh_token": "r" })).is_none());
+    }
+
+    #[test]
+    fn validates_device_timing_bounds_without_panicking() {
+        let now = std::time::Instant::now();
+        let (interval, deadline) = device_timing(&serde_json::json!({}), now).unwrap();
+        assert_eq!(interval, Duration::from_secs(5));
+        assert_eq!(deadline, now + Duration::from_secs(900));
+
+        let (interval, deadline) = device_timing(
+            &serde_json::json!({ "interval": 0.25, "expires_in": 60 }),
+            now,
+        )
+        .unwrap();
+        assert_eq!(interval, Duration::from_secs(1));
+        assert_eq!(deadline, now + Duration::from_secs(60));
+
+        for invalid in [
+            serde_json::json!({ "interval": 0 }),
+            serde_json::json!({ "interval": -5 }),
+            serde_json::json!({ "interval": 1e300 }),
+            serde_json::json!({ "interval": "5" }),
+            serde_json::json!({ "expires_in": u64::MAX }),
+            serde_json::json!({ "expires_in": -1 }),
+            serde_json::json!({ "expires_in": "900" }),
+        ] {
+            assert!(device_timing(&invalid, now).is_err(), "{invalid}");
+        }
+
+        // `slow_down` saturates rather than overflowing `Duration`.
+        assert_eq!(
+            Duration::MAX.saturating_add(Duration::from_secs(5)),
+            Duration::MAX
+        );
+    }
+
+    #[test]
+    fn grant_expires_at_saturates_on_overflow() {
+        let grant = |expires_in: u64| Grant {
+            access_token: "a".into(),
+            refresh_token: None,
+            expires_in,
+            server_id: None,
+            organization_id: None,
+            principal_id: None,
+            public_origin: None,
+        };
+        assert_eq!(grant(60).expires_at(1_000), 61_000);
+        assert_eq!(grant(u64::MAX).expires_at(1_000), u64::MAX);
+        assert_eq!(grant(1).expires_at(u64::MAX - 500), u64::MAX);
     }
 }

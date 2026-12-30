@@ -234,7 +234,7 @@ fn enroll(options: &Options) -> Result<AgentConfig, String> {
     state.write_credentials(&Credentials {
         access_token: grant.access_token.clone(),
         refresh_token,
-        expires_at: log::now_ms() + grant.expires_in * 1000,
+        expires_at: grant.expires_at(log::now_ms()),
     })?;
     let config = AgentConfig {
         gateway,
@@ -333,17 +333,17 @@ fn install(options: &Options) -> Result<(), String> {
     // Stopped before enrolling, so it cannot write its old grant over the new one, and before the binary is replaced
     // (on Windows a running binary cannot be).
     let stopped = service::stop_agent(state, previous.as_ref());
-    let mut config = match enroll(options) {
-        Ok(config) => config,
-        Err(error) => {
-            // The machine keeps running as it was.
-            if let Some(record) = previous.filter(|record| record.kind != service::NONE) {
-                let _ = service::install(state, Some(&record.name));
-            }
-            return Err(error);
-        }
-    };
-    let binary = copy_binary(state, config.version.as_deref(), options.force)?;
+    let (mut config, binary, installed) = install_steps(
+        previous.as_ref(),
+        options.no_service,
+        options.service_name.as_deref(),
+        || enroll(options),
+        |config| copy_binary(state, config.version.as_deref(), options.force),
+        |name| service::install(state, name),
+        |name| {
+            let _ = service::install(state, Some(name));
+        },
+    )?;
     // A kept binary without a recorded version is this one, run from its installed place.
     if binary == Binary::Replaced || config.version.is_none() {
         config.version = Some(crate::VERSION.into());
@@ -351,18 +351,14 @@ fn install(options: &Options) -> Result<(), String> {
     if options.managed_by.is_some() {
         config.managed_by = options.managed_by.clone();
     }
-    let mut installed = if options.no_service {
-        service::Installed {
-            record: state::ServiceRecord {
-                kind: service::NONE.into(),
-                name: "pi-env".into(),
-            },
-            notes: service::skipped_notes(state),
-            linger: None,
-        }
-    } else {
-        service::install(state, options.service_name.as_deref())?
-    };
+    let mut installed = installed.unwrap_or_else(|| service::Installed {
+        record: state::ServiceRecord {
+            kind: service::NONE.into(),
+            name: "pi-env".into(),
+        },
+        notes: service::skipped_notes(state),
+        linger: None,
+    });
     if let (Some(pid), service::NONE) = (stopped, installed.record.kind.as_str()) {
         installed.notes.insert(
             0,
@@ -381,6 +377,52 @@ fn install(options: &Options) -> Result<(), String> {
     line["binary"] = json!(binary.text());
     println!("{line}");
     Ok(())
+}
+
+/// Run the post-stop install steps and restore the previously managed service if any step fails.
+fn install_steps<C, B, I, R>(
+    previous: Option<&state::ServiceRecord>,
+    no_service: bool,
+    service_name: Option<&str>,
+    enroll_step: impl FnOnce() -> Result<C, String>,
+    copy_step: impl FnOnce(&C) -> Result<B, String>,
+    install_step: impl FnOnce(Option<&str>) -> Result<I, String>,
+    mut restore: R,
+) -> Result<(C, B, Option<I>), String>
+where
+    R: FnMut(&str),
+{
+    let restore_previous = |restore: &mut R| {
+        if let Some(record) = previous.filter(|record| record.kind != service::NONE) {
+            restore(&record.name);
+        }
+    };
+    let config = match enroll_step() {
+        Ok(config) => config,
+        Err(error) => {
+            restore_previous(&mut restore);
+            return Err(error);
+        }
+    };
+    let binary = match copy_step(&config) {
+        Ok(binary) => binary,
+        Err(error) => {
+            restore_previous(&mut restore);
+            return Err(error);
+        }
+    };
+    let installed = if no_service {
+        None
+    } else {
+        match install_step(service_name) {
+            Ok(installed) => Some(installed),
+            Err(error) => {
+                restore_previous(&mut restore);
+                return Err(error);
+            }
+        }
+    };
+    Ok((config, binary, installed))
 }
 
 /// The installed agent when `install` would change nothing: no `--force`, the enrollment is kept (`kept`), the binary
@@ -792,5 +834,90 @@ mod tests {
         ));
         assert!(newer("1.11.0", "1.10.0-build.202612181130"));
         assert!(!newer("1.10.0-build.202612181130", "1.11.0"));
+    }
+
+    #[test]
+    fn install_steps_restores_previous_managed_service_on_any_post_stop_failure() {
+        let managed = state::ServiceRecord {
+            kind: "launchd".into(),
+            name: "dev.pi.env.custom".into(),
+        };
+        let unmanaged = state::ServiceRecord {
+            kind: service::NONE.into(),
+            name: "pi-env".into(),
+        };
+
+        // Failure in `enroll` restores managed service.
+        let mut restored = Vec::new();
+        let err = install_steps::<(), (), (), _>(
+            Some(&managed),
+            false,
+            None,
+            || Err("enroll failed".into()),
+            |_| Ok(()),
+            |_| Ok(()),
+            |name| restored.push(name.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "enroll failed");
+        assert_eq!(restored, ["dev.pi.env.custom"]);
+
+        // Failure in `copy_binary` restores managed service.
+        let mut restored = Vec::new();
+        let err = install_steps::<(), (), (), _>(
+            Some(&managed),
+            false,
+            None,
+            || Ok(()),
+            |_| Err("copy failed".into()),
+            |_| Ok(()),
+            |name| restored.push(name.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "copy failed");
+        assert_eq!(restored, ["dev.pi.env.custom"]);
+
+        // Failure in `service::install` restores managed service.
+        let mut restored = Vec::new();
+        let err = install_steps::<(), (), (), _>(
+            Some(&managed),
+            false,
+            Some("new.label"),
+            || Ok(()),
+            |_| Ok(()),
+            |_| Err("service install failed".into()),
+            |name| restored.push(name.to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "service install failed");
+        assert_eq!(restored, ["dev.pi.env.custom"]);
+
+        // Unmanaged (`kind == none`) is never restored.
+        let mut restored = Vec::new();
+        let _ = install_steps::<(), (), (), _>(
+            Some(&unmanaged),
+            false,
+            None,
+            || Ok(()),
+            |_| Err("copy failed".into()),
+            |_| Ok(()),
+            |name| restored.push(name.to_string()),
+        );
+        assert!(restored.is_empty());
+
+        // Success never triggers restore.
+        let mut restored = Vec::new();
+        let ok = install_steps(
+            Some(&managed),
+            false,
+            Some("new.label"),
+            || Ok(1u8),
+            |_| Ok(2u8),
+            |name| Ok(name.unwrap().to_string()),
+            |name| restored.push(name.to_string()),
+        )
+        .unwrap();
+        assert_eq!(ok, (1, 2, Some("new.label".to_string())));
+        assert!(restored.is_empty());
     }
 }

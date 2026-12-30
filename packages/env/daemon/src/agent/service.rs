@@ -59,7 +59,7 @@ pub fn uninstall(state: &State, record: &ServiceRecord) -> Result<(), String> {
 pub fn status(state: &State, record: &ServiceRecord) -> &'static str {
     match record.kind.as_str() {
         NONE => {
-            if agent_pid(state).is_some_and(alive) {
+            if agent_process(state).is_some_and(alive) {
                 "running"
             } else {
                 "stopped"
@@ -71,21 +71,18 @@ pub fn status(state: &State, record: &ServiceRecord) -> &'static str {
 
 /// The pid of an agent running with this state, as it reported in `status.json`.
 pub fn running_agent(state: &State) -> Option<u32> {
-    running_pid(state).map(Pid::as_u32)
+    running_process(state).map(|process| process.pid.as_u32())
 }
 
-fn running_pid(state: &State) -> Option<Pid> {
-    let status = state.status()?;
-    if status["relay"] == "stopped" {
-        return None;
-    }
-    agent_pid(state).filter(|pid| pid.as_u32() != std::process::id() && alive(*pid))
+fn running_process(state: &State) -> Option<AgentProcess> {
+    agent_process(state)
+        .filter(|process| process.pid.as_u32() != std::process::id() && alive(*process))
 }
 
 /// Stop the service (if `record` names one) and any agent still running with this state, and wait up to 5 seconds
 /// for it to exit; returns the pid of the agent that ran.
 pub fn stop_agent(state: &State, record: Option<&ServiceRecord>) -> Option<u32> {
-    let running = running_pid(state);
+    let running = running_process(state);
     if let Some(record) = record {
         stop(state, record);
     }
@@ -96,7 +93,7 @@ pub fn stop_agent(state: &State, record: Option<&ServiceRecord>) -> Option<u32> 
     while running.is_some_and(alive) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    running.map(Pid::as_u32)
+    running.map(|process| process.pid.as_u32())
 }
 
 /// Instructions for `install --no-service`.
@@ -166,35 +163,77 @@ fn parse_pid(value: &serde_json::Value) -> Option<Pid> {
         .map(|pid| Pid(pid as i32))
 }
 
-/// The pid the running agent reported in `status.json`.
-fn agent_pid(state: &State) -> Option<Pid> {
-    state.status().and_then(|status| parse_pid(&status["pid"]))
+/// The pid (and optional Unix birth stamp) an active agent reported in `status.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AgentProcess {
+    pid: Pid,
+    #[cfg(unix)]
+    stamp: Option<u64>,
+}
+
+/// Parse an active agent's pid and optional birth stamp from `status.json`; `stopped` entries return `None`.
+fn parse_agent_process(status: &serde_json::Value) -> Option<AgentProcess> {
+    if status["relay"] == "stopped" {
+        return None;
+    }
+    let pid = parse_pid(&status["pid"])?;
+    Some(AgentProcess {
+        pid,
+        #[cfg(unix)]
+        stamp: status["pidStamp"].as_u64(),
+    })
+}
+
+/// The active agent process reported in `status.json`.
+fn agent_process(state: &State) -> Option<AgentProcess> {
+    state
+        .status()
+        .and_then(|status| parse_agent_process(&status))
 }
 
 #[cfg(unix)]
-fn alive(pid: Pid) -> bool {
+fn alive(process: AgentProcess) -> bool {
     // SAFETY: signal 0 only checks that the process exists; pid is strictly positive.
-    unsafe { libc::kill(pid.0, 0) == 0 }
+    if unsafe { libc::kill(process.pid.0, 0) } != 0 {
+        return false;
+    }
+    if let (Some(expected), Some(actual)) = (
+        process.stamp,
+        crate::sys::process_stamp(process.pid.as_u32()),
+    ) && expected != actual
+    {
+        return false;
+    }
+    true
 }
 
 #[cfg(windows)]
-fn alive(_pid: Pid) -> bool {
+fn alive(_process: AgentProcess) -> bool {
     false
 }
 
 /// Stop an agent started without a service manager, by the pid it reported.
 fn stop_process(state: &State) {
     #[cfg(unix)]
-    if let Some(pid) =
-        agent_pid(state).filter(|pid| pid.as_u32() != std::process::id() && alive(*pid))
-    {
+    if let Some(process) = running_process(state) {
         // SAFETY: plain signal delivery to a validated strictly positive pid.
         unsafe {
-            libc::kill(pid.0, libc::SIGTERM);
+            libc::kill(process.pid.0, libc::SIGTERM);
         }
     }
     #[cfg(windows)]
     let _ = state;
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn systemd_quote(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+            .replace('$', "$$")
+    )
 }
 
 /// Run a command; its stdout, or an error with its stderr. (Termux needs no service manager.)
@@ -526,15 +565,6 @@ mod platform {
             .unwrap_or_else(|| PathBuf::from(crate::sys::home()).join(".config"));
         config.join("systemd/user").join(format!("{name}.service"))
     }
-
-    fn systemd_quote(text: &str) -> String {
-        format!(
-            "\"{}\"",
-            text.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('%', "%%")
-        )
-    }
 }
 
 #[cfg(target_os = "android")]
@@ -605,7 +635,7 @@ mod platform {
     }
 
     pub fn status(state: &State, record: &ServiceRecord) -> &'static str {
-        if agent_pid(state).is_some_and(alive) {
+        if agent_process(state).is_some_and(alive) {
             "running"
         } else if script_path(&record.name).exists() {
             "stopped"
@@ -725,5 +755,111 @@ mod tests {
         assert_eq!(parse_pid(&json!(null)), None);
         assert_eq!(parse_pid(&json!(1)), Some(Pid(1)));
         assert_eq!(parse_pid(&json!(i32::MAX as u64)), Some(Pid(i32::MAX)));
+    }
+
+    #[test]
+    fn systemd_quote_escapes_backslashes_quotes_specifiers_and_dollars() {
+        assert_eq!(
+            systemd_quote("/usr/local/bin/pi-env"),
+            "\"/usr/local/bin/pi-env\""
+        );
+        assert_eq!(
+            systemd_quote("/home/me/$USER/bin/pi-env"),
+            "\"/home/me/$$USER/bin/pi-env\""
+        );
+        assert_eq!(
+            systemd_quote(r#"/tmp/${HOME}/100%/a"b\c"#),
+            r#""/tmp/$${HOME}/100%%/a\"b\\c""#
+        );
+    }
+
+    #[test]
+    fn parse_agent_process_skips_stopped_status() {
+        assert_eq!(
+            parse_agent_process(&json!({ "relay": "stopped", "pid": 42, "pidStamp": 1234 })),
+            None
+        );
+        let active =
+            parse_agent_process(&json!({ "relay": "connected", "pid": 42, "pidStamp": 1234 }))
+                .expect("active process");
+        assert_eq!(active.pid, Pid(42));
+        #[cfg(unix)]
+        assert_eq!(active.stamp, Some(1234));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_process_checks_stopped_state_and_pid_stamp() {
+        use std::time::{Duration, Instant};
+
+        struct ChildGuard(Option<std::process::Child>, std::path::PathBuf);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("pi-env-service-stamp-{}", std::process::id()));
+        let state = State::new(Some(dir.to_str().unwrap()));
+        state.create().unwrap();
+
+        let child = {
+            let _spawn = crate::sys::spawn_guard();
+            Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let pid = child.id();
+        let mut guard = ChildGuard(Some(child), dir);
+        let stamp = crate::sys::process_stamp(pid).expect("live child has birth stamp");
+
+        // `relay == "stopped"` must never be signaled even with a matching stamp.
+        state
+            .write_status(&json!({ "relay": "stopped", "pid": pid, "pidStamp": stamp }))
+            .unwrap();
+        assert_eq!(running_agent(&state), None);
+        stop_process(&state);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(guard.0.as_mut().unwrap().try_wait().unwrap().is_none());
+
+        // A mismatched stamp (PID reuse) must never be signaled.
+        state
+            .write_status(&json!({
+                "relay": "connected",
+                "pid": pid,
+                "pidStamp": stamp.wrapping_add(1),
+            }))
+            .unwrap();
+        assert_eq!(running_agent(&state), None);
+        stop_process(&state);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(guard.0.as_mut().unwrap().try_wait().unwrap().is_none());
+
+        // Pre-upgrade unstamped status.json stays compatible.
+        state
+            .write_status(&json!({ "relay": "connected", "pid": pid }))
+            .unwrap();
+        assert_eq!(running_agent(&state), Some(pid));
+
+        // Matching stamp allows signaling and stops the child.
+        state
+            .write_status(&json!({ "relay": "connected", "pid": pid, "pidStamp": stamp }))
+            .unwrap();
+        assert_eq!(running_agent(&state), Some(pid));
+        stop_process(&state);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while guard.0.as_mut().unwrap().try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "child did not exit on SIGTERM");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        guard.0 = None;
     }
 }

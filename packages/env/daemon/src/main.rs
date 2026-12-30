@@ -100,6 +100,7 @@ struct Server {
     /// The agent's port forwards: only sessions of `pi-env agent` have the `forwards` operations.
     forwards: Option<Arc<agent::Forwards>>,
     tmpdir: String,
+    closed: AtomicBool,
     handles: Mutex<HashMap<u64, Handle>>,
     next_handle: AtomicU64,
     controls: Mutex<HashMap<u32, Arc<Control>>>,
@@ -168,12 +169,36 @@ impl Server {
 
     fn insert(&self, handle: Handle) -> Result<u64, Failure> {
         let mut handles = self.handles.lock().unwrap();
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(Failure::new("EBADF", "session closed"));
+        }
         if handles.len() >= MAX_HANDLES {
             return Err(Failure::new("EMFILE", "EMFILE: too many open files"));
         }
         let id = self.next_handle.fetch_add(1, Ordering::Relaxed);
         handles.insert(id, handle);
         Ok(id)
+    }
+
+    /// Tear down the session: reject late handle inserts and drop open handles, terminals and processes outside their
+    /// mutexes (closing a Windows console waits for its host to exit).
+    fn close(&self) {
+        let handles = {
+            let mut handles = self.handles.lock().unwrap();
+            self.closed.store(true, Ordering::SeqCst);
+            std::mem::take(&mut *handles)
+        };
+        let terminals = {
+            let mut terminals = self.terminals.lock().unwrap();
+            std::mem::take(&mut *terminals)
+        };
+        let processes = {
+            let mut processes = self.processes.lock().unwrap();
+            std::mem::take(&mut *processes)
+        };
+        drop(handles);
+        drop(terminals);
+        drop(processes);
     }
 
     fn insert_file(&self, file: File, path: &str) -> Result<u64, Failure> {
@@ -668,6 +693,7 @@ fn serve_session(output: &Arc<Output>, input: &mut dyn Read, session: Session) -
         output: output.clone(),
         forwards: session.forwards,
         tmpdir: sys::tmpdir(),
+        closed: AtomicBool::new(false),
         handles: Mutex::new(HashMap::new()),
         next_handle: AtomicU64::new(1),
         controls: Mutex::new(HashMap::new()),
@@ -682,6 +708,7 @@ fn serve_session(output: &Arc<Output>, input: &mut dyn Read, session: Session) -
     for control in server.controls.lock().unwrap().values() {
         control.cancel(false);
     }
+    server.close();
     result
 }
 
@@ -724,5 +751,138 @@ fn main() {
             eprintln!("{}", agent::USAGE);
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn test_server() -> Arc<Server> {
+        Arc::new(Server {
+            output: Arc::new(Output::default()),
+            forwards: None,
+            tmpdir: sys::tmpdir(),
+            closed: AtomicBool::new(false),
+            handles: Mutex::new(HashMap::new()),
+            next_handle: AtomicU64::new(1),
+            controls: Mutex::new(HashMap::new()),
+            groups: Arc::new(Mutex::new(HashMap::new())),
+            terminals: Arc::new(Mutex::new(HashMap::new())),
+            processes: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    #[test]
+    fn server_close_drains_handles_and_rejects_late_inserts() {
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-server-close-");
+        let root = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let file_path = Path::new(&root).join("sample.txt");
+        std::fs::write(&file_path, b"hi").unwrap();
+        let staged_path = Path::new(&root).join("staged.txt");
+
+        let server = test_server();
+        // Keep an extra `Arc<Server>` alive (as a blocked worker thread does after a session ends).
+        let retained = server.clone();
+
+        let file = Arc::new(FileHandle {
+            file: File::open(&file_path).unwrap(),
+            path: file_path.to_string_lossy().into_owned(),
+            failed: AtomicBool::new(false),
+            serial: Mutex::new(Serial::default()),
+        });
+        let file_weak = Arc::downgrade(&file);
+        let file_id = server.insert(Handle::File(file)).unwrap();
+
+        let staged =
+            Arc::new(StagedWrite::new(staged_path.to_str().unwrap(), false, 4, b"ab").unwrap());
+        let staged_weak = Arc::downgrade(&staged);
+        let staged_id = server.insert(Handle::Staged(staged)).unwrap();
+
+        assert_eq!(server.handles.lock().unwrap().len(), 2);
+        assert!(file_weak.upgrade().is_some());
+        assert!(staged_weak.upgrade().is_some());
+
+        server.close();
+        assert!(retained.handles.lock().unwrap().is_empty());
+        assert!(retained.terminals.lock().unwrap().is_empty());
+        assert!(retained.processes.lock().unwrap().is_empty());
+        // Both handles are dropped immediately even while `retained` keeps `Server` alive.
+        assert!(file_weak.upgrade().is_none());
+        assert!(staged_weak.upgrade().is_none());
+        assert!(retained.file(&json!({ "handle": file_id })).is_err());
+        assert!(retained.staged(&json!({ "handle": staged_id })).is_err());
+
+        // Late handle inserts after close are rejected with `EBADF` and do not populate `handles`.
+        let late_file = File::open(&file_path).unwrap();
+        let err = retained
+            .insert_file(late_file, file_path.to_str().unwrap())
+            .unwrap_err();
+        assert_eq!(err.code, "EBADF");
+        assert!(retained.handles.lock().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn serve_session_closes_handles_on_eof() {
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-session-eof-");
+        let root = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let file_path = Path::new(&root).join("sample.txt");
+        std::fs::write(&file_path, b"hello").unwrap();
+        let (mut input_read, mut input_write) = {
+            #[cfg(target_os = "macos")]
+            let _fd = sys::fd_guard();
+            io::pipe().unwrap()
+        };
+        let (mut reply_read, mut reply_write) = {
+            #[cfg(target_os = "macos")]
+            let _fd = sys::fd_guard();
+            io::pipe().unwrap()
+        };
+
+        let output = Arc::new(Output::default());
+        let writer = {
+            let output = output.clone();
+            thread::spawn(move || {
+                output.run(&mut reply_write);
+            })
+        };
+        let session_thread = {
+            let output = output.clone();
+            thread::spawn(move || {
+                let session = Session {
+                    groups: Arc::new(Mutex::new(HashMap::new())),
+                    forwards: None,
+                };
+                serve_session(&output, &mut input_read, session).unwrap();
+            })
+        };
+
+        frame::write_frame(
+            &mut input_write,
+            &Frame::new(
+                REQUEST,
+                1,
+                json!({
+                    "op": "open",
+                    "path": file_path.to_str().unwrap(),
+                    "mode": "read",
+                }),
+            ),
+        )
+        .unwrap();
+        let reply = frame::read_frame(&mut reply_read).unwrap().unwrap();
+        assert_eq!(reply.kind, RESULT);
+        assert!(reply.json["handle"].is_u64());
+
+        // Close client input (EOF): `serve_session` tears down cleanly and drops the open handle.
+        drop(input_write);
+        session_thread.join().unwrap();
+        output.close();
+        writer.join().unwrap();
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -33,6 +33,9 @@ pub struct Output {
 impl Output {
     pub fn control(&self, frame: Frame) {
         let mut queues = self.queues.lock().unwrap();
+        if queues.closed {
+            return;
+        }
         queues.control.push_back(frame);
         self.queued.notify_one();
     }
@@ -40,6 +43,9 @@ impl Output {
     /// Queue bulk output; `unsent` counts this sender's frames until they are written.
     pub fn bulk(&self, frame: Frame, unsent: Option<Arc<AtomicUsize>>) {
         let mut queues = self.queues.lock().unwrap();
+        if queues.closed {
+            return;
+        }
         queues.bulk_bytes += frame.payload.len();
         if let Some(counter) = &unsent {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -90,11 +96,21 @@ impl Output {
             if let Some(counter) = unsent {
                 counter.fetch_sub(1, Ordering::SeqCst);
             }
-            self.drained.notify_all();
             if failed {
-                self.close();
+                let mut queues = self.queues.lock().unwrap();
+                queues.closed = true;
+                queues.control.clear();
+                for (_, counter) in queues.bulk.drain(..) {
+                    if let Some(counter) = counter {
+                        counter.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                queues.bulk_bytes = 0;
+                self.queued.notify_all();
+                self.drained.notify_all();
                 return;
             }
+            self.drained.notify_all();
         }
     }
 }
@@ -209,5 +225,86 @@ mod tests {
         // Once a full grace window has elapsed after release, extend_grace returns None.
         let after_full_grace = extended.unwrap() + Duration::from_millis(1);
         assert_eq!(gate.extend_grace(after_full_grace, grace), None);
+    }
+
+    #[test]
+    fn clean_close_flushes_queued_frames_and_rejects_late_writes() {
+        let output = Output::default();
+        let unsent = Arc::new(AtomicUsize::new(0));
+        output.control(Frame::new(EVENT, 1, json!({ "kind": "control" })));
+        output.bulk(
+            Frame::with_payload(EVENT, 2, json!({ "kind": "bulk" }), b"hello".to_vec()),
+            Some(unsent.clone()),
+        );
+        assert_eq!(unsent.load(Ordering::SeqCst), 1);
+
+        output.close();
+        // Late writes after close must not queue or bump `unsent`.
+        output.control(Frame::new(EVENT, 3, json!({ "kind": "late" })));
+        output.bulk(
+            Frame::with_payload(EVENT, 4, json!({ "kind": "late" }), b"late".to_vec()),
+            Some(unsent.clone()),
+        );
+        assert_eq!(unsent.load(Ordering::SeqCst), 1);
+
+        let mut bytes = Vec::new();
+        output.run(&mut bytes);
+        assert_eq!(unsent.load(Ordering::SeqCst), 0);
+
+        let mut slice = bytes.as_slice();
+        let first = frame::read_frame(&mut slice).unwrap().unwrap();
+        let second = frame::read_frame(&mut slice).unwrap().unwrap();
+        assert_eq!(first.id, 1);
+        assert_eq!(second.id, 2);
+        assert_eq!(second.payload, b"hello");
+        assert!(frame::read_frame(&mut slice).unwrap().is_none());
+    }
+
+    #[test]
+    fn writer_failure_drains_queues_zeroes_bulk_bytes_and_clears_unsent() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken pipe",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Output::default();
+        let unsent = Arc::new(AtomicUsize::new(0));
+        output.control(Frame::new(EVENT, 1, json!({ "kind": "c1" })));
+        output.control(Frame::new(EVENT, 2, json!({ "kind": "c2" })));
+        output.bulk(
+            Frame::with_payload(EVENT, 3, json!({ "kind": "b1" }), vec![b'x'; 128]),
+            Some(unsent.clone()),
+        );
+        output.bulk(
+            Frame::with_payload(EVENT, 4, json!({ "kind": "b2" }), vec![b'y'; 256]),
+            Some(unsent.clone()),
+        );
+        assert_eq!(unsent.load(Ordering::SeqCst), 2);
+
+        output.run(&mut FailingWriter);
+
+        assert_eq!(unsent.load(Ordering::SeqCst), 0);
+        {
+            let queues = output.queues.lock().unwrap();
+            assert!(queues.closed);
+            assert!(queues.control.is_empty());
+            assert!(queues.bulk.is_empty());
+            assert_eq!(queues.bulk_bytes, 0);
+        }
+        // Further writes after failure are dropped without touching `unsent` or `bulk_bytes`.
+        output.bulk(
+            Frame::with_payload(EVENT, 5, json!({ "kind": "b3" }), vec![b'z'; 64]),
+            Some(unsent.clone()),
+        );
+        assert_eq!(unsent.load(Ordering::SeqCst), 0);
+        assert_eq!(output.queues.lock().unwrap().bulk_bytes, 0);
     }
 }
