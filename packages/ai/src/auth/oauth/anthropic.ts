@@ -9,6 +9,7 @@ import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "./callback-server.ts";
 import { generatePKCE } from "./pkce.ts";
+import { isJsonObject } from "./response-json.ts";
 
 const decode = (s: string) => atob(s);
 const CLIENT_ID = decode("OWQxYzI1MGEtZTYxYi00NGQ5LTg4ZWQtNTk0NGQxOTYyZjVl");
@@ -97,8 +98,7 @@ function parseAnthropicTokenResponse(
 	raw: unknown,
 	operation: "Token exchange" | "Anthropic token refresh",
 ): OAuthCredential {
-	const record =
-		typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
+	const record = isJsonObject(raw) ? raw : undefined;
 	const accessToken = record?.access_token;
 	const refreshToken = record?.refresh_token;
 	const expiresIn = record?.expires_in;
