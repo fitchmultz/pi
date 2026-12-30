@@ -5,6 +5,7 @@
 import { once } from "node:events";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
 import { connect } from "node:net";
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { nodeRequest } from "../../../src/node/http/index.ts";
 import { context, contributing, served } from "./support.ts";
@@ -113,6 +114,37 @@ describe("mounting on an app's own Node server", () => {
 });
 
 describe("Web requests", () => {
+	it.each(["ended", "aborted"])("settles a Web body created after the Node request %s", async (state) => {
+		const converted = Promise.withResolvers<ReturnType<typeof nodeRequest>>();
+		const received = Promise.withResolvers<void>();
+		const server = createServer((message, res) => {
+			message.on("error", () => {});
+			message.once(state === "ended" ? "end" : "close", () => converted.resolve(nodeRequest(message, res)));
+			message.resume();
+			received.resolve();
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const { port } = server.address() as { port: number };
+		const socket = connect(port, "127.0.0.1");
+		try {
+			await once(socket, "connect");
+			socket.write(
+				`POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n${state === "ended" ? "abc" : "a"}`,
+			);
+			await received.promise;
+			if (state === "aborted") socket.destroy();
+			const result = await converted.promise;
+			if (result.kind !== "request") throw new Error(`unexpected refusal: ${result.status}`);
+			const body = Promise.race([result.request.text(), setImmediate("body never settled")]);
+			if (state === "ended") await expect(body).resolves.toBe("");
+			else await expect(body).rejects.toThrow("http: the client disconnected");
+		} finally {
+			socket.destroy();
+			server.closeAllConnections();
+			await new Promise((resolve) => server.close(resolve));
+		}
+	});
+
 	it("makes a Web Request only when something reads the headers or the body (here: no authenticator does)", async () => {
 		const server = await served(
 			{

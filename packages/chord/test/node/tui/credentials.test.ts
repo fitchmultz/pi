@@ -2,13 +2,29 @@
 // on the real terminal only when it is a plain code; anything else (an escape sequence) fails the pairing. A paired
 // token is saved in a file only its user reads, never over an existing one.
 
+import type * as FsPromises from "node:fs/promises";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { json } from "node:stream/consumers";
-import { describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { describe, expect, it, vi } from "vitest";
 import { tokenOf } from "../../../src/node/tui/credentials.ts";
 import { tempRoot } from "../plugins/support.ts";
+
+const opened = vi.hoisted(() => vi.fn<(file: FsPromises.FileHandle) => void>());
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const original = await importOriginal<typeof FsPromises>();
+	return {
+		...original,
+		open: async (...args: Parameters<typeof original.open>) => {
+			const file = await original.open(...args);
+			if (args[1] === "wx") opened(file);
+			return file;
+		},
+	};
+});
 
 /** A server answering every pairing request with `answer`, and what it was asked: each request's path and body. */
 async function pairingServer(answer: unknown): Promise<{ url: URL; asked: unknown[]; close(): void }> {
@@ -24,6 +40,23 @@ async function pairingServer(answer: unknown): Promise<{ url: URL; asked: unknow
 }
 
 describe("pairing", () => {
+	it("aborts a pending poll delay immediately with the caller's reason", async () => {
+		const server = await pairingServer({ code: "ABCD-EFGH", poll: "secret" });
+		const shown = Promise.withResolvers<void>();
+		const controller = new AbortController();
+		const reason = new Error("cancelled pairing");
+		try {
+			const pairing = tokenOf({ kind: "pairing", label: "t" }, server.url, () => shown.resolve(), controller.signal);
+			const outcome = pairing.catch((error: unknown) => error);
+			await shown.promise;
+			controller.abort(reason);
+			expect(await Promise.race([outcome, setImmediate("poll delay did not abort")])).toBe(reason);
+			expect(server.asked).toHaveLength(1);
+		} finally {
+			server.close();
+		}
+	});
+
 	it("refuses a code that is no plain code, showing nothing", async () => {
 		for (const code of ["\x1b]52;c;Y3VybA==\x07", "AB\r\nCD", "x".repeat(40), 7]) {
 			const server = await pairingServer({ code, poll: "p" });
@@ -69,5 +102,24 @@ describe("pairing", () => {
 		expect(await readFile(join(dir, "mine"), "utf8")).toBe("mine");
 		expect((await readdir(dir)).sort()).toEqual(["mine", "token"]);
 		server.close();
+	});
+
+	it("closes and removes the temporary token after a sync failure", async () => {
+		const server = await pairingServer({ code: "ABCD-EFGH", poll: "p", status: "approved", token: "one" });
+		const dir = await tempRoot();
+		const saved = join(dir, "token");
+		opened.mockImplementation((file) => {
+			file.sync = () => Promise.reject(new Error("test: token sync failed"));
+		});
+		try {
+			await expect(
+				tokenOf({ kind: "pairing", label: "t", save: saved }, server.url, () => {}, new AbortController().signal),
+			).rejects.toThrow("test: token sync failed");
+			expect(opened.mock.calls[0]?.[0].fd).toBe(-1);
+			expect(await readdir(dir)).toEqual([]);
+		} finally {
+			opened.mockReset();
+			server.close();
+		}
 	});
 });

@@ -513,12 +513,16 @@ async function listRoot(
 	context: Context,
 ): Promise<ListedRoot> {
 	const selection = only === undefined ? undefined : selectionOf(only);
-	const entries = await entriesOf(path, io);
-	if (entries === undefined && required) {
-		const problem = { path, error: "the required root does not exist", root: path, required };
-		return { discovery: { plugins: [], shadowed: [], problems: [problem] }, oneRepository: false, selection };
+	let entries = await entriesOf(path, io);
+	const real = entries === undefined ? undefined : await io.realpath(path).catch(unlessUnknown);
+	if (real === undefined) {
+		entries = undefined;
+		if (required) {
+			const problem = { path, error: "the required root does not exist", root: path, required };
+			return { discovery: { plugins: [], shadowed: [], problems: [problem] }, oneRepository: false, selection };
+		}
 	}
-	const root = entries === undefined ? path : await io.realpath(path);
+	const root = real ?? path;
 	const at = { root, required, kinds };
 	const manifests = new Manifests(io);
 	const own = entries === undefined ? undefined : listingOf(await manifests.of(root));
@@ -552,10 +556,17 @@ async function listRoot(
 	}
 	const files = singleFilePlugins(entries.files, at);
 	problems.push(...files.problems);
-	for (const plugin of files.plugins) {
-		const other = plugins.find((each) => each.name === plugin.name);
-		if (other === undefined) plugins.push(plugin);
-		else problems.push({ path: pathOf(plugin), error: taken(plugin, other), root, required, entry: plugin.name });
+	if (files.plugins.length > 0) {
+		const byName = new Map<string, Plugin>();
+		for (const plugin of plugins) if (!byName.has(plugin.name)) byName.set(plugin.name, plugin);
+		for (const plugin of files.plugins) {
+			const other = byName.get(plugin.name);
+			if (other === undefined) {
+				byName.set(plugin.name, plugin);
+				plugins.push(plugin);
+			} else
+				problems.push({ path: pathOf(plugin), error: taken(plugin, other), root, required, entry: plugin.name });
+		}
 	}
 	return { discovery: { plugins, shadowed: [], problems }, oneRepository: false, selection };
 }
@@ -724,8 +735,10 @@ async function entriesOf(path: string, io: DiscoveryIo): Promise<{ dirs: ListedD
 		const entry = join(path, name);
 		// `stat` follows a symlink: a linked plugin directory is listed by its real path.
 		const info = await io.stat(entry).catch(unlessUnknown);
-		if (info?.isDirectory() === true) dirs.push({ name, real: await io.realpath(entry) });
-		else if (info?.isFile() === true) files.push(name);
+		if (info?.isDirectory() === true) {
+			const real = await io.realpath(entry).catch(unlessUnknown);
+			if (real !== undefined) dirs.push({ name, real });
+		} else if (info?.isFile() === true) files.push(name);
 	}
 	return { dirs, files };
 }
@@ -960,10 +973,10 @@ async function listedFolder(
 ): Promise<Found> {
 	const io = manifests.io;
 	const info = await io.stat(folder).catch(unlessUnknown);
-	if (info?.isDirectory() !== true) {
+	const real = info?.isDirectory() === true ? await io.realpath(folder).catch(unlessUnknown) : undefined;
+	if (real === undefined) {
 		return { kind: "problem", path: folder, error: "listed in chord.plugins, not a directory" };
 	}
-	const real = await io.realpath(folder);
 	if (!within(dir, real)) {
 		return { kind: "problem", path: folder, error: "listed in chord.plugins, links out of the repository" };
 	}
@@ -1107,10 +1120,11 @@ async function globFolders(dir: string, pattern: string, io: DiscoveryIo): Promi
 			const linked = entry.isSymbolicLink() && (await io.stat(path).catch(unlessUnknown))?.isDirectory() === true;
 			if (!entry.isDirectory() && !linked) continue;
 			const rest = posix(relative(dir, path));
+			const deeper = depth < GLOB_DEPTH && mayMatchBelow(rest, segments);
+			const real = linked && deeper ? await io.realpath(path).catch(unlessUnknown) : path;
+			if (real === undefined) continue;
 			if (matchesGlob(rest, pattern)) found.push(path);
-			if (depth >= GLOB_DEPTH || !mayMatchBelow(rest, segments)) continue;
-			const real = linked ? await io.realpath(path) : path;
-			if (chain.has(real) || !within(dir, real)) continue;
+			if (!deeper || chain.has(real) || !within(dir, real)) continue;
 			await walk(path, new Set([...chain, real]), depth + 1);
 		}
 	};

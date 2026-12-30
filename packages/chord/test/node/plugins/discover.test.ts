@@ -27,19 +27,24 @@ import { KINDS, tempRoot, writeFiles, writePlugin } from "./support.ts";
 
 /** The calls that find no descriptor (EMFILE), as `"<call> <path>"`. */
 const unavailable = vi.hoisted(() => new Set<string>());
+const vanished = vi.hoisted(() => new Set<string>());
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof FsPromises>();
 	const failing =
 		<A extends unknown[], T>(call: string, original: (path: string, ...rest: A) => Promise<T>) =>
-		(path: string, ...rest: A): Promise<T> =>
-			unavailable.has(`${call} ${path}`)
-				? Promise.reject(Object.assign(new Error(`EMFILE: ${path}`), { code: "EMFILE" }))
-				: original(path, ...rest);
+		(path: string, ...rest: A): Promise<T> => {
+			const key = `${call} ${path}`;
+			const code = unavailable.has(key) ? "EMFILE" : vanished.has(key) ? "ENOENT" : undefined;
+			return code === undefined
+				? original(path, ...rest)
+				: Promise.reject(Object.assign(new Error(`${code}: ${path}`), { code }));
+		};
 	return {
 		...actual,
 		readFile: failing("readFile", actual.readFile as (path: string) => Promise<Buffer>),
 		stat: failing("stat", actual.stat as (path: string) => Promise<Stats>),
+		realpath: failing("realpath", (path) => actual.realpath(path)),
 	};
 });
 
@@ -1072,6 +1077,44 @@ describe("discovery: repositories of several plugins (chord.plugins)", () => {
 });
 
 describe("discovery: single-file plugins (slice 12 §4)", () => {
+	it("keeps repository order and collision diagnostics without rescanning the plugin list", async () => {
+		const root = await realpath(await tempRoot());
+		const notes = await writePlugin(root, "notes", { "server.ts": "" });
+		await writeFiles(root, { "alpha.server.ts": "", "notes.server.ts": "" });
+		const find = vi.spyOn(Array.prototype, "find");
+		try {
+			const listing = await listPluginRoot(
+				root,
+				{ kinds: KINDS },
+				discoveryIo((call) => call()),
+				context,
+			);
+			const scans = find.mock.contexts.filter(
+				(values) =>
+					Array.isArray(values) &&
+					values.some(
+						(value: unknown) =>
+							value !== null && typeof value === "object" && "dir" in value && value.dir === notes,
+					),
+			);
+			expect(scans).toHaveLength(0);
+			expect(listing).toMatchObject({
+				kind: "listed",
+				listing: {
+					discovery: {
+						plugins: [
+							{ name: "notes", layout: "directory" },
+							{ name: "alpha", layout: "file" },
+						],
+						problems: [{ path: join(root, "notes.server.ts"), error: `plugin "notes" is in ${notes} already` }],
+					},
+				},
+			});
+		} finally {
+			find.mockRestore();
+		}
+	});
+
 	it("groups <name>.<kind>.<ext> files at a root's top by name, one facet per file, without package.json", async () => {
 		const root = await tempRoot();
 		await writeFiles(root, {
@@ -1132,6 +1175,67 @@ describe("a call that finds no descriptor (D207)", () => {
 		}
 		expect((await discoverPlugins([root], { kinds: KINDS }, context)).plugins.map(({ name }) => name)).toEqual(["p"]);
 	});
+});
+
+describe("a path gone before realpath", () => {
+	it.each(["root", "entry", "listed folder", "glob link"])(
+		"handles a vanished %s without losing siblings",
+		async (site) => {
+			const root = await realpath(await tempRoot());
+			let gone = root;
+			let survivor = "keep";
+			switch (site) {
+				case "root":
+				case "entry":
+					await writePlugin(root, survivor, { "server.ts": "" });
+					if (site === "entry") gone = await writePlugin(root, "gone", { "server.ts": "" });
+					break;
+				case "listed folder":
+					survivor = "group/keep";
+					gone = await writePlugin(root, "group/gone", { "server.ts": "" });
+					await writePlugin(root, survivor, { "server.ts": "" });
+					await writeFiles(root, {
+						"package.json": JSON.stringify({ chord: { plugins: ["group/gone", survivor] } }),
+					});
+					break;
+				case "glob link":
+					survivor = "group/keep/leaf";
+					await writePlugin(root, survivor, { "server.ts": "" });
+					await writePlugin(root, "target/leaf", { "server.ts": "" });
+					gone = join(root, "group", "gone");
+					await symlink(join(root, "target"), gone, "junction");
+					await writeFiles(root, { "package.json": JSON.stringify({ chord: { plugins: ["group/*/leaf"] } }) });
+					break;
+			}
+			const key = `realpath ${gone}`;
+			vanished.add(key);
+			try {
+				const found = await discoverPlugins([{ path: root, required: true }], { kinds: KINDS }, context);
+				expect(found.plugins.map(({ name }) => name)).toEqual(site === "root" ? [] : [survivor]);
+				expect(found.problems.map(({ path, error }) => ({ path, error }))).toEqual(
+					site === "root"
+						? [{ path: root, error: "the required root does not exist" }]
+						: site === "listed folder"
+							? [{ path: gone, error: "listed in chord.plugins, not a directory" }]
+							: [],
+				);
+				if (site === "root")
+					await expect(discoverPlugins([root], { kinds: KINDS }, context)).resolves.toEqual({
+						plugins: [],
+						shadowed: [],
+						problems: [],
+					});
+			} finally {
+				vanished.delete(key);
+			}
+			unavailable.add(key);
+			try {
+				await expect(discoverPlugins([root], { kinds: KINDS }, context)).rejects.toMatchObject({ code: "EMFILE" });
+			} finally {
+				unavailable.delete(key);
+			}
+		},
+	);
 });
 
 describe("inside: a `..` component leaves a directory, a name starting with `..` does not (ERNDL-1588)", () => {

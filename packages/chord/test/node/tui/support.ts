@@ -17,6 +17,16 @@ const ESCAPES = fileURLToPath(new URL("../fixtures/tui/escapes.ts", import.meta.
 /** A Node binary of 26.13.1 or later, or `undefined`. */
 export const TUI_NODE = findNode();
 
+/** Whether the test runner can start a sandbox itself. */
+export function currentNodeSupportsSandbox(): boolean {
+	try {
+		requireSandboxNode();
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function findNode(): string | undefined {
 	for (const candidate of [process.env.CHORD_TUI_NODE, "node26"]) {
 		if (candidate === undefined) continue;

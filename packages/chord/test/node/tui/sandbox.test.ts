@@ -7,18 +7,71 @@
 // skipped without.
 
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
-import { SANDBOX_PROCESS } from "../../../src/node/tui/sandbox.ts";
+import { BOOTSTRAP_FILE, SANDBOX_PROCESS, Sandbox } from "../../../src/node/tui/sandbox.ts";
 import { MARK } from "../fixtures/tui/escapes.ts";
-import { Launched, TUI_NODE, tuiApp } from "./support.ts";
+import { tempRoot } from "../plugins/support.ts";
+import { currentNodeSupportsSandbox, Launched, TUI_NODE, tuiApp } from "./support.ts";
+
+const failAt = vi.hoisted(() => ({ call: "" }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const original = await importOriginal<typeof FsPromises>();
+	return {
+		...original,
+		realpath: async (path: string) => {
+			if (failAt.call === "realpath" && path.includes("chord-tui-")) throw new Error("test: realpath failed");
+			return original.realpath(path);
+		},
+		writeFile: async (...args: Parameters<typeof original.writeFile>) => {
+			await original.writeFile(...args);
+			if (failAt.call === "writeFile" && String(args[0]).endsWith(BOOTSTRAP_FILE))
+				throw new Error("test: writeFile failed");
+		},
+	};
+});
 
 const RUN = fileURLToPath(new URL("../fixtures/tui/sandbox-run.ts", import.meta.url));
 const OS_LAYER = fileURLToPath(new URL("../fixtures/tui/os-layer.ts", import.meta.url));
+
+describe.skipIf(!currentNodeSupportsSandbox())("sandbox startup cleanup", () => {
+	it.each(["realpath", "writeFile"])("removes its temporary directory when %s fails", async (call) => {
+		const dir = await tempRoot();
+		vi.stubEnv("TMPDIR", dir);
+		vi.stubEnv("TMP", dir);
+		vi.stubEnv("TEMP", dir);
+		failAt.call = call;
+		try {
+			const start = {
+				base: "test",
+				combined: "",
+				columns: 80,
+				rows: 24,
+				colors: "256",
+				mode: "dark",
+				locales: [],
+			} as const;
+			await expect(
+				Sandbox.start(
+					"",
+					start,
+					() => {},
+					() => {},
+				),
+			).rejects.toThrow(`test: ${call} failed`);
+			expect(await readdir(dir)).toEqual([]);
+		} finally {
+			failAt.call = "";
+			vi.unstubAllEnvs();
+		}
+	});
+});
 
 describe.skipIf(TUI_NODE === undefined)("the sandbox", () => {
 	it("starts with a symlinked temporary directory without expanding file permissions", async () => {

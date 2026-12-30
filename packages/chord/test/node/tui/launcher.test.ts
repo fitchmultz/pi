@@ -3,16 +3,22 @@
 // its Chord link, confirms its actions on its own prompt, applies a plugin edit in place, and ends with its exit code.
 // Run under Node 26.13.1 or later (`TUI_NODE`); skipped without one.
 
+import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { PassThrough } from "node:stream";
+import { setImmediate } from "node:timers/promises";
+import { describe, expect, it, vi } from "vitest";
+import { WebSocket, WebSocketServer } from "ws";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
-import { requireSandboxNode, terminalFile } from "../../../src/node/tui/index.ts";
+import { requireSandboxNode, startTerminal, type TerminalOptions, terminalFile } from "../../../src/node/tui/index.ts";
+import { MAX_BUNDLE, Sandbox } from "../../../src/node/tui/sandbox.ts";
+import type { SandboxMessage } from "../../../src/tui/bridge.ts";
 import { waitFor } from "../../wait-for.ts";
 import { send } from "../http/support.ts";
 import { OWNER_HEADERS } from "../test-app.ts";
 import { HoldingProxy } from "./proxy.ts";
-import { Launched, linesPlugin, TUI_NODE, tuiApp } from "./support.ts";
+import { currentNodeSupportsSandbox, Launched, linesPlugin, TUI_NODE, tuiApp } from "./support.ts";
 
 /** The terminal's modes back to the shell's, the scroll region and autowrap included (Opus E11). */
 const RESET =
@@ -48,6 +54,271 @@ describe("the files the sandbox may fetch", () => {
 		]) {
 			expect(() => terminalFile(path, server)).toThrow("no terminal file");
 		}
+	});
+});
+
+/** Runs the real launcher and sandbox, with control over the timing of messages and downloads. */
+async function terminalProbe(options: Pick<TerminalOptions, "url" | "opener">) {
+	const input = new PassThrough();
+	const output = new PassThrough();
+	let printed = "";
+	output.on("data", (chunk: Buffer) => {
+		printed += chunk.toString();
+	});
+	let base = "initial";
+	const startResponse = () =>
+		Response.json({ base, script: "/_chord/tui/script.js", combined: "/_chord/tui/combined.js" });
+	const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
+		switch (new URL(String(request)).pathname) {
+			case "/_chord/tui/start":
+				return startResponse();
+			case "/_chord/tui/base":
+				return Response.json(base);
+			default:
+				return new Response("");
+		}
+	});
+	vi.stubGlobal("fetch", fetch);
+	const startNormally = Sandbox.start.bind(Sandbox);
+	const terminateNormally = Sandbox.prototype.terminate;
+	const start = vi.spyOn(Sandbox, "start");
+	const post = vi.spyOn(Sandbox.prototype, "post");
+	const terminate = vi.spyOn(Sandbox.prototype, "terminate");
+	const terminal = await startTerminal({ ...options, input, output, credentials: { kind: "token", token: "test" } });
+	return {
+		terminal,
+		input,
+		output,
+		fetch,
+		start,
+		startNormally,
+		terminateNormally,
+		startResponse,
+		post,
+		terminate,
+		printed: () => printed,
+		update: () => {
+			base = "next";
+		},
+		send: (message: SandboxMessage, index = 0) => start.mock.calls[index]![2](message),
+		async [Symbol.asyncDispose]() {
+			await terminal.stop();
+			for (const startResult of start.mock.results) {
+				if (startResult.type === "return")
+					await startResult.value.then(
+						(sandbox) => sandbox.terminate(),
+						() => {},
+					);
+			}
+			start.mockRestore();
+			post.mockRestore();
+			terminate.mockRestore();
+			vi.unstubAllGlobals();
+		},
+	};
+}
+
+const LOCAL = "http://127.0.0.1:8788";
+
+describe.skipIf(!currentNodeSupportsSandbox())("launcher lifecycle", () => {
+	it("coalesces overlapping restart requests while the old sandbox is terminating", async () => {
+		await using probe = await terminalProbe({ url: LOCAL });
+		const release = Promise.withResolvers<void>();
+		// Gate the first termination at the child lifecycle boundary, not at an HTTP timing assumption.
+		probe.terminate.mockImplementationOnce(async function (this: Sandbox) {
+			await release.promise;
+			await probe.terminateNormally.call(this);
+		});
+		try {
+			probe.update();
+			probe.send({ kind: "outdated" });
+			probe.send({ kind: "outdated" });
+			await setImmediate();
+			expect(probe.terminate).toHaveBeenCalledOnce();
+		} finally {
+			release.resolve();
+		}
+		await waitFor(() => expect(probe.post).toHaveBeenCalledWith({ kind: "resize", columns: 80, rows: 24 }));
+		expect(probe.start).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not spawn a replacement after stop during its downloads", async () => {
+		await using probe = await terminalProbe({ url: LOCAL });
+		const downloading = Promise.withResolvers<void>();
+		const download = Promise.withResolvers<Response>();
+		probe.fetch.mockResolvedValueOnce(Response.json("next")).mockImplementationOnce(() => {
+			downloading.resolve();
+			return download.promise;
+		});
+		probe.update();
+		probe.send({ kind: "outdated" });
+		await downloading.promise;
+		await probe.terminal.stop();
+		download.resolve(probe.startResponse());
+		await setImmediate();
+		expect(probe.start).toHaveBeenCalledOnce();
+	});
+
+	it("terminates a replacement spawned during stop without asking it to resize", async () => {
+		await using probe = await terminalProbe({ url: LOCAL });
+		const spawned = Promise.withResolvers<Sandbox>();
+		const release = Promise.withResolvers<void>();
+		probe.start.mockImplementationOnce(async (...args) => {
+			const sandbox = await probe.startNormally(...args);
+			spawned.resolve(sandbox);
+			await release.promise;
+			return sandbox;
+		});
+		probe.update();
+		probe.send({ kind: "outdated" });
+		const replacement = await spawned.promise;
+		try {
+			await probe.terminal.stop();
+		} finally {
+			release.resolve();
+		}
+		await setImmediate();
+		expect(probe.terminate.mock.contexts).toContain(replacement);
+		expect(probe.post).not.toHaveBeenCalled();
+		expect(probe.printed()).toBe(RESET);
+	});
+
+	it("closes a replaced link without delivering stale open, message, or close events", async () => {
+		const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+		const terminate = WebSocket.prototype.terminate;
+		const retired = vi.spyOn(WebSocket.prototype, "terminate");
+		try {
+			await once(server, "listening");
+			const { port } = server.address() as { port: number };
+			await using probe = await terminalProbe({ url: `http://127.0.0.1:${port}` });
+			const first = once(server, "connection");
+			probe.send({ kind: "socket_open", socket: 1 });
+			const [peer] = (await first) as [WebSocket];
+			await waitFor(() => expect(probe.post).toHaveBeenCalledWith({ kind: "socket_opened", socket: 1 }));
+			probe.post.mockClear();
+			retired.mockImplementationOnce(function (this: WebSocket) {
+				this.emit("open");
+				this.emit("message", Buffer.from("stale"));
+				this.emit("close");
+				terminate.call(this);
+			});
+			const next = once(server, "connection");
+			const closed = once(peer, "close");
+			probe.send({ kind: "socket_open", socket: 1 });
+			expect(retired).toHaveBeenCalledOnce();
+			const [replacement] = (await next) as [WebSocket];
+			await closed;
+			await waitFor(() => expect(probe.post.mock.calls).toEqual([[{ kind: "socket_opened", socket: 1 }]]));
+			replacement.send("current");
+			await waitFor(() =>
+				expect(probe.post).toHaveBeenLastCalledWith({
+					kind: "socket_message",
+					socket: 1,
+					bytes: new Uint8Array(Buffer.from("current")),
+				}),
+			);
+		} finally {
+			retired.mockRestore();
+			for (const peer of server.clients) peer.terminate();
+			await new Promise((resolve) => server.close(resolve));
+		}
+	});
+
+	it("discards held frames and skips the prompt redraw when stopped", async () => {
+		await using probe = await terminalProbe({ url: LOCAL });
+		probe.send({ kind: "request", id: 1, request: { kind: "copy", text: "example" } });
+		probe.send({ kind: "write", data: "old frame" });
+		expect(probe.printed()).toContain("Copy these 7 characters");
+		await probe.terminal.stop();
+		await setImmediate();
+		expect(probe.printed()).not.toContain("old frame");
+		expect(probe.printed().endsWith(RESET)).toBe(true);
+		expect(probe.post.mock.calls.some(([message]) => message.kind === "resize")).toBe(false);
+	});
+
+	it("does not flush old frames or redraw a replacement when the old confirmation completes", async () => {
+		const opening = Promise.withResolvers<void>();
+		const opened = Promise.withResolvers<void>();
+		await using probe = await terminalProbe({
+			url: LOCAL,
+			opener: () => {
+				opening.resolve();
+				return opened.promise;
+			},
+		});
+		probe.send({ kind: "request", id: 1, request: { kind: "open", url: "https://example.com" } });
+		probe.send({ kind: "write", data: "old frame" });
+		const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301);
+		try {
+			probe.input.write("y");
+		} finally {
+			clock.mockRestore();
+		}
+		await opening.promise;
+		try {
+			probe.update();
+			probe.send({ kind: "outdated" });
+			await waitFor(() => expect(probe.post).toHaveBeenCalledWith({ kind: "resize", columns: 80, rows: 24 }));
+			probe.post.mockClear();
+		} finally {
+			opened.resolve();
+		}
+		await setImmediate();
+		expect(probe.printed()).not.toContain("old frame");
+		expect(probe.post.mock.calls.some(([message]) => message.kind === "resize")).toBe(false);
+	});
+
+	it("ignores a non-JSON base response and can still restart on a later change", async () => {
+		await using probe = await terminalProbe({ url: LOCAL });
+		probe.fetch.mockResolvedValueOnce(new Response("<html>proxy error</html>"));
+		const rejected = vi.fn();
+		process.on("unhandledRejection", rejected);
+		try {
+			probe.send({ kind: "outdated" });
+			await setImmediate();
+			expect(rejected).not.toHaveBeenCalled();
+		} finally {
+			process.off("unhandledRejection", rejected);
+		}
+		expect(probe.start).toHaveBeenCalledOnce();
+		probe.update();
+		probe.send({ kind: "outdated" });
+		await waitFor(() => expect(probe.post).toHaveBeenCalledWith({ kind: "resize", columns: 80, rows: 24 }));
+		expect(probe.start).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([500, 200])("cancels rejected response bodies (status %i)", async (status) => {
+		const cancel = vi.fn();
+		const body = new ReadableStream({ cancel });
+		const reply = new Response(body, {
+			status,
+			headers: status === 200 ? { "content-length": String(MAX_BUNDLE + 1) } : {},
+		});
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply));
+		try {
+			await expect(startTerminal({ url: LOCAL, credentials: { kind: "token", token: "test" } })).rejects.toThrow(
+				status === 200 ? "exceeds 8 MiB" : "answered 500",
+			);
+			expect(cancel).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("aborts downloads still in flight when stopped", async () => {
+		await using probe = await terminalProbe({ url: LOCAL });
+		const requested = Promise.withResolvers<AbortSignal | null | undefined>();
+		probe.fetch.mockImplementationOnce((_request, init) => {
+			const signal = init?.signal;
+			requested.resolve(signal);
+			return new Promise((_resolve, reject) =>
+				signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+			);
+		});
+		probe.send({ kind: "outdated" });
+		const signal = await requested.promise;
+		await probe.terminal.stop();
+		expect(signal?.aborted).toBe(true);
 	});
 });
 

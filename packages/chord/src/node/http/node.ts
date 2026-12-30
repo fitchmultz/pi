@@ -264,6 +264,16 @@ function bodyOf(message: IncomingMessage): ReadableStream<Uint8Array> {
 	return new ReadableStream<Uint8Array>(
 		{
 			start: (controller) => {
+				if (message.readableEnded) {
+					open = false;
+					controller.close();
+					return;
+				}
+				if (message.destroyed || message.readableAborted) {
+					open = false;
+					controller.error(new Error("http: the client disconnected"));
+					return;
+				}
 				message.on("data", (chunk: Buffer) => {
 					if (!open) return;
 					controller.enqueue(chunk);

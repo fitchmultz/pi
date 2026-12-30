@@ -3,13 +3,29 @@
 // every path (a full read, `HEAD`, a 416, a wrap replacing the response, a disconnect).
 
 import { readdirSync, readlinkSync } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CallContext } from "../../../src/host/ctx.ts";
+import { ChordHost } from "../../../src/host/host.ts";
 import { fileResponse, HttpFailure } from "../../../src/node/http/index.ts";
-import { contributing, send, served } from "./support.ts";
+import { context, contributing, send, served } from "./support.ts";
+
+const beforeOpen = vi.hoisted(() => vi.fn<(path: unknown) => void>());
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const original = await importOriginal<typeof FsPromises>();
+	return {
+		...original,
+		open: (...args: Parameters<typeof original.open>) => {
+			beforeOpen(args[0]);
+			return original.open(...args);
+		},
+	};
+});
 
 const dirs: string[] = [];
 
@@ -40,6 +56,23 @@ function opened(path: string): number {
 }
 
 describe("fileResponse", () => {
+	it("refuses a read outside a request scope before opening the file", async () => {
+		const path = await file("unscoped.txt", 1);
+		const response = await fileResponse(path);
+		if (response.kind !== "bytes") throw new Error("expected a file response");
+		const host = new ChordHost({ onError: () => {} });
+		const unscoped = new CallContext(context, { principal: undefined, incarnation: "outside-http" }, host);
+		beforeOpen.mockImplementation((opened) => {
+			if (opened === path) throw new Error("would leak the file descriptor");
+		});
+		try {
+			await expect(response.read(0, 1, unscoped)).rejects.toThrow("read outside a request's scope");
+		} finally {
+			beforeOpen.mockReset();
+			await host.close(context);
+		}
+	});
+
 	// Fable's recheck N1: a missing file was a reported 500, one report per request from anyone.
 	it("answers a missing file 404 (HttpFailure), with or without root", async () => {
 		const dir = join(await file("a.txt", 1), "..");

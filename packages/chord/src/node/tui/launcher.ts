@@ -123,7 +123,9 @@ class Launcher {
 	readonly #input: NonNullable<TerminalOptions["input"]>;
 	readonly #output: NonNullable<TerminalOptions["output"]>;
 	readonly #sockets = new Map<number, WebSocket>();
+	readonly #abort = new AbortController();
 	#sandbox: Sandbox | undefined;
+	#restarting = false;
 	/** The running base bundle's hash: an `outdated` sandbox restarts only for another. */
 	#base = "";
 	/**
@@ -155,6 +157,7 @@ class Launcher {
 		else if (Date.now() >= this.#prompt.ready) this.#answered(text === "y" || text === "Y");
 	};
 	readonly #onResize = (): void => {
+		if (this.#finished) return;
 		if (this.#prompt !== undefined) this.#drawPrompt();
 		this.#sandbox?.post({ kind: "resize", columns: this.#columns, rows: this.#rows });
 	};
@@ -194,6 +197,7 @@ class Launcher {
 	/** Downloads the base bundle and the plugins, starts the sandbox and takes the terminal. */
 	async start(): Promise<void> {
 		await this.#startSandbox();
+		if (this.#finished) return;
 		if (this.#input.isTTY === true) this.#input.setRawMode?.(true);
 		this.#input.on("data", this.#onInput);
 		this.#output.on("resize", this.#onResize);
@@ -207,6 +211,7 @@ class Launcher {
 	async finish(code: number): Promise<void> {
 		if (this.#finished) return;
 		this.#finished = true;
+		this.#abort.abort();
 		this.#input.off("data", this.#onInput);
 		this.#output.off("resize", this.#onResize);
 		process.off("exit", this.#onExit);
@@ -214,6 +219,8 @@ class Launcher {
 		if (this.#input.isTTY === true) this.#input.setRawMode?.(false);
 		this.#prompt?.answer(false);
 		this.#prompt = undefined;
+		this.#held = [];
+		this.#heldBytes = 0;
 		this.#output.write(RESET_MODES);
 		this.#closeSockets();
 		await this.#sandbox?.terminate();
@@ -224,6 +231,7 @@ class Launcher {
 	async #startSandbox(): Promise<void> {
 		const start = JSON.parse(await this.#get(`${PREFIX}start`)) as TuiStart;
 		const [source, combined] = await Promise.all([this.#get(start.script), this.#get(start.combined)]);
+		if (this.#finished) return;
 		this.#base = start.base;
 		const colors =
 			this.#options.colors ?? (/truecolor|24bit/.test(process.env.COLORTERM ?? "") ? "truecolor" : "256");
@@ -237,16 +245,19 @@ class Launcher {
 			locales: this.#options.locales ?? systemLocales(),
 		} as const;
 		this.#requests = 0;
-		this.#sandbox = await Sandbox.start(
+		const sandbox = await Sandbox.start(
 			source,
 			bridge,
 			(message) => this.#message(message),
 			() => void this.finish(1),
 		);
+		if (this.#finished) await sandbox.terminate();
+		else this.#sandbox = sandbox;
 	}
 
 	/** One message of the sandbox; one the launcher fails on ends the client, never the launcher's process. */
 	#message(message: SandboxMessage): void {
+		if (this.#finished) return;
 		try {
 			this.#handle(message);
 		} catch {
@@ -302,7 +313,8 @@ class Launcher {
 	/** Opens socket `socket` to the links endpoint with the launcher's token, relaying it to the sandbox. */
 	#openSocket(socket: number): void {
 		// A few at a time: the connection loop needs one; a runaway sandbox gets no more.
-		if (this.#sockets.size >= MAX_SOCKETS) {
+		const replaced = this.#sockets.get(socket);
+		if (replaced === undefined && this.#sockets.size >= MAX_SOCKETS) {
 			this.#sandbox?.post({ kind: "socket_closed", socket });
 			return;
 		}
@@ -310,8 +322,12 @@ class Launcher {
 		target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
 		const ws = new WebSocket(target, { headers: this.#headers });
 		this.#sockets.set(socket, ws);
-		ws.on("open", () => this.#sandbox?.post({ kind: "socket_opened", socket }));
+		ws.on("open", () => {
+			if (this.#sockets.get(socket) !== ws) return;
+			this.#sandbox?.post({ kind: "socket_opened", socket });
+		});
 		ws.on("message", (data: Buffer) => {
+			if (this.#sockets.get(socket) !== ws) return;
 			this.#sandbox?.post({ kind: "socket_message", socket, bytes: new Uint8Array(data) });
 		});
 		const closed = (): void => {
@@ -321,6 +337,7 @@ class Launcher {
 		};
 		ws.on("close", closed);
 		ws.on("error", closed);
+		replaced?.terminate();
 	}
 
 	/**
@@ -370,6 +387,7 @@ class Launcher {
 	 */
 	async #confirm<T>(run: () => Promise<T>): Promise<T> {
 		if (this.#confirming) throw new Error("terminal: a prompt is open");
+		const sandbox = this.#sandbox;
 		this.#confirming = true;
 		try {
 			return await run();
@@ -378,8 +396,10 @@ class Launcher {
 			const held = this.#held;
 			this.#held = [];
 			this.#heldBytes = 0;
-			for (const frame of held) this.#write(frame);
-			this.#sandbox?.post({ kind: "resize", columns: this.#columns, rows: this.#rows });
+			if (!this.#finished && this.#sandbox === sandbox) {
+				for (const frame of held) this.#write(frame);
+				this.#onResize();
+			}
 		}
 	}
 
@@ -426,20 +446,31 @@ class Launcher {
 
 	/** The sandbox says its code is outdated: a new sandbox only when the server's base bundle is another. */
 	async #outdated(): Promise<void> {
-		const base = JSON.parse(await this.#get(`${PREFIX}base`).catch(() => "null")) as unknown;
+		if (this.#finished) return;
+		let base: unknown;
+		try {
+			base = JSON.parse(await this.#get(`${PREFIX}base`));
+		} catch {
+			return;
+		}
 		if (typeof base === "string" && base !== this.#base) await this.#restart();
 	}
 
 	/** The server has a new base bundle: a new sandbox with it, the old one ended. */
 	async #restart(): Promise<void> {
-		this.#closeSockets();
-		await this.#sandbox?.terminate();
-		this.#sandbox = undefined;
+		if (this.#finished || this.#restarting) return;
+		this.#restarting = true;
 		try {
+			this.#closeSockets();
+			await this.#sandbox?.terminate();
+			this.#sandbox = undefined;
+			if (this.#finished) return;
 			await this.#startSandbox();
 			this.#onResize();
 		} catch {
 			await this.finish(1);
+		} finally {
+			this.#restarting = false;
 		}
 	}
 
@@ -450,10 +481,15 @@ class Launcher {
 
 	/** The text at `path` on the server, signed in; at most 8 MiB, read no further. */
 	async #get(path: string): Promise<string> {
-		const response = await fetch(new URL(path, this.#url), { headers: this.#headers });
-		if (!response.ok || response.body === null) throw new Error(`terminal: GET ${path} answered ${response.status}`);
-		if (Number(response.headers.get("content-length") ?? 0) > MAX_BUNDLE)
+		const response = await fetch(new URL(path, this.#url), { headers: this.#headers, signal: this.#abort.signal });
+		if (!response.ok || response.body === null) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(`terminal: GET ${path} answered ${response.status}`);
+		}
+		if (Number(response.headers.get("content-length") ?? 0) > MAX_BUNDLE) {
+			void response.body.cancel().catch(() => {});
 			throw new Error(`terminal: ${path} exceeds 8 MiB`);
+		}
 		const chunks: Uint8Array[] = [];
 		let size = 0;
 		for await (const chunk of response.body) {
