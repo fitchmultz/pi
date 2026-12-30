@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	isJsonRpcRequest,
 	LATEST_PROTOCOL_VERSION,
 	type McpAuthRequiredError,
 	McpClient,
@@ -8,6 +9,7 @@ import {
 	type McpFetch,
 	McpHttpError,
 	McpSessionExpiredError,
+	McpTimeoutError,
 	StreamableHttpTransport,
 } from "../src/index.ts";
 import { consumeSseStream, type SseEvent } from "../src/transports/streamable-http.ts";
@@ -88,7 +90,10 @@ async function protocolHandler(
 	);
 }
 
-afterEach(closeServers);
+afterEach(async () => {
+	vi.useRealTimers();
+	await closeServers();
+});
 
 describe("consumeSseStream", () => {
 	it.each([16, 15])("accounts for fragmented UTF-8 and data joins at a %i-byte cap through EOF", async (limit) => {
@@ -398,6 +403,165 @@ describe("StreamableHttpTransport", () => {
 		expect(resumeHeaders).toEqual(["1"]);
 		expect(errors).toEqual([]);
 		await client.close();
+	});
+
+	it("cancels the initial legacy SSE body when the client request times out", async () => {
+		vi.useFakeTimers();
+		const cancel = vi.fn();
+		const body = new ReadableStream<Uint8Array>({ cancel });
+		const fetch = vi.fn<McpFetch>(async (_input, init) => {
+			if (init?.method !== "POST") return new Response(null, { status: 405 });
+			const message: unknown = JSON.parse(String(init.body));
+			if (!isJsonRpcRequest(message)) return new Response(null, { status: 202 });
+			if (message.method !== "initialize") {
+				return new Response(body, { headers: { "content-type": "text/event-stream" } });
+			}
+			return Response.json({
+				jsonrpc: "2.0",
+				id: message.id,
+				result: {
+					protocolVersion: LATEST_PROTOCOL_VERSION,
+					capabilities: {},
+					serverInfo: { name: "test-server", version: "1.0.0" },
+				},
+			});
+		});
+		const client = new McpClient({ name: "http-test", version: "1.0.0" });
+		try {
+			await client.connect(
+				new StreamableHttpTransport({ url: "https://example.test/mcp", fetch, openGetStream: false }),
+			);
+			const timedOut = expect(client.ping({ timeoutMs: 10 })).rejects.toBeInstanceOf(McpTimeoutError);
+			await vi.advanceTimersByTimeAsync(9);
+			expect(body.locked).toBe(true);
+			await vi.advanceTimersByTimeAsync(1);
+			await timedOut;
+			expect(body.locked).toBe(false);
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(fetch.mock.calls.some(([, init]) => init?.method === "GET")).toBe(false);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it("cancels a held-open legacy resume GET body on request abort", async () => {
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		const cancel = vi.fn();
+		const body = new ReadableStream<Uint8Array>({
+			start(stream) {
+				stream.enqueue(new TextEncoder().encode("id: first\n\n"));
+			},
+			cancel,
+		});
+		const fetch = vi.fn<McpFetch>(
+			async (_input, init) =>
+				new Response(init?.method === "GET" ? body : "id: prime\n\n", {
+					headers: { "content-type": "text/event-stream" },
+				}),
+		);
+		const transport = new StreamableHttpTransport({
+			url: "https://example.test/mcp",
+			fetch,
+			reconnect: { initialDelayMs: 10 },
+		});
+		const messages = vi.fn();
+		transport.onMessage(messages);
+		try {
+			await transport.start();
+			await transport.send({ jsonrpc: "2.0", id: 1, method: "ping" }, { signal: controller.signal });
+			await vi.advanceTimersByTimeAsync(10);
+			expect(body.locked).toBe(true);
+			controller.abort();
+			expect(cancel).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(100);
+			expect(body.locked).toBe(false);
+			expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET"]);
+			expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+			expect(messages).not.toHaveBeenCalled();
+		} finally {
+			await transport.close();
+		}
+	});
+
+	it("clears the legacy SSE reconnect delay when the request is aborted", async () => {
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		const fetch = vi.fn<McpFetch>(
+			async () => new Response("id: prime\n\n", { headers: { "content-type": "text/event-stream" } }),
+		);
+		const transport = new StreamableHttpTransport({ url: "https://example.test/mcp", fetch });
+		try {
+			await transport.start();
+			await transport.send({ jsonrpc: "2.0", id: 1, method: "ping" }, { signal: controller.signal });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(vi.getTimerCount()).toBe(1);
+			controller.abort();
+			expect(vi.getTimerCount()).toBe(0);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(fetch).toHaveBeenCalledOnce();
+		} finally {
+			await transport.close();
+		}
+	});
+
+	it("gives up after the first resume GET returns 405", async () => {
+		vi.useFakeTimers();
+		const fetch = vi.fn<McpFetch>(async (_input, init) =>
+			init?.method === "GET"
+				? new Response(null, { status: 405 })
+				: new Response("id: prime\n\n", { headers: { "content-type": "text/event-stream" } }),
+		);
+		const transport = new StreamableHttpTransport({
+			url: "https://example.test/mcp",
+			fetch,
+			reconnect: { initialDelayMs: 10, maxRetries: 3 },
+		});
+		const messages = vi.fn();
+		transport.onMessage(messages);
+		try {
+			await transport.start();
+			await transport.send({ jsonrpc: "2.0", id: 1, method: "ping" });
+			await vi.advanceTimersByTimeAsync(100);
+			expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET"]);
+			expect(messages).toHaveBeenCalledExactlyOnceWith({
+				jsonrpc: "2.0",
+				id: 1,
+				error: { code: -32603, message: "MCP response stream failed: stream ended without a response" },
+			});
+		} finally {
+			await transport.close();
+		}
+	});
+
+	it("does not reset the resume budget on events that deliver no JSON-RPC message", async () => {
+		vi.useFakeTimers();
+		const fetch = vi.fn<McpFetch>(
+			async () =>
+				new Response("id: prime\ndata:\n\nevent: other\ndata: ignored\n\ndata: not json\n\ndata: {}\n\n", {
+					headers: { "content-type": "text/event-stream" },
+				}),
+		);
+		const transport = new StreamableHttpTransport({
+			url: "https://example.test/mcp",
+			fetch,
+			reconnect: { initialDelayMs: 10, maxRetries: 2 },
+		});
+		const messages = vi.fn();
+		transport.onMessage(messages);
+		try {
+			await transport.start();
+			await transport.send({ jsonrpc: "2.0", id: 1, method: "ping" });
+			await vi.advanceTimersByTimeAsync(100);
+			expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "GET"]);
+			expect(messages).toHaveBeenCalledExactlyOnceWith({
+				jsonrpc: "2.0",
+				id: 1,
+				error: { code: -32603, message: "MCP response stream failed: stream ended without a response" },
+			});
+		} finally {
+			await transport.close();
+		}
 	});
 
 	it("matches a streamed response that echoes the request id as a string", async () => {

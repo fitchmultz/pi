@@ -7,6 +7,7 @@ import {
 	adaptOAuthProvider,
 	authorizeMcp,
 	discoverAuthorizationServerMetadata,
+	discoverOAuthServerInfo,
 	exchangeAuthorizationCode,
 	McpOAuthAuthorizationRequiredError,
 	McpOAuthProvider,
@@ -96,6 +97,103 @@ class TestOAuthProvider implements OAuthClientProvider {
 afterEach(closeServers);
 
 describe("MCP OAuth", () => {
+	it.each(["load", "save"] as const)("recovers queued state writes after a store %s failure", async (operation) => {
+		const store = new MemoryOAuthStateStore();
+		const failure = new Error("temporary store failure");
+		let fail = true;
+		const check = (method: typeof operation) => {
+			if (fail && method === operation) {
+				fail = false;
+				throw failure;
+			}
+		};
+		const provider = new McpOAuthProvider({
+			serverUrl: "https://example.test/mcp",
+			redirectUrl: "http://127.0.0.1/callback",
+			clientMetadata: {},
+			store: {
+				load: () => {
+					check("load");
+					return store.load();
+				},
+				save: (state) => {
+					check("save");
+					store.save(state);
+				},
+			},
+			onRedirect: () => {},
+		});
+		const tokens = { access_token: "token", token_type: "Bearer" };
+		const first = provider.saveCodeVerifier("verifier");
+		const next = provider.saveTokens(tokens);
+		expect(await Promise.allSettled([first, next])).toEqual([
+			{ status: "rejected", reason: failure },
+			{ status: "fulfilled", value: undefined },
+		]);
+		expect(await provider.tokens()).toEqual(tokens);
+		await provider.saveCodeVerifier("replacement");
+		expect(await provider.codeVerifier()).toBe("replacement");
+	});
+
+	it.each(["invalid_grant", "invalid_client", "unauthorized_client"])(
+		"preserves credentials and the original %s error when exchanging a code",
+		async (code) => {
+			const provider = new TestOAuthProvider("http://127.0.0.1/callback");
+			const client = { client_id: "client" };
+			const tokens = { access_token: "existing", token_type: "Bearer" };
+			const origin = "https://example.test";
+			provider.client = client;
+			provider.tokenSet = tokens;
+			provider.verifier = "verifier";
+			provider.discovery = {
+				authorizationServerUrl: origin,
+				authorizationServerMetadata: {
+					issuer: origin,
+					authorization_endpoint: `${origin}/authorize`,
+					token_endpoint: `${origin}/token`,
+					response_types_supported: ["code"],
+				},
+			};
+			const requests: string[] = [];
+			await expect(
+				authorizeMcp(provider, {
+					serverUrl: `${origin}/mcp`,
+					authorizationCode: "redeemed",
+					fetch: async (input) => {
+						requests.push(String(input));
+						return Response.json({ error: code, error_description: "code exchange refused" }, { status: 400 });
+					},
+				}),
+			).rejects.toMatchObject({ name: "OAuthError", code, message: "code exchange refused" });
+			expect(requests).toEqual([`${origin}/token`]);
+			expect(provider.client).toEqual(client);
+			expect(provider.tokens()).toEqual(tokens);
+			expect(provider.codeVerifier()).toBe("verifier");
+		},
+	);
+
+	it.each(["AbortError", "TimeoutError", "custom reason"])(
+		"does not fall back when protected-resource discovery is interrupted by %s",
+		async (reason) => {
+			const controller = new AbortController();
+			const failure =
+				reason === "custom reason" ? new Error(reason) : new DOMException("discovery interrupted", reason);
+			const serverUrl = "https://example.test/mcp";
+			const requests: string[] = [];
+			const discovery = discoverOAuthServerInfo(serverUrl, {
+				signal: controller.signal,
+				fetch: async (input) => {
+					requests.push(String(input));
+					if (requests.length > 1) return new Response(null, { status: 404 });
+					if (reason === "custom reason") controller.abort(failure);
+					throw failure;
+				},
+			});
+			await expect(discovery).rejects.toBe(failure);
+			expect(requests).toEqual(["https://example.test/.well-known/oauth-protected-resource/mcp"]);
+		},
+	);
+
 	it("discovers, registers, authorizes with PKCE, and refreshes on 401", async () => {
 		let expectedChallenge: string | undefined;
 		let refreshes = 0;

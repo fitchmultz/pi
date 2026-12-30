@@ -42,6 +42,7 @@ export class PipeTransport extends TransportEvents implements McpTransport {
 	private started = false;
 	private closed = false;
 	private ended = false;
+	private closing: Promise<void> | undefined;
 
 	constructor(options: PipeTransportOptions) {
 		super();
@@ -87,9 +88,16 @@ export class PipeTransport extends TransportEvents implements McpTransport {
 		this.pipe.write(`${JSON.stringify(message)}\n`);
 	}
 
-	async close(): Promise<void> {
-		if (this.closed) return;
+	close(): Promise<void> {
+		if (this.closing) return this.closing;
 		this.closed = true;
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		this.closing = promise;
+		void this.closePipe().then(resolve, reject);
+		return promise;
+	}
+
+	private async closePipe(): Promise<void> {
 		const pipe = this.pipe;
 		if (!pipe) {
 			this.emitClose();

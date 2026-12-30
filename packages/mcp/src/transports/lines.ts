@@ -21,7 +21,10 @@ export class JsonRpcLineReader {
 	/** The bytes of the incomplete message received so far. */
 	private stdoutChunks: Buffer[] = [];
 	private stdoutPendingBytes = 0;
-	private stderrBuffer = Buffer.alloc(0);
+	private discardingStdout = false;
+	private stderrBuffer: Buffer | undefined;
+	private stderrOffset = 0;
+	private stderrLength = 0;
 
 	constructor(options: JsonRpcLineReaderOptions) {
 		this.options = options;
@@ -29,7 +32,13 @@ export class JsonRpcLineReader {
 
 	/** The last `maxStderrBytes` of stderr. */
 	get stderr(): string {
-		return this.stderrBuffer.toString("utf8");
+		const buffer = this.stderrBuffer;
+		if (!buffer) return "";
+		if (this.stderrLength < buffer.length || this.stderrOffset === 0) {
+			return buffer.toString("utf8", 0, this.stderrLength);
+		}
+		const tail = Buffer.concat([buffer.subarray(this.stderrOffset), buffer.subarray(0, this.stderrOffset)]);
+		return tail.toString("utf8");
 	}
 
 	/**
@@ -41,33 +50,38 @@ export class JsonRpcLineReader {
 		const data = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
 		const maxMessageBytes = this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
 		let start = 0;
-		while (true) {
+		while (start < data.length) {
 			const newline = data.indexOf(0x0a, start);
+			if (this.discardingStdout) {
+				if (newline < 0) return;
+				this.discardingStdout = false;
+				start = newline + 1;
+				continue;
+			}
+			let line = data.subarray(start, newline < 0 ? data.length : newline);
+			const bytes = this.stdoutPendingBytes + line.length;
+			if (bytes > maxMessageBytes) {
+				this.stdoutChunks = [];
+				this.stdoutPendingBytes = 0;
+				this.discardingStdout = newline < 0;
+				this.options.onError(new Error(`MCP stdio message exceeds ${maxMessageBytes} bytes`));
+				if (newline < 0) return;
+				start = newline + 1;
+				continue;
+			}
 			if (newline < 0) {
-				if (start < data.length) {
-					// Copied, since the caller may reuse the chunk's memory.
-					this.stdoutChunks.push(Buffer.from(data.subarray(start)));
-					this.stdoutPendingBytes += data.length - start;
-				}
-				if (this.stdoutPendingBytes > maxMessageBytes) {
-					this.stdoutChunks = [];
-					this.stdoutPendingBytes = 0;
-					this.options.onError(new Error(`MCP stdio message exceeds ${maxMessageBytes} bytes`));
-				}
+				// Copied, since the caller may reuse the chunk's memory.
+				this.stdoutChunks.push(Buffer.from(line));
+				this.stdoutPendingBytes = bytes;
 				return;
 			}
-			let line = data.subarray(start, newline);
 			if (this.stdoutChunks.length > 0) {
 				this.stdoutChunks.push(line);
-				line = Buffer.concat(this.stdoutChunks, this.stdoutPendingBytes + line.length);
+				line = Buffer.concat(this.stdoutChunks, bytes);
 				this.stdoutChunks = [];
 				this.stdoutPendingBytes = 0;
 			}
 			start = newline + 1;
-			if (line.length > maxMessageBytes) {
-				this.options.onError(new Error(`MCP stdio message exceeds ${maxMessageBytes} bytes`));
-				continue;
-			}
 			const text = line.toString("utf8").replace(/\r$/, "");
 			if (!text.trim()) continue;
 			try {
@@ -81,17 +95,27 @@ export class JsonRpcLineReader {
 	/** Takes the next stderr bytes into the tail and passes them to `onStderr`. */
 	readStderr(chunk: Uint8Array): void {
 		const maxStderrBytes = this.options.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
-		this.stderrBuffer = Buffer.concat([this.stderrBuffer, chunk]);
-		if (this.stderrBuffer.length > maxStderrBytes) this.stderrBuffer = this.stderrBuffer.subarray(-maxStderrBytes);
+		if (maxStderrBytes > 0 && chunk.length > 0) {
+			// Copy only the kept bytes into the ring; never retain a view into the caller's chunk.
+			this.stderrBuffer ??= Buffer.alloc(maxStderrBytes);
+			const buffer = this.stderrBuffer;
+			const tail = chunk.subarray(-maxStderrBytes);
+			const first = Math.min(tail.length, buffer.length - this.stderrOffset);
+			buffer.set(tail.subarray(0, first), this.stderrOffset);
+			buffer.set(tail.subarray(first), 0);
+			this.stderrOffset = (this.stderrOffset + tail.length) % buffer.length;
+			this.stderrLength = Math.min(this.stderrLength + tail.length, buffer.length);
+		}
 		this.options.onStderr?.(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("utf8"));
 	}
 
 	/** Ends stdout: a message without its newline is reported as an error and dropped. */
 	end(): void {
-		if (Buffer.concat(this.stdoutChunks).toString("utf8").trim()) {
+		if (this.stdoutPendingBytes > 0 && Buffer.concat(this.stdoutChunks).toString("utf8").trim()) {
 			this.options.onError(new Error("MCP stdio server closed with an incomplete JSON-RPC message"));
 		}
 		this.stdoutChunks = [];
 		this.stdoutPendingBytes = 0;
+		this.discardingStdout = false;
 	}
 }

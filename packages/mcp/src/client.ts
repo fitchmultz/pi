@@ -678,7 +678,7 @@ export class McpClient {
 			return await call();
 		} catch (error) {
 			if (!(this.stateless && error instanceof McpError && error.code === HEADER_MISMATCH_ERROR_CODE)) throw error;
-			await this.listTools(options.signal ? { signal: options.signal } : {});
+			await this.listTools({ signal: options.signal, timeoutMs: options.timeoutMs });
 			return await call();
 		}
 	}
@@ -689,6 +689,7 @@ export class McpClient {
 	 * it; servers of earlier revisions send their notifications without one.
 	 */
 	async listen(filter: SubscriptionFilter, options: { signal?: AbortSignal } = {}): Promise<McpSubscription> {
+		if (options.signal?.aborted) throw new McpAbortError();
 		if (!this.stateless) throw new Error("subscriptions/listen needs a server on the stateless revision");
 		const controller = new AbortController();
 		const close = () => controller.abort();
@@ -942,7 +943,8 @@ export class McpClient {
 
 	private async handleRequest(message: JsonRpcRequest): Promise<void> {
 		const transport = this.transport;
-		if (!transport) return;
+		if (!transport || this.state === "closed") return;
+		const isCurrent = () => this.state !== "closed" && this.transport === transport;
 		const handler = this.requestHandlers.get(message.method);
 		if (!handler) {
 			await transport
@@ -951,22 +953,30 @@ export class McpClient {
 					id: message.id,
 					error: { code: JSON_RPC_ERROR_CODES.methodNotFound, message: `Method not found: ${message.method}` },
 				})
-				.catch((error) => this.emitError(error));
+				.catch((error: unknown) => {
+					if (isCurrent()) this.emitError(error);
+				});
 			return;
 		}
 		const controller = new AbortController();
+		const canReply = () => isCurrent() && !controller.signal.aborted;
 		this.incoming.set(message.id, controller);
 		try {
-			const result = await handler(message.params, { signal: controller.signal });
-			await transport.send({ jsonrpc: "2.0", id: message.id, result: result ?? {} });
+			let reply: JsonRpcResponse;
+			try {
+				const result = await handler(message.params, { signal: controller.signal });
+				reply = { jsonrpc: "2.0", id: message.id, result: result ?? {} };
+			} catch (error) {
+				if (!canReply()) return;
+				const responseError =
+					error instanceof McpError
+						? { code: error.code, message: error.message, data: error.data }
+						: { code: JSON_RPC_ERROR_CODES.internalError, message: toError(error).message };
+				reply = { jsonrpc: "2.0", id: message.id, error: responseError };
+			}
+			if (canReply()) await transport.send(reply);
 		} catch (error) {
-			const responseError =
-				error instanceof McpError
-					? { code: error.code, message: error.message, data: error.data }
-					: { code: JSON_RPC_ERROR_CODES.internalError, message: toError(error).message };
-			await transport
-				.send({ jsonrpc: "2.0", id: message.id, error: responseError })
-				.catch((sendError) => this.emitError(sendError));
+			if (canReply()) this.emitError(error);
 		} finally {
 			this.incoming.delete(message.id);
 		}
@@ -1051,6 +1061,7 @@ export class McpClient {
 	}
 
 	private handleTransportClose(): void {
+		this.disposeTransportListeners();
 		this.markClosed(new McpConnectionClosedError());
 	}
 

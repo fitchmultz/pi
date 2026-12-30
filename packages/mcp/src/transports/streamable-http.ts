@@ -37,6 +37,7 @@ export interface SseEvent {
 
 export interface ConsumeSseOptions {
 	maxEventBytes?: number;
+	signal?: AbortSignal;
 	onEvent(event: SseEvent): void;
 	/** Called for every `id` field, including events without data (for example resumption priming events). */
 	onId?(id: string): void;
@@ -47,6 +48,7 @@ export interface ConsumeSseOptions {
 export async function consumeSseStream(stream: ReadableStream<Uint8Array>, options: ConsumeSseOptions): Promise<void> {
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
+	const { signal } = options;
 	// The incomplete last line. Only new text is scanned and the line is read once when it ends, so a large
 	// line arriving in many chunks costs time linear in its size.
 	let pendingLine = "";
@@ -60,6 +62,7 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 	const maxEventBytes = options.maxEventBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
 
 	const dispatch = () => {
+		signal?.throwIfAborted();
 		if (dataLines.length === 0) {
 			eventName = undefined;
 			eventId = undefined;
@@ -119,9 +122,15 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 		pendingLineBytes += Buffer.byteLength(rest);
 	};
 
+	const onAbort = () => {
+		void reader.cancel().catch(() => {});
+	};
+	if (signal?.aborted) onAbort();
+	else signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		while (true) {
 			const { done, value } = await reader.read();
+			signal?.throwIfAborted();
 			if (done) break;
 			let text = decoder.decode(value, { stream: true });
 			// A CRLF split across chunks: the CR already ended the line, so drop the LF.
@@ -142,6 +151,7 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 		await reader.cancel().catch(() => {});
 		throw error;
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		reader.releaseLock();
 	}
 }
@@ -266,7 +276,7 @@ export function jsonRpcErrorIn(body: string): JsonRpcErrorObject | undefined {
 interface StreamCursor {
 	lastEventId: string | undefined;
 	retryMs: number | undefined;
-	/** Whether the stream delivered any event since it was (re)opened. */
+	/** Whether the stream delivered a JSON-RPC message since it was (re)opened. */
 	received: boolean;
 }
 
@@ -457,10 +467,12 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 	private async consumeSse(
 		stream: ReadableStream<Uint8Array>,
 		cursor: StreamCursor,
+		signal?: AbortSignal,
 		onMessage?: (message: JsonRpcMessage) => void,
 	): Promise<void> {
 		await consumeSseStream(stream, {
 			maxEventBytes: this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES,
+			signal,
 			onId: (id) => {
 				cursor.lastEventId = id;
 			},
@@ -468,7 +480,6 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 				cursor.retryMs = delayMs;
 			},
 			onEvent: (event) => {
-				cursor.received = true;
 				// Events without data prime resumption; other event types are not JSON-RPC.
 				if (!event.data.trim() || (event.event !== undefined && event.event !== "message")) return;
 				let message: JsonRpcMessage;
@@ -478,6 +489,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 					this.emitError(error);
 					return;
 				}
+				cursor.received = true;
 				onMessage?.(message);
 				this.emitMessage(message);
 			},
@@ -495,6 +507,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		requestId: JsonRpcId,
 		signal: AbortSignal | undefined,
 	): Promise<void> {
+		const streamSignal = signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal;
 		const cursor: StreamCursor = { lastEventId: undefined, retryMs: undefined, received: false };
 		let answered = false;
 		const onMessage = (message: JsonRpcMessage) => {
@@ -505,28 +518,29 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		for (let attempt = 0; ; ) {
 			if (stream) {
 				try {
-					await this.consumeSse(stream, cursor, onMessage);
+					await this.consumeSse(stream, cursor, streamSignal, onMessage);
 					failure = undefined;
 				} catch (error) {
 					failure = error;
 				}
 			}
 			// An aborted `signal`: the request settled without this stream (timed out, cancelled).
-			if (answered || this.closed || signal?.aborted) return;
+			if (answered || streamSignal.aborted) return;
 			if (failure !== undefined && !this.isRetryable(failure)) break;
 			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
 			if (cursor.received) attempt = 0;
 			cursor.received = false;
-			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs)))) return;
+			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs), streamSignal))) return;
 			try {
-				stream = await this.openSseStream(cursor.lastEventId);
+				stream = await this.openSseStream(cursor.lastEventId, signal);
+				if (!stream) break;
 			} catch (error) {
 				failure = error;
 				if (!this.isRetryable(error)) break;
 				stream = undefined;
 			}
 		}
-		if (this.closed) return;
+		if (streamSignal.aborted) return;
 		const reason = failure === undefined ? "stream ended without a response" : toError(failure).message;
 		this.emitMessage({
 			jsonrpc: "2.0",
@@ -570,13 +584,21 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 	}
 
 	/** Open a GET SSE stream. Resolves to undefined when the server answers 405 (no GET stream). */
-	private async openSseStream(lastEventId: string | undefined): Promise<ReadableStream<Uint8Array> | undefined> {
-		const response = await this.authorizedFetch("GET", {
-			headers: {
-				accept: "text/event-stream",
-				...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
+	private async openSseStream(
+		lastEventId: string | undefined,
+		signal?: AbortSignal,
+	): Promise<ReadableStream<Uint8Array> | undefined> {
+		const response = await this.authorizedFetch(
+			"GET",
+			{
+				headers: {
+					accept: "text/event-stream",
+					...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
+				},
+				...(signal ? { signal } : {}),
 			},
-		});
+			signal,
+		);
 		if (response.status === 405) {
 			await discard(response);
 			return undefined;
@@ -616,9 +638,8 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		return this.options.reconnect?.maxRetries ?? DEFAULT_RECONNECT_MAX_RETRIES;
 	}
 
-	/** Resolves false when the transport closed while waiting. */
-	private sleep(ms: number): Promise<boolean> {
-		const signal = this.controller.signal;
+	/** Resolves false when the transport closes or the request is aborted while waiting. */
+	private sleep(ms: number, signal = this.controller.signal): Promise<boolean> {
 		if (signal.aborted) return Promise.resolve(false);
 		return new Promise((resolve) => {
 			const onAbort = () => {

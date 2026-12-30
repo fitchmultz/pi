@@ -89,7 +89,7 @@ export function blockToLlmContent(block: ContentBlock): LlmContent {
 		case "resource": {
 			const resource = block.resource;
 			if ("text" in resource) return { type: "text", text: resource.text };
-			if (resource.mimeType?.startsWith("image/")) {
+			if (resource.mimeType?.toLowerCase().startsWith("image/")) {
 				return { type: "image", data: resource.blob, mimeType: resource.mimeType };
 			}
 			if (resource.mimeType?.toLowerCase().startsWith("audio/")) {

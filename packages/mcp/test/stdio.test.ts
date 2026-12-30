@@ -98,6 +98,14 @@ describe("StdioTransport", () => {
 		expect(client.connectionState).toBe("closed");
 	});
 
+	it("waits for the child to exit on every concurrent close", async () => {
+		const transport = new StdioTransport({ command: process.execPath, args: [fixture] });
+		await transport.start();
+		const first = transport.close().then(() => transport.pid);
+		const second = transport.close().then(() => transport.pid);
+		expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"kills a server that ignores shutdown, including its children",
 		async () => {
