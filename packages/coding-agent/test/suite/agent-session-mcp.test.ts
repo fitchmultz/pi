@@ -1660,7 +1660,8 @@ return [...new Set(await Promise.all(names.map(async (name) => (await describeNa
 			await aborting;
 		} finally {
 			await vi.advanceTimersByTimeAsync(waitMs);
-			timeouts.mockRestore();
+			// Clear Vitest's restore registry before putting the real timers back.
+			vi.restoreAllMocks();
 			vi.useRealTimers();
 			await prompt;
 		}
