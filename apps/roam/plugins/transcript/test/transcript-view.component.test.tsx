@@ -428,8 +428,8 @@ describe("the transcript", () => {
 	});
 
 	// Ramiz's 4d05188c9 (p3): the agent's answer is Markdown in an article of its own, never a Message; its foot is the
-	// transcript's own.
-	it("draws a finished answer as an article of its own, its foot Copy and Quote, then its time", async () => {
+	// transcript's own, with the time flush-left before Copy and Quote so hidden hover actions never push the time right.
+	it("draws a finished answer as an article of its own, its foot time first, then Copy and Quote", async () => {
 		const w = await world();
 		await w.write.stream({ text: "Both builds pass now.", deltas: 1 }, context);
 		w.show();
@@ -444,8 +444,8 @@ describe("the transcript", () => {
 			[...(time?.parentElement?.querySelectorAll("button, time") ?? [])].map(
 				(e) => e.getAttribute("aria-label") ?? "time",
 			),
-			["Copy answer", "Quote", "time"],
-			"the actions first, the time at the end",
+			["time", "Copy answer", "Quote"],
+			"the time flush-left first, then the actions",
 		);
 		assert.match(time?.textContent ?? "", /^\d{2}:\d{2}$/);
 	});

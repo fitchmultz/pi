@@ -605,9 +605,10 @@
 }
 
 /*
- * Below a finished answer, tight under its last line: Copy and Quote, then the time; every two the same room
- * apart (icon to icon, the last icon to the time). After an answer written in, it appears once the last letter shows
- * (`data-arrived`). A queued message's Edit and Cancel under its bubble (user-row.tsx) look the same.
+ * Below a finished answer, tight under its last line: the time flush-left with the prose, then Copy, Quote, and Fork;
+ * every two the same room apart (the time to the first icon, icon to icon). After an answer written in, it appears once
+ * the last letter shows (`data-arrived`). A queued message's Edit and Cancel under its bubble (user-row.tsx) look the
+ * same.
  */
 .answerFoot,
 .messageActions {
@@ -656,7 +657,8 @@
 	margin: 0;
 }
 
-.answerActions {
+/* Only pull the first icon flush-left when no timestamp precedes it. */
+.answerActions:first-child {
 	margin-inline-start: calc((var(--semantic-dimension-size-icon) - var(--action-inline-size)) / 2);
 }
 
@@ -735,17 +737,29 @@
 }
 
 /*
- * Another agent's message of the session (user-row.tsx), agent output as Markdown: cut at four lines, not Elanor's
+ * Another agent's message of the session (user-row.tsx), agent output as Markdown: cut at five lines, not Elanor's
  * twelve. Elanor's `Message.Text` measures its cut against its first child, a hidden span as tall as the cut, and clips
  * its text at the same height (both `12lh` in its own rules, which these, unlayered, override); its Show more toggles
- * it as for any message.
+ * it as for any message. Clamp nested headings so report headers stay subordinate to primary assistant prose and never
+ * leave an empty fade void above `Show more`.
  */
+.agentText :is(h1, h2, h3, h4) {
+	font-size: 1rem;
+	line-height: 1.35;
+	margin-block: 0.25rem 0.4rem;
+}
+
+.agentText :is(h1, h2, h3, h4):first-child {
+	margin-block-start: 0;
+}
+
 .agentText > span[aria-hidden]:first-child {
-	block-size: 4lh;
+	block-size: 5lh;
 }
 
 .agentText[data-truncated]:not([data-expanded]) {
-	max-block-size: 4lh;
+	max-block-size: 5lh;
+	mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
 }
 
 /* What calls made for the reader: aligned on the unified 56rem conversation measure so cards never clamp at 32rem. */
@@ -986,7 +1000,7 @@
 
 .swarmGrid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
 	gap: var(--semantic-dimension-space-gap-x-small);
 	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium)
 		var(--semantic-dimension-space-padding-medium);
@@ -999,7 +1013,7 @@
 	gap: 2px;
 	min-inline-size: 0;
 	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
-	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border: 0;
 	border-radius: var(--semantic-dimension-radius-small);
 	background: var(--roam-canvas, var(--semantic-color-background-canvas));
 	color: var(--semantic-color-text-primary);
@@ -1008,28 +1022,42 @@
 	cursor: pointer;
 	transition:
 		background-color var(--semantic-transition-feedback),
-		border-color var(--semantic-transition-feedback);
+		box-shadow var(--semantic-transition-feedback);
 }
 
 .swarmTile[data-swarm-status="failed"] {
-	border-color: var(--roam-signal-alert-border, var(--semantic-color-border-negative));
+	background: var(--roam-signal-alert-soft, var(--semantic-color-background-fill-secondary-negative));
+	box-shadow: inset 0 0 0 1px var(--roam-signal-alert-border, var(--semantic-color-border-negative));
 }
 
 .swarmTile[data-swarm-selected] {
-	border-color: var(--roam-signal-live-border, var(--semantic-color-border-information));
-	background: var(--roam-elevated, var(--semantic-color-background-elevated));
+	background: var(--roam-signal-live-soft, var(--semantic-color-background-fill-selected));
+	box-shadow: inset 0 0 0 1.5px var(--roam-signal-live, var(--semantic-color-border-information));
 }
 
 @media (hover: hover) {
 	.swarmTile:hover {
-		border-color: var(--semantic-color-border-primary);
 		background: var(--roam-elevated, var(--semantic-color-background-elevated));
+	}
+
+	.swarmTile[data-swarm-selected]:hover {
+		background: var(--roam-signal-live-soft, var(--semantic-color-background-fill-selected));
 	}
 }
 
 .swarmTile:focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
 	outline-offset: -1px;
+}
+
+@media (forced-colors: active) {
+	.swarmTile {
+		border: 1px solid ButtonBorder;
+	}
+
+	.swarmTile[data-swarm-selected] {
+		border-color: Highlight;
+	}
 }
 
 .swarmTileTop {
@@ -1092,10 +1120,6 @@
 	color: var(--roam-signal-live, var(--semantic-color-text-information));
 }
 
-.swarmTileStatus[data-swarm-tile-status="done"] {
-	color: var(--roam-signal-ready, var(--semantic-color-text-positive));
-}
-
 .swarmTileStatus[data-swarm-tile-status="failed"] {
 	color: var(--roam-signal-danger, var(--semantic-color-text-negative));
 }
@@ -1122,4 +1146,14 @@
 		var(--semantic-dimension-space-padding-medium);
 	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
 	background: var(--roam-canvas, var(--semantic-color-background-canvas));
+}
+
+/* Dissolve the nested report card box inside the swarm preview so only the outer swarm frame carries a border. */
+.swarmPreview .eventCard {
+	max-inline-size: none;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
 }
