@@ -472,6 +472,17 @@ function SwarmStrip({
 	const { t } = useMessages(messages);
 	const [open, setOpen] = useState(reveal !== undefined);
 	const [selectedKey, setSelectedKey] = useState<string | undefined>(() => revealedEntryKey(reveal));
+	const [lastReveal, setLastReveal] = useState(reveal);
+	if (lastReveal !== reveal) {
+		setLastReveal(reveal);
+		if (reveal !== undefined) {
+			setOpen(true);
+			const target = revealedEntryKey(reveal);
+			if (target !== undefined) {
+				setSelectedKey(target);
+			}
+		}
+	}
 	const previewRef = useRef<HTMLDivElement | null>(null);
 	const scrollPreviewOnSelect = useRef(false);
 	const hasLiveClock = open && tiles.some((tile) => tile.startedAt !== undefined);
@@ -480,20 +491,13 @@ function SwarmStrip({
 		if (!hasLiveClock) {
 			return;
 		}
-		setNow(Date.now());
+		const sync = setTimeout(() => setNow(Date.now()), 0);
 		const timer = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(timer);
+		return () => {
+			clearTimeout(sync);
+			clearInterval(timer);
+		};
 	}, [hasLiveClock]);
-	useEffect(() => {
-		if (reveal === undefined) {
-			return;
-		}
-		setOpen(true);
-		const target = revealedEntryKey(reveal);
-		if (target !== undefined) {
-			setSelectedKey(target);
-		}
-	}, [reveal]);
 	const { counts, sharedError } = useMemo(() => summarizeSwarm(tiles), [tiles]);
 	const selected = selectedKey === undefined ? undefined : tiles.find((tile) => tile.key === selectedKey);
 	const sharedReasonKey = sharedError?.reason.toLowerCase();
@@ -517,7 +521,12 @@ function SwarmStrip({
 				className={styles.swarmHead}
 				aria-expanded={open}
 				data-swarm-toggle=""
-				onClick={() => setOpen((was) => !was)}
+				onClick={() => {
+					if (!open) {
+						setNow(Date.now());
+					}
+					setOpen((was) => !was);
+				}}
 			>
 				<span className={styles.swarmIcon} aria-hidden="true">
 					{counts.running > 0 ? <WorkingMarkView working /> : <SmartToyIcon />}

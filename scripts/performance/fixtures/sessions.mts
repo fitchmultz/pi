@@ -25,12 +25,12 @@ import { witness } from "../proof.mjs";
 
 const mode = process.argv[2] ?? "projection";
 if (mode === "boundary") {
-	process.env.PI_EXTENSION_PERFORMANCE = "1";
+	process.env["PI_EXTENSION_PERFORMANCE"] = "1";
 }
 const smoke = process.argv.includes("--smoke");
-const count = Number(process.env.SESSION_ENTRIES ?? (smoke ? 20 : 10_000));
-const iterations = Number(process.env.SESSION_ITERATIONS ?? (smoke ? 1 : 25));
-const payloadBytes = Number(process.env.SESSION_PAYLOAD_BYTES ?? 128);
+const count = Number(process.env["SESSION_ENTRIES"] ?? (smoke ? 20 : 10_000));
+const iterations = Number(process.env["SESSION_ITERATIONS"] ?? (smoke ? 1 : 25));
+const payloadBytes = Number(process.env["SESSION_PAYLOAD_BYTES"] ?? 128);
 const payload = "x".repeat(payloadBytes);
 assert(Number.isSafeInteger(count) && count > 0);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
@@ -150,9 +150,9 @@ function semantic(
 	return JSON.parse(
 		text
 			.replaceAll(harness.tempDir, "<fixture>")
-			.replaceAll(process.env.PI_CODING_AGENT_DIR ?? "<unset-agent>", "<agent>")
-			.replaceAll(process.env.HOME ?? "<unset-home>", "<home>")
-			.replaceAll(process.env.PI_PERF_REPO ?? "<unset-repo>", "<repo>"),
+			.replaceAll(process.env["PI_CODING_AGENT_DIR"] ?? "<unset-agent>", "<agent>")
+			.replaceAll(process.env["HOME"] ?? "<unset-home>", "<home>")
+			.replaceAll(process.env["PI_PERF_REPO"] ?? "<unset-repo>", "<repo>"),
 	);
 }
 
@@ -258,7 +258,7 @@ if (mode === "projection") {
 	}
 } else if (mode === "list") {
 	const directory = mkdtempSync(join(tmpdir(), "pi-list-"));
-	const files = smoke ? 3 : Number(process.env.SESSION_FILES ?? 30);
+	const files = smoke ? 3 : Number(process.env["SESSION_FILES"] ?? 30);
 	try {
 		for (let i = 0; i < files; i++) {
 			const entries = history(count);
@@ -423,7 +423,7 @@ if (mode === "projection") {
 } else if (mode === "split") {
 	const harness = await createHarness();
 	let calls = 0;
-	const delayMs = smoke ? 1 : Number(process.env.SESSION_SUMMARY_DELAY_MS ?? 100);
+	const delayMs = smoke ? 1 : Number(process.env["SESSION_SUMMARY_DELAY_MS"] ?? 100);
 	try {
 		await measure(
 			"split-history-and-prefix-summaries",

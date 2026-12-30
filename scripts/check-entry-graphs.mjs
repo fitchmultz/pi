@@ -20,7 +20,12 @@ import { getPublicWorkspacePackages } from "./release-packages.mjs";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Workspace package name -> its source root, so cross-package imports are followed. */
-const WORKSPACE = new Map(getPublicWorkspacePackages(resolve(ROOT, "packages")).map(({ name, directory }) => [name, resolve(directory, "src")]));
+const WORKSPACE = new Map(
+	getPublicWorkspacePackages(resolve(ROOT, "packages")).map(({ name, directory }) => [
+		name,
+		resolve(directory, "src"),
+	]),
+);
 
 const headless = {
 	forbid: [
@@ -154,7 +159,10 @@ const BUDGETS = {
 		// (11 files; its format checks stay out).
 		// Ranged reads add the blob contract, container walkers, and provider-specific media limits.
 		"./tools": { maxFiles: 42, forbid: ["packages/durable/src/images/", "packages/schema/src/formats/"] },
-		"./tools/stay-silent": { maxFiles: 13, forbid: ["packages/durable/src/harness/harness.ts", "packages/schema/src/formats/"] },
+		"./tools/stay-silent": {
+			maxFiles: 13,
+			forbid: ["packages/durable/src/harness/harness.ts", "packages/schema/src/formats/"],
+		},
 		// pi-images' processor (6 files, 7 for the Workers entry): the shared policy and the header readers, never
 		// Photon's processor, whose 1.9 MB wasm a Workers bundle of `/images/pi-images/cloudflare` would otherwise carry.
 		"./images/pi-images": {
@@ -194,7 +202,7 @@ const BUDGETS = {
 		// Standalone supervisor and detached background-job processes must stay off TypeBox, settings, and TUI.
 		// Includes cli/agent-dir-arg.ts so the launcher parses --agent-dir identically to the worker.
 		"./src/cli-launcher.ts": {
-			maxFiles: 13,
+			maxFiles: 11,
 			forbid: [
 				"core/settings-manager.ts",
 				"core/settings-schema.ts",
@@ -208,7 +216,8 @@ const BUDGETS = {
 		},
 		"./src/extensions/background-command/worker.ts": {
 			// Reaches utils/termux.ts so the foreground shell wrapper uses Termux's Bash on Android.
-			maxFiles: 10,
+			// Reaches utils/atomic-file.ts for crash-safe job persistence.
+			maxFiles: 11,
 			forbid: [
 				"core/tools/bash.ts",
 				"core/settings-manager.ts",
@@ -291,7 +300,10 @@ function expand(pkgDir, entry, target) {
 	const dir = resolve(ROOT, pkgDir, "src", dirname(target.replace(/^\.\/dist\//, "")));
 	const files = readdirSync(dir).filter((name) => name.endsWith(".ts"));
 	if (!files.length) throw new Error(`${pkgDir} export "${entry}" matched no files in ${dir}`);
-	return files.map((name) => [entry.replace("*", name.replace(/\.ts$/, "")), target.replace("*", name.replace(/\.ts$/, ""))]);
+	return files.map((name) => [
+		entry.replace("*", name.replace(/\.ts$/, "")),
+		target.replace("*", name.replace(/\.ts$/, "")),
+	]);
 }
 
 let failures = 0;
@@ -326,9 +338,13 @@ for (const [pkgDir, budgets] of Object.entries(BUDGETS)) {
 				failures += 1;
 			}
 			for (const pattern of limits.forbid ?? []) {
-				const hit = graph.filter((file) => file.includes(pattern) && !(limits.allow ?? []).some((allowed) => file.endsWith(allowed)));
+				const hit = graph.filter(
+					(file) => file.includes(pattern) && !(limits.allow ?? []).some((allowed) => file.endsWith(allowed)),
+				);
 				if (hit.length > 0) {
-					console.error(`${pkgDir} export "${name}" must not reach ${pattern}:\n${hit.map((f) => `    ${f}`).join("\n")}`);
+					console.error(
+						`${pkgDir} export "${name}" must not reach ${pattern}:\n${hit.map((f) => `    ${f}`).join("\n")}`,
+					);
 					failures += 1;
 				}
 			}

@@ -233,7 +233,7 @@ function LoadedAttachment({
 	useEffect(() => urls.holdAttachment(item, run, intent), [urls, item, intent]);
 	const state = useSyncExternalStore(urls.subscribe, () => urls.state(item));
 	const [decodeFailure, setDecodeFailure] = useState<string>();
-	const player = useRef<HTMLMediaElement>(null);
+	const playerRef = useRef<HTMLMediaElement>(null);
 	const [preview, setPreview] = useState(false);
 	const download = useRef<HTMLAnchorElement>(null);
 	const performed = useRef(false);
@@ -292,7 +292,7 @@ function LoadedAttachment({
 				return;
 			}
 			const control = root.querySelector<HTMLElement>('button, a[target="_blank"]');
-			const ready = intent === "play" && decodeFailure === undefined ? player.current : download.current;
+			const ready = intent === "play" && decodeFailure === undefined ? playerRef.current : download.current;
 			const target = preview ? control : (ready ?? control);
 			target?.focus({ preventScroll: true });
 		}
@@ -308,7 +308,7 @@ function LoadedAttachment({
 				download.current?.click();
 				break;
 			case "play":
-				player.current?.play().catch(() => undefined);
+				playerRef.current?.play().catch(() => undefined);
 				break;
 			case "preview":
 				previewPdf();
@@ -385,7 +385,7 @@ function LoadedAttachment({
 						{kind !== undefined && !failed && (
 							<Playback
 								kind={kind}
-								player={player}
+								playerRef={playerRef}
 								label={label}
 								src={state.src}
 								onDuration={onDuration}
@@ -417,14 +417,14 @@ function LoadedAttachment({
 
 function Playback({
 	kind: Player,
-	player,
+	playerRef,
 	label,
 	src,
 	onDuration,
 	onError,
 }: {
 	readonly kind: "audio" | "video";
-	readonly player: RefObject<HTMLMediaElement | null>;
+	readonly playerRef: RefObject<HTMLMediaElement | null>;
 	readonly label: string;
 	readonly src: string;
 	readonly onDuration: (seconds: number | undefined) => void;
@@ -435,7 +435,7 @@ function Playback({
 	// A withdrawn upload can make the browser reopen the same bytes through another signed address.
 	// Read the old player before changing src: changing it resets the seek position and playback rate.
 	useLayoutEffect(() => {
-		const element = player.current;
+		const element = playerRef.current;
 		if (element === null) {
 			return;
 		}
@@ -448,7 +448,7 @@ function Playback({
 		if (!paused) {
 			void element.play().catch(() => undefined);
 		}
-	}, [player, src]);
+	}, [playerRef, src]);
 	function readDuration({ currentTarget }: SyntheticEvent<HTMLMediaElement>) {
 		onDuration(Number.isFinite(currentTarget.duration) ? currentTarget.duration : undefined);
 	}
@@ -456,7 +456,7 @@ function Playback({
 		<>
 			<Player
 				ref={(element) => {
-					player.current = element;
+					playerRef.current = element;
 				}}
 				aria-label={label}
 				controls
@@ -474,15 +474,15 @@ function Playback({
 					value={[String(speed)]}
 					onValueChange={(selection) => {
 						const next = selection.at(0);
-						if (next === undefined || player.current === null) {
+						if (next === undefined || playerRef.current === null) {
 							return;
 						}
 						const rate = Number(next);
 						if (!Number.isFinite(rate)) {
 							return;
 						}
-						player.current.preservesPitch = true;
-						player.current.playbackRate = rate;
+						playerRef.current.preservesPitch = true;
+						playerRef.current.playbackRate = rate;
 					}}
 				>
 					{[1, 1.25, 1.5, 2].map((rate) => (

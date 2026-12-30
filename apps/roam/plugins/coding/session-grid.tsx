@@ -35,7 +35,17 @@ import {
 	usePaneShown,
 	zoomPane,
 } from "@earendil-works/pi-roam/v1/web/layout";
-import { Activity, type DragEvent, type ReactElement, useContext, useLayoutEffect, useRef, useState } from "react";
+import {
+	Activity,
+	type ReactElement,
+	useCallback,
+	useContext,
+	useEffect,
+	useEffectEvent,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { type CodingRoute, codingRoute } from "./app-route.ts";
 import { paneOfSession as paneOf, sessionOfPane } from "./area-grid.ts";
 import { messages } from "./messages.ts";
@@ -139,48 +149,61 @@ function EmptyPaneRecovery({ root }: { readonly root: WorkspaceId }) {
 	);
 }
 
+function useHandoffFocus(addressed: PaneId) {
+	const [handoff, setHandoff] = useState<{ readonly from: PaneId; readonly to: PaneId }>();
+	const activeHandoff = handoff?.from === addressed ? handoff : undefined;
+	if (handoff !== undefined && activeHandoff === undefined) {
+		setHandoff(undefined);
+	}
+	return { focused: activeHandoff?.to ?? addressed, activeHandoff, setHandoff };
+}
+
+function usePaneDragOver() {
+	const [dragged, setDragged] = useState<SessionId>();
+	const [over, setOver] = useState<DragOverState>();
+	const drag = useCallback((next: SessionId | undefined) => {
+		setDragged(next);
+		if (next === undefined) {
+			setOver(undefined);
+		}
+	}, []);
+	const activeOver = dragged !== undefined && over?.dragged === dragged ? over : undefined;
+	return { dragged, drag, activeOver, setOver };
+}
+
 function Desktop({ root, session, route }: GridProps) {
 	const host = useHost();
 	const links = useLinks();
 	const { t } = useMessages(messages);
 	const [stored, setStored] = usePageSlot(Sessions, root);
 	const [closedPanes, setClosedPanes] = usePageSlot(ClosedPanes, root);
-	const splits = useContext(SessionSplits);
-	const [dragged, drag] = useState<SessionId>();
+	const splitsRef = useContext(SessionSplits);
+	const { dragged, drag, activeOver, setOver } = usePaneDragOver();
 	const names = useReported<string>();
 	const deniedNeighbors = useReported<true>();
-	const [over, setOver] = useState<{ readonly pane: PaneId; readonly edge: PaneEdge }>();
 	const addressed = paneOf(session);
-	const [handoff, setHandoff] = useState<{ from: PaneId; to: PaneId }>();
-	const focused = handoff?.from === addressed ? handoff.to : addressed;
+	const { focused, activeHandoff, setHandoff } = useHandoffFocus(addressed);
 	const focusedWorkspace = useWorkspace(sessionOfPane(focused), NO_READ);
-	const previous = useRef(focused);
+	const [lastActive, setLastActive] = useState(focused);
 	// A rail pick or Back to an already-open session focuses it in place. A new pick previews a tab in the last
 	// group, rather than throwing away a split. Never reopen a closed tab while the replacement address resolves.
 	let tree = stored ?? paneTree([focused]);
 	const group = groupOf(tree, focused);
 	if (stored !== null && group?.active !== focused) {
-		const target = groupOf(stored, previous.current) ?? groupsOf(stored)[0];
+		const target = groupOf(stored, lastActive) ?? groupsOf(stored)[0];
 		tree = openPending(stored, focused, target.paneGroup).tree;
+	} else if (lastActive !== focused) {
+		setLastActive(focused);
 	}
 	useLayoutEffect(() => {
-		previous.current = focused;
-		if (handoff !== undefined && handoff.from !== addressed) {
-			setHandoff(undefined);
-		}
 		if (stored !== null && tree !== stored) {
 			setStored(tree);
 		}
-	}, [addressed, focused, handoff, tree, stored, setStored]);
-	useLayoutEffect(() => {
-		if (dragged === undefined) {
-			setOver(undefined);
-		}
-	}, [dragged]);
+	}, [stored, tree, setStored]);
 	// A neighbour that is gone or refused is dropped from the layout. The addressed session stays: its own link shows
 	// Not available without moving the reader elsewhere.
 	useLayoutEffect(() => {
-		if (handoff !== undefined) {
+		if (activeHandoff !== undefined) {
 			return;
 		}
 		const gone = [...deniedNeighbors.of.keys()].filter(
@@ -194,7 +217,7 @@ function Desktop({ root, session, route }: GridProps) {
 			slotOf(host, Pieces, sessionOfPane(pane)).remove();
 		}
 		setStored(panesOf(next).length > 1 ? next : null);
-	}, [addressed, deniedNeighbors.of, focused, handoff, host, setStored, tree]);
+	}, [activeHandoff, addressed, deniedNeighbors.of, focused, host, setStored, tree]);
 	const ids = panesOf(tree);
 	const multiple = ids.length > 1;
 	function visit(pane: PaneId, how: "push" | "replace") {
@@ -271,12 +294,12 @@ function Desktop({ root, session, route }: GridProps) {
 		};
 	}
 	useLayoutEffect(() => {
-		if (!splits) {
+		if (!splitsRef) {
 			return;
 		}
-		splits.current = { session: sessionOfPane(focused), drag, split: (from, edge) => split(from, focused, edge) };
+		splitsRef.current = { session: sessionOfPane(focused), drag, split: (from, edge) => split(from, focused, edge) };
 		return () => {
-			splits.current = null;
+			splitsRef.current = null;
 		};
 	});
 	return (
@@ -297,53 +320,16 @@ function Desktop({ root, session, route }: GridProps) {
 						closable: multiple,
 						keepMounted: true,
 						content: (
-							<section
-								aria-label={names.of.get(pane) ?? t("loading")}
-								className={styles.session}
-								onDragOverCapture={
-									incoming === undefined
-										? undefined
-										: (event) => {
-												const edge = edgeAt(event);
-												if (edge === undefined) {
-													setOver((current) => (current?.pane === pane ? undefined : current));
-													return;
-												}
-												event.preventDefault();
-												event.stopPropagation();
-												setOver((current) =>
-													current?.pane === pane && current.edge === edge ? current : { pane, edge },
-												);
-											}
-								}
-								onDragLeave={
-									incoming === undefined
-										? undefined
-										: (event) => {
-												if (
-													!(event.relatedTarget instanceof Node) ||
-													!event.currentTarget.contains(event.relatedTarget)
-												) {
-													setOver((current) => (current?.pane === pane ? undefined : current));
-												}
-											}
-								}
-								onDropCapture={
-									incoming === undefined
-										? undefined
-										: (event) => {
-												const edge = edgeAt(event);
-												if (edge === undefined) {
-													setOver((current) => (current?.pane === pane ? undefined : current));
-													return;
-												}
-												event.preventDefault();
-												event.stopPropagation();
-												setOver(undefined);
-												drag(undefined);
-												split(incoming, pane, edge);
-											}
-								}
+							<SessionPaneDropTarget
+								pane={pane}
+								label={names.of.get(pane) ?? t("loading")}
+								incoming={incoming}
+								overEdge={activeOver?.pane === pane ? activeOver.edge : undefined}
+								onOverChange={setOver}
+								onDrop={(from, targetPane, edge) => {
+									drag(undefined);
+									split(from, targetPane, edge);
+								}}
 							>
 								<SessionPane
 									controls={paneControls(pane)}
@@ -351,10 +337,7 @@ function Desktop({ root, session, route }: GridProps) {
 									route={pane === addressed ? route : undefined}
 									multiple={multiple}
 								/>
-								{incoming === undefined ? null : (
-									<DropEdges over={over?.pane === pane ? over.edge : undefined} />
-								)}
-							</section>
+							</SessionPaneDropTarget>
 						),
 					};
 				})}
@@ -373,6 +356,98 @@ function Desktop({ root, session, route }: GridProps) {
 				onClose={close}
 			/>
 		</div>
+	);
+}
+
+type DragOverState = { readonly dragged: SessionId; readonly pane: PaneId; readonly edge: PaneEdge };
+
+function SessionPaneDropTarget({
+	pane,
+	label,
+	incoming,
+	overEdge,
+	onOverChange,
+	onDrop,
+	children,
+}: {
+	readonly pane: PaneId;
+	readonly label: string;
+	readonly incoming: SessionId | undefined;
+	readonly overEdge: PaneEdge | undefined;
+	readonly onOverChange: (
+		update: DragOverState | undefined | ((current: DragOverState | undefined) => DragOverState | undefined),
+	) => void;
+	readonly onDrop: (from: SessionId, targetPane: PaneId, edge: PaneEdge) => void;
+	readonly children: ReactElement;
+}) {
+	const sectionRef = useRef<HTMLElement>(null);
+	const handleDrop = useEffectEvent((from: SessionId, edge: PaneEdge) => {
+		onDrop(from, pane, edge);
+	});
+	useEffect(() => {
+		const element = sectionRef.current;
+		if (element === null || incoming === undefined) {
+			return;
+		}
+		const doc = element.ownerDocument;
+		const controller = new AbortController();
+		const clearIfPane = () => {
+			onOverChange((current) => (current?.pane === pane ? undefined : current));
+		};
+		doc.addEventListener(
+			"dragover",
+			(event) => {
+				if (!(event.target instanceof Node) || !element.contains(event.target)) {
+					return;
+				}
+				const edge = edgeAt(event, element);
+				if (edge === undefined) {
+					clearIfPane();
+					return;
+				}
+				event.preventDefault();
+				event.stopPropagation();
+				onOverChange((current) =>
+					current?.dragged === incoming && current.pane === pane && current.edge === edge
+						? current
+						: { dragged: incoming, pane, edge },
+				);
+			},
+			{ capture: true, signal: controller.signal },
+		);
+		element.addEventListener(
+			"dragleave",
+			(event) => {
+				if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget)) {
+					clearIfPane();
+				}
+			},
+			{ signal: controller.signal },
+		);
+		doc.addEventListener(
+			"drop",
+			(event) => {
+				if (!(event.target instanceof Node) || !element.contains(event.target)) {
+					return;
+				}
+				const edge = edgeAt(event, element);
+				if (edge === undefined) {
+					clearIfPane();
+					return;
+				}
+				event.preventDefault();
+				event.stopPropagation();
+				handleDrop(incoming, edge);
+			},
+			{ capture: true, signal: controller.signal },
+		);
+		return () => controller.abort();
+	}, [incoming, onOverChange, pane]);
+	return (
+		<section ref={sectionRef} aria-label={label} className={styles.session}>
+			{children}
+			{incoming === undefined ? null : <DropEdges over={overEdge} />}
+		</section>
 	);
 }
 
@@ -448,12 +523,12 @@ function SessionName({
 }
 
 /** The edge of the pane under a rail drag that would receive it; none in the middle or over the composer. */
-function edgeAt(event: DragEvent<HTMLElement>): PaneEdge | undefined {
+function edgeAt(event: DragEvent, container: HTMLElement): PaneEdge | undefined {
 	const target = event.target;
 	if (target instanceof Element && target.closest("[data-composer]") !== null) {
 		return undefined;
 	}
-	const rect = event.currentTarget.getBoundingClientRect();
+	const rect = container.getBoundingClientRect();
 	if (rect.width <= 0 || rect.height <= 0) {
 		return undefined;
 	}

@@ -2,14 +2,28 @@
 // process is test.sh's PID and owns an inherited IPC channel to a detached
 // guardian; the guardian owns the command process group so it survives the
 // owner's process-group death and cleans up when the IPC channel closes.
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
-import { constants as osConstants } from "node:os";
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	errorMessage,
+	groupAlive,
+	hardKillActive,
+	hardKillGroup,
+	killDirectCommand,
+	signalActiveTerm,
+	signalDirectTerm,
+	signalExitStatus,
+	startCommand,
+	stopDirectCommand,
+	waitForExit,
+} from "./test-runner-process.mjs";
+
+/** @import { ChildProcess } from "node:child_process" */
+/** @import { ActiveCommand, TrackedProcess } from "./test-runner-process.mjs" */
 
 const scriptPath = fileURLToPath(import.meta.url);
-const signalNumbers = osConstants.signals;
 
 /**
  * @typedef {{
@@ -20,16 +34,6 @@ const signalNumbers = osConstants.signals;
  *   runMode: "focused" | "full";
  *   commandArgs: string[];
  * }} RunnerConfig
- * @typedef {{
- *   child: import("node:child_process").ChildProcess;
- *   pid: number | undefined;
- *   exited: boolean;
- *   exitStatus: number | null;
- *   exitPromise: Promise<number>;
- *   resolveExit: (status: number) => void;
- *   hardKillPromise: Promise<void> | null;
- * }} ActiveCommand
- * @typedef {{ pid: number; identity: string | null }} TrackedProcess
  * @typedef {({ type: "ready" } | { type: "pgid"; pgid: number } | { type: "done" })} GuardianMessage
  * @typedef {({ type: "start" } | { type: "signal"; status: number })} OwnerMessage
  */
@@ -40,25 +44,6 @@ const signalNumbers = osConstants.signals;
  */
 function isRecord(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * @param {unknown} error
- * @returns {string}
- */
-function errorMessage(error) {
-	return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * @param {unknown} error
- * @returns {string | null}
- */
-function errorCode(error) {
-	if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
-		return error.code;
-	}
-	return null;
 }
 
 /**
@@ -87,15 +72,13 @@ function npmInvocation(npm) {
 	if (process.platform !== "win32") {
 		return [npm];
 	}
-	const npmExecPath = process.env.npm_execpath;
+	const npmExecPath = process.env["npm_execpath"];
 	/** @type {(string | undefined)[]} */
 	const candidates = [
 		npm.toLowerCase().endsWith(".js") ? npm : undefined,
 		join(dirname(npm), "node_modules", "npm", "bin", "npm-cli.js"),
 		join(dirname(npm), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
-		npmExecPath !== undefined && basename(npmExecPath).toLowerCase() === "npm-cli.js"
-			? npmExecPath
-			: undefined,
+		npmExecPath !== undefined && basename(npmExecPath).toLowerCase() === "npm-cli.js" ? npmExecPath : undefined,
 	];
 	for (const candidate of candidates) {
 		if (candidate !== undefined && existsSync(candidate)) {
@@ -132,8 +115,8 @@ function commandsFor(config) {
  */
 function commandEnvironment() {
 	const env = { ...process.env };
-	if (env.NODE_COMPILE_CACHE !== undefined) {
-		delete env.NODE_DISABLE_COMPILE_CACHE;
+	if (env["NODE_COMPILE_CACHE"] !== undefined) {
+		delete env["NODE_DISABLE_COMPILE_CACHE"];
 	}
 	return env;
 }
@@ -168,8 +151,7 @@ function cleanupDirs(config, status) {
 		}
 	}
 	const testPrefix = `${config.tempParent}/pi-test.`;
-	const safePath =
-		config.testRoot.startsWith(testPrefix) && !config.testRoot.slice(testPrefix.length).includes("/");
+	const safePath = config.testRoot.startsWith(testPrefix) && !config.testRoot.slice(testPrefix.length).includes("/");
 	if (!safePath) {
 		process.stderr.write(`Refusing to remove unexpected test directory: ${config.testRoot}\n`);
 		result = failureStatus(result);
@@ -214,293 +196,24 @@ function isVerifiedTestRoot(testRoot) {
 }
 
 /**
- * @param {number | undefined} pid
- * @returns {boolean}
- */
-function groupAlive(pid) {
-	if (pid === undefined || pid <= 0) {
-		return false;
-	}
-	try {
-		process.kill(-pid, 0);
-		return true;
-	} catch (error) {
-		return errorCode(error) !== "ESRCH";
-	}
-}
-
-/**
- * @param {number} timeoutMs
- * @returns {Promise<void>}
- */
-function delay(timeoutMs) {
-	return new Promise((resolve) => {
-		setTimeout(resolve, timeoutMs);
-	});
-}
-
-/**
- * @param {number} pid
- * @returns {string | null}
- */
-function processIdentity(pid) {
-	if (process.platform === "win32") {
-		return null;
-	}
-	if (process.platform === "darwin") {
-		try {
-			const output = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], {
-				encoding: "utf8",
-				stdio: ["ignore", "pipe", "ignore"],
-			}).trim();
-			return output === "" ? null : `darwin:${output}`;
-		} catch {
-			return null;
-		}
-	}
-	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-		const end = stat.lastIndexOf(")");
-		if (end < 0) {
-			return null;
-		}
-		const startTime = stat.slice(end + 2).trim().split(/\s+/)[19];
-		return startTime === undefined ? null : `proc:${startTime}`;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * @param {TrackedProcess} tracked
- * @returns {boolean}
- */
-function trackedAlive(tracked) {
-	if (tracked.identity === null) {
-		return false;
-	}
-	return processIdentity(tracked.pid) === tracked.identity;
-}
-
-/**
- * @param {number} pid
- * @param {TrackedProcess[]} out
- */
-function collectTreeProcesses(pid, out) {
-	if (process.platform === "win32") {
-		return;
-	}
-	let output;
-	try {
-		output = execFileSync("pgrep", ["-P", String(pid)], {
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-	} catch {
-		return;
-	}
-	for (const field of output.split(/\s+/)) {
-		const child = Number(field);
-		if (Number.isInteger(child) && child > 0) {
-			const identity = processIdentity(child);
-			collectTreeProcesses(child, out);
-			out.push({ pid: child, identity });
-		}
-	}
-}
-
-/**
- * @param {ActiveCommand} active
- */
-function signalActiveTerm(active) {
-	const pid = active.pid;
-	if (pid === undefined || pid <= 0) {
-		return;
-	}
-	try {
-		process.kill(-pid, "SIGTERM");
-	} catch {
-		if (!active.exited) {
-			try {
-				process.kill(pid, "SIGTERM");
-			} catch {
-				// The command already exited.
-			}
-		}
-	}
-}
-
-/**
- * @param {ActiveCommand} active
- * @param {number} pid
- */
-function killActiveFallback(active, pid) {
-	if (active.exited) {
-		return;
-	}
-	try {
-		process.kill(pid, "SIGKILL");
-	} catch {
-		// The command already exited.
-	}
-}
-
-/**
- * @param {ActiveCommand} active
- * @returns {Promise<void>}
- */
-function hardKillActive(active) {
-	if (active.hardKillPromise !== null) {
-		return active.hardKillPromise;
-	}
-	active.hardKillPromise = (async () => {
-		const pid = active.pid;
-		if (pid === undefined || pid <= 0 || (active.exited && !groupAlive(pid))) {
-			return;
-		}
-		if (process.platform === "darwin") {
-			const deadline = Date.now() + 500;
-			while (Date.now() < deadline && groupAlive(pid)) {
-				try {
-					process.kill(-pid, "SIGSTOP");
-				} catch {
-					// A failed stop must not prevent the kill.
-				}
-				await delay(10);
-				try {
-					process.kill(-pid, "SIGKILL");
-				} catch {
-					killActiveFallback(active, pid);
-				}
-			}
-			killActiveFallback(active, pid);
-			return;
-		}
-		try {
-			process.kill(-pid, "SIGKILL");
-		} catch {
-			killActiveFallback(active, pid);
-		}
-	})();
-	return active.hardKillPromise;
-}
-
-/**
- * @param {number} pgid
- * @returns {Promise<void>}
- */
-async function hardKillGroup(pgid) {
-	if (pgid <= 0 || !groupAlive(pgid)) {
-		return;
-	}
-	if (process.platform === "darwin") {
-		try {
-			process.kill(-pgid, "SIGSTOP");
-		} catch {
-			// A failed stop must not prevent the kill.
-		}
-		await delay(10);
-	}
-	try {
-		process.kill(-pgid, "SIGKILL");
-	} catch {
-		// The process group already exited.
-	}
-}
-
-/**
- * @param {ActiveCommand} active
- * @param {number} timeoutMs
- * @returns {Promise<number | null>}
- */
-async function waitForExit(active, timeoutMs) {
-	if (active.exited) {
-		return active.exitStatus;
-	}
-	/** @type {NodeJS.Timeout | undefined} */
-	let timer;
-	/** @type {Promise<number | null>} */
-	const timeout = new Promise((resolve) => {
-		timer = setTimeout(() => resolve(null), timeoutMs);
-	});
-	try {
-		return await Promise.race([active.exitPromise, timeout]);
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
-/**
- * @param {string} program
- * @param {string[]} args
- * @param {Record<string, string | undefined>} env
- * @param {boolean} detached
- * @returns {ActiveCommand}
- */
-function startCommand(program, args, env, detached) {
-	const child = spawn(program, args, { detached, stdio: "inherit", env });
-	/** @type {(status: number) => void} */
-	let resolveExit = () => {
-		throw new Error("Exit resolution was not initialized");
-	};
-	/** @type {Promise<number>} */
-	const exitPromise = new Promise((resolve) => {
-		resolveExit = resolve;
-	});
-	/** @type {ActiveCommand} */
-	const active = {
-		child,
-		pid: child.pid,
-		exited: false,
-		exitStatus: null,
-		exitPromise,
-		resolveExit,
-		hardKillPromise: null,
-	};
-	/** @param {number | null} code @param {NodeJS.Signals | null} signal */
-	const finishExit = (code, signal) => {
-		if (active.exited) {
-			return;
-		}
-		active.exited = true;
-		const status = signal !== null ? 128 + signalNumbers[signal] : (code ?? 1);
-		active.exitStatus = status;
-		active.resolveExit(status);
-	};
-	child.once("exit", finishExit);
-	child.once("error", (error) => {
-		process.stderr.write(`${errorMessage(error)}\n`);
-		const code = errorCode(error);
-		let status = 1;
-		if (code === "ENOENT") {
-			status = 127;
-		} else if (code === "EACCES" || code === "EISDIR") {
-			status = 126;
-		}
-		finishExit(status, null);
-	});
-	return active;
-}
-
-/**
  * @param {unknown} value
  * @returns {OwnerMessage | null}
  */
 function parseOwnerMessage(value) {
-	if (!isRecord(value) || typeof value.type !== "string") {
+	if (!isRecord(value) || typeof value["type"] !== "string") {
 		return null;
 	}
-	if (value.type === "start") {
+	if (value["type"] === "start") {
 		return { type: "start" };
 	}
 	if (
-		value.type === "signal" &&
-		typeof value.status === "number" &&
-		Number.isInteger(value.status) &&
-		value.status >= 0 &&
-		value.status <= 255
+		value["type"] === "signal" &&
+		typeof value["status"] === "number" &&
+		Number.isInteger(value["status"]) &&
+		value["status"] >= 0 &&
+		value["status"] <= 255
 	) {
-		return { type: "signal", status: value.status };
+		return { type: "signal", status: value["status"] };
 	}
 	return null;
 }
@@ -510,28 +223,28 @@ function parseOwnerMessage(value) {
  * @returns {GuardianMessage | null}
  */
 function parseGuardianMessage(value) {
-	if (!isRecord(value) || typeof value.type !== "string") {
+	if (!isRecord(value) || typeof value["type"] !== "string") {
 		return null;
 	}
-	if (value.type === "ready") {
+	if (value["type"] === "ready") {
 		return { type: "ready" };
 	}
-	if (value.type === "done") {
+	if (value["type"] === "done") {
 		return { type: "done" };
 	}
 	if (
-		value.type === "pgid" &&
-		typeof value.pgid === "number" &&
-		Number.isInteger(value.pgid) &&
-		value.pgid > 0
+		value["type"] === "pgid" &&
+		typeof value["pgid"] === "number" &&
+		Number.isInteger(value["pgid"]) &&
+		value["pgid"] > 0
 	) {
-		return { type: "pgid", pgid: value.pgid };
+		return { type: "pgid", pgid: value["pgid"] };
 	}
 	return null;
 }
 
 /**
- * @param {import("node:child_process").ChildProcess} child
+ * @param {ChildProcess} child
  * @param {OwnerMessage} message
  */
 function sendGuardian(child, message) {
@@ -769,7 +482,7 @@ async function runLifelineOwner(config) {
 	/** @returns {number | null} */
 	const readRequestedStatus = () => requestedStatus;
 	let activeCommandPgid = /** @type {number | null} */ (null);
-	/** @type {import("node:child_process").ChildProcess | null} */
+	/** @type {ChildProcess | null} */
 	let guardian = null;
 	/** @param {number} status */
 	const noteSignal = (status) => {
@@ -857,10 +570,7 @@ async function runLifelineOwner(config) {
 		}
 		activeCommandPgid = null;
 	});
-	const didBecomeReady = await Promise.race([
-		readyPromise.then(() => true),
-		exitPromise.then(() => false),
-	]);
+	const didBecomeReady = await Promise.race([readyPromise.then(() => true), exitPromise.then(() => false)]);
 	if (!didBecomeReady) {
 		if (activeCommandPgid !== null) {
 			await hardKillGroup(activeCommandPgid);
@@ -875,86 +585,13 @@ async function runLifelineOwner(config) {
 	if (exitResult.code !== null) {
 		status = exitResult.code;
 	} else if (exitResult.signal !== null) {
-		status = 128 + signalNumbers[exitResult.signal];
+		status = signalExitStatus(exitResult.signal);
 	}
 	const requested = readRequestedStatus();
 	if (requested !== null) {
 		status = requested;
 	}
 	process.exit(cleanupDirs(config, status));
-}
-
-/**
- * @param {ActiveCommand} active
- * @returns {TrackedProcess[]}
- */
-function activeTreeProcesses(active) {
-	/** @type {TrackedProcess[]} */
-	const processes = [];
-	if (!active.exited && active.pid !== undefined) {
-		collectTreeProcesses(active.pid, processes);
-		processes.push({ pid: active.pid, identity: processIdentity(active.pid) });
-	}
-	return processes;
-}
-
-/**
- * @param {ActiveCommand} active
- * @returns {TrackedProcess[]}
- */
-function activeProcessFallback(active) {
-	if (active.exited || active.pid === undefined) {
-		return [];
-	}
-	return [{ pid: active.pid, identity: processIdentity(active.pid) }];
-}
-
-/**
- * @param {ActiveCommand} active
- * @param {TrackedProcess[]} shutdownProcesses
- */
-async function stopDirectCommand(active, shutdownProcesses) {
-	if (process.platform === "win32") {
-		if (active.child.exitCode === null && active.child.signalCode === null) {
-			try {
-				active.child.kill("SIGKILL");
-			} catch {
-				// The command already exited.
-			}
-		}
-		if (!active.exited) {
-			await waitForExit(active, 1_000);
-		}
-		return;
-	}
-	const processes = shutdownProcesses.length > 0 ? shutdownProcesses : activeProcessFallback(active);
-	await Promise.race([active.exitPromise, delay(1_000)]);
-	for (const tracked of processes) {
-		if (tracked.identity !== null && trackedAlive(tracked)) {
-			try {
-				process.kill(tracked.pid, "SIGKILL");
-			} catch {
-				// The process already exited.
-			}
-		}
-	}
-	if (!active.exited) {
-		await waitForExit(active, 1_000);
-	}
-}
-
-/**
- * @param {ActiveCommand} active
- */
-async function killDirectCommand(active) {
-	if (active.child.exitCode === null && active.child.signalCode === null) {
-		try {
-			active.child.kill("SIGKILL");
-		} catch {
-			// The command already exited.
-		}
-	}
-	await waitForExit(active, 1_000);
 }
 
 /**
@@ -989,21 +626,7 @@ async function runDirect(config) {
 		if (active === null) {
 			return;
 		}
-		if (process.platform === "win32") {
-			shutdownProcesses = [];
-			return;
-		}
-		shutdownProcesses = activeTreeProcesses(active);
-		for (const tracked of shutdownProcesses) {
-			if (!trackedAlive(tracked)) {
-				continue;
-			}
-			try {
-				process.kill(tracked.pid, "SIGTERM");
-			} catch {
-				// The process already exited.
-			}
-		}
+		shutdownProcesses = signalDirectTerm(active);
 	};
 	process.on("SIGINT", () => requestShutdown(130));
 	process.on("SIGTERM", () => requestShutdown(143));

@@ -3,7 +3,12 @@ import test from "node:test";
 import { CLAIM_MS, macRoute, waitForMac } from "./ci-mac-capacity.mjs";
 
 const context = "macOS capacity / 12345.1 / coding-agent,other";
-const receipt = { context, creator: { id: 57411549 }, state: "success", description: "Selected Node 26 suites passed on macOS" };
+const receipt = {
+	context,
+	creator: { id: 57411549 },
+	state: "success",
+	description: "Selected Node 26 suites passed on macOS",
+};
 
 await test("waitForMac waits past 45s for a late reservation and accepts passing result", async () => {
 	assert.equal(CLAIM_MS, 120_000);
@@ -24,15 +29,19 @@ await test("waitForMac waits past 45s for a late reservation and accepts passing
 		log: (message) => logs.push(message),
 		fetchStatuses: async () => {
 			const elapsed = clock - start;
-			if (elapsed < 90_000) {return [];}
+			if (elapsed < 90_000) {
+				return [];
+			}
 			if (elapsed < 140_000) {
-				return [{
-					context,
-					creator: { id: 374476034 },
-					state: "pending",
-					description: "Isolated macOS VM reserved",
-					created_at: new Date(clock).toISOString(),
-				}];
+				return [
+					{
+						context,
+						creator: { id: 374476034 },
+						state: "pending",
+						description: "Isolated macOS VM reserved",
+						created_at: new Date(clock).toISOString(),
+					},
+				];
 			}
 			return [{ ...receipt, creator: { id: 374476034 } }];
 		},
@@ -41,8 +50,14 @@ await test("waitForMac waits past 45s for a late reservation and accepts passing
 	assert.equal(clock - start, 140_000);
 	assert.deepEqual(logs, ["An isolated Apple Silicon VM accepted: coding-agent,other."]);
 	// 18 unclaimed 5s polls (90s) followed by 5 claimed 10s polls (50s).
-	assert.deepEqual(sleeps.slice(0, 18), Array.from({ length: 18 }, () => 5_000));
-	assert.deepEqual(sleeps.slice(18), Array.from({ length: 5 }, () => 10_000));
+	assert.deepEqual(
+		sleeps.slice(0, 18),
+		Array.from({ length: 18 }, () => 5_000),
+	);
+	assert.deepEqual(
+		sleeps.slice(18),
+		Array.from({ length: 5 }, () => 10_000),
+	);
 });
 
 await test("waitForMac falls back to hosted only once the full 120s claim window elapses", async () => {
@@ -70,7 +85,10 @@ await test("waitForMac falls back to hosted only once the full 120s claim window
 
 await test("only accept a passing controller receipt for this exact run, attempt, and suite selection", () => {
 	assert.equal(macRoute([receipt], context), "passed");
-	assert.equal(macRoute([{ ...receipt, creator: { id: 42, login: "fitchmultz-home-actions[bot]" } }], context), "unclaimed");
+	assert.equal(
+		macRoute([{ ...receipt, creator: { id: 42, login: "fitchmultz-home-actions[bot]" } }], context),
+		"unclaimed",
+	);
 	assert.equal(macRoute([receipt], "macOS capacity / 12345.2 / coding-agent,other"), "unclaimed");
 	assert.equal(macRoute([receipt], "macOS capacity / 99999.1 / coding-agent,other"), "unclaimed");
 	assert.equal(macRoute([receipt], "macOS capacity / 12345.1 / coding-agent"), "unclaimed");

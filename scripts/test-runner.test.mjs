@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
@@ -34,10 +44,19 @@ function isRecord(value) {
 
 /** @type {unknown} */
 const rawManifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
-assert.ok(isRecord(rawManifest) && isRecord(rawManifest.scripts) && typeof rawManifest.scripts.test === "string");
-const rootTestScript = rawManifest.scripts.test;
+assert.ok(
+	isRecord(rawManifest) && isRecord(rawManifest["scripts"]) && typeof rawManifest["scripts"]["test"] === "string",
+);
+const rootTestScript = rawManifest["scripts"]["test"];
 // These keys escaped past denylists; an unknown key must be isolated too.
-const credentialNames = ["KIMI_API_KEY", "HF_TOKEN", "FIREWORKS_API_KEY", "NVIDIA_API_KEY", "ANT_LING_API_KEY", "FUTURE_PROVIDER_API_KEY"];
+const credentialNames = [
+	"KIMI_API_KEY",
+	"HF_TOKEN",
+	"FIREWORKS_API_KEY",
+	"NVIDIA_API_KEY",
+	"ANT_LING_API_KEY",
+	"FUTURE_PROVIDER_API_KEY",
+];
 
 /**
  * @param {unknown} error
@@ -45,9 +64,9 @@ const credentialNames = ["KIMI_API_KEY", "HF_TOKEN", "FIREWORKS_API_KEY", "NVIDI
  */
 function readCommandFailure(error) {
 	assert.ok(isRecord(error));
-	const status = typeof error.status === "number" || error.status === null ? error.status : null;
-	const stdout = typeof error.stdout === "string" ? error.stdout : "";
-	const stderr = typeof error.stderr === "string" ? error.stderr : "";
+	const status = typeof error["status"] === "number" || error["status"] === null ? error["status"] : null;
+	const stdout = typeof error["stdout"] === "string" ? error["stdout"] : "";
+	const stderr = typeof error["stderr"] === "string" ? error["stderr"] : "";
 	return { status, stdout, stderr };
 }
 
@@ -60,34 +79,34 @@ function parseObservedRun(line) {
 	const parsed = JSON.parse(line);
 	assert.ok(isRecord(parsed));
 	assert.ok(
-		typeof parsed.phase === "string" &&
-			Array.isArray(parsed.args) &&
-			parsed.args.every((/** @type {unknown} */ arg) => typeof arg === "string") &&
-			typeof parsed.pid === "number" &&
-			typeof parsed.home === "string" &&
-			typeof parsed.tmuxTmpdir === "string" &&
-			typeof parsed.tmuxTmpdirExists === "boolean" &&
-			typeof parsed.authVisible === "boolean" &&
-			isRecord(parsed.credentials),
+		typeof parsed["phase"] === "string" &&
+			Array.isArray(parsed["args"]) &&
+			parsed["args"].every((/** @type {unknown} */ arg) => typeof arg === "string") &&
+			typeof parsed["pid"] === "number" &&
+			typeof parsed["home"] === "string" &&
+			typeof parsed["tmuxTmpdir"] === "string" &&
+			typeof parsed["tmuxTmpdirExists"] === "boolean" &&
+			typeof parsed["authVisible"] === "boolean" &&
+			isRecord(parsed["credentials"]),
 	);
-	assert.ok(parsed.grandchildPid === undefined || typeof parsed.grandchildPid === "number");
-	assert.ok(parsed.tmux === undefined || typeof parsed.tmux === "string");
+	assert.ok(parsed["grandchildPid"] === undefined || typeof parsed["grandchildPid"] === "number");
+	assert.ok(parsed["tmux"] === undefined || typeof parsed["tmux"] === "string");
 	/** @type {Record<string, string | undefined>} */
 	const credentials = {};
-	for (const [key, value] of Object.entries(parsed.credentials)) {
+	for (const [key, value] of Object.entries(parsed["credentials"])) {
 		assert.ok(value === undefined || typeof value === "string");
 		credentials[key] = value;
 	}
 	return {
-		phase: parsed.phase,
-		args: parsed.args,
-		pid: parsed.pid,
-		...(parsed.grandchildPid !== undefined ? { grandchildPid: parsed.grandchildPid } : {}),
-		home: parsed.home,
-		...(parsed.tmux !== undefined ? { tmux: parsed.tmux } : {}),
-		tmuxTmpdir: parsed.tmuxTmpdir,
-		tmuxTmpdirExists: parsed.tmuxTmpdirExists,
-		authVisible: parsed.authVisible,
+		phase: parsed["phase"],
+		args: parsed["args"],
+		pid: parsed["pid"],
+		...(parsed["grandchildPid"] !== undefined ? { grandchildPid: parsed["grandchildPid"] } : {}),
+		home: parsed["home"],
+		...(parsed["tmux"] !== undefined ? { tmux: parsed["tmux"] } : {}),
+		tmuxTmpdir: parsed["tmuxTmpdir"],
+		tmuxTmpdirExists: parsed["tmuxTmpdirExists"],
+		authVisible: parsed["authVisible"],
 		credentials,
 	};
 }
@@ -117,15 +136,22 @@ function fixture(t, failurePhase) {
 	mkdirSync(join(root, "scripts"), { recursive: true });
 	copyFileSync(join(repo, "test.sh"), join(root, "test.sh"));
 	copyFileSync(join(repo, "scripts", "test-runner-exec.mjs"), join(root, "scripts", "test-runner-exec.mjs"));
-	writeFileSync(join(root, "package.json"), JSON.stringify({
-		private: true,
-		workspaces: ["packages/*"],
-		scripts: { test: rootTestScript, "test:scripts": "node probe.mjs scripts" },
-	}));
-	writeFileSync(join(root, "packages", "fixture", "package.json"), JSON.stringify({
-		name: "test-runner-fixture",
-		scripts: { test: "node ../../probe.mjs workspace" },
-	}));
+	copyFileSync(join(repo, "scripts", "test-runner-process.mjs"), join(root, "scripts", "test-runner-process.mjs"));
+	writeFileSync(
+		join(root, "package.json"),
+		JSON.stringify({
+			private: true,
+			workspaces: ["packages/*"],
+			scripts: { test: rootTestScript, "test:scripts": "node probe.mjs scripts" },
+		}),
+	);
+	writeFileSync(
+		join(root, "packages", "fixture", "package.json"),
+		JSON.stringify({
+			name: "test-runner-fixture",
+			scripts: { test: "node ../../probe.mjs workspace" },
+		}),
+	);
 	const trappedGrandchild = `
 const { writeFileSync } = require("node:fs");
 process.on("SIGTERM", () => {});
@@ -134,7 +160,9 @@ writeFileSync(process.argv[1], "ready");
 setTimeout(() => process.exit(0), 30_000);
 `;
 	const grandchildReady = join(root, "grandchild-ready.txt");
-	writeFileSync(join(root, "probe.mjs"), `
+	writeFileSync(
+		join(root, "probe.mjs"),
+		`
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -161,7 +189,8 @@ if (phase === "stdin") {
 	process.on("SIGINT", () => {});
 	setTimeout(() => process.exit(0), 30_000);
 } else if (phase === ${failurePhase === undefined ? "undefined" : JSON.stringify(failurePhase)}) process.exitCode = 17;
-`);
+`,
+	);
 	const env = {
 		...process.env,
 		HOME: callerHome,
@@ -171,7 +200,10 @@ if (phase === "stdin") {
 		...Object.fromEntries(credentialNames.map((name) => [name, "harmless-test-sentinel"])),
 	};
 	return {
-		root, env, callerHome, auth,
+		root,
+		env,
+		callerHome,
+		auth,
 		/**
 		 * @param {() => void} cleanup
 		 */
@@ -211,11 +243,17 @@ function waitFor(predicate, timeout = 10_000) {
 	return new Promise((resolve, reject) => {
 		const check = () => {
 			try {
-				if (predicate()) { resolve(); return; }
+				if (predicate()) {
+					resolve();
+					return;
+				}
 			} catch {
 				// Wait for the fixture to finish writing its first record.
 			}
-			if (Date.now() - started > timeout) { reject(new Error("Timed out waiting for the probe")); return; }
+			if (Date.now() - started > timeout) {
+				reject(new Error("Timed out waiting for the probe"));
+				return;
+			}
 			setTimeout(check, 25);
 		};
 		check();
@@ -232,11 +270,15 @@ async function waitForDescendantTermination(pid, timeout = 1_000) {
 		try {
 			process.kill(pid, 0);
 		} catch (error) {
-			if (isRecord(error) && error.code === "ESRCH") {return;}
+			if (isRecord(error) && error["code"] === "ESRCH") {
+				return;
+			}
 			throw error;
 		}
 		const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
-		if (stat.status === 0 && stat.stdout.trim().startsWith("Z")) {return;}
+		if (stat.status === 0 && stat.stdout.trim().startsWith("Z")) {
+			return;
+		}
 		if (Date.now() - started > timeout) {
 			throw new Error(`Descendant ${pid} did not terminate`);
 		}
@@ -265,7 +307,10 @@ function processIdentity(pid) {
 		if (end < 0) {
 			return null;
 		}
-		const startTime = stat.slice(end + 2).trim().split(/\s+/)[19];
+		const startTime = stat
+			.slice(end + 2)
+			.trim()
+			.split(/\s+/)[19];
 		return startTime === undefined ? null : `proc:${startTime}`;
 	} catch {
 		return null;
@@ -407,9 +452,7 @@ function trackFixtureRun(f, child) {
 			const grandchildPid = entry.grandchildPid;
 			const probeDead = observedRun?.pid === entry.pid && probeConfirmedDead;
 			const grandchildDead =
-				grandchildPid !== undefined &&
-				observedRun?.grandchildPid === grandchildPid &&
-				grandchildConfirmedDead;
+				grandchildPid !== undefined && observedRun?.grandchildPid === grandchildPid && grandchildConfirmedDead;
 			if (!probeDead) {
 				killFixtureProbe(f, entry.pid, identities.get(entry.pid));
 			}
@@ -454,7 +497,10 @@ for (const entry of ["npm test", "./test.sh"]) {
 			assert.equal(run.authVisible, false);
 			assert.equal(existsSync(run.home), false, "isolated home must be cleaned after the run");
 		}
-		assert.deepEqual(observed.map((run) => run.phase), ["scripts", "workspace"]);
+		assert.deepEqual(
+			observed.map((run) => run.phase),
+			["scripts", "workspace"],
+		);
 		assert.equal(readFileSync(f.auth, "utf8"), "caller credentials must not be touched");
 	});
 }
@@ -468,7 +514,9 @@ await test("keeps a caller-chosen temporary directory and replaces macOS's per-u
 	const first = f.observed()[0];
 	assert.ok(first !== undefined);
 	assert.equal(first.home.startsWith(`${chosen}/pi-test.`), true, first.home);
-	if (process.platform !== "darwin") {return;}
+	if (process.platform !== "darwin") {
+		return;
+	}
 	const perUser = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim();
 	const defaulted = f.run("bash", ["./test.sh", "--", "node", "probe.mjs", "focused"], { TMPDIR: perUser });
 	assert.equal(defaulted.status, 0, `${defaulted.stdout}${defaulted.stderr}`);
@@ -499,7 +547,10 @@ await test("stops before workspace tests when script tests fail and returns thei
 	const result = f.runNpm();
 	assert.equal(result.status, 17, `${result.stdout}${result.stderr}`);
 	const observed = f.observed();
-	assert.deepEqual(observed.map((run) => run.phase), ["scripts"]);
+	assert.deepEqual(
+		observed.map((run) => run.phase),
+		["scripts"],
+	);
 	const [first] = observed;
 	assert.ok(first !== undefined);
 	assert.equal(existsSync(first.home), false);
@@ -535,110 +586,125 @@ await test("focused commands preserve arguments and failure status without runni
 });
 
 /** @type {readonly (readonly [NodeJS.Signals, number])[]} */
-const signalCases = [["SIGTERM", 143], ["SIGINT", 130]];
+const signalCases = [
+	["SIGTERM", 143],
+	["SIGINT", 130],
+];
 for (const [signal, expectedStatus] of signalCases) {
-	await test(`${signal} reaps a live child and removes both temporary directories`, { skip: process.platform === "win32" }, async (t) => {
-		const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
-		t.after(() => rmSync(chosen, { recursive: true, force: true }));
-		const f = fixture(t);
-		const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "hold"], {
-			cwd: f.root,
-			env: { ...f.env, TMPDIR: chosen },
-			detached: true,
-			stdio: "ignore",
-		});
-		const childPid = child.pid;
-		assert.ok(childPid !== undefined);
-		const cleanup = trackFixtureRun(f, child);
-		/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
-		const exited = new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${signal}`)), 10_000);
-			child.once("exit", (code, exitSignal) => {
-				clearTimeout(timer);
-				resolve({ code, signal: exitSignal });
+	await test(
+		`${signal} reaps a live child and removes both temporary directories`,
+		{ skip: process.platform === "win32" },
+		async (t) => {
+			const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
+			t.after(() => rmSync(chosen, { recursive: true, force: true }));
+			const f = fixture(t);
+			const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "hold"], {
+				cwd: f.root,
+				env: { ...f.env, TMPDIR: chosen },
+				detached: true,
+				stdio: "ignore",
 			});
-		});
-		await waitFor(() => f.observed().length === 1);
-		const [run] = f.observed();
-		assert.ok(run !== undefined);
-		cleanup.recordObserved(run);
-		assert.match(basename(dirname(run.home)), /^pi-test\./);
-		assert.match(basename(run.tmuxTmpdir), /^pi-tmux\./);
-		assert.equal(existsSync(run.home), true);
-		assert.equal(existsSync(run.tmuxTmpdir), true);
-		const grandchildPid = run.grandchildPid;
-		assert.ok(grandchildPid !== undefined && grandchildPid > 0);
-		process.kill(run.pid, 0);
-		process.kill(grandchildPid, 0);
+			const childPid = child.pid;
+			assert.ok(childPid !== undefined);
+			const cleanup = trackFixtureRun(f, child);
+			/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
+			const exited = new Promise((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${signal}`)), 10_000);
+				child.once("exit", (code, exitSignal) => {
+					clearTimeout(timer);
+					resolve({ code, signal: exitSignal });
+				});
+			});
+			await waitFor(() => f.observed().length === 1);
+			const [run] = f.observed();
+			assert.ok(run !== undefined);
+			cleanup.recordObserved(run);
+			assert.match(basename(dirname(run.home)), /^pi-test\./);
+			assert.match(basename(run.tmuxTmpdir), /^pi-tmux\./);
+			assert.equal(existsSync(run.home), true);
+			assert.equal(existsSync(run.tmuxTmpdir), true);
+			const grandchildPid = run.grandchildPid;
+			assert.ok(grandchildPid !== undefined && grandchildPid > 0);
+			process.kill(run.pid, 0);
+			process.kill(grandchildPid, 0);
 
-		process.kill(childPid, signal);
-		const result = await exited;
-		assert.equal(result.code, expectedStatus, `expected exit status ${expectedStatus}`);
-		assert.throws(() => process.kill(run.pid, 0), { code: "ESRCH" }, "probe child must be reaped before test.sh exits");
-		cleanup.markProbeDead();
-		await waitForDescendantTermination(grandchildPid);
-		cleanup.markGrandchildDead();
-		await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir));
-		assert.equal(existsSync(run.home), false, "isolated home must be cleaned after interruption");
-		assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after interruption");
-		assert.deepEqual(
-			readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
-			[],
-		);
-	});
+			process.kill(childPid, signal);
+			const result = await exited;
+			assert.equal(result.code, expectedStatus, `expected exit status ${expectedStatus}`);
+			assert.throws(
+				() => process.kill(run.pid, 0),
+				{ code: "ESRCH" },
+				"probe child must be reaped before test.sh exits",
+			);
+			cleanup.markProbeDead();
+			await waitForDescendantTermination(grandchildPid);
+			cleanup.markGrandchildDead();
+			await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir));
+			assert.equal(existsSync(run.home), false, "isolated home must be cleaned after interruption");
+			assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after interruption");
+			assert.deepEqual(
+				readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
+				[],
+			);
+		},
+	);
 }
 
 for (const [label, killOwner] of /** @type {const} */ ([
 	["wrapper pid", (/** @type {number} */ pid) => process.kill(pid, "SIGKILL")],
 	["wrapper process group", (/** @type {number} */ pid) => process.kill(-pid, "SIGKILL")],
 ])) {
-	await test(`hard owner loss by ${label} stops the probing tree and removes both temporary directories`, { skip: process.platform === "win32" }, async (t) => {
-		const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
-		t.after(() => rmSync(chosen, { recursive: true, force: true }));
-		const f = fixture(t);
-		const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "trap"], {
-			cwd: f.root,
-			env: { ...f.env, TMPDIR: chosen },
-			detached: true,
-			stdio: "ignore",
-		});
-		const childPid = child.pid;
-		assert.ok(childPid !== undefined);
-		const cleanup = trackFixtureRun(f, child);
-		const grandchildReady = join(f.root, "grandchild-ready.txt");
-		await waitFor(() => f.observed().length === 1 && existsSync(grandchildReady));
-		const [run] = f.observed();
-		assert.ok(run !== undefined);
-		cleanup.recordObserved(run);
-		assert.equal(existsSync(run.home), true);
-		assert.equal(existsSync(run.tmuxTmpdir), true);
-		const grandchildPid = run.grandchildPid;
-		assert.ok(grandchildPid !== undefined && grandchildPid > 0);
-		process.kill(run.pid, 0);
-		process.kill(grandchildPid, 0);
-
-		/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
-		const exited = new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${label} SIGKILL`)), 10_000);
-			child.once("exit", (code, exitSignal) => {
-				clearTimeout(timer);
-				resolve({ code, signal: exitSignal });
+	await test(
+		`hard owner loss by ${label} stops the probing tree and removes both temporary directories`,
+		{ skip: process.platform === "win32" },
+		async (t) => {
+			const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
+			t.after(() => rmSync(chosen, { recursive: true, force: true }));
+			const f = fixture(t);
+			const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "trap"], {
+				cwd: f.root,
+				env: { ...f.env, TMPDIR: chosen },
+				detached: true,
+				stdio: "ignore",
 			});
-		});
-		killOwner(childPid);
-		const result = await exited;
-		assert.equal(result.code, null);
-		assert.equal(result.signal, "SIGKILL");
-		await waitForDescendantTermination(run.pid, 5_000);
-		cleanup.markProbeDead();
-		await waitForDescendantTermination(grandchildPid, 5_000);
-		cleanup.markGrandchildDead();
-		await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir), 5_000);
-		assert.equal(existsSync(run.home), false, "isolated home must be cleaned after owner loss");
-		assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after owner loss");
-		assert.deepEqual(
-			readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
-			[],
-		);
-	});
+			const childPid = child.pid;
+			assert.ok(childPid !== undefined);
+			const cleanup = trackFixtureRun(f, child);
+			const grandchildReady = join(f.root, "grandchild-ready.txt");
+			await waitFor(() => f.observed().length === 1 && existsSync(grandchildReady));
+			const [run] = f.observed();
+			assert.ok(run !== undefined);
+			cleanup.recordObserved(run);
+			assert.equal(existsSync(run.home), true);
+			assert.equal(existsSync(run.tmuxTmpdir), true);
+			const grandchildPid = run.grandchildPid;
+			assert.ok(grandchildPid !== undefined && grandchildPid > 0);
+			process.kill(run.pid, 0);
+			process.kill(grandchildPid, 0);
+
+			/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
+			const exited = new Promise((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${label} SIGKILL`)), 10_000);
+				child.once("exit", (code, exitSignal) => {
+					clearTimeout(timer);
+					resolve({ code, signal: exitSignal });
+				});
+			});
+			killOwner(childPid);
+			const result = await exited;
+			assert.equal(result.code, null);
+			assert.equal(result.signal, "SIGKILL");
+			await waitForDescendantTermination(run.pid, 5_000);
+			cleanup.markProbeDead();
+			await waitForDescendantTermination(grandchildPid, 5_000);
+			cleanup.markGrandchildDead();
+			await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir), 5_000);
+			assert.equal(existsSync(run.home), false, "isolated home must be cleaned after owner loss");
+			assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after owner loss");
+			assert.deepEqual(
+				readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
+				[],
+			);
+		},
+	);
 }

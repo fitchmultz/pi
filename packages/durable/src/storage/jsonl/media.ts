@@ -15,6 +15,7 @@ import { mediaHash, sha256Hex } from "../../media/sha256.ts";
 import { type BlobChunk, ChunkedMediaStore, CorruptMediaError } from "../../media/store.ts";
 import type { Seq, StorageWrite } from "../../types.ts";
 import { assertValidRefs, CLAIMS_FILE, type ConfirmedMediaClaimOp, JsonlClaimsLog, sha256FromRef } from "./claims.ts";
+import { parseDescriptorJson, serializeDescriptor } from "./media-descriptor.ts";
 
 export type { ConfirmedMediaClaimOp, JsonlMediaClaimWrite } from "./claims.ts";
 
@@ -23,7 +24,6 @@ export const JSONL_MEDIA_CHUNK_BYTES = 256 * 1024;
 const BLOB_DATA_PATTERN = /^([0-9a-f]{64})\.(bin|sha256)$/;
 const DIGEST_WIDTH = 64; // Hex SHA-256. A seek reads just the digest of the touched chunk.
 const BLOB_META_PATTERN = /^([0-9a-f]{64})\.json$/;
-const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 export type JsonlMediaStoreOptions = {
 	readonly fs: FileSystem;
@@ -51,9 +51,6 @@ type ActiveBlobScope = {
 	readonly files: Map<"bin" | "sha256", Promise<ActiveBlobHandle>>;
 };
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-	value !== null && typeof value === "object" && !Array.isArray(value);
-
 const errorFromFile = (action: string, error: FileError): Error =>
 	new Error(`JSONL media ${action} failed: ${error.message}`, { cause: error });
 
@@ -65,49 +62,6 @@ class MissingRenewBlobError extends CorruptMediaError {
 		this.descriptor = descriptor;
 	}
 }
-
-const serializeDescriptor = (descriptor: MediaBlobDescriptor): string =>
-	JSON.stringify({
-		sha256: descriptor.sha256,
-		size: descriptor.size,
-		mimeType: descriptor.mimeType,
-		...(descriptor.filename === undefined ? {} : { filename: descriptor.filename }),
-		createdAt: descriptor.createdAt,
-	});
-
-const parseDescriptorFields = (
-	parsed: Record<string, unknown>,
-	ref: MediaBlobRef,
-): { readonly size: number; readonly mimeType: string; readonly createdAt: number; readonly filename?: string } => {
-	const { size, mimeType, createdAt, filename } = parsed;
-	if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
-		throw new CorruptMediaError(ref);
-	}
-	if (typeof mimeType !== "string" || mimeType.length === 0) {
-		throw new CorruptMediaError(ref);
-	}
-	if (typeof createdAt !== "number" || !Number.isFinite(createdAt)) {
-		throw new CorruptMediaError(ref);
-	}
-	if (filename !== undefined && typeof filename !== "string") {
-		throw new CorruptMediaError(ref);
-	}
-	return { size, mimeType, createdAt, ...(filename === undefined ? {} : { filename }) };
-};
-
-const parseDescriptorJson = (raw: Uint8Array, ref: MediaBlobRef, sha256: string): MediaBlobDescriptor => {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(textDecoder.decode(raw)) as unknown;
-	} catch {
-		throw new CorruptMediaError(ref);
-	}
-	if (!isObject(parsed) || parsed.sha256 !== sha256 || (parsed.ref !== undefined && parsed.ref !== ref)) {
-		throw new CorruptMediaError(ref);
-	}
-	const fields = parseDescriptorFields(parsed, ref);
-	return { ref, sha256, ...fields };
-};
 
 const collectBlobFiles = (entries: readonly FileInfo[]) => {
 	const metaFiles = new Map<string, FileInfo>();

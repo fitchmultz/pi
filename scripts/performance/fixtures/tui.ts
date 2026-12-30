@@ -66,8 +66,8 @@ class NullTerminal implements Terminal {
 
 initTheme("dark");
 const scenario = process.argv[2] ?? "probe";
-const count = Number(process.env.N ?? 40);
-const size = Number(process.env.SIZE ?? 16000);
+const count = Number(process.env["N"] ?? 40);
+const size = Number(process.env["SIZE"] ?? 16000);
 let checksum = 0;
 let lastOutput: unknown;
 function measure(name: string, iterations: number, fn: (index: number) => void) {
@@ -111,7 +111,7 @@ function message(content: AssistantMessage["content"]): AssistantMessage {
 }
 let highlights = 0;
 const identity = (text: string) => text;
-const realHighlighter = process.env.REAL_HIGHLIGHT === "1" ? getMarkdownTheme().highlightCode : undefined;
+const realHighlighter = process.env["REAL_HIGHLIGHT"] === "1" ? getMarkdownTheme().highlightCode : undefined;
 const theme: MarkdownTheme = {
 	heading: identity,
 	link: identity,
@@ -298,8 +298,8 @@ if (scenario === "probe") {
 	});
 	witness("input-render", { size, count }, input.render(100));
 } else if (scenario === "tree") {
-	const depth = Number(process.env.DEPTH ?? 1000);
-	const leaves = Number(process.env.LEAVES ?? 1000);
+	const depth = Number(process.env["DEPTH"] ?? 1000);
+	const leaves = Number(process.env["LEAVES"] ?? 1000);
 	const t = tree(depth, leaves);
 	measure(`tree-filter-${depth}x${leaves}`, count, () => {
 		t.selector.handleInput("q");
@@ -331,7 +331,7 @@ if (scenario === "probe") {
 		editor.setText("word ".repeat(Math.ceil(sourceSize / 5)));
 		editor.render(100);
 		const fullRepetitions = sourceSize === 40 ? 10000 : 40;
-		const repetitions = process.env.PERF_SMOKE === "1" ? 2 : fullRepetitions;
+		const repetitions = process.env["PERF_SMOKE"] === "1" ? 2 : fullRepetitions;
 		const render = () => {
 			const result = editor.render(100);
 			lastOutput = result;
@@ -351,18 +351,18 @@ if (scenario === "probe") {
 		}
 	}
 	const unicode = "漢字\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} ".repeat(
-		process.env.PERF_SMOKE === "1" ? 3 : 1000,
+		process.env["PERF_SMOKE"] === "1" ? 3 : 1000,
 	);
 	const editor = new Editor(new TuiMainScreen(new NullTerminal()), editorTheme);
 	editor.setText(unicode);
 	editor.render(100);
-	warmed(`editor-typing-unicode-${unicode.length}`, process.env.PERF_SMOKE === "1" ? 2 : 40, () => {
+	warmed(`editor-typing-unicode-${unicode.length}`, process.env["PERF_SMOKE"] === "1" ? 2 : 40, () => {
 		editor.handleInput("x");
 		const result = editor.render(100);
 		lastOutput = result;
 		checksum += result.length;
 	});
-	const wrapSize = process.env.PERF_SMOKE === "1" ? size : 50000;
+	const wrapSize = process.env["PERF_SMOKE"] === "1" ? size : 50000;
 	for (const source of ["x".repeat(wrapSize), `\x1b[4;44m${"x".repeat(wrapSize)}\x1b[24m\x1b[0m`]) {
 		warmed(`wrap-${source.length}`, count, () => {
 			const result = wrapTextWithAnsi(source, 98);
@@ -371,9 +371,9 @@ if (scenario === "probe") {
 		});
 	}
 	const input = new Input();
-	input.setValue("a".repeat(process.env.PERF_SMOKE === "1" ? 40 : 10000));
+	input.setValue("a".repeat(process.env["PERF_SMOKE"] === "1" ? 40 : 10000));
 	input.handleInput("\x01");
-	warmed("input-right", process.env.PERF_SMOKE === "1" ? 2 : 100, () => {
+	warmed("input-right", process.env["PERF_SMOKE"] === "1" ? 2 : 100, () => {
 		input.handleInput("\x1b[C");
 		const result = input.getValue();
 		lastOutput = result;

@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -89,12 +98,12 @@ function expectRecordArray(value) {
 function isMatrixJob(value) {
 	return (
 		isRecord(value) &&
-		typeof value.label === "string" &&
-		typeof value.name === "string" &&
-		typeof value.os === "string" &&
-		typeof value.node === "string" &&
-		(value.shard === undefined || typeof value.shard === "string") &&
-		(value.mode === undefined || typeof value.mode === "string")
+		typeof value["label"] === "string" &&
+		typeof value["name"] === "string" &&
+		typeof value["os"] === "string" &&
+		typeof value["node"] === "string" &&
+		(value["shard"] === undefined || typeof value["shard"] === "string") &&
+		(value["mode"] === undefined || typeof value["mode"] === "string")
 	);
 }
 
@@ -115,12 +124,12 @@ function parseMatrixInclude(value) {
  */
 function parsePlan(text) {
 	const parsed = expectRecord(parseJson(text));
-	assert.ok(typeof parsed.docsOnly === "boolean");
-	const matrix = expectRecord(parsed.matrix);
+	assert.ok(typeof parsed["docsOnly"] === "boolean");
+	const matrix = expectRecord(parsed["matrix"]);
 	return {
-		docsOnly: parsed.docsOnly,
-		files: expectStringArray(parsed.files),
-		matrix: { include: parseMatrixInclude(matrix.include) },
+		docsOnly: parsed["docsOnly"],
+		files: expectStringArray(parsed["files"]),
+		matrix: { include: parseMatrixInclude(matrix["include"]) },
 	};
 }
 
@@ -146,8 +155,8 @@ function parseOutputs(output) {
 function isReuseResult(value) {
 	return (
 		isRecord(value) &&
-		((value.kind === "reuse" && typeof value.id === "number") ||
-			(value.kind === "rerun" && typeof value.reason === "string"))
+		((value["kind"] === "reuse" && typeof value["id"] === "number") ||
+			(value["kind"] === "rerun" && typeof value["reason"] === "string"))
 	);
 }
 
@@ -157,7 +166,7 @@ function isReuseResult(value) {
  * @returns {Record<string, unknown>}
  */
 function workflowJob(doc, name) {
-	return expectRecord(expectRecord(doc.jobs)[name]);
+	return expectRecord(expectRecord(doc["jobs"])[name]);
 }
 
 /**
@@ -165,8 +174,12 @@ function workflowJob(doc, name) {
  * @param {string} right
  */
 function compareText(left, right) {
-	if (left < right) {return -1;}
-	if (left > right) {return 1;}
+	if (left < right) {
+		return -1;
+	}
+	if (left > right) {
+		return 1;
+	}
 	return 0;
 }
 
@@ -175,8 +188,12 @@ function compareText(left, right) {
  * @returns {string}
  */
 function suiteForDir(dir) {
-	if (dir === "evals") {return "coding-agent";}
-	if (all.includes(dir)) {return dir;}
+	if (dir === "evals") {
+		return "coding-agent";
+	}
+	if (all.includes(dir)) {
+		return dir;
+	}
 	return "other";
 }
 
@@ -197,12 +214,18 @@ const repoName = "fitchmultz/pi";
 function successfulPush(sha) {
 	/** @type {WorkflowRun} */
 	const run = {
-		id: 72, run_attempt: 2, event: "push", conclusion: "success", path: ".github/workflows/ci.yml",
-		head_branch: "main", head_sha: sha, head_repository: { full_name: repoName },
+		id: 72,
+		run_attempt: 2,
+		event: "push",
+		conclusion: "success",
+		path: ".github/workflows/ci.yml",
+		head_branch: "main",
+		head_sha: sha,
+		head_repository: { full_name: repoName },
 	};
-	const firstStep = expectRecordArray(workflowJob(workflow, "ci-gate").steps)[0];
+	const firstStep = expectRecordArray(workflowJob(workflow, "ci-gate")["steps"])[0];
 	assert.ok(firstStep !== undefined);
-	const step = expectString(firstStep.name).replace("${{ github.sha }}", sha);
+	const step = expectString(firstStep["name"]).replace("${{ github.sha }}", sha);
 	/** @type {WorkflowJob} */
 	const gate = { name: "ci-gate", conclusion: "success", steps: [{ name: step, conclusion: "success" }] };
 	return { runs: [run], jobs: [gate], total_count: 1 };
@@ -215,12 +238,18 @@ function successfulPush(sha) {
 function successfulEnvPush(sha) {
 	/** @type {WorkflowRun} */
 	const run = {
-		id: 92, run_attempt: 1, event: "push", conclusion: "success", path: ".github/workflows/env.yml",
-		head_branch: "main", head_sha: sha, head_repository: { full_name: repoName },
+		id: 92,
+		run_attempt: 1,
+		event: "push",
+		conclusion: "success",
+		path: ".github/workflows/env.yml",
+		head_branch: "main",
+		head_sha: sha,
+		head_repository: { full_name: repoName },
 	};
-	const firstStep = expectRecordArray(workflowJob(envWorkflow, "env-gate").steps)[0];
+	const firstStep = expectRecordArray(workflowJob(envWorkflow, "env-gate")["steps"])[0];
 	assert.ok(firstStep !== undefined);
-	const step = expectString(firstStep.name).replace("${{ github.sha }}", sha);
+	const step = expectString(firstStep["name"]).replace("${{ github.sha }}", sha);
 	/** @type {WorkflowJob} */
 	const gate = { name: "env-gate", conclusion: "success", steps: [{ name: step, conclusion: "success" }] };
 	return { runs: [run], jobs: [gate], total_count: 1 };
@@ -262,7 +291,9 @@ function createRepoFixture(t) {
 	write("README.md", "# pi\n");
 	const base = commit("initial");
 
-	writeFileSync(join(root, "gh"), `#!/bin/sh
+	writeFileSync(
+		join(root, "gh"),
+		`#!/bin/sh
 case "$2" in
   'repos/${repoName}/actions/workflows/ci.yml/runs?event=push&branch=main&status=success') echo "$RUNS";;
   'repos/${repoName}/actions/runs/72/attempts/2/jobs?per_page=100') echo "$JOBS";;
@@ -270,7 +301,9 @@ case "$2" in
   'repos/${repoName}/actions/runs/92/attempts/1/jobs?per_page=100') echo "$JOBS";;
   *) echo private-error >&2; exit 1;;
 esac
-`, { mode: 0o755 });
+`,
+		{ mode: 0o755 },
+	);
 	let callId = 0;
 	/**
 	 * @param {readonly string[]} args
@@ -286,7 +319,7 @@ esac
 			encoding: "utf8",
 			env: {
 				...process.env,
-				PATH: `${root}:${process.env.PATH ?? ""}`,
+				PATH: `${root}:${process.env["PATH"] ?? ""}`,
 				GITHUB_REPOSITORY: repoName,
 				GITHUB_REF: ci.ref ?? "",
 				RUNS: JSON.stringify({ workflow_runs: ci.runs }),
@@ -319,10 +352,18 @@ const all = ["coding-agent", "other", "durable", "chord", "roam"];
 const allMac = ["coding-agent", "other", "durable", "chord"];
 const roamShards = ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"];
 const linuxLanes = [
-	"coding-agent processes", "coding-agent vitest 1/2", "coding-agent vitest 2/2",
-	"coding-agent scripts", "coding-agent performance",
-	"other tui", "other vitest", "durable 1/2", "durable 2/2", "chord",
-	"roam checks", ...roamShards.map((shard) => `roam ${shard}`),
+	"coding-agent processes",
+	"coding-agent vitest 1/2",
+	"coding-agent vitest 2/2",
+	"coding-agent scripts",
+	"coding-agent performance",
+	"other tui",
+	"other vitest",
+	"durable 1/2",
+	"durable 2/2",
+	"chord",
+	"roam checks",
+	...roamShards.map((shard) => `roam ${shard}`),
 ];
 
 /**
@@ -339,19 +380,30 @@ function assertPlanned(result, suites, macSuites = suites.filter((name) => name 
 	assert.equal(outputs["docs-only"], String(docsOnly));
 	assert.equal(outputs["skip-matrix"], String(suites.length === 0));
 	const runtime = suites.filter((name) => name !== "roam");
-	assert.equal(outputs.runtime, String(runtime.length > 0));
+	assert.equal(outputs["runtime"], String(runtime.length > 0));
 	const requiredJobsRaw = outputs["required-jobs"];
 	const linuxMatrixRaw = outputs["linux-matrix"];
 	const macMatrixRaw = outputs["mac-matrix"];
 	assert.ok(requiredJobsRaw !== undefined && linuxMatrixRaw !== undefined && macMatrixRaw !== undefined);
-	const linux = parseMatrixInclude(expectRecord(parseJson(linuxMatrixRaw)).include);
-	const mac = parseMatrixInclude(expectRecord(parseJson(macMatrixRaw)).include);
+	const linux = parseMatrixInclude(expectRecord(parseJson(linuxMatrixRaw))["include"]);
+	const mac = parseMatrixInclude(expectRecord(parseJson(macMatrixRaw))["include"]);
 	const required = linux.map((lane) => lane.label);
-	if (runtime.length > 0) {required.push("mcp-conformance");}
+	if (runtime.length > 0) {
+		required.push("mcp-conformance");
+	}
 	assert.deepEqual(expectStringArray(parseJson(requiredJobsRaw)), required);
-	assert.deepEqual(linux, plan.matrix.include.filter((job) => job.os === "ubuntu-latest"));
-	assert.deepEqual(mac, plan.matrix.include.filter((job) => job.os === "macos-latest"));
-	assert.deepEqual(mac.map((job) => job.label), macSuites.map((name) => `test (${name} / Node 26, macos)`));
+	assert.deepEqual(
+		linux,
+		plan.matrix.include.filter((job) => job.os === "ubuntu-latest"),
+	);
+	assert.deepEqual(
+		mac,
+		plan.matrix.include.filter((job) => job.os === "macos-latest"),
+	);
+	assert.deepEqual(
+		mac.map((job) => job.label),
+		macSuites.map((name) => `test (${name} / Node 26, macos)`),
+	);
 	assert.equal(outputs["mac-suites"], macSuites.join(","));
 	assert.deepEqual(
 		linux.map(({ name, mode, shard }) => [name, mode, shard].filter(Boolean).join(" ")),
@@ -359,7 +411,10 @@ function assertPlanned(result, suites, macSuites = suites.filter((name) => name 
 	);
 	for (const { name, mode, node, shard = "", label } of linux) {
 		assert.equal(node, "26");
-		assert.equal(label, `test (${[name, mode].filter(Boolean).join(" ")} / Node 26${shard === "" ? "" : `, ${shard}`})`);
+		assert.equal(
+			label,
+			`test (${[name, mode].filter(Boolean).join(" ")} / Node 26${shard === "" ? "" : `, ${shard}`})`,
+		);
 	}
 	assert.equal(new Set(required).size, required.length);
 	assert.deepEqual(plan.matrix.include, [...linux, ...mac]);
@@ -368,33 +423,42 @@ function assertPlanned(result, suites, macSuites = suites.filter((name) => name 
 
 await test("PIF-365: the capacity request and the hosted matrix use the same selected Mac suites", () => {
 	const capacity = workflowJob(workflow, "mac-capacity");
-	assert.equal(capacity.name, "macOS capacity ${{ github.sha }}");
-	const step = expectRecordArray(capacity.steps).find((entry) => entry.id === "capacity");
+	assert.equal(capacity["name"], "macOS capacity ${{ github.sha }}");
+	const step = expectRecordArray(capacity["steps"]).find((entry) => entry["id"] === "capacity");
 	assert.ok(step !== undefined);
-	const stepEnv = expectRecord(step.env);
-	const macSuites = expectString(stepEnv.MAC_SUITES);
+	const stepEnv = expectRecord(step["env"]);
+	const macSuites = expectString(stepEnv["MAC_SUITES"]);
 	assert.equal(macSuites, "${{ needs.scope.outputs.mac-suites }}");
-	assert.equal(step.name, `Check isolated macOS capacity: ${macSuites}`);
+	assert.equal(step["name"], `Check isolated macOS capacity: ${macSuites}`);
 	/** @type {readonly (readonly [string, string])[]} */
-	const targets = [["test", "linux"], ["test-mac", "mac"]];
+	const targets = [
+		["test", "linux"],
+		["test-mac", "mac"],
+	];
 	for (const [id, platform] of targets) {
 		const job = workflowJob(workflow, id);
-		assert.equal(job.name, "${{ matrix.label }}");
-		assert.equal(expectRecord(job.strategy).matrix, `\${{ fromJSON(needs.scope.outputs.${platform}-matrix) }}`);
+		assert.equal(job["name"], "${{ matrix.label }}");
+		assert.equal(expectRecord(job["strategy"])["matrix"], `\${{ fromJSON(needs.scope.outputs.${platform}-matrix) }}`);
 	}
-	assert.match(expectString(capacity.if), /needs\.scope\.outputs\.skip-mac == 'false'/);
-	assert.match(expectString(workflowJob(workflow, "test-mac").if), /needs\.scope\.outputs\.skip-mac == 'false'/);
-	assert.match(expectString(workflowJob(workflow, "mcp-conformance").if), /needs\.scope\.outputs\.skip-runtime == 'false'/);
+	assert.match(expectString(capacity["if"]), /needs\.scope\.outputs\.skip-mac == 'false'/);
+	assert.match(expectString(workflowJob(workflow, "test-mac")["if"]), /needs\.scope\.outputs\.skip-mac == 'false'/);
+	assert.match(
+		expectString(workflowJob(workflow, "mcp-conformance")["if"]),
+		/needs\.scope\.outputs\.skip-runtime == 'false'/,
+	);
 	// Reused PR trees skip Linux lanes and MCP conformance, while main pushes still run full macOS when mac-suites is non-empty.
-	assert.equal(expectString(expectRecord(workflowJob(workflow, "scope").outputs)["skip-mac"]), "${{ steps.scope.outputs.mac-suites == '' }}");
+	assert.equal(
+		expectString(expectRecord(workflowJob(workflow, "scope")["outputs"])["skip-mac"]),
+		"${{ steps.scope.outputs.mac-suites == '' }}",
+	);
 	// Retries may also use the isolated Apple Silicon VM since commit statuses are namespaced by run_id.run_attempt.
-	assert.doesNotMatch(expectString(capacity.if), /run_attempt/);
-	assert.doesNotMatch(expectString(step.if), /run_attempt/);
+	assert.doesNotMatch(expectString(capacity["if"]), /run_attempt/);
+	assert.doesNotMatch(expectString(step["if"]), /run_attempt/);
 	assert.equal(
 		expectString(workflowJob(workflow, "test-mac")["runs-on"]),
 		"${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}",
 	);
-	assert.doesNotMatch(expectString(workflowJob(envWorkflow, "mac-capacity").if), /run_attempt/);
+	assert.doesNotMatch(expectString(workflowJob(envWorkflow, "mac-capacity")["if"]), /run_attempt/);
 	assert.equal(
 		expectString(workflowJob(envWorkflow, "tests-mac")["runs-on"]),
 		"${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}",
@@ -418,7 +482,11 @@ await test("restricts the Linux and macOS matrices independently when all change
 		["packages/env/docs/platform-paths.json", ["other", "roam"], ["other"]],
 		["packages/durable/src/index.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
 		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
-		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		[
+			"packages/durable/src/testing/env-conformance.ts",
+			["coding-agent", "other", "durable", "roam"],
+			["other", "durable"],
+		],
 		["packages/chord/src/index.ts", all, ["chord"]],
 		["packages/schema/src/index.ts", all, []],
 		["packages/telemetry/src/index.ts", all, []],
@@ -431,6 +499,10 @@ await test("restricts the Linux and macOS matrices independently when all change
 		["tsconfig.base.json", all, ["coding-agent"]],
 		["flake.nix", all, []],
 		["nix/pi.nix", all, []],
+		[".fitchhub/standards-record.json", all, []],
+		[".oxlintrc.json", all, []],
+		[".gitattributes", all, []],
+		[".ignore", all, []],
 		[".github/workflows/ci.yml", all, []],
 		["scripts/ci-scope.mjs", all, []],
 		["scripts/profile-coding-agent-node.mjs", all, []],
@@ -438,6 +510,8 @@ await test("restricts the Linux and macOS matrices independently when all change
 		["scripts/smoke-test-background-command-bundle.mjs", all, ["coding-agent"]],
 		["scripts/workspace-build.test.mjs", all, ["coding-agent"]],
 		["scripts/test-runner.test.mjs", all, ["coding-agent"]],
+		["scripts/test-runner-exec.mjs", all, ["coding-agent"]],
+		["scripts/test-runner-process.mjs", all, ["coding-agent"]],
 		["scripts/ci-mac.sh", all, allMac],
 		["scripts/ci-mac-capacity.mjs", all, allMac],
 		["scripts/test-suite.sh", all, allMac],
@@ -470,6 +544,7 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 	const darwinPrCases = [
 		["packages/tui/native/darwin/src/darwin-platform.m", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/native-platform.ts", ["coding-agent", "other"], ["other"]],
+		["packages/tui/test/native-platform.test.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/wheel-scroll.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/terminal.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/alt-screen-search.ts", ["coding-agent", "other"], ["other"]],
@@ -485,6 +560,7 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["scripts/workspace-build.test.mjs", all, ["coding-agent"]],
 		["scripts/test-runner.test.mjs", all, ["coding-agent"]],
 		["scripts/test-runner-exec.mjs", all, ["coding-agent"]],
+		["scripts/test-runner-process.mjs", all, ["coding-agent"]],
 		["scripts/build-coding-agent-bundle.mjs", all, ["coding-agent"]],
 		["scripts/smoke-test-background-command-bundle.mjs", all, ["coding-agent"]],
 		["packages/chord/src/node/files/file-watcher.ts", all, ["chord"]],
@@ -510,6 +586,10 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 
 	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
 	const nonDarwinPrCases = [
+		[".fitchhub/standards-record.json", all, []],
+		[".oxlintrc.json", all, []],
+		[".gitattributes", all, []],
+		[".ignore", all, []],
 		["scripts/profile-coding-agent-node.mjs", all, []],
 		["packages/coding-agent/src/core/agent-session.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/tui/src/tui.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
@@ -522,7 +602,11 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["packages/env/src/ssh.ts", ["other", "roam"], ["other"]],
 		["packages/durable/src/env/node.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
 		["packages/durable/src/env/node-watch.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
-		["packages/durable/src/testing/env-conformance.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
+		[
+			"packages/durable/src/testing/env-conformance.ts",
+			["coding-agent", "other", "durable", "roam"],
+			["other", "durable"],
+		],
 		["packages/durable/src/index.ts", ["coding-agent", "other", "durable", "roam"], ["durable"]],
 		["packages/durable/src/env/decode.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
 		["packages/chord/src/index.ts", all, ["chord"]],
@@ -539,7 +623,11 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 	const docsFixture = createRepoFixture(t);
 	docsFixture.write("packages/tui/native/darwin/README.md", "# darwin\n");
 	const docsHead = docsFixture.commit("darwin readme");
-	assertPlanned(docsFixture.invoke(["--event", "pull_request", "--base", docsFixture.base, "--head", docsHead]), [], []);
+	assertPlanned(
+		docsFixture.invoke(["--event", "pull_request", "--base", docsFixture.base, "--head", docsHead]),
+		[],
+		[],
+	);
 });
 
 await test("scoped changes still test every consuming workspace, including private and transitive consumers", (t) => {
@@ -551,11 +639,11 @@ await test("scoped changes still test every consuming workspace, including priva
 			.map((dir) => {
 				const pkg = expectRecord(parseJson(readFileSync(join(repoRoot, parent, dir, "package.json"), "utf8")));
 				const deps = [
-					...(isRecord(pkg.dependencies) ? Object.keys(pkg.dependencies) : []),
-					...(isRecord(pkg.devDependencies) ? Object.keys(pkg.devDependencies) : []),
-					...(isRecord(pkg.peerDependencies) ? Object.keys(pkg.peerDependencies) : []),
+					...(isRecord(pkg["dependencies"]) ? Object.keys(pkg["dependencies"]) : []),
+					...(isRecord(pkg["devDependencies"]) ? Object.keys(pkg["devDependencies"]) : []),
+					...(isRecord(pkg["peerDependencies"]) ? Object.keys(pkg["peerDependencies"]) : []),
 				];
-				return { dir: `${parent}/${dir}`, name: expectString(pkg.name), deps, suite: suiteForDir(dir) };
+				return { dir: `${parent}/${dir}`, name: expectString(pkg["name"]), deps, suite: suiteForDir(dir) };
 			}),
 	);
 	let base = f.base;
@@ -567,11 +655,16 @@ await test("scoped changes still test every consuming workspace, including priva
 		const affected = new Set([changed]);
 		for (const dependency of affected) {
 			for (const consumer of workspaces) {
-				if (consumer.deps.includes(dependency.name)) {affected.add(consumer);}
+				if (consumer.deps.includes(dependency.name)) {
+					affected.add(consumer);
+				}
 			}
 		}
 		for (const { suite, dir } of affected) {
-			assert.ok(jobs.some((job) => job.name === suite), `${changed.dir} must exercise ${dir} (${suite})`);
+			assert.ok(
+				jobs.some((job) => job.name === suite),
+				`${changed.dir} must exercise ${dir} (${suite})`,
+			);
 		}
 		base = head;
 	}
@@ -600,7 +693,11 @@ await test("marks pure documentation changes docsOnly=true while keeping workflo
 		const isolated = createRepoFixture(t);
 		isolated.write(path, contents);
 		const head = isolated.commit(`isolated ${path}`);
-		assertPlanned(isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]), linuxSuites, []);
+		assertPlanned(
+			isolated.invoke(["--event", "pull_request", "--base", isolated.base, "--head", head]),
+			linuxSuites,
+			[],
+		);
 		assertPlanned(isolated.push(isolated.base, head), linuxSuites, pushMacSuites);
 	}
 });
@@ -616,7 +713,11 @@ await test("pull_request compares against merge-base so concurrent main runtime 
 	f.write("packages/coding-agent/src/cli/launcher.ts", "export const mainChanged = true;\n");
 	const mainHead = f.commit("main runtime commit");
 
-	assertPlanned(f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]), ["coding-agent", "other", "durable", "roam"], []);
+	assertPlanned(
+		f.invoke(["--event", "pull_request", "--base", mainHead, "--head", prHead]),
+		["coding-agent", "other", "durable", "roam"],
+		[],
+	);
 });
 
 await test("PIF-365: coalesced pushes cover every first-parent change since verified main, including reverts and merges", (t) => {
@@ -642,7 +743,11 @@ await test("PIF-365: coalesced pushes cover every first-parent change since veri
 	ci.runs.unshift({ ...baseRun, head_sha: f.base }, { ...baseRun, head_sha: topic });
 	const result = f.push(before, head, ci);
 	assertPlanned(result, ["coding-agent", "other", "durable", "roam"], ["coding-agent"]);
-	assert.deepEqual(parsePlan(result.stdout).files.sort(compareText), ["README.md", "packages/ai/src/a.ts", "packages/coding-agent/src/b.ts"]);
+	assert.deepEqual(parsePlan(result.stdout).files.sort(compareText), [
+		"README.md",
+		"packages/ai/src/a.ts",
+		"packages/coding-agent/src/b.ts",
+	]);
 	assert.match(result.summary, new RegExp(baseline));
 	assertPlanned(f.push(before, head), [], []);
 	assertPlanned(f.push(topic, head, ci), all, allMac);
@@ -661,13 +766,17 @@ await test("PIF-365: a green subset, stale proof, incomplete jobs or missing API
 	assert.ok(gateStep !== undefined);
 	/** @type {readonly { runs?: unknown; jobs?: unknown; total_count?: number }[]} */
 	const mismatches = [
-		{ runs: [] }, { runs: [{ ...run, head_sha: head }] },
+		{ runs: [] },
+		{ runs: [{ ...run, head_sha: head }] },
 		{ runs: [{ ...run, event: "schedule" }] },
-		{ runs: [{ ...run, event: "pull_request" }] }, { runs: [{ ...run, head_branch: "other" }] },
+		{ runs: [{ ...run, event: "pull_request" }] },
+		{ runs: [{ ...run, head_branch: "other" }] },
 		{ runs: [{ ...run, path: ".github/workflows/env.yml" }] },
 		{ runs: [{ ...run, head_repository: { full_name: "fork/pi" } }] },
-		{ runs: [{ ...run, conclusion: "cancelled" }] }, { runs: [{ ...run, run_attempt: 1 }] },
-		{ total_count: 2 }, { jobs: [gate, gate], total_count: 2 },
+		{ runs: [{ ...run, conclusion: "cancelled" }] },
+		{ runs: [{ ...run, run_attempt: 1 }] },
+		{ total_count: 2 },
+		{ jobs: [gate, gate], total_count: 2 },
 		{ jobs: [{ ...gate, conclusion: "failure" }] },
 		{ jobs: [{ ...gate, steps: [{ name: "Verify required CI scope results", conclusion: "success" }] }] },
 		{ jobs: [{ ...gate, steps: [{ ...gateStep, conclusion: "skipped" }] }] },
@@ -683,15 +792,24 @@ await test("PIF-365: a green subset, stale proof, incomplete jobs or missing API
 await test("the nightly backstop selects all macOS suites without Linux, Roam, or MCP", (t) => {
 	const f = createRepoFixture(t);
 	assertPlanned(f.invoke(["--event", "schedule", "--base", "", "--head", f.base]), [], allMac);
-	const outputs = expectRecord(workflowJob(workflow, "scope").outputs);
-	assert.equal(outputs["skip-matrix"], "${{ steps.scope.outputs.skip-matrix == 'true' || steps.reuse.outputs.verified == 'true' }}");
-	assert.equal(outputs["skip-runtime"], "${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}");
-	assert.match(expectString(workflowJob(workflow, "test").if), /needs\.scope\.outputs\.skip-matrix != 'true'/);
+	const outputs = expectRecord(workflowJob(workflow, "scope")["outputs"]);
+	assert.equal(
+		outputs["skip-matrix"],
+		"${{ steps.scope.outputs.skip-matrix == 'true' || steps.reuse.outputs.verified == 'true' }}",
+	);
+	assert.equal(
+		outputs["skip-runtime"],
+		"${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}",
+	);
+	assert.match(expectString(workflowJob(workflow, "test")["if"]), /needs\.scope\.outputs\.skip-matrix != 'true'/);
 	const capacity = workflowJob(workflow, "mac-capacity");
-	assert.match(expectString(capacity.if), /github\.event_name == 'schedule' \|\|/);
-	assert.equal(expectRecord(capacity.outputs).route, "${{ steps.capacity.outcome == 'skipped' && 'hosted' || steps.capacity.outputs.route }}");
+	assert.match(expectString(capacity["if"]), /github\.event_name == 'schedule' \|\|/);
+	assert.equal(
+		expectRecord(capacity["outputs"])["route"],
+		"${{ steps.capacity.outcome == 'skipped' && 'hosted' || steps.capacity.outputs.route }}",
+	);
 	for (const job of ["build-check", "type-check", "package-install-check"]) {
-		assert.equal(workflowJob(workflow, job).if, "github.event_name != 'schedule'");
+		assert.equal(workflowJob(workflow, job)["if"], "github.event_name != 'schedule'");
 	}
 });
 
@@ -736,24 +854,33 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	const local = { full_name: repoName };
 	const push = { repo: repoName, head, base, tree: f.git("rev-parse", "HEAD^{tree}") };
 	const pr = {
-		merged_at: "2026-12-11T21:28:27Z", merge_commit_sha: head,
-		base: { ref: "main", repo: local }, head: { sha: "tip", repo: local },
+		merged_at: "2026-12-11T21:28:27Z",
+		merge_commit_sha: head,
+		base: { ref: "main", repo: local },
+		head: { sha: "tip", repo: local },
 	};
 	const run = {
-		id: 42, run_attempt: 2, event: "pull_request", conclusion: "success",
-		path: ".github/workflows/ci.yml", head_sha: "tip", head_repository: local,
+		id: 42,
+		run_attempt: 2,
+		event: "pull_request",
+		conclusion: "success",
+		path: ".github/workflows/ci.yml",
+		head_sha: "tip",
+		head_repository: local,
 	};
 	const merge = { sha: "a".repeat(40), parents: [{ sha: base }, { sha: "tip" }], tree: { sha: push.tree } };
-	const checkoutStep = expectRecordArray(workflowJob(workflow, "scope").steps).find(
-		(entry) => typeof entry.uses === "string" && entry.uses.startsWith("actions/checkout@"),
+	const checkoutStep = expectRecordArray(workflowJob(workflow, "scope")["steps"]).find(
+		(entry) => typeof entry["uses"] === "string" && entry["uses"].startsWith("actions/checkout@"),
 	);
 	assert.ok(checkoutStep !== undefined);
-	const checkout = { name: expectString(checkoutStep.name).replace("${{ github.sha }}", merge.sha), conclusion: "success" };
+	const checkout = {
+		name: expectString(checkoutStep["name"]).replace("${{ github.sha }}", merge.sha),
+		conclusion: "success",
+	};
 	const post = { name: `Post ${checkout.name}`, conclusion: "success" };
 	/** @type {{ name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }} */
 	const scope = { name: "scope", conclusion: "success", steps: [checkout, post] };
-	const jobs = ["ci-gate", ...labels]
-		.map((name) => ({ name, conclusion: "success" }));
+	const jobs = ["ci-gate", ...labels].map((name) => ({ name, conclusion: "success" }));
 	const [gateJob, firstLane] = jobs;
 	assert.ok(gateJob !== undefined && firstLane !== undefined);
 	/**
@@ -766,12 +893,22 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	 *   required?: string[];
 	 * }=} options
 	 */
-	const verify = ({ pulls = [pr], runs = [run], commit = merge, lanes = jobs, scopes = [scope], required = labels } = {}) => {
+	const verify = ({
+		pulls = [pr],
+		runs = [run],
+		commit = merge,
+		lanes = jobs,
+		scopes = [scope],
+		required = labels,
+	} = {}) => {
 		const attempt = [...scopes, ...lanes];
 		/** @type {Record<string, unknown>} */
 		const responses = {
 			[`commits/${head}/pulls`]: pulls,
-			"actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=tip": { total_count: runs.length, workflow_runs: runs },
+			"actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=tip": {
+				total_count: runs.length,
+				workflow_runs: runs,
+			},
 			[`git/commits/${merge.sha}`]: commit,
 			"actions/runs/42/attempts/2/jobs?per_page=100": { total_count: attempt.length, jobs: attempt },
 		};
@@ -793,38 +930,58 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	assert.deepEqual(verify({ lanes: [...jobs, { name: "other", conclusion: "success" }] }), { kind: "reuse", id: 42 });
 	/** @type {readonly ({ name: string; conclusion: string }[] | undefined)[]} */
 	const badStepLists = [
-		undefined, [], [post], [checkout, checkout], [checkout, { ...checkout, name: `Checkout ${head}` }],
-		[{ ...checkout, name: "Checkout" }], [{ ...checkout, name: `Checkout ${merge.sha}0` }],
+		undefined,
+		[],
+		[post],
+		[checkout, checkout],
+		[checkout, { ...checkout, name: `Checkout ${head}` }],
+		[{ ...checkout, name: "Checkout" }],
+		[{ ...checkout, name: `Checkout ${merge.sha}0` }],
 		[{ ...checkout, name: `Checkout ${"g".repeat(40)}` }],
 	];
 	for (const steps of badStepLists) {
-		assert.equal(verify({ scopes: [steps === undefined ? { name: scope.name, conclusion: scope.conclusion } : { ...scope, steps }] }).kind, "rerun");
+		assert.equal(
+			verify({
+				scopes: [steps === undefined ? { name: scope.name, conclusion: scope.conclusion } : { ...scope, steps }],
+			}).kind,
+			"rerun",
+		);
 	}
 	for (const conclusion of ["skipped", "failure"]) {
 		assert.equal(verify({ scopes: [{ ...scope, conclusion }] }).kind, "rerun");
 		assert.equal(verify({ scopes: [{ ...scope, steps: [{ ...checkout, conclusion }, post] }] }).kind, "rerun");
 	}
 	assert.deepEqual(verify({ lanes: [gateJob, ...jobs.slice(2)] }), {
-		kind: "rerun", reason: "missing PR job: test (coding-agent processes / Node 26)",
+		kind: "rerun",
+		reason: "missing PR job: test (coding-agent processes / Node 26)",
 	});
 	assert.deepEqual(verify({ lanes: jobs.with(1, { ...firstLane, conclusion: "skipped" }) }), {
-		kind: "rerun", reason: "PR job did not pass: test (coding-agent processes / Node 26)",
+		kind: "rerun",
+		reason: "PR job did not pass: test (coding-agent processes / Node 26)",
 	});
 	const mismatches = [
-		{ pulls: [] }, { pulls: [pr, pr] }, { pulls: [{ ...pr, merge_commit_sha: "elsewhere" }] },
+		{ pulls: [] },
+		{ pulls: [pr, pr] },
+		{ pulls: [{ ...pr, merge_commit_sha: "elsewhere" }] },
 		{ pulls: [{ ...pr, head: { sha: "tip", repo: { full_name: "fork/pi" } } }] },
-		{ runs: [run, run] }, { runs: [{ ...run, conclusion: "failure" }] },
-		{ runs: [{ ...run, id: undefined }] }, { runs: [{ ...run, run_attempt: undefined }] },
+		{ runs: [run, run] },
+		{ runs: [{ ...run, conclusion: "failure" }] },
+		{ runs: [{ ...run, id: undefined }] },
+		{ runs: [{ ...run, run_attempt: undefined }] },
 		{ runs: [{ ...run, head_repository: { full_name: "fork/pi" } }] },
 		{ runs: [{ ...run, event: "workflow_dispatch" }] },
-		{ scopes: [] }, { scopes: [scope, scope] },
+		{ scopes: [] },
+		{ scopes: [scope, scope] },
 		{ commit: { ...merge, sha: head } },
 		{ commit: { ...merge, tree: { sha: "different" } } },
 		{ commit: { ...merge, parents: [{ sha: "stale" }, { sha: "tip" }] } },
 		{ commit: { ...merge, parents: [{ sha: base }, { sha: "other" }] } },
-		{ lanes: jobs.slice(1) }, { lanes: [...jobs, firstLane] },
+		{ lanes: jobs.slice(1) },
+		{ lanes: [...jobs, firstLane] },
 	];
-	for (const mismatch of mismatches) {assert.equal(verify(mismatch).kind, "rerun");}
+	for (const mismatch of mismatches) {
+		assert.equal(verify(mismatch).kind, "rerun");
+	}
 });
 
 await test("matrix fallback writes one summary reason without exposing GitHub command output", (t) => {
@@ -845,8 +1002,13 @@ await test("matrix fallback writes one summary reason without exposing GitHub co
 			cwd: f.repo,
 			encoding: "utf8",
 			env: {
-				PATH: `${f.repo}:${process.env.PATH ?? ""}`, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output,
-				GITHUB_REPOSITORY: "fitchmultz/pi", GITHUB_SHA: head, BASE: f.base, REQUIRED_JOBS: '["test"]',
+				PATH: `${f.repo}:${process.env["PATH"] ?? ""}`,
+				GITHUB_STEP_SUMMARY: summary,
+				GITHUB_OUTPUT: output,
+				GITHUB_REPOSITORY: "fitchmultz/pi",
+				GITHUB_SHA: head,
+				BASE: f.base,
+				REQUIRED_JOBS: '["test"]',
 			},
 		});
 		assert.equal(result.status, 0);
@@ -857,22 +1019,27 @@ await test("matrix fallback writes one summary reason without exposing GitHub co
 });
 
 await test("ci-gate requires scope and both Mac jobs nightly and rejects unexpected skips on every other event", () => {
-	const [step] = expectRecordArray(workflowJob(workflow, "ci-gate").steps);
+	const [step] = expectRecordArray(workflowJob(workflow, "ci-gate")["steps"]);
 	assert.ok(step !== undefined);
-	const gate = expectString(step.run);
+	const gate = expectString(step["run"]);
 	const linux = ["BUILD_CHECK_RESULT", "TYPE_CHECK_RESULT", "PACKAGE_INSTALL_RESULT", "TEST_RESULT", "MCP_RESULT"];
 	const required = ["SCOPE_RESULT", "MAC_CAPACITY_RESULT", "MAC_TEST_RESULT"];
 	for (const event of ["schedule", "push", "pull_request", "workflow_dispatch"]) {
 		const scheduled = event === "schedule";
 		const env = {
-			GITHUB_EVENT_NAME: event, SKIP_RUNTIME: String(scheduled), SKIP_MATRIX: String(scheduled), SKIP_MAC: "false",
+			GITHUB_EVENT_NAME: event,
+			SKIP_RUNTIME: String(scheduled),
+			SKIP_MATRIX: String(scheduled),
+			SKIP_MAC: "false",
 			...Object.fromEntries(linux.map((job) => [job, scheduled ? "skipped" : "success"])),
 			...Object.fromEntries(required.map((job) => [job, "success"])),
 		};
 		/** @param {Record<string, string>} changes */
 		const check = (changes) => spawnSync("bash", ["-c", gate], { env: { ...env, ...changes } }).status;
 		assert.equal(check({}), 0, event);
-		if (scheduled) {assert.equal(check({ SKIP_MAC: "true", MAC_TEST_RESULT: "skipped" }), 1);}
+		if (scheduled) {
+			assert.equal(check({ SKIP_MAC: "true", MAC_TEST_RESULT: "skipped" }), 1);
+		}
 		for (const job of [...linux, ...required]) {
 			assert.equal(check({ [job]: "failure" }), 1, `${event}: ${job}`);
 		}
@@ -884,25 +1051,36 @@ await test("ci-gate requires scope and both Mac jobs nightly and rejects unexpec
 
 await test("ci-gate accepts a verified matrix skip and independent macOS skip while requiring push checks", () => {
 	const gateJob = workflowJob(workflow, "ci-gate");
-	const firstStep = expectRecordArray(gateJob.steps)[0];
+	const firstStep = expectRecordArray(gateJob["steps"])[0];
 	assert.ok(firstStep !== undefined);
-	const gate = expectString(firstStep.run);
+	const gate = expectString(firstStep["run"]);
 	/** @param {Record<string, string>} changes */
-	const check = (changes) => spawnSync("bash", ["-c", gate], {
-		env: {
-			GITHUB_EVENT_NAME: "push",
-			SCOPE_RESULT: "success", BUILD_CHECK_RESULT: "success", MCP_RESULT: "success",
-			TYPE_CHECK_RESULT: "success", PACKAGE_INSTALL_RESULT: "success",
-			SKIP_RUNTIME: "true", SKIP_MAC: "true", SKIP_MATRIX: "true", TEST_RESULT: "skipped",
-			MAC_CAPACITY_RESULT: "skipped", MAC_TEST_RESULT: "skipped", ...changes,
-		},
-	}).status;
+	const check = (changes) =>
+		spawnSync("bash", ["-c", gate], {
+			env: {
+				GITHUB_EVENT_NAME: "push",
+				SCOPE_RESULT: "success",
+				BUILD_CHECK_RESULT: "success",
+				MCP_RESULT: "success",
+				TYPE_CHECK_RESULT: "success",
+				PACKAGE_INSTALL_RESULT: "success",
+				SKIP_RUNTIME: "true",
+				SKIP_MAC: "true",
+				SKIP_MATRIX: "true",
+				TEST_RESULT: "skipped",
+				MAC_CAPACITY_RESULT: "skipped",
+				MAC_TEST_RESULT: "skipped",
+				...changes,
+			},
+		}).status;
 	assert.equal(check({}), 0);
 	for (const [job, variable] of Object.entries({
-		"build-check": "BUILD_CHECK_RESULT", "type-check": "TYPE_CHECK_RESULT", "package-install-check": "PACKAGE_INSTALL_RESULT",
+		"build-check": "BUILD_CHECK_RESULT",
+		"type-check": "TYPE_CHECK_RESULT",
+		"package-install-check": "PACKAGE_INSTALL_RESULT",
 	})) {
-		assert.ok(expectStringArray(gateJob.needs).includes(job));
-		assert.equal(expectRecord(firstStep.env)[variable], `\${{ needs.${job}.result }}`);
+		assert.ok(expectStringArray(gateJob["needs"]).includes(job));
+		assert.equal(expectRecord(firstStep["env"])[variable], `\${{ needs.${job}.result }}`);
 		for (const result of ["failure", "cancelled", "skipped"]) {
 			assert.equal(check({ [variable]: result }), 1);
 		}
@@ -912,19 +1090,76 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "failure", MCP_RESULT: "skipped" }), 1);
 	// Platform-independent JS changes require Linux + MCP while allowing test-mac to skip.
-	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MCP_RESULT: "success" }), 0);
-	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 1);
-	assert.equal(check({ SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "true", TEST_RESULT: "success", MAC_TEST_RESULT: "failure" }), 1);
+	assert.equal(
+		check({
+			SKIP_MATRIX: "false",
+			SKIP_RUNTIME: "false",
+			SKIP_MAC: "true",
+			TEST_RESULT: "success",
+			MCP_RESULT: "success",
+		}),
+		0,
+	);
+	assert.equal(
+		check({
+			SKIP_MATRIX: "false",
+			SKIP_RUNTIME: "false",
+			SKIP_MAC: "true",
+			TEST_RESULT: "success",
+			MCP_RESULT: "skipped",
+		}),
+		1,
+	);
+	assert.equal(
+		check({
+			SKIP_MATRIX: "false",
+			SKIP_RUNTIME: "false",
+			SKIP_MAC: "true",
+			TEST_RESULT: "success",
+			MAC_TEST_RESULT: "failure",
+		}),
+		1,
+	);
 	for (const changes of [
-		{ SCOPE_RESULT: "failure" }, { MCP_RESULT: "failure" },
-		{ SKIP_MATRIX: "false" }, { TEST_RESULT: "cancelled" },
-	]) {assert.equal(check(changes), 1);}
+		{ SCOPE_RESULT: "failure" },
+		{ MCP_RESULT: "failure" },
+		{ SKIP_MATRIX: "false" },
+		{ TEST_RESULT: "cancelled" },
+	]) {
+		assert.equal(check(changes), 1);
+	}
 
 	// Reused Linux PR pushes still require full macOS when affected macOS suites exist.
-	assert.equal(check({ SKIP_MATRIX: "true", SKIP_RUNTIME: "true", SKIP_MAC: "false", TEST_RESULT: "skipped", MCP_RESULT: "skipped", MAC_TEST_RESULT: "skipped" }), 1);
-	assert.equal(check({ SKIP_MATRIX: "true", SKIP_RUNTIME: "true", SKIP_MAC: "false", TEST_RESULT: "skipped", MCP_RESULT: "skipped", MAC_TEST_RESULT: "success" }), 0);
+	assert.equal(
+		check({
+			SKIP_MATRIX: "true",
+			SKIP_RUNTIME: "true",
+			SKIP_MAC: "false",
+			TEST_RESULT: "skipped",
+			MCP_RESULT: "skipped",
+			MAC_TEST_RESULT: "skipped",
+		}),
+		1,
+	);
+	assert.equal(
+		check({
+			SKIP_MATRIX: "true",
+			SKIP_RUNTIME: "true",
+			SKIP_MAC: "false",
+			TEST_RESULT: "skipped",
+			MCP_RESULT: "skipped",
+			MAC_TEST_RESULT: "success",
+		}),
+		0,
+	);
 
-	const hosted = { SKIP_MATRIX: "false", SKIP_RUNTIME: "false", SKIP_MAC: "false", TEST_RESULT: "success", MAC_TEST_RESULT: "success" };
+	const hosted = {
+		SKIP_MATRIX: "false",
+		SKIP_RUNTIME: "false",
+		SKIP_MAC: "false",
+		TEST_RESULT: "success",
+		MAC_TEST_RESULT: "success",
+	};
 	assert.equal(check({ ...hosted, MCP_RESULT: "skipped" }), 1);
 	assert.equal(check(hosted), 0);
 	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success" }), 0);
@@ -943,18 +1178,12 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		"release-daemons (ubuntu-latest, linux-x64)",
 		"release-daemons (ubuntu-24.04-arm, linux-arm64)",
 	];
-	const envAllDaemonJobs = [
-		...envPrDaemonJobs,
-		"release-daemons (macos-latest, darwin-arm64)",
-	];
+	const envAllDaemonJobs = [...envPrDaemonJobs, "release-daemons (macos-latest, darwin-arm64)"];
 	const envLinuxDaemonsMatrix = [
 		{ os: "ubuntu-latest", name: "linux-x64" },
 		{ os: "ubuntu-24.04-arm", name: "linux-arm64" },
 	];
-	const envAllDaemonsMatrix = [
-		...envLinuxDaemonsMatrix,
-		{ os: "macos-latest", name: "darwin-arm64" },
-	];
+	const envAllDaemonsMatrix = [...envLinuxDaemonsMatrix, { os: "macos-latest", name: "darwin-arm64" }];
 	/**
 	 * @param {InvokeResult} result
 	 * @param {{ buildDaemons: boolean; skipMac?: boolean; includeDarwin?: boolean }} expected
@@ -968,22 +1197,27 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		const matrixRaw = outputs["release-daemons-matrix"];
 		assert.ok(requiredRaw !== undefined && matrixRaw !== undefined);
 		const daemonJobs = includeDarwin ? envAllDaemonJobs : envPrDaemonJobs;
-		assert.deepEqual(expectStringArray(parseJson(requiredRaw)), buildDaemons ? [...envLinuxTestJobs, ...daemonJobs] : envLinuxTestJobs);
 		assert.deepEqual(
-			expectRecord(parseJson(matrixRaw)).include,
+			expectStringArray(parseJson(requiredRaw)),
+			buildDaemons ? [...envLinuxTestJobs, ...daemonJobs] : envLinuxTestJobs,
+		);
+		assert.deepEqual(
+			expectRecord(parseJson(matrixRaw))["include"],
 			includeDarwin ? envAllDaemonsMatrix : envLinuxDaemonsMatrix,
 		);
 	};
 
 	// workflow_dispatch and missing history fail closed to building daemons and running macOS.
-	assertEnvPlanned(
-		f.invoke(["--workflow", "env", "--event", "workflow_dispatch", "--base", "", "--head", f.base]),
-		{ buildDaemons: true, skipMac: false, includeDarwin: true },
-	);
-	assertEnvPlanned(
-		f.invoke(["--workflow", "env", "--event", "push", "--base", "0".repeat(40), "--head", f.base]),
-		{ buildDaemons: true, skipMac: false, includeDarwin: true },
-	);
+	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "workflow_dispatch", "--base", "", "--head", f.base]), {
+		buildDaemons: true,
+		skipMac: false,
+		includeDarwin: true,
+	});
+	assertEnvPlanned(f.invoke(["--workflow", "env", "--event", "push", "--base", "0".repeat(40), "--head", f.base]), {
+		buildDaemons: true,
+		skipMac: false,
+		includeDarwin: true,
+	});
 
 	// Durable Node env PRs skip release daemon builds but still run macOS tests.
 	f.write("packages/durable/src/env/node.ts", "export const durable = 1;\n");
@@ -995,19 +1229,30 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 
 	// Verified env-gate baseline on main lets a Durable-only push skip daemons while keeping macOS.
 	assertEnvPlanned(
-		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { ...successfulEnvPush(f.base), ref: "refs/heads/main" }),
+		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], {
+			...successfulEnvPush(f.base),
+			ref: "refs/heads/main",
+		}),
 		{ buildDaemons: false, skipMac: false, includeDarwin: true },
 	);
 
 	// Without a verified env-gate baseline (e.g. first run or missing API proof), push fails closed to build-daemons=true.
 	assertEnvPlanned(
-		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { runs: [], jobs: [], total_count: 0, ref: "refs/heads/main" }),
+		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], {
+			runs: [],
+			jobs: [],
+			total_count: 0,
+			ref: "refs/heads/main",
+		}),
 		{ buildDaemons: true, skipMac: false, includeDarwin: true },
 	);
 
 	// A durable-env-* branch push always fails closed to build-daemons=true.
 	assertEnvPlanned(
-		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], { ...successfulEnvPush(f.base), ref: "refs/heads/durable-env-exp" }),
+		f.invoke(["--workflow", "env", "--event", "push", "--base", f.base, "--head", durableCommit], {
+			...successfulEnvPush(f.base),
+			ref: "refs/heads/durable-env-exp",
+		}),
 		{ buildDaemons: true, skipMac: false, includeDarwin: true },
 	);
 
@@ -1025,15 +1270,19 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 	f.write("packages/durable/src/env/node.ts", "export const durable = 2;\n");
 	const followUpDurablePush = f.commit("durable follow-up");
 	assertEnvPlanned(
-		f.invoke(
-			["--workflow", "env", "--event", "push", "--base", daemonPush, "--head", followUpDurablePush],
-			{ ...successfulEnvPush(aptCommit), ref: "refs/heads/main" },
-		),
+		f.invoke(["--workflow", "env", "--event", "push", "--base", daemonPush, "--head", followUpDurablePush], {
+			...successfulEnvPush(aptCommit),
+			ref: "refs/heads/main",
+		}),
 		{ buildDaemons: true, skipMac: false, includeDarwin: true },
 	);
 
 	// PRs touching non-Darwin packages/env TS/docs skip both daemon builds and macOS tests; main pushes keep full coverage.
-	for (const nonDaemonEnvPath of ["packages/env/src/index.ts", "packages/env/docs/protocol.md", "packages/env/test/env.test.ts"]) {
+	for (const nonDaemonEnvPath of [
+		"packages/env/src/index.ts",
+		"packages/env/docs/protocol.md",
+		"packages/env/test/env.test.ts",
+	]) {
 		const isolated = createRepoFixture(t);
 		isolated.write(nonDaemonEnvPath, "changed\n");
 		const head = isolated.commit(`change ${nonDaemonEnvPath}`);
@@ -1042,16 +1291,21 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 			{ buildDaemons: false, skipMac: true, includeDarwin: false },
 		);
 		assertEnvPlanned(
-			isolated.invoke(
-				["--workflow", "env", "--event", "push", "--base", isolated.base, "--head", head],
-				{ ...successfulEnvPush(isolated.base), ref: "refs/heads/main" },
-			),
+			isolated.invoke(["--workflow", "env", "--event", "push", "--base", isolated.base, "--head", head], {
+				...successfulEnvPush(isolated.base),
+				ref: "refs/heads/main",
+			}),
 			{ buildDaemons: true, skipMac: false, includeDarwin: true },
 		);
 	}
 
 	// PRs touching Darwin-sensitive env SSH/paths or durable conformance paths skip daemons but still run macOS tests.
-	for (const darwinNoDaemonPath of ["packages/env/src/ssh.ts", "packages/env/src/paths.ts", "packages/durable/src/testing/env-conformance.ts", "scripts/ci-mac.sh"]) {
+	for (const darwinNoDaemonPath of [
+		"packages/env/src/ssh.ts",
+		"packages/env/src/paths.ts",
+		"packages/durable/src/testing/env-conformance.ts",
+		"scripts/ci-mac.sh",
+	]) {
 		const isolated = createRepoFixture(t);
 		isolated.write(darwinNoDaemonPath, "changed\n");
 		const head = isolated.commit(`change ${darwinNoDaemonPath}`);
@@ -1080,38 +1334,44 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 	}
 
 	// Verify env.yml pins env-daemons.yml to the immutable commit SHA, omits darwin-arm64 on pull_request, and gates Mac jobs on skip-mac.
-	const envScopeOutputs = expectRecord(workflowJob(envWorkflow, "scope").outputs);
+	const envScopeOutputs = expectRecord(workflowJob(envWorkflow, "scope")["outputs"]);
 	assert.equal(envScopeOutputs["skip-mac"], "${{ steps.scope.outputs.skip-mac }}");
-	assert.match(expectString(workflowJob(envWorkflow, "mac-capacity").if), /needs\.scope\.outputs\.skip-mac != 'true'/);
-	assert.match(expectString(workflowJob(envWorkflow, "tests-mac").if), /needs\.scope\.outputs\.skip-mac != 'true'/);
+	assert.match(
+		expectString(workflowJob(envWorkflow, "mac-capacity")["if"]),
+		/needs\.scope\.outputs\.skip-mac != 'true'/,
+	);
+	assert.match(expectString(workflowJob(envWorkflow, "tests-mac")["if"]), /needs\.scope\.outputs\.skip-mac != 'true'/);
 	const daemonsJob = workflowJob(envWorkflow, "daemons");
-	assert.equal(expectRecord(daemonsJob.with).ref, "${{ github.sha }}");
-	assert.equal(expectRecord(daemonsJob.with)["include-darwin"], "${{ github.event_name != 'pull_request' }}");
+	assert.equal(expectRecord(daemonsJob["with"])["ref"], "${{ github.sha }}");
+	assert.equal(expectRecord(daemonsJob["with"])["include-darwin"], "${{ github.event_name != 'pull_request' }}");
 	assert.equal(
-		expectRecord(workflowJob(envWorkflow, "release-daemons").strategy).matrix,
+		expectRecord(workflowJob(envWorkflow, "release-daemons")["strategy"])["matrix"],
 		"${{ fromJSON(needs.scope.outputs.release-daemons-matrix) }}",
 	);
-	const packStep = expectRecordArray(workflowJob(envWorkflow, "check").steps).find(
-		(entry) => entry.name === "Check the pi-env package contents",
+	const packStep = expectRecordArray(workflowJob(envWorkflow, "check")["steps"]).find(
+		(entry) => entry["name"] === "Check the pi-env package contents",
 	);
 	assert.ok(packStep !== undefined);
-	assert.equal(expectRecord(packStep.env).INCLUDE_DARWIN, "${{ github.event_name != 'pull_request' }}");
+	assert.equal(expectRecord(packStep["env"])["INCLUDE_DARWIN"], "${{ github.event_name != 'pull_request' }}");
 
 	/** @type {unknown} */
 	const rawEnvDaemonsWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/env-daemons.yml"), "utf8"));
 	const envDaemonsWorkflow = expectRecord(rawEnvDaemonsWorkflow);
 	const envDaemonsBuild = workflowJob(envDaemonsWorkflow, "build");
-	assert.equal(expectRecord(envDaemonsBuild.strategy)["fail-fast"], false);
-	const envDaemonsMatrixExpr = expectString(expectRecord(envDaemonsBuild.strategy).matrix);
+	assert.equal(expectRecord(envDaemonsBuild["strategy"])["fail-fast"], false);
+	const envDaemonsMatrixExpr = expectString(expectRecord(envDaemonsBuild["strategy"])["matrix"]);
 	assert.doesNotMatch(envDaemonsMatrixExpr, /&&\s*''\s*\|\|/);
-	assert.match(envDaemonsMatrixExpr, /!=\s*'false'\s*&&\s*',\{"runner":"macos-latest","target":"aarch64-apple-darwin","name":"darwin-arm64"\}'\s*\|\|\s*''/);
-	const envDaemonsCheckout = expectRecordArray(envDaemonsBuild.steps)[0];
+	assert.match(
+		envDaemonsMatrixExpr,
+		/!=\s*'false'\s*&&\s*',\{"runner":"macos-latest","target":"aarch64-apple-darwin","name":"darwin-arm64"\}'\s*\|\|\s*''/,
+	);
+	const envDaemonsCheckout = expectRecordArray(envDaemonsBuild["steps"])[0];
 	assert.ok(envDaemonsCheckout !== undefined);
-	assert.equal(expectRecord(envDaemonsCheckout.with).ref, "${{ inputs.ref }}");
-	const envDaemonsUpload = expectRecordArray(envDaemonsBuild.steps).find((entry) => entry.name === "Upload");
+	assert.equal(expectRecord(envDaemonsCheckout["with"])["ref"], "${{ inputs.ref }}");
+	const envDaemonsUpload = expectRecordArray(envDaemonsBuild["steps"]).find((entry) => entry["name"] === "Upload");
 	assert.ok(envDaemonsUpload !== undefined);
 	assert.equal(
-		expectRecord(envDaemonsUpload.with)["retention-days"],
+		expectRecord(envDaemonsUpload["with"])["retention-days"],
 		"${{ (github.ref_type == 'tag' || inputs.stamp == true) && 14 || 3 }}",
 	);
 
@@ -1119,34 +1379,98 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 	/** @type {unknown} */
 	const rawNixWorkflow = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/nix.yml"), "utf8"));
 	const nixWorkflow = expectRecord(rawNixWorkflow);
-	assert.equal(expectRecord(workflowJob(nixWorkflow, "build").strategy).matrix, "${{ fromJSON(needs.pin.outputs.matrix) }}");
-	const nixPinStep = expectRecordArray(workflowJob(nixWorkflow, "pin").steps).find((entry) => entry.id === "pin");
+	assert.equal(
+		expectRecord(workflowJob(nixWorkflow, "build")["strategy"])["matrix"],
+		"${{ fromJSON(needs.pin.outputs.matrix) }}",
+	);
+	const nixPinStep = expectRecordArray(workflowJob(nixWorkflow, "pin")["steps"]).find(
+		(entry) => entry["id"] === "pin",
+	);
 	assert.ok(nixPinStep !== undefined);
-	assert.match(expectString(nixPinStep.run), /GITHUB_EVENT_NAME.*pull_request/);
-	assert.match(expectString(nixPinStep.run), /aarch64-darwin/);
+	assert.match(expectString(nixPinStep["run"]), /GITHUB_EVENT_NAME.*pull_request/);
+	assert.match(expectString(nixPinStep["run"]), /aarch64-darwin/);
 
 	// Verify env.yml's env-gate script enforces every required/skippable job state.
-	const envGateStep = expectRecordArray(workflowJob(envWorkflow, "env-gate").steps)[0];
+	const envGateStep = expectRecordArray(workflowJob(envWorkflow, "env-gate")["steps"])[0];
 	assert.ok(envGateStep !== undefined);
-	assert.equal(envGateStep.name, "Verify cumulative Environments through ${{ github.sha }}");
-	const envGate = expectString(envGateStep.run);
+	assert.equal(envGateStep["name"], "Verify cumulative Environments through ${{ github.sha }}");
+	const envGate = expectString(envGateStep["run"]);
 	/** @param {Record<string, string>} changes */
-	const checkEnvGate = (changes) => spawnSync("bash", ["-c", envGate], {
-		env: {
-			SCOPE_RESULT: "success", SKIP: "false", SKIP_MAC: "false", BUILD_DAEMONS: "true",
-			DAEMONS_RESULT: "success", CHECK_RESULT: "success", RELEASE_DAEMONS_RESULT: "success",
-			MAC_CAPACITY_RESULT: "skipped", TESTS_RESULT: "success", TESTS_MAC_RESULT: "success",
-			...changes,
-		},
-	}).status;
+	const checkEnvGate = (changes) =>
+		spawnSync("bash", ["-c", envGate], {
+			env: {
+				SCOPE_RESULT: "success",
+				SKIP: "false",
+				SKIP_MAC: "false",
+				BUILD_DAEMONS: "true",
+				DAEMONS_RESULT: "success",
+				CHECK_RESULT: "success",
+				RELEASE_DAEMONS_RESULT: "success",
+				MAC_CAPACITY_RESULT: "skipped",
+				TESTS_RESULT: "success",
+				TESTS_MAC_RESULT: "success",
+				...changes,
+			},
+		}).status;
 	assert.equal(checkEnvGate({}), 0);
 	assert.equal(checkEnvGate({ MAC_CAPACITY_RESULT: "success" }), 0);
-	assert.equal(checkEnvGate({ BUILD_DAEMONS: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" }), 0);
-	assert.equal(checkEnvGate({ BUILD_DAEMONS: "false", SKIP_MAC: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
+	assert.equal(
+		checkEnvGate({
+			BUILD_DAEMONS: "false",
+			DAEMONS_RESULT: "skipped",
+			CHECK_RESULT: "skipped",
+			RELEASE_DAEMONS_RESULT: "skipped",
+		}),
+		0,
+	);
+	assert.equal(
+		checkEnvGate({
+			BUILD_DAEMONS: "false",
+			SKIP_MAC: "true",
+			DAEMONS_RESULT: "skipped",
+			CHECK_RESULT: "skipped",
+			RELEASE_DAEMONS_RESULT: "skipped",
+			TESTS_MAC_RESULT: "skipped",
+		}),
+		0,
+	);
 	// Main pushes reusing Linux results still require tests-mac when skip-mac is false.
-	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "success" }), 0);
-	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "false", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 1);
-	assert.equal(checkEnvGate({ SKIP: "true", SKIP_MAC: "true", DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped", TESTS_RESULT: "skipped", TESTS_MAC_RESULT: "skipped" }), 0);
+	assert.equal(
+		checkEnvGate({
+			SKIP: "true",
+			SKIP_MAC: "false",
+			DAEMONS_RESULT: "skipped",
+			CHECK_RESULT: "skipped",
+			RELEASE_DAEMONS_RESULT: "skipped",
+			TESTS_RESULT: "skipped",
+			TESTS_MAC_RESULT: "success",
+		}),
+		0,
+	);
+	assert.equal(
+		checkEnvGate({
+			SKIP: "true",
+			SKIP_MAC: "false",
+			DAEMONS_RESULT: "skipped",
+			CHECK_RESULT: "skipped",
+			RELEASE_DAEMONS_RESULT: "skipped",
+			TESTS_RESULT: "skipped",
+			TESTS_MAC_RESULT: "skipped",
+		}),
+		1,
+	);
+	assert.equal(
+		checkEnvGate({
+			SKIP: "true",
+			SKIP_MAC: "true",
+			DAEMONS_RESULT: "skipped",
+			CHECK_RESULT: "skipped",
+			RELEASE_DAEMONS_RESULT: "skipped",
+			TESTS_RESULT: "skipped",
+			TESTS_MAC_RESULT: "skipped",
+		}),
+		0,
+	);
 	for (const bad of [
 		{ SCOPE_RESULT: "failure" },
 		{ DAEMONS_RESULT: "skipped" },
@@ -1157,25 +1481,30 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		{ TESTS_MAC_RESULT: "skipped" },
 		{ SKIP_MAC: "true", TESTS_MAC_RESULT: "failure" },
 		{ BUILD_DAEMONS: "false", DAEMONS_RESULT: "failure", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" },
-	]) {assert.equal(checkEnvGate(bad), 1, JSON.stringify(bad));}
+	]) {
+		assert.equal(checkEnvGate(bad), 1, JSON.stringify(bad));
+	}
 });
 
 await test("Roam and the main CI workflow use the same daemon cache inputs", () => {
 	/** @type {unknown} */
 	const roam = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/pi-roam-tests.yml"), "utf8"));
-	const restore = expectRecordArray(workflowJob(expectRecord(roam), "test").steps)
-		.find((step) => step.name === "Restore the pi-env daemon");
+	const restore = expectRecordArray(workflowJob(expectRecord(roam), "test")["steps"]).find(
+		(step) => step["name"] === "Restore the pi-env daemon",
+	);
 	assert.ok(restore !== undefined);
-	const key = expectString(expectRecord(restore.with).key);
-	const ciKeys = Object.values(expectRecord(workflow.jobs)).flatMap((job) => {
+	const key = expectString(expectRecord(restore["with"])["key"]);
+	const ciKeys = Object.values(expectRecord(workflow["jobs"])).flatMap((job) => {
 		const { steps } = expectRecord(job);
 		return steps === undefined
 			? []
 			: expectRecordArray(steps).flatMap((step) => {
-				const withArgs = step.with;
-				if (!isRecord(withArgs) || withArgs.path !== "~/.cache/pi-env-daemon") {return [];}
-				return [expectString(withArgs.key)];
-			});
+					const withArgs = step["with"];
+					if (!isRecord(withArgs) || withArgs["path"] !== "~/.cache/pi-env-daemon") {
+						return [];
+					}
+					return [expectString(withArgs["key"])];
+				});
 	});
 	assert.ok(ciKeys.length > 0);
 	assert.ok(ciKeys.every((ciKey) => ciKey === key));
@@ -1187,25 +1516,30 @@ await test("every Linux apt-get step in ci.yml and env.yml configures backup DNS
 		/** @type {unknown} */
 		const rawParsed = YAML.parse(readFileSync(join(repoRoot, workflowFile), "utf8"));
 		const parsed = expectRecord(rawParsed);
-		const jobs = parsed.jobs === undefined ? {} : expectRecord(parsed.jobs);
+		const jobs = parsed["jobs"] === undefined ? {} : expectRecord(parsed["jobs"]);
 		for (const [jobName, rawJob] of Object.entries(jobs)) {
 			const job = expectRecord(rawJob);
-			const steps = job.steps === undefined ? [] : expectRecordArray(job.steps);
+			const steps = job["steps"] === undefined ? [] : expectRecordArray(job["steps"]);
 			for (let index = 0; index < steps.length; index += 1) {
 				const step = steps[index];
 				assert.ok(step !== undefined);
-				if (typeof step.run !== "string" || !step.run.includes("apt-get")) {continue;}
+				if (typeof step["run"] !== "string" || !step["run"].includes("apt-get")) {
+					continue;
+				}
 				const prior = steps.slice(0, index);
 				const dnsStep = prior.findLast(
 					(candidate) =>
-						typeof candidate.uses === "string" &&
-						/^fitchmultz\/\.github\/\.github\/actions\/setup-linux-dns@[a-f0-9]{40}$/.test(candidate.uses),
+						typeof candidate["uses"] === "string" &&
+						/^fitchmultz\/\.github\/\.github\/actions\/setup-linux-dns@[a-f0-9]{40}$/.test(candidate["uses"]),
 				);
-				const stepLabel = typeof step.name === "string" && step.name !== "" ? step.name : `#${index}`;
-				assert.ok(dnsStep, `${workflowFile} jobs.${jobName} step "${stepLabel}" runs apt-get without setup-linux-dns`);
+				const stepLabel = typeof step["name"] === "string" && step["name"] !== "" ? step["name"] : `#${index}`;
+				assert.ok(
+					dnsStep,
+					`${workflowFile} jobs.${jobName} step "${stepLabel}" runs apt-get without setup-linux-dns`,
+				);
 				assert.equal(
-					dnsStep.if ?? null,
-					step.if ?? null,
+					dnsStep["if"] ?? null,
+					step["if"] ?? null,
 					`${workflowFile} jobs.${jobName} setup-linux-dns condition must match "${stepLabel}"`,
 				);
 			}

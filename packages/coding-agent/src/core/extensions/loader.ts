@@ -493,14 +493,14 @@ let _aliases: Record<string, string> | null = null;
 function getAliases(): Record<string, string> {
 	if (_aliases) return _aliases;
 
-	const __dirname = path.dirname(fileURLToPath(import.meta.url));
-	const packageIndex = path.resolve(__dirname, "../..", "index.js");
+	const selfDir = path.dirname(fileURLToPath(import.meta.url));
+	const packageIndex = path.resolve(selfDir, "../..", "index.js");
 
 	const typeboxEntry = require.resolve("typebox");
 	const typeboxCompileEntry = require.resolve("typebox/compile");
 	const typeboxValueEntry = require.resolve("typebox/value");
 
-	const packagesRoot = path.resolve(__dirname, "../../../../");
+	const packagesRoot = path.resolve(selfDir, "../../../../");
 	const resolveWorkspaceOrImport = (workspaceRelativePath: string, specifier: string): string => {
 		const workspacePath = path.join(packagesRoot, workspaceRelativePath);
 		if (fs.existsSync(workspacePath)) {
@@ -516,7 +516,7 @@ function getAliases(): Record<string, string> {
 	// entrypoint (a strict superset of the core entrypoint) plus TypeBox's Type,
 	// Static and TSchema, so extensions using the old global API and pi-ai's
 	// former TypeBox re-exports keep working.
-	const piAiCompatEntry = path.resolve(__dirname, "pi-ai-extension-view.js");
+	const piAiCompatEntry = path.resolve(selfDir, "pi-ai-extension-view.js");
 	const piAiModelsEntry = resolveWorkspaceOrImport("ai/dist/models.js", "@earendil-works/pi-ai/models");
 	const piAiOauthEntry = resolveWorkspaceOrImport("ai/dist/oauth.js", "@earendil-works/pi-ai/oauth");
 	const piAiProvidersEntry = resolveWorkspaceOrImport(
@@ -538,7 +538,7 @@ function getAliases(): Record<string, string> {
 
 	_aliases = {
 		"@earendil-works/pi-coding-agent/sdk": piCodingAgentEntry,
-		"@earendil-works/pi-coding-agent/headless": path.resolve(__dirname, "../..", "headless.js"),
+		"@earendil-works/pi-coding-agent/headless": path.resolve(selfDir, "../..", "headless.js"),
 		"@earendil-works/pi-coding-agent": piCodingAgentEntry,
 		"@earendil-works/pi-agent-core": piAgentCoreEntry,
 		"@earendil-works/pi-tui": piTuiEntry,

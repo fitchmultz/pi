@@ -2,9 +2,9 @@
 #define PI_CLIPBOARD_H
 
 #include "napi.h"
-#if __has_include(<stdckdint.h>)
-#include <stdckdint.h>
-#elif defined(_MSC_VER) && !defined(__clang__)
+#if defined(_WIN32) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L)
+// The Windows prebuild still uses C11, including on MSVC.
+#if defined(_MSC_VER) && !defined(__clang__)
 #include <intsafe.h>
 #define ckd_add(result, a, b) FAILED(SizeTAdd((a), (b), (result)))
 #define ckd_mul(result, a, b) FAILED(SizeTMult((a), (b), (result)))
@@ -12,7 +12,8 @@
 #define ckd_add(result, a, b) __builtin_add_overflow((a), (b), (result))
 #define ckd_mul(result, a, b) __builtin_mul_overflow((a), (b), (result))
 #endif
-#ifndef _WIN32
+#else
+#include "compat_c23.h"
 #include <stdlib.h>
 #endif
 
@@ -145,6 +146,8 @@ static inline napi_status create_clipboard_value(
         case CLIPBOARD_UTF8:
             if (job->format == CLIPBOARD_LATIN1) PI_LOAD_SYMBOL(create_string, "napi_create_string_latin1");
             return create_string ? create_string(env, job->data, job->length, result) : napi_generic_failure;
+        default:
+            return napi_invalid_arg;
     }
     return *result ? napi_ok : napi_generic_failure;
 }

@@ -24,21 +24,30 @@ await test("catalog compatibility CLI accepts both npm pack formats and rejects 
 	mkdirSync(builtins, { recursive: true });
 	writeFileSync(join(release, "package.json"), '{"type":"module"}');
 	writeFileSync(join(release, "packages/ai/package.json"), '{"dependencies":{}}');
-	writeFileSync(join(release, "packages/ai/tsconfig.build.json"), JSON.stringify({
-		compilerOptions: { types: [], skipLibCheck: true }, files: ["models.ts"],
-	}));
-	writeFileSync(join(release, "packages/ai/scripts/hydrate-model-catalog.ts"), `import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+	writeFileSync(
+		join(release, "packages/ai/tsconfig.build.json"),
+		JSON.stringify({
+			compilerOptions: { types: [], skipLibCheck: true },
+			files: ["models.ts"],
+		}),
+	);
+	writeFileSync(
+		join(release, "packages/ai/scripts/hydrate-model-catalog.ts"),
+		`import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 copyFileSync(process.argv[2], process.env.OBSERVED_MERGED);
 const models = JSON.parse(readFileSync(process.argv[2], "utf8"));
 writeFileSync("packages/ai/models.ts", "export const models = " + JSON.stringify(models) + ' satisfies Record<string, { type?: "chat"; id: string; api: "supported" }[]>;');
-`);
+`,
+	);
 	const builtin = { type: "chat", id: "model-a", api: "supported" };
 	const retained = { ...builtin, id: "retained" };
 	writeFileSync(join(builtins, "fixture.json"), JSON.stringify({ chat: { "model-a": builtin, retained } }));
 	execFileSync("tar", ["cf", join(root, "release.tar"), "-C", source, "release"]);
 	execFileSync("tar", ["czf", join(root, "models.tgz"), "-C", root, "package"]);
 	const npm = join(bin, "npm");
-	writeFileSync(npm, `#!${process.execPath}
+	writeFileSync(
+		npm,
+		`#!${process.execPath}
 const { copyFileSync, mkdirSync, symlinkSync } = require("node:fs");
 const { join } = require("node:path");
 const [command, ...args] = process.argv.slice(2);
@@ -53,44 +62,62 @@ else if (command === "pack") {
   mkdirSync("node_modules", { recursive: true });
   symlinkSync(${JSON.stringify(join(repoRoot, "node_modules/typescript"))}, "node_modules/typescript", "dir");
 } else throw new Error("Unexpected npm command: " + command);
-`);
+`,
+	);
 	const git = join(bin, "git");
-	writeFileSync(git, `#!${process.execPath}
+	writeFileSync(
+		git,
+		`#!${process.execPath}
 const args = process.argv.slice(2);
 if (args[0] !== "archive") throw new Error("Unexpected git command");
 require("node:fs").copyFileSync(require("node:path").join(process.env.FIXTURE_ROOT, "release.tar"), args[args.indexOf("--output") + 1]);
-`);
+`,
+	);
 	chmodSync(npm, 0o755);
 	chmodSync(git, 0o755);
 	const catalog = join(root, "catalog.json");
 	const observed = join(root, "merged.json");
-	const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, FIXTURE_ROOT: root, OBSERVED_MERGED: observed };
+	const env = {
+		...process.env,
+		PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}`,
+		FIXTURE_ROOT: root,
+		OBSERVED_MERGED: observed,
+	};
 	for (const format of ["array", "object"]) {
 		for (const api of ["supported", "unsupported"]) {
 			// An omitted type still replaces the built-in chat model.
 			const replacement = format === "array" ? { id: builtin.id, api } : { ...builtin, api };
 			writeFileSync(catalog, JSON.stringify({ fixture: [replacement], unshipped: [replacement] }));
 			const result = spawnSync(process.execPath, [checker, "--catalog", catalog], {
-				cwd: repoRoot, env: { ...env, PACK_FORMAT: format }, encoding: "utf8",
+				cwd: repoRoot,
+				env: { ...env, PACK_FORMAT: format },
+				encoding: "utf8",
 			});
 			assert.ifError(result.error);
 			assert.equal(result.status, api === "supported" ? 0 : 1, result.stderr);
 			assert.deepEqual(JSON.parse(readFileSync(observed, "utf8")), { fixture: [replacement, retained] });
-			if (api === "supported") {assert.ok(result.stdout.includes(`catalog is compatible with pi ${MINIMUM_PI_VERSION}`));}
-			else {
+			if (api === "supported") {
+				assert.ok(result.stdout.includes(`catalog is compatible with pi ${MINIMUM_PI_VERSION}`));
+			} else {
 				assert.match(result.stderr, /Type '"unsupported"' is not assignable to type '"supported"'/);
 				assert.match(result.stderr, /set MINIMUM_PI_VERSION/);
 			}
 		}
 	}
 	const unsafe = spawnSync(process.execPath, [checker, "--catalog", catalog], {
-		cwd: repoRoot, env: { ...env, UNSAFE_PACK: "1" }, encoding: "utf8",
+		cwd: repoRoot,
+		env: { ...env, UNSAFE_PACK: "1" },
+		encoding: "utf8",
 	});
 	assert.equal(unsafe.status, 1);
 	assert.match(unsafe.stderr, /npm pack returned an unexpected result/);
 	for (const type of ["", 42]) {
 		writeFileSync(catalog, JSON.stringify({ fixture: [{ ...builtin, type }] }));
-		const malformed = spawnSync(process.execPath, [checker, "--catalog", catalog], { cwd: repoRoot, env, encoding: "utf8" });
+		const malformed = spawnSync(process.execPath, [checker, "--catalog", catalog], {
+			cwd: repoRoot,
+			env,
+			encoding: "utf8",
+		});
 		assert.equal(malformed.status, 1);
 		assert.match(malformed.stderr, /invalid model list for provider fixture/);
 	}

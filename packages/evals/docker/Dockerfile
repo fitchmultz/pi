@@ -1,4 +1,4 @@
-FROM node:24.22.3-slim AS builder
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS builder
 WORKDIR /work
 # Build against an ephemeral repository mount. Only outputs staged under
 # /opt/evaluator persist; node_modules and dist created in /repo are discarded.
@@ -19,7 +19,7 @@ RUN rm -rf \
     /opt/evaluator/install/node_modules/@earendil-works/pi-coding-agent/docs \
     /opt/evaluator/install/node_modules/@earendil-works/pi-coding-agent/examples
 
-FROM node:24.22.3-slim AS evaluator
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS evaluator
 COPY --from=builder /opt/evaluator/root /repo
 WORKDIR /repo/packages/evals
 # Vitest starts as root so it can load evaluator code. Before prompting the

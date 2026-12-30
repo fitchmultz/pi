@@ -822,7 +822,7 @@ require("./extensions/${name}.js");`,
 				pinGitImport(entry);
 				assert.equal(syncs, 0);
 				atomicWriteFileSync(${JSON.stringify(join(tempDir, "durable"))}, "durable");
-				assert.equal(syncs, 1);
+				assert.equal(syncs, process.platform === "win32" ? 1 : 2);
 				const fresh = statSync(marker);
 				assert.notEqual(fresh.ino, stale);
 				pinAgain(entry);

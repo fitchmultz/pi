@@ -1,5 +1,4 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # lib.sh's variables ($scratch): test-scripts.sh sources it first
 # scripts/bounded: rejects zero, leading-zero, negative, and non-numeric timeouts; runs valid commands and kills
 # commands that exceed their bound with exit 124.
 

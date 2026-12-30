@@ -5,18 +5,64 @@
 // held for the app's life, like Pinned's.
 
 import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { ErrorLine, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { ErrorLine, type PagedHold, useMessages, useSelection } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useId } from "react";
 import { messages } from "./messages.ts";
-import { useSessionMarksSource, useShownParked } from "./rail-data.tsx";
+import { ParkedSessions } from "./parked.ts";
+import {
+	APP_SCREEN,
+	FRAME_LEVELS,
+	type MarkedRow,
+	type SessionMarksSource,
+	useSessionMarksSource,
+	useShownParked,
+} from "./rail-data.tsx";
 import { ListedSection } from "./rail-listed.tsx";
 import type { RailModel } from "./rail-model.ts";
 
 /** The Parked section, or nothing (see the file's head). */
 export function ParkedSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }): ReactNode {
+	const source = useSessionMarksSource();
+	if (source === FRAME_LEVELS) {
+		return <FrameParkedSection model={model} root={root} />;
+	}
+	return <FixtureParkedSection model={model} root={root} source={source} />;
+}
+
+/** Reads a non-frame fixture's parked hold (production uses `FrameParkedSection` directly). */
+function readFixtureParked(source: SessionMarksSource, root: WorkspaceId): PagedHold<MarkedRow> {
+	return source.useParked(root);
+}
+
+function FixtureParkedSection({
+	root,
+	model,
+	source,
+}: {
+	readonly root: WorkspaceId;
+	readonly model: RailModel;
+	readonly source: SessionMarksSource;
+}): ReactNode {
+	const parked = readFixtureParked(source, root);
+	return <ParkedSectionView model={model} parked={parked} root={root} />;
+}
+
+function FrameParkedSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }): ReactNode {
+	const parked = useSelection(ParkedSessions, { workspace: root, ...APP_SCREEN });
+	return <ParkedSectionView model={model} parked={parked} root={root} />;
+}
+
+function ParkedSectionView({
+	root,
+	model,
+	parked,
+}: {
+	readonly root: WorkspaceId;
+	readonly model: RailModel;
+	readonly parked: PagedHold<MarkedRow>;
+}): ReactNode {
 	const { t } = useMessages(messages);
 	const label = useId();
-	const parked = useSessionMarksSource().useParked(root);
 	useShownParked(parked.kind === "ready" ? parked.rows : undefined);
 	// A guest can reach a session through an inert root but cannot list parked sessions there. Offer no Park in that rail.
 	if (parked.kind === "loading" || parked.kind === "unavailable") {

@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const root = process.env.PI_PERF_REPO;
+const root = process.env["PI_PERF_REPO"];
 if (root === undefined) {
 	throw new Error("Missing PI_PERF_REPO");
 }
@@ -31,7 +31,7 @@ export function buildImages() {
  * @param {CreateDockerContextArgs[5]} runsPerVariant
  */
 export function createDockerContext(images, artifactDirectory, authPath, provider, model, runsPerVariant) {
-	const path = process.env.PI_PERFORMANCE_STATE;
+	const path = process.env["PI_PERFORMANCE_STATE"];
 	if (path === undefined) {
 		throw new Error("Missing PI_PERFORMANCE_STATE");
 	}

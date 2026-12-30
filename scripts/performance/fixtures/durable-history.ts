@@ -59,11 +59,11 @@ async function measure(revisions: number): Promise<void> {
 			if (process.argv.includes("--current-only") && label !== "current") {
 				return;
 			}
-			assert.equal((await storage.document(id, at, context))?.value.count, expected);
+			assert.equal((await storage.document(id, at, context))?.value["count"], expected);
 			witness(label, { revisions }, (await storage.document(id, at, context))?.value);
 			const start = performance.now();
 			for (let i = 0; i < reads; i++) {
-				assert.equal((await storage.document(id, at, context))?.value.count, expected);
+				assert.equal((await storage.document(id, at, context))?.value["count"], expected);
 			}
 			const ms = performance.now() - start;
 			console.log(JSON.stringify({ revisions, reads, label, ms, usPerRead: (ms * 1000) / reads }));

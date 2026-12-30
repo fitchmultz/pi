@@ -13,7 +13,7 @@ import {
 } from "#pi-performance-source/packages/mcp/src/transports/streamable-http.ts";
 import { witness } from "../proof.mjs";
 
-const root = process.env.PI_PERF_REPO;
+const root = process.env["PI_PERF_REPO"];
 assert.ok(root !== undefined);
 const mode = process.argv[2] ?? "sse";
 const smoke = process.argv.includes("--smoke");
@@ -91,7 +91,7 @@ let httpError;
 /** @param {ReturnType<typeof copyJson> | undefined} copied */
 function verifyCopy(copied) {
 	assert.ok(typeof copied === "object" && copied !== null && !Array.isArray(copied));
-	assert.ok(Array.isArray(copied.messages) && copied.messages.length === jsonFixture.messages.length);
+	assert.ok(Array.isArray(copied["messages"]) && copied["messages"].length === jsonFixture.messages.length);
 	assert.notEqual(copied, jsonFixture);
 }
 /** @param {unknown} error */

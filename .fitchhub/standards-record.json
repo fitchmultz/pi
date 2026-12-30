@@ -1,0 +1,48 @@
+{
+	"$schema": "https://fitchhub.com/standards/waivers.schema.json",
+	"standards": [
+		{
+			"slug": "agent-baseline",
+			"version": "v1.8",
+			"url": "https://fitchhub.com/standards/agent-baseline/v1.8.md"
+		},
+		{
+			"slug": "oxlint-oxfmt",
+			"version": "v6.4",
+			"url": "https://fitchhub.com/standards/oxlint-oxfmt/v6.4.md"
+		},
+		{
+			"slug": "rust",
+			"version": "v2.4",
+			"url": "https://fitchhub.com/standards/rust/v2.4.md"
+		},
+		{
+			"slug": "c23",
+			"version": "v1.4",
+			"url": "https://fitchhub.com/standards/c23/v1.4.md"
+		}
+	],
+	"waivers": [
+		{
+			"id": "tier3-active-upstream-sync",
+			"rule": "agent-baseline/1.1-tier3-graduation",
+			"scope": ".",
+			"approvedBy": "standards-audit-primitives-update",
+			"approvedAt": "2026-12-30",
+			"expiresOn": "2027-06-30",
+			"reason": "fitchmultz/pi merges upstream earendil-works/pi ~4x/week (median 1,676 files/sync); actively-synced Tier 3 upstream files remain on upstream lint/format/size profiles to avoid 3.3x-3.5x merge conflict amplification while fork-touched hunks enforce Axes 1-4.",
+			"compensatingCheck": "Tier 1 untouched upstream diff guard (scripts/check-tier1-upstream.mjs) plus full Tier 2 Oxlint v6.4, check-fork-standards, and check-size.sh enforcement across all fork-added files and C23 v1.4 on packages/tui/native/{linux,darwin}."
+		},
+		{
+			"id": "darwin-objc-exceptions-boundary",
+			"rule": "agent-baseline/7-fno-objc-exceptions",
+			"scope": "packages/tui/native/darwin/src/darwin-platform.m",
+			"approvedBy": "standards-audit-primitives-update",
+			"approvedAt": "2026-12-30",
+			"expiresOn": "2027-06-30",
+			"reason": "AppKit NSPasteboard/NSImage calls can throw NSException; @try/@catch under -fobjc-arc-exceptions strictly in darwin-platform.m prevents uncaught ObjC exceptions from unwinding across C/N-API frames into Node (zero production @throw).",
+			"compensatingCheck": "packages/tui/test/native-platform.test.ts Clang static analysis, ASan/UBSan (+float-divide-by-zero), TSan, and clipboard-darwin-test.m NSException boundary test."
+		}
+	],
+	"sizeOverrides": []
+}

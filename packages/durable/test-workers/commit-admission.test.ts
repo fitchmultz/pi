@@ -51,7 +51,11 @@ async function withCommitScenario(
 		commit: () => Promise<{ task: TaskId<number> }>;
 		detachAll: () => void;
 	}) => Promise<void>,
-): Promise<{ models: ReturnType<typeof createModels>; registry: ReturnType<typeof createRegistry>; input: { type: string; content: string } }> {
+): Promise<{
+	models: ReturnType<typeof createModels>;
+	registry: ReturnType<typeof createRegistry>;
+	input: { type: string; content: string };
+}> {
 	// A near-band fixture for pinned workerd, not a Native capacity constant or a copied revision envelope.
 	// The complete application document fits; its actual delta revision does not.
 	const input = { type: "input", content: "x".repeat(8 * 1024 * 1024 - 24) };
@@ -89,11 +93,7 @@ async function withCommitScenario(
 			throw new Error("Expected retained observer");
 		}
 		const viewChanged = vi.fn<() => void>();
-		const view = await harness.observeConversation(
-			root.id,
-			{ advance: viewChanged, end: () => undefined },
-			context,
-		);
+		const view = await harness.observeConversation(root.id, { advance: viewChanged, end: () => undefined }, context);
 		try {
 			const inspection = await harness.inspect(context);
 			const commits = vi.spyOn(storage, "commit");
@@ -167,20 +167,16 @@ async function withCommitScenario(
 
 it.each(["default", "no capability"] as const)("keeps actual commit failure fatal with %s", async (scenario) => {
 	await runInDurableObject(env.SESSIONS.get(env.SESSIONS.newUniqueId()), async (_instance, state) => {
-		await withCommitScenario(
-			scenario,
-			state,
-			async ({ attempt, calls, commits, published, harness, root }) => {
-				await expect(attempt).rejects.toThrow("string or blob too big: SQLITE_TOOBIG");
-				expect(calls()).toBe(1);
-				expect(commits).toHaveBeenCalledTimes(1);
-				expect(published).not.toHaveBeenCalled();
-				expect(await harness.closed).toMatchObject({ kind: "failed" });
-				await expect(root.submit({ type: "input", content: "valid" }, context)).rejects.toMatchObject({
-					name: "SessionFailed",
-				});
-			},
-		);
+		await withCommitScenario(scenario, state, async ({ attempt, calls, commits, published, harness, root }) => {
+			await expect(attempt).rejects.toThrow("string or blob too big: SQLITE_TOOBIG");
+			expect(calls()).toBe(1);
+			expect(commits).toHaveBeenCalledTimes(1);
+			expect(published).not.toHaveBeenCalled();
+			expect(await harness.closed).toMatchObject({ kind: "failed" });
+			await expect(root.submit({ type: "input", content: "valid" }, context)).rejects.toMatchObject({
+				name: "SessionFailed",
+			});
+		});
 	});
 });
 

@@ -144,8 +144,8 @@ describe("pi-env request lifecycle", () => {
 
 	it("does not send lone surrogates in nested object keys or values", async () => {
 		const { connection, frames } = daemon({ onWrite: ({ id }, events) => events.data(replyFrame(2, id, {})) });
-		await connection.request("exec", { env: [{ ["KEY\udc00"]: "value\ud800", ["__proto__"]: "keep", ok: "🙂" }] });
-		expect(frames[1]?.json).toEqual({ op: "exec", env: [{ ["KEY�"]: "value�", ["__proto__"]: "keep", ok: "🙂" }] });
+		await connection.request("exec", { env: [{ "KEY\udc00": "value\ud800", ["__proto__"]: "keep", ok: "🙂" }] });
+		expect(frames[1]?.json).toEqual({ op: "exec", env: [{ "KEY�": "value�", ["__proto__"]: "keep", ok: "🙂" }] });
 	});
 });
 

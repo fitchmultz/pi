@@ -33,12 +33,17 @@ fi
 temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-tui-darwin.XXXXXX")"
 compiler_pid=
 cleanup() {
+    local status=$? cleanup_status=0
     trap '' INT TERM
+    trap - EXIT
     if [[ -n "$compiler_pid" ]]; then
         kill -TERM -- "-$compiler_pid" 2>/dev/null || kill -TERM "$compiler_pid" 2>/dev/null || :
         wait "$compiler_pid" 2>/dev/null || :
     fi
-    rm -rf "$temporary_dir"
+    rm -rf "$temporary_dir" || cleanup_status=$?
+    status=$((status != 0 ? status : cleanup_status))
+    trap - INT TERM
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -54,7 +59,8 @@ build() {
     set -m # Keep the compiler, linker and LTO workers in one interruptible group.
     "$compiler" \
         -std=c23 -fobjc-arc -fobjc-arc-exceptions \
-        -Wall -Wextra -Werror -Wpedantic -Wswitch-enum -Wformat=2 -Wconversion -Wsign-conversion -Wshadow \
+        -Wall -Wextra -Werror -Wpedantic -Wswitch-enum -Wformat=2 -Wmissing-prototypes -Wundef \
+        -Wconversion -Wsign-conversion -Wshadow \
         -Oz \
         -flto \
         -fvisibility=hidden \

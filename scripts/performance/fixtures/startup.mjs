@@ -10,7 +10,7 @@ import { detached, terminate } from "../terminate.mjs";
 // Profiles deliberately use Node's default PID-specific filenames. The launcher forwards execArgv
 // to its worker, so an explicit --cpu-prof-name would let the launcher overwrite the worker profile.
 const [entryArg, runsArg = "9", warmupArg = "2", variant = "isolated", profileArg, cwdArg] = process.argv.slice(2);
-const repo = process.env.PI_PERF_REPO;
+const repo = process.env["PI_PERF_REPO"];
 if (repo === undefined) {
 	throw new Error("Missing PI_PERF_REPO");
 }
@@ -34,7 +34,7 @@ if (variant !== "isolated") {
 }
 const profileDir =
 	profileArg !== undefined && profileArg !== "" && profileArg !== "-" ? resolve(profileArg) : undefined;
-const cwd = cwdArg !== undefined && cwdArg !== "" ? resolve(cwdArg) : process.env.HOME;
+const cwd = cwdArg !== undefined && cwdArg !== "" ? resolve(cwdArg) : process.env["HOME"];
 if (profileDir !== undefined) {
 	mkdirSync(profileDir, { recursive: true });
 }

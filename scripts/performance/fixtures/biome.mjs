@@ -8,9 +8,9 @@ import { sha256, witness } from "../proof.mjs";
 
 const mode = process.argv[2];
 assert.ok(mode === "native" || mode === "fallback");
-const root = process.env.PI_PERF_REPO;
+const root = process.env["PI_PERF_REPO"];
 assert.ok(root !== undefined);
-const payload = process.env.PI_PERF_ARTIFACT_REPO ?? root;
+const payload = process.env["PI_PERF_ARTIFACT_REPO"] ?? root;
 /** @type {unknown} */
 const configuration = JSON.parse(readFileSync(join(payload, "biome.json"), "utf8"));
 assert.ok(typeof configuration === "object" && configuration !== null);

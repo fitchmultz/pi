@@ -9,7 +9,7 @@ import { Connection } from "#pi-performance-source/packages/env/src/connection.t
 import { RemoteExecutionEnv } from "#pi-performance-source/packages/env/src/remote-env.ts";
 import { sha256, witness } from "../proof.mjs";
 
-const daemon = process.env.PI_ENV_DAEMON;
+const daemon = process.env["PI_ENV_DAEMON"];
 if (daemon === undefined || daemon === "") {
 	throw new Error("Set PI_ENV_DAEMON to a release daemon built from the measured revision");
 }
@@ -24,7 +24,7 @@ const fileCount = Number(process.argv[4] ?? 10000);
 const result = {};
 /** @param {string} name @param {() => Promise<void>} run */
 const measure = async (name, run) => {
-	if (process.env.PI_PERF_DAEMON_CONTROLS === "1" && ["longLine", "scanLines"].includes(name)) {
+	if (process.env["PI_PERF_DAEMON_CONTROLS"] === "1" && ["longLine", "scanLines"].includes(name)) {
 		return;
 	}
 	await run(); // warmup; fixture and startup excluded from steady-state timings
@@ -50,8 +50,13 @@ try {
 	}
 	const startup = performance.now();
 	const hello = await connection.info();
-	result.startup = { ms: performance.now() - startup, daemonPid: hello.pid, version: hello.version };
-	const env = new RemoteExecutionEnv({ connection, id: "env-benchmark", cwd: root, ...RemoteExecutionEnv.target(hello) });
+	result["startup"] = { ms: performance.now() - startup, daemonPid: hello.pid, version: hello.version };
+	const env = new RemoteExecutionEnv({
+		connection,
+		id: "env-benchmark",
+		cwd: root,
+		...RemoteExecutionEnv.target(hello),
+	});
 	await measure("readTextFile", async () => {
 		const read = await env.readTextFile("text", context);
 		assert.equal(read.ok, true);

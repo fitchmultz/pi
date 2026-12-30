@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkSourceEntries, checkWaivers, readDocumentedExceptions } from "./check-fork-standards.mjs";
+import { checkSourceEntries, checkStaleExceptions, readDocumentedExceptions } from "./check-fork-standards.mjs";
 
 const documented = readDocumentedExceptions("**QX-001:** synthetic exception\n");
 
 await test("rejects explicit any in TypeScript syntax and in JSDoc across TypeScript and JavaScript", () => {
-	const failures = checkSourceEntries(
+	const { failures } = checkSourceEntries(
 		[
 			{ file: "packages/example/src/prod.ts", text: "export const value: any = 1;\n" },
-			{ file: "packages/example/src/doc.ts", text: "/** @param {any} value */\nexport function take(value: unknown) {}\n" },
+			{
+				file: "packages/example/src/doc.ts",
+				text: "/** @param {any} value */\nexport function take(value: unknown) {}\n",
+			},
 			{ file: "packages/example/src/view.tsx", text: "/** @type {Array<any>} */\nexport const value = <div />;\n" },
 			{ file: "scripts/example.mjs", text: "/** @type {any} */\nexport const value = 1;\n" },
 		],
@@ -23,7 +26,7 @@ await test("rejects explicit any in TypeScript syntax and in JSDoc across TypeSc
 });
 
 await test("rejects inline suppressions in production files", () => {
-	const failures = checkSourceEntries(
+	const { failures } = checkSourceEntries(
 		[
 			{
 				file: "packages/example/src/prod.ts",
@@ -44,7 +47,7 @@ await test("rejects inline suppressions in production files", () => {
 });
 
 await test("rejects non-adjacent directives and undocumented QX IDs in runtime tests", () => {
-	const failures = checkSourceEntries(
+	const { failures } = checkSourceEntries(
 		[
 			{
 				file: "packages/example/test/sample.test.ts",
@@ -67,7 +70,7 @@ await test("rejects non-adjacent directives and undocumented QX IDs in runtime t
 });
 
 await test("accepts adjacent documented QX-001 in runtime tests and described @ts-expect-error in type tests", () => {
-	const failures = checkSourceEntries(
+	const { failures, used } = checkSourceEntries(
 		[
 			{
 				file: "packages/example/test/sample.test.ts",
@@ -83,28 +86,83 @@ await test("accepts adjacent documented QX-001 in runtime tests and described @t
 					'export const value: number = "invalid";',
 				].join("\n"),
 			},
+			{
+				file: "packages/example/src/component.test-d.tsx",
+				text: [
+					"// @ts-expect-error intentionally invalid property",
+					'export const value = <Component count="invalid" />;',
+				].join("\n"),
+			},
 		],
 		documented,
 	);
 	assert.deepEqual(failures, []);
+	assert.deepEqual(checkStaleExceptions(documented, used, {}), []);
 });
 
-await test("rejects duplicate waiver IDs and expired waivers", () => {
-	const base = {
-		id: "W-001",
-		rule: "example/rule",
-		scope: "scripts/example.mjs",
-		reason: "temporary exception",
-		compensatingCheck: "unit test",
-		expiry: "2026-12-31",
-	};
-	assert.throws(
-		() => checkWaivers([base, { ...base }], "scripts/waivers.json", "2026-12-27"),
-		/duplicate waiver id W-001/,
+await test("requires source-backed exceptions to have an inline suppression and rejects config IDs in source", () => {
+	const records = readDocumentedExceptions(
+		[
+			"**QX-001: Inline fixture.**",
+			"**QX-002: Config exception.** [The config](.oxlintrc.json) disables `react/iframe-missing-sandbox` for [view.tsx](src/view.tsx).",
+			"**QX-003: Another inline fixture.**",
+		].join("\n"),
 	);
+	const { failures, used } = checkSourceEntries(
+		[
+			{
+				file: "packages/example/test/sample.test.ts",
+				text: [
+					"// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-001: runtime fixture",
+					"export const value = 1;",
+					"// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-002: config only",
+					"export const invalid = 2;",
+					'export const reference = "QX-003";',
+				].join("\n"),
+			},
+		],
+		records,
+	);
+	assert.deepEqual(failures, ["packages/example/test/sample.test.ts:3: inline suppression oxlint-disable"]);
+	const config = { overrides: [{ files: ["src/view.tsx"], rules: { "react/iframe-missing-sandbox": "off" } }] };
+	assert.deepEqual(checkStaleExceptions(records, used, config), [
+		"FORK.md: stale QX-003: no matching inline suppression in a fork-added runtime test",
+	]);
+});
+
+await test("rejects a documented config exception after its file-scoped rule override is removed", () => {
+	const records = readDocumentedExceptions(
+		"**QX-003: PDF viewer.** [`.oxlintrc.json`](.oxlintrc.json) disables `react/iframe-missing-sandbox` for [view.tsx](src/view.tsx).",
+	);
+	const used = new Set();
+	const unrelated = { files: ["src/view.tsx"], rules: { "react/jsx-key": "off" } };
+	const exception = { files: ["src/view.tsx"], rules: { "react/iframe-missing-sandbox": "off" } };
+	assert.deepEqual(checkStaleExceptions(records, used, { overrides: [unrelated, exception] }), []);
+	assert.deepEqual(checkStaleExceptions(records, used, { overrides: [unrelated] }), [
+		"FORK.md: stale QX-003: no matching exception in .oxlintrc.json",
+	]);
+});
+
+await test("requires a safe call to match the documented file and symbol", () => {
+	const records = readDocumentedExceptions(
+		"**QX-002: Async listeners.** [`.oxlintrc.json`](.oxlintrc.json) uses `allowForKnownSafeCalls` for `observeCallback` defined in [session.ts](src/session.ts).",
+	);
+	const used = new Set();
+	const specifier = { from: "file", name: "observeCallback", path: "src/session.ts" };
+	/** @param {readonly (typeof specifier)[]} calls */
+	function config(calls) {
+		return { rules: { "typescript/no-floating-promises": ["error", { allowForKnownSafeCalls: calls }] } };
+	}
+	assert.deepEqual(checkStaleExceptions(records, used, config([specifier])), []);
 	assert.deepEqual(
-		checkWaivers([{ ...base, id: "W-002", expiry: "2026-12-26" }], "scripts/waivers.json", "2026-12-27"),
-		["scripts/waivers.json: W-002 expired on 2026-12-26"],
+		checkStaleExceptions(
+			records,
+			used,
+			config([
+				{ ...specifier, path: "src/other.ts" },
+				{ ...specifier, name: "anotherCallback" },
+			]),
+		),
+		["FORK.md: stale QX-002: no matching exception in .oxlintrc.json"],
 	);
-	assert.deepEqual(checkWaivers([base], "scripts/waivers.json", "2026-12-27"), []);
 });

@@ -20,7 +20,7 @@
 
 ### Changed
 
-- Split Linux X11 clipboard prebuilds into four ABI-specific builds (`linux-x64-gnu`, `linux-x64-musl`, `linux-arm64-gnu`, and `linux-arm64-musl`) targeting glibc 2.28 and musl 1.2.5 with 64 KiB arm64 load-segment alignment, detected at runtime via `getLinuxLibc()`, and compiled Darwin and Linux native clipboard addons under ISO C23 (`v1.2` standard) with strict warnings as errors, hardened linker flags, static analysis, and sanitizer test profiles.
+- Split Linux X11 clipboard prebuilds into four ABI-specific builds (`linux-x64-gnu`, `linux-x64-musl`, `linux-arm64-gnu`, and `linux-arm64-musl`) targeting glibc 2.28 and musl 1.2.5 with 64 KiB arm64 load-segment alignment, detected at runtime via `getLinuxLibc()`, and compiled Darwin and Linux native clipboard addons under ISO C23 (`v1.4` standard, `compat_c23.h`) with `-Wmissing-prototypes -Wundef`, strict warnings as errors, hardened linker flags, `GNU_STACK`/`GNU_RELRO` ELF verification, static analysis, and sanitizer test profiles (explicit `float-divide-by-zero` UBSan and Linux `function` UBSan).
 - Default `Loader` spinners align their updates across sessions so they can share a display refresh. Each still advances independently every 80 ms on average. Custom indicators are unchanged.
 - Streaming Markdown can reuse highlighted rows while a code fence is open and restore full highlighting when the fence closes or streaming ends.
 - Use compact SHA-256 content-hash cache keys for display image encoding, eliminating multi-MB string allocations on every render. Raise the in-memory display cache to 128 entries / 64 MiB and the offscreen Kitty image cache to 64 images / 64 MiB transmission / 128 MiB decoded.
@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- Wiped X11 authorization cookies on teardown and fixed a leak in `open_clipboard` on Linux native clipboard access.
 - Fullscreen exit restores the full transcript without repainting the alternate screen, and waits for any replacement image encodes started by a resize before printing to scrollback.
 - Fullscreen startup reuses the tmux client snapshot, and main-screen resizes refresh it without blocking input. Flushing image encoders waits for work started before a reset.
 

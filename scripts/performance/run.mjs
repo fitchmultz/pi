@@ -297,7 +297,7 @@ const npmScratch = mkdtempSync(join(tmpdir(), "pi-perf-npm-"));
 let npmVersion;
 try {
 	const toolEnv = {
-		PATH: process.env.PATH,
+		PATH: process.env["PATH"],
 		HOME: npmScratch,
 		npm_config_userconfig: join(npmScratch, "user-npmrc"),
 		npm_config_globalconfig: join(npmScratch, "global-npmrc"),
@@ -457,7 +457,7 @@ function verify(benchmark, attempt) {
 function environment(benchmark, root, scratch) {
 	// Deliberate allowlist: no auth/provider variables, NODE_OPTIONS, shell startup hooks or user configuration.
 	return {
-		PATH: process.env.PATH,
+		PATH: process.env["PATH"],
 		HOME: join(scratch, "home"),
 		TMPDIR: join(scratch, "tmp"),
 		TMP: join(scratch, "tmp"),
@@ -468,9 +468,9 @@ function environment(benchmark, root, scratch) {
 		PI_SKIP_VERSION_CHECK: "1",
 		PERF_SMOKE: smoke ? "1" : "0",
 		PI_PERF_ARTIFACT_REPO: artifactRepo ?? root,
-		PI_PERF_CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
-		PI_PERF_RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
-		npm_execpath: process.env.npm_execpath,
+		PI_PERF_CARGO_HOME: process.env["CARGO_HOME"] ?? join(homedir(), ".cargo"),
+		PI_PERF_RUSTUP_HOME: process.env["RUSTUP_HOME"] ?? join(homedir(), ".rustup"),
+		npm_execpath: process.env["npm_execpath"],
 		npm_config_userconfig: join(scratch, "home", ".npmrc"),
 		npm_config_globalconfig: join(scratch, "home", "global-npmrc"),
 		npm_config_offline: "true",
@@ -573,7 +573,8 @@ try {
 } finally {
 	// Hash outside the trial loop: repeated full-tree reads disturb the caches and scale with sample count.
 	const changed = new Set(
-		roots.filter(([label, root]) => sourceIdentity(root).sourceSha256 !== identities[label]?.sourceSha256)
+		roots
+			.filter(([label, root]) => sourceIdentity(root).sourceSha256 !== identities[label]?.sourceSha256)
 			.map(([label]) => label),
 	);
 	if (changed.size > 0) {

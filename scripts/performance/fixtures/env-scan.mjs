@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { witness } from "../proof.mjs";
 
-const repo = process.env.PI_PERF_REPO;
+const repo = process.env["PI_PERF_REPO"];
 assert.ok(repo !== undefined);
 const crate = mkdtempSync(join(tmpdir(), "pi-scan-crate-"));
 try {
@@ -33,8 +33,8 @@ try {
 		{
 			env: {
 				...process.env,
-				CARGO_HOME: process.env.PI_PERF_CARGO_HOME,
-				RUSTUP_HOME: process.env.PI_PERF_RUSTUP_HOME,
+				CARGO_HOME: process.env["PI_PERF_CARGO_HOME"],
+				RUSTUP_HOME: process.env["PI_PERF_RUSTUP_HOME"],
 			},
 			encoding: "utf8",
 		},

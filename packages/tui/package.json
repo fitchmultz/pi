@@ -38,6 +38,7 @@
 		"dist/**/*",
 		"native/napi.h",
 		"native/clipboard.h",
+		"native/compat_c23.h",
 		"native/darwin/prebuilds/darwin-arm64/*.node",
 		"native/darwin/src/**/*.m",
 		"native/darwin/build.sh",

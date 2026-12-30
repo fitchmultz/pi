@@ -11,7 +11,7 @@ const write = (bytes) =>
 	});
 
 if (mode === "frames") {
-	await write("\r\n \t\nnot json\n{\"jsonrpc\":\"1.0\"}\n");
+	await write('\r\n \t\nnot json\n{"jsonrpc":"1.0"}\n');
 	await write(`${"x".repeat(limit + 1)}\n`);
 	const json = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "é😀" }));
 	const line = Buffer.concat([json, Buffer.from(`${" ".repeat(limit - json.length - 1)}\r`)]);

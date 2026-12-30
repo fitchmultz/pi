@@ -27,6 +27,11 @@ verify_elf() {
         }
         /Machine:/ && index($0, machine) { correct_machine = 1 }
         $1 == "INTERP" { bad = 1 }
+        $1 == "GNU_STACK" {
+            stacks++
+            if (NF != 8 || $7 != "RW") bad = 1
+        }
+        $1 == "GNU_RELRO" { relro = 1 }
         $1 == "LOAD" {
             loads++
             if (machine == "AArch64" && !valid_alignment($NF)) bad = 1
@@ -48,7 +53,7 @@ verify_elf() {
             }
         }
         END {
-            if (!correct_machine || !loads || bad) exit 1
+            if (!correct_machine || !loads || stacks != 1 || !relro || bad) exit 1
             if (libc == "gnu") exit !(gnu_needed && versions && !musl_needed)
             exit !(musl_needed && !versions && !gnu_needed)
         }
@@ -84,12 +89,17 @@ if [[ "$defines" == *"define __GLIBC__ "* ]]; then libc=gnu; fi
 build_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-tui-linux.XXXXXX")"
 compiler_pid=
 cleanup() {
+    local status=$? cleanup_status=0
     trap '' INT TERM
+    trap - EXIT
     if [[ -n "$compiler_pid" ]]; then
         kill -TERM -- "-$compiler_pid" 2>/dev/null || kill -TERM "$compiler_pid" 2>/dev/null || :
         wait "$compiler_pid" 2>/dev/null || :
     fi
-    rm -rf "$build_dir"
+    rm -rf "$build_dir" || cleanup_status=$?
+    status=$((status != 0 ? status : cleanup_status))
+    trap - INT TERM
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -105,6 +115,8 @@ common_flags=(
     -Wpedantic
     -Wswitch-enum
     -Wformat=2
+    -Wmissing-prototypes
+    -Wundef
     -Wconversion
     -Wsign-conversion
     -Wshadow
@@ -122,6 +134,7 @@ common_flags=(
     # A timed-out private thread may outlive the Node environment that loaded us.
     "-Wl,-z,nodelete"
     "-Wl,-z,noexecstack"
+    "-Wl,-z,relro"
     "-Wl,-z,now"
     "-Wl,-s"
 )

@@ -28,7 +28,7 @@ import Testing
 				})
 		}
 
-		func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
+		func url(_ path: String) throws -> URL { try #require(URL(string: "http://127.0.0.1:\(port)\(path)")) }
 
 		func close() { serving.withLock { $0 = false } }
 	}
@@ -44,8 +44,9 @@ import Testing
 					+ "Connection: close\r\n\r\n").utf8)
 		}
 		defer { server.close() }
+		let grant = try server.url("/__grant?token=g&path=/")
 		await #expect(throws: ViewCookie.Failure.refused(302)) {
-			try await ViewCookie.exchange(server.url("/__grant?token=g&path=/"))
+			try await ViewCookie.exchange(grant)
 		}
 		#expect(server.targets == ["/__grant?token=g"], "redirect target must never be requested")
 	}
@@ -57,7 +58,7 @@ import Testing
 					+ "Connection: close\r\n\r\n").utf8)
 		}
 		defer { server.close() }
-		let cookie = try await ViewCookie.exchange(server.url("/__grant?path=/w/pi"))
+		let cookie = try await ViewCookie.exchange(try server.url("/__grant?path=/w/pi"))
 		#expect(cookie.name == "rdtun_view" && cookie.value == "clean")
 		#expect(server.targets == ["/__grant"], "no empty query string left behind")
 	}

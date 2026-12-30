@@ -11,7 +11,7 @@ import { witness } from "../proof.mjs";
 
 const { values } = parseArgs({
 	options: {
-		repo: { type: "string", default: process.env.PI_PERF_REPO ?? process.cwd() },
+		repo: { type: "string", default: process.env["PI_PERF_REPO"] ?? process.cwd() },
 		runs: { type: "string", default: "3" },
 		warmup: { type: "string", default: "1" },
 		pairs: { type: "string", default: "100,1000" },

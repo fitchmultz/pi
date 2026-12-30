@@ -88,6 +88,45 @@ function copyOwnership(fd: number, existing: Stats): void {
 	}
 }
 
+const IGNORED_DIR_FSYNC_ERRORS: ReadonlySet<string> = new Set([
+	"EINVAL",
+	"EBADF",
+	"EPERM",
+	"EISDIR",
+	"ENOSYS",
+	"EACCES",
+	"EROFS",
+]);
+
+function isIgnoredDirFsyncError(error: unknown): boolean {
+	const code = fileErrorCode(error);
+	return typeof code === "string" && IGNORED_DIR_FSYNC_ERRORS.has(code);
+}
+
+function fsyncDirectorySync(directory: string): void {
+	if (process.platform === "win32") {
+		return;
+	}
+	let dirFd: number;
+	try {
+		dirFd = openSync(directory, constants.O_RDONLY);
+	} catch (error) {
+		if (isIgnoredDirFsyncError(error)) {
+			return;
+		}
+		throw error;
+	}
+	try {
+		fsyncSync(dirFd);
+	} catch (error) {
+		if (!isIgnoredDirFsyncError(error)) {
+			throw error;
+		}
+	} finally {
+		closeSync(dirFd);
+	}
+}
+
 /** Sync before publication by default. Only transient process pins can skip durability. */
 export function atomicWriteFileSync(
 	path: string,
@@ -124,5 +163,8 @@ export function atomicWriteFileSync(
 		renameSync(temporary, destination);
 	} finally {
 		rmSync(temporary, { force: true });
+	}
+	if (fsync) {
+		fsyncDirectorySync(dirname(destination));
 	}
 }

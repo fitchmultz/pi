@@ -71,17 +71,20 @@ export function SecretPromptQueue<Id extends string>({
 	readonly respond: (id: Id, value: string | undefined, context: Context) => Promise<unknown>;
 }): ReactElement | null {
 	const [responses, setResponses] = useState<ReadonlyMap<Id, LocalResponse>>(() => new Map());
-	const [, redraw] = useState(0);
+	const [tickNow, setTickNow] = useState<number>(() => epochNow());
 	// Anchor each snapshot once. Typing, retrying, and timer redraws must not extend a prompt's lifetime.
-	const local = useMemo(() => {
+	const snapshot = useMemo(() => {
 		const receivedAt = epochNow();
-		return prompts?.map((view) => ({
-			...view,
-			expiresAt: epochPlus(receivedAt, Math.max(0, view.expiresAt - view.serverNow)),
-		}));
+		return {
+			receivedAt,
+			items: prompts?.map((view) => ({
+				...view,
+				expiresAt: epochPlus(receivedAt, Math.max(0, view.expiresAt - view.serverNow)),
+			})),
+		};
 	}, [prompts]);
-	const now = Date.now();
-	const active = local?.filter(({ expiresAt }) => expiresAt > now);
+	const now = Math.max(tickNow, snapshot.receivedAt);
+	const active = snapshot.items?.filter(({ expiresAt }) => expiresAt > now);
 	const first = active?.find(({ prompt }) => !responses.has(prompt));
 	const seconds = first ? Math.ceil((first.expiresAt - now) / 1000) : 0;
 	// Wake at the displayed second's boundary or an earlier expiry elsewhere in the queue.
@@ -92,7 +95,16 @@ export function SecretPromptQueue<Id extends string>({
 		if (deadline === undefined) {
 			return;
 		}
-		const timer = setTimeout(() => redraw((n) => n + 1), Math.max(0, deadline - Date.now()));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const wake = () => {
+			const currentNow = Date.now();
+			if (currentNow < deadline) {
+				timer = setTimeout(wake, deadline - currentNow);
+				return;
+			}
+			setTickNow(currentNow);
+		};
+		timer = setTimeout(wake, Math.max(0, deadline - Date.now()));
 		return () => clearTimeout(timer);
 	}, [deadline]);
 	const { t } = useMessages(page);
@@ -105,15 +117,13 @@ export function SecretPromptQueue<Id extends string>({
 	};
 	// One history entry serves the queue. An ignored or failed open also calls ended, but showed no field.
 	const open = sheet.isOpen("secret");
-	const shown = useRef<Id | undefined>(undefined);
+	const shownRef = useRef<Id | undefined>(undefined);
 	useLayoutEffect(() => {
-		if (open) {
-			shown.current = current;
-		}
+		shownRef.current = open ? current : shownRef.current;
 	}, [open, current]);
 	const ended = useEffectEvent(() => {
-		const dismissed = shown.current;
-		shown.current = undefined;
+		const dismissed = shownRef.current;
+		shownRef.current = undefined;
 		if (dismissed !== undefined && dismissed === current) {
 			finish("declined");
 		}

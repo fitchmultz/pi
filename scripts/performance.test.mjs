@@ -48,7 +48,9 @@ lines.once("line", (line) => {
 
 	const audit = join(temporary, "hash-reads");
 	const preload = join(temporary, "audit.cjs");
-	await writeFile(preload, `const fs = require("node:fs");
+	await writeFile(
+		preload,
+		`const fs = require("node:fs");
 const { basename, dirname } = require("node:path");
 const read = fs.readFileSync;
 fs.readFileSync = function (path, ...args) {
@@ -57,13 +59,24 @@ fs.readFileSync = function (path, ...args) {
 	}
 	return read.call(this, path, ...args);
 };
-require("node:module").syncBuiltinESMExports();`);
+require("node:module").syncBuiltinESMExports();`,
+	);
 	const out = join(temporary, "out");
 	const result = spawnSync(
 		process.execPath,
 		[
-			"--require", preload, "scripts/performance/run.mjs", "--before", join(temporary, "before"),
-			"--after", join(temporary, "after"), "--groups", "startup,startup-bundled", "--smoke", "--out", out,
+			"--require",
+			preload,
+			"scripts/performance/run.mjs",
+			"--before",
+			join(temporary, "before"),
+			"--after",
+			join(temporary, "after"),
+			"--groups",
+			"startup,startup-bundled",
+			"--smoke",
+			"--out",
+			out,
 		],
 		{ cwd: root, encoding: "utf8", timeout: 60_000 },
 	);
@@ -73,14 +86,20 @@ require("node:module").syncBuiltinESMExports();`);
 	assert.equal(await readFile(audit, "utf8"), "before\nafter\nbefore\nafter\n");
 	/** @type {unknown} */
 	const manifest = JSON.parse(await readFile(join(out, "manifest.json"), "utf8"));
-	assert.ok(typeof manifest === "object" && manifest !== null && "results" in manifest && Array.isArray(manifest.results));
+	assert.ok(
+		typeof manifest === "object" && manifest !== null && "results" in manifest && Array.isArray(manifest.results),
+	);
 	/** @type {unknown[]} */
 	const attempts = manifest.results;
 	assert.deepEqual(
 		attempts.map((attempt) => {
 			assert.ok(
-				typeof attempt === "object" && attempt !== null &&
-				"label" in attempt && "case" in attempt && "status" in attempt && "verified" in attempt,
+				typeof attempt === "object" &&
+					attempt !== null &&
+					"label" in attempt &&
+					"case" in attempt &&
+					"status" in attempt &&
+					"verified" in attempt,
 			);
 			return [attempt.label, attempt.case, attempt.status, attempt.verified];
 		}),

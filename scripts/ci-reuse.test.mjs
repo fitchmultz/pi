@@ -45,11 +45,7 @@ function envFixture(sha, base, tree, tip) {
 		conclusion: "success",
 		steps: [{ name: `Checkout ${mergeSha}`, conclusion: "success" }],
 	};
-	const envLabels = [
-		"tests (ubuntu-latest)",
-		"tests (ubuntu-24.04-arm)",
-		"tests (macos-latest)",
-	];
+	const envLabels = ["tests (ubuntu-latest)", "tests (ubuntu-24.04-arm)", "tests (macos-latest)"];
 	const jobs = [
 		scope,
 		{ name: "env-gate", conclusion: "success" },
@@ -116,20 +112,24 @@ await test("verifiedBaseline supports parameterized workflowPath, gateJob, and v
 	const root = mkdtempSync(join(tmpdir(), "pi-ci-reuse-baseline-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const sha = "5".repeat(40);
-	const oldPath = process.env.PATH ?? "";
+	const oldPath = process.env["PATH"] ?? "";
 	const gh = join(root, "gh");
-	writeFileSync(gh, `#!/bin/sh
+	writeFileSync(
+		gh,
+		`#!/bin/sh
 case "$2" in
   'repos/${repoName}/actions/workflows/env.yml/runs?event=push&branch=main&status=success') echo "$RUNS";;
   'repos/${repoName}/actions/runs/88/attempts/1/jobs?per_page=100') echo "$JOBS";;
   *) exit 1;;
 esac
-`, { mode: 0o755 });
-	process.env.PATH = `${root}:${oldPath}`;
+`,
+		{ mode: 0o755 },
+	);
+	process.env["PATH"] = `${root}:${oldPath}`;
 	t.after(() => {
-		process.env.PATH = oldPath;
-		delete process.env.RUNS;
-		delete process.env.JOBS;
+		process.env["PATH"] = oldPath;
+		delete process.env["RUNS"];
+		delete process.env["JOBS"];
 	});
 
 	const envOptions = {
@@ -153,14 +153,17 @@ esac
 		steps: [{ name: `Verify cumulative Environments through ${sha}`, conclusion: "success" }],
 	};
 
-	process.env.RUNS = JSON.stringify({ workflow_runs: [run] });
-	process.env.JOBS = JSON.stringify({ total_count: 1, jobs: [gate] });
+	process.env["RUNS"] = JSON.stringify({ workflow_runs: [run] });
+	process.env["JOBS"] = JSON.stringify({ total_count: 1, jobs: [gate] });
 	assert.equal(verifiedBaseline(repoName, [sha], envOptions), sha);
 	assert.equal(verifiedBaseline(repoName, [sha], { ...envOptions, gateJob: "" }), undefined);
 	assert.equal(verifiedBaseline(repoName, [sha], { ...envOptions, workflowPath: "bad/env.yml" }), undefined);
-	assert.equal(verifiedBaseline(repoName, [sha], { ...envOptions, verifyStepPrefix: "Verify cumulative CI through " }), undefined);
+	assert.equal(
+		verifiedBaseline(repoName, [sha], { ...envOptions, verifyStepPrefix: "Verify cumulative CI through " }),
+		undefined,
+	);
 
-	process.env.JOBS = JSON.stringify({ total_count: 1, jobs: [{ ...gate, name: "ci-gate" }] });
+	process.env["JOBS"] = JSON.stringify({ total_count: 1, jobs: [{ ...gate, name: "ci-gate" }] });
 	assert.equal(verifiedBaseline(repoName, [sha], envOptions), undefined);
 });
 
@@ -187,7 +190,9 @@ await test("CLI supports WORKFLOW_PATH/GATE_JOB env vars and --workflow-path/--g
 	const tip = "c".repeat(40);
 	const fixture = envFixture(head, base, tree, tip);
 
-	writeFileSync(join(root, "gh"), `#!/bin/sh
+	writeFileSync(
+		join(root, "gh"),
+		`#!/bin/sh
 case "$2" in
   'repos/${repoName}/commits/${head}/pulls') echo "$PULLS";;
   'repos/${repoName}/actions/workflows/env.yml/runs?event=pull_request&status=success&head_sha=${tip}') echo "$RUNS";;
@@ -195,7 +200,9 @@ case "$2" in
   'repos/${repoName}/git/commits/${fixture.merge.sha}') echo "$MERGE";;
   *) echo unexpected >&2; exit 1;;
 esac
-`, { mode: 0o755 });
+`,
+		{ mode: 0o755 },
+	);
 
 	/**
 	 * @param {readonly string[]} cliArgs
@@ -209,7 +216,7 @@ esac
 			cwd: repo,
 			encoding: "utf8",
 			env: {
-				PATH: `${root}:${process.env.PATH ?? ""}`,
+				PATH: `${root}:${process.env["PATH"] ?? ""}`,
 				GITHUB_REPOSITORY: repoName,
 				GITHUB_SHA: head,
 				BASE: base,

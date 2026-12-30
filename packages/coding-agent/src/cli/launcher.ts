@@ -1,14 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { enableCompileCache } from "node:module";
 import { constants } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { getBuildInfo } from "../config.ts";
-import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
+import { assertPrivateFilePath } from "../utils/atomic-file.ts";
 import { normalizePath } from "../utils/paths.ts";
-import { readJsonFileSync } from "../utils/streaming-file.ts";
 import { takeAgentDirArg } from "./agent-dir-arg.ts";
 import { parseArgs } from "./args.ts";
 import {
@@ -580,39 +579,6 @@ function formatStartupFailure(
 	return `${outcome}.${detail}`;
 }
 
-function isCompletedArtifact(artifact: unknown, sessionId: string): boolean {
-	if (!isRecord(artifact) || artifact.version !== 1) {
-		return false;
-	}
-	return isRecord(artifact.header) && artifact.header.id === sessionId;
-}
-
-function writeCompletedExitArtifact(completed: CompletedWorkingSession, exitPath: string, launchId: string): void {
-	assertPrivateFilePath(completed.path);
-	assertPrivateFilePath(exitPath);
-	// Native finalization owns the full codec; the launcher checks its exact identity and bytes.
-	const hash = createHash("sha256");
-	const artifact = readJsonFileSync(completed.path, hash);
-	if (hash.digest("hex") !== completed.digest || !isCompletedArtifact(artifact, completed.sessionId)) {
-		throw new Error("Native completed-exit artifact mismatch");
-	}
-	atomicWriteFileSync(
-		exitPath,
-		`${JSON.stringify({ version: 1, ...completed, launcherPid: process.pid, launcher: launchId })}\n`,
-	);
-}
-
-function maybeWriteCompletedExit(outcome: WorkerAttemptResult, exitPath: string | undefined, launchId: string): void {
-	if (
-		outcome.attempt.kind === "ready" &&
-		outcome.completed !== undefined &&
-		isCleanExit(outcome.result) &&
-		exitPath !== undefined
-	) {
-		writeCompletedExitArtifact(outcome.completed, exitPath, launchId);
-	}
-}
-
 interface RestartTransition {
 	launch: Launch;
 	fallback: Launch | undefined;
@@ -806,7 +772,8 @@ export async function superviseCli(worker: string, args: string[], options: Supe
 					},
 				},
 			);
-			const exitCode = resolveWorkerExitCode(outcome.result, outcome.attempt, outcome.exitIntent);
+			const { attempt, completed, result, exitIntent } = outcome;
+			const exitCode = resolveWorkerExitCode(result, attempt, exitIntent);
 			if (stop.signal() !== undefined) {
 				return exitCode;
 			}
@@ -826,7 +793,13 @@ export async function superviseCli(worker: string, args: string[], options: Supe
 				({ launch, fallback, handoff } = recovery);
 				continue;
 			}
-			maybeWriteCompletedExit(outcome, settings.exitPath, settings.launchId);
+			const { exitPath, launchId } = settings;
+			if (attempt.kind === "ready" && completed !== undefined && isCleanExit(result) && exitPath !== undefined) {
+				// Only native completed exits need the streaming JSON parser.
+				const publisher = import("./completed-exit-artifact.ts");
+				const { writeCompletedExitArtifact } = await publisher;
+				writeCompletedExitArtifact(completed, exitPath, launchId);
+			}
 			return exitCode;
 		}
 	} finally {
