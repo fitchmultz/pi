@@ -302,6 +302,7 @@ describe("InteractiveMode empty-session /resume hint", () => {
 					isInitialized: true,
 					chatContainer: new Container(),
 					pendingTools: new Map(),
+					escapeOverrides: new Map<string, () => void>(),
 					footer: { invalidate: vi.fn<() => void>(), dispose: vi.fn<() => void>() },
 					footerDataProvider: { dispose: vi.fn<() => void>() },
 					programStatus: { handleEvent: vi.fn<(event: unknown) => void>() },
