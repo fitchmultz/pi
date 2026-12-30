@@ -127,6 +127,7 @@ export async function requestGoogleFiles(
 ): Promise<GoogleFilesRuntime | undefined> {
 	const resolution = await models?.getAuth(model, {
 		...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
+		...(options.env === undefined ? {} : { env: options.env }),
 		signal: runtime.signal,
 	});
 	const route = googleFilesRoute(model, options, resolution?.auth);

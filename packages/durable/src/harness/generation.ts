@@ -461,6 +461,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			};
 			let googleFiles: GoogleFilesRuntime | undefined;
 			let activeModel = model;
+			let denialsCommitted = false;
 			const prepare = async (sent: Model<Api>, dispatch: SimpleStreamOptions) => {
 				activeModel = sent;
 				// Run hooks against the authorized model. A stale definition can omit files a hook leaves untouched.
@@ -476,40 +477,54 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				googleFiles = prepared.googleFiles;
 				return prepared.transcript;
 			};
-			const deferred = deferBoundMedia(model, runtime.models, options, prepare);
-			const transcript = deferred ? canonicalMediaContext(view.messages) : await prepare(model, options);
-			// A restart or an asynchronous prompt hook can cross the deadline after prepare.
-			if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt)
-				return persistentDeadline(runtime, attempt, context);
-			const response = await streamResponse(
-				runtime,
-				model,
-				transcript,
-				options,
-				task.state.checkpoint,
-				() => activeModel,
-				context,
-			);
-			if (!response) return;
-			const { message, through } = response;
-			if (pin) {
-				message.persistent = true;
-				if (pin.clock !== saved?.clock)
-					await runtime.commit(async (tx) => {
-						await configure(tx, conversationId, { setPersistentReasoning: pin });
-						return undefined;
-					}, context);
+			try {
+				const deferred = deferBoundMedia(model, runtime.models, options, prepare);
+				const transcript = deferred ? canonicalMediaContext(view.messages) : await prepare(model, options);
+				// A restart or an asynchronous prompt hook can cross the deadline after prepare.
+				if (pin?.clock === "client" && pin.deadlineAt !== undefined && runtime.now() >= pin.deadlineAt) {
+					await persistentDeadline(runtime, attempt, context, undefined, googleFiles);
+					denialsCommitted = true;
+					return;
+				}
+				const response = await streamResponse(
+					runtime,
+					model,
+					transcript,
+					options,
+					task.state.checkpoint,
+					() => activeModel,
+					context,
+				);
+				if (!response) return;
+				const { message, through } = response;
+				if (pin) {
+					message.persistent = true;
+					if (pin.clock !== saved?.clock)
+						await runtime.commit(async (tx) => {
+							await configure(tx, conversationId, { setPersistentReasoning: pin });
+							return undefined;
+						}, context);
+				}
+				const request = {
+					attempt,
+					compacted,
+					model: ref,
+					thinkingLevel,
+					cutoff: through,
+					googleFiles,
+					...(through === cutoff ? { messages: view.messages } : {}),
+				};
+				await classify(runtime, request, message, context);
+				denialsCommitted = true;
+			} finally {
+				if (!denialsCommitted && !runtime.signal.aborted && context.abortSignal?.aborted !== true) {
+					try {
+						await googleFiles?.commitDenials();
+					} catch {
+						// The task may already be aborting or the Harness closing. Keep the request's outcome.
+					}
+				}
 			}
-			const request = {
-				attempt,
-				compacted,
-				model: ref,
-				thinkingLevel,
-				cutoff: through,
-				googleFiles,
-				...(through === cutoff ? { messages: view.messages } : {}),
-			};
-			await classify(runtime, request, message, context);
 		},
 		/** After the backoff's sleep; a run before `until` (an early wake, or a record of an earlier version) sleeps again. */
 		retry: async (task, runtime, context) => {
@@ -1447,8 +1462,11 @@ async function streamResponse(
 	} finally {
 		stopped = true;
 		timer?.();
-		await queue.stop();
-		await inFlight;
+		try {
+			await queue.stop();
+		} finally {
+			await inFlight;
+		}
 	}
 }
 
@@ -1458,6 +1476,7 @@ async function persistentDeadline(
 	attempt: number,
 	context: Context,
 	message?: AssistantMessage,
+	googleFiles?: GoogleFilesRuntime,
 ): Promise<void> {
 	const { conversationId } = runtime;
 	const agent = await runtime.agent(context);
@@ -1467,11 +1486,13 @@ async function persistentDeadline(
 		const pin = state.persistentReasoning;
 		delete live.generation;
 		if (agent.renewPersistentDeadline && pin && !pin.renewal) {
+			await googleFiles?.commit(tx);
 			if (message) await appendAssistant(tx, conversationId, message);
 			pin.renewal = { requestedAt: runtime.now(), reason: "deadline", attempt: attempt + 1 };
 			return { status: "running", checkpoint: { phase: "prepare", attempt: attempt + 1 } };
 		}
 		const failure = await prepareFailure(tx, runtime);
+		await googleFiles?.commit(tx);
 		if (message) await appendAssistant(tx, conversationId, message);
 		const reason = "persistent_deadline";
 		const detail = "Persistent reasoning deadline reached";
@@ -1496,7 +1517,8 @@ async function classify(
 	const { attempt, compacted, model: ref, thinkingLevel, cutoff } = request;
 	// Record the requested level, as pi-agent-core's agent loop does.
 	if (thinkingLevel !== undefined) message.thinkingLevel = thinkingLevel;
-	if (isPersistentDeadlineExceeded(message)) return persistentDeadline(runtime, attempt, context, message);
+	if (isPersistentDeadlineExceeded(message))
+		return persistentDeadline(runtime, attempt, context, message, request.googleFiles);
 	if (message.stopReason === "deferred" && message.deferred !== undefined) {
 		const handle = message.deferred;
 		const pollAt = Math.max(

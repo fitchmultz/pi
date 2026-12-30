@@ -13,7 +13,7 @@ import {
 	type TaskGraph,
 	type TaskId,
 } from "@earendil-works/pi-durable";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { ControlledStorage, context, flush, onValue } from "./session-support.ts";
 import { aborted, completed, deferred, eventually, openTasks } from "./task-support.ts";
@@ -386,6 +386,68 @@ describe("task graph view", () => {
 		// Both at the one publication, after Storage stored it, in no promised order.
 		expect([...seen].sort()).toEqual(["graph adopting=false", "view adopting=false"]);
 		view.detach();
+		graph.detach();
+		await harness.close(context);
+	});
+
+	it("suppresses unchanged task graph node updates structurally without JSON.stringify", async () => {
+		const reached = deferred();
+		const proceed = deferred();
+		const done = deferred();
+		const SamePhase = defineTask<null, { phase: "work"; step: number }, null>({
+			name: "test.graph-same-phase",
+			version: 1,
+			initial: () => ({ phase: "work", step: 0 }),
+			phases: {
+				work: async (task, runtime, ctx) => {
+					if (task.state.checkpoint.step === 0) {
+						reached.resolve();
+						await proceed.promise;
+						// Same phase name => identical TaskGraphNode, so advance() should skip publishing without JSON.stringify.
+						await runtime.commit(() => ({ status: "running", checkpoint: { phase: "work", step: 1 } }), ctx);
+						return;
+					}
+					done.resolve();
+					await runtime.commit(() => completed(null), ctx);
+				},
+			},
+			abort: async () => {},
+		});
+		const { harness } = await openTasks(new MemoryStorage(), [SamePhase]);
+		const root = await harness.root(context);
+		const id = await root.commit(
+			(tx) => tx.createTask(SamePhase, null, { ownership: { kind: "conversation" } }),
+			context,
+		);
+		const updates: TaskGraph[] = [];
+		const graph = await harness.observeTaskGraph(
+			{
+				advance: (call) => {
+					if (call.kind === "value") updates.push(call.value);
+				},
+				end: () => {},
+			},
+			context,
+		);
+		harness.resume();
+		await reached.promise;
+		const before = updates.length;
+		const stringifySpy = vi.spyOn(JSON, "stringify");
+		proceed.resolve();
+		await done.promise;
+		const calls = stringifySpy.mock.calls.filter(([value]) => {
+			return (
+				typeof value === "object" &&
+				value !== null &&
+				"kind" in value &&
+				(value as { kind?: unknown }).kind === "test.graph-same-phase"
+			);
+		});
+		stringifySpy.mockRestore();
+		expect(calls).toEqual([]);
+		// No extra update for the same-phase checkpoint commit; the terminal commit removes the node.
+		await harness.waitForTask(id, context);
+		expect(updates.length).toBe(before + 1);
 		graph.detach();
 		await harness.close(context);
 	});

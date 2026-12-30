@@ -269,4 +269,75 @@ describe("tool media commits", () => {
 			await harness.close(context);
 		}
 	});
+
+	it("does not claim media blobs under the parent task when nestedMedia conversion fails", async () => {
+		const storage = new MemoryStorage();
+		const commitSpy = vi.spyOn(storage, "commit");
+		const setup = chatSetup({ models: [{ id: "faux-1", contextWindow: 1_000_000 }] });
+		const validPng = Buffer.alloc(40_000);
+		validPng.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const validPart = { type: "image", mimeType: "image/png", data: validPng.toString("base64") } as const;
+		const secondPng = Buffer.alloc(40_000);
+		secondPng.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		secondPng[39_999] = 1;
+		const secondPart = { type: "image", mimeType: "image/png", data: secondPng.toString("base64") } as const;
+		let parentTaskId: number | undefined;
+		let nestedOutcome: { isError: boolean; codes: string[] } | undefined;
+		const originalPut = storage.media.put.bind(storage.media);
+		let putCount = 0;
+		vi.spyOn(storage.media, "put").mockImplementation(async (bytes, info) => {
+			putCount++;
+			if (putCount === 2) {
+				throw new Error("blob write failed");
+			}
+			return originalPut(bytes, info);
+		});
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "child",
+				description: "Returns two images, the second failing externalization",
+				parameters: obj({}),
+				structuredOutputSchema: obj({
+					first: obj({ type: lit("image"), mimeType: str(), data: str() }),
+					second: obj({ type: lit("image"), mimeType: str(), data: str() }),
+				}),
+				execute: async () => ({
+					structuredOutput: { first: validPart, second: secondPart },
+				}),
+			}),
+		);
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "media",
+				description: "Calls child",
+				parameters: obj({}),
+				execute: async (_args, api, ctx) => {
+					parentTaskId = api.taskId;
+					const result = await api.executeTool("child", {}, ctx);
+					nestedOutcome = { isError: result.isError, codes: result.diagnostics.map((d) => d.code ?? "") };
+					return {};
+				},
+			}),
+		);
+		setup.faux.setResponses([call, reply]);
+		const { root, harness } = await openChat(storage, setup);
+		try {
+			expect((await (await root.submit({ type: "input", content: "go" }, context)).wait(context)).status).toBe(
+				"done",
+			);
+			expect(nestedOutcome).toEqual({ isError: true, codes: ["invalid_media"] });
+			if (parentTaskId === undefined) {
+				throw new Error("Expected parent task ID");
+			}
+			const owner = `task:${parentTaskId}`;
+			const parentClaims = commitSpy.mock.calls
+				.flatMap(([batches]) => batches.flat())
+				.filter((write) => write.type === "media.claim" && write.owner === owner);
+			expect(parentClaims).toEqual([]);
+		} finally {
+			await harness.close(context);
+		}
+	});
 });

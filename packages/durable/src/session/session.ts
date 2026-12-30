@@ -1007,13 +1007,19 @@ export class SessionImpl implements Session {
 		if (cached === undefined || this.#attachedDocuments.has(cached.record.id)) return;
 		const now = this.#clock();
 		const since = this.#idleDocuments.get(addressId);
+		const retention = this.#documentRetentionMs();
 		// A hot document moves to the back at most once per granule, a tenth of the retention up to 1 s: it may then leave
 		// up to a granule early, which costs a reload, while a commit-heavy workload skips the reordering.
-		if (since !== undefined && now - since < Math.min(1_000, this.#documentRetentionMs() / 10)) return;
-		this.#idleDocuments.delete(addressId);
-		this.#idleDocuments.set(addressId, now);
-		// A pending sweep for the oldest document comes first unless the retention was shortened since; then it moves up.
-		if (this.#documentSweep === undefined || this.#documentSweep.at > now + this.#documentRetentionMs()) {
+		if (since === undefined || now - since >= Math.min(1_000, retention / 10)) {
+			this.#idleDocuments.delete(addressId);
+			this.#idleDocuments.set(addressId, now);
+		}
+		// A pending sweep for the oldest document comes first unless the retention was shortened or disabled since.
+		if (
+			this.#documentSweep === undefined ||
+			!Number.isFinite(retention) ||
+			this.#documentSweep.at > now + retention
+		) {
 			this.#scheduleDocumentSweep();
 		}
 	}
@@ -1030,6 +1036,12 @@ export class SessionImpl implements Session {
 	 */
 	#scheduleDocumentSweep(): void {
 		if (this.#closing !== undefined) return;
+		const retention = this.#documentRetentionMs();
+		if (!Number.isFinite(retention)) {
+			this.#documentSweep?.disarm?.();
+			this.#documentSweep = undefined;
+			return;
+		}
 		// Documents with unpublished changes are not swept: their publication touches them again.
 		let oldest: number | undefined;
 		for (const [addressId, since] of this.#idleDocuments) {
@@ -1038,7 +1050,12 @@ export class SessionImpl implements Session {
 			break;
 		}
 		if (oldest === undefined) return;
-		const at = oldest + this.#documentRetentionMs();
+		const at = oldest + retention;
+		if (!Number.isFinite(at)) {
+			this.#documentSweep?.disarm?.();
+			this.#documentSweep = undefined;
+			return;
+		}
 		if (this.#documentSweep !== undefined && this.#documentSweep.at <= at) return;
 		this.#documentSweep?.disarm?.();
 		// The pending sweep stays set until its job runs, so touches while the line is busy queue no more.
@@ -1072,12 +1089,15 @@ export class SessionImpl implements Session {
 
 	/** On the line: evict the idle documents whose retention passed, oldest first, then schedule the next eviction. */
 	#sweepDocuments(): void {
-		const expired = this.#clock() - this.#documentRetentionMs();
-		for (const [addressId, since] of this.#idleDocuments) {
-			if (since > expired) break;
-			// A document with an unpublished change stays until its publication touches it.
-			if (this.#writer.gate(documentKey(addressId)) !== undefined) continue;
-			this.#dropDocument(addressId);
+		const retention = this.#documentRetentionMs();
+		if (Number.isFinite(retention)) {
+			const expired = this.#clock() - retention;
+			for (const [addressId, since] of this.#idleDocuments) {
+				if (since > expired) break;
+				// A document with an unpublished change stays until its publication touches it.
+				if (this.#writer.gate(documentKey(addressId)) !== undefined) continue;
+				this.#dropDocument(addressId);
+			}
 		}
 		this.#scheduleDocumentSweep();
 	}

@@ -3,6 +3,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import {
 	type AssistantMessage,
@@ -699,5 +700,42 @@ describe("wrappers", () => {
 		expect((await submission.wait(context)).status).toBe("done");
 		expect(text(results(await allEntries(root))[0])).toContain("a wrapper returned a park its base did not return");
 		await harness.close(context);
+	});
+
+	it("ends the cancel attempt and settles api.details() waiters when close aborts cancel()", async () => {
+		const setup = chatSetup();
+		setup.settings.progress = { outputIntervalMs: 60_000 };
+		const cancelEntered = deferred();
+		let pendingDetails: Promise<void> | undefined;
+		addTool(
+			setup.registry,
+			tool("ci", async () => ({ kind: "sleep", checkpoint: { id: 1 }, signals: [Done.key("done")] }), {
+				cancel: async (_args, api, cancelContext) => {
+					// First details() starts the throttle window; second stays queued until attempt.end() settles it.
+					await api.details({ step: 1 }, BACKGROUND_CONTEXT);
+					// Use BACKGROUND_CONTEXT so only attempt.end() (not cancelContext) can settle the waiter.
+					pendingDetails = api.details({ step: 2 }, BACKGROUND_CONTEXT);
+					pendingDetails.catch(() => {});
+					cancelEntered.resolve();
+					await new Promise<never>((_resolve, reject) => {
+						const signal = cancelContext.abortSignal!;
+						if (signal.aborted) {
+							reject(signal.reason);
+							return;
+						}
+						signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+					});
+				},
+			}),
+		);
+		setup.faux.setResponses([call("ci"), DONE]);
+		const { harness, root } = await open(setup);
+		await root.submit({ type: "input", content: "go" }, context);
+		const id = await parkedTask(harness);
+		await harness.abortTask(id, context);
+		await cancelEntered.promise;
+		await harness.close(context);
+		expect(pendingDetails).toBeDefined();
+		await expect(pendingDetails).rejects.toThrow();
 	});
 });

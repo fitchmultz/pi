@@ -496,11 +496,30 @@ export function removeNestedSlots(live: Draft<LiveState>, taskId: TaskId): void 
 	const nested = live.nestedTools;
 	if (nested === undefined) return;
 	const removed = new Set<TaskId>([taskId]);
-	for (const slot of nested) if (removed.has(slot.parentTaskId)) removed.add(slot.taskId);
-	for (let index = nested.length - 1; index >= 0; index--) {
-		if (removed.has(nested[index]!.parentTaskId)) nested.splice(index, 1);
+	const runs: { start: number; count: number }[] = [];
+	let run: { start: number; count: number } | undefined;
+	for (let index = 0; index < nested.length; index++) {
+		const slot = nested[index]!;
+		if (removed.has(slot.parentTaskId)) {
+			removed.add(slot.taskId);
+			if (run === undefined) {
+				run = { start: index, count: 1 };
+				runs.push(run);
+			} else {
+				run.count++;
+			}
+		} else {
+			run = undefined;
+		}
 	}
-	if (nested.length === 0) delete live.nestedTools;
+	if (nested.length === 0 || (runs.length === 1 && runs[0]!.count === nested.length)) {
+		delete live.nestedTools;
+		return;
+	}
+	for (let index = runs.length - 1; index >= 0; index--) {
+		const { start, count } = runs[index]!;
+		nested.splice(start, count);
+	}
 }
 
 /** Remove what a tool published while running; its result entry or a rerun replaces it. */

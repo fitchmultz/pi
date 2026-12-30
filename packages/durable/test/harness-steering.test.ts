@@ -695,4 +695,66 @@ describe("live steering", () => {
 			await harness.close(context);
 		}
 	});
+
+	it("still awaits an in-flight partial commit when queue.stop() rejects", async () => {
+		const stopSpy = vi.spyOn(SessionImpl.prototype, "watchDoc").mockImplementation(function (
+			this: SessionImpl,
+			...args: Parameters<SessionImpl["watchDoc"]>
+		) {
+			stopSpy.mockRestore();
+			return this.watchDoc(...args).then((watch) => {
+				if (watch === undefined) {
+					return watch;
+				}
+				const realStop = watch.stop.bind(watch);
+				watch.stop = async () => {
+					await realStop();
+					throw new Error("queue stop failure");
+				};
+				return watch;
+			});
+		});
+		const lineEntered = Promise.withResolvers<undefined>();
+		const lineRelease = Promise.withResolvers<undefined>();
+		let partialFinished = false;
+		const { harness, root, events, original } = await openStream("one-at-a-time");
+		stopSpy.mockRestore();
+		try {
+			// Hold the Session line so the partial commit launched by flush() stays in flight.
+			const blocker = root.commit(async () => {
+				lineEntered.resolve(undefined);
+				await lineRelease.promise;
+			}, context);
+			await lineEntered.promise;
+			const partial = fauxAssistantMessage("streaming partial");
+			events.push({ type: "text_delta", contentIndex: 0, delta: "streaming partial", partial });
+			// Give the 1ms partial throttle timer time to start the in-flight partial commit.
+			await new Promise<undefined>((resolve) => {
+				setTimeout(() => resolve(undefined), 20);
+			});
+			// End the stream so streamResponse() enters finally, where queue.stop() rejects immediately.
+			events.end(fauxAssistantMessage("done"));
+			let settledBeforePartial = false;
+			const outcome = original.wait(context).then((result) => {
+				if (!partialFinished) {
+					settledBeforePartial = true;
+				}
+				return result;
+			});
+			// While the Session line is still held, the in-flight partial commit has not completed so the run cannot settle.
+			await new Promise<undefined>((resolve) => {
+				setTimeout(() => resolve(undefined), 30);
+			});
+			expect(settledBeforePartial).toBe(false);
+			partialFinished = true;
+			lineRelease.resolve(undefined);
+			await blocker;
+			const result = await outcome;
+			expect(result.status).toBe("unanswered");
+			expect(settledBeforePartial).toBe(false);
+		} finally {
+			lineRelease.resolve(undefined);
+			await harness.close(context);
+		}
+	});
 });
