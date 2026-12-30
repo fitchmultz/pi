@@ -76,12 +76,12 @@ describe("validation and errors", () => {
 
 	it("formats bigint constants, enums, and union tags without losing precision (IMP-029)", () => {
 		const large = 9007199254740993n;
-		expect(compile({ const: large }).errors(0)[0]?.message).toBe('expected "9007199254740993n"');
-		expect(compile({ const: { values: [large, "line\nbreak"] } }).errors({})[0]?.message).toBe(
-			'expected {"values":["9007199254740993n","line\\nbreak"]}',
+		expect(compile({ const: large }).errors(0)[0]?.message).toBe("expected 9007199254740993n");
+		expect(compile({ const: { values: [large, { nested: -2n }, "line\nbreak"] } }).errors({})[0]?.message).toBe(
+			'expected {"values":[9007199254740993n,{"nested":-2n},"line\\nbreak"]}',
 		);
 		expect(compile({ enum: [large, { nested: -2n }, "text"] }).errors(false)[0]?.message).toBe(
-			'expected one of ["9007199254740993n",{"nested":"-2n"},"text"]',
+			'expected one of [9007199254740993n,{"nested":-2n},"text"]',
 		);
 		const tag = (value: bigint) => ({
 			type: "object",
@@ -89,15 +89,23 @@ describe("validation and errors", () => {
 			properties: { kind: { const: value } },
 		});
 		expect(compile({ anyOf: [tag(1n), tag(2n)] }).errors({ kind: 3n })).toEqual([
-			{ path: "/kind", keyword: "anyOf", message: 'expected one of ["1n","2n"]' },
+			{ path: "/kind", keyword: "anyOf", message: "expected one of [1n,2n]" },
 		]);
 		const values = [large, ...Array.from({ length: 20 }, (_, i) => i)];
 		expect(compile({ enum: values }).errors(false)[0]?.message).toBe(
-			`expected one of ["9007199254740993n",${values.slice(1, 20).join(",")}, ... and 1 more]`,
+			`expected one of [9007199254740993n,${values.slice(1, 20).join(",")}, ... and 1 more]`,
 		);
-		expect(compile({ enum: ["line\nbreak", '"quote"'] }).errors(false)[0]?.message).toBe(
-			`expected one of ${JSON.stringify(["line\nbreak", '"quote"'])}`,
-		);
+	});
+
+	it("distinguishes bigint literals from strings with the same spelling (IMP-029)", () => {
+		expect(compile({ const: 1n }).errors("1n")[0]?.message).toBe("expected 1n");
+		expect(compile({ enum: [1n, "1n"] }).errors(false)[0]?.message).toBe('expected one of [1n,"1n"]');
+		expect(compile({ const: [{ "1n": 1n }, "1n"] }).errors(false)[0]?.message).toBe('expected [{"1n":1n},"1n"]');
+	});
+
+	it("retains JSON.stringify formatting without bigint literals (IMP-029)", () => {
+		const values = ["line\nbreak", '"quote"', { "line\nbreak": [null, true, -0, 1e30], omitted: undefined }];
+		expect(compile({ enum: values }).errors(false)[0]?.message).toBe(`expected one of ${JSON.stringify(values)}`);
 	});
 
 	it("only flags undefined required fields rejected by the checker (IMP-030)", () => {

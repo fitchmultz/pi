@@ -86,7 +86,7 @@ export class Explainer {
 		if (Array.isArray(node.enum) && !enumCheck(node.enum)(v))
 			push("enum", `expected one of ${listValues(node.enum)}`);
 		if (Object.hasOwn(node, "const") && !constCheck(node.const)(v))
-			push("const", `expected ${JSON.stringify(node.const, bigintAsString)}`);
+			push("const", `expected ${formatValue(node.const)}`);
 		if (typeof v === "string" && node.type !== "bytes") this.walkString(node, v, push);
 		if (v instanceof Uint8Array && node.type === "bytes") this.walkBytes(node, v, push);
 		if (typeof v === "number" || typeof v === "bigint") this.walkNumber(node, v, push);
@@ -400,14 +400,33 @@ type Push = (keyword: string, message: string, at?: string) => void;
 // Enum errors name the allowed values; a long list (an enum of thousands) is cut, so the message stays readable.
 const LISTED_VALUES = 20;
 
-function bigintAsString(_key: string, value: unknown): unknown {
-	return typeof value === "bigint" ? `${value}n` : value;
+/** JSON-style diagnostics, with unquoted JavaScript literals for bigints. */
+function formatValue(value: unknown): string | undefined {
+	if (typeof value === "bigint") return `${value}n`;
+	if (Array.isArray(value)) return formatArray(value);
+	if (isObject(value)) {
+		const entries: string[] = [];
+		for (const key of Object.keys(value)) {
+			const formatted = formatValue(value[key]);
+			if (formatted !== undefined) entries.push(`${JSON.stringify(key)}:${formatted}`);
+		}
+		return `{${entries.join(",")}}`;
+	}
+	return JSON.stringify(value);
 }
 
-/** `values` as JSON, at most LISTED_VALUES of them, then how many more there are. */
+function formatArray(values: readonly unknown[]): string {
+	const items: string[] = [];
+	for (let i = 0, length = values.length; i < length; i++) {
+		items.push(formatValue(values[i]) ?? "null");
+	}
+	return `[${items.join(",")}]`;
+}
+
+/** At most LISTED_VALUES values, then how many more there are. */
 function listValues(values: readonly unknown[]): string {
-	if (values.length <= LISTED_VALUES) return JSON.stringify(values, bigintAsString);
-	const listed = JSON.stringify(values.slice(0, LISTED_VALUES), bigintAsString);
+	if (values.length <= LISTED_VALUES) return formatArray(values);
+	const listed = formatArray(values.slice(0, LISTED_VALUES));
 	return `${listed.slice(0, -1)}, ... and ${values.length - LISTED_VALUES} more]`;
 }
 
