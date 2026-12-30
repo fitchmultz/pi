@@ -674,10 +674,8 @@ function projectSessionEntriesToRenderItems(
 	transcriptExit = false,
 ): {
 	items: RenderSessionItem[];
-	messageMeta: Map<AgentMessage, Pick<SessionEntry, "id" | "timestamp">>;
 	sourceEntries: Map<AgentMessage, SessionEntry>;
 } {
-	const messageMeta = new Map<AgentMessage, Pick<SessionEntry, "id" | "timestamp">>();
 	const sourceEntries = new Map<AgentMessage, SessionEntry>();
 	const visible = omittedEntryIds.size > 0 ? entries.filter((entry) => !omittedEntryIds.has(entry.id)) : entries;
 	const project = (entry: SessionEntry, source: SessionEntry): RenderSessionItem[] => {
@@ -686,7 +684,6 @@ function projectSessionEntriesToRenderItems(
 		}
 		const messages = sessionEntryToContextMessages(entry);
 		for (const msg of messages) {
-			messageMeta.set(msg, { id: source.id, timestamp: source.timestamp });
 			sourceEntries.set(msg, source);
 		}
 		if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage && messages.length > 0) {
@@ -696,7 +693,7 @@ function projectSessionEntriesToRenderItems(
 	};
 	const hydrated = transcriptExit ? visible : materializeJournalEntries(visible);
 	if (!diagnostics?.size)
-		return { items: hydrated.flatMap((entry, index) => project(entry, visible[index]!)), messageMeta, sourceEntries };
+		return { items: hydrated.flatMap((entry, index) => project(entry, visible[index]!)), sourceEntries };
 	// A context edit can hide a failed reply without hiding the diagnostic printed after it.
 	const items: RenderSessionItem[] = [];
 	if (entries[0]?.parentId === null) {
@@ -708,7 +705,7 @@ function projectSessionEntriesToRenderItems(
 		const rows = diagnostics.get(entry.id);
 		if (rows) for (const row of rows) items.push(row);
 	}
-	return { items, messageMeta, sourceEntries };
+	return { items, sourceEntries };
 }
 
 function transcriptExitMessage(message: AgentMessage, entry: SessionEntry, needsImageData: boolean): AgentMessage {
@@ -5125,9 +5122,8 @@ export class InteractiveMode {
 
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
-		messageMeta: ReadonlyMap<AgentMessage, Pick<SessionEntry, "id" | "timestamp">> | undefined,
+		sourceEntries: ReadonlyMap<AgentMessage, SessionEntry> | undefined,
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
-		sourceEntries?: ReadonlyMap<AgentMessage, SessionEntry>,
 	): void {
 		const renderedPendingTools = new Map<string, { component: ToolExecutionComponent; customResult: boolean }>();
 		const showMisses = this.settingsManager.getNotices().cacheMisses;
@@ -5158,13 +5154,12 @@ export class InteractiveMode {
 			}
 
 			const message = item;
-			const meta = messageMeta?.get(message);
 			const entry = sourceEntries?.get(message);
 			// Assistant messages need special handling for tool calls
 			if (message.role === "assistant") {
 				this.addMessageToChat(message, {
-					messageId: meta?.id,
-					timestamp: meta?.timestamp,
+					messageId: entry?.id,
+					timestamp: entry?.timestamp,
 				});
 				// Render tool call components
 				for (const content of message.content) {
@@ -5248,8 +5243,8 @@ export class InteractiveMode {
 			} else {
 				// All other messages use standard rendering
 				this.addMessageToChat(message, {
-					messageId: meta?.id,
-					timestamp: meta?.timestamp,
+					messageId: entry?.id,
+					timestamp: entry?.timestamp,
 					entry,
 					transcriptExit: options.transcriptExit,
 				});
@@ -5270,13 +5265,13 @@ export class InteractiveMode {
 		entries: readonly SessionEntry[],
 		options: { updateFooter?: boolean; suppressRequestRender?: boolean; transcriptExit?: boolean } = {},
 	): void {
-		const { items, messageMeta, sourceEntries } = projectSessionEntriesToRenderItems(
+		const { items, sourceEntries } = projectSessionEntriesToRenderItems(
 			entries,
 			this.transcriptIndex.omitted,
 			this.deferredDiagnostics,
 			options.transcriptExit,
 		);
-		this.renderSessionItems(items, messageMeta, options, sourceEntries);
+		this.renderSessionItems(items, sourceEntries, options);
 	}
 
 	private prependDeferredTranscriptFrom(chunkStart: number, preserveViewport = true): boolean {
@@ -5513,11 +5508,8 @@ export class InteractiveMode {
 			return;
 		}
 
-		const { items, messageMeta, sourceEntries } = projectSessionEntriesToRenderItems(
-			entries,
-			this.transcriptIndex.omitted,
-		);
-		this.renderSessionItems(items, messageMeta, options, sourceEntries);
+		const { items, sourceEntries } = projectSessionEntriesToRenderItems(entries, this.transcriptIndex.omitted);
+		this.renderSessionItems(items, sourceEntries, options);
 	}
 
 	/** The last two summaries bound mounted rows, never the history available to the reader. */
