@@ -91,7 +91,8 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				),
 				"reviewer",
 			);
-			// The report: a message under its sender line, its words as Markdown.
+			// The report collapses behind an Activity strip by default; expand to inspect the message under its sender line.
+			await browser.click(`${host.root} [data-updates-toggle]`);
 			await browser.wait(shown(`${host.root} [data-transcript-agent-output]`));
 			assert.equal(
 				await browser.evaluate(
@@ -350,6 +351,7 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await writer.input({ text: `**Working directory:** \`${long}\`\n\n${lines.join("\n")}`, author }, ctx);
 				}, context);
 				const output = `document.querySelector("${host.root} [data-transcript-agent-output]")`;
+				await browser.click(`${host.root} [data-updates-toggle]`);
 				await browser.wait(`${output}?.dataset.truncated !== undefined`);
 				const cut = await browser.evaluate<{ height: number; line: number; bold: boolean; raw: boolean }>(`(() => {
 					const text = ${output};
@@ -428,7 +430,7 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await browser.click(`${host.root} [data-composer-send]`);
 					await browser.wait(`document.querySelector("${host.root} [data-subagents-summary]") !== null`);
 					await browser.wait(
-						`document.querySelector("${host.root} [data-transcript-agent-output]") !== null && [...document.querySelectorAll("${host.root} [data-row-key]")].at(-1)?.textContent.includes("Noted.")`,
+						`document.querySelector("${host.root} [data-transcript-updates]") !== null && [...document.querySelectorAll("${host.root} [data-row-key]")].at(-1)?.textContent.includes("Noted.")`,
 					);
 					await frames(browser, 10);
 					// The bar came without moving the transcript off its end.

@@ -111,6 +111,9 @@ describe("a plugin's parts of the transcript", () => {
 		await write.busy({ on: true }, context);
 		await write.queue({ from: reader, text: "and then" }, context);
 		show();
+		await present("[data-updates-toggle]");
+		await page.loaded();
+		await page.user.click(document.querySelector<HTMLElement>("[data-updates-toggle]")!);
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-transcript-user]").length, 5));
 		await page.loaded();
 		/** Each message's foot: whether it is below the bubble, and which of the bubble's sides it ends at. */
@@ -159,6 +162,7 @@ describe("a plugin's parts of the transcript", () => {
 		await write.say({ text: "continue" }, context); // Durable's own
 		await write.foreign({ text: "lunch?", queued: false }, context); // another plugin's kind
 		show();
+		await page.user.click(await present("[data-updates-toggle]"));
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-test-foot]").length, 7));
 		await page.loaded();
 		assert.deepEqual(

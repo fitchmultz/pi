@@ -241,6 +241,9 @@ export const catalog = {
 			`${name}，${description}，已選取。按 ${key} 即可移除`,
 		chipRemoved: (name: string) => `已移除${afterHan(name)}`,
 		quote: "引用",
+		reply: "回覆",
+		replyingTo: "回覆：",
+		removeReplyQuote: (snippet: string) => `移除引用：${snippet}`,
 		upload: "上傳",
 		uploadedFile: "檔案",
 		attach: "附加檔案",
@@ -375,5 +378,7 @@ export const catalog = {
 		swarmFailed: (count: number) => `${formatNumber(count)} 個失敗`,
 		swarmStopped: (count: number) => `${formatNumber(count)} 個已停止`,
 		swarmSharedError: (count: number, reason: string) => `${formatNumber(count)} 個失敗 · ${reason}`,
+		activityItem: (name: string) => `動態 · ${name}`,
+		activityUpdates: (count: number) => `動態 · ${formatNumber(count)} 則更新`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

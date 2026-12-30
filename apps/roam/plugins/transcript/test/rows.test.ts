@@ -26,9 +26,11 @@ import {
 	committedRows,
 	goingIndex,
 	goingRow,
+	orderLiveRows,
 	type ResultPlacement,
 	type Row,
 	type RunHeadRow,
+	rowHasEntry,
 	SUBAGENT_SPAWN_TOOL,
 	scrollAnchor,
 	scrollAnchorAlias,
@@ -551,6 +553,66 @@ describe("the live tail", () => {
 			keys(tailRows(slices(undefined, { busy: false, failure: other }), new Set(), failedRow, NONE, 2, [])),
 			["rf:9"],
 			"a different failure is still reported",
+		);
+	});
+
+	it("orders queued messages above active working lines and run-failed notices (TUI parity)", () => {
+		const line = afterKey("act", ASKED.key);
+		const queued = { queued: [{ id: 3, mode: "followUp" as const }] };
+		// Waiting before any streaming words: queued renders above working.
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, queued), new Set(), ASKED, NONE, 2, [])),
+			["q:3", line],
+			"queued above active waiting line",
+		);
+		// Streaming thinking (no words yet): queued renders above working.
+		const thinking = streaming([{ type: "thinking", thinking: "hmm" }]);
+		assert.deepEqual(
+			keys(tailRows(slices(thinking, queued), new Set(), ASKED, NONE, 2, [])),
+			["q:3", line],
+			"queued above active thinking line",
+		);
+		// Streaming thinking + words + tool call: settled pre-text line -> streaming words -> queued -> after-text working.
+		const both = streaming([
+			{ type: "thinking", thinking: "hmm" },
+			{ type: "text", text: "Looking." },
+			{ type: "toolCall", id: "c9", name: "bash", arguments: {} },
+		]);
+		const bothRows = tailRows(slices(both, queued), new Set(), ASKED, NONE, 2, []);
+		assert.deepEqual(
+			keys(bothRows),
+			[line, answerKey({ timestamp: 5 }), "q:3", afterKey("act", answerKey({ timestamp: 5 }))],
+			"pre-text answered line -> streaming -> queued -> after-text working",
+		);
+		assert.equal((bothRows[0] as Extract<TailRow, { kind: "working" }>).state, "answered");
+		assert.equal((bothRows[3] as Extract<TailRow, { kind: "working" }>).after, true);
+		assert.equal((bothRows[3] as Extract<TailRow, { kind: "working" }>).state, "going");
+		// Idle with a run failure: queued renders above run-failed.
+		const failed = { taskId: 9, inputs: [], reason: "model_error" } as never;
+		assert.deepEqual(
+			keys(tailRows(slices(undefined, { busy: false, failure: failed, ...queued }), new Set(), ASKED, NONE, 2, [])),
+			["q:3", "rf:9"],
+			"queued above run-failed",
+		);
+		// Committed active (going) activity row also stays below queued messages with zero jump on commit.
+		const committed = [ASKED, RAN];
+		const active = goingRow(RAN, true, false);
+		const queuedTail: readonly TailRow[] = [{ kind: "queued", key: "q:3", item: 3 }];
+		assert.deepEqual(
+			keys(orderLiveRows(committed, 1, active, queuedTail)),
+			[ASKED.key, "q:3", RAN.key],
+			"queued renders above committed going activity row",
+		);
+		// Once words begin streaming, the answered activity row stays above streaming -> queued.
+		const answered = goingRow(RAN, true, true);
+		const streamTail: readonly TailRow[] = [
+			{ kind: "streaming", key: answerKey({ timestamp: 5 }), alone: undefined },
+			{ kind: "queued", key: "q:3", item: 3 },
+		];
+		assert.deepEqual(
+			keys(orderLiveRows(committed, 1, answered, streamTail)),
+			[ASKED.key, RAN.key, answerKey({ timestamp: 5 }), "q:3"],
+			"answered activity stays above streaming and queued",
 		);
 	});
 
@@ -1119,7 +1181,7 @@ describe("the heads of runs", () => {
 			"edge",
 			"run after undefined",
 			"answer",
-			"entry",
+			"updates",
 			"run after 2",
 			"answer",
 			"activity",
@@ -1373,6 +1435,116 @@ describe("automatic swarm collapsing", () => {
 		const pluginSwarm = pluginRows.find((row) => row.kind === "swarm-reports");
 		assert.ok(pluginSwarm !== undefined && pluginSwarm.kind === "swarm-reports");
 		assert.equal(pluginSwarm.entries.length, 2);
+	});
+
+	it("folds single subagent reports, agent/Intercom messages, plugin notices, and mixed internal runs into updates while keeping human/chat/conversation rows uncollapsed", () => {
+		id = 0;
+		const person = entry(
+			"pi.harness.input",
+			[{ role: "user", content: [{ type: "text", text: "hi" }], timestamp: 1 }],
+			{ author: { kind: "person", person: "p-1", name: "Mitch" } },
+		);
+		const chat = entry(ChatEntry.kind, [{ role: "user", content: [{ type: "text", text: "chat" }], timestamp: 2 }], {
+			author: { kind: "person", person: "p-1", name: "Mitch" },
+		});
+		const mainInstruction = entry(
+			"pi.harness.input",
+			[{ role: "user", content: [{ type: "text", text: "do this" }], timestamp: 3 }],
+			{ author: { kind: "conversation", conversation: "1", name: "main", main: true } },
+		);
+		const loneReport = entry(
+			"pi.harness.input",
+			[{ role: "user", content: [{ type: "text", text: "done" }], timestamp: 4 }],
+			{ author: { kind: "subagent", conversation: "c-1", name: "reviewer", outcome: "answered" } },
+		);
+		const agentMsg = entry(
+			"pi.harness.input",
+			[{ role: "user", content: [{ type: "text", text: "ping" }], timestamp: 5 }],
+			{ author: { kind: "agent", session: "s-2", name: "Deploy fix" } },
+		);
+		const pluginNotice = entry(
+			"fitchmultz.background/notice",
+			[{ role: "user", content: [{ type: "text", text: "finished" }], timestamp: 6 }],
+			{
+				harness: "drawn",
+				author: { kind: "plugin", plugin: "fitchmultz.background", name: "Background command" },
+				drawn: { ok: true },
+			},
+		);
+		// Lone subagent report folds into updates; human/chat/pi.user/conversation stay user rows.
+		const singleRows = committedRows(
+			[person, chat, user("plain"), mainInstruction, loneReport],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		assert.deepEqual(kinds(singleRows), ["edge", "user", "user", "user", "user", "updates"]);
+		const singleUpdate = singleRows.at(-1);
+		assert.ok(singleUpdate?.kind === "updates");
+		assert.equal(singleUpdate.entries.length, 1);
+
+		// Mixed consecutive internal updates (subagent + agent + plugin) fold into ONE updates row.
+		const mixedRows = committedRows(
+			[person, loneReport, agentMsg, pluginNotice, user("after")],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		assert.deepEqual(kinds(mixedRows), ["edge", "user", "updates", "user"]);
+		const mixed = mixedRows[2];
+		assert.ok(mixed?.kind === "updates");
+		assert.equal(mixed.entries.length, 3);
+		assert.equal(rowHasEntry(mixed, mixed.entries[1]!.id), true);
+		assert.equal(scrollAnchor(mixed), `entry:${mixed.entries[0]!.id}`);
+
+		// Agent + plugin notices fold into updates, not swarm-reports.
+		const agentRows = committedRows([agentMsg, pluginNotice], new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		assert.deepEqual(kinds(agentRows), ["edge", "updates"]);
+
+		// Growing from 1 subagent report (updates) to 2 (swarm-reports) keeps one stable strip key, and live activity
+		// after a folded strip matches the committed activity key (act:e:<lastEntryId>).
+		const secondReport = entry(
+			"pi.harness.input",
+			[{ role: "user", content: [{ type: "text", text: "done 2" }], timestamp: 7 }],
+			{ author: { kind: "subagent", conversation: "c-2", name: "scout", outcome: "answered" } },
+		);
+		const oneReport = committedRows([person, loneReport], new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		const twoReports = committedRows(
+			[person, loneReport, secondReport],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		assert.equal(oneReport.at(-1)!.kind, "updates");
+		assert.equal(twoReports.at(-1)!.kind, "swarm-reports");
+		assert.equal(oneReport.at(-1)!.key, twoReports.at(-1)!.key, "same key when 1 report grows to 2+ swarm-reports");
+		const liveAfterFold = tailRows(
+			{ answer: undefined, busy: true, failure: undefined, compactions: undefined, queued: [], nested: new Map() },
+			new Set(),
+			twoReports.at(-1)!,
+			NONE,
+			2,
+			[],
+		);
+		const committedAfterFold = committedRows(
+			[person, loneReport, secondReport, assistant([call("c1")], "toolUse")],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		assert.equal(
+			liveAfterFold[0]?.key,
+			committedAfterFold.at(-1)?.key,
+			"live working line after folded strip matches committed activity key",
+		);
 	});
 
 	it("groups live nested spawns per script parent so concurrent scripts never drop children", () => {

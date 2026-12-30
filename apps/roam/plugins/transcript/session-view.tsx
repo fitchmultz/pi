@@ -38,7 +38,7 @@ const NO_READ = [] as const;
 export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], undefined>) {
 	// The view of the session workspace kind: its workspace is a session.
 	const session = sessionOf(workspace);
-	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
+	const { ref: composerRef, attach: attachComposer, quote, retry: composerRetry } = useSessionComposerRef();
 	// The session's main conversation (its summary's `main`: the transcript loads until the session's hold answers it)
 	// and its agent thing's refusal, told by `MainConversationOf` (which renders for the session's row facts, so this view
 	// doesn't): a switch of the session's tree moves it, and the view draws the new one.
@@ -66,7 +66,7 @@ export function SessionScreen({ workspace }: WorkspaceViewProps<readonly [], und
 					conversation={main}
 					session={session}
 					onShown={onShown}
-					onQuote={writes ? (quote) => composerRef.current?.quote(quote) : undefined}
+					onQuote={writes ? quote : undefined}
 					onPickModel={writes ? () => composerRef.current?.pickModel() : undefined}
 					onRetry={composerRetry}
 				/>

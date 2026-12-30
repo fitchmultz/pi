@@ -1,10 +1,10 @@
 import { isUtf8 } from "node:buffer";
 import { stat as fsStat, lstat, realpath } from "node:fs/promises";
 import type { Readable } from "node:stream";
+import { formatSearchToolTimeoutMessage } from "@earendil-works/pi-durable/tools/search-bounds";
 import { Minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
-import { spawnSearchTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { buildPrefixExclusions } from "./glob-prune.ts";
 import { localMissingPathLookup, withMissingPathHint } from "./missing-path.ts";
@@ -18,6 +18,13 @@ import {
 	targetsGitPath,
 } from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
+import {
+	launchSearchProcess,
+	resolveSearchToolTimeout,
+	type SearchExecution,
+	SearchTimeoutError,
+	startSearchExecution,
+} from "./search-process.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -197,11 +204,11 @@ async function* matchingBatches(
 	cwd: string,
 	filters: string[],
 	pathFilter: PathFilter,
-	signal: AbortSignal | undefined,
+	execution: SearchExecution,
 ): AsyncGenerator<string[]> {
 	let files: string[] = [];
 	let bytes = 0;
-	for await (const record of ripgrep(["--files", "-0", ...filters], ["."], cwd, signal, listedPaths)) {
+	for await (const record of ripgrep(["--files", "-0", ...filters], ["."], cwd, execution, listedPaths)) {
 		// A replacement character is safe for matching, but passing it back could open a different file.
 		const valid = isUtf8(record);
 		const file = record.toString("utf8");
@@ -229,11 +236,11 @@ async function* matchingBatches(
 }
 
 /** Split --files -0 without decoding. Only paths spanning chunks need a copy, once at their terminator. */
-async function* listedPaths(stdout: Readable, signal?: AbortSignal): AsyncGenerator<Buffer> {
+async function* listedPaths(stdout: Readable, check: () => void): AsyncGenerator<Buffer> {
 	const fragments: Buffer[] = [];
 	const chunks: AsyncIterable<Buffer> = stdout;
 	for await (const chunk of chunks) {
-		if (signal?.aborted) throw new Error("Operation aborted");
+		check();
 		let start = 0;
 		for (let end = chunk.indexOf(0); end !== -1; end = chunk.indexOf(0, start)) {
 			const part = chunk.subarray(start, end);
@@ -250,11 +257,11 @@ async function* listedPaths(stdout: Readable, signal?: AbortSignal): AsyncGenera
 	}
 }
 
-async function* jsonLines(stdout: Readable, signal?: AbortSignal): AsyncGenerator<string> {
+async function* jsonLines(stdout: Readable, check: () => void): AsyncGenerator<string> {
 	const chunks: AsyncIterable<string> = stdout.setEncoding("utf8");
 	let partial = "";
 	for await (const chunk of chunks) {
-		if (signal?.aborted) throw new Error("Operation aborted");
+		check();
 		const records = chunk.split("\n");
 		records[0] = partial + records[0];
 		partial = records.pop()!;
@@ -268,41 +275,27 @@ async function* ripgrep<T>(
 	args: string[],
 	files: string[],
 	cwd: string | undefined,
-	signal: AbortSignal | undefined,
-	records: (stdout: Readable, signal?: AbortSignal) => AsyncGenerator<T>,
+	execution: SearchExecution,
+	records: (stdout: Readable, check: () => void) => AsyncGenerator<T>,
 ): AsyncGenerator<T> {
-	let child: Awaited<ReturnType<typeof spawnSearchTool>>;
+	let child: Awaited<ReturnType<typeof launchSearchProcess>>;
 	try {
-		child = await spawnSearchTool("rg", ["--no-config", "--hidden", ...args, "--", ...files], signal, cwd);
+		child = await launchSearchProcess("rg", ["--no-config", "--hidden", ...args, "--", ...files], cwd, execution);
 	} catch (error) {
 		// Split only a failed launch, never replay a search that emitted results.
 		const cause = error instanceof Error ? (error.cause ?? error) : error;
 		if (files.length < 2 || !(cause instanceof Error && "code" in cause && cause.code === "E2BIG")) throw error;
 		const middle = Math.floor(files.length / 2);
-		yield* ripgrep(args, files.slice(0, middle), cwd, signal, records);
-		yield* ripgrep(args, files.slice(middle), cwd, signal, records);
+		yield* ripgrep(args, files.slice(0, middle), cwd, execution, records);
+		yield* ripgrep(args, files.slice(middle), cwd, execution, records);
 		return;
 	}
 	if (!child) throw new Error("ripgrep (rg) is not available and could not be downloaded");
-	let stderr = "";
-	child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-		stderr += chunk;
-	});
-	let failure: Error | undefined;
-	child.on("error", (error) => {
-		failure = error;
-	});
-	const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
-	const stop = () => {
-		if (!child.killed && child.exitCode === null && child.signalCode === null) child.kill();
-	};
-	if (signal?.aborted) stop();
-	else signal?.addEventListener("abort", stop, { once: true });
 	try {
-		yield* records(child.stdout, signal);
-		const code = await closed;
-		if (signal?.aborted) throw new Error("Operation aborted");
-		if (failure) throw new Error(`Failed to run ripgrep: ${failure.message}`, { cause: failure });
+		yield* records(child.stdout, execution.check);
+		const { code, stderr, error } = await child.settled;
+		execution.check();
+		if (error) throw new Error(`Failed to run ripgrep: ${error.message}`, { cause: error });
 		if (code !== 0 && code !== 1) {
 			let message = stderr.trim() || `ripgrep exited with code ${code}`;
 			if (message.startsWith(String.raw`rg: the literal "\n" is not allowed in a regex`)) {
@@ -314,9 +307,9 @@ async function* ripgrep<T>(
 			throw new Error(message);
 		}
 	} finally {
-		signal?.removeEventListener("abort", stop);
-		stop();
-		await closed;
+		child.terminate();
+		await child.settled;
+		execution.check();
 	}
 }
 
@@ -350,7 +343,7 @@ async function searchRipgrep(
 	{ pattern, ignoreCase, literal, glob }: GrepToolInput,
 	context: number,
 	visit: VisitLine,
-	signal?: AbortSignal,
+	execution: SearchExecution,
 ): Promise<void> {
 	const args = ["--json", "--line-number", "--color=never", "--with-filename"];
 	if (ignoreCase) args.push("--ignore-case");
@@ -363,13 +356,13 @@ async function searchRipgrep(
 	const filters: string[] = [];
 	const pathFilter = isDirectory ? await addDirectoryFilters(filters, searchPath, glob) : undefined;
 	const batches = pathFilter
-		? matchingBatches(searchPath, filters, pathFilter, signal)
+		? matchingBatches(searchPath, filters, pathFilter, execution)
 		: [[isDirectory ? "." : searchPath]];
 	if (!pathFilter) args.push(...filters);
 
-	if (signal?.aborted) throw new Error("Operation aborted");
+	execution.check();
 	for await (const files of batches) {
-		for await (const line of ripgrep(args, files, isDirectory ? searchPath : undefined, signal, jsonLines)) {
+		for await (const line of ripgrep(args, files, isDirectory ? searchPath : undefined, execution, jsonLines)) {
 			if (!line.startsWith('{"type":"match"') && !line.startsWith('{"type":"context"')) continue;
 			let event: { type: string; data: RgLine };
 			try {
@@ -380,7 +373,10 @@ async function searchRipgrep(
 			const file = decodeRgText(event.data?.path);
 			const number = event.data?.line_number;
 			if (!file || typeof number !== "number") continue;
-			if (!visit(file, number, event.data, event.type === "match")) return;
+			if (!visit(file, number, event.data, event.type === "match")) {
+				execution.stopEarly();
+				return;
+			}
 		}
 	}
 }
@@ -405,6 +401,8 @@ function previewLine(data: LinePreview): { text: string; wasTruncated: boolean }
 export interface GrepToolOptions {
 	/** Custom operations for grep. Default: local filesystem plus ripgrep */
 	operations?: GrepOperations;
+	/** Maximum total search time in seconds, including all ripgrep passes. Default: 30. */
+	timeoutSeconds?: number;
 }
 
 /** Count the complete grouped result, retaining only rows that fit and their flat codemode equivalents. */
@@ -472,6 +470,7 @@ export function createGrepToolDefinition(
 	options?: GrepToolOptions,
 ): ToolDefinition<typeof grepSchema, GrepToolDetails | undefined> {
 	const customOps = options?.operations;
+	const timeoutSeconds = resolveSearchToolTimeout(options?.timeoutSeconds);
 	return {
 		name: "grep",
 		label: "grep",
@@ -518,7 +517,8 @@ export function createGrepToolDefinition(
 
 			// Clamp so String() never yields exponent notation, which rg rejects.
 			const contextValue = context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
-			const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
+			const effectiveLimit =
+				limit !== undefined && Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : DEFAULT_LIMIT;
 			const rows = new GrepOutput();
 			let matchCount = 0;
 			let matchLimitReached = false;
@@ -537,7 +537,23 @@ export function createGrepToolDefinition(
 				return !matchLimitReached || (inWindow && number < trailingContextEnd);
 			};
 
-			await searchRipgrep(searchPath, isDirectory, params, contextValue, visit, signal);
+			const execution = startSearchExecution(timeoutSeconds, signal);
+			try {
+				await searchRipgrep(searchPath, isDirectory, params, contextValue, visit, execution);
+			} catch (error) {
+				if (signal?.aborted) throw new Error("Operation aborted");
+				if (!(error instanceof SearchTimeoutError)) throw error;
+				throw new Error(
+					formatSearchToolTimeoutMessage({
+						tool: "grep",
+						timeoutSeconds,
+						displayPath: searchDir || ".",
+						count: matchCount,
+					}),
+				);
+			} finally {
+				execution.close();
+			}
 
 			if (matchCount === 0) {
 				const text =

@@ -30,6 +30,7 @@ describe("a subagent's states on the page", () => {
 			await waitFor(() =>
 				assert.ok(document.querySelector(`${host.root} [data-subagents-bar]`) === null, "no summary"),
 			);
+			await page.user.click(await present(`${host.root} [data-updates-toggle]`));
 			await page.user.click(await present(`${host.root} [data-transcript-sender-open="${reviewer}"]`));
 			await waitFor(() =>
 				assert.ok(
@@ -47,6 +48,7 @@ describe("a subagent's states on the page", () => {
 		const reviewer = await subagent("reviewer");
 		await writes.failed({ conversation: reviewer, reason: "model_error", detail: "the provider said no" }, context);
 		await archive(reviewer);
+		await page.user.click(await present(`${host.root} [data-updates-toggle]`));
 		await page.user.click(await present(`${host.root} [data-transcript-sender-open="${reviewer}"]`));
 		const pane = `[data-subagents-pane="${reviewer}"]`;
 		await present(`${pane} [data-notice="negative"] [data-notice-action="retry"]`);

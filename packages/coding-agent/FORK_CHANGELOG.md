@@ -85,6 +85,7 @@
 ### Changed
 
 - Aligned fork quality gates, documentation, and repository records with FitchHub Agentic Engineering Baseline `v1.8` and Strict Oxlint `v6.4` (`oxlint@1.100.0`, `.fitchhub/standards-record.json`, byte/line size caps, Tier 1 upstream diff guard, and SHA-pinned workflow verification).
+- Foreground `bash` and `powershell` searches default to 30 seconds and cap explicit timeouts at 60 seconds; builds and other commands keep their existing limits. Local `grep` and `find` searches default to 30 seconds (configurable with the SDK's `timeoutSeconds` option), stop the whole search process group on timeout, cancellation, or an early result limit, and explain how to narrow a timed-out search.
 - Split Linux X11 native clipboard prebuilds into separate glibc 2.28 and musl 1.2.5 binaries for `x64` and `arm64`, selecting the matching libc build automatically at runtime.
 - Default spinners update together so multiple sessions can share a display refresh. Each still advances independently every 80 ms on average. In fullscreen, Pi reuses the chat transcript when only the editor spinner changes.
 - `/resume` shows All sessions faster on large archives and batches search updates. Fullscreen restore no longer rereads archived assistant replies just to pair tool calls with their results.

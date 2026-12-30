@@ -43,6 +43,7 @@ await describe("session forks", { skip: BROWSER_SKIP }, async () => {
 				const root = `[data-transcript="${ROOT_MAIN}"]`;
 				await browser.wait(`document.querySelector('${root}')?.textContent.includes("Only in the original.")`);
 				const forkHere = '[aria-label="Fork and switch everyone here"]';
+				await browser.click("[data-updates-toggle]");
 				await browser.wait(`document.querySelector('[data-transcript-user] ${forkHere}') !== null`);
 				await browser.click(`article[data-transcript-answer] ${forkHere}`);
 				const other = `[data-transcript]:not(${root})`;

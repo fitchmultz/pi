@@ -240,6 +240,103 @@ describe("a run's line", () => {
 		assert.deepEqual([...page.rendered("ActivityRow")].sort(), ["0", "1"], "the line left and the line shown");
 		assert.deepEqual(page.errors, []);
 	});
+
+	it("shows Working… with zero steps and transitions from a running call -> completed call -> Thinking… with a ticking run clock", async () => {
+		const { live, flush } = liveStore();
+		live.set({ "pi.live": { run: { taskId: 1, inputs: [], turns: 1 } } });
+		flush();
+		const session = ids.session("session");
+		const conversation = ids.conversation("1");
+		const shared = {
+			model: { live },
+			session,
+			conversation,
+			shown: { watch: () => () => {} },
+			waiting: { show: () => () => {} },
+		} as unknown as TranscriptShared;
+		const opened: unknown[] = [];
+		const side: SessionSide = {
+			area: "area",
+			open(_part: unknown, spot?: unknown) {
+				opened.push(spot);
+			},
+		};
+		const startedAt = Date.now() - 3_000;
+		const runningStep: Step = {
+			kind: "call",
+			call: {
+				kind: "call",
+				toolCall: "call0",
+				name: "read",
+				args: { path: "file0.ts" },
+				entry: entry(1, "pi.assistant", { role: "assistant", timestamp: startedAt, content: [] }),
+				result: undefined,
+			},
+		};
+		const finishedStep: Step = {
+			kind: "call",
+			call: {
+				...runningStep.call,
+				result: entry(2, "pi.tool-result", {
+					role: "toolResult",
+					toolCallId: "call0",
+					content: [{ type: "text", text: "ok" }],
+					isError: false,
+					timestamp: startedAt + 1_300,
+				}),
+			},
+		};
+		const page = await componentPage({ builtIns: [] });
+		const view = (steps: readonly Step[], state: "going" | "settled") => (
+			<SessionSideProvider value={side}>
+				<TranscriptContext value={shared}>
+					<ActivityRow line="act" steps={steps} state={state} placement="before" answeredAt={undefined} />
+				</TranscriptContext>
+			</SessionSideProvider>
+		);
+		// With 0 steps, the line shows "Working…" only (never overwritten by "Thinking…").
+		page.render(view(NO_STEPS, "going"));
+		const currentLine = () => document.querySelector<HTMLElement>("[data-transcript-activity]");
+		await waitFor(() => assert.equal(currentLine()?.querySelector("[data-current]")?.textContent, "Working…"));
+		// Running call takes front stage (no "Thinking…" while in flight).
+		page.render(view([runningStep], "going"));
+		await waitFor(() => assert.match(currentLine()?.querySelector("[data-current]")?.textContent ?? "", /file0\.ts/));
+		// Once the call finishes, the completed step commits and remains visible during dwell before rolling to "Thinking…".
+		page.render(view([finishedStep], "going"));
+		await waitFor(() => {
+			const current = currentLine()?.querySelector("[data-current]");
+			assert.ok(current !== null && current !== undefined);
+			assert.match(current.textContent ?? "", /file0\.ts/);
+			assert.match(current.textContent ?? "", /1 line/, "completed step rendered before dwell ends");
+		});
+		await waitFor(() => assert.equal(currentLine()?.querySelector("[data-current]")?.textContent, "Thinking…"), {
+			timeout: 3_000,
+		});
+		const runTime = currentLine()?.querySelector<HTMLElement>("[data-transcript-run-time]") ?? null;
+		assert.ok(runTime !== null);
+		assert.notEqual(getComputedStyle(runTime).display, "none", "elapsed run clock stays visible while thinking");
+		const firstSeconds = await waitFor(() => {
+			const match = /^(\d+)s$/.exec(runTime.textContent ?? "");
+			assert.ok(match !== null);
+			return Number(match[1]);
+		});
+		await waitFor(
+			() => {
+				const match = /^(\d+)s$/.exec(runTime.textContent ?? "");
+				assert.ok(match !== null && Number(match[1]) > firstSeconds, "elapsed run clock ticks forward");
+			},
+			{ timeout: 2_500 },
+		);
+		// Clicking while Thinking… is active opens Steps at its end (no synthetic step id).
+		const button = currentLine();
+		assert.ok(button !== null);
+		await page.user.click(button);
+		assert.deepEqual(opened, [{ conversation, run: "call0" }]);
+		// Once the run settles, Thinking… clears and the run summary takes front stage.
+		page.render(view([finishedStep], "settled"));
+		await waitFor(() => assert.match(currentLine()?.querySelector("[data-current]")?.textContent ?? "", /1 step/));
+		assert.deepEqual(page.errors, []);
+	});
 });
 
 /** A session area around the lines and the steps view: a line is marked only where its area's view shows its run. */

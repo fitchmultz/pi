@@ -36,12 +36,8 @@ export function copyWithMentions(event: ClipboardEvent<HTMLElement>): void {
 	const selection = window.getSelection();
 	if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return;
 	const range = selection.getRangeAt(0);
-	const chips = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-mention-copy]")].filter((chip) =>
-		range.intersectsNode(chip),
-	);
-	if (chips.length > 0 && startsNextBlock(chips.at(-1)!, range)) chips.pop();
-	if (chips.length === 0) return;
-	const parts = copiedParts(chips, range, selection);
+	const parts = selectedParts(event.currentTarget, selection, range);
+	if (parts === undefined) return;
 	event.preventDefault();
 	event.clipboardData.setData(
 		"text/plain",
@@ -51,6 +47,35 @@ export function copyWithMentions(event: ClipboardEvent<HTMLElement>): void {
 		event.clipboardData,
 		parts.map((part) => (typeof part === "string" ? part : part.mention)),
 	);
+}
+
+/** A transcript selection's visible text with its chips' copy text, without writing to the clipboard. */
+export function selectedText(root: HTMLElement, selection: Selection, range: Range): string {
+	if (range.collapsed) return "";
+	const read = () =>
+		selectedParts(root, selection, range)
+			?.map((part) => (typeof part === "string" ? part : part.copy))
+			.join("") ?? selection.toString();
+	if (selection.getRangeAt(0) === range) return read();
+	// A prose segment of a selection spanning code blocks: use the browser's rendered text for just that segment.
+	const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+	try {
+		selection.removeAllRanges();
+		selection.addRange(range);
+		return read();
+	} finally {
+		if (anchorNode !== null && focusNode !== null)
+			selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+	}
+}
+
+/** The copied parts, or `undefined` where the browser's own text suffices. */
+function selectedParts(root: HTMLElement, selection: Selection, range: Range): (string | CopiedChip)[] | undefined {
+	const chips = [...root.querySelectorAll<HTMLElement>("[data-mention-copy]")].filter(
+		(chip) => copies.has(chip) && range.intersectsNode(chip),
+	);
+	if (chips.length > 0 && startsNextBlock(chips.at(-1)!, range)) chips.pop();
+	return chips.length === 0 ? undefined : copiedParts(chips, range, selection);
 }
 
 /**
@@ -87,26 +112,23 @@ function blockOf(chip: HTMLElement): HTMLElement {
  */
 function copiedParts(chips: readonly HTMLElement[], range: Range, selection: Selection): (string | CopiedChip)[] {
 	const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-	// An end inside a chip (a selection started on its words) moves to the chip's edge: a hidden chip's words are no
-	// place to read from.
-	const inside = chips.some((chip) => chip.contains(range.startContainer) || chip.contains(range.endContainer));
+	// Track the endpoints in the DOM through the temporary edits. Chromium's visible selection can otherwise retain
+	// an old element offset and cut off words after an inserted marker.
+	const wide = widened(range, chips);
 	const scrolled = scrollsAround(chips);
 	// Fresh for each copy: text that happens to hold a marker's characters is never read as a chip.
 	const key = crypto.randomUUID().slice(0, 8);
 	const putBack: (() => void)[] = [];
 	let text: string;
 	try {
-		if (inside) {
-			const wide = widened(range, chips);
-			selection.removeAllRanges();
-			selection.addRange(wide);
-		}
 		for (const [at, chip] of chips.entries()) putBack.push(standAside(chip, `\uE000${key}:${at}\uE001`));
+		selection.removeAllRanges();
+		selection.addRange(wide);
 		text = selection.toString();
 	} finally {
 		for (const back of putBack) back();
 		for (const [element, [top, left]] of scrolled) element.scrollTo({ top, left, behavior: "instant" });
-		if (inside && anchorNode !== null && focusNode !== null)
+		if (anchorNode !== null && focusNode !== null)
 			selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
 	}
 	const parts: (string | CopiedChip)[] = [];

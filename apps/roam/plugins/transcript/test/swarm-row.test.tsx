@@ -12,7 +12,7 @@ import { waitFor } from "@testing-library/dom";
 import { worldPage } from "../../../test/world-page.tsx";
 import { OpenConversationProvider, SenderLine } from "../contract.web.ts";
 import { MessageSenderLine } from "../message-sender.tsx";
-import { SwarmReportsRowView } from "../rows/swarm-row.tsx";
+import { InternalUpdatesRowView, QueuedUpdateStrip } from "../rows/swarm-row.tsx";
 import { TranscriptContext } from "../transcript-context.ts";
 import { rowContext, rowEntry } from "./transcript-page.tsx";
 
@@ -33,7 +33,7 @@ await it("formats report tokens and sub-cent USD in the reader's locale", async 
 	}
 	page.render(
 		<TranscriptContext value={rowContext({ session })}>
-			<SwarmReportsRowView entries={entries} />
+			<InternalUpdatesRowView kind="swarm-reports" entries={entries} />
 		</TranscriptContext>,
 	);
 	await page.loaded();
@@ -80,7 +80,7 @@ await it("omits done status text on completed tiles, deduplicates the preview he
 		page.render(
 			<OpenConversationProvider value={(conversation) => opened.push(conversation)}>
 				<TranscriptContext value={rowContext({ session })}>
-					<SwarmReportsRowView entries={entries} />
+					<InternalUpdatesRowView kind="swarm-reports" entries={entries} />
 				</TranscriptContext>
 			</OpenConversationProvider>,
 		);
@@ -138,4 +138,162 @@ await it("omits done status text on completed tiles, deduplicates the preview he
 			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 		}
 	}
+});
+
+await it("renders single and mixed internal updates collapsed behind an Activity strip and expands natively", async () => {
+	const { page, session } = await worldPage(
+		{ builtIns: ["things", "translations"], components: [componentOf(SenderLine, MessageSenderLine)] },
+		async (world) => ({
+			session: sessionOf(await world.place("Activity Strip", world.team, SessionWorkspace)),
+		}),
+	);
+	const opened: string[] = [];
+	const subagentDraft = inputDraft(
+		{ kind: "subagent", conversation: ids.conversation("7"), name: "reviewer", outcome: "answered" },
+		"Review complete: looks solid.",
+		[],
+	);
+	const agentDraft = inputDraft(
+		{ kind: "agent", session: ids.session("s2"), name: "Deploy fix" },
+		"Intercom message from coordinator.",
+		[],
+	);
+	const pluginDraft = inputDraft(
+		{ kind: "plugin", plugin: ids.plugin("fitchmultz.background"), name: "Background command" },
+		"Background build exited 0.",
+		[],
+	);
+	const singleEntry: EntryRecord = {
+		...rowEntry(1, subagentDraft.entry.kind, subagentDraft.content),
+		data: subagentDraft.entry.data,
+	};
+	const mixedEntries: EntryRecord[] = [
+		singleEntry,
+		{ ...rowEntry(2, agentDraft.entry.kind, agentDraft.content), data: agentDraft.entry.data },
+		{ ...rowEntry(3, pluginDraft.entry.kind, pluginDraft.content), data: pluginDraft.entry.data },
+	];
+	page.render(
+		<OpenConversationProvider value={(conversation) => opened.push(conversation)}>
+			<TranscriptContext value={rowContext({ session })}>
+				<InternalUpdatesRowView kind="updates" entries={[singleEntry]} />
+				<InternalUpdatesRowView kind="updates" entries={mixedEntries} />
+				<QueuedUpdateStrip
+					author={{ kind: "agent", session: ids.session("s2"), name: "Deploy fix" }}
+					note="Queued (follow-up)"
+				>
+					<p data-queued-inner="">Pending intercom payload</p>
+				</QueuedUpdateStrip>
+			</TranscriptContext>
+		</OpenConversationProvider>,
+	);
+	await page.loaded();
+	const toggles = [...document.querySelectorAll<HTMLButtonElement>("[data-updates-toggle]")];
+	assert.equal(toggles.length, 3);
+	assert.ok(
+		toggles.every((button) => button.getAttribute("aria-expanded") === "false"),
+		"all collapsed by default",
+	);
+	assert.equal(document.querySelectorAll("[data-updates-list]").length, 0, "inner content hidden while collapsed");
+	assert.match(toggles[0].textContent, /Activity · reviewer.*Done/);
+	assert.match(toggles[1].textContent, /Activity · 3 updates.*1 done/);
+	assert.match(toggles[2].textContent, /Activity · Deploy fix.*Agent.*Queued \(follow-up\)/);
+
+	// German localization works cleanly for Activity headers too.
+	page.setLanguage("de");
+	await waitFor(() => {
+		assert.match(toggles[0].textContent, /Aktivität · reviewer/);
+		assert.match(toggles[1].textContent, /Aktivität · 3 Aktualisierungen/);
+	});
+	page.setLanguage("en");
+	await waitFor(() => assert.match(toggles[0].textContent, /Activity · reviewer/));
+
+	// Clicking expands each strip natively with full inner content and actions.
+	await page.user.click(toggles[0]);
+	await waitFor(() =>
+		assert.match(document.querySelector("[data-updates-list]")?.textContent ?? "", /Review complete: looks solid\./),
+	);
+	const openReviewer = document.querySelector<HTMLElement>('[data-transcript-sender-open="7"]');
+	assert.ok(openReviewer !== null, "preserves open-subagent sender action inside expanded Activity strip");
+	await page.user.click(openReviewer);
+	assert.deepEqual(opened, [ids.conversation("7")]);
+	await page.user.click(toggles[2]);
+	await waitFor(() =>
+		assert.equal(document.querySelector("[data-queued-inner]")?.textContent, "Pending intercom payload"),
+	);
+});
+
+await it("preserves open state, toggle focus, and first-report preview when 1 report grows into 2+ swarm-reports, and reveals only the targeted entry inside updates", async () => {
+	const { page, session } = await worldPage(
+		{ builtIns: ["things", "translations"], components: [componentOf(SenderLine, MessageSenderLine)] },
+		async (world) => ({
+			session: sessionOf(await world.place("Strip Continuity", world.team, SessionWorkspace)),
+		}),
+	);
+	const report1Draft = inputDraft(
+		{ kind: "subagent", conversation: ids.conversation("11"), name: "reviewer", outcome: "answered" },
+		"First report body.",
+		[],
+	);
+	const report2Draft = inputDraft(
+		{ kind: "subagent", conversation: ids.conversation("12"), name: "scout", outcome: "answered" },
+		"Second report body.",
+		[],
+	);
+	const entry1: EntryRecord = {
+		...rowEntry(10, report1Draft.entry.kind, report1Draft.content),
+		data: report1Draft.entry.data,
+	};
+	const entry2: EntryRecord = {
+		...rowEntry(11, report2Draft.entry.kind, report2Draft.content),
+		data: report2Draft.entry.data,
+	};
+	page.render(
+		<TranscriptContext value={rowContext({ session })}>
+			<InternalUpdatesRowView kind="updates" entries={[entry1]} />
+		</TranscriptContext>,
+	);
+	await page.loaded();
+	const toggle = document.querySelector<HTMLButtonElement>("[data-updates-toggle]");
+	assert.ok(toggle !== null);
+	toggle.focus();
+	await page.user.click(toggle);
+	await waitFor(() => assert.equal(toggle.getAttribute("aria-expanded"), "true"));
+
+	// Growing from 1 report (updates) to 2 reports (swarm-reports) keeps the same toggle element, focus, and open preview.
+	page.render(
+		<TranscriptContext value={rowContext({ session })}>
+			<InternalUpdatesRowView kind="swarm-reports" entries={[entry1, entry2]} />
+		</TranscriptContext>,
+	);
+	await waitFor(() => assert.ok(document.querySelector('[data-transcript-swarm="reports"]') !== null));
+	const upgradedToggle = document.querySelector<HTMLButtonElement>("[data-swarm-toggle]");
+	assert.ok(upgradedToggle === toggle, "toggle button DOM element stays mounted");
+	assert.equal(upgradedToggle.getAttribute("aria-expanded"), "true", "stays expanded across upgrade");
+	assert.ok(document.activeElement === upgradedToggle, "preserves keyboard focus on toggle");
+	assert.match(
+		document.querySelector('[data-swarm-preview="reviewer"]')?.textContent ?? "",
+		/First report body\./,
+		"keeps the already-open first report visible in preview",
+	);
+
+	// Deep-link reveal inside a multi-entry updates strip opens the strip and marks the targeted entry for PlainList reveal.
+	const agentDraft = inputDraft(
+		{ kind: "agent", session: ids.session("s2"), name: "Deploy fix" },
+		"Targeted agent message.",
+		[],
+	);
+	const entry3: EntryRecord = {
+		...rowEntry(12, agentDraft.entry.kind, agentDraft.content),
+		data: agentDraft.entry.data,
+	};
+	page.render(
+		<TranscriptContext value={rowContext({ session })}>
+			<InternalUpdatesRowView kind="updates" entries={[entry1, entry3]} expand={{ entry: 12 }} />
+		</TranscriptContext>,
+	);
+	await waitFor(() => {
+		const target = document.querySelector<HTMLElement>('[data-updates-entry="12"]');
+		assert.ok(target !== null, "renders targeted update entry marker for PlainList reveal");
+		assert.match(target.textContent, /Targeted agent message\./);
+	});
 });

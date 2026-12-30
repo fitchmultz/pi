@@ -62,12 +62,14 @@ export { useMarkRead } from "./mark-read.ts";
 // The same optimistic model pick wherever a view can change a conversation's model.
 export { type ModelSetter, useModelChoice } from "./model-choice.ts";
 
+type AcceptQuote = ((quote: Quote) => boolean) | ((quote: Quote) => void);
+
 /**
  * What a transcript shows and reports: a session's conversation, and `onShown`, called with the newest answer's time
  * (its model message's) whenever a newer answer than the last reported has been on screen with the page visible. With
- * `onQuote`, each answer has a Quote action that hands its Markdown to the host (which quotes it into its composer
- * through `ComposerHandle.quote`, in the press's handler). With `onPickModel`, a run that ended for want of a model
- * (its model not available any more, or none chosen) offers Pick a model, which calls it (the host opens its
+ * `onQuote`, each answer has a Quote action that hands its Markdown to the host, and Reply attaches the selected
+ * text (the host uses `ComposerHandle.quote` in the press's handler). With `onPickModel`, a run that ended for want
+ * of a model (its model not available any more, or none chosen) offers Pick a model, which calls it (the host opens its
  * composer's model picker, `SessionComposerHandle.pickModel`); nothing switches the model by itself. With `onRetry`,
  * a failed answer or run offers Retry where it can continue, calling it (the host continues through its composer's
  * `SessionComposerHandle.retry`, so a pending model pick is applied and named for the worker). Omitted, a standalone
@@ -85,7 +87,8 @@ export type TranscriptProps = {
 	/** Where the exact entry is revealed (`main` by default); moving it to a different pane places it anew. */
 	readonly revealPlacement?: "main" | "side";
 	readonly onShown?: (answeredAt: EpochMs) => void;
-	readonly onQuote?: (quote: Quote) => void;
+	/** Return false if the host can't attach the quote now, so the transcript leaves the selection in place. */
+	readonly onQuote?: AcceptQuote;
 	readonly onPickModel?: () => void;
 	readonly onRetry?: (() => void) | null;
 };
@@ -157,6 +160,8 @@ export type SessionComposerRef = {
 	readonly ref: RefObject<SessionComposerHandle | null>;
 	/** The callback ref for `SessionComposer`. */
 	readonly attach: RefCallback<SessionComposerHandle>;
+	/** Quotes through the mounted composer, or declines while its handle is unavailable. */
+	readonly quote: NonNullable<TranscriptProps["onQuote"]>;
 	/**
 	 * Continues through the mounted composer; `undefined` until its handle is attached with Retry (the built-in
 	 * attaches only once its restore state is ready). A host falls back to standalone Retry while unavailable
@@ -166,9 +171,8 @@ export type SessionComposerRef = {
 };
 
 /**
- * The composer's handle and Retry availability for a view that places `SessionComposer` beside `Transcript`: `ref` for
- * `AttachDrop` and the transcript's quote/model actions, `attach` for the composer, and `retry` while its handle is
- * attached with a `retry` method.
+ * For a view placing `SessionComposer` beside `Transcript`: `ref` for `AttachDrop` and the model picker, `attach` for
+ * the composer, `quote` for the transcript, and `retry` while its handle is attached with a `retry` method.
  */
 export function useSessionComposerRef(): SessionComposerRef {
 	const ref = useRef<SessionComposerHandle>(null);
@@ -177,8 +181,12 @@ export function useSessionComposerRef(): SessionComposerRef {
 		ref.current = handle;
 		setCanRetry(typeof handle?.retry === "function");
 	}, []);
+	const quote = useCallback((value: Quote) => {
+		const composer = ref.current;
+		return composer === null ? false : composer.quote(value);
+	}, []);
 	const retry = useMemo(() => (canRetry ? () => ref.current?.retry?.() : undefined), [canRetry]);
-	return { ref, attach, retry };
+	return { ref, attach, quote, retry };
 }
 
 /**
@@ -383,11 +391,11 @@ export type HandOver = (session: SessionId) => void;
 /** What a placing view can do with the composer it placed. */
 export type ComposerHandle = {
 	/**
-	 * Inserts `quote` at the caret (at the end if the text never had one) and focuses the text after it, also on a
-	 * touch screen, as the person asked to reply. Call it in the press's handler: iOS raises the keyboard only for a
-	 * focus made there.
+	 * Attaches a selected passage above the editor, or inserts a whole answer at the caret. Focuses the editor,
+	 * also on a touch screen, as the person asked to reply. Call it in the press's handler: iOS raises the keyboard
+	 * only for a focus made there. Returns false when no quote was attached.
 	 */
-	readonly quote: (quote: Quote) => void;
+	readonly quote: AcceptQuote;
 	/**
 	 * Attaches `files` at the caret (after any selected text), as a paste of them would: in a session each uploaded at
 	 * once, its chip there meanwhile; outside one held as a pending chip until the send (`ComposerProps.slots`).
@@ -463,7 +471,7 @@ export const TranscriptDock = transcriptWeb.component<TranscriptDockProps>("tran
 
 /** What a placing view quotes into the composer (`ComposerHandle.quote`). */
 export type Quote =
-	/** Markdown quoted in the text (a selection, its code fenced; a note): on its own line, then a new paragraph. */
+	/** A passage (a selection, its code fenced; a note) attached above the editor. */
 	| { readonly kind: "text"; readonly markdown: string }
 	/**
 	 * A whole answer, named by `key`: in the text when short (the composer's rule), else as a quote chip, once per

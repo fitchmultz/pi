@@ -217,7 +217,8 @@ describe("a conversation's shared committed rows", () => {
 		assert.ok(swarmCalls?.kind === "swarm-calls");
 		assert.equal(swarmCalls.items.length, 3);
 
-		// 2. report1 -> report2 collapses incrementally while keeping the earlier spawn swarm intact.
+		// 2. report1 -> report2 collapses incrementally from updates to swarm-reports, then appending an agent message
+		// folds all three into one updates strip while keeping the earlier spawn swarm intact.
 		const rep1 = put([report(4, "2", "w1")], 3);
 		const r4 = sharedRows(model, rep1, cards, session, 2);
 		assert.deepEqual(
@@ -225,6 +226,7 @@ describe("a conversation's shared committed rows", () => {
 			sharedRows({} as ConversationModel, rep1, cards, session, 2),
 			"1 report matches fresh build",
 		);
+		assert.equal(r4.filter((row) => row.kind === "updates").length, 1);
 
 		const rep2 = put([report(5, "3", "w2")], 4);
 		const r5 = sharedRows(model, rep2, cards, session, 2);
@@ -235,30 +237,51 @@ describe("a conversation's shared committed rows", () => {
 		);
 		assert.equal(r5.filter((row) => row.kind === "swarm-reports").length, 1);
 
+		const mixed = put(
+			[
+				{
+					id: 6,
+					conversationId: 1,
+					kind: "pi.harness.input",
+					data: { author: { kind: "agent", session: "s2", name: "Deploy fix" } },
+					model: [{ role: "user", content: [{ type: "text", text: "intercom ping" }], timestamp: 6 }],
+				} as unknown as EntryRecord,
+			],
+			5,
+		);
+		const rMixed = sharedRows(model, mixed, cards, session, 2);
+		assert.deepEqual(
+			rMixed,
+			sharedRows({} as ConversationModel, mixed, cards, session, 2),
+			"mixed subagent + agent update folds incrementally",
+		);
+		assert.equal(rMixed.filter((row) => row.kind === "updates").length, 1);
+		assert.equal(rMixed.filter((row) => row.kind === "swarm-reports").length, 0);
+
 		// 3. A pi.things.request appended after an earlier swarm triggers request placement without corrupting earlier swarms.
 		const req = put(
 			[
 				{
-					id: 6,
+					id: 7,
 					conversationId: 1,
 					kind: "pi.assistant",
 					model: [
 						{
 							role: "assistant",
 							content: [{ type: "toolCall", id: "req-call", name: "ask", arguments: {} }],
-							timestamp: 6,
+							timestamp: 7,
 							stopReason: "toolUse",
 						},
 					],
 				} as unknown as EntryRecord,
 				{
-					id: 7,
+					id: 8,
 					conversationId: 1,
 					kind: "pi.things.request",
 					data: { toolCall: "req-call" },
 				} as unknown as EntryRecord,
 			],
-			5,
+			6,
 		);
 		const r6 = sharedRows(model, req, cards, session, 2);
 		assert.deepEqual(
@@ -267,6 +290,6 @@ describe("a conversation's shared committed rows", () => {
 			"request placement after earlier swarms matches fresh build",
 		);
 		assert.equal(r6.filter((row) => row.kind === "swarm-calls").length, 1);
-		assert.equal(r6.filter((row) => row.kind === "swarm-reports").length, 1);
+		assert.equal(r6.filter((row) => row.kind === "updates").length, 1);
 	});
 });

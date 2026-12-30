@@ -10,7 +10,6 @@ import { AgentConversation, ConversationChoice } from "@earendil-works/pi-roam/v
 import { type RouteShape, useHeld, usePageSlot, useScreenId } from "@earendil-works/pi-roam/v1/web";
 import {
 	AttachDrop,
-	type Quote,
 	SessionComposer,
 	type SidePartProps,
 	type SideTabNameProps,
@@ -46,8 +45,7 @@ export function SubagentPaneView({ session, route }: SidePartProps<ConversationK
 	const writes = feed.kind === "ready" && feed.held.can.send !== undefined;
 	// Retry is the composer's: it restores an archived subagent first and is offered only once the composer reports
 	// its restore state ready. `null` withdraws the standalone feed fallback, which cannot restore an archived subagent.
-	const { ref: composerRef, attach: attachComposer, retry: composerRetry } = useSessionComposerRef();
-	const quote = useCallback((quoted: Quote) => composerRef.current?.quote(quoted), [composerRef]);
+	const { ref: composerRef, attach: attachComposer, quote, retry: composerRetry } = useSessionComposerRef();
 	const pickModel = useCallback(() => composerRef.current?.pickModel(), [composerRef]);
 	const address = useContext(SubagentAddress);
 	const [reveal] = usePageSlot(SubagentReveal, revealKey(session, conversation));

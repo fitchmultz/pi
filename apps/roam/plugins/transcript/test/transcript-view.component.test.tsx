@@ -255,7 +255,16 @@ describe("the transcript", () => {
 		// Durable's own input (a hook's continuation): no author.
 		await write.say({ text: "continue" }, context);
 		w.show();
-		await waitFor(() => assert.equal(userRows().length, 7, "the subagent's two reports are messages too"));
+		// Human + Durable pi.user messages stay uncollapsed; consecutive subagent + agent messages fold behind one Activity strip.
+		await waitFor(() => {
+			assert.equal(userRows().length, 4, "human and authorless messages stay uncollapsed");
+			assert.equal(document.querySelectorAll("[data-transcript-updates]").length, 1, "internal updates collapsed");
+		});
+		await w.page.loaded();
+		await w.page.user.click(document.querySelector<HTMLElement>("[data-updates-toggle]")!);
+		await waitFor(() =>
+			assert.equal(userRows().length, 7, "expanding Activity reveals the subagent and agent messages"),
+		);
 		await waitFor(() =>
 			assert.ok(
 				userRows().some((row) => row.sender === "Leo"),
@@ -370,6 +379,10 @@ describe("the transcript", () => {
 		await w.write.busy({ on: true }, context);
 		await w.write.drawn({ from: ci, note: "page", text: "picked b", queued: true }, context);
 		w.show();
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-updates-toggle]").length, 2));
+		for (const toggle of document.querySelectorAll<HTMLElement>("[data-updates-toggle]")) {
+			await w.page.user.click(toggle);
+		}
 		await waitFor(() =>
 			assert.equal(document.querySelectorAll("[data-transcript-drawn] [data-probe-note]").length, 2),
 		);
@@ -394,12 +407,50 @@ describe("the transcript", () => {
 			"each by its author, from the harness's record",
 		);
 		assert.ok(
-			noteOf([...document.querySelectorAll("[data-transcript-user]")].at(-1))?.includes("Queued"),
-			"the queued one with its note",
+			noteOf(document.querySelector('[data-transcript-updates="queued"]') ?? undefined)?.includes("Queued"),
+			"the queued Activity strip header carries the Queued note",
+		);
+		assert.equal(
+			noteOf([...document.querySelectorAll("[data-transcript-user]")].at(-1)),
+			null,
+			"no duplicate Queued note inside the expanded queued Activity body",
 		);
 	});
 
 	// Ramiz's c6fedb0e8 (p3), ERNDL-1485: a run of queued messages is one sender's, queued the same way.
+	it("puts queued messages above the active working indicator and one Queued note per run of one sender", async () => {
+		const w = await world({ leo: true });
+		const leos = { kind: "person", person: w.person!, name: "Leo" } as const;
+		await w.write.say({ from: w.reader, text: "start" }, context);
+		await w.write.busy({ on: true }, context);
+		await w.write.queue({ from: leos, text: "Leo one" }, context);
+		await w.write.queue({ from: leos, text: "Leo two" }, context);
+		await w.write.queue({ from: w.reader, text: "mine" }, context);
+		w.show();
+		await waitFor(() => {
+			const keys = [...document.querySelectorAll<HTMLElement>("[data-row-key]")].map((row) => row.dataset.rowKey!);
+			const firstQueued = keys.findIndex((key) => key.startsWith("q:"));
+			const working = keys.findIndex((key) => key.startsWith("act:"));
+			assert.ok(firstQueued > 0 && working > firstQueued, `queued above working: ${JSON.stringify(keys)}`);
+		});
+		// Once a tool call commits while still busy, the committed active activity row stays below queued messages.
+		await w.write.call({ tool: "lookup", what: "ls", result: "a" }, context);
+		await waitFor(() => {
+			const keys = [...document.querySelectorAll<HTMLElement>("[data-row-key]")].map((row) => row.dataset.rowKey!);
+			const firstQueued = keys.findIndex((key) => key.startsWith("q:"));
+			const active = keys.findIndex((key) => key.startsWith("act:"));
+			assert.ok(
+				firstQueued > 0 && active > firstQueued,
+				`queued stays above committed active row: ${JSON.stringify(keys)}`,
+			);
+		});
+		const rows = [...document.querySelectorAll("[data-transcript-user][data-pending]")];
+		assert.deepEqual(
+			rows.map((row) => noteOf(row)),
+			[null, "Queued (follow-up)", "Queued (follow-up)"],
+		);
+	});
+
 	it("puts one Queued note on each run of one sender queued the same way", async () => {
 		const w = await world({ leo: true });
 		const leos = { kind: "person", person: w.person!, name: "Leo" } as const;

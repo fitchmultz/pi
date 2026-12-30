@@ -51,7 +51,8 @@ import { plainText } from "./quote-text.ts";
 import { Reveals } from "./reveals.ts";
 import { LoadEarlier } from "./rows/edge-row.tsx";
 import { NoticeStripView } from "./rows/notice-strip.tsx";
-import { activityTarget, type CallRef, goingIndex, type Step, stepId } from "./rows.ts";
+import { WorkingMarkView } from "./rows/working-mark.tsx";
+import { activityTarget, type CallRef, goingIndex, type Step, stepId, streamingParts } from "./rows.ts";
 import { ShownTracker } from "./shown.ts";
 import * as Timeline from "./stand-ins/timeline.tsx";
 import { useShowRun } from "./steps-shown.ts";
@@ -254,9 +255,13 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 			: shownStep;
 	useShowRun(session, spot.conversation, highlight);
 	const going = busy && (live !== undefined || row === current);
-	// Until the reader opens or closes a step, the pressed step is open, else the newest call
-	// still running (it closes as it ends and the next one opens); their first open or close takes over.
-	const running = going ? runningCall(steps, streaming) : undefined;
+	// Suppress the waiting-for-thinking placeholder once the model is already streaming answer text.
+	const answering = useLiveSelection("answer", (answer) => answer !== undefined && streamingParts(answer).text);
+	// Until the reader opens or closes a step, the pressed step is open, else the newest active step (streaming call,
+	// streaming thought, or running call: it closes as it ends and the next one opens); their first open or close takes
+	// over.
+	const running = going ? activeStep(steps, streaming) : undefined;
+	const waitingThinking = going && !answering && running === undefined;
 	const followed = selected ?? running;
 	// Never changed in place: a new array per change (Timeline takes a mutable one).
 	const [chosen, setChosen] = useState<string[]>();
@@ -279,7 +284,16 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 		if (selected !== undefined && !open.includes(selected)) setChosen([...open, selected]);
 	}
 	const root = useRef<HTMLDivElement>(null);
-	useStepScroll(root, selected, steps.length + streaming.length);
+	const lastCommitted = steps.at(-1);
+	const lastLive = streaming.at(-1);
+	const tailKey = waitingThinking
+		? `thinking:${steps.length}`
+		: lastLive !== undefined
+			? `live:${streamingId(lastLive)}`
+			: lastCommitted !== undefined
+				? `step:${stepId(lastCommitted)}`
+				: "";
+	useStepScroll(root, selected, tailKey);
 	if (shownStep === undefined)
 		return earlier === "start" ? <Said text={t("runGone")} /> : <FurtherBack earlier={earlier} />;
 	return (
@@ -306,6 +320,12 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 					),
 				)}
 			</Timeline.Root>
+			{waitingThinking ? (
+				<div className={styles.thinking} data-transcript-steps-thinking="">
+					<WorkingMarkView working />
+					<span>{t("thinking")}</span>
+				</div>
+			) : null}
 		</div>
 	);
 }
@@ -314,12 +334,12 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 const NO_STEPS: readonly Step[] = [];
 
 /**
- * The newest call of a going run not over yet, by its step's id: a streaming one (its arguments still coming), else a
- * committed one with no result.
+ * The newest active step of a going run, by its step's id: the latest streaming call or actively streaming thought,
+ * else a committed call with no result.
  */
-function runningCall(steps: readonly Step[], streaming: readonly StreamingStep[]): string | undefined {
-	const call = streaming.findLast((step) => step.kind === "call");
-	if (call !== undefined) return streamingId(call);
+function activeStep(steps: readonly Step[], streaming: readonly StreamingStep[]): string | undefined {
+	const live = streaming.findLast((step) => step.kind === "call" || (step.kind === "thought" && step.streaming));
+	if (live !== undefined) return streamingId(live);
 	const committed = steps.findLast((step) => step.kind === "call" && step.call.result === undefined);
 	return committed === undefined ? undefined : stepId(committed);
 }
@@ -353,11 +373,15 @@ function FurtherBack({ earlier }: { readonly earlier: Exclude<Earlier, "start"> 
 	);
 }
 
+function lastStepElement(root: HTMLElement): Element | null {
+	return root.querySelector("[data-transcript-steps-thinking]") ?? root.firstElementChild?.lastElementChild ?? null;
+}
+
 /**
  * Scrolls the view to the opened step `step` (its line near the view's top) when it shows and at each press, else to
- * its end; and keeps a view at its end there as steps come (`count`).
+ * its end; and keeps a view at its end there as steps come or transition (`tailKey`).
  */
-function useStepScroll(root: RefObject<HTMLDivElement | null>, step: string | undefined, count: number): void {
+function useStepScroll(root: RefObject<HTMLDivElement | null>, step: string | undefined, tailKey: string): void {
 	const atEnd = useRef(true);
 	useLayoutEffect(() => {
 		const element = root.current;
@@ -365,27 +389,27 @@ function useStepScroll(root: RefObject<HTMLDivElement | null>, step: string | un
 		const target =
 			step === undefined ? null : element.querySelector<HTMLElement>(`[data-step="${CSS.escape(step)}"]`);
 		if (target !== null) target.scrollIntoView({ block: "start" });
-		else element.lastElementChild?.lastElementChild?.scrollIntoView({ block: "end" });
+		else lastStepElement(element)?.scrollIntoView({ block: "end" });
 		atEnd.current = target === null;
 	}, [root, step]);
 	useLayoutEffect(() => {
 		const element = root.current;
-		if (element === null || count === 0) return;
-		const last = element.lastElementChild?.lastElementChild;
+		if (element === null || tailKey === "") return;
+		const last = lastStepElement(element);
 		if (atEnd.current) last?.scrollIntoView({ block: "end" });
-	}, [root, count]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new step is a new last one to watch.
+	}, [root, tailKey]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new or transitioned tail element needs fresh observation.
 	useEffect(() => {
 		const element = root.current;
-		const last = element?.lastElementChild?.lastElementChild;
-		if (element === null || last === undefined || last === null) return;
+		const last = element === null ? null : lastStepElement(element);
+		if (element === null || last === null) return;
 		// The view is at its end while its last step's foot is in sight: then it follows new steps.
 		const watcher = new IntersectionObserver((entries) => {
 			for (const entry of entries) atEnd.current = entry.isIntersecting;
 		});
 		watcher.observe(last);
 		return () => watcher.disconnect();
-	}, [root, count]);
+	}, [root, tailKey]);
 }
 
 /**
