@@ -24,6 +24,7 @@ import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { boundedOutput } from "../scripts/bounded.ts";
 import {
 	componentJobs,
 	componentSeconds,
@@ -186,6 +187,13 @@ describe("the component tests' jobs", () => {
 			componentJobs([], () => 3, plugins),
 			[],
 		);
+	});
+
+	it("groups zero-second files unless grouping is disabled", () => {
+		const grouped = componentJobs(files, () => 0, plugins, 120);
+		assert.equal(grouped.length, 1);
+		assert.deepEqual([...grouped[0]!.files].sort(), files);
+		assert.equal(componentJobs(files, () => 0, plugins, 0).length, files.length);
 	});
 
 	it("hold every file, whatever the seconds: tiny budgets, a file of no time, one longer than its share", () => {
@@ -433,6 +441,35 @@ const RUNNER = fileURLToPath(new URL("../scripts/test.ts", import.meta.url));
 const ROAM = fileURLToPath(new URL("..", import.meta.url));
 
 describe("the runner's options", () => {
+	it("rejects invalid numeric concurrency and timeout inputs before running any job", () => {
+		for (const [option, value] of [
+			["--concurrency", "NaN"],
+			["--browser-concurrency", ""],
+			["--heavy-concurrency", "Infinity"],
+			["--file-timeout", "-1"],
+			["PI_ROAM_TEST_CONCURRENCY", "0"],
+		] as const) {
+			const fromEnv = option === "PI_ROAM_TEST_CONCURRENCY";
+			const run = spawnSync(
+				process.execPath,
+				[RUNNER, ...(fromEnv ? [] : [`${option}=${value}`]), "test/nonexistent.test.ts"],
+				{
+					cwd: ROAM,
+					env: {
+						...process.env,
+						NODE_TEST_CONTEXT: undefined,
+						PI_ROAM_TEST_CONCURRENCY: fromEnv ? value : undefined,
+					},
+					encoding: "utf8",
+					timeout: 15_000,
+				},
+			);
+			assert.ifError(run.error);
+			assert.equal(run.status, 2, run.stderr);
+			assert.ok(run.stderr.includes(`${option} takes a positive number`), run.stderr);
+		}
+	});
+
 	it("takes --name and --node-arg before or after a file", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-roam-test-options-"));
 		try {
@@ -465,6 +502,29 @@ describe("the runner's options", () => {
 		}
 	});
 });
+
+it(
+	"cancels a command's escalation once SIGTERM has stopped its process",
+	{ skip: process.platform === "win32" },
+	async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const signal = process.kill.bind(process);
+		const kill = t.mock.method(process, "kill", (pid: number, name?: NodeJS.Signals | number) =>
+			name === "SIGTERM" ? signal(pid, name) : true,
+		);
+		const finished = assert.rejects(
+			boundedOutput(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { seconds: 1 }),
+			/killed after 1 s/,
+		);
+		t.mock.timers.tick(1_000);
+		await finished;
+		t.mock.timers.tick(10_000);
+		assert.deepEqual(
+			kill.mock.calls.map((call) => call.arguments[1]),
+			["SIGTERM"],
+		);
+	},
+);
 
 describe("the runner's look at the installed packages", () => {
 	it("ends the run before anything runs when they differ from package-lock.json, saying so in one line", () => {

@@ -12,6 +12,7 @@ const scripts = [
 	"scripts/test-suite.sh",
 	"packages/tui/native/darwin/build.sh",
 	"packages/tui/native/linux/build.sh",
+	"apps/roam/test/process-chromium/chromium.sh",
 ];
 const upstreamRef = requireUpstreamRef();
 const upstreamWorkflows = new Set(

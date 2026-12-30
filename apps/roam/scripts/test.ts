@@ -181,7 +181,7 @@ const NODE_TEST = [
 
 const timings: Timings = readTimings(values.timings);
 const concurrency = pickConcurrency();
-const fileTimeoutMs = Number(values["file-timeout"]) * 1000;
+const fileTimeoutMs = positiveNumber(values["file-timeout"], "--file-timeout") * 1000;
 const logs = values.logs ?? mkdtempSync(join(tmpdir(), "pi-roam-test-"));
 mkdirSync(logs, { recursive: true });
 
@@ -368,13 +368,27 @@ function sharded(files: string[]): string[] {
 /** The counts for this machine, each overridden by its option (the files' also by PI_ROAM_TEST_CONCURRENCY). */
 function pickConcurrency(): Concurrency {
 	const picked = concurrencyFor(availableParallelism(), totalmem());
-	const given = (option: string | undefined, fallback: number): number =>
-		option === undefined ? fallback : Math.max(1, Number(option));
+	const fromEnv = process.env.PI_ROAM_TEST_CONCURRENCY;
+	const given = (option: string | undefined, name: string, fallback: number): number =>
+		option === undefined ? fallback : Math.max(1, positiveNumber(option, name));
 	return {
-		files: given(values.concurrency ?? process.env.PI_ROAM_TEST_CONCURRENCY, picked.files),
-		browser: given(values["browser-concurrency"], picked.browser),
-		heavy: given(values["heavy-concurrency"], picked.heavy),
+		files: given(
+			values.concurrency ?? fromEnv,
+			values.concurrency === undefined ? "PI_ROAM_TEST_CONCURRENCY" : "--concurrency",
+			picked.files,
+		),
+		browser: given(values["browser-concurrency"], "--browser-concurrency", picked.browser),
+		heavy: given(values["heavy-concurrency"], "--heavy-concurrency", picked.heavy),
 	};
+}
+
+function positiveNumber(value: string, name: string): number {
+	const number = Number(value);
+	if (!Number.isFinite(number) || number <= 0) {
+		console.error(`Pi Roam tests: ${name} takes a positive number, not ${JSON.stringify(value)}`);
+		process.exit(2);
+	}
+	return number;
 }
 
 /** The files to run: the ones named, else every test file; the browser files and the component tests apart. */

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
 import { mkdtempSync, rmSync } from "node:fs";
-import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isMainThread, Worker, workerData } from "node:worker_threads";
@@ -18,7 +17,15 @@ if (isMainThread) {
 		const results = await Promise.allSettled(Array.from({ length: concurrency }, async (_, index) => {
 			const names = packages.filter((_, i) => i % concurrency === index).map((pkg) => pkg.name);
 			const worker = new Worker(new URL(import.meta.url), { workerData: { root, manifestPath, names } });
-			const [code] = await once(worker, "exit");
+			const code = await new Promise((resolve, reject) => {
+				/** @type {Error | undefined} */
+				let failure;
+				worker.once("error", (error) => { failure = error; });
+				worker.once("exit", (code) => {
+					if (failure !== undefined) reject(failure);
+					else resolve(code);
+				});
+			});
 			if (code !== 0) throw new Error(`Package checks for ${names.join(", ")} exited with ${code}`);
 		}));
 		for (const result of results) {

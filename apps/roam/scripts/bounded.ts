@@ -33,6 +33,7 @@ function run(command: string, args: readonly string[], bounds: Bounds, stdout: "
 		const chunks: Buffer[] = [];
 		child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
 		let timedOut = false;
+		let killTimer: NodeJS.Timeout | undefined;
 		const kill = (signal: NodeJS.Signals): void => {
 			try {
 				// A negative pid names the group.
@@ -44,14 +45,16 @@ function run(command: string, args: readonly string[], bounds: Bounds, stdout: "
 		const timer = setTimeout(() => {
 			timedOut = true;
 			kill("SIGTERM");
-			setTimeout(() => kill("SIGKILL"), GRACE_MS).unref();
+			killTimer = setTimeout(() => kill("SIGKILL"), GRACE_MS).unref();
 		}, bounds.seconds * 1000);
 		child.on("error", (error) => {
 			clearTimeout(timer);
+			clearTimeout(killTimer);
 			reject(error);
 		});
 		child.on("close", (code, signal) => {
 			clearTimeout(timer);
+			clearTimeout(killTimer);
 			const shown = `${command} ${args.join(" ")}`;
 			if (timedOut) reject(new Error(`${shown}: killed after ${bounds.seconds} s`));
 			else if (code !== 0) reject(new Error(`${shown}: failed (${signal ?? `exit ${code}`})`));

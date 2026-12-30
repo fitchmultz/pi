@@ -190,7 +190,7 @@ export function componentJobs(
 		.map((file) => ({ file, plugins: pluginsOf(file), seconds: secondsOf(file) }))
 		.sort((a, b) => (a.plugins === b.plugins ? compare(a.file, b.file) : compare(a.plugins, b.plugins)));
 	const whole = ordered.reduce((sum, { seconds }) => sum + seconds, 0);
-	const share = most === 0 ? 0 : whole / Math.ceil(whole / most);
+	const share = most === 0 ? 0 : whole === 0 ? most : whole / Math.ceil(whole / most);
 	const groups: { readonly files: string[]; seconds: number }[] = [];
 	let before = 0;
 	let last = -1;

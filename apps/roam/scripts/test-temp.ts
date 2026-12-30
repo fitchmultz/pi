@@ -70,8 +70,10 @@ export interface Seen {
 	readonly start: string;
 	/** Whether it has a controlling terminal. */
 	readonly tty: boolean;
-	/** Its command line's arguments (only when asked; where `ps` gives only the whole line, its words). */
+	/** Its exact command-line arguments where `/proc` gives them. */
 	readonly args: readonly string[];
+	/** A Node process's command line where `ps` gives it flattened, without argument boundaries. */
+	readonly command?: string;
 	/** Its environment's `name=value` entries (Linux), none where the system doesn't say them. */
 	readonly env: readonly string[];
 }
@@ -426,7 +428,33 @@ function launchedBy(seen: Seen, folder: string): boolean {
 		)
 			return true;
 	}
-	return isCopyOf(seen.args, under);
+	if (seen.command === undefined) return isCopyOf(seen.args, under);
+	const args = copyArgsFromCommand(seen.command, folder);
+	return args !== undefined && isCopyOf(args, under);
+}
+
+/**
+ * Recover the relevant arguments by the launch's repeated install and run paths. `ps` joins the arguments with
+ * spaces, including any spaces inside those paths, so splitting the whole line cannot recover them.
+ */
+function copyArgsFromCommand(command: string, folder: string): string[] | undefined {
+	const launch =
+		/^(node|\/.*?\/node|\/node) (?:--\S+ )*(\/.*?\/(?:src\/supervisor\.ts|dist\/supervisor\.js)) (.*)$/.exec(command);
+	if (launch === null) return undefined;
+	const [, node, entry, tail] = launch;
+	const server = serverEntry(entry);
+	const serverAt = tail.lastIndexOf(` ${server} server`);
+	if (serverAt === -1) return undefined;
+	const paths = tail.slice(0, serverAt);
+	const stateAt = paths.indexOf(` ${folder}`);
+	if (stateAt === -1) return undefined;
+	const data = paths.slice(0, stateAt);
+	const state = paths.slice(stateAt + 1).replace(/(?: --\S+)+$/, "");
+	return [node, entry, data, state, server, ...tail.slice(serverAt + server.length + 2).split(" ")];
+}
+
+function serverEntry(supervisor: string): string {
+	return supervisor.slice(0, -"supervisor.ts".length) + (supervisor.endsWith(".js") ? "pi-roam.js" : "bin.ts");
 }
 
 /**
@@ -456,7 +484,7 @@ function isCopyOf(args: readonly string[], under: (path: string) => boolean): bo
 	if (data === undefined || state === undefined || !under(data) || !under(state)) return false;
 	at += 3;
 	while (args[at]?.startsWith("--")) at++;
-	const server = entry.slice(0, -"supervisor.ts".length) + (release ? "pi-roam.js" : "bin.ts");
+	const server = serverEntry(entry);
 	if (args[at] !== server || args[at + 1] !== "server") return false;
 	const flags = args.slice(at + 2);
 	let next = 0;
@@ -518,10 +546,10 @@ function statFields(stat: string): string[] {
 
 /** macOS and other systems with `ps`: no environments, the command line as one string (best effort). */
 const PS: ProcessTable = {
-	list() {
+	list(withArgs) {
 		const uid = process.getuid?.();
 		const all: Seen[] = [];
-		const lines = ps(["-axww", "-o", "uid=,pid=,ppid=,pgid=,tty=,stat=,lstart=,command="], false);
+		const lines = ps(["-axww", "-o", "uid=,pid=,ppid=,pgid=,tty=,stat=,lstart=,ucomm=,command="], false);
 		if (lines === undefined) throw new Error("ps failed");
 		for (const line of lines) {
 			if (line.trim() === "") continue;
@@ -540,7 +568,8 @@ const PS: ProcessTable = {
 				pgid: Number(match[4]),
 				tty: match[5] !== "??" && match[5] !== "-",
 				start: match[7],
-				args: (match[8] ?? "").split(/\s+/),
+				args: [],
+				...(withArgs && match[8]?.startsWith("node ") ? { command: match[8].slice(5).trimStart() } : {}),
 				env: [],
 			});
 		}

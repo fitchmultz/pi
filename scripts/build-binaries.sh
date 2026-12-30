@@ -123,7 +123,6 @@ cd packages/coding-agent
 
 # Clean previous builds
 rm -rf "$OUTPUT_DIR"
-mkdir -p "$OUTPUT_DIR"/{darwin-arm64,linux-x64,linux-arm64}
 
 # Determine which platforms to build
 if [[ -n "$PLATFORM" ]]; then
@@ -133,6 +132,7 @@ else
 fi
 
 for platform in "${PLATFORMS[@]}"; do
+    mkdir -p "$OUTPUT_DIR/$platform"
     echo "Building for $platform..."
     bun_target="bun-$platform"
     if [[ "$platform" == *-x64 ]]; then

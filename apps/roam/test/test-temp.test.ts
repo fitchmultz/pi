@@ -15,6 +15,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	utimesSync,
@@ -354,15 +355,19 @@ describe("a run's processes", { skip: SIGNALS }, () => {
 	});
 
 	it("a stale run's launched copy ends before its folder goes; a live run, a link and its target are left", async () => {
-		const base = mkdtempSync(join(tmpdir(), "pi-roam-reap-"));
-		const { env, root } = home(base);
-		const install = installIn(join(base, "copy"));
+		const base = realpathSync(mkdtempSync(join(tmpdir(), "pi-roam-reap-")));
+		const { env, root } = home(join(base, "home with spaces"));
+		const install = installIn(join(base, "copy with  spaces"));
+		const runtime = join(base, "node runtime");
+		mkdirSync(runtime);
+		const node = join(runtime, "node");
+		symlinkSync(process.execPath, node);
 		const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
 		const copies: Record<string, Started>[] = [];
 		const copy = async (folder: string, seen?: string): Promise<Record<string, Started>> => {
 			mkdirSync(join(folder, "data"), { recursive: true });
 			const pids = join(base, `${copies.length}.json`);
-			spawn(process.execPath, supervisorArgs(install, folder), {
+			spawn(node, supervisorArgs(install, folder), {
 				cwd: base,
 				env: {
 					PATH: process.env.PATH,

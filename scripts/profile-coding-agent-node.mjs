@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { detached, terminate } from "./performance/terminate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -15,6 +16,8 @@ const defaultNodeProfileDir = join(repoRoot, "profiles-node");
 const defaultBunProfileDir = join(repoRoot, "profiles-bun");
 const agentDirEnvName = "PI_CODING_AGENT_DIR";
 const startupBenchmarkEnvName = "PI_STARTUP_BENCHMARK";
+const RPC_TIMEOUT_MS = 30_000;
+const RPC_KILL_GRACE_MS = 1_000;
 
 function printHelp() {
 	console.log(`Usage:
@@ -276,8 +279,13 @@ function toMetricName(label) {
 
 async function waitForExit(child, errorPrefix) {
 	return await new Promise((resolve, reject) => {
-		child.once("error", reject);
+		let failure;
+		child.on("error", (error) => { failure ??= error; });
 		child.once("close", (code, signal) => {
+			if (failure) {
+				reject(failure);
+				return;
+			}
 			if (signal) {
 				reject(new Error(`${errorPrefix} exited from signal ${signal}`));
 				return;
@@ -292,57 +300,36 @@ async function runBuild(bundle) {
 		`Building dependencies and the ${bundle ? "bundled" : "unbundled"} coding-agent Node entrypoint...\n`,
 	);
 	const startedAt = performance.now();
-	const commands = [
+	const child = spawn(
+		process.execPath,
+		[join(__dirname, "build.mjs"), ...(bundle ? [] : ["--unbundled"]), "coding-agent"],
 		{
-			label: "Dependency build",
-			args: [
-				"run",
-				"build",
-				"--workspace",
-				"packages/tui",
-				"--workspace",
-				"packages/telemetry",
-				"--workspace",
-				"packages/ai",
-				"--workspace",
-				"packages/agent",
-			],
-		},
-		{
-			label: "Coding-agent build",
-			args: ["run", bundle ? "build" : "build:unbundled", "--workspace", "packages/coding-agent"],
-		},
-	];
-
-	for (const command of commands) {
-		const child = spawn("npm", command.args, {
 			cwd: repoRoot,
 			env: process.env,
 			stdio: ["ignore", "pipe", "pipe"],
-			shell: process.platform === "win32",
-		});
+		},
+	);
 
-		let stdout = "";
-		let stderr = "";
-		child.stdout.setEncoding("utf8");
-		child.stdout.on("data", (chunk) => {
-			stdout += chunk;
-		});
-		child.stderr.setEncoding("utf8");
-		child.stderr.on("data", (chunk) => {
-			stderr += chunk;
-		});
+	let stdout = "";
+	let stderr = "";
+	child.stdout.setEncoding("utf8");
+	child.stdout.on("data", (chunk) => {
+		stdout += chunk;
+	});
+	child.stderr.setEncoding("utf8");
+	child.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
 
-		const exitCode = await waitForExit(child, command.label);
-		if (exitCode !== 0) {
-			if (stdout.trim()) {
-				process.stdout.write(`${stdout}${stdout.endsWith("\n") ? "" : "\n"}`);
-			}
-			if (stderr.trim()) {
-				process.stderr.write(`${stderr}${stderr.endsWith("\n") ? "" : "\n"}`);
-			}
-			throw new Error(`${command.label} failed with exit code ${exitCode}`);
+	const exitCode = await waitForExit(child, "Coding-agent build");
+	if (exitCode !== 0) {
+		if (stdout.trim()) {
+			process.stdout.write(`${stdout}${stdout.endsWith("\n") ? "" : "\n"}`);
 		}
+		if (stderr.trim()) {
+			process.stderr.write(`${stderr}${stderr.endsWith("\n") ? "" : "\n"}`);
+		}
+		throw new Error(`Coding-agent build failed with exit code ${exitCode}`);
 	}
 
 	process.stdout.write(`Build completed in ${formatMs(performance.now() - startedAt)}\n`);
@@ -446,6 +433,7 @@ async function runRpcBenchmarkRun({ runtime, runIndex, measuredIndex, options, p
 		cwd: packageDir,
 		env: createBenchmarkEnv(options, isolatedAgentDir),
 		stdio: ["pipe", "pipe", "pipe"],
+		detached,
 		shell: process.platform === "win32" && runtime === "bun",
 	});
 
@@ -455,18 +443,34 @@ async function runRpcBenchmarkRun({ runtime, runIndex, measuredIndex, options, p
 	let responseError;
 	const requestId = `startup-benchmark-${runNumber}`;
 	const startedAt = performance.now();
+	let deadline = setTimeout(() => failResponse("Timed out waiting for RPC get_state response"), RPC_TIMEOUT_MS);
+	let killTimer;
+	/** @param {string} message */
+	function failResponse(message) {
+		if (responseError !== undefined) return;
+		responseError = new Error(message);
+		clearTimeout(deadline);
+		child.stdin.end();
+		// Give the launcher and worker a chance to exit on EOF before forcing the process group down.
+		killTimer = setTimeout(() => {
+			terminate(child, "SIGKILL");
+			// A detached descendant can inherit these pipes even after the benchmark process exits.
+			child.stdout.destroy();
+			child.stderr.destroy();
+		}, RPC_KILL_GRACE_MS);
+	}
 
 	child.stdout.setEncoding("utf8");
 	child.stdout.on("data", (chunk) => {
 		stdoutBuffer = splitJsonLines(stdoutBuffer + chunk, (line) => {
-			if (line.trim() === "") {
+			if (responseError !== undefined || line.trim() === "") {
 				return;
 			}
 			let parsed;
 			try {
 				parsed = JSON.parse(line);
 			} catch (error) {
-				responseError = error instanceof Error ? error.message : String(error);
+				failResponse(`Invalid RPC JSON: ${error instanceof Error ? error.message : String(error)}`);
 				return;
 			}
 
@@ -475,14 +479,15 @@ async function runRpcBenchmarkRun({ runtime, runIndex, measuredIndex, options, p
 			}
 
 			if (parsed.success !== true) {
-				responseError = typeof parsed.error === "string" ? parsed.error : "get_state failed";
+				failResponse(typeof parsed.error === "string" && parsed.error !== "" ? parsed.error : "get_state failed");
 				return;
 			}
 
-			if (readyElapsedMs === undefined) {
-				readyElapsedMs = performance.now() - startedAt;
-				child.stdin.end();
-			}
+			if (readyElapsedMs !== undefined) return;
+			readyElapsedMs = performance.now() - startedAt;
+			clearTimeout(deadline);
+			deadline = setTimeout(() => failResponse("Timed out waiting for RPC benchmark to exit"), RPC_TIMEOUT_MS);
+			child.stdin.end();
 		});
 	});
 
@@ -491,13 +496,22 @@ async function runRpcBenchmarkRun({ runtime, runIndex, measuredIndex, options, p
 		stderr += chunk;
 	});
 
+	child.stdin.on("error", (error) => failResponse(error.message));
 	child.stdin.setDefaultEncoding("utf8");
 	child.stdin.write(`${JSON.stringify({ id: requestId, type: "get_state" })}\n`);
 
-	const exitCode = await waitForExit(child, `Benchmark ${measuredIndex === undefined ? `warmup ${runNumber}` : `run ${measuredIndex}`}`);
+	let exitCode;
+	try {
+		exitCode = await waitForExit(child, `Benchmark ${measuredIndex === undefined ? `warmup ${runNumber}` : `run ${measuredIndex}`}`);
+	} catch (error) {
+		throw responseError ?? error;
+	} finally {
+		clearTimeout(deadline);
+		clearTimeout(killTimer);
+	}
 
-	if (responseError) {
-		throw new Error(responseError);
+	if (responseError !== undefined) {
+		throw responseError;
 	}
 	if (readyElapsedMs === undefined) {
 		throw new Error(stderr.trim() || "RPC benchmark did not receive get_state response");

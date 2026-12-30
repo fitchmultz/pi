@@ -102,6 +102,7 @@
 		"profile-coding-agent-node.test.mjs",
 		"remark-html-anchors.mjs",
 		"run-script.mjs",
+		"script-process-lifetime.test.mjs",
 		"session-transcripts.test.mjs",
 		"smoke-test-background-command-bundle.mjs",
 		"smoke-test-codemode-background.mjs",

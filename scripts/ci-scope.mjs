@@ -67,6 +67,9 @@ export const MAC_RUNNER_SCRIPTS = new Set([
 	"scripts/ci-mac-capacity.mjs",
 	"scripts/test-suite.sh",
 	"scripts/build.mjs",
+	"scripts/compile.mjs",
+	"scripts/run-script.mjs",
+	"scripts/package-files.mjs",
 	"test.sh",
 ]);
 const MAC_CODING_AGENT_PATHS = new Set([
@@ -74,6 +77,8 @@ const MAC_CODING_AGENT_PATHS = new Set([
 	"scripts/workspace-build.test.mjs",
 	"scripts/test-runner.test.mjs",
 	"scripts/test-runner-exec.mjs",
+	"scripts/build-coding-agent-bundle.mjs",
+	"scripts/smoke-test-background-command-bundle.mjs",
 ]);
 const MAC_IGNORED_PACKAGES = new Set(["ai", "codemode", "mcp", "schema", "telemetry"]);
 const MAC_PACKAGE_SUITES = new Map([

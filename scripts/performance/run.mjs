@@ -291,6 +291,7 @@ function sourceIdentity(root) {
 	return { revision, sourceSha256: hash(JSON.stringify(sourceHashes)), sourceHashes };
 }
 const identities = Object.fromEntries(roots.map(([label, root]) => [label, sourceIdentity(root)]));
+const SOURCE_CHANGED = "Measured source changed; discard this comparison";
 const fixtureHashes = hashes(directory, () => true);
 const npmScratch = mkdtempSync(join(tmpdir(), "pi-perf-npm-"));
 let npmVersion;
@@ -429,8 +430,8 @@ function waitForClose(child, state) {
 	});
 }
 
-/** @param {Benchmark} benchmark @param {Attempt} attempt @param {string} root */
-function verify(benchmark, attempt, root) {
+/** @param {Benchmark} benchmark @param {Attempt} attempt */
+function verify(benchmark, attempt) {
 	const proof = attempt.records.flatMap((record) => {
 		if (typeof record !== "object" || record === null || !("verification" in record)) {
 			return [];
@@ -440,10 +441,6 @@ function verify(benchmark, attempt, root) {
 	const { name } = benchmark;
 	assert.equal(attempt.code, 0, `${name} failed; see ${attempt.log}`);
 	assert.ok(proof.length > 0, `${name} emitted no output witness`);
-	assert.ok(
-		sourceIdentity(root).sourceSha256 === identities[attempt.label]?.sourceSha256,
-		"Measured source changed; discard this comparison",
-	);
 	// Build source changes legitimately change dist; pack comparisons must use --artifact-repo for one payload.
 	if (benchmark.group === "build" || (benchmark.group === "pack" && artifactRepo === undefined)) {
 		return;
@@ -532,7 +529,7 @@ async function run(benchmark, trial, [label, root]) {
 			attempt.code = code;
 			attempt.status = "verifying";
 			saveManifest();
-			verify(benchmark, attempt, root);
+			verify(benchmark, attempt);
 			attempt.verified = true;
 			attempt.status = "passed";
 			saveManifest();
@@ -567,9 +564,31 @@ async function runTrials(benchmark) {
 	}
 	return true;
 }
-for (const benchmark of chosen) {
-	if (!(await runTrials(benchmark))) {
-		break;
+try {
+	for (const benchmark of chosen) {
+		if (!(await runTrials(benchmark))) {
+			break;
+		}
+	}
+} finally {
+	// Hash outside the trial loop: repeated full-tree reads disturb the caches and scale with sample count.
+	const changed = new Set(
+		roots.filter(([label, root]) => sourceIdentity(root).sourceSha256 !== identities[label]?.sourceSha256)
+			.map(([label]) => label),
+	);
+	if (changed.size > 0) {
+		for (const attempt of manifest.results) {
+			if (!changed.has(attempt.label)) {
+				continue;
+			}
+			attempt.status = "failed";
+			attempt.verified = false;
+			attempt.error ??= SOURCE_CHANGED;
+			appendFileSync(join(out, attempt.log), `${SOURCE_CHANGED}\n`);
+		}
+		saveManifest();
+		console.error(`${SOURCE_CHANGED} (${[...changed].join(", ")})`);
+		process.exitCode ||= 1;
 	}
 }
 if (process.exitCode === undefined || process.exitCode === 0) {

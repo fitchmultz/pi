@@ -162,128 +162,135 @@ if (import.meta.main) {
 
 	// The launcher, as a person runs it: `pi-roam` found on a bare PATH, through its link to `current`. Short paths: a
 	// Pi's socket paths must fit macOS's 103 bytes.
-	const scratch = await realpath(await mkdtemp(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "p4t-")));
-	const env = {
-		HOME: join(scratch, "home"),
-		PATH: `${join(out, "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
-		TMPDIR: join(scratch, "tmp"),
-	};
-	await mkdir(env.HOME);
-	await mkdir(env.TMPDIR);
-	const pi = join(scratch, "pi");
-	await mkdir(pi, { mode: 0o700 });
-	await cp(join(ROAM, "test", "plugins", "probe"), join(pi, "plugins", "probe"), { recursive: true });
-	// The launcher runs Node by the build's link, Pi Roam then by its real path (`process.execPath`).
-	const node = await realpath(join(install, "node", nodeName, "bin", "node"));
-	const nodes = [join(build, "node", "bin", "node"), node];
-	const piRoam = (...args: string[]): Promise<string> =>
-		boundedOutput("pi-roam", [...args, "--dir", pi], { env, seconds: 180 });
+	const scratch = await mkdtemp(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "p4t-"));
 	try {
-		const started = await piRoam("--port", "0");
-		check(/^Pi Roam on /m.test(started), `pi-roam started: ${started}`);
-		const status = await piRoam("status");
-		const row = (name: string): number | undefined => {
-			const value = new RegExp(`^  ${name}\\s+(\\d+)$`, "m").exec(status)?.[1];
-			return value === undefined ? undefined : Number(value);
+		const scratchPath = await realpath(scratch);
+		const env = {
+			HOME: join(scratchPath, "home"),
+			PATH: `${join(out, "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
+			TMPDIR: join(scratchPath, "tmp"),
 		};
-		const server = row("pid");
-		check(server !== undefined, `pi-roam status: ${status}`);
-		check(row("build") === Number(manifest.build), `pi-roam status names no build ${manifest.build}: ${status}`);
-		// A runner with libatomic installed would otherwise pass even if the Node piece needed the system copy.
-		if (process.platform === "linux") {
-			const library = await realpath(join(build, "node", "lib", "libatomic.so.1"));
-			const maps = await readFile(`/proc/${server}/maps`, "utf8");
-			check(
-				maps.split("\n").some((line) => line.endsWith(` ${library}`)),
-				`server did not load ${library}`,
-			);
-		}
-		const top = row("supervisor") ?? server!;
-		// Every process of the Pi, checked when first seen: sampled while the apply builds (Chord stops esbuild's
-		// service when it is idle) and once a session's worker runs.
-		const seen = new Map<number, string>();
-		const sample = async (): Promise<void> => {
-			for (const { pid, command } of descendants(top)) {
-				if (seen.has(pid)) continue;
-				// `undefined`: the process ended before its environment was read.
-				const environment = await environmentOf(pid).catch(() => undefined);
-				if (environment === undefined) continue;
-				// Read at all: macOS's `ps` shows nothing of a platform binary's.
-				check(environment.includes(`HOME=${env.HOME}`), `${pid}'s environment was not read`);
-				const leaked = OWN_VARIABLES.filter((name) => environment.includes(`${name}=`));
-				check(leaked.length === 0, `${pid} (${command}) has ${leaked.join(", ")}`);
+		await mkdir(env.HOME);
+		await mkdir(env.TMPDIR);
+		const pi = join(scratchPath, "pi");
+		await mkdir(pi, { mode: 0o700 });
+		await cp(join(ROAM, "test", "plugins", "probe"), join(pi, "plugins", "probe"), { recursive: true });
+		// The launcher runs Node by the build's link, Pi Roam then by its real path (`process.execPath`).
+		const node = await realpath(join(install, "node", nodeName, "bin", "node"));
+		const nodes = [join(build, "node", "bin", "node"), node];
+		const piRoam = (...args: string[]): Promise<string> =>
+			boundedOutput("pi-roam", [...args, "--dir", pi], { env, seconds: 180 });
+		try {
+			const started = await piRoam("--port", "0");
+			check(/^Pi Roam on /m.test(started), `pi-roam started: ${started}`);
+			const status = await piRoam("status");
+			const row = (name: string): number | undefined => {
+				const value = new RegExp(`^  ${name}\\s+(\\d+)$`, "m").exec(status)?.[1];
+				return value === undefined ? undefined : Number(value);
+			};
+			const server = row("pid");
+			check(server !== undefined, `pi-roam status: ${status}`);
+			check(row("build") === Number(manifest.build), `pi-roam status names no build ${manifest.build}: ${status}`);
+			// A runner with libatomic installed would otherwise pass even if the Node piece needed the system copy.
+			if (process.platform === "linux") {
+				const library = await realpath(join(build, "node", "lib", "libatomic.so.1"));
+				const maps = await readFile(`/proc/${server}/maps`, "utf8");
 				check(
-					[...nodes, esbuild].some((runs) => command.startsWith(`${runs} `)),
-					`${pid} runs ${command}`,
+					maps.split("\n").some((line) => line.endsWith(` ${library}`)),
+					`server did not load ${library}`,
 				);
-				seen.set(pid, command);
-				console.log(`install-trial: ${pid} ${command.slice(0, 160)}`);
 			}
-		};
-		let applying = true;
-		const applied = piRoam("apply").finally(() => {
-			applying = false;
-		});
-		while (applying) {
+			const top = row("supervisor") ?? server!;
+			// Every process of the Pi, checked when first seen: sampled while the apply builds (Chord stops esbuild's
+			// service when it is idle) and once a session's worker runs.
+			const seen = new Map<number, string>();
+			const sample = async (): Promise<void> => {
+				for (const { pid, command } of descendants(top)) {
+					if (seen.has(pid)) continue;
+					// `undefined`: the process ended before its environment was read.
+					const environment = await environmentOf(pid).catch(() => undefined);
+					if (environment === undefined) continue;
+					// Read at all: macOS's `ps` shows nothing of a platform binary's.
+					check(environment.includes(`HOME=${env.HOME}`), `${pid}'s environment was not read`);
+					const leaked = OWN_VARIABLES.filter((name) => environment.includes(`${name}=`));
+					check(leaked.length === 0, `${pid} (${command}) has ${leaked.join(", ")}`);
+					check(
+						[...nodes, esbuild].some((runs) => command.startsWith(`${runs} `)),
+						`${pid} runs ${command}`,
+					);
+					seen.set(pid, command);
+					console.log(`install-trial: ${pid} ${command.slice(0, 160)}`);
+				}
+			};
+			let applying = true;
+			const applied = piRoam("apply");
+			const applyFinished = (): void => {
+				applying = false;
+			};
+			// Observe failures while sampling. Read the original result below so an apply failure still fails the trial.
+			void applied.then(applyFinished, applyFinished);
+			while (applying) {
+				await sample();
+				await sleep(50);
+			}
+			console.log(`install-trial: pi-roam apply:\n${await applied}`);
+			const asked = await askServer(pi, { kind: "command", name: "probe.start" }, 120_000);
+			check(asked.kind === "answered" && asked.answer.kind === "answer", `probe.start: ${JSON.stringify(asked)}`);
 			await sample();
-			await sleep(50);
+			const commands = [...seen.values()];
+			check(
+				commands.some((command) => command.startsWith(`${esbuild} `)),
+				"no esbuild service ran from the Node piece",
+			);
+			check(
+				commands.some((command) => command.includes("worker.js")),
+				"no session's worker ran",
+			);
+			console.log(
+				`install-trial: ${seen.size} processes on the build's Node and esbuild, none with ${OWN_VARIABLES.join(" or ")}`,
+			);
+			const restarted = await piRoam("restart");
+			check(/^Pi Roam on /m.test(restarted), `pi-roam restarted: ${restarted}`);
+			check((await piRoam("stop")).trim() === "stopped", "pi-roam stop did not stop it");
+		} finally {
+			await piRoam("stop", "--wait", "1").catch(() => undefined);
 		}
-		console.log(`install-trial: pi-roam apply:\n${await applied}`);
-		const asked = await askServer(pi, { kind: "command", name: "probe.start" }, 120_000);
-		check(asked.kind === "answered" && asked.answer.kind === "answer", `probe.start: ${JSON.stringify(asked)}`);
-		await sample();
-		const commands = [...seen.values()];
-		check(
-			commands.some((command) => command.startsWith(`${esbuild} `)),
-			"no esbuild service ran from the Node piece",
-		);
-		check(
-			commands.some((command) => command.includes("worker.js")),
-			"no session's worker ran",
-		);
-		console.log(
-			`install-trial: ${seen.size} processes on the build's Node and esbuild, none with ${OWN_VARIABLES.join(" or ")}`,
-		);
-		const restarted = await piRoam("restart");
-		check(/^Pi Roam on /m.test(restarted), `pi-roam restarted: ${restarted}`);
-		check((await piRoam("stop")).trim() === "stopped", "pi-roam stop did not stop it");
-	} finally {
-		await piRoam("stop", "--wait", "1").catch(() => undefined);
-	}
 
-	// Pi Roam's release test against the build, on its Node, with test:release's flags. Skipped: "under a nested install
-	// too" and "installs from a moved copy of the release" install the build's package.json with its sibling tarballs,
-	// which the build does not keep; "`pi-roam plugin new --release`" makes a plugin against a local release's tarballs
-	// (`install/package.json` beside them), which the build is not; "forks a session's worker" finds the server's children
-	// through /proc, which only Linux has (the worker ran above).
-	const skipped = [
-		"under a nested install too",
-		"installs from a moved copy of the release",
-		"own `pi-roam plugin new --release`",
-		...(process.platform === "linux" ? [] : ["forks a session's worker"]),
-	];
-	await bounded(
-		node,
-		[
-			"--conditions=source",
-			"--disable-warning=ExperimentalWarning",
-			"--test",
-			"--test-concurrency=1",
-			"--test-timeout=900000",
-			"--test-force-exit",
-			...skipped.map((name) => `--test-skip-pattern=${name}`),
-			"test/release/release.test.ts",
-		],
-		{
-			cwd: ROAM,
-			env: {
-				...env,
-				PATH: `${join(build, "node", "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
-				PI_ROAM_RELEASE: await realpath(build),
+		// Pi Roam's release test against the build, on its Node, with test:release's flags. Skipped: "under a nested install
+		// too" and "installs from a moved copy of the release" install the build's package.json with its sibling tarballs,
+		// which the build does not keep; "`pi-roam plugin new --release`" makes a plugin against a local release's tarballs
+		// (`install/package.json` beside them), which the build is not; "forks a session's worker" finds the server's children
+		// through /proc, which only Linux has (the worker ran above).
+		const skipped = [
+			"under a nested install too",
+			"installs from a moved copy of the release",
+			"own `pi-roam plugin new --release`",
+			...(process.platform === "linux" ? [] : ["forks a session's worker"]),
+		];
+		await bounded(
+			node,
+			[
+				"--conditions=source",
+				"--disable-warning=ExperimentalWarning",
+				"--test",
+				"--test-concurrency=1",
+				"--test-timeout=900000",
+				"--test-force-exit",
+				...skipped.map((name) => `--test-skip-pattern=${name}`),
+				"test/release/release.test.ts",
+			],
+			{
+				cwd: ROAM,
+				env: {
+					...env,
+					PATH: `${join(build, "node", "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
+					PI_ROAM_RELEASE: await realpath(build),
+				},
+				seconds: 1800,
 			},
-			seconds: 1800,
-		},
-	);
-	await rm(scratch, { recursive: true, force: true });
-	console.log(`install-trial: the release test passed against ${build}`);
+		);
+		console.log(`install-trial: the release test passed against ${build}`);
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
 }
