@@ -498,42 +498,57 @@ describe("session selector path/delete interactions", () => {
 		}
 	});
 
-	it.each(["Enter", "click"])(
-		"blocks actions during deletion and allows opening with %s after failure",
-		async (open) => {
-			const dir = mkdtempSync(join(tmpdir(), "pi-session-selector-"));
-			tempDirs.push(dir);
-			const sessionPath = join(dir, "replaced.jsonl");
-			mkdirSync(sessionPath); // Simulate another program replacing the journal, so unlink also fails.
-			const session = makeSession({
-				id: "replaced",
-				path: sessionPath,
-				name: "Target session",
-				modified: new Date(1),
-			});
+	it.each([
+		{ alias: false, open: "Enter" },
+		{ alias: true, open: "click" },
+	])(
+		"blocks actions after closing and reopening the picker, then allows $open after deletion fails",
+		async ({ alias, open }) => {
+			const paths = createSymlinkedSessionPaths();
+			tempDirs.push(paths.baseDir);
+			const reopenedPath = alias ? paths.parentAliasB : paths.parentAliasA;
 			const other = makeSession({ id: "other", name: "Other session" });
-			const started =
-				Promise.withResolvers<(error: ExecFileException | null, stdout: string, stderr: string) => void>();
-			trash.mockImplementationOnce((_args, done) => started.resolve(done));
+			const releaseTrash = Promise.withResolvers<void>();
+			trash.mockImplementationOnce((_args, done) => {
+				void releaseTrash.promise.then(() => done(Object.assign(new Error("nonzero exit"), { code: 1 }), "", ""));
+			});
 
 			const select = vi.fn();
-			const rename = vi.fn(async () => {});
-			const selector = new SessionSelectorComponent(
-				async () => [session, other],
-				async () => [],
-				select,
-				() => {},
-				() => {},
-				() => {},
-				{ keybindings, renameSession: rename },
-			);
+			const cancel = vi.fn();
+			const createSelector = (path: string) =>
+				new SessionSelectorComponent(
+					async () => [makeSession({ id: "parent", path, name: "Target session", modified: new Date(1) }), other],
+					async () => [],
+					select,
+					cancel,
+					() => {},
+					() => {},
+					{ keybindings, renameSession: async () => {} },
+				);
+			const first = createSelector(paths.parentAliasA);
+			const list = first.getSessionList();
+			const deleteSession = list.onDeleteSession!;
+			let deleting: Promise<void> | undefined;
+			list.onDeleteSession = (path) => {
+				deleting = deleteSession(path);
+				return deleting;
+			};
+
+			let selector = first;
 			try {
 				await flushPromises();
 				selector.handleInput(CTRL_D);
 				selector.handleInput("\r");
+				expect(trash).toHaveBeenCalledExactlyOnceWith([paths.parentAliasA], expect.any(Function));
 				selector.handleInput("\r");
 				expect(select).not.toHaveBeenCalled();
-				const finish = await started.promise;
+				selector.handleInput("\x1b");
+				expect(cancel).toHaveBeenCalledOnce();
+				selector = createSelector(reopenedPath);
+				await flushPromises();
+
+				selector.handleInput("\r");
+				expect(select).not.toHaveBeenCalled();
 
 				selector.handleInput("\x12"); // Ctrl+R
 				expect(selector.render(120).join("\n")).not.toContain("Rename Session");
@@ -563,8 +578,11 @@ describe("session selector path/delete interactions", () => {
 				selector.handleMouse({ ...mouse, type: "click" });
 				expect(select).not.toHaveBeenCalled();
 
-				finish(Object.assign(new Error("nonzero exit"), { code: 1 }), "", "permission denied");
-				await vi.waitFor(() => expect(selector.render(120).join("\n")).toContain("Failed to delete:"));
+				// Replace the journal while trash is pending so its unlink fallback fails, too.
+				rmSync(paths.parentAliasA);
+				mkdirSync(paths.parentAliasA);
+				releaseTrash.resolve();
+				await deleting;
 
 				selector.handleInput("\x1b[A");
 				selector.handleInput("\x12");
@@ -572,7 +590,9 @@ describe("session selector path/delete interactions", () => {
 				selector.handleInput("\x1b");
 				selector.handleInput(CTRL_D);
 				expect(selector.render(120).join("\n")).toContain("Delete session?");
-				selector.handleInput("\x1b");
+				selector.handleInput("\r");
+				expect(trash).toHaveBeenNthCalledWith(2, [reopenedPath], expect.any(Function));
+				await vi.waitFor(() => expect(selector.render(120).join("\n")).toContain("Failed to delete:"));
 				if (open === "Enter") {
 					selector.handleInput("\r");
 				} else {
@@ -580,9 +600,11 @@ describe("session selector path/delete interactions", () => {
 					selector.handleMouse({ ...mouse, type: "press" });
 					selector.handleMouse({ ...mouse, type: "click" });
 				}
-				expect(select).toHaveBeenCalledExactlyOnceWith(sessionPath);
+				expect(select).toHaveBeenCalledExactlyOnceWith(reopenedPath);
 			} finally {
 				selector.dispose();
+				releaseTrash.resolve();
+				await deleting;
 			}
 		},
 	);

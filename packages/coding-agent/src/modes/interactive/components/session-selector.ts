@@ -25,6 +25,9 @@ import { filterAndSortSessions, hasSessionName, type NameFilter, type SortMode }
 
 type SessionScope = "current" | "all";
 
+// A confirmed deletion can outlive the picker that started it.
+const pendingDeletionPathKeys = new Set<string>();
+
 function formatSessionDate(date: Date): string {
 	const now = new Date();
 	const diffMs = now.getTime() - date.getTime();
@@ -343,7 +346,6 @@ class SessionList implements Component, Focusable {
 	private showPath = false;
 	private confirmingDeletePath: string | null = null;
 	private currentSessionPathKey?: string;
-	private readonly deletingPaths: ReadonlySet<string>;
 	private readonly pathKeys = new Map<string, string>();
 	public onSelect?: (sessionPath: string) => void;
 	public onCancel?: () => void;
@@ -375,7 +377,6 @@ class SessionList implements Component, Focusable {
 		sortMode: SortMode,
 		nameFilter: NameFilter,
 		keybindings: KeybindingsManager,
-		deletingPaths: ReadonlySet<string>,
 		currentSessionFilePath?: string,
 	) {
 		this.allSessions = sessions;
@@ -384,7 +385,6 @@ class SessionList implements Component, Focusable {
 		this.sortMode = sortMode;
 		this.nameFilter = nameFilter;
 		this.keybindings = keybindings;
-		this.deletingPaths = deletingPaths;
 		this.currentSessionPathKey = currentSessionFilePath
 			? getSessionPathKey(currentSessionFilePath, this.pathKeys)
 			: undefined;
@@ -464,7 +464,7 @@ class SessionList implements Component, Focusable {
 
 	private startDeleteConfirmationForSelectedSession(): void {
 		const path = this.getSelectedSessionPath();
-		if (path === undefined || this.deletingPaths.has(path)) return;
+		if (path === undefined || this.isDeletionPending(path)) return;
 
 		// Prevent deleting current session
 		if (this.isCurrentSessionPath(path)) {
@@ -473,6 +473,10 @@ class SessionList implements Component, Focusable {
 		}
 
 		this.setConfirmingDeletePath(path);
+	}
+
+	private isDeletionPending(path: string): boolean {
+		return pendingDeletionPathKeys.size > 0 && pendingDeletionPathKeys.has(getSessionPathKey(path, this.pathKeys));
 	}
 
 	private isCurrentSessionPath(path: string, keys?: Map<string, string>): boolean {
@@ -616,7 +620,7 @@ class SessionList implements Component, Focusable {
 		return this.mouseRows.handleMouse(
 			event,
 			(path) => {
-				if (this.deletingPaths.has(path)) return;
+				if (this.isDeletionPending(path)) return;
 				const index = this.filteredSessions.findIndex((node) => node.session.path === path);
 				if (index !== -1) this.highlight(index);
 			},
@@ -625,7 +629,7 @@ class SessionList implements Component, Focusable {
 	}
 
 	private selectSession(path: string | undefined): void {
-		if (path !== undefined && !this.deletingPaths.has(path)) this.onSelect?.(path);
+		if (path !== undefined && !this.isDeletionPending(path)) this.onSelect?.(path);
 	}
 
 	private highlight(index: number): void {
@@ -686,7 +690,7 @@ class SessionList implements Component, Focusable {
 		// Rename selected session
 		if (kb.matches(keyData, "app.session.rename")) {
 			const path = this.getSelectedSessionPath();
-			if (path !== undefined && !this.deletingPaths.has(path)) {
+			if (path !== undefined && !this.isDeletionPending(path)) {
 				this.onRenameSession?.(path);
 			}
 			return;
@@ -878,7 +882,6 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 	private currentFullTextLoaded = false;
 	private allFullTextLoaded = false;
 	private disposed = false;
-	private readonly deletingPaths = new Set<string>();
 
 	private mode: "list" | "rename" = "list";
 	private renameInput = new Input();
@@ -948,7 +951,6 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 			this.sortMode,
 			this.nameFilter,
 			this.keybindings,
-			this.deletingPaths,
 			currentSessionFilePath,
 		);
 
@@ -1004,8 +1006,9 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 
 		// Handle session deletion
 		this.sessionList.onDeleteSession = async (sessionPath: string) => {
-			if (this.deletingPaths.has(sessionPath)) return;
-			this.deletingPaths.add(sessionPath);
+			const pathKey = getSessionPathKey(sessionPath);
+			if (pendingDeletionPathKeys.has(pathKey)) return;
+			pendingDeletionPathKeys.add(pathKey);
 			try {
 				const result = await deleteSessionFile(sessionPath);
 				if (this.disposed) return;
@@ -1030,7 +1033,7 @@ export class SessionSelectorComponent extends ListContainer implements Focusable
 					this.header.setStatusMessage({ type: "error", message: `Failed to delete: ${errorMessage}` }, 3000);
 				}
 			} finally {
-				this.deletingPaths.delete(sessionPath);
+				pendingDeletionPathKeys.delete(pathKey);
 			}
 
 			if (!this.disposed) this.requestRender();
