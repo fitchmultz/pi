@@ -339,8 +339,9 @@ fn install(options: &Options) -> Result<(), String> {
             if let Some(record) = previous
                 .as_ref()
                 .filter(|record| record.kind != service::NONE)
+                && let Err(rollback_error) = service::install(state, Some(&record.name))
             {
-                let _ = service::install(state, Some(&record.name));
+                return Err(format!("{error}; rollback failed: {rollback_error}"));
             }
             return Err(error);
         }
@@ -358,9 +359,7 @@ fn install(options: &Options) -> Result<(), String> {
                 service::install(state, options.service_name.as_deref()).map(Some)
             }
         },
-        |name| {
-            let _ = service::install(state, Some(name));
-        },
+        |name| service::install(state, Some(name)).map(|_| ()),
     )?;
     // A kept binary without a recorded version is this one, run from its installed place.
     if binary == Binary::Replaced || config.version.is_none() {
@@ -443,7 +442,8 @@ fn restore_file(path: &std::path::Path, bytes: Option<&[u8]>, private: bool) -> 
 }
 
 /// Run the post-stop install steps; if any step fails, restore the pre-install enrollment state before restarting the
-/// previously managed service (skipping service restart if restoring state itself fails).
+/// previously managed service (skipping service restart if restoring state itself fails, and appending any rollback
+/// error to the original error).
 fn install_steps<C, B, I, R>(
     state: &State,
     snapshot: &EnrollmentSnapshot,
@@ -454,35 +454,32 @@ fn install_steps<C, B, I, R>(
     mut restore: R,
 ) -> Result<(C, B, Option<I>), String>
 where
-    R: FnMut(&str),
+    R: FnMut(&str) -> Result<(), String>,
 {
-    let rollback = |restore: &mut R| {
-        if snapshot.restore(state).is_ok()
-            && let Some(record) = previous.filter(|record| record.kind != service::NONE)
-        {
-            restore(&record.name);
+    let fail = |error: String, restore: &mut R| -> String {
+        let rollback = (|| -> Result<(), String> {
+            snapshot.restore(state)?;
+            if let Some(record) = previous.filter(|record| record.kind != service::NONE) {
+                restore(&record.name)?;
+            }
+            Ok(())
+        })();
+        match rollback {
+            Ok(()) => error,
+            Err(rollback_error) => format!("{error}; rollback failed: {rollback_error}"),
         }
     };
     let config = match enroll_step() {
         Ok(config) => config,
-        Err(error) => {
-            rollback(&mut restore);
-            return Err(error);
-        }
+        Err(error) => return Err(fail(error, &mut restore)),
     };
     let binary = match copy_step(&config) {
         Ok(binary) => binary,
-        Err(error) => {
-            rollback(&mut restore);
-            return Err(error);
-        }
+        Err(error) => return Err(fail(error, &mut restore)),
     };
     let installed = match install_step() {
         Ok(installed) => installed,
-        Err(error) => {
-            rollback(&mut restore);
-            return Err(error);
-        }
+        Err(error) => return Err(fail(error, &mut restore)),
     };
     Ok((config, binary, installed))
 }
@@ -990,6 +987,7 @@ mod tests {
                         assert_eq!(mode & 0o777, 0o600);
                     }
                     restored.push(name.to_string());
+                    Ok(())
                 },
             )
             .unwrap_err();
@@ -1022,7 +1020,10 @@ mod tests {
             },
             |_| Err("copy failed".into()),
             || Ok(None),
-            |name| restored.push(name.to_string()),
+            |name| {
+                restored.push(name.to_string());
+                Ok(())
+            },
         )
         .unwrap_err();
         assert_eq!(err, "copy failed");
@@ -1031,7 +1032,7 @@ mod tests {
         assert_eq!(state.credentials().unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
 
-        // 3. If restoring the previous state fails, never restart the old service with mismatched credentials.
+        // 3. If restoring the previous state fails, skip service restart and surface both the original and rollback errors.
         let (dir, state) = temp_state();
         state.write_agent(&old_config).unwrap();
         state.write_credentials(&old_creds).unwrap();
@@ -1053,14 +1054,50 @@ mod tests {
             },
             |_| Err("copy failed".into()),
             || Ok(None),
-            |name| restored.push(name.to_string()),
+            |name| {
+                restored.push(name.to_string());
+                Ok(())
+            },
         )
         .unwrap_err();
-        assert_eq!(err, "copy failed");
+        assert!(err.starts_with("copy failed; rollback failed: "), "{err}");
+        assert!(err.contains("credentials.json"), "{err}");
         assert!(restored.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
 
-        // 4. Unmanaged (`kind == none`) restores state but does not invoke service restart.
+        // 4. If state rollback succeeds but restarting the previous managed service fails, surface both errors.
+        let (dir, state) = temp_state();
+        state.write_agent(&old_config).unwrap();
+        state.write_credentials(&old_creds).unwrap();
+        let snapshot = EnrollmentSnapshot::capture(&state).unwrap();
+        let mut restored = Vec::new();
+        let err = install_steps::<_, (), (), _>(
+            &state,
+            &snapshot,
+            Some(&managed),
+            || {
+                state.write_credentials(&new_creds)?;
+                state.write_agent(&new_config)?;
+                Ok(new_config.clone())
+            },
+            |_| Err("copy failed".into()),
+            || Ok(None),
+            |name| {
+                restored.push(name.to_string());
+                Err("launchctl bootstrap failed".into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "copy failed; rollback failed: launchctl bootstrap failed"
+        );
+        assert_eq!(restored, ["dev.pi.env.custom"]);
+        assert_eq!(state.agent().unwrap(), Some(old_config.clone()));
+        assert_eq!(state.credentials().unwrap(), Some(old_creds.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 5. Unmanaged (`kind == none`) restores state but does not invoke service restart.
         let (dir, state) = temp_state();
         let unmanaged = state::ServiceRecord {
             kind: service::NONE.into(),
@@ -1081,14 +1118,17 @@ mod tests {
             },
             |_| Err("copy failed".into()),
             || Ok(None),
-            |name| restored.push(name.to_string()),
+            |name| {
+                restored.push(name.to_string());
+                Ok(())
+            },
         );
         assert!(restored.is_empty());
         assert_eq!(state.agent().unwrap(), Some(old_config.clone()));
         assert_eq!(state.credentials().unwrap(), Some(old_creds.clone()));
         let _ = std::fs::remove_dir_all(&dir);
 
-        // 5. Success keeps the new enrollment and never triggers rollback.
+        // 6. Success keeps the new enrollment and never triggers rollback.
         let (dir, state) = temp_state();
         state.write_agent(&old_config).unwrap();
         state.write_credentials(&old_creds).unwrap();
@@ -1105,7 +1145,10 @@ mod tests {
             },
             |_| Ok(2u8),
             || Ok(Some("new.label".to_string())),
-            |name| restored.push(name.to_string()),
+            |name| {
+                restored.push(name.to_string());
+                Ok(())
+            },
         )
         .unwrap();
         assert_eq!(ok.1, 2);
