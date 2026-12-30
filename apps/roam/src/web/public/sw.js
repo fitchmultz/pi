@@ -56,7 +56,7 @@ async function keepPage(response) {
 	const html = await response.clone().text();
 	const version = versionOf(html);
 	if (!version) return;
-	await (await caches.open(SHELL)).put("/", response.clone());
+	await (await caches.open(SHELL)).put("/", response);
 	const cache = await caches.open(bundleCache(version));
 	const files = [...html.matchAll(/(?:src|href)="(\/_chord\/web\/[^"]+)"/g)].map((match) => match[1]);
 	await Promise.all(

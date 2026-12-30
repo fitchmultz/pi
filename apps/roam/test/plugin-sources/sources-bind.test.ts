@@ -104,12 +104,50 @@ await describe("SourcesBase.bind follower teardown", async () => {
 		assert.deepEqual(configDetaches, [1, 0], "prior config handle detached on rebind");
 		assert.deepEqual(marksDetaches, [1, 0], "prior marks handle detached on rebind");
 
-		// Calling the returned detach tears down the active pair idempotently.
-		detachSecond();
-		detachSecond();
+		// Calling the superseded binding's disposer while B is still live must NOT affect B.
 		detachFirst();
+		assert.deepEqual(configDetaches, [1, 0], "stale detachFirst does not stop live config handle");
+		assert.deepEqual(marksDetaches, [1, 0], "stale detachFirst does not stop live marks handle");
+
+		// Calling the active disposer tears down B idempotently.
+		detachSecond();
+		detachSecond();
 		assert.deepEqual(configDetaches, [1, 1], "active config handle detached once");
 		assert.deepEqual(marksDetaches, [1, 1], "active marks handle detached once");
+
+		// Overlapping bind: if A's marks attachment settles after B supersedes A, A's late handle detaches immediately.
+		const lateMarksGate = Promise.withResolvers<undefined>();
+		let lateMarksDetached = 0;
+		const bindA = sources.bind(
+			makeBinding(async () => {
+				await lateMarksGate.promise;
+				return {
+					value: EMPTY_MARKS,
+					detach: () => {
+						lateMarksDetached++;
+					},
+				};
+			}),
+			context,
+		);
+		// Let bindA finish `config.attach` and park on `lateMarksGate`, then supersede it with bindB.
+		while (configDetaches.length < 3) {
+			await new Promise((resolve) => {
+				setImmediate(resolve);
+			});
+		}
+		const detachB = await sources.bind(makeBinding(marksOk), context);
+		assert.deepEqual(configDetaches, [1, 1, 1, 0], "bindB detached bindA's config handle and attached its own");
+		assert.deepEqual(marksDetaches, [1, 1, 0], "bindB's marks handle is live");
+		lateMarksGate.resolve(undefined);
+		const detachA = await bindA;
+		assert.equal(lateMarksDetached, 1, "bindA's late marks handle detached immediately upon resolution");
+		detachA();
+		assert.deepEqual(configDetaches, [1, 1, 1, 0], "disposing bindA after overlap does not stop bindB's config");
+		assert.deepEqual(marksDetaches, [1, 1, 0], "disposing bindA after overlap does not stop bindB's marks");
+		detachB();
+		assert.deepEqual(configDetaches, [1, 1, 1, 1], "bindB's config detached on its own close");
+		assert.deepEqual(marksDetaches, [1, 1, 1], "bindB's marks detached on its own close");
 
 		// Partial bind failure: `binding.marks` rejecting detaches the already-attached config handle.
 		await assert.rejects(
@@ -121,6 +159,6 @@ await describe("SourcesBase.bind follower teardown", async () => {
 			),
 			/marks unavailable/,
 		);
-		assert.deepEqual(configDetaches, [1, 1, 1], "config handle detached when binding.marks rejects");
+		assert.deepEqual(configDetaches, [1, 1, 1, 1, 1], "config handle detached when binding.marks rejects");
 	});
 });
