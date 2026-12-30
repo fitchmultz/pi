@@ -7,7 +7,7 @@
  */
 
 import { Container, Spacer, Text } from "@earendil-works/pi-tui/primitives";
-import type { KeybindingHints, ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
+import type { KeybindingHints, ToolRenderers, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { theme } from "../../theme/theme.ts";
 import type { BashToolDetails } from "../bash.ts";
 import {
@@ -99,9 +99,20 @@ function rebuildBashResultRenderComponent(
 	if (timerText) component.addChild(new Text(`\n${theme.fg("muted", timerText)}`, 0, 0));
 }
 
+type ShellRenderers = Required<Pick<ToolRenderers, "renderCall" | "renderResult">>;
+const shellResultsByCall = new WeakMap<ShellRenderers["renderCall"], ShellRenderers["renderResult"]>();
+
+export function isBuiltInShellRendering(definition: ToolRenderers): boolean {
+	return (
+		definition.renderCall !== undefined &&
+		definition.renderResult !== undefined &&
+		shellResultsByCall.get(definition.renderCall) === definition.renderResult
+	);
+}
+
 /** Shell renderers are shared by bash and powershell, which differ only in the prompt they display. */
-export function createShellRenderers(prompt: string): Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> {
-	return {
+export function createShellRenderers(prompt: string): ShellRenderers {
+	const renderers: ShellRenderers = {
 		renderCall(args, _theme, context) {
 			startToolTimer(context);
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
@@ -116,4 +127,6 @@ export function createShellRenderers(prompt: string): Pick<ToolDefinition<any, a
 			return component;
 		},
 	};
+	shellResultsByCall.set(renderers.renderCall, renderers.renderResult);
+	return renderers;
 }

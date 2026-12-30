@@ -635,7 +635,9 @@ export class AgentSessionRuntime {
 	 * {@link SessionShutdownEvent.disposition}. A torn-down session still runs finalization and
 	 * waits for model runtime cleanup, including retired runtimes, without repeating shutdown.
 	 */
-	async dispose(options: { disposition?: () => ShutdownDisposition | undefined } = {}): Promise<void> {
+	async dispose(
+		options: { disposition?: () => ShutdownDisposition | undefined; processExiting?: boolean } = {},
+	): Promise<void> {
 		const disposal = this.lifecycle.beginDisposal();
 		if (!disposal) return;
 		if (disposal.pending) {
@@ -657,6 +659,7 @@ export class AgentSessionRuntime {
 						type: "session_shutdown",
 						reason: "quit",
 						...(disposition ? { disposition } : {}),
+						...(options.processExiting ? { processExiting: true } : {}),
 					};
 					if (this.strictFinalization) {
 						await session.abort();

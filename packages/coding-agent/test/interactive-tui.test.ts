@@ -14,6 +14,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import type { SessionShutdownEvent } from "../src/core/extensions/types.ts";
 import { FooterDataProvider } from "../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { FullscreenExitOutput, TuiMode } from "../src/core/settings-manager.ts";
@@ -36,6 +37,7 @@ import {
 	createInteractiveTuiReference,
 	InteractiveMode,
 } from "../src/modes/interactive/interactive-mode.ts";
+import * as fsWatch from "../src/utils/fs-watch.ts";
 import { createHarness } from "./suite/harness.ts";
 import { createTestAgentSessionRuntime, getInteractiveModeRenderer } from "./suite/ui-harness.ts";
 
@@ -371,6 +373,50 @@ describe("InteractiveMode fullscreen transcript exit", () => {
 		expect(expected).toContain("Message 0:");
 		expect(expected).toContain("Message 34:");
 		expect(await dump(false)).toBe(expected);
+	});
+});
+
+describe("session shutdown process lifetime", () => {
+	it.each([false, true])("marks interactive process exit only (interactive: %s)", async (interactive) => {
+		const events: SessionShutdownEvent[] = [];
+		const h = await createHarness({
+			settings: { quietStartup: true },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_shutdown", (event) => {
+						events.push(event);
+					});
+				},
+			],
+		});
+		const runtime = createTestAgentSessionRuntime(h);
+		try {
+			if (interactive) {
+				const mode = new InteractiveMode(runtime, { terminal: new RecordingTerminal(60, 12), tuiMode: "regular" });
+				await mode.init();
+				const exited = new Error("process exited");
+				vi.spyOn(fsWatch, "beginProcessExit").mockImplementation(() => {});
+				const exit = vi.spyOn(process, "exit").mockImplementation(() => {
+					throw exited;
+				});
+				try {
+					const lifecycle = mode as unknown as { shutdown(): Promise<void> };
+					await expect(lifecycle.shutdown()).rejects.toBe(exited);
+				} finally {
+					exit.mockRestore();
+					await mode.stop("resume-hint");
+				}
+			} else {
+				await h.session.bindExtensions({});
+				await runtime.dispose();
+			}
+			expect(events).toStrictEqual([
+				{ type: "session_shutdown", reason: "quit", ...(interactive ? { processExiting: true } : {}) },
+			]);
+		} finally {
+			await runtime.dispose();
+			h.cleanup();
+		}
 	});
 });
 

@@ -1466,12 +1466,13 @@ export class InteractiveMode {
 	}
 
 	private async stopInteractiveTui(fullscreenExitOutput: FullscreenExitOutput): Promise<void> {
-		if (this.renderer instanceof TuiAltScreen && fullscreenExitOutput === "transcript") {
+		const fullscreen = this.renderer;
+		if (fullscreen instanceof TuiAltScreen && fullscreenExitOutput === "transcript") {
 			this.ensureFullTranscriptMounted(false);
-			await this.renderer.flushDeferredImages(undefined, { transcriptExit: true });
-			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
+			await fullscreen.flushDeferredImages(undefined, { transcriptExit: true });
+			while (fullscreen.hasOverlayEntries) fullscreen.hideOverlay();
 			this.switchTuiMode("regular", false, false);
-			this.renderer.renderNow();
+			if (this.renderer instanceof TuiMainScreen) await this.renderer.renderFinalTranscript();
 		}
 		this.ui.stop({ preserveScreen: this.renderer.mode === "fullscreen" });
 	}
@@ -5819,7 +5820,10 @@ export class InteractiveMode {
 
 		let failure: string | undefined;
 		try {
-			await this.runtimeHost.dispose({ disposition: () => this.options?.managedRestart?.disposition() });
+			await this.runtimeHost.dispose({
+				disposition: () => this.options?.managedRestart?.disposition(),
+				processExiting: true,
+			});
 			if (!options?.fromSignal) await this.options?.managedRestart?.completeShutdown();
 		} catch (error) {
 			// Report only the summary, never nested unlink errors containing private file paths.

@@ -628,6 +628,7 @@ Fired before a session runtime is torn down. Use this to clean up resources open
 pi.on("session_shutdown", async (event, ctx) => {
   // event.reason - "quit" | "reload" | "new" | "resume" | "fork"
   // event.targetSessionFile - destination session for session replacement flows
+  // event.processExiting - true when the interactive CLI is terminating the process; omitted for SDK disposal
   // Cleanup, save state, etc.
 });
 ```

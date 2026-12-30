@@ -5,7 +5,7 @@ import {
 	getAltScreenSearchMatchKey,
 } from "./alt-screen-search.ts";
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
-import { Image } from "./components/image.ts";
+import { Box } from "./components/box.ts";
 import { ScrollView } from "./components/scroll-view.ts";
 import {
 	flushPendingImageEncodings,
@@ -2527,11 +2527,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (!transcriptExit) this.onEnsureFullContent?.();
 		const loads: Promise<void>[] = [];
 		const visited = new Set<Component>();
-		let hasImages = false;
 		const visitComponent = (component: Component): void => {
 			if (visited.has(component)) return;
 			visited.add(component);
-			if (component instanceof Image) hasImages = true;
 			if (isViewportActivatable(component)) {
 				const pending = component.activateInViewport({ visible: true });
 				if (pending) loads.push(pending);
@@ -2540,7 +2538,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				const layout = component[CHILD_LAYOUT]();
 				if (layout) layout.children.forEach(visitComponent);
 			}
-			if (component instanceof Container) component.children.forEach(visitComponent);
+			if (component instanceof Container || component instanceof Box) component.children.forEach(visitComponent);
 		};
 		const visitLayout = (box: LayoutBox): void => {
 			visitComponent(box.component);
@@ -2550,29 +2548,23 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		for (const child of this.children) visitComponent(child);
 		if (extraRoot) visitComponent(extraRoot);
 		if (loads.length > 0) await Promise.all(loads);
-		if (hasImageTranscoder() || hasSixelEncoder()) {
-			if (hasImages || loads.length > 0) {
-				// Start encodes at the width of the output. The exit renderer remounts these same children,
-				// so there is no need to pre-render the alternate scroll roots as well.
-				const width = Math.max(1, this.terminal.columns);
-				if (transcriptExit) {
-					super.render(width);
-				} else {
-					if (this.children.length > 0) this.render(width);
-					if (this.currentLayout) {
-						const renderScrollRoots = (box: LayoutBox): void => {
-							if (box.scrollView && box.children[0]) {
-								box.children[0].component.render(Math.max(1, box.scrollView.getContentWidth(box.rect.width)));
-							}
-							for (const child of box.children) renderScrollRoots(child);
-						};
-						renderScrollRoots(this.currentLayout.root);
+		// The main-screen exit renderer starts encodes during its actual render. A tree walk cannot
+		// find all images: a component can keep one private or construct it lazily in render().
+		if (!transcriptExit && (hasImageTranscoder() || hasSixelEncoder())) {
+			const width = Math.max(1, this.terminal.columns);
+			if (this.children.length > 0) this.render(width);
+			if (this.currentLayout) {
+				const renderScrollRoots = (box: LayoutBox): void => {
+					if (box.scrollView && box.children[0]) {
+						box.children[0].component.render(Math.max(1, box.scrollView.getContentWidth(box.rect.width)));
 					}
-					if (extraRoot) extraRoot.render(width);
-				}
+					for (const child of box.children) renderScrollRoots(child);
+				};
+				renderScrollRoots(this.currentLayout.root);
 			}
-			if (hasPendingImageEncodings()) await flushPendingImageEncodings();
+			if (extraRoot) extraRoot.render(width);
 		}
+		if (hasPendingImageEncodings()) await flushPendingImageEncodings();
 	}
 
 	/** Refill at the current width without remeasuring the anchor or painting between pages. */

@@ -1010,6 +1010,8 @@ export interface SessionCompactFailedEvent {
 export interface SessionShutdownEvent {
 	type: "session_shutdown";
 	reason: "quit" | "reload" | "new" | "resume" | "fork";
+	/** True when the interactive CLI is terminating the process, not when an embedded session is disposed. */
+	processExiting?: boolean;
 	/** Destination session file when shutting down due to session replacement. */
 	targetSessionFile?: string;
 	/** Set only for `quit` when {@link ExtensionContext.managedHost} exists. */
