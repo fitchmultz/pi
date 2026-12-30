@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpFetch } from "../auth-provider.ts";
 import { validateMcpServerConfig } from "../config.ts";
+import { StreamableHttpTransport } from "../transports/streamable-http.ts";
 import { loopbackSettings } from "./client-settings.ts";
 import {
+	adaptOAuthProvider,
 	authorizeMcp,
 	discoverAuthorizationServerMetadata,
 	discoverOAuthServerInfo,
+	discoverProtectedResourceMetadata,
 	listenForLoopbackSignIn,
 	McpOAuthProvider,
 	McpSignInCancelledError,
@@ -13,6 +16,7 @@ import {
 	MemoryOAuthStateStore,
 	OAuthCallbackServer,
 	OAuthInsecureEndpointError,
+	OAuthIssuerMismatchError,
 	parseWwwAuthenticate,
 	startAuthorization,
 	waitForLoopbackSignIn,
@@ -30,6 +34,15 @@ function storedClient(redirectUrl: string): MemoryOAuthStateStore {
 	const store = new MemoryOAuthStateStore();
 	store.save({ serverUrl, clientInformation: { client_id: "registered", redirect_uris: [redirectUrl] } });
 	return store;
+}
+
+function issuerMetadata(issuer: string) {
+	return {
+		issuer,
+		authorization_endpoint: `${issuer}/authorize`,
+		token_endpoint: `${issuer}/token`,
+		response_types_supported: ["code"],
+	};
 }
 
 describe("MCP OAuth loopback lifecycle", () => {
@@ -148,6 +161,58 @@ describe("MCP OAuth discovery", () => {
 		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
+	it("does not fetch plaintext remote OAuth metadata after a secure redirect hop", async () => {
+		const initial = "https://mcp.example/well-known";
+		const next = "https://mcp.example/resource";
+		const plaintext = "http://metadata.example/resource";
+		const issuer = "https://untrusted-issuer.example";
+		const fetched: string[] = [];
+		const redirects = new Map([[initial, next], [next, plaintext]]);
+		// Act like a fetch implementation with automatic redirects, unless explicitly asked not to follow them.
+		const fetch: McpFetch = async (input, init) => {
+			const url = String(input);
+			fetched.push(url);
+			const location = redirects.get(url);
+			if (location !== undefined) {
+				return init?.redirect === "manual" ? Response.redirect(location) : fetch(location, init);
+			}
+			if (url === plaintext) {
+				return Response.json({ resource: serverUrl, authorization_servers: [issuer] });
+			}
+			if (url === `${issuer}/.well-known/oauth-authorization-server`) {
+				return Response.json(issuerMetadata(issuer));
+			}
+			throw new Error(`Unexpected metadata request: ${url}`);
+		};
+		await expect(
+			discoverOAuthServerInfo(serverUrl, { resourceMetadataUrl: new URL(initial), fetch }),
+		).rejects.toEqual(new OAuthInsecureEndpointError(plaintext));
+		expect(fetched).toEqual([initial, next]);
+	});
+
+	it("still follows relative HTTPS metadata redirects", async () => {
+		const initial = "https://mcp.example/oauth/well-known";
+		const final = "https://mcp.example/oauth/resource.json";
+		const fetch = vi.fn<McpFetch>(async (input, init) => {
+			if (String(input) === initial) {
+				if (init?.redirect !== "manual") {
+					return Response.json({ resource: serverUrl });
+				}
+				return new Response(null, { status: 307, headers: { location: "resource.json" } });
+			}
+			if (String(input) === final) {
+				return Response.json({ resource: serverUrl });
+			}
+			throw new Error(`Unexpected metadata request: ${input}`);
+		});
+		await expect(
+			discoverProtectedResourceMetadata(serverUrl, { resourceMetadataUrl: initial, fetch }),
+		).resolves.toEqual({
+			resource: serverUrl,
+		});
+		expect(fetch.mock.calls.map(([input]) => String(input))).toEqual([initial, final]);
+	});
+
 	it("refuses remote plaintext authorizations but preserves loopback HTTP and invalid-scheme errors", async () => {
 		const options = { clientInformation: { client_id: "client" }, redirectUrl: "http://localhost/callback" };
 		await expect(startAuthorization("http://issuer.example", options)).rejects.toBeInstanceOf(
@@ -160,21 +225,14 @@ describe("MCP OAuth discovery", () => {
 
 	it("refreshes discovery for a changed challenge URL and retains it when the next challenge omits the URL", async () => {
 		const store = new MemoryOAuthStateStore();
-		const oldIssuer = "https://old-issuer.example";
-		const issuer = "https://new-issuer.example";
+		const issuer = "https://issuer.example";
 		const oldMetadata = "https://mcp.example/old";
 		const newMetadata = "https://mcp.example/new";
-		const metadata = (origin: string) => ({
-			issuer: origin,
-			authorization_endpoint: `${origin}/authorize`,
-			token_endpoint: `${origin}/token`,
-			response_types_supported: ["code"],
-		});
 		store.save({
 			serverUrl,
 			discovery: {
-				authorizationServerUrl: oldIssuer,
-				authorizationServerMetadata: metadata(oldIssuer),
+				authorizationServerUrl: `${issuer}/`,
+				authorizationServerMetadata: issuerMetadata(issuer),
 				resourceMetadataUrl: oldMetadata,
 			},
 		});
@@ -192,7 +250,7 @@ describe("MCP OAuth discovery", () => {
 				return Response.json({ resource: serverUrl, authorization_servers: [issuer] });
 			}
 			if (String(url) === `${issuer}/.well-known/oauth-authorization-server`) {
-				return Response.json(metadata(issuer));
+				return Response.json(issuerMetadata(issuer));
 			}
 			throw new Error(`Unexpected discovery fetch: ${url}`);
 		});
@@ -207,5 +265,68 @@ describe("MCP OAuth discovery", () => {
 		).resolves.toBe("REDIRECT");
 		expect(fetch).toHaveBeenCalledTimes(2);
 		expect(store.load()?.discovery?.resourceMetadataUrl).toBe(newMetadata);
+	});
+
+	it("rejects an issuer switch advertised by a 401 before replacing discovery or refreshing the old grant", async () => {
+		const original = "https://original.example";
+		const replacement = "https://replacement.example";
+		const changedMetadata = "https://mcp.example/changed";
+		const store = new MemoryOAuthStateStore();
+		const state = {
+			serverUrl,
+			clientInformation: { client_id: "original-app", client_secret: "old-secret" },
+			tokens: { access_token: "old-access", refresh_token: "old-grant", token_type: "Bearer" },
+			discovery: {
+				authorizationServerUrl: original,
+				authorizationServerMetadata: issuerMetadata(original),
+				resourceMetadataUrl: "https://mcp.example/original",
+			},
+		};
+		store.save(state);
+		const provider = new McpOAuthProvider({
+			serverUrl,
+			store,
+			onRedirect: vi.fn<(url: URL) => void>(),
+			clientMetadata: {},
+			redirectUrl: "http://localhost/callback",
+		});
+		const fetch = vi.fn<McpFetch>(async (input, init) => {
+			switch (String(input)) {
+				case serverUrl:
+					return new Headers(init?.headers).get("authorization") === "Bearer old-access"
+						? new Response(null, {
+								status: 401,
+								headers: { "www-authenticate": `Bearer resource_metadata="${changedMetadata}"` },
+							})
+						: Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+				case changedMetadata:
+					return Response.json({ resource: serverUrl, authorization_servers: [replacement] });
+				case `${replacement}/.well-known/oauth-authorization-server`:
+					return Response.json(issuerMetadata(replacement));
+				case `${replacement}/token`:
+					return Response.json({ access_token: "unsafe-access", token_type: "Bearer" });
+				default:
+					throw new Error(`Unexpected OAuth request: ${input}`);
+			}
+		});
+		const transport = new StreamableHttpTransport({
+			url: serverUrl,
+			authProvider: adaptOAuthProvider(provider),
+			fetch,
+		});
+		await transport.start();
+		try {
+			await expect(transport.send({ jsonrpc: "2.0", id: 1, method: "ping" })).rejects.toEqual(
+				new OAuthIssuerMismatchError(original, replacement),
+			);
+			expect(fetch.mock.calls.map(([input]) => String(input))).toEqual([
+				serverUrl,
+				changedMetadata,
+				`${replacement}/.well-known/oauth-authorization-server`,
+			]);
+			expect(store.load()).toEqual(state);
+		} finally {
+			await transport.close();
+		}
 	});
 });

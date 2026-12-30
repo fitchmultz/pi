@@ -13,7 +13,7 @@ import {
 	parseWwwAuthenticate,
 	selectResource,
 } from "./discovery.ts";
-import { secureEndpoint } from "./endpoints.ts";
+import { assertSameIssuer, secureEndpoint } from "./endpoints.ts";
 import {
 	McpOAuthAuthorizationRequiredError,
 	OAuthError,
@@ -338,10 +338,12 @@ async function runFlow(
 	const metadataUrl = options.authorizationServerMetadataUrl && secureEndpoint(options.authorizationServerMetadataUrl);
 	const resourceMetadataUrl = options.resourceMetadataUrl && secureEndpoint(options.resourceMetadataUrl);
 	// With a configured metadata URL, discovery is not cached, so changing the URL applies at once.
-	let cached = metadataUrl ? undefined : await provider.discoveryState?.();
+	const previous = metadataUrl ? undefined : await provider.discoveryState?.();
 	// No challenge URL means no announced change, so keep the discovery used for earlier requests.
-	if (resourceMetadataUrl !== undefined && cached?.resourceMetadataUrl !== resourceMetadataUrl.href)
-		cached = undefined;
+	const cached =
+		resourceMetadataUrl !== undefined && previous?.resourceMetadataUrl !== resourceMetadataUrl.href
+			? undefined
+			: previous;
 	const discovered = cached?.authorizationServerUrl
 		? {
 				authorizationServerUrl: cached.authorizationServerUrl,
@@ -362,6 +364,11 @@ async function runFlow(
 				signal: options.signal,
 			});
 	secureEndpoint(discovered.authorizationServerUrl);
+	// A challenge can change the metadata location, but must not move a grant, client secret,
+	// or pending authorization code to another issuer. A new issuer needs fresh sign-in state.
+	if (cached === undefined && previous?.authorizationServerUrl) {
+		assertSameIssuer(previous.authorizationServerUrl, discovered.authorizationServerUrl);
+	}
 	if (!metadataUrl) {
 		await provider.saveDiscoveryState?.({
 			...discovered,
