@@ -1,4 +1,4 @@
-/* An app's tile (app-tile.tsx): a bordered card, its icon at the top, its name under it. The pixel glyph's cells are
+/* An app's tile (app-tile.tsx): a surface card, its icon at the top, its name under it. The pixel glyph's cells are
  * 0.4375rem squares 1px apart (the brand's pixel grid; no Elanor size), grey at rest, tinted half way to their logo
  * colour while the app asks or is pointed at, lit in their colours once it is ready: each cell's transition waits its
  * column's turn (80 ms a column), so the icon lights from left to right. A tile aside (another app asks) steps back
@@ -10,17 +10,17 @@
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	min-block-size: 7.5rem;
-	padding: 0.875rem 0.875rem var(--semantic-dimension-space-padding-large);
+	gap: var(--semantic-dimension-space-gap-medium);
+	padding: var(--semantic-dimension-space-padding-large);
 	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 	border-radius: var(--semantic-dimension-radius-medium);
-	background: var(--semantic-color-background-canvas);
+	background: var(--semantic-color-background-surface);
 	color: var(--semantic-color-text-primary);
 	font: inherit;
 	text-align: start;
 	cursor: pointer;
 	transition:
+		background-color var(--semantic-transition-feedback),
 		border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
 		opacity 300ms cubic-bezier(0.4, 0, 0.2, 1),
 		transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -31,8 +31,11 @@
 	outline-offset: 0;
 }
 
-.tile:hover {
-	border-color: var(--semantic-color-border-primary);
+@media (hover: hover) {
+	.tile:hover {
+		border-color: var(--semantic-color-border-primary);
+		background: var(--semantic-color-background-fill-secondary-hover);
+	}
 }
 
 .tile:active {
@@ -52,7 +55,6 @@
 	grid-template-rows: repeat(5, var(--cell));
 	gap: 1px;
 	margin-block-end: auto;
-	padding-block-end: var(--semantic-dimension-space-padding-large);
 }
 
 .glyph i {
@@ -104,9 +106,5 @@
 	font-size: 1.125rem;
 	font-weight: 600;
 	line-height: 1.5rem;
-}
-
-/* The line under the name keeps its place (the tile neither grows nor shifts as the app gets ready). */
-.status {
-	min-block-size: 1.25rem;
+	overflow-wrap: anywhere;
 }

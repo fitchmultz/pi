@@ -76,7 +76,6 @@ export function AppTile({ glyph, title, state, onPress, readyNote, data }: AppTi
 				))}
 			</span>
 			<span className={styles.title}>{title}</span>
-			<span className={styles.status} />
 		</button>
 	);
 }

@@ -281,7 +281,9 @@ function DesktopMe({ groups, shown, signOut, close, route }: FormProps) {
 									</div>
 								) : (
 									<section aria-labelledby={heading} className={styles.paneBody} data-me-shown={chosen.key}>
-										<Body heading={title} listed={chosen} route={route} />
+										<div className={styles.paneContent}>
+											<Body heading={title} listed={chosen} route={route} />
+										</div>
 									</section>
 								)}
 							</div>

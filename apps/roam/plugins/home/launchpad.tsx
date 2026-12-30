@@ -174,7 +174,7 @@ export function Launchpad({
 				</Button>
 				<ButtonLink
 					data-home-settings=""
-					hierarchy="secondary"
+					hierarchy="tertiary"
 					href={links.href({ kind: "workspace", workspace: pi }, { kind: "settings" })}
 					iconStart={<SettingsIcon />}
 				>

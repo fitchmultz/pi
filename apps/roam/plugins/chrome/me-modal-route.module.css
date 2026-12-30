@@ -19,16 +19,9 @@
 	display: grid;
 	grid-template-columns: var(--semantic-dimension-size-sidebar) minmax(0, 1fr);
 	gap: 0;
-	inline-size: min(
-		calc(
-			var(--semantic-dimension-size-sidebar) +
-			var(--semantic-dimension-size-max-width-content-medium) +
-			2 *
-			var(--me-pane-inset)
-		),
-		100%
-	);
-	block-size: min(44rem, calc(100dvh - 2 * var(--semantic-dimension-space-padding-medium)));
+	inline-size: 100%;
+	max-inline-size: min(56rem, calc(100vw - 3rem));
+	block-size: min(38rem, calc(100dvh - 4rem));
 	padding: 0;
 	overflow: hidden;
 	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
@@ -146,6 +139,10 @@
 	);
 }
 
+.paneContent {
+	max-inline-size: 32rem;
+}
+
 /* A group of the phone's list of sections: its small heading close over its rows. */
 .group {
 	display: flex;
@@ -158,6 +155,7 @@
  * frame's drawer, whose module the chrome can't share), the page's colour (it is the screen while open).
  */
 .sheet.sheet {
+	--me-sheet-inset: var(--semantic-dimension-space-padding-x-large);
 	--drawer-top: max(
 		var(--safe-area-inset-top, 0px),
 		calc(var(--titlebar-area-y, 0px) + var(--titlebar-area-height, 0px))
@@ -167,6 +165,7 @@
 	gap: var(--semantic-dimension-space-gap-medium);
 	inline-size: 100%;
 	block-size: calc(100dvh - var(--drawer-top));
+	padding-inline: 0;
 	border: none;
 	border-radius: 0;
 	background: var(--semantic-color-background-canvas);
@@ -175,15 +174,19 @@
 
 /* The bar: Back at the start, the page's title in the middle, and a matching inset at the end. */
 .sheetBar {
+	box-sizing: border-box;
 	display: grid;
 	flex: none;
 	grid-template-columns: var(--semantic-dimension-size-x-large) minmax(0, 1fr) var(--semantic-dimension-size-x-large);
 	align-items: center;
 	inline-size: 100%;
+	padding-inline: var(--me-sheet-inset);
 }
 
 .back {
 	grid-column: 1;
+	/* Align the glyph's box with the dividers without reducing the button's touch target. */
+	margin-inline-start: calc((var(--semantic-dimension-size-icon) - var(--semantic-dimension-size-x-large)) / 2);
 }
 
 .sheetTitle.sheetTitle {
@@ -212,9 +215,9 @@
 	padding-block-start: var(--semantic-dimension-space-padding-xxx-large);
 }
 
-/* The head's initial where the rows' icons start. */
+/* The initial shares the section dividers' inset. */
 .groups > .head {
-	padding-inline: var(--semantic-dimension-space-padding-small);
+	padding-inline: 0;
 }
 
 /*
@@ -225,8 +228,8 @@
 	flex: 1;
 	min-block-size: 0;
 	padding-block-end: var(--semantic-dimension-size-scroll-area-fade);
-	/* A gutter at its end for macOS's overlay scrollbar, so it never draws over a row's controls (ERNDL-1919). */
-	padding-inline-end: var(--semantic-dimension-space-padding-medium);
+	/* The end inset also keeps the overlay scrollbar clear of the row controls. */
+	padding-inline: var(--me-sheet-inset);
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	mask-image: linear-gradient(
