@@ -282,16 +282,22 @@ function parseSgrForegroundRgb(params: string, current: number): number {
 	let rgb = current;
 	const parts = params.split(";");
 	for (let i = 0; i < parts.length; i++) {
-		const code = parts[i];
-		if (code !== "38" && code !== "48") {
+		const code = Number(parts[i]);
+		if (code === 0 || code === 39 || (code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+			rgb = 0;
+		}
+		if (code !== 38 && code !== 48 && code !== 58) {
 			continue;
 		}
 		if (parts[i + 1] === "2") {
-			if (code === "38") {
+			if (code === 38) {
 				rgb = Number(parts[i + 2]) * 65536 + Number(parts[i + 3]) * 256 + Number(parts[i + 4]);
 			}
 			i += 4;
 		} else if (parts[i + 1] === "5") {
+			if (code === 38) {
+				rgb = 0;
+			}
 			i += 2;
 		}
 	}
@@ -312,8 +318,10 @@ function getPlaceholderImageIds(line: string): readonly number[] {
 			rgb = parseSgrForegroundRgb(match[1], rgb);
 		} else {
 			const groups: readonly (string | undefined)[] = match;
-			const highByte = groups[2];
-			ids.push(rgb + (highByte !== undefined && highByte !== "" ? DIACRITICS.indexOf(highByte) * 0x1000000 : 0));
+			const highByte = groups[2] === undefined ? 0 : DIACRITICS.indexOf(groups[2]);
+			if (highByte !== -1) {
+				ids.push(rgb + highByte * 0x1000000);
+			}
 		}
 	}
 	placeholderRowIds.set(line, ids);

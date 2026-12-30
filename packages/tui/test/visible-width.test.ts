@@ -78,6 +78,36 @@ describe("hasVisibleText", () => {
 });
 
 describe("visibleWidth", () => {
+	it("does not rescan an unterminated string tail for each ANSI introducer", () => {
+		const malformed = "\x1b]a\x1b_b\x1bPc".repeat(4000);
+		const charCodeAt = String.prototype.charCodeAt;
+		let reads = 0;
+		String.prototype.charCodeAt = function (this: string, index: number) {
+			if (this === malformed && ++reads > malformed.length * 8) {
+				throw new Error("ANSI scanning revisited the unterminated tail");
+			}
+			return charCodeAt.call(this, index);
+		};
+		try {
+			assert.equal(stripTerminalSequences(malformed), malformed);
+			assert.equal(visibleWidth(malformed), 24_000);
+		} finally {
+			String.prototype.charCodeAt = charCodeAt;
+		}
+	});
+
+	it("keeps finding valid CSI and OSC after unterminated control strings", () => {
+		const prefix = "\x1b]a\x1b_b\x1bPc";
+		for (const terminator of ["\x07", "\x1b\\"]) {
+			const link = `\x1b]8;;https://example.com${terminator}`;
+			const text = `${prefix}\x1b[31mX${link}Y`;
+			assert.equal(stripTerminalSequences(text), `${prefix}XY`);
+			assert.equal(visibleWidth(text), 8);
+			assert.ok(sliceByColumn(text, 7, 1).includes(`${link}Y`));
+		}
+		assert.equal(stripTerminalSequences("A\x1bPtmux;\x1b\x1b_Gf=100;data\x1b\x1b\\\x1b\\Z"), "AZ");
+	});
+
 	it("measures styled ASCII without counting escape sequences", () => {
 		assert.strictEqual(visibleWidth("\x1b[38;5;4mhello\x1b[39m world"), 11);
 		assert.strictEqual(visibleWidth("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"), 4);

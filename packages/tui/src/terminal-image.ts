@@ -1387,18 +1387,26 @@ function parseJpegDimensions(
 
 	let exifOrientation: number | undefined;
 	let offset = 2;
-	while (offset < length - 9) {
-		const markerBytes = read(offset, 9);
-		if (markerBytes[0] !== 0xff) {
+	while (offset + 2 <= length) {
+		const markerBytes = read(offset, 2);
+		const marker = markerBytes[1];
+		// A marker is prefixed with one or more FF bytes.
+		if (markerBytes[0] !== 0xff || marker === 0xff) {
 			offset++;
 			continue;
 		}
 
-		const marker = markerBytes[1];
+		if (marker === 0xd9) return { kind: "done", dimensions: null };
+		if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+			offset += 2;
+			continue;
+		}
 
 		if (marker >= 0xc0 && marker <= 0xc2) {
-			const height = markerBytes.readUInt16BE(5);
-			const width = markerBytes.readUInt16BE(7);
+			if (offset + 9 > length) break;
+			const frameHeader = read(offset + 5, 4);
+			const height = frameHeader.readUInt16BE(0);
+			const width = frameHeader.readUInt16BE(2);
 			const rotated = exifOrientation !== undefined && exifOrientation >= 5 && exifOrientation <= 8;
 			return {
 				kind: "done",
@@ -1406,7 +1414,8 @@ function parseJpegDimensions(
 			};
 		}
 
-		const segmentLength = markerBytes.readUInt16BE(2);
+		if (offset + 4 > length) break;
+		const segmentLength = read(offset + 2, 2).readUInt16BE();
 		if (segmentLength < 2) {
 			return { kind: "done", dimensions: null };
 		}

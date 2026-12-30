@@ -85,6 +85,10 @@ class BoundedTerminalWriter {
 	get length(): number {
 		return this.writtenChars + this.buffer.length;
 	}
+
+	get hasFlushed(): boolean {
+		return this.writtenChars > 0;
+	}
 }
 
 interface KittyImageHeader {
@@ -678,26 +682,50 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			return;
 		}
 
-		// Render from first changed line to end
+		const prevViewportBottom = prevViewportTop + height - 1;
+		const moveTargetRow = appendStart ? firstChanged - 1 : firstChanged;
+		const scroll = Math.max(0, moveTargetRow - prevViewportBottom);
+		let moveToBottom = 0;
+		if (scroll > 0) {
+			const currentScreenRow = Math.max(0, Math.min(height - 1, hardwareCursorRow - prevViewportTop));
+			moveToBottom = height - 1 - currentScreenRow;
+			prevViewportTop += scroll;
+			viewportTop += scroll;
+			hardwareCursorRow = moveTargetRow;
+		}
+
+		// Decide whether the differential frame fits before any write or Kitty cache change.
+		const renderEnd = Math.min(lastChanged, newLines.length - 1);
+		let imageRows: Map<number, number> | undefined;
+		if (frame.kittyRows.size > 0) {
+			for (let i = firstChanged; i <= renderEnd; i++) {
+				if (!frame.kittyRows.has(i)) continue;
+				const reservedRows = this.getTopAnchoredImageReservedRows(newLines, i, renderEnd);
+				if (reservedRows <= 1) continue;
+				// Kitty can scroll while reserving rows at the bottom; Sixel keeps its full-redraw path.
+				const imageStartScreenRow = i - viewportTop;
+				if (
+					reservedRows > height ||
+					(isSixelImageLine(newLines[i]!) &&
+						(imageStartScreenRow < 0 || imageStartScreenRow + reservedRows > height))
+				) {
+					logRedraw(`image pre-clear would not fit (${imageStartScreenRow} + ${reservedRows} > ${height})`);
+					fullRender(true);
+					return;
+				}
+				imageRows ??= new Map();
+				imageRows.set(i, reservedRows);
+				i += reservedRows - 1;
+			}
+		}
+
 		// Keep updates wrapped in synchronized output while writing bounded chunks.
 		const output = new BoundedTerminalWriter((data) => this.terminal.write(data));
 		output.append("\x1b[?2026h"); // Begin synchronized output
 		output.append(this.deleteChangedKittyImages(firstChanged, lastChanged));
 		output.append(this.updateKittyUnicodeImages(newLines));
-		const prevViewportBottom = prevViewportTop + height - 1;
-		const moveTargetRow = appendStart ? firstChanged - 1 : firstChanged;
-		if (moveTargetRow > prevViewportBottom) {
-			const currentScreenRow = Math.max(0, Math.min(height - 1, hardwareCursorRow - prevViewportTop));
-			const moveToBottom = height - 1 - currentScreenRow;
-			if (moveToBottom > 0) {
-				output.append(`\x1b[${moveToBottom}B`);
-			}
-			const scroll = moveTargetRow - prevViewportBottom;
-			output.append("\r\n".repeat(scroll));
-			prevViewportTop += scroll;
-			viewportTop += scroll;
-			hardwareCursorRow = moveTargetRow;
-		}
+		if (moveToBottom > 0) output.append(`\x1b[${moveToBottom}B`);
+		if (scroll > 0) output.append("\r\n".repeat(scroll));
 
 		// Move cursor to first changed line (use hardwareCursorRow for actual position)
 		const lineDiff = computeLineDiff(moveTargetRow);
@@ -711,25 +739,13 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 		// Only render changed lines (firstChanged to lastChanged), not all lines to end
 		// This reduces flicker when only a single line changes (e.g., spinner animation)
-		const renderEnd = Math.min(lastChanged, newLines.length - 1);
 		for (let i = firstChanged; i <= renderEnd; i++) {
 			if (i > firstChanged) output.append("\r\n");
 			const line = newLines[i];
 			const isImage = isImageLine(line);
 			const isSixel = isImage && isSixelImageLine(line);
-			const imageReservedRows = isImage ? this.getTopAnchoredImageReservedRows(newLines, i, renderEnd) : 1;
-			if (imageReservedRows > 1) {
-				// Kitty can scroll while reserving rows at the bottom; Sixel keeps its full-redraw path.
-				const imageStartScreenRow = i - viewportTop;
-				if (
-					imageReservedRows > height ||
-					(isSixel && (imageStartScreenRow < 0 || imageStartScreenRow + imageReservedRows > height))
-				) {
-					logRedraw(`image pre-clear would not fit (${imageStartScreenRow} + ${imageReservedRows} > ${height})`);
-					fullRender(true);
-					return;
-				}
-
+			const imageReservedRows = imageRows?.get(i);
+			if (imageReservedRows !== undefined) {
 				output.append("\x1b[2K");
 				for (let row = 1; row < imageReservedRows; row++) {
 					const rowLine = newLines[i + row] ?? "";
@@ -766,7 +782,13 @@ export class TuiMainScreen extends TuiBase implements TUI {
 					crashLogStatus = `Could not write debug log to ${crashLogPath}: ${error instanceof Error ? error.message : String(error)}`;
 				}
 
-				// Clean up terminal state before throwing
+				// A flushed chunk has already entered synchronized output. Finish the buffered
+				// prefix and close the frame before moving the cursor in stop().
+				if (output.hasFlushed) {
+					output.append("\x1b[?2026l");
+					output.flush();
+					this.hardwareCursorRow = i;
+				}
 				this.stop();
 
 				const errorMsg = [

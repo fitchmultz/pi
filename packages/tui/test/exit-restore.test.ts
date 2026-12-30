@@ -2,13 +2,21 @@ import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { formatProgramStatus } from "../src/program-status.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/exit-without-stop.ts", import.meta.url));
 
 function runFixture(mode: "exit" | "stop"): string {
 	const result = spawnSync(process.execPath, [fixture, mode], {
 		encoding: "utf8",
-		env: { ...process.env, TMUX: undefined, STY: undefined, ZELLIJ: undefined, TERM: "xterm-256color" },
+		env: {
+			...process.env,
+			TMUX: undefined,
+			STY: undefined,
+			ZELLIJ: undefined,
+			TERM: "xterm-256color",
+			PI_PROGRAM_STATUS: "1",
+		},
 		stdio: ["pipe", "pipe", "pipe"],
 		timeout: 10_000,
 	});
@@ -23,6 +31,15 @@ function count(haystack: string, needle: string): number {
 // Regression for #11170: exit paths that skip stop() left mouse tracking, focus reporting,
 // the Kitty keyboard protocol, bracketed paste, and the alternate screen enabled.
 describe("terminal restore on process exit", () => {
+	it("clears active program status on exit without stop", () => {
+		const output = runFixture("exit");
+		const status = formatProgramStatus({ state: "working", app: "pi" });
+		const clear = formatProgramStatus({ state: "clear" });
+		assert.equal(count(output, status), 1);
+		assert.equal(count(output, clear), 1);
+		assert.ok(output.indexOf(status) < output.indexOf(clear));
+	});
+
 	it("restores terminal modes when the process exits without stop()", () => {
 		const output = runFixture("exit");
 		for (const sequence of ["\x1b[?1006l", "\x1b[?1004l", "\x1b[?1003l", "\x1b[?1000l", "\x1b[<u", "\x1b[?2004l"]) {

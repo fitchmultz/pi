@@ -40,7 +40,7 @@ import {
 	tmuxRefreshThrottled,
 } from "./terminal-image.ts";
 import {
-	extractAnsiCode,
+	AnsiScanner,
 	extractSegments,
 	normalizeTerminalOutput,
 	sliceByColumn,
@@ -189,8 +189,7 @@ type PendingTerminalColorQuery = {
 	/** Targets that already replied, so duplicates do not count twice. */
 	replied: Set<string>;
 	/**
-	 * Receives the result: the promise's resolve until the timeout, then `onLateReply`. Unset once the
-	 * query completed (on the DA1 reply or once every color replied); later replies are ignored.
+	 * Receives the result: the promise's resolve until the timeout, then `onLateReply`.
 	 */
 	deliver: ((colors: TerminalColors) => void) | undefined;
 	timer: NodeJS.Timeout | undefined;
@@ -555,14 +554,15 @@ function followPath(
  */
 function countText(line: string): number {
 	let count = 0;
-	for (let index = 0; index < line.length; index++) {
-		const code = line.charCodeAt(index);
-		if (code === 0x1b) {
-			const ansi = extractAnsiCode(line, index);
-			if (ansi) index += ansi.length - 1;
-		} else if (code > 0x20 && code !== 0xa0 && (code < 0x2500 || code > 0x259f)) {
-			count++;
+	const scanner = new AnsiScanner(line);
+	let index = 0;
+	while (index < line.length) {
+		const end = scanner.find(index);
+		for (; index < end; index++) {
+			const code = line.charCodeAt(index);
+			if (code > 0x20 && code !== 0xa0 && (code < 0x2500 || code > 0x259f)) count++;
 		}
+		index += scanner.length;
 	}
 	return count;
 }
@@ -944,10 +944,12 @@ export abstract class TuiBase extends Container implements TUI {
 	protected fullRedrawCount = 0;
 	protected stopped = false;
 	/**
-	 * Color queries waiting for their DA1 reply, oldest first. Terminals answer in order, so color
+	 * Color queries waiting for color replies, oldest first. Terminals answer in order, so color
 	 * replies belong to the oldest one. Queries stay here after a timeout to collect late replies.
 	 */
 	private pendingTerminalColorQueries: PendingTerminalColorQuery[] = [];
+	/** Trailing DA1 replies for queries that already received every color. */
+	private owedTerminalColorDeviceAttributes = 0;
 	private terminalColorSchemeListeners = new Set<(scheme: TerminalColorScheme) => void>();
 	private terminalColorSchemeNotificationsEnabled = false;
 	/** Directory for debug/crash logs. When undefined, debug logging is disabled and crash dumps fall back to the OS temp directory. */
@@ -1540,6 +1542,11 @@ export abstract class TuiBase extends Container implements TUI {
 		this.cancelRenderTimer();
 		this.renderRequested = false;
 		this.resolveRenderIdle();
+		for (const query of this.pendingTerminalColorQueries) {
+			if (query.timer !== undefined) this.completeTerminalColorQuery(query);
+		}
+		this.pendingTerminalColorQueries = [];
+		this.owedTerminalColorDeviceAttributes = 0;
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031l");
 		}
@@ -1793,19 +1800,24 @@ export abstract class TuiBase extends Container implements TUI {
 
 	private consumeTerminalColorResponse(data: string): boolean {
 		const query = this.pendingTerminalColorQueries[0];
-		if (!query) {
-			return false;
-		}
-		if (DEVICE_ATTRIBUTES_RESPONSE_PATTERN.test(data)) {
+		if ((query || this.owedTerminalColorDeviceAttributes > 0) && DEVICE_ATTRIBUTES_RESPONSE_PATTERN.test(data)) {
+			if (this.owedTerminalColorDeviceAttributes > 0) {
+				this.owedTerminalColorDeviceAttributes--;
+				return true;
+			}
+			if (!query) return false;
 			this.pendingTerminalColorQueries.shift();
 			this.completeTerminalColorQuery(query);
 			return true;
 		}
+		if (!query) return false;
 
 		const response = parseOscColorResponse(data);
 		if (!response) {
 			return false;
 		}
+		// A later query's color reply means the earlier DA1 replies will not arrive.
+		this.owedTerminalColorDeviceAttributes = 0;
 		const { target, rgb } = response;
 		const key = String(target);
 		if (!query.deliver || query.replied.has(key)) {
@@ -1820,6 +1832,8 @@ export abstract class TuiBase extends Container implements TUI {
 			query.palette[target] = rgb;
 		}
 		if (query.replied.size === TERMINAL_COLOR_REPLY_COUNT) {
+			this.pendingTerminalColorQueries.shift();
+			this.owedTerminalColorDeviceAttributes++;
 			this.completeTerminalColorQuery(query);
 		}
 		return true;
@@ -1834,6 +1848,7 @@ export abstract class TuiBase extends Container implements TUI {
 		const deliver = query.deliver;
 		query.deliver = undefined;
 		clearTimeout(query.timer);
+		query.timer = undefined;
 		deliver?.(this.terminalColorQueryResult(query));
 	}
 
@@ -2193,9 +2208,10 @@ export abstract class TuiBase extends Container implements TUI {
 			};
 			// Resolve with the replies so far, and keep collecting late replies for `onLateReply`.
 			query.timer = setTimeout(() => {
+				query.timer = undefined;
 				query.deliver = onLateReply;
 				resolve(this.terminalColorQueryResult(query));
-			}, timeoutMs);
+			}, timeoutMs).unref();
 			this.pendingTerminalColorQueries.push(query);
 			this.terminal.write(TERMINAL_COLOR_QUERY);
 		});

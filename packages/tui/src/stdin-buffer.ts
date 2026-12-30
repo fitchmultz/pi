@@ -269,9 +269,13 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 				return { sequences, remainder: remaining };
 			}
 		} else {
-			// Not an escape sequence - take a single character
-			sequences.push(remaining[0]!);
-			pos++;
+			const codepoint = remaining.codePointAt(0)!;
+			if (remaining.length === 1 && codepoint >= 0xd800 && codepoint <= 0xdbff) {
+				return { sequences, remainder: remaining };
+			}
+			const length = codepoint > 0xffff ? 2 : 1;
+			sequences.push(remaining.slice(0, length));
+			pos += length;
 		}
 	}
 
@@ -382,6 +386,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				for (const sequence of result.sequences) {
 					this.emitDataSequence(sequence);
 				}
+				if (result.remainder) this.emitDataSequence(result.remainder);
 			}
 
 			this.pendingKittyPrintableCodepoint = undefined;
@@ -442,8 +447,12 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	}
 
 	private emitDataSequence(sequence: string): void {
-		const rawCodepoint = sequence.length === 1 ? sequence.codePointAt(0) : undefined;
-		if (rawCodepoint !== undefined && rawCodepoint === this.pendingKittyPrintableCodepoint) {
+		const rawCodepoint = sequence.codePointAt(0);
+		if (
+			rawCodepoint !== undefined &&
+			rawCodepoint === this.pendingKittyPrintableCodepoint &&
+			sequence.length === (rawCodepoint > 0xffff ? 2 : 1)
+		) {
 			this.pendingKittyPrintableCodepoint = undefined;
 			return;
 		}

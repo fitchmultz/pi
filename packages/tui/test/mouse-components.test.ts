@@ -89,6 +89,41 @@ class SubmenuHost extends Container {
 }
 
 describe("mouse-aware components", () => {
+	it("ignores horizontal wheel events without dispatching clicks or completing a text drag", async () => {
+		const terminal = new VirtualTerminal(20, 4);
+		const mouseEvents: TuiMouseEvent[] = [];
+		const copies: string[] = [];
+		const tui = new TuiAltScreen(terminal, false, undefined, {
+			copySelection: (text) => {
+				copies.push(text);
+				return Promise.resolve(true);
+			},
+		});
+		tui.addChild(
+			new MouseRegion(new Text("abcdef", 0, 0), (event) => {
+				mouseEvents.push(event);
+				return undefined;
+			}),
+		);
+		tui.start();
+		try {
+			tui.renderNow();
+			tui.dispatchInput("\x1b[<0;1;1M");
+			tui.dispatchInput("\x1b[<32;2;1M");
+			mouseEvents.length = 0;
+			tui.dispatchInput("\x1b[<66;3;1M");
+			tui.dispatchInput("\x1b[<67;3;1m");
+			assert.deepStrictEqual(mouseEvents, []);
+			assert.deepStrictEqual(copies, []);
+			tui.dispatchInput("\x1b[<32;5;1M");
+			tui.dispatchInput("\x1b[<0;5;1m");
+			assert.deepStrictEqual(copies, ["abcde"]);
+			await Promise.resolve();
+		} finally {
+			tui.stop({ preserveScreen: true });
+		}
+	});
+
 	// #243: cached Box output must not retain stale child identity or row geometry.
 	it("routes unchanged and partially changed Box rows to the current children", () => {
 		const first = new Text("a\nb", 0, 0);

@@ -553,6 +553,35 @@ describe("matchesKey", () => {
 	});
 });
 
+describe("Kitty key event classification", () => {
+	it("recognizes an event type only in its CSI field", () => {
+		for (const [type, matches, other] of [
+			[3, isKeyRelease, isKeyRepeat],
+			[2, isKeyRepeat, isKeyRelease],
+		] as const) {
+			for (const key of [`\x1b[97::65;1:${type}u`, `\x1b[1;1:${type}A`, `\x1b[13;1:${type}~`]) {
+				assert.equal(matches(key), true, key);
+				assert.equal(other(key), false, key);
+				assert.equal(matches(`x${key}`), false, key);
+				assert.equal(matches(`${key}x`), false, key);
+			}
+			assert.equal(matches(`\x1b[97:65:${type}u`), false);
+			assert.equal(matches(`some text:${type}F`), false);
+		}
+	});
+
+	it("does not mistake the low bits of an astral key for an ASCII symbol", () => {
+		const astralPlus = 0x10000 + "+".charCodeAt(0);
+		const astralSlash = 0x10000 + "/".charCodeAt(0);
+		assert.equal(matchesKey(`\x1b[61:${astralPlus};2u`, "+"), false);
+		assert.equal(matchesKey(`\x1b[${astralSlash}::120;5u`, "ctrl+x"), true);
+		assert.equal(parseKey(`\x1b[${astralSlash}::120;5u`), "ctrl+x");
+		assert.equal(parseKey(`\x1b[${astralSlash}u`), undefined);
+		assert.equal(parseKey("\x1b[1114112u"), undefined);
+		assert.equal(parseKey("\x1b[27;2;1114112~"), undefined);
+	});
+});
+
 describe("decodeKittyPrintable", () => {
 	it("ignores unmapped Kitty functional keys such as F13-F35", () => {
 		assert.strictEqual(decodeKittyPrintable("\x1b[57376u"), undefined);

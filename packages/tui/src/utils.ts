@@ -95,8 +95,7 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 	}
 
 	const hasAnsi = text.includes("\x1b");
-	const hasTabs = text.includes("\t");
-	if (!hasAnsi && !hasTabs) {
+	if (!hasAnsi) {
 		let result = "";
 		let width = 0;
 		for (const segment of graphemesOf(text)) {
@@ -114,36 +113,14 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 	let width = 0;
 	let i = 0;
 	let pendingAnsi = "";
+	const scanner = new AnsiScanner(text);
 
 	while (i < text.length) {
-		const ansi = extractAnsiCode(text, i);
-		if (ansi) {
-			pendingAnsi += ansi.code;
-			i += ansi.length;
+		const end = scanner.find(i);
+		if (end === i) {
+			pendingAnsi += text.slice(i, i + scanner.length);
+			i += scanner.length;
 			continue;
-		}
-
-		if (text[i] === "\t") {
-			if (width + TAB_WIDTH > maxWidth) {
-				break;
-			}
-			if (pendingAnsi) {
-				result += pendingAnsi;
-				pendingAnsi = "";
-			}
-			result += "\t";
-			width += TAB_WIDTH;
-			i++;
-			continue;
-		}
-
-		let end = i;
-		while (end < text.length && text[end] !== "\t") {
-			const nextAnsi = extractAnsiCode(text, end);
-			if (nextAnsi) {
-				break;
-			}
-			end++;
 		}
 
 		for (const segment of graphemesOf(text.slice(i, end))) {
@@ -363,26 +340,7 @@ export function visibleWidth(str: string): number {
 	if (str.includes("\t")) {
 		clean = clean.replace(/\t/g, TAB_SPACES);
 	}
-	let escapeIndex = clean.indexOf("\x1b");
-	if (escapeIndex !== -1) {
-		// Strip supported ANSI/OSC/APC escape sequences in one pass.
-		// This covers CSI styling/cursor codes, OSC hyperlinks and prompt markers,
-		// and APC sequences like CURSOR_MARKER.
-		let stripped = "";
-		let copyFrom = 0;
-		while (escapeIndex !== -1) {
-			const length = ansiCodeLength(clean, escapeIndex);
-			if (length > 0) {
-				stripped += clean.slice(copyFrom, escapeIndex);
-				escapeIndex += length;
-				copyFrom = escapeIndex;
-			} else {
-				escapeIndex++;
-			}
-			escapeIndex = clean.indexOf("\x1b", escapeIndex);
-		}
-		clean = stripped + clean.slice(copyFrom);
-	}
+	clean = stripTerminalSequences(clean);
 
 	// Standalone units (Latin, arrows, box drawing, CJK, ...) skip Intl.Segmenter, so lines past the
 	// cache size stay cheap; only stretches around marks, joiners and emoji are segmented.
@@ -428,32 +386,21 @@ export function hasVisibleText(text: string): boolean {
 /** Remove ANSI, OSC, and APC control sequences while preserving visible text. */
 export function stripTerminalSequences(str: string): string {
 	if (!str.includes("\x1b")) return str;
+	const scanner = new AnsiScanner(str);
 	let result = "";
 	let i = 0;
-	while (i < str.length) {
-		const ansi = extractAnsiCode(str, i);
-		if (ansi) {
-			i += ansi.length;
-			continue;
-		}
-		result += str[i];
-		i++;
+	for (let end = scanner.find(i); end < str.length; end = scanner.find(i)) {
+		result += str.slice(i, end);
+		i = end + scanner.length;
 	}
-	return result;
+	return result + str.slice(i);
 }
 
 function extractAnsiCodes(str: string): string {
+	const scanner = new AnsiScanner(str);
 	let result = "";
-	let i = str.indexOf("\x1b");
-	while (i !== -1) {
-		const length = ansiCodeLength(str, i);
-		if (length > 0) {
-			result += str.substring(i, i + length);
-			i += length;
-		} else {
-			i++;
-		}
-		i = str.indexOf("\x1b", i);
+	for (let i = scanner.find(0); i < str.length; i = scanner.find(i + scanner.length)) {
+		result += str.slice(i, i + scanner.length);
 	}
 	return result;
 }
@@ -501,14 +448,13 @@ interface GraphemeCellRange {
 export function getGraphemeCellRange(line: string, column: number): GraphemeCellRange | undefined {
 	let currentCol = 0;
 	let i = 0;
+	const scanner = new AnsiScanner(line);
 	while (i < line.length) {
-		const ansi = extractAnsiCode(line, i);
-		if (ansi) {
-			i += ansi.length;
+		const textEnd = scanner.find(i);
+		if (textEnd === i) {
+			i += scanner.length;
 			continue;
 		}
-		let textEnd = i;
-		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
 		const text = line.slice(i, textEnd);
 		// Printable ASCII is one cell per character.
 		if (isPrintableAscii(text)) {
@@ -534,16 +480,16 @@ export function getOsc8LinkAtColumn(line: string, column: number): string | unde
 	let activeUrl: string | undefined;
 	let currentCol = 0;
 	let i = 0;
+	const scanner = new AnsiScanner(line);
 	while (i < line.length) {
-		const ansi = extractAnsiCode(line, i);
-		if (ansi) {
-			const hyperlink = /^\x1b\]8;[^;]*;([^\x07\x1b]*)(?:\x07|\x1b\\)$/.exec(ansi.code);
+		const textEnd = scanner.find(i);
+		if (textEnd === i) {
+			const code = line.slice(i, i + scanner.length);
+			const hyperlink = /^\x1b\]8;[^;]*;([^\x07\x1b]*)(?:\x07|\x1b\\)$/.exec(code);
 			if (hyperlink) activeUrl = hyperlink[1] || undefined;
-			i += ansi.length;
+			i += scanner.length;
 			continue;
 		}
-		let textEnd = i;
-		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
 		for (const segment of graphemesOf(line.slice(i, textEnd))) {
 			const width = graphemeWidth(segment);
 			if (column >= currentCol && column < currentCol + width) return activeUrl;
@@ -568,18 +514,17 @@ export function normalizeTerminalOutput(str: string): string {
 	if (!THAI_LAO_AM_REGEX.test(str) && !str.includes("\t")) return str;
 
 	let result = "";
+	const scanner = new AnsiScanner(str);
 	let i = 0;
 	while (i < str.length) {
-		const ansi = extractAnsiCode(str, i);
-		if (ansi) {
-			result += ansi.code;
-			i += ansi.length;
-			continue;
-		}
-		const char = str[i];
-		result +=
-			char === "\t" ? TAB_SPACES : char === "\u0e33" ? "\u0e4d\u0e32" : char === "\u0eb3" ? "\u0ecd\u0eb2" : char;
-		i++;
+		const end = scanner.find(i);
+		result += str
+			.slice(i, end)
+			.replace(/[\t\u0e33\u0eb3]/g, (char) =>
+				char === "\t" ? TAB_SPACES : char === "\u0e33" ? "\u0e4d\u0e32" : "\u0ecd\u0eb2",
+			);
+		i = end + scanner.length;
+		result += str.slice(end, i);
 	}
 	return result;
 }
@@ -634,8 +579,43 @@ function simpleVisibleWidth(str: string): number {
 	return width;
 }
 
+/** Find successive complete ANSI codes without rescanning text or unterminated control strings. */
+export class AnsiScanner {
+	private readonly text: string;
+	private index = -1;
+	length = 0;
+	// A failed terminator search rules out later control strings of that kind, but not CSI
+	// or (after a failed DCS) OSC/APC with a BEL terminator.
+	noStringTerminatorFrom = Infinity;
+	noStFrom = Infinity;
+
+	constructor(text: string) {
+		this.text = text;
+	}
+
+	/** Offset of the next complete code at or after `from`, or the end of the input. Advance monotonically. */
+	find(from: number): number {
+		if (this.index >= from) return this.index;
+		let index = this.text.indexOf("\x1b", from);
+		while (index !== -1) {
+			const length = ansiCodeLength(this.text, index, this);
+			if (length > 0) {
+				this.length = length;
+				this.index = index;
+				return index;
+			}
+			index = this.text.indexOf("\x1b", index + 1);
+		}
+		this.length = 0;
+		this.index = this.text.length;
+		return this.index;
+	}
+}
+
+const STRING_BOUNDARY = /\x07|\x1b\\?/g;
+
 /** Length of the ANSI/OSC/APC/DCS escape sequence starting at `pos`, or 0 if there is none. */
-function ansiCodeLength(str: string, pos: number): number {
+function ansiCodeLength(str: string, pos: number, scanner?: AnsiScanner): number {
 	if (pos >= str.length || str.charCodeAt(pos) !== 0x1b) return 0;
 
 	const next = str[pos + 1];
@@ -665,10 +645,16 @@ function ansiCodeLength(str: string, pos: number): number {
 	// APC sequence: ESC _ ... BEL or ESC _ ... ST (ESC \)
 	// Used for cursor marker and application-specific commands
 	if (next === "]" || next === "_") {
-		for (let j = pos + 2; j < str.length; j++) {
-			const c = str.charCodeAt(j);
-			if (c === 0x07) return j + 1 - pos;
-			if (c === 0x1b && str[j + 1] === "\\") return j + 2 - pos;
+		if (scanner && pos >= scanner.noStringTerminatorFrom) return 0;
+		STRING_BOUNDARY.lastIndex = pos + 2;
+		if (STRING_BOUNDARY.test(str)) {
+			// An ESC that does not begin ST ends the search without consuming the next code.
+			const end = STRING_BOUNDARY.lastIndex;
+			return str[end - 1] === "\x1b" ? 0 : end - pos;
+		}
+		if (scanner) {
+			scanner.noStringTerminatorFrom = pos;
+			scanner.noStFrom = Math.min(scanner.noStFrom, pos);
 		}
 		return 0;
 	}
@@ -676,9 +662,14 @@ function ansiCodeLength(str: string, pos: number): number {
 	// DCS sequence: ESC P ... ST (ESC \)
 	// Used for Sixel graphics and device control replies.
 	if (next === "P") {
-		for (let j = pos + 2; j < str.length; j++) {
-			if (str.charCodeAt(j) === 0x1b && str[j + 1] === "\\") return j + 2 - pos;
+		if (scanner && pos >= scanner.noStFrom) return 0;
+		const tmuxPassthrough = str.startsWith("tmux;", pos + 2);
+		for (let end = str.indexOf("\x1b", pos + 2); end !== -1; end = str.indexOf("\x1b", end + 2)) {
+			if (str[end + 1] === "\\") return end + 2 - pos;
+			// tmux doubles escapes inside its passthrough envelope.
+			if (!tmuxPassthrough || str[end + 1] !== "\x1b") return 0;
 		}
+		if (scanner) scanner.noStFrom = pos;
 		return 0;
 	}
 
@@ -728,16 +719,10 @@ function getActiveOsc8Close(prefix: string): string {
 	}
 
 	let activeHyperlink: ActiveHyperlink | null = null;
-	let i = prefix.indexOf("\x1b");
-	while (i !== -1) {
-		const ansi = extractAnsiCode(prefix, i);
-		if (ansi) {
-			const hyperlink = parseOsc8Hyperlink(ansi.code);
-			if (hyperlink !== undefined) {
-				activeHyperlink = hyperlink;
-			}
-		}
-		i = prefix.indexOf("\x1b", i + (ansi?.length ?? 1));
+	const scanner = new AnsiScanner(prefix);
+	for (let i = scanner.find(0); i < prefix.length; i = scanner.find(i + scanner.length)) {
+		const hyperlink = parseOsc8Hyperlink(prefix.slice(i, i + scanner.length));
+		if (hyperlink !== undefined) activeHyperlink = hyperlink;
 	}
 	return activeHyperlink ? formatOsc8Close(activeHyperlink.terminator) : "";
 }
@@ -982,18 +967,11 @@ class AnsiCodeTracker {
 
 function updateTrackerFromText(text: string, tracker: AnsiCodeTracker): void {
 	let textStart = 0;
-	let i = text.indexOf("\x1b");
-	while (i !== -1) {
-		const length = ansiCodeLength(text, i);
-		if (length > 0) {
-			tracker.source.advance(i - textStart);
-			tracker.process(text.substring(i, i + length));
-			i += length;
-			textStart = i;
-		} else {
-			i++;
-		}
-		i = text.indexOf("\x1b", i);
+	const scanner = new AnsiScanner(text);
+	for (let i = scanner.find(0); i < text.length; i = scanner.find(textStart)) {
+		tracker.source.advance(i - textStart);
+		textStart = i + scanner.length;
+		tracker.process(text.slice(i, textStart));
 	}
 	tracker.source.advance(text.length - textStart);
 }
@@ -1014,6 +992,7 @@ function splitIntoTokensWithAnsi(text: string): string[] {
 	let pendingAnsi = ""; // ANSI codes waiting to be attached to next visible content
 	let currentKind: "space" | "word" | null = null;
 	let i = 0;
+	const scanner = new AnsiScanner(text);
 
 	const flushCurrent = (): void => {
 		if (!current) {
@@ -1025,20 +1004,13 @@ function splitIntoTokensWithAnsi(text: string): string[] {
 	};
 
 	while (i < text.length) {
-		const ansiResult = extractAnsiCode(text, i);
-		if (ansiResult) {
+		const end = scanner.find(i);
+		if (end === i) {
 			// Hold ANSI codes separately - they'll be attached to the next visible char
-			pendingAnsi += ansiResult.code;
-			i += ansiResult.length;
+			pendingAnsi += text.slice(i, i + scanner.length);
+			i += scanner.length;
 			continue;
 		}
-
-		// Visible text runs up to the next escape sequence.
-		let end = text.indexOf("\x1b", i + 1);
-		while (end !== -1 && ansiCodeLength(text, end) === 0) {
-			end = text.indexOf("\x1b", end + 1);
-		}
-		if (end === -1) end = text.length;
 
 		const chunk = text.slice(i, end);
 		// Printable ASCII holds no CJK, so skip the CJK test for it.
@@ -1301,28 +1273,24 @@ function breakLongWord(word: string, width: number, tracker: AnsiCodeTracker): s
 	let currentWidth = 0;
 
 	let i = 0;
+	const scanner = new AnsiScanner(word);
 	while (i < word.length) {
-		const ansiResult = extractAnsiCode(word, i);
-		if (ansiResult) {
-			currentLine += ansiResult.code;
-			tracker.process(ansiResult.code);
-			i += ansiResult.length;
+		const end = scanner.find(i);
+		if (end === i) {
+			const code = word.slice(i, i + scanner.length);
+			currentLine += code;
+			tracker.process(code);
+			i += scanner.length;
 			continue;
 		}
 
-		// Keep ANSI payloads outside segmentation, including escapes in hyperlinks.
-		let end = word.indexOf("\x1b", i + 1);
-		while (end !== -1 && ansiCodeLength(word, end) === 0) {
-			end = word.indexOf("\x1b", end + 1);
-		}
-		if (end === -1) end = word.length;
 		const text = word.slice(i, end);
 		const ascii = isPrintableAscii(text);
 
 		for (const grapheme of ascii ? text : graphemesOf(text)) {
 			const graphemeWidth = ascii ? 1 : visibleWidth(grapheme);
 
-			if (currentWidth + graphemeWidth > width) {
+			if (currentWidth > 0 && currentWidth + graphemeWidth > width) {
 				// Reset underline only, preserving background and hyperlink continuation.
 				currentLine += tracker.getLineEndReset();
 				lines.push(currentLine);
@@ -1420,9 +1388,8 @@ export function truncateToWidth(
 	let overflowed = false;
 	let exhaustedInput = false;
 	const hasAnsi = text.includes("\x1b");
-	const hasTabs = text.includes("\t");
 
-	if (!hasAnsi && !hasTabs) {
+	if (!hasAnsi) {
 		for (const segment of graphemesOf(text)) {
 			const width = graphemeWidth(segment);
 			if (keepContiguousPrefix && keptWidth + width <= targetWidth) {
@@ -1440,42 +1407,13 @@ export function truncateToWidth(
 		exhaustedInput = !overflowed;
 	} else {
 		let i = 0;
+		const scanner = new AnsiScanner(text);
 		while (i < text.length) {
-			const ansi = extractAnsiCode(text, i);
-			if (ansi) {
-				pendingAnsi += ansi.code;
-				i += ansi.length;
+			const end = scanner.find(i);
+			if (end === i) {
+				pendingAnsi += text.slice(i, i + scanner.length);
+				i += scanner.length;
 				continue;
-			}
-
-			if (text[i] === "\t") {
-				if (keepContiguousPrefix && keptWidth + TAB_WIDTH <= targetWidth) {
-					if (pendingAnsi) {
-						result += pendingAnsi;
-						pendingAnsi = "";
-					}
-					result += "\t";
-					keptWidth += TAB_WIDTH;
-				} else {
-					keepContiguousPrefix = false;
-					pendingAnsi = "";
-				}
-				visibleSoFar += TAB_WIDTH;
-				if (visibleSoFar > maxWidth) {
-					overflowed = true;
-					break;
-				}
-				i++;
-				continue;
-			}
-
-			let end = i;
-			while (end < text.length && text[end] !== "\t") {
-				const nextAnsi = extractAnsiCode(text, end);
-				if (nextAnsi) {
-					break;
-				}
-				end++;
 			}
 
 			for (const segment of graphemesOf(text.slice(i, end))) {
@@ -1537,30 +1475,29 @@ export function sliceWithWidth(
 		currentCol = 0,
 		i = 0,
 		pendingAnsi = "";
+	const scanner = new AnsiScanner(line);
 
 	while (i < line.length) {
-		const ansi = extractAnsiCode(line, i);
-		if (ansi) {
-			source.process(ansi.code);
+		const textEnd = scanner.find(i);
+		if (textEnd === i) {
+			const code = line.slice(i, i + scanner.length);
+			source.process(code);
 			// APC sequences (cursor markers) are positional one-shot commands, not persistent style
 			// state, so codes before the range carry over only when they are not APC.
 			if (currentCol >= startCol && currentCol < endCol) {
 				// Keep original order: codes from before the range must precede codes at the boundary
-				result += pendingAnsi + ansi.code;
+				result += pendingAnsi + code;
 				pendingAnsi = "";
 			} else if (
 				currentCol < startCol &&
-				!ansi.code.startsWith("\x1b_") &&
-				!ansi.code.startsWith("\x1bP") &&
-				!ansi.code.startsWith("\x1b]pi:")
+				!code.startsWith("\x1b_") &&
+				!code.startsWith("\x1bP") &&
+				!code.startsWith("\x1b]pi:")
 			)
-				pendingAnsi += ansi.code;
-			i += ansi.length;
+				pendingAnsi += code;
+			i += scanner.length;
 			continue;
 		}
-
-		let textEnd = i;
-		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
 
 		const text = line.slice(i, textEnd);
 		// Printable ASCII is one cell per character.
@@ -1638,33 +1575,32 @@ export function extractSegments(
 	let pendingAnsiBefore = "";
 	let afterStarted = false;
 	const afterEnd = afterStart + afterLen;
+	const scanner = new AnsiScanner(line);
 
 	// Track styling state so "after" inherits styling from before the overlay
 	pooledStyleTracker.clear();
 
 	while (i < line.length) {
-		const ansi = extractAnsiCode(line, i);
-		if (ansi) {
+		const textEnd = scanner.find(i);
+		if (textEnd === i) {
+			const code = line.slice(i, i + scanner.length);
 			// Track all SGR codes to know styling state at afterStart
-			pooledStyleTracker.process(ansi.code);
+			pooledStyleTracker.process(code);
 			// Include ANSI codes in their respective segments
 			if (currentCol < beforeEnd) {
-				pendingAnsiBefore += ansi.code;
+				pendingAnsiBefore += code;
 			} else if (
 				currentCol >= afterStart &&
 				currentCol < afterEnd &&
-				(afterStarted || ansi.code.startsWith("\x1b_") || ansi.code.startsWith("\x1bP"))
+				(afterStarted || code.startsWith("\x1b_") || code.startsWith("\x1bP"))
 			) {
 				// SGR codes are only included after "after" started (styling already prepended). Zero-width APC
 				// markers like CURSOR_MARKER are not tracked styling, so keep them at the boundary too.
-				after += ansi.code;
+				after += code;
 			}
-			i += ansi.length;
+			i += scanner.length;
 			continue;
 		}
-
-		let textEnd = i;
-		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
 
 		for (const segment of graphemesOf(line.slice(i, textEnd))) {
 			const w = graphemeWidth(segment);

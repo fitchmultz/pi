@@ -11,6 +11,41 @@ import { matchesKey } from "../src/keys.ts";
 import { StdinBuffer } from "../src/stdin-buffer.ts";
 
 describe("StdinBuffer", () => {
+	it("emits astral keystrokes intact, including split pairs, and flushes an unmatched high surrogate", (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const buffer = new StdinBuffer();
+		const received: string[] = [];
+		buffer.on("data", (value) => received.push(value));
+		t.after(() => buffer.destroy());
+
+		buffer.process("a🙂b\ud83d");
+		assert.deepStrictEqual(received, ["a", "🙂", "b"]);
+		buffer.process("\ude42");
+		assert.deepStrictEqual(received, ["a", "🙂", "b", "🙂"]);
+		buffer.process("\ud83d");
+		t.mock.timers.tick(50);
+		assert.deepStrictEqual(received, ["a", "🙂", "b", "🙂", "\ud83d"]);
+	});
+
+	it("deduplicates astral Kitty CSI-u input against its raw text exactly once", () => {
+		const buffer = new StdinBuffer();
+		const received: string[] = [];
+		buffer.on("data", (value) => received.push(value));
+		buffer.process("\x1b[128578u\ud83d");
+		buffer.process("\ude42🙂");
+		assert.deepStrictEqual(received, ["\x1b[128578u", "🙂"]);
+	});
+
+	it("delivers an incomplete key sequence before a bracketed paste", () => {
+		const buffer = new StdinBuffer();
+		const received: string[] = [];
+		buffer.on("data", (value) => received.push(`key:${value}`));
+		buffer.on("paste", (value) => received.push(`paste:${value}`));
+		buffer.process("a\x1b");
+		buffer.process("\x1b[200~text\x1b[201~b");
+		assert.deepStrictEqual(received, ["key:a", "key:\x1b", "paste:text", "key:b"]);
+	});
+
 	let buffer: StdinBuffer;
 	let emittedSequences: string[];
 

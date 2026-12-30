@@ -1793,6 +1793,21 @@ describe("asynchronous Image rendering", () => {
 });
 
 describe("header-only image dimension parsing", () => {
+	it("reads JPEG dimensions through fill bytes and standalone markers, but not past EOI", () => {
+		const sof = [0xff, 0xff, 0xc0, 0, 8, 8, 0, 42, 0, 80, 1];
+		for (const [markers, expected] of [
+			[[0xff, 0xff, 0x01, 0xff, 0x00, 0xff, 0xd0, 0xff, 0xd7, 0xff, 0xd8], { widthPx: 80, heightPx: 42 }],
+			[[0xff, 0xd9, 0, 2], null],
+		] as const) {
+			const jpeg = Buffer.from([0xff, 0xd8, ...markers, ...sof]);
+			assert.deepStrictEqual(getJpegDimensions(jpeg.toString("base64")), expected);
+			assert.deepStrictEqual(
+				readImageDimensions("image/jpeg", jpeg.length, (offset, size) => jpeg.subarray(offset, offset + size)),
+				expected,
+			);
+		}
+	});
+
 	it("parses PNG, GIF, WebP, and JPEG headers including MIME whitespace and >48 KiB JPEG APP1 segments", () => {
 		const pngBytes = Buffer.concat([
 			Buffer.from("89504e470d0a1a0a0000000d4948445200000140000000f0", "hex"),
