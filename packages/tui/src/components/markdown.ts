@@ -1618,9 +1618,12 @@ export class Markdown implements Component {
 				const fenced = token.codeBlockStyle !== "indented";
 				const fence = fenced ? closingFence(token.raw) : undefined;
 				const opening = this.theme.codeBlockBorder(`\`\`\`${token.lang || ""}`);
-				lines.push(
-					source && raw && fenced ? source.atomic(opening, raw.slice(0, raw.text.indexOf("\n"))) : opening,
-				);
+				if (source && raw && fenced) {
+					const newline = raw.text.indexOf("\n");
+					lines.push(source.atomic(opening, raw.slice(0, newline < 0 ? raw.text.length : newline)));
+				} else {
+					lines.push(opening);
+				}
 				let codeLines: string[];
 				if (this.theme.highlightCode) {
 					const key = `${token.lang ?? ""}\0${token.text}`;

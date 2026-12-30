@@ -20,18 +20,22 @@ export class TruncatedText implements Component {
 	}
 
 	render(width: number): string[] {
+		const safeWidth = Math.max(0, Math.floor(width));
+		const paddingY = Math.max(0, Math.floor(this.paddingY));
+		const maxPaddingX = Math.max(0, Math.floor((safeWidth - 1) / 2));
+		const paddingX = Math.min(Math.max(0, Math.floor(this.paddingX)), maxPaddingX);
 		const result: string[] = [];
 
 		// Empty line padded to width
-		const emptyLine = " ".repeat(width);
+		const emptyLine = " ".repeat(safeWidth);
 
 		// Add vertical padding above
-		for (let i = 0; i < this.paddingY; i++) {
+		for (let i = 0; i < paddingY; i++) {
 			result.push(emptyLine);
 		}
 
 		// Calculate available width after horizontal padding
-		const availableWidth = Math.max(1, width - this.paddingX * 2);
+		const availableWidth = Math.max(0, safeWidth - paddingX * 2);
 
 		// Take only the first line (stop at newline)
 		let singleLineText = this.text;
@@ -44,19 +48,19 @@ export class TruncatedText implements Component {
 		const displayText = truncateToWidth(singleLineText, availableWidth);
 
 		// Add horizontal padding
-		const leftPadding = " ".repeat(this.paddingX);
-		const rightPadding = " ".repeat(this.paddingX);
+		const leftPadding = " ".repeat(paddingX);
+		const rightPadding = " ".repeat(paddingX);
 		const lineWithPadding = leftPadding + displayText + rightPadding;
 
-		// Pad line to exactly width characters
+		// Pad line to exactly safeWidth characters
 		const lineVisibleWidth = visibleWidth(lineWithPadding);
-		const paddingNeeded = Math.max(0, width - lineVisibleWidth);
+		const paddingNeeded = Math.max(0, safeWidth - lineVisibleWidth);
 		const finalLine = lineWithPadding + " ".repeat(paddingNeeded);
 
 		result.push(finalLine);
 
 		// Add vertical padding below
-		for (let i = 0; i < this.paddingY; i++) {
+		for (let i = 0; i < paddingY; i++) {
 			result.push(emptyLine);
 		}
 

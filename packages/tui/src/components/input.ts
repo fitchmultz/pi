@@ -15,6 +15,10 @@ import { findWordBackward, findWordForward } from "../word-navigation.ts";
 
 const segmenter = getGraphemeSegmenter();
 
+function isControlCodeUnit(code: number): boolean {
+	return code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f);
+}
+
 interface InputState {
 	value: string;
 	cursor: number;
@@ -226,10 +230,7 @@ export class Input implements Component, Focusable {
 
 		// Regular character input - accept printable characters including Unicode,
 		// but reject control characters (C0: 0x00-0x1F, DEL: 0x7F, C1: 0x80-0x9F)
-		const hasControlChars = [...data].some((ch) => {
-			const code = ch.charCodeAt(0);
-			return code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f);
-		});
+		const hasControlChars = [...data].some((ch) => isControlCodeUnit(ch.charCodeAt(0)));
 		if (!hasControlChars) {
 			this.insertCharacter(data);
 		}
@@ -404,8 +405,15 @@ export class Input implements Component, Focusable {
 		this.lastAction = null;
 		this.pushUndo();
 
-		// Clean the pasted text - remove newlines and carriage returns
-		const cleanText = pastedText.replace(/\r\n/g, "").replace(/\r/g, "").replace(/\n/g, "").replace(/\t/g, "    ");
+		// Clean the pasted text - remove newlines/carriage returns, expand tabs,
+		// and strip control characters (C0/ESC: 0x00-0x1F, DEL: 0x7F, C1: 0x80-0x9F)
+		const normalized = pastedText.replace(/\r\n/g, "").replace(/\r/g, "").replace(/\n/g, "").replace(/\t/g, "    ");
+		let cleanText = "";
+		for (let i = 0; i < normalized.length; i++) {
+			if (!isControlCodeUnit(normalized.charCodeAt(i))) {
+				cleanText += normalized[i];
+			}
+		}
 
 		// Insert at cursor position
 		this.value = this.value.slice(0, this.cursor) + cleanText + this.value.slice(this.cursor);

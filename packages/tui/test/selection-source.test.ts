@@ -112,3 +112,11 @@ await it("copies ASCII ranges like equivalent one-cell Unicode graphemes", () =>
 		}
 	}
 });
+
+await it("preserves original source for unclosed single-line fenced code blocks", () => {
+	for (const original of ["```", "```ts", "   ```ts", "~~~py"]) {
+		const md = new Markdown(original, 0, 0, defaultMarkdownTheme);
+		const rows = renderForSelectionReader(() => md.render(40));
+		assert.equal(copySelectionSource(rows, [{ row: 0, start: 0, end: 40 }]), original);
+	}
+});

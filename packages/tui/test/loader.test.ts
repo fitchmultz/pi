@@ -1,5 +1,6 @@
 import assert from "node:assert";
 import { type TestContext, test } from "node:test";
+import { CancellableLoader } from "../src/components/cancellable-loader.ts";
 import { Loader } from "../src/components/loader.ts";
 import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -74,4 +75,34 @@ await test("Loader", async (suite) => {
 			assert.equal(frame(loader), "⠼ Working");
 		},
 	);
+
+	await suite.test("CancellableLoader invokes onAbort at most once on repeated or re-entrant Escape", (t) => {
+		const tui = new TuiAltScreen(new VirtualTerminal());
+		const loader = new CancellableLoader(
+			tui,
+			(s) => s,
+			(s) => s,
+			"Working",
+		);
+		t.after(() => {
+			loader.dispose();
+			tui.stop({ preserveScreen: true });
+		});
+
+		let abortCount = 0;
+		loader.onAbort = () => {
+			abortCount++;
+			// Re-entrant Escape during callback must also be ignored.
+			loader.handleInput("\x1b");
+		};
+
+		assert.equal(loader.aborted, false);
+		loader.handleInput("\x1b");
+		loader.handleInput("\x1b");
+		loader.handleInput("\x1b");
+
+		assert.equal(loader.aborted, true);
+		assert.equal(loader.signal.aborted, true);
+		assert.equal(abortCount, 1);
+	});
 });

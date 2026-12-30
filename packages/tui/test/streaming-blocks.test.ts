@@ -6,7 +6,7 @@ import { Text } from "../src/components/text.ts";
 import { stripSelectionMetadata } from "../src/selection-markers.ts";
 import { copySelectionSource, renderForSelectionReader } from "../src/selection-source.ts";
 import { Container } from "../src/tui.ts";
-import { visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
 import { defaultMarkdownTheme as theme } from "./test-themes.ts";
 
 await it("reuses padded child rows even when a streaming sibling moves them", () => {
@@ -171,13 +171,21 @@ await it("keeps nested Box padding identical to full row measurement across resi
 		"\u0301a\tend",
 	]) {
 		text.setText(source);
-		for (const width of [42, 19, 3, 2, 11, 42]) {
-			const inner = Math.max(1, width - 2);
+		for (const width of [42, 19, 3, 2, 1, 0, 11, 42]) {
+			const paddingX = Math.min(1, Math.max(0, Math.floor((width - 1) / 2)));
+			const inner = Math.max(1, width - paddingX * 2);
+			const leftPad = " ".repeat(paddingX);
 			const expected = wrapTextWithAnsi(source.replace(/\t/g, "   "), inner).map((row) => {
 				const child = row + " ".repeat(Math.max(0, inner - visibleWidth(row)));
-				return bg(` ${child}${" ".repeat(Math.max(0, width - visibleWidth(` ${child}`)))}`);
+				const raw = `${leftPad}${child}`;
+				const fitted = visibleWidth(raw) > width ? truncateToWidth(raw, width, "") : raw;
+				return bg(`${fitted}${" ".repeat(Math.max(0, width - visibleWidth(fitted)))}`);
 			});
-			assert.deepEqual(box.render(width), expected);
+			const rendered = box.render(width);
+			for (const line of rendered) {
+				assert.ok(visibleWidth(line) <= width, `overflow at width=${width}: ${JSON.stringify(line)}`);
+			}
+			assert.deepEqual(rendered, expected);
 			assert.deepEqual(renderForSelectionReader(() => box.render(width)).map(stripSelectionMetadata), expected);
 		}
 	}

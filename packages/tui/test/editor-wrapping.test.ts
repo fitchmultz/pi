@@ -45,3 +45,37 @@ await it("wraps ASCII at exactly the same offsets as pre-segmented graphemes", (
 	}
 	check(`   one   ${"abc~".repeat(64)}  two    `);
 });
+
+await it("emits single graphemes wider than maxWidth as their own chunks without infinite recursion", () => {
+	const segmenter = getGraphemeSegmenter();
+	for (const [line, expected] of [
+		["漢", [{ text: "漢", startIndex: 0, endIndex: 1 }]],
+		[
+			"漢字",
+			[
+				{ text: "漢", startIndex: 0, endIndex: 1 },
+				{ text: "字", startIndex: 1, endIndex: 2 },
+			],
+		],
+		[
+			"a漢b",
+			[
+				{ text: "a", startIndex: 0, endIndex: 1 },
+				{ text: "漢", startIndex: 1, endIndex: 2 },
+				{ text: "b", startIndex: 2, endIndex: 3 },
+			],
+		],
+		["😀", [{ text: "😀", startIndex: 0, endIndex: 2 }]],
+		[
+			"a👨‍👩‍👧‍👦b",
+			[
+				{ text: "a", startIndex: 0, endIndex: 1 },
+				{ text: "👨‍👩‍👧‍👦", startIndex: 1, endIndex: 12 },
+				{ text: "b", startIndex: 12, endIndex: 13 },
+			],
+		],
+	] as const) {
+		assert.deepEqual(wordWrapLine(line, 1), expected);
+		assert.deepEqual(wordWrapLine(line, 1, [...segmenter.segment(line)]), expected);
+	}
+});
