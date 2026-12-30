@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { flushPendingImageEncodings, hasPendingImageEncodings } from "./image-encoding.ts";
 import { type CachedKittyImage, deleteKittyUnicodeImages, prepareKittyUnicodeUploads } from "./kitty-unicode.ts";
 import { stripSelectionMetadata } from "./selection-markers.ts";
 import {
@@ -171,6 +172,20 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private maxLinesRendered = 0;
 	private previousViewportTop = 0;
 	private printedTranscript?: TuiMainScreenRenderState;
+	private deferOutputForImages = false;
+
+	/** Print the exit transcript, waiting only if its actual render starts asynchronous image work. */
+	async renderFinalTranscript(): Promise<void> {
+		this.deferOutputForImages = true;
+		try {
+			this.renderNow();
+			if (!hasPendingImageEncodings()) return;
+			await flushPendingImageEncodings();
+		} finally {
+			this.deferOutputForImages = false;
+		}
+		this.renderNow();
+	}
 
 	captureRenderState(): TuiMainScreenRenderState {
 		return {
@@ -434,7 +449,6 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		};
 
 		const printed = this.printedTranscript;
-		this.printedTranscript = undefined;
 		// Compare at the printed width, then use the same text anchor as a resized scroll view.
 		// Comparing wrapped rows directly would replay everything after the first rewrapped paragraph.
 		const prior =
@@ -444,6 +458,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		const first = printed && prior ? firstUnprintedRow(printed.previousLines, prior) : undefined;
 		const anchor = first === undefined ? undefined : getRenderedChildLines(this)?.anchorAt(first);
 		const frame = this.prepareFrame(width, height);
+		if (this.deferOutputForImages && hasPendingImageEncodings()) return;
+		this.printedTranscript = undefined;
 		const { lines: newLines, cursorPos } = frame;
 
 		// Helper to clear scrollback and viewport and render all new lines

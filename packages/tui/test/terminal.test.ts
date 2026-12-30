@@ -147,6 +147,58 @@ describe("ProcessTerminal Kitty keyboard protocol negotiation", () => {
 		}
 	});
 
+	it("stops only once until input is started again", () => {
+		const harness = setupNegotiation();
+		try {
+			harness.terminal.stop();
+			harness.terminal.stop();
+			assert.equal(harness.writes.filter((write) => write === "\x1b[?2004l").length, 1);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("skips the idle timer once keyboard modes are disabled and no data is arriving", async (t) => {
+		const harness = setupNegotiation();
+		t.mock.timers.enable({ apis: ["Date"] });
+		const setTimeoutSpy = t.mock.method(globalThis, "setTimeout");
+		try {
+			harness.send("\x1b[?7u\x1b[?62;4;52c");
+			await harness.terminal.drainInput(0);
+			t.mock.timers.tick(50);
+			await harness.terminal.drainInput();
+			assert.equal(setTimeoutSpy.mock.callCount(), 0);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("drains late bytes while disabling a keyboard mode and after recent input", async (t) => {
+		const harness = setupNegotiation();
+		t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+		try {
+			harness.send("\x1b[?7u\x1b[?62;4;52c");
+			const teardown = harness.terminal.drainInput(100, 15);
+			t.mock.timers.tick(10);
+			harness.send("x");
+			t.mock.timers.tick(5);
+			await Promise.resolve();
+			harness.send("y");
+			assert.equal(harness.getInput(), undefined);
+			t.mock.timers.tick(15);
+			await teardown;
+			harness.send("a");
+			assert.equal(harness.getInput(), "a");
+			const recent = harness.terminal.drainInput(100, 15);
+			harness.send("b");
+			assert.equal(harness.getInput(), "a");
+			t.mock.timers.tick(15);
+			await recent;
+		} finally {
+			harness.cleanup();
+		}
+	});
+
 	it("activates Kitty mode for non-zero negotiated flags", () => {
 		const harness = setupNegotiation();
 		try {

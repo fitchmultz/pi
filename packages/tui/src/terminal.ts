@@ -167,6 +167,7 @@ export function resolveEscapeTimeoutMs(env: NodeJS.ProcessEnv = process.env): nu
 export class ProcessTerminal implements Terminal {
 	readonly supportsInsertDeleteLines = true;
 	private wasRaw = false;
+	private lastInputAt = -Infinity;
 	private inputHandler?: (data: string) => void;
 	private resizeHandler?: () => void;
 	private keyboardProtocol: "legacy" | "kitty" | "modify-other-keys" = "legacy";
@@ -210,6 +211,7 @@ export class ProcessTerminal implements Terminal {
 	start(onInput: (data: string) => void, onResize: () => void): void {
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
+		this.lastInputAt = -Infinity;
 
 		// Save previous state and enable raw mode
 		this.wasRaw = process.stdin.isRaw || false;
@@ -282,6 +284,7 @@ export class ProcessTerminal implements Terminal {
 
 		// Handler that pipes stdin data through the buffer
 		this.stdinDataHandler = (data: string) => {
+			this.lastInputAt = Date.now();
 			this.stdinBuffer!.process(data);
 		};
 	}
@@ -445,6 +448,11 @@ export class ProcessTerminal implements Terminal {
 
 	async drainInput(maxMs = 1000, idleMs = 50): Promise<void> {
 		const shouldDisableKittyProtocol = this.keyboardProtocolPushed || this.kittyProtocolActive;
+		const needsIdleWindow =
+			shouldDisableKittyProtocol ||
+			this.modifyOtherKeysActive ||
+			this.pendingKeyboardProtocolDeviceAttributes > 0 ||
+			this.stdinBuffer?.getBuffer();
 		this.clearKeyboardProtocolNegotiationBuffer();
 		if (shouldDisableKittyProtocol) {
 			// Disable Kitty keyboard protocol first so any late key releases
@@ -456,27 +464,24 @@ export class ProcessTerminal implements Terminal {
 		}
 		this.disableModifyOtherKeys();
 
+		const now = Date.now();
+		const drainedAfter = needsIdleWindow ? now : this.lastInputAt;
+		if (now - drainedAfter >= idleMs) return;
+
 		const previousHandler = this.inputHandler;
 		this.inputHandler = undefined;
-
-		let lastDataTime = Date.now();
-		const onData = () => {
-			lastDataTime = Date.now();
-		};
-
-		process.stdin.on("data", onData);
-		const endTime = Date.now() + maxMs;
+		const endTime = now + maxMs;
 
 		try {
 			while (true) {
 				const now = Date.now();
 				const timeLeft = endTime - now;
 				if (timeLeft <= 0) break;
-				if (now - lastDataTime >= idleMs) break;
-				await new Promise((resolve) => setTimeout(resolve, Math.min(idleMs, timeLeft)));
+				const idleLeft = idleMs - (now - Math.max(drainedAfter, this.lastInputAt));
+				if (idleLeft <= 0) break;
+				await new Promise((resolve) => setTimeout(resolve, Math.min(idleLeft, timeLeft)));
 			}
 		} finally {
-			process.stdin.removeListener("data", onData);
 			this.inputHandler = previousHandler;
 		}
 	}
@@ -485,6 +490,7 @@ export class ProcessTerminal implements Terminal {
 		if (this.clearProgressInterval()) {
 			process.stdout.write(TERMINAL_PROGRESS_CLEAR_SEQUENCE);
 		}
+		if (!this.resizeHandler && !this.stdinDataHandler) return;
 		// Remove the status while stopped, for example after exit or while suspended. start() reports it again.
 		if (this.programStatusSupported && this.programStatus) {
 			process.stdout.write(formatProgramStatus({ state: "clear" }));

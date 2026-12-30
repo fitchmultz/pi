@@ -13,7 +13,7 @@ import { getReadmePath } from "../../../config.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../../utils/paths.ts";
 import type { KeybindingHints, ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { keyText } from "../../key-text.ts";
-import { getLanguageFromPath, highlightCode, type Theme } from "../../theme/code.ts";
+import { CodeHighlighter, getLanguageFromPath, type Theme } from "../../theme/code.ts";
 import { resolveToCwd } from "../path-utils.ts";
 import type { ReadToolDetails } from "../read.ts";
 import {
@@ -40,7 +40,11 @@ function formatReadCall(args: ReadRenderArgs | undefined, theme: Theme, cwd: str
 	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
 	return `${theme.fg("toolTitle", theme.bold("read"))} ${pathDisplay}${styledReadLineRange(args, theme)}`;
 }
-function trimTrailingEmptyLines(lines: string[]): string[] {
+class ReadResultText extends Text {
+	readonly highlighter = new CodeHighlighter();
+}
+
+function trimTrailingEmptyLines(lines: readonly string[]): string[] {
 	let end = lines.length;
 	while (end > 0 && lines[end - 1] === "") {
 		end--;
@@ -121,6 +125,7 @@ function formatReadResult(
 	showImages: boolean,
 	isError: boolean,
 	keyHint: KeybindingHints["keyHint"],
+	highlighter: CodeHighlighter,
 ): string {
 	const {
 		documentUnsupportedByModel,
@@ -143,7 +148,7 @@ function formatReadResult(
 	const rawPath = str(args?.file_path ?? args?.path);
 	const output = getTextOutput(result, showImages);
 	const lang = !isError && rawPath ? getLanguageFromPath(rawPath) : undefined;
-	const renderedLines = lang ? highlightCode(replaceTabs(output), lang) : output.split("\n");
+	const renderedLines = lang ? highlighter.highlight(replaceTabs(output), lang) : output.split("\n");
 	const lines = trimTrailingEmptyLines(renderedLines);
 	const maxLines = options.expanded ? lines.length : 10;
 	const displayLines = lines.slice(0, maxLines);
@@ -177,7 +182,7 @@ export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined
 		return text;
 	},
 	renderResult(result, options, theme, context) {
-		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+		const text = (context.lastComponent as ReadResultText | undefined) ?? new ReadResultText("", 0, 0);
 		text.setText(
 			formatReadResult(
 				context.args as ReadRenderArgs | undefined,
@@ -187,6 +192,7 @@ export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined
 				context.showImages,
 				context.isError,
 				context.keyHint,
+				text.highlighter,
 			),
 		);
 		return text;

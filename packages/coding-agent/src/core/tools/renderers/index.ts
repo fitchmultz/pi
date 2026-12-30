@@ -8,7 +8,7 @@
 
 import type { ToolRenderers } from "../../extensions/types.ts";
 import type { ToolName } from "../index.ts";
-import { createShellRenderers } from "./bash.ts";
+import { createShellRenderers, isBuiltInShellRendering } from "./bash.ts";
 import { editRenderers } from "./edit.ts";
 import { findRenderers } from "./find.ts";
 import { grepRenderers } from "./grep.ts";
@@ -42,6 +42,16 @@ export function createAllToolRenderers(): Record<ToolName, ToolRenderers> {
 	};
 }
 
+const builtInRenderers = createAllToolRenderers();
+
+/** Extension renderers can depend on the earlier partial render and its state. */
+export function canRenderCompletedToolDirectly(toolName: string, definition: ToolRenderers | undefined): boolean {
+	if (!definition?.renderCall) return true;
+	if (isBuiltInShellRendering(definition)) return true;
+	const builtIn = builtInRenderers[toolName as ToolName];
+	return definition.renderCall === builtIn?.renderCall && definition.renderResult === builtIn.renderResult;
+}
+
 /**
  * Merge built-in renderers into a tool definition that does not supply its own.
  *
@@ -52,7 +62,7 @@ export function withBuiltInRenderers<TDefinition extends ToolRenderers>(
 	toolName: string,
 	definition: TDefinition | undefined,
 ): TDefinition | ToolRenderers | undefined {
-	const builtIn = createAllToolRenderers()[toolName as ToolName];
+	const builtIn = builtInRenderers[toolName as ToolName];
 	if (!definition) return builtIn;
 	if (!builtIn) return definition;
 	return {

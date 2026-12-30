@@ -26,7 +26,9 @@ import type { EntryRenderer, MessageRenderer, MessageRenderOptions } from "../sr
 import type { CustomMessage } from "../src/core/messages.ts";
 import type { CustomEntry } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
-import { createAllToolRenderers } from "../src/core/tools/renderers/index.ts";
+import { createBashToolDefinition } from "../src/core/tools/bash.ts";
+import { createPowerShellToolDefinition } from "../src/core/tools/powershell.ts";
+import { canRenderCompletedToolDirectly, createAllToolRenderers } from "../src/core/tools/renderers/index.ts";
 import { codemodeRenderers } from "../src/extensions/codemode/renderer.ts";
 import { ChatContainer } from "../src/modes/interactive/components/activity.ts";
 import {
@@ -41,10 +43,11 @@ import { CustomMessageComponent } from "../src/modes/interactive/components/cust
 import { keyText } from "../src/modes/interactive/components/keybinding-hints.ts";
 import { ToolExecutionComponent, type ToolRenderers } from "../src/modes/interactive/components/tool-execution.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
+import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { createInteractiveTui } from "../src/modes/interactive/tui-renderer.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createHarness } from "./suite/harness.ts";
-import { createTestInteractiveView } from "./suite/ui-harness.ts";
+import { createTestAgentSessionRuntime, createTestInteractiveView } from "./suite/ui-harness.ts";
 
 const ui = new TuiMainScreen(new VirtualTerminal(80, 24));
 
@@ -74,13 +77,6 @@ function getInteractiveRenderer(target: object): TuiAltScreen | TuiMainScreen {
 	return value;
 }
 
-async function stopInteractiveView(target: object, output: "transcript" | "resume-hint"): Promise<void> {
-	const value: unknown = Reflect.get(target, "stop", target);
-	if (typeof value !== "function") {
-		throw new Error("Expected stop method");
-	}
-	await Reflect.apply(value, target, [output]);
-}
 const output = Array.from({ length: 30 }, (_, i) => `output ${i}: ${"界 wide ".repeat(10)}`).join("\n");
 const args = {
 	path: `directory/${"long-".repeat(30)}file.txt`,
@@ -1181,8 +1177,9 @@ describe("compact Activity and messages", () => {
 			});
 		}
 
-		const { view, terminal } = await createTestInteractiveView(h, { width: 80, height: 12 });
-		const renderer = getInteractiveRenderer(view);
+		const terminal = new VirtualTerminal(80, 12);
+		const mode = new InteractiveMode(createTestAgentSessionRuntime(h), { terminal, tuiMode: "fullscreen" });
+		const renderer = getInteractiveRenderer(mode);
 		const writes: string[] = [];
 		const origWrite = terminal.write.bind(terminal);
 		terminal.write = (data: string) => {
@@ -1190,8 +1187,7 @@ describe("compact Activity and messages", () => {
 			origWrite(data);
 		};
 		try {
-			renderInitialMessages(view);
-			renderer.start();
+			await mode.init();
 			await terminal.waitForRender(renderer);
 			await new Promise<void>((resolve) => {
 				setTimeout(resolve, 40);
@@ -1199,15 +1195,142 @@ describe("compact Activity and messages", () => {
 			expect(transcodeCalls).toBe(0);
 
 			writes.length = 0;
-			await stopInteractiveView(view, "transcript");
+			await mode.stop("transcript");
 			expect(transcodeCalls).toBe(1);
 			const printed = writes.join("");
 			expect(printed).toContain("\x1b_G");
 			expect(printed).not.toContain("[Image: offscreen-exit.jpg");
 		} finally {
+			await mode.stop("resume-hint");
 			setAsyncImageTranscoder(undefined);
 			resetCapabilitiesCache();
 			h.cleanup();
 		}
 	});
+
+	test.each(["boxed", "private"] as const)(
+		"prints %s images from historical tool cards first mounted on exit",
+		async (kind) => {
+			const createImage = () =>
+				new Image(
+					`historical-${kind}`,
+					"image/jpeg",
+					{ fallbackColor: String },
+					{ filename: `${kind}.jpg` },
+					{ widthPx: 800, heightPx: 600 },
+				);
+			const renderResult = vi.fn<() => Component>(() => {
+				if (kind === "boxed") {
+					// ToolExecutionComponent puts this inside its content Box.
+					return createImage();
+				}
+				let image: Image | undefined;
+				return {
+					render: (width) => {
+						image ??= createImage();
+						return image.render(width);
+					},
+					invalidate: () => image?.invalidate(),
+				};
+			});
+			const h = await createHarness({
+				settings: { quietStartup: true, compactView: false },
+				extensionFactories: [
+					(pi) => {
+						pi.registerTool({ ...createBashToolDefinition("."), renderResult });
+					},
+				],
+			});
+			const call = fauxToolCall("bash", { command: "example" });
+			h.sessionManager.appendMessage({ role: "user", content: "Show the result", timestamp: 1 });
+			h.sessionManager.appendMessage(fauxAssistantMessage(call, { stopReason: "toolUse" }));
+			h.sessionManager.appendMessage({
+				role: "toolResult",
+				toolCallId: call.id,
+				toolName: call.name,
+				content: [{ type: "text", text: "saved result" }],
+				isError: false,
+				timestamp: 2,
+			});
+			for (let i = 0; i < 30; i++) {
+				h.sessionManager.appendMessage({ role: "user", content: `filler message ${i}`, timestamp: i + 3 });
+			}
+			const terminal = new VirtualTerminal(80, 12);
+			const mode = new InteractiveMode(createTestAgentSessionRuntime(h), { terminal, tuiMode: "fullscreen" });
+			const writes: string[] = [];
+			const write = terminal.write.bind(terminal);
+			terminal.write = (data) => {
+				writes.push(data);
+				write(data);
+			};
+			setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+			const transcode = vi.fn<() => Promise<string>>(async () => png);
+			setAsyncImageTranscoder(transcode);
+			try {
+				await mode.init();
+				await terminal.waitForRender(getInteractiveRenderer(mode));
+				expect(renderResult).not.toHaveBeenCalled();
+				writes.length = 0;
+				await mode.stop("transcript");
+				expect(transcode).toHaveBeenCalledTimes(1);
+				expect(writes.join("")).toContain("\x1b_G");
+				expect(writes.join("")).not.toContain(`[Image: ${kind}.jpg`);
+			} finally {
+				await mode.stop("resume-hint");
+				setAsyncImageTranscoder(undefined);
+				resetCapabilitiesCache();
+				h.cleanup();
+			}
+		},
+	);
+
+	test.each([
+		["bash", false],
+		["powershell", false],
+		["bash", true],
+	] as const)(
+		"builds the historical %s card with the right renderer phases (overridden: %s)",
+		async (name, overridden) => {
+			const definition = name === "bash" ? createBashToolDefinition(".") : createPowerShellToolDefinition(".");
+			const customRenderCall = vi.fn<() => Component>(() => new Text("overridden"));
+			const h = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						if (overridden) {
+							pi.registerTool({ ...definition, renderCall: customRenderCall });
+						} else {
+							pi.registerTool(definition);
+						}
+					},
+				],
+			});
+			const call = fauxToolCall(name, { command: "example" });
+			h.sessionManager.appendMessage(fauxAssistantMessage(call, { stopReason: "toolUse" }));
+			h.sessionManager.appendMessage({
+				role: "toolResult",
+				toolCallId: call.id,
+				toolName: name,
+				content: [{ type: "text", text: "saved result" }],
+				isError: false,
+				timestamp: 2,
+			});
+			const setExpanded = vi.spyOn(ToolExecutionComponent.prototype, "setExpanded");
+			const updateResult = vi.spyOn(ToolExecutionComponent.prototype, "updateResult");
+			try {
+				const { view } = await createTestInteractiveView(h);
+				const registered = h.session.getToolDefinition(name);
+				expect(registered).toBeDefined();
+				expect(canRenderCompletedToolDirectly(name, registered)).toBe(!overridden);
+				renderInitialMessages(view);
+				expect(view.chatContainer.children.some((child) => child instanceof ToolExecutionComponent)).toBe(true);
+				expect(setExpanded).toHaveBeenCalledTimes(overridden ? 1 : 0);
+				expect(updateResult).toHaveBeenCalledTimes(1);
+				expect(customRenderCall).toHaveBeenCalledTimes(overridden ? 3 : 0);
+			} finally {
+				setExpanded.mockRestore();
+				updateResult.mockRestore();
+				h.cleanup();
+			}
+		},
+	);
 });

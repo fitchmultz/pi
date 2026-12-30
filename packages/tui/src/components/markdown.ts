@@ -1365,7 +1365,8 @@ export class Markdown implements Component {
 		render?: (start: number, end: number, linked: boolean) => string,
 		pathExists?: (path: string) => boolean,
 	): string {
-		if (this.renderingLinkText || !this.hyperlinks) {
+		// Every alternative in LINKABLE_TEXT_REGEX contains a slash.
+		if (this.renderingLinkText || !this.hyperlinks || !text.includes("/")) {
 			return render?.(0, text.length, false) ?? text;
 		}
 		let result = "";

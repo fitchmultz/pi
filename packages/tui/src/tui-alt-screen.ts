@@ -5,6 +5,7 @@ import {
 	getAltScreenSearchMatchKey,
 } from "./alt-screen-search.ts";
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
+import { Box } from "./components/box.ts";
 import { ScrollView } from "./components/scroll-view.ts";
 import {
 	flushPendingImageEncodings,
@@ -591,6 +592,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** The lines of the last rendered frame, one per terminal row, as written to the terminal. */
 	getScreenLines(): string[] {
 		return [...this.previousScreen];
+	}
+
+	get lastRenderWidth(): number {
+		return this.previousScreenWidth;
 	}
 
 	setLayoutRoot(component: Component | undefined): void {
@@ -2518,8 +2523,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	 * async loads and PNG or Sixel encodings. Call before `stop()` when printing the full
 	 * document on exit with deferred image loads or an async image encoder registered.
 	 */
-	async flushDeferredImages(extraRoot?: Component): Promise<void> {
-		this.onEnsureFullContent?.();
+	async flushDeferredImages(extraRoot?: Component, { transcriptExit = false } = {}): Promise<void> {
+		if (!transcriptExit) this.onEnsureFullContent?.();
 		const loads: Promise<void>[] = [];
 		const visited = new Set<Component>();
 		const visitComponent = (component: Component): void => {
@@ -2533,18 +2538,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				const layout = component[CHILD_LAYOUT]();
 				if (layout) layout.children.forEach(visitComponent);
 			}
-			if (component instanceof Container) component.children.forEach(visitComponent);
+			if (component instanceof Container || component instanceof Box) component.children.forEach(visitComponent);
 		};
 		const visitLayout = (box: LayoutBox): void => {
 			visitComponent(box.component);
 			for (const child of box.children) visitLayout(child);
 		};
-		if (this.currentLayout) visitLayout(this.currentLayout.root);
+		if (!transcriptExit && this.currentLayout) visitLayout(this.currentLayout.root);
 		for (const child of this.children) visitComponent(child);
 		if (extraRoot) visitComponent(extraRoot);
 		if (loads.length > 0) await Promise.all(loads);
-		if (hasImageTranscoder() || hasSixelEncoder()) {
-			// Render outside deferred scroll layout so newly mounted/activated images start transcoding.
+		// The main-screen exit renderer starts encodes during its actual render. A tree walk cannot
+		// find all images: a component can keep one private or construct it lazily in render().
+		if (!transcriptExit && (hasImageTranscoder() || hasSixelEncoder())) {
 			const width = Math.max(1, this.terminal.columns);
 			if (this.children.length > 0) this.render(width);
 			if (this.currentLayout) {
@@ -2557,8 +2563,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				renderScrollRoots(this.currentLayout.root);
 			}
 			if (extraRoot) extraRoot.render(width);
-			if (hasPendingImageEncodings()) await flushPendingImageEncodings();
 		}
+		if (hasPendingImageEncodings()) await flushPendingImageEncodings();
 	}
 
 	/** Refill at the current width without remeasuring the anchor or painting between pages. */
