@@ -113,4 +113,65 @@ describe("codemode-lab workspace isolation (W2-S25-20)", () => {
 			}
 		}
 	});
+
+	it("cleans up the per-run workspace when spawning pi fails", async () => {
+		const fixtureRoot = await mkdtemp(join(tmpdir(), "pi-eval-lab-err-"));
+		const isolatedTmp = join(fixtureRoot, "tmp");
+		const missingPiRoot = join(fixtureRoot, "missing-pi-root");
+		const scenarioPath = join(fixtureRoot, "scenario.ts");
+		const tag = `laberr-${randomUUID().slice(0, 8)}`;
+
+		try {
+			await Promise.all([mkdir(isolatedTmp, { recursive: true }), mkdir(missingPiRoot, { recursive: true })]);
+			await writeFile(
+				scenarioPath,
+				[
+					"export default {",
+					'  description: "spawn error test",',
+					'  prompt: "check cleanup",',
+					'  files: { "seed.txt": "fresh" },',
+					"  check: () => true,",
+					"};",
+					"",
+				].join("\n"),
+			);
+
+			let failed: unknown;
+			try {
+				await execFileAsync(
+					process.execPath,
+					[
+						LAB_SCRIPT,
+						"run",
+						scenarioPath,
+						"--model",
+						"test/fake",
+						"--reps",
+						"1",
+						"--parallel",
+						"1",
+						"--tag",
+						tag,
+						"--pi-root",
+						missingPiRoot,
+					],
+					{ env: { ...process.env, TMPDIR: isolatedTmp } },
+				);
+			} catch (error) {
+				failed = error;
+			}
+			expect(failed).toBeInstanceOf(Error);
+			expect(String(failed)).toContain("ENOENT");
+			expect(await readdir(isolatedTmp)).toEqual([]);
+		} finally {
+			await rm(fixtureRoot, { recursive: true, force: true });
+			if (existsSync(LAB_RESULTS)) {
+				for (const name of await readdir(LAB_RESULTS)) {
+					if (name.endsWith(`-${tag}`)) {
+						await rm(join(LAB_RESULTS, name), { recursive: true, force: true });
+					}
+				}
+			}
+		}
+	});
 });

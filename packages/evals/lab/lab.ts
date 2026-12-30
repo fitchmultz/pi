@@ -182,16 +182,23 @@ async function runOnce(
 	const eventsPath = join(dir, `run-${index}.jsonl`);
 	const started = performance.now();
 	try {
-		await new Promise<void>((done) => {
+		await new Promise<void>((done, reject) => {
 			const child = spawn(pi, piArgs, {
 				cwd,
 				env,
 				// pi -p reads piped stdin as part of the prompt and would wait for it to end.
 				stdio: ["ignore", "pipe", "pipe"],
 			});
-			child.stdout.pipe(createWriteStream(eventsPath));
-			child.stderr.pipe(createWriteStream(join(dir, `run-${index}.err`)));
-			child.on("close", () => done());
+			const out = createWriteStream(eventsPath);
+			const err = createWriteStream(join(dir, `run-${index}.err`));
+			child.stdout.pipe(out);
+			child.stderr.pipe(err);
+			child.once("error", (error) => {
+				out.destroy();
+				err.destroy();
+				reject(error);
+			});
+			child.once("close", () => done());
 		});
 	} finally {
 		rmSync(cwd, { recursive: true, force: true });
