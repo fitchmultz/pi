@@ -299,10 +299,12 @@ except on a standalone phone where the two share a line, place first (`pi-roam /
 bubble. No place at Global, where every path starts. Beside the expanded rail, which selects what shows, the bar
 names nothing. Settings faces, the start screen and the Plugins page
 name themselves in their content. The bar shows the items at its start in tree order (the app frame's first, then the
-screen's) and folds what doesn't fit into ⋯ from the end, the same rule at both widths.
+screen's) and folds what doesn't fit into ⋯ from the end. In an unshared phone bar, items with
+`phonePlacement="trailing"` show after the title and fold before leading items. Each group keeps tree order.
 
 The bar's look is a token, `TitleBarView` (`/v1/web/chrome`, target §21 "The chrome"), over a model of the items
-(`{ id, node }` each: `TitleBarItem`'s `id`, and a node that shows the item where it is rendered), the title's place
+(`{ id, phonePlacement?, node }` each: `TitleBarItem`'s id, optional placement hint, and a node that shows the item
+where it is rendered), the title's place
 and the chrome's end pieces (`plugins`, `connection`, `account`), with the built-in view as `BuiltIn`. A replacement
 moves or drops what it wants by id, any item from anywhere in the page (a session's frame among them):
 

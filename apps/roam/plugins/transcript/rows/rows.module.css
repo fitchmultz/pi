@@ -1000,7 +1000,7 @@
 
 .swarmGrid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr));
 	gap: var(--semantic-dimension-space-gap-x-small);
 	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium)
 		var(--semantic-dimension-space-padding-medium);
@@ -1063,9 +1063,8 @@
 
 .swarmTileTop {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	gap: var(--semantic-dimension-space-gap-xx-small) var(--semantic-dimension-space-gap-x-small);
+	gap: var(--semantic-dimension-space-gap-x-small);
 	min-inline-size: 0;
 }
 
@@ -1098,15 +1097,11 @@
 }
 
 .swarmTileTime {
-	flex: 0 1 auto;
-	min-inline-size: 0;
-	max-inline-size: 100%;
+	flex: none;
 	margin-inline-start: auto;
-	overflow: hidden;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
 	font-variant-numeric: tabular-nums;
-	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 

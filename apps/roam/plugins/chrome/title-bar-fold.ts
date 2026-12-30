@@ -1,8 +1,8 @@
 // The title bar's fold: which of the page's items the bar shows and which fold into ⋯ (target §21 "The chrome").
 // Items show in tree order, each where its inert marker lies (`compareDocumentPosition`), not in mount order: a screen
 // mounted later sits after its frame's items wherever it mounted. What doesn't fit folds from the end, the deepest and
-// last declared first, so the frame's items, the same on every screen, keep their place. Each item renders into a
-// container of its own; the fold moves the containers (into the row, ⋯'s panel, or a hidden holder while ⋯ is
+// last declared first, with trailing phone items folding before the leading items. Each item renders into a
+// container of its own; the fold moves the containers (into either row, ⋯'s panel, or a hidden holder while ⋯ is
 // closed), so an item keeps its state whether shown or folded. A container is moved only when it is out of place:
 // moving the element that has the focus would drop it.
 //
@@ -27,6 +27,8 @@ export type BarItem = TitleBarEntry & { readonly marker: Element; readonly conta
 export type FoldElements = {
 	readonly header: HTMLElement | null;
 	readonly row: HTMLElement | null;
+	/** The phone's trailing items beside the chrome's end pieces (which are measured separately). */
+	readonly trailing: HTMLElement | null;
 	/** Where folded items wait while ⋯ is closed: hidden. */
 	readonly holder: HTMLElement | null;
 	readonly end: HTMLElement | null;
@@ -40,16 +42,18 @@ export type FoldElements = {
 export function useFold({
 	elements,
 	items,
+	trailingItems,
 }: {
 	readonly elements: FoldElements;
 	readonly items: readonly BarItem[];
+	readonly trailingItems: readonly BarItem[];
 }): number {
 	const [folded, setFolded] = useState(0);
 	// Each container's width when it last showed in the row.
 	const widths = useRef(new WeakMap<HTMLElement, number>());
 	// The latest layout, for the observer's calls.
 	const lay = useRef(() => {});
-	lay.current = () => setFolded(layOut(elements, items, widths.current));
+	lay.current = () => setFolded(layOut(elements, items, trailingItems, widths.current));
 	const { header, end, span } = elements;
 	useLayoutEffect(() => lay.current());
 	useLayoutEffect(() => {
@@ -65,28 +69,36 @@ export function useFold({
 				});
 		});
 		for (const element of [header, end, span]) if (element !== null) observer.observe(element);
-		for (const item of items) observer.observe(item.container);
+		for (const item of [...items, ...trailingItems]) observer.observe(item.container);
 		return () => {
 			observer.disconnect();
 			cancelAnimationFrame(frame);
 		};
-	}, [header, end, items, span]);
+	}, [header, end, items, trailingItems, span]);
 	return folded;
 }
 
 /** Places the items (see the file's head) and answers how many folded. */
-function layOut(elements: FoldElements, items: readonly BarItem[], widths: WeakMap<HTMLElement, number>): number {
-	const { header, row, holder, panel } = elements;
+function layOut(
+	elements: FoldElements,
+	items: readonly BarItem[],
+	trailingItems: readonly BarItem[],
+	widths: WeakMap<HTMLElement, number>,
+): number {
+	const { header, row, holder, panel, trailing } = elements;
 	if (header === null || row === null || holder === null) return 0;
 	// An item whose marker left the document is unmounting (its removal may commit with a layout of the items before).
-	const sorted = items.filter((item) => item.marker.isConnected).sort(byTreeOrder);
+	const sorted = [...items, ...trailingItems].filter((item) => item.marker.isConnected).sort(byTreeOrder);
+	const atEnd = new Set(trailingItems);
+	if (trailing !== null) sorted.sort((a, b) => Number(atEnd.has(a)) - Number(atEnd.has(b)));
 	// A container never measured shows in the row first, to be measured.
-	for (const item of sorted) if (!widths.has(item.container)) row.append(item.container);
 	for (const item of sorted)
-		if (item.container.parentElement === row)
+		if (!widths.has(item.container)) (atEnd.has(item) ? (trailing ?? row) : row).append(item.container);
+	for (const item of sorted)
+		if (item.container.parentElement === row || item.container.parentElement === trailing)
 			widths.set(item.container, item.container.getBoundingClientRect().width);
 	const sizes = sorted.map((item) => widths.get(item.container) ?? 0);
-	const gap = gapOf(row);
+	const gap = trailing === null ? gapOf(row) : Math.max(gapOf(row), gapOf(trailing));
 	const more = moreWidth(header);
 	const { span } = elements;
 	if (span !== null && elements.end !== null) {
@@ -100,6 +112,19 @@ function layOut(elements: FoldElements, items: readonly BarItem[], widths: WeakM
 		);
 	} else header.removeAttribute("data-second-row");
 	const shown = header.clientWidth === 0 ? sorted.length : shownCount(sizes, roomOf(elements, header), gap, more);
+	const place = (parent: HTMLElement, visible: readonly BarItem[]) => {
+		if (parent !== row || trailing === null) reorder(parent, visible);
+		else {
+			reorder(
+				row,
+				visible.filter((item) => !atEnd.has(item)),
+			);
+			reorder(
+				trailing,
+				visible.filter((item) => atEnd.has(item)),
+			);
+		}
+	};
 	place(row, sorted.slice(0, shown));
 	place(panel ?? holder, sorted.slice(shown));
 	return sorted.length - shown;
@@ -112,7 +137,7 @@ function byTreeOrder(a: BarItem, b: BarItem): number {
 }
 
 /** Puts `items`' containers first in `parent`, in order, moving only those out of place. */
-function place(parent: HTMLElement, items: readonly BarItem[]): void {
+function reorder(parent: HTMLElement, items: readonly BarItem[]): void {
 	items.forEach((item, at) => {
 		const there = parent.children[at] ?? null;
 		if (there !== item.container) parent.insertBefore(item.container, there);

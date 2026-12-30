@@ -338,7 +338,7 @@ const FrameBody = memo(function FrameBody({
 						<>
 							{split === undefined ? <SessionTitle session={session} /> : null}
 							{pane === undefined ? (
-								<TitleBarItem id={SessionHereItem}>
+								<TitleBarItem id={SessionHereItem} phonePlacement="trailing">
 									<SessionHere session={session} />
 								</TitleBarItem>
 							) : null}

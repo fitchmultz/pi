@@ -105,7 +105,7 @@ function Main({
 		return (
 			<>
 				<Heading level={2}>{name}</Heading>
-				<TitleBarItem>
+				<TitleBarItem phonePlacement="trailing">
 					<Button hierarchy="tertiary" data-team-gear onClick={() => route.go("settings")}>
 						{t("settings")}
 					</Button>

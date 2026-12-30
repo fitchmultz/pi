@@ -64,10 +64,10 @@ const expandedSidebar = { kind: "sidebar", collapsed: false } as const;
 export const RailDisplay = createContext<RailFootProps["frame"] | typeof hidden | typeof home>(expandedSidebar);
 
 /**
- * Whether the main area shows without the rail beside it (a phone, its drawer open or not; a collapsed sidebar): its
- * screens then name what they show in the title bar.
+ * Why the main area shows without the rail beside it: an overlay drawer or a collapsed sidebar. The rail
+ * normally names what shows; a screen may name itself in the title bar in its absence.
  */
-export const RailHidden = createContext(false);
+export const RailHidden = createContext<"drawer" | "collapsed" | null>(null);
 
 /** Minimum viewport width (48rem = 768px) before docking the sidebar beside a tablet split. */
 const SIDEBAR_DOCK_QUERY = "(width >= 48rem)";
@@ -247,7 +247,9 @@ export function AppFrame({
 						<RailDisplay.Provider value={home}>{foot(drawer)}</RailDisplay.Provider>
 					</div>
 				) : null}
-				<RailHidden.Provider value={usesDrawer || collapsed}>{children}</RailHidden.Provider>
+				<RailHidden.Provider value={usesDrawer ? "drawer" : collapsed ? "collapsed" : null}>
+					{children}
+				</RailHidden.Provider>
 			</main>
 			{scroller !== null ? (
 				<Drawer.Root

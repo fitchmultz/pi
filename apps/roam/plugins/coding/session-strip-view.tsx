@@ -31,7 +31,7 @@ export function SessionStripViewImpl({ tabs }: { readonly tabs: SessionTabs }) {
 	if (chat === undefined || (views.length === 0 && !canAdd)) return null;
 	if (views.length === 0 && !placed) {
 		return canAdd ? (
-			<TitleBarItem id={SessionAddItem}>
+			<TitleBarItem id={SessionAddItem} phonePlacement="trailing">
 				<StripPicker entries={tabs.entries} make={tabs.make} things={tabs.things} onAdd={tabs.open} />
 			</TitleBarItem>
 		) : null;

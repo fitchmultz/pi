@@ -144,8 +144,16 @@
 	);
 }
 
-.paneContent {
+.paneContent:not(:has(> [data-me-profile])) {
 	max-inline-size: 36rem;
+}
+
+.paneContent > [data-me-profile] {
+	max-inline-size: none;
+}
+
+.paneContent [data-me-name-field] {
+	max-inline-size: 24rem;
 }
 
 /* A group of the phone's list of sections: its small heading close over its rows. */
