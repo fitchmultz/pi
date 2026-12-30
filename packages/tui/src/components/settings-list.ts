@@ -82,12 +82,14 @@ export class SettingsList implements Component {
 	}
 
 	/** Move selection to the item with the given id (no-op if not found). */
-	selectItem(id: string): void {
+	selectItem(id: string): boolean {
 		const items = this.searchEnabled ? this.filteredItems : this.items;
 		const index = items.findIndex((i) => i.id === id);
 		if (index !== -1) {
 			this.selectedIndex = index;
+			return true;
 		}
+		return false;
 	}
 
 	invalidate(): void {
@@ -104,25 +106,26 @@ export class SettingsList implements Component {
 	}
 
 	private renderMainList(width: number): string[] {
+		const safeWidth = Math.max(0, Math.floor(width));
 		const lines: string[] = [];
 
 		if (this.searchEnabled && this.searchInput) {
-			lines.push(...this.searchInput.render(width));
+			lines.push(...this.searchInput.render(safeWidth));
 			lines.push("");
 		}
 
 		if (this.items.length === 0) {
-			lines.push(this.theme.hint("  No settings available"));
+			lines.push(truncateToWidth(this.theme.hint("  No settings available"), safeWidth));
 			if (this.searchEnabled) {
-				this.addHintLine(lines, width);
+				this.addHintLine(lines, safeWidth);
 			}
 			return lines;
 		}
 
 		const displayItems = this.getDisplayItems();
 		if (displayItems.length === 0) {
-			lines.push(truncateToWidth(this.theme.hint("  No matching settings"), width));
-			this.addHintLine(lines, width);
+			lines.push(truncateToWidth(this.theme.hint("  No matching settings"), safeWidth));
+			this.addHintLine(lines, safeWidth);
 			return lines;
 		}
 
@@ -148,31 +151,33 @@ export class SettingsList implements Component {
 			// Calculate space for value
 			const separator = "  ";
 			const usedWidth = prefixWidth + maxLabelWidth + visibleWidth(separator);
-			const valueMaxWidth = width - usedWidth - 2;
+			const valueMaxWidth = safeWidth - usedWidth - 2;
 
 			const valueText = this.theme.value(truncateToWidth(item.currentValue, valueMaxWidth, ""), isSelected);
 
-			lines.push(truncateToWidth(prefix + labelText + separator + valueText, width));
+			lines.push(truncateToWidth(prefix + labelText + separator + valueText, safeWidth));
 		}
 
 		// Add scroll indicator if needed
 		if (startIndex > 0 || endIndex < displayItems.length) {
 			const scrollText = `  (${this.selectedIndex + 1}/${displayItems.length})`;
-			lines.push(this.theme.hint(truncateToWidth(scrollText, width - 2, "")));
+			lines.push(this.theme.hint(truncateToWidth(scrollText, safeWidth - 2, "")));
 		}
 
 		// Add description for selected item
 		const selectedItem = displayItems[this.selectedIndex];
-		if (selectedItem?.description) {
+		if (selectedItem?.description && safeWidth > 0) {
 			lines.push("");
-			const wrappedDesc = wrapTextWithAnsi(selectedItem.description, width - 4);
+			const descPrefix = safeWidth > 2 ? "  " : "";
+			const descWidth = Math.max(1, safeWidth - (descPrefix ? 4 : 0));
+			const wrappedDesc = wrapTextWithAnsi(selectedItem.description, descWidth);
 			for (const line of wrappedDesc) {
-				lines.push(this.theme.description(`  ${line}`));
+				lines.push(truncateToWidth(this.theme.description(`${descPrefix}${line}`), safeWidth, ""));
 			}
 		}
 
 		// Add hint
-		this.addHintLine(lines, width);
+		this.addHintLine(lines, safeWidth);
 
 		return lines;
 	}
@@ -307,10 +312,14 @@ export class SettingsList implements Component {
 		if (this.navigateAfterClose !== null) {
 			const id = this.navigateAfterClose;
 			this.navigateAfterClose = null;
+			const previousItemIndex = this.submenuItemIndex;
 			this.submenuItemIndex = null;
-			this.selectItem(id);
-			// Open the target item's submenu automatically
-			this.activateItem();
+			if (this.selectItem(id)) {
+				// Open the target item's submenu automatically
+				this.activateItem();
+			} else if (previousItemIndex !== null) {
+				this.selectedIndex = previousItemIndex;
+			}
 		} else if (this.submenuItemIndex !== null) {
 			// Restore selection to the item that opened the submenu
 			this.selectedIndex = this.submenuItemIndex;

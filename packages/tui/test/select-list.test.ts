@@ -128,4 +128,42 @@ describe("SelectList", () => {
 		list.handleInput("\x1b[6~");
 		assert.deepStrictEqual(selections, ["item-5", "item-10", "item-11", "item-6"]);
 	});
+
+	it("truncates noMatch output to fit narrow widths", () => {
+		const styledTheme = {
+			...testTheme,
+			noMatch: (text: string) => `\x1b[2m${text}\x1b[22m`,
+		};
+		const list = new SelectList([], 5, styledTheme);
+
+		for (const width of [0, 1, 2, 5, 10]) {
+			const lines = list.render(width);
+			assert.strictEqual(lines.length, 1);
+			assert.ok(visibleWidth(lines[0]!) <= width, `noMatch overflowed width=${width}: ${JSON.stringify(lines[0])}`);
+		}
+	});
+
+	it("clamps rendered item lines including prefix so narrow widths never overflow", () => {
+		const styledTheme = {
+			...testTheme,
+			selectedText: (text: string) => `\x1b[36m${text}\x1b[39m`,
+			description: (text: string) => `\x1b[2m${text}\x1b[22m`,
+		};
+		const list = new SelectList(
+			[
+				{ value: "alpha", label: "alpha", description: "first item" },
+				{ value: "beta", label: "beta", description: "second item" },
+			],
+			5,
+			styledTheme,
+		);
+
+		for (const width of [0, 1, 2, 3, 4]) {
+			const lines = list.render(width);
+			assert.strictEqual(lines.length, 2);
+			for (const line of lines) {
+				assert.ok(visibleWidth(line) <= width, `item overflowed width=${width}: ${JSON.stringify(line)}`);
+			}
+		}
+	});
 });

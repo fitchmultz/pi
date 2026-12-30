@@ -126,4 +126,25 @@ describe("TruncatedText component", () => {
 		assert.ok(stripped.includes("..."));
 		assert.ok(!stripped.includes("Second line"));
 	});
+
+	it("clamps padding and available width at narrow widths without overflowing", () => {
+		for (const paddingX of [0, 1, 2]) {
+			for (const paddingY of [0, 1]) {
+				for (const value of ["Hello world", chalk.red("Styled text"), "漢字😀"]) {
+					const component = new TruncatedText(value, paddingX, paddingY);
+					for (const width of [0, 1, 2, 3, 4]) {
+						const lines = component.render(width);
+						assert.strictEqual(lines.length, 1 + paddingY * 2);
+						for (const line of lines) {
+							assert.ok(
+								visibleWidth(line) <= width,
+								`overflow at width=${width} paddingX=${paddingX}: ${JSON.stringify(line)}`,
+							);
+							assert.strictEqual(visibleWidth(line), width);
+						}
+					}
+				}
+			}
+		}
+	});
 });

@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { type AutocompleteProvider, CombinedAutocompleteProvider } from "../src/autocomplete.ts";
 import { Editor, wordWrapLine } from "../src/components/editor.ts";
+import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "../src/keybindings.ts";
 import { FAKE_CURSOR_START, renderFakeCursor, type TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
@@ -5407,6 +5408,287 @@ describe("Editor component", () => {
 			editor.handleInput("\x1b[A");
 			// At width 9 line 0 wraps to four rows; Up from col 4 of line 1 lands on col 4 of the last one, "dddd eeee".
 			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 19 });
+		});
+
+		it("jumps backward across lines from cursorCol 0 even when line starts with target char", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setText("alpha\nalpha");
+			editor.handleInput("\x01"); // Ctrl+A -> { line: 1, col: 0 }
+			assert.deepStrictEqual(editor.getCursor(), { line: 1, col: 0 });
+
+			editor.handleInput("\x1b\x1d"); // Ctrl+Alt+] (jumpBackward)
+			editor.handleInput("a");
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 4 });
+
+			// Move to { line: 0, col: 0 } and jump backward again: stays put with no earlier line.
+			editor.handleInput("\x01");
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 0 });
+			editor.handleInput("\x1b\x1d");
+			editor.handleInput("a");
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 0 });
+		});
+
+		it("filters DEL and C1 control characters in bracketed paste", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.handleInput("\x1b[200~hi\x7fthere\x80\x9b31m\x9f\nnext😀漢\x1b[201~");
+			assert.strictEqual(editor.getText(), "hithere31m\nnext😀漢");
+		});
+
+		it("rejects DEL and C1 control characters across every code unit in handleInput and jumpMode", () => {
+			const previousKeybindings = getKeybindings();
+			try {
+				// Rebind backspace so raw \x7f reaches the regular-character path.
+				setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, { "tui.editor.deleteCharBackward": "ctrl+h" }));
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				editor.handleInput("\x7f");
+				editor.handleInput("\x80");
+				editor.handleInput("\x9bA");
+				editor.handleInput("a\x7fb");
+				editor.handleInput("a\x9bb");
+				editor.handleInput("a\x1bb");
+				assert.strictEqual(editor.getText(), "");
+
+				editor.handleInput("ok");
+				assert.strictEqual(editor.getText(), "ok");
+			} finally {
+				setKeybindings(previousKeybindings);
+			}
+
+			// In jumpMode, DEL cancels jumpMode and falls through to backspace; C1/embedded controls cancel without jumping.
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setText("abc\x9bdef");
+			editor.handleInput("\x01"); // col 0
+			editor.handleInput("\x1d"); // Ctrl+] (jumpForward)
+			editor.handleInput("\x9b"); // C1 control cancels jumpMode instead of jumping to \x9b
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 0 });
+
+			editor.setText("abc");
+			editor.handleInput("\x1d"); // Ctrl+] (jumpForward)
+			editor.handleInput("\x7f"); // DEL cancels jumpMode and deletes 'c'
+			assert.strictEqual(editor.getText(), "ab");
+		});
+
+		it("refreshes or closes open autocomplete after cursor and kill/yank/scroll/jump mutations", async () => {
+			const createEditorWithAutocomplete = () => {
+				const queried: string[] = [];
+				const editor = new Editor(createTestTUI(80, 15), defaultEditorTheme);
+				editor.setAutocompleteProvider({
+					getSuggestions: async (lines, cursorLine, cursorCol) => {
+						const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
+						queried.push(before);
+						if (!before.startsWith("/")) return null;
+						return {
+							items: [
+								{ value: "/model", label: "model" },
+								{ value: "/mode", label: "mode" },
+							],
+							prefix: before,
+						};
+					},
+					applyCompletion,
+				});
+				return { editor, queried };
+			};
+
+			// Ctrl+A closes autocomplete when cursor moves before "/"
+			{
+				const { editor } = createEditorWithAutocomplete();
+				for (const ch of "/mo") editor.handleInput(ch);
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				editor.handleInput("\x01"); // Ctrl+A
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), false);
+			}
+
+			// Ctrl+E refreshes autocomplete with full text before cursor
+			{
+				const { editor, queried } = createEditorWithAutocomplete();
+				editor.setText("/mo extra");
+				editor.handleInput("\x01");
+				for (let i = 0; i < 3; i++) editor.handleInput("\x1b[C");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				queried.length = 0;
+				editor.handleInput("\x05"); // Ctrl+E
+				await flushAutocomplete();
+				assert.ok(queried.includes("/mo extra"));
+			}
+
+			// Alt+B / Alt+F refresh autocomplete
+			{
+				const { editor, queried } = createEditorWithAutocomplete();
+				for (const ch of "/mo foo") editor.handleInput(ch);
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				queried.length = 0;
+				editor.handleInput("\x1bb"); // Alt+B
+				await flushAutocomplete();
+				assert.ok(queried.includes("/mo "));
+				queried.length = 0;
+				editor.handleInput("\x1bf"); // Alt+F
+				await flushAutocomplete();
+				assert.ok(queried.includes("/mo foo"));
+			}
+
+			// Ctrl+W, Alt+D, Ctrl+U, Ctrl+K refresh/close autocomplete
+			{
+				const { editor, queried } = createEditorWithAutocomplete();
+				for (const ch of "/mo foo") editor.handleInput(ch);
+				await flushAutocomplete();
+				queried.length = 0;
+				editor.handleInput("\x17"); // Ctrl+W deletes "foo"
+				await flushAutocomplete();
+				assert.ok(queried.includes("/mo "));
+
+				editor.handleInput("\x15"); // Ctrl+U clears line -> closes autocomplete
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), false);
+			}
+
+			{
+				const { editor, queried } = createEditorWithAutocomplete();
+				editor.setText("/mo bar baz");
+				editor.handleInput("\x01");
+				for (let i = 0; i < 3; i++) editor.handleInput("\x1b[C");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				queried.length = 0;
+				editor.handleInput("\x1bd"); // Alt+D deletes " bar"
+				await flushAutocomplete();
+				assert.strictEqual(queried.length, 1);
+
+				queried.length = 0;
+				editor.handleInput("\x0b"); // Ctrl+K deletes " baz"
+				await flushAutocomplete();
+				assert.strictEqual(queried.length, 1);
+			}
+
+			// Ctrl+Y (yank) and Alt+Y (yankPop) refresh autocomplete
+			{
+				const { editor, queried } = createEditorWithAutocomplete();
+				editor.setText("one");
+				editor.handleInput("\x15"); // kill "one"
+				editor.setText("two");
+				editor.handleInput("\x15"); // kill "two"
+				for (const ch of "/mo ") editor.handleInput(ch);
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+
+				queried.length = 0;
+				editor.handleInput("\x19"); // Ctrl+Y -> "/mo two"
+				await flushAutocomplete();
+				assert.ok(queried.includes("/mo two"));
+
+				queried.length = 0;
+				editor.handleInput("\x1by"); // Alt+Y -> "/mo one"
+				await flushAutocomplete();
+				assert.ok(queried.includes("/mo one"));
+			}
+
+			// pageScroll (Ctrl+PageDown) refreshes/closes autocomplete
+			{
+				const { editor } = createEditorWithAutocomplete();
+				editor.setText("/mo\nline2\nline3\nline4\nline5\nline6");
+				editor.render(80);
+				editor.handleInput("\x1b[5;5~"); // Ctrl+PageUp to line 0
+				editor.handleInput("\x05"); // end of "/mo"
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+
+				editor.handleInput("\x1b[6;5~"); // Ctrl+PageDown -> moves off line 0
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), false);
+			}
+
+			// jumpToChar (Ctrl+]) refreshes/closes autocomplete
+			{
+				const { editor, queried } = createEditorWithAutocomplete();
+				editor.setText("/mo target");
+				editor.handleInput("\x01");
+				for (let i = 0; i < 3; i++) editor.handleInput("\x1b[C");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+
+				queried.length = 0;
+				editor.handleInput("\x1d"); // Ctrl+]
+				editor.handleInput("g");
+				await flushAutocomplete();
+				assert.ok(queried.includes("/mo tar"));
+			}
+		});
+
+		it("exits history browsing when accepting a completion so Down keeps the completion", async () => {
+			// Case 1: slash command accepted from menu
+			{
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				editor.setAutocompleteProvider({
+					getSuggestions: async (lines, cursorLine, cursorCol) => {
+						const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
+						if (!before.startsWith("/mo")) return null;
+						return {
+							items: [
+								{ value: "/model", label: "model" },
+								{ value: "/mode", label: "mode" },
+							],
+							prefix: before,
+						};
+					},
+					applyCompletion,
+				});
+
+				editor.addToHistory("/mo");
+				for (const ch of "unsent draft") editor.handleInput(ch);
+
+				editor.handleInput("\x01"); // start of line so Up enters history
+				editor.handleInput("\x1b[A"); // Up -> recalls "/mo"
+				assert.strictEqual(editor.getText(), "/mo");
+
+				editor.handleInput("\x05"); // Ctrl+E -> end of "/mo" (stays in history browsing)
+				editor.handleInput("\t"); // open menu
+				await flushAutocomplete();
+				editor.handleInput("\t"); // accept "/model"
+				assert.strictEqual(editor.getText(), "/model");
+
+				// Down arrow must NOT revert back to "unsent draft"
+				editor.handleInput("\x1b[B");
+				assert.strictEqual(editor.getText(), "/model");
+			}
+
+			// Case 2: single-match forced Tab auto-accept
+			{
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				editor.setAutocompleteProvider({
+					getSuggestions: async (lines, cursorLine, cursorCol) => {
+						const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
+						if (before !== "src/in") return null;
+						return {
+							items: [{ value: "src/index.ts", label: "src/index.ts" }],
+							prefix: before,
+						};
+					},
+					applyCompletion,
+				});
+
+				editor.addToHistory("src/in");
+				for (const ch of "unsent draft") editor.handleInput(ch);
+
+				editor.handleInput("\x01");
+				editor.handleInput("\x1b[A"); // recalls "src/in"
+				assert.strictEqual(editor.getText(), "src/in");
+
+				editor.handleInput("\x05"); // end of "src/in"
+				editor.handleInput("\t"); // single-match force auto-accept
+				await flushAutocomplete();
+				assert.strictEqual(editor.getText(), "src/index.ts");
+
+				editor.handleInput("\x1b[B"); // Down must keep "src/index.ts"
+				assert.strictEqual(editor.getText(), "src/index.ts");
+			}
 		});
 	});
 });

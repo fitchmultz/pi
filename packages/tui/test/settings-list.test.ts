@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import { SettingsList, type SettingsListTheme } from "../src/components/settings-list.ts";
 import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "../src/keybindings.ts";
+import { visibleWidth } from "../src/utils.ts";
 
 const testTheme: SettingsListTheme = {
 	label: (text) => text,
@@ -132,6 +133,108 @@ describe("SettingsList", () => {
 			assert.match(list.render(80).join("\n"), /ctrl\+y\/space to change · ctrl\+q to cancel/);
 		} finally {
 			setKeybindings(previousKeybindings);
+		}
+	});
+
+	it("returns whether selectItem found the target and avoids re-activating on failed submenu navigateTo", () => {
+		let firstOpens = 0;
+		let secondOpens = 0;
+		let closeFirst: ((value?: string, options?: { navigateTo?: string }) => void) | undefined;
+
+		const list = new SettingsList(
+			[
+				{
+					id: "first",
+					label: "First",
+					currentValue: "a",
+					submenu: (_current, done) => {
+						firstOpens++;
+						closeFirst = done;
+						return { render: () => ["first submenu"], invalidate: () => undefined };
+					},
+				},
+				{
+					id: "second",
+					label: "Second",
+					currentValue: "b",
+					submenu: () => {
+						secondOpens++;
+						return { render: () => ["second submenu"], invalidate: () => undefined };
+					},
+				},
+			],
+			10,
+			testTheme,
+			() => {},
+			() => {},
+			{ enableSearch: true },
+		);
+
+		assert.strictEqual(list.selectItem("second"), true);
+		assert.strictEqual(list.selectItem("missing"), false);
+
+		// Filter down to only "first" so "second" is not in filteredItems.
+		for (const ch of "First") list.handleInput(ch);
+		assert.strictEqual(list.selectItem("second"), false);
+
+		// Open "first" submenu, then close with navigateTo pointing to a missing/filtered id.
+		list.handleInput("\r");
+		assert.strictEqual(firstOpens, 1);
+		closeFirst?.(undefined, { navigateTo: "missing" });
+		assert.strictEqual(firstOpens, 1);
+		assert.strictEqual(secondOpens, 0);
+		assert.match(list.render(80).join("\n"), /> First/);
+
+		// When target exists, navigateTo selects and opens it.
+		for (let i = 0; i < 5; i++) list.handleInput("\x7f");
+		list.handleInput("\r");
+		assert.strictEqual(firstOpens, 2);
+		closeFirst?.(undefined, { navigateTo: "second" });
+		assert.strictEqual(secondOpens, 1);
+		assert.deepStrictEqual(list.render(80), ["second submenu"]);
+	});
+
+	it("truncates empty-list message and description lines at narrow widths without overflowing", () => {
+		for (const enableSearch of [false, true]) {
+			const emptyList = new SettingsList(
+				[],
+				10,
+				testTheme,
+				() => {},
+				() => {},
+				{ enableSearch },
+			);
+			for (const width of [0, 1, 2, 3, 4, 5]) {
+				for (const line of emptyList.render(width)) {
+					assert.ok(
+						visibleWidth(line) <= width,
+						`empty SettingsList overflow at width=${width}: ${JSON.stringify(line)}`,
+					);
+				}
+			}
+		}
+
+		const listWithDesc = new SettingsList(
+			[
+				{
+					id: "desc-item",
+					label: "Setting label",
+					currentValue: "value",
+					description: "Detailed description with 漢字 wide glyphs",
+				},
+			],
+			10,
+			testTheme,
+			() => {},
+			() => {},
+		);
+		for (const width of [0, 1, 2, 3, 4, 5]) {
+			for (const line of listWithDesc.render(width)) {
+				assert.ok(
+					visibleWidth(line) <= width,
+					`SettingsList description overflow at width=${width}: ${JSON.stringify(line)}`,
+				);
+			}
 		}
 	});
 });

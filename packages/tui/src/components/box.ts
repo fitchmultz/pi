@@ -8,7 +8,7 @@ import {
 	type TuiMouseDispatchResult,
 	type TuiMouseEvent,
 } from "../tui.ts";
-import { paddedLineWidths, visibleWidth } from "../utils.ts";
+import { paddedLineWidths, truncateToWidth, visibleWidth } from "../utils.ts";
 
 type RenderCache = {
 	childLines: ChildLines;
@@ -31,8 +31,8 @@ export class Box implements Component {
 	private childLines?: ChildLines;
 
 	constructor(paddingX = 1, paddingY = 1, bgFn?: (text: string) => string) {
-		this.paddingX = paddingX;
-		this.paddingY = paddingY;
+		this.paddingX = Number.isFinite(paddingX) ? Math.max(0, Math.floor(paddingX)) : 0;
+		this.paddingY = Number.isFinite(paddingY) ? Math.max(0, Math.floor(paddingY)) : 0;
 		this.bgFn = bgFn;
 	}
 
@@ -64,8 +64,13 @@ export class Box implements Component {
 	}
 
 	setPaddingX(paddingX: number): void {
-		this.paddingX = paddingX;
+		this.paddingX = Number.isFinite(paddingX) ? Math.max(0, Math.floor(paddingX)) : 0;
 		this.invalidateCache();
+	}
+
+	private getEffectivePaddingX(width: number): number {
+		const maxPaddingX = Math.max(0, Math.floor((width - 1) / 2));
+		return Math.min(this.paddingX, maxPaddingX);
 	}
 
 	private invalidateCache(): void {
@@ -81,9 +86,12 @@ export class Box implements Component {
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
-		const contentWidth = Math.max(1, event.width - this.paddingX * 2);
+		const safeWidth = Math.max(0, Math.floor(event.width));
+		if (safeWidth === 0) return undefined;
+		const paddingX = this.getEffectivePaddingX(safeWidth);
+		const contentWidth = Math.max(1, safeWidth - paddingX * 2);
 		const contentY = event.y - this.paddingY;
-		const contentX = event.x - this.paddingX;
+		const contentX = event.x - paddingX;
 		if (contentY < 0 || contentX < 0 || contentX >= contentWidth) return undefined;
 
 		const layout =
@@ -99,7 +107,9 @@ export class Box implements Component {
 			return [];
 		}
 
-		const contentWidth = Math.max(1, width - this.paddingX * 2);
+		const safeWidth = Math.max(0, Math.floor(width));
+		const paddingX = this.getEffectivePaddingX(safeWidth);
+		const contentWidth = Math.max(1, safeWidth - paddingX * 2);
 
 		// Keep the child lines unpadded: unchanged children keep their line array, so the cache check
 		// below is one identity comparison. Padding here would create new strings every frame.
@@ -113,21 +123,21 @@ export class Box implements Component {
 		// Calling bgFn here to detect a theme change cost a string per box per frame, which added up over the tool rows of
 		// a long transcript; theme changes invalidate() instead.
 		const cache = this.cache;
-		if (cache?.childLines === childLines && cache.width === width) {
+		if (cache?.childLines === childLines && cache.width === safeWidth) {
 			return cache.lines;
 		}
 
 		// Apply background and padding
-		const leftPad = " ".repeat(this.paddingX);
+		const leftPad = " ".repeat(paddingX);
 		const result: string[] = [];
 
 		// Top padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.renderPaddedLine("", width));
+			result.push(this.renderPaddedLine("", safeWidth, 0));
 		}
 
 		// A background function can depend on other rows, so repaint the whole styled box on a cache miss.
-		const previous = !this.bgFn && cache?.width === width ? cache : undefined;
+		const previous = !this.bgFn && cache?.width === safeWidth ? cache : undefined;
 		// Padding changes clear the cache. Key by line array so a growing sibling can move a whole
 		// block without repainting it. Keep row reuse inside the one block that's still streaming.
 		const padded =
@@ -163,7 +173,7 @@ export class Box implements Component {
 						continue;
 					}
 					result.push(
-						rows && oldLines[row] === line ? rows[row]! : this.renderPaddedLine(leftPad + line, width, used),
+						rows && oldLines[row] === line ? rows[row]! : this.renderPaddedLine(leftPad + line, safeWidth, used),
 					);
 				}
 				padded?.set(entry.lines, result.slice(start));
@@ -173,11 +183,11 @@ export class Box implements Component {
 
 		// Bottom padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.renderPaddedLine("", width));
+			result.push(this.renderPaddedLine("", safeWidth, 0));
 		}
 
 		// Update cache
-		this.cache = { childLines, width, lines: result, padded };
+		this.cache = { childLines, width: safeWidth, lines: result, padded };
 
 		return result;
 	}
@@ -192,8 +202,15 @@ export class Box implements Component {
 
 	/** Format one cache miss. Overrides must depend only on the line, width and box styling. */
 	protected renderPaddedLine(line: string, width: number, visLen = visibleWidth(line)): string {
-		const padNeeded = Math.max(0, width - visLen);
-		const padded = line + " ".repeat(padNeeded);
+		const safeWidth = Math.max(0, Math.floor(width));
+		let content = line;
+		let contentWidth = visLen;
+		if (contentWidth > safeWidth) {
+			content = truncateToWidth(line, safeWidth, "");
+			contentWidth = visibleWidth(content);
+		}
+		const padNeeded = Math.max(0, safeWidth - contentWidth);
+		const padded = content + " ".repeat(padNeeded);
 		// Already padded to width, so apply the background directly instead of measuring the line again.
 		const rendered = this.bgFn ? this.bgFn(padded) : padded;
 		Number(rendered); // Flatten the new string once, not every cached row on every frame.

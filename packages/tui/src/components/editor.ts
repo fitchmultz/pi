@@ -1,6 +1,6 @@
 import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } from "../autocomplete.ts";
 import { getKeybindings } from "../keybindings.ts";
-import { decodePrintableKey, matchesKey } from "../keys.ts";
+import { decodePrintableKey, isControlCodepoint, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
 import {
 	type Component,
@@ -28,6 +28,13 @@ import { SelectList, type SelectListLayoutOptions, type SelectListTheme } from "
 
 const graphemeSegmenter = getGraphemeSegmenter();
 const wordSegmenter = getWordSegmenter();
+
+function hasControlChars(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		if (isControlCodepoint(text.charCodeAt(i))) return true;
+	}
+	return false;
+}
 
 /** Regex matching paste markers like `[paste #1 +123 lines]` or `[paste #2 1234 chars]`. */
 const PASTE_MARKER_REGEX = /\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]/g;
@@ -209,19 +216,27 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 		}
 
 		if (gWidth > maxWidth) {
-			// Single atomic segment wider than maxWidth (e.g. paste marker
-			// in a narrow terminal). Re-wrap it at grapheme granularity.
+			if (preSegmented) {
+				// Single atomic segment wider than maxWidth (e.g. paste marker
+				// in a narrow terminal). Re-wrap it at grapheme granularity.
 
-			// The segment remains logically atomic for cursor
-			// movement / editing — the split is purely visual for word-wrap layout.
-			const subChunks = wordWrapLine(grapheme, maxWidth);
-			for (let j = 0; j < subChunks.length - 1; j++) {
-				const sc = subChunks[j]!;
-				chunks.push({ text: sc.text, startIndex: charIndex + sc.startIndex, endIndex: charIndex + sc.endIndex });
+				// The segment remains logically atomic for cursor
+				// movement / editing — the split is purely visual for word-wrap layout.
+				const subChunks = wordWrapLine(grapheme, maxWidth);
+				for (let j = 0; j < subChunks.length - 1; j++) {
+					const sc = subChunks[j]!;
+					chunks.push({ text: sc.text, startIndex: charIndex + sc.startIndex, endIndex: charIndex + sc.endIndex });
+				}
+				const last = subChunks[subChunks.length - 1]!;
+				chunkStart = charIndex + last.startIndex;
+				currentWidth = visibleWidth(last.text);
+				wrapOppIndex = -1;
+				continue;
 			}
-			const last = subChunks[subChunks.length - 1]!;
-			chunkStart = charIndex + last.startIndex;
-			currentWidth = visibleWidth(last.text);
+
+			// Single grapheme wider than maxWidth (e.g. CJK or emoji at width 1):
+			// emit it as its own chunk without recursing.
+			currentWidth = gWidth;
 			wrapOppIndex = -1;
 			continue;
 		}
@@ -857,7 +872,7 @@ export class Editor implements Component, Focusable {
 				return;
 			}
 
-			const printable = decodePrintableKey(data) ?? (data.charCodeAt(0) >= 32 ? data : undefined);
+			const printable = decodePrintableKey(data) ?? (data.length > 0 && !hasControlChars(data) ? data : undefined);
 			if (printable !== undefined) {
 				// Printable character - perform the jump
 				const direction = this.jumpMode;
@@ -1109,8 +1124,9 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
-		// Regular characters
-		if (data.charCodeAt(0) >= 32) {
+		// Regular characters - accept printable characters including Unicode,
+		// but reject control characters (C0: 0x00-0x1F, DEL: 0x7F, C1: 0x80-0x9F)
+		if (data.length > 0 && !hasControlChars(data)) {
 			this.insertCharacter(data);
 		}
 	}
@@ -1384,10 +1400,10 @@ export class Editor implements Component, Focusable {
 		// Clean the pasted text: normalize line endings, expand tabs
 		const cleanText = this.normalizeText(decodedText);
 
-		// Filter out non-printable characters except newlines
+		// Filter out non-printable control characters except newlines (C0, DEL 0x7F, C1 0x80-0x9F)
 		let filteredText = cleanText
 			.split("")
-			.filter((char) => char === "\n" || char.charCodeAt(0) >= 32)
+			.filter((char) => char === "\n" || !isControlCodepoint(char.charCodeAt(0)))
 			.join("");
 
 		// If pasting a file path (starts with /, ~, or .) and the character before
@@ -1700,12 +1716,14 @@ export class Editor implements Component, Focusable {
 	private moveToLineStart(): void {
 		this.lastAction = null;
 		this.setCursorCol(0);
+		this.updateAutocomplete();
 	}
 
 	private moveToLineEnd(): void {
 		this.lastAction = null;
 		const currentLine = this.state.lines[this.state.cursorLine] || "";
 		this.setCursorCol(currentLine.length);
+		this.updateAutocomplete();
 	}
 
 	private deleteToStartOfLine(): void {
@@ -1741,6 +1759,8 @@ export class Editor implements Component, Focusable {
 		if (this.onChange) {
 			this.onChange(this.getText());
 		}
+
+		this.updateAutocomplete();
 	}
 
 	private deleteToEndOfLine(): void {
@@ -1773,6 +1793,8 @@ export class Editor implements Component, Focusable {
 		if (this.onChange) {
 			this.onChange(this.getText());
 		}
+
+		this.updateAutocomplete();
 	}
 
 	private deleteWordBackwards(): void {
@@ -1798,13 +1820,11 @@ export class Editor implements Component, Focusable {
 		} else {
 			this.pushUndoSnapshot();
 
-			// Save lastAction before cursor movement (moveWordBackwards resets it)
 			const wasKill = this.lastAction === "kill";
-
-			const oldCursorCol = this.state.cursorCol;
-			this.moveWordBackwards();
-			const deleteFrom = this.state.cursorCol;
-			this.setCursorCol(oldCursorCol);
+			const deleteFrom = findWordBackward(currentLine, this.state.cursorCol, {
+				segment: (text) => this.segment(text, "word"),
+				isAtomicSegment: this.isAtomicSegment,
+			});
 
 			const deletedText = currentLine.slice(deleteFrom, this.state.cursorCol);
 			this.killRing.push(deletedText, { prepend: true, accumulate: wasKill });
@@ -1818,6 +1838,8 @@ export class Editor implements Component, Focusable {
 		if (this.onChange) {
 			this.onChange(this.getText());
 		}
+
+		this.updateAutocomplete();
 	}
 
 	private deleteWordForward(): void {
@@ -1841,13 +1863,11 @@ export class Editor implements Component, Focusable {
 		} else {
 			this.pushUndoSnapshot();
 
-			// Save lastAction before cursor movement (moveWordForwards resets it)
 			const wasKill = this.lastAction === "kill";
-
-			const oldCursorCol = this.state.cursorCol;
-			this.moveWordForwards();
-			const deleteTo = this.state.cursorCol;
-			this.setCursorCol(oldCursorCol);
+			const deleteTo = findWordForward(currentLine, this.state.cursorCol, {
+				segment: (text) => this.segment(text, "word"),
+				isAtomicSegment: this.isAtomicSegment,
+			});
 
 			const deletedText = currentLine.slice(this.state.cursorCol, deleteTo);
 			this.killRing.push(deletedText, { prepend: false, accumulate: wasKill });
@@ -1860,6 +1880,8 @@ export class Editor implements Component, Focusable {
 		if (this.onChange) {
 			this.onChange(this.getText());
 		}
+
+		this.updateAutocomplete();
 	}
 
 	private handleForwardDelete(): void {
@@ -2055,6 +2077,7 @@ export class Editor implements Component, Focusable {
 		const targetVisualLine = Math.max(0, Math.min(layout.rows.length - 1, currentVisualLine + direction * pageSize));
 
 		this.moveToVisualLine(layout, currentVisualLine, targetVisualLine);
+		this.updateAutocomplete();
 	}
 
 	private moveWordBackwards(): void {
@@ -2067,6 +2090,7 @@ export class Editor implements Component, Focusable {
 				this.state.cursorLine--;
 				const prevLine = this.state.lines[this.state.cursorLine] || "";
 				this.setCursorCol(prevLine.length);
+				this.updateAutocomplete();
 			}
 			return;
 		}
@@ -2077,6 +2101,7 @@ export class Editor implements Component, Focusable {
 				isAtomicSegment: this.isAtomicSegment,
 			}),
 		);
+		this.updateAutocomplete();
 	}
 
 	/**
@@ -2156,6 +2181,8 @@ export class Editor implements Component, Focusable {
 		if (this.onChange) {
 			this.onChange(this.getText());
 		}
+
+		this.updateAutocomplete();
 	}
 
 	/**
@@ -2237,6 +2264,10 @@ export class Editor implements Component, Focusable {
 			const line = lines[lineIdx] || "";
 			const isCurrentLine = lineIdx === this.state.cursorLine;
 
+			if (isCurrentLine && !isForward && this.state.cursorCol === 0) {
+				continue;
+			}
+
 			// Current line: start after/before cursor; other lines: search full line
 			const searchFrom = isCurrentLine
 				? isForward
@@ -2249,6 +2280,7 @@ export class Editor implements Component, Focusable {
 			if (idx !== -1) {
 				this.state.cursorLine = lineIdx;
 				this.setCursorCol(idx);
+				this.updateAutocomplete();
 				return;
 			}
 		}
@@ -2264,6 +2296,7 @@ export class Editor implements Component, Focusable {
 			if (this.state.cursorLine < this.state.lines.length - 1) {
 				this.state.cursorLine++;
 				this.setCursorCol(0);
+				this.updateAutocomplete();
 			}
 			return;
 		}
@@ -2274,6 +2307,7 @@ export class Editor implements Component, Focusable {
 				isAtomicSegment: this.isAtomicSegment,
 			}),
 		);
+		this.updateAutocomplete();
 	}
 
 	// Slash menu only allowed on the first line of the editor
@@ -2516,6 +2550,7 @@ export class Editor implements Component, Focusable {
 	 */
 	private insertCompletion(item: AutocompleteItem, prefix: string): void {
 		if (!this.autocompleteProvider) return;
+		this.exitHistoryBrowsing();
 		this.pushUndoSnapshot();
 		this.lastAction = null;
 		const view = this.completionView();

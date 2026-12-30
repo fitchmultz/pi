@@ -817,4 +817,10 @@ describe("Input component", () => {
 		input.handleInput("\x1b[3;2~"); // Shift+Delete
 		assert.strictEqual(input.getValue(), "bcd");
 	});
+
+	it("filters C0, ESC, DEL, and C1 control characters in bracketed paste", () => {
+		const input = new Input();
+		input.handleInput("\x1b[200~a\x00b\x07c\x1bd\x7fe\x80f\x9bg\x9fh\ti\r\nj😀漢\x1b[201~");
+		assert.strictEqual(input.getValue(), "abcdefgh    ij😀漢");
+	});
 });
