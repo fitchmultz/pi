@@ -46,7 +46,7 @@ class UserMessageList implements Component {
 		this.mouseRows.clear();
 
 		if (this.messages.length === 0) {
-			lines.push(theme.fg("muted", "  No user messages found"));
+			lines.push(truncateToWidth(theme.fg("muted", "  No user messages found"), width));
 			return lines;
 		}
 
@@ -67,26 +67,24 @@ class UserMessageList implements Component {
 
 			// First line: cursor + message
 			const cursor = isSelected ? theme.fg("accent", "› ") : "  ";
-			const maxMsgWidth = width - 2; // Account for cursor (2 chars)
-			const truncatedMsg = truncateToWidth(normalizedMessage, maxMsgWidth);
-			const messageLine = cursor + (isSelected ? theme.bold(truncatedMsg) : truncatedMsg);
+			const messageLine = cursor + (isSelected ? theme.bold(normalizedMessage) : normalizedMessage);
 
 			this.mouseRows.set(lines.length, i);
-			lines.push(messageLine);
+			lines.push(truncateToWidth(messageLine, width));
 
 			// Second line: metadata (position in history)
 			const position = i + 1;
 			const metadata = `  Message ${position} of ${this.messages.length}`;
 			const metadataLine = theme.fg("muted", metadata);
 			this.mouseRows.set(lines.length, i);
-			lines.push(metadataLine);
+			lines.push(truncateToWidth(metadataLine, width));
 			lines.push(""); // Blank line between messages
 		}
 
 		// Add scroll indicator if needed
 		if (startIndex > 0 || endIndex < this.messages.length) {
 			const scrollInfo = theme.fg("muted", `  (${this.selectedIndex + 1}/${this.messages.length})`);
-			lines.push(scrollInfo);
+			lines.push(truncateToWidth(scrollInfo, width));
 		}
 
 		return lines;
@@ -113,10 +111,12 @@ class UserMessageList implements Component {
 		const pageIndex = getSelectPageIndex(kb, keyData, this.selectedIndex, this.messages.length, this.maxVisible);
 		// Up arrow - go to previous (older) message, wrap to bottom when at top
 		if (kb.matches(keyData, "tui.select.up")) {
+			if (this.messages.length === 0) return;
 			this.selectedIndex = this.selectedIndex === 0 ? this.messages.length - 1 : this.selectedIndex - 1;
 		}
 		// Down arrow - go to next (newer) message, wrap to top when at bottom
 		else if (kb.matches(keyData, "tui.select.down")) {
+			if (this.messages.length === 0) return;
 			this.selectedIndex = this.selectedIndex === this.messages.length - 1 ? 0 : this.selectedIndex + 1;
 		}
 		// Page up/down

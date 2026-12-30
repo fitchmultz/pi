@@ -127,6 +127,29 @@ describe("InteractiveThemeController", () => {
 		expect(theme.name).toBe("dark");
 	});
 
+	it("keeps the preview across terminal appearance and color replies, then resumes auto-sync on cancellation", async () => {
+		const { ui, queryTerminalColors, emitTerminalColorScheme } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "light/dark" }));
+		controller.applyFromSettings();
+		await controller.waitForTerminalColors();
+		expect(theme.name).toBe("dark");
+
+		controller.preview("dark");
+		queryTerminalColors.mockResolvedValue(LIGHT);
+		emitTerminalColorScheme("light");
+		await controller.waitForTerminalColors();
+		expect(theme.name).toBe("dark");
+
+		controller.preview("light/dark");
+		expect(theme.name).toBe("light");
+		queryTerminalColors.mockResolvedValue(DARK);
+		emitTerminalColorScheme("dark");
+		await controller.waitForTerminalColors();
+		expect(theme.name).toBe("dark");
+		controller.dispose();
+	});
+
 	it("uses the reported scheme for the system theme when the terminal reports no colors", async () => {
 		vi.stubEnv("COLORFGBG", "");
 		const { ui, emitTerminalColorScheme } = createUi();

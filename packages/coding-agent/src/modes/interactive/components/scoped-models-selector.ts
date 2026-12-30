@@ -177,12 +177,7 @@ export class ScopedModelsSelectorComponent extends ListContainer implements Focu
 			this.modelsById.set(fullId, model);
 			this.allIds.push(fullId);
 		}
-		this.refresh();
-		const refreshedIndex = selectedId ? this.filteredItems.findIndex((item) => item.fullId === selectedId) : -1;
-		if (refreshedIndex >= 0) {
-			this.selectedIndex = refreshedIndex;
-			this.updateList();
-		}
+		this.refresh(selectedId);
 	}
 
 	setRefreshStatus(message: string, kind: "muted" | "success" | "warning"): void {
@@ -218,7 +213,7 @@ export class ScopedModelsSelectorComponent extends ListContainer implements Focu
 			: theme.fg("dim", `  ${parts.join(" · ")}`);
 	}
 
-	private refresh(): void {
+	private refresh(selectedId?: string): void {
 		const query = this.searchInput.getValue();
 		const items = this.buildItems();
 		this.filteredItems = query
@@ -229,7 +224,11 @@ export class ScopedModelsSelectorComponent extends ListContainer implements Focu
 					(item) => (item.model ? getModelSearchPenalty(item.model) : 0),
 				)
 			: items;
-		this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.filteredItems.length - 1));
+		const refreshedIndex = this.filteredItems.findIndex((item) => item.fullId === selectedId);
+		this.selectedIndex =
+			refreshedIndex >= 0
+				? refreshedIndex
+				: Math.max(0, Math.min(this.selectedIndex, this.filteredItems.length - 1));
 		this.updateList();
 		this.footerText.setText(this.getFooterText());
 	}
@@ -339,8 +338,7 @@ export class ScopedModelsSelectorComponent extends ListContainer implements Focu
 				if (newIndex >= 0 && newIndex < this.enabledIds.length) {
 					this.enabledIds = move(this.enabledIds, item.fullId, delta);
 					this.isDirty = true;
-					this.selectedIndex += delta;
-					this.refresh();
+					this.refresh(item.fullId);
 					this.notifyChange();
 				}
 			}

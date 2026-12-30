@@ -16,6 +16,7 @@ import { theme } from "../../../core/theme/theme.ts";
 import { getMarkdownTheme } from "../../../core/theme/widgets.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { CompactPreview, handledMouseTarget } from "./compact-preview.ts";
+import { disposeComponent } from "./dispose-component.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 import { attachmentLabels } from "./user-message.ts";
@@ -130,35 +131,37 @@ export class CustomMessageComponent extends Container {
 		return handledMouseTarget(this, event);
 	}
 
+	dispose(): void {
+		disposeComponent(this.customComponent);
+		this.customComponent = undefined;
+	}
+
 	private rebuild(): void {
-		this.compactPreview.reset();
-		// Remove previous content component
-		if (this.customComponent) {
-			this.removeChild(this.customComponent);
-			this.customComponent = undefined;
+		// Try custom renderer first - it handles its own styling
+		let component: Component | undefined;
+		try {
+			component = this.customRenderer?.(
+				this.message,
+				{ expanded: this._expanded, outputPad: this.outputPad, compactView: this.compactView, keyText, keyHint },
+				theme,
+			);
+		} catch {
+			// Fall through to default rendering
 		}
+
+		this.compactPreview.reset();
+		if (this.customComponent) {
+			if (this.customComponent !== component) disposeComponent(this.customComponent);
+			this.removeChild(this.customComponent);
+		}
+		this.customComponent = component;
 		this.removeChild(this.box);
 		for (const child of this.attachmentChildren) this.removeChild(child);
 		this.attachmentChildren = [];
-
-		// Try custom renderer first - it handles its own styling
-		if (this.customRenderer) {
-			try {
-				const component = this.customRenderer(
-					this.message,
-					{ expanded: this._expanded, outputPad: this.outputPad, compactView: this.compactView, keyText, keyHint },
-					theme,
-				);
-				if (component) {
-					// Custom renderer provides its own styled component
-					this.customComponent = component;
-					this.addChild(component);
-					this.addAttachments();
-					return;
-				}
-			} catch {
-				// Fall through to default rendering
-			}
+		if (component) {
+			this.addChild(component);
+			this.addAttachments();
+			return;
 		}
 
 		// Default rendering uses our box

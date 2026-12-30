@@ -61,6 +61,30 @@ describe("editInExternalEditor", () => {
 		expect(result).toEqual({ status: "complete", content: "" });
 	});
 
+	it("passes quoted paths, escaped spaces, and repeated whitespace to a real editor", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi external editor "));
+		const capturePath = join(directory, "capture with spaces.json");
+		try {
+			const quoted = `"${process.execPath}"  \t"${editorFixturePath}"`;
+			const captureArg = process.platform === "win32" ? `"${capturePath}"` : capturePath.replaceAll(" ", "\\ ");
+			const result = await editInExternalEditor({ command: `${quoted}  ${captureArg}`, content: "original" });
+			expect(result).toEqual({ status: "complete", content: "edited" });
+			expect(JSON.parse(readFileSync(capturePath, "utf-8"))).toMatchObject({ content: "original" });
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it.each([
+		[" \t ", /No editor command configured/],
+		['"unclosed path', /Unmatched quote/],
+	])("reports invalid editor command %j while preserving the prompt", async (command, message) => {
+		expect(await editInExternalEditor({ command, content: "original" })).toEqual({
+			status: "failed",
+			message: expect.stringMatching(message),
+		});
+	});
+
 	// #10585: the editor starts from a key handler, so a full or unwritable temp dir must fail, not throw.
 	it("reports a temp dir it cannot write to", async () => {
 		const missing = join(tmpdir(), `pi-external-editor-missing-${process.pid}`, "tmp");

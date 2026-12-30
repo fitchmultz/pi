@@ -705,6 +705,7 @@ export class SettingsSelectorComponent extends ListContainer {
 								return items;
 							},
 							preselect: () => currentModelKey ?? currentDefaultModelKey,
+							isSelectable: (value) => defaultModelByValue.has(value),
 							searchable: true,
 							layout: MODEL_PICKER_LAYOUT,
 						},

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { WorkingSessionGate } from "../src/core/working-session.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import * as versionCheck from "../src/utils/version-check.ts";
 
 type SubmitContext = {
 	defaultEditor: { onSubmit?: (text: string) => void };
@@ -61,6 +62,56 @@ function createSubmitContext(): SubmitContext {
 }
 
 describe("InteractiveMode startup input", () => {
+	it.each(["live", "stopped", "shutting down"])("gates background startup notices when %s", async (state) => {
+		vi.stubEnv("PI_OFFLINE", "1");
+		const release = Promise.withResolvers<versionCheck.LatestPiRelease>();
+		const tmux = Promise.withResolvers<string>();
+		const input = Promise.withResolvers<never>();
+		const polling = Promise.withResolvers<void>();
+		vi.spyOn(versionCheck, "checkForNewPiVersion").mockReturnValue(release.promise);
+		const context = {
+			version: "1.0.0",
+			isInitialized: true,
+			isShuttingDown: false,
+			options: {},
+			init: vi.fn(async () => {}),
+			showRuntimeDiagnostics: vi.fn(),
+			keybindings: { getLoadError: () => undefined },
+			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
+			maybeShowEmptySessionResumeHint: vi.fn(),
+			checkForPackageUpdates: vi.fn(async () => []),
+			checkTmuxKeyboardSetup: () => tmux.promise,
+			showNewVersionNotification: vi.fn(),
+			showWarning: vi.fn(),
+			getUserInput: () => {
+				polling.resolve();
+				return input.promise;
+			},
+		};
+		const run = InteractiveMode.prototype.run.call(context as unknown as InteractiveMode);
+		const ended = expect(run).rejects.toThrow("end test run");
+		try {
+			await polling.promise;
+			context.isInitialized = state !== "stopped";
+			context.isShuttingDown = state === "shutting down";
+			release.resolve({ version: "2.0.0" });
+			tmux.resolve("tmux startup warning");
+			await Promise.all([release.promise, tmux.promise]);
+
+			if (state === "live") {
+				expect(context.showNewVersionNotification).toHaveBeenCalledWith({ version: "2.0.0" });
+				expect(context.showWarning).toHaveBeenCalledWith("tmux startup warning");
+			} else {
+				expect(context.showNewVersionNotification).not.toHaveBeenCalled();
+				expect(context.showWarning).not.toHaveBeenCalledWith("tmux startup warning");
+			}
+		} finally {
+			input.reject(new Error("end test run"));
+			await ended;
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("restores a prompt submitted while managed-tool setup is running", () => {
 		const context: StartupSubmitContext = {
 			editor: { setText: vi.fn() },

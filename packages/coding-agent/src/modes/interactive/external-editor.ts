@@ -43,13 +43,44 @@ export async function withExternalEditor(tui: TUI, command: string, edit: () => 
 	}
 }
 
+/** Split editor commands without expanding shell variables or metacharacters on Unix. */
+function splitEditorCommand(command: string, windows: boolean): string[] {
+	const args: string[] = [];
+	let word: string | undefined;
+	let quote: "'" | '"' | undefined;
+	for (let i = 0; i < command.length; i++) {
+		const char = command[i];
+		if (!quote && /\s/.test(char)) {
+			if (word !== undefined) args.push(word);
+			word = undefined;
+		} else if (
+			(windows && !quote && char === "^") ||
+			(!windows && char === "\\" && (!quote || (quote === '"' && '"\\$`\n'.includes(command[i + 1] ?? "\0"))))
+		) {
+			const escaped = command[++i];
+			if (escaped === undefined) throw new Error("Trailing escape in editor command");
+			if (escaped !== "\n") word = (word ?? "") + escaped;
+		} else if ((!quote || quote === char) && (char === '"' || (!windows && char === "'"))) {
+			quote = quote ? undefined : char;
+			word ??= "";
+		} else {
+			word = (word ?? "") + char;
+		}
+	}
+	if (quote) throw new Error("Unmatched quote in editor command");
+	if (word !== undefined) args.push(word);
+	if (!args[0]) throw new Error("No editor command configured");
+	return args;
+}
+
 export async function editInExternalEditor(options: ExternalEditorOptions): Promise<ExternalEditorResult> {
 	let directory: string | undefined;
 	try {
+		const windows = process.platform === "win32";
+		const [editor, ...editorArgs] = splitEditorCommand(options.command, windows);
 		directory = mkdtempSync(join(tmpdir(), "pi-editor-"));
 		const filePath = join(directory, "prompt.md");
 		writeFileSync(filePath, options.content, "utf-8");
-		const [editor, ...editorArgs] = options.command.split(" ");
 
 		// Do not use spawnSync here. On Windows, synchronous child_process calls can keep
 		// Node/libuv's console input read active after the parent pauses stdin, racing
@@ -61,10 +92,10 @@ export async function editInExternalEditor(options: ExternalEditorOptions): Prom
 			// Windows rejects working directories over MAX_PATH, and WSL launches Windows
 			// editors (code, notepad.exe) from the cwd's \\wsl.localhost\... path (#11592).
 			// The cwd is intentionally not changed; failures are reported to the user instead.
-			const child = spawn(editor, [...editorArgs, filePath], {
-				stdio: "inherit",
-				shell: process.platform === "win32",
-			});
+			// Keep the original cmd quoting for .cmd shims (such as `code`) and quoted paths.
+			const child = windows
+				? spawn(`${options.command.trim()} "${filePath}"`, { stdio: "inherit", shell: true })
+				: spawn(editor, [...editorArgs, filePath], { stdio: "inherit" });
 			child.on("error", () => resolve(null));
 			child.on("close", (code, signal) => resolve(code ?? signal));
 		});

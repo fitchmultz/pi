@@ -32,6 +32,8 @@ function createTreeUI() {
 			}),
 		},
 		defaultEditor: { onEscape },
+		escapeOverrides: new Map<string, () => void>(),
+		setEscapeOverride: Reflect.get(InteractiveMode.prototype, "setEscapeOverride"),
 		editor: { getText: () => "", setText: vi.fn() },
 		chatContainer: new Container(),
 		isInitialized: true,
@@ -89,6 +91,41 @@ describe("InteractiveMode tree navigation availability", () => {
 		expect(ui.session.navigateTree).not.toHaveBeenCalled();
 		expect(ui.session.abort).not.toHaveBeenCalled();
 		expect(ui.sessionManager.getLeafId()).toBe(originalLeafId);
+	});
+
+	it("clears only its own Escape override when branch summarization finishes", async () => {
+		const { ui, onEscape, select } = createTreeUI();
+		ui.showExtensionSelector.mockResolvedValue("Summarize");
+		const laterOperation = vi.fn();
+		ui.session.navigateTree.mockImplementation(async () => {
+			expect(ui.defaultEditor.onEscape).toBe(onEscape);
+			ui.escapeOverrides.get("branchSummary")?.();
+			expect(ui.session.abortBranchSummary).toHaveBeenCalledOnce();
+			ui.escapeOverrides.set("retry", laterOperation);
+			return { cancelled: false };
+		});
+
+		await select();
+
+		expect(ui.showError).not.toHaveBeenCalled();
+		expect(ui.escapeOverrides.has("branchSummary")).toBe(false);
+		expect(ui.escapeOverrides.get("retry")).toBe(laterOperation);
+		expect(ui.clearStatusIndicator).toHaveBeenCalledExactlyOnceWith("branchSummary");
+	});
+
+	it("leaves Escape alone when navigating without a summary", async () => {
+		const { ui, select } = createTreeUI();
+		const laterOperation = vi.fn();
+		ui.session.navigateTree.mockImplementation(async () => {
+			ui.defaultEditor.onEscape = laterOperation;
+			return { cancelled: false };
+		});
+
+		await select();
+
+		expect(ui.defaultEditor.onEscape).toBe(laterOperation);
+		expect(ui.escapeOverrides.size).toBe(0);
+		expect(ui.clearStatusIndicator).not.toHaveBeenCalled();
 	});
 
 	it("allows navigation when compaction finishes while the dialog is open", async () => {

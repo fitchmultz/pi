@@ -4,6 +4,7 @@ import type { EntryRenderer } from "../../../core/extensions/types.ts";
 import type { CustomEntry } from "../../../core/session-manager.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { CompactPreview, handledMouseTarget } from "./compact-preview.ts";
+import { disposeComponent } from "./dispose-component.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 
 /**
@@ -67,11 +68,12 @@ export class CustomEntryComponent extends Container {
 		return handledMouseTarget(this, event);
 	}
 
-	private rebuild(): void {
-		this.compactPreview.reset();
-		this.clear();
+	dispose(): void {
+		disposeComponent(this.customComponent);
 		this.customComponent = undefined;
+	}
 
+	private rebuild(): void {
 		let component: Component | undefined;
 		try {
 			component = this.renderer(this.entry, { expanded: this._expanded, keyText, keyHint }, theme);
@@ -82,11 +84,11 @@ export class CustomEntryComponent extends Container {
 			component = box;
 		}
 
-		if (!component) {
-			return;
-		}
-
+		if (this.customComponent !== component) disposeComponent(this.customComponent);
+		this.compactPreview.reset();
+		this.clear();
 		this.customComponent = component;
+		if (!component) return;
 		this.addChild(new Spacer(1));
 		this.addChild(component);
 	}

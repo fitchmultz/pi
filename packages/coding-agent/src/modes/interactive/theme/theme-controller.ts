@@ -64,6 +64,7 @@ export class InteractiveThemeController {
 	// Last reported colors; a query that times out keeps them instead of erasing them.
 	private terminalColors: TerminalColors | undefined;
 	private activeThemeName: string | undefined;
+	private previewing = false;
 	private autoSyncEnabled = false;
 	private terminalColorSchemeUnsubscribe: (() => void) | undefined;
 	// Settles when the latest color query completed or timed out, and its colors applied.
@@ -101,6 +102,7 @@ export class InteractiveThemeController {
 	 * Theme pairs and the system theme follow terminal appearance changes.
 	 */
 	applyFromSettings(): void {
+		this.previewing = false;
 		const themeSetting = this.getThemeSetting();
 		const themeName = this.resolveThemeName();
 		this.setAutoSync(parseAutoThemeSetting(themeSetting) !== undefined || themeName === SYSTEM_THEME_NAME);
@@ -127,6 +129,7 @@ export class InteractiveThemeController {
 	}
 
 	setThemeName(themeName: string, showError = false): ThemeResult {
+		this.previewing = false;
 		this.setAutoSync(themeName === SYSTEM_THEME_NAME);
 		const result = this.applyThemeName(themeName, showError);
 		if (result.success) {
@@ -141,6 +144,7 @@ export class InteractiveThemeController {
 	}
 
 	setThemeInstance(themeInstance: Theme): ThemeResult {
+		this.previewing = false;
 		this.setAutoSync(false);
 		setThemeInstance(themeInstance);
 		this.activeThemeName = "<in-memory>";
@@ -151,6 +155,11 @@ export class InteractiveThemeController {
 	preview(themeSettingOrName: string): void {
 		const themeName = resolveThemeSetting(themeSettingOrName, getTerminalTheme()) ?? this.activeThemeName;
 		if (!themeName) return;
+		this.previewing = themeSettingOrName !== (this.getThemeSetting() ?? this.activeThemeName);
+		if (!this.previewing) {
+			this.applyThemeName(themeName);
+			return;
+		}
 		// A failed load installs the system theme, which changes colors too.
 		setTheme(themeName, true);
 		this.ui.invalidate();
@@ -220,7 +229,7 @@ export class InteractiveThemeController {
 	 * or switch the theme of a pair. Themes set through extensions or previews are left alone.
 	 */
 	private reapplyForTerminal(): void {
-		if (this.activeThemeName === "<in-memory>") return;
+		if (this.previewing || this.activeThemeName === "<in-memory>") return;
 		const themeName = this.resolveThemeName();
 		if (themeName === SYSTEM_THEME_NAME || themeName !== this.activeThemeName) {
 			this.applyThemeName(themeName);

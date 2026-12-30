@@ -1,12 +1,51 @@
 import { resetCapabilitiesCache, setCapabilities, Text } from "@earendil-works/pi-tui";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { MarkdownTransformContext, MessageRenderer, MessageRenderOptions } from "../src/core/extensions/types.ts";
 import type { CustomMessage } from "../src/core/messages.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { CustomMessageComponent } from "../src/index.ts";
+import { CustomEntryComponent } from "../src/modes/interactive/components/custom-entry.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 describe("CustomMessageComponent", () => {
+	test.each(["message", "entry"])(
+		"disposes older custom %s output when replaced or removed, but not when reused",
+		(kind) => {
+			initTheme("dark");
+			const oldRow = Object.assign(new Text("old"), { dispose: vi.fn() });
+			const newRow = Object.assign(new Text("new"), { dispose: vi.fn() });
+			let row: typeof oldRow | undefined = oldRow;
+			const component = (() => {
+				if (kind === "message") {
+					return new CustomMessageComponent(
+						{
+							role: "custom",
+							customType: "test",
+							content: "default",
+							display: true,
+							timestamp: Date.now(),
+						},
+						() => row,
+					);
+				}
+				const manager = SessionManager.inMemory();
+				const entry = manager.getEntry(manager.appendCustomEntry("test", {}));
+				if (entry?.type !== "custom") throw new Error("Expected custom entry");
+				return new CustomEntryComponent(entry, () => row);
+			})();
+			component.setExpanded(true);
+			expect(oldRow.dispose).not.toHaveBeenCalled();
+			row = newRow;
+			component.setExpanded(false);
+			expect(oldRow.dispose).toHaveBeenCalledOnce();
+			expect(newRow.dispose).not.toHaveBeenCalled();
+			row = undefined;
+			component.setExpanded(true);
+			expect(newRow.dispose).toHaveBeenCalledOnce();
+		},
+	);
+
 	test("provides output padding to custom renderers and updates it", () => {
 		initTheme("dark");
 		const optionsSeen: MessageRenderOptions[] = [];

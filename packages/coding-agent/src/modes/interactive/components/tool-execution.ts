@@ -30,6 +30,7 @@ import { editRenderers } from "../../../core/tools/renderers/edit.ts";
 import { VisualLinePreview } from "../../../core/tools/visual-line-preview.ts";
 import { ensureImageEncoders } from "../../../utils/image-convert.ts";
 import { CompactPreview } from "./compact-preview.ts";
+import { disposeComponent } from "./dispose-component.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 
 const FALLBACK_PREVIEW_LINES = 10;
@@ -274,13 +275,10 @@ export class ToolExecutionComponent extends Container {
 	dispose(): void {
 		this.isPartial = false;
 		disposeToolTimer(this.rendererState);
-		const disposeComponent = (component: Component | undefined): void => {
-			if (component && "dispose" in component && typeof component.dispose === "function") {
-				(component.dispose as () => void)();
-			}
-		};
 		disposeComponent(this.callRendererComponent);
-		disposeComponent(this.resultRendererComponent);
+		if (this.resultRendererComponent !== this.callRendererComponent) disposeComponent(this.resultRendererComponent);
+		this.callRendererComponent = undefined;
+		this.resultRendererComponent = undefined;
 	}
 
 	override invalidate(): void {
@@ -388,12 +386,16 @@ export class ToolExecutionComponent extends Container {
 		const addRenderer = (component: Component) =>
 			renderContainer.addChild(selfRender ? this.createToggleRegion(component) : component);
 
+		const previousCall = this.callRendererComponent;
+		const previousResult = this.resultRendererComponent;
+		this.callRendererComponent = undefined;
+		this.resultRendererComponent = undefined;
 		const callRenderer = this.toolDefinition?.renderCall;
 		if (!callRenderer) {
 			addRenderer(this.createCallFallback());
 		} else {
 			try {
-				const component = callRenderer(this.args, theme, this.getRenderContext(this.callRendererComponent));
+				const component = callRenderer(this.args, theme, this.getRenderContext(previousCall));
 				this.callRendererComponent = component;
 				addRenderer(component);
 			} catch {
@@ -415,7 +417,7 @@ export class ToolExecutionComponent extends Container {
 						{ content: this.result.content as InputContent[], details: this.result.details },
 						{ expanded: this.expanded, isPartial: this.isPartial },
 						theme,
-						this.getRenderContext(this.resultRendererComponent),
+						this.getRenderContext(previousResult),
 					);
 					this.resultRendererComponent = component;
 					addRenderer(component);
@@ -427,6 +429,17 @@ export class ToolExecutionComponent extends Container {
 					}
 				}
 			}
+		}
+
+		if (previousCall !== this.callRendererComponent && previousCall !== this.resultRendererComponent) {
+			disposeComponent(previousCall);
+		}
+		if (
+			previousResult !== previousCall &&
+			previousResult !== this.callRendererComponent &&
+			previousResult !== this.resultRendererComponent
+		) {
+			disposeComponent(previousResult);
 		}
 
 		for (const img of this.imageComponents) {

@@ -1,5 +1,5 @@
 import { setKeybindings } from "@earendil-works/pi-tui";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { ExtensionSelectorComponent } from "../src/modes/interactive/components/extension-selector.ts";
@@ -51,6 +51,24 @@ describe("extension selector", () => {
 		expect(visibleOptions(output)).toEqual(options.slice(5, 15));
 		expect(output).toContain("→ option-15");
 		expect(output).toContain("  (15/15)");
+	});
+
+	it("selects an empty label but leaves an empty list's cursor unchanged", () => {
+		const onSelect = vi.fn();
+		const onCancel = vi.fn();
+		const empty = new ExtensionSelectorComponent("Choose", [], onSelect, onCancel);
+		empty.handleInput("\x1b[B");
+		expect(Reflect.get(empty, "selectedIndex")).toBe(0);
+		empty.handleInput("\x1b[A");
+		empty.handleInput("\r");
+		expect(onSelect).not.toHaveBeenCalled();
+		empty.handleInput("\x1b");
+		expect(onCancel).toHaveBeenCalledOnce();
+
+		const blankLabel = new ExtensionSelectorComponent("Choose", ["first", ""], onSelect, onCancel);
+		blankLabel.handleInput("\x1b[B");
+		blankLabel.handleInput("\r");
+		expect(onSelect).toHaveBeenCalledWith("", 1);
 	});
 
 	it("renders short and empty option lists without a scroll indicator", () => {

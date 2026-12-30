@@ -160,6 +160,8 @@ export interface SteppedSubmenuStep {
 	options: (context: Record<string, string>) => SelectItem[];
 	/** Optionally pre-select a value when entering this step. */
 	preselect?: (context: Record<string, string>) => string | undefined;
+	/** Return false for informational rows that do not advance the step. */
+	isSelectable?: (value: string) => boolean;
 	/** Enable type-to-search fuzzy filtering for this step. */
 	searchable?: boolean;
 	/** Override the select list layout (column widths) for this step. */
@@ -221,6 +223,7 @@ export class SteppedSubmenu extends Container {
 			items,
 			preselect,
 			(value) => {
+				if (step.isSelectable?.(value) === false) return;
 				this.context[step.key] = value;
 
 				if (stepIndex < total - 1) {
