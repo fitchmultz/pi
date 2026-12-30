@@ -433,12 +433,18 @@ await test("restricts the Linux and macOS matrices independently when all change
 		["nix/pi.nix", all, []],
 		[".github/workflows/ci.yml", all, []],
 		["scripts/ci-scope.mjs", all, []],
+		["scripts/profile-coding-agent-node.mjs", all, []],
+		["scripts/build-coding-agent-bundle.mjs", all, ["coding-agent"]],
+		["scripts/smoke-test-background-command-bundle.mjs", all, ["coding-agent"]],
 		["scripts/workspace-build.test.mjs", all, ["coding-agent"]],
 		["scripts/test-runner.test.mjs", all, ["coding-agent"]],
 		["scripts/ci-mac.sh", all, allMac],
 		["scripts/ci-mac-capacity.mjs", all, allMac],
 		["scripts/test-suite.sh", all, allMac],
 		["scripts/build.mjs", all, allMac],
+		["scripts/compile.mjs", all, allMac],
+		["scripts/run-script.mjs", all, allMac],
+		["scripts/package-files.mjs", all, allMac],
 		["test.sh", all, allMac],
 		["dir with spaces/file\nnewline.ts", all, allMac],
 	];
@@ -479,6 +485,8 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["scripts/workspace-build.test.mjs", all, ["coding-agent"]],
 		["scripts/test-runner.test.mjs", all, ["coding-agent"]],
 		["scripts/test-runner-exec.mjs", all, ["coding-agent"]],
+		["scripts/build-coding-agent-bundle.mjs", all, ["coding-agent"]],
+		["scripts/smoke-test-background-command-bundle.mjs", all, ["coding-agent"]],
 		["packages/chord/src/node/files/file-watcher.ts", all, ["chord"]],
 		["packages/chord/src/node/workers/lock.ts", all, ["chord"]],
 		["packages/chord/src/node/tui/actions.ts", all, ["chord"]],
@@ -486,6 +494,9 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["scripts/ci-mac-capacity.mjs", all, allMac],
 		["scripts/test-suite.sh", all, allMac],
 		["scripts/build.mjs", all, allMac],
+		["scripts/compile.mjs", all, allMac],
+		["scripts/run-script.mjs", all, allMac],
+		["scripts/package-files.mjs", all, allMac],
 		["test.sh", all, allMac],
 	];
 	for (const [path, linuxSuites, macSuites] of darwinPrCases) {
@@ -499,6 +510,7 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 
 	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
 	const nonDarwinPrCases = [
+		["scripts/profile-coding-agent-node.mjs", all, []],
 		["packages/coding-agent/src/core/agent-session.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/tui/src/tui.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
 		["packages/agent/src/agent.ts", ["coding-agent", "other"], ["coding-agent", "other"]],
@@ -1146,6 +1158,28 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		{ SKIP_MAC: "true", TESTS_MAC_RESULT: "failure" },
 		{ BUILD_DAEMONS: "false", DAEMONS_RESULT: "failure", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" },
 	]) {assert.equal(checkEnvGate(bad), 1, JSON.stringify(bad));}
+});
+
+await test("Roam and the main CI workflow use the same daemon cache inputs", () => {
+	/** @type {unknown} */
+	const roam = YAML.parse(readFileSync(join(repoRoot, ".github/workflows/pi-roam-tests.yml"), "utf8"));
+	const restore = expectRecordArray(workflowJob(expectRecord(roam), "test").steps)
+		.find((step) => step.name === "Restore the pi-env daemon");
+	assert.ok(restore !== undefined);
+	const key = expectString(expectRecord(restore.with).key);
+	const ciKeys = Object.values(expectRecord(workflow.jobs)).flatMap((job) => {
+		const { steps } = expectRecord(job);
+		return steps === undefined
+			? []
+			: expectRecordArray(steps).flatMap((step) => {
+				const withArgs = step.with;
+				if (!isRecord(withArgs) || withArgs.path !== "~/.cache/pi-env-daemon") {return [];}
+				return [expectString(withArgs.key)];
+			});
+	});
+	assert.ok(ciKeys.length > 0);
+	assert.ok(ciKeys.every((ciKey) => ciKey === key));
+	assert.ok(key.includes("'packages/env/daemon/.cargo/config.toml'"));
 });
 
 await test("every Linux apt-get step in ci.yml and env.yml configures backup DNS resolvers beforehand", () => {

@@ -12,6 +12,7 @@ const { values, positionals } = parseArgs({
 	strict: true,
 	options: {
 		offline: { type: "boolean", default: false },
+		unbundled: { type: "boolean", default: false },
 		help: { type: "boolean", short: "h", default: false },
 	},
 });
@@ -20,6 +21,7 @@ if (values.help) {
 
 Build runtime packages and their local dependencies in topological order, with up to six builds at once (two on Android).
 --offline  Use already hydrated model data; do not refresh the catalog.
+--unbundled  Build the coding-agent without its launcher bundle.
 -h, --help Show this help.
 
 Examples: npm run build
@@ -68,6 +70,11 @@ const pending = new Set(packages.filter((pkg) => selectedDirs.has(pkg.dir)));
 const localNames = new Set([...pending].map((pkg) => pkg.name));
 // Leave room for compiler workers. Android builds share a tighter memory budget.
 const concurrency = process.platform === "android" ? 2 : Math.min(6, Math.max(2, Math.floor(availableParallelism() / 2)));
+/** @type {Record<string, string>} */
+const scriptOverrides = {
+	...(values.offline ? { ai: "build:offline" } : {}),
+	...(values.unbundled ? { "coding-agent": "build:unbundled" } : {}),
+};
 /** @type {Set<string>} */
 const finished = new Set();
 /** @type {Map<string, Promise<{name: string, code: number}>>} */
@@ -80,7 +87,7 @@ while (pending.size > 0 || running.size > 0) {
 		}
 		pending.delete(pkg);
 		const cwd = join(root, "packages", pkg.dir);
-		const script = pkg.dir === "ai" && values.offline ? "build:offline" : "build";
+		const script = scriptOverrides[pkg.dir] ?? "build";
 		running.set(pkg.name, runScript(cwd, scriptCommand(pkg.manifest, script)).then((code) => ({ name: pkg.name, code })));
 	}
 	if (running.size === 0) {throw new Error("Cannot resolve runtime build dependencies");}

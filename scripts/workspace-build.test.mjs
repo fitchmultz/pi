@@ -175,6 +175,7 @@ async function createBuildFixture(t) {
 				build: "node ../../scripts/run-script.mjs compile",
 				compile: "node ../../record.cjs build",
 				"build:offline": "node ../../record.cjs build:offline",
+				"build:unbundled": "node ../../record.cjs build:unbundled",
 			},
 		};
 		await writeFile(join(root, "packages", name, "package.json"), JSON.stringify(manifest));
@@ -296,6 +297,32 @@ await test("builds only selected packages and their transitive local dependencie
 	});
 	assert.equal(bad.status, 1);
 	assert.match(bad.stderr, /Unknown package: nonexistent-pkg/);
+});
+
+await test("Node profiling builds the CLI and its dependencies in both build modes", async (t) => {
+	for (const bundle of [false, true]) {
+		const fixture = await createBuildFixture(t);
+		const scripts = join(fixture.root, "scripts");
+		const dist = join(fixture.root, "packages/coding-agent/dist");
+		await mkdir(join(scripts, "performance"));
+		await mkdir(join(dist, "bundle"), { recursive: true });
+		for (const script of ["profile-coding-agent-node.mjs", "performance/terminate.mjs"]) {
+			await writeFile(join(scripts, script), await readFile(join(repo, "scripts", script), "utf8"));
+		}
+		await writeFile(join(dist, bundle ? "bundle/cli.js" : "cli.js"), "");
+		const result = spawnSync(
+			process.execPath,
+			[join(scripts, "profile-coding-agent-node.mjs"), "--runtime", "node", "--mode", "rpc", "--runs", "0", ...(bundle ? ["--bundle"] : [])],
+			{ cwd: fixture.root, env: fixture.env, encoding: "utf8", timeout: 20_000 },
+		);
+		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+		const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
+		const starts = events.filter((event) => event.phase === "start");
+		assert.deepEqual(starts.map((event) => event.name).sort(compareText), [
+			"agent", "ai", "chord", "codemode", "coding-agent", "durable", "mcp", "schema", "telemetry", "tui",
+		]);
+		assert.deepEqual(starts.find((event) => event.name === "coding-agent")?.args, [bundle ? "build" : "build:unbundled"]);
+	}
 });
 
 await test("incremental compilation reuses intact outputs, repairs partial cleans and still reports type errors", async (t) => {

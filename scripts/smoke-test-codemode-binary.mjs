@@ -5,11 +5,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
+import { detached, terminate } from "./performance/terminate.mjs";
 
 const WORKER_MARKER = "PI_CODEMODE_WORKER_OK";
 const SUCCESS_MARKER = "PI_CODEMODE_BINARY_SMOKE_OK";
 const FAILURE_MARKER = "PI_CODEMODE_BINARY_SMOKE_FAILED";
 const TIMEOUT_MS = 30_000;
+const KILL_GRACE_MS = 1_000;
 
 function completionChunk(id, delta, finishReason = null, usage) {
 	return {
@@ -137,6 +139,7 @@ async function main() {
 				PI_OFFLINE: "1",
 			},
 			stdio: ["ignore", "pipe", "pipe"],
+			detached,
 		});
 		let stdout = "";
 		let stderr = "";
@@ -147,17 +150,23 @@ async function main() {
 			stderr += chunk.toString();
 		});
 		const exitCode = await new Promise((resolveExit, reject) => {
+			/** @type {Error | undefined} */
+			let failure;
+			/** @type {NodeJS.Timeout | undefined} */
+			let killTimer;
 			const timer = setTimeout(() => {
-				child.kill();
-				reject(new Error(`Smoke test timed out after ${TIMEOUT_MS} ms`));
+				failure = new Error(`Smoke test timed out after ${TIMEOUT_MS} ms`);
+				child.kill("SIGTERM");
+				killTimer = setTimeout(terminate, KILL_GRACE_MS, child, "SIGKILL");
 			}, TIMEOUT_MS);
-			child.once("error", (error) => {
-				clearTimeout(timer);
-				reject(error);
+			child.on("error", (error) => {
+				failure ??= error;
 			});
-			child.once("exit", (code) => {
+			child.once("close", (code) => {
 				clearTimeout(timer);
-				resolveExit(code);
+				clearTimeout(killTimer);
+				if (failure !== undefined) reject(failure);
+				else resolveExit(code);
 			});
 		});
 		if (exitCode !== 0 || !stdout.includes(SUCCESS_MARKER) || requestCount < 2) {

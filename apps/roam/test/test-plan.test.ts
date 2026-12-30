@@ -24,6 +24,7 @@ import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { bounded, boundedOutput } from "../scripts/bounded.ts";
 import {
 	componentJobs,
 	componentSeconds,
@@ -40,6 +41,7 @@ import {
 	TEST_FILES,
 	unitsOf,
 } from "../scripts/test-plan.ts";
+import { startOf } from "../scripts/test-temp.ts";
 import { importsPage, isComponentTest } from "../src/api/v1/testing/component-file.ts";
 import { inParts, inThisPart } from "./test-part.ts";
 
@@ -186,6 +188,13 @@ describe("the component tests' jobs", () => {
 			componentJobs([], () => 3, plugins),
 			[],
 		);
+	});
+
+	it("groups zero-second files unless grouping is disabled", () => {
+		const grouped = componentJobs(files, () => 0, plugins, 120);
+		assert.equal(grouped.length, 1);
+		assert.deepEqual([...grouped[0]!.files].sort(), files);
+		assert.equal(componentJobs(files, () => 0, plugins, 0).length, files.length);
 	});
 
 	it("hold every file, whatever the seconds: tiny budgets, a file of no time, one longer than its share", () => {
@@ -433,6 +442,35 @@ const RUNNER = fileURLToPath(new URL("../scripts/test.ts", import.meta.url));
 const ROAM = fileURLToPath(new URL("..", import.meta.url));
 
 describe("the runner's options", () => {
+	it("rejects invalid numeric concurrency and timeout inputs before running any job", () => {
+		for (const [option, value] of [
+			["--concurrency", "NaN"],
+			["--browser-concurrency", ""],
+			["--heavy-concurrency", "Infinity"],
+			["--file-timeout", "-1"],
+			["PI_ROAM_TEST_CONCURRENCY", "0"],
+		] as const) {
+			const fromEnv = option === "PI_ROAM_TEST_CONCURRENCY";
+			const run = spawnSync(
+				process.execPath,
+				[RUNNER, ...(fromEnv ? [] : [`${option}=${value}`]), "test/nonexistent.test.ts"],
+				{
+					cwd: ROAM,
+					env: {
+						...process.env,
+						NODE_TEST_CONTEXT: undefined,
+						PI_ROAM_TEST_CONCURRENCY: fromEnv ? value : undefined,
+					},
+					encoding: "utf8",
+					timeout: 15_000,
+				},
+			);
+			assert.ifError(run.error);
+			assert.equal(run.status, 2, run.stderr);
+			assert.ok(run.stderr.includes(`${option} takes a positive number`), run.stderr);
+		}
+	});
+
 	it("takes --name and --node-arg before or after a file", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-roam-test-options-"));
 		try {
@@ -465,6 +503,94 @@ describe("the runner's options", () => {
 		}
 	});
 });
+
+it(
+	"cancels a command's escalation once SIGTERM has stopped its process",
+	{ skip: process.platform === "win32" },
+	async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const signal = process.kill.bind(process);
+		const kill = t.mock.method(process, "kill", (pid: number, name?: NodeJS.Signals | number) =>
+			name === "SIGKILL" ? true : signal(pid, name),
+		);
+		const finished = assert.rejects(
+			boundedOutput(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { seconds: 1 }),
+			/killed after 1 s/,
+		);
+		t.mock.timers.tick(1_000);
+		await finished;
+		t.mock.timers.tick(10_000);
+		assert.deepEqual(
+			kill.mock.calls.map((call) => call.arguments[1]).filter((name) => name !== 0),
+			["SIGTERM"],
+		);
+	},
+);
+
+it(
+	"ends a SIGTERM-resistant descendant before rejecting after its leader closes",
+	{ skip: process.platform === "win32", timeout: 30_000 },
+	async (t) => {
+		const folder = await mkdtemp(join(tmpdir(), "pi-roam-bounded-"));
+		const ready = join(folder, "ready");
+		const exited = join(folder, "leader-exited");
+		const timer = setTimeout;
+		const pause = () => new Promise<void>((resolve) => timer(resolve, 20));
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const descendant = `
+			process.on("SIGTERM", () => {});
+			process.send(process.pid);
+			setTimeout(() => {}, 20000);
+		`;
+		const leader = `
+			const { spawn } = require("node:child_process");
+			const { renameSync, writeFileSync } = require("node:fs");
+			process.on("SIGTERM", () => {
+				writeFileSync(${JSON.stringify(exited)}, "");
+				process.exit(0);
+			});
+			const child = spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], {
+				stdio: ["ignore", "ignore", "ignore", "ipc"],
+			});
+			child.on("message", (pid) => {
+				writeFileSync(${JSON.stringify(`${ready}.tmp`)}, String(pid));
+				renameSync(${JSON.stringify(`${ready}.tmp`)}, ${JSON.stringify(ready)});
+			});
+		`;
+		let pid: number | undefined;
+		let start: string | undefined;
+		try {
+			let settled = false;
+			const finished = assert.rejects(bounded(process.execPath, ["-e", leader], { seconds: 1 }), /killed after 1 s/);
+			const settledNow = (): void => {
+				settled = true;
+			};
+			void finished.then(settledNow, settledNow);
+			const readyBy = performance.now() + 15_000;
+			while (!existsSync(ready)) {
+				assert.ok(performance.now() < readyBy, "the child did not start");
+				await pause();
+			}
+			pid = Number(readFileSync(ready, "utf8"));
+			assert.ok(Number.isInteger(pid) && pid > 1, "the child reported its pid");
+			start = startOf(pid);
+			assert.ok(start !== undefined, "the child is live before the deadline");
+			t.mock.timers.tick(1_000);
+			const stoppedBy = performance.now() + 10_000;
+			while (!settled) {
+				assert.ok(performance.now() < stoppedBy, "the process group did not stop");
+				await pause();
+				t.mock.timers.tick(100);
+			}
+			await finished;
+			assert.ok(existsSync(exited), "the launcher closed on SIGTERM");
+			assert.equal(startOf(pid), undefined, "the group is already stopped when bounded rejects");
+		} finally {
+			if (pid !== undefined && start !== undefined && startOf(pid) === start) process.kill(pid, "SIGKILL");
+			await rm(folder, { recursive: true, force: true });
+		}
+	},
+);
 
 describe("the runner's look at the installed packages", () => {
 	it("ends the run before anything runs when they differ from package-lock.json, saying so in one line", () => {
