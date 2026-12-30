@@ -39,6 +39,7 @@ import {
 	RESTART_HANDOFF_ENV,
 	RESTART_SOCKET_ENV,
 } from "../src/cli/restart-protocol.ts";
+import type { AgentSession } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import type { BackgroundWork } from "../src/core/background-work.ts";
 import { clearExtensionCache } from "../src/core/extensions/loader.ts";
@@ -129,6 +130,7 @@ async function managedFixture(
 		settings?: Partial<Settings>;
 		mode?: "tui" | "print";
 		ui?: Partial<ExtensionUIContext>;
+		beforeBind?: (session: AgentSession) => void;
 	} = {},
 ) {
 	const root = mkdtempSync(join(tmpdir(), "pi-restart-guidance-"));
@@ -221,6 +223,7 @@ async function managedFixture(
 	});
 	let shutdownRequested = false;
 	// As the CLI does before the mode binds the extensions.
+	options.beforeBind?.(session);
 	managed.bindSession(() => h.session);
 	await h.session.bindExtensions({
 		mode: options.mode ?? "tui",
@@ -655,7 +658,7 @@ describe("stale extension code in a managed session", () => {
 	async function staleFixture(
 		settings: Partial<Settings> = {},
 		prepare?: (packageDir: string) => void,
-		onStart?: (packageDir: string) => void,
+		beforeBind?: (packageDir: string, session: AgentSession) => void,
 	) {
 		// The status is colored, as the interactive mode's theme colors it.
 		initTheme("dark");
@@ -695,9 +698,9 @@ describe("stale extension code in a managed session", () => {
 		const state: { draft: string; work: BackgroundWork[] } = { draft: "", work: [] };
 		const f = await managedFixture({
 			settings: { packages: [packageDir], ...settings },
+			beforeBind: (session) => beforeBind?.(packageDir, session),
 			extensions: [
 				(pi) => {
-					pi.on("session_start", () => onStart?.(packageDir));
 					pi.on("background_work", () => {
 						seen.workAsks++;
 						return { work: state.work };
@@ -1509,9 +1512,11 @@ describe("stale extension code in a managed session", () => {
 		expect(f.seen.notices).toEqual([]);
 	});
 
-	it.each(["runtime", "extension", "manual"])(
-		"suppresses the same failed fallback target until a %s change or request",
+	it.each(["runtime", "extension", "manual", "early runtime", "early extension"])(
+		"suppresses only the failed fallback target (%s change or request)",
 		async (change) => {
+			const staleRuntime = change !== "extension" && change !== "early extension";
+			const early = change === "early runtime" || change === "early extension";
 			const runtimeRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-runtime-fallback-")));
 			cleanups.push(async () => rmSync(runtimeRoot, { recursive: true, force: true }));
 			const makeRuntime = (name: string) => {
@@ -1533,8 +1538,8 @@ describe("stale extension code in a managed session", () => {
 			const workingSession = join(runtimeRoot, "fallback-working-session.json");
 			writeFileSync(workingSession, JSON.stringify({ header: seedSession.getHeader(), entries: [] }));
 
-			vi.stubEnv(MANAGED_INVOCATION_ENV, change === "extension" ? undefined : selector);
-			vi.stubEnv(MANAGED_WORKER_ENV, change === "extension" ? undefined : getRestartRuntimeWorker(runtimeA));
+			vi.stubEnv(MANAGED_INVOCATION_ENV, staleRuntime ? selector : undefined);
+			vi.stubEnv(MANAGED_WORKER_ENV, staleRuntime ? getRestartRuntimeWorker(runtimeA) : undefined);
 			vi.stubEnv(
 				RESTART_HANDOFF_ENV,
 				JSON.stringify({
@@ -1550,19 +1555,39 @@ describe("stale extension code in a managed session", () => {
 				scan.resolve(check);
 				return { settled: () => undefined, close: () => undefined };
 			});
-			const f = await staleFixture({ restartWhenStale: true }, undefined, (dir) => {
+			let initialScan: ReturnType<AgentSession["getStaleSources"]> | undefined;
+			const f = await staleFixture({ restartWhenStale: true }, undefined, (dir, session) => {
 				writeFileSync(join(dir, "extension.ts"), "export default function () { return 1; }\n");
+				const read = session.getStaleSources.bind(session);
+				vi.spyOn(session, "getStaleSources").mockImplementation(() => {
+					const result = read();
+					initialScan ??= result;
+					return result;
+				});
 			});
 
 			await f.prompt("After rollback");
 			const check = await scan.promise;
 			const isCurrent = () => true;
-			expect(await check(isCurrent)).toBeUndefined();
-			const badge = change === "extension" ? "extensions" : "pi and extensions";
+			const fixTarget = () => {
+				if (staleRuntime) {
+					unlinkSync(selector);
+					symlinkSync(join(runtimeC, "dist", "bundle", "cli.js"), selector);
+				} else {
+					writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 2; }\n");
+				}
+			};
+			if (early) {
+				// Let the startup snapshot finish reading; the debounced watcher hasn't run yet.
+				await initialScan;
+				fixTarget();
+			}
+			expect(await check(isCurrent)).toBe(early ? 30_000 : undefined);
+			const badge = staleRuntime ? "pi and extensions" : "extensions";
 			expect(f.seen.status).toContain(`${badge} changed on disk: /restart`);
 
-			await vi.advanceTimersByTimeAsync(60_000);
-			expect(await check(isCurrent)).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(early ? 1 : 60_000);
+			expect((await check(isCurrent)) !== undefined).toBe(early);
 			expect(f.seen.workAsks).toBe(0);
 			expect(f.shutdownRequested()).toBe(false);
 			expect(f.seen.notices).toEqual(["Candidate runtime failed readiness check"]);
@@ -1570,13 +1595,10 @@ describe("stale extension code in a managed session", () => {
 			if (change === "manual") {
 				await f.h.session.prompt("/restart");
 			} else {
-				if (change === "runtime") {
-					unlinkSync(selector);
-					symlinkSync(join(runtimeC, "dist", "bundle", "cli.js"), selector);
-				} else {
-					writeFileSync(join(f.packageDir, "extension.ts"), "export default function () { return 2; }\n");
+				if (!early) {
+					fixTarget();
+					await check(isCurrent);
 				}
-				await check(isCurrent);
 				await vi.advanceTimersByTimeAsync(30_000);
 				await check(isCurrent);
 			}
@@ -1584,7 +1606,7 @@ describe("stale extension code in a managed session", () => {
 			expect(f.seen.notices.at(-1)).toBe(
 				change === "manual"
 					? "Restarting Pi; resuming the same saved session."
-					: `${change === "runtime" ? "Pi and extensions" : "Extensions"} changed on disk; restarting Pi on the same saved session.`,
+					: `${staleRuntime ? "Pi and extensions" : "Extensions"} changed on disk; restarting Pi on the same saved session.`,
 			);
 		},
 	);

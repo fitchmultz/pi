@@ -462,12 +462,10 @@ export function createManagedRestart(
 	};
 	// A fallback may be looking at the failed runtime, stale extension code, or both.
 	const suppressFailedTarget = isNonEmptyString(handoff?.failure);
-	let fallbackTarget:
-		| {
-				runtime: string | undefined;
-				sources: Array<Pick<StaleSource, "kind" | "path"> & { digest: string | undefined }>;
-		  }
-		| undefined;
+	const fallbackRuntime = suppressFailedTarget ? getStaleRuntimeKey() : undefined;
+	const sourceDigests = (stale: StaleSource[]) =>
+		stale.map(({ kind, path, current: { sha256 } }) => ({ kind, path, digest: sha256 }));
+	let fallbackSources: Promise<ReturnType<typeof sourceDigests> | null> | undefined;
 	const reportStaleError = (error: unknown): void => {
 		ctx?.ui.notify(
 			`Restart staleness check failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -483,6 +481,7 @@ export function createManagedRestart(
 		current: AgentSession,
 		isCurrent: () => boolean,
 	): Promise<number | undefined> => {
+		const baseline = await fallbackSources;
 		const stale = await current.getStaleSources();
 		// A replacement session owns its own footer. While edits continue, show completed
 		// snapshots but only consider restarting once a scan catches up to the latest event.
@@ -495,16 +494,14 @@ export function createManagedRestart(
 			"restart",
 			statusLabel !== undefined ? context.ui.theme.fg("warning", statusLabel) : undefined,
 		);
-		if (suppressFailedTarget) {
-			const target = {
-				runtime: staleRuntimeKey,
-				sources: stale.map(({ kind, path, current: { sha256 } }) => ({ kind, path, digest: sha256 })),
-			};
-			fallbackTarget ??= target;
-			if (isDeepStrictEqual(fallbackTarget, target)) {
-				staleSince = undefined;
-				return;
-			}
+		if (
+			baseline !== undefined &&
+			baseline !== null &&
+			fallbackRuntime === staleRuntimeKey &&
+			isDeepStrictEqual(baseline, sourceDigests(stale))
+		) {
+			staleSince = undefined;
+			return;
 		}
 		if (stale.length === 0 && staleRuntimeKey === undefined) {
 			staleSince = undefined;
@@ -706,6 +703,17 @@ export function createManagedRestart(
 		},
 		bindSession(current) {
 			session = current;
+			// Start the initial disk read as soon as the loaded extension sources are known,
+			// before watch debounce or retry can confuse a new edit with the failed candidate.
+			if (suppressFailedTarget) {
+				fallbackSources ??= current()
+					.getStaleSources()
+					.then(sourceDigests)
+					.catch((error: unknown) => {
+						reportStaleError(error);
+						return null;
+					});
+			}
 		},
 		async ready() {
 			if (handoff && !ctx) {

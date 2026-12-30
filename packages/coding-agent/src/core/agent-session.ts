@@ -650,8 +650,7 @@ export class AgentSession {
 		return this._agentRunAbortController?.signal.aborted ?? false;
 	}
 	private _promptPreflightCount = 0;
-	private _idleWaitPromise: Promise<void> | undefined;
-	private _resolveIdleWait: (() => void) | undefined;
+	private readonly _idleWaits = new Map<"foreground" | "settled", PromiseWithResolvers<void>>();
 
 	/** Identical captions (including image-only prompts) can be in both queues while another is in flight. */
 	private _steeringMessages = new Map<UserMessage, string>();
@@ -956,7 +955,7 @@ export class AgentSession {
 		) {
 			return false;
 		}
-		return boundary === "settled" ? this.isIdle && !this.isSettling : !this.isCompacting && !this.isRetrying;
+		return boundary === "settled" ? this.isIdle : !this.isCompacting && !this.isRetrying;
 	}
 
 	private async _grantWorkingSession(boundary: WorkingSessionBoundary): Promise<void> {
@@ -1136,8 +1135,10 @@ export class AgentSession {
 		this._syncPersistentClock();
 		this._baseSystemPromptOptions = this._restoreWorkingSessionPrompt(memory.prompt);
 		this._runSystemPromptOptions = memory.runPrompt;
-		for (const [name, value] of memory.flags)
-			this._resourceLoader.getExtensions().runtime.flagValues.set(name, value);
+		const { extensions, runtime } = this._resourceLoader.getExtensions();
+		for (const [name, value] of compatibleFlagValues(memory.flags, registeredFlagTypes(extensions))) {
+			runtime.flagValues.set(name, value);
+		}
 		this.workingSessionLaunch = launch;
 		this._workingSessionMode = memory.mode;
 	}
@@ -2399,22 +2400,12 @@ export class AgentSession {
 		}
 	}
 
-	private _getIdleWaitPromise(): Promise<void> {
-		if (!this._idleWaitPromise) {
-			this._idleWaitPromise = new Promise((resolve) => {
-				this._resolveIdleWait = resolve;
-			});
-		}
-		return this._idleWaitPromise;
-	}
-
 	private _resolveIdleWaitIfIdle(): void {
-		if (!this.isIdle) return;
-		if (this._resolveIdleWait) {
-			const resolve = this._resolveIdleWait;
-			this._idleWaitPromise = undefined;
-			this._resolveIdleWait = undefined;
-			resolve();
+		for (const [boundary, wait] of this._idleWaits) {
+			if (this._isIdleAt(boundary)) {
+				this._idleWaits.delete(boundary);
+				wait.resolve();
+			}
 		}
 		void this._grantWorkingSession("settled");
 	}
@@ -2422,8 +2413,8 @@ export class AgentSession {
 	private async _emitAgentSettled(): Promise<void> {
 		const aborted = this._agentRunAbortRequested;
 		const runner = this._extensionRunner;
-		this._agentRunAbortController = undefined;
 		this._isEmittingAgentSettled = true;
+		this._agentRunAbortController = undefined;
 		try {
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
@@ -3135,8 +3126,11 @@ export class AgentSession {
 		return this._isAgentRunActive;
 	}
 
-	/** Whether the session has no active agent run, compaction, branch summary, retry, or queued continuation. */
 	get isIdle(): boolean {
+		return this._isForegroundIdle && !this.isSettling;
+	}
+
+	private get _isForegroundIdle(): boolean {
 		return (
 			!this._isAgentRunActive &&
 			!this.agent.state.isStreaming &&
@@ -3146,7 +3140,7 @@ export class AgentSession {
 		);
 	}
 
-	/** Settled handlers and their deferred prompts may still be awaiting work while isIdle is true. */
+	/** Settled handlers and the turns they deferred. */
 	get isSettling(): boolean {
 		return this._isEmittingAgentSettled || this._deferredSettledActions.length > 0 || this._settledBatches.size > 0;
 	}
@@ -3901,8 +3895,8 @@ export class AgentSession {
 			this._runContextFilesReplaced = false;
 			this._runPersistentClockMode = "none";
 			this._persistentPromptOverridden = false;
-			await this._emitAgentSettled();
 			restoreForeground();
+			await this._emitAgentSettled();
 		}
 	}
 
@@ -4848,7 +4842,8 @@ export class AgentSession {
 			}
 		}
 		await Promise.all([background, ...cancelledBash]);
-		await this.waitForIdle();
+		// A session switch can retire a runner whose settled handler is still waiting on it.
+		await this._waitForIdle("foreground");
 	}
 
 	private _abortForeground(): void {
@@ -4873,11 +4868,23 @@ export class AgentSession {
 		}
 	}
 
-	async waitForIdle(): Promise<void> {
-		if (this.isIdle) {
-			return;
+	waitForIdle(): Promise<void> {
+		// A command inside the gate cannot wait for its own admission or settled batch to end.
+		return this._waitForIdle(this.workingSessionGate.inActivity ? "foreground" : "settled");
+	}
+
+	private _isIdleAt(boundary: "foreground" | "settled"): boolean {
+		return boundary === "foreground" ? this._isForegroundIdle : this.isIdle && !this.workingSessionGate.busy;
+	}
+
+	private _waitForIdle(boundary: "foreground" | "settled"): Promise<void> {
+		if (this._isIdleAt(boundary)) return Promise.resolve();
+		let wait = this._idleWaits.get(boundary);
+		if (!wait) {
+			wait = Promise.withResolvers<void>();
+			this._idleWaits.set(boundary, wait);
 		}
-		await this._getIdleWaitPromise();
+		return wait.promise;
 	}
 
 	/**
@@ -5266,7 +5273,7 @@ export class AgentSession {
 		this._startingManualCompactions++;
 		try {
 			this._abortForeground();
-			await this.waitForIdle();
+			await this._waitForIdle("foreground");
 			this.workingSessionGate.admitTurn(runner);
 			this._compactionAbortController = new AbortController();
 		} finally {
@@ -6174,7 +6181,8 @@ export class AgentSession {
 				getScopedModels: () => this._scopedModels,
 				getPendingTools: () => this._pendingTools(),
 				getPendingMcpTools: () => this._pendingSavedMcpTools(),
-				isIdle: () => this.isIdle,
+				// Extension contexts report foreground idleness even inside agent_settled handlers.
+				isIdle: () => this._isForegroundIdle,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 				getSignal: () => this.agent.signal ?? this._agentRunAbortController?.signal,
 				abort: () => {

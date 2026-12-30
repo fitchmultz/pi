@@ -918,13 +918,13 @@ describe("ExtensionRunner", () => {
 			expect(flags.has("my-flag")).toBe(true);
 		});
 
-		it("keeps first flag when two extensions register the same name", async () => {
+		it.each([true, undefined])("keeps the first duplicate flag's default (%s)", async (defaultValue) => {
 			const first = `
 				export default function(pi) {
 					pi.registerFlag("shared-flag", {
 						description: "first",
 						type: "boolean",
-						default: true,
+						default: ${defaultValue},
 					});
 				}
 			`;
@@ -932,8 +932,8 @@ describe("ExtensionRunner", () => {
 				export default function(pi) {
 					pi.registerFlag("shared-flag", {
 						description: "second",
-						type: "boolean",
-						default: false,
+						type: "string",
+						default: "later",
 					});
 				}
 			`;
@@ -945,7 +945,7 @@ describe("ExtensionRunner", () => {
 			const flags = runner.getFlags();
 
 			expect(flags.get("shared-flag")?.description).toBe("first");
-			expect(result.runtime.flagValues.get("shared-flag")).toBe(true);
+			expect(result.runtime.flagValues.get("shared-flag")).toBe(defaultValue);
 		});
 
 		it("rejects default values that do not match the flag type", async () => {

@@ -204,15 +204,14 @@ export async function createAgentSessionServices(
 		diagnostics.push({ type: "warning", message: `models.json error: ${modelsJsonError}` });
 	}
 	const flagTypes = registeredFlagTypes(extensionsResult.extensions);
-	const restoredFlags =
-		options.restoredExtensionFlagValues &&
-		compatibleFlagValues(options.restoredExtensionFlagValues, flagTypes).filter(
-			([name]) => !options.extensionFlagValues?.has(name),
-		);
-	for (const [name, value] of restoredFlags ?? []) extensionsResult.runtime.flagValues.set(name, value);
+	const prepared = reloadOptions?.workingSession ?? reloadOptions?.workingSessionPolicy;
+	const savedFlags = options.restoredExtensionFlagValues ?? prepared?.flags;
+	const restoredFlags = compatibleFlagValues(savedFlags ?? [], flagTypes).filter(
+		([name]) => !options.extensionFlagValues?.has(name),
+	);
+	for (const [name, value] of restoredFlags) extensionsResult.runtime.flagValues.set(name, value);
 	diagnostics.push(...applyExtensionFlagValues(extensionsResult, flagTypes, options.extensionFlagValues));
 
-	const prepared = reloadOptions?.workingSession ?? reloadOptions?.workingSessionPolicy;
 	return {
 		cwd,
 		agentDir,
@@ -227,7 +226,8 @@ export async function createAgentSessionServices(
 					launch: prepared.launch,
 					settings: prepared.settings,
 					settingsLayers: prepared.settingsLayers,
-					flags: restoredFlags ?? prepared.flags,
+					flags: restoredFlags,
+					sourceFlags: prepared.flags,
 				}
 			: undefined,
 	};

@@ -430,6 +430,70 @@ export default function(pi) {
 		}
 	});
 
+	it.each(["SDK", "services"] as const)("reconciles native restore flags through %s", async (host) => {
+		const h = await createHarness();
+		try {
+			const extension = join(h.tempDir, "restore-flags.ts");
+			const loads = join(h.tempDir, "restore-flag-loads");
+			writeFileSync(
+				extension,
+				`
+import { appendFileSync } from "node:fs";
+export default function (pi) {
+	appendFileSync(${JSON.stringify(loads)}, "load\\n");
+	pi.registerFlag("keep", { type: "string", default: "default" });
+	pi.registerFlag("retyped", { type: "boolean", default: false });
+	pi.registerFlag("override", { type: "string" });
+}
+`,
+			);
+			const hold = await h.session.acquireWorkingSession({ entries: "inline" });
+			const { state } = hold;
+			await hold.release();
+			const launch = requireDefined(state.launch, "launch descriptor");
+			launch.extensions = [extension];
+			state.flags = [
+				["keep", "saved"],
+				["retyped", "wrong type"],
+				["removed", true],
+				["override", "saved override"],
+			];
+			const modelRuntime = h.session.modelRuntime;
+			const model = requireDefined(modelRuntime.getModel("anthropic", "claude-haiku-5-5"), "restore model");
+			state.model = { provider: model.provider, id: model.id };
+			const override = host === "SDK" ? "saved override" : "explicit";
+			const flags = { keep: "saved", retyped: false, override };
+			const create = async () => {
+				if (host === "SDK") {
+					return createAgentSession({ workingSession: state, modelRuntime });
+				}
+				const services = await createAgentSessionServices({
+					cwd: h.tempDir,
+					modelRuntime,
+					workingSession: state,
+					extensionFlagValues: new Map([["override", override]]),
+				});
+				expect(Object.fromEntries(services.resourceLoader.getExtensions().runtime.flagValues)).toEqual(flags);
+				return createAgentSessionFromServices({
+					services,
+					sessionManager: h.sessionManager,
+					workingSession: state,
+				});
+			};
+			const { session } = await create();
+			try {
+				const restored = await session.acquireWorkingSession();
+				await restored.release();
+				expect(Object.fromEntries(restored.state.flags)).toEqual(flags);
+				expect(readFileSync(loads, "utf8")).toBe("load\n");
+			} finally {
+				await session.dispose();
+			}
+		} finally {
+			h.cleanup();
+		}
+	});
+
 	it("refuses launch-less artifacts before materializing their missing journal", async () => {
 		const h = await createHarness();
 		try {

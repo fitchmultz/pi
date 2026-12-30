@@ -530,6 +530,74 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(order).toEqual(["shutdown:handoff", "capture"]);
 	});
 
+	it.each(["agent settlement", "failed compaction"] as const)(
+		"waits for %s before capturing a handoff",
+		async (phase) => {
+			const started = Promise.withResolvers<void>();
+			const cancelling = Promise.withResolvers<void>();
+			const blocked = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const { runtime } = await createRuntimeForTest((pi) => {
+				if (phase === "agent settlement") {
+					pi.on("agent_settled", async () => {
+						started.resolve();
+						blocked.resolve();
+						await release.promise;
+					});
+				} else {
+					pi.on("session_before_compact", async ({ signal }) => {
+						signal?.addEventListener("abort", () => cancelling.resolve(), { once: true });
+						started.resolve();
+						await cancelling.promise;
+						return { cancel: true };
+					});
+					pi.on("session_compact_failed", async () => {
+						blocked.resolve();
+						await release.promise;
+					});
+				}
+			});
+			const { session } = runtime;
+			if (phase === "failed compaction") {
+				session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+				session.sessionManager.appendMessage({ role: "user", content: "older", timestamp: 1 });
+				await session.prompt("latest");
+			}
+			const capture = vi.fn(async () => {
+				const hold = await session.acquireWorkingSession({ requireIdle: true });
+				await hold.release();
+			});
+			runtime.setFinalization(capture);
+			const work =
+				phase === "agent settlement"
+					? session.prompt("work")
+					: expect(session.compact()).rejects.toThrow("Compaction cancelled");
+			await started.promise;
+			const closing = runtime.dispose({ disposition: () => "handoff" });
+			const completion = Promise.allSettled([work, closing]);
+			await blocked.promise;
+			const idle = vi.fn();
+			const waiting = session.waitForIdle().then(idle);
+			try {
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				if (phase === "agent settlement") {
+					expect(session.isSettling).toBe(true);
+					expect(session.isIdle).toBe(false);
+				} else {
+					expect(session.workingSessionGate.busy).toBe(true);
+				}
+				expect(idle.mock.calls.length).toBe(0);
+				expect(capture.mock.calls.length).toBe(0);
+			} finally {
+				release.resolve();
+				await completion;
+			}
+			await Promise.all([work, closing, waiting]);
+			expect(idle).toHaveBeenCalledOnce();
+			expect(capture).toHaveBeenCalledOnce();
+		},
+	);
+
 	it("saves the result of a tool that a shutdown handler ends during ordinary dispose", async () => {
 		// Such a tool ignores the abort itself; it ends when the handler stops the work it waits on. The
 		// handlers run while the aborted turn settles, so the result arrives before the session disconnects.

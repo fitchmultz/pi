@@ -160,7 +160,13 @@ export interface CreateAgentSessionOptions {
 	/** Resource loader. When omitted, DefaultResourceLoader is used. */
 	resourceLoader?: ResourceLoader;
 	/** Services hosts that already restored settings before discovery may reuse those resources. */
-	workingSessionResourcesPrepared?: Pick<WorkingSession, "cwd" | "launch" | "settings" | "settingsLayers" | "flags">;
+	workingSessionResourcesPrepared?: Pick<
+		WorkingSession,
+		"cwd" | "launch" | "settings" | "settingsLayers" | "flags"
+	> & {
+		/** Original flags, before services dropped incompatible values and values overridden by the host. */
+		sourceFlags?: WorkingSession["flags"];
+	};
 
 	/** Session manager. Default: SessionManager.create(cwd) */
 	sessionManager?: SessionManager;
@@ -373,8 +379,17 @@ export async function createAgentSessionWithDiagnostics(
 		resourceReloadPromise = reload.call(resourceLoader, reloadOptions).then(() => {
 			time("resourceLoader.reload");
 		});
-	} else if (saved && !workingSessionResourcesMatch(saved, options.workingSessionResourcesPrepared)) {
-		resourceReloadPromise = reload.call(resourceLoader, reloadOptions);
+	} else if (saved) {
+		const prepared = options.workingSessionResourcesPrepared;
+		if (
+			prepared &&
+			(workingSessionResourcesMatch(saved, prepared) ||
+				(prepared.sourceFlags && workingSessionResourcesMatch(saved, { ...prepared, flags: prepared.sourceFlags })))
+		) {
+			saved.flags = prepared.flags;
+		} else {
+			resourceReloadPromise = reload.call(resourceLoader, reloadOptions);
+		}
 	}
 	const [modelRuntime] = await Promise.all([modelRuntimePromise, resourceReloadPromise]);
 	if (saved?.launch?.offline !== undefined) modelRuntime.setOffline(saved.launch.offline);
