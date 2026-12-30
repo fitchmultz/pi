@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { stat } from "node:fs/promises";
 import { formatUserAgent } from "@earendil-works/pi-ai";
 import { type SpawnSyncReturns, spawn, spawnSync } from "child_process";
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "fs";
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "fs";
 import { arch, platform } from "os";
 import { delimiter, isAbsolute, join } from "path";
 import { Readable } from "stream";
@@ -305,20 +305,19 @@ async function downloadTool(tool: "fd" | "rg"): Promise<string> {
 	mkdirSync(toolsDir, { recursive: true });
 
 	const downloadUrl = `https://github.com/${config.repo}/releases/download/${config.tagPrefix}${version}/${assetName}`;
-	const uniqueSuffix = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-	const archivePath = join(toolsDir, `download_tmp_${uniqueSuffix}_${assetName}`);
+	// Reserve one unique directory on the same filesystem so concurrent downloads do not collide
+	// and the final rename stays atomic.
+	const tempDir = mkdtempSync(join(toolsDir, "download-"));
+	const archivePath = join(tempDir, assetName);
+	const extractDir = join(tempDir, "extract");
 	const binaryExt = plat === "win32" ? ".exe" : "";
 	const binaryPath = join(toolsDir, config.binaryName + binaryExt);
-
-	// Extract into a unique temp directory. fd and rg downloads can run concurrently
-	// during startup, so sharing a fixed directory causes races.
-	const extractDir = join(toolsDir, `extract_tmp_${config.binaryName}_${uniqueSuffix}`);
 
 	try {
 		// Download
 		await downloadFile(downloadUrl, archivePath);
 
-		mkdirSync(extractDir, { recursive: true });
+		mkdirSync(extractDir);
 		if (assetName.endsWith(".tar.gz")) {
 			extractTarGzArchive(archivePath, extractDir, assetName);
 		} else if (assetName.endsWith(".zip")) {
@@ -349,8 +348,7 @@ async function downloadTool(tool: "fd" | "rg"): Promise<string> {
 		renameSync(extractedBinary, binaryPath);
 	} finally {
 		// Cleanup
-		rmSync(archivePath, { force: true });
-		rmSync(extractDir, { recursive: true, force: true });
+		rmSync(tempDir, { recursive: true, force: true });
 	}
 
 	return binaryPath;

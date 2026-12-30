@@ -233,12 +233,12 @@ describe("ensureTool", () => {
 		]);
 	});
 
-	it("cleans up unique temporary archive files when a download stream fails mid-transfer", async () => {
+	it("cleans up temporary download artifacts when a download stream fails mid-transfer", async () => {
 		delete process.env.PI_OFFLINE;
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-tools-fail-"));
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 		const binDir = join(agentDir, "bin");
-		let observedFilesDuringDownload: string[] = [];
+		let observedEntriesDuringDownload: string[] = [];
 		try {
 			const fetchMock = vi.fn(async (url: string | URL | Request) => {
 				const urlStr = String(url);
@@ -249,7 +249,7 @@ describe("ensureTool", () => {
 					start(controller) {
 						controller.enqueue(new TextEncoder().encode("partial-archive-bytes"));
 						setTimeout(() => {
-							observedFilesDuringDownload = readdirSync(binDir);
+							observedEntriesDuringDownload = readdirSync(binDir);
 							controller.error(new Error("connection reset"));
 						}, 10);
 					},
@@ -260,10 +260,8 @@ describe("ensureTool", () => {
 
 			const result = await ensureTool("fd");
 			expect(result).toBeUndefined();
-			expect(observedFilesDuringDownload).toHaveLength(1);
-			expect(observedFilesDuringDownload[0]).toMatch(
-				/^download_tmp_.*_fd-v10\.4\.2-x86_64-unknown-linux-musl\.tar\.gz$/,
-			);
+			expect(observedEntriesDuringDownload).toHaveLength(1);
+			expect(observedEntriesDuringDownload[0]).not.toBe("fd-v10.4.2-x86_64-unknown-linux-musl.tar.gz");
 			expect(readdirSync(binDir)).toEqual([]);
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
@@ -275,12 +273,14 @@ describe("ensureTool", () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-tools-install-"));
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 		const binDir = join(agentDir, "bin");
+		const expectedBinary = join(binDir, "fd");
 		const actualFs = actualFsRef.current!;
-		const events: string[] = [];
+		const events: Array<{ op: "chmod"; path: string; mode: number } | { op: "rename"; src: string; dest: string }> =
+			[];
 		try {
 			vi.mocked(existsSync).mockImplementation((p) => {
 				const str = String(p);
-				return str.includes("extract_tmp_") ? actualFs.existsSync(p) : false;
+				return str !== expectedBinary && str.startsWith(binDir) ? actualFs.existsSync(p) : false;
 			});
 			vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
 				const argList = (args ?? []).map(String);
@@ -291,11 +291,11 @@ describe("ensureTool", () => {
 				return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) } as ReturnType<typeof spawnSync>;
 			});
 			vi.mocked(chmodSync).mockImplementation((p, mode) => {
-				events.push(`chmod:${String(p)}:${mode}`);
+				events.push({ op: "chmod", path: String(p), mode: Number(mode) });
 				actualFs.chmodSync(p, mode);
 			});
 			vi.mocked(renameSync).mockImplementation((src, dest) => {
-				events.push(`rename:${String(src)}->${String(dest)}`);
+				events.push({ op: "rename", src: String(src), dest: String(dest) });
 				actualFs.renameSync(src, dest);
 			});
 			vi.stubGlobal(
@@ -309,13 +309,14 @@ describe("ensureTool", () => {
 			);
 
 			const installed = await ensureTool("fd");
-			const expectedBinary = join(binDir, "fd");
 			expect(installed).toBe(expectedBinary);
 			expect(events).toHaveLength(2);
-			expect(events[0]).toMatch(/^chmod:.*extract_tmp_fd_.*\/fd:493$/);
-			expect(events[1]).toMatch(
-				new RegExp(`^rename:.*extract_tmp_fd_.*/fd->${expectedBinary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
-			);
+			expect(events[0]).toMatchObject({ op: "chmod", mode: 0o755 });
+			expect(events[1]).toMatchObject({ op: "rename", dest: expectedBinary });
+			if (events[0].op === "chmod" && events[1].op === "rename") {
+				expect(events[0].path).toBe(events[1].src);
+				expect(events[0].path).not.toBe(expectedBinary);
+			}
 			expect(statSync(expectedBinary).mode & 0o777).toBe(0o755);
 			expect(readdirSync(binDir)).toEqual(["fd"]);
 		} finally {
