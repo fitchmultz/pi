@@ -33,20 +33,38 @@ import { WorkingMarkView } from "./working-mark.tsx";
 
 const SUBAGENTS_READ = ["subagents"] as const;
 
-/** Reads the session's live subagents indexed by conversation and name (server-side A read; never wakes a worker). */
+const EMPTY_SUBAGENT_INDEX: SubagentIndex = {
+	byConversation: new Map(),
+	byName: new Map(),
+};
+
+const subagentIndexCache = new WeakMap<readonly SubagentRow[], SubagentIndex>();
+
+function subagentIndexOf(rows: readonly SubagentRow[] | undefined): SubagentIndex {
+	if (rows === undefined || rows.length === 0) {
+		return EMPTY_SUBAGENT_INDEX;
+	}
+	const cached = subagentIndexCache.get(rows);
+	if (cached !== undefined) {
+		return cached;
+	}
+	const byConversation = new Map<string, SubagentRow>();
+	const byName = new Map<string, SubagentRow>();
+	for (const row of rows) {
+		byConversation.set(row.conversation, row);
+		byName.set(row.name, row);
+	}
+	const index: SubagentIndex = { byConversation, byName };
+	subagentIndexCache.set(rows, index);
+	return index;
+}
+
+/** Reads the session's live subagents indexed by conversation and name (shared per snapshot via WeakMap). */
 function useSubagentIndex(): SubagentIndex {
 	const { session } = useTranscript();
 	const hold = useSessionAgent(session, SUBAGENTS_READ);
 	const rows = hold.kind === "ready" ? hold.held.data.subagents.rows : undefined;
-	return useMemo(() => {
-		const byConversation = new Map<string, SubagentRow>();
-		const byName = new Map<string, SubagentRow>();
-		for (const row of rows ?? []) {
-			byConversation.set(row.conversation, row);
-			byName.set(row.name, row);
-		}
-		return { byConversation, byName };
-	}, [rows]);
+	return subagentIndexOf(rows);
 }
 
 /** Extracts an object property from an untrusted JSON value. */
@@ -362,30 +380,6 @@ function revealedEntryKey(expand: object | undefined): string | undefined {
 }
 
 /** Collapsed row for `>= 2` consecutive subagent reports. */
-export function SwarmReportsRowView({
-	entries,
-	expand,
-}: {
-	readonly entries: readonly EntryRecord[];
-	readonly expand?: object | undefined;
-}): ReactNode {
-	return <InternalUpdatesRowView kind="swarm-reports" entries={entries} expand={expand} />;
-}
-
-/**
- * Collapsed-by-default Activity strip for internal non-person updates: single subagent reports, agent/Intercom
- * messages, plugin notices, or mixed consecutive runs of internal updates. Expands inline to each entry's native row.
- */
-export function UpdatesRowView({
-	entries,
-	expand,
-}: {
-	readonly entries: readonly EntryRecord[];
-	readonly expand?: object | undefined;
-}): ReactNode {
-	return <InternalUpdatesRowView kind="updates" entries={entries} expand={expand} />;
-}
-
 /** Display name of an internal update's author (`subagent`, `agent`, or `plugin`), preferring live subagent names. */
 function updateAuthorLabel(
 	author: InternalUpdateAuthor,

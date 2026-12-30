@@ -12,7 +12,7 @@ import { waitFor } from "@testing-library/dom";
 import { worldPage } from "../../../test/world-page.tsx";
 import { OpenConversationProvider, SenderLine } from "../contract.web.ts";
 import { MessageSenderLine } from "../message-sender.tsx";
-import { InternalUpdatesRowView, QueuedUpdateStrip, SwarmReportsRowView, UpdatesRowView } from "../rows/swarm-row.tsx";
+import { InternalUpdatesRowView, QueuedUpdateStrip } from "../rows/swarm-row.tsx";
 import { TranscriptContext } from "../transcript-context.ts";
 import { rowContext, rowEntry } from "./transcript-page.tsx";
 
@@ -33,7 +33,7 @@ await it("formats report tokens and sub-cent USD in the reader's locale", async 
 	}
 	page.render(
 		<TranscriptContext value={rowContext({ session })}>
-			<SwarmReportsRowView entries={entries} />
+			<InternalUpdatesRowView kind="swarm-reports" entries={entries} />
 		</TranscriptContext>,
 	);
 	await page.loaded();
@@ -80,7 +80,7 @@ await it("omits done status text on completed tiles, deduplicates the preview he
 		page.render(
 			<OpenConversationProvider value={(conversation) => opened.push(conversation)}>
 				<TranscriptContext value={rowContext({ session })}>
-					<SwarmReportsRowView entries={entries} />
+					<InternalUpdatesRowView kind="swarm-reports" entries={entries} />
 				</TranscriptContext>
 			</OpenConversationProvider>,
 		);
@@ -175,8 +175,8 @@ await it("renders single and mixed internal updates collapsed behind an Activity
 	page.render(
 		<OpenConversationProvider value={(conversation) => opened.push(conversation)}>
 			<TranscriptContext value={rowContext({ session })}>
-				<UpdatesRowView entries={[singleEntry]} />
-				<UpdatesRowView entries={mixedEntries} />
+				<InternalUpdatesRowView kind="updates" entries={[singleEntry]} />
+				<InternalUpdatesRowView kind="updates" entries={mixedEntries} />
 				<QueuedUpdateStrip
 					author={{ kind: "agent", session: ids.session("s2"), name: "Deploy fix" }}
 					note="Queued (follow-up)"
@@ -288,7 +288,7 @@ await it("preserves open state, toggle focus, and first-report preview when 1 re
 	};
 	page.render(
 		<TranscriptContext value={rowContext({ session })}>
-			<UpdatesRowView entries={[entry1, entry3]} expand={{ entry: 12 }} />
+			<InternalUpdatesRowView kind="updates" entries={[entry1, entry3]} expand={{ entry: 12 }} />
 		</TranscriptContext>,
 	);
 	await waitFor(() => {
