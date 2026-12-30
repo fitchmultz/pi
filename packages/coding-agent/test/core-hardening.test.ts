@@ -212,6 +212,21 @@ describe("core tools hardening (IMP-142..IMP-149, IMP-151)", () => {
 			expect(text, glob).not.toContain("é.ts");
 			expect(text, glob).not.toContain("a.ts");
 		}
+
+		mkdirSync(join(dir, "build1"), { recursive: true });
+		mkdirSync(join(dir, "buildé"), { recursive: true });
+		mkdirSync(join(dir, "src"), { recursive: true });
+		writeFileSync(join(dir, "build1", "index.ts"), "dir-needle ascii-dir\n", "utf8");
+		writeFileSync(join(dir, "buildé", "index.ts"), "dir-needle utf8-dir\n", "utf8");
+		writeFileSync(join(dir, "src", "index.ts"), "dir-needle src-dir\n", "utf8");
+
+		for (const glob of ["!build?", "!build?/"]) {
+			const res = await grep.execute(`grep-${glob}`, { pattern: "dir-needle", glob });
+			const text = getText(res);
+			expect(text, glob).toContain("src/index.ts:1: dir-needle src-dir");
+			expect(text, glob).not.toContain("build1/index.ts");
+			expect(text, glob).not.toContain("buildé/index.ts");
+		}
 	});
 
 	it("IMP-144: find matches multibyte UTF-8 filenames for basename and path ? globs and respects limits", async () => {

@@ -91,10 +91,9 @@ async function hasDirectoryPrefix(root: string, segments: readonly string[]): Pr
 	return true;
 }
 
-type PathFilter = {
-	readonly matcher: Minimatch;
-	readonly negated: boolean;
-};
+type PathFilter =
+	| { readonly kind: "include"; readonly matcher: Minimatch }
+	| { readonly kind: "exclude"; readonly matcher: Minimatch; readonly directoryOnly: boolean };
 
 function createPathMatcher(pattern: string): Minimatch {
 	return new Minimatch(pattern.replace(/^\//, ""), {
@@ -104,6 +103,21 @@ function createPathMatcher(pattern: string): Minimatch {
 		nonegate: true,
 		matchBase: !pattern.includes("/"),
 	});
+}
+
+function matchesPathFilter(relativePath: string, filter: PathFilter): boolean {
+	if (filter.kind === "include") {
+		return filter.matcher.match(relativePath);
+	}
+	if (!filter.directoryOnly && filter.matcher.match(relativePath)) {
+		return false;
+	}
+	for (let slash = relativePath.indexOf("/"); slash !== -1; slash = relativePath.indexOf("/", slash + 1)) {
+		if (filter.matcher.match(relativePath.slice(0, slash))) {
+			return false;
+		}
+	}
+	return true;
 }
 
 /** Narrow the search without overriding ignore files. Return any path filter rg cannot apply by file type. */
@@ -121,7 +135,10 @@ async function addDirectoryFilters(
 	if (pattern.startsWith("!")) {
 		if (pattern.includes("?")) {
 			// globset treats ? as one byte rather than one character; keep minimatch for negated ? patterns too.
-			return { matcher: createPathMatcher(pattern.slice(1)), negated: true };
+			const stripped = pattern.slice(1);
+			const directoryOnly = stripped.endsWith("/");
+			const matchPattern = directoryOnly ? stripped.replace(/\/+$/, "") : stripped;
+			return { kind: "exclude", matcher: createPathMatcher(matchPattern), directoryOnly };
 		}
 		args.push("--glob", pattern);
 		return undefined;
@@ -162,7 +179,7 @@ async function addDirectoryFilters(
 		if (prune) args.push("--glob", `!/${prune.dirPrefix}*/`, "--binary");
 		return undefined;
 	}
-	return { matcher: createPathMatcher(pattern), negated: false };
+	return { kind: "include", matcher: createPathMatcher(pattern) };
 }
 
 // Keep each path list well below the host's command-line budget, including space for the
@@ -188,8 +205,7 @@ async function* matchingBatches(
 		// A replacement character is safe for matching, but passing it back could open a different file.
 		const valid = isUtf8(record);
 		const file = record.toString("utf8");
-		const matched = pathFilter.matcher.match(relativeFilePath(file));
-		if (pathFilter.negated ? matched : !matched) continue;
+		if (!matchesPathFilter(relativeFilePath(file), pathFilter)) continue;
 		if (!valid) {
 			throw new Error(
 				"grep cannot pass a non-UTF-8 filename matched by this path glob to ripgrep. Omit glob or run rg directly via bash.",
