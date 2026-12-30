@@ -26,7 +26,7 @@ import { extractPromptProgress } from "./prompt-progress.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { DefaultResourceLoader, getResourceLoaderMethods } from "./resource-loader.ts";
 import type { RuntimeRecordData } from "./runtime-record.ts";
-import { getDefaultSessionDirPath, SessionManager } from "./session-manager.ts";
+import { activeSessionBranch, getDefaultSessionDirPath, SessionManager } from "./session-manager.ts";
 import {
 	applyToolModifiers,
 	DEFAULT_TOOL_NAMES,
@@ -395,9 +395,8 @@ export async function createAgentSessionWithDiagnostics(
 	// Check if session has existing data to restore
 	const existingSession = sessionManager.buildSessionContext();
 	const hasExistingSession = existingSession.messages.length > 0;
-	const hasThinkingEntry = sessionManager
-		.getBranch({ images: "defer" })
-		.some((entry) => entry.type === "thinking_level_change");
+	const activeBranchPath = saved ? undefined : activeSessionBranch(sessionManager).path;
+	const hasThinkingEntry = activeBranchPath?.some((entry) => entry.type === "thinking_level_change") ?? false;
 
 	const explainUnavailable = (provider: string, modelId: string) =>
 		modelRuntime.explainModelUnavailability(provider, modelId).explanation;
@@ -412,9 +411,10 @@ export async function createAgentSessionWithDiagnostics(
 
 	// Assistant messages name the physical model that answered, so a virtual selection is only in
 	// model_change entries.
-	const sessionModel = getBranchSelection(sessionManager.getBranch({ images: "defer" }), (provider, modelId) =>
-		modelRuntime.getModel(provider, modelId),
-	);
+	const sessionModel =
+		!saved && !model && activeBranchPath
+			? getBranchSelection(activeBranchPath, (provider, modelId) => modelRuntime.getModel(provider, modelId))
+			: undefined;
 
 	if (!saved && !model) {
 		const defaultProvider = settingsManager.getDefaultProvider();
@@ -786,7 +786,10 @@ export async function createAgentSessionWithDiagnostics(
 
 	if (getWorkingSessionResources)
 		session.workingSessionLaunch = { agentDir, ...getWorkingSessionResources.call(resourceLoader) };
-	if (saved) session.restoreWorkingSession(saved);
+	if (saved) {
+		if (nativeRestore) session.restoreAdmittedWorkingSession(saved);
+		else session.restoreWorkingSession(saved);
+	}
 	const extensionsResult = resourceLoader.getExtensions();
 
 	return {

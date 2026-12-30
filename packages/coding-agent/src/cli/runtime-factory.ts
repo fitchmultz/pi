@@ -555,7 +555,7 @@ export function createCliRuntimeFactory(
 		const reuse = !startupSettingsReused && canReuseSettings(startup, target, projectTrusted);
 		const settingsManager = reuse ? startup.settings : runtimeSettings(target, projectTrusted, saved);
 		startupSettingsReused ||= reuse;
-		const hasExistingSession = sessionManager.buildSessionContext().messages.length > 0;
+		const hasExistingSession = sessionManager.hasSessionContextMessages();
 		const build = { startup, target, saved, launchedFromRestore, hasExistingSession };
 		const canPrioritizeProvider =
 			isInitialRuntime && !saved && !hasExistingSession && !isRuntimeMetadataCommand(parsed);

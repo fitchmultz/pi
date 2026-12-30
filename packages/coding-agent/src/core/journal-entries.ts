@@ -78,6 +78,47 @@ function isContainer(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object";
 }
 
+function normalizeNumber(value: number): 0 | null | undefined {
+	if (!Number.isFinite(value)) {
+		return null;
+	}
+	return Object.is(value, -0) ? 0 : undefined;
+}
+
+function normalizeArrayNumbers(current: unknown[], stack: unknown[]): boolean {
+	let changed = false;
+	for (let i = 0; i < current.length; i++) {
+		const item: unknown = current[i];
+		if (typeof item === "number") {
+			const normalized = normalizeNumber(item);
+			if (normalized !== undefined) {
+				current[i] = normalized;
+				changed = true;
+			}
+		} else if (isContainer(item)) {
+			stack.push(item);
+		}
+	}
+	return changed;
+}
+
+function normalizeObjectNumbers(current: Record<string, unknown>, stack: unknown[]): boolean {
+	let changed = false;
+	for (const key of Object.keys(current)) {
+		const item = current[key];
+		if (typeof item === "number") {
+			const normalized = normalizeNumber(item);
+			if (normalized !== undefined) {
+				current[key] = normalized;
+				changed = true;
+			}
+		} else if (isContainer(item)) {
+			stack.push(item);
+		}
+	}
+	return changed;
+}
+
 /** Apply JSON serialization's number rules to a parsed record. Changed records cannot reuse the original line. */
 export function normalizeJournalNumbersInPlace(value: unknown): boolean {
 	let changed = false;
@@ -87,15 +128,10 @@ export function normalizeJournalNumbersInPlace(value: unknown): boolean {
 		if (!isContainer(current)) {
 			continue;
 		}
-		const keys = Array.isArray(current) ? current.keys() : Object.keys(current);
-		for (const key of keys) {
-			const item = current[key];
-			if (typeof item === "number" && (!Number.isFinite(item) || Object.is(item, -0))) {
-				current[key] = item === 0 ? 0 : null;
-				changed = true;
-			} else if (isContainer(item)) {
-				stack.push(item);
-			}
+		if (Array.isArray(current)) {
+			changed = normalizeArrayNumbers(current, stack) || changed;
+		} else {
+			changed = normalizeObjectNumbers(current, stack) || changed;
 		}
 	}
 	return changed;
@@ -124,11 +160,16 @@ export class JournalEntryDecoder {
 				}
 			}
 		}
+		this.seedSource(entry);
+		return entry;
+	}
+
+	/** Record an already-hydrated entry as a systemMessageRef source without re-parsing its line. */
+	seedSource(entry: FileEntry): void {
 		const message = getSystemMessage(entry);
 		if (message) {
 			this.sources.set(entry.id, message);
 		}
-		return entry;
 	}
 }
 
@@ -164,6 +205,17 @@ export class JournalHistory {
 
 const deferredInstructions = new WeakMap<FileEntry, ReturnType<typeof instructionChange>>();
 const deferredToolCallIds = new WeakMap<AssistantMessage, readonly string[]>();
+const deferredHistoryHydrators = new WeakMap<object, () => void>();
+
+/** Return whether an entry currently holds lazy JournalHistory getters backed by disk. */
+export function hasDeferredJournalHistory(entry: object): boolean {
+	return deferredHistoryHydrators.has(entry);
+}
+
+/** Materialize lazy JournalHistory fields into ordinary data properties if deferred. */
+export function hydrateJournalHistoryEntry(entry: object): void {
+	deferredHistoryHydrators.get(entry)?.();
+}
 
 /** Pair historical results without reopening the assistant's text, reasoning and arguments. */
 export function journalToolCallIds(message: AssistantMessage): readonly string[] {
@@ -207,6 +259,9 @@ function deferPayload({ entry, offset, length, crc }: HistoricalLine, path: stri
 	const keys =
 		entry.type === "custom" ? ["data"] : ["content", "details", "googleInteractionsReplay", "openaiResponsesReplay"];
 	const fields = keys.filter((key) => Object.hasOwn(target, key));
+	if (fields.length === 0) {
+		return;
+	}
 	function hydrate(): void {
 		const fd = openSync(path, "r");
 		const bytes = Buffer.allocUnsafe(length);
@@ -238,6 +293,7 @@ function deferPayload({ entry, offset, length, crc }: HistoricalLine, path: stri
 				configurable: true,
 			});
 		}
+		deferredHistoryHydrators.delete(entry);
 		deferredInstructions.delete(entry);
 		if (assistant) {
 			deferredToolCallIds.delete(assistant);
@@ -257,6 +313,7 @@ function deferPayload({ entry, offset, length, crc }: HistoricalLine, path: stri
 			},
 		});
 	}
+	deferredHistoryHydrators.set(entry, hydrate);
 }
 
 export { isJournalRecord };

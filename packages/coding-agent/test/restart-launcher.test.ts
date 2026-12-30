@@ -612,6 +612,51 @@ ready();`,
 		},
 		10_000,
 	);
+	it.each([true, false])(
+		"extends the restart deadline on strictly increasing intra-stage pi:startup-progress only (advances: %s)",
+		async (advances) => {
+			const f = await fixture();
+			onTestFinished(useLauncherClock());
+			const a = f.release("A", 'if (!handoff) { select("B"); restart(); } else ready();');
+			f.release(
+				"B",
+				`const reportStage = stage => process.send({type: "pi:startup", stage});
+const reportProgress = (stage, completed) => process.send({type: "pi:startup-progress", stage, completed});
+reportStage("reading the saved session");
+process.send(1750);
+reportProgress("reading the saved session", 0);
+reportProgress("reading the saved session", -5);
+reportProgress("unknown", 100);
+if (${advances}) {
+	reportProgress("reading the saved session", 1024);
+	process.send(1750);
+	reportProgress("reading the saved session", 2048);
+	process.send(1750);
+	ready();
+} else {
+	reportProgress("reading the saved session", 1024);
+	process.send(1750);
+	// Repeated or regressing progress must NOT refresh the stall timer.
+	reportProgress("reading the saved session", 1024);
+	reportProgress("reading the saved session", 512);
+	process.send(1750);
+	ready();
+}`,
+			);
+			f.select(a);
+			expect(await f.run(a)).toBe(0);
+			expect(f.read().map((r) => r.runtime)).toEqual(advances ? ["A", "B"] : ["A", "B", "A"]);
+			expect(
+				f
+					.read()
+					.at(-1)
+					?.handoff?.failure?.includes(
+						"made no startup progress within 3 seconds. Last startup step: reading the saved session.",
+					) ?? false,
+			).toBe(!advances);
+		},
+		10_000,
+	);
 	// fitchmultz/pi#236
 	it("stops if the exact previous worker also fails and keeps the complete handoff for recovery", async () => {
 		const f = await fixture();

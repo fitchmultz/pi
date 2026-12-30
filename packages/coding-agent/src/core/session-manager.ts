@@ -42,11 +42,13 @@ import {
 import { type FileHandle, open, readdir, readFile, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { StringDecoder } from "string_decoder";
+import { crc32 } from "zlib";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
 import {
 	canCopyJournalLine,
+	hasDeferredJournalHistory,
 	JournalEntryDecoder,
 	JournalEntryEncoder,
 	JournalHistory,
@@ -75,6 +77,7 @@ import {
 	createCustomMessage,
 } from "./messages.ts";
 import { isCompressedOrJsonSessionFile, parseExportedSessionFile } from "./session-archive.ts";
+import type { JournalLineDigest, JournalLineDigests } from "./working-session-journal.ts";
 
 export { parseSessionEntries } from "./journal-entries.ts";
 
@@ -1297,14 +1300,61 @@ export function readJournalEntries(
 	);
 }
 
+function entryHasMutablePayload(entry: FileEntry): boolean {
+	return (
+		entry.type === "message" ||
+		entry.type === "custom" ||
+		entry.type === "custom_message" ||
+		entry.type === "compaction" ||
+		entry.type === "branch_summary" ||
+		entry.type === "context_edit"
+	);
+}
+
+function isBlankJournalLine(bytes: Buffer, offset: number): boolean {
+	const raw = bytes.toString("utf8");
+	const line = offset === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+	return line.trim().length === 0;
+}
+
+interface LoadedJournalEntries {
+	entries: FileEntry[];
+	lineDigests: JournalLineDigests | undefined;
+}
+
 function readResolvedJournalEntries(
 	resolvedFilePath: string,
 	images: "defer" | undefined,
 	blobStore: Journal["blobStore"],
 ): FileEntry[] {
+	return readResolvedJournalEntriesWithDigests(resolvedFilePath, images, blobStore).entries;
+}
+
+function readResolvedJournalEntriesWithDigests(
+	resolvedFilePath: string,
+	images: "defer" | undefined,
+	blobStore: Journal["blobStore"],
+): LoadedJournalEntries {
 	const entries: FileEntry[] = [];
 	const decoder = new JournalEntryDecoder();
 	const history = new JournalHistory();
+	const recordDigests = images === "defer";
+	const lines: JournalLineDigest[] = [];
+	const byEntry = new WeakMap<FileEntry, JournalLineDigest>();
+	let clean = recordDigests;
+	const recordLine = (bytes: Buffer, entry: FileEntry): void => {
+		if (!clean) return;
+		const digest: JournalLineDigest = {
+			byteLength: bytes.length,
+			crc32: crc32(bytes),
+			id: entry.id,
+			entry,
+			needsContentVerify: false,
+			wasDeferredHistory: false,
+		};
+		lines.push(digest);
+		byEntry.set(entry, digest);
+	};
 	visitJournalLines(resolvedFilePath, blobStore, (bytes, offset, journal) => {
 		const header = entries[0];
 		// Migrations operate on complete records before atomically publishing the upgraded journal.
@@ -1312,34 +1362,53 @@ function readResolvedJournalEntries(
 			try {
 				const deferred = parseDeferredJournalLine(bytes, offset, journal, (slice) => slice.toString("utf8"));
 				if (deferred && typeof deferred === "object") {
-					entries.push(decoder.hydrate(deferred));
+					const hydrated = decoder.hydrate(deferred);
+					entries.push(hydrated);
 					history.track(deferred, bytes, offset, journal.path);
+					recordLine(bytes, hydrated);
+				} else if (!isBlankJournalLine(bytes, offset)) {
+					clean = false;
 				}
 			} catch (error) {
 				// Skip malformed JSON lines; propagate non-parse errors rather than dropping valid records.
 				if (!(error instanceof SyntaxError)) throw error;
+				clean = false;
 			}
 			return;
 		}
 		const entry = parseSessionEntryLine(bytes.toString("utf8"));
 		if (entry) {
 			const decoded = decoder.hydrate(entry);
-			if (decoded.type === "session") entries.push(decoded);
-			else {
+			if (decoded.type === "session") {
+				entries.push(decoded);
+				recordLine(bytes, decoded);
+			} else {
 				const deferred = deferJournalBlobs(decoded, blobStore);
-				entries.push(images ? deferred : materializeJournalEntry(deferred));
+				const finalEntry = images ? deferred : materializeJournalEntry(deferred);
+				entries.push(finalEntry);
+				recordLine(bytes, finalEntry);
 			}
+		} else if (!isBlankJournalLine(bytes, offset)) {
+			clean = false;
 		}
 	});
 
 	// Reading the records does not repair a missing final newline.
-	if (entries.length === 0) return entries;
+	if (entries.length === 0) return { entries, lineDigests: undefined };
 	const header = entries[0];
 	if (header.type !== "session" || typeof (header as { id?: unknown }).id !== "string") {
-		return [];
+		return { entries: [], lineDigests: undefined };
 	}
 
-	return entries;
+	if (clean) {
+		for (const line of lines) {
+			line.wasDeferredHistory = hasDeferredJournalHistory(line.entry);
+		}
+	}
+	return {
+		entries,
+		lineDigests: clean ? { blobStoreDir: blobStore.dir, lines, byEntry } : undefined,
+	};
 }
 
 /**
@@ -2412,6 +2481,7 @@ type JournalState =
 			writtenEntryCount: number;
 			encoder: JournalEntryEncoder;
 			checkSeparator?: boolean;
+			lineDigests?: JournalLineDigests;
 	  };
 
 class JournalMediaConflictError extends Error {}
@@ -2459,6 +2529,7 @@ export class SessionManager {
 		persist: boolean,
 		newSessionOptions?: SessionManagerOptions,
 		preloadedFileEntries?: FileEntry[],
+		preloadedLineDigests?: JournalLineDigests,
 	) {
 		this.cwd = resolvePath(cwd);
 		this.agentDir = resolvePath(newSessionOptions?.agentDir ?? getDefaultAgentDir());
@@ -2472,7 +2543,7 @@ export class SessionManager {
 		this.persist = persist;
 
 		if (sessionFile) {
-			this._setSessionFile(sessionFile, preloadedFileEntries);
+			this._setSessionFile(sessionFile, preloadedFileEntries, preloadedLineDigests);
 		} else if (preloadedFileEntries?.length) {
 			this._loadEntries(preloadedFileEntries, newSessionOptions);
 		} else {
@@ -2486,12 +2557,19 @@ export class SessionManager {
 		this._setSessionFile(sessionFile);
 	}
 
-	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
+	private _setSessionFile(
+		sessionFile: string,
+		preloadedFileEntries?: FileEntry[],
+		preloadedLineDigests?: JournalLineDigests,
+	): void {
 		// Switch only after the file validates, so a rejected file never receives the current session's entries.
 		const explicitPath = resolvePath(sessionFile);
 		if (existsSync(explicitPath)) {
 			const blobStore = resolveJournalBlobStore(explicitPath, this.agentDir, this.customSessionDir);
-			const entries = preloadedFileEntries ?? readResolvedJournalEntries(explicitPath, "defer", blobStore);
+			const loaded = preloadedFileEntries
+				? { entries: preloadedFileEntries, lineDigests: preloadedLineDigests }
+				: readResolvedJournalEntriesWithDigests(explicitPath, "defer", blobStore);
+			const { entries, lineDigests } = loaded;
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
@@ -2517,6 +2595,7 @@ export class SessionManager {
 					writtenEntryCount: entries.length,
 					encoder: new JournalEntryEncoder(entries),
 					checkSeparator: true,
+					lineDigests,
 				};
 			}
 		} else {
@@ -2611,12 +2690,15 @@ export class SessionManager {
 		this._closeAppendHandle();
 		mkdirSync(dirname(this.sessionFile), { recursive: true });
 		// Replacing our own journal invalidates offsets into its old inode.
-		let entries: FileEntry[] = [];
+		let written: { entries: FileEntry[]; lineDigests: JournalLineDigests } = {
+			entries: [],
+			lineDigests: { blobStoreDir: "", lines: [], byEntry: new WeakMap() },
+		};
 		const path = this.sessionFile;
 		const encoder = new JournalEntryEncoder();
 		atomicWriteFileSync(path, (fd) => {
 			try {
-				entries = this._writeEntriesToFd(fd, path, encoder);
+				written = this._writeEntriesToFd(fd, path, encoder);
 			} catch (error) {
 				// The replacement fd is already open. Only inline media still needs the old journal.
 				const io = error as NodeJS.ErrnoException;
@@ -2628,10 +2710,15 @@ export class SessionManager {
 			}
 		});
 		const leaf = this.leafId;
-		this.fileEntries = entries;
+		this.fileEntries = written.entries;
 		this._buildIndex();
 		this.leafId = leaf;
-		this.journal = { status: "owned", writtenEntryCount: entries.length, encoder };
+		this.journal = {
+			status: "owned",
+			writtenEntryCount: written.entries.length,
+			encoder,
+			lineDigests: written.lineDigests,
+		};
 	}
 
 	private _journalBlobStore(path: string): Journal["blobStore"] {
@@ -2647,12 +2734,20 @@ export class SessionManager {
 		return store;
 	}
 
-	private _writeEntriesToFd(fd: number, path: string, encoder: JournalEntryEncoder): FileEntry[] {
+	private _writeEntriesToFd(
+		fd: number,
+		path: string,
+		encoder: JournalEntryEncoder,
+	): { entries: FileEntry[]; lineDigests: JournalLineDigests } {
 		const { dev, ino } = fstatSync(fd, { bigint: true });
 		let journal: Journal | undefined = this.journalBlobDir
 			? { path, dev, ino, blobStore: this._journalBlobStore(path) }
 			: undefined;
+		const blobStoreDir =
+			journal?.blobStore.dir ?? resolveJournalBlobStore(path, this.agentDir, this.customSessionDir).dir;
 		const entries: FileEntry[] = [];
+		const lines: JournalLineDigest[] = [];
+		const byEntry = new WeakMap<FileEntry, JournalLineDigest>();
 		const chunks: Buffer[] = [];
 		let buffered = 0;
 		const flush = () => {
@@ -2676,11 +2771,24 @@ export class SessionManager {
 			if (buffered + bytes.length > SESSION_IO_BUFFER_SIZE) flush();
 			chunks.push(bytes);
 			buffered += bytes.length;
-			entries.push(media && entry.type !== "session" ? deferJournalImages(entry, bytes, offset, journal!) : entry);
+			const finalEntry =
+				media && entry.type !== "session" ? deferJournalImages(entry, bytes, offset, journal!) : entry;
+			entries.push(finalEntry);
+			const lineBytes = bytes.subarray(0, bytes.length - 1);
+			const digest: JournalLineDigest = {
+				byteLength: lineBytes.length,
+				crc32: crc32(lineBytes),
+				id: finalEntry.id,
+				entry: finalEntry,
+				needsContentVerify: finalEntry === stored && entryHasMutablePayload(finalEntry),
+				wasDeferredHistory: hasDeferredJournalHistory(finalEntry),
+			};
+			lines.push(digest);
+			byEntry.set(finalEntry, digest);
 			offset += bytes.length;
 		}
 		flush();
-		return entries;
+		return { entries, lineDigests: { blobStoreDir, lines, byEntry } };
 	}
 
 	isPersisted(): boolean {
@@ -2755,18 +2863,23 @@ export class SessionManager {
 			if (!this._hasConversation()) return;
 			mkdirSync(dirname(this.sessionFile), { recursive: true });
 			const path = this.sessionFile;
-			let entries: FileEntry[];
+			let written: { entries: FileEntry[]; lineDigests: JournalLineDigests };
 			const encoder = new JournalEntryEncoder();
 			const fd = openSync(path, "wx");
 			// Creating the file made it this session's journal: a failed write below is repaired, not created again.
 			this.journal = { status: "owned", writtenEntryCount: 0, encoder };
 			try {
-				entries = this._writeEntriesToFd(fd, path, encoder);
+				written = this._writeEntriesToFd(fd, path, encoder);
 			} finally {
 				closeSync(fd);
 			}
-			this._applyDeferredEntries(entries);
-			this.journal = { status: "owned", writtenEntryCount: this.fileEntries.length, encoder };
+			this._applyDeferredEntries(written.entries);
+			this.journal = {
+				status: "owned",
+				writtenEntryCount: this.fileEntries.length,
+				encoder,
+				lineDigests: written.lineDigests,
+			};
 		} else {
 			this._writeUnwritten(this.sessionFile, this.journal, entry);
 		}
@@ -2845,27 +2958,41 @@ export class SessionManager {
 				const last = Buffer.allocUnsafe(1);
 				needsSeparator = readSync(fd, last, 0, 1, offset - 1) === 1 && last[0] !== 10;
 			}
-			const payload = needsSeparator ? `\n${line}` : line;
+			const payloadBytes = Buffer.from(needsSeparator ? `\n${line}` : line);
+			const lineWithNewline = needsSeparator ? payloadBytes.subarray(1) : payloadBytes;
+			writeFileSync(fd, payloadBytes);
+			let finalEntry: SessionEntry = appended;
 			if (blobStore) {
-				const bytes = Buffer.from(payload);
-				writeFileSync(fd, bytes);
-				const deferred = deferJournalImages(
-					stored,
-					needsSeparator ? bytes.subarray(1) : bytes,
-					offset + Number(needsSeparator),
-					{ path: sessionFile, dev: stats.dev, ino: stats.ino, blobStore },
-				);
+				const deferred = deferJournalImages(stored, lineWithNewline, offset + Number(needsSeparator), {
+					path: sessionFile,
+					dev: stats.dev,
+					ino: stats.ino,
+					blobStore,
+				});
 				if (deferred !== appended) {
 					this.fileEntries[writtenEntryCount] = deferred;
 					this.byId.set(deferred.id, deferred);
 					activeBranches.delete(this);
+					finalEntry = deferred;
 				}
-			} else {
-				writeFileSync(fd, payload);
+			}
+			if (journal.lineDigests && journal.lineDigests.lines.length === writtenEntryCount) {
+				const lineBytes = lineWithNewline.subarray(0, lineWithNewline.length - 1);
+				const digest: JournalLineDigest = {
+					byteLength: lineBytes.length,
+					crc32: crc32(lineBytes),
+					id: finalEntry.id,
+					entry: finalEntry,
+					needsContentVerify: finalEntry === appended && entryHasMutablePayload(finalEntry),
+					wasDeferredHistory: false,
+				};
+				journal.lineDigests.lines.push(digest);
+				journal.lineDigests.byEntry.set(finalEntry, digest);
 			}
 			journal.writtenEntryCount = this.fileEntries.length;
 			journal.checkSeparator = false;
 		} catch (error) {
+			journal.lineDigests = undefined;
 			this._closeAppendHandle();
 			throw error;
 		}
@@ -3209,6 +3336,17 @@ export class SessionManager {
 	// Tree Traversal
 	// =========================================================================
 
+	private _markEntryExposed(entry: FileEntry | undefined): void {
+		if (!entry || this.journal.status !== "owned" || !this.journal.lineDigests) return;
+		const digest = this.journal.lineDigests.byEntry.get(entry);
+		if (digest) digest.needsContentVerify = true;
+	}
+
+	/** @internal Per-line disk digests recorded while opening, hydrating, or writing this journal. */
+	getJournalLineDigests(): JournalLineDigests | undefined {
+		return this.journal.status === "owned" ? this.journal.lineDigests : undefined;
+	}
+
 	getLeafId(): string | null {
 		return this.leafId;
 	}
@@ -3219,7 +3357,10 @@ export class SessionManager {
 
 	getEntry(id: string, options?: { images: "defer" }): SessionEntry | undefined {
 		const entry = this.byId.get(id);
-		return entry && !options ? materializeJournalEntry(entry) : entry;
+		if (!entry) return undefined;
+		const result = !options ? materializeJournalEntry(entry) : entry;
+		if (result === entry) this._markEntryExposed(entry);
+		return result;
 	}
 
 	/**
@@ -3232,7 +3373,11 @@ export class SessionManager {
 				children.push(entry);
 			}
 		}
-		return materializeJournalEntries(children);
+		const materialized = materializeJournalEntries(children);
+		for (let i = 0; i < materialized.length; i++) {
+			if (materialized[i] === children[i]) this._markEntryExposed(children[i]);
+		}
+		return materialized;
 	}
 
 	/**
@@ -3386,11 +3531,38 @@ export class SessionManager {
 		return { messages, thinkingLevel, model };
 	}
 
+	/** Return whether the active branch projects at least one context message without materializing media. */
+	hasSessionContextMessages(): boolean {
+		const { contextEntries } = this._getActiveBranch();
+		if (contextEntries.length === 0) return false;
+		if (hasSummaryBlock(contextEntries[0])) return true;
+		let deletedIds: Set<string> | undefined;
+		for (const entry of contextEntries) {
+			if (entry.type === "context_edit") {
+				if (entry.replacement === null) {
+					deletedIds ??= new Set();
+					deletedIds.add(entry.targetId);
+				} else {
+					deletedIds?.delete(entry.targetId);
+				}
+			}
+		}
+		for (let index = 0; index < contextEntries.length; index++) {
+			const entry = contextEntries[index]!;
+			if (deletedIds?.has(entry.id)) continue;
+			if (entry.type === "message" || entry.type === "custom_message") return true;
+			if (entry.type === "branch_summary" && entry.summary) return true;
+			if (entry.type === "compaction" && index === 0) return true;
+		}
+		return false;
+	}
+
 	/**
 	 * Get session header.
 	 */
 	getHeader(): SessionHeader | null {
 		const h = this.fileEntries.find((e) => e.type === "session");
+		if (h) this._markEntryExposed(h);
 		return h ? (h as SessionHeader) : null;
 	}
 
@@ -3406,7 +3578,16 @@ export class SessionManager {
 	 */
 	getEntries(options?: { images: "defer" }): SessionEntry[] {
 		const entries = this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
-		return options ? entries : materializeJournalEntries(entries);
+		if (options) return entries;
+		const materialized = materializeJournalEntries(entries);
+		if (this.journal.status === "owned" && this.journal.lineDigests) {
+			for (let i = 0; i < materialized.length; i++) {
+				if (materialized[i] === entries[i] && !hasDeferredJournalHistory(entries[i]!)) {
+					this._markEntryExposed(entries[i]);
+				}
+			}
+		}
+		return materialized;
 	}
 
 	/**
@@ -3587,7 +3768,7 @@ export class SessionManager {
 		entries: FileEntry[],
 		leafId: string | null,
 		agentDir?: string,
-		verifiedJournal?: { dev: bigint; ino: bigint; size: bigint },
+		verifiedJournal?: { dev: bigint; ino: bigint; size: bigint; lineDigests?: JournalLineDigests },
 	): SessionManager {
 		const manager = new SessionManager(
 			cwd,
@@ -3607,6 +3788,7 @@ export class SessionManager {
 						writtenEntryCount: manager.fileEntries.length,
 						encoder: new JournalEntryEncoder(manager.fileEntries),
 						checkSeparator: true,
+						lineDigests: verifiedJournal.lineDigests,
 					}
 				: { status: "deferred" };
 		if (leafId === null) manager.resetLeaf();
@@ -3630,10 +3812,10 @@ export class SessionManager {
 				}
 				throw error;
 			}
-			let entries: FileEntry[];
+			let written: { entries: FileEntry[]; lineDigests: JournalLineDigests };
 			const encoder = new JournalEntryEncoder();
 			try {
-				entries = this._writeEntriesToFd(fd, this.sessionFile, encoder);
+				written = this._writeEntriesToFd(fd, this.sessionFile, encoder);
 				fsyncSync(fd);
 			} catch (error) {
 				closeSync(fd);
@@ -3643,8 +3825,13 @@ export class SessionManager {
 				throw error;
 			}
 			closeSync(fd);
-			this._applyDeferredEntries(entries);
-			this.journal = { status: "owned", writtenEntryCount: this.fileEntries.length, encoder };
+			this._applyDeferredEntries(written.entries);
+			this.journal = {
+				status: "owned",
+				writtenEntryCount: this.fileEntries.length,
+				encoder,
+				lineDigests: written.lineDigests,
+			};
 			return;
 		}
 		this._writeUnwritten(this.sessionFile, this.journal);
@@ -3690,7 +3877,7 @@ export class SessionManager {
 	): SessionManager {
 		const resolvedPath = resolvePath(path);
 		let header: SessionHeader | null = null;
-		let preloadedFileEntries: FileEntry[] | undefined;
+		let preloaded: LoadedJournalEntries | undefined;
 		if (cwdOverride === undefined && existsSync(resolvedPath)) {
 			try {
 				header = readSessionHeader(resolvedPath);
@@ -3698,8 +3885,9 @@ export class SessionManager {
 				if (!(error instanceof SessionHeaderScanLimitError)) throw error;
 				// The bounded scan is only a discovery optimization. A full load remains
 				// authoritative for legacy files with very large headers or prefixes.
-				preloadedFileEntries = readJournalEntries(resolvedPath, "defer", options?.agentDir, sessionDir);
-				const firstEntry = preloadedFileEntries[0];
+				const blobStore = resolveJournalBlobStore(resolvedPath, options?.agentDir, sessionDir);
+				preloaded = readResolvedJournalEntriesWithDigests(resolvedPath, "defer", blobStore);
+				const firstEntry = preloaded.entries[0];
 				header = firstEntry?.type === "session" ? firstEntry : null;
 			}
 		}
@@ -3710,7 +3898,8 @@ export class SessionManager {
 			resolvedPath,
 			true,
 			options?.agentDir !== undefined ? { agentDir: options.agentDir } : undefined,
-			preloadedFileEntries,
+			preloaded?.entries,
+			preloaded?.lineDigests,
 		);
 	}
 

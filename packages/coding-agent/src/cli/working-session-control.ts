@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import type { AgentSession } from "../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
-import { type WorkingSessionHold, writeWorkingSession } from "../core/working-session.ts";
+import { type WorkingSessionHold, writeOwnedWorkingSession } from "../core/working-session.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { hashFileSync } from "../utils/streaming-file.ts";
 import {
@@ -40,7 +40,7 @@ function hasPath(value: string | undefined): value is string {
 
 function save(file: string, hold: WorkingSessionHold): void {
 	hold.assertHeld();
-	writeWorkingSession(file, hold.state);
+	writeOwnedWorkingSession(file, hold.state);
 	hold.assertHeld();
 }
 

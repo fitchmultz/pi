@@ -230,6 +230,7 @@ import {
 } from "./virtual-models.ts";
 import {
 	attestWorkingSessionJournal,
+	copyAdmittedWorkingSessionMemory,
 	copyWorkingSession,
 	copyWorkingSessionMemory,
 	type WorkingSession,
@@ -238,6 +239,7 @@ import {
 	type WorkingSessionHold,
 	type WorkingSessionHost,
 	type WorkingSessionLaunch,
+	type WorkingSessionMemory,
 	type WorkingSessionSaveEvent,
 } from "./working-session.ts";
 
@@ -1009,6 +1011,7 @@ export class AgentSession {
 								this.sessionManager.getAgentDir(),
 								this.sessionManager.getCustomSessionDir(),
 							),
+							this.sessionManager.getJournalLineDigests(),
 						)
 					: undefined;
 			const state = copyWorkingSession({
@@ -1094,7 +1097,16 @@ export class AgentSession {
 	/** SDK startup hydrates pending payloads directly, before session_start. No input replay. */
 	restoreWorkingSession(state: WorkingSession): void {
 		this.workingSessionGate.beforeMutation();
-		const memory = copyWorkingSessionMemory(state);
+		this._applyRestoredWorkingSessionMemory(copyWorkingSessionMemory(state));
+	}
+
+	/** @internal Restore an already-admitted native snapshot without re-walking its journal entries. */
+	restoreAdmittedWorkingSession(state: WorkingSession): void {
+		this.workingSessionGate.beforeMutation();
+		this._applyRestoredWorkingSessionMemory(copyAdmittedWorkingSessionMemory(state));
+	}
+
+	private _applyRestoredWorkingSessionMemory(memory: WorkingSessionMemory): void {
 		const launch = memory.launch ?? this.workingSessionLaunch;
 		if (!this._resourceLoader.getWorkingSessionResources || !launch)
 			throw new Error(

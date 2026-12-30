@@ -90,32 +90,32 @@ function sameSpan(a: SpanSource, b: SpanSource): boolean {
 	);
 }
 
-/** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
-export function visitJournalLines(
-	path: string,
-	blobStore: BlobStore,
+const ASYNC_YIELD_INTERVAL_BYTES = 8 * 1024 * 1024;
+
+export interface VisitJournalLinesAsyncOptions {
+	onChunk?: (chunk: Buffer) => void;
+	onProgress?: (bytesRead: number) => void;
+	yieldIntervalBytes?: number;
+}
+
+function createJournalLineFramer(
+	journal: Journal,
 	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
-	onChunk?: (chunk: Buffer) => void,
-): Journal & { size: bigint } {
-	const fd = openSync(path, "r");
-	try {
-		const { dev, ino } = fstatSync(fd, { bigint: true });
-		const journal = { path, blobStore, dev, ino };
-		const buffer = Buffer.allocUnsafe(1024 * 1024);
-		let pending = Buffer.alloc(0);
-		let used = 0;
-		let totalRead = 0n;
-		const accumulate = (part: Buffer) => {
-			if (used + part.length > pending.length) {
-				const next = Buffer.allocUnsafe(Math.max(used + part.length, pending.length * 2));
-				pending.copy(next, 0, 0, used);
-				pending = next;
-			}
-			part.copy(pending, used);
-			used += part.length;
-		};
-		let offset = 0;
-		const visitChunk = (chunk: Buffer): void => {
+): { push: (chunk: Buffer) => void; flush: () => void } {
+	let pending = Buffer.alloc(0);
+	let used = 0;
+	let offset = 0;
+	const accumulate = (part: Buffer) => {
+		if (used + part.length > pending.length) {
+			const next = Buffer.allocUnsafe(Math.max(used + part.length, pending.length * 2));
+			pending.copy(next, 0, 0, used);
+			pending = next;
+		}
+		part.copy(pending, used);
+		used += part.length;
+	};
+	return {
+		push(chunk: Buffer): void {
 			let start = 0;
 			for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
 				const tail = chunk.subarray(start, end);
@@ -131,7 +131,29 @@ export function visitJournalLines(
 			if (start < chunk.length) {
 				accumulate(chunk.subarray(start));
 			}
-		};
+		},
+		flush(): void {
+			if (used > 0) {
+				visit(pending.subarray(0, used), offset, journal);
+			}
+		},
+	};
+}
+
+/** Visit complete physical JSONL records, with offsets in bytes on the descriptor actually read. */
+export function visitJournalLines(
+	path: string,
+	blobStore: BlobStore,
+	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
+	onChunk?: (chunk: Buffer) => void,
+): Journal & { size: bigint } {
+	const fd = openSync(path, "r");
+	try {
+		const { dev, ino } = fstatSync(fd, { bigint: true });
+		const journal = { path, blobStore, dev, ino };
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		const framer = createJournalLineFramer(journal, visit);
+		let totalRead = 0n;
 		while (true) {
 			const size = readSync(fd, buffer, 0, buffer.length, null);
 			if (size === 0) {
@@ -140,10 +162,52 @@ export function visitJournalLines(
 			totalRead += BigInt(size);
 			const chunk = buffer.subarray(0, size);
 			onChunk?.(chunk);
-			visitChunk(chunk);
+			framer.push(chunk);
 		}
-		if (used > 0) {
-			visit(pending.subarray(0, used), offset, journal);
+		framer.flush();
+		return { ...journal, size: totalRead };
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Async counterpart to {@link visitJournalLines} that periodically yields so IPC progress messages flush. */
+export async function visitJournalLinesAsync(
+	path: string,
+	blobStore: BlobStore,
+	visit: (bytes: Buffer, offset: number, journal: Journal) => void,
+	options?: VisitJournalLinesAsyncOptions,
+): Promise<Journal & { size: bigint }> {
+	const fd = openSync(path, "r");
+	try {
+		const { dev, ino } = fstatSync(fd, { bigint: true });
+		const journal = { path, blobStore, dev, ino };
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		const framer = createJournalLineFramer(journal, visit);
+		const yieldInterval = options?.yieldIntervalBytes ?? ASYNC_YIELD_INTERVAL_BYTES;
+		let totalRead = 0n;
+		let sinceLastYield = 0;
+		while (true) {
+			const size = readSync(fd, buffer, 0, buffer.length, null);
+			if (size === 0) {
+				break;
+			}
+			totalRead += BigInt(size);
+			sinceLastYield += size;
+			const chunk = buffer.subarray(0, size);
+			options?.onChunk?.(chunk);
+			framer.push(chunk);
+			if (sinceLastYield >= yieldInterval) {
+				sinceLastYield = 0;
+				options?.onProgress?.(Number(totalRead));
+				await new Promise<void>((resolve) => {
+					setImmediate(resolve);
+				});
+			}
+		}
+		framer.flush();
+		if (totalRead > 0n) {
+			options?.onProgress?.(Number(totalRead));
 		}
 		return { ...journal, size: totalRead };
 	} finally {

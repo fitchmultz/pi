@@ -870,6 +870,7 @@ export interface InteractiveModeOptions {
 	/** Managed Node CLI lifecycle only; absent for SDK hosts and standalone binaries. */
 	managedRestart?: ManagedRestart;
 	restartStartup?: (stage: RestartStartupStage) => void;
+	restartStartupProgress?: (stage: RestartStartupStage, completed: number) => void;
 	/** Providers that were migrated to auth.json (shows warning) */
 	migratedProviders?: string[];
 	/** Diagnostics collected before the interactive TUI was initialized. */
@@ -5670,13 +5671,27 @@ export class InteractiveMode {
 
 	renderInitialMessages(): void {
 		const entries = this.sessionManager.getBranch({ images: "defer" });
+		const reportProgress = !this.isInitialized ? this.options.restartStartupProgress : undefined;
+		let progressCount = 0;
 		// Editor history spans the active branch, even for prompts not mounted yet.
-		for (const entry of entries) {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i]!;
+			if (reportProgress && (i + 1) % 1024 === 0) {
+				progressCount = i + 1;
+				reportProgress("rendering the transcript", progressCount);
+			}
 			if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.content) continue;
 			const text = this.getUserMessageText(entry.message);
 			if (text) this.editor.addToHistory?.(text);
 		}
+		if (reportProgress && entries.length > progressCount) {
+			progressCount = entries.length;
+			reportProgress("rendering the transcript", progressCount);
+		}
 		this.renderSessionEntries(entries, { updateFooter: true });
+		if (reportProgress) {
+			reportProgress("rendering the transcript", progressCount + 1);
+		}
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted

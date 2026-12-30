@@ -20,6 +20,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		initialAttachments,
 		managedRestart,
 		restartStartup,
+		restartStartupProgress,
 		migratedProviders,
 		startupDiagnostics,
 		autoTrustOnReloadCwd,
@@ -34,6 +35,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		const interactiveMode = new InteractiveMode(runtime, {
 			managedRestart,
 			restartStartup,
+			restartStartupProgress,
 			migratedProviders,
 			startupDiagnostics,
 			// A fallback to another model is already in startupDiagnostics.
