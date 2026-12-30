@@ -1,15 +1,11 @@
 /* Elanor's search dialog on desktop and the same field and results in a bottom drawer on phones. */
 
-/* Its one column as wide as the dialog, never its content's least width: the field's chips shrink within it. */
+/* Keep Elanor's top inset so late results resize the dialog below the field without moving it. */
 .popup {
-	inset-block: 0;
-	inset-inline: 0;
+	--semantic-dimension-size-max-height-search-dialog: min(34rem, 75dvh);
+
 	grid-template-columns: minmax(0, 1fr);
-	inline-size: min(38rem, calc(100vw - 2rem));
-	block-size: fit-content;
-	max-inline-size: none;
-	max-block-size: min(34rem, 75dvh);
-	margin: auto;
+	max-inline-size: min(38rem, calc(100vw - 2rem));
 	/* ⋯ menus portal into the dialog; let them extend past the results and the dialog edge. */
 	overflow: visible;
 }
