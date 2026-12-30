@@ -883,7 +883,7 @@ export class AgentSession {
 		this.agent.onTurnBoundary = () => this._grantWorkingSession("turn");
 		this.workingSessionGate.onIdle = () => {
 			this._flushBackgroundRuns();
-			this._resolveIdleWaitIfIdle();
+			if (!this.isSettling) this._resolveIdleWaitIfIdle();
 		};
 		this.agent.onIdle = this.workingSessionGate.onIdle;
 	}
