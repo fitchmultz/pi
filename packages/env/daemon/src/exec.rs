@@ -357,11 +357,9 @@ pub fn running<T>(
     let target = json["target"]
         .as_u64()
         .ok_or_else(|| Failure::new("EINVAL", "missing field target"))?;
-    requests
-        .lock()
-        .unwrap()
-        .get(&(target as u32))
-        .cloned()
+    u32::try_from(target)
+        .ok()
+        .and_then(|id| requests.lock().unwrap().get(&id).cloned())
         .ok_or_else(|| Failure::new("EBADF", format!("no running {what} with this id")))
 }
 
@@ -463,29 +461,51 @@ pub fn run(
     control: &Control,
     groups: &Groups,
 ) -> Result<Value, Failure> {
+    run_with_command(
+        id,
+        request,
+        tmpdir,
+        output,
+        control,
+        groups,
+        resolve_command,
+    )
+}
+
+fn run_with_command(
+    id: u32,
+    mut request: ExecRequest,
+    tmpdir: &str,
+    output: &Arc<Output>,
+    control: &Control,
+    groups: &Groups,
+    resolve: impl FnOnce(&ExecRequest) -> Result<CommandLaunch<'_>, Failure>,
+) -> Result<Value, Failure> {
     let (sender, receiver) = mpsc::channel();
     control.attach(sender.clone());
     if control.aborted.load(Ordering::SeqCst) {
         return Err(Failure::new("aborted", "aborted"));
     }
+    let request_stdin = request.stdin.take();
     let CommandLaunch {
         program,
         args,
         stdin_command,
         env,
-    } = resolve_command(&request)?;
+    } = resolve(&request)?;
     let launch = Launch {
         cwd: &request.cwd,
         env: &env,
         inherit_env: request.inherit_env,
     };
-    if stdin_command.is_some() && request.stdin.is_some() {
+    if stdin_command.is_some() && request_stdin.is_some() {
         return Err(Failure::new(
             "spawn_error",
             "stdin is not available when the shell reads the command from standard input",
         ));
     }
-    let stdin = if stdin_command.is_some() || request.stdin.is_some() {
+    let stdin_bytes = stdin_command.map(String::into_bytes).or(request_stdin);
+    let stdin = if stdin_bytes.is_some() {
         Input::Pipe
     } else {
         Input::Null
@@ -496,14 +516,6 @@ pub fn run(
     // below (writing the command to its stdin may wait for it to read), and not the work of the spawn itself.
     let started = Instant::now();
     let pid = child.id();
-    if let Some(command) = stdin_command
-        && let Some(stdin) = child.stdin.take()
-    {
-        // Written whole before the command's output is read, as before; closing stdin ends the command's input.
-        if let Ok(mut stdin) = sys::PipeWriter::new(stdin) {
-            stdin.write_all(command.as_bytes(), &AtomicBool::new(false));
-        }
-    }
     let registered = register(groups, group);
     let deadline = request
         .timeout
@@ -544,7 +556,7 @@ pub fn run(
         stop: stop.clone(),
         handle: None,
     };
-    if let Some(stdin_bytes) = request.stdin
+    if let Some(stdin_bytes) = stdin_bytes
         && let Some(stdin) = child.stdin.take()
     {
         let mut writer = match sys::PipeWriter::new(stdin) {
@@ -1191,6 +1203,145 @@ mod tests {
         }
         assert_eq!(result.unwrap()["exitCode"], 0);
         assert_eq!(stdout, "hello from daemon stdin\n");
+    }
+
+    #[test]
+    fn running_rejects_u32_overflow_as_ebadf() {
+        let requests: Mutex<HashMap<u32, Arc<u32>>> = Mutex::new(HashMap::new());
+        requests.lock().unwrap().insert(1, Arc::new(42));
+        assert_eq!(
+            *running(&requests, &json!({ "target": 1 }), "terminal").unwrap(),
+            42
+        );
+        let overflow = (1u64 << 32) + 1;
+        assert_eq!(
+            running(&requests, &json!({ "target": overflow }), "terminal")
+                .unwrap_err()
+                .code,
+            "EBADF"
+        );
+        assert_eq!(
+            running(&requests, &json!({ "target": u64::MAX }), "process")
+                .unwrap_err()
+                .code,
+            "EBADF"
+        );
+        assert_eq!(
+            running(&requests, &json!({ "target": -1 }), "process")
+                .unwrap_err()
+                .code,
+            "EINVAL"
+        );
+        assert_eq!(
+            running(&requests, &json!({}), "process").unwrap_err().code,
+            "EINVAL"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdin_command_avoids_stdout_deadlock_and_respects_timeout_and_cancel() {
+        let run_stdin_command = |program: &str,
+                                 args: Vec<String>,
+                                 stdin_command: String,
+                                 timeout: Option<Duration>,
+                                 control: &Control|
+         -> (Result<Value, Failure>, String, Groups) {
+            let output = Arc::new(Output::default());
+            let writer = {
+                let output = output.clone();
+                thread::spawn(move || {
+                    let mut bytes = Vec::new();
+                    output.run(&mut bytes);
+                    bytes
+                })
+            };
+            let request = ExecRequest {
+                command: None,
+                argv: None,
+                cwd: sys::tmpdir(),
+                env: Map::new(),
+                inherit_env: true,
+                shell_path: None,
+                timeout,
+                spill: None,
+                window: None,
+                stdin: None,
+            };
+            let groups: Groups = Arc::new(Mutex::new(HashMap::new()));
+            let program = program.to_string();
+            let result = run_with_command(
+                1,
+                request,
+                &sys::tmpdir(),
+                &output,
+                control,
+                &groups,
+                |req| {
+                    Ok(CommandLaunch {
+                        program,
+                        args,
+                        stdin_command: Some(stdin_command),
+                        env: std::borrow::Cow::Borrowed(&req.env),
+                    })
+                },
+            );
+            output.close();
+            let bytes = writer.join().unwrap();
+            let mut frames = bytes.as_slice();
+            let mut stdout = String::new();
+            while let Some(frame) = read_frame(&mut frames).unwrap() {
+                if frame.json["stream"] == "stdout" {
+                    stdout.push_str(&String::from_utf8(frame.payload).unwrap());
+                }
+            }
+            (result, stdout, groups)
+        };
+
+        // 1. A large stdin_command (> pipe capacity) that writes > 256 KiB to stdout while sh -s is still reading
+        //    stdin would deadlock if stdin were written synchronously before stdout readers started.
+        let line = format!("printf '%0100d\\n' 1; # {}\n", "x".repeat(128));
+        let script = line.repeat(3000);
+        assert!(script.len() > 256 * 1024);
+        let (result, stdout, groups) = run_stdin_command(
+            "sh",
+            vec!["-s".into()],
+            script,
+            Some(Duration::from_secs(10)),
+            &Control::default(),
+        );
+        assert_eq!(result.unwrap()["exitCode"], 0);
+        assert!(stdout.len() >= 300_000, "stdout len {}", stdout.len());
+        assert!(groups.lock().unwrap().is_empty());
+
+        // 2. A blocked stdin_command write to a process that never reads stdin respects timeout.
+        let big = "a".repeat(512 * 1024);
+        let started = Instant::now();
+        let (result, _, groups) = run_stdin_command(
+            "sleep",
+            vec!["30".into()],
+            big.clone(),
+            Some(Duration::from_millis(200)),
+            &Control::default(),
+        );
+        assert_eq!(result.unwrap_err().code, "timeout");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(groups.lock().unwrap().is_empty());
+
+        // 3. A blocked stdin_command write also respects explicit cancel.
+        let control = Arc::new(Control::default());
+        let cancel_control = control.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            cancel_control.cancel(false);
+        });
+        let started = Instant::now();
+        let (result, _, groups) =
+            run_stdin_command("sleep", vec!["30".into()], big, None, &control);
+        canceller.join().unwrap();
+        assert_eq!(result.unwrap_err().code, "aborted");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(groups.lock().unwrap().is_empty());
     }
 
     #[cfg(unix)]

@@ -269,6 +269,17 @@ pub fn open(json: &Value) -> Result<Search, Failure> {
 
 /// The search of `root`, walked by `walkers` threads.
 fn start(root: PathBuf, options: Options, walkers: usize) -> Result<Search, Failure> {
+    start_with(root, options, walkers, |task| {
+        thread::Builder::new().spawn(task).map(drop)
+    })
+}
+
+fn start_with(
+    root: PathBuf,
+    options: Options,
+    walkers: usize,
+    spawn: impl FnMut(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) -> Result<Search, Failure> {
     let ignores = if options.gitignore {
         inherited_ignores(&root)
     } else {
@@ -285,17 +296,26 @@ fn start(root: PathBuf, options: Options, walkers: usize) -> Result<Search, Fail
         stopped: AtomicBool::new(false),
     });
     let mut queue = shared.queue.lock().unwrap();
-    spawn_walkers(&shared, &mut queue, walkers)?;
+    if let Err(error) = spawn_walkers_with(&shared, &mut queue, walkers, spawn) {
+        shared.stopped.store(true, Ordering::SeqCst);
+        shared.wake.notify_all();
+        drop(queue);
+        return Err(error);
+    }
     drop(queue);
     Ok(Search { shared })
 }
 
 /// Starts `count` walkers, counted in `queue` (whose lock the caller holds).
-fn spawn_walkers(shared: &Arc<Shared>, queue: &mut Queue, count: usize) -> Result<(), Failure> {
+fn spawn_walkers_with(
+    shared: &Arc<Shared>,
+    queue: &mut Queue,
+    count: usize,
+    mut spawn: impl FnMut(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) -> Result<(), Failure> {
     for _ in 0..count {
         let shared = shared.clone();
-        thread::Builder::new()
-            .spawn(move || walk(&shared))
+        spawn(Box::new(move || walk(&shared)))
             .map_err(|error| Failure::new("spawn_error", error.to_string()))?;
         queue.walkers += 1;
     }
@@ -641,6 +661,17 @@ impl Search {
     /// Reads `scope`'s part of the tree before the rest, and a deferred `scope` at all (starting walkers when the walk
     /// was over); `ROOT` leaves the walk in its own order.
     fn focus(&self, corpus: &Corpus, scope: u32) -> Result<(), Failure> {
+        self.focus_with(corpus, scope, |task| {
+            thread::Builder::new().spawn(task).map(drop)
+        })
+    }
+
+    fn focus_with(
+        &self,
+        corpus: &Corpus,
+        scope: u32,
+        spawn: impl FnMut(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Result<(), Failure> {
         let mut queue = self.shared.queue.lock().unwrap();
         let focus = (scope != ROOT).then_some(scope);
         if queue.focus != focus {
@@ -651,13 +682,15 @@ impl Search {
             }
             queue.pending = BinaryHeap::from(pending);
         }
-        if let Some(ignores) = queue.deferred.remove(&scope) {
-            let cost = u32::from(corpus.entries[scope as usize].cost);
-            queue.push(corpus, scope, cost, ignores);
+        if queue.deferred.contains_key(&scope) {
             if queue.walkers == 0 {
-                spawn_walkers(&self.shared, &mut queue, 1)?;
+                spawn_walkers_with(&self.shared, &mut queue, 1, spawn)?;
             }
-            self.shared.wake.notify_all();
+            if let Some(ignores) = queue.deferred.remove(&scope) {
+                let cost = u32::from(corpus.entries[scope as usize].cost);
+                queue.push(corpus, scope, cost, ignores);
+                self.shared.wake.notify_all();
+            }
         }
         Ok(())
     }
@@ -1418,5 +1451,64 @@ mod tests {
         assert_eq!(missing.err().unwrap().code, "ENOENT");
         let file = open(&json!({ "path": tree.0.join("file").to_string_lossy() }));
         assert_eq!(file.err().unwrap().code, "ENOTDIR");
+    }
+
+    #[test]
+    fn partial_walker_spawn_failure_stops_already_started_walkers() {
+        let tree = Tree::new(&["a/b/c.txt", "d/e/f.txt"]);
+        let mut handles = Vec::new();
+        let mut spawned = 0usize;
+        let result = start_with(tree.0.clone(), options(&json!({})).unwrap(), 3, |task| {
+            spawned += 1;
+            if spawned == 1 {
+                handles.push(thread::Builder::new().spawn(task)?);
+                Ok(())
+            } else {
+                Err(std::io::Error::other("simulated walker spawn failure"))
+            }
+        });
+        assert_eq!(result.err().unwrap().code, "spawn_error");
+        assert_eq!(handles.len(), 1);
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn focus_spawn_failure_preserves_deferred_directory_for_retry() {
+        let tree = Tree::new(&["node_modules/pkg/index.js", "src/a.ts"]);
+        let search = tree.open(json!({ "defer": ["node_modules"] }));
+        assert_eq!(search.shared.queue.lock().unwrap().walkers, 0);
+
+        let scope = {
+            let corpus = search.shared.corpus.read().unwrap();
+            let (scope, _) = super::scope(&corpus, "node_modules/");
+            assert_ne!(scope, ROOT);
+            let err = search
+                .focus_with(&corpus, scope, |_| {
+                    Err(std::io::Error::other("simulated focus spawn failure"))
+                })
+                .unwrap_err();
+            assert_eq!(err.code, "spawn_error");
+            scope
+        };
+
+        {
+            let queue = search.shared.queue.lock().unwrap();
+            assert!(
+                queue.deferred.contains_key(&scope),
+                "deferred directory was dropped despite spawn failure"
+            );
+            assert!(
+                queue.pending.is_empty(),
+                "directory was stranded in pending with zero walkers"
+            );
+            assert_eq!(queue.walkers, 0);
+        }
+
+        // Retrying normally succeeds and scans the deferred directory.
+        paths(&search, "node_modules/", 5);
+        settle(&search);
+        assert_eq!(paths(&search, "index", 5), ["node_modules/pkg/index.js"]);
     }
 }

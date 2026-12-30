@@ -146,6 +146,16 @@ fn number(json: &Value, key: &str) -> Result<u64, Failure> {
         .ok_or_else(|| Failure::new("EINVAL", format!("missing or invalid field {key}")))
 }
 
+fn optional_number(json: &Value, key: &str) -> Result<Option<u64>, Failure> {
+    match &json[key] {
+        Value::Null => Ok(None),
+        value => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| Failure::new("EINVAL", format!("invalid field {key}"))),
+    }
+}
+
 fn flag(json: &Value, key: &str) -> bool {
     json[key].as_bool().unwrap_or(false)
 }
@@ -318,8 +328,8 @@ impl Server {
             }
             "pread" => {
                 let handle = self.file(json)?;
-                let length = (number(json, "length")? as usize).min(frame::MAX_PAYLOAD);
-                let bytes = match json["offset"].as_u64() {
+                let length = number(json, "length")?.min(frame::MAX_PAYLOAD as u64) as usize;
+                let bytes = match optional_number(json, "offset")? {
                     Some(offset) => fs::pread(&handle.file, &handle.path, offset, length)?,
                     None => fs::read(&handle.file, &handle.path, length)?,
                 };
@@ -426,7 +436,7 @@ impl Server {
     }
 
     fn read_dir(&self, json: &Value) -> Result<Value, Failure> {
-        let max = number(json, "max")?.max(1) as usize;
+        let max = usize::try_from(number(json, "max")?.max(1)).unwrap_or(usize::MAX);
         // Lock only this directory, so other requests are not held up by a slow listing.
         let dir = match self.handles.lock().unwrap().get(&number(json, "handle")?) {
             Some(Handle::Dir(dir)) => dir.clone(),
@@ -451,7 +461,7 @@ impl Server {
 
 fn scan_lines(file: &File, path: &str, json: &Value, control: &Control) -> Result<Value, Failure> {
     let start_line = number(json, "startLine")?;
-    let end_line = json["endLine"].as_u64();
+    let end_line = optional_number(json, "endLine")?;
     if end_line.is_some_and(|end| end <= start_line) {
         return Err(Failure::new("EINVAL", "Invalid line range"));
     }
@@ -535,6 +545,29 @@ fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) {
     }));
 }
 
+/// Long-running commands, recursive watches, and holder RPCs must not occupy the file pool.
+fn uses_dedicated_thread(op: Option<&str>) -> bool {
+    matches!(
+        op,
+        Some(
+            "exec"
+                | "watch"
+                | "pty"
+                | "ptyAttach"
+                | "ptyList"
+                | "ptyClose"
+                | "process"
+                | "jobStart"
+                | "jobAttach"
+                | "jobInfo"
+                | "jobList"
+                | "jobLog"
+                | "jobCancel"
+                | "jobRemove"
+        )
+    )
+}
+
 fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
     let jobs = start_workers();
     while let Some(request) = frame::read_frame(input)? {
@@ -585,24 +618,8 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                 // Registered before the request runs, so a cancel right behind it is not lost.
                 let control = Arc::new(Control::default());
                 server.controls.lock().unwrap().insert(id, control.clone());
-                // Long-running commands, recursive watches, and stale job recovery must not occupy the file pool.
-                if matches!(
-                    request.json["op"].as_str(),
-                    Some(
-                        "exec"
-                            | "watch"
-                            | "pty"
-                            | "ptyAttach"
-                            | "process"
-                            | "jobStart"
-                            | "jobAttach"
-                            | "jobInfo"
-                            | "jobList"
-                            | "jobLog"
-                            | "jobCancel"
-                            | "jobRemove"
-                    )
-                ) {
+                // Long-running commands, recursive watches, and holder RPCs must not occupy the file pool.
+                if uses_dedicated_thread(request.json["op"].as_str()) {
                     let worker = server.clone();
                     let spawned = thread::Builder::new()
                         .stack_size(16 * 1024 * 1024)
@@ -884,5 +901,226 @@ mod tests {
         writer.join().unwrap();
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pread_and_scan_lines_reject_invalid_optional_numbers_and_clamp_safely() {
+        let prefix = Path::new(&sys::tmpdir()).join("pi-env-optional-num-");
+        let root = sys::mkdtemp(&prefix.to_string_lossy()).unwrap();
+        let file_path = Path::new(&root).join("lines.txt");
+        std::fs::write(&file_path, b"alpha\nbeta\ngamma\n").unwrap();
+
+        let server = test_server();
+        let control = Control::default();
+        let (opened, _) = server
+            .dispatch(
+                1,
+                &json!({ "op": "open", "path": file_path.to_str().unwrap(), "mode": "read" }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        let handle = opened["handle"].as_u64().unwrap();
+
+        // Absent and null offsets preserve sequential read semantics; valid u64 reads positionally.
+        let (_, seq1) = server
+            .dispatch(
+                2,
+                &json!({ "op": "pread", "handle": handle, "length": 5 }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(seq1, b"alpha");
+        let (_, seq2) = server
+            .dispatch(
+                3,
+                &json!({ "op": "pread", "handle": handle, "offset": null, "length": 5 }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(seq2, b"\nbeta");
+        let (_, pos) = server
+            .dispatch(
+                4,
+                &json!({ "op": "pread", "handle": handle, "offset": 6, "length": 4 }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(pos, b"beta");
+        let (_, clamped) = server
+            .dispatch(
+                5,
+                &json!({ "op": "pread", "handle": handle, "offset": 0, "length": u64::MAX }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(clamped, b"alpha\nbeta\ngamma\n");
+
+        // Invalid non-null offsets fail with EINVAL instead of falling back to sequential read.
+        for bad in [json!(-1), json!("bad"), json!(1.5), json!(true), json!([])] {
+            let err = server
+                .dispatch(
+                    6,
+                    &json!({ "op": "pread", "handle": handle, "offset": bad, "length": 4 }),
+                    Vec::new(),
+                    &control,
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "EINVAL", "pread offset={bad}");
+        }
+
+        // scanLines: absent/null/valid endLine work; invalid non-null endLine fails with EINVAL.
+        let (all, _) = server
+            .dispatch(
+                7,
+                &json!({ "op": "scanLines", "handle": handle, "startLine": 1 }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(all["newlines"], 3);
+        assert_eq!(all["end"], 17);
+        let (all_null, _) = server
+            .dispatch(
+                8,
+                &json!({ "op": "scanLines", "handle": handle, "startLine": 1, "endLine": null }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(all_null["newlines"], 3);
+        assert_eq!(all_null["end"], 17);
+        let (bounded, _) = server
+            .dispatch(
+                9,
+                &json!({ "op": "scanLines", "handle": handle, "startLine": 1, "endLine": 2 }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(bounded["newlines"], 3);
+        assert_eq!(bounded["end"], 10);
+        for bad in [json!(-1), json!("bad"), json!(2.5), json!(false), json!({})] {
+            let err = server
+                .dispatch(
+                    10,
+                    &json!({ "op": "scanLines", "handle": handle, "startLine": 1, "endLine": bad }),
+                    Vec::new(),
+                    &control,
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "EINVAL", "scanLines endLine={bad}");
+        }
+
+        // readdir clamps max safely on huge u64 values.
+        let (dir_opened, _) = server
+            .dispatch(
+                11,
+                &json!({ "op": "opendir", "path": root }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        let dir_handle = dir_opened["handle"].as_u64().unwrap();
+        let (entries, _) = server
+            .dispatch(
+                12,
+                &json!({ "op": "readdir", "handle": dir_handle, "max": u64::MAX }),
+                Vec::new(),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(entries["done"], true);
+        assert_eq!(entries["entries"].as_array().unwrap().len(), 1);
+
+        server.close();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pty_list_and_close_use_dedicated_threads_and_do_not_starve_file_pool() {
+        for op in ["ptyList", "ptyClose", "ptyAttach", "jobList", "jobRemove"] {
+            assert!(
+                uses_dedicated_thread(Some(op)),
+                "{op} should use dedicated thread"
+            );
+        }
+        for op in ["hello", "lstat", "open", "pread", "write", "close"] {
+            assert!(
+                !uses_dedicated_thread(Some(op)),
+                "{op} should stay in file pool"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::time::{Duration, Instant};
+
+            let (scope, folder, listener) = kept::test_bind_silent_holder();
+            let (mut input_read, mut input_write) = {
+                #[cfg(target_os = "macos")]
+                let _fd = sys::fd_guard();
+                io::pipe().unwrap()
+            };
+            let (mut reply_read, mut reply_write) = {
+                #[cfg(target_os = "macos")]
+                let _fd = sys::fd_guard();
+                io::pipe().unwrap()
+            };
+            let output = Arc::new(Output::default());
+            let writer = {
+                let output = output.clone();
+                thread::spawn(move || {
+                    output.run(&mut reply_write);
+                })
+            };
+            let session_thread = {
+                let output = output.clone();
+                thread::spawn(move || {
+                    let session = Session {
+                        groups: Arc::new(Mutex::new(HashMap::new())),
+                        forwards: None,
+                    };
+                    serve_session(&output, &mut input_read, session).unwrap();
+                })
+            };
+
+            // Flood more than WORKERS (16) blocked ptyList requests, then issue a file-pool `hello`.
+            let list_count = (WORKERS + 4) as u32;
+            for req_id in 1..=list_count {
+                frame::write_frame(
+                    &mut input_write,
+                    &Frame::new(REQUEST, req_id, json!({ "op": "ptyList", "scope": scope })),
+                )
+                .unwrap();
+            }
+            let hello_id = list_count + 1;
+            let sent = Instant::now();
+            frame::write_frame(
+                &mut input_write,
+                &Frame::new(REQUEST, hello_id, json!({ "op": "hello" })),
+            )
+            .unwrap();
+            let reply = frame::read_frame(&mut reply_read).unwrap().unwrap();
+            assert_eq!(reply.id, hello_id);
+            assert_eq!(reply.kind, RESULT);
+            assert!(
+                sent.elapsed() < Duration::from_secs(2),
+                "hello was starved by blocked ptyList RPCs ({:?})",
+                sent.elapsed()
+            );
+
+            // Drop the silent listener so blocked ptyList threads unblock immediately, then close session.
+            drop(listener);
+            drop(input_write);
+            session_thread.join().unwrap();
+            output.close();
+            writer.join().unwrap();
+            let _ = std::fs::remove_dir_all(&folder);
+        }
     }
 }

@@ -26,9 +26,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HOST_SUBPROTOCOL: &str = "pi-server.host.v5";
 const CHANNEL_SUBPROTOCOL: &str = "pi-server.channel.v1";
@@ -38,9 +38,9 @@ const DATA_HEADER_BYTES: usize = 18;
 pub const FRAME_BINARY: u8 = 1;
 pub const FRAME_END: u8 = 3;
 /// Silence from the relay after which the agent pings it; the relay pings an idle host itself only after 30 s.
-const HEARTBEAT_IDLE_MS: u64 = 20_000;
+const HEARTBEAT_IDLE: Duration = Duration::from_secs(20);
 /// Silence from the relay after which the connection counts as lost.
-const HEARTBEAT_TIMEOUT_MS: u64 = 60_000;
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(60);
 const HEARTBEAT_TICK: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_INITIAL: Duration = Duration::from_secs(1);
@@ -198,13 +198,78 @@ fn open_socket(
     Ok((Arc::new(socket), protocol))
 }
 
+/// Monotonic liveness tracker for one host socket, woken via condvar on close.
+struct Heartbeat {
+    started: Instant,
+    last_received_ms: AtomicU64,
+    closed: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl Heartbeat {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last_received_ms: AtomicU64::new(0),
+            closed: Mutex::new(false),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn note_received(&self) {
+        let elapsed = self.started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        self.last_received_ms.store(elapsed, Ordering::Release);
+    }
+
+    fn close(&self) {
+        let mut closed = self.closed.lock().unwrap();
+        *closed = true;
+        self.wake.notify_all();
+    }
+
+    fn run(
+        &self,
+        tick: Duration,
+        idle: Duration,
+        timeout: Duration,
+        mut on_ping: impl FnMut(),
+        mut on_timeout: impl FnMut(Duration),
+    ) {
+        let mut guard = self.closed.lock().unwrap();
+        let mut last_ping = Duration::ZERO;
+        while !*guard {
+            let (next, _) = self
+                .wake
+                .wait_timeout_while(guard, tick, |is_closed| !*is_closed)
+                .unwrap();
+            guard = next;
+            if *guard {
+                return;
+            }
+            drop(guard);
+            let now = self.started.elapsed();
+            let received = Duration::from_millis(self.last_received_ms.load(Ordering::Acquire));
+            let silent = now.saturating_sub(received);
+            if silent >= timeout {
+                on_timeout(silent);
+                return;
+            }
+            if now.saturating_sub(received.max(last_ping)) >= idle {
+                last_ping = now;
+                on_ping();
+            }
+            guard = self.closed.lock().unwrap();
+        }
+    }
+}
+
 /// One host connection, from its open until it is lost.
 pub struct Host {
     pub agent: Arc<Agent>,
     socket: Arc<Socket>,
     channels: Mutex<HashMap<String, Channel>>,
     closed: AtomicBool,
-    last_received: AtomicU64,
+    heartbeat: Heartbeat,
 }
 
 /// A channel the relay announced and the host still serves.
@@ -270,18 +335,18 @@ fn serve(agent: &Arc<Agent>, socket: Arc<Socket>) -> (u16, String) {
         socket: socket.clone(),
         channels: Mutex::new(HashMap::new()),
         closed: AtomicBool::new(false),
-        last_received: AtomicU64::new(log::now_ms()),
+        heartbeat: Heartbeat::new(),
     });
-    {
+    let heartbeat_thread = {
         let host = host.clone();
-        thread::spawn(move || heartbeat(&host));
-    }
+        thread::spawn(move || heartbeat(&host))
+    };
     let close = loop {
         let message = match socket.recv() {
             Ok(message) => message,
             Err(error) => break (1006, error.to_string()),
         };
-        host.last_received.store(log::now_ms(), Ordering::SeqCst);
+        host.heartbeat.note_received();
         match message {
             WsMessage::Text(text) => match serde_json::from_str::<Value>(text.as_str()) {
                 Ok(control) => host.control(&control),
@@ -296,7 +361,9 @@ fn serve(agent: &Arc<Agent>, socket: Arc<Socket>) -> (u16, String) {
         }
     };
     host.closed.store(true, Ordering::SeqCst);
+    host.heartbeat.close();
     socket.terminate();
+    let _ = heartbeat_thread.join();
     // The relay fails every channel of a lost host; whatever is left here ends with it.
     let channels: Vec<Channel> = host
         .channels
@@ -311,32 +378,21 @@ fn serve(agent: &Arc<Agent>, socket: Arc<Socket>) -> (u16, String) {
     close
 }
 
-/// Ping after HEARTBEAT_IDLE_MS of silence from the relay; cut the connection after HEARTBEAT_TIMEOUT_MS.
+/// Ping after HEARTBEAT_IDLE of silence from the relay; cut the connection after HEARTBEAT_TIMEOUT.
 fn heartbeat(host: &Host) {
-    let mut last_ping = 0u64;
-    while !host.closed.load(Ordering::SeqCst) {
-        thread::sleep(super::scaled(HEARTBEAT_TICK));
-        let now = log::now_ms();
-        let received = host.last_received.load(Ordering::SeqCst);
-        // A backward clock step would otherwise stop pings and the timeout until it caught up.
-        if now < received.max(last_ping) {
-            host.last_received.store(now, Ordering::SeqCst);
-            last_ping = now;
-            continue;
-        }
-        if now - received >= HEARTBEAT_TIMEOUT_MS {
+    host.heartbeat.run(
+        super::scaled(HEARTBEAT_TICK),
+        HEARTBEAT_IDLE,
+        HEARTBEAT_TIMEOUT,
+        || host.send_control(json!({ "version": PROTOCOL_VERSION, "type": "ping" })),
+        |silent| {
             log::line(&format!(
                 "no message from the relay for {} s",
-                (now - received) / 1000
+                silent.as_secs()
             ));
             host.socket.terminate();
-            return;
-        }
-        if now - received.max(last_ping) >= HEARTBEAT_IDLE_MS {
-            last_ping = now;
-            host.send_control(json!({ "version": PROTOCOL_VERSION, "type": "ping" }));
-        }
-    }
+        },
+    );
 }
 
 impl Channel {
@@ -771,5 +827,74 @@ mod tests {
             crate::sys::process_stamp(std::process::id())
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heartbeat_wakes_promptly_on_close_and_tracks_monotonic_liveness() {
+        // 1. Closing wakes the heartbeat thread immediately via condvar instead of sleeping a full tick.
+        let heartbeat = Arc::new(Heartbeat::new());
+        let pings = Arc::new(AtomicU64::new(0));
+        let timeouts = Arc::new(AtomicU64::new(0));
+        let handle = {
+            let heartbeat = heartbeat.clone();
+            let pings = pings.clone();
+            let timeouts = timeouts.clone();
+            thread::spawn(move || {
+                heartbeat.run(
+                    Duration::from_secs(60),
+                    Duration::from_secs(20),
+                    Duration::from_secs(60),
+                    || {
+                        pings.fetch_add(1, Ordering::SeqCst);
+                    },
+                    |_| {
+                        timeouts.fetch_add(1, Ordering::SeqCst);
+                    },
+                );
+            })
+        };
+        thread::sleep(Duration::from_millis(20));
+        let started = Instant::now();
+        heartbeat.close();
+        handle.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(pings.load(Ordering::SeqCst), 0);
+        assert_eq!(timeouts.load(Ordering::SeqCst), 0);
+
+        // 2. Receiving messages prevents timeout; silence triggers ping then monotonic timeout.
+        let heartbeat = Arc::new(Heartbeat::new());
+        let pings = Arc::new(AtomicU64::new(0));
+        let timed_out = Arc::new(Mutex::new(None));
+        let handle = {
+            let heartbeat = heartbeat.clone();
+            let pings = pings.clone();
+            let timed_out = timed_out.clone();
+            thread::spawn(move || {
+                heartbeat.run(
+                    Duration::from_millis(15),
+                    Duration::from_millis(50),
+                    Duration::from_millis(140),
+                    || {
+                        pings.fetch_add(1, Ordering::SeqCst);
+                    },
+                    |silent| {
+                        *timed_out.lock().unwrap() = Some(silent);
+                    },
+                );
+            })
+        };
+        for _ in 0..4 {
+            thread::sleep(Duration::from_millis(25));
+            heartbeat.note_received();
+        }
+        assert!(timed_out.lock().unwrap().is_none());
+        handle.join().unwrap();
+        assert!(pings.load(Ordering::SeqCst) >= 1);
+        assert!(
+            timed_out
+                .lock()
+                .unwrap()
+                .is_some_and(|silent| silent >= Duration::from_millis(140))
+        );
     }
 }

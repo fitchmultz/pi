@@ -206,6 +206,17 @@ fn restore(mut job: Value, scope: &str, id: &str, file: &str) -> Result<Value, F
 }
 
 fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
+    run_with_serve_spawner(folder, file, json, |task| {
+        thread::Builder::new().spawn(task).map(drop)
+    })
+}
+
+fn run_with_serve_spawner(
+    folder: PathBuf,
+    file: &str,
+    json: Value,
+    spawn_serve: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+) -> Result<(), Failure> {
     let (scope, id) = jobs::key(&json)?;
     let request = match json["op"].as_str() {
         Some("recover") => None,
@@ -318,9 +329,10 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     }
     let holder = Arc::new(holder);
     let serving = holder.clone();
-    thread::Builder::new()
-        .spawn(move || serve(&serving, listener))
-        .map_err(failed)?;
+    if let Err(e) = spawn_serve(Box::new(move || serve(&serving, listener))) {
+        drop(holder);
+        return Err(cleanup(failed(e)));
+    }
     if !fresh {
         report(json!({"existing":true}));
     } else {
@@ -336,6 +348,11 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         }
     }
     drop(json);
+    linger(&holder);
+    Ok(())
+}
+
+fn linger(holder: &Holder) {
     loop {
         let state = holder.state.lock().unwrap();
         if state.closing {
@@ -344,9 +361,32 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
             drop(state);
             continue;
         }
+        let ended_at = state.job["endedAt"].as_u64().unwrap();
+        drop(state);
         match holder.ensure_claim() {
-            ClaimState::Lost => return Ok(()),
-            ClaimState::Owned | ClaimState::Retry | ClaimState::Error(_) => (),
+            ClaimState::Lost => return,
+            ClaimState::Retry => {
+                #[cfg(test)]
+                holder.claim_retries.fetch_add(1, Ordering::SeqCst);
+                let left = remaining(ended_at, now());
+                if !left.is_zero() {
+                    let state = holder.state.lock().unwrap();
+                    if !state.closing {
+                        let _ = holder
+                            .changed
+                            .wait_timeout_while(state, CLAIM_RETRY.min(left), |s| !s.closing)
+                            .unwrap();
+                    }
+                    continue;
+                }
+            }
+            ClaimState::Owned | ClaimState::Error(_) => (),
+        }
+        let state = holder.state.lock().unwrap();
+        if state.closing {
+            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            drop(state);
+            continue;
         }
         let linger = remaining(state.job["endedAt"].as_u64().unwrap(), now());
         let (state, _) = holder
@@ -367,7 +407,7 @@ fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
         if holder.remove_within(budget).is_err() && holder.state.lock().unwrap().closing {
             continue;
         }
-        return Ok(());
+        return;
     }
 }
 
@@ -2095,5 +2135,89 @@ mod tests {
         let start = Instant::now();
         assert_eq!(io::Read::read(&mut pipe, &mut data).unwrap(), 0);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_serve_spawn_failure_cleans_up_holder_files() {
+        let scope = place::new_id();
+        let id = "serve-spawn-fail";
+        let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+        let file = place::job_file_id(&scope, id);
+        let log = folder.join("job.log");
+        let request = json!({
+            "op": "jobStart",
+            "id": id,
+            "scope": scope,
+            "cwd": folder,
+            "command": "true",
+            "logPath": log
+        });
+        let err = run_with_serve_spawner(folder.clone(), &file, request, |_| {
+            Err(io::Error::other("simulated serve spawn failure"))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "spawn_error");
+        assert!(!place::claim(&folder, &file).exists());
+        assert!(!place::metadata(&folder, &file).exists());
+        assert!(!folder.join(format!("{file}.sock")).exists());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linger_retries_contended_claim_without_holding_state_and_exits_when_lost() {
+        let scope = place::new_id();
+        let id = "linger-retry";
+        let (holder, folder, file, _listener) = finished_holder(&scope, id);
+        let claim_path = place::claim(&folder, &file);
+        let metadata_path = place::metadata(&folder, &file);
+        fs::remove_file(&claim_path).unwrap();
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        temporary.try_lock().unwrap();
+
+        let lingering = {
+            let holder = holder.clone();
+            thread::spawn(move || linger(&holder))
+        };
+
+        // `linger` retries shortly on `ClaimState::Retry` instead of sleeping 24h, without holding `holder.state`.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while holder.claim_retries.load(Ordering::SeqCst) < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "linger did not retry contended claim promptly"
+            );
+            // Locking `holder.state` stays responsive while linger retries `ensure_claim`.
+            let _state = holder.state.lock().unwrap();
+            drop(_state);
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // Atomically replace metadata with a foreign holder so the next retry observes `ClaimState::Lost` and exits promptly.
+        let draft_path = place::metadata_draft(&folder, &file);
+        fs::write(
+            &draft_path,
+            json!({"id": id, "scope": scope, "fileId": file, "holder": 987_654, "state": "running"})
+                .to_string(),
+        )
+        .unwrap();
+        fs::rename(&draft_path, &metadata_path).unwrap();
+        drop(temporary);
+
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            lingering.join().unwrap();
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("linger did not exit after claim became Lost");
+        let _ = fs::remove_dir_all(&folder);
     }
 }

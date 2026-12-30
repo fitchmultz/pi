@@ -44,8 +44,25 @@ pub fn admits<'a>(
     })
 }
 
+fn strip_prefix_ascii_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &text[prefix.len()..])
+}
+
+fn is_host_or_subdomain(host: &str, domain: &str) -> bool {
+    if host.eq_ignore_ascii_case(domain) {
+        return true;
+    }
+    host.len() > domain.len()
+        && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+        && host
+            .get(host.len() - domain.len()..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(domain))
+}
+
 fn source(origin: &str, public_origin: &str) -> Source {
-    if origin == public_origin {
+    if origin.eq_ignore_ascii_case(public_origin) {
         return Source::Forward;
     }
     // The forward's origin is `<scheme>://<fwd|pub>--<label>--<id>.<domain>`.
@@ -62,18 +79,20 @@ fn source(origin: &str, public_origin: &str) -> Source {
     let label = first.split("--").nth(1);
     let sibling = other_host
         .split_once('.')
-        .filter(|(_, other_domain)| *other_domain == domain && other_scheme == scheme)
-        .and_then(|(other_first, _)| other_first.strip_prefix("fwd--"))
+        .filter(|(_, other_domain)| {
+            other_domain.eq_ignore_ascii_case(domain) && other_scheme.eq_ignore_ascii_case(scheme)
+        })
+        .and_then(|(other_first, _)| strip_prefix_ascii_ci(other_first, "fwd--"))
         .and_then(|rest| rest.split_once("--"));
     match (label, sibling) {
         (Some(label), Some((other_label, id)))
-            if other_label == label
+            if other_label.eq_ignore_ascii_case(label)
                 && !id.is_empty()
                 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
         {
             Source::Machine
         }
-        _ if other_host == domain || other_host.ends_with(&format!(".{domain}")) => Source::Radius,
+        _ if is_host_or_subdomain(other_host, domain) => Source::Radius,
         _ => Source::Elsewhere,
     }
 }
@@ -158,5 +177,40 @@ mod tests {
             "POST",
             Some("https://fwd--abc--y2.rdtun.example")
         ));
+    }
+
+    #[test]
+    fn compares_origins_ascii_case_insensitively() {
+        assert_eq!(
+            source("HTTPS://FWD--ABC--X1.RDTUN.EXAMPLE", FORWARD),
+            Source::Forward
+        );
+        assert_eq!(
+            source("HTTPS://FWD--ABC--Y2.RDTUN.EXAMPLE", FORWARD),
+            Source::Machine
+        );
+        assert_eq!(
+            source("https://Fwd--AbC--y2.Rdtun.Example", FORWARD),
+            Source::Machine
+        );
+        for radius in [
+            "https://pub--evil--z.RDTUN.EXAMPLE",
+            "https://RDTUN.EXAMPLE",
+            "HTTP://FWD--ABC--Y2.RDTUN.EXAMPLE",
+            "https://éé.RDTUN.EXAMPLE",
+        ] {
+            assert_eq!(source(radius, FORWARD), Source::Radius, "{radius}");
+            assert!(
+                !admits("http", "POST", [radius].into_iter(), FORWARD),
+                "uppercase Radius origin must not bypass POST protection: {radius}"
+            );
+        }
+        for elsewhere in [
+            "https://evilRDTUN.EXAMPLE",
+            "https://RDTUN.EXAMPLE.evil.com",
+            "https://éé.example.com",
+        ] {
+            assert_eq!(source(elsewhere, FORWARD), Source::Elsewhere, "{elsewhere}");
+        }
     }
 }

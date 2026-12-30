@@ -290,7 +290,7 @@ pub fn remove_file(path: &str) -> io::Result<()> {
     }
     match std::fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let mut permissions = std::fs::metadata(path)?.permissions();
+            let mut permissions = std::fs::symlink_metadata(path)?.permissions();
             #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);
             std::fs::set_permissions(path, permissions)?;
@@ -358,9 +358,24 @@ impl Overlapped {
             // SAFETY: cancels only this operation, then waits for it to finish before `overlapped` and the caller's
             // buffer go away.
             unsafe { CancelIoEx(handle, &overlapped) };
-            let _ = result(handle, &overlapped, TRUE);
-            return failure.map_or(Ok(None), Err);
+            let completed = result(handle, &overlapped, TRUE);
+            return cancelled_outcome(failure, completed);
         }
+    }
+}
+
+/// Outcome after `CancelIoEx` and `GetOverlappedResult(..., TRUE)`: preserve transferred bytes if the I/O
+/// completed before cancellation took effect, while keeping wait failure precedence.
+fn cancelled_outcome(
+    failure: Option<io::Error>,
+    completed: io::Result<u32>,
+) -> io::Result<Option<u32>> {
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    match completed {
+        Ok(transferred) if transferred > 0 => Ok(Some(transferred)),
+        _ => Ok(None),
     }
 }
 
@@ -722,6 +737,15 @@ impl Child {
     /// The process id.
     pub fn id(&self) -> u32 {
         self.pid
+    }
+
+    /// Forcefully terminate the process.
+    pub fn kill(&mut self) -> io::Result<()> {
+        // SAFETY: a valid process handle while `self` lives.
+        if unsafe { TerminateProcess(self.process.as_raw_handle() as HANDLE, 1) } == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     /// Wait until the process has exited; its exit status.
@@ -1902,5 +1926,54 @@ mod tests {
             "\"C:\\dir with space\\\\\""
         );
         assert_eq!(quote_argument("a\\\\b c"), "\"a\\\\b c\"");
+    }
+
+    #[test]
+    fn cancelled_outcome_preserves_transferred_bytes_unless_wait_failed() {
+        assert_eq!(cancelled_outcome(None, Ok(17)).unwrap(), Some(17));
+        assert_eq!(cancelled_outcome(None, Ok(0)).unwrap(), None);
+        assert_eq!(
+            cancelled_outcome(None, Err(io::Error::from_raw_os_error(995))).unwrap(),
+            None
+        );
+        let wait_err =
+            cancelled_outcome(Some(io::Error::other("wait failed")), Ok(17)).unwrap_err();
+        assert_eq!(wait_err.to_string(), "wait failed");
+        let wait_err = cancelled_outcome(
+            Some(io::Error::other("wait failed")),
+            Err(io::Error::from_raw_os_error(995)),
+        )
+        .unwrap_err();
+        assert_eq!(wait_err.to_string(), "wait failed");
+    }
+
+    #[test]
+    fn remove_file_clears_readonly_on_files_and_dangling_symlinks() {
+        let prefix = Path::new(&tmpdir()).join("pi-env-win-rm-");
+        let folder = mkdtemp(&prefix.to_string_lossy()).unwrap();
+
+        let file = Path::new(&folder).join("readonly.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let mut permissions = std::fs::symlink_metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+        remove_file(&file.to_string_lossy()).unwrap();
+        assert!(!file.exists());
+
+        let link = Path::new(&folder).join("dangling.link");
+        let missing = Path::new(&folder).join("does-not-exist");
+        match std::os::windows::fs::symlink_file(&missing, &link) {
+            Ok(()) => {
+                let mut permissions = std::fs::symlink_metadata(&link).unwrap().permissions();
+                permissions.set_readonly(true);
+                std::fs::set_permissions(&link, permissions).unwrap();
+                remove_file(&link.to_string_lossy()).unwrap();
+                assert!(std::fs::symlink_metadata(&link).is_err());
+            }
+            Err(error) if error.raw_os_error() == Some(1314) => {}
+            Err(error) => panic!("creating dangling symlink failed: {error}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
