@@ -404,6 +404,8 @@ function RootPage(
 	const Source = useComponent(PaletteContent);
 	const route = useRoute();
 	const focus = route.kind === "target" || route.kind === "at" ? route.target.workspace : undefined;
+	const workspace = useWorkspace(Source === undefined ? undefined : focus, INFO);
+	const kind = workspace.kind === "ready" ? workspace.held.data.info.kind : undefined;
 	const version = useCommandsVersion();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what tells the scopes changed
 	const handled = useMemo(() => commandsAt(focused, { beneath }), [focused, beneath, version]);
@@ -449,7 +451,9 @@ function RootPage(
 		// An empty query keeps the walk's order (the nearest scope's first); a typed one ranks.
 		return query === "" ? found : found.sort(byRank);
 	}, [handled, declared, query, text]);
-	const groups = query === "" ? Object.groupBy(offered, ({ handled }) => commandGroup(handled)) : {};
+	const session = kind !== undefined && Source !== undefined && reported?.actionsFor === kind;
+	const groups =
+		query === "" ? Object.groupBy(offered, ({ handled }) => (session ? commandGroup(handled) : "commands")) : {};
 	return (
 		<>
 			{query === "" ? null : (
