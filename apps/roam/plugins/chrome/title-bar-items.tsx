@@ -9,13 +9,14 @@
 import { Heading } from "@earendil-works/elanor-react";
 import { createPortal } from "@earendil-works/pi-roam/v1/web";
 import { useCommandScopeMark, useHostedView } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import type { TitleBarItem } from "./contract.web.ts";
 import styles from "./title-bar.module.css";
 import { useTitleBar } from "./title-bar.tsx";
 import { useTitleRowRegion } from "./title-row.ts";
 
 /** `children` in the title bar (see the file's head). */
-export function TitleBarItemPart({ id, children }: { readonly id?: string; readonly children: ReactNode }) {
+export function TitleBarItemPart({ id, phonePlacement, children }: ComponentProps<typeof TitleBarItem>) {
 	const { shown, mountItem } = useTitleBar();
 	const hosted = useHostedView();
 	const mark = useCommandScopeMark();
@@ -28,7 +29,13 @@ export function TitleBarItemPart({ id, children }: { readonly id?: string; reado
 	useLayoutEffect(() => {
 		const at = marker.current;
 		if (!drawn || at === null) return;
-		const unmount = mountItem({ id, node, marker: at, container });
+		const unmount = mountItem({
+			id,
+			...(phonePlacement === undefined ? {} : { phonePlacement }),
+			node,
+			marker: at,
+			container,
+		});
 		// The container is drawn in the bar, apart from its screen: a key pressed in it walks from the screen's scope.
 		const unmark = mark(container);
 		return () => {
@@ -36,7 +43,7 @@ export function TitleBarItemPart({ id, children }: { readonly id?: string; reado
 			unmount();
 			container.remove();
 		};
-	}, [drawn, mountItem, id, node, container, mark]);
+	}, [drawn, mountItem, id, phonePlacement, node, container, mark]);
 	if (!drawn) return null;
 	return (
 		<>

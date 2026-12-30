@@ -11,6 +11,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { pageHold } from "@earendil-works/pi-roam/v1/web";
+import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { commandsAt } from "@earendil-works/pi-roam/v1/web/kit";
 import { waitFor } from "@testing-library/dom";
 import { TestFilledApp } from "../../../test/plugins/test-app/contract.ts";
@@ -37,6 +41,32 @@ const rowNames = () =>
 const push = (path: string) => history.pushState({ roamEntry: crypto.randomUUID() }, "", path);
 
 describe("the title bar's items", () => {
+	for (const viewport of [DESKTOP, PHONE]) {
+		it(`honors a plugin's trailing hint only on a separate phone bar (${viewport.phone ? "phone" : "desktop"})`, async () => {
+			const facet = defineFacet((_host, self) =>
+				pageHold(self, () => (
+					<>
+						<TitleBarItem phonePlacement="trailing">
+							<button data-test-phone-trailing="" type="button">
+								Account action
+							</button>
+						</TitleBarItem>
+						<TitleBarItem>
+							<button data-test-phone-leading="" type="button">
+								Open rail
+							</button>
+						</TitleBarItem>
+					</>
+				)),
+			);
+			await chromePage({ address: "/", viewport, facets: [{ name: "roam-test-placement", facet }] });
+			await drawn("[data-title-bar] [data-test-phone-leading]");
+			await drawn("[data-title-bar] [data-test-phone-trailing]");
+			assert.equal(slotOf("[data-test-phone-leading]"), "items");
+			assert.equal(slotOf("[data-test-phone-trailing]"), viewport.phone ? "end" : "items");
+		});
+	}
+
 	// The phone's run stays in the browser: the items seen in their places on a phone.
 	it("shows a screen's items in the row, the chrome's account at the end, nothing naming the page (desktop)", async () => {
 		await chromePage({ address: `/?app=${TestFilledApp}` });

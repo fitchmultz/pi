@@ -4045,7 +4045,7 @@ See: target [§18](target-api.md#18-reusing-built-ins); [`testing.md`](testing.m
 
 The window's top row is the chrome's title bar ([`page.md`](page.md) "Phone and desktop"): the chrome's statuses and
 the account at its end, the same for every app; the chrome names nothing itself. A control that must stay in reach
-while your main area changes goes in a `TitleBarItem` at its start; it shows while the screen declaring it is mounted.
+while your main area changes goes in a `TitleBarItem`; it shows while the screen declaring it is mounted.
 Your screen names itself in its content, or in the bar with `TitleBarTitle` where nothing else on screen says where the
 reader is (below). The hub app at the hub itself:
 
@@ -4059,7 +4059,7 @@ import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 		return (
 			<>
 				<Heading level={2}>{name}</Heading>
-				<TitleBarItem>
+				<TitleBarItem phonePlacement="trailing">
 					<Button hierarchy="tertiary" data-team-gear onClick={() => route.go("settings")}>
 						{t("settings")}
 					</Button>
@@ -4070,15 +4070,17 @@ import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 	}
 ```
 
-- One control per item: the item is what the bar folds. The bar shows the items in tree order, so your frame's come
-  before your screen's, wherever they mounted; when they don't fit, it folds them into ⋯ (a popover, a sheet on a
+- Items go before the title by default. `phonePlacement="trailing"` puts the item between the title and the chrome's
+  own end controls on an unshared phone bar. The bar folds trailing items first and ignores the hint in other forms.
+- One control per item: the item is what the bar folds. Within each placement it shows items in tree order, so your
+  frame's come before your screen's, wherever they mounted; when they don't fit, it folds them into ⋯ (a popover, a sheet on a
   phone) from the end: the deepest and last declared first. Put a screen's most needed control first. Give the same
   items at both widths: the fold is the bar's. Controls that must stay together (a segmented control) share one item
   and fold as one.
 - A folded item's own content shows in ⋯ as it shows in the bar; a press of a button or link there closes ⋯ first, but
   for one opening a popup of its own (`aria-haspopup`).
 - In a hosted view (a pane's view) an item renders nothing: only the page's top view fills the bar.
-- `TitleBarTitle { title, subtitle?, icon? }` names the screen in the bar after the items: a heading, the icon before
+- `TitleBarTitle { title, subtitle?, icon? }` names the screen in the bar after the leading items: a heading, the icon before
   it, the title centred on the bar. Give any content. The title takes only the room the items leave, never making one
   fold. Only a standalone phone shows the subtitle, in the secondary colour: `subtitle / title` on one line. The
   subtitle and slash disappear at 11rem or less of room, the heading below 4rem. Other bars show no subtitle; a
@@ -4091,7 +4093,7 @@ import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 - The built-in apps put in the bar only what must stay in reach (the coding app's ☰ on a phone) and, while their rail
   is out of view, the screen's title.
 - A control on every page, not one screen's, is a `TitleBarItem` your page hold renders ([`page.md`](page.md) "Phone
-  and desktop"): it shows after the app's and the screen's items and folds first.
+  and desktop"): within its placement, it shows after the app's and the screen's items and folds first.
 - To draw in the window's top row, set `extendIntoTitleBar: true` in `appView` instead of `chrome: "app"`
   ([`apps.md`](apps.md) "The chrome around an app"). Use `<PaneLayout extendIntoTitleBar />` for the grid at the
   top of the app. A control of the app's shell can also go in the row itself, not as an item: use the free space, which

@@ -411,6 +411,17 @@ describe("Pi Roam's public API", () => {
 		assert.deepEqual(imports, []);
 	});
 
+	it("Chrome does not import the Coding app", () => {
+		const imports = sources("plugins/chrome")
+			.filter((file) => !isTest(file))
+			.flatMap((file) =>
+				targets(file)
+					.filter((target) => pluginOf(target) === "coding")
+					.map((target) => `${file} -> ${target}`),
+			);
+		assert.deepEqual(imports, []);
+	});
+
 	it("the base's code imports no plugin, but for /v1/testing's helpers", () => {
 		const crossings = sources("src")
 			.filter((file) => !isTest(file) && !TESTING_ONLY.has(file))

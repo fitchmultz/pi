@@ -723,25 +723,26 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   switcher, no app's or screen's name: the bar names nothing itself (an app's own rail says where the page is; apps are
   switched from the main area, ⌘K's Switch app and the host's Back and Forward). Never draw a bar of your own. A control
   that must stay in reach while the main area changes (the coding app's ☰ on a phone, where its rail has no room) goes
-  in a `TitleBarItem { children }` of its own (`/v1/web/chrome`), at the bar's start. A screen that nothing else names
-  where the reader can see it (the coding app's session while its rail is out of view: a phone, a collapsed sidebar)
-  names itself with `TitleBarTitle { title, subtitle?, icon? }` after the items. The title truncates in the room the
+  in a `TitleBarItem { children }` of its own (`/v1/web/chrome`), at the bar's start by default. An item's
+  `phonePlacement: "trailing"` places it after the title on an unshared phone bar, and it folds before leading items.
+  A screen that nothing else names where the reader can see it (the coding app's session on a phone or with a collapsed
+  sidebar) names itself with `TitleBarTitle { title, subtitle?, icon? }` after the leading items. The title truncates in the room the
   items leave. On a standalone phone the bar shows `subtitle / title` on one line. The subtitle takes at most a third
   of that room. At 11rem or less it disappears with the slash. Below 4rem only the icon remains, so an active session
   keeps its status mark. Other bars show no subtitle, the title alone centred on the bar; a separate one drops the icon
   below 8rem and hides the whole title below 4rem. In a shared desktop row the title takes its content's width up to
   eight large control heights (20rem) and truncates without either cutoff. The latest
   mounted title shows; with none the bar has no title. Both items and titles render where you declare them, so they
-  keep your context. The bar shows the items in tree order, your frame's before
+  keep your context. The bar shows the items in tree order within each placement, your frame's before
   your screen's; what doesn't fit folds into ⋯ from the end, the deepest and last declared first, at both widths: no
   width checks of your own. Several controls share an item only when they must stay together (they fold as one). Inside
   a hosted view an item or a title renders nothing. Otherwise a screen names itself in its content where it needs a
   name (a Settings face's own head). Everything else is content below the bar, clear of the window's controls (recipes.md, "I want a control in
   the window's title bar"). **A control on every page** (a font switcher, a status of your plugin's) is a `TitleBarItem`
   your page hold renders (`pageHold`, "The first wave"): the frame renders the page's holds inside the bar's state after
-  the app and its screen, so the item shows in the bar wherever the page is, after the app's and the screen's items, and
-  folds into ⋯ first. Never portal into the bar's markup yourself: its elements are the chrome's and change. The bar's
-  look is a token over its model (`TitleBarView`, `/v1/web/chrome`; [apps.md](apps.md) "The chrome around an app"): a
+  the app and its screen, so the item shows in the bar wherever the page is, after the app's and the screen's items in
+  its placement, and folds into ⋯ first within that group. Never portal into the bar's markup yourself: its elements
+  are the chrome's and change. The bar's look is a token over its model (`TitleBarView`, `/v1/web/chrome`; [apps.md](apps.md) "The chrome around an app"): a
   replacement places the items by their `id` (`<TitleBarItem id="acme.fonts">`), drops the account or the title.
 
   ```tsx
