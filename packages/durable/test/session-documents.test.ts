@@ -8,6 +8,7 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { matchesRecordScope } from "../src/documents.ts";
 import { idFromNumber } from "../src/ids.ts";
 import {
 	context,
@@ -686,14 +687,28 @@ describe("Session document transactions", () => {
 		}, context);
 		expect((await session.snapshot(LiveDoc, conversationId, context))?.message).toBe("kept");
 
-		// Case 2: draft still in flight when retireDoc() is called with mismatched token.
+		// Case 2: draft still in flight when retireDoc() is called with mismatched token (history or fork).
+		const CurrentForkLiveDoc = defineDoc<Live>({
+			checkpointWhen: () => false,
+			kind: "test.live",
+			version: 1,
+			scope: "conversation",
+			history: "latest",
+			fork: "current",
+			initial: () => ({ items: [], nested: { count: 0 }, other: { label: "x" } }),
+		});
+		expect(matchesRecordScope(LiveDoc.definition, LiveDoc.definition)).toBe(true);
+		expect(matchesRecordScope(RewindableLiveDoc.definition, LiveDoc.definition)).toBe(false);
+		expect(matchesRecordScope(CurrentForkLiveDoc.definition, LiveDoc.definition)).toBe(false);
 		await session.unloadDocuments();
 		await session.commit(async (tx) => {
 			const draftPromise = tx.doc(LiveDoc, conversationId);
-			const retirePromise = tx.retireDoc(RewindableLiveDoc, conversationId);
+			const retireHistory = tx.retireDoc(RewindableLiveDoc, conversationId);
+			const retireFork = tx.retireDoc(CurrentForkLiveDoc, conversationId);
 			const draft = await draftPromise;
 			draft.message = "still-kept";
-			await expect(retirePromise).rejects.toThrow(/does not match the supplied definition semantics/);
+			await expect(retireHistory).rejects.toThrow(/does not match the supplied definition semantics/);
+			await expect(retireFork).rejects.toThrow(/does not match the supplied definition semantics/);
 		}, context);
 		expect((await session.snapshot(LiveDoc, conversationId, context))?.message).toBe("still-kept");
 		await session.close(context);

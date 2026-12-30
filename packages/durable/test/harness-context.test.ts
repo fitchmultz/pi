@@ -1033,6 +1033,50 @@ describe("conversation context", () => {
 		expect(backgroundDelays.at(-1)).toBeGreaterThan(500_000);
 		await harness.close(context);
 	});
+
+	it("reads contextRetentionMs once per expiry callback and avoids extra reads when scheduling", async () => {
+		let now = 1_000;
+		let settingsReads = 0;
+		let expiryCallback: (() => void) | undefined;
+		const { harness, registry, root } = await countingSetup({
+			now: () => now,
+			settings: () => {
+				settingsReads++;
+				return { contextRetentionMs: 1_000, documentRetentionMs: Number.POSITIVE_INFINITY };
+			},
+			setTimer: (callback, delayMs, options) => {
+				if (options.background) {
+					expiryCallback = callback;
+					return () => {
+						if (expiryCallback === callback) expiryCallback = undefined;
+					};
+				}
+				const handle = setTimeout(callback, delayMs);
+				return () => clearTimeout(handle);
+			},
+		});
+		const Probe = probeTask(async (_name, load) => {
+			await load();
+		});
+		addTask(registry, Probe);
+		harness.resume();
+		const id = await harness.commit(
+			(tx) =>
+				tx.createTask(Probe, { name: "once" }, { ownership: { kind: "conversation" }, conversationId: root.id }),
+			context,
+		);
+		expect((await harness.waitForTask(id, context)).state.outcome).toEqual(DONE.outcome);
+		await root.waitForIdle(context);
+		expect(expiryCallback).toBeDefined();
+		settingsReads = 0;
+		now += 1_000;
+		const fire = expiryCallback!;
+		expiryCallback = undefined;
+		fire();
+		expect(settingsReads).toBe(1);
+		expect(expiryCallback).toBeUndefined();
+		await harness.close(context);
+	});
 });
 
 const DONE = { status: "terminal", outcome: { status: "completed", result: null } } as const;

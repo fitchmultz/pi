@@ -165,13 +165,19 @@ export function documentCreate(definition: AnyDocDefinition, address: DocumentAd
 	}
 }
 
+/** Whether `definition` matches the scope, history, and fork semantics of `semantics` (a record or definition). */
+export function matchesRecordScope(
+	definition: AnyDocDefinition,
+	semantics: DocumentSemantics | DocumentCreate | DocumentRecord,
+): boolean {
+	const scope = typeof semantics.scope === "string" ? semantics.scope : semantics.scope.kind;
+	if (scope !== definition.scope) return false;
+	return scope !== "conversation" || (semantics.history === definition.history && semantics.fork === definition.fork);
+}
+
 /** Reject typed access whose token disagrees with the persisted scope, history, or fork semantics. */
 export function checkRecordScope(definition: AnyDocDefinition, record: DocumentCreate | DocumentRecord): void {
-	if (
-		record.scope.kind !== definition.scope ||
-		(record.scope.kind === "conversation" &&
-			(record.history !== definition.history || record.fork !== definition.fork))
-	) {
+	if (!matchesRecordScope(definition, record)) {
 		throw new TypeError(`Document ${record.id} (${record.kind}) does not match the supplied definition semantics`);
 	}
 }

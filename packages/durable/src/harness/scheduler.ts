@@ -1016,7 +1016,7 @@ export class TaskScheduler {
 				this.#markIdle(conversationId, now);
 			}
 		}
-		this.#scheduleExpiry();
+		this.#scheduleExpiry(retention);
 	}
 
 	/** Resolve the idle waiters of the conversations in `scopes` (all when undefined) and the Harness-wide ones. */
@@ -1067,9 +1067,8 @@ export class TaskScheduler {
 	 * could keep a Durable Object from being evicted, and eviction frees the contexts. There, task changes alone check
 	 * expiry.
 	 */
-	#scheduleExpiry(): void {
+	#scheduleExpiry(retention: number): void {
 		const oldest = this.#idleOrder.values().next();
-		const retention = this.#contextRetentionMs();
 		const at = oldest.done === true || !Number.isFinite(retention) ? undefined : oldest.value + retention;
 		if (this.#expiry !== undefined && this.#expiry.at === at) return;
 		this.#expiry?.disarm();
@@ -1077,8 +1076,9 @@ export class TaskScheduler {
 		if (at === undefined || !Number.isFinite(at) || this.#closing) return;
 		const disarm = this.#timers.background(() => {
 			this.#expiry = undefined;
-			this.#expireContexts(this.#now(), this.#contextRetentionMs());
-			this.#scheduleExpiry();
+			const nextRetention = this.#contextRetentionMs();
+			this.#expireContexts(this.#now(), nextRetention);
+			this.#scheduleExpiry(nextRetention);
 		}, at - this.#now());
 		if (disarm !== undefined) this.#expiry = { at, disarm };
 	}
@@ -1134,8 +1134,11 @@ export class TaskScheduler {
 		}
 		this.#resolveIdleWaiters(undefined);
 		// A pass checks expiry too, for hosts that decline the expiry timer.
-		this.#expireContexts(this.#now(), this.#contextRetentionMs());
-		this.#scheduleExpiry();
+		if (this.#idleOrder.size > 0 || this.#expiry !== undefined) {
+			const retention = this.#contextRetentionMs();
+			this.#expireContexts(this.#now(), retention);
+			this.#scheduleExpiry(retention);
+		}
 	}
 
 	/**
@@ -3066,7 +3069,7 @@ export class TaskScheduler {
 										: idleSince + retention;
 								this.#contexts.set(conversationId, { range, idleSince, expiresAt });
 								if (kept?.idleSince === undefined) this.#markIdle(conversationId, idleSince);
-								this.#scheduleExpiry();
+								this.#scheduleExpiry(retention);
 							}
 						}
 					}

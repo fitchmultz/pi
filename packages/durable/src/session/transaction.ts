@@ -17,6 +17,7 @@ import {
 	checkRecordScope,
 	checkRecordVersion,
 	documentCreate,
+	matchesRecordScope,
 	materializeDocumentValue,
 	type ResolvedAddress,
 	resolveAddress,
@@ -794,13 +795,11 @@ export class Transaction implements Tx {
 					latest.retireOnCommit = true;
 					return this.#track(latest.draftPromise.then(() => undefined));
 				}
-				// Acquisition is still in flight; reject mismatched conversation semantics once its record resolves
-				// without marking the draft for retirement.
-				const mismatch =
-					latest.definition !== undefined &&
-					latest.definition.scope === "conversation" &&
-					(latest.definition.history !== definition.history || latest.definition.fork !== definition.fork);
-				if (!mismatch) latest.retireOnCommit = true;
+				// Acquisition is still in flight; use the same scope predicate as checkRecordScope before marking
+				// the draft for retirement, then validate against the resolved record.
+				if (latest.definition !== undefined && matchesRecordScope(definition, latest.definition)) {
+					latest.retireOnCommit = true;
+				}
 				return this.#track(
 					latest.draftPromise.then(() => {
 						if (latest.target !== undefined) checkRecordScope(definition, targetRecord(latest.target));
