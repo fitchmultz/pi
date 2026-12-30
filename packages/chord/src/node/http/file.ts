@@ -72,10 +72,10 @@ async function inside(path: string, root: string): Promise<string> {
 
 /** Opens `path`, closed when `context` (the request's scope) aborts; at once when it aborted already. */
 async function opened(path: string, context: Context): Promise<FileHandle> {
-	const file = await open(path, "r");
-	const close = (): void => void file.close().catch(() => {});
 	const signal = context.abortSignal;
 	if (signal === undefined) throw new Error(`fileResponse(${basename(path)}): read outside a request's scope`);
+	const file = await open(path, "r");
+	const close = (): void => void file.close().catch(() => {});
 	if (signal.aborted) close();
 	else signal.addEventListener("abort", close, { once: true });
 	return file;

@@ -65,6 +65,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 			check("mkdir", path);
 			return original.mkdir(path, ...rest);
 		}) as typeof original.mkdir,
+		rename: async (from: string, to: string) => {
+			check("rename", from);
+			return original.rename(from, to);
+		},
 	};
 });
 
@@ -321,6 +325,17 @@ describe("failures of the cache's own files", () => {
 		expect(denied.hit, "a call was refused").toBe(true);
 		denied.hit = false;
 	}
+
+	it("returns the built facet and removes the temporary file when its rename fails", async () => {
+		const { plugin, cache, dir } = await notes();
+		await refusing(
+			(call, path) => call === "rename" && path.startsWith(dir) && path.endsWith(".tmp"),
+			async () => expect((await cache.facet(plugin, "worker", NODE, context)).kind).toBe("script"),
+		);
+		const [key] = await readdir(dir);
+		expect(key).toBeDefined();
+		expect(await readdir(join(dir, key!))).toEqual([]);
+	});
 
 	it("answers the build when the run's directory can't be written, a kept file can't be read, or an input can't", async () => {
 		const { root, plugin, cache, dir } = await notes();

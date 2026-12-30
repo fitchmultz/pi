@@ -217,6 +217,44 @@ describe("the links endpoint", () => {
 		limited.send(new Uint8Array(10));
 		expect([sent, terminated]).toEqual([[10], 1]);
 	});
+
+	it("checks the prior largest frame in constant work and retains duplicates until their last write", () => {
+		const done: ((error?: Error) => void)[] = [];
+		const socket = {
+			OPEN: 1,
+			readyState: 1,
+			bufferedAmount: 0,
+			send: (_data: Uint8Array, complete: (error?: Error) => void) => void done.push(complete),
+			terminate: vi.fn(),
+		};
+		const link = limitedSocket(socket as never);
+		for (let size = 0; size < 32; size++) link.send(new Uint8Array(size));
+		link.send(new Uint8Array(100));
+		link.send(new Uint8Array(100));
+		const limit = 4 * 1024 * 1024;
+		socket.bufferedAmount = limit + 110;
+		const max = vi.spyOn(Math, "max");
+		let calls: number;
+		try {
+			link.send(new Uint8Array(1));
+			calls = max.mock.calls.length;
+		} finally {
+			max.mockRestore();
+		}
+		expect(calls).toBeLessThanOrEqual(1);
+		done[32]!();
+		link.send(new Uint8Array(1));
+		expect(done).toHaveLength(36);
+		done[33]!();
+		socket.bufferedAmount = limit + 41;
+		link.send(new Uint8Array(1));
+		expect(done).toHaveLength(37);
+		socket.bufferedAmount++;
+		// This frame is larger, but cannot count toward the deduction until accepted.
+		link.send(new Uint8Array(100));
+		expect(done).toHaveLength(37);
+		expect(socket.terminate).toHaveBeenCalledOnce();
+	});
 });
 
 describe("plugin sockets", () => {

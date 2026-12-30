@@ -227,7 +227,8 @@ const MAX_UNSENT_BYTES = 4 * 1024 * 1024;
  * snapshots); Chord's flow control keeps a reading client far below it.
  */
 export function limitedSocket(socket: WebSocket): WebSocketLike {
-	const unsent = new Set<{ readonly bytes: number }>();
+	const unsent = new Map<number, number>();
+	let maxBytes = 0;
 	return {
 		get readyState() {
 			return socket.readyState;
@@ -240,17 +241,24 @@ export function limitedSocket(socket: WebSocket): WebSocketLike {
 		},
 		send(data) {
 			if (socket.readyState !== socket.OPEN) return;
-			let sending = 0;
-			for (const frame of unsent) sending = Math.max(sending, frame.bytes);
-			if (socket.bufferedAmount - sending > MAX_UNSENT_BYTES) {
+			if (socket.bufferedAmount - maxBytes > MAX_UNSENT_BYTES) {
 				socket.terminate();
 				return;
 			}
 			// The largest server frame header is 10 bytes.
-			const frame = { bytes: data.byteLength + 10 };
-			unsent.add(frame);
+			const bytes = data.byteLength + 10;
+			unsent.set(bytes, (unsent.get(bytes) ?? 0) + 1);
+			maxBytes = Math.max(maxBytes, bytes);
 			socket.send(data, (error) => {
-				unsent.delete(frame);
+				const remaining = unsent.get(bytes)! - 1;
+				if (remaining > 0) unsent.set(bytes, remaining);
+				else {
+					unsent.delete(bytes);
+					if (bytes === maxBytes) {
+						maxBytes = 0;
+						for (const size of unsent.keys()) maxBytes = Math.max(maxBytes, size);
+					}
+				}
 				if (error) socket.terminate();
 			});
 		},

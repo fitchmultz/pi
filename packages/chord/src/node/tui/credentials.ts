@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { link, open, readFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { flushDir } from "../files/flush-dir.ts";
 
 /** Where the launcher's token comes from. */
@@ -51,7 +52,12 @@ async function pair(
 	}
 	say(`Pairing code ${code}: approve it at ${new URL(`/_chord/pair/${code}`, url)} (signed in as the owner).`);
 	for (;;) {
-		await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+		try {
+			await setTimeout(POLL_MS, undefined, { signal });
+		} catch (error) {
+			if ((error as Error).name === "AbortError") signal.throwIfAborted();
+			throw error;
+		}
 		signal.throwIfAborted();
 		const polled = await post(new URL("/_chord/pair/poll", url), { poll }, signal);
 		if (!polled.ok) throw new Error("terminal: the pairing ended without approval");
@@ -78,20 +84,22 @@ function post(url: URL, body: unknown, signal: AbortSignal): Promise<Response> {
  */
 async function saveToken(path: string, token: string): Promise<void> {
 	const temporary = join(dirname(path), `.${randomBytes(9).toString("base64url")}.tmp`);
-	const handle = await open(temporary, "wx", 0o600);
+	let created = false;
 	try {
-		await handle.writeFile(`${token}\n`);
-		await handle.sync();
+		{
+			await using handle = await open(temporary, "wx", 0o600);
+			created = true;
+			await handle.writeFile(`${token}\n`);
+			await handle.sync();
+		}
+		try {
+			await link(temporary, path);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			return;
+		}
 	} finally {
-		await handle.close();
-	}
-	try {
-		await link(temporary, path);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		return;
-	} finally {
-		await unlink(temporary).catch(() => {});
+		if (created) await unlink(temporary).catch(() => {});
 	}
 	// The new name reaches the disk only when the directory is flushed.
 	await flushDir(dirname(path));

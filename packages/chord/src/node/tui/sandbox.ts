@@ -157,15 +157,31 @@ export class Sandbox {
 	): Promise<Sandbox> {
 		requireSandboxNode();
 		if (Buffer.byteLength(source) > MAX_BUNDLE) throw new Error("terminal: the base bundle exceeds 8 MiB");
+		const frame = startFrame(start, source);
 		// Node resolves its entry before reading it; a symlinked ancestor would need a broader file grant.
-		const directory = await realpath(await mkdtemp(join(tmpdir(), "chord-tui-")));
-		await writeFile(join(directory, BOOTSTRAP_FILE), BOOTSTRAP);
-		const sandbox = new Sandbox(directory, onMessage, onEnd);
-		sandbox.#write(startFrame(start, source));
-		return sandbox;
+		const temporary = await mkdtemp(join(tmpdir(), "chord-tui-"));
+		let child: ChildProcessWithoutNullStreams | undefined;
+		try {
+			const directory = await realpath(temporary);
+			await writeFile(join(directory, BOOTSTRAP_FILE), BOOTSTRAP);
+			child = spawn(process.execPath, sandboxFlags(join(directory, BOOTSTRAP_FILE)), {
+				stdio: ["pipe", "pipe", "pipe"],
+				env: sandboxEnvironment(),
+				cwd: directory,
+				windowsHide: true,
+			});
+			const sandbox = new Sandbox(child, directory, onMessage, onEnd);
+			sandbox.#write(frame);
+			return sandbox;
+		} catch (error) {
+			child?.kill("SIGKILL");
+			await rm(temporary, { recursive: true, force: true }).catch(() => {});
+			throw error;
+		}
 	}
 
 	private constructor(
+		child: ChildProcessWithoutNullStreams,
 		directory: string,
 		onMessage: (message: SandboxMessage) => void,
 		onEnd: (reason: string) => void,
@@ -173,12 +189,7 @@ export class Sandbox {
 		this.#directory = directory;
 		this.#onMessage = onMessage;
 		this.#onEnd = onEnd;
-		this.#child = spawn(process.execPath, sandboxFlags(join(directory, BOOTSTRAP_FILE)), {
-			stdio: ["pipe", "pipe", "pipe"],
-			env: sandboxEnvironment(),
-			cwd: directory,
-			windowsHide: true,
-		});
+		this.#child = child;
 		this.#exited = new Promise((resolve) => this.#child.once("close", () => resolve()));
 		this.#child.stdout.on("data", (chunk: Buffer) => this.#read(chunk));
 		// Dropped: the sandbox writes only through the bridge, and the terminal is the launcher's.

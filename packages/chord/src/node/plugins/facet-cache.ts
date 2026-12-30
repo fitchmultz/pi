@@ -11,7 +11,7 @@
 // lies in its root, its linked repositories or the API's files, all in `under`). The cache's own file system failures
 // are misses (a read, a listing, a hash) or keep nothing (a write): a lookup answers what the build answers.
 
-import { lstat, mkdir, readdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { version as esbuildVersion } from "esbuild";
 import { awaitWithContext, type Context } from "../../context/index.ts";
@@ -129,16 +129,21 @@ export class FacetCache {
 		const text = JSON.stringify(kept);
 		const name = `${contentHash(Buffer.from(text))}${KEPT}`;
 		const dir = join(this.#dir, key);
+		let aside: string | undefined;
+		let moved = false;
 		try {
 			// Not recursive: a run's directory removed (the run ended or was stopped) is never made again.
 			await mkdir(dir).catch((error: NodeJS.ErrnoException) => {
 				if (error.code !== "EEXIST") throw error;
 			});
-			const aside = join(dir, `${name}.${process.pid}.${crypto.randomUUID()}.tmp`);
+			aside = join(dir, `${name}.${process.pid}.${crypto.randomUUID()}.tmp`);
 			await writeFile(aside, text);
 			await rename(aside, join(dir, name));
+			moved = true;
 		} catch {
 			return;
+		} finally {
+			if (aside !== undefined && !moved) await unlink(aside).catch(() => {});
 		}
 		// `#take` made the key's map before any build of it.
 		this.#kept.get(key)!.set(name, kept);

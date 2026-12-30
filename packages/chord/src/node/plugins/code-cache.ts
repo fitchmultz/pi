@@ -9,7 +9,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Script } from "node:vm";
 
@@ -51,11 +51,14 @@ export class CodeCache {
 
 	/** Writes `data` as `digest` in `folder` (a temporary file renamed: a reader never sees half of it). */
 	async #write(folder: string, digest: string, data: Buffer): Promise<void> {
+		let temporary: string | undefined;
+		let moved = false;
 		try {
 			await mkdir(folder, { recursive: true });
-			const temporary = join(folder, `.${digest}.${process.pid}.${Math.random().toString(36).slice(2)}`);
+			temporary = join(folder, `.${digest}.${process.pid}.${Math.random().toString(36).slice(2)}`);
 			await writeFile(temporary, data);
 			await rename(temporary, join(folder, digest));
+			moved = true;
 			// Another digest is an older or newer build of the facet: a process still running it compiles from the source
 			// at its next evaluation.
 			for (const name of await readdir(folder)) {
@@ -63,6 +66,8 @@ export class CodeCache {
 			}
 		} catch {
 			// A cache: a write that failed keeps nothing.
+		} finally {
+			if (temporary !== undefined && !moved) await unlink(temporary).catch(() => {});
 		}
 	}
 }

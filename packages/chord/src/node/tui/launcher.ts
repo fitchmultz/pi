@@ -41,6 +41,9 @@ export type TerminalOptions = {
 /** A running terminal client: its exit code once it ends, and its stop. */
 export type RunningTerminal = { readonly exited: Promise<number>; stop(): Promise<void> };
 
+/** One sandbox's action being confirmed, and the frames it cannot draw over the prompt. */
+type Confirmation = { readonly held: string[]; heldBytes: number };
+
 /** The terminal surface's files (the server's `TUI_PREFIX`). */
 const PREFIX = "/_chord/tui/";
 
@@ -123,22 +126,19 @@ class Launcher {
 	readonly #input: NonNullable<TerminalOptions["input"]>;
 	readonly #output: NonNullable<TerminalOptions["output"]>;
 	readonly #sockets = new Map<number, WebSocket>();
+	readonly #abort = new AbortController();
 	#sandbox: Sandbox | undefined;
+	#restarting = false;
 	/** The running base bundle's hash: an `outdated` sandbox restarts only for another. */
 	#base = "";
-	/**
-	 * Whether an action is being confirmed (one at a time), from its request to its end: meanwhile the sandbox's frames
-	 * are held (`#held`, at most `MAX_HELD` bytes), so nothing draws over the prompt, even before it appears.
-	 */
-	#confirming = false;
+	/** The current sandbox can confirm one action at a time, holding its output from request to completion. */
+	#confirmation: Confirmation | undefined;
 	/** The running sandbox's requests being answered (at most `MAX_REQUESTS`). */
 	#requests = 0;
 	/** The prompt open: its lines, its answer, and when its keys start to count. Keys go to it, not the sandbox. */
 	#prompt:
 		| { readonly lines: readonly string[]; readonly answer: (yes: boolean) => void; readonly ready: number }
 		| undefined;
-	#held: string[] = [];
-	#heldBytes = 0;
 	#finished = false;
 	#exit!: (code: number) => void;
 	readonly exited = new Promise<number>((resolve) => {
@@ -155,6 +155,7 @@ class Launcher {
 		else if (Date.now() >= this.#prompt.ready) this.#answered(text === "y" || text === "Y");
 	};
 	readonly #onResize = (): void => {
+		if (this.#finished) return;
 		if (this.#prompt !== undefined) this.#drawPrompt();
 		this.#sandbox?.post({ kind: "resize", columns: this.#columns, rows: this.#rows });
 	};
@@ -194,6 +195,7 @@ class Launcher {
 	/** Downloads the base bundle and the plugins, starts the sandbox and takes the terminal. */
 	async start(): Promise<void> {
 		await this.#startSandbox();
+		if (this.#finished) return;
 		if (this.#input.isTTY === true) this.#input.setRawMode?.(true);
 		this.#input.on("data", this.#onInput);
 		this.#output.on("resize", this.#onResize);
@@ -207,6 +209,7 @@ class Launcher {
 	async finish(code: number): Promise<void> {
 		if (this.#finished) return;
 		this.#finished = true;
+		this.#abort.abort();
 		this.#input.off("data", this.#onInput);
 		this.#output.off("resize", this.#onResize);
 		process.off("exit", this.#onExit);
@@ -214,6 +217,7 @@ class Launcher {
 		if (this.#input.isTTY === true) this.#input.setRawMode?.(false);
 		this.#prompt?.answer(false);
 		this.#prompt = undefined;
+		this.#discardConfirmation();
 		this.#output.write(RESET_MODES);
 		this.#closeSockets();
 		await this.#sandbox?.terminate();
@@ -224,6 +228,7 @@ class Launcher {
 	async #startSandbox(): Promise<void> {
 		const start = JSON.parse(await this.#get(`${PREFIX}start`)) as TuiStart;
 		const [source, combined] = await Promise.all([this.#get(start.script), this.#get(start.combined)]);
+		if (this.#finished) return;
 		this.#base = start.base;
 		const colors =
 			this.#options.colors ?? (/truecolor|24bit/.test(process.env.COLORTERM ?? "") ? "truecolor" : "256");
@@ -237,16 +242,19 @@ class Launcher {
 			locales: this.#options.locales ?? systemLocales(),
 		} as const;
 		this.#requests = 0;
-		this.#sandbox = await Sandbox.start(
+		const sandbox = await Sandbox.start(
 			source,
 			bridge,
 			(message) => this.#message(message),
 			() => void this.finish(1),
 		);
+		if (this.#finished) await sandbox.terminate();
+		else this.#sandbox = sandbox;
 	}
 
 	/** One message of the sandbox; one the launcher fails on ends the client, never the launcher's process. */
 	#message(message: SandboxMessage): void {
+		if (this.#finished) return;
 		try {
 			this.#handle(message);
 		} catch {
@@ -285,10 +293,11 @@ class Launcher {
 
 	/** Writes the sandbox's frame through the output filter (held while a prompt is open); one over 64 KiB is dropped. */
 	#write(data: string): void {
-		if (this.#confirming) {
-			if (typeof data === "string" && this.#heldBytes + data.length <= MAX_HELD) {
-				this.#held.push(data);
-				this.#heldBytes += data.length;
+		const confirmation = this.#confirmation;
+		if (confirmation !== undefined) {
+			if (typeof data === "string" && confirmation.heldBytes + data.length <= MAX_HELD) {
+				confirmation.held.push(data);
+				confirmation.heldBytes += data.length;
 			}
 			return;
 		}
@@ -302,7 +311,8 @@ class Launcher {
 	/** Opens socket `socket` to the links endpoint with the launcher's token, relaying it to the sandbox. */
 	#openSocket(socket: number): void {
 		// A few at a time: the connection loop needs one; a runaway sandbox gets no more.
-		if (this.#sockets.size >= MAX_SOCKETS) {
+		const replaced = this.#sockets.get(socket);
+		if (replaced === undefined && this.#sockets.size >= MAX_SOCKETS) {
 			this.#sandbox?.post({ kind: "socket_closed", socket });
 			return;
 		}
@@ -310,8 +320,12 @@ class Launcher {
 		target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
 		const ws = new WebSocket(target, { headers: this.#headers });
 		this.#sockets.set(socket, ws);
-		ws.on("open", () => this.#sandbox?.post({ kind: "socket_opened", socket }));
+		ws.on("open", () => {
+			if (this.#sockets.get(socket) !== ws) return;
+			this.#sandbox?.post({ kind: "socket_opened", socket });
+		});
 		ws.on("message", (data: Buffer) => {
+			if (this.#sockets.get(socket) !== ws) return;
 			this.#sandbox?.post({ kind: "socket_message", socket, bytes: new Uint8Array(data) });
 		});
 		const closed = (): void => {
@@ -321,6 +335,7 @@ class Launcher {
 		};
 		ws.on("close", closed);
 		ws.on("error", closed);
+		replaced?.terminate();
 	}
 
 	/**
@@ -349,13 +364,13 @@ class Launcher {
 			if (request.kind === "fetch") value = await this.#get(terminalFile(request.path, this.#url));
 			else if (request.kind === "base") value = JSON.parse(await this.#get(`${PREFIX}base`));
 			else if (request.kind === "attach") {
-				const file = await this.#confirm(() => attach(request.path, this.#prompter()));
+				const file = await this.#confirm((terminal) => attach(request.path, terminal));
 				if (file !== null) {
 					sandbox.post({ kind: "attached", id, name: file.name, bytes: file.bytes });
 					return;
 				}
 				value = null;
-			} else value = await this.#confirm(() => act(request, this.#prompter(), this.#options.opener));
+			} else value = await this.#confirm((terminal) => act(request, terminal, this.#options.opener));
 			sandbox.post({ kind: "reply", id, value });
 		} catch (error) {
 			sandbox.post({ kind: "refused", id, message: error instanceof Error ? error.message : String(error) });
@@ -368,26 +383,36 @@ class Launcher {
 	 * Runs the action `run` (it asks the user), one at a time: a second is refused while one runs. Afterwards the held
 	 * frames are written and the sandbox asked to redraw.
 	 */
-	async #confirm<T>(run: () => Promise<T>): Promise<T> {
-		if (this.#confirming) throw new Error("terminal: a prompt is open");
-		this.#confirming = true;
+	async #confirm<T>(run: (terminal: PromptTerminal) => Promise<T>): Promise<T> {
+		if (this.#confirmation !== undefined) throw new Error("terminal: a prompt is open");
+		const sandbox = this.#sandbox;
+		const confirmation: Confirmation = { held: [], heldBytes: 0 };
+		this.#confirmation = confirmation;
 		try {
-			return await run();
+			return await run(this.#prompter(confirmation));
 		} finally {
-			this.#confirming = false;
-			const held = this.#held;
-			this.#held = [];
-			this.#heldBytes = 0;
-			for (const frame of held) this.#write(frame);
-			this.#sandbox?.post({ kind: "resize", columns: this.#columns, rows: this.#rows });
+			if (this.#confirmation === confirmation) {
+				this.#confirmation = undefined;
+				if (!this.#finished && this.#sandbox === sandbox) {
+					for (const frame of confirmation.held) this.#write(frame);
+					this.#onResize();
+				}
+			}
 		}
 	}
 
+	/** Release held frames even when a retired action is still waiting on its opener. */
+	#discardConfirmation(): void {
+		if (this.#confirmation !== undefined) this.#confirmation.held.length = 0;
+		this.#confirmation = undefined;
+	}
+
 	/** The launcher's own prompt on the real terminal, for the action being confirmed: its key not the sandbox's. */
-	#prompter(): PromptTerminal {
+	#prompter(confirmation: Confirmation): PromptTerminal {
 		return {
 			columns: this.#columns,
 			ask: (lines) => {
+				if (this.#confirmation !== confirmation) return Promise.resolve(false);
 				// Shown whole or not at all: a prompt is never cut.
 				if (promptLines(lines, this.#columns).length >= this.#rows) {
 					return Promise.reject(new Error("terminal: the prompt does not fit the terminal"));
@@ -397,7 +422,9 @@ class Launcher {
 					this.#drawPrompt();
 				});
 			},
-			write: (data) => this.#output.write(data),
+			write: (data) => {
+				if (this.#confirmation === confirmation) this.#output.write(data);
+			},
 		};
 	}
 
@@ -426,20 +453,33 @@ class Launcher {
 
 	/** The sandbox says its code is outdated: a new sandbox only when the server's base bundle is another. */
 	async #outdated(): Promise<void> {
-		const base = JSON.parse(await this.#get(`${PREFIX}base`).catch(() => "null")) as unknown;
+		if (this.#finished) return;
+		let base: unknown;
+		try {
+			base = JSON.parse(await this.#get(`${PREFIX}base`));
+		} catch {
+			return;
+		}
 		if (typeof base === "string" && base !== this.#base) await this.#restart();
 	}
 
 	/** The server has a new base bundle: a new sandbox with it, the old one ended. */
 	async #restart(): Promise<void> {
-		this.#closeSockets();
-		await this.#sandbox?.terminate();
-		this.#sandbox = undefined;
+		if (this.#finished || this.#restarting) return;
+		this.#restarting = true;
 		try {
+			this.#discardConfirmation();
+			if (this.#prompt !== undefined) this.#answered(false);
+			this.#closeSockets();
+			await this.#sandbox?.terminate();
+			this.#sandbox = undefined;
+			if (this.#finished) return;
 			await this.#startSandbox();
 			this.#onResize();
 		} catch {
 			await this.finish(1);
+		} finally {
+			this.#restarting = false;
 		}
 	}
 
@@ -450,10 +490,15 @@ class Launcher {
 
 	/** The text at `path` on the server, signed in; at most 8 MiB, read no further. */
 	async #get(path: string): Promise<string> {
-		const response = await fetch(new URL(path, this.#url), { headers: this.#headers });
-		if (!response.ok || response.body === null) throw new Error(`terminal: GET ${path} answered ${response.status}`);
-		if (Number(response.headers.get("content-length") ?? 0) > MAX_BUNDLE)
+		const response = await fetch(new URL(path, this.#url), { headers: this.#headers, signal: this.#abort.signal });
+		if (!response.ok || response.body === null) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(`terminal: GET ${path} answered ${response.status}`);
+		}
+		if (Number(response.headers.get("content-length") ?? 0) > MAX_BUNDLE) {
+			void response.body.cancel().catch(() => {});
 			throw new Error(`terminal: ${path} exceeds 8 MiB`);
+		}
 		const chunks: Uint8Array[] = [];
 		let size = 0;
 		for await (const chunk of response.body) {

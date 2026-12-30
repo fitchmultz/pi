@@ -3,8 +3,9 @@
 // digest's file replaces the facet's older ones; its own file system failures are misses. Nothing of a script stays:
 // a facet evaluated from kept code, its script, and a facet a runtime's reload replaced are collected once dropped.
 
+import type * as FsPromises from "node:fs/promises";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
 import { local, str } from "../../../src/contracts/index.ts";
@@ -20,7 +21,21 @@ import {
 	type PluginScript,
 } from "../../../src/node/plugins/index.ts";
 import { expectCollected } from "../../support.ts";
+import { waitFor } from "../../wait-for.ts";
 import { HOST_PACKAGES, KINDS, tempRoot, writePlugin } from "./support.ts";
+
+const beforeRename = vi.hoisted(() => vi.fn<(from: string) => void>());
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const original = await importOriginal<typeof FsPromises>();
+	return {
+		...original,
+		rename: async (from: string, to: string) => {
+			beforeRename(from);
+			return original.rename(from, to);
+		},
+	};
+});
 
 /** Writes plugin `<name>` serving `test.<name>` labelled `label` from its worker facet. */
 async function plugin(root: string, name: string, label: string): Promise<void> {
@@ -144,6 +159,27 @@ describe("compiling from kept code", () => {
 			expect(typeof facet.setup).toBe("function");
 		}
 		expect(cache.compile(built.source, "/probe.js", "a", "worker", built.digest).cached).toBe(false);
+	});
+
+	it("removes code left aside when renaming it into the cache fails", async () => {
+		const dir = await tempRoot();
+		const cache = new CodeCache(dir);
+		const attempted = Promise.withResolvers<string>();
+		beforeRename.mockImplementation((from) => {
+			if (dirname(dirname(from)) !== dir) return;
+			attempted.resolve(from);
+			throw new Error("test: cache rename failed");
+		});
+		try {
+			const compiled = cache.compile("40 + 2", "/probe.js", "a", "worker", "digest");
+			expect(compiled.script.runInThisContext()).toBe(42);
+			cache.keep(compiled, "a", "worker", "digest");
+			const from = await attempted.promise;
+			expect(basename(from)).toMatch(/^\.digest\./);
+			await waitFor(async () => expect(await readdir(dirname(from))).toEqual([]));
+		} finally {
+			beforeRename.mockReset();
+		}
 	});
 });
 
