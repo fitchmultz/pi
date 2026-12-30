@@ -163,6 +163,24 @@ describe("SettingsSelectorComponent", () => {
 		expect(output).toContain("→   other");
 	});
 
+	it("does not advance the per-model thinking picker when no models are available", () => {
+		const config = {
+			defaultModel: "not set",
+			availableDefaultModels: [],
+			modelThinkingLevels: {},
+		} as unknown as SettingsConfig;
+		const list = new SettingsSelectorComponent(config, {
+			onCancel: vi.fn(),
+		} as unknown as SettingsCallbacks).getSettingsList();
+		list.selectItem("model-thinking");
+		list.handleInput("\r");
+		list.handleInput("\r");
+		const output = stripAnsi(list.render(100).join("\n"));
+		expect(output).toContain("Step 1/2");
+		expect(output).toContain("No models available");
+		expect(output).not.toContain("Step 2/2");
+	});
+
 	it("keeps the configured per-model thinking level marked while browsing", async () => {
 		harness = await createHarness({
 			models: [{ id: "thinking-model", reasoning: true }],

@@ -21,7 +21,7 @@ export class ExtensionSelectorComponent extends ListContainer {
 	private options: string[];
 	private selectedIndex = 0;
 	private listContainer: Container;
-	private onSelectCallback: (option: string) => void;
+	private onSelectCallback: (option: string, index: number) => void;
 	private onCancelCallback: () => void;
 	private titleText: Text;
 	private baseTitle: string;
@@ -31,7 +31,7 @@ export class ExtensionSelectorComponent extends ListContainer {
 	constructor(
 		title: string,
 		options: string[],
-		onSelect: (option: string) => void,
+		onSelect: (option: string, index: number) => void,
 		onCancel: () => void,
 		opts?: ExtensionSelectorOptions,
 	) {
@@ -101,12 +101,11 @@ export class ExtensionSelectorComponent extends ListContainer {
 			const text = isSelected
 				? theme.fg("accent", "→ ") + theme.fg("accent", this.options[i])
 				: `  ${theme.fg("text", this.options[i])}`;
-			const option = this.options[i]!;
 			this.listContainer.addChild(
 				listMouseRegion(
 					new Text(text, 1, 0),
 					() => this.highlight(i),
-					() => this.selectOption(option),
+					() => this.selectOption(i),
 				),
 			);
 		}
@@ -122,8 +121,9 @@ export class ExtensionSelectorComponent extends ListContainer {
 		this.updateList();
 	}
 
-	private selectOption(option: string | undefined): void {
-		if (option) this.onSelectCallback(option);
+	private selectOption(index: number): void {
+		const option = this.options[index];
+		if (option !== undefined) this.onSelectCallback(option, index);
 	}
 
 	handleInput(keyData: string): void {
@@ -131,11 +131,13 @@ export class ExtensionSelectorComponent extends ListContainer {
 		if (kb.matches(keyData, "app.tools.expand")) {
 			this.onToggleToolsExpanded?.();
 		} else if (kb.matches(keyData, "tui.select.up") || keyData === "k") {
+			if (this.options.length === 0) return;
 			this.highlight(Math.max(0, this.selectedIndex - 1));
 		} else if (kb.matches(keyData, "tui.select.down") || keyData === "j") {
+			if (this.options.length === 0) return;
 			this.highlight(Math.min(this.options.length - 1, this.selectedIndex + 1));
 		} else if (kb.matches(keyData, "tui.select.confirm") || keyData === "\n") {
-			this.selectOption(this.options[this.selectedIndex]);
+			this.selectOption(this.selectedIndex);
 		} else if (kb.matches(keyData, "tui.select.cancel")) {
 			this.onCancelCallback();
 		}

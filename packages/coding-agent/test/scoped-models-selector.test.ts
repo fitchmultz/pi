@@ -60,6 +60,24 @@ describe("scoped models selector", () => {
 		return selector;
 	}
 
+	it("keeps the moved model selected when the filter hides its neighbors", async () => {
+		const models = [
+			{ id: "other-first", name: "", enabled: true },
+			{ id: "match", name: "", enabled: true },
+			{ id: "other-last", name: "", enabled: true },
+			{ id: "disabled", name: "", enabled: false },
+		];
+		const selector = await createSelector(models);
+		for (const char of "match") selector.handleInput(char);
+
+		selector.handleInput("\x1b[1;3A");
+		expect(stripAnsi(selector.render(120).join("\n"))).toContain("→ ✓ match");
+		selector.handleInput("\x1b[1;3B");
+		expect(stripAnsi(selector.render(120).join("\n"))).toContain("→ ✓ match");
+		selector.handleInput("\r");
+		expect(models.map((model) => model.enabled)).toEqual([true, false, true, false]);
+	});
+
 	// #5916
 	it("shows model names that differ from the ID", async () => {
 		const selector = await createSelector([

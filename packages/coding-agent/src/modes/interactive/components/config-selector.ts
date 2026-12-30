@@ -368,15 +368,8 @@ class ResourceList implements Component, Focusable {
 
 	updateItem(item: ResourceItem, enabled: boolean): void {
 		item.enabled = enabled;
-		// Update in groups too
-		for (const group of this.groups) {
-			for (const subgroup of group.subgroups) {
-				const found = subgroup.items.find((i) => i.path === item.path && i.resourceType === item.resourceType);
-				if (found) {
-					found.enabled = enabled;
-					return;
-				}
-			}
+		if (this.writeScope === "global") {
+			this.inheritedEnabledByKey.set(this.getResourceItemKey(item), enabled);
 		}
 	}
 
@@ -636,7 +629,8 @@ class ResourceList implements Component, Focusable {
 			const state = this.getProjectOverrideState(item);
 			if (state === "load") return theme.fg("success", "[+]");
 			if (state === "unload") return theme.fg("warning", "[-]");
-			return theme.fg("dim", item.enabled ? "[x]" : "[ ]");
+			const enabled = this.inheritedEnabledByKey.get(this.getResourceItemKey(item)) ?? item.enabled;
+			return theme.fg("dim", enabled ? "[x]" : "[ ]");
 		}
 		return item.enabled ? theme.fg("success", "[x]") : theme.fg("dim", "[ ]");
 	}

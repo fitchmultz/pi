@@ -26,6 +26,44 @@ describe("config selector search", () => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
+	it("reflects global toggles in inherited project checkboxes and override cycling", () => {
+		const agentDir = join(tempDir, "agent");
+		const paths: ResolvedPaths = {
+			extensions: [
+				{
+					path: join(agentDir, "extensions", "test.ts"),
+					enabled: true,
+					metadata: { source: "auto", scope: "user", origin: "top-level", baseDir: agentDir },
+				},
+			],
+			skills: [],
+			prompts: [],
+			themes: [],
+		};
+		const settings = SettingsManager.fromStorage(new InMemorySettingsStorage(), { projectTrusted: true });
+		const selector = new ConfigSelectorComponent(
+			{ global: paths, project: paths },
+			settings,
+			tempDir,
+			agentDir,
+			() => {},
+			() => {},
+			() => {},
+		);
+		const list = selector.getResourceList();
+		const render = () => stripAnsi(list.render(100).join("\n"));
+
+		list.handleInput(" ");
+		list.handleInput("\t");
+		expect(render()).toContain("[ ] test.ts  inherited global");
+		list.handleInput(" ");
+		expect(render()).toContain("[+] test.ts  project load");
+		list.handleInput(" ");
+		expect(render()).toContain("[-] test.ts  project unload");
+		list.handleInput(" ");
+		expect(render()).toContain("[ ] test.ts  inherited global");
+	});
+
 	it("keeps the selection when a cursor key leaves the query unchanged", () => {
 		const packageRoot = join(tempDir, "pkg");
 		const resolvedPaths: ResolvedPaths = {

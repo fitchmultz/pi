@@ -94,6 +94,46 @@ describe("ToolExecutionComponent parity", () => {
 		expect(renderers.renderResult).toHaveBeenCalledTimes(1);
 	});
 
+	test("disposes replaced renderer rows, including on throw, but keeps reused rows alive", () => {
+		const row = (text: string) => Object.assign(new Text(text), { dispose: vi.fn() });
+		const oldCall = row("old call");
+		const oldResult = row("old result");
+		const newCall = row("new call");
+		const newResult = row("new result");
+		let phase: "reuse" | "replace" | "throw" = "reuse";
+		const renderers: ToolRenderers = {
+			renderCall: (_args, _theme, { lastComponent }) => {
+				if (phase === "throw") throw new Error("call render failed");
+				return phase === "replace" ? newCall : (lastComponent ?? oldCall);
+			},
+			renderResult: (_result, _options, _theme, { lastComponent }) => {
+				if (phase === "throw") throw new Error("result render failed");
+				return phase === "replace" ? newResult : (lastComponent ?? oldResult);
+			},
+		};
+		const component = new ToolExecutionComponent("example", "id", {}, {}, renderers, createFakeTui(), ".");
+		component.updateResult({ content: [{ type: "text", text: "fallback result" }], isError: false });
+		component.setExpanded(true);
+		expect(oldCall.dispose).not.toHaveBeenCalled();
+		expect(oldResult.dispose).not.toHaveBeenCalled();
+
+		phase = "replace";
+		component.setExpanded(false);
+		expect(oldCall.dispose).toHaveBeenCalledOnce();
+		expect(oldResult.dispose).toHaveBeenCalledOnce();
+		expect(newCall.dispose).not.toHaveBeenCalled();
+		expect(newResult.dispose).not.toHaveBeenCalled();
+
+		phase = "throw";
+		component.setExpanded(true);
+		expect(newCall.dispose).toHaveBeenCalledOnce();
+		expect(newResult.dispose).toHaveBeenCalledOnce();
+		expect(stripAnsi(component.render(80).join("\n"))).toContain("fallback result");
+		component.dispose();
+		expect(newCall.dispose).toHaveBeenCalledOnce();
+		expect(newResult.dispose).toHaveBeenCalledOnce();
+	});
+
 	test("activates self-shell tool images at their rendered rows", () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		const encoded: string[] = [];

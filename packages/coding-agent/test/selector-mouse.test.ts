@@ -227,7 +227,7 @@ describe("fullscreen selector mouse input", () => {
 	});
 
 	it("scrolls extension choices over the header, clamps at both ends, and only selects on release", async () => {
-		const select = vi.fn<(option: string) => void>();
+		const select = vi.fn<(option: string, index: number) => void>();
 		const component = new ExtensionSelectorComponent(
 			"Pick a fruit",
 			["Apple", "Banana"],
@@ -259,7 +259,7 @@ describe("fullscreen selector mouse input", () => {
 				findRow(terminal, "→ Apple");
 				expect(select).not.toHaveBeenCalled();
 				release(terminal, apple);
-				expect(select).toHaveBeenCalledExactlyOnceWith("Apple");
+				expect(select).toHaveBeenCalledExactlyOnceWith("Apple", 0);
 			},
 		);
 	});

@@ -112,38 +112,46 @@ describe("InteractiveMode.handleCtrlZ", () => {
 		expect(ui.requestRender).toHaveBeenCalledWith(true);
 	});
 
-	test("cleans up the temporary handlers if suspension fails", () => {
-		const ui: FakeUi = {
-			start: vi.fn(),
-			stop: vi.fn(),
-			requestRender: vi.fn(),
-		};
-		const context: HandleCtrlZThis = { ui };
-		const keepAliveHandle = setTimeout(() => undefined, 0);
-		clearTimeout(keepAliveHandle);
-		const suspendError = new Error("suspend failed");
+	test.skipIf(process.platform === "win32")(
+		"restores the terminal and removes the resume listener if suspension fails",
+		() => {
+			const ui: FakeUi = {
+				start: vi.fn(),
+				stop: vi.fn(),
+				requestRender: vi.fn(),
+			};
+			const context = { ui, programResume: { reportAgain: vi.fn() }, showError: vi.fn() };
+			const keepAliveHandle = setTimeout(() => undefined, 0);
+			clearTimeout(keepAliveHandle);
+			const suspendError = new Error("suspend failed");
 
-		const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockReturnValue(keepAliveHandle);
-		const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => undefined);
-		vi.spyOn(process, "on").mockImplementation(
-			((_event: string, _listener: () => void) => process) as typeof process.on,
-		);
-		const removeListenerSpy = vi
-			.spyOn(process, "removeListener")
-			.mockImplementation(((_event: string, _listener: () => void) => process) as typeof process.removeListener);
-		vi.spyOn(process, "once").mockImplementation(
-			((_event: string, _listener: () => void) => process) as typeof process.once,
-		);
-		vi.spyOn(process, "kill").mockImplementation(() => {
-			throw suspendError;
-		});
+			const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockReturnValue(keepAliveHandle);
+			const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => undefined);
+			vi.spyOn(process, "on").mockImplementation(
+				((_event: string, _listener: () => void) => process) as typeof process.on,
+			);
+			const removeListenerSpy = vi
+				.spyOn(process, "removeListener")
+				.mockImplementation(((_event: string, _listener: () => void) => process) as typeof process.removeListener);
+			const once = vi
+				.spyOn(process, "once")
+				.mockImplementation(((_event: string, _listener: () => void) => process) as typeof process.once);
+			vi.spyOn(process, "kill").mockImplementation(() => {
+				throw suspendError;
+			});
 
-		expect(() => callHandleCtrlZ(context)).toThrow(suspendError);
-		expect(ui.stop).toHaveBeenCalledTimes(1);
-		expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-		expect(clearIntervalSpy).toHaveBeenCalledWith(keepAliveHandle);
-		expect(removeListenerSpy).toHaveBeenCalledWith("SIGINT", expect.any(Function));
-		expect(ui.start).not.toHaveBeenCalled();
-		expect(ui.requestRender).not.toHaveBeenCalled();
-	});
+			callHandleCtrlZ(context);
+			expect(ui.stop).toHaveBeenCalledTimes(1);
+			expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+			expect(clearIntervalSpy).toHaveBeenCalledWith(keepAliveHandle);
+			expect(removeListenerSpy).toHaveBeenCalledWith("SIGINT", expect.any(Function));
+			const resume = once.mock.calls.find(([signal]) => signal === "SIGCONT")?.[1];
+			expect(resume).toBeTypeOf("function");
+			expect(removeListenerSpy).toHaveBeenCalledWith("SIGCONT", resume);
+			expect(ui.start).toHaveBeenCalledOnce();
+			expect(context.programResume.reportAgain).toHaveBeenCalledOnce();
+			expect(ui.requestRender).toHaveBeenCalledWith(true);
+			expect(context.showError).toHaveBeenCalledWith("Could not suspend: suspend failed");
+		},
+	);
 });

@@ -20,6 +20,26 @@ beforeEach(() => {
 	setKeybindings(new KeybindingsManager());
 });
 
+test.each(["\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~"])("keeps the empty tree cursor stable for %j", (key) => {
+	const tree = buildTree([userMessage("root", null, "original")]);
+	const selected: string[] = [];
+	const selector = new TreeSelectorComponent(
+		tree,
+		"root",
+		30,
+		(id) => selected.push(id),
+		() => {},
+	);
+	selector.handleInput("unmatched");
+	selector.handleInput(key);
+	expect(Reflect.get(selector.getTreeList(), "selectedIndex")).toBe(0);
+	selector.handleInput("\r");
+	expect(selected).toEqual([]);
+	selector.handleInput("\x1b");
+	selector.handleInput("\r");
+	expect(selected).toEqual(["root"]);
+});
+
 // Helper to create a user message entry
 function userMessage(id: string, parentId: string | null, content: string): SessionMessageEntry {
 	return {

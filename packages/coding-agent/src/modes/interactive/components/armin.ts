@@ -86,23 +86,24 @@ export class ArminComponent implements Component {
 	}
 
 	render(width: number): string[] {
+		if (width <= 0) return [];
 		if (width === this.cachedWidth && this.cachedVersion === this.gridVersion) {
 			return this.cachedLines;
 		}
 
 		const padding = 1;
-		const availableWidth = width - padding;
+		const availableWidth = Math.max(0, width - padding);
 
 		this.cachedLines = this.currentGrid.map((row) => {
 			// Clip row to available width before applying color
 			const clipped = row.slice(0, availableWidth).join("");
-			const padRight = Math.max(0, width - padding - clipped.length);
+			const padRight = availableWidth - clipped.length;
 			return ` ${theme.fg("accent", clipped)}${" ".repeat(padRight)}`;
 		});
 
 		// Add "ARMIN SAYS HI" at the end
-		const message = "ARMIN SAYS HI";
-		const msgPadRight = Math.max(0, width - padding - message.length);
+		const message = "ARMIN SAYS HI".slice(0, availableWidth);
+		const msgPadRight = availableWidth - message.length;
 		this.cachedLines.push(` ${theme.fg("accent", message)}${" ".repeat(msgPadRight)}`);
 
 		this.cachedWidth = width;
@@ -189,6 +190,7 @@ export class ArminComponent implements Component {
 				this.stopAnimation();
 			}
 		}, 1000 / fps);
+		this.interval.unref?.();
 	}
 
 	private stopAnimation(): void {

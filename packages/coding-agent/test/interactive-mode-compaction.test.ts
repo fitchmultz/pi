@@ -1,6 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { Container } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
+import type { PromptOptions } from "../src/core/agent-session.ts";
 import type { SessionEntry } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { WorkingSessionGate } from "../src/core/working-session.ts";
@@ -138,9 +139,7 @@ describe("InteractiveMode compaction events", () => {
 			isInitialized: true,
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
-			autoCompactionEscapeHandler: undefined as (() => void) | undefined,
-			autoCompactionLoader: undefined,
-			defaultEditor: {},
+			escapeOverrides: new Map(),
 			statusContainer: { clear: vi.fn() },
 			chatContainer: { children: [], clear: vi.fn(), removeChild: vi.fn(), addChild: vi.fn() },
 			bashComponent: undefined,
@@ -352,8 +351,59 @@ describe("InteractiveMode compaction events", () => {
 
 		await flushCompactionQueue.call(fakeThis, { willRetry: false });
 
-		expect(fakeThis.session.prompt).toHaveBeenCalledWith("change direction", { streamingBehavior: "steer" });
+		expect(fakeThis.session.prompt).toHaveBeenCalledWith(
+			"change direction",
+			expect.objectContaining({ streamingBehavior: "steer" }),
+		);
 		expect(fakeThis.compactionQueuedMessages).toEqual([]);
 		expect(fakeThis.showError).not.toHaveBeenCalled();
+	});
+
+	test("restores only unaccepted compaction prompts ahead of newer input, once, without clearing agent queues", async () => {
+		const run = Promise.withResolvers<void>();
+		const reachedSteer = Promise.withResolvers<void>();
+		const steer = Promise.withResolvers<void>();
+		const command = { text: "/record", mode: "steer" as const };
+		const first = { text: "start a run", mode: "steer" as const };
+		const accepted = { text: "accepted follow-up", mode: "followUp" as const };
+		const rejected = { text: "rejected steer", mode: "steer" as const };
+		const last = { text: "not attempted", mode: "followUp" as const };
+		const incoming = { text: "arrived while flushing", mode: "followUp" as const };
+		const existing = ["unrelated agent message"];
+		const context = {
+			compactionQueuedMessages: [command, first, accepted, rejected, last],
+			session: {
+				prompt: vi.fn((text: string, options?: PromptOptions) => {
+					if (text === command.text) return Promise.resolve();
+					options?.preflightResult?.("started");
+					return run.promise;
+				}),
+				steer: vi.fn(() => {
+					reachedSteer.resolve();
+					return steer.promise;
+				}),
+				followUp: vi.fn(async (text: string) => {
+					existing.push(text);
+				}),
+				clearQueue: vi.fn(() => existing.splice(0)),
+			},
+			isExtensionCommand: (text: string) => text === command.text,
+			updatePendingMessagesDisplay: vi.fn(),
+			showError: vi.fn(),
+		};
+		const flush = Reflect.get(InteractiveMode.prototype, "_flushCompactionQueue") as (
+			this: typeof context,
+		) => Promise<void>;
+		const flushing = flush.call(context);
+		await reachedSteer.promise;
+		context.compactionQueuedMessages.push(incoming);
+		run.reject(new Error("run failed after handoff"));
+		steer.reject(new Error("steer failed"));
+		await flushing;
+
+		expect(context.session.prompt.mock.calls.map(([text]) => text)).toEqual([command.text, first.text]);
+		expect(context.compactionQueuedMessages).toEqual([rejected, last, incoming]);
+		expect(existing).toEqual(["unrelated agent message", accepted.text]);
+		expect(context.showError).toHaveBeenCalledOnce();
 	});
 });

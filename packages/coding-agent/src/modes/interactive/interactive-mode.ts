@@ -218,6 +218,7 @@ import { CompactionSummaryMessageComponent } from "./components/compaction-summa
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
+import { disposeComponent } from "./components/dispose-component.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { EarendilAnnouncementComponent } from "./components/earendil-announcement.ts";
 import { playArmin3d, playPiLogo3d, playRadius3d } from "./components/easter-egg-3d.lazy.ts";
@@ -424,6 +425,8 @@ type CompactionQueuedMessage = QueuedPrompt & {
 	mode: "steer" | "followUp";
 };
 
+type EscapeOverride = "compaction" | "retry" | "branchSummary";
+
 const MEDIA_MARKER = /\[(?:image|audio|video|document) #\d+\]/g;
 
 /** Only markers belonging to this draft carry media. Use their edited order, not the order of registration. */
@@ -510,10 +513,7 @@ function disposeChatContainer(chatContainer: Container | undefined, preserve?: R
 	if (!chatContainer) return;
 	const disposeSubtree = (component: Component): void => {
 		if (preserve?.has(component)) return;
-		if (component instanceof ToolExecutionComponent) {
-			component.dispose();
-			return;
-		}
+		if (disposeComponent(component)) return;
 		if (component instanceof Container) {
 			for (const child of component.children) disposeSubtree(child);
 		}
@@ -1053,11 +1053,9 @@ export class InteractiveMode {
 	// Track pending bash components (shown in pending area, moved to chat on submit)
 	private pendingBashComponents: BashExecutionComponent[] = [];
 
-	// Auto-compaction state
-	private autoCompactionEscapeHandler?: () => void;
+	private readonly escapeOverrides = new Map<EscapeOverride, () => void>();
 
 	// Auto-retry state
-	private retryEscapeHandler?: () => void;
 	private lastFailedTurnComponents: Component[] = [];
 	private activeRetryErrorComponents: Component[] = [];
 
@@ -1810,6 +1808,7 @@ export class InteractiveMode {
 
 		// Start version check asynchronously
 		checkForNewPiVersion(this.version).then((newRelease) => {
+			if (this.isShuttingDown || !this.isInitialized) return;
 			if (newRelease) {
 				this.showNewVersionNotification(newRelease);
 			}
@@ -1838,6 +1837,7 @@ export class InteractiveMode {
 
 		// Check tmux keyboard setup asynchronously
 		this.checkTmuxKeyboardSetup().then((warning) => {
+			if (this.isShuttingDown || !this.isInitialized) return;
 			if (warning) {
 				this.showWarning(warning);
 			}
@@ -1961,6 +1961,7 @@ export class InteractiveMode {
 					proc.kill();
 					resolve(undefined);
 				}, 2000);
+				timer.unref?.();
 
 				proc.stdout?.on("data", (data) => {
 					stdout += data.toString();
@@ -3067,6 +3068,7 @@ export class InteractiveMode {
 	}
 
 	private renderCurrentSessionState(): void {
+		this.escapeOverrides.clear();
 		this.loadedResourcesContainer.clear();
 		disposeTranscript(this.chatContainer, this.pendingTools);
 		this.lastFailedTurnComponents = [];
@@ -3951,10 +3953,21 @@ export class InteractiveMode {
 	// Key Handlers
 	// =========================================================================
 
+	private setEscapeOverride(owner: EscapeOverride, handler: () => void): void {
+		// Escape goes to the latest still-active operation.
+		this.escapeOverrides.delete(owner);
+		this.escapeOverrides.set(owner, handler);
+	}
+
 	private setupKeyHandlers(): void {
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
+			const override = [...this.escapeOverrides.values()].at(-1);
+			if (override) {
+				override();
+				return;
+			}
 			if (this.session.isStreaming) {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			} else if (this.session.isBashRunning) {
@@ -4000,7 +4013,7 @@ export class InteractiveMode {
 			"app.message.copy",
 			() => void this.handleCopyCommand({ flashConfirmation: true, preferSelection: true }),
 		);
-		this.defaultEditor.onAction("app.message.followUp", () => this.handleFollowUp());
+		this.defaultEditor.onAction("app.message.followUp", () => void this.handleFollowUp());
 		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
 		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
 		this.defaultEditor.onAction("app.session.tree", () => this.showTreeSelector());
@@ -4324,7 +4337,9 @@ export class InteractiveMode {
 				}
 			}
 
-			const prompt = this.draftAttachments ? this.takeDraft(text, markers) : { text };
+			const draftText = text;
+			const draftAttachments = this.draftAttachments;
+			const prompt = draftAttachments ? this.takeDraft(text, markers) : { text };
 			text = prompt.text;
 			// An active run polls steering as soon as auto-compaction finishes. Start input
 			// hooks now; waiting for compaction_end can miss that poll.
@@ -4332,7 +4347,12 @@ export class InteractiveMode {
 				this.editor.setText("");
 				if (this.isExtensionCommand(text)) {
 					this.editor.addToHistory?.(text);
-					await this.session.prompt(text);
+					try {
+						await this.session.prompt(text);
+					} catch (error) {
+						this.restoreDraftIfEmpty(draftText, draftAttachments, markers);
+						throw error;
+					}
 				} else {
 					this.queueCompactionMessage(prompt, "steer");
 				}
@@ -4405,10 +4425,7 @@ export class InteractiveMode {
 				disposePendingTools(this.pendingTools);
 				// Restore main escape handler if retry handler is still active
 				// (retry success event fires later, but we need main handler now)
-				if (this.retryEscapeHandler) {
-					this.defaultEditor.onEscape = this.retryEscapeHandler;
-					this.retryEscapeHandler = undefined;
-				}
+				this.escapeOverrides.delete("retry");
 				break;
 
 			case "turn_start":
@@ -4721,10 +4738,7 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(true);
 				}
 				// Keep editor active; submissions are queued during compaction.
-				this.autoCompactionEscapeHandler = this.defaultEditor.onEscape;
-				this.defaultEditor.onEscape = () => {
-					this.session.abortCompaction();
-				};
+				this.setEscapeOverride("compaction", () => this.session.abortCompaction());
 				const colorFn = isEmbeddedStatus(this.editor)
 					? (text: string) =>
 							(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(
@@ -4741,10 +4755,7 @@ export class InteractiveMode {
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
 				}
-				if (this.autoCompactionEscapeHandler) {
-					this.defaultEditor.onEscape = this.autoCompactionEscapeHandler;
-					this.autoCompactionEscapeHandler = undefined;
-				}
+				this.escapeOverrides.delete("compaction");
 				this.clearStatusIndicator("compaction");
 				if (event.aborted) {
 					if (event.reason === "manual") {
@@ -4787,10 +4798,7 @@ export class InteractiveMode {
 				this.activeRetryErrorComponents = this.lastFailedTurnComponents;
 				this.lastFailedTurnComponents = [];
 				// Set up escape to abort retry
-				this.retryEscapeHandler = this.defaultEditor.onEscape;
-				this.defaultEditor.onEscape = () => {
-					this.session.abortRetry();
-				};
+				this.setEscapeOverride("retry", () => this.session.abortRetry());
 				this.showStatusIndicator(
 					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs),
 				);
@@ -4801,10 +4809,7 @@ export class InteractiveMode {
 			case "auto_retry_end": {
 				if (!event.success) this.options?.managedRestart?.interrupt("automatic retry failed or was cancelled.");
 				// Restore escape handler
-				if (this.retryEscapeHandler) {
-					this.defaultEditor.onEscape = this.retryEscapeHandler;
-					this.retryEscapeHandler = undefined;
-				}
+				this.escapeOverrides.delete("retry");
 				this.clearStatusIndicator("retry");
 				if (event.success || this.lastFailedTurnComponents.length > 0) {
 					for (const component of this.activeRetryErrorComponents) {
@@ -6087,61 +6092,71 @@ export class InteractiveMode {
 		const ignoreSigint = () => {};
 		process.on("SIGINT", ignoreSigint);
 
-		// Set up handler to restore TUI when resumed
-		process.once("SIGCONT", () => {
+		let stopped = false;
+		const resume = () => {
 			clearInterval(suspendKeepAlive);
 			process.removeListener("SIGINT", ignoreSigint);
+			if (!stopped) return;
 			this.ui.start();
 			this.programResume?.reportAgain();
 			this.ui.requestRender(true);
-		});
+		};
+		process.once("SIGCONT", resume);
 
 		try {
 			// Stop the TUI (restore terminal to normal mode)
 			this.ui.stop();
+			stopped = true;
 
 			// Send SIGTSTP to process group (pid=0 means all processes in group)
 			process.kill(0, "SIGTSTP");
 		} catch (error) {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			throw error;
+			process.removeListener("SIGCONT", resume);
+			resume();
+			this.showError(`Could not suspend: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 
 	private async handleFollowUp(): Promise<void> {
-		const draft = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
+		const draftText = this.editor.getExpandedText?.() ?? this.editor.getText();
+		const draft = draftText.trim();
 		const idle = !this.session.isCompacting && !this.session.isStreaming;
 		if (!draft || (idle && !this.editor.onSubmit)) return;
 		const markers = this.editor.atomicMarkers;
-		if (this.editor.resetForSubmit) this.editor.resetForSubmit();
-		else this.editor.setText("");
+		const draftAttachments = this.draftAttachments;
+		try {
+			if (this.editor.resetForSubmit) this.editor.resetForSubmit();
+			else this.editor.setText("");
 
-		// When idle, let the normal submit path consume the draft, including its attachments.
-		if (idle) {
-			this.editor.onSubmit?.(draft, markers);
-			return;
-		}
-		const prompt = this.takeDraft(draft, markers);
-		const { text, ...media } = prompt;
-
-		// Queue input during compaction (extension commands execute immediately)
-		if (this.session.isCompacting) {
-			if (this.isExtensionCommand(text)) {
-				this.editor.addToHistory?.(text);
-				await this.session.prompt(text);
-			} else {
-				this.queueCompactionMessage(prompt, "followUp");
+			// When idle, let the normal submit path consume the draft, including its attachments.
+			if (idle) {
+				await this.editor.onSubmit?.(draft, markers);
+				return;
 			}
-			return;
-		}
+			const prompt = this.takeDraft(draft, markers);
+			const { text, ...media } = prompt;
 
-		// Alt+Enter queues a follow-up message (waits until agent finishes)
-		// This handles extension commands (execute immediately), prompt template expansion, and queueing
-		this.editor.addToHistory?.(text);
-		await this.session.prompt(text, { streamingBehavior: "followUp", ...media });
-		this.updatePendingMessagesDisplay();
-		this.ui.requestRender();
+			// Queue input during compaction (extension commands execute immediately)
+			if (this.session.isCompacting) {
+				if (this.isExtensionCommand(text)) {
+					this.editor.addToHistory?.(text);
+					await this.session.prompt(text);
+				} else {
+					this.queueCompactionMessage(prompt, "followUp");
+				}
+				return;
+			}
+
+			// Alt+Enter queues a follow-up message (waits until agent finishes)
+			// This handles extension commands (execute immediately), prompt template expansion, and queueing
+			this.editor.addToHistory?.(text);
+			await this.session.prompt(text, { streamingBehavior: "followUp", ...media });
+			this.updatePendingMessagesDisplay();
+			this.ui.requestRender();
+		} catch (error) {
+			this.restoreDraftIfEmpty(draftText, draftAttachments, markers);
+			this.showError(error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	private handleDequeue(): void {
@@ -6384,6 +6399,17 @@ export class InteractiveMode {
 		return queues;
 	}
 
+	private restoreDraftIfEmpty(
+		text: string,
+		attachments: Map<string, MediaContent> | undefined,
+		markers: readonly string[] | undefined,
+	): void {
+		if (this.editor.getText()) return;
+		this.draftAttachments = attachments;
+		this.editor.setText(text);
+		this.editor.atomicMarkers = markers;
+	}
+
 	private takeDraft(text: string, markers = this.editor.atomicMarkers): QueuedPrompt {
 		const draft = readDraft(text, this.draftAttachments, markers);
 		if (this.draftAttachments) {
@@ -6488,81 +6514,53 @@ export class InteractiveMode {
 			return;
 		}
 
-		const queuedMessages = [...this.compactionQueuedMessages];
+		let remaining = this.compactionQueuedMessages;
 		this.compactionQueuedMessages = [];
 		this.updatePendingMessagesDisplay();
 
+		let restored = false;
 		const restoreQueue = (error: unknown) => {
-			this.session.clearQueue();
-			this.compactionQueuedMessages = queuedMessages;
+			if (restored) return;
+			restored = true;
+			this.compactionQueuedMessages = [...remaining, ...this.compactionQueuedMessages];
 			this.updatePendingMessagesDisplay();
 			this.showError(
-				`Failed to send queued message${queuedMessages.length > 1 ? "s" : ""}: ${
+				`Failed to send queued message${remaining.length > 1 ? "s" : ""}: ${
 					error instanceof Error ? error.message : String(error)
 				}`,
 			);
 		};
 
+		let promptRun: Promise<void> | undefined;
 		try {
-			if (options?.willRetry) {
-				// When retry is pending, queue messages for the retry turn
-				for (const message of queuedMessages) {
-					if (this.isExtensionCommand(message.text)) {
-						await this.session.prompt(message.text);
-					} else if (message.mode === "followUp") {
-						await this.session.followUp(message.text, message.attachments ?? message.images);
-					} else {
-						await this.session.steer(message.text, message.attachments ?? message.images);
-					}
-				}
-				this.updatePendingMessagesDisplay();
-				return;
-			}
-
-			// Find first non-extension-command message to use as prompt
-			const firstPromptIndex = queuedMessages.findIndex((message) => !this.isExtensionCommand(message.text));
-			if (firstPromptIndex === -1) {
-				// All extension commands - execute them all
-				for (const message of queuedMessages) {
-					await this.session.prompt(message.text);
-				}
-				return;
-			}
-
-			// Execute any extension commands before the first prompt
-			const preCommands = queuedMessages.slice(0, firstPromptIndex);
-			const firstPrompt = queuedMessages[firstPromptIndex];
-			const rest = queuedMessages.slice(firstPromptIndex + 1);
-
-			for (const message of preCommands) {
-				await this.session.prompt(message.text);
-			}
-
-			// Start a prompt when idle, or queue it into a run still finishing compaction.
-			const promptPromise = this.session
-				.prompt(firstPrompt.text, {
-					streamingBehavior: firstPrompt.mode,
-					...promptAttachments(firstPrompt.attachments ?? firstPrompt.images),
-				})
-				.catch((error) => {
-					restoreQueue(error);
-				});
-
-			// Queue remaining messages
-			for (const message of rest) {
+			while (remaining.length > 0) {
+				const [message] = remaining;
+				const media = message.attachments ?? message.images;
 				if (this.isExtensionCommand(message.text)) {
 					await this.session.prompt(message.text);
+				} else if (!options?.willRetry && !promptRun) {
+					const accepted = Promise.withResolvers<void>();
+					promptRun = this.session.prompt(message.text, {
+						streamingBehavior: message.mode,
+						...promptAttachments(media),
+						preflightResult: () => accepted.resolve(),
+					});
+					// Wait for handoff, not for the full run, before queueing the rest.
+					await Promise.race([accepted.promise, promptRun]);
 				} else if (message.mode === "followUp") {
-					await this.session.followUp(message.text, message.attachments ?? message.images);
+					await this.session.followUp(message.text, media);
 				} else {
-					await this.session.steer(message.text, message.attachments ?? message.images);
+					await this.session.steer(message.text, media);
 				}
+				remaining = remaining.slice(1);
 			}
 			this.updatePendingMessagesDisplay();
-			void promptPromise;
 		} catch (error) {
 			restoreQueue(error);
 		}
+		// A run may fail after handoff. Wait until the queue handoff above settles so
+		// restoring cannot also copy a message whose enqueue is still in flight.
+		void promptRun?.catch(restoreQueue);
 	}
 
 	/** Move pending bash components from pending area to chat */
@@ -7446,17 +7444,10 @@ export class InteractiveMode {
 						return;
 					}
 
-					// Set up escape handler and status indicator if summarizing
-					let showingSummaryIndicator = false;
-					const originalOnEscape = this.defaultEditor.onEscape;
-
 					if (wantsSummary) {
-						this.defaultEditor.onEscape = () => {
-							this.session.abortBranchSummary();
-						};
+						this.setEscapeOverride("branchSummary", () => this.session.abortBranchSummary());
 						this.chatContainer.addChild(new Spacer(1));
 						this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
-						showingSummaryIndicator = true;
 						this.ui.requestRender();
 					}
 
@@ -7494,10 +7485,10 @@ export class InteractiveMode {
 					} catch (error) {
 						this.showError(error instanceof Error ? error.message : String(error));
 					} finally {
-						if (showingSummaryIndicator) {
+						if (wantsSummary) {
+							this.escapeOverrides.delete("branchSummary");
 							this.clearStatusIndicator("branchSummary");
 						}
-						this.defaultEditor.onEscape = originalOnEscape;
 					}
 				},
 				() => {
@@ -8164,10 +8155,10 @@ export class InteractiveMode {
 			const selector = new ExtensionSelectorComponent(
 				prompt.message,
 				labels,
-				(optionLabel) => {
+				(_label, index) => {
 					restoreDialog();
-					const id = prompt.options.find((option) => option.label === optionLabel)?.id;
-					if (id) resolve(id);
+					const id = prompt.options[index]?.id;
+					if (id !== undefined) resolve(id);
 					else reject(new Error("Login cancelled"));
 				},
 				() => {
