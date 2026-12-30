@@ -10,7 +10,10 @@ import { messages } from "./messages.ts";
 import { ATTACH_MAX, type DraftUploads } from "./uploads.ts";
 
 /** The limit as people read it; asked for as it is shown: `uploads.ts` and this file import each other. */
-const limit = () => `${ATTACH_MAX / (1024 * 1024)} MB`;
+const limit = () => {
+	const mib = ATTACH_MAX / (1024 * 1024);
+	return mib >= 1024 && mib % 1024 === 0 ? `${mib / 1024} GiB` : `${mib} MiB`;
+};
 
 const NONE: readonly string[] = [];
 

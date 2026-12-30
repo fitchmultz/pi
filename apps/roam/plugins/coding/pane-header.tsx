@@ -1,6 +1,6 @@
 // A session pane's command bar; views may add tabs below it.
 
-import { IconButton } from "@earendil-works/elanor-react";
+import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
 	CallSplitIcon,
@@ -12,6 +12,7 @@ import {
 	useLinks,
 	useMessages,
 	useNames,
+	usePopup,
 	useWatch,
 	useWorkspace,
 	ViewColumn2Icon,
@@ -65,6 +66,11 @@ export function PaneHeader({
 	const links = useLinks();
 	const menu = useOpenCommandMenu();
 	const { name, context, status, reason } = usePaneHeading(session);
+	const layoutPopup = usePopup();
+	const actionsPopup = usePopup();
+	const splitLabel = t("split");
+	const layoutLabel = t("layout");
+	const actionsLabel = t("actions", name);
 	return (
 		<header className={styles.paneHeader} data-coding-pane-header={session}>
 			<SessionStatusMark reason={reason} status={status} />
@@ -81,36 +87,56 @@ export function PaneHeader({
 			<SessionHere session={session} />
 			{add}
 			{menu === undefined ? null : (
-				<IconButton
-					aria-label={t("split")}
-					data-coding-pane-split=""
-					density="compact"
-					hierarchy="tertiary"
-					onClick={() =>
-						menu({
-							title: t("split"),
-							page: <SplitPicker except={session} open={controls.split} root={controls.root} />,
-						})
-					}
-					title={t("split")}
-				>
-					<CallSplitIcon />
-				</IconButton>
+				<Tooltip.Root>
+					<Tooltip.Trigger
+						render={
+							<IconButton
+								aria-label={splitLabel}
+								data-coding-pane-split=""
+								density="compact"
+								hierarchy="tertiary"
+								onClick={() =>
+									menu({
+										title: splitLabel,
+										page: <SplitPicker except={session} open={controls.split} root={controls.root} />,
+									})
+								}
+							/>
+						}
+					>
+						<CallSplitIcon />
+					</Tooltip.Trigger>
+					<Tooltip.Portal>
+						<Tooltip.Positioner>
+							<Tooltip.Popup data-coding-tip="">{splitLabel}</Tooltip.Popup>
+						</Tooltip.Positioner>
+					</Tooltip.Portal>
+				</Tooltip.Root>
 			)}
-			<Menu.Root>
-				<Menu.Trigger
-					render={
-						<IconButton
-							aria-label={t("layout")}
-							data-coding-layout=""
-							density="compact"
-							hierarchy="tertiary"
-							title={t("layout")}
-						/>
-					}
-				>
-					<ViewColumn2Icon />
-				</Menu.Trigger>
+			<Menu.Root popup={layoutPopup}>
+				<Tooltip.Root disabled={layoutPopup.open}>
+					<Tooltip.Trigger
+						render={
+							<Menu.Trigger
+								render={
+									<IconButton
+										aria-label={layoutLabel}
+										data-coding-layout=""
+										density="compact"
+										hierarchy="tertiary"
+									/>
+								}
+							/>
+						}
+					>
+						<ViewColumn2Icon />
+					</Tooltip.Trigger>
+					<Tooltip.Portal>
+						<Tooltip.Positioner>
+							<Tooltip.Popup data-coding-tip="">{layoutLabel}</Tooltip.Popup>
+						</Tooltip.Positioner>
+					</Tooltip.Portal>
+				</Tooltip.Root>
 				<Menu.Portal>
 					<Menu.Positioner align="end" sideOffset={4}>
 						<Menu.Popup data-coding-layout-popup="">
@@ -146,19 +172,30 @@ export function PaneHeader({
 					</Menu.Positioner>
 				</Menu.Portal>
 			</Menu.Root>
-			<Menu.Root>
-				<Menu.Trigger
-					render={
-						<IconButton
-							aria-label={t("actions", name)}
-							data-coding-pane-actions=""
-							density="compact"
-							hierarchy="tertiary"
-						/>
-					}
-				>
-					<MoreHorizIcon />
-				</Menu.Trigger>
+			<Menu.Root popup={actionsPopup}>
+				<Tooltip.Root disabled={actionsPopup.open}>
+					<Tooltip.Trigger
+						render={
+							<Menu.Trigger
+								render={
+									<IconButton
+										aria-label={actionsLabel}
+										data-coding-pane-actions=""
+										density="compact"
+										hierarchy="tertiary"
+									/>
+								}
+							/>
+						}
+					>
+						<MoreHorizIcon />
+					</Tooltip.Trigger>
+					<Tooltip.Portal>
+						<Tooltip.Positioner>
+							<Tooltip.Popup data-coding-tip="">{actionsLabel}</Tooltip.Popup>
+						</Tooltip.Positioner>
+					</Tooltip.Portal>
+				</Tooltip.Root>
 				<Menu.Portal>
 					<Menu.Positioner align="end" sideOffset={4}>
 						<Menu.Popup>

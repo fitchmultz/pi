@@ -206,6 +206,48 @@ endobj
 		expect(stored[0]).toMatchObject({ type: "image", mimeType: "image/jpeg", width: 20, height: 14 });
 		expect(stored[1]).toMatchObject({ type: "image", mimeType: "image/png", width: 18, height: 10 });
 	});
+
+	it("invokes onProgress across initial publish and dedup verification of an existing multi-chunk blob", async () => {
+		const { media } = new MemoryStorage();
+		// 600 KiB spans 3 chunks (256 KiB each) in MemoryMediaStore.
+		const payload = new Uint8Array(600 * 1024);
+		payload.set(pdf);
+		let firstTicks = 0;
+		const first = await media.putReader(mediaReader(payload), payload.length, {
+			mimeType: "application/pdf",
+			onProgress: () => {
+				firstTicks += 1;
+			},
+		});
+		// 3 Pass-1 chunks + detectMediaMime + pre-publish + 3 Pass-2 chunks + post-publish.
+		expect(firstTicks).toBeGreaterThanOrEqual(8);
+
+		// Second upload of identical bytes hits dedup verification without publishing; verify() must still report per-chunk progress.
+		let dedupReaderReads = 0;
+		let dedupTicks = 0;
+		let ticksAfterSourceReads = 0;
+		const reader = {
+			size: payload.length,
+			read: async (offset: number, length: number) => {
+				dedupReaderReads += 1;
+				return payload.subarray(offset, offset + length);
+			},
+		};
+		const second = await media.putReader(reader, payload.length, {
+			mimeType: "application/pdf",
+			onProgress: () => {
+				dedupTicks += 1;
+				// After Pass 1 (3 chunks) + detectMediaMime (1 cached chunk read), further ticks come from verify().
+				if (dedupReaderReads >= 3) {
+					ticksAfterSourceReads += 1;
+				}
+			},
+		});
+		expect(second.ref).toBe(first.ref);
+		// Pass 1 (3 chunks) + detectMediaMime (1) + dedup verify (3 chunks) => >= 7 ticks total, >= 3 from verify().
+		expect(dedupTicks).toBeGreaterThanOrEqual(7);
+		expect(ticksAfterSourceReads).toBeGreaterThanOrEqual(4);
+	});
 });
 
 function box(name: string, ...parts: Uint8Array[]): Uint8Array {

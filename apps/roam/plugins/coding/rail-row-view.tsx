@@ -32,6 +32,7 @@ import type { RailRow } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
 import { RailAccess } from "./rail-access.tsx";
+import { RailIconButton } from "./rail-icon-button.tsx";
 import { RowActions } from "./rail-menu.tsx";
 import type { LevelSource, RailMenus, RailModel, RowLook } from "./rail-model.ts";
 import { RailProject } from "./rail-project.tsx";
@@ -172,16 +173,15 @@ const RowLine = memo(function RowLine({
 					<>
 						{leadKind === "disclosure" ? fold : null}
 						{canSplit && !selected ? (
-							<IconButton
-								aria-label={t("splitRight")}
+							<RailIconButton
 								data-coding-row-split=""
-								density="compact"
 								hierarchy="tertiary"
+								label={t("splitRight")}
 								onClick={() => splits?.current?.split(session, "right")}
-								title={t("splitRight")}
+								side="inline-end"
 							>
 								<ViewColumn2Icon />
-							</IconButton>
+							</RailIconButton>
 						) : null}
 					</>
 				)

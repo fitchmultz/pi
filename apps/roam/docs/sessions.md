@@ -619,7 +619,7 @@ left to keep them by.
   dropped, picked with Attach) go in through the first `attach` part (`attachers.tsx`; the files plugin's uploads into
   the session's uploads folder on the conversation's machine): each an upload chip at the caret at once, uploading at
   once (`uploads.ts`: how each goes is data in a page slot per draft beside the draft's, so an upload goes on while the
-  composer is away and lands into the draft), its mention in place once landed; files over 25 MB left out and failures
+  composer is away and lands into the draft), its mention in place once landed; files over 2 GiB left out and failures
   said above the field (`upload-notices.tsx`); a send holding a failed upload sends nothing, one holding uploads under
   way leaves the field and goes once they landed (one failing puts it back where it was sent, without taking the focus);
   one holding an upload the code before a plugin reload started sends nothing and says to wait or remove it; while a

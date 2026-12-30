@@ -1244,12 +1244,16 @@
 	display: none;
 }
 
+.dockLine:not(:has([data-subagents-bar], [data-coding-elevated])) + [data-composer] {
+	padding-block-start: var(--semantic-dimension-space-padding-large);
+}
+
 /* The row stands over the transcript's lower edge, not in a band of its own: rows scroll on under it down to the
- * composer's top edge (no room above the composer: its 6px left out), fading out behind it into the canvas
+ * composer's top edge (no padding above the composer), fading out behind it into the canvas
  * (`::before`). The list keeps the row's height and a gap as room at its end (`--transcript-dock-overlap`, read by the
  * list's rows box and its to-end button), so its last row ends above the row. The dock is its containing block
  * (`dock.module.css`). */
-.dockLine + [data-composer] {
+.dockLine:has([data-subagents-bar], [data-coding-elevated]) + [data-composer] {
 	padding-block-start: 0;
 }
 

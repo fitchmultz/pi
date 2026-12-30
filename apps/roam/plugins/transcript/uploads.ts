@@ -159,8 +159,8 @@ export type DraftUploads = {
 	) => Promise<Message | undefined>;
 };
 
-/** The largest file attached from this browser (Max's spec): 25 MB. */
-export const ATTACH_MAX = 25 * 1024 * 1024;
+/** The largest file attached from this browser: 2 GiB, matching the Files upload route. */
+export const ATTACH_MAX = 2 * 1024 * 1024 * 1024;
 
 const GENERIC_IMAGE_NAME = /^(?:image|blob)(?:\.[a-z0-9]+)?$/i;
 

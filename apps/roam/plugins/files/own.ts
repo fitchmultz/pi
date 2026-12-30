@@ -14,8 +14,16 @@ export const PAGE_PATH = filesPlugin.route("page");
 /** The query parameter of an attachment's upload address carrying its slot's secret (`AttachSlots`). */
 export const SLOT_PARAM = "slot";
 
-/** The upload route's path (`PUT`): below it, as below the download's, the target's workspace, machine and path. */
+/** The upload route's path: below it, as below the download's, the target's workspace, machine and path. */
 export const UPLOAD_PATH = filesPlugin.route("upload");
+
+/** Large browser uploads start with POST, then identify the upload on each chunk, completion, or cancellation. */
+export const UPLOAD_PARAM = "upload";
+export const OFFSET_PARAM = "offset";
+export const COMPLETE_PARAM = "complete";
+export const CHUNK_SIZE = 8 * 1024 * 1024;
+export const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
+export const CHUNK_THRESHOLD = 16 * 1024 * 1024;
 
 /**
  * The download route's address of file `path` (full) of `machine` from `workspace`: the target is in the path, so a

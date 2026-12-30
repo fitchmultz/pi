@@ -14,6 +14,7 @@ import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
 	MyMarks,
+	NO_TIME,
 	type PiRoamPrincipal,
 	type SessionId,
 	until,
@@ -26,6 +27,7 @@ import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
 import { attributeValues, pathTo, recordAttribute } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 import { asAgents } from "../../../test/sessions-server.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { frames } from "../../../test/transcript-page.ts";
 import { eventually } from "../../../test/until.ts";
 
@@ -58,6 +60,44 @@ const ANSWER = "test/plugins/transcript-answer";
 const COMPOSER = "test/plugins/coding-composer";
 
 describe("the session frame", { skip: BROWSER_SKIP }, () => {
+	it("leaves room above the composer only when the dock line has no controls (desktop)", async () => {
+		const w = await codingWorld(DESKTOP, "light", "owner", [ANSWER]);
+		try {
+			const { browser, server } = w.page;
+			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
+			const composer = `document.querySelector("[data-coding-session='${w.deployFix}'] [data-composer]")`;
+			const line = `${composer}?.previousElementSibling`;
+			const padding = `getComputedStyle(${composer}).paddingBlockStart`;
+			await browser.wait(`${line} !== undefined && ${line} !== null`);
+			assert.equal(await browser.evaluate(`getComputedStyle(${line}).display`), "none");
+			assert.equal(await browser.evaluate(padding), "12px");
+
+			const party = { kind: "agent", session: w.deployFix } as const;
+			await w.store((store, ctx) => store.elevate({ workspace: w.p3, party, by: BY, until: NO_TIME }, ctx));
+			await browser.wait(`${line}.querySelector("[data-coding-elevated]") !== null`);
+			assert.equal(await browser.evaluate(padding), "0px");
+
+			await w.store((store, ctx) => store.takeBack({ workspace: w.p3, party }, ctx));
+			await browser.wait(`${line}.querySelector("[data-coding-elevated]") === null`);
+			assert.equal(await browser.evaluate(padding), "12px");
+			await server.host.root(async (ctx) => {
+				const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });
+				const conversation = await writer.branch({}, ctx);
+				await asAgents(
+					server.host,
+					w.deployFix,
+					(agent, actx) => agent.addAgent!({ conversation, name: "Reviewer" }, actx),
+					ctx,
+				);
+			}, context);
+			await browser.wait(`${line}.querySelector("[data-subagents-bar]") !== null`);
+			assert.equal(await browser.evaluate(padding), "0px");
+			assert.deepEqual(browser.errors, []);
+		} finally {
+			await w.close();
+		}
+	});
+
 	// Mario's phone: with the keyboard open, the composer sat under it. The page's viewport asks the browser to resize
 	// the layout for the keyboard (`interactive-widget=resizes-content`), so the frame's `100dvh` shrinks with it; at a
 	// viewport as short as an open keyboard leaves, the composer is inside it.

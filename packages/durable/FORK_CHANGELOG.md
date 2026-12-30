@@ -36,6 +36,7 @@
 
 ### Fixed
 
+- Avoid inlining stored media over 1 MiB during `materializeHookMessages` and restore deferred media cleanly across hook cloning, reordering, duplication, and metadata edits; report progress callbacks across `MediaBlobStore.putReader` deduplication verification and publish phases.
 - Durable recoverable-length compaction now records the shared `formatTruncatedResponseNotice` diagnostic instead of `"Context overflow"` when the turn was truncated short of a context overflow, and Pi Roam transcripts end the turn and render a warning `truncated` notice row for `stopReason: "length"` answers (including truncated tool calls).
 - Live steering now runs request hooks and fits attachments before sending. Compaction preserves pending tool media, accounts for replay signatures, falls back to text when native summaries fail, and keeps summaries readable after switching models.
 - Background codemode calls keep distinct keys across restarts, and returned inline images display as images after validating their base64 and image format.

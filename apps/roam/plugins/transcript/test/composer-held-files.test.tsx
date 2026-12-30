@@ -172,7 +172,7 @@ describe("a composer outside a session holding files", () => {
 		assert.equal(chip.querySelector("[data-upload-size]")?.textContent, "10 bytes", "its size");
 		assert.ok(chip.querySelector('[role="progressbar"]') === null, "no bar: nothing uploads");
 		const leftOut = await present("[data-upload-left-out]");
-		assert.match(leftOut.textContent ?? "", /big\.zip is larger than 25 MB/);
+		assert.match(leftOut.textContent ?? "", /big\.zip is larger than 2 GiB/);
 		assert.deepEqual(probe.uploaded, [], "nothing uploaded before a send");
 		assert.deepEqual(page.errors, []);
 	});

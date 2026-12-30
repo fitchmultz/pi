@@ -63,7 +63,7 @@ export const FILE_EXPANDER: MentionTypeWorker<FileSubject> = {
 			subject.path,
 			reader.kind === "tools" ? NO_NOTE : READ_ELSEWHERE,
 			budget,
-			{ media: at.media, reserveMedia: at.reserveMedia },
+			{ media: at.media, reserveMedia: at.reserveMedia, touch: at.touch },
 			ctx,
 		);
 	},
@@ -98,7 +98,7 @@ async function readerOf(subject: FileSubject, at: ExpandAt, context: Context): P
  * What the model reads of `path` through `env`, within `budget`, in a block with `attributes`: the path resolved on
  * that machine first (a link to a folder is the folder, a link to a file the file), then read by what it is.
  */
-type MediaOptions = Pick<ExpandAt, "media" | "reserveMedia">;
+type MediaOptions = Pick<ExpandAt, "media" | "reserveMedia" | "touch">;
 
 async function expandPath(
 	env: ExecutionEnv,
@@ -253,7 +253,8 @@ async function mediaOf(
 	request: MediaRequest,
 	context: Context,
 ): Promise<{ readonly expanded: Expanded; readonly slot?: MediaSlot }> {
-	const { byteReader, size, kind, mimeType, filename, named, budget, attributes, media, reserveMedia } = request;
+	const { byteReader, size, kind, mimeType, filename, named, budget, attributes, media, reserveMedia, touch } =
+		request;
 	const label = KIND_LABELS[kind];
 	const overLimit = (): Expanded => ({
 		kind: "expanded",
@@ -292,10 +293,24 @@ async function mediaOf(
 	}
 	try {
 		const metadata = await documentMetadata(byteReader, mimeType);
+		// Signal streaming progress only during post-reservation media ingestion so a mention that stalls right after
+		// MIME sniffing is still evicted at headroom.
+		const streamReader: MediaByteReader =
+			touch === undefined
+				? byteReader
+				: {
+						size: byteReader.size,
+						read: async (offset, length) => {
+							const chunk = await byteReader.read(offset, length);
+							if (chunk.length > 0) touch();
+							return chunk;
+						},
+					};
 		if (shouldStreamToBlob) {
-			const stored = await media.putReader(byteReader, size, {
+			const stored = await media.putReader(streamReader, size, {
 				mimeType,
 				...(kind !== "image" ? { filename } : {}),
+				...(touch === undefined ? {} : { onProgress: touch }),
 			});
 			return {
 				expanded: {
@@ -306,7 +321,7 @@ async function mediaOf(
 				slot,
 			};
 		}
-		const bytes = await readMediaRange(byteReader, 0, size);
+		const bytes = await readMediaRange(streamReader, 0, size);
 		return {
 			expanded: {
 				kind: "expanded",

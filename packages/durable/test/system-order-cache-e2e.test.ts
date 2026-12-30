@@ -1,11 +1,4 @@
-import {
-	type AssistantMessage,
-	type Message,
-	type Model,
-	type Models,
-	normalizeContext,
-	uuidv7,
-} from "@earendil-works/pi-ai";
+import { type AssistantMessage, type Model, type Models, normalizeContext, uuidv7 } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
 	AssistantEntry,
@@ -58,7 +51,7 @@ const second = defineTool({
 });
 
 /** Puts the leading system message back after the user messages before it: the request order before the fix. */
-function committedOrder(messages: readonly Message[]): Message[] {
+function committedOrder<T extends { readonly role: string }>(messages: readonly T[]): T[] {
 	if (messages[0]?.role !== "system") return [...messages];
 	const [system, ...rest] = messages;
 	const users = rest.findIndex((message) => message.role !== "user");

@@ -12,11 +12,12 @@ import { shortHash } from "@earendil-works/pi-ai/utils/hash";
 import { describe, expect, it, vi } from "vitest";
 import {
 	canonicalMediaContext,
+	HOOK_MEDIA_INLINE_MAX_BYTES,
 	materializeHookMessages,
 	measureInlineRequestBytes,
 	prepareGenerationRequest,
 } from "../src/harness/request-media-budget.ts";
-import type { PersistedMessage } from "../src/media/content.ts";
+import type { PersistedMessage, StoredMedia } from "../src/media/content.ts";
 import { MemoryStorage } from "../src/storage/memory.ts";
 import type { ImageProcessor } from "../src/tools/image-processor.ts";
 
@@ -453,5 +454,130 @@ describe("generation request media budget", () => {
 		}
 		expect(imgPart.text).toMatch(/^\[Image [0-9a-f]+\]$/);
 		expect(docPart.text).toMatch(/^\[Document [0-9a-f]+\]$/);
+	});
+
+	it("keeps >1 MiB video/document/audio deferred without calling blobs.read, while materializing real base64 for small media and images", async () => {
+		const blobs = new MemoryStorage().media;
+		const smallPdfBytes = new TextEncoder().encode("%PDF-1.7\n% small\n%%EOF\n");
+		const smallPdf = await blobs.put(smallPdfBytes, { mimeType: "application/pdf" });
+		const smallAudioBytes = new Uint8Array(64);
+		smallAudioBytes.set(new TextEncoder().encode("RIFF1234WAVE"));
+		const smallAudio = await blobs.put(smallAudioBytes, { mimeType: "audio/wav" });
+		const bigSize = HOOK_MEDIA_INLINE_MAX_BYTES + 1;
+		const bigImageBytes = new Uint8Array(bigSize);
+		bigImageBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+		const bigImage = await blobs.put(bigImageBytes, { mimeType: "image/png" });
+		const bigVideoSha = "1".repeat(64);
+		const bigDocSha = "2".repeat(64);
+		const bigAudioSha = "3".repeat(64);
+		const storedSmallPdf = {
+			type: "document" as const,
+			filename: "small.pdf",
+			mimeType: "application/pdf",
+			blobRef: smallPdf.ref,
+			sha256: smallPdf.sha256,
+			size: smallPdf.size,
+		};
+		const storedSmallAudio = {
+			type: "audio" as const,
+			mimeType: "audio/wav",
+			durationSec: 2,
+			blobRef: smallAudio.ref,
+			sha256: smallAudio.sha256,
+			size: smallAudio.size,
+		};
+		const storedBigVideo = {
+			type: "video" as const,
+			filename: "big.mov",
+			mimeType: "video/quicktime",
+			blobRef: `sha256-${bigVideoSha}` as const,
+			sha256: bigVideoSha,
+			size: bigSize,
+		};
+		const storedBigDoc = {
+			type: "document" as const,
+			filename: "big.pdf",
+			mimeType: "application/pdf",
+			blobRef: `sha256-${bigDocSha}` as const,
+			sha256: bigDocSha,
+			size: bigSize,
+		};
+		const storedBigImage = {
+			type: "image" as const,
+			mimeType: "image/png",
+			blobRef: bigImage.ref,
+			sha256: bigImage.sha256,
+			size: bigImage.size,
+		};
+		const storedBigAudio = {
+			type: "audio" as const,
+			mimeType: "audio/wav",
+			durationSec: 600,
+			blobRef: `sha256-${bigAudioSha}` as const,
+			sha256: bigAudioSha,
+			size: bigSize,
+		};
+		const messages: PersistedMessage[] = [
+			{
+				role: "user",
+				timestamp: 1,
+				content: [storedSmallPdf, storedSmallAudio, storedBigVideo, storedBigDoc, storedBigImage, storedBigAudio],
+			},
+		];
+		const read = vi.spyOn(blobs, "read");
+		const files = new WeakMap<object, StoredMedia>();
+		const hook = await materializeHookMessages(
+			{ ...model(), input: ["text", "image", "audio", "video", "document"] },
+			messages,
+			blobs,
+			files,
+		);
+		expect(read.mock.calls.map(([ref]) => ref)).toEqual([smallPdf.ref, smallAudio.ref, bigImage.ref]);
+		expect(read).not.toHaveBeenCalledWith(storedBigVideo.blobRef);
+		expect(read).not.toHaveBeenCalledWith(storedBigDoc.blobRef);
+		expect(read).not.toHaveBeenCalledWith(storedBigAudio.blobRef);
+		const content = hook[0]?.content;
+		if (!Array.isArray(content)) {
+			throw new Error("Expected array content");
+		}
+		expect(content).toEqual([
+			{
+				type: "document",
+				filename: "small.pdf",
+				mimeType: "application/pdf",
+				data: Buffer.from(smallPdfBytes).toString("base64"),
+			},
+			{
+				type: "audio",
+				mimeType: "audio/wav",
+				durationSec: 2,
+				data: Buffer.from(smallAudioBytes).toString("base64"),
+			},
+			{
+				type: "video",
+				filename: "big.mov",
+				mimeType: "video/quicktime",
+				source: { kind: "file", path: storedBigVideo.blobRef, size: bigSize, mtimeMs: 0 },
+			},
+			{
+				type: "document",
+				filename: "big.pdf",
+				mimeType: "application/pdf",
+				source: { kind: "file", path: storedBigDoc.blobRef, size: bigSize, mtimeMs: 0 },
+			},
+			{
+				type: "image",
+				mimeType: "image/png",
+				data: Buffer.from(bigImageBytes).toString("base64"),
+			},
+			storedBigAudio,
+		]);
+		expect("data" in content[5]).toBe(false);
+		expect(files.get(content[0])).toEqual(storedSmallPdf);
+		expect(files.get(content[1])).toEqual(storedSmallAudio);
+		expect(files.get(content[2])).toEqual(storedBigVideo);
+		expect(files.get(content[3])).toEqual(storedBigDoc);
+		expect(files.get(content[4])).toEqual(storedBigImage);
+		expect(files.get(content[5])).toEqual(storedBigAudio);
 	});
 });

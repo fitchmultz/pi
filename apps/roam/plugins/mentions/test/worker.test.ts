@@ -74,7 +74,7 @@ import { type SessionsServer, sessionsServer, withModels } from "../../../test/s
 import { eventually } from "../../../test/until.ts";
 import { defineMentionType, MENTIONS_MAX, type MentionPart, Mentions, PartyMention } from "../contract.ts";
 import { Expansion, mentionExpander, type Said, type SlashRewrite, SlashRewrites } from "../contract.worker.ts";
-import { cutText, expandAt, INPUT_BUDGET, MENTION_BUDGET } from "../expansion.ts";
+import { cutText, expandAt, INPUT_BUDGET, MENTION_BUDGET, STREAMING_IDLE_MS } from "../expansion.ts";
 import { MENTIONS_TEXT } from "../section.ts";
 import mentionsWorker from "../worker.ts";
 
@@ -103,6 +103,20 @@ const MediaMention = defineMentionType(
 	testNames.id("media"),
 	obj({ kind: str(), count: num(), stream: num(), delayMs: num(), fail: num() }),
 );
+
+/** A test type simulating active streaming progress via `ExpandAt.touch`. */
+const StreamingMention = defineMentionType(
+	testNames.id("streaming"),
+	obj({ ticks: num(), intervalMs: num(), stallAfterTouch: num(), reserve: num() }),
+);
+
+/** A test type that completes pre-reservation probing without `touch()`, reserves a slot, and stalls before streaming. */
+const StalledFileMention = defineMentionType(testNames.id("stalled-file"), obj({ id: str() }));
+
+/** A test type that reserves a slot, stalls until aborted, and then calls late `slot.keep()`. */
+const LateKeepMention = defineMentionType(testNames.id("late-keep"), obj({ id: str() }));
+
+let lateKeepInvoked = false;
 
 let mediaPutReaderCalls = 0;
 const mediaPutOrder: string[] = [];
@@ -260,6 +274,72 @@ const TYPES = {
 				return { kind: "expanded", attributes: [], content: Array(count).fill(block) };
 			},
 		});
+		mentionExpander(self, StreamingMention, {
+			ids: NO_IDS,
+			available: () => ({ kind: "readable" }),
+			expand: async ({ ticks, intervalMs, stallAfterTouch, reserve }, at, _budget, ctx) => {
+				const slot =
+					reserve === 1 && at.reserveMedia !== undefined ? await at.reserveMedia("video", ctx) : undefined;
+				if (reserve === 1 && at.reserveMedia !== undefined && slot === undefined) {
+					return { kind: "expanded", attributes: [], content: [], cut: "past limit" };
+				}
+				try {
+					if (stallAfterTouch === 1) {
+						at.touch?.();
+						await new Promise<never>((_resolve, reject) =>
+							ctx.abortSignal?.addEventListener("abort", () => reject(new Error("stalled"))),
+						);
+					}
+					for (let i = 0; i < ticks; i++) {
+						await awaitWithContext(new Promise((resolve) => setTimeout(resolve, intervalMs)), ctx);
+						at.touch?.();
+					}
+					slot?.keep();
+					return {
+						kind: "expanded",
+						attributes: [],
+						content:
+							reserve === 1
+								? [{ type: "video", data: MINI_MP4.toString("base64"), mimeType: "video/mp4" }]
+								: [{ type: "text", text: `streamed ${ticks}` }],
+					};
+				} catch (error) {
+					slot?.release();
+					throw error;
+				}
+			},
+		});
+		mentionExpander(self, StalledFileMention, {
+			ids: NO_IDS,
+			available: () => ({ kind: "readable" }),
+			expand: async (_subject, at, _budget, ctx) => {
+				// Simulate pre-reservation MIME sniffing (without touching) followed by a stall on chunk 0.
+				await Promise.resolve(MINI_MP4.subarray(0, 12));
+				const slot = at.reserveMedia === undefined ? undefined : await at.reserveMedia("video", ctx);
+				if (slot === undefined) return { kind: "failed", reason: "over" };
+				await new Promise<never>((_resolve, reject) =>
+					ctx.abortSignal?.addEventListener("abort", () => reject(new Error("aborted"))),
+				);
+				return { kind: "failed", reason: "unreachable" };
+			},
+		});
+		mentionExpander(self, LateKeepMention, {
+			ids: NO_IDS,
+			available: () => ({ kind: "readable" }),
+			expand: async (_subject, at, _budget, ctx) => {
+				const slot = at.reserveMedia === undefined ? undefined : await at.reserveMedia("document", ctx);
+				await new Promise<void>((resolve) => {
+					ctx.abortSignal?.addEventListener("abort", () => {
+						// Call slot.keep() both immediately on abort and again after settle() runs.
+						slot?.keep();
+						lateKeepInvoked = true;
+						setTimeout(() => slot?.keep(), 5);
+						resolve();
+					});
+				});
+				throw new Error("aborted after late keep");
+			},
+		});
 	}),
 };
 
@@ -285,6 +365,7 @@ beforeEach(async () => {
 	asked.length = 0;
 	mediaPutReaderCalls = 0;
 	mediaPutOrder.length = 0;
+	lateKeepInvoked = false;
 	s = await sessionsServer(context, await withModels(context));
 	session = await s.session("Robot");
 	// A test model provider thing in the session (its agents hold it), chosen as the agent's model by an Editor.
@@ -532,6 +613,275 @@ describe("a send's mentions", () => {
 				'<mention n="1" type="test__slow" label="slow" failed="it took too long to read"/>',
 			);
 			assert.ok(Date.now() - started >= READY_MS - 1000, "the deadline is the submit's, `READY_MS` from its start");
+		},
+	);
+
+	it("a streaming mention that calls touch() completes past the initial deadline and survives headroom contention", async () => {
+		const pastDeadline = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@video @slow",
+						mentions: [
+							{
+								type: StreamingMention.name as MentionPart["type"],
+								subject: { ticks: 10, intervalMs: 35, stallAfterTouch: 0, reserve: 0 },
+								label: "video",
+								at: 0,
+								end: 6,
+							},
+							{
+								type: SlowMention.name as MentionPart["type"],
+								subject: { id: "s" },
+								label: "slow",
+								at: 7,
+								end: 12,
+							},
+						],
+						deadline: epochPlus(epochNow(), 150),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.deepEqual(
+			pastDeadline.mentions.map(({ mention: m }) => m.outcome),
+			["expanded", "failed"],
+			"actively touching mention completed past the 150 ms deadline while non-touching SlowMention still failed",
+		);
+		assert.ok(
+			pastDeadline.mentions[0]!.content.some((block) => block.type === "text" && block.text === "streamed 10"),
+		);
+
+		// Active streaming media mention is NOT cancelled at headroom while a stalled non-touching media mention IS.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const contention = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@stall @stream @doc3 @doc4 @doc5",
+						mentions: [
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "stall", count: 1, stream: 2, delayMs: 10_000, fail: 0 },
+								label: "stall",
+								at: 0,
+								end: 6,
+							},
+							{
+								type: StreamingMention.name as MentionPart["type"],
+								subject: { ticks: 12, intervalMs: 40, stallAfterTouch: 0, reserve: 1 },
+								label: "stream",
+								at: 7,
+								end: 14,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc3",
+								at: 15,
+								end: 20,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc4",
+								at: 21,
+								end: 26,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc5", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc5",
+								at: 27,
+								end: 32,
+							},
+						],
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.deepEqual(
+			contention.mentions.map(({ mention: m }) => m.outcome),
+			["failed", "expanded", "expanded", "expanded", "expanded"],
+			"actively touching media transfer skipped during headroom eviction; stalled transfer cancelled for waiter",
+		);
+		assert.ok(mediaPutOrder.includes("doc5"), "waiting 5th mention claimed the stalled transfer's slot");
+	});
+
+	it("evicts a file mention that sniffs MIME then stalls inside putReader, and ignores late slot.keep() after abort", async () => {
+		// 1. FILE_EXPANDER sniffs MIME header bytes then stalls on putReader chunk 0: headroom must still evict it!
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		const sniffThenStall = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@stallFile @doc2 @doc3 @doc4 @doc5",
+						mentions: [
+							{
+								type: StalledFileMention.name as MentionPart["type"],
+								subject: { id: "sf" },
+								label: "stallFile",
+								at: 0,
+								end: 10,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc2",
+								at: 11,
+								end: 16,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc3",
+								at: 17,
+								end: 22,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc4",
+								at: 23,
+								end: 28,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc5", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc5",
+								at: 29,
+								end: 34,
+							},
+						],
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.deepEqual(
+			sniffThenStall.mentions.map(({ mention: m }) => m.outcome),
+			["failed", "expanded", "expanded", "expanded", "expanded"],
+			"file mention that sniffed MIME then stalled in putReader was evicted at headroom so waiter #5 finished",
+		);
+		assert.ok(mediaPutOrder.includes("doc5"), "waiting 5th mention claimed the stalled file mention's slot");
+
+		// 2. Late slot.keep() after abort/settle must be a no-op and must not consume a media slot.
+		mediaPutReaderCalls = 0;
+		mediaPutOrder.length = 0;
+		lateKeepInvoked = false;
+		const lateKeep = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@late @doc2 @doc3 @doc4 @doc5 @doc6",
+						mentions: [
+							{
+								type: LateKeepMention.name as MentionPart["type"],
+								subject: { id: "lk" },
+								label: "late",
+								at: 0,
+								end: 5,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc2", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc2",
+								at: 6,
+								end: 11,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc3", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc3",
+								at: 12,
+								end: 17,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc4", count: 1, stream: 1, delayMs: 0, fail: 0 },
+								label: "doc4",
+								at: 18,
+								end: 23,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc5", count: 1, stream: 1, delayMs: 20, fail: 0 },
+								label: "doc5",
+								at: 24,
+								end: 29,
+							},
+							{
+								type: MediaMention.name as MentionPart["type"],
+								subject: { kind: "doc6", count: 1, stream: 1, delayMs: 25, fail: 0 },
+								label: "doc6",
+								at: 30,
+								end: 35,
+							},
+						],
+						deadline: epochPlus(epochNow(), 400),
+					},
+					ctx,
+				),
+			context,
+		);
+		assert.equal(lateKeepInvoked, true, "late slot.keep() was exercised after abort");
+		assert.deepEqual(
+			lateKeep.mentions.map(({ mention: m }) => m.outcome),
+			["failed", "expanded", "expanded", "expanded", "expanded", "cut"],
+			"late slot.keep() did not steal a slot; waiter #5 succeeded and #6 was cleanly cut",
+		);
+		assert.ok(mediaPutOrder.includes("doc5"), "#5 claimed the slot despite late slot.keep()");
+		assert.ok(!mediaPutOrder.includes("doc6"), "#6 skipped putReader once 4 real slots were filled");
+	});
+
+	it(
+		"a streaming mention that touches once and then stalls fails after the idle bound (slow)",
+		{ timeout: 60_000 },
+		async () => {
+			const started = Date.now();
+			const stalled = await w.host.root(
+				async (ctx) =>
+					(await ctx.get(Expansion, {})).expand(
+						{
+							conversation: ROOT_CONVERSATION,
+							text: "@stalled",
+							mentions: [
+								{
+									type: StreamingMention.name as MentionPart["type"],
+									subject: { ticks: 0, intervalMs: 0, stallAfterTouch: 1, reserve: 0 },
+									label: "stalled",
+									at: 0,
+									end: 8,
+								},
+							],
+							deadline: epochPlus(epochNow(), 200),
+						},
+						ctx,
+					),
+				context,
+			);
+			const elapsed = Date.now() - started;
+			assert.deepEqual(
+				stalled.mentions.map(({ mention: m, content }) => [
+					m.outcome,
+					content.map((block) => block.type === "text" && block.text),
+				]),
+				[["failed", ['<mention n="1" type="test__streaming" label="stalled" failed="it took too long to read"/>']]],
+			);
+			assert.ok(
+				elapsed >= STREAMING_IDLE_MS - 1_000,
+				`expected stall timeout near ${STREAMING_IDLE_MS} ms, got ${elapsed} ms`,
+			);
 		},
 	);
 

@@ -6,7 +6,6 @@ import type {
 	AssistantMessage,
 	AssistantMessageEvent,
 	DeferredHandle,
-	Message,
 	Model,
 	ModelsSimpleStreamOptions,
 	ModelThinkingLevel,
@@ -37,7 +36,7 @@ import { equal } from "@earendil-works/pi-schema";
 import { AssistantEntry, CompactionEntry, ResetEntry, SilentTurnEntry, SystemEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { StorageCapacityError } from "../errors.ts";
-import type { PersistedMessage, StoredMedia } from "../media/content.ts";
+import { type HookMessage, isStoredMedia, type PersistedMessage, type StoredMedia } from "../media/content.ts";
 import { isMediaBlobRef } from "../media/contract.ts";
 import type { TaskCreationOptions } from "../session/transaction.ts";
 import { defineTask } from "../tasks.ts";
@@ -1030,43 +1029,92 @@ async function requestMessages(
 	committed: readonly PersistedMessage[],
 	context: Context,
 ): Promise<readonly PersistedMessage[]> {
-	let messages: readonly Message[] | undefined;
+	let messages: readonly HookMessage[] | undefined;
 	const files = new WeakMap<object, StoredMedia>();
 	const snapshots = new WeakMap<object, JsonValue>();
 	// Keep the original base64 strings as keys rather than concatenating a second copy of each payload.
+	// Keying by `part.type` (not `mimeType`) lets a hook correct `mimeType` while preserving blob identity.
 	const payloads = new Map<string, Map<string, StoredMedia>>();
+	// Deferred video/document file proxies (`source.path = blobRef`) and oversized `StoredAudio` (`blobRef`).
+	const deferredFiles = new Map<string, StoredMedia>();
 	await runtime.hooks.each("beforeRequest", async (hook) => {
 		if (messages === undefined) {
 			const working = copyJson(committed, { omitUndefinedProperties: true }) as unknown as PersistedMessage[];
 			messages = await materializeHookMessages(model, working, runtime.media, files);
 			for (const message of messages) {
-				if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+				if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
 					continue;
+				}
 				for (const part of message.content) {
 					const stored = files.get(part);
-					if (!stored) continue;
+					if (!stored) {
+						continue;
+					}
 					snapshots.set(part, copyJson(part, { omitUndefinedProperties: true }));
-					if (part.type === "text" || part.data === undefined) continue;
-					const key = `${part.type}:${part.mimeType}`;
-					const group = payloads.get(key) ?? new Map<string, StoredMedia>();
+					if (part.type === "text") {
+						continue;
+					}
+					if (isStoredMedia(part)) {
+						deferredFiles.set(`${part.type}:${part.blobRef}`, stored);
+						continue;
+					}
+					if (part.data === undefined) {
+						if (part.source.kind === "file") {
+							deferredFiles.set(`${part.type}:${part.source.path}`, stored);
+						}
+						continue;
+					}
+					const group = payloads.get(part.type) ?? new Map<string, StoredMedia>();
 					group.set(part.data, stored);
-					payloads.set(key, group);
+					payloads.set(part.type, group);
 				}
 			}
 		}
 		const replaced = await hook({ messages }, runtime, context);
-		if (replaced !== undefined) messages = replaced.messages;
+		if (replaced !== undefined) {
+			messages = replaced.messages;
+		}
 	});
-	if (!messages) return committed;
+	if (!messages) {
+		return committed;
+	}
 	return messages.map((message) => {
-		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") {
 			return message;
+		}
 		const content = message.content.map((part) => {
 			const saved = files.get(part);
-			if (saved && jsonEqual(snapshots.get(part)!, part as unknown as JsonValue)) return saved;
-			if (part.type === "text" || part.data === undefined) return part;
-			const stored = payloads.get(`${part.type}:${part.mimeType}`)?.get(part.data);
-			if (!stored) return part;
+			const snapshot = snapshots.get(part);
+			if (saved && snapshot !== undefined && jsonEqual(snapshot, part as unknown as JsonValue)) {
+				return saved;
+			}
+			if (part.type === "text") {
+				return part;
+			}
+			if (isStoredMedia(part)) {
+				const stored = deferredFiles.get(`${part.type}:${part.blobRef}`);
+				if (!stored) {
+					return part;
+				}
+				const { blobRef, sha256, size } = stored;
+				return { ...part, blobRef, sha256, size };
+			}
+			if (part.data === undefined) {
+				if (part.source.kind !== "file") {
+					return part;
+				}
+				const stored = deferredFiles.get(`${part.type}:${part.source.path}`);
+				if (!stored) {
+					return part;
+				}
+				const { source: _source, ...metadata } = part;
+				const { blobRef, sha256, size } = stored;
+				return { ...metadata, blobRef, sha256, size };
+			}
+			const stored = payloads.get(part.type)?.get(part.data);
+			if (!stored) {
+				return part;
+			}
 			const { data: _data, ...metadata } = part;
 			const { blobRef, sha256, size } = stored;
 			return { ...metadata, blobRef, sha256, size };
