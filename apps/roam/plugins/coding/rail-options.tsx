@@ -9,9 +9,11 @@ import {
 	PiMark,
 	useLinkHref,
 	useMessages,
+	useNarrowViewport,
 } from "@earendil-works/pi-roam/v1/web";
 import type { ReactElement } from "react";
 import { messages } from "./messages.ts";
+import styles from "./rail.module.css";
 import type { RailModel } from "./rail-model.ts";
 
 const STATES = [
@@ -20,17 +22,29 @@ const STATES = [
 	["all", "showAllThings"],
 ] as const;
 
-export function RailOptions({ model }: { readonly model: RailModel }): ReactElement {
+export function RailOptions({
+	model,
+	compact = false,
+}: {
+	readonly model: RailModel;
+	readonly compact?: boolean;
+}): ReactElement {
 	const { t } = useMessages(messages);
 	const href = useLinkHref();
+	const narrow = useNarrowViewport();
+	let triggerClass: string | undefined;
+	if (!compact) {
+		triggerClass = narrow ? styles.touch : styles.more;
+	}
 	return (
 		<Menu.Root>
 			<Menu.Trigger
 				render={
 					<IconButton
 						aria-label={t("railOptions")}
+						className={triggerClass}
 						data-coding-rail-options=""
-						density="compact"
+						density={compact || !narrow ? "compact" : "default"}
 						hierarchy="tertiary"
 					/>
 				}

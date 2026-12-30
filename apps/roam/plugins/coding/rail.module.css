@@ -8,10 +8,9 @@
 .rail {
 	/* The rows' inset from the sidebar's or the drawer's edges (coding.module.css `--rail-inset`), inside the scroller. */
 	padding-inline: var(--rail-inset, 0px);
-	/* A row's content starts its depth's indent in (the row's padding, not its block's: its fill spans the whole width),
-	 * one icon and its gap per level, so a child's lead or name starts under its parent's name. Resolved on each row
-	 * (`:is(.line, .quiet)` below): `--rail-depth` is its block's (rail-sections.tsx `Nested`). */
-	--rail-step: calc(var(--semantic-dimension-size-icon) + var(--semantic-dimension-space-control-gap-large));
+	/* Compact nesting step and icon gap so nested session and archive titles keep generous readable width. */
+	--rail-step: var(--semantic-dimension-space-padding-large);
+	--rail-icon-gap: var(--semantic-dimension-space-control-gap-medium);
 	/* Space separating a labelled group (Pinned, Global) from the tree's rows. */
 	--rail-group-gap: calc(var(--semantic-dimension-space-gap-small) + var(--semantic-dimension-space-gap-x-small));
 	display: flex;
@@ -127,20 +126,26 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: var(--semantic-dimension-space-gap-small);
+	gap: 0;
+	min-inline-size: 0;
+	padding-inline-end: var(--rail-row-end);
+	border-radius: var(--semantic-dimension-radius-small);
 }
 
 .attentionButton {
 	position: relative;
 	display: inline-flex;
+	flex: 1;
 	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small);
+	justify-content: flex-start;
+	gap: var(--rail-icon-gap);
+	min-inline-size: 0;
 	min-block-size: var(--semantic-dimension-size-medium);
-	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	padding-inline: var(--rail-row-start) var(--semantic-dimension-space-padding-x-small);
 	border: 0;
 	border-radius: var(--semantic-dimension-radius-small);
 	background: transparent;
-	color: var(--semantic-color-text-primary);
+	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
 	cursor: pointer;
 }
@@ -167,6 +172,7 @@
 }
 
 .attentionButton[data-compact] {
+	flex: none;
 	justify-content: center;
 	inline-size: var(--semantic-dimension-size-small);
 	min-block-size: var(--semantic-dimension-size-small);
@@ -195,7 +201,7 @@
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) fit-content(40%);
 	align-items: center;
-	column-gap: var(--semantic-dimension-space-control-gap-large);
+	column-gap: var(--rail-icon-gap);
 	min-inline-size: 0;
 	padding-inline-end: var(--rail-row-end);
 	border-radius: var(--semantic-dimension-radius-small);
@@ -210,10 +216,11 @@
 }
 
 .rail .line:has(> .sessionLead) {
-	grid-template-columns: var(--semantic-dimension-size-icon) minmax(0, 1fr) fit-content(48%);
+	grid-template-columns: var(--semantic-dimension-size-icon-small) minmax(0, 1fr) fit-content(48%);
 }
 
 .sessionLead {
+	inline-size: var(--semantic-dimension-size-icon-small);
 	align-self: start;
 	margin-block-start: calc((var(--semantic-dimension-size-medium) - var(--semantic-dimension-size-icon)) / 2);
 }
@@ -654,7 +661,7 @@
 /* Align each header button's icon and text with the tree. */
 .actions [data-icon-start] {
 	justify-content: flex-start;
-	gap: var(--semantic-dimension-space-control-gap-large);
+	gap: var(--rail-icon-gap);
 	min-inline-size: 0;
 	padding-inline-start: var(--rail-row-start);
 	color: var(--semantic-color-text-secondary);

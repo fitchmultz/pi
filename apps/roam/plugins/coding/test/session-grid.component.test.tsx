@@ -306,3 +306,23 @@ await it("moves four open sessions into a 2×2 grid, then keeps them as tabs in 
 	});
 	assert.deepEqual(page.errors, []);
 });
+
+await it("offers restorable archived sessions in Split picker when no other active sessions exist", async () => {
+	const { page, deployFix, loose } = await codingPage({ viewport: DESKTOP }, (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+	}));
+	await page.user.click(await present(`[data-coding-item="${loose}"] [data-coding-more]`));
+	await page.user.click(await present('[data-coding-menu] [data-coding-action="pi.coding.archive"]'));
+	await gone(`[data-coding-row="${loose}"]`);
+	await page.user.click(await present(`[data-coding-pane-header="${deployFix}"] [data-coding-pane-split]`));
+	const archived = await present('[data-command-row="Loose ends"]');
+	assert.equal(
+		document.querySelector("[data-command-menu]")?.textContent.includes("No other sessions found."),
+		false,
+		"does not show empty-state message above matching archived sessions",
+	);
+	await page.user.click(archived);
+	await present(`[data-coding-pane-header="${loose}"]`);
+	await present(`[data-coding-pane-header="${deployFix}"]`);
+	assert.deepEqual(page.errors, []);
+});

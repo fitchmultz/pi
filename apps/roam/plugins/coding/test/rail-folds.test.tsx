@@ -85,14 +85,14 @@ describe("the rail's levels across a page load", () => {
 
 describe("the rail's other folds across a page load", () => {
 	const group = "[data-coding-things-group]";
-	/** The storage's keys of the root's Archive and of Pi's group of model providers. */
-	const keys = (pi: WorkspaceId) => [`${pi}:archive`, `${pi}:${pi}:group:here:pi.test-model-provider.faux`] as const;
+	/** The storage key of Pi's group of model providers. */
+	const providersKey = (pi: WorkspaceId) => `${pi}:${pi}:group:here:pi.test-model-provider.faux`;
 	/** Two things of one kind in Pi: a group of its own in the rail. */
 	const twoProviders = async ({ pi, person }: CodingTree) => {
 		for (const name of ["one", "two"]) await modelProvider(pi, person, name);
 	};
 
-	it("store the root's Archive and a group of things the person opened", async () => {
+	it("stores a group of things the person opened while keeping Archive page-local", async () => {
 		const { page, person, pi } = await codingPage({}, async (tree) => {
 			await twoProviders(tree);
 			return { address: at([tree.pi]), person: tree.person };
@@ -103,18 +103,21 @@ describe("the rail's other folds across a page load", () => {
 		await waitFor(() => assert.equal(expanded(group), "true"));
 		await page.user.click(await present("[data-coding-archive-fold]"));
 		await present("[data-coding-archive='open']");
-		const [archive, providers] = keys(pi);
-		await waitFor(() => assert.deepEqual(recordsOf(person, "rail-fold"), { [archive]: true, [providers]: true }));
+		await page.user.click(await present("[data-coding-archive-fold]"));
+		await present("[data-coding-archive='folded']");
+		await waitFor(() => assert.deepEqual(recordsOf(person, "rail-fold"), { [providersKey(pi)]: true }));
 	});
 
-	it("open both again", async () => {
+	it("keeps Archive collapsed on initial load while reopening stored thing groups", async () => {
 		const { page } = await codingPage({}, async (tree) => {
 			await twoProviders(tree);
-			for (const key of keys(tree.pi)) stored(tree.person, "rail-fold", key, true);
+			stored(tree.person, "rail-fold", providersKey(tree.pi), true);
 			return { address: at([tree.pi]) };
 		});
-		await present("[data-coding-archive='open']");
+		await present("[data-coding-archive='folded']");
 		await page.loaded();
+		await page.user.click(await present("[data-coding-archive-fold]"));
+		await present("[data-coding-archive='open']");
 		await showFiles(page, "all");
 		await waitFor(() => assert.equal(expanded(group), "true"));
 	});

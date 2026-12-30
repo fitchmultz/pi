@@ -96,7 +96,8 @@ async function deployFix(
 /** Deploy fix with the side entries; given `card`, Plan in it and its conversation the agent opened it in. */
 async function opened(card: boolean): Promise<void> {
 	await deployFix({ facets: FACETS, conversations: card }, card);
-	await present("[data-coding-strip] [data-coding-add]");
+	await present("[data-title-bar] [data-coding-add]");
+	assert.ok(absent("[data-coding-strip]"), "single Chat tab suppresses the redundant strip");
 	await page.loaded();
 }
 
@@ -132,12 +133,13 @@ describe("a session's area on a phone", () => {
 		await gone(menu);
 		await landed(address());
 		await gone(trigger);
-		assert.deepEqual(chips(), [CHAT]);
+		await gone("[data-coding-strip]");
+		await present("[data-title-bar] [data-coding-add]");
 	});
 
 	it("shows an entry under the strip from the + sheet, a step, and Back returns to Chat", async () => {
 		await opened(false);
-		assert.deepEqual(chips(), [CHAT], "Chat alone, with the +");
+		assert.deepEqual(chips(), [], "Chat alone hides the single-tab strip and keeps + in the title bar");
 		let seen = page.moves.length;
 		await addView(page, NOTES);
 		await landed(address(["~side", NOTES]));
@@ -291,9 +293,9 @@ describe("a session's area on a phone", () => {
 			"× closes it in place",
 		);
 		await gone(`[data-coding-chip='${PLAN}']`);
-		// The closed thing can be recalled again.
-		assert.deepEqual(chips(), [CHAT]);
-		await press(page, "[data-coding-strip] [data-coding-add]");
+		// Returning to Chat alone suppresses the strip and keeps + reachable in the title bar to recall the closed thing.
+		await gone("[data-coding-strip]");
+		await press(page, "[data-title-bar] [data-coding-add]");
 		await present(`[data-coding-add-item='${NOTES}']`);
 		const closed = await present(`[data-coding-add-thing='${plan}']`);
 		assert.equal(closed.textContent, "Plan");

@@ -59,7 +59,7 @@ import { type RailRow, RailRowView } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
 import { APP_SCREEN, useRailParked, useRailPins } from "./rail-data.tsx";
-import { type RailFold, useRailFold } from "./rail-folds.ts";
+import { useArchiveFold, useRailFold } from "./rail-folds.ts";
 import { LineEnd, MenuActions, useMenuState } from "./rail-menu.tsx";
 import type {
 	HeldLevel,
@@ -89,16 +89,14 @@ export function ArchiveSection({ root }: { readonly root: WorkspaceId }) {
 	return <ArchiveFold root={root} />;
 }
 
-/** The root's Archive fold. */
-const ARCHIVE: RailFold = { kind: "archive" };
-
 /**
  * The root's Archive: a fold that opens the archived places and sessions below it in place, read only while open.
+ * Always starts collapsed on initial page load, preserving user click-to-expand toggles.
  * Memoized: toggling Things changes the rail model but shouldn't redraw every loaded Archive row.
  */
 const ArchiveFold = memo(function ArchiveFold({ root }: { readonly root: WorkspaceId }) {
 	const { t } = useMessages(messages);
-	const [open, setOpen] = useRailFold(root, ARCHIVE);
+	const [open, setOpen] = useArchiveFold(root);
 	return (
 		<div data-coding-archive={open ? "open" : "folded"}>
 			<SideNavigation.Root>
@@ -214,7 +212,7 @@ function ArchivedItem({ row, root }: { readonly row: ArchivedRow; readonly root:
 	const move = held?.can.move;
 	const Icon = kindIcon(row.kind);
 	const kind = names.kind(row.kind);
-	// A session starts with its name, as a live session's row does.
+	// A session has no kind icon of its own; its blank lead keeps archived session names aligned with active rows.
 	const lead =
 		row.kind === SessionWorkspace.name ? (
 			<span className={styles.lead} />

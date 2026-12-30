@@ -34,6 +34,9 @@ export type LayoutShell = {
 /** How the coding app's navigation rail presents itself for a viewport tier, fold posture, and pointer type. */
 export type RailPresentation = "drawer" | "sidebar";
 
+/** Minimum viewport width (48rem = 768px) required before docking a sidebar on fine-pointer tablet/narrow desktop screens. */
+export const SIDEBAR_DOCK_MIN_REM = 48;
+
 /** Resolves the pane layout's shell configuration from the 3-tier viewport class and viewport-segments posture. */
 export function layoutShellFor(tier: ViewportTier, posture: ViewportSegmentsPosture): LayoutShell {
 	switch (tier) {
@@ -64,19 +67,21 @@ export function layoutShellFor(tier: ViewportTier, posture: ViewportSegmentsPost
  * - `phone` (< 42rem): always a collapsible drawer.
  * - `dual-horizontal` (Chrome 138+ `horizontal-viewport-segments: 2`): always a collapsible overlay drawer so a docked
  *   sidebar can never push panes into the fold crease or collapse the left segment.
- * - `tablet` (42rem..72rem, e.g. unfolded Fold 8): collapsible drawer on touch/coarse-pointer devices so the full
- *   unfolded display is dedicated to a comfortable 2-pane split; docked sidebar on fine-pointer narrow desktop windows.
+ * - `tablet` (42rem..72rem): collapsible drawer below `48rem` (768px, e.g. unfolded Fold 8 at 717px) regardless of
+ *   pointer type, and on touch/coarse-pointer tablets, so the full display stays dedicated to the reading canvas and
+ *   2-pane split; docked sidebar only on fine-pointer windows `>= 48rem` (`fitsDockedSidebar === true`).
  * - `desktop` (>= 72rem, single segment): docked collapsible sidebar.
  */
 export function railPresentationFor(
 	tier: ViewportTier,
 	posture: ViewportSegmentsPosture,
 	coarsePointer: boolean,
+	fitsDockedSidebar: boolean = tier === "desktop",
 ): RailPresentation {
 	if (tier === "phone" || posture === "dual-horizontal") {
 		return "drawer";
 	}
-	if (tier === "tablet" && coarsePointer) {
+	if (tier === "tablet" && (coarsePointer || !fitsDockedSidebar)) {
 		return "drawer";
 	}
 	return "sidebar";

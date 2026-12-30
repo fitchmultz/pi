@@ -19,6 +19,7 @@ import {
 import { useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
 import { markOf, reasonOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import { createContext, type ReactElement, type ReactNode } from "react";
+import { SessionHere } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { useRequestAt } from "./rail-inbox.tsx";
 import styles from "./session-grid.module.css";
@@ -77,6 +78,7 @@ export function PaneHeader({
 					</span>
 				)}
 			</div>
+			<SessionHere session={session} />
 			{add}
 			{menu === undefined ? null : (
 				<IconButton
@@ -189,6 +191,7 @@ function usePaneHeading(session: SessionId) {
 	return {
 		name: info?.name ?? t(unavailable ? "notAvailable" : "loading"),
 		context: [projectName, host].filter(Boolean).join(" · "),
+		parent: info?.parent ?? undefined,
 		status: status !== "failed" && request !== undefined ? ("needs-you" as const) : status,
 		reason: row === undefined ? undefined : reasonOf(row),
 	};

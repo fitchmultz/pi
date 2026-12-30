@@ -46,6 +46,9 @@ describe("the session frame", () => {
 		for (const header of ["[data-coding-session-header]", "[data-test-header]"])
 			assert.ok(document.querySelector(header) === null, `no ${header}`);
 		const chip = await present("[data-coding-here]");
+		assert.equal(document.querySelectorAll("[data-coding-here]").length, 1, "exactly one Share control on desktop");
+		assert.ok(chip.closest(`[data-coding-pane-header='${deployFix}']`) !== null, "Share sits in the pane header");
+		assert.ok(chip.closest("[data-transcript]") === null, "Share never overlaps the transcript");
 		assert.ok(chip.hasAttribute("data-coding-here-share"), "alone: the share stand-in");
 		assert.equal(chip.getAttribute("aria-label"), "Invite people to this session");
 		assert.equal(chip.textContent, "");

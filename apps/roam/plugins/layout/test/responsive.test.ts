@@ -11,6 +11,7 @@ import {
 	projectedNeighbourOf,
 	projectTreeForShell,
 	railPresentationFor,
+	SIDEBAR_DOCK_MIN_REM,
 	shownActivePanes,
 } from "../responsive.ts";
 import { groupsOf, type PaneId, type PaneNode, type PaneSplit, panesOf, paneTree, parsePaneTree } from "../tree.ts";
@@ -98,14 +99,23 @@ function panesMap(ids: readonly PaneId[]): ReadonlyMap<PaneId, true> {
 
 await describe("layout responsive shell", async () => {
 	await describe("railPresentationFor", async () => {
-		await it("uses a collapsible drawer on phone, touch tablet, and dual-horizontal foldables, and a docked sidebar on fine-pointer single-segment screens", () => {
-			assert.equal(railPresentationFor("phone", "single", true), "drawer");
-			assert.equal(railPresentationFor("phone", "single", false), "drawer");
-			assert.equal(railPresentationFor("tablet", "single", true), "drawer"); // unfolded Fold 8 / touch tablet
-			assert.equal(railPresentationFor("tablet", "dual-horizontal", false), "drawer"); // dual-segment emulator/posture
-			assert.equal(railPresentationFor("tablet", "dual-horizontal", true), "drawer"); // Fold 8 dual-segment
-			assert.equal(railPresentationFor("desktop", "dual-horizontal", false), "drawer"); // large dual-segment foldable
-			assert.equal(railPresentationFor("tablet", "single", false), "sidebar"); // narrow mouse desktop window
+		await it("uses a collapsible drawer below 48rem regardless of pointer type, on touch tablets, and on dual-horizontal foldables; docks only on wide fine-pointer or desktop screens", () => {
+			assert.equal(SIDEBAR_DOCK_MIN_REM, 48);
+			assert.equal(railPresentationFor("phone", "single", true, false), "drawer");
+			assert.equal(railPresentationFor("phone", "single", false, false), "drawer");
+			// Unfolded Fold 8 (717px < 768px / 48rem) always gets a full-width canvas + drawer, fine or coarse pointer.
+			assert.equal(railPresentationFor("tablet", "single", false, false), "drawer");
+			assert.equal(railPresentationFor("tablet", "single", true, false), "drawer");
+			assert.equal(railPresentationFor("tablet", "single", false), "drawer");
+			// Wide touch tablets (>= 768px, coarse pointer) stay in drawer mode.
+			assert.equal(railPresentationFor("tablet", "single", true, true), "drawer");
+			// Dual-horizontal foldable posture always uses drawer mode.
+			assert.equal(railPresentationFor("tablet", "dual-horizontal", false, true), "drawer");
+			assert.equal(railPresentationFor("tablet", "dual-horizontal", true, true), "drawer");
+			assert.equal(railPresentationFor("desktop", "dual-horizontal", false, true), "drawer");
+			// Wide fine-pointer tablet/desktop windows (>= 48rem / 768px, e.g. 800px desktop) dock the sidebar.
+			assert.equal(railPresentationFor("tablet", "single", false, true), "sidebar");
+			assert.equal(railPresentationFor("desktop", "single", false, true), "sidebar");
 			assert.equal(railPresentationFor("desktop", "single", false), "sidebar");
 			assert.equal(railPresentationFor("desktop", "single", true), "sidebar");
 		});
