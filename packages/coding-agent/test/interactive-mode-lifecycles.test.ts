@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AuthPrompt, MediaContent } from "@earendil-works/pi-ai";
 import { Container, setKeybindings, Text, TuiMainScreen } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -6,10 +8,12 @@ import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { ArminComponent } from "../src/modes/interactive/components/armin.ts";
+import { CustomMessageComponent } from "../src/modes/interactive/components/custom-message.ts";
 import { ExtensionSelectorComponent } from "../src/modes/interactive/components/extension-selector.ts";
 import { LoginDialogComponent } from "../src/modes/interactive/components/login-dialog.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { stripAnsi } from "../src/utils/ansi.ts";
 import { createHarness, type HarnessOptions } from "./suite/harness.ts";
 import { createTestInteractiveView, getInteractiveModeRenderer } from "./suite/ui-harness.ts";
 
@@ -130,6 +134,42 @@ describe("interactive lifecycle", () => {
 		harness.sessionManager.appendMessage({ role: "user", content: "rebuild transcript", timestamp: 0 });
 		mode[rebuildChatFromMessages]();
 		expect(output.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("logs failing renderer cleanup and continues rendering and disposing sibling rows", async () => {
+		const { mode, view, harness } = await setup();
+		vi.stubEnv("PI_CODING_AGENT_DIR", harness.tempDir);
+		const throwingRow = (message: string) =>
+			Object.assign(new Text("extension output"), {
+				dispose() {
+					throw new Error(message);
+				},
+			});
+		let row: Text | undefined = throwingRow("replacement cleanup failed");
+		const message = new CustomMessageComponent(
+			{ role: "custom", customType: "cleanup-test", content: "fallback text", display: true, timestamp: 0 },
+			() => row,
+		);
+
+		row = undefined;
+		message.setExpanded(true);
+		expect(stripAnsi(message.render(80).join("\n"))).toContain("fallback text");
+
+		row = throwingRow("transcript cleanup failed");
+		message.setExpanded(false);
+		const disposeSibling = vi.fn<() => void>();
+		view.chatContainer.addChild(message);
+		view.chatContainer.addChild(Object.assign(new Text("later row"), { dispose: disposeSibling }));
+		harness.sessionManager.appendMessage({ role: "user", content: "refreshed transcript", timestamp: 0 });
+
+		const rebuildChatFromMessages = "rebuildChatFromMessages";
+		mode[rebuildChatFromMessages]();
+
+		expect(disposeSibling).toHaveBeenCalledOnce();
+		expect(stripAnsi(view.chatContainer.render(80).join("\n"))).toContain("refreshed transcript");
+		const log = readFileSync(join(harness.tempDir, "pi-renderer-errors.log"), "utf8");
+		expect(log).toContain("replacement cleanup failed");
+		expect(log).toContain("transcript cleanup failed");
 	});
 
 	it.each(["second", ""])("returns the chosen auth ID %j even when labels are identical", async (id) => {

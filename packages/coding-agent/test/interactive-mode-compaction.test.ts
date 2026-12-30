@@ -370,8 +370,10 @@ describe("InteractiveMode compaction events", () => {
 		const last = { text: "not attempted", mode: "followUp" as const };
 		const incoming = { text: "arrived while flushing", mode: "followUp" as const };
 		const existing = ["unrelated agent message"];
+		const queued = [command, first, accepted, rejected, last];
+		const slice = vi.spyOn(queued, "slice");
 		const context = {
-			compactionQueuedMessages: [command, first, accepted, rejected, last],
+			compactionQueuedMessages: queued,
 			session: {
 				prompt: vi.fn((text: string, options?: PromptOptions) => {
 					if (text === command.text) return Promise.resolve();
@@ -396,11 +398,14 @@ describe("InteractiveMode compaction events", () => {
 		) => Promise<void>;
 		const flushing = flush.call(context);
 		await reachedSteer.promise;
+		const copiesBeforeFailure = slice.mock.calls.length;
 		context.compactionQueuedMessages.push(incoming);
 		run.reject(new Error("run failed after handoff"));
 		steer.reject(new Error("steer failed"));
 		await flushing;
 
+		expect(copiesBeforeFailure).toBe(0);
+		expect(slice).toHaveBeenCalledExactlyOnceWith(3);
 		expect(context.session.prompt.mock.calls.map(([text]) => text)).toEqual([command.text, first.text]);
 		expect(context.compactionQueuedMessages).toEqual([rejected, last, incoming]);
 		expect(existing).toEqual(["unrelated agent message", accepted.text]);

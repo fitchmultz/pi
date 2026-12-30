@@ -6514,14 +6514,16 @@ export class InteractiveMode {
 			return;
 		}
 
-		let remaining = this.compactionQueuedMessages;
+		const queued = this.compactionQueuedMessages;
 		this.compactionQueuedMessages = [];
 		this.updatePendingMessagesDisplay();
 
+		let next = 0;
 		let restored = false;
 		const restoreQueue = (error: unknown) => {
 			if (restored) return;
 			restored = true;
+			const remaining = queued.slice(next);
 			this.compactionQueuedMessages = [...remaining, ...this.compactionQueuedMessages];
 			this.updatePendingMessagesDisplay();
 			this.showError(
@@ -6533,8 +6535,8 @@ export class InteractiveMode {
 
 		let promptRun: Promise<void> | undefined;
 		try {
-			while (remaining.length > 0) {
-				const [message] = remaining;
+			for (; next < queued.length; next++) {
+				const message = queued[next];
 				const media = message.attachments ?? message.images;
 				if (this.isExtensionCommand(message.text)) {
 					await this.session.prompt(message.text);
@@ -6552,7 +6554,6 @@ export class InteractiveMode {
 				} else {
 					await this.session.steer(message.text, media);
 				}
-				remaining = remaining.slice(1);
 			}
 			this.updatePendingMessagesDisplay();
 		} catch (error) {
