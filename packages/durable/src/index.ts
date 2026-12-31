@@ -6,6 +6,7 @@ export {
 	calculateReplayContextTokens as calculateContextTokens,
 	estimateContentTokens,
 	estimateMessageTokens,
+	matchesContextModel,
 	projectToolBudget,
 } from "@earendil-works/pi-ai/utils/estimate";
 export { getContextToolSupport } from "@earendil-works/pi-ai/utils/model-operations";

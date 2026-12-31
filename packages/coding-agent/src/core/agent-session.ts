@@ -79,6 +79,7 @@ import {
 	streamSimple,
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/compat";
+import { matchesContextModel } from "@earendil-works/pi-ai/utils/estimate";
 import { getContextSystemSupport } from "@earendil-works/pi-ai/utils/model-operations";
 import { matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
@@ -828,7 +829,10 @@ export class AgentSession {
 	private _persistentPromptOverridden = false;
 	/** Physical route from preflight through the response and any recovery of a failed attempt. */
 	private _requestModel?: Model<Api>;
-	private _contextUsageCache?: Pick<AssistantMessage, "provider" | "api" | "model"> & {
+	private _contextUsageCache?: Pick<
+		Model<Api>,
+		"provider" | "underlyingProvider" | "api" | "id" | "contextUsageApis"
+	> & {
 		sessionId: string;
 		leaf: SessionEntry;
 		toolSupport: ReturnType<typeof getContextToolSupport>;
@@ -2046,7 +2050,14 @@ export class AgentSession {
 					// summary writer, even if the retained reply came from this target.
 					const last = projection.messages.findLast((message) => message.role === "assistant");
 					const summary = getInitialSystemMessage(projection.messages)?.providerSummary;
-					if ((!last || matchesModel(last, target)) && (!summary || matchesModel(summary, target))) return;
+					// An equivalent receipt can budget a redirect, but cannot skip checking its limits.
+					const ordinary = catalog === this.model && !failed;
+					if (
+						(!last || (matchesContextModel(last, target) && (ordinary || matchesModel(last, target)))) &&
+						(!summary || matchesModel(summary, target))
+					) {
+						return;
+					}
 				}
 				const tooLarge =
 					"Pending media and instructions exceed the fresh context window. Switch to a larger-context model or use /tree to retry with a shorter clip, lower fps or lower resolution.";
@@ -5728,8 +5739,8 @@ export class AgentSession {
 				(entry): entry is ContextEditEntry => entry.type === "context_edit" && entry.targetId === assistantEntryId,
 			)
 			.at(-1);
-		// Explicit provider failures can come from a routed API. A numeric receipt,
-		// unlike a failure signal, describes only the API that measured the input.
+		// Explicit provider failures can come from a routed API. Numeric receipts
+		// also need compatible metering and an unchanged measured prefix.
 		const { lastUsageIndex } = estimate;
 		const assistantUsageMatchesProjection =
 			sameModel && lastUsageIndex !== null && source[lastUsageIndex] === projectedAssistant;
@@ -7288,6 +7299,7 @@ export class AgentSession {
 		const cached = this._contextUsageCache;
 		const toolSupport = getContextToolSupport(model);
 		const systemSupport = getContextSystemSupport(model);
+		const { provider, underlyingProvider, api, id, contextUsageApis } = model;
 		// Entries are append-only. Reload/import replaces their objects even when IDs are reused.
 		// ponytail: only the last scalar is reused; a new leaf still scans raw ancestry. Optimize
 		// projection separately if first-read latency becomes a measured bottleneck.
@@ -7297,7 +7309,12 @@ export class AgentSession {
 			cached.toolSupport === toolSupport &&
 			cached.systemSupport === systemSupport &&
 			cached.value.contextWindow === contextWindow &&
-			matchesModel(cached, model)
+			cached.provider === provider &&
+			cached.underlyingProvider === underlyingProvider &&
+			cached.api === api &&
+			cached.id === id &&
+			cached.contextUsageApis?.length === contextUsageApis?.length &&
+			!cached.contextUsageApis?.some((alias, index) => alias !== contextUsageApis?.[index])
 		) {
 			return { ...cached.value };
 		}
@@ -7343,9 +7360,11 @@ export class AgentSession {
 			? {
 					sessionId,
 					leaf,
-					provider: model.provider,
-					api: model.api,
-					model: model.id,
+					provider,
+					underlyingProvider,
+					api,
+					id,
+					contextUsageApis: contextUsageApis?.slice(),
 					toolSupport,
 					systemSupport,
 					value,

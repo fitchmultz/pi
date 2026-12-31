@@ -134,6 +134,26 @@ export function hasValidContextUsagePrefix(message: Pick<AssistantMessage, "cont
 	return message.contextUsage !== "stale-prefix";
 }
 
+/** Match local context accounting, never native replay eligibility. */
+export function matchesContextModel(
+	message: Pick<AssistantMessage, "provider" | "api" | "model" | "contextModel">,
+	model: Model<Api>,
+): boolean {
+	const { contextModel } = message;
+	const receipt = contextModel ?? message;
+	if (receipt.provider !== (model.underlyingProvider ?? model.provider) || receipt.model !== model.id) {
+		return false;
+	}
+	if (receipt.api === model.api) {
+		return true;
+	}
+	return (
+		contextModel === undefined &&
+		model.contextUsageApis?.includes(model.api) === true &&
+		model.contextUsageApis.includes(receipt.api)
+	);
+}
+
 function safeJsonStringify(value: unknown): string {
 	try {
 		return JSON.stringify(value) ?? "undefined";
@@ -212,8 +232,11 @@ function replayModelIdentity(model: Model<Api>, provider = model.underlyingProvi
 	return provider === model.provider ? model : { api: model.api, id: model.id, provider };
 }
 
-function canBudgetAssistantReasoning(message: AssistantMessage, model: Model<Api>, provider?: string): boolean {
-	return canReplayAssistantReasoning(message, replayModelIdentity(model, provider));
+/** Budget reasoning from an accounting match or native replay, without authorizing replay. */
+export function canBudgetAssistantReasoning(message: AssistantMessage, model: Model<Api>, provider?: string): boolean {
+	return (
+		matchesContextModel(message, model) || canReplayAssistantReasoning(message, replayModelIdentity(model, provider))
+	);
 }
 
 function estimateAssistantTokens(message: AssistantMessage, replay: boolean, includeThinking = true): number {
@@ -255,10 +278,7 @@ function getLastAssistantUsageInfo(
 			if (
 				usageAppliesToPrefix &&
 				hasValidContextUsagePrefix(assistant) &&
-				(!model ||
-					(assistant.provider === model.provider &&
-						assistant.api === model.api &&
-						assistant.model === model.id)) &&
+				(!model || matchesContextModel(assistant, model)) &&
 				assistant.stopReason !== "aborted" &&
 				assistant.stopReason !== "error" &&
 				calculateContextTokens(assistant.usage) > 0
@@ -586,7 +606,8 @@ export function estimateContextTokens(
 		}
 	}
 	suffix ??= fallback.slice();
-	const replay = model ? transformMessages(suffix, model) : suffix;
+	const sourceIndices: (number | undefined)[] = [];
+	const replay = model ? transformMessages(suffix, model, undefined, sourceIndices) : suffix;
 	const replayBoundary = usageInfo
 		? -1
 		: getProviderSummaryBoundary(replay, fallback === messages ? scope : contextSummaryScope(fallback, model));
@@ -614,8 +635,18 @@ export function estimateContextTokens(
 			}
 			continue;
 		}
+		const sourceIndex = sourceIndices[i];
+		const source = sourceIndex === undefined ? undefined : suffix[sourceIndex];
+		// A logical route can consume this reasoning even when the native replay projection drops it.
+		const priced =
+			model &&
+			source?.role === "assistant" &&
+			!canReplayAssistantReasoning(source, model) &&
+			canBudgetAssistantReasoning(source, model)
+				? source
+				: message;
 		trailingTokens += estimateMessageTokens(
-			i < replayBoundary && message.role === "assistant" ? withoutSummarizedThinking(message) : message,
+			i < replayBoundary && priced.role === "assistant" ? withoutSummarizedThinking(priced) : priced,
 			model,
 		);
 	}

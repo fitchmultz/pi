@@ -32,19 +32,17 @@ import { completeSimple } from "@earendil-works/pi-ai/compat";
 import {
 	type ContextUsageEstimate,
 	calculateContextTokens,
+	canBudgetAssistantReasoning,
 	estimateInputContentChars,
 	estimateMediaTokens,
 	hasValidContextUsagePrefix,
 	hasVariableVideoSampling,
+	matchesContextModel,
 	projectToolBudget,
 	withoutSummarizedThinking,
 } from "@earendil-works/pi-ai/utils/estimate";
 import { getContextSystemSupport } from "@earendil-works/pi-ai/utils/model-operations";
-import {
-	canReplayAssistantReasoning,
-	getProviderSummaryBoundary,
-	matchesModel,
-} from "@earendil-works/pi-ai/utils/transform-messages";
+import { getProviderSummaryBoundary, matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
 import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -243,7 +241,7 @@ function contextBudget(source: readonly AgentMessage[], hiddenDeclarations?: Rea
 	// projection instead of reaching past the switch for an older matching receipt.
 	const matches = (index: number) => {
 		const message = source[index];
-		return eligible(message) && (!model || matchesModel(message, model));
+		return eligible(message) && (!model || matchesContextModel(message, model));
 	};
 	const candidate = latest >= 0 && matches(latest) ? latest : undefined;
 	const { messages, receiptIndex } = projectToolBudget(source, model, {
@@ -405,8 +403,7 @@ export function estimateTokens(
 }
 
 function estimateAssistantTokens(message: AssistantMessage, model?: Model<Api>) {
-	// Match transformMessages: foreign reasoning and signatures do not travel with visible text.
-	const reasoning = !model || isVirtualModel(model) || canReplayAssistantReasoning(message, model);
+	const reasoning = !model || isVirtualModel(model) || canBudgetAssistantReasoning(message, model);
 	let chars = 0;
 	let signatures = 0;
 	for (const block of message.content) {
@@ -555,6 +552,7 @@ function entryTokenWeights(
 	let staticTokens = 0;
 	let prefixTokens = 0;
 	let earlierMedia = false;
+	let beforeCheckpoint = checkpoint?.type === "compaction";
 	let fresh = checkpoint?.parentId === null;
 	const modalities = new Set<MediaContent["type"]>();
 	for (let i = 0; i < entries.length; i++) {
@@ -562,6 +560,7 @@ function entryTokenWeights(
 		// The projection moves a checkpoint ahead of its retained entries. The first child
 		// marks the real reset, even when it is the reply to retained, previously unseen media.
 		if (checkpoint?.type === "compaction" && sourceEntry.parentId === checkpoint.id) {
+			beforeCheckpoint = false;
 			previous = undefined;
 			fresh = true;
 			staticTokens = prefixTokens;
@@ -598,7 +597,14 @@ function entryTokenWeights(
 				continue;
 			}
 			if (message.role !== "assistant" || !isCompletedReply(message)) continue;
-			const usage = !target || matchesModel(message, target) ? getAssistantUsage(message) : undefined;
+			// The rollover invalidates the current prefix, not measurements of an unchanged
+			// historical span. Check the original receipt until the checkpoint's first child.
+			const receipt =
+				beforeCheckpoint && sourceEntry.type === "message" && !edited.has(sourceEntry.id)
+					? sourceEntry.message
+					: message;
+			const usage = !target || matchesContextModel(message, target) ? getAssistantUsage(receipt) : undefined;
+			// Either receipt can budget a context, but deltas still require the same physical route.
 			const comparable =
 				previous &&
 				previous.provider === message.provider &&

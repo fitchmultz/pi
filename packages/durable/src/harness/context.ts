@@ -4,6 +4,7 @@ import { resolveProviderSummary } from "@earendil-works/pi-ai/provider-summary";
 import {
 	calculateReplayContextTokens,
 	hasValidContextUsagePrefix,
+	matchesContextModel,
 	projectToolBudget,
 	REPLAY_MULTIPLIER,
 	replayTokens,
@@ -377,7 +378,7 @@ export function estimateContext(view: ContextView, extra: readonly Message[], mo
 		message?.role === "assistant" &&
 		hasValidContextUsagePrefix(message) &&
 		usageTokens(message.usage) > 0 &&
-		(!model || (message.provider === provider && message.api === model.api && message.model === model.id));
+		(!model || matchesContextModel(message, model));
 	const anchor = view.messages.findLastIndex(isReceipt);
 	const { messages, receiptIndex, trailing } = projectContextBudget(
 		view.messages,

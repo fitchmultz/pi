@@ -137,11 +137,13 @@ describe("pi-messages", () => {
 		expect(cancel).toHaveBeenCalledOnce();
 	});
 
-	it("sends native input options without local estimates, usage provenance, or usage breakdowns", async () => {
+	it("sends native input options and identity without local estimates or accounting metadata", async () => {
 		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
 		const model = createModel(baseUrl);
 		model.input = ["text", "video", "audio", "image", "document"];
 		const measured = { ...usage, inputTokensByModality: { video: 7 } };
+		const contextModel = { provider: "router", api: "openai-responses", model: "logical-model" };
+		const assistant = { ...fauxAssistantMessage("reply"), usage: measured };
 		const transcript = normalizeContext({
 			messages: [
 				{
@@ -160,7 +162,7 @@ describe("pi-messages", () => {
 						},
 					],
 				},
-				withoutContextUsageAnchor({ ...fauxAssistantMessage("reply"), usage: measured }),
+				withoutContextUsageAnchor(assistant),
 				{
 					role: "toolResult",
 					toolName: "read",
@@ -178,6 +180,7 @@ describe("pi-messages", () => {
 						},
 					],
 				},
+				{ ...assistant, contextModel },
 			],
 		});
 		await stream(model, transcript, { apiKey: "test-key" }).result();
@@ -193,6 +196,11 @@ describe("pi-messages", () => {
 		expect(body).toHaveProperty("context.messages.2.content", [
 			{ type: "video", mimeType: "video/mp4", data: "AAAA", options: { resolution: "low" } },
 		]);
+		expect(body).toHaveProperty("context.messages.3.provider", assistant.provider);
+		expect(body).toHaveProperty("context.messages.3.api", assistant.api);
+		expect(body).toHaveProperty("context.messages.3.model", assistant.model);
+		expect(body).not.toHaveProperty("context.messages.3.contextModel");
+		expect(transcript.messages[3]).toHaveProperty("contextModel", contextModel);
 		expect(measured.inputTokensByModality).toEqual({ video: 7 });
 	});
 

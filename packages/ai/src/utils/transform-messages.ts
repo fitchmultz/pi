@@ -266,8 +266,11 @@ function gatewayMessage(original: Message): Message {
 		const { inputTokensByModality: _, ...usage } = msg.usage;
 		msg = { ...msg, usage };
 	}
-	if (msg.role === "assistant" && (msg.streamTiming !== undefined || msg.contextUsage !== undefined)) {
-		const { streamTiming: _, contextUsage: _provenance, ...message } = msg;
+	if (
+		msg.role === "assistant" &&
+		(msg.streamTiming !== undefined || msg.contextUsage !== undefined || msg.contextModel !== undefined)
+	) {
+		const { streamTiming: _, contextUsage: _provenance, contextModel: _contextModel, ...message } = msg;
 		return message;
 	}
 	return msg;

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import {
+	type Api,
 	type AssistantMessage,
+	createAssistantMessageEventStream,
 	createModels,
 	fauxAssistantMessage,
 	fauxToolCall,
 	type Message,
+	type Model,
 	type UserMessage,
 } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -21,6 +24,7 @@ import {
 	Harness,
 	hook,
 	MemoryStorage,
+	matchesContextModel,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { describe, expect, it, vi } from "vitest";
@@ -127,6 +131,84 @@ function measuredTokens(message: AssistantMessage): number {
 }
 
 describe("threshold compaction measures the active Durable context", () => {
+	it.each(["declared API", "stamped route"] as const)(
+		"uses a stored receipt from a %s only for its model",
+		async (mode) => {
+			const setup = chatSetup({ api: "openai-responses", models: [{ id: "faux-1", contextWindow: WINDOW }] });
+			setup.settings.compaction = POLICY;
+			const base = setup.faux.getModel();
+			const provider = mode === "declared API" ? base.provider : "router";
+			const nativeApi = "openai-codex-responses";
+			const catalog: Model<Api> =
+				mode === "declared API"
+					? { ...base, contextUsageApis: [base.api, nativeApi] }
+					: { ...base, underlyingProvider: provider };
+			const inputTokens = BLOCKING - 20_000;
+			const reply = fauxAssistantMessage("Answer");
+			const receipt: AssistantMessage = {
+				...reply,
+				provider: mode === "declared API" ? provider : "native",
+				api: nativeApi,
+				model: mode === "declared API" ? catalog.id : "native-model",
+				usage: { ...reply.usage, input: inputTokens, output: 1, totalTokens: inputTokens + 1 },
+				...(mode === "stamped route" ? { contextModel: { provider, api: catalog.api, model: catalog.id } } : {}),
+			};
+			let offered = catalog;
+			const models = createModels();
+			models.setProvider({
+				...setup.faux.provider,
+				getModels: () => [offered],
+				streamSimple: () => {
+					const stream = createAssistantMessageEventStream();
+					const message = structuredClone(receipt);
+					stream.push({ type: "done", reason: "stop", message });
+					stream.end(message);
+					return stream;
+				},
+			});
+			const { harness, root } = await openChat(new MemoryStorage(), { ...setup, models });
+			harness.resume();
+			try {
+				const model = () => required(models.getModel(base.provider, base.id));
+				const view = await turn(root, text("Original", 40_000));
+				const input = lastUser(view);
+				const stored = lastAssistant(view);
+				expect(stored).toMatchObject(receipt);
+				expect(estimateContext(view, [], model())).toBe(receipt.usage.totalTokens);
+
+				const direct = { ...base, api: receipt.api, provider: receipt.provider, id: receipt.model };
+				const unrelated = { ...direct, provider: "unrelated", contextUsageApis: [base.api, nativeApi] };
+				const replay = estimateContext(view, [], unrelated);
+				expect(replay).toBeLessThan(80_000);
+				expect(estimateContext(view, [], direct)).toBe(
+					mode === "stamped route" ? replay : receipt.usage.totalTokens,
+				);
+				expect(estimateContext(view, [], { ...catalog, id: "different-model" })).toBeLessThan(80_000);
+
+				// The catalog can change while this exact committed tail stays visible.
+				offered =
+					mode === "declared API" ? { ...catalog, contextUsageApis: [base.api] } : { ...catalog, api: nativeApi };
+				expect(estimateContext(view, [], model())).toBeLessThan(80_000);
+				offered = catalog;
+				await edit(root, { target: input.id, action: "omit" });
+				const edited = await root.context(context);
+				const stale = lastAssistant(edited);
+				expect(stale).toEqual({ ...stored, contextUsage: "stale-prefix" });
+				expect(matchesContextModel(stale, model())).toBe(true);
+				expect(edited.entries.findLast((entry) => entry.kind === "pi.assistant")?.model).toEqual([stored]);
+				expect(estimateContext(edited, [], model())).toBeLessThan(1_000);
+				await edit(root, { target: input.id, action: "replace", messages: required(input.model) });
+				expect(estimateContext(await root.context(context), [], model())).toBe(receipt.usage.totalTokens);
+
+				// Replay alone is below the unchanged threshold; the provider measurement crosses it on this turn.
+				const next = await turn(root, text("Continue", 40_000));
+				expect(next.head?.kind).toBe("pi.compaction");
+			} finally {
+				await harness.close(context);
+			}
+		},
+	);
+
 	it.each([
 		["omit", 180_000, false],
 		["expand", 40_000, true],

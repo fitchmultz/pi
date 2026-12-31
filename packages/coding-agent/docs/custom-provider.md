@@ -244,6 +244,16 @@ Pi can compact and retry after recognized context-overflow errors. If the servic
 
 Do not rewrite rate limits or transient provider failures as context overflow. Those failures use Pi’s normal retry behavior instead.
 
+### Context accounting for routed chat models
+
+Fitch Pi normally matches assistant usage to the target model by provider (`model.underlyingProvider ?? model.provider`), API, and model ID. A `Model` can set `contextUsageApis` to list equivalent metering APIs. An unstamped reply must still match the provider and model ID, and both the model's declared API and the reply's API must appear in the list for a cross-API match.
+
+A router that reports native provider identity can set `AssistantMessage.contextModel` to `{ provider, api, model }` with the logical accounting identity. Keep the message's native `provider`, `api`, and `model` intact. When present, the stamp must exactly match the target accounting identity; Pi does not fall back to the native identity or consult `contextUsageApis`.
+
+`contextUsage: "stale-prefix"` separately marks usage that no longer measures the current prefix. Neither assistant marker is provider wire data. These fields do not alter routing, recorded usage or costs, provider summaries, or replay eligibility.
+
+Custom meters can import `matchesContextModel()` and `canBudgetAssistantReasoning()` from `@earendil-works/pi-ai/utils/estimate`. The first checks identity only; the second decides whether to count reasoning in the budget without authorizing replay.
+
 ## Test the integration
 
 Test at least:

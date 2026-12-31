@@ -4,8 +4,15 @@ import { streamSimple as streamMistral } from "../src/api/mistral-conversations.
 import { streamSimple } from "../src/api/openai-completions.ts";
 import { buildBaseOptions } from "../src/api/simple-options.ts";
 import type { AssistantMessage, Model, SystemMessage, Tool, TranscriptContext, Usage } from "../src/types.ts";
-import { budgetTranscript, estimateContextTokens, projectToolBudget } from "../src/utils/estimate.ts";
+import {
+	budgetTranscript,
+	calculateReplayContextTokens,
+	estimateContextTokens,
+	projectToolBudget,
+	withoutContextUsageAnchor,
+} from "../src/utils/estimate.ts";
 import { normalizeContext, resolveTranscript } from "../src/utils/transcript.ts";
+import { transformMessages } from "../src/utils/transform-messages.ts";
 
 function createUsage(totalTokens: number): Usage {
 	return {
@@ -630,6 +637,115 @@ describe.each([
 });
 
 describe("cross-model context estimation", () => {
+	// #1023: the rotating provider's catalog advertises Responses, but the reply reports its native Codex API.
+	it("reuses a fresh receipt only for the declared APIs of the same model", () => {
+		const native = { ...createAssistant(1, 8_000), api: "openai-codex-responses" };
+		const target = { ...model, contextWindow: 16_000, contextUsageApis: [model.api, native.api] };
+		const tail = { role: "user", content: "next", timestamp: 2 } as const;
+		const context = normalizeContext({ messages: [native, tail] });
+		expect(estimateContextTokens(context, target)).toEqual({
+			tokens: 8_002,
+			usageTokens: 8_000,
+			trailingTokens: 2,
+			lastUsageIndex: 0,
+		});
+		expect(buildBaseOptions(target, context).maxTokens).toBe(3_902);
+		expect(buildBaseOptions({ ...model, contextWindow: target.contextWindow }, context).maxTokens).toBe(8_000);
+		const alias = { ...target, provider: "catalog-alias", underlyingProvider: target.provider };
+		expect(estimateContextTokens(context, alias).usageTokens).toBe(8_000);
+		for (const unmatched of [
+			model,
+			{ ...target, contextUsageApis: [model.api] },
+			{ ...target, contextUsageApis: [native.api] },
+			{ ...target, provider: "another-provider" },
+			{ ...target, id: "another-model" },
+		]) {
+			expect(estimateContextTokens([native, tail], unmatched).usageTokens).toBe(0);
+		}
+		expect(estimateContextTokens([createAssistant(1, 8_000), tail], model).usageTokens).toBe(8_000);
+	});
+
+	it("requires the exact stamped model identity, even when the native route or API declaration matches", () => {
+		const native = { ...createAssistant(1, 8_000), api: "openai-codex-responses" };
+		const contextModel = { provider: "router", api: model.api, model: model.id };
+		const answer = { ...native, contextModel };
+		const alias = {
+			...model,
+			provider: "catalog-alias",
+			underlyingProvider: contextModel.provider,
+			contextUsageApis: [contextModel.api, native.api],
+		};
+		expect(estimateContextTokens([answer], alias).usageTokens).toBe(8_000);
+		expect(estimateContextTokens([answer], { ...alias, api: native.api }).usageTokens).toBe(0);
+		expect(estimateContextTokens([answer], { ...alias, id: "another-model" }).usageTokens).toBe(0);
+		expect(estimateContextTokens([answer], { ...alias, underlyingProvider: "another-router" }).usageTokens).toBe(0);
+		expect(estimateContextTokens([answer], { ...model, api: native.api }).usageTokens).toBe(0);
+		expect(estimateContextTokens([withoutContextUsageAnchor(answer)], alias).usageTokens).toBe(0);
+	});
+
+	it("budgets stale reasoning on matching routes without changing provider replay", () => {
+		const answer = createAssistant(2, 8_000);
+		const thinking = { type: "thinking", thinking: "x".repeat(3_500), thinkingSignature: "s".repeat(3_500) } as const;
+		const text = { type: "text", text: "kept" } as const;
+		const native = { ...answer, api: "openai-codex-responses", content: [thinking, text] };
+		const equivalent = { ...model, contextUsageApis: [model.api, native.api] };
+		const stamped = { ...native, contextModel: { provider: "router", api: model.api, model: model.id } };
+		const alias = { ...model, provider: "catalog-alias", underlyingProvider: "router" };
+		const aborted = { ...createAssistant(1, 12_000), stopReason: "aborted" as const };
+		for (const [source, target] of [
+			[native, equivalent],
+			[stamped, alias],
+		] as const) {
+			const stale = withoutContextUsageAnchor(source);
+			expect(estimateContextTokens([aborted, stale], target)).toEqual({
+				tokens: 2_002,
+				usageTokens: 0,
+				trailingTokens: 2_002,
+				lastUsageIndex: null,
+			});
+			expect(estimateContextTokens([{ ...source, usage: createUsage(0) }], target).tokens).toBe(2_002);
+			expect(calculateReplayContextTokens([stale], { model: target })).toBe(5_002);
+			expect(estimateContextTokens([stale], model).tokens).toBe(2);
+			expect(transformMessages([stale], target)).toEqual([{ ...stale, content: [text] }]);
+			expect(stale.content).toEqual([thinking, text]);
+			expect(stale.usage).toBe(answer.usage);
+		}
+		const physical = { ...model, api: native.api };
+		expect(estimateContextTokens([stamped], physical)).toEqual({
+			tokens: 2_002,
+			usageTokens: 0,
+			trailingTokens: 2_002,
+			lastUsageIndex: null,
+		});
+		expect(calculateReplayContextTokens([stamped], { model: physical })).toBe(5_002);
+	});
+
+	it("budgets normally replayed Google thoughts without making their usage interchangeable", () => {
+		const target: Model<"google-interactions"> = {
+			...model,
+			provider: "google",
+			api: "google-interactions",
+			id: "gemini-3.5-flash",
+			compat: undefined,
+		};
+		const answer: AssistantMessage = {
+			...createAssistant(1, 8_000),
+			provider: target.provider,
+			api: "google-generative-ai",
+			model: target.id,
+			content: [
+				{ type: "thinking", thinking: "", thinkingSignature: "s".repeat(3_500) },
+				{ type: "text", text: "kept" },
+			],
+		};
+		expect(estimateContextTokens([answer], target)).toEqual({
+			tokens: 1_002,
+			usageTokens: 0,
+			trailingTokens: 1_002,
+			lastUsageIndex: null,
+		});
+	});
+
 	it.each([
 		{ name: "provider", origin: { provider: "other" } },
 		{ name: "API", origin: { api: "anthropic-messages" as const } },

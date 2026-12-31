@@ -1,8 +1,11 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Agent } from "@earendil-works/pi-agent-core";
 import {
+	type Api,
 	type AssistantMessage,
+	createAssistantMessageEventStream,
 	type FauxResponseStep,
 	fauxAssistantMessage,
 	getCurrentTools,
@@ -13,6 +16,7 @@ import { estimateContextTokens as estimateRequestContext } from "@earendil-works
 import { transformMessages } from "@earendil-works/pi-ai/utils/transform-messages";
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { AgentSession } from "../../src/core/agent-session.ts";
 import {
 	DEFAULT_COMPACTION_SETTINGS,
 	estimateContentTokens,
@@ -158,6 +162,182 @@ describe("AgentSession context usage", () => {
 		expect(transformMessages([foreign], h.getModel())[0]?.content).toEqual([{ type: "text", text: "reply" }]);
 		// Neither the mismatched receipt nor the earlier matching one represents this replay.
 		expect(h.session.getContextUsage()?.tokens).toBe(4);
+	});
+
+	// #1023
+	it.each([
+		{ input: 80_000, equivalent: true, compacts: true },
+		{ input: 40_000, equivalent: true, compacts: false },
+		{ input: 80_000, equivalent: false, compacts: false },
+	])(
+		"uses a rotated reply's $input tokens only with declared equivalence ($equivalent)",
+		async ({ input, equivalent, compacts }) => {
+			const h = await createHarness({
+				tools: [],
+				settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 1 } },
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_before_compact", ({ preparation }) => ({
+							compaction: {
+								summary: "checkpoint",
+								firstKeptEntryId: preparation.firstKeptEntryId,
+								tokensBefore: preparation.tokensBefore,
+							},
+						}));
+					},
+				],
+			});
+			harnesses.push(h);
+			const { session, sessionManager: manager } = h;
+			const catalog = { ...h.getModel(), api: "openai-responses" };
+			session.agent.state.model = equivalent
+				? { ...catalog, contextUsageApis: [catalog.api, "openai-codex-responses"] }
+				: catalog;
+			manager.appendMessage(user("An older exchange."));
+			manager.appendMessage({ ...assistant(h, 100), api: catalog.api });
+			session.refreshContext();
+			const response = { ...assistant(h, input), api: "openai-codex-responses" };
+			const compactionsAtDispatch: number[] = [];
+			session.agent.streamFunction = () => {
+				const message =
+					compactionsAtDispatch.length > 0 ? { ...assistant(h, 70_000), api: response.api } : response;
+				compactionsAtDispatch.push(h.eventsOfType("compaction_start").length);
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: "stop", message });
+				return stream;
+			};
+
+			await session.prompt("Continue.");
+
+			expect(h.eventsOfType("compaction_start").map(({ reason }) => reason)).toEqual(compacts ? ["threshold"] : []);
+			const summaries = h
+				.eventsOfType("compaction_end")
+				.map(({ result }) => ({ summary: result?.summary, tokensBefore: result?.tokensBefore }));
+			expect(summaries).toEqual(compacts ? [{ summary: "checkpoint", tokensBefore: input }] : []);
+			const continues = equivalent && !compacts;
+			expect(session.getContextUsage()?.tokens === input).toBe(continues);
+			if (continues) {
+				// An ordinary continuation checks the prior reply, not a synthetic model switch
+				// at preflight. The larger fresh measurement still compacts after dispatch.
+				await session.prompt("x".repeat(120_000));
+			}
+			expect(compactionsAtDispatch).toEqual(continues ? [0, 0] : [0]);
+			expect(h.eventsOfType("compaction_start").map(({ reason }) => reason)).toEqual(
+				equivalent ? ["threshold"] : [],
+			);
+			expect(manager.getEntries()).toContainEqual(expect.objectContaining({ type: "message", message: response }));
+		},
+	);
+
+	// #1023
+	it("checks a redirected sibling API's smaller window before sending", async () => {
+		const h = await createHarness({ settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 1 } } });
+		harnesses.push(h);
+		const catalog = {
+			...h.getModel(),
+			api: "openai-responses",
+			contextUsageApis: ["openai-responses", "openai-codex-responses"],
+		};
+		const routed = { ...catalog, api: "openai-codex-responses", contextWindow: 90_000 };
+		let compactions = 0;
+		const routedDispatches: number[] = [];
+		const agent = new Agent({
+			initialState: { model: catalog },
+			getApiKey: () => "faux-key",
+			prepareRequest: () => ({ model: routed }),
+			streamFn: (model) => {
+				if (model.api === routed.api) {
+					routedDispatches.push(compactions);
+				}
+				const stream = createAssistantMessageEventStream();
+				const message = { ...assistant(h, 100), api: model.api };
+				stream.push({ type: "done", reason: "stop", message });
+				return stream;
+			},
+		});
+		const manager = h.sessionManager;
+		manager.appendMessage(user("Prior request."));
+		manager.appendMessage({ ...assistant(h, 40_000), api: catalog.api });
+		const session = new AgentSession({
+			agent,
+			sessionManager: manager,
+			modelRuntime: h.session.modelRuntime,
+			settingsManager: h.settingsManager,
+			resourceLoader: h.session.resourceLoader,
+			cwd: h.tempDir,
+			baseToolsOverride: {},
+		});
+		onTestFinished(() => session.dispose());
+		session.subscribe((event) => {
+			if (event.type === "compaction_start" && event.reason === "threshold") {
+				compactions++;
+			}
+		});
+		session.refreshContext();
+
+		await session.prompt("Continue.");
+
+		expect(routedDispatches).toEqual([1]);
+		expect(manager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+	});
+
+	// #1023
+	it("rechecks the catalog declaration without a new leaf and rejects an edited measured prefix", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const { session, sessionManager: manager } = h;
+		const catalog = { ...h.getModel(), api: "openai-responses" };
+		const apis: Api[] = [catalog.api];
+		const selected = { ...catalog, contextUsageApis: apis };
+		session.agent.state.model = selected;
+		const input = manager.appendMessage(user("old"));
+		manager.appendMessage({ ...assistant(h, 85_000), api: "openai-codex-responses" });
+		const leaf = manager.getLeafEntry();
+		const tokens = () => session.getContextUsage()?.tokens;
+
+		expect(tokens()).toBe(3);
+		apis.push("openai-codex-responses");
+		expect(tokens()).toBe(85_000);
+		apis[0] = "openai-completions";
+		expect(tokens()).toBe(3);
+		session.agent.state.model = { ...selected, contextUsageApis: [catalog.api, "openai-codex-responses"] };
+		expect(manager.getLeafEntry()).toBe(leaf);
+		expect(tokens()).toBe(85_000);
+
+		manager.appendContextEdit(input, { content: "updated" });
+		expect(tokens()).toBe(4);
+		manager.appendMessage({ ...assistant(h, 60_000), api: "openai-codex-responses" });
+		expect(tokens()).toBe(60_000);
+	});
+
+	it("rechecks stamped usage when the underlying catalog provider changes", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const { session, sessionManager: manager } = h;
+		const selected = { ...h.getModel(), underlyingProvider: "logical-provider" };
+		session.agent.state.model = selected;
+		// Even an exact native triplet cannot override the accounting stamp.
+		manager.appendMessage({
+			...assistant(h, 85_000),
+			contextModel: { provider: selected.underlyingProvider, api: selected.api, model: selected.id },
+		});
+		expect(session.getContextUsage()?.tokens).toBe(85_000);
+		selected.underlyingProvider = "other-provider";
+		expect(session.getContextUsage()?.tokens).toBe(2);
+	});
+
+	it("prices sibling API reasoning for the cut without changing replay", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		const exact = { ...h.getModel(), api: "openai-responses" };
+		const equivalent = { ...exact, contextUsageApis: [exact.api, "openai-codex-responses"] };
+		const reply = { ...assistant(h, 100), api: "openai-codex-responses" };
+		reply.content.unshift({ type: "thinking", thinking: "plan", thinkingSignature: "s".repeat(8000) });
+
+		expect(estimateTokens(reply, undefined, exact)).toBe(2);
+		expect(estimateTokens(reply, undefined, equivalent)).toBe(2003);
+		expect(estimateContentTokens(reply, undefined, equivalent)).toBe(3);
+		expect(transformMessages([reply], equivalent)[0]?.content).toEqual([{ type: "text", text: "reply" }]);
 	});
 
 	// #1020

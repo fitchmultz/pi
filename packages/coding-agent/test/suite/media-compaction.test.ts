@@ -3,10 +3,12 @@ import {
 	createAssistantMessageEventStream,
 	fauxAssistantMessage,
 	fauxToolCall,
+	type ImageContent,
 	type Message,
 	type VideoContent,
 } from "@earendil-works/pi-ai";
-import { estimateMediaTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { estimateMediaTokens, withoutContextUsageAnchor } from "@earendil-works/pi-ai/utils/estimate";
 import { describe, expect, it } from "vitest";
 import { estimateProjectedContextTokens, prepareCompaction, shouldCompact } from "../../src/core/compaction/index.ts";
 import {
@@ -377,6 +379,35 @@ describe("media compaction", () => {
 		expect(prepareCompaction(branch, settings)?.firstKeptEntryId).toBe(branch[5].id);
 	});
 
+	// #1023
+	it.each(["openai-codex-responses", "openai-responses"] as const)(
+		"accepts a sibling API receipt but does not subtract across physical APIs (second API: %s)",
+		(api) => {
+			const catalog = getBuiltinModel("openai", "gpt-5.4");
+			const target = { ...catalog, contextUsageApis: [catalog.api, "openai-codex-responses"] };
+			const manager = SessionManager.inMemory();
+			const first = { ...reply(100), provider: target.provider, model: target.id, api: "openai-codex-responses" };
+			first.usage.inputTokensByModality = { text: 100 };
+			manager.appendMessage({ role: "user", content: "old", timestamp: 1 });
+			manager.appendMessage(first);
+			const image: ImageContent = { type: "image", data: "AAAA", mimeType: "image/png", width: 1024, height: 1024 };
+			manager.appendMessage({ role: "user", content: [image], timestamp: 2 });
+			const second = { ...reply(1600), provider: target.provider, model: target.id, api };
+			second.usage.inputTokensByModality = { text: 100, image: 1500 };
+			manager.appendMessage(second);
+			const projection = manager.buildSessionProjection();
+			const estimated = estimateMediaTokens(image, target);
+			expect(estimated).toBeLessThan(1500);
+			expect(estimateProjectedContextTokens(projection, undefined, target).usageTokens).toBe(1600);
+			expect(computeEntryTokenWeights(projection.entries, target)).toEqual([
+				1,
+				1,
+				api === first.api ? 1500 : estimated,
+				1,
+			]);
+		},
+	);
+
 	it.each(["call", "result"])("does not reserve a batch with an omitted %s", (omitted) => {
 		const manager = SessionManager.inMemory();
 		manager.appendMessage({ role: "user", content: "x".repeat(400_000), timestamp: 1 });
@@ -407,6 +438,42 @@ describe("media compaction", () => {
 		const { entries } = manager.buildSessionProjection();
 		expect(computeEntryTokenWeights(entries).reduce((a, b) => a + b, 0)).toBe(61_301);
 	});
+
+	it.each(["untouched", "edited media", "edited baseline", "stale baseline"] as const)(
+		"uses retained receipts only for their original media span (%s)",
+		(history) => {
+			const manager = SessionManager.inMemory();
+			manager.appendMessage({ role: "user", content: "Before the checkpoint.", timestamp: 1 });
+			const prior = reply(100);
+			prior.usage.inputTokensByModality = { text: 100 };
+			const baseline = manager.appendMessage(
+				history === "stale baseline" ? withoutContextUsageAnchor(prior) : prior,
+			);
+			const media = manager.appendMessage({ role: "user", content: [clips[0]], timestamp: 2 });
+			const after = reply(100_100);
+			after.usage.inputTokensByModality = { text: 100, video: 100_000 };
+			const measured = manager.appendMessage(after);
+			manager.appendCompaction("checkpoint", baseline, 100_100);
+			if (history === "edited media") {
+				manager.appendContextEdit(media, {
+					content: [{ ...clips[0], options: { ...clips[0].options, endSec: 15 } }],
+				});
+			} else if (history === "edited baseline") {
+				manager.appendContextEdit(baseline, { content: [{ type: "text", text: "Edited reply." }] });
+			}
+			manager.appendMessage({ role: "user", content: "Next.", timestamp: 3 });
+			const projection = manager.buildSessionProjection();
+			const mediaIndex = projection.entries.findIndex(({ sourceEntry }) => sourceEntry.id === media);
+
+			expect(estimateProjectedContextTokens(projection).usageTokens).toBe(0);
+			expect(computeEntryTokenWeights(projection.entries)[mediaIndex]).toBe(
+				history === "untouched" ? 100_000 : 1200,
+			);
+			expect(prepareCompaction(manager.getBranch(), settings)?.firstKeptEntryId).toBe(
+				history === "untouched" ? measured : undefined,
+			);
+		},
+	);
 
 	it("keeps an independent user prompt after an orphan result without pinning earlier history", () => {
 		const manager = SessionManager.inMemory();
