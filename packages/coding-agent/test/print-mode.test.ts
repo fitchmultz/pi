@@ -145,7 +145,7 @@ describe("runPrintMode", () => {
 					`<file name="${recording}"></file>\n<file name="report.pdf"></file>\n<file name="${picture}"></file>\n\ncompare`,
 					{
 						attachments: [
-							{ type: "audio", mimeType: "audio/wav", data: wav },
+							{ type: "audio", mimeType: "audio/wav", data: wav, durationSec: 2 / 16_000 },
 							{
 								type: "document",
 								filename: "report.pdf",
