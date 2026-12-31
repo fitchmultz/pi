@@ -38,7 +38,7 @@ small file:
 
 | Piece | File | One per | Changes when | Machine | Both |
 | --- | --- | --- | --- | --- | --- |
-| Node | `node-<node>-esbuild-<esbuild>-<os>-<arch>` (Linux adds `-atomic-<digest>`) `.tar.gz` | platform | Node, esbuild or Linux runtime contents change | no | its platform's |
+| Node | `node-<node>-esbuild-<esbuild>-<os>-<arch>` (Linux adds `-atomic-<digest>`, macOS arm64 adds `-watch-<digest>`) `.tar.gz` | platform | Node, esbuild or a platform library changes | no | its platform's |
 | pi-env | `pi-env-<version>-<system>.tar.gz` | system pi-env ships for | every build (its version names it) | its system's | all eight |
 | Pi Roam | `pi-roam-<build>.tar.gz` | build | every build | no | yes |
 
@@ -57,6 +57,10 @@ small file:
   even when the installer tests Node in staging or a worker runs it by real path. No launcher or shell sets
   `LD_LIBRARY_PATH` for the agent's commands. The Linux file name includes the first 24 hex digits of the archive's
   SHA-256, so a cached piece without the library cannot be reused. The manifest still checks the full digest.
+- **macOS arm64 Node** includes Chord's native filesystem watch binding from its npm package at
+  `lib/chord-native/watch-arm64.node`, relative to the Node piece, for both the terminal install and the Mac app.
+  Like the Linux piece's suffix, `-watch-<digest>` uses the first 24 hex digits of the archive's SHA-256, so an
+  older cached Node piece cannot be reused.
 - **Plugin sources** use Node's own npm and the system's git and tar. `nodeNpm` in `src/plugin-sources/commands.ts`
   checks `lib/node_modules/npm` under the installation root, then `node_modules/npm` beside the executable. Only
   a `bin/node` layout also checks Homebrew's `libexec/lib/node_modules/npm` under that root.
@@ -73,9 +77,9 @@ small file:
   build, so an installed agent takes each newer build (`packages/env/docs/agent.md`); no npm release of pi-env is
   needed. A server needs every system's daemon, because it deploys them to SSH hosts; a machine needs its own.
 - **Pi Roam:** the `node_modules` of `npm run release:roam:local`'s install (`scripts/release-local.ts`), without npm's
-  `.bin` links and hidden lock, pi-env's `bin/` and the `@esbuild/<platform>` package: what is left is JavaScript and
-  the same for every platform; `bin/pi-roam`, the launcher (`scripts/pi-roam-launcher.sh`, below), which belongs to the
-  build it starts; and relative links where the platform's files were, into the build's folder ("On disk"):
+  `.bin` links and hidden lock, pi-env's `bin/`, the `@esbuild/<platform>` package or Chord's watch binding: what is
+  left is the same for every platform; `bin/pi-roam`, the launcher (`scripts/pi-roam-launcher.sh`, below), which
+  belongs to the build it starts; and relative links into the build's folder where the daemons and esbuild were ("On disk"):
   `node_modules/@earendil-works/pi-env/bin -> ../../../pi-env`, where `src/daemons.ts` finds the daemons, and for each
   macOS and Linux platform `node_modules/@esbuild/<platform>/` with the npm package's own `package.json` and
   `bin/esbuild -> ../../../../node/bin/esbuild`, which esbuild resolves (its `lib/main.js`, by
@@ -87,7 +91,7 @@ small file:
 A file's name says what is in it, and a name never comes back with other bytes: the Node pin, the esbuild version, the
 pi-env version and the build are in the names. Archives are gzip, not xz: `tar -xzf` works on every system the machine
 mode serves, including Termux and minimal containers, where `tar -J` often does not. An archive has no top folder: the
-Node piece holds `bin/node`, `bin/esbuild` (both `.exe` on Windows), `LICENSE` and, on Linux, the library and its notice;
+Node piece holds `bin/node`, `bin/esbuild` (both `.exe` on Windows), `LICENSE` and, where applicable, its platform library;
 a pi-env piece `pi-env-<system>/pi-env` (`pi-env.exe` on Windows, still `.tar.gz`: "both" unpacks every system's
 with `tar`); the Pi Roam piece `bin/pi-roam` and `node_modules/`, its links dangling until the `sh` installer makes
 the build's `node` and `pi-env` links. The archives are
@@ -135,7 +139,7 @@ every install is a combination CI tested.
 	"pieces": {
 		"pi-roam": { "file": "pi-roam-202612140837.tar.gz", "sha256": "<hex>", "size": 37910354 },
 		"node": {
-			"darwin-arm64": { "file": "node-v26.13.1-esbuild-0.28.2-darwin-arm64.tar.gz", "sha256": "<hex>", "size": 49071233 },
+			"darwin-arm64": { "file": "node-v26.13.1-esbuild-0.28.2-darwin-arm64-watch-<digest>.tar.gz", "sha256": "<hex>", "size": 49071233 },
 			"linux-x64": { "file": "node-v26.13.1-esbuild-0.28.2-linux-x64-atomic-<digest>.tar.gz", "sha256": "<hex>", "size": 53929869 }
 		},
 		"piEnv": {
@@ -247,10 +251,10 @@ not used: a server started from there is the app's.
 
 ```
 install/
-  node/node-v26.13.1-esbuild-0.28.2-darwin-arm64/bin/{node,esbuild}
+  node/node-v26.13.1-esbuild-0.28.2-darwin-arm64-watch-<digest>/{bin/node,bin/esbuild,lib/chord-native/watch-arm64.node}
   pi-env/1.10.0-build.202612140837/pi-env-<system>/pi-env   every system's daemon
   pi-roam/202612140837/{bin/pi-roam,node_modules/…}
-  pi-roam/202612140837/node   -> ../../node/node-v26.13.1-esbuild-0.28.2-darwin-arm64
+  pi-roam/202612140837/node   -> ../../node/node-v26.13.1-esbuild-0.28.2-darwin-arm64-watch-<digest>
   pi-roam/202612140837/pi-env -> ../../pi-env/1.10.0-build.202612140837
   current                     -> pi-roam/202612140837
   previous                    -> pi-roam/202612131015     the build current named before

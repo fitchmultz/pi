@@ -134,6 +134,8 @@ test_a_payload_as_listed_is_signed_and_its_signatures_checked() {
 	grep -q '^signed .*/Pi Roam Dev.app (-)$' <<<"$said" || fail "$said"
 	grep -q '^[0-9a-f]\{64\} [0-9]* node/bin/node$' "$scratch/Pi Roam Dev.app/Contents/Resources/runtime/MANIFEST" ||
 		fail "no MANIFEST line for Node"
+	grep -q '^[0-9a-f]\{64\} [0-9]* node/lib/chord-native/watch-arm64\.node$' \
+		"$scratch/Pi Roam Dev.app/Contents/Resources/runtime/MANIFEST" || fail "no MANIFEST line for Chord's watch binding"
 	codesign -d --entitlements - --xml "$scratch/Pi Roam Dev.app/Contents/Resources/runtime/node/bin/node" 2>/dev/null |
 		grep -q com.apple.security.cs.allow-jit || fail "Node has not its entitlements"
 }

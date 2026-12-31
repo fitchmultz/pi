@@ -7,10 +7,11 @@
 // events share it. How it watches: Windows and macOS, one recursive watch per tree (Windows refuses to rename a
 // directory while one beneath it is open, so per-directory watches would keep plugin folders from being renamed);
 // elsewhere (Linux, Android) one watch per directory of a tree, made and closed as scans find directories (Node's
-// recursive watch there walks `node_modules` too, and adds its watches asynchronously); a directory alone, one watch;
-// and every existing ancestor of a target alone, so a target removed, moved or made again is seen and its watches
-// renewed. A directory is watched before a scan lists it, a target's ancestors (and a recursive tree) before its first
-// scan: a change before the watch is in the listing, one after it is an event, so a watch made by a scan asks for no
+// recursive watch there walks `node_modules` too, and adds its watches asynchronously); a directory alone, one watch.
+// Even non-recursive FSEvents watches subscribe to whole subtrees, so on Apple Silicon only target directories get
+// FSEvents watches and kqueue observes their path names. Elsewhere every existing ancestor is watched alone.
+// A directory is watched before a scan lists it, a target's ancestors and a recursive tree before its first scan:
+// a change before the watch is in the listing, one after it is an event, so a watch made by a scan asks for no
 // rescan. A watch that cannot be made for want of resources (the system's limit) is reported once, every watch stops,
 // and sweeps still see everything. A rescan of some paths scans those paths (a subtree, a directory's entries, a
 // file), not the trees covering them; what lies beneath a directory the owner skips (`skip`) is no part of a tree.
@@ -19,6 +20,7 @@ import { type FSWatcher, lstatSync, watch } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { awaitWithContext, BACKGROUND_CONTEXT, type Context, withAbortSignal } from "../../context/index.ts";
 import { ContentReads, codeOf } from "./content-reads.ts";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "./darwin-paths.ts";
 import { type FileState, identityOf, NO_PATHS, type Scan, type ScanMode } from "./file-scan.ts";
 import { type FileChanges, FileSnapshot, type Layout } from "./file-snapshot.ts";
 import { covers, IGNORED, type ScanTarget, targetKey, under } from "./file-targets.ts";
@@ -39,8 +41,10 @@ const DEBOUNCE_MS = 50;
 /** How long after `fs.watch` returns macOS's FSEvents stream is surely live: a watch made is rescanned then. */
 const FSEVENTS_SETTLE_MS = 500;
 
+const MACOS = process.platform === "darwin";
+
 /** Whether one recursive watch covers a tree (Windows' and macOS's native recursive watches). */
-const RECURSIVE = process.platform === "win32" || process.platform === "darwin";
+const RECURSIVE = process.platform === "win32" || MACOS;
 
 /** Errors that say the system has no more watches or descriptors to give: watching stops, reported once. */
 const EXHAUSTED = new Set(["EMFILE", "ENFILE", "ENOSPC"]);
@@ -75,6 +79,10 @@ export class FileWatcher {
 	readonly #settling = new Set<ReturnType<typeof setTimeout>>();
 	/** The watches, by directory. */
 	readonly #watches = new Map<string, Watch>();
+	#paths: DarwinPathWatcher | undefined;
+	#pathsChanged = false;
+	/** Missing-path hints that arrived while a scan might still commit the directory as present. */
+	readonly #maybeMissing = new Set<string>();
 	/** The watched directories and their ancestors: an event naming one may mean a watch to make anew. */
 	#watchedWays = new Set<string>();
 	/** The directories of wanted files not read yet: the targets covering them scan next. */
@@ -220,8 +228,6 @@ export class FileWatcher {
 		this.#closing.abort(reason);
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
-		for (const timer of this.#settling) clearTimeout(timer);
-		this.#settling.clear();
 		this.#closeWatches();
 		this.#pending.clear();
 		this.#rereads.clear();
@@ -233,12 +239,16 @@ export class FileWatcher {
 	/** Holds `target`: a new one is scanned soon and watched. */
 	#hold(target: ScanTarget): void {
 		if (this.#closing.signal.aborted) return;
-		if (this.#snapshot.hold(target)) this.#request(target);
+		if (!this.#snapshot.hold(target)) return;
+		this.#pathsChanged = true;
+		this.#request(target);
 	}
 
 	/** Lets go of `target`: gone with its last hold, its watches with it. */
 	#unhold(target: ScanTarget): void {
-		if (this.#snapshot.unhold(target)) this.#reconcile();
+		if (!this.#snapshot.unhold(target)) return;
+		this.#pathsChanged = true;
+		this.#reconcile();
 	}
 
 	/** A scan of every target held, as `mode` asks. */
@@ -350,6 +360,11 @@ export class FileWatcher {
 		}
 		const { changes, due } = this.#snapshot.commit(scan);
 		if (scan.unread.length > 0) this.#options.unread(scan.unread, scan.error);
+		if (this.#maybeMissing.size > 0) {
+			const removed = [...this.#maybeMissing].filter((path) => this.#noLongerDirectory(path));
+			this.#maybeMissing.clear();
+			if (removed.length > 0) this.#pathEvent(removed, NO_PATHS);
+		}
 		// A file wanted while the scan saw it unwanted: read by the next one.
 		for (const path of due) this.#toRead.add(dirname(path));
 		this.#reconcile();
@@ -360,13 +375,16 @@ export class FileWatcher {
 	}
 
 	/**
-	 * Makes the watches fit the targets and what the last scan saw: each target's existing ancestors alone, a tree
-	 * recursively or each of its directories, a directory alone; a watch on a directory gone or replaced, or one an
+	 * Makes the watches fit the targets and what the last scan saw. A watch on a directory gone or replaced, or one an
 	 * event named, is made anew. What a watch made serves is scanned again.
 	 */
 	#reconcile(): void {
 		if (this.#watchFailed || this.#closing.signal.aborted) return;
-		const wanted = this.#wantedWatches();
+		const targets = this.#snapshot.targets();
+		const trees = targets.filter(({ kind }) => kind === "tree");
+		this.#syncPaths(targets, trees);
+		if (this.#watchFailed) return;
+		const wanted = this.#wantedWatches(targets, trees);
 		const suspects = new Set(this.#suspects);
 		this.#suspects.clear();
 		for (const [dir, watched] of this.#watches) {
@@ -392,13 +410,16 @@ export class FileWatcher {
 
 	/**
 	 * Watches what the first scan of each of `targets` (held, not scanned yet) needs before it lists anything: its
-	 * existing ancestors alone, and on Windows and macOS a tree recursively and a directory alone (elsewhere a scan
-	 * watches each directory before it lists it: `#watchListed`).
+	 * ancestors, and on Windows and macOS a tree recursively and a directory alone
+	 * (elsewhere a scan watches each directory before it lists it: `#watchListed`).
 	 */
 	#watchAhead(targets: readonly ScanTarget[]): void {
 		if (this.#watchFailed || this.#closing.signal.aborted) return;
 		const made: string[] = [];
-		const trees = this.#snapshot.targets().filter(({ kind }) => kind === "tree");
+		const held = this.#snapshot.targets();
+		const trees = held.filter(({ kind }) => kind === "tree");
+		this.#syncPaths(held, trees);
+		if (this.#watchFailed) return;
 		const watch = (dir: string, recursive: boolean): boolean => {
 			if (this.#watches.has(dir) || (!recursive && byRecursiveTree(trees, dir))) return true;
 			const identity = identityNow(dir);
@@ -409,13 +430,65 @@ export class FileWatcher {
 		};
 		for (const target of targets) {
 			if (!this.#snapshot.holds(target) || this.#snapshot.scanned(target)) continue;
-			for (let at = dirname(target.path); at !== target.path; at = dirname(at)) {
-				if (!watch(at, false)) return;
-				if (at === dirname(at)) break;
-			}
+			if (!DARWIN_PATH_WATCH_AVAILABLE)
+				for (let at = dirname(target.path); at !== target.path; at = dirname(at)) {
+					if (!watch(at, false)) return;
+					if (at === dirname(at)) break;
+				}
 			if (RECURSIVE && !watch(target.path, target.kind === "tree")) return;
 		}
 		this.#madeEarly(made);
+	}
+
+	/** Arms kqueue before a scan; a recursive tree already reports changes within the tree. */
+	#syncPaths(targets: readonly ScanTarget[], trees: readonly ScanTarget[]): void {
+		if (!DARWIN_PATH_WATCH_AVAILABLE || !this.#pathsChanged) return;
+		this.#pathsChanged = false;
+		const paths = new Set<string>();
+		for (const target of targets)
+			if (target.kind === "tree" || !byRecursiveTree(trees, target.path)) paths.add(target.path);
+		if (paths.size === 0) {
+			this.#paths?.close();
+			this.#paths = undefined;
+			return;
+		}
+		try {
+			this.#paths ??= new DarwinPathWatcher(
+				(changed, uncertain) => this.#pathEvent(changed, uncertain),
+				(error) => this.#stopWatching(error),
+				"directories",
+			);
+			this.#paths.sync(paths);
+		} catch (error) {
+			this.#stopWatching(error);
+		}
+	}
+
+	/** Rebind after a move. A nameless event at a missing edge matters only if the snapshot is now stale. */
+	#pathEvent(paths: readonly string[], uncertain: ReadonlySet<string>): void {
+		const changed = paths.filter((path) => {
+			if (!uncertain.has(path)) return true;
+			if (!this.#running) return this.#noLongerDirectory(path);
+			this.#maybeMissing.add(path);
+			return false;
+		});
+		if (changed.length === 0) return;
+		this.#pathsChanged = true;
+		for (const path of changed) this.#suspects.add(path);
+		for (const target of this.#snapshot.targets())
+			if (
+				changed.some(
+					(path) =>
+						path === target.path ||
+						under(path, target.path) ||
+						(target.kind === "tree" && covers(target, path) && !this.#snapshot.skips(path)),
+				)
+			)
+				this.#request(target);
+	}
+
+	#noLongerDirectory(path: string): boolean {
+		return this.#snapshot.identity(path) !== undefined && identityNow(path) === undefined;
 	}
 
 	/**
@@ -446,7 +519,7 @@ export class FileWatcher {
 	 * changes made at once, none after 100 ms): one more scan of what each batch of watches `made` serves once it is live.
 	 */
 	#settleLater(made: readonly string[]): void {
-		if (made.length === 0 || process.platform !== "darwin") return;
+		if (made.length === 0 || !MACOS) return;
 		const timer = setTimeout(() => {
 			this.#settling.delete(timer);
 			this.#rescanServed(made);
@@ -466,19 +539,21 @@ export class FileWatcher {
 	 * The watches the targets need now, each with its directory's identity: a target's and its tree's directories by
 	 * the snapshot, the ancestors by a stat (they are no entries of it).
 	 */
-	#wantedWatches(): Map<string, { readonly recursive: boolean; readonly identity: string }> {
+	#wantedWatches(
+		targets: readonly ScanTarget[],
+		trees: readonly ScanTarget[],
+	): Map<string, { readonly recursive: boolean; readonly identity: string }> {
 		const wanted = new Map<string, { readonly recursive: boolean; readonly identity: string }>();
-		const targets = this.#snapshot.targets();
-		const trees = targets.filter(({ kind }) => kind === "tree");
 		const coveredByTree = (dir: string) => byRecursiveTree(trees, dir);
 		const alone = (dir: string, identity: string | undefined) => {
 			if (identity !== undefined) wanted.set(dir, { recursive: false, identity });
 		};
 		for (const target of targets) {
-			for (let at = dirname(target.path); ; at = dirname(at)) {
-				if (!wanted.has(at) && !coveredByTree(at)) alone(at, this.#snapshot.identity(at) ?? identityNow(at));
-				if (at === dirname(at)) break;
-			}
+			if (!DARWIN_PATH_WATCH_AVAILABLE)
+				for (let at = dirname(target.path); ; at = dirname(at)) {
+					if (!wanted.has(at) && !coveredByTree(at)) alone(at, this.#snapshot.identity(at) ?? identityNow(at));
+					if (at === dirname(at)) break;
+				}
 			if (target.kind === "directory") {
 				if (!coveredByTree(target.path)) alone(target.path, this.#snapshot.identity(target.path));
 			} else if (RECURSIVE) {
@@ -548,6 +623,11 @@ export class FileWatcher {
 
 	/** Closes every watch; what was kept for renewing them goes. */
 	#closeWatches(): void {
+		this.#paths?.close();
+		this.#paths = undefined;
+		this.#maybeMissing.clear();
+		for (const timer of this.#settling) clearTimeout(timer);
+		this.#settling.clear();
 		for (const { watcher } of this.#watches.values()) watcher.close();
 		this.#watches.clear();
 		this.#watchedWays = new Set();

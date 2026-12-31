@@ -565,7 +565,14 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 		["scripts/test-runner-process.mjs", all, ["coding-agent"]],
 		["scripts/build-coding-agent-bundle.mjs", all, ["coding-agent"]],
 		["scripts/smoke-test-background-command-bundle.mjs", all, ["coding-agent"]],
+		["packages/chord/native/darwin/watch.c", all, ["chord"]],
+		["packages/chord/native/darwin/build.sh", all, ["chord"]],
+		["packages/chord/native/darwin/watch-arm64.node", all, ["chord"]],
+		["packages/chord/src/node/files/darwin-paths.ts", all, ["chord"]],
 		["packages/chord/src/node/files/file-watcher.ts", all, ["chord"]],
+		["packages/chord/test/node/files/darwin-paths.test.ts", all, ["chord"]],
+		["packages/chord/test/node/files/darwin-vnode.test.ts", all, ["chord"]],
+		["packages/chord/test/node/files/file-watcher.test.ts", all, ["chord"]],
 		["packages/chord/src/node/workers/lock.ts", all, ["chord"]],
 		["packages/chord/src/node/tui/actions.ts", all, ["chord"]],
 		["scripts/ci-mac.sh", all, allMac],
@@ -1305,7 +1312,9 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 	for (const darwinNoDaemonPath of [
 		"packages/env/src/ssh.ts",
 		"packages/env/src/paths.ts",
+		"packages/env/test/native-watch-macos.test.ts",
 		"packages/durable/src/testing/env-conformance.ts",
+		"packages/durable/test/env-node-watch-fallback.test.ts",
 		"scripts/ci-mac.sh",
 	]) {
 		const isolated = createRepoFixture(t);

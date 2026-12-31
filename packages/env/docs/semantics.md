@@ -91,6 +91,12 @@ env conformance suite and `test/differential.test.ts` check each rule below.
 
 - The daemon runs Durable's `NodeFileWatcher` next to the files: native events (inotify, FSEvents) only trigger a
   debounced rescan, and changes are the difference between snapshots plus the event paths. Reads are not events.
+- On macOS, only requested paths can get FSEvents subscriptions. kqueue watches ancestor moves and removal, missing
+  path creation, and regular file edits. Entry changes beside a missing target can report that target without a
+  tree walk, because a file can be created and removed before its name can be checked. Unconfirmed hints for
+  still-missing paths are coalesced for up to one second; confirmed changes keep the normal debounce and include
+  pending hints. Symlinks are watched along their full resolution path, including the directory containing a
+  dangling destination.
 - Windows and network or FUSE file systems poll, as `NodeExecutionEnv` does; running out of native watches switches to
   polling and reports `overflow`.
 - When the connection is lost, the client opens the watcher again once a new daemon starts and reports `overflow`.

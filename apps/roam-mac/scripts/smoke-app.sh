@@ -5,7 +5,7 @@
 # Roam's test probe and its socket client run from source, so a checkout of another commit (by build.json) is refused.
 #
 #   1. the payload is copied out of the bundle by the app's own code (Runtime.swift's `copyRuntime`, compiled here), and
-#      the copy is checked against every hash of its manifest;
+#      the copy is checked against every hash of its manifest, and Chord opens and closes a watch on the copy's Node;
 #   2. the copy's Node starts the copy's Pi Roam in the background on a throwaway data directory, twice (cold and
 #      warm): `pi-roam status` says its server and its supervisor run on the copy's Node, the owner link it prints
 #      signs in, the page answers, `pi-roam stop` stops it;
@@ -77,7 +77,22 @@ copy="${copy%/}"
 # Only a copy that passed every check runs, the cleanup's `pi-roam stop` included.
 node="$copy/node/bin/node"
 pi_roam_js="$copy/pi-roam/node_modules/@earendil-works/pi-roam/dist/pi-roam.js"
-echo "smoke: copied as the app copies in $(echo "$copied" | sed -n 3p) ms, every hash checked" \
+# Resolve Chord from the copied installation, including its loader's lookup of the platform binding.
+(
+	cd "$copy/pi-roam"
+	bounded 30 "${bare[@]}" "$node" --input-type=module - "$pi_roam_js" <<'JS'
+import { DarwinPathWatcher } from "@earendil-works/chord/files";
+const watch = new DarwinPathWatcher(() => {}, (error) => {
+	throw error;
+});
+try {
+	watch.sync([process.argv[2]]);
+} finally {
+	watch.close();
+}
+JS
+)
+echo "smoke: copied as the app copies in $(echo "$copied" | sed -n 3p) ms, every hash checked and Chord watch verified" \
 	"($(echo "$copied" | head -1))"
 
 # 2. The copy's Pi Roam, started twice: the first start after the copy is the cold one.

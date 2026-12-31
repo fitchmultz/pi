@@ -2,8 +2,9 @@
 // a folder laid out as a dl channel: `manifest.json` and `files/<file>`. The Node pieces come from nodejs.org's official
 // archives checked against apps/roam-mac/scripts/pins/pins.env, each with esbuild's binary of Pi Roam's version from
 // npm, checked against the repository's package-lock.json. Linux Node also gets its own libatomic (build needs ar and a
-// C++17 compiler). The pi-env pieces come from the daemons in packages/env/bin (CI builds them from the commit,
-// env-daemons.yml with `stamp`; their version, the host's daemon's, names the pieces). The
+// C++17 compiler); Darwin arm64 gets Chord's native watch binding from the npm release. The pi-env pieces come from
+// the daemons in packages/env/bin (CI builds them from the commit, env-daemons.yml with `stamp`; their version, the
+// host's daemon's, names the pieces). The
 // Pi Roam piece from `release:roam:local`'s install, built by the pinned Node, with what is not the same on every
 // platform taken out and replaced by relative links into the build's folder (`pi-env`, `node`), which the installer
 // makes. Downloads are cached in the system's temporary folder and checked again at every use; every download and
@@ -200,7 +201,7 @@ export type EsbuildPackages = ReadonlyMap<NodePlatform, string>;
 
 /**
  * Adds the entries of `folder` (as `path`) to `entries`, but what differs by platform or names something outside:
- * npm's `.bin` links, its hidden lock, pi-env's `bin/` (the daemons) and `@esbuild/` (esbuild's binary). Refuses a link.
+ * npm's `.bin` links, its hidden lock, pi-env's `bin/`, `@esbuild/` and Chord's Darwin watch binding. Refuses a link.
  */
 async function walk(folder: string, path: string, entries: TarEntry[]): Promise<void> {
 	for (const name of (await readdir(folder)).sort(byBytes)) {
@@ -219,11 +220,14 @@ async function walk(folder: string, path: string, entries: TarEntry[]): Promise<
 	}
 }
 
+const CHORD_WATCH_PACKAGE_FILE = "node_modules/@earendil-works/chord/native/darwin/watch-arm64.node";
+
 /** What the Pi Roam piece leaves out of the install's `node_modules`, besides every `.bin`. */
 const LEFT_OUT = new Set([
 	"node_modules/.package-lock.json",
 	"node_modules/@earendil-works/pi-env/bin",
 	"node_modules/@esbuild",
+	CHORD_WATCH_PACKAGE_FILE,
 ]);
 
 /**
@@ -422,7 +426,7 @@ async function linuxTools(work: string): Promise<{ patchelf: string; notice: str
 	return { patchelf, notice };
 }
 
-/** Node piece of `platform`: the checked Node runtime and esbuild's binary. */
+/** Node piece of `platform`: the checked Node runtime, esbuild and any platform library. */
 export async function nodePiece(
 	pins: NodePins,
 	platform: NodePlatform,
@@ -448,6 +452,20 @@ export async function nodePiece(
 		{ kind: "file", path: `bin/node${ext}`, source: node, executable: true },
 	];
 	const base = `node-${pins.version}-esbuild-${esbuild.version}-${platform}`;
+	if (platform === "darwin-arm64") {
+		return writeHashedNodePiece(files, `${base}-watch`, [
+			...entries,
+			{ kind: "folder", path: "lib" },
+			{ kind: "folder", path: "lib/chord-native" },
+			{
+				kind: "file",
+				path: "lib/chord-native/watch-arm64.node",
+				source: join(work, "release", "install", CHORD_WATCH_PACKAGE_FILE),
+				// The app's runtime copy removes quarantine from executable files before loading them.
+				executable: true,
+			},
+		]);
+	}
 	if (platform === "linux-x64" || platform === "linux-arm64") {
 		const pin = LIBATOMIC[platform];
 		const library = await debFile(
@@ -465,7 +483,7 @@ export async function nodePiece(
 	return { file, ...(await writeTarGz(join(files, file), entries)) };
 }
 
-/** Published names are immutable. Changing the library, notice or ELF rewrite must change the cache key. */
+/** Linux's Node piece adds libatomic and its notices. */
 export async function writeLinuxNodePiece(
 	files: string,
 	base: string,
@@ -473,15 +491,20 @@ export async function writeLinuxNodePiece(
 	library: string,
 	notice: string,
 ): Promise<Piece> {
+	return writeHashedNodePiece(files, `${base}-atomic`, [
+		...entries,
+		{ kind: "folder", path: "lib" },
+		{ kind: "file", path: "lib/libatomic.so.1", source: library, executable: false },
+		{ kind: "file", path: "LICENSE.libatomic", source: notice, executable: false },
+	]);
+}
+
+/** Published names are immutable: changes to a platform library or any other contents change the cache key. */
+async function writeHashedNodePiece(files: string, base: string, entries: readonly TarEntry[]): Promise<Piece> {
 	const staging = join(files, `${base}.${randomUUID()}.part`);
 	try {
-		const written = await writeTarGz(staging, [
-			...entries,
-			{ kind: "folder", path: "lib" },
-			{ kind: "file", path: "lib/libatomic.so.1", source: library, executable: false },
-			{ kind: "file", path: "LICENSE.libatomic", source: notice, executable: false },
-		]);
-		const file = `${base}-atomic-${written.sha256.slice(0, 24)}.tar.gz`;
+		const written = await writeTarGz(staging, entries);
+		const file = `${base}-${written.sha256.slice(0, 24)}.tar.gz`;
 		await rename(staging, join(files, file));
 		return { file, ...written };
 	} finally {
@@ -630,22 +653,23 @@ if (import.meta.main) {
 	const files = join(out, "files");
 	const work = await mkdtemp(join(tmpdir(), "pi-roam-pieces-"));
 	try {
-		const packages = new Map<NodePlatform, string>();
+		const esbuild = new Map<NodePlatform, Awaited<ReturnType<typeof esbuildPackage>>>();
 		const tools = await linuxTools(work);
-		const nodePieces: Record<string, Piece> = {};
 		for (const at of NODE_PLATFORMS) {
-			const { folder, binary } = await esbuildPackage(at, esbuildVersion, lock.packages, work);
-			packages.set(at, folder);
-			nodePieces[at] = await nodePiece(node, at, { version: esbuildVersion, binary }, tools, work, files);
+			esbuild.set(at, await esbuildPackage(at, esbuildVersion, lock.packages, work));
 		}
-		const piEnv = await piEnvPieces(daemons, piEnvVersion, files);
 		const built = await piRoamPiece(
 			build,
 			{ pins: node, platform },
-			{ version: esbuildVersion, packages },
+			{ version: esbuildVersion, packages: new Map([...esbuild].map(([at, { folder }]) => [at, folder])) },
 			work,
 			files,
 		);
+		const nodePieces: Record<string, Piece> = {};
+		for (const [at, { binary }] of esbuild) {
+			nodePieces[at] = await nodePiece(node, at, { version: esbuildVersion, binary }, tools, work, files);
+		}
+		const piEnv = await piEnvPieces(daemons, piEnvVersion, files);
 		// Asked again after the build: one that changed the checkout did not build the commit either.
 		const sha = `${head}${changedBefore || changed() ? "-dirty" : ""}`;
 		const manifest: Manifest = {
