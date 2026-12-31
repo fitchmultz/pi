@@ -661,6 +661,7 @@ describe("the entry points", () => {
 			"mistralConversationsApi",
 			"namespacesOf",
 			"normalizeMcpInputSchema",
+			"noteGoogleRoute",
 			"openAICompletionsApi",
 			"openAIResponsesApi",
 			"openProcess",
