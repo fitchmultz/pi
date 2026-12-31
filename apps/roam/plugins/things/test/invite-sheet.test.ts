@@ -74,7 +74,7 @@ describe("the invite sheet (phone)", { skip: BROWSER_SKIP }, () => {
 			// Its expiry by its date and time, not a count from now that goes stale.
 			assert.match(row, /Admin · 0 of 3 · expires /);
 			const facts = await linkSheet(w, invite);
-			assert.match(facts, /Points to\s*this place/);
+			assert.match(facts, /Points to\s*this project/);
 			assert.match(facts, /Their role\s*Admin/);
 			assert.match(facts, /Uses\s*0 of 3/);
 			assert.match(facts, /Joins group\s*Crew/);
@@ -129,7 +129,7 @@ describe("the invite sheet (phone)", { skip: BROWSER_SKIP }, () => {
 			await w.shows(link(second.invite));
 			assert.match(await w.page.browser.text(link(first.invite)), /^for the crew/);
 			const facts = await linkSheet(w, first.invite);
-			assert.match(facts, /Points to\s*this place/);
+			assert.match(facts, /Points to\s*this project/);
 			assert.match(facts, /Their role\s*Viewer/);
 			assert.match(facts, /Uses\s*1 of unlimited/);
 			assert.match(facts, /Made by\s*Anna/);

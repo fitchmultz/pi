@@ -41,7 +41,7 @@ describe("the environments plugin's page side", { skip: BROWSER_SKIP }, () => {
 			await w.shows(`[data-things-row="${device}"]`);
 			const row = await w.page.browser.evaluate(
 				`(() => { const row = document.querySelector('[data-things-row="${device}"]'); ` +
-					`return { name: row.querySelector('[class*="label"]').textContent, icon: row.querySelector("svg").outerHTML }; })()`,
+					`return { name: row.innerText.split("\\n", 1)[0], icon: row.querySelector("svg").outerHTML }; })()`,
 			);
 			assert.deepEqual(row, { name: SERVER_NAME, icon: renderToStaticMarkup(createElement(ComputerIcon)) });
 			await w.probe("settings-thing", { w: w.pi, t: device });

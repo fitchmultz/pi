@@ -27,11 +27,6 @@ import {
 	testServer,
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
-import {
-	LIST_MCP_RESOURCES_TOOL,
-	READ_MCP_RESOURCE_TOOL,
-	SAVE_MCP_OUTPUT_TOOL,
-} from "../plugins/mcp/code-mode-tools.ts";
 import { CounterKind } from "./plugins/harness-probe/contract.ts";
 
 /** A plugin's folder, from `apps/roam`. */
@@ -62,8 +57,8 @@ const ADDED = [
 	.map(folder)
 	.concat(TEST_PLACES);
 
-// These MCP helpers have documented names outside kind namespaces. Their own tests pin their exact names.
-const MCP_HELPERS = new Set<string>([LIST_MCP_RESOURCES_TOOL, READ_MCP_RESOURCE_TOOL, SAVE_MCP_OUTPUT_TOOL]);
+// These MCP helpers have documented names outside kind namespaces (target-api.md, "MCP resources").
+const MCP_HELPERS = new Set(["list_mcp_resources", "read_mcp_resource", "save_mcp_output"]);
 
 /** The namespace of the plugin tools, no kind's: they kept it when the plugin tools kind (`pi.control.tools`) came to give them. */
 const PLUGIN_TOOLS = "pi.control.plugins";

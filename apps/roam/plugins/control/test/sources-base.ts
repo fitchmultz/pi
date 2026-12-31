@@ -2,11 +2,12 @@
 // stagings answered from a table it fills, every submission, discard and check recorded, each submission answered by
 // the case (applied with no record by default); the switches asked of the change queue recorded, each delivered.
 
-import type { Artifact, ChangeAnswer, PluginName, PluginSourceKey, UpdateCheck } from "@earendil-works/pi-roam/v1";
+import type { Artifact, PluginName, PluginSourceKey, UpdateCheck } from "@earendil-works/pi-roam/v1";
 import type {
 	ListedSource,
 	PluginChange,
 	PluginSources,
+	SettledAnswer,
 	SourceChange,
 	SourcesListing,
 	Staged,
@@ -159,7 +160,7 @@ export class SourcesBase {
 	};
 
 	/** The change queue's `change` (`ServerRuntime.plugins.change`): recorded; a switch delivered as asked. */
-	readonly change = async (change: PluginChange): Promise<ChangeAnswer> => {
+	readonly change = async (change: PluginChange): Promise<SettledAnswer> => {
 		this.asked.changes.push(change);
 		const switched =
 			change.kind === "switch"
