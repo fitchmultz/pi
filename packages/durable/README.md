@@ -756,6 +756,8 @@ settings: {
 
 The fixed token counts rarely suit a 32k and a 1M context window alike; `modelOverrides` lets one harness serve both. The conversation's current model picks the entry, at the threshold check, after a context overflow, and when a compaction selects what to summarize.
 
+For a context meter, `estimateContext(await conversation.context(context), [], model)` uses the same estimate as automatic compaction. Pass the resolved model so the estimate counts the history and any provider summary as that model sees them. The projected messages carry whether a provider's historical usage still describes the active prefix; the raw entries and recorded usage stay unchanged.
+
 One conversation can have its own compaction settings, of the same shape, stored in its agent like `maxTurns`:
 
 ```typescript

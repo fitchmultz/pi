@@ -27,6 +27,7 @@ import type {
 	ConversationId,
 	ConversationRecord,
 	DocumentWatch,
+	EntryId,
 	EntryRecord,
 	HookRunner,
 	JsonObject,
@@ -46,13 +47,14 @@ import type {
 	WakeReason,
 } from "../types.ts";
 import { agentHooks, DEFAULT_RESTART_LIMIT } from "./agent.ts";
-import { advanceRange, type ContextRange, rangeEntry, readContextFrom } from "./context.ts";
+import { advanceRange, type ContextRange, rangeEntry, readContext, readContextFrom } from "./context.ts";
 import { type QueuedInput, type WithdrawnInput, withdrawnInput } from "./inbox.ts";
 import { providerSessionsByRuntime } from "./provider.ts";
 import { DURABLE_TELEMETRY_SCHEMA } from "./telemetry.ts";
 import type {
 	Agent,
 	AnyTask,
+	ContextView,
 	ConversationAbortResult,
 	ConversationHandle,
 	HarnessInspection,
@@ -538,6 +540,13 @@ export class TaskScheduler {
 		this.#enabled = true;
 		this.#wakeDue();
 		this.#kick();
+	}
+
+	/** Read committed context, borrowing the task cache when available without extending its lifetime. */
+	async context(conversationId: ConversationId, context: Context, at: EntryId | undefined): Promise<ContextView> {
+		const retained = this.#contexts.get(conversationId)?.range;
+		if (retained === undefined) return readContext(this.#session, this.#storage, conversationId, context, at);
+		return (await readContextFrom(this.#session, this.#storage, conversationId, context, at, retained)).view;
 	}
 
 	/**

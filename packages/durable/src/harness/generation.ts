@@ -62,8 +62,8 @@ import {
 	snapshotPolicy,
 	toolExtension,
 } from "./agent.ts";
-import { CompactionTask, createCompaction, estimateContext, selectCut } from "./compaction.ts";
-import { projectProviderSummary } from "./context.ts";
+import { CompactionTask, createCompaction, selectCut } from "./compaction.ts";
+import { estimateContext, projectProviderSummary } from "./context.ts";
 import { deferBoundMedia, type GoogleFilesRuntime } from "./google-files.ts";
 import {
 	appendInput,

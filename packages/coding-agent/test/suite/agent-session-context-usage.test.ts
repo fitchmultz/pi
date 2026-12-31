@@ -1,9 +1,28 @@
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AssistantMessage, fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	type AssistantMessage,
+	type FauxResponseStep,
+	fauxAssistantMessage,
+	getCurrentTools,
+	getProviderSummaryStandIn,
+} from "@earendil-works/pi-ai";
+import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
+import { estimateContextTokens as estimateRequestContext } from "@earendil-works/pi-ai/utils/estimate";
+import { transformMessages } from "@earendil-works/pi-ai/utils/transform-messages";
+import { Type } from "typebox";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+	DEFAULT_COMPACTION_SETTINGS,
+	estimateContentTokens,
+	estimateProjectedContextTokens,
+	estimateTokens,
+	prepareCompaction,
+} from "../../src/core/compaction/index.ts";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
-import { createHarness, type Harness } from "./harness.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
+import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 function assistant(h: Harness, tokens: number, stopReason: AssistantMessage["stopReason"] = "stop"): AssistantMessage {
 	const message = fauxAssistantMessage("reply", { stopReason, timestamp: 1 });
@@ -24,13 +43,309 @@ describe("AgentSession context usage", () => {
 		}
 	});
 
+	it.each([true, false])("reuses receipts after restoring tool visibility, initially visible=%s", async (initial) => {
+		const dir = mkdtempSync(join(tmpdir(), "visibility-receipts-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const start = async (manager: SessionManager, initiallyVisible: boolean) => {
+			let visible = initiallyVisible;
+			let pi!: ExtensionAPI;
+			const h = await createHarness({
+				sessionManager: manager,
+				initialActiveToolNames: ["guard", "large"],
+				settings: { compaction: { enabled: false } },
+				models: [{ id: "visibility", contextWindow: 128_000, maxTokens: 32_000 }],
+				extensionFactories: [
+					(api) => {
+						pi = api;
+						const execute = async () => ({ content: [], details: undefined });
+						api.registerTool({
+							name: "large",
+							label: "Large",
+							description: "Large schema",
+							parameters: Type.Object({ value: Type.String({ description: " fox".repeat(125_000) }) }),
+							execute,
+						});
+						api.registerTool({
+							name: "guard",
+							label: "Guard",
+							description: "Control the declaration",
+							parameters: Type.Object({}),
+							prepareLoadout: () => ({ hiddenDeclarations: visible ? [] : ["large"] }),
+							execute,
+						});
+						api.on("context_with_system", (event) => ({
+							messages: event.messages.map((message) =>
+								message.role === "assistant" ? { ...message } : message,
+							),
+						}));
+					},
+				],
+			});
+			harnesses.push(h);
+			await h.session.bindExtensions({});
+			const select = (next: boolean) => {
+				visible = next;
+				pi.setActiveTools(pi.getActiveTools());
+			};
+			const request = async (expectVisible: boolean, expectReceipt: boolean) => {
+				h.setResponses([
+					(context) => {
+						expect(getCurrentTools(context.messages).map(({ name }) => name)).toEqual(
+							expectVisible ? ["guard", "large"] : ["guard"],
+						);
+						const model = h.getModel();
+						const { usageTokens } = estimateRequestContext(context, model);
+						expect(usageTokens > 0).toBe(expectReceipt);
+						expect(clampMaxTokensToContext(model, context, model.maxTokens)).toBe(expectVisible ? 1 : 32_000);
+						return fauxAssistantMessage("reply");
+					},
+				]);
+				await h.session.prompt("Continue.");
+				expect(h.session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+			};
+			return { select, request, tokens: () => h.session.getContextUsage()?.tokens, session: h.session };
+		};
+		const manager = SessionManager.create(dir, dir, { agentDir: dir });
+		const first = await start(manager, initial);
+		await first.request(initial, false);
+		const receipt = manager.getLeafEntry();
+		assert(receipt?.type === "message" && receipt.message.role === "assistant");
+		const measured = first.tokens();
+		first.select(!initial);
+		expect(first.tokens()).not.toBe(measured);
+		first.select(initial);
+		expect(first.tokens()).toBe(measured);
+		await first.request(initial, true);
+		expect(manager.getLeafEntry()).not.toHaveProperty("hiddenToolDeclarations");
+		expect(receipt.message.contextUsage).toBeUndefined();
+
+		const file = manager.getSessionFile();
+		assert.isDefined(file);
+		manager.setSessionFile(file);
+		manager.branch(receipt.id);
+		first.session.refreshContext();
+		expect(first.tokens()).toBe(measured);
+		first.select(!initial);
+		expect(first.tokens()).not.toBe(measured);
+		await first.request(!initial, false);
+		expect(manager.getLeafEntry()).toHaveProperty("hiddenToolDeclarations", initial ? ["large"] : []);
+		expect(manager.getEntry(receipt.id)).toEqual(receipt);
+		manager.branch(receipt.id);
+		first.select(initial);
+		first.session.refreshContext();
+		expect(first.tokens()).toBe(measured);
+		await first.request(initial, true);
+
+		// Compaction drops the entry with the visibility delta, not the evidence inherited by later receipts.
+		manager.appendCompaction("Checkpoint.", null, measured ?? 0);
+		first.session.refreshContext();
+		await first.request(initial, false);
+		const compacted = first.tokens();
+		expect(manager.getLeafEntry()).not.toHaveProperty("hiddenToolDeclarations");
+		first.select(!initial);
+		expect(first.tokens()).not.toBe(compacted);
+		await first.request(!initial, false);
+	});
+
 	it.each(["provider", "api", "model"] as const)("reprices the whole projection after a %s switch", async (field) => {
 		const h = await createHarness();
 		harnesses.push(h);
 		h.sessionManager.appendMessage(assistant(h, 1000));
-		h.sessionManager.appendMessage({ ...assistant(h, 2000), [field]: "other" });
+		const foreign = assistant(h, 2000);
+		foreign[field] = "other";
+		foreign.content.unshift({ type: "thinking", thinking: "foreign", thinkingSignature: "s".repeat(260_000) });
+		h.sessionManager.appendMessage(foreign);
+		expect(transformMessages([foreign], h.getModel())[0]?.content).toEqual([{ type: "text", text: "reply" }]);
 		// Neither the mismatched receipt nor the earlier matching one represents this replay.
 		expect(h.session.getContextUsage()?.tokens).toBe(4);
+	});
+
+	// #1020
+	it("retains a visible exchange when the reader drops the writer's large reasoning block", async () => {
+		const h = await createHarness({ models: [{ id: "writer" }, { id: "reader" }] });
+		harnesses.push(h);
+		const [writer, reader] = h.models;
+		const manager = h.sessionManager;
+		manager.appendMessage(user("earlier exchange"));
+		manager.appendMessage(assistant(h, 100));
+		const first = manager.appendMessage(user("x".repeat(4000)));
+		const reply = assistant(h, 12_100);
+		reply.content.unshift({ type: "thinking", thinking: "t".repeat(40_000), thinkingSignature: "s".repeat(8000) });
+		manager.appendMessage(reply);
+		const recent = manager.appendMessage(user("next"));
+		manager.appendMessage({ ...assistant(h, 100), model: reader.id });
+		const cut = (model: typeof reader) =>
+			prepareCompaction(
+				manager.getBranch(),
+				{ ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1000 },
+				undefined,
+				undefined,
+				model,
+			)?.firstKeptEntryId;
+		expect(transformMessages([reply], reader)[0]?.content).toEqual([{ type: "text", text: "reply" }]);
+		expect(estimateContentTokens(reply, undefined, writer)).toBe(10_002);
+		expect(cut(writer)).toBe(recent);
+		expect({ visible: estimateContentTokens(reply, undefined, reader), kept: cut(reader) }).toEqual({
+			visible: 2,
+			kept: first,
+		});
+	});
+
+	it("does not resurrect overflow from a projected history copied into a fresh journal", async () => {
+		const h = await createHarness({
+			settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 30_000 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", () => ({ cancel: true }));
+				},
+			],
+		});
+		harnesses.push(h);
+		const manager = h.sessionManager;
+		manager.appendMessage(user("older"));
+		const original = manager.appendMessage(user("x".repeat(520_000)));
+		manager.appendMessage(assistant(h, 130_000));
+		manager.appendContextEdit(original, { content: "x".repeat(120_000) });
+		const projection = manager.buildSessionProjection();
+		manager.newSession();
+		for (const message of projection.messages) {
+			if (message.role === "assistant" || message.role === "user") {
+				manager.appendMessage(message);
+			}
+		}
+		h.session.refreshContext();
+		expect(h.session.getContextUsage()?.tokens).toBe(30_004);
+		h.setResponses([fauxAssistantMessage("done")]);
+		await h.session.prompt("continue");
+		expect(h.eventsOfType("compaction_start")).toEqual([]);
+	});
+
+	it("does not compact a small replay based on the previous model's large receipt", async () => {
+		const h = await createHarness({
+			models: [
+				{ id: "large", contextWindow: 464_000 },
+				{ id: "small", contextWindow: 128_000 },
+			],
+			settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 30_000 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("context", (event, ctx) =>
+						ctx.model?.id === "large" ? { messages: [...event.messages, user("x".repeat(240_000))] } : undefined,
+					);
+					pi.on("session_before_compact", () => ({ cancel: true }));
+				},
+			],
+		});
+		harnesses.push(h);
+		h.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second"), fauxAssistantMessage("done")]);
+		await h.session.prompt("a".repeat(60_000));
+		await h.session.prompt("b".repeat(120_000));
+		expect(h.session.getContextUsage()?.tokens).toBeGreaterThan(64_000);
+		await h.session.setModel(h.models[1]);
+		expect(h.session.getContextUsage()?.tokens).toBeLessThan(64_000);
+		await h.session.prompt("continue");
+		expect(h.session.getContextUsage()?.tokens).toBeLessThan(64_000);
+		expect(h.eventsOfType("compaction_start")).toEqual([]);
+	});
+
+	it.each([0, 2500])(
+		"prices a foreign window summary (%i output tokens) as its stand-in, without hiding retained thinking",
+		async (output) => {
+			const h = await createHarness({
+				models: [{ id: "reader" }, { id: "writer" }],
+				settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 30_000 } },
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_before_compact", ({ preparation }) => ({
+							compaction: {
+								firstKeptEntryId: preparation.firstKeptEntryId,
+								tokensBefore: preparation.tokensBefore,
+								summary: "fresh",
+							},
+						}));
+					},
+				],
+			});
+			harnesses.push(h);
+			const writer = h.models[1];
+			const manager = h.sessionManager;
+			manager.appendMessage({ role: "system", content: "prompt", timestamp: 1 });
+			manager.appendMessage(user("old"));
+			const reply = assistant(h, 80_000);
+			reply.content.unshift({
+				type: "thinking",
+				thinking: "t".repeat(280_000),
+				thinkingSignature: "s".repeat(204_000),
+			});
+			const kept = manager.appendMessage(reply);
+			manager.appendCompaction("handoff", kept, 80_000, undefined, true, undefined, {
+				provider: writer.provider,
+				api: writer.api,
+				model: writer.id,
+				scope: "window",
+				block: { type: "compaction", id: "cmp_1", encrypted_content: "encrypted" },
+				usage: { ...assistant(h, 0).usage, output, totalTokens: output },
+				seconds: 1,
+			});
+			const projection = manager.buildSessionProjection();
+			const standIn = getProviderSummaryStandIn(projection.messages);
+			assert.isDefined(standIn);
+			// Both see the prompt, visible reply and handoff (6 tokens). Only the writer sees the block.
+			expect(estimateProjectedContextTokens(projection, undefined, writer).tokens).toBe(6 + output);
+			expect(estimateProjectedContextTokens(projection, undefined, h.getModel()).tokens).toBe(
+				6 + 121_000 + estimateTokens(standIn),
+			);
+			h.session.refreshContext();
+			let beforeDispatch = 0;
+			h.setResponses([
+				() => {
+					beforeDispatch = h.eventsOfType("compaction_start").length;
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await h.session.prompt("continue");
+			expect(beforeDispatch).toBe(1);
+		},
+	);
+
+	it("keeps the measured prefix when a later input is replaced", async () => {
+		const h = await createHarness({
+			settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 30_000 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("context", ({ messages }) => ({
+						messages: messages.map((m) =>
+							m.role === "user" && getMessageText(m).startsWith("large") ? { ...m, content: "short" } : m,
+						),
+					}));
+					pi.on("session_before_compact", () => ({ cancel: true }));
+				},
+			],
+		});
+		harnesses.push(h);
+		const requests: string[][] = [];
+		const capture: FauxResponseStep = (context) => {
+			requests.push(context.messages.filter((m) => m.role === "user").map(getMessageText));
+			return fauxAssistantMessage("reply");
+		};
+		h.setResponses([fauxAssistantMessage("ready"), capture, capture]);
+		await h.session.prompt("start");
+		await h.session.prompt(`large${"x".repeat(300_000)}`);
+		const prior = h.session.messages.findLast((m) => m.role === "assistant")?.usage.totalTokens;
+		assert.isDefined(prior);
+		const suffix = h.sessionManager.appendMessage(user("old"));
+		h.sessionManager.appendContextEdit(suffix, { content: "edited" });
+		h.session.refreshContext();
+		const usage = h.session.getContextUsage();
+		await h.session.prompt("continue");
+		expect(requests).toEqual([
+			["start", "short"],
+			["start", "short", "edited", "continue"],
+		]);
+		expect({ tokens: usage?.tokens, compactions: h.eventsOfType("compaction_start") }).toEqual({
+			tokens: prior + 2,
+			compactions: [],
+		});
 	});
 
 	it("does not rescan archived ancestry on repeated reads and isolates returned scalars", async () => {
@@ -103,9 +418,8 @@ describe("AgentSession context usage", () => {
 		const trailing = manager.appendMessage(user("abcdefghijklmnopqrst"));
 		expect(tokens()).toBe(2012);
 		const edited = manager.appendContextEdit(trailing, { content: "x" });
-		// Later edits invalidate provider usage: summary=2, successful reply=2, replacement=1,
-		// three invalid-usage replies=6; the retained user/reply add another 5+2.
-		expect(tokens()).toBe(retain ? 18 : 11);
+		// Only the unmeasured suffix changed. Keep the provider's measurement plus the replacement.
+		expect(tokens()).toBe(2008);
 		expect(manager.getEntry(trailing)).toMatchObject({ message: { content: "abcdefghijklmnopqrst" } });
 		manager.branch(successful);
 		expect(tokens()).toBe(2007);
@@ -116,14 +430,14 @@ describe("AgentSession context usage", () => {
 		manager.resetLeaf();
 		expect(tokens()).toBe(0);
 		manager.branch(edited);
-		expect(tokens()).toBe(retain ? 18 : 11);
+		expect(tokens()).toBe(2008);
 		manager.appendContextEdit(successful, null);
 		expect(tokens()).toBeNull();
 		manager.appendMessage(assistant(h, 900));
 		expect(tokens()).toBe(900);
 	});
 
-	it("adopts changed model limits without changing the selected leaf", async () => {
+	it("adopts changed model limits and API without changing the selected leaf", async () => {
 		let pi!: ExtensionAPI;
 		const h = await createHarness({
 			extensionFactories: [
@@ -137,22 +451,28 @@ describe("AgentSession context usage", () => {
 		manager.appendMessage(assistant(h, 1001));
 		const leaf = manager.getLeafEntry();
 		expect(session.getContextUsage()?.contextWindow).toBe(128_000);
-		for (const contextWindow of [2000, 0, 4000]) {
-			const model = h.getModel();
+		const model = h.getModel();
+		for (const [contextWindow, api, tokens] of [
+			[128_000, "openai-responses", 2],
+			[128_000, model.api, 1001],
+			[2000, model.api, 1001],
+			[0, model.api, 1001],
+			[4000, model.api, 1001],
+		] as const) {
 			pi.registerProvider(model.provider, {
 				baseUrl: model.baseUrl,
-				api: model.api,
+				api,
 				apiKey: "faux-key",
-				models: [{ ...model, contextWindow }],
+				models: [{ ...model, api, contextWindow }],
 			});
 			expect(manager.getLeafEntry()).toBe(leaf);
 			expect(session.getContextUsage()).toEqual(
 				contextWindow === 0
 					? undefined
 					: {
-							tokens: 1001,
+							tokens,
 							contextWindow,
-							percent: (1001 / contextWindow) * 100,
+							percent: (tokens / contextWindow) * 100,
 						},
 			);
 		}

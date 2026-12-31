@@ -57,23 +57,57 @@ export function setGoogleApi(api: GoogleApi): void {
 	atomicWriteFileSync(join(dir, FILE_NAME), `${JSON.stringify({ api })}\n`);
 }
 
+export function usesGoogleApiSelection(model: Model<Api>): boolean {
+	return (
+		model.provider === "google" &&
+		(model.api === "google-interactions" ||
+			(model.api === "google-generative-ai" && isGemini4OrLaterModelId(model.id)))
+	);
+}
+
+/** Keep the directory's selection, not a catalog object or a receipt from an earlier branch. */
+export class GoogleApiRoute {
+	private selected?: GoogleApi;
+	private readonly agentDir?: string;
+
+	constructor(agentDir?: string) {
+		this.agentDir = agentDir;
+	}
+
+	/** Synchronous context reads never touch the filesystem. */
+	current(model: Model<Api>): Model<Api> {
+		if (this.selected === undefined || !usesGoogleApiSelection(model)) {
+			return model;
+		}
+		const api = this.selected === "interactions" ? "google-interactions" : "google-generative-ai";
+		return api === model.api ? model : { ...model, api };
+	}
+
+	async resolve(model: Model<Api>, signal?: AbortSignal): Promise<Model<Api>> {
+		if (!usesGoogleApiSelection(model)) {
+			return model;
+		}
+		this.selected = (await getGoogleApi(this.agentDir, signal))?.api;
+		return this.current(model);
+	}
+
+	/** Invalid settings still surface at dispatch, not when opening or inspecting a journal. */
+	async refresh(model: Model<Api>, signal?: AbortSignal): Promise<void> {
+		try {
+			await this.resolve(model, signal);
+		} catch {
+			if (signal?.aborted !== true) {
+				this.selected = undefined;
+			}
+		}
+	}
+}
+
 /** Route eligible Google conversation requests without mutating their saved model. */
 export async function resolveRequestModel(
 	model: Model<Api>,
 	agentDir?: string,
 	signal?: AbortSignal,
 ): Promise<Model<Api>> {
-	if (
-		model.provider !== "google" ||
-		(model.api !== "google-interactions" &&
-			!(model.api === "google-generative-ai" && isGemini4OrLaterModelId(model.id)))
-	) {
-		return model;
-	}
-	const selected = await getGoogleApi(agentDir, signal);
-	if (!selected) {
-		return model;
-	}
-	const api = selected.api === "interactions" ? "google-interactions" : "google-generative-ai";
-	return api === model.api ? model : { ...model, api };
+	return new GoogleApiRoute(agentDir).resolve(model, signal);
 }

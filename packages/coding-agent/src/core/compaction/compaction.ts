@@ -9,6 +9,7 @@ import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-a
 import {
 	contentText,
 	getCurrentSystemMessage,
+	getProviderSummaryStandIn,
 	normalizeContext,
 	type RetryCallbacks,
 	type RetryPolicy,
@@ -31,10 +32,15 @@ import {
 	calculateContextTokens,
 	estimateInputContentChars,
 	estimateMediaTokens,
+	hasValidContextUsagePrefix,
 	hasVariableVideoSampling,
 	withoutSummarizedThinking,
 } from "@earendil-works/pi-ai/utils/estimate";
-import { getProviderSummaryBoundary, matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
+import {
+	canReplayAssistantReasoning,
+	getProviderSummaryBoundary,
+	matchesModel,
+} from "@earendil-works/pi-ai/utils/transform-messages";
 import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -45,7 +51,9 @@ import {
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
 import { SETTINGS_DEFAULTS } from "../settings-defaults.ts";
+import { staleToolVisibilityReceipts } from "../tool-visibility-usage.ts";
 import { combineUsage } from "../usage-totals.ts";
+import { isVirtualModel } from "../virtual-models.ts";
 import {
 	computeFileLists,
 	createFileOps,
@@ -155,6 +163,7 @@ function getAssistantUsage(msg: AgentMessage): Usage | undefined {
 	if (msg.role === "assistant" && "usage" in msg) {
 		const assistantMsg = msg as AssistantMessage;
 		if (
+			hasValidContextUsagePrefix(assistantMsg) &&
 			assistantMsg.stopReason !== "aborted" &&
 			assistantMsg.stopReason !== "error" &&
 			assistantMsg.usage &&
@@ -183,10 +192,12 @@ export function getLastAssistantUsage(entries: SessionEntry[]): Usage | undefine
 function getLastAssistantUsageInfo(
 	messages: readonly AgentMessage[],
 	model?: Model<Api>,
+	hiddenDeclarations?: ReadonlySet<string>,
 ): { usage: Usage; index: number } | undefined {
+	const stale = hiddenDeclarations && staleToolVisibilityReceipts(messages, hiddenDeclarations);
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i];
-		if (message.role !== "assistant") continue;
+		if (message.role !== "assistant" || stale?.has(message)) continue;
 		const usage = getAssistantUsage(message);
 		// A different model may sample the same media differently. Reprice the whole
 		// projection instead of reaching past the switch for an older matching receipt.
@@ -204,7 +215,7 @@ export function estimateContextTokens(
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): ContextUsageEstimate {
-	const usageInfo = getLastAssistantUsageInfo(messages, model);
+	const usageInfo = getLastAssistantUsageInfo(messages, model, hiddenDeclarations);
 
 	if (!usageInfo) {
 		let estimated = 0;
@@ -245,51 +256,17 @@ function estimateFromUsage(
 /** Estimate projected context using usage only while its measured prefix is still valid. */
 export function estimateProjectedContextTokens(
 	projection: ReadonlySessionProjection,
-	branchEntries: SessionEntry[],
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): ContextUsageEstimate {
-	const usageInfo = getLastAssistantUsageInfo(projection.messages, model);
-	if (usageInfo) {
-		let projectedMessageIndex = 0;
-		let usageEntryId: string | undefined;
-		for (const entry of projection.entries) {
-			const nextMessageIndex = projectedMessageIndex + entry.messages.length;
-			if (usageInfo.index < nextMessageIndex) {
-				usageEntryId = entry.sourceEntry.id;
-				break;
-			}
-			projectedMessageIndex = nextMessageIndex;
-		}
-
-		const usageEntryIndex = usageEntryId ? branchEntries.findLastIndex((entry) => entry.id === usageEntryId) : -1;
-		let entryIndices: Map<string, number> | undefined;
-		let usageIsValid = usageEntryIndex >= 0;
-		for (let i = usageEntryIndex + 1; usageIsValid && i < branchEntries.length; i++) {
-			const entry = branchEntries[i];
-			if (entry.type === "compaction" || (entry.type === "context_edit" && entry.replacement !== null)) {
-				usageIsValid = false;
-			} else if (entry.type === "context_edit") {
-				entryIndices ??= new Map(branchEntries.map((entry, index) => [entry.id, index]));
-				usageIsValid = (entryIndices.get(entry.targetId) ?? -1) > usageEntryIndex;
-			}
-		}
-		// Price the suffix only after validating the receipt. Otherwise the full
-		// projection below already accounts for those messages.
-		if (usageIsValid) return estimateFromUsage(projection.messages, usageInfo, hiddenDeclarations, model);
-	}
+	const usageInfo = getLastAssistantUsageInfo(projection.messages, model, hiddenDeclarations);
+	if (usageInfo) return estimateFromUsage(projection.messages, usageInfo, hiddenDeclarations, model);
 
 	const currentSystem = getCurrentSystemMessage(projection.messages);
 	const lead = projection.messages[0];
-	const summaryTokens =
-		lead?.role === "system" && lead.providerSummary?.outputTokens && lead.providerSummary.outputTokens > 0
-			? lead.providerSummary.outputTokens
-			: 0;
-	let tokens = (currentSystem ? estimateTokens(currentSystem, hiddenDeclarations) : 0) + summaryTokens;
-	const boundary = getProviderSummaryBoundary(
-		projection.messages,
-		lead?.role === "system" ? lead.providerSummary?.scope : undefined,
-	);
+	const summary = lead?.role === "system" ? estimateProviderSummary(lead, model) : undefined;
+	let tokens = (currentSystem ? estimateTokens(currentSystem, hiddenDeclarations) : 0) + (summary?.tokens ?? 0);
+	const boundary = getProviderSummaryBoundary(projection.messages, summary?.scope);
 	for (let i = 0; i < projection.messages.length; i++) {
 		const message = projection.messages[i];
 		if (message.role === "system") continue;
@@ -300,6 +277,17 @@ export function estimateProjectedContextTokens(
 		);
 	}
 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
+}
+
+/** A foreign block is replaced with a user message and covers no retained reasoning. */
+function estimateProviderSummary(lead: SystemMessage, model?: Model<Api>) {
+	const summary = lead.providerSummary;
+	if (!summary) return undefined;
+	if (model && !matchesModel(summary, model)) {
+		const standIn = getProviderSummaryStandIn([lead]);
+		return { tokens: standIn ? estimateTokens(standIn, undefined, model) : 0, scope: undefined };
+	}
+	return { tokens: Math.max(0, summary.outputTokens ?? 0), scope: summary.scope };
 }
 
 /**
@@ -332,7 +320,7 @@ export function estimateContentTokens(
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): number {
-	if (message.role === "assistant") return estimateAssistantTokens(message).content;
+	if (message.role === "assistant") return estimateAssistantTokens(message, model).content;
 	return estimateTokens(message, hiddenDeclarations, model);
 }
 
@@ -364,14 +352,10 @@ export function estimateTokens(
 						: system.toolsAdded;
 				if (visibleTools.length > 0) chars += JSON.stringify(visibleTools).length;
 			}
-			const summaryTokens =
-				system.providerSummary?.outputTokens && system.providerSummary.outputTokens > 0
-					? system.providerSummary.outputTokens
-					: 0;
-			return Math.ceil(chars / 4) + summaryTokens;
+			return Math.ceil(chars / 4) + (estimateProviderSummary(system, model)?.tokens ?? 0);
 		}
 		case "assistant":
-			return estimateAssistantTokens(message).replay;
+			return estimateAssistantTokens(message, model).replay;
 		case "user":
 		case "custom":
 		case "toolResult": {
@@ -394,14 +378,16 @@ export function estimateTokens(
 	return 0;
 }
 
-function estimateAssistantTokens(message: AssistantMessage) {
+function estimateAssistantTokens(message: AssistantMessage, model?: Model<Api>) {
+	// Match transformMessages: foreign reasoning and signatures do not travel with visible text.
+	const reasoning = !model || isVirtualModel(model) || canReplayAssistantReasoning(message, model);
 	let chars = 0;
 	let signatures = 0;
 	for (const block of message.content) {
 		if (block.type === "text") {
 			chars += block.text.length;
 			signatures += block.textSignature?.length ?? 0;
-		} else if (block.type === "thinking") {
+		} else if (block.type === "thinking" && reasoning) {
 			chars += block.thinking.length;
 			signatures += block.thinkingSignature?.length ?? 0;
 		} else if (block.type === "toolCall") {
@@ -409,7 +395,7 @@ function estimateAssistantTokens(message: AssistantMessage) {
 			signatures += block.thoughtSignature?.length ?? 0;
 		}
 	}
-	return { content: Math.ceil(chars / 4), replay: Math.ceil((chars + signatures) / 4) };
+	return { content: Math.ceil(chars / 4), replay: Math.ceil((chars + (reasoning ? signatures : 0)) / 4) };
 }
 
 function hasMedia(message: AgentMessage): boolean {
@@ -498,7 +484,7 @@ function entryTokenWeights(
 		let replay = 0;
 		for (const message of messages) {
 			if (message.role === "assistant") {
-				const tokens = estimateAssistantTokens(message);
+				const tokens = estimateAssistantTokens(message, model);
 				content += tokens.content;
 				replay += tokens.replay;
 			} else {
@@ -515,6 +501,8 @@ function entryTokenWeights(
 		if (sourceEntry.type === "context_edit") edited.add(sourceEntry.targetId);
 	}
 	const checkpoint = entries[0]?.sourceEntry;
+	// A virtual selection alone cannot tell us how the next provider will sample media.
+	const target = model && !isVirtualModel(model) ? model : undefined;
 	let previous: AssistantMessage | undefined;
 	let lastMedia = -1;
 	let lastInput = -1;
@@ -565,7 +553,7 @@ function entryTokenWeights(
 				continue;
 			}
 			if (message.role !== "assistant" || !isCompletedReply(message)) continue;
-			const usage = getAssistantUsage(message);
+			const usage = !target || matchesModel(message, target) ? getAssistantUsage(message) : undefined;
 			const comparable =
 				previous &&
 				previous.provider === message.provider &&
@@ -1088,7 +1076,7 @@ export function prepareCompaction(
 		boundaryStart = prevCompactionIndex + 1;
 	}
 	const boundaryEnd = projectedEntries.length;
-	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries, hiddenDeclarations, model).tokens;
+	const tokensBefore = estimateProjectedContextTokens(projection, hiddenDeclarations, model).tokens;
 	const pending = mode === "automatic" ? pendingMediaTurn(projection, model, hiddenDeclarations) : undefined;
 	// The agent checks thresholds again after a preflight error. No cut can make this input fit.
 	if (pending && model && model.contextWindow > 0 && pending.knownTokens > model.contextWindow) return undefined;

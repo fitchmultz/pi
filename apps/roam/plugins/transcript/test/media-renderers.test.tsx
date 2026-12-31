@@ -9,7 +9,6 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { CallParts, OUTPUT_PART } from "../call-parts.tsx";
 import { toolCallOf } from "../cards.ts";
-import { transcriptFigures } from "../conversation-figures.ts";
 import { LiveStore } from "../live-store.ts";
 import { PictureUrls } from "../picture-urls.ts";
 import { EntryRow } from "../rows/entry-row.tsx";
@@ -448,18 +447,4 @@ await it("hands an in-flight preview to its committed row, sharing bytes but not
 	assert.equal(document.querySelector<HTMLAnchorElement>('a[download="duplicate.pdf"]')?.href, sharedState.src);
 	page.render(null);
 	await waitFor(() => assert.equal(urls.state(placed).kind, "loading"));
-});
-
-await it("uses the same modality hints for visible content and emptied mention blocks", () => {
-	const tokens = (part: object) => transcriptFigures([{ kind: "entry", entry: entry(1, "pi.user", [part]) }]).context;
-	for (const [part, count] of [
-		[{ type: "image", width: 512, height: 384 }, 192],
-		[{ type: "audio", durationSec: 12 }, 384],
-		[{ type: "video", durationSec: 10, options: { layers: ["frames"], startSec: 2, endSec: 5, fps: 2 } }, 1548],
-		[{ type: "document", pageCount: 5, options: { startPage: 2, endPage: 3 } }, 1120],
-		[{ type: "document", size: 700 }, 200],
-	] as const) {
-		assert.equal(tokens(part), count);
-		assert.equal(tokens({ type: "text", text: "", emptied: part }), count);
-	}
 });

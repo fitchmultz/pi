@@ -199,9 +199,11 @@ export function getProviderSummaryBoundary(
 		: -1;
 }
 
+type ReplayModel = Pick<Model<Api>, "api" | "provider" | "id">;
+
 export function matchesModel(
 	message: Pick<AssistantMessage, "provider" | "api" | "model">,
-	model: Model<Api>,
+	model: ReplayModel,
 ): boolean {
 	return message.provider === model.provider && message.api === model.api && message.model === model.id;
 }
@@ -245,8 +247,8 @@ function gatewayMessage(original: Message): Message {
 		const { inputTokensByModality: _, ...usage } = msg.usage;
 		msg = { ...msg, usage };
 	}
-	if (msg.role === "assistant" && msg.streamTiming !== undefined) {
-		const { streamTiming: _, ...message } = msg;
+	if (msg.role === "assistant" && (msg.streamTiming !== undefined || msg.contextUsage !== undefined)) {
+		const { streamTiming: _, contextUsage: _provenance, ...message } = msg;
 		return message;
 	}
 	return msg;
@@ -518,7 +520,7 @@ function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResu
  */
 export function canReplayGoogleThoughtSignature(
 	source: Pick<AssistantMessage, "api" | "provider" | "model">,
-	target: Pick<Model<Api>, "api" | "provider" | "id">,
+	target: ReplayModel,
 ): boolean {
 	if (source.provider !== target.provider) {
 		return false;
@@ -534,6 +536,14 @@ export function canReplayGoogleThoughtSignature(
 		(target.api === "google-generative-ai" || target.api === "google-vertex") &&
 		(source.model === target.id || (isGemini4TextModelId(source.model) && isGemini4TextModelId(target.id)))
 	);
+}
+
+/** Whether the target can replay the source's thinking and associated signatures. */
+export function canReplayAssistantReasoning(
+	source: Pick<AssistantMessage, "api" | "provider" | "model">,
+	target: ReplayModel,
+): boolean {
+	return matchesModel(source, target) || canReplayGoogleThoughtSignature(source, target);
 }
 
 function keepThinking(
@@ -598,8 +608,8 @@ export function transformMessages<TApi extends Api>(
 			return assistantMsg;
 		}
 		toolCallIdMap.clear();
-		const isSameModel = matchesModel(assistantMsg, model);
-		const keepReasoning = isSameModel || canReplayGoogleThoughtSignature(assistantMsg, model);
+		const keepReasoning = canReplayAssistantReasoning(assistantMsg, model);
+		const normalizeId = normalizeToolCallId && !matchesModel(assistantMsg, model) ? normalizeToolCallId : undefined;
 
 		const transformedContent = assistantMsg.content.flatMap((block) => {
 			if (block.type === "thinking") {
@@ -624,8 +634,8 @@ export function transformMessages<TApi extends Api>(
 				delete normalizedToolCall.thoughtSignature;
 			}
 
-			if (!isSameModel && normalizeToolCallId) {
-				const normalizedId = normalizeToolCallId(toolCall.id, model, assistantMsg);
+			if (normalizeId) {
+				const normalizedId = normalizeId(toolCall.id, model, assistantMsg);
 				if (normalizedId !== toolCall.id) {
 					toolCallIdMap.set(toolCall.id, normalizedId);
 					normalizedToolCall = { ...normalizedToolCall, id: normalizedId };

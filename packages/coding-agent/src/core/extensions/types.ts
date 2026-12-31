@@ -39,6 +39,7 @@ import type {
 	ProviderSummaryRequest,
 	RefreshModelsContext,
 	SimpleStreamOptions,
+	Tool,
 	ToolResultMessage,
 	TranscriptContext,
 	Usage,
@@ -446,6 +447,8 @@ export interface ExtensionContext {
 	shutdown(): void;
 	/** On a runtime-backed TUI, commit graceful shutdown now or decline without queuing it. */
 	tryShutdownIfIdle?(): boolean;
+	/** Model used for context accounting, including the resolved physical target during a routed request. */
+	getContextModel?(): Model<Api> | undefined;
 	/** Get current context usage for the active model. */
 	getContextUsage(): ContextUsage | undefined;
 	/** Trigger compaction without awaiting completion. */
@@ -2079,6 +2082,8 @@ export interface ExtensionAPI {
 
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
+	/** Snapshot the bound session's prepared model tool declarations, excluding hidden declarations. */
+	getModelToolDeclarations?(): Tool[];
 	/** Changes when registrations are rebuilt, added or replaced, including under an existing name. */
 	getToolRegistryVersion?(): number;
 
@@ -2522,6 +2527,7 @@ export interface ExtensionActions {
 	setLabel: SetLabelHandler;
 	getActiveTools: GetActiveToolsHandler;
 	getAllTools: GetAllToolsHandler;
+	getModelToolDeclarations?: () => Tool[];
 	getToolRegistryVersion?: () => number;
 	getSettings: GetSettingsHandler;
 	setActiveTools: SetActiveToolsHandler;
@@ -2552,6 +2558,7 @@ export interface ExtensionContextActions {
 	hasPendingMessages: () => boolean;
 	getBackgroundWork?: () => Promise<readonly BackgroundWork[]>;
 	shutdown: () => void;
+	getContextModel?: () => Model<Api> | undefined;
 	getContextUsage: () => ContextUsage | undefined;
 	compact: (options?: CompactOptions) => void;
 	getSystemPrompt: () => string;

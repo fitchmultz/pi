@@ -955,8 +955,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§6: the follower takes the models' changes (a waiting choice written once offered)",
 		file: `${H}/runtime.ts`,
-		find: "composed: changed,",
-		replace: "composed: () => {},",
+		find: "publishModels();\n\t\t\t\t\t\t\tchanged();",
+		replace: "publishModels();",
 		tests: RUNTIME,
 	},
 	{

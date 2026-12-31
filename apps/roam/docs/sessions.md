@@ -581,13 +581,12 @@ left to keep them by.
   $100, compact from $1,000 ("$1.2K" in English). Empty before the first answer ("0/128K", "CH –", "$0.00"), a
   skeleton while one loads (and while the view isn't current: a failed one, which the transcript says; the cost's
   until the worker counted every conversation, "–" where its hold was refused or failed, the popover saying why). Each opens an
-  Elanor `Popover` with the figure in detail (a bar of its parts, a row per part). The context's and the cache's are
-  derived on the page from committed state only (`conversation-figures.ts`), so they render once per commit, never per
-  token: the context's size as Durable's `estimateContext` measures it (the newest answer's `usage` after the newest
-  compaction, plus pi-ai's estimate of what came after it, counted on the page, a mention's emptied expansion and the
-  emptied system prompt as the size they held; "–" while that answer is further back than the loaded entries: the size
-  waits for the reader's earlier pages, never counts the loaded part as all of it), the cache split from the newest
-  answer's `usage` (also across a compaction), the conversation's rate from its ledger `docs["pi.usage"]` (Durable's `UsageState`), summed once per
+  Elanor `Popover` with the figure in detail (a bar of its parts, a row per part). The worker publishes Durable's
+  estimate for the committed active context and applied model in `docs["pi.context-usage"]`
+  (`sessions/context-usage.ts`). This includes active edits, provider summaries, and prompts before redaction, and
+  does not depend on loading earlier messages. The page waits for an estimate for the current selection. The cache
+  split comes from the newest answer's `usage` (also across a compaction), and the
+  conversation's rate from its ledger `docs["pi.usage"]` (Durable's `UsageState`), summed once per
   ledger. The cost is the session's, from its worker: `SessionSpend` (the sessions plugin's, `sessions/spend.ts`)
   serves every Durable conversation, including children outside the agent registry, with its spend by kind and its newest answer that sent a prompt (by entry
   id: Durable's ids rise across the session), read off the views the reporter already observes (one observer per
@@ -742,9 +741,8 @@ text starting with `/` may first be rewritten whole (a prompt template filled in
 rewrite), its mentions moved into the new text; the model, the transcript and a session named from its first
 message take the text as sent. The expansions are placed after the said text; the input stores each mention's place in
 the said text, block count and outcome. The feed empties the expansion blocks in place (a window of inputs carries none of a file's text; every
-block keeps its index), each saying what it held, never the text (`emptied`: a text's characters, or an image), so the
-composer's context figure counts what the model was sent; the user row draws a chip per stored mention from its place,
-never from the words.
+block keeps its index), each saying what it held, never the text (`emptied`: a text's characters, or an image). The
+user row draws a chip per stored mention from its place, never from the words.
 
 ### Who is here
 
@@ -907,8 +905,9 @@ Paths under `apps/roam/plugins/`.
   (`RowCache`); a run's line, `transcript/rows/activity-row.tsx`; a step's words, `transcript/call-words.tsx`; the
   steps view, `transcript/steps-view.tsx` (`StepsPane` in `contract.web.ts`); a personal preference declared and
   edited by its plugin, `transcript/detail.ts`, `transcript/server.ts`, `transcript/detail-picker.tsx`.
-- Figures from committed state: `transcript/conversation-figures.ts` (`transcriptFigures`, `promptsOf`), drawn by
-  `transcript/figures.tsx` (`ConversationFigures`).
+- Figures from committed state: `sessions/context-usage.ts` (`followContextUsage`) and
+  `transcript/conversation-figures.ts` (`newestRequest`, `promptsOf`), drawn by `transcript/figures.tsx`
+  (`ConversationFigures`).
 - Extension points: `transcript/contract.web.ts` (`entryRenderer`, `toolCard`, `SessionParts`, `composerPart`, the tokens
   `RunLine`, `MessageFoot`, `RunHead`; a plugin using all three, `docs/recipes/rc-runs`); the
   smallest card: `transcript/codemode-card.ts`.

@@ -869,6 +869,8 @@ export interface AssistantMessage {
 	serviceTier?: string;
 	diagnostics?: AssistantMessageDiagnostic[]; // Redacted provider/runtime diagnostics for failures and recoveries.
 	usage: Usage;
+	/** @internal A projected reply retains historical usage, but cannot measure this prefix. Not provider wire data. */
+	readonly contextUsage?: "stale-prefix";
 	stopReason: StopReason;
 	deferred?: DeferredHandle;
 	errorMessage?: string;

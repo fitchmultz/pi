@@ -97,6 +97,8 @@ describe("AgentSession virtual models", () => {
 		expect(harness.session.thinkingLevel).toBe("high");
 		// Limits come from the physical model that produced the latest response, not the virtual model.
 		expect(harness.session.getContextUsage()?.contextWindow).toBe(50_000);
+		const last = harness.session.messages.findLast((message) => message.role === "assistant");
+		expect(harness.session.getContextUsage()?.tokens).toBe(last?.usage.totalTokens);
 	});
 
 	it("retries the first request of a turn on the model routed for that turn", async () => {
@@ -225,14 +227,46 @@ describe("AgentSession virtual models", () => {
 		expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
 	});
 
+	it("keeps the failed route through overflow recovery and releases it after cancellation", async () => {
+		const windows: (number | undefined)[] = [];
+		const { harness } = await createRoutedHarness(defaultRoute, {
+			settings: { compaction: { keepRecentTokens: 1, reserveTokens: 0 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", (_, ctx) => {
+						windows.push(ctx.getContextUsage()?.contextWindow);
+						return { cancel: true };
+					});
+				},
+			],
+		});
+		harness.setResponses([
+			fauxAssistantMessage("ok"),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "prompt is too long" }),
+		]);
+		await harness.session.prompt("one");
+		harness.session.setThinkingLevel("low");
+		await harness.session.prompt("two");
+		expect(harness.eventsOfType("compaction_start").map((event) => event.reason)).toEqual(["overflow"]);
+		expect(windows).toEqual([1000]);
+		expect(harness.session.getContextUsage()?.contextWindow).toBe(50_000);
+	});
+
 	it("compacts before a request routed to a model with a smaller window", async () => {
+		const observations: unknown[] = [];
+		const record = (ctx: ExtensionContext) => {
+			observations.push([ctx.model?.id, ctx.getContextModel?.()?.id, ctx.getContextUsage()?.contextWindow]);
+		};
 		const { harness, dispatched } = await createRoutedHarness(defaultRoute, {
 			settings: { compaction: { keepRecentTokens: 1, reserveTokens: 0 } },
 			extensionFactories: [
 				(pi) => {
-					pi.on("session_before_compact", async ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
-						compaction: { summary: "compacted", firstKeptEntryId, tokensBefore },
-					}));
+					pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }, ctx) => {
+						record(ctx);
+						return { compaction: { summary: "compacted", firstKeptEntryId, tokensBefore } };
+					});
+					pi.on("context", (_, ctx) => record(ctx));
+					pi.on("turn_end", (_, ctx) => record(ctx));
 				},
 			],
 		});
@@ -254,6 +288,13 @@ describe("AgentSession virtual models", () => {
 		expect(harness.eventsOfType("compaction_start").map((event) => event.reason)).toEqual(["threshold"]);
 		expect(compactedBeforeSmall).toBe(true);
 		expect(dispatched().at(-1)).toBe("faux/small:off");
+		expect(observations).toEqual([
+			["auto", "large", 50_000],
+			["auto", "large", 50_000],
+			["auto", "small", 1000],
+			["auto", "small", 1000],
+			["auto", "small", 1000],
+		]);
 	});
 
 	it("compacts between turns of a run when the next request is routed to a smaller window", async () => {

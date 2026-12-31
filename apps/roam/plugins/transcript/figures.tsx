@@ -1,15 +1,14 @@
 // The figures below the composer: how full the context is and the session's cost.
-// All from committed state: they render once per commit, never per streamed token, and the spend is summed once per
+// All from committed state: streamed tokens never redraw them, and the spend is summed once per
 // ledger. Cache hit details live inside the context popover (never cluttering the footer with "CH –"). The cost is the
 // session's, from its worker (`SessionSpend`: every conversation's spend, subagents' too), read by the cost figure
 // alone, so another conversation's response renders none of the others; its popover lists the agents, and a press on
-// one shows only its cost. The context's size is "–" while the reader's earlier messages aren't loaded: Durable's
-// measure is in an answer further back. A narrow composer (a phone's) shows the context's meter without its figure, so
-// the model picker beside them keeps room.
+// one shows only its cost. The context's size comes from the worker's committed active context. A narrow composer
+// (a phone's) shows the context's meter without its figure, leaving room for the model picker.
 
 import { Button, Meter, Skeleton } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
-import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SessionSpend, type Spend } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CompressIcon,
@@ -23,7 +22,6 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import {
-	type ActiveModel,
 	byCost,
 	type ContextThresholds,
 	type ConversationSpend,
@@ -31,11 +29,12 @@ import {
 	cacheHitRate,
 	contextSemantic,
 	contextThresholds,
+	contextTokensFor,
+	newestRequest,
 	type Prompt,
 	promptOf,
 	promptsOf,
 	sessionCostsOf,
-	transcriptFigures,
 	type Usage,
 } from "./conversation-figures.ts";
 import type { ConversationModel } from "./conversation-model.ts";
@@ -51,7 +50,7 @@ import { useSliceSubscribe } from "./transcript-context.ts";
 export function ConversationFigures({
 	model,
 	size,
-	activeModel,
+	choice,
 	session,
 	conversation,
 	compact,
@@ -59,7 +58,7 @@ export function ConversationFigures({
 }: {
 	readonly model: ConversationModel;
 	readonly size: number | null | undefined;
-	readonly activeModel?: ActiveModel | undefined;
+	readonly choice: ModelChoice | null | undefined;
 	readonly session: SessionId;
 	readonly conversation: ConversationKey;
 	readonly compact?: Compacting | undefined;
@@ -69,12 +68,14 @@ export function ConversationFigures({
 	const state = useSyncExternalStore(model.subscribe, () => model.state());
 	const items = useSyncExternalStore(model.subscribe, () => model.items());
 	const ledger = useSyncExternalStore(model.subscribe, () => model.ledger());
+	const usage = useSyncExternalStore(model.subscribe, () => model.contextUsage());
 	const policy = useSyncExternalStore(useSliceSubscribe(model.live, "policy"), () => model.live.get("policy"));
-	const { context, last } = useMemo(() => transcriptFigures(items, activeModel), [items, activeModel]);
+	const last = useMemo(() => newestRequest(items), [items]);
 	const prompts = useMemo(() => (ledger === undefined ? undefined : promptsOf(ledger)), [ledger]);
 	const thresholds = useMemo(() => contextThresholds(size, policy), [size, policy]);
 	// What a view that isn't there or isn't current says is the transcript's: the figures wait for a current one.
-	const loading = state !== "ready";
+	const context = state === "ready" ? contextTokensFor(usage, choice) : undefined;
+	const loading = state !== "ready" || size === undefined || (size !== null && context === undefined);
 	const share = shareOf(context, size);
 	const semantic = contextSemantic(context, size, thresholds);
 	return (
@@ -97,7 +98,7 @@ export function ConversationFigures({
 				)}
 				kind="context"
 				name={
-					loading || size === undefined
+					loading
 						? t("contextName")
 						: context === undefined
 							? t("contextUnknownName")
@@ -119,7 +120,7 @@ export function ConversationFigures({
 						<Meter.Indicator className={semantic === "neutral" ? styles.neutral : undefined} render={<span />} />
 					</Meter.Track>
 				</Meter.Root>
-				<Shown loading={loading || size === undefined} sample="0.0K/000K">
+				<Shown loading={loading} sample="0.0K/000K">
 					{context === undefined ? t("noFigure") : t("tokenCount", context)}
 					{t("contextSize", size ?? null)}
 				</Shown>

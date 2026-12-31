@@ -45,7 +45,6 @@ import type {
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { AgentDoc, configure, createAgent, resolveAgent, resolveSettings } from "./agent.ts";
 import { createCompaction } from "./compaction.ts";
-import { readContext } from "./context.ts";
 import { InboxDoc, withdrawAbortedInputs } from "./inbox.ts";
 import { LIMITS_RESTARTS, LiveDoc, settleSchedulerOutcome } from "./live.ts";
 import { ProviderDoc, releaseProviderSession } from "./provider.ts";
@@ -101,7 +100,6 @@ type CreateOptions = Omit<ConversationCreateOptions, "ownership">;
 type ConversationHost<Tool extends ToolRegistration> = {
 	readonly harness: HarnessImpl<Tool>;
 	readonly models: () => Models;
-	readonly storage: Storage;
 	readonly tasks: TaskScheduler;
 	readonly submissions: Submissions;
 	readonly views: ConversationViews;
@@ -163,7 +161,7 @@ class ConversationImpl<Tool extends ToolRegistration> implements Conversation {
 	}
 
 	context(context: Context, options?: { readonly at?: EntryId }): Promise<ContextView> {
-		return readContext(this.#host.harness, this.#host.storage, this.id, context, options?.at);
+		return this.#host.tasks.context(this.id, context, options?.at);
 	}
 
 	entries(
@@ -301,7 +299,6 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		this.#host = {
 			harness: this,
 			models,
-			storage,
 			tasks: this.#tasks,
 			submissions: this.#submissions,
 			views: new ConversationViews(this),

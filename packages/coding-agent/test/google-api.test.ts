@@ -3,8 +3,10 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
-import { describe, expect, it, vi } from "vitest";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { assert, describe, expect, it, vi } from "vitest";
 import { CONFIG_DIR_NAME } from "../src/config.ts";
+import type { ExtensionAPI } from "../src/core/extensions/types.ts";
 import { getGoogleApi } from "../src/core/google-api.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
@@ -250,6 +252,7 @@ async function verifyGoogleApiFallbackRoundtrip(
 
 	await main.prompt("/google-api generate-content");
 	await request(main, "Use the fallback");
+	expect((await main.getSessionStats()).contextUsage?.tokens).toBe(132);
 	expect(requests.at(-1)).toMatchObject({
 		url: generate,
 		body: { serviceTier: "standard", generationConfig: { thinkingConfig: { thinkingLevel: "MEDIUM" } } },
@@ -259,11 +262,13 @@ async function verifyGoogleApiFallbackRoundtrip(
 	expect(await lastResponse(main)).toMatchObject({ api: "google-generative-ai", usage: { cacheRead: 0 } });
 	await request(main, "Continue on the fallback");
 	expect(await lastResponse(main)).toMatchObject({ api: "google-generative-ai", usage: { cacheRead: 64 } });
+	expect((await main.getSessionStats()).contextUsage?.tokens).toBe(132);
 	await request(child, "Child on the fallback");
 	expect(requests.at(-1)?.url).toBe(generate);
 
 	await main.prompt("/google-api interactions");
 	await request(main, "Switch back");
+	expect((await main.getSessionStats()).contextUsage?.tokens).toBe(132);
 	expect(requests.at(-1)).toMatchObject({
 		url: interactions,
 		body: { model: modelId, service_tier: "standard", generation_config: { thinking_level: "medium" } },
@@ -343,6 +348,127 @@ async function verifyGoogleApiResumeAndModels(
 }
 
 describe("Google API selection", () => {
+	it.each(["interactions", "generate-content"] as const)(
+		"accounts for the %s dispatch on resume, provider refresh, and context edits",
+		async (api) => {
+			const { server, home, mainDir, setup, requests } = await createGoogleApiTestHarness();
+			try {
+				const useInteractions = api === "interactions";
+				setup(mainDir, useInteractions);
+				writeFileSync(join(mainDir, "google-api.json"), JSON.stringify({ api }));
+				const dir = join(home, "sessions");
+				const saved = SessionManager.create(home, dir, { agentDir: mainDir });
+				const first = saved.appendMessage({ role: "user", content: "old", timestamp: 1 });
+				const answer = fauxAssistantMessage("old answer");
+				answer.provider = "google";
+				answer.model = modelId;
+				answer.api = "google-interactions";
+				answer.usage = { ...answer.usage, input: 10_000, totalTokens: 10_000 };
+				answer.content.unshift({
+					type: "thinking",
+					thinking: "t".repeat(40_000),
+					thinkingSignature: "s".repeat(8000),
+				});
+				saved.appendMessage(answer);
+				if (!useInteractions) {
+					saved.appendMessage({ role: "user", content: "next", timestamp: 2 });
+					saved.appendMessage({
+						...answer,
+						api: "google-generative-ai",
+						content: [{ type: "text", text: "new reply" }],
+						usage: { ...answer.usage, input: 103, totalTokens: 103 },
+					});
+				}
+				const path = saved.getSessionFile();
+				assert.isDefined(path);
+				const sessionManager = SessionManager.open(path, dir, home, { agentDir: mainDir });
+				const settingsManager = SettingsManager.inMemory({
+					compaction: { reserveTokens: 3000, keepRecentTokens: 1 },
+				});
+				let extension: ExtensionAPI | undefined;
+				const compactions: string[] = [];
+				const resourceLoader = new DefaultResourceLoader({
+					cwd: home,
+					agentDir: mainDir,
+					settingsManager,
+					extensionFactories: [
+						(pi) => {
+							extension = pi;
+							pi.on("session_before_compact", ({ reason }) => {
+								compactions.push(reason);
+								return { cancel: true };
+							});
+						},
+					],
+				});
+				await resourceLoader.reload();
+				const { session } = await createAgentSession({
+					cwd: home,
+					agentDir: mainDir,
+					resourceLoader,
+					settingsManager,
+					sessionManager,
+				});
+				try {
+					await session.bindExtensions({ uiContext: createTestUiContext() });
+					const model = session.model;
+					assert.isDefined(model);
+					assert.isDefined(extension);
+					const catalogApi = useInteractions ? "google-generative-ai" : "google-interactions";
+					expect(model.api).toBe(catalogApi);
+					expect(model.baseUrl).toContain("127.0.0.1");
+					const resumed = session.getContextUsage()?.tokens;
+					extension.registerProvider("google", {
+						baseUrl: model.baseUrl,
+						api: catalogApi,
+						apiKey: "fixture-key",
+						models: [{ ...model, contextWindow: 12_000 }],
+					});
+					const refreshed = session.getContextUsage();
+					await session.prompt("continue");
+					expect(requests.at(-1)?.url).toBe(useInteractions ? interactions : generate);
+					expect(session.getContextUsage()?.tokens).toBe(132);
+					sessionManager.appendContextEdit(first, { content: "modified question" });
+					session.refreshContext();
+					const edited = session.getContextUsage()?.tokens ?? 0;
+					const tokens = useInteractions ? 10_000 : 103;
+					expect({
+						resumed,
+						refreshed: refreshed?.tokens,
+						window: refreshed?.contextWindow,
+						compactions,
+						retainedReasoning: edited > 12_000,
+					}).toEqual({
+						resumed: tokens,
+						refreshed: tokens,
+						window: 12_000,
+						compactions: useInteractions ? ["threshold"] : [],
+						retainedReasoning: useInteractions,
+					});
+					// Another process switches the route before the next pre-prompt compaction check.
+					compactions.length = 0;
+					writeFileSync(
+						join(mainDir, "google-api.json"),
+						JSON.stringify({ api: useInteractions ? "generate-content" : "interactions" }),
+					);
+					await session.prompt("switch");
+					expect(requests.at(-1)?.url).toBe(useInteractions ? generate : interactions);
+					expect(compactions.includes("threshold")).toBe(!useInteractions);
+				} finally {
+					await session.dispose();
+				}
+			} finally {
+				server.closeAllConnections();
+				await new Promise<void>((resolve) => {
+					server.close(() => {
+						resolve();
+					});
+				});
+				rmSync(home, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("uses the process agent directory when a custom host omits the session directory", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-google-api-host-"));
 		try {

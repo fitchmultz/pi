@@ -132,9 +132,11 @@ describe("AgentSession compaction model overrides", () => {
 		harness.setResponses([fauxAssistantMessage("small response"), fauxAssistantMessage("big response")]);
 		await harness.session.prompt("continue on small");
 		expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
-		// Retain usage from the small model: the next check must use the active big model's policy.
-		seedHistory(harness, 2500);
+		// The replay exceeds big's 2000-token threshold even though small's receipt does not.
+		harness.sessionManager.appendMessage({ role: "user", content: "x".repeat(8000), timestamp: Date.now() });
+		seedHistory(harness, 1500);
 		await harness.session.setModel(harness.getModel("big")!);
+		expect(harness.session.getContextUsage()?.tokens).toBeGreaterThan(2000);
 		await harness.session.prompt("continue on big");
 		expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
 		expect(harness.eventsOfType("compaction_end")[0]?.result?.summary).toBe("big model summary");

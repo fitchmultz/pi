@@ -26,6 +26,7 @@
 - Roam streams recordings, pictures, and documents through signed browser URLs. Open multiple media steps together, see PDF page counts when available, seek or change playback speed, paste screenshots into a conversation, and see or cancel uploads while they run.
 - In code mode, reopen an attachment with `tools.read({ blobRef: media.handle })` in the same run. Use `saveOutput` for the run output directory or Roam's `tools.save_mcp_output` for an exact destination.
 - `@earendil-works/pi-durable/tools` and `@earendil-works/pi-roam/v1/worker` export `withFileMutationQueue` and `withFileMutationQueues` to reserve one or more files atomically alongside `edit` and `write`. Waiting can be cancelled.
+- Exported [`estimateContext()`](README.md#compaction) so context meters can use the same active-context estimate as automatic compaction.
 
 ### Changed
 
@@ -48,3 +49,4 @@
 - SQLite refuses oversized input and write admissions without failing the Session. An already queued input or write whose encoded entry cannot fit settles `unanswered` with `input_too_large` (without advancing head or resetting an active `postTools` run), preserving the current answer and allowing valid queued items to continue. Idle `Conversation.submit()` checks admission once per commit. Actual commit and uncertain storage failures remain fatal.
 - Fixed a native `NodeExecutionEnv.watch` that falls back to polling while it starts, because the system is out of watches or file descriptors, scanning twice per poll interval and keeping a poll timer for one interval after `stop()`.
 - Codemode preserves known recording durations when showing or returning audio, including when large attachments are stored separately (PIF-470).
+- Compaction and reply budgets account for context edits without discarding measurements that still apply or changing recorded usage.

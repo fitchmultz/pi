@@ -13,7 +13,12 @@ import type {
 import { isGemini3OrLaterById } from "./gemini.ts";
 import { googleVideoOptions } from "./google-video.ts";
 import { getSystemMessageText } from "./text.ts";
-import { getProviderSummaryBoundary, matchesModel, transformMessages } from "./transform-messages.ts";
+import {
+	canReplayAssistantReasoning,
+	getProviderSummaryBoundary,
+	matchesModel,
+	transformMessages,
+} from "./transform-messages.ts";
 
 export interface ContextUsageEstimate {
 	/** Estimated total context tokens. */
@@ -99,6 +104,16 @@ export function calculateContextTokens(usage: Usage): number {
 	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 
+/** Preserve usage for display and billing, but never use it to estimate this projected prefix. */
+export function withoutContextUsageAnchor<T extends AssistantMessage>(message: T): T {
+	return { ...message, contextUsage: "stale-prefix" };
+}
+
+/** This checks projection provenance only, not the model, stop reason, or usage amount. */
+export function hasValidContextUsagePrefix(message: Pick<AssistantMessage, "contextUsage">): boolean {
+	return message.contextUsage !== "stale-prefix";
+}
+
 function safeJsonStringify(value: unknown): string {
 	try {
 		return JSON.stringify(value) ?? "undefined";
@@ -142,8 +157,12 @@ export function estimateMessageTokens(message: Message, model?: Model<Api>): num
 	return message.role === "assistant" ? estimateAssistantTokens(message, true) : estimateContentTokens(message, model);
 }
 
-/** Estimate visible content, excluding opaque replay signatures. */
+/** Estimate visible content, excluding opaque signatures and, for a target model, non-replayable thinking. */
 export function estimateContentTokens(message: Message, model?: Model<Api>): number {
+	return estimateVisibleContent(message, model, model?.underlyingProvider ?? model?.provider);
+}
+
+function estimateVisibleContent(message: Message, model: Model<Api> | undefined, provider: string | undefined): number {
 	if (message.role === "system") {
 		const summaryTokens =
 			message.providerSummary?.outputTokens && message.providerSummary.outputTokens > 0
@@ -158,17 +177,30 @@ export function estimateContentTokens(message: Message, model?: Model<Api>): num
 	}
 	if (message.role === "user") return estimateTextAndImageContentTokens(message.content, model);
 	if (message.role === "toolResult") return estimateTextAndImageContentTokens(message.content, model);
-	return estimateAssistantTokens(message, false);
+	return estimateAssistantTokens(message, false, !model || canBudgetAssistantReasoning(message, model, provider));
 }
 
-function estimateAssistantTokens(message: AssistantMessage, replay: boolean): number {
+function canBudgetAssistantReasoning(
+	message: AssistantMessage,
+	model: Model<Api>,
+	provider = model.underlyingProvider ?? model.provider,
+): boolean {
+	return canReplayAssistantReasoning(
+		message,
+		provider === model.provider ? model : { api: model.api, id: model.id, provider },
+	);
+}
+
+function estimateAssistantTokens(message: AssistantMessage, replay: boolean, includeThinking = true): number {
 	let chars = 0;
 
 	for (const block of message.content) {
 		if (block.type === "text") {
 			chars += block.text.length + (replay ? (block.textSignature?.length ?? 0) : 0);
 		} else if (block.type === "thinking") {
-			chars += block.thinking.length + (replay ? (block.thinkingSignature?.length ?? 0) : 0);
+			if (includeThinking) {
+				chars += block.thinking.length + (replay ? (block.thinkingSignature?.length ?? 0) : 0);
+			}
 		} else {
 			chars +=
 				block.name.length +
@@ -190,12 +222,13 @@ function getLastAssistantUsageInfo(
 	for (let i = 0; i < messages.length; i++) {
 		const message = messages[i];
 		if (message.role === "assistant") {
-			const assistant = message as AssistantMessage;
+			const assistant = message;
 			// A newer prefix message was inserted after this response (for example, a
 			// compaction summary), so its usage cannot describe the current prefix.
 			const usageAppliesToPrefix = assistant.timestamp >= latestPrefixTimestamp;
 			if (
 				usageAppliesToPrefix &&
+				hasValidContextUsagePrefix(assistant) &&
 				(!model ||
 					(assistant.provider === model.provider &&
 						assistant.api === model.api &&
@@ -222,21 +255,36 @@ function getLastAssistantUsageInfo(
 	return usageInfo;
 }
 
+function contextSummaryScope(messages: readonly Message[], model?: Model<Api>): ProviderSummaryScope | undefined {
+	const lead = messages[0];
+	const summary = lead?.role === "system" ? lead.providerSummary : undefined;
+	return summary && (!model || matchesModel(summary, model)) ? summary.scope : undefined;
+}
+
 /** With a target model, reuse only its usage and estimate the remaining messages after native replay transforms. */
 export function estimateContextTokens(
 	context: TranscriptContext | readonly Message[],
 	model?: Model<Api>,
+	resolvedContext?: TranscriptContext,
 ): ContextUsageEstimate {
 	const messages = "messages" in context ? context.messages : context;
-	const lead = messages[0];
-	const summary = lead?.role === "system" ? lead.providerSummary : undefined;
-	const scope = summary && (!model || matchesModel(summary, model)) ? summary.scope : undefined;
+	const scope = contextSummaryScope(messages, model);
 	const usageInfo = getLastAssistantUsageInfo(messages, scope, model);
 	const usageTokens = usageInfo ? calculateContextTokens(usageInfo.usage) : 0;
 	// Select the anchor before transforming: omitted attempts must not change its original index.
-	const suffix = messages.slice(usageInfo ? usageInfo.index + 1 : 0);
+	// Without an anchor, use the adapter's replay rather than charging for superseded system deltas.
+	const fallback =
+		!usageInfo &&
+		resolvedContext &&
+		resolvedContext.messages !== messages &&
+		messages.some((message) => message.role === "assistant" && !hasValidContextUsagePrefix(message))
+			? resolvedContext.messages
+			: messages;
+	const suffix = usageInfo ? messages.slice(usageInfo.index + 1) : fallback.slice();
 	const replay = model ? transformMessages(suffix, model) : suffix;
-	const replayBoundary = usageInfo ? -1 : getProviderSummaryBoundary(replay, scope);
+	const replayBoundary = usageInfo
+		? -1
+		: getProviderSummaryBoundary(replay, fallback === messages ? scope : contextSummaryScope(fallback, model));
 	let trailingTokens = 0;
 	for (let i = 0; i < replay.length; i++) {
 		const message = replay[i];
@@ -263,8 +311,9 @@ export const REPLAY_MULTIPLIER = 4;
 export function replayTokens(message: Message, model?: Model<Api>, provider?: string): number {
 	if (
 		message.role !== "assistant" ||
-		(provider !== undefined && message.provider !== provider) ||
-		(model && (message.api !== model.api || message.model !== model.id))
+		(model
+			? !canBudgetAssistantReasoning(message, model, provider)
+			: provider !== undefined && message.provider !== provider)
 	) {
 		return 0;
 	}
@@ -318,7 +367,7 @@ export function calculateReplayContextTokens(
 		const message =
 			index < boundary && original.role === "assistant" ? withoutSummarizedThinking(original) : original;
 		total +=
-			estimateContentTokens(message, model) +
+			estimateVisibleContent(message, model, provider) +
 			replayTokens(message, model, provider) * (options?.replaySignatureMultiplier ?? REPLAY_MULTIPLIER);
 	}
 	return total;

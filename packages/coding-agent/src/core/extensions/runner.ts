@@ -33,6 +33,7 @@ import {
 } from "../system-prompt.ts";
 import { type Theme, theme } from "../theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "../tool-callers.ts";
+import { copyToolVisibility } from "../tool-visibility-usage.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
 import { registeredFlags } from "./flags.ts";
@@ -496,6 +497,7 @@ export class ExtensionRunner {
 	private waitForIdleFn: () => Promise<void> = async () => {};
 	private abortFn: () => void = () => {};
 	private hasPendingMessagesFn: () => boolean = () => false;
+	private getContextModelFn: () => Model<Api> | undefined = () => undefined;
 	private getContextUsageFn: () => ContextUsage | undefined = () => undefined;
 	private compactFn: (options?: CompactOptions) => void = () => {};
 	private getSystemPromptFn: () => string = () => "";
@@ -594,6 +596,7 @@ export class ExtensionRunner {
 		this.runtime.setLabel = actions.setLabel;
 		this.runtime.getActiveTools = actions.getActiveTools;
 		this.runtime.getAllTools = actions.getAllTools;
+		this.runtime.getModelToolDeclarations = actions.getModelToolDeclarations;
 		this.runtime.getToolRegistryVersion = actions.getToolRegistryVersion;
 		this.runtime.getSettings = actions.getSettings;
 		this.runtime.setActiveTools = actions.setActiveTools;
@@ -631,6 +634,7 @@ export class ExtensionRunner {
 		this.hasPendingMessagesFn = contextActions.hasPendingMessages;
 		this.getBackgroundWorkFn = contextActions.getBackgroundWork;
 		this.shutdownHandler = contextActions.shutdown;
+		this.getContextModelFn = contextActions.getContextModel ?? contextActions.getModel;
 		this.getContextUsageFn = contextActions.getContextUsage;
 		this.compactFn = contextActions.compact;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
@@ -1558,6 +1562,10 @@ export class ExtensionRunner {
 						runner.sessionManager.getSessionId() === sessionId &&
 						runner.tryShutdownIfIdle?.() === true
 				: undefined,
+			getContextModel: () => {
+				runner.assertActive();
+				return runner.getContextModelFn();
+			},
 			getContextUsage: () => {
 				runner.assertActive();
 				return runner.getContextUsageFn();
@@ -2054,6 +2062,9 @@ export class ExtensionRunner {
 		let currentMessages = projections?.every(({ handlers }) => handlers.every(isContextProjection))
 			? messages
 			: structuredClone(messages);
+		if (currentMessages !== messages) {
+			for (let i = 0; i < messages.length; i++) copyToolVisibility(messages[i], currentMessages[i]);
+		}
 		// Associate the exact input (original or isolation copy), never replacements returned by handlers.
 		if (receiptCopies) {
 			for (const source of receiptCopies.keys()) {

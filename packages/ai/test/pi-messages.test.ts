@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
 import type { Api, AssistantMessageEvent, Context, Model, StopReason, VideoContent } from "../src/types.ts";
+import { withoutContextUsageAnchor } from "../src/utils/estimate.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 type RecordedRequest = {
@@ -136,7 +137,7 @@ describe("pi-messages", () => {
 		expect(cancel).toHaveBeenCalledOnce();
 	});
 
-	it("sends native input options without local estimation hints or usage breakdowns", async () => {
+	it("sends native input options without local estimates, usage provenance, or usage breakdowns", async () => {
 		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
 		const model = createModel(baseUrl);
 		model.input = ["text", "video", "audio", "image", "document"];
@@ -159,7 +160,7 @@ describe("pi-messages", () => {
 						},
 					],
 				},
-				{ ...fauxAssistantMessage("reply"), usage: measured },
+				withoutContextUsageAnchor({ ...fauxAssistantMessage("reply"), usage: measured }),
 				{
 					role: "toolResult",
 					toolName: "read",
@@ -187,6 +188,7 @@ describe("pi-messages", () => {
 			{ type: "document", data: "AAAA", filename: "file.pdf", mimeType: "application/pdf" },
 		]);
 		expect(body).toHaveProperty("context.messages.1.usage", usage);
+		expect(body).not.toHaveProperty("context.messages.1.contextUsage");
 		expect(body).toHaveProperty("context.messages.2.usage", usage);
 		expect(body).toHaveProperty("context.messages.2.content", [
 			{ type: "video", mimeType: "video/mp4", data: "AAAA", options: { resolution: "low" } },

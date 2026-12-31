@@ -100,7 +100,7 @@ describe("media compaction", () => {
 			manager.appendModelChange(target.provider, target.id);
 			const projection = manager.buildSessionProjection();
 			session.agent.state.messages = projection.messages;
-			const estimate = estimateProjectedContextTokens(projection, manager.getBranch(), undefined, target);
+			const estimate = estimateProjectedContextTokens(projection, undefined, target);
 			expect(shouldCompact(estimate.tokens, target.contextWindow, compaction)).toBe(true);
 			let delivered = "";
 			harness.setResponses([
@@ -126,6 +126,44 @@ describe("media compaction", () => {
 		answer.usage.inputTokensByModality = { video: 60_000, text: 100 };
 		manager.appendMessage(answer);
 		expect(computeEntryTokenWeights(manager.buildSessionProjection().entries)).toEqual([0, 0, 60_000, 1]);
+	});
+
+	it("does not use the previous model's media receipt to discard a clip the new model can retain", async () => {
+		const h = await createHarness({
+			models: [
+				{ ...model, input: ["text", "video"] },
+				{ id: "gemini-2.5-flash", input: ["text", "video"] },
+			],
+		});
+		try {
+			const { sessionManager: manager } = h;
+			const [source, target] = h.models;
+			const clip: VideoContent = {
+				...clips[0],
+				durationSec: 110,
+				options: { fps: 1, layers: ["frames"], processing: "static" },
+			};
+			manager.appendMessage({ role: "user", content: "earlier", timestamp: 1 });
+			manager.appendMessage({ ...reply(100), provider: source.provider, api: source.api });
+			const recent = manager.appendMessage({ role: "user", content: "x".repeat(8000), timestamp: 2 });
+			manager.appendMessage({ ...reply(2100), provider: source.provider, api: source.api });
+			manager.appendMessage({ role: "user", content: [clip], timestamp: 3 });
+			const answer = manager.appendMessage({ ...reply(2100 + 30_800), provider: source.provider, api: source.api });
+			const cut = (targetModel: typeof source) =>
+				prepareCompaction(
+					manager.getBranch(),
+					{ ...settings, keepRecentTokens: 30_000 },
+					undefined,
+					undefined,
+					targetModel,
+				)?.firstKeptEntryId;
+			expect(estimateMediaTokens(clip, source)).toBe(30_800);
+			expect(estimateMediaTokens(clip, target)).toBe(28_380);
+			expect(cut(source)).toBe(answer);
+			expect(cut(target)).toBe(recent);
+		} finally {
+			h.cleanup();
+		}
 	});
 
 	it("keeps the pending span across the provider summary's second checkpoint entry", () => {

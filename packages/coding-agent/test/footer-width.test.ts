@@ -1,11 +1,14 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it } from "vitest";
+import { Type } from "typebox";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
 import { handleBillingResponse } from "../src/core/billing.ts";
 import type { ReadonlyFooterDataProvider } from "../src/core/footer-data-provider.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { FooterComponent, formatCwdForFooter } from "../src/modes/interactive/components/footer.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { createHarness } from "./suite/harness.ts";
 
 type AssistantUsage = {
 	input: number;
@@ -245,6 +248,58 @@ describe("FooterComponent width handling", () => {
 		expect(reads).toBe(0);
 		entries.splice(0, 2, { type: "usage", usage: { ...usage, input: 7 } } as never);
 		expect(stripAnsi(footer.render(120)[1])).toContain("↑7");
+	});
+
+	it("updates context usage when the model and journal are unchanged but the tool loadout changes", async () => {
+		const harness = await createHarness({
+			initialActiveToolNames: ["video_metadata", "hide_video"],
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "video_metadata",
+						label: "Video metadata",
+						description: "Return the requested video metadata. ".repeat(70),
+						parameters: Type.Object({ videoId: Type.String() }),
+						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+					});
+					pi.registerTool({
+						name: "hide_video",
+						label: "Hide video",
+						description: "Hide the video tool declaration.",
+						parameters: Type.Object({}),
+						prepareLoadout: () => ({ hiddenDeclarations: ["video_metadata"] }),
+						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+					});
+				},
+			],
+		});
+		onTestFinished(() => harness.cleanup());
+		const { session, sessionManager } = harness;
+		await session.bindExtensions({});
+		harness.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "Fixture request failed" })]);
+		await session.prompt("Inspect a video.");
+
+		const leaf = sessionManager.getLeafId();
+		const count = sessionManager.getEntryCount();
+		const model = session.model;
+		const entries = vi.spyOn(sessionManager, "_getReadonlyEntries");
+		const footer = new FooterComponent(session, createFooterData(1));
+		const before = stripAnsi(footer.render(120)[1]);
+		const hidden = session.getContextUsage();
+		expect(before).toContain(`${hidden?.percent?.toFixed(1)}%/128k`);
+		expect(entries).toHaveBeenCalledTimes(1);
+
+		session.setActiveToolsByName(["video_metadata"]);
+		expect(sessionManager.getLeafId()).toBe(leaf);
+		expect(sessionManager.getEntryCount()).toBe(count);
+		expect(session.model).toBe(model);
+
+		const after = footer.render(120);
+		const visible = session.getContextUsage();
+		expect(visible?.tokens ?? 0).toBeGreaterThan(hidden?.tokens ?? 0);
+		expect(stripAnsi(after[1])).toContain(`${visible?.percent?.toFixed(1)}%/128k`);
+		expect(footer.render(120)).toBe(after);
+		expect(entries).toHaveBeenCalledTimes(1);
 	});
 
 	it("reuses the last render until layout, theme, session or live statuses change", () => {

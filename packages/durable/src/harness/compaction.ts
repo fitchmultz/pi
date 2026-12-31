@@ -11,18 +11,12 @@ import type {
 	SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { getProviderSummaryStandIn } from "@earendil-works/pi-ai/provider-summary";
-import {
-	calculateReplayContextTokens as calculateContextTokens,
-	estimateContentTokens,
-	REPLAY_MULTIPLIER,
-	replayTokens,
-	calculateContextTokens as usageTokens,
-} from "@earendil-works/pi-ai/utils/estimate";
+import { estimateContentTokens, REPLAY_MULTIPLIER, replayTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { getProviderSummaryScope } from "@earendil-works/pi-ai/utils/model-operations";
 import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { equal } from "@earendil-works/pi-schema";
 import { CompactionEntry, type ProviderSummaryBlock, validSummaryPayload } from "../entries.ts";
-import { isStoredMedia, type PersistedMessage } from "../media/content.ts";
+import type { PersistedMessage } from "../media/content.ts";
 import { defineTask } from "../tasks.ts";
 import type {
 	ConversationId,
@@ -35,7 +29,7 @@ import type {
 	Tx,
 } from "../types.ts";
 import { AgentDoc, placedHead, resolveCompactionPolicy, snapshotPolicy } from "./agent.ts";
-import { leadWithSystem, orderToolResults, projectProviderSummary } from "./context.ts";
+import { forEstimate, leadWithSystem, orderToolResults, projectProviderSummary } from "./context.ts";
 
 import {
 	addCompactionStatus,
@@ -480,47 +474,6 @@ function nativeScope(
 		if (first?.role !== "assistant" || first.stopReason === "pending") return undefined;
 	}
 	return mode;
-}
-
-/**
- * Size of a request over `view` followed by `extra` (spec §8.3): the usage of the newest assistant appended after the
- * head marker, whose request included the marker, plus estimates of the messages after it; without one, estimates of
- * every message.
- */
-export function estimateContext(view: ContextView, extra: readonly PersistedMessage[], model?: Model<Api>): number {
-	let measured: AssistantMessage | undefined;
-	const after = view.head?.id ?? Number.NEGATIVE_INFINITY;
-	for (let index = view.entries.length - 1; index >= 0 && measured === undefined; index--) {
-		if (view.entries[index]!.id <= after) continue;
-		measured = view.contributions[index]!.findLast(
-			(message): message is AssistantMessage =>
-				message.role === "assistant" &&
-				usageTokens(message.usage) > 0 &&
-				(!model ||
-					(message.provider === (model.underlyingProvider ?? model.provider) &&
-						message.api === model.api &&
-						message.model === model.id)),
-		);
-	}
-	const from = measured === undefined ? 0 : view.messages.lastIndexOf(measured) + 1;
-	const options = model ? { model } : undefined;
-	const tokens = measured
-		? usageTokens(measured.usage) +
-			replayTokens(measured, model, model?.underlyingProvider ?? model?.provider) * REPLAY_MULTIPLIER
-		: 0;
-	return (
-		tokens +
-		calculateContextTokens(view.messages.slice(from).map(forEstimate), options) +
-		calculateContextTokens(extra.map(forEstimate), options)
-	);
-}
-
-// Estimation reads metadata, never payloads. Keep the same estimates before and after externalization.
-function forEstimate(message: PersistedMessage): Message {
-	if (message.role === "assistant" || message.role === "system") return message;
-	if (typeof message.content === "string") return { ...message, role: "user", content: message.content };
-	const content = message.content.map((part) => (isStoredMedia(part) ? { ...part, data: "" } : part));
-	return { ...message, content };
 }
 
 /** The summary of a clean `stop` with text and no tool call; anything else is not a summary. */

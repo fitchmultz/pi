@@ -1,13 +1,13 @@
 // What the page holds of one conversation, shared by every part that shows it.
 // Entries never change once committed, so the transcript only grows, and a merge that adds nothing keeps the previous
-// items. Components subscribe to the items, the ledger or one live slice; nothing they hear of re-renders the others.
+// items. Components subscribe to the committed items and figures, or to one live slice independently.
 // One model per held feed, kept while the feed lives. Every call it makes (the watch, a page, a gap) goes through the
 // `overlap` of the component that asked for it (`useAction`; they may be out together, none waits): the model has no
 // context of its own.
 
 import type { EntryId } from "@earendil-works/pi-durable";
 import { type Context, isChordError, reportError, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import type { EntriesPage, EntriesQuery } from "@earendil-works/pi-roam/v1/sessions";
+import type { ContextUsage, EntriesPage, EntriesQuery } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type Action,
 	ConversationTranscript,
@@ -103,6 +103,12 @@ export class ConversationModel {
 		return this.#ledger;
 	}
 
+	/** The worker's estimate of the active context in the latest view, independent of which rows are loaded. */
+	contextUsage(): ContextUsage | null {
+		// The sessions worker includes the estimate as a document in its view.
+		return (this.#view?.docs["pi.context-usage"] as ContextUsage | null | undefined) ?? null;
+	}
+
 	/** Whether the first view arrived, and whether it said the conversation isn't there (a key of no conversation). */
 	state(): ModelState {
 		return this.#state;
@@ -124,7 +130,7 @@ export class ConversationModel {
 	}
 
 	/**
-	 * Calls `listener` when the items, the ledger, `state` or `earlier` change. One function for the model's life
+	 * Calls `listener` when the items, committed figures, `state` or `earlier` change. One function for the model's life
 	 * (`useSyncExternalStore` subscribes again whenever its `subscribe` changes).
 	 */
 	readonly subscribe = (listener: () => void): (() => void) => {
@@ -314,6 +320,7 @@ export class ConversationModel {
 			return;
 		}
 		const view = value as ConversationView;
+		const previousUsage = this.contextUsage();
 		this.#view = view;
 		const merged = this.#transcript.merge(view);
 		this.live.set(view.docs);
@@ -325,7 +332,7 @@ export class ConversationModel {
 		// with an earlier marker has more.
 		const earlier = this.#earlier === "start" ? "more" : this.#earlier;
 		if (this.#state === "ready") {
-			if (!this.#take(merged.items, earlier) && spent) this.#notify();
+			if (!this.#take(merged.items, earlier) && (spent || previousUsage !== this.contextUsage())) this.#notify();
 			return;
 		}
 		// The live slices as of this value show with the rows: a part mounting at "ready" reads them, never a frame of

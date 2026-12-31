@@ -21,6 +21,7 @@ import {
 	type UserMessage,
 	uuidv7,
 } from "@earendil-works/pi-ai";
+import { withoutContextUsageAnchor } from "@earendil-works/pi-ai/utils/estimate";
 import { randomUUID } from "crypto";
 import {
 	accessSync,
@@ -42,6 +43,7 @@ import {
 import { type FileHandle, open, readdir, readFile, stat } from "fs/promises";
 import { basename, dirname, join } from "path";
 import { StringDecoder } from "string_decoder";
+import { isDeepStrictEqual } from "util";
 import { crc32 } from "zlib";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { atomicWriteFileSync } from "../utils/atomic-file.ts";
@@ -72,11 +74,13 @@ import {
 import {
 	type BashExecutionMessage,
 	type CustomMessage,
+	convertToLlm,
 	createBranchSummaryMessage,
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
 import { isCompressedOrJsonSessionFile, parseExportedSessionFile } from "./session-archive.ts";
+import { bindToolVisibility } from "./tool-visibility-usage.ts";
 import type { JournalLineDigest, JournalLineDigests } from "./working-session-journal.ts";
 
 export { parseSessionEntries } from "./journal-entries.ts";
@@ -119,6 +123,8 @@ export interface SessionEntryBase {
 export interface SessionMessageEntry extends SessionEntryBase {
 	type: "message";
 	message: AgentMessage;
+	/** A change in request-time hidden declarations, inherited by later receipts on this branch. */
+	hiddenToolDeclarations?: readonly string[];
 }
 
 export interface ThinkingLevelChangeEntry extends SessionEntryBase {
@@ -539,6 +545,8 @@ function pathFromLeaf(index: ReadonlyMap<string, SessionEntry>, leaf: SessionEnt
 type SessionContextSettings = Pick<SessionContext, "thinkingLevel" | "model"> & {
 	persistent: boolean;
 	persistentRenewal?: { target: string; entryId: string };
+	hiddenToolDeclarations?: readonly string[];
+	hiddenToolDeclarationsAtCheckpoint?: readonly string[];
 };
 
 function renewalTarget(model: Model<Api>): string {
@@ -602,6 +610,13 @@ function reconnectSkippedParents(entries: FileEntry[], skippedParents: ReadonlyM
 	}
 }
 
+function receiptVisibilityChange(entry: SessionEntry): readonly string[] | undefined {
+	if (entry.type !== "message" || entry.hiddenToolDeclarations === undefined) return undefined;
+	// Older or imported journals are untyped input.
+	const names: unknown = entry.hiddenToolDeclarations;
+	return Array.isArray(names) && names.every((name) => typeof name === "string") ? names : undefined;
+}
+
 function applySessionContextSettings(settings: SessionContextSettings, entry: SessionEntry): void {
 	if (entry.type === "thinking_level_change") {
 		settings.thinkingLevel = entry.thinkingLevel;
@@ -615,6 +630,7 @@ function applySessionContextSettings(settings: SessionContextSettings, entry: Se
 		settings.model = { provider: entry.provider, modelId: entry.modelId };
 	} else if (entry.type === "message" && isValidSessionMessage(entry.message) && entry.message.role === "assistant") {
 		settings.model = { provider: entry.message.provider, modelId: entry.message.model };
+		settings.hiddenToolDeclarations = receiptVisibilityChange(entry) ?? settings.hiddenToolDeclarations;
 	}
 }
 
@@ -848,6 +864,7 @@ function buildBranchContext(path: SessionEntry[]): Pick<ActiveBranch, "contextEn
 		const entry = path[i];
 		applySessionContextSettings(settings, entry);
 		if (entry.type === "compaction") {
+			if (entry === latest) settings.hiddenToolDeclarationsAtCheckpoint = settings.hiddenToolDeclarations;
 			const kept = positions.get(entry.firstKeptEntryId) ?? -1;
 			const keepsCheckpoint: boolean = keepPlain && kept === plain;
 			const first = path[kept];
@@ -954,14 +971,14 @@ export function buildSessionProjection(
 
 function projectContextEntries(
 	contextEntries: SessionEntry[],
-	{ thinkingLevel, model }: SessionContextSettings,
+	{ thinkingLevel, model, hiddenToolDeclarationsAtCheckpoint }: SessionContextSettings,
 ): SessionProjection {
 	const edits = new Map<string, ContextEditEntry>();
 	for (const entry of contextEntries) {
 		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
 	}
 	const [newest] = contextEntries;
-	const projectedEntries = hasSummaryBlock(newest)
+	const projected = hasSummaryBlock(newest)
 		? projectSummaryBlockEntries(newest, contextEntries, edits)
 		: contextEntries.map(
 				(sourceEntry, index): ProjectedSessionEntry => ({
@@ -975,12 +992,78 @@ function projectContextEntries(
 							: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
 				}),
 			);
+	const checkpoint = newest?.type === "compaction" ? newest.id : undefined;
+	const projectedEntries =
+		checkpoint || edits.size > 0 ? markStaleContextUsage(projected, edits, checkpoint) : projected;
+	let hidden: readonly string[] | undefined;
 	return {
 		entries: projectedEntries,
-		messages: projectedEntries.flatMap((entry) => entry.messages),
+		messages: projectedEntries.flatMap(({ sourceEntry, messages }) => {
+			if (checkpoint !== undefined && sourceEntry.parentId === checkpoint)
+				hidden = hiddenToolDeclarationsAtCheckpoint;
+			hidden = receiptVisibilityChange(sourceEntry) ?? hidden;
+			for (const message of messages) {
+				if (hidden && message.role === "assistant") bindToolVisibility(message, hidden);
+			}
+			return messages;
+		}),
 		thinkingLevel,
 		model: model && { ...model },
 	};
+}
+
+/**
+ * At a receipt's source position, compare each target's then-current contribution with its final one.
+ * Track differences by entry, because an omitted target is absent from the messages but still changes
+ * what later replies measured. A new reply after the edits measures the edited prefix.
+ */
+function markStaleContextUsage(
+	entries: ProjectedSessionEntry[],
+	edits: Map<string, ContextEditEntry>,
+	checkpoint: string | undefined,
+): ProjectedSessionEntry[] {
+	const targets = new Map<string, { sourceEntry: SessionEntry; messages: Message[] }>();
+	const changed = new Set<string>();
+	let pastCheckpoint = checkpoint === undefined;
+	return entries.map((projected) => {
+		const { sourceEntry, messages } = projected;
+		// The checkpoint may be moved ahead of the retained entries. Its first child
+		// still identifies the first entry written in the compacted context, even at equal times.
+		if (sourceEntry.parentId === checkpoint) pastCheckpoint = true;
+		if (edits.has(sourceEntry.id)) {
+			const replay = convertToLlm(messages);
+			targets.set(sourceEntry.id, { sourceEntry, messages: replay });
+			if (!isDeepStrictEqual(convertToLlm(projectContextEntry(sourceEntry, undefined)), replay)) {
+				changed.add(sourceEntry.id);
+			}
+		}
+		if (sourceEntry.type === "context_edit") {
+			const { targetId } = sourceEntry;
+			const target = targets.get(targetId);
+			if (
+				target &&
+				(sourceEntry === edits.get(targetId) ||
+					isDeepStrictEqual(convertToLlm(projectContextEntry(target.sourceEntry, sourceEntry)), target.messages))
+			) {
+				changed.delete(targetId);
+			} else if (target) {
+				changed.add(targetId);
+			}
+		}
+		if (
+			(pastCheckpoint && changed.size === 0) ||
+			sourceEntry.type !== "message" ||
+			sourceEntry.message.role !== "assistant"
+		) {
+			return projected;
+		}
+		return {
+			sourceEntry,
+			messages: messages.map((message) =>
+				message.role === "assistant" ? withoutContextUsageAnchor(message) : message,
+			),
+		};
+	});
 }
 
 /**
@@ -3188,13 +3271,19 @@ export class SessionManager {
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string {
+	appendMessage(message: Message | CustomMessage | BashExecutionMessage, hidden?: ReadonlySet<string>): string {
+		const previous = hidden ? this._getActiveBranch().settings.hiddenToolDeclarations : undefined;
+		const visibilityChange =
+			hidden && (!previous || previous.length !== hidden.size || previous.some((name) => !hidden.has(name)))
+				? [...hidden]
+				: undefined;
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			message,
+			...(visibilityChange ? { hiddenToolDeclarations: visibilityChange } : {}),
 		};
 		this._appendEntry(entry);
 		return entry.id;
