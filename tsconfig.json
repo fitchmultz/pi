@@ -1,7 +1,6 @@
 {
 	"extends": "./tsconfig.base.json",
 	"compilerOptions": {
-		// The combined test host loads Photon and Cloudflare's Vitest pool. See FORK.md, declaration checks.
 		"skipLibCheck": true,
 		"noEmit": true,
 		"module": "NodeNext",

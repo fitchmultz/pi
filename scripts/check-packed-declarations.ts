@@ -25,11 +25,15 @@ const nodeSubpaths = [
 	`${durable}/images/pi-images/cloudflare`,
 ];
 // Durable's Workers use nodejs_compat. Import the actual binding without installing a second set of globals.
-const storageProof = `
+const nodeProof = `
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
 import { openDurableObjectSqliteStorage } from "${durable}/storage/sqlite/cloudflare";
+import type { JsonValue } from "${roam}/v1";
+import type { ProviderRows } from "${roam}/v1/providers";
 declare const storage: DurableObjectStorage;
 void openDurableObjectSqliteStorage(storage);
+declare const rows: ProviderRows["models"];
+const replacement: JsonValue = rows;
 `;
 const replayProof = `
 import type { AssistantMessage } from "${ai}";
@@ -215,7 +219,7 @@ try {
 	sdkExports.sort((a, b) => a.localeCompare(b));
 	const nodeLibs = "es2025,esnext.disposable";
 	const nodeRoots = names.filter((name) => name !== roam);
-	compile(consumer, "node.mts", [...nodeRoots, ...nodeSubpaths], nodeLibs, "node", storageProof);
+	compile(consumer, "node.mts", [...nodeRoots, ...nodeSubpaths], nodeLibs, "node", nodeProof);
 	// Workers supplies cloudflare:workers and its own globals, which conflict with browser types.
 	const workers = ["@earendil-works/chord/sqlite/cloudflare", "@earendil-works/pi-codemode/cloudflare"];
 	compile(consumer, "worker.mts", workers, nodeLibs, "@cloudflare/workers-types");

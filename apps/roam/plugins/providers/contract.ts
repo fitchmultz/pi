@@ -177,6 +177,7 @@ const ModelInfoFields = {
 	contextWindow: num(),
 	cost: ModelCost,
 };
+type ModelInfoValue = Static<ReturnType<typeof obj<typeof ModelInfoFields>>>;
 
 /**
  * A model's summary, as pickers, `models__list` and the Settings part show it (one model's definition: `definition`).
@@ -186,19 +187,8 @@ const ModelInfoFields = {
  */
 export const ModelInfo: Schema<ModelInfo> = obj(ModelInfoFields);
 
-/** A model's summary. The named object keeps the same exact JSON type in followed rows and method results. */
-export type ModelInfo = {
-	model: Static<typeof ModelInfoFields.model>;
-	provider?: Static<typeof ModelInfoFields.provider.schema>;
-	api?: Static<typeof ModelInfoFields.api.schema>;
-	name: Static<typeof ModelInfoFields.name>;
-	reasoning: Static<typeof ModelInfoFields.reasoning>;
-	thinkingLevels: Static<typeof ModelInfoFields.thinkingLevels>;
-	persistent?: Static<typeof ModelInfoFields.persistent.schema>;
-	googleApi?: Static<typeof ModelInfoFields.googleApi.schema>;
-	contextWindow: Static<typeof ModelInfoFields.contextWindow>;
-	cost: Static<typeof ModelInfoFields.cost>;
-};
+/** The named map keeps declaration emit from widening optional fields to include undefined in lists. */
+export type ModelInfo = { [K in keyof ModelInfoValue]: ModelInfoValue[K] };
 
 /**
  * Whether a model provider's models can be listed now: `listed` (its `models` list says which), or `failed` with why
@@ -587,20 +577,10 @@ const builtInKinds = new Map<string, BuiltInModelProvider>();
  * there (`name`: the thing's, "Personal Radius", else its provider's when the thing has none; what tells two logins
  * of one provider apart), its pi-ai provider's name (`providerName`: "Radius") and its account's models.
  */
-export const ProviderRows: Schema<ProviderRows> = obj({
-	provider: ProviderId,
-	name: str(),
-	providerName: str(),
-	models: arr(ModelInfo),
-});
+export const ProviderRows = obj({ provider: ProviderId, name: str(), providerName: str(), models: arr(ModelInfo) });
 
 /** One model provider's models as a picker lists them (see `ProviderRows`). */
-export type ProviderRows = {
-	provider: ProviderId;
-	name: string;
-	providerName: string;
-	models: ModelInfo[];
-};
+export type ProviderRows = Static<typeof ProviderRows>;
 
 /** The types of models beside chat models a provider may offer: image generation and structured classifiers. */
 export const TypedModelType = oneOf("image", "classifier");
