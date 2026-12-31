@@ -221,6 +221,8 @@ In Fitch Pi, `session.getMessageEntryId(message)` looks up the known session ent
 
 Use `agent_settled` when the host needs to know that Pi will not continue automatically.
 
+Fitch Pi also provides [metadata-only foreground run observations](extensions.md#native-run-lifecycle-fitch-pi) through the resource loader's event bus, the same bus extensions use as `pi.events`.
+
 ## Configuring a session
 
 Without overrides, the factory creates a `ModelRuntime`, file-backed `SettingsManager`, persistent `SessionManager`, `DefaultResourceLoader`, and the configured default tools.

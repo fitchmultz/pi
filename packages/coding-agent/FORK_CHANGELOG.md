@@ -14,6 +14,7 @@
 
 ### Added
 
+- [Native run lifecycle observations](docs/extensions.md#native-run-lifecycle-fitch-pi) report foreground run boundaries, retry waits and outcomes, and automatic compaction on `pi.events` without writing to the session journal.
 - [`SessionShutdownEvent.processExiting`](docs/extensions.md#session_shutdown) tells extensions when interactive shutdown will terminate the process, including after terminal loss.
 - `stay_silent` lets the top-level terminal agent skip an unnecessary follow-up on automated wakes or after it has visibly replied to the user. It waits for sibling calls to succeed and stays out of the transcript view.
 - TUI extensions can [run a slash command](docs/extensions.md#run-a-slash-command) independently of the editor draft. Pi reports what happened, including whether a model changed, a picker opened or a restart was refused.
