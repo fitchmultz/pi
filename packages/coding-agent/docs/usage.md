@@ -56,6 +56,8 @@ With the `openai` provider, [Sign in with ChatGPT](https://developers.openai.com
 
 Pi uses known durations to keep the newest recordings that fit and puts a text notice in place of each omitted recording. Recordings without a known duration still pass through, and duration estimates can be low because of codec padding, such as in AAC.
 
+On video-capable [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-video-understanding) routes (not Codex), soundtracks share the same 64 MiB limit. Pi fits audio newest first, sends the audio that fits in its original order, and keeps any extracted frames if their soundtrack doesn't fit.
+
 If Codex rejects a request for too much combined audio before it starts answering, Pi retries without the oldest clip, then with only the newest if needed. This retry is only for Codex and doesn't apply to a rejected single recording. Pi doesn't change the saved session or re-encode the audio. If you need an earlier clip that was omitted, ask Pi to read it again.
 
 Check audio formats and limits for [Gemini](https://aistudio.google.com/docs/audio) (for example, Gemini 4 via Interactions or GenerateContent, including Vertex AI).

@@ -15,7 +15,12 @@ import type {
 	TranscriptContext,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic, createAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
-import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import {
+	formatProviderError,
+	getProviderErrorCode,
+	normalizeProviderError,
+	providerRetryDisabled,
+} from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { hasCredentialHeader, headersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
@@ -43,6 +48,8 @@ import {
 	prepareResponsesOptions,
 	prepareResponsesPrompt,
 	processResponsesStream,
+	RESPONSES_FAILURE_DIAGNOSTIC,
+	recordResponsesFailure,
 	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
 	resolveResponsesReasoning,
@@ -64,6 +71,8 @@ function isCallerCustomFetch(fetchFn: unknown): boolean {
 
 // OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
+const CHATGPT_USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded";
+const CHATGPT_WORKSPACE_LIMIT_CODE = "subscription_sharing_workplace_individual_usage_limit_exceeded";
 const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 const CHATGPT_WORKSPACE_LIMIT_HINT =
 	"You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
@@ -319,15 +328,29 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			stream.end();
 		} catch (error) {
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+			if (output.stopReason === "error") {
+				if (error instanceof APIError) {
+					recordResponsesFailure(output, getProviderErrorCode(error), providerRetryDisabled(error));
+				} else if (error instanceof OpenAIResponsesWebSocketServerError) {
+					recordResponsesFailure(
+						output,
+						getProviderErrorCode(error.errorPayload) ?? error.code,
+						error.retryDisabled,
+					);
+				}
+			}
 			const errorMessage = formatProviderError(
 				normalizeProviderError(error),
 				`${model.provider === "openai" ? "OpenAI" : model.provider} API error`,
 			);
 			// Sign in with ChatGPT shares the subscription's usage limit with other apps.
 			// On ChatGPT Business plans, the workspace admin also sets a per-user limit.
-			if (errorMessage.includes("subscription_sharing_usage_limit_exceeded")) {
+			const code =
+				output.diagnostics?.findLast((diagnostic) => diagnostic.type === RESPONSES_FAILURE_DIAGNOSTIC)?.details
+					?.code ?? output.rawStopReason;
+			if (code === CHATGPT_USAGE_LIMIT_CODE || errorMessage.includes(CHATGPT_USAGE_LIMIT_CODE)) {
 				output.errorMessage = `${errorMessage}\nCheck your ChatGPT usage: ${CHATGPT_USAGE_URL}`;
-			} else if (errorMessage.includes("subscription_sharing_workplace_individual_usage_limit_exceeded")) {
+			} else if (code === CHATGPT_WORKSPACE_LIMIT_CODE || errorMessage.includes(CHATGPT_WORKSPACE_LIMIT_CODE)) {
 				output.errorMessage = `${errorMessage}\n${CHATGPT_WORKSPACE_LIMIT_HINT}`;
 			} else {
 				output.errorMessage = errorMessage;

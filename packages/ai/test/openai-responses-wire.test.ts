@@ -332,17 +332,19 @@ describe("PIF-366: cache warming needs a capped, reproducible prompt", () => {
 
 describe("PIF-368: Codex HTTP retries", () => {
 	it.each([
-		[403, "forbidden"],
-		[413, "payload_too_large"],
-		[429, "usage_limit_reached"],
-		[429, "usage_not_included"],
-	] as const)("stops at the first %i %s", async (status, code) => {
+		[403, "forbidden", undefined],
+		[413, "payload_too_large", undefined],
+		[429, "usage_limit_reached", undefined],
+		[429, "usage_not_included", undefined],
+		// PIF-473: explicit no-retry advice must also reach the shared turn policy.
+		[503, "server_is_overloaded", { "x-should-retry": "false" }],
+	] as const)("stops at the first %i %s", async (status, code, retryAdvice) => {
 		const fetch = vi.fn<typeof globalThis.fetch>(async () =>
 			Response.json(
 				{ error: { code, message: "Rejected" } },
 				{
 					status,
-					headers: { "retry-after": "0" },
+					headers: { "retry-after": "0", ...retryAdvice },
 				},
 			),
 		);
@@ -373,49 +375,30 @@ describe("PIF-368: Codex HTTP retries", () => {
 	});
 });
 
-it.each([
-	{
-		name: "temporary audio processing code",
-		code: "audio_processing_unavailable",
-		message: "Unable to process audio.",
-		rawStopReason: "audio_processing_unavailable",
-		retryable: true,
-	},
-	{
-		name: "temporary audio processing code in a failed response",
-		code: "audio_processing_unavailable",
-		message: "Unable to process audio.",
-		failedResponse: true,
-		rawStopReason: "failed",
-		retryable: true,
-	},
-	{
-		name: "temporary audio failure without a code",
-		code: undefined,
-		message: "Audio processing is temporarily unavailable. Please try again.",
-		retryable: true,
-	},
-	{
-		name: "oversized audio file",
-		code: "audio_too_large",
-		message: "The audio input is too large.",
-		retryable: false,
-	},
-	{ name: "generic retry wording", code: "invalid_request_error", message: "Please try again.", retryable: false },
-])("PIF-472: Codex SSE $name has retryable=$retryable", async (scenario) => {
-	const { code, message, failedResponse = false, rawStopReason, retryable } = scenario;
-	const clips = ["YQ==", "Yg=="].map((data): AudioContent => ({ type: "audio", mimeType: "audio/m4a", data }));
-	const transcript = normalizeContext({ messages: [{ ...user, content: clips }] });
-	const error = { code, message };
-	const event = failedResponse
-		? { type: "response.failed", response: { id: "resp_failed", status: "failed", error, output: [] } }
-		: { type: "error", error };
+function failedResponseEvent(error: object) {
+	return {
+		type: "response.failed",
+		response: {
+			id: "resp_failed",
+			status: "failed",
+			error,
+			output: [],
+			usage: { input_tokens: 7, output_tokens: 1, total_tokens: 8 },
+		},
+	};
+}
+
+async function replaySseFailure(
+	route: Parameters<typeof streamForRoute>[0],
+	transcript: TranscriptContext,
+	event: object,
+) {
 	const requests: Record<string, unknown>[][] = [];
 	const attempts: AssistantMessage[] = [];
 	const result = await retryAssistantCall(
 		async () => {
-			const attempt = await codex(codexModel, transcript, {
-				apiKey,
+			const attempt = await streamForRoute(route, transcript, {
+				apiKey: route === "codex" ? apiKey : "sk-test",
 				transport: "sse",
 				maxRetries: 0,
 				fetch: async (_, init) => {
@@ -433,14 +416,106 @@ it.each([
 		{ enabled: true, maxRetries: 1, baseDelayMs: 0 },
 		undefined,
 	);
+	return { result, attempts, requests };
+}
+
+it.each([
+	{
+		name: "temporary audio processing code",
+		code: "audio_processing_unavailable",
+		message: "Unable to process audio.",
+		retryable: true,
+	},
+	{
+		name: "temporary audio processing code in a failed response",
+		code: "audio_processing_unavailable",
+		message: "Unable to process audio.",
+		failedResponse: true,
+		retryable: true,
+	},
+	{
+		name: "temporary audio failure without a code",
+		code: undefined,
+		message: "Audio processing is temporarily unavailable. Please try again.",
+		retryable: true,
+	},
+	{
+		name: "oversized audio file",
+		code: "audio_too_large",
+		message: "The audio input is too large.",
+		retryable: false,
+	},
+	{ name: "generic retry wording", code: "invalid_request_error", message: "Please try again.", retryable: false },
+	{ name: "flat server error", code: "server_error", message: "boom", flat: true, retryable: true },
+	{
+		name: "nested overloaded server",
+		code: "server_is_overloaded",
+		errorType: "service_unavailable_error",
+		message: "We could not process this request.",
+		retryable: true,
+	},
+	{
+		name: "service unavailable without a code",
+		errorType: "service_unavailable_error",
+		message: "We could not process this request.",
+		retryable: true,
+	},
+	{
+		name: "failed response with service-unavailable type only",
+		errorType: "service_unavailable_error",
+		message: "We could not process this request.",
+		failedResponse: true,
+		retryable: true,
+	},
+	{
+		name: "rate limit without retry wording",
+		code: "rate_limit_exceeded",
+		message: "We could not process this request.",
+		retryable: true,
+	},
+	{
+		name: "quota exhaustion with throttle wording",
+		code: "insufficient_quota",
+		errorType: "insufficient_quota",
+		message: "Rate limit exceeded",
+		retryable: false,
+	},
+	{
+		name: "failed response with quota-exhaustion type only",
+		errorType: "insufficient_quota",
+		message: "Rate limit exceeded.",
+		failedResponse: true,
+		retryable: false,
+	},
+	{
+		name: "plan limit with throttle wording",
+		code: "usage_limit_reached",
+		message: "Rate limit exceeded",
+		retryable: false,
+	},
+	{ name: "Codex content rejection", code: "prohibited_content", message: "Request blocked.", retryable: false },
+])("PIF-472/PIF-473: Codex SSE $name has retryable=$retryable", async (scenario) => {
+	const { code, errorType, message, failedResponse = false, flat = false, retryable } = scenario;
+	const clips = ["YQ==", "Yg=="].map((data): AudioContent => ({ type: "audio", mimeType: "audio/m4a", data }));
+	const transcript = normalizeContext({ messages: [{ ...user, content: clips }] });
+	const error = { code, type: errorType, message };
+	let event: object = { type: "error", error };
+	if (flat) {
+		event = { type: "error", code, message };
+	} else if (failedResponse) {
+		event = failedResponseEvent(error);
+	}
+	const { result, attempts, requests } = await replaySseFailure("codex", transcript, event);
+	const failedMessage = code === undefined ? message : `${code}: ${message}`;
 	expect(attempts[0]).toMatchObject({
 		stopReason: "error",
-		errorMessage: failedResponse && code !== undefined ? `${code}: ${message}` : `Codex error: ${message}`,
+		errorMessage: failedResponse ? failedMessage : `Codex error: ${message}`,
 		content: [],
+		...(failedResponse ? { responseId: "resp_failed", usage: { input: 7, output: 1, totalTokens: 8 } } : {}),
 	});
 	expect(result.stopReason, result.errorMessage).toBe(retryable ? "stop" : "error");
 	expect(isRetryableAssistantError(attempts[0])).toBe(retryable);
-	expect(attempts[0].rawStopReason).toBe(rawStopReason);
+	expect(attempts[0].rawStopReason).toBe(failedResponse ? "failed" : (code ?? errorType));
 	expect(attempts).toHaveLength(retryable ? 2 : 1);
 	const input = [
 		{
@@ -449,6 +524,43 @@ it.each([
 		},
 	];
 	expect(requests).toEqual(retryable ? [input, input] : [input]);
+});
+
+describe.each(["openai", "azure"] as const)("PIF-473: %s SSE error policy", (route) => {
+	it.each([
+		["service_unavailable_error", "We could not process this request.", true],
+		["insufficient_quota", "Rate limit exceeded.", false],
+	] as const)("uses %s from response.failed without changing terminal status", async (type, message, retryable) => {
+		const { result, attempts, requests } = await replaySseFailure(
+			route,
+			context,
+			failedResponseEvent({ type, message }),
+		);
+		expect(attempts[0]).toMatchObject({
+			stopReason: "error",
+			rawStopReason: "failed",
+			responseId: "resp_failed",
+			errorMessage: `unknown: ${message}`,
+			usage: { input: 7, output: 1, totalTokens: 8 },
+		});
+		expect(result.stopReason, result.errorMessage).toBe(retryable ? "stop" : "error");
+		expect(requests).toHaveLength(retryable ? 2 : 1);
+	});
+
+	it.each(["invalid_request_error", "prohibited_content"])(
+		"does not retry nested %s despite temporary wording",
+		async (code) => {
+			const message = "The service is temporarily unavailable.";
+			const { result, requests } = await replaySseFailure(route, context, {
+				type: "error",
+				error: { code, message },
+			});
+			expect(result.stopReason, result.errorMessage).toBe("error");
+			expect(result.rawStopReason).toBe(code);
+			expect(result.errorMessage).toContain(message);
+			expect(requests).toHaveLength(1);
+		},
+	);
 });
 
 it.each(["openai", "azure", "codex"] as const)(

@@ -1,4 +1,5 @@
 import { AzureOpenAI } from "openai";
+import { APIError } from "openai/error";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { clampThinkingLevel, getMidConvoToolSupport } from "../models.ts";
 import type {
@@ -10,7 +11,12 @@ import type {
 	StreamFunction,
 	TranscriptContext,
 } from "../types.ts";
-import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import {
+	formatProviderError,
+	getProviderErrorCode,
+	normalizeProviderError,
+	providerRetryDisabled,
+} from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { notifyResponse, retryProviderRequest } from "../utils/provider-retry.ts";
@@ -34,6 +40,7 @@ import {
 	prepareResponsesOptions,
 	prepareResponsesPrompt,
 	processResponsesStream,
+	recordResponsesFailure,
 	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
 	resolveResponsesReasoning,
@@ -166,6 +173,9 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			stream.end();
 		} catch (error) {
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+			if (output.stopReason === "error" && error instanceof APIError) {
+				recordResponsesFailure(output, getProviderErrorCode(error), providerRetryDisabled(error));
+			}
 			output.errorMessage = formatAzureOpenAIError(error);
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();

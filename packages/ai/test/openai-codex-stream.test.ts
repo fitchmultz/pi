@@ -15,7 +15,7 @@ import {
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Api, AssistantMessage, Context, Model } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
-import { retryAssistantCall } from "../src/utils/retry.ts";
+import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -200,9 +200,14 @@ describe("openai-codex streaming", () => {
 		},
 	);
 
-	it.each([false, true])(
-		"keeps failed-terminal usage after a continuation retry unless the successful response reports usage: %s",
-		async (successfulUsage) => {
+	it.each([
+		{ outcome: "completes without usage" },
+		{ outcome: "completes with usage", successfulUsage: true },
+		{ outcome: "server error", error: { code: "server_error", message: "boom" }, retryable: true },
+		{ outcome: "quota exhaustion", error: { code: "insufficient_quota", message: "Rate limit exceeded." } },
+	])(
+		"PIF-473: keeps usage and follows the final outcome after continuation recovery ($outcome)",
+		async ({ error, successfulUsage = false, retryable = false }) => {
 			let sends = 0;
 			class MockWebSocket extends EventTarget {
 				constructor() {
@@ -211,7 +216,7 @@ describe("openai-codex streaming", () => {
 				}
 				send(): void {
 					const failed = sends++ === 0;
-					const event = {
+					const terminal = {
 						type: failed ? "response.failed" : "response.completed",
 						response: {
 							id: failed ? "resp_failed" : "resp_success",
@@ -229,6 +234,7 @@ describe("openai-codex streaming", () => {
 								: {}),
 						},
 					};
+					const event = !failed && error !== undefined ? { type: "error", error } : terminal;
 					queueMicrotask(() =>
 						this.dispatchEvent(Object.assign(new Event("message"), { data: JSON.stringify(event) })),
 					);
@@ -236,6 +242,7 @@ describe("openai-codex streaming", () => {
 				close(): void {}
 			}
 			vi.stubGlobal("WebSocket", MockWebSocket);
+			const fetch = vi.fn<typeof globalThis.fetch>();
 			const model: Model<"openai-codex-responses"> = {
 				id: "test",
 				name: "test",
@@ -251,10 +258,23 @@ describe("openai-codex streaming", () => {
 			const result = await streamOpenAICodexResponses(model, normalizeContext({ messages: [] }), {
 				apiKey: mockToken(),
 				transport: "websocket-cached",
+				fetch,
+				maxRetries: 0,
 			}).result();
-			expect(result.stopReason).toBe("stop");
-			expect(result.errorMessage).toBeUndefined();
-			expect(result.usage).toMatchObject({ input: successfulUsage ? 30 : 17, cacheRead: successfulUsage ? 0 : 3 });
+			expect(sends).toBe(2);
+			expect(fetch).not.toHaveBeenCalled();
+			expect(result.stopReason, result.errorMessage).toBe(error === undefined ? "stop" : "error");
+			expect(result.errorMessage).toBe(error === undefined ? undefined : `Codex error: ${error.message}`);
+			expect(result.usage).toMatchObject({
+				input: successfulUsage ? 30 : 17,
+				cacheRead: successfulUsage ? 0 : 3,
+				output: 7,
+				totalTokens: successfulUsage ? 37 : 27,
+			});
+			expect(isRetryableAssistantError(result)).toBe(retryable);
+			expect(
+				result.diagnostics?.find((diagnostic) => diagnostic.details?.code === "previous_response_not_found"),
+			).toBeUndefined();
 		},
 	);
 

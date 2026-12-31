@@ -18,6 +18,7 @@ import { getBuiltinModel } from "../src/providers/all.ts";
 import { cloudflareAIGatewayProvider } from "../src/providers/cloudflare-ai-gateway.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, Model, TranscriptContext } from "../src/types.ts";
+import { retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 import { markTransportFetch } from "../src/utils/transport-fetch.ts";
 
@@ -884,14 +885,14 @@ describe("openai-responses WebSocket mode", () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 
-	it("surfaces non-retryable server API errors without falling back to SSE", async () => {
+	it.each([429, undefined])("PIF-473: keeps usage hints without SSE for WebSocket status %s", async (status) => {
 		const model = createOpenAIModel();
-		const fetchSpy = vi.spyOn(globalThis, "fetch");
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP fallback"));
 
 		harness.onSend((socket) => {
 			socket.emitMessage({
 				type: "error",
-				status: 429,
+				status,
 				error: {
 					type: "rate_limit_error",
 					code: "subscription_sharing_usage_limit_exceeded",
@@ -908,6 +909,47 @@ describe("openai-responses WebSocket mode", () => {
 
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toContain("chatgpt.com/settings/usage");
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ advice: undefined, retryable: true },
+		{ advice: "false", retryable: false },
+	])("PIF-473: statusless WebSocket error with retry advice $advice", async ({ advice, retryable }) => {
+		const model = createOpenAIModel();
+		const context = normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] });
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP fallback"));
+		const message = "We could not process this request.";
+		harness.onSend((socket) => {
+			socket.emitMessage({
+				type: "error",
+				error: { type: "service_unavailable_error", message },
+				...(advice === undefined ? {} : { headers: { "x-should-retry": advice } }),
+			});
+		});
+		harness.onSend((socket) => emitSimpleReply(socket, "recovered", "msg_recovered", "Recovered"));
+
+		const attempts: AssistantMessage[] = [];
+		const result = await retryAssistantCall(
+			async () => {
+				const attempt = await streamOpenAIResponses(model, context, {
+					apiKey: "sk-test",
+					transport: "websocket",
+					maxRetries: 0,
+				}).result();
+				attempts.push(attempt);
+				return attempt;
+			},
+			{ enabled: true, maxRetries: 1, baseDelayMs: 0 },
+			undefined,
+		);
+		expect(result, result.errorMessage).toMatchObject(
+			retryable ? { stopReason: "stop", responseId: "recovered" } : { stopReason: "error" },
+		);
+		expect(attempts[0]).toMatchObject({ stopReason: "error", rawStopReason: "service_unavailable_error" });
+		expect(attempts[0].errorMessage).toContain(message);
+		expect(attempts).toHaveLength(retryable ? 2 : 1);
+		expect(harness.sent).toHaveLength(retryable ? 2 : 1);
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 

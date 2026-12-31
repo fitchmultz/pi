@@ -5,6 +5,7 @@ import { addAbortListener } from "node:events";
 import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { OpenAIClientVideoMedia, OpenAIClientVideoMetadata } from "@earendil-works/pi-ai";
+import { RESPONSES_AUDIO_SAMPLE_RATE, RESPONSES_AUDIO_SAMPLES } from "@earendil-works/pi-ai/utils/media";
 import { type Static, Type } from "typebox";
 import { Guard } from "typebox/guard";
 import { type MediaFile, matchesMediaFile, mediaFileSource } from "../../utils/media-file.ts";
@@ -47,7 +48,6 @@ export const readParameters = Type.Object(
 export type ClientVideoRead = {
 	output: OpenAIClientVideoMedia;
 	bytes: number;
-	audioBytes: number;
 	tileNotice?: string;
 };
 type Frames = NonNullable<OpenAIClientVideoMedia["frames"]>;
@@ -62,8 +62,6 @@ export const tileMessageBytes = (notice: string | undefined): number =>
 
 const exec = promisify(execFile);
 const MiB = 1024 * 1024;
-// https://developers.openai.com/api/docs/guides/tools-video-understanding
-export const clientVideoAudioBudget = 64 * MiB;
 const mediaItemLimit = 50 * MiB;
 // Keep the existing 30 s recovery deadline: a stalled probe or decode can emit no bytes
 // and never hit maxBuffer. Kill it so Astra can retry with a shorter interval.
@@ -74,7 +72,7 @@ const maxFrameDimension = 8192;
 const maxSlicePixels = 256 * MiB;
 // ResponseVideoMediaInput.frames: https://developers.openai.com/api/reference/resources/responses/methods/create/
 const maxReadFrames = 16_384;
-const audioRate = 24_000;
+const audioRate = RESPONSES_AUDIO_SAMPLE_RATE;
 const audioChannels = 2;
 const pcmBytesPerSecond = audioRate * audioChannels * 2;
 const minAudioSamples = audioRate / 80;
@@ -435,9 +433,6 @@ async function readAudio(
 ): Promise<Buffer> {
 	const samples = Math.ceil(seconds * audioRate);
 	const estimated = Math.max(minAudioSamples, samples) * audioChannels * 2;
-	if (estimated > clientVideoAudioBudget) {
-		throw new Error(shortSlice);
-	}
 	checkClientVideoMediaSize("audio", estimated + wavHeaderBytes, remaining);
 	const { stdout } = await decode(
 		"ffmpeg",
@@ -593,16 +588,17 @@ async function readOptionalAudio(
 	seconds: number,
 	remaining: number,
 	signal: AbortSignal | undefined,
-): Promise<{ audio?: OpenAIClientVideoMedia["audio"]; audioBytes: number; remaining: number }> {
+): Promise<{ audio?: OpenAIClientVideoMedia["audio"]; remaining: number }> {
 	const pcm = await readAudio(input, seconds, remaining, signal);
 	if (pcm.length < pcmBytesPerSecond / 80) {
-		return { audioBytes: 0, remaining };
+		return { remaining };
 	}
 	const audio_url = dataUrl("audio", wav(pcm), remaining);
 	const audio = { start_seconds: start, audio_url };
+	// The model's decoded budget is mono; use the actual emitted stereo PCM frame count.
+	Object.defineProperty(audio, RESPONSES_AUDIO_SAMPLES, { value: pcm.length / (audioChannels * 2) });
 	return {
 		audio,
-		audioBytes: pcm.length,
 		remaining: remaining - (Buffer.byteLength(JSON.stringify(audio)) + 10),
 	};
 }
@@ -651,7 +647,7 @@ export async function readClientVideo(
 	const audio =
 		params.modalities.includes("audio") && source.metadata.has_audio
 			? await readOptionalAudio(input, start, end - start, budget - 128, signal)
-			: { audioBytes: 0, remaining: budget - 128 };
+			: { remaining: budget - 128 };
 	if (audio.audio) {
 		output.audio = audio.audio;
 	}
@@ -676,7 +672,6 @@ export async function readClientVideo(
 	}
 	return {
 		output,
-		audioBytes: audio.audioBytes,
 		bytes: Buffer.byteLength(JSON.stringify(output)),
 		tileNotice,
 	};

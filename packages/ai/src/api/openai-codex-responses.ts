@@ -25,7 +25,12 @@ import {
 	createAssistantMessageDiagnostic,
 	formatThrownValue,
 } from "../utils/diagnostics.ts";
-import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import {
+	formatProviderError,
+	getProviderErrorCode,
+	normalizeProviderError,
+	providerRetryDisabled,
+} from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
@@ -45,6 +50,7 @@ import {
 	prepareResponsesOptions,
 	prepareResponsesPrompt,
 	processResponsesStream,
+	recordResponsesFailure,
 	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
 } from "./openai-responses-shared.ts";
@@ -609,12 +615,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			throw new Error("Failed after retries");
 		} catch (error) {
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-			if (
-				output.stopReason === "error" &&
-				error instanceof CodexApiError &&
-				error.code === "audio_processing_unavailable"
-			) {
-				output.rawStopReason ??= error.code;
+			if (output.stopReason === "error" && error instanceof CodexApiError) {
+				recordResponsesFailure(output, error.code, error.retryDisabled);
 			}
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
 			stream.push({ type: "error", reason: output.stopReason, error: output });
@@ -839,16 +841,24 @@ class CodexApiError extends Error {
 	readonly code?: string;
 	readonly payload?: unknown;
 	readonly combinedAudioLimit: boolean;
+	readonly retryDisabled: boolean;
 
 	constructor(
 		message: string,
-		options?: { code?: string; providerMessage?: unknown; payload?: unknown; cause?: unknown },
+		options?: {
+			code?: string;
+			providerMessage?: unknown;
+			payload?: unknown;
+			cause?: unknown;
+			retryDisabled?: boolean;
+		},
 	) {
 		super(message);
 		this.name = "CodexApiError";
 		this.code = options?.code;
 		this.payload = options?.payload;
 		this.cause = options?.cause;
+		this.retryDisabled = options?.retryDisabled ?? false;
 		const providerMessage = options?.providerMessage;
 		this.combinedAudioLimit =
 			this.code === COMBINED_AUDIO_LIMIT_CODE &&
@@ -903,17 +913,20 @@ function isPreviousResponseNotFoundError(error: unknown): boolean {
 function codexFailedResponseError(event: ResponseFailedEvent): CodexApiError {
 	const error = event.response?.error;
 	const message = error?.message || "Codex response failed";
-	return new CodexApiError(error?.code ? `${error.code}: ${message}` : message, {
-		code: error?.code,
-		providerMessage: error?.message,
+	const code = nonBlankString(error?.code);
+	return new CodexApiError(code ? `${code}: ${message}` : message, {
+		code: getProviderErrorCode(error),
+		providerMessage: code ? error?.message : undefined,
 		payload: event,
+		retryDisabled: providerRetryDisabled(event) || providerRetryDisabled(event.response),
 	});
 }
 
-function extractCodexEventError(event: Record<string, unknown>): { code?: string; message?: string } {
-	const nested = event.error && typeof event.error === "object" ? (event.error as Record<string, unknown>) : undefined;
+function extractCodexEventError(event: Record<string, unknown>): { code?: string; type?: string; message?: string } {
+	const nested = isPlainRecord(event.error) ? event.error : undefined;
 	return {
-		code: typeof event.code === "string" ? event.code : typeof nested?.code === "string" ? nested.code : undefined,
+		code: nonBlankString(event.code) ?? nonBlankString(nested?.code),
+		type: nonBlankString(nested?.type),
 		message:
 			typeof event.message === "string"
 				? event.message
@@ -947,11 +960,12 @@ async function* mapCodexEvents(
 		if (!type) continue;
 
 		if (type === "error") {
-			const { code, message } = extractCodexEventError(event);
-			const error = new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
-				code,
-				providerMessage: message,
+			const { code, type: errorType, message } = extractCodexEventError(event);
+			const error = new CodexApiError(`Codex error: ${message || code || "Unknown error"}`, {
+				code: code ?? errorType,
+				providerMessage: code ? message : undefined,
 				payload: event,
+				retryDisabled: providerRetryDisabled(event),
 			});
 			if (tryRequestFallback(error)) throw new CodexRequestFallback(error);
 			throw error;
@@ -971,9 +985,7 @@ async function* mapCodexEvents(
 			if (typeof response?.end_turn === "boolean") {
 				output.endTurn = response.end_turn;
 			}
-			const normalizedResponse = response
-				? { ...response, status: normalizeCodexStatus(response.status) }
-				: response;
+			const normalizedResponse = response ? { ...response, status: nonBlankString(response.status) } : response;
 			yield {
 				...event,
 				type: isIncomplete ? "response.incomplete" : "response.completed",
@@ -987,9 +999,8 @@ async function* mapCodexEvents(
 	stream.recordStreamEnd("eof");
 }
 
-function normalizeCodexStatus(status: unknown): string | undefined {
-	if (typeof status !== "string") return undefined;
-	return status.trim().length > 0 ? status : undefined;
+function nonBlankString(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
 
 // ============================================================================
@@ -1280,9 +1291,11 @@ function parseErrorResponse(
 	error: CodexApiError;
 } {
 	let detail: { code?: string; type?: string; message?: string; plan_type?: string; resets_at?: number } | undefined;
+	let retryDisabled = providerRetryDisabled(response);
 	try {
 		const parsed: unknown = JSON.parse(raw);
 		const envelope = isPlainRecord(parsed) ? parsed : undefined;
+		retryDisabled ||= providerRetryDisabled(envelope);
 		const error = envelope && isPlainRecord(envelope.error) ? envelope.error : undefined;
 		if (error) {
 			detail = {
@@ -1298,7 +1311,8 @@ function parseErrorResponse(
 	} catch {
 		// A gateway may return plain text instead of the Codex error envelope.
 	}
-	const code = detail?.code || detail?.type;
+	const errorCode = nonBlankString(detail?.code);
+	const code = getProviderErrorCode(detail);
 	const subscriptionLimit = code === "usage_limit_reached" || code === "usage_not_included";
 	const { status } = response;
 	const transient =
@@ -1314,12 +1328,16 @@ function parseErrorResponse(
 		const when = mins !== undefined ? ` Try again in ~${mins} min.` : "";
 		message = `You have hit your ChatGPT usage limit${plan}.${when}`;
 	} else if (transient) {
-		// The outer turn retry sees only the display message. Keep the HTTP status even for terse error bodies.
+		// Keep the HTTP status visible to the outer turn retry even for terse error bodies.
 		message = `${status}: ${message}`;
 	}
 	return {
-		kind: transient ? "transient" : "permanent",
-		error: new CodexApiError(message, { code, providerMessage: detail?.code ? detail.message : undefined }),
+		kind: transient && !retryDisabled ? "transient" : "permanent",
+		error: new CodexApiError(message, {
+			code,
+			providerMessage: errorCode ? detail?.message : undefined,
+			retryDisabled,
+		}),
 	};
 }
 

@@ -163,7 +163,12 @@ describe.runIf(installed)("local Astra decoding", () => {
 		expect(read.output.audio.start_seconds).toBe(0.25);
 		const wav = unpack(read.output.audio.audio_url);
 		expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
-		expect(wav.readUInt32LE(40)).toBe(read.audioBytes);
+		expect(wav.readUInt16LE(22)).toBe(2);
+		expect(wav.readUInt32LE(24)).toBe(24_000);
+		expect(wav.readUInt16LE(34)).toBe(16);
+		const pcmBytes = (interval.end_seconds - interval.start_seconds) * 24_000 * 2 * 2;
+		expect(wav.readUInt32LE(40)).toBe(pcmBytes);
+		expect(wav.length).toBe(44 + pcmBytes);
 		expect(read.bytes).toBe(Buffer.byteLength(JSON.stringify(read.output)));
 		const short = await readClientVideo(
 			source,
