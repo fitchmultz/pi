@@ -863,16 +863,42 @@ pub fn process_stamp(pid: u32) -> Option<u64> {
 
 #[cfg(not(target_vendor = "apple"))]
 pub fn process_stamp(pid: u32) -> Option<u64> {
+    process_stat(pid).map(|stat| stat.stamp)
+}
+
+/// Whether this is still the same running process; an unreadable identity is not evidence of death.
+pub fn same_running_process(pid: u32, expected: u64) -> Option<bool> {
+    #[cfg(target_vendor = "apple")]
+    {
+        Some(process_stamp(pid)? == expected)
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let stat = process_stat(pid)?;
+        Some(stat.stamp == expected && !stat.exited)
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+struct ProcessStat {
+    stamp: u64,
+    exited: bool,
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn process_stat(pid: u32) -> Option<ProcessStat> {
     let pid = positive_pid(pid)?;
-    // proc_pid_stat(5): field 22 (starttime), following the parenthesized comm, which may contain ')'.
+    // proc_pid_stat(5): state (3), num_threads (20), starttime (22), after comm, which may contain ')'.
     let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let fields = stat.rsplit(|&b| b == b')').next()?;
-    std::str::from_utf8(fields)
-        .ok()?
-        .split_ascii_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
+    let mut fields = std::str::from_utf8(fields).ok()?.split_ascii_whitespace();
+    let state = fields.next()?;
+    let threads = fields.nth(16)?;
+    let stamp = fields.nth(1)?.parse().ok()?;
+    // A zombie leader alone does not prove the thread group has released the claim and socket.
+    let exited = matches!(state, "Z" | "X") && threads == "1";
+    Some(ProcessStat { stamp, exited })
 }
 
 /// A stale record is not authority to signal a pid. Check the original leader, then each session member.
