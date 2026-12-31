@@ -237,6 +237,7 @@ await host.root(async (root) =>
 		author: { kind: "person", person: principal.person, name: principal.name },
 		entry: { kind: WidgetSend.kind, data: { widget, name, version, json } },
 		requestId: `${widget}:${requestId}`, // per widget: one widget's send never passes for another's
+		whenBusy: "steer",
 	}, root), ctx);
 ```
 
