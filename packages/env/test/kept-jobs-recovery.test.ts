@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -313,9 +313,14 @@ describe("kept job holder recovery", () => {
 			}
 			try {
 				if (reaper !== undefined) {
+					const taskDir = `/proc/${reaper}/task`;
 					await until(
-						async () => linuxProcessFields(reaper)?.[0],
-						(state) => state === "T",
+						async () => {
+							const tids = readdirSync(taskDir);
+							// The leader can stop before the thread waiting to reap this holder.
+							return tids.length > 0 && tids.every((tid) => linuxProcessFields(Number(tid))?.[0] === "T");
+						},
+						(stopped) => stopped,
 					);
 				}
 				process.kill(termMeta.metadata.holder, "SIGKILL");
