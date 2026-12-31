@@ -311,7 +311,9 @@ export class NodeFileWatcher implements FileWatcher {
 	}
 
 	#handlePathGuardFailure(error: unknown): void {
-		if (!isNodeError(error) || !["EMFILE", "ENFILE", "ENOMEM", "ENOSPC"].includes(error.code ?? "")) throw error;
+		if (!isNodeError(error) || !["EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "ESTALE"].includes(error.code ?? "")) {
+			throw error;
+		}
 		this.#switchToPolling();
 	}
 

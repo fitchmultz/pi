@@ -1,3 +1,4 @@
+import { createHook } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import type * as Fs from "node:fs";
 import {
@@ -231,6 +232,59 @@ for (const opening of [true, false]) {
 			}
 		},
 	);
+
+	it.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("polls when macOS paths race native registration", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "pi-durable-env-watch-stale-"));
+		const target = join(cwd, "target");
+		const spare = join(cwd, "spare");
+		const moving = join(cwd, "moving");
+		let swaps = 300; // Finite even without a production retry limit.
+		const hook = createHook({
+			init(_id, type) {
+				if (type === "DarwinPathWatch" && swaps > 0) {
+					swaps--;
+					renameSync(target, moving);
+					renameSync(spare, target);
+					renameSync(moving, spare);
+				}
+			},
+		});
+		try {
+			writeFileSync(target, "before");
+			writeFileSync(spare, "before");
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const changes: FileChange[] = [];
+			const edited = Promise.withResolvers<undefined>();
+			const env = new NodeExecutionEnv({ cwd, watch: { mode: "native", pollIntervalMs: 100 } });
+			hook.enable();
+			const result = await env.watch(
+				[{ path: target }],
+				(change) => {
+					changes.push(change);
+					if (change.kind === "paths" && change.paths.includes(target)) {
+						edited.resolve(undefined);
+					}
+				},
+				context,
+			);
+			hook.disable();
+			const watcher = getOrThrow(result);
+			try {
+				expect(watcher.mode).toBe("polling");
+				expect(changes).toEqual([{ kind: "overflow" }]);
+				expect(vi.getTimerCount()).toBe(1);
+				writeFileSync(target, "after fallback");
+				await vi.advanceTimersByTimeAsync(100);
+				await edited.promise;
+			} finally {
+				await watcher.stop(context);
+			}
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			hook.disable();
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
 
 	it.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("uses native content watches only on explicit macOS targets", async () => {
 		const cwd = mkdtempSync(join(tmpdir(), "pi-durable-env-watch-scope-"));

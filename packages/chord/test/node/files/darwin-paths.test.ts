@@ -1,3 +1,4 @@
+import { createHook } from "node:async_hooks";
 import {
 	appendFileSync,
 	chmodSync,
@@ -40,6 +41,58 @@ async function withGuard(
 }
 
 describe.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("Darwin path topology", () => {
+	it("bounds repeated registration races without losing existing coverage and recovers from one race", () =>
+		withGuard(async (root, guard, changed) => {
+			const kept = join(root, "kept");
+			const staged = join(root, "staged");
+			const target = join(root, "target");
+			const spare = join(root, "spare");
+			const moving = join(root, "moving");
+			for (const file of [kept, staged, target, spare]) {
+				writeFileSync(file, "original");
+			}
+			guard.sync([kept]);
+
+			const registrations = new Set<number>();
+			let opened = 0;
+			let swaps = 12; // Let an unbounded implementation finish so it fails the assertion instead of hanging.
+			const hook = createHook({
+				init(id, type) {
+					if (type !== "DarwinPathWatch") {
+						return;
+					}
+					registrations.add(id);
+					// The reused bindings skip init. Each pass opens staged, then opens target before checking its name.
+					if (++opened % 2 === 0 && swaps > 0) {
+						swaps--;
+						renameSync(target, moving);
+						renameSync(spare, target);
+						renameSync(moving, spare);
+					}
+				},
+				destroy(id) {
+					registrations.delete(id);
+				},
+			});
+			hook.enable();
+			try {
+				expect(() => guard.sync([kept, staged, target])).toThrow(expect.objectContaining({ code: "ESTALE" }));
+				expect(opened).toBe(20);
+				await waitFor(() => expect(registrations.size).toBe(0));
+				appendFileSync(kept, "still watched");
+				await waitFor(() => expect(changed).toEqual([kept]));
+
+				opened = 0;
+				swaps = 1;
+				guard.sync([kept, staged, target]);
+				expect(opened).toBe(4);
+				appendFileSync(target, "watched after the retry");
+				await waitFor(() => expect(changed).toContain(target));
+			} finally {
+				hook.disable();
+			}
+		}));
+
 	it("keeps a coalesced ancestor detach/edit/reattach across sync", () =>
 		withGuard(async (root, guard, changed) => {
 			const ancestor = join(root, "ancestor");

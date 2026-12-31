@@ -24,6 +24,7 @@ type Node = { readonly path: string; readonly stats: BigIntStats };
 type Attach = (node: Node, changes: boolean) => Interest | undefined;
 
 const RETRY = new Error("path changed during registration");
+const MAX_SYNC_PASSES = 10; // Match the native file watchers' reconciliation budget.
 const MAX_SYMLINKS = 32; // Darwin's MAXSYMLINKS.
 const DENIED_CHECK_MS = 500;
 let nativeWatch: NativeWatch | undefined;
@@ -113,7 +114,7 @@ export class DarwinPathWatcher {
 		this.#mode = mode;
 	}
 
-	/** Arms new coverage synchronously before releasing old coverage. Setup failures throw to the caller. */
+	/** Arms new coverage synchronously before releasing old coverage. Throws ESTALE if repeated races prevent setup. */
 	sync(paths: Iterable<string>): void {
 		const targets = new Set(paths);
 		if (this.#closed) {
@@ -140,7 +141,7 @@ export class DarwinPathWatcher {
 			}
 			return stats;
 		};
-		for (;;) {
+		for (let pass = 1; pass <= MAX_SYNC_PASSES; pass++) {
 			if (watch === undefined) {
 				break;
 			}
@@ -160,13 +161,17 @@ export class DarwinPathWatcher {
 				break;
 			} catch (error) {
 				this.#closeUnused(next, this.#interests);
+				if (error !== RETRY) {
+					throw error;
+				}
+				if (pass === MAX_SYNC_PASSES) {
+					const failure = new Error(`Darwin path watches could not stabilize after ${MAX_SYNC_PASSES} passes`);
+					throw Object.assign(failure, { code: "ESTALE" });
+				}
 				next.clear();
 				routes.clear();
 				denied.clear();
 				observed.clear();
-				if (error !== RETRY) {
-					throw error;
-				}
 			}
 		}
 		this.#closeUnused(this.#interests, next);

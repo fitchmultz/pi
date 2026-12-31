@@ -136,6 +136,10 @@ impl Native {
         }
         let mut rescan = false;
         for (target, route) in targets.iter().zip(&self.routes) {
+            let edge = route.edge.as_deref().filter(|edge| {
+                edge.parent()
+                    .is_some_and(|parent| signals.entries.iter().any(|entry| entry == parent))
+            });
             let changed = route
                 .nodes
                 .iter()
@@ -143,15 +147,27 @@ impl Native {
                 || route
                     .destination()
                     .is_some_and(|(path, _)| signals.files.contains(path))
-                || (signals.probe && trace(&target.path).as_ref().ok() != Some(route));
+                || if signals.probe {
+                    trace(&target.path).as_ref().ok() != Some(route)
+                } else {
+                    edge.is_some_and(|path| {
+                        // An edge can already exist as a non-directory blocker or a special file.
+                        let previous = route
+                            .nodes
+                            .last()
+                            .filter(|(node, _)| node == path)
+                            .map(|(_, identity)| *identity);
+                        match fs::symlink_metadata(path) {
+                            Ok(metadata) => previous != Some(Identity::of(&metadata)),
+                            Err(error) => {
+                                error.kind() != io::ErrorKind::NotFound || previous.is_some()
+                            }
+                        }
+                    })
+                };
             // The missing name might have been created and removed before we ran. Report only that target,
             // without walking any trees unless the identity check actually found a change.
-            let hint = !route.reached
-                && route
-                    .edge
-                    .as_deref()
-                    .and_then(Path::parent)
-                    .is_some_and(|parent| signals.entries.iter().any(|entry| entry == parent));
+            let hint = !route.reached && edge.is_some();
             if changed || hint {
                 events.insert(target.path.clone());
             }
@@ -412,24 +428,24 @@ impl Native {
             let fd = ready.ident as RawFd;
             if let Some(vnode) = self.vnodes.get(&fd) {
                 let direct_file = vnode.notes & CONTENT == CONTENT;
-                if direct_file
-                    && ready.fflags & (CONTENT | libc::NOTE_ATTRIB | libc::NOTE_RENAME) != 0
-                {
+                let directory = vnode.identity.kind == Kind::Directory;
+                let flags = ready.fflags;
+                if direct_file && flags & (CONTENT | libc::NOTE_ATTRIB | libc::NOTE_RENAME) != 0 {
                     signals.files.push(vnode.path.clone());
                 }
-                if vnode.identity.kind == Kind::Directory && ready.fflags & libc::NOTE_WRITE != 0 {
+                if directory && flags & libc::NOTE_WRITE != 0 {
                     signals.entries.push(vnode.path.clone());
                 }
-                if ready.fflags & libc::NOTE_REVOKE != 0
-                    || (vnode.identity.kind == Kind::Directory && ready.fflags & INVALIDATED != 0)
-                {
+                if flags & libc::NOTE_REVOKE != 0 || (directory && flags & INVALIDATED != 0) {
                     signals.invalidated.push(vnode.path.clone());
                     self.refresh_stream |= !self.streams.is_empty();
-                } else if !direct_file || ready.fflags & INVALIDATED != 0 {
+                } else if flags & INVALIDATED != 0
+                    || !(direct_file || directory && flags == libc::NOTE_WRITE)
+                {
                     // An unlink of a different hard link also yields NOTE_DELETE on this file's vnode.
                     signals.probe = true;
                 }
-                if ready.fflags & libc::NOTE_REVOKE != 0 {
+                if flags & libc::NOTE_REVOKE != 0 {
                     self.vnodes.remove(&fd);
                 }
             }
