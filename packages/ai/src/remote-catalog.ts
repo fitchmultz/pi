@@ -1,4 +1,5 @@
 import { arr, bool, compile, lit, nul, num, opt, str, union, unsafe } from "@earendil-works/pi-schema";
+import { ANTHROPIC_IMAGE_INPUT_LIMITS, anthropicMaxImagesPerRequest } from "./api/anthropic-catalog.ts";
 import { normalizeCloudflareModel } from "./api/cloudflare.ts";
 import { normalizeGoogleModel } from "./api/google-catalog.ts";
 import { restoreKimiK3CacheWriteCost } from "./api/kimi.ts";
@@ -10,7 +11,16 @@ import {
 } from "./api/openai-catalog.ts";
 import { normalizeZaiModel } from "./api/zai-catalog.ts";
 import { openObject } from "./providers/schema-builders.ts";
-import type { AnyModel, Api, ClassifierApi, ClassifierModel, ImageApi, ImageModel, Model } from "./types.ts";
+import type {
+	AnyModel,
+	Api,
+	ClassifierApi,
+	ClassifierModel,
+	ImageApi,
+	ImageModel,
+	Model,
+	ModelImageInputLimits,
+} from "./types.ts";
 import { getModelType, hasApi, isModelType } from "./utils/model-operations.ts";
 
 /** Options controlling runtime vs offline catalog model normalization. */
@@ -178,11 +188,44 @@ export function isUsableCatalogModel(value: unknown): value is AnyModel {
 	return usableCatalogModel.check(value);
 }
 
+function restoreHardImageLimits(
+	model: AnyModel,
+	fallback: ModelImageInputLimits | undefined,
+	explicit: ModelImageInputLimits | undefined,
+): AnyModel {
+	if (!fallback || !model.input.includes("image")) {
+		return model;
+	}
+	// Resize is a preference for new images, not a constraint on what the provider accepts.
+	const { resize: _resize, ...limits } = fallback;
+	const published: Readonly<Record<string, unknown>> | undefined = explicit;
+	const current: Readonly<Record<string, unknown>> | undefined = model.inputLimits?.images;
+	const missing = Object.entries(limits).filter(
+		([key, value]) => published?.[key] === undefined && current?.[key] !== value,
+	);
+	if (missing.length === 0) {
+		return model;
+	}
+	const images = { ...model.inputLimits?.images, ...Object.fromEntries(missing) };
+	return { ...model, inputLimits: { ...model.inputLimits, images } };
+}
+
 function normalizeProviderCatalogModel(model: AnyModel, options?: NormalizeCatalogModelOptions): AnyModel {
 	if (!isModelType(model, "chat")) {
 		return model;
 	}
 	let normalized: AnyModel = normalizeCloudflareModel(model);
+	if (
+		model.provider === "anthropic" &&
+		model.api === "anthropic-messages" &&
+		model.baseUrl === "https://api.anthropic.com"
+	) {
+		normalized = restoreHardImageLimits(
+			normalized,
+			{ ...ANTHROPIC_IMAGE_INPUT_LIMITS, maxPerRequest: anthropicMaxImagesPerRequest(model.contextWindow) },
+			model.inputLimits?.images,
+		);
+	}
 	normalized = restoreKimiK3CacheWriteCost(normalized);
 	normalized = normalizeGoogleModel(
 		normalized,
@@ -259,12 +302,17 @@ function restoreBaselineTemperatureCompat(
 	return model;
 }
 
-function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel, explicit: ExplicitMetadataFlags): AnyModel {
-	if (builtin.api !== normalized.api || builtin.baseUrl !== normalized.baseUrl) {
+function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel, remote: AnyModel): AnyModel {
+	if (
+		builtin.provider !== normalized.provider ||
+		builtin.api !== normalized.api ||
+		builtin.baseUrl !== normalized.baseUrl
+	) {
 		return normalized;
 	}
+	const explicit = readExplicitMetadataFlags(remote);
 	let next: AnyModel = normalized;
-	// pi.dev omits native media metadata and request byte caps. Restore them only on the same route,
+	// pi.dev can omit native media metadata and hard limits. Restore them only on the same route,
 	// before models.json overrides, letting explicit remote caps override shipped caps while shipped
 	// caps beat generic provider defaults.
 	const missingInputs = builtin.input.filter(
@@ -281,11 +329,12 @@ function restoreBaselineMetadata(builtin: AnyModel, normalized: AnyModel, explic
 	) {
 		next = { ...next, inputLimits: { ...next.inputLimits, maxRequestBytes } };
 	}
+	next = restoreHardImageLimits(next, builtin.inputLimits?.images, remote.inputLimits?.images);
 	return restoreBaselineTemperatureCompat(builtin, restoreBaselinePersistentCompat(builtin, next, explicit), explicit);
 }
 
 /**
- * Normalize one catalog model across all fork provider normalizers (Cloudflare, Kimi K3, Google,
+ * Normalize one catalog model across all fork provider normalizers (Anthropic, Cloudflare, Kimi K3, Google,
  * OpenAI/Codex, Z.AI) and backfill omitted OpenAI `supportsPersistentMode` / `supportsTemperature`
  * defaults without overriding explicit compat values.
  */
@@ -303,9 +352,8 @@ export function normalizeCatalogModel(model: AnyModel, options?: NormalizeCatalo
 /**
  * Overlay remote catalog models onto an already-normalized shipped baseline: normalize remote
  * entries only, preserve baseline order and object identity for untouched ids, restore missing
- * native media inputs (`audio`/`video`/`document`) and `maxRequestBytes`, and preserve compat
- * flags in strict precedence: explicit remote entry > matching-route shipped baseline >
- * model-ID default inference.
+ * native media inputs (`audio`/`video`/`document`), hard input limits, and compat flags in
+ * precedence order: explicit remote entry > matching-route shipped baseline > default inference.
  */
 export function mergeRemoteCatalogModels(
 	baseline: readonly Model<Api>[],
@@ -332,11 +380,10 @@ export function mergeRemoteCatalogModels(
 		merged.set(`${getModelType(model)}\0${model.id}`, model);
 	}
 	for (const model of remote) {
-		const explicit = readExplicitMetadataFlags(model);
 		const normalized = normalizeProviderCatalogModel(model, options);
 		const key = `${getModelType(normalized)}\0${normalized.id}`;
 		const existing = merged.get(key);
-		const withBaseline = existing ? restoreBaselineMetadata(existing, normalized, explicit) : normalized;
+		const withBaseline = existing ? restoreBaselineMetadata(existing, normalized, model) : normalized;
 		merged.set(key, isModelType(withBaseline, "chat") ? backfillOpenAiCompat(withBaseline) : withBaseline);
 	}
 	return [...merged.values()];

@@ -154,6 +154,7 @@
 - Ten `streamSimple()` adapters size replies using the request-level tool list and any changes they send inline. Superseded declarations count only if replay sends them. For local budgets, `Model.contextUsageApis` opts into equivalent metering APIs and `AssistantMessage.contextModel` supplies an exact logical accounting identity. `contextUsage: "stale-prefix"` separately bars reuse of the measurement. Both assistant markers stay off the wire; recorded usage and replay rules are unchanged. `@earendil-works/pi-ai/utils/estimate` exports `matchesContextModel()` and `canBudgetAssistantReasoning()`.
 - OpenAI Responses streams, including Azure and Codex, retain structured service errors for shared retry classification. Temporary failures can retry; billing errors and exhausted quotas or plan limits remain terminal (PIF-473).
 - Native video soundtracks and standalone recordings share the OpenAI Responses decoded-audio budget without changing saved messages (PIF-474).
+- Remote model catalog updates retain built-in image limits they omit for the same model and provider route. That includes Claude's lower maximum image dimensions for requests with many images (PIF-476).
 
 ### Removed
 

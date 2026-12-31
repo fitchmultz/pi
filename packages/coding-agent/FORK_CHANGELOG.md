@@ -386,6 +386,7 @@
 - Context estimates and compaction cuts account for the [routed model](docs/virtual-models.md), including `/google-api` on resume. Estimates count visible tools that replay, including inline changes, and refresh when the model's API, metering aliases, or limits change without a new model ID. [Routed providers](docs/custom-provider.md#context-accounting-for-routed-chat-models) can reuse valid usage across declared metering APIs without changing replay.
 - Pi follows your retry settings for temporary service failures, such as server overload, on OpenAI Responses, Azure OpenAI, and Codex. Billing errors and exhausted quotas or plan limits stop the turn (PIF-473).
 - Pi fits video soundtracks and audio recordings into the same OpenAI Responses request budget, so mixing them no longer overflows the audio limit. The saved session is unchanged (PIF-474).
+- Model catalog updates no longer drop the image limits Pi and Roam use to resize oversized screenshots in Claude conversations with many images (PIF-476).
 
 ### Removed
 

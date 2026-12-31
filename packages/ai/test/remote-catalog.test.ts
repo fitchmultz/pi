@@ -153,6 +153,80 @@ describe("normalizeCatalogModel", () => {
 });
 
 describe("mergeRemoteCatalogModels", () => {
+	describe("Anthropic image limits (PIF-476)", () => {
+		const shipped = getBuiltinModel("anthropic", "claude-opus-5-6");
+		// pi.dev publishes a resize profile and image count without the hard per-image limits.
+		const remote = {
+			...shipped,
+			name: "Published Claude Opus 5.6",
+			inputLimits: {
+				maxRequestBytes: 32 * 1024 * 1024,
+				images: {
+					maxPerRequest: 600,
+					resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4.5 * 1024 * 1024, jpegQuality: 80 },
+				},
+			},
+		} satisfies Model<"anthropic-messages">;
+		const hardLimits = {
+			maxBase64Bytes: 10 * 1024 * 1024,
+			maxDimension: 8000,
+			manyImagesThreshold: 20,
+			manyImagesMaxDimension: 3000,
+		};
+
+		it.each([
+			{ label: "matching shipped entry", baseline: [shipped] },
+			{ label: "no shipped entry", baseline: [] },
+		])("supplies omitted hard limits with $label", ({ baseline }) => {
+			const [merged] = mergeRemoteCatalogModels(baseline, [remote]);
+			expect(merged.name).toBe(remote.name);
+			expect(merged.inputLimits).toEqual({
+				...remote.inputLimits,
+				images: { ...remote.inputLimits.images, ...hardLimits },
+			});
+		});
+
+		it("normalizes direct Anthropic limits during hydration without adding a request byte cap or resize profile", () => {
+			const partial = { ...remote, inputLimits: { images: { maxDimension: 4096 } } };
+			const normalized = normalizeCatalogModel(partial, {
+				preserveApi: true,
+				tagInheritedOpenAILongContextTiers: false,
+			});
+			expect(normalized.inputLimits).toEqual({
+				images: { ...hardLimits, maxPerRequest: 600, maxDimension: 4096 },
+			});
+			expect(normalizeCatalogModel(normalized)).toBe(normalized);
+			expect(
+				normalizeCatalogModel({ ...remote, input: ["text"], inputLimits: undefined }).inputLimits,
+			).toBeUndefined();
+		});
+
+		it("preserves explicit remote limits and partial resize overrides", () => {
+			const inputLimits = {
+				maxRequestBytes: 24 * 1024 * 1024,
+				images: { maxPerRequest: 400, maxDimension: 4096, resize: { maxWidth: 1600 } },
+			};
+			const [merged] = mergeRemoteCatalogModels([shipped], [{ ...remote, inputLimits }]);
+			expect(merged.inputLimits).toMatchObject({
+				...inputLimits,
+				images: {
+					...inputLimits.images,
+					manyImagesMaxDimension: 3000,
+				},
+			});
+			expect(merged.inputLimits?.images?.resize).toEqual(inputLimits.images.resize);
+		});
+
+		it.each([
+			{ baseUrl: "https://proxy.example.test/v1" },
+			{ api: "openai-completions" as const },
+			{ provider: "custom-anthropic" },
+		])("does not inherit image limits with a mismatched route: %o", (route) => {
+			const [merged] = mergeRemoteCatalogModels([shipped], [{ ...remote, ...route }]);
+			expect(merged.inputLimits).toEqual(remote.inputLimits);
+		});
+	});
+
 	it("restores native media metadata and omitted compat on matching routes without overriding explicit values", () => {
 		const shippedGoogle = normalizeCatalogModel(getBuiltinModel("google", "gemini-4-neon"));
 		const rawRemoteGoogle: Model<"google-generative-ai"> = {
@@ -290,12 +364,12 @@ describe("mergeRemoteCatalogModels", () => {
 		});
 	});
 
-	it("preserves a lower shipped maxRequestBytes over generic OpenAI 512 MiB default while letting explicit remote caps win", () => {
+	it("prefers explicit remote limits over shipped hard limits and shipped limits over OpenAI defaults", () => {
 		const lowerShippedCap = 50 * 1024 * 1024;
-		const explicitRemoteCap = 128 * 1024 * 1024;
+		const explicitLimits = { maxRequestBytes: 128 * 1024 * 1024, images: { maxPerRequest: 900 } };
 		const shipped = astraModel("openai-responses", {
 			input: ["text", "image"],
-			inputLimits: { maxRequestBytes: lowerShippedCap },
+			inputLimits: { maxRequestBytes: lowerShippedCap, images: { maxPerRequest: 700, resize: { maxWidth: 2000 } } },
 		});
 
 		const omittedRemote = astraModel("openai-responses", {
@@ -303,14 +377,17 @@ describe("mergeRemoteCatalogModels", () => {
 			inputLimits: undefined,
 		});
 		const [preservedShipped] = mergeRemoteCatalogModels([shipped], [omittedRemote]);
-		expect(preservedShipped.inputLimits?.maxRequestBytes).toBe(lowerShippedCap);
+		expect(preservedShipped.inputLimits).toEqual({
+			maxRequestBytes: lowerShippedCap,
+			images: { maxPerRequest: 700 },
+		});
 
 		const explicitRemote = astraModel("openai-responses", {
 			input: ["text", "image"],
-			inputLimits: { maxRequestBytes: explicitRemoteCap },
+			inputLimits: explicitLimits,
 		});
 		const [remoteWins] = mergeRemoteCatalogModels([shipped], [explicitRemote]);
-		expect(remoteWins.inputLimits?.maxRequestBytes).toBe(explicitRemoteCap);
+		expect(remoteWins.inputLimits).toEqual(explicitLimits);
 
 		const brandNewRemote = astraModel("openai-responses", {
 			id: "gpt-6.3-brand-new",
@@ -318,7 +395,10 @@ describe("mergeRemoteCatalogModels", () => {
 			inputLimits: undefined,
 		});
 		const [inferredDefault] = mergeRemoteCatalogModels([], [brandNewRemote]);
-		expect(inferredDefault.inputLimits?.maxRequestBytes).toBe(512 * 1024 * 1024);
+		expect(inferredDefault.inputLimits).toEqual({
+			maxRequestBytes: 512 * 1024 * 1024,
+			images: { maxPerRequest: 1500 },
+		});
 	});
 
 	it("preserves untouched normalized Cloudflare baseline objects when a remote model is overlaid", () => {
