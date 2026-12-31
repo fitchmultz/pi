@@ -153,6 +153,7 @@
 - Temporary Codex audio processing failures use the configured retry budget without dropping recordings (PIF-472).
 - OpenAI Responses streams, including Azure and Codex, retain structured service errors for shared retry classification. Temporary failures can retry; billing errors and exhausted quotas or plan limits remain terminal (PIF-473).
 - Native video soundtracks and standalone recordings share the OpenAI Responses decoded-audio budget without changing saved messages (PIF-474).
+- Remote model catalog updates retain built-in image limits they omit for the same model and provider route. That includes Claude's lower maximum image dimensions for requests with many images (PIF-476).
 
 ### Removed
 
