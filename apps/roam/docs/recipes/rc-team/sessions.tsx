@@ -36,7 +36,7 @@ export function Sessions({ workspace }: WorkspaceViewProps) {
 					{t("more")}
 				</Button>
 			)}
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

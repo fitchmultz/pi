@@ -10,6 +10,7 @@ import {
 	bool,
 	type Context,
 	type Ctx,
+	type DocumentDefinition,
 	int,
 	type JobCtx,
 	type JobHandle,
@@ -30,15 +31,17 @@ import {
 import type { KindHook } from "./contract.server.ts";
 import { thingsPlugin } from "./plugin.ts";
 
+const RetryFields = { attempts: int(), error: opt(str()), passed: opt(bool()) };
+
 /**
  * A run's tries of work that throws (how many failed, and the last failure's text), and whether it passed its crash
  * gate (`passCrashGate`: kept across a rerun).
  */
-const Retries = obj({ attempts: int(), error: opt(str()), passed: opt(bool()) });
+type Retries = Static<ReturnType<typeof obj<typeof RetryFields>>>;
 
 /** The state document of a job whose run retries (`retrying`), persisted with the run. */
-export const RetryState = thingsPlugin.document("job-retry", {
-	schema: Retries,
+export const RetryState: DocumentDefinition<Retries, false, true> = thingsPlugin.document("job-retry", {
+	schema: obj(RetryFields),
 	version: 1,
 	initial: () => ({ attempts: 0 }),
 	persist: true,
@@ -47,7 +50,7 @@ export const RetryState = thingsPlugin.document("job-retry", {
 });
 
 /** The run's ctx of a job with `RetryState`. */
-export type RetryCtx = JobCtx<PiRoamPrincipal, Static<typeof Retries>>;
+export type RetryCtx = JobCtx<PiRoamPrincipal, Retries>;
 
 /** The args a job started again after `restart_limit` carries: the incarnation of the process its finish ran in. */
 export const CHAINED = { crashedIn: opt(str()) };

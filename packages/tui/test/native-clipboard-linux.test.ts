@@ -11,9 +11,21 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { getLinuxLibc } from "../src/native-platform.ts";
+import {
+	assertNoBannedCalls,
+	C23_STACK_BAN_FLAGS,
+	C23_SYNTAX_MODES,
+	C23_WARNING_FLAGS,
+	CLIPBOARD_HEADER_PROBE,
+	CLIPBOARD_WORKER_HEADER_PROBE,
+	checkNoVlaOrAlloca,
+	checkStandaloneHeaders,
+	runCompatC23RuntimeTests,
+} from "./native-c23-checks.ts";
 
 const exec = promisify(execFile);
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
+const nativeRoot = fileURLToPath(new URL("../native/", import.meta.url));
 const native = fileURLToPath(new URL("../native/linux/", import.meta.url));
 const supported = process.platform === "linux" && ["arm64", "x64"].includes(process.arch);
 const dependenciesAvailable =
@@ -62,30 +74,146 @@ async function startServer(
 	return { child };
 }
 
-const flags = [
-	"-std=c23",
-	"-D_GNU_SOURCE",
-	"-Wall",
-	"-Wextra",
-	"-Werror",
-	"-Wpedantic",
-	"-Wswitch-enum",
-	"-Wformat=2",
-	"-Wmissing-prototypes",
-	"-Wundef",
-	"-Wconversion",
-	"-Wsign-conversion",
-	"-Wshadow",
-	"-pthread",
-];
+async function startIsolatedX11(t: TestContext, baseEnv: NodeJS.ProcessEnv, authority?: string) {
+	const env = authority ? { ...baseEnv, XAUTHORITY: authority } : baseEnv;
+	// Xwayland can own a live socket without a lock file. Xvfb's automatic
+	// display selection may then unlink it. Check both names, including dangling links.
+	let display: number;
+	do {
+		display = randomInt(99, 65536 - 6000);
+	} while (
+		lstatSync(`/tmp/.X${display}-lock`, { throwIfNoEntry: false }) ||
+		lstatSync(`/tmp/.X11-unix/X${display}`, { throwIfNoEntry: false })
+	);
+	const { child } = await startServer(
+		t,
+		"Xvfb",
+		[`:${display}`, "-screen", "0", "640x480x24", "-nolisten", "tcp", ...(authority ? ["-auth", authority] : [])],
+		env,
+	);
+	const deadline = performance.now() + 5000;
+	while (!lstatSync(`/tmp/.X11-unix/X${display}`, { throwIfNoEntry: false })?.isSocket()) {
+		assert.equal(child.exitCode, null, `Xvfb exited before opening display :${display}`);
+		assert.ok(performance.now() < deadline, `Xvfb did not open display :${display}`);
+		await delay(10);
+	}
+	assert.equal(readFileSync(`/tmp/.X${display}-lock`, "utf8").trim(), String(child.pid));
+	return { child, env: { ...env, DISPLAY: `:${display}` } };
+}
+
+function authorityEntry(method: string, display = "", data = randomBytes(16)) {
+	const protocol = Buffer.from(method);
+	const number = Buffer.from(display);
+	// FamilyWild with empty address matches the isolated display chosen at startup.
+	return Buffer.concat([
+		Buffer.from([255, 255, 0, 0, 0, number.length]),
+		number,
+		Buffer.from([0, protocol.length]),
+		protocol,
+		Buffer.from([0, data.length]),
+		data,
+	]);
+}
+
+const flags = [...C23_WARNING_FLAGS, "-D_GNU_SOURCE", "-pthread"];
+const compatHeader = join(nativeRoot, "compat_c23.h");
+const napiHeader = join(nativeRoot, "napi.h");
+const clipboardHeader = join(nativeRoot, "clipboard.h");
+const workerHeader = join(native, "src/clipboard-worker.h");
 const x11 = join(fixtures, "clipboard-x11-test.c");
 const worker = join(fixtures, "clipboard-worker-test.c");
 const sanitizer = join(fixtures, "clipboard-sanitizer-test.c");
 const libs = ["-lxcb", "-lXau", "-lXdmcp", "-lpthread", "-ldl"];
 const optimized = ["-O2", "-DNDEBUG"];
 const hasClang = supported && spawnSync("clang", ["--version"], { stdio: "ignore" }).status === 0;
+const addressSanitizers = hasClang
+	? "address,undefined,float-divide-by-zero,function"
+	: "address,undefined,float-divide-by-zero";
 
 const platformSource = join(native, "src/linux-platform-x11.c");
+
+it("contains no banned calls in Linux and shared C23 native sources", () => {
+	assertNoBannedCalls([
+		compatHeader,
+		napiHeader,
+		clipboardHeader,
+		workerHeader,
+		platformSource,
+		x11,
+		worker,
+		sanitizer,
+	]);
+});
+
+it("verifies standalone C23 headers and VLA/alloca bans", { skip: !dependenciesAvailable }, () => {
+	const compiler = { command: hasClang ? "clang" : "cc", prefixArgs: [], cFlags: flags };
+	checkStandaloneHeaders(compiler, [
+		{ path: compatHeader, flagSets: C23_SYNTAX_MODES },
+		{ path: napiHeader, flagSets: [[], ["-O2", "-DNDEBUG"]] },
+		{
+			path: clipboardHeader,
+			probe: CLIPBOARD_HEADER_PROBE,
+			flagSets: [
+				[],
+				["-O2", "-DNDEBUG"],
+				["-DPI_CLIPBOARD_WRITE"],
+				["-DPI_CLIPBOARD_WRITE", "-DCOMPAT_C23_FORCE_FALLBACK"],
+			],
+		},
+		{ path: workerHeader, probe: CLIPBOARD_WORKER_HEADER_PROBE, flagSets: C23_SYNTAX_MODES },
+	]);
+	checkNoVlaOrAlloca(compiler, [platformSource, x11, worker, sanitizer]);
+});
+
+it(
+	"verifies compat_c23 and Linux X11 clipboard under COMPAT_C23_FORCE_FALLBACK",
+	{ skip: !dependenciesAvailable, timeout: 30000 },
+	async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-clipboard-fallback-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const compilerCommand = hasClang ? "clang" : "cc";
+		const compiler = { command: compilerCommand, prefixArgs: [], cFlags: flags };
+		const asanFlags = [
+			"-DPI_TEST_ASAN",
+			"-O1",
+			`-fsanitize=${addressSanitizers}`,
+			"-fno-sanitize-recover=all",
+			"-fno-omit-frame-pointer",
+		];
+		const asanEnv: NodeJS.ProcessEnv = {
+			...process.env,
+			ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1",
+			UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1",
+		};
+		runCompatC23RuntimeTests(compiler, dir, [
+			{ flags: asanFlags, env: asanEnv },
+			{ flags: [...asanFlags, "-DCOMPAT_C23_FORCE_FALLBACK"], env: asanEnv },
+			{ flags: optimized },
+			{ flags: [...optimized, "-DCOMPAT_C23_FORCE_FALLBACK"] },
+		]);
+
+		const fallbackBuild = [...flags, ...C23_STACK_BAN_FLAGS, ...asanFlags, "-DCOMPAT_C23_FORCE_FALLBACK"];
+		const x11Binary = join(dir, "x11-fallback-test");
+		const sanitizerBinary = join(dir, "sanitizer-fallback-test");
+		execFileSync(compilerCommand, [...fallbackBuild, x11, ...libs, "-o", x11Binary]);
+		execFileSync(compilerCommand, [...fallbackBuild, "-rdynamic", sanitizer, ...libs, "-o", sanitizerBinary]);
+		assert.equal(execFileSync(x11Binary, ["metadata"], { encoding: "utf8", env: asanEnv }).trim(), "validated");
+		assert.equal(execFileSync(x11Binary, ["unix-display"], { encoding: "utf8", env: asanEnv }).trim(), "validated");
+
+		const authority = join(dir, "fallback.auth");
+		const data = randomBytes(16);
+		data[8] = 0;
+		writeFileSync(authority, authorityEntry("XDM-AUTHORIZATION-1", "", data), { mode: 0o600 });
+		const { env } = await startIsolatedX11(t, asanEnv, authority);
+		execFileSync("xclip", ["-selection", "clipboard", "-in", "-t", "UTF8_STRING"], {
+			env,
+			input: "clipboard",
+			stdio: ["pipe", "ignore", "ignore"],
+			timeout: 5000,
+		});
+		await exec(sanitizerBinary, ["text"], { env, timeout: 10000 });
+	},
+);
 
 it("passes Clang static analysis", { skip: !dependenciesAvailable || !hasClang }, () => {
 	for (const source of [platformSource, x11, worker, sanitizer]) {
@@ -104,9 +232,6 @@ it("passes Clang static analysis", { skip: !dependenciesAvailable || !hasClang }
 	}
 });
 
-const addressSanitizers = hasClang
-	? "address,undefined,float-divide-by-zero,function"
-	: "address,undefined,float-divide-by-zero";
 const profiles = ["optimized", addressSanitizers, "thread"] as const;
 for (const profile of profiles) {
 	describe(`native Linux clipboard (${profile})`, { skip: !dependenciesAvailable, timeout: 90000 }, () => {
@@ -139,30 +264,7 @@ function clipboardSuite(profile: (typeof profiles)[number]) {
 	}
 
 	async function startX11(t: TestContext, authority?: string) {
-		const env = authority ? { ...sanitizerEnv, XAUTHORITY: authority } : sanitizerEnv;
-		// Xwayland can own a live socket without a lock file. Xvfb's automatic
-		// display selection may then unlink it. Check both names, including dangling links.
-		let display: number;
-		do {
-			display = randomInt(99, 65536 - 6000);
-		} while (
-			lstatSync(`/tmp/.X${display}-lock`, { throwIfNoEntry: false }) ||
-			lstatSync(`/tmp/.X11-unix/X${display}`, { throwIfNoEntry: false })
-		);
-		const { child } = await startServer(
-			t,
-			"Xvfb",
-			[`:${display}`, "-screen", "0", "640x480x24", "-nolisten", "tcp", ...(authority ? ["-auth", authority] : [])],
-			env,
-		);
-		const deadline = performance.now() + 5000;
-		while (!lstatSync(`/tmp/.X11-unix/X${display}`, { throwIfNoEntry: false })?.isSocket()) {
-			assert.equal(child.exitCode, null, `Xvfb exited before opening display :${display}`);
-			assert.ok(performance.now() < deadline, `Xvfb did not open display :${display}`);
-			await delay(10);
-		}
-		assert.equal(readFileSync(`/tmp/.X${display}-lock`, "utf8").trim(), String(child.pid));
-		return { child, env: { ...env, DISPLAY: `:${display}` } };
+		return startIsolatedX11(t, sanitizerEnv, authority);
 	}
 
 	before(() => {
@@ -208,20 +310,6 @@ function clipboardSuite(profile: (typeof profiles)[number]) {
 			"validated",
 		);
 	});
-
-	function authorityEntry(method: string, display = "", data = randomBytes(16)) {
-		const protocol = Buffer.from(method);
-		const number = Buffer.from(display);
-		// FamilyWild with empty address matches the isolated display chosen at startup.
-		return Buffer.concat([
-			Buffer.from([255, 255, 0, 0, 0, number.length]),
-			number,
-			Buffer.from([0, protocol.length]),
-			protocol,
-			Buffer.from([0, data.length]),
-			data,
-		]);
-	}
 
 	for (const content of ["text", "image"]) {
 		it(`frees partially received X11 ${content} after invalid metadata`, async (t) => {

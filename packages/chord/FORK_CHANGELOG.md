@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- The package ships the WebSocket declarations needed to type-check its public API.
 - Facet builds track changes to published API files and their relative imports without rebuilding the facet twice. Plugins still cannot import private API files by path.
 - Fixed `tar` USTAR header splitting multi-byte UTF-8 paths by byte offset instead of UTF-16 code units, and fixed `readSignedCookie()` continuing past malformed, mismatched-signature, or expired duplicate cookies to find a valid sibling cookie of the same name.
 - Chord v2's `workers.state` no longer shows a stopping worker as `running`: when a stop began while the worker's `ready` was on its way (a `stop` from the app's `principal` hook, say), its state went `starting`, `stopping`, then `running` until it exited, so the rollout step and the app kit's `exportData` could treat it as running. Its `ready` still settles the start; the worker stays `stopping` until its exit.

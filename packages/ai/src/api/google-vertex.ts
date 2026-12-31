@@ -1,4 +1,5 @@
 import { GoogleGenAI, type HttpOptions, ResourceScope } from "@google/genai";
+import type { GoogleVertexOptions } from "../google-options.ts";
 import type {
 	FetchFunction,
 	Model,
@@ -15,7 +16,6 @@ import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { resolveTranscript } from "../utils/transcript.ts";
 import {
-	type GoogleOptions,
 	getGoogleBudget,
 	resolveGoogleSimpleThinking,
 	streamGoogle,
@@ -23,10 +23,7 @@ import {
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
-export interface GoogleVertexOptions extends GoogleOptions {
-	project?: string;
-	location?: string;
-}
+export type { GoogleVertexOptions };
 
 const API_VERSION = "v1";
 const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";

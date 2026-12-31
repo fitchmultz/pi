@@ -27,7 +27,7 @@ await test("catalog compatibility CLI accepts both npm pack formats and rejects 
 	writeFileSync(
 		join(release, "packages/ai/tsconfig.build.json"),
 		JSON.stringify({
-			compilerOptions: { types: [], skipLibCheck: true },
+			compilerOptions: { types: [] },
 			files: ["models.ts"],
 		}),
 	);

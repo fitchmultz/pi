@@ -732,7 +732,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1542 r1: an address encodes a segment's @ (only : stays as it is)",
-		file: "src/api/v1/web/route.ts",
+		file: "src/api/v1/shared/target-path.ts",
 		find: 'encodeURIComponent(segment).replaceAll("%3A", ":")',
 		replace: 'encodeURIComponent(segment).replaceAll("%40", "@").replaceAll("%3A", ":")',
 		tests: ["test/route.test.ts"],

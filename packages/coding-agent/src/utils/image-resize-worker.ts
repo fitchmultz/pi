@@ -1,5 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { type DisplayImageRequest, encodeDisplayImage } from "./display-image-codecs.ts";
+import type { ImageResizeOptions } from "./image-resize.ts";
 import {
 	type ConvertPngWorkerResponse,
 	convertImageBytesToPngInProcess,
@@ -8,7 +9,6 @@ import {
 	IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE,
 	IMAGE_ENCODE_WEBP_LOSSLESS_WORKER_RESPONSE_TYPE,
 	IMAGE_RESIZE_WORKER_RESPONSE_TYPE,
-	type ImageResizeOptions,
 	type ResizeImageWorkerResponse,
 	resizeImageInProcess,
 } from "./image-resize-core.ts";

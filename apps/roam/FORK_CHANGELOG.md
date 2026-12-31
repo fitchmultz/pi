@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- Roam publishes the WebSocket and lockfile types its API uses. Node server, worker, and testing imports no longer require browser types, and optional JSON fields stay exact in watched model rows.
 - Transition the live activity row from finished tool calls to **Thinking…** with a ticking elapsed clock after a brief dwell, auto-expand actively streaming thinking in Steps, place queued pending messages above active working rows to match TUI ordering, and fold internal completion notices and agent/Intercom messages behind a collapsed-by-default **Activity** strip with targeted deep-link reveal.
 
 - Add bottom breathing room between the transcript and composer when the dock bar is empty, separate idle timestamps from `BG: N` counts in the coding rail, and replace native `title` tooltips on chrome and pane controls with fast styled Elanor tooltips that stay suppressed while menus or popovers are open.

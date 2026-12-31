@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseDocument } from "yaml";
 import { codingAgentName, tuiPackageName, tuiPrebuildRelativePath, tuiPrebuildSmokeLines } from "./coding-agent-smoke.mjs";
 import { spawnNpmSync } from "./npm-command.mjs";
 
@@ -141,6 +141,8 @@ function verifyLocalResolutions(directory, artifactSet, directPackageName) {
 }
 
 function preparePnpmWorkspace(consumerDirectory, specifiers) {
+	// npm consumers can wire a cached artifact set from a checkout without node_modules.
+	const { parseDocument } = createRequire(import.meta.url)("yaml");
 	const workspacePath = join(consumerDirectory, "pnpm-workspace.yaml");
 	const contents = existsSync(workspacePath) ? readFileSync(workspacePath, "utf8") : "";
 	const document = parseDocument(contents);

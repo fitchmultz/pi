@@ -46,7 +46,7 @@ export function WriteSwitches({ workspace, thing }: { readonly workspace: Worksp
 						{row.name}
 					</SelectionControlAndLabel>
 				))}
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

@@ -11,10 +11,6 @@ export type {
 } from "./api/anthropic-messages.ts";
 export type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
 export type { BedrockOptions, BedrockThinkingDisplay } from "./api/bedrock-converse-stream.ts";
-export type { GoogleOptions } from "./api/google-generative-ai.ts";
-export type { GoogleInteractionsOptions } from "./api/google-interactions.ts";
-export type { GoogleApiThinkingLevel, ResolvedGoogleThinkingLevel } from "./api/google-shared.ts";
-export type { GoogleVertexOptions } from "./api/google-vertex.ts";
 export * from "./api/lazy.ts";
 export type { MistralOptions } from "./api/mistral-conversations.ts";
 export type { OpenAICodexResponsesOptions, OpenAICodexWebSocketDebugStats } from "./api/openai-codex-responses.ts";
@@ -36,6 +32,13 @@ export type {
 	OAuthSelectOption,
 	OAuthSelectPrompt,
 } from "./compat/extension-oauth-types.ts";
+export type {
+	GoogleApiThinkingLevel,
+	GoogleInteractionsOptions,
+	GoogleOptions,
+	GoogleVertexOptions,
+	ResolvedGoogleThinkingLevel,
+} from "./google-options.ts";
 export * from "./models.ts";
 export * from "./models-store.ts";
 export * from "./provider-summary.ts";

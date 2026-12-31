@@ -543,6 +543,8 @@ await test("pull_request triggers macOS only for Darwin-sensitive paths while ma
 	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
 	const darwinPrCases = [
 		["packages/tui/native/darwin/src/darwin-platform.m", ["coding-agent", "other"], ["other"]],
+		["packages/tui/native/compat_c23.h", ["coding-agent", "other"], ["other"]],
+		["packages/tui/test/native-c23-checks.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/native-platform.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/test/native-platform.test.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/wheel-scroll.ts", ["coding-agent", "other"], ["other"]],

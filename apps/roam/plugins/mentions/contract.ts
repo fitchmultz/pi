@@ -24,9 +24,10 @@ import {
 import { ConversationKey, type LocationInput } from "@earendil-works/pi-roam/v1/harness";
 import { mentionsPlugin } from "./plugin.ts";
 
+// Use the shared label helpers directly; the mention list's ranking module also names web-only item types.
+export { type PreparedLabel, prepareLabel, rankLabel, rankPreparedLabel } from "@earendil-works/pi-roam/v1";
 // The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
-export { type PreparedLabel, prepareLabel, rankLabel, rankPreparedLabel } from "./rank.ts";
 
 /**
  * A mention type's name: `<plugin>.<short>`, made by its owner's `<plugin>Plugin.id(short)` (a thing kind's mention

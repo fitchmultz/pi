@@ -44,7 +44,7 @@ export function TallySettings({ held, readOnly }: ThingSettingsProps<typeof Tall
 					onBlur={save}
 				/>
 			)}
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

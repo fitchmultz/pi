@@ -25,6 +25,7 @@ import {
 	type ThinkingConfig,
 	VideoMetadataContentLayer,
 } from "@google/genai";
+import type { GoogleApiThinkingLevel, GoogleOptions, ResolvedGoogleThinkingLevel } from "../google-options.ts";
 import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	AssistantMessage,
@@ -84,23 +85,11 @@ import { clampThinkingBudgetToAnswerRoom, MIN_ANSWER_TOKENS } from "./simple-opt
 import { createStrictToolLimitSessionTracker, planStrictTools, type StrictToolPlan } from "./strict-tool-limits.ts";
 import { canReplayGoogleThoughtSignature, normalizeToolCallId64, transformMessages } from "./transform-messages.ts";
 
+export type { GoogleApiThinkingLevel, GoogleOptions, ResolvedGoogleThinkingLevel };
 export { isCloudflareGoogleAiStudioUrl, retryGoogleRequest, supportsGoogleMidConvoSystemMessages };
 
 type GoogleApiType = "google-generative-ai" | "google-vertex";
 type GoogleChatApi = GoogleApiType | "google-interactions";
-
-/** Request options both Google adapters accept. */
-export interface GoogleOptions extends StreamOptions {
-	toolChoice?: "auto" | "none" | "any";
-	/** Gemini Developer API only. */
-	serviceTier?: "flex" | "priority";
-	thinking?: {
-		enabled: boolean;
-		budgetTokens?: number; // -1 for dynamic, 0 to disable
-		level?: GoogleApiThinkingLevel;
-		includeThoughts?: boolean;
-	};
-}
 
 // Counter for generating unique tool call IDs
 let toolCallCounter = 0;
@@ -732,13 +721,6 @@ function buildParams(
 
 	return { params: { model: model.id, contents, config }, hasPreferredStrictTools };
 }
-
-/**
- * Thinking level for Gemini models that use `thinkingLevel` instead of `thinkingBudget`.
- * Mirrors Google's ThinkingLevel enum values.
- */
-export type GoogleApiThinkingLevel = "THINKING_LEVEL_UNSPECIFIED" | "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
-export type ResolvedGoogleThinkingLevel = Exclude<ThinkingLevel, "max">;
 
 const GOOGLE_SDK_THINKING_LEVEL_MAP: Record<GoogleApiThinkingLevel, GoogleSdkThinkingLevel> = {
 	THINKING_LEVEL_UNSPECIFIED: GoogleSdkThinkingLevel.THINKING_LEVEL_UNSPECIFIED,

@@ -27,7 +27,7 @@ export function InviteButton({ workspace }: { readonly workspace: WorkspaceId })
 				</Button>
 				{url !== undefined && <CopyButton value={url} />}
 			</Stack>
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

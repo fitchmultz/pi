@@ -44,6 +44,11 @@ async function runInterruptible(runtime, commands, options, signal) {
 	}
 }
 
+/**
+ * @param {string} directory
+ * @param {string} [runtime]
+ * @param {{signal?: AbortSignal}} [options]
+ */
 export function smokeTestCodingAgent(directory, runtime = process.execPath, { signal } = {}) {
 	const packageDir = join(directory, "node_modules", codingAgentName);
 	const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));

@@ -6,6 +6,7 @@
 {
 	"extends": "../../../tsconfig.json",
 	"compilerOptions": {
+		"skipLibCheck": false,
 		"paths": {
 			"@earendil-works/chord": [
 				"../../../packages/chord/src/index.ts"

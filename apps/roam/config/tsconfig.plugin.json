@@ -1,6 +1,7 @@
 {
 	"compilerOptions": {
 		"strict": true,
+		"exactOptionalPropertyTypes": true,
 		"target": "ES2024",
 		"lib": ["ES2024", "ES2026.TypedArrays", "DOM", "DOM.Iterable"],
 		"module": "NodeNext",
@@ -10,7 +11,7 @@
 		"allowImportingTsExtensions": true,
 		"verbatimModuleSyntax": true,
 		"erasableSyntaxOnly": true,
-		"skipLibCheck": true,
+		"skipLibCheck": false,
 		"types": ["node"]
 	},
 	"files": ["../src/api/v1/web/css.d.ts"]

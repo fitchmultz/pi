@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type PlatformPath, posix, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
@@ -73,6 +73,7 @@ type RemoteFileInfo = {
 	mode?: number;
 };
 type RemoteDirEntry = { name: string; raw?: number[]; info?: RemoteFileInfo; error?: Json };
+type PlatformPath = typeof posix | typeof win32;
 
 /** Node's path rules of the remote system. */
 export async function remotePath(connection: Connection, signal?: AbortSignal): Promise<PlatformPath> {

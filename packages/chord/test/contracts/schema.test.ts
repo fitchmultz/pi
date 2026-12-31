@@ -250,7 +250,6 @@ const DECLARATIONS = {
 		declaration: true,
 		emitDeclarationOnly: true,
 		outDir: "out",
-		skipLibCheck: true,
 		types: [],
 	},
 	include: ["contract.ts"],

@@ -41,7 +41,7 @@ export function MotdSettings({ held, readOnly }: ThingSettingsProps<typeof MotdK
 					onBlur={save}
 				/>
 			)}
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

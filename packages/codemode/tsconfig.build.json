@@ -1,6 +1,8 @@
 {
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
+		// quickjs-wasi uses WebAssembly globals absent from Node typings. Check Workers and Node consumers separately.
+		"skipLibCheck": true,
 		"outDir": "./dist",
 		"rootDir": "./src"
 	},

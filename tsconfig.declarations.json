@@ -7,6 +7,7 @@
 	},
 	"include": [],
 	"files": [
+		"packages/ai/src/google-step.d.ts",
 		"packages/chord/test/examples/37-plugin-imports/plugins/report/env.d.ts",
 		"packages/chord/test/examples/39-browser-build/plugins/gallery/assets.d.ts",
 		"packages/chord/test/examples/49-plugin-api/plugins/ancient/env.d.ts",

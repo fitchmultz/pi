@@ -12,15 +12,14 @@ import type {
 import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
 import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
-import type { GoogleOptions } from "./api/google-generative-ai.ts";
-import type { GoogleInteractionsOptions, GoogleInteractionsReplay } from "./api/google-interactions.ts";
 import type { GoogleInteractionsThreadAnchor } from "./api/google-interactions-thread.ts";
-import type { GoogleVertexOptions } from "./api/google-vertex.ts";
 import type { MistralOptions } from "./api/mistral-conversations.ts";
 import type { OpenAICodexResponsesOptions } from "./api/openai-codex-responses.ts";
 import type { OpenAICompletionsOptions } from "./api/openai-completions.ts";
 import type { OpenAIResponsesOptions } from "./api/openai-responses.ts";
 import type { PiMessagesOptions } from "./api/pi-messages.ts";
+import type { GoogleInteractionsOptions, GoogleOptions, GoogleVertexOptions } from "./google-options.ts";
+import type { GoogleInteractionsReplay } from "./google-replay.ts";
 import type {
 	AnthropicMessagesCompat,
 	BedrockCompat,

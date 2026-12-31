@@ -7,12 +7,12 @@
 // (`placeAccess` in an admission, then for Read the place's folders from `PlaceFoldersOf`, or `placeReachNow` in a
 // call; `reachablePath` on each path before it reads).
 
+import type { local } from "@earendil-works/chord";
 import {
 	type AdmitSelf,
 	arr,
 	type Caller,
 	type Context,
-	type Contract,
 	type Ctx,
 	FolderPath,
 	forbidden,
@@ -49,20 +49,15 @@ export const PLACE_FOLDERS_SOURCE = {
 	members: { folders: whileFollowed(arr(FolderPath)) },
 } as const;
 
-/** A source's contract as its plugin declared it, its name any (see `PLACE_FOLDERS_SOURCE`). */
-type SourceDeclared = ReturnType<
-	typeof filesPlugin.local<
-		"place-folders",
+/** A place kind's folders source: a local contract of `PLACE_FOLDERS_SOURCE`'s shape, whichever plugin declared it. */
+export type PlaceFoldersSource = ReturnType<
+	typeof local<
+		string,
 		typeof PLACE_FOLDERS_SOURCE.params,
 		typeof PLACE_FOLDERS_SOURCE.version,
 		typeof PLACE_FOLDERS_SOURCE.members
 	>
 >;
-
-/** A place kind's folders source: a local contract of `PLACE_FOLDERS_SOURCE`'s shape, whichever plugin declared it. */
-export type PlaceFoldersSource = SourceDeclared extends Contract<infer S>
-	? Contract<Omit<S, "name"> & { readonly name: string }>
-	: never;
 
 /** One place kind's entry: its workspace kind, and the source its plugin serves. */
 export type PlaceFoldersEntry = { readonly kind: KindName; readonly source: PlaceFoldersSource };

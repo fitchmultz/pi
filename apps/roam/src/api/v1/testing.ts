@@ -8,6 +8,8 @@ export { placesTools } from "../../../plugins/harness/agent-tools.ts";
 export type { ServerError } from "../../server.ts";
 // The base's policy registry, for a test serving a host without the things plugin's own facet (a store's migration).
 export { PolicySnapshots } from "../../things/contract.server.ts";
+// A target's full address, for a test opening a page there (pages link to targets with `useLinks`, by their ids).
+export { targetPath } from "./shared/target-path.ts";
 export { agentAsks } from "./testing/agent-asks.ts";
 export { BROWSER_SKIP, Browser, DESKTOP, PHONE, SHOTS, type Viewport } from "./testing/browser.ts";
 export { callAnswer, callsAnswer } from "./testing/faux-model-provider/contract.ts";
@@ -67,5 +69,3 @@ export {
 } from "./testing/things-store.ts";
 export { type VaultUnderTest, vaultBackendCases } from "./testing/vault-kit.ts";
 export { within } from "./testing/waits.ts";
-// A target's full address, for a test opening a page there (pages link to targets with `useLinks`, by their ids).
-export { targetPath } from "./web/route.ts";

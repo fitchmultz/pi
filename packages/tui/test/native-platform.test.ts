@@ -7,30 +7,82 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { getLinuxLibc, getNativeClipboard, getNativePlatformHelper } from "../src/native-platform.ts";
+import {
+	assertNoBannedCalls,
+	C23_SYNTAX_MODES,
+	C23_WARNING_FLAGS,
+	CLIPBOARD_HEADER_PROBE,
+	checkNoVlaOrAlloca,
+	checkStandaloneHeaders,
+	findBannedCallsInSource,
+	runCompatC23RuntimeTests,
+} from "./native-c23-checks.ts";
+
+const compatHeader = fileURLToPath(new URL("../native/compat_c23.h", import.meta.url));
+const napiHeader = fileURLToPath(new URL("../native/napi.h", import.meta.url));
+const clipboardHeader = fileURLToPath(new URL("../native/clipboard.h", import.meta.url));
+const darwinSource = fileURLToPath(new URL("../native/darwin/src/darwin-platform.m", import.meta.url));
+const darwinFixture = fileURLToPath(new URL("./fixtures/clipboard-darwin-test.m", import.meta.url));
+
+test("Darwin and shared C23 native sources contain no banned calls", () => {
+	assert.deepEqual(findBannedCallsInSource('// strcpy(a,b);\n"gets(b)"; snprintf(a, 1, "");'), []);
+	assert.deepEqual(findBannedCallsInSource("str\\\ncpy/**/(a,b); alloca(8); gets\n(buf);"), [
+		"strcpy",
+		"alloca",
+		"gets",
+	]);
+	assertNoBannedCalls([compatHeader, napiHeader, clipboardHeader, darwinSource, darwinFixture]);
+});
+
+test(
+	"Darwin verifies standalone C23 headers, VLA/alloca bans, and compat_c23 fallback",
+	{ skip: process.platform !== "darwin" },
+	(t) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-c23-darwin-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const compiler = { command: "xcrun", prefixArgs: ["clang"], cFlags: C23_WARNING_FLAGS };
+		checkStandaloneHeaders(compiler, [
+			{ path: compatHeader, flagSets: C23_SYNTAX_MODES },
+			{ path: napiHeader, flagSets: [[], ["-O2", "-DNDEBUG"]] },
+			{
+				path: clipboardHeader,
+				probe: CLIPBOARD_HEADER_PROBE,
+				flagSets: [
+					[],
+					["-O2", "-DNDEBUG"],
+					["-DPI_CLIPBOARD_WRITE"],
+					["-DPI_CLIPBOARD_WRITE", "-DCOMPAT_C23_FORCE_FALLBACK"],
+				],
+			},
+		]);
+		checkNoVlaOrAlloca(compiler, [darwinSource, darwinFixture], ["-fobjc-arc", "-fobjc-arc-exceptions"]);
+		const asanFlags = [
+			"-DPI_TEST_ASAN",
+			"-O1",
+			"-fno-sanitize-recover=all",
+			"-fno-omit-frame-pointer",
+			"-fsanitize=address,undefined,float-divide-by-zero",
+		];
+		const asanEnv = {
+			...process.env,
+			ASAN_OPTIONS: "halt_on_error=1",
+			UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1",
+		};
+		runCompatC23RuntimeTests(compiler, dir, [
+			{ flags: asanFlags, env: asanEnv },
+			{ flags: [...asanFlags, "-DCOMPAT_C23_FORCE_FALLBACK"], env: asanEnv },
+			{ flags: ["-O2", "-DNDEBUG"] },
+			{ flags: ["-O2", "-DNDEBUG", "-DCOMPAT_C23_FORCE_FALLBACK"] },
+		]);
+	},
+);
 
 test("Darwin handles empty data and pasteboard exceptions", { skip: process.platform !== "darwin" }, (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-clipboard-darwin-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const executable = join(dir, "clipboard-test");
-	const flags = [
-		"clang",
-		"-std=c23",
-		"-fobjc-arc",
-		"-fobjc-arc-exceptions",
-		"-Wall",
-		"-Wextra",
-		"-Werror",
-		"-Wpedantic",
-		"-Wswitch-enum",
-		"-Wformat=2",
-		"-Wmissing-prototypes",
-		"-Wundef",
-		"-Wconversion",
-		"-Wsign-conversion",
-		"-Wshadow",
-	];
-	const fixture = fileURLToPath(new URL("./fixtures/clipboard-darwin-test.m", import.meta.url));
-	for (const source of [fixture, fileURLToPath(new URL("../native/darwin/src/darwin-platform.m", import.meta.url))]) {
+	const flags = ["clang", ...C23_WARNING_FLAGS, "-fobjc-arc", "-fobjc-arc-exceptions"];
+	for (const source of [darwinFixture, darwinSource]) {
 		execFileSync("xcrun", [
 			...flags,
 			"-O2",
@@ -46,10 +98,17 @@ test("Darwin handles empty data and pasteboard exceptions", { skip: process.plat
 		]);
 	}
 	const sanitizer = ["-O1", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"];
+	const asanEnv = {
+		...process.env,
+		ASAN_OPTIONS: "halt_on_error=1",
+		UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1",
+	};
 	for (const profile of [
 		[...sanitizer, "-fsanitize=address,undefined,float-divide-by-zero"],
+		[...sanitizer, "-fsanitize=address,undefined,float-divide-by-zero", "-DCOMPAT_C23_FORCE_FALLBACK"],
 		[...sanitizer, "-fsanitize=thread"],
 		["-O2", "-DNDEBUG"],
+		["-O2", "-DNDEBUG", "-DCOMPAT_C23_FORCE_FALLBACK"],
 	]) {
 		execFileSync("xcrun", [
 			...flags,
@@ -60,13 +119,16 @@ test("Darwin handles empty data and pasteboard exceptions", { skip: process.plat
 			"CoreGraphics",
 			"-framework",
 			"Foundation",
-			fixture,
+			darwinFixture,
 			"-o",
 			executable,
 		]);
-		const env = profile.includes("-fsanitize=thread")
-			? { ...process.env, TSAN_OPTIONS: "halt_on_error=1" }
-			: process.env;
+		let env: NodeJS.ProcessEnv = process.env;
+		if (profile.includes("-fsanitize=thread")) {
+			env = { ...process.env, TSAN_OPTIONS: "halt_on_error=1" };
+		} else if (profile.some((flag) => flag.startsWith("-fsanitize=address"))) {
+			env = asanEnv;
+		}
 		execFileSync(executable, { env });
 	}
 });

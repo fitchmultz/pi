@@ -81,7 +81,7 @@
 		"generate-model-catalog": "node catalog/generate.ts --strict --json-only --json-output ../../.artifacts/model-catalog",
 		"check:model-data": "node scripts/check-model-data.ts",
 		"build": "node ../../scripts/run-script.mjs generate-models:snapshot && node ../../scripts/run-script.mjs build:offline",
-		"build:offline": "node ../../scripts/run-script.mjs check:model-data && node ../../scripts/compile.mjs && node ../../scripts/package-files.mjs clean dist/providers/data && node ../../scripts/package-files.mjs copy src/providers/data dist/providers",
+		"build:offline": "node ../../scripts/run-script.mjs check:model-data && node ../../scripts/compile.mjs && node ../../scripts/bundle-google-step.ts && node ../../scripts/package-files.mjs clean dist/providers/data && node ../../scripts/package-files.mjs copy src/providers/data dist/providers",
 		"test": "vitest --run",
 		"prepublishOnly": "npm run clean && npm run generate-models && npm run build:offline"
 	},
@@ -124,6 +124,6 @@
 		"@types/node": "22.20.5",
 		"canvas": "3.2.3",
 		"typebox": "1.4.7",
-		"vitest": "5.1.1"
+		"vitest": "5.1.2"
 	}
 }

@@ -104,7 +104,15 @@
 		"docs/things.md",
 		"docs/sessions.md",
 		"docs/target-api.md",
-		"docs/recipes"
+		"docs/recipes",
+		"!docs/recipes/rc-approvals/test/messages.test.ts",
+		"!docs/recipes/rc-dice/test/messages.test.ts",
+		"!docs/recipes/rc-gauge/test/messages.test.ts",
+		"!docs/recipes/rc-runs/test/messages.test.ts",
+		"!docs/recipes/rc-runs/test/runs.test.tsx",
+		"!docs/recipes/rc-tally/test/messages.test.ts",
+		"!docs/recipes/rc-team/test/messages.test.ts",
+		"!docs/recipes/rc-team/test/server.test.ts"
 	],
 	"scripts": {
 		"build": "node --disable-warning=ExperimentalWarning scripts/build-release.ts",
@@ -151,8 +159,10 @@
 		"@earendil-works/pi-mcp": "1.12.0",
 		"@earendil-works/pi-schema": "1.12.0",
 		"@lezer/highlight": "1.2.5",
+		"@types/proper-lockfile": "4.1.4",
 		"@types/react": "19.3.0",
 		"@types/react-dom": "19.3.0",
+		"@types/ws": "8.18.2",
 		"articulated": "1.4.0",
 		"esbuild": "0.28.2",
 		"katex": "0.19.1",
@@ -165,7 +175,7 @@
 		"semver": "7.8.6",
 		"shiki": "4.4.3",
 		"undici": "8.12.4",
-		"ws": "8.23.2"
+		"ws": "8.23.4"
 	},
 	"peerDependencies": {
 		"@testing-library/dom": "^10.4.2"
@@ -178,7 +188,6 @@
 	"devDependencies": {
 		"@earendil-works/pi-telemetry": "1.12.0",
 		"@testing-library/dom": "10.4.2",
-		"@types/proper-lockfile": "4.1.4",
 		"@types/semver": "7.8.0",
 		"rolldown": "1.2.14"
 	}

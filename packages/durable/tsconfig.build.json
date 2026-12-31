@@ -1,6 +1,8 @@
 {
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
+		// The image adapter imports Photon 0.3.3, whose generated declarations use Array without a type argument.
+		"skipLibCheck": true,
 		"outDir": "./dist",
 		"rootDir": "./src"
 	},
