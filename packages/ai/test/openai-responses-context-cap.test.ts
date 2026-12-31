@@ -16,6 +16,7 @@ import type {
 	SystemMessage,
 	Tool,
 } from "../src/types.ts";
+import { calculateReplayContextTokens, projectToolBudget } from "../src/utils/estimate.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 type WireRequest = Record<string, unknown> & { input: readonly unknown[]; max_output_tokens: number };
@@ -217,8 +218,10 @@ describe("Responses output cap", () => {
 			model: openaiModel.id,
 			block: { type: "compaction", encrypted_content: "opaque" },
 			scope: "window",
+			outputTokens: 50,
 		};
-		const { payload } = await send([{ ...initial, providerSummary }, replacement, question]);
+		const source = [{ ...initial, providerSummary }, replacement, question];
+		const { payload } = await send(source);
 		const shortened = await send([{ ...shorter, providerSummary }, replacement, question]);
 		expect(payload.input).toContainEqual(providerSummary.block);
 		expect(declarations(payload)).toEqual({
@@ -229,5 +232,32 @@ describe("Responses output cap", () => {
 			],
 		});
 		expect(payload.max_output_tokens).toBeLessThan(shortened.payload.max_output_tokens);
+		// Roam exposes a local alias for budgeting, then dispatches to the physical provider.
+		const alias = { ...openaiModel, provider: "catalog-alias", underlyingProvider: openaiModel.provider };
+		const projected = projectToolBudget(source, alias);
+		expect(calculateReplayContextTokens(projected.messages, { model: alias })).toBe(
+			calculateReplayContextTokens(source, { model: openaiModel }),
+		);
+	});
+
+	it("folds all leading tools when an aliased route cannot replay the summary", async () => {
+		const { send } = adapter(openai, openaiModel);
+		const alias = { ...openaiModel, provider: "catalog-alias", underlyingProvider: openaiModel.provider };
+		const providerSummary: ProviderSummary = {
+			provider: alias.provider,
+			api: openaiModel.api,
+			model: openaiModel.id,
+			block: { type: "compaction", encrypted_content: "foreign" },
+			scope: "window",
+		};
+		const addition: SystemMessage = { role: "system", content: "", toolsAdded: [extraTool], timestamp: 3 };
+		const source = [{ ...initial, providerSummary }, replacement, addition, next];
+		const { payload } = await send(source);
+		expect(payload.input).not.toContainEqual(providerSummary.block);
+		expect(declarations(payload)).toEqual({
+			topLevel: [],
+			inline: [{ type: "additional_tools", tools: ["active_tool", "extra_tool"] }],
+		});
+		expect(projectToolBudget(source, alias).messages).toEqual(projectToolBudget(source, openaiModel).messages);
 	});
 });

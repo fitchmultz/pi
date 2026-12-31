@@ -1053,7 +1053,7 @@ function markStaleContextUsage(
 		if (
 			(pastCheckpoint && changed.size === 0) ||
 			sourceEntry.type !== "message" ||
-			sourceEntry.message.role !== "assistant"
+			messages[0]?.role !== "assistant"
 		) {
 			return projected;
 		}

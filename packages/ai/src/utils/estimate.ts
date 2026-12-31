@@ -208,15 +208,12 @@ function hasSectionAdditions(message: Message): boolean {
 	return message.role === "system" && message.sectionAdditions !== undefined;
 }
 
-function canBudgetAssistantReasoning(
-	message: AssistantMessage,
-	model: Model<Api>,
-	provider = model.underlyingProvider ?? model.provider,
-): boolean {
-	return canReplayAssistantReasoning(
-		message,
-		provider === model.provider ? model : { api: model.api, id: model.id, provider },
-	);
+function replayModelIdentity(model: Model<Api>, provider = model.underlyingProvider ?? model.provider) {
+	return provider === model.provider ? model : { api: model.api, id: model.id, provider };
+}
+
+function canBudgetAssistantReasoning(message: AssistantMessage, model: Model<Api>, provider?: string): boolean {
+	return canReplayAssistantReasoning(message, replayModelIdentity(model, provider));
 }
 
 function estimateAssistantTokens(message: AssistantMessage, replay: boolean, includeThinking = true): number {
@@ -500,6 +497,7 @@ export function projectToolBudget<T extends { role: string }>(
 	if (!model || support === undefined) {
 		return { messages, receiptIndex };
 	}
+	const identity = replayModelIdentity(model);
 	const project = (source: readonly (T | SystemMessage)[]) => {
 		if (support === "none") {
 			return placeToolDeclarations(source, support);
@@ -509,7 +507,7 @@ export function projectToolBudget<T extends { role: string }>(
 		// These transports deliberately keep leading tool changes when their native anchor exists.
 		const hasAnchor = anthropic
 			? (initial?.toolsAdded?.length ?? 0) > 0
-			: isResponsesApi(model.api) && initial?.providerSummary && matchesModel(initial.providerSummary, model);
+			: isResponsesApi(model.api) && initial?.providerSummary && matchesModel(initial.providerSummary, identity);
 		const resolved = hasAnchor ? source : foldLeadingToolDeclarations(source);
 		const actualSupport =
 			anthropic && (getInitialSystemMessage(resolved)?.toolsAdded?.length ?? 0) === 0 ? "none" : support;

@@ -1,9 +1,18 @@
+import type { Interactions } from "@google/genai";
 import { describe, expect, it } from "vitest";
 import { streamSimple as streamGoogle } from "../src/api/google-generative-ai.ts";
 import { streamSimple as streamInteractions, stream as streamRawInteractions } from "../src/api/google-interactions.ts";
 import { streamSimple as streamVertex } from "../src/api/google-vertex.ts";
 import { clampMaxTokensToContext } from "../src/api/simple-options.ts";
-import type { Api, Model, StreamFunction, SystemMessage, TranscriptContext, UserMessage } from "../src/types.ts";
+import type {
+	Api,
+	Model,
+	StreamFunction,
+	SystemMessage,
+	ToolResultMessage,
+	TranscriptContext,
+	UserMessage,
+} from "../src/types.ts";
 import { withoutContextUsageAnchor } from "../src/utils/estimate.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -40,29 +49,34 @@ const user: UserMessage = { role: "user", content: " cat".repeat(5_200), timesta
 const next: UserMessage = { role: "user", content: "Continue.", timestamp: 3 };
 const initial = normalizeContext({ messages: [start, user] });
 
+type InteractionReply = { reason: "length" | "toolUse"; usage: number; steps?: Interactions.Step[] };
+const interactionStatus = { length: "incomplete", toolUse: "requires_action" };
+
 async function capture<T extends Api>(
 	stream: StreamFunction<T>,
 	model: Model<T>,
 	context: TranscriptContext,
 	maxTokens?: number,
-	emptyLengthUsage?: number,
+	reply?: InteractionReply,
 ) {
 	const payloads: unknown[] = [];
-	const usage = emptyLengthUsage ?? measured;
+	const usage = reply?.usage ?? measured;
+	const output = reply?.reason === "length" ? 0 : 2;
+	const reasoning = reply?.steps?.some(({ type }) => type === "thought") === true ? 10 : 0;
 	const event =
 		model.api === "google-interactions"
 			? {
 					event_type: "interaction.completed",
 					interaction: {
 						id: "offline",
-						status: emptyLengthUsage === undefined ? "completed" : "incomplete",
-						steps:
-							emptyLengthUsage === undefined
-								? [{ type: "model_output", content: [{ type: "text", text: "Done." }] }]
-								: [],
+						status: reply ? interactionStatus[reply.reason] : "completed",
+						steps: reply
+							? (reply.steps ?? [])
+							: [{ type: "model_output", content: [{ type: "text", text: "Done." }] }],
 						usage: {
-							total_input_tokens: emptyLengthUsage ?? measured - 2,
-							total_output_tokens: emptyLengthUsage === undefined ? 2 : 0,
+							total_input_tokens: usage - output - reasoning,
+							total_output_tokens: output,
+							total_thought_tokens: reasoning,
 							total_tokens: usage,
 						},
 					},
@@ -84,7 +98,7 @@ async function capture<T extends Api>(
 			});
 		},
 	}).result();
-	expect(result.stopReason, result.errorMessage).toBe(emptyLengthUsage === undefined ? "stop" : "length");
+	expect(result.stopReason, result.errorMessage).toBe(reply?.reason ?? "stop");
 	expect(result.usage.totalTokens).toBe(usage);
 	expect(payloads).toHaveLength(1);
 	return { result, payload: payloads[0] };
@@ -201,13 +215,10 @@ describe("Google provider-visible tool budget", () => {
 		const steer = { ...update, toolsAdded: undefined, toolsRemoved: undefined };
 		// Interactions sends the trailing steer as a user_input when it has no next user turn to attach to.
 		const before = [start, hello, result, steer];
-		const truncated = await capture(
-			streamInteractions,
-			model,
-			normalizeContext({ messages: before }),
-			undefined,
-			15_100,
-		);
+		const truncated = await capture(streamInteractions, model, normalizeContext({ messages: before }), undefined, {
+			reason: "length",
+			usage: 15_100,
+		});
 		expect(truncated.result.content).toEqual([]);
 		expect(truncated.payload).toMatchObject({ tools: [{ name: oldTool.name }] });
 		const context = normalizeContext({ messages: [...before, truncated.result, update, next] });
@@ -229,13 +240,10 @@ describe("Google provider-visible tool budget", () => {
 		// Two genuine consecutive user turns cannot carry the inline change. The measured old catalog
 		// then really is replaced at the head, so the empty reply must no longer constrain this request.
 		const continued = [start, hello, result, { ...next, content: "First follow-up." }];
-		const attempt = await capture(
-			streamInteractions,
-			model,
-			normalizeContext({ messages: continued }),
-			undefined,
-			15_100,
-		);
+		const attempt = await capture(streamInteractions, model, normalizeContext({ messages: continued }), undefined, {
+			reason: "length",
+			usage: 15_100,
+		});
 		const folded = normalizeContext({ messages: [...continued, attempt.result, update, next] });
 		expect((await capture(streamInteractions, model, folded)).payload).toMatchObject({
 			generation_config: { max_output_tokens: 8_192 },
@@ -249,7 +257,10 @@ describe("Google provider-visible tool budget", () => {
 		const hello: UserMessage = { ...user, content: "Hello." };
 		const { result } = await capture(streamInteractions, model, normalizeContext({ messages: [leading, hello] }));
 		const before = [leading, hello, result, update];
-		const truncated = await capture(streamInteractions, model, normalizeContext({ messages: before }), undefined, 50);
+		const truncated = await capture(streamInteractions, model, normalizeContext({ messages: before }), undefined, {
+			reason: "length",
+			usage: 50,
+		});
 		expect(truncated.result.content).toEqual([]);
 		expect(truncated.payload).toMatchObject({
 			generation_config: { max_output_tokens: 8_192 },
@@ -264,4 +275,91 @@ describe("Google provider-visible tool budget", () => {
 		expect(cap).toBeLessThan(5_000);
 		expect(payload).toMatchObject({ generation_config: { max_output_tokens: cap }, tools: [{ name: oldTool.name }] });
 	});
+
+	it.each([
+		{ name: "lookup", thinking: false },
+		{ name: "lookup", thinking: true },
+		{ name: "tool_search", thinking: false },
+	])(
+		"keeps an incomplete reply's receipt for the same $name declarations (thinking: $thinking)",
+		async ({ name, thinking }) => {
+			const model = {
+				...target("google-interactions", native, "google"),
+				contextWindow: 105_000,
+				maxTokens: 16_000,
+			};
+			const lookup = { ...newTool, name: "lookup" };
+			const search = { ...newTool, name: "tool_search" };
+			const leading = { ...start, toolsAdded: [lookup, search] };
+			const hello = { ...user, content: "Hi." };
+			const send = (messages: TranscriptContext["messages"], reply?: InteractionReply) =>
+				capture(streamInteractions, model, normalizeContext({ messages }), undefined, reply);
+			const first = await send([leading, hello], {
+				reason: "toolUse",
+				usage: 21_000,
+				steps: [{ type: "function_call", name, id: "call-1", arguments: {} }],
+			});
+			const fulfilled: ToolResultMessage = {
+				role: "toolResult",
+				toolName: name,
+				toolCallId: "call-1",
+				content: [{ type: "text", text: "Found." }],
+				isError: false,
+				timestamp: first.result.timestamp,
+			};
+			const loaded = { ...newTool, description: " new".repeat(10_000) };
+			const load: SystemMessage = {
+				role: "system",
+				content: "",
+				toolsAdded: [loaded],
+				timestamp: fulfilled.timestamp,
+			};
+			const before = [leading, hello, first.result, fulfilled, load];
+			const truncated = await send(before, {
+				reason: "length",
+				usage: 100_010,
+				steps: thinking ? [{ type: "thought", summary: [{ type: "text", text: "Considering." }] }] : [],
+			});
+			expect(truncated.result.content.map(({ type }) => type)).toEqual(thinking ? ["thinking"] : []);
+
+			const call = { type: "function_call", name, id: fulfilled.toolCallId, arguments: {} };
+			const result = { type: "function_result", name, call_id: fulfilled.toolCallId, result: fulfilled.content };
+			const loadingSteps = (description: string) => {
+				const declaration = { type: "function", ...loaded, description };
+				return [
+					{ type: "user_input", content: [{ type: "text", text: hello.content }] },
+					call,
+					...(name === search.name
+						? [{ ...result, result: [declaration, ...fulfilled.content] }]
+						: [
+								result,
+								{ type: "function_call", name: search.name, arguments: { query: loaded.name } },
+								{ type: "function_result", name: search.name, result: [declaration] },
+							]),
+				];
+			};
+			const tools = [{ name: lookup.name }, { name: search.name, type: "tool_search" }];
+			const followup = { type: "user_input", content: [{ type: "text", text: next.content }] };
+			expect(truncated.payload).toMatchObject({ tools, input: loadingSteps(loaded.description) });
+			for (const continued of [false, true]) {
+				const messages = [...before, truncated.result, ...(continued ? [next] : [])];
+				const cap = clampMaxTokensToContext(model, normalizeContext({ messages }), model.maxTokens);
+				expect(cap).toBeLessThan(1_000);
+				const { payload } = await send(messages);
+				const input = [...loadingSteps(loaded.description), ...(continued ? [followup] : [])];
+				expect(payload).toMatchObject({ tools, input });
+				expect.soft(payload).toMatchObject({ generation_config: { max_output_tokens: cap } });
+			}
+
+			// A later change rewrites the same search result, so that receipt no longer
+			// describes the declarations in this request.
+			const replacement = { ...loaded, description: "Replacement declaration." };
+			const { payload } = await send([...before, truncated.result, { ...load, toolsAdded: [replacement] }, next]);
+			expect(payload).toMatchObject({
+				generation_config: { max_output_tokens: model.maxTokens },
+				tools,
+				input: [...loadingSteps(replacement.description), followup],
+			});
+		},
+	);
 });

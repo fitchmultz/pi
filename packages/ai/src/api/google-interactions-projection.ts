@@ -427,8 +427,11 @@ function projectSteps(
 				result: declarations,
 			};
 			steps.push(call, result);
-			if (precedingAssistant) {
-				declarationPositions.set(result, precedingAssistant);
+			// The synthetic search extends the original tool result. Flushing the update
+			// after an omitted reply does not move those declarations past its usage receipt.
+			const position = declarationPositions.get(lastToolResult);
+			if (position) {
+				declarationPositions.set(result, position);
 			}
 		}
 	};
@@ -577,11 +580,11 @@ function projectSteps(
 					...(message.isError ? { is_error: true } : {}),
 				};
 				steps.push(lastToolResult);
+				if (clientSearch && precedingAssistant) {
+					declarationPositions.set(lastToolResult, precedingAssistant);
+				}
 				if (message.toolName === TOOL_SEARCH_NAME && !message.isError) {
 					searchResult = lastToolResult;
-					if (precedingAssistant) {
-						declarationPositions.set(lastToolResult, precedingAssistant);
-					}
 				}
 				break;
 			case "assistant": {
