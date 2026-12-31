@@ -33,13 +33,18 @@ export class OpenAIResponsesWebSocketServerError extends Error {
 	readonly status?: number;
 	readonly code?: string;
 	readonly errorPayload?: ServerErrorPayload;
+	readonly retryDisabled: boolean;
 
-	constructor(message: string, options?: { status?: number; code?: string; errorPayload?: ServerErrorPayload }) {
+	constructor(
+		message: string,
+		options?: { status?: number; code?: string; errorPayload?: ServerErrorPayload; retryDisabled?: boolean },
+	) {
 		super(message);
 		this.name = "OpenAIResponsesWebSocketServerError";
 		this.status = options?.status;
 		this.code = options?.code;
 		this.errorPayload = options?.errorPayload;
+		this.retryDisabled = options?.retryDisabled ?? false;
 	}
 }
 

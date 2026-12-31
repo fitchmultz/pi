@@ -16,6 +16,7 @@ import type {
 	TranscriptContext,
 	UserMessage,
 } from "../types.ts";
+import { providerRetryDisabled } from "../utils/error-body.ts";
 import { normalizeContext } from "../utils/transcript.ts";
 import { CLOUDFLARE_AI_GATEWAY_OPENAI_URL_PATTERN } from "./cloudflare.ts";
 import type { OpenAIResponsesOptions } from "./openai-responses.ts";
@@ -307,7 +308,12 @@ function extractServerError(event: Record<string, unknown>): OpenAIResponsesWebS
 	if (headers) {
 		payload.headers = headers;
 	}
-	return new OpenAIResponsesWebSocketServerError(message, { status, code, errorPayload: payload });
+	return new OpenAIResponsesWebSocketServerError(message, {
+		status,
+		code,
+		errorPayload: payload,
+		retryDisabled: providerRetryDisabled(event),
+	});
 }
 
 function sanitizeServerHeaders(raw: unknown): Record<string, string> | undefined {
@@ -351,6 +357,9 @@ export function toOpenAIResponsesApiError(error: OpenAIResponsesWebSocketServerE
 				// Malformed header pairs are ignored so they cannot mask the server error.
 			}
 		}
+	}
+	if (error.retryDisabled) {
+		headers.set("x-should-retry", "false");
 	}
 	return APIError.generate(
 		error.status,

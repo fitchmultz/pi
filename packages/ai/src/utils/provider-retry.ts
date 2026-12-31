@@ -1,5 +1,5 @@
 import type { AnyModel, AssistantMessageEventStream, ProviderRequestOptions, ProviderResponse } from "../types.ts";
-import { formatProviderError, normalizeProviderError } from "./error-body.ts";
+import { formatProviderError, normalizeProviderError, providerRetryDisabled } from "./error-body.ts";
 import { headersToRecord, parseRetryAfterMs } from "./headers.ts";
 import { isProviderLimitError } from "./retry.ts";
 
@@ -36,9 +36,8 @@ function isProviderError(error: unknown): error is ProviderError {
 
 /** Mirrors the pinned OpenAI/Anthropic SDK retry policy; review when either SDK is upgraded. */
 function isRetryableProviderError(error: ProviderError): boolean {
-	const shouldRetry = error.headers?.get("x-should-retry");
-	if (shouldRetry === "true") return true;
-	if (shouldRetry === "false") return false;
+	if (providerRetryDisabled(error)) return false;
+	if (error.headers?.get("x-should-retry") === "true") return true;
 
 	if (error.status === undefined) return true;
 	return (

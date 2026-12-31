@@ -381,6 +381,8 @@
 - Fixed Gemini 4 Neon cutting off indented replies: Google matched `"\n\u0000"` as `"\n "`, so `stop_sequences` now uses `"\n\n \n\n \n\n "` in its place.
 - Pi uses known recording durations to keep the newest clips that fit in [OpenAI Responses and Codex requests](docs/usage.md#ask-about-audio). If Codex rejects the combined audio before answering, Pi retries with fewer clips. The saved session stays unchanged, so you can ask Pi to read an omitted clip again (PIF-470).
 - Pi follows your retry settings when Codex audio processing is temporarily unavailable, without dropping recordings (PIF-472).
+- Pi follows your retry settings for temporary service failures, such as server overload, on OpenAI Responses, Azure OpenAI, and Codex. Billing errors and exhausted quotas or plan limits stop the turn (PIF-473).
+- Pi fits video soundtracks and audio recordings into the same OpenAI Responses request budget, so mixing them no longer overflows the audio limit. The saved session is unchanged (PIF-474).
 
 ### Removed
 

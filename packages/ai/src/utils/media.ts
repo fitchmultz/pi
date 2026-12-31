@@ -40,8 +40,12 @@ const RESPONSES_AUDIO_URL_BYTES = 50 * 1024 * 1024;
 
 // The same guide caps combined decoded audio at 64 MiB. Codex measures 24 kHz mono PCM16:
 // https://github.com/openai/codex/blob/main/codex-rs/utils/audio/src/lib.rs
-const RESPONSES_AUDIO_SAMPLE_RATE = 24_000;
+export const RESPONSES_AUDIO_SAMPLE_RATE = 24_000;
 const RESPONSES_AUDIO_REQUEST_SAMPLES = (64 * 1024 * 1024) / 2;
+
+// Native video attaches measured samples to its audio object without changing the wire shape.
+// The shared key also works when the decoder and provider load through different bundles.
+export const RESPONSES_AUDIO_SAMPLES = Symbol.for("pi.ai.responsesAudioSamples");
 
 function recordingType(mimeType: string): ResponseInputAudioFormat.EncodedAudioFormatParam["type"] | undefined {
 	const type = canonicalizeAudioMimeType(mimeType);
@@ -106,23 +110,38 @@ export function responsesAudioRequestOmissionText(role: "user" | "toolResult"): 
 	return `(${role === "user" ? "" : "tool "}audio omitted: exceeds the combined audio input limit of 64 MiB decoded audio)`;
 }
 
-/** Fit accepted recordings against one Responses request budget. Call newest first. */
-export function responsesAudioRequestProjector() {
+/** Convert measured duration to the number of samples charged by Responses. */
+export function responsesAudioSamples(durationSec: number | undefined): number | undefined {
+	if (durationSec === undefined || !Number.isFinite(durationSec) || durationSec <= 0) {
+		return undefined;
+	}
+	// Ceil genuine fractions without adding a sample when an exact sample duration rounds up.
+	const whole = Math.floor(durationSec * RESPONSES_AUDIO_SAMPLE_RATE);
+	return durationSec > whole / RESPONSES_AUDIO_SAMPLE_RATE ? whole + 1 : whole;
+}
+
+/** Spend a shared decoded audio allowance, newest first. Unmeasured clips pass through. */
+export function responsesAudioRequestBudget() {
 	let remaining = RESPONSES_AUDIO_REQUEST_SAMPLES;
-	return (block: AudioContent, role: "user" | "toolResult"): AudioContent | TextContent => {
-		const { durationSec } = block;
-		if (durationSec === undefined || !Number.isFinite(durationSec) || durationSec <= 0) {
-			return block;
+	return (samples: number | undefined): boolean => {
+		if (samples === undefined) {
+			return true;
 		}
-		// Ceil genuine fractions without adding a sample when multiplying an exact sample duration rounds up.
-		const whole = Math.floor(durationSec * RESPONSES_AUDIO_SAMPLE_RATE);
-		const samples = durationSec > whole / RESPONSES_AUDIO_SAMPLE_RATE ? whole + 1 : whole;
 		if (samples > remaining) {
-			return { type: "text", text: responsesAudioRequestOmissionText(role) };
+			return false;
 		}
 		remaining -= samples;
-		return block;
+		return true;
 	};
+}
+
+/** Fit accepted recordings against one Responses request budget. Call newest first. */
+export function responsesAudioRequestProjector() {
+	const fits = responsesAudioRequestBudget();
+	return (block: AudioContent, role: "user" | "toolResult"): AudioContent | TextContent =>
+		fits(responsesAudioSamples(block.durationSec))
+			? block
+			: { type: "text", text: responsesAudioRequestOmissionText(role) };
 }
 
 /** Fit and serialize the same audio blocks without building a data URL just to measure it. */
