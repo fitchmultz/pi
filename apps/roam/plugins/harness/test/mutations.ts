@@ -6,8 +6,22 @@
 import { type Mutation, mutate } from "../../../test/mutate.ts";
 
 const H = "plugins/harness";
-const PARTS = [`${H}/test/agent-parts.test.ts`];
-const RUNTIME = [`${H}/test/runtime.test.ts`];
+const PARTS = [
+	`${H}/test/agent-parts-effects.test.ts`,
+	`${H}/test/agent-parts-given.test.ts`,
+	`${H}/test/agent-parts-readiness.test.ts`,
+	`${H}/test/agent-parts-reports.test.ts`,
+	`${H}/test/agent-parts-tools.test.ts`,
+	`${H}/test/agent-parts.test.ts`,
+];
+const RUNTIME = [
+	`${H}/test/runtime-holding.test.ts`,
+	`${H}/test/runtime-hooks.test.ts`,
+	`${H}/test/runtime-input.test.ts`,
+	`${H}/test/runtime-lifecycle.test.ts`,
+	`${H}/test/runtime-submit.test.ts`,
+	`${H}/test/runtime.test.ts`,
+];
 const SETTINGS = [`${H}/test/settings.test.ts`];
 const AGAIN = [`${H}/test/again-when.test.ts`];
 const COMPOSE = [`${H}/test/compose.test.ts`];

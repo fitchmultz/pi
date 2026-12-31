@@ -62,18 +62,25 @@ function drawn(pane: string): string {
 	return `document.querySelector("[data-coding-area] [data-pane='${pane}'] [data-coding-view]") !== null`;
 }
 
+/** Verifies the transcript fills the area alone: one group, visible transcript pane, pane header +, no tab strip. */
+async function transcriptAlone(page: OpenedPage): Promise<void> {
+	assert.equal(await groups(page), 1, "the transcript alone");
+	assert.equal(await visible(page, `[data-coding-area] [data-pane='${TRANSCRIPT}']`), true, "the transcript pane");
+	assert.equal(await visible(page, "[data-coding-pane-header] [data-coding-add]"), true, "pane header +");
+	assert.equal(
+		await page.browser.evaluate(`document.querySelector("[data-coding-area] [data-pane-tabs]") === null`),
+		true,
+		"no tab strip for a lone transcript",
+	);
+}
+
 describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 	it("adds an entry from Chat's + beside it at 60/40, steps through its pieces, closes in place, and Back reopens it", async () => {
 		const { w, deployFix } = await areaWorld(DESKTOP);
 		try {
 			const { page } = w;
 			await page.browser.wait(`document.querySelector("[data-coding-area] [data-composer]") !== null`);
-			assert.equal(await groups(page), 1, "the transcript alone");
-			assert.equal(
-				await visible(page, `[data-coding-area] [data-pane-solo='${TRANSCRIPT}']`),
-				true,
-				"the transcript alone under its one tab",
-			);
+			await transcriptAlone(page);
 			await page.browser.screenshot(join(SHOTS, "session-area-1300-alone.png"));
 			let seen = (await historyMoves(page)).length;
 			await addView(page, NOTES);
@@ -113,8 +120,7 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 			await at(page, address(deployFix));
 			await gone(page, "[data-side-entry]");
 			seen = await moved(page, seen, ["replaceState"], "closing the entry");
-			assert.equal(await groups(page), 1, "the transcript whole again");
-			assert.equal(await visible(page, `[data-coding-area] [data-pane-solo='${TRANSCRIPT}']`), true);
+			await transcriptAlone(page);
 			// Back reopens it where the placement rule puts it: split off to the transcript's right again.
 			await page.browser.back();
 			await at(page, address(deployFix, ["~side", NOTES]));
@@ -481,8 +487,7 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 			await at(page, address(deployFix, ["~thing", plan]));
 			await page.browser.click(`[data-coding-area] [data-pane-close='${thingPane(plan)}']`);
 			await at(page, address(deployFix));
-			assert.equal(await groups(page), 1, "the transcript alone");
-			assert.equal(await visible(page, `[data-coding-area] [data-pane-solo='${TRANSCRIPT}']`), true);
+			await transcriptAlone(page);
 			noErrors(w);
 		} finally {
 			await w.close();

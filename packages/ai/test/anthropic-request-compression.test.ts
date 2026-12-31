@@ -36,12 +36,7 @@ const sse = [
 	.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
 	.join("");
 const response = () => new Response(sse, { headers: { "content-type": "text/event-stream" } });
-const directories: string[] = [];
-function directory() {
-	const dir = mkdtempSync(join(tmpdir(), "pi-compression-"));
-	directories.push(dir);
-	return dir;
-}
+
 function requestUrl(input: string | URL | Request): string {
 	if (typeof input === "string") {
 		return input;
@@ -59,32 +54,26 @@ function request(body: RequestInit["body"] = JSON.stringify({ text: content })):
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
-	for (const dir of directories.splice(0)) {
-		rmSync(dir, { recursive: true, force: true });
-	}
 });
 
 describe("direct Anthropic request gzip", () => {
-	it.each([
-		{ auth: { apiKey: "test-api-key" } satisfies AnthropicOptions, header: "x-api-key", expected: "test-api-key" },
+	it.each<{ name: string; auth: AnthropicOptions; header: string; expected: string }>([
+		{ name: "API key", auth: { apiKey: "test-api-key" }, header: "x-api-key", expected: "test-api-key" },
 		{
-			auth: { apiKey: "sk-ant-oat-test-oauth" } satisfies AnthropicOptions,
+			name: "OAuth token",
+			auth: { apiKey: "sk-ant-oat-test-oauth" },
 			header: "authorization",
 			expected: "Bearer sk-ant-oat-test-oauth",
 		},
 		{
-			auth: { headers: { Authorization: "Bearer test-header-token" } } satisfies AnthropicOptions,
+			name: "Authorization header",
+			auth: { headers: { Authorization: "Bearer test-header-token" } },
 			header: "authorization",
 			expected: "Bearer test-header-token",
 		},
-	])("compresses final SDK JSON losslessly with auth %j", async ({ auth, header, expected: expectedAuth }) => {
-		let sent: RequestInit | undefined;
+	])("compresses final SDK JSON losslessly with $name", async ({ auth, header, expected: expectedAuth }) => {
 		let finalPayload: Record<string, unknown> | undefined;
-		const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-			expect(requestUrl(input)).toBe(endpoint);
-			sent = init;
-			return response();
-		});
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => response());
 		const onResponse = vi.fn<NonNullable<AnthropicOptions["onResponse"]>>();
 		const result = await stream(model, context, {
 			...auth,
@@ -101,7 +90,8 @@ describe("direct Anthropic request gzip", () => {
 		expect(result.stopReason).toBe("stop");
 		expect(onResponse).toHaveBeenCalledOnce();
 		expect(fetch).toHaveBeenCalledOnce();
-		expect(sent?.body).toBeInstanceOf(Uint8Array);
+		const [input, sent] = fetch.mock.calls[0];
+		expect(requestUrl(input)).toBe(endpoint);
 		if (!(sent?.body instanceof Uint8Array)) {
 			throw new Error("Expected Uint8Array body");
 		}
@@ -149,8 +139,10 @@ describe("direct Anthropic request gzip", () => {
 		expect(fetch).toHaveBeenCalledOnce();
 	});
 
-	it("preserves federation token caching and never compresses token exchanges", async () => {
-		const identityTokenFile = join(directory(), "identity.jwt");
+	it("preserves federation token caching and never compresses token exchanges", async ({ onTestFinished }) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-compression-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const identityTokenFile = join(dir, "identity.jwt");
 		writeFileSync(identityTokenFile, "header.payload.signature");
 		const captured: Array<{ path: string; body: RequestInit["body"]; headers: Headers }> = [];
 		const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -268,19 +260,21 @@ describe("direct Anthropic request gzip", () => {
 });
 
 describe("gzip eligibility and runtime fallbacks", () => {
-	it.each([
-		[endpoint, request("{}")],
-		[endpoint, { ...request(), headers: { "content-type": "application/json", "Content-Encoding": "identity" } }],
-		[endpoint, { ...request(), headers: { "content-type": "application/json", "Content-Encoding": "gzip" } }],
-		[endpoint, { ...request(), headers: { "content-type": "text/plain" } }],
-		[endpoint, { ...request(), method: "GET" }],
-		[endpoint, request(new Uint8Array(2048))],
-		[endpoint, request(new Blob([content]))],
-		["https://api.anthropic.com/v1/oauth/token", request()],
-		["https://api.anthropic.com/v1/messages/count_tokens", request()],
-		["https://user@api.anthropic.com/v1/messages", request()],
-		["not a URL", request()],
-	] as const)("passes ineligible request through unchanged (%s)", async (url, init) => {
+	it.each<[string, string, RequestInit]>([
+		["below the byte threshold", endpoint, request("{}")],
+		[
+			"existing Content-Encoding",
+			endpoint,
+			{ ...request(), headers: { "content-type": "application/json", "Content-Encoding": "identity" } },
+		],
+		["non-JSON content type", endpoint, { ...request(), headers: { "content-type": "text/plain" } }],
+		["non-POST method", endpoint, { ...request(), method: "GET" }],
+		["non-string body", endpoint, request(new Uint8Array(2048))],
+		["token exchange path", "https://api.anthropic.com/v1/oauth/token", request()],
+		["nested path", "https://api.anthropic.com/v1/messages/count_tokens", request()],
+		["URL with credentials", "https://user@api.anthropic.com/v1/messages", request()],
+		["invalid URL", "not a URL", request()],
+	])("passes an ineligible request through unchanged: %s", async (_name, url, init) => {
 		const fetch = vi.fn<typeof globalThis.fetch>(async () => response());
 		await createAnthropicRequestCompressionFetch(fetch)(url, init);
 		expect(fetch).toHaveBeenCalledExactlyOnceWith(url, init);
@@ -302,9 +296,10 @@ describe("gzip eligibility and runtime fallbacks", () => {
 		if (!sent || !(sent.body instanceof Uint8Array)) {
 			throw new Error("Expected compressed request body");
 		}
-		expect(new Headers(sent.headers).get("content-encoding")).toBe("gzip");
-		expect(new Headers(sent.headers).has("content-length")).toBe(false);
-		expect(new Headers(sent.headers).get("x-test")).toBe("keep");
+		const sentHeaders = new Headers(sent.headers);
+		expect(sentHeaders.get("content-encoding")).toBe("gzip");
+		expect(sentHeaders.has("content-length")).toBe(false);
+		expect(sentHeaders.get("x-test")).toBe("keep");
 		expect(headers.get("content-length")).toBe("9999");
 		expect(headers.has("content-encoding")).toBe(false);
 		expect(gunzipSync(sent.body).toString()).toBe(body);

@@ -174,7 +174,7 @@ describe("the coding app's main area", { skip: BROWSER_SKIP }, () => {
 			const face = '[data-coding-session-settings="things"] [data-things-list]';
 			// Both documents, one inherited, fold into their kind's group, as on a place's face.
 			const documents = `${face} [data-things-kind-group="${DocumentKind.name}"]`;
-			await browser.settled(documents);
+			// The group can start below the viewport; click scrolls to it before pressing.
 			await browser.click(documents);
 			const planRow = `${face} [data-things-kind-item="${plan}"]`;
 			const notesRow = `${face} [data-things-kind-item="${notes}"]`;
@@ -209,7 +209,6 @@ describe("the coding app's main area", { skip: BROWSER_SKIP }, () => {
 			await browser.screenshot(join(SHOTS, "coding-settings-phone.png"));
 			const more = `${face} [data-things-row-more="${notes}"]`;
 			const actions = `[data-things-thing-sheet="${notes}"]`;
-			await browser.settled(more);
 			await browser.click(more);
 			await browser.settled(`${actions} [data-things-row-rename="${notes}"]`);
 			assert.equal(await browser.evaluate(`document.querySelector('${actions}')?.getAttribute("role")`), "dialog");
@@ -250,20 +249,16 @@ describe("the coding app's main area", { skip: BROWSER_SKIP }, () => {
 			await browser.settled(edit);
 			assert.ok(
 				await browser.evaluate(`(() => {
-					const head = document.querySelector('${header}');
-					const disable = document.querySelector('${drawer} [data-things-from-line="hide"]');
+					const toggle = document.querySelector('${drawer} [data-things-from-line="hide"]');
 					const home = document.querySelector('${edit}').closest("ul");
-					const sharesDivider = (above, below) => {
-						const line = parseFloat(getComputedStyle(above).borderBlockEndWidth);
-						return above.getBoundingClientRect().bottom - below.getBoundingClientRect().top === line;
-					};
-					return sharesDivider(head, disable) && sharesDivider(disable, home);
+					const line = parseFloat(getComputedStyle(toggle).borderBlockEndWidth);
+					return toggle.getBoundingClientRect().bottom - home.getBoundingClientRect().top === line;
 				})()`),
-				"Disable here shares a single divider with the header and Edit where it lives",
+				"the turn-off switch shares a single divider with Edit where it lives",
 			);
 			const note = `${drawer} [data-things-manage-note="hide"]`;
 			await browser.wait(`document.querySelector('${note}') !== null`);
-			assert.equal(await browser.text(note), "Disable here turns it off at this place and below; it stays in p3.");
+			assert.equal(await browser.text(note), "Turning this off applies to this session only; it stays on in p3.");
 			assert.equal(
 				await browser.evaluate(`document.querySelector('${note}').previousElementSibling?.textContent`),
 				"Manage",
@@ -298,18 +293,18 @@ describe("the coding app's main area", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(
 				`document.querySelector('${drawer}') === null && document.querySelector('${notesRow}') !== null`,
 			);
-			// The face's sections below its things, in a place's order: Inherit things, Share, Manage (Opens with).
-			assert.deepEqual(
-				await browser.evaluate(`(() => {
-					const tab = document.querySelector('[data-coding-session-settings="things"]');
-					const sections = ["[data-things-list]", "[data-things-inherit]", "[data-things-share-list]", "[data-things-manage]"];
-					return sections.map((section) => {
-						const at = tab.querySelector(section);
-						return at === null ? -1 : [...tab.querySelectorAll("*")].indexOf(at);
-					}).every((at, i, all) => at >= 0 && (i === 0 || at > all[i - 1]));
-				})()`),
-				true,
-			);
+			// The hub keeps the place's controls: Inherit things and Default view in General, and Share for this session.
+			for (const control of [
+				`${face} [data-things-topic="general"] [data-things-shows-things]`,
+				`${face} [data-things-topic="general"] [data-things-opens-with]`,
+				`[data-coding-session-settings="things"] [data-things-share="${w.deployFix}"]`,
+			]) {
+				assert.equal(
+					await browser.evaluate(`document.querySelector(${JSON.stringify(control)}) !== null`),
+					true,
+					control,
+				);
+			}
 			assert.deepEqual(browser.errors, []);
 			assert.deepEqual(w.page.server.errors, []);
 		} finally {
@@ -331,7 +326,7 @@ describe("the coding app's main area", { skip: BROWSER_SKIP }, () => {
 			await browser.click("[data-coding-action='pi.coding.settings']");
 			const body = '[data-pane-body][data-pane="side:pi.coding.session-settings"]';
 			const row = `${body} [data-coding-session-settings="things"] [data-things-row="${plan}"]`;
-			await browser.settled(row);
+			await browser.wait(`document.querySelector(${JSON.stringify(row)}) !== null`);
 			const overview = await browser.evaluate("location.pathname + location.search");
 			const groups = await browser.evaluate(
 				`document.querySelectorAll('[data-coding-area] [data-pane-group]').length`,
@@ -458,7 +453,6 @@ describe("the coding app's main area", { skip: BROWSER_SKIP }, () => {
 				const menu = viewport.phone ? `[data-things-thing-sheet="${thing}"]` : `[data-things-row-menu="${thing}"]`;
 				const rename = `${menu} [data-things-row-rename="${thing}"]`;
 				await w.page.open(globalSettings);
-				await browser.settled(trigger);
 				const before = (await browser.history()).index;
 				await browser.click(trigger);
 				await browser.settled(rename);

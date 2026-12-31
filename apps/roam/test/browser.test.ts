@@ -32,7 +32,7 @@ import {
 	PHONE,
 	SHOTS,
 } from "@earendil-works/pi-roam/v1/testing";
-import { CHROMIUM, profilePattern } from "../src/api/v1/testing/browser.ts";
+import { CHROMIUM, profilePattern, removeProfile } from "../src/api/v1/testing/browser.ts";
 import { chromiumPath } from "../src/api/v1/testing/chromium-path.ts";
 import { eventually } from "./until.ts";
 
@@ -415,7 +415,8 @@ describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
 		if (process.platform === "win32") return t.skip("ps lists the processes on a profile on macOS and Linux");
 		if (chromiumPath({ ...process.env, CHROMIUM_BIN: undefined }) === undefined)
 			return t.skip("no auto-detected Chromium: a CHROMIUM_BIN wrapper keeps its own lifetime");
-		const dir = await mkdtemp(join(tmpdir(), "pi-roam-owner-dies-"));
+		// Linux Chromium can abort at startup when its socket path under TMPDIR is too long.
+		const dir = await mkdtemp(join(process.platform === "linux" ? "/tmp" : tmpdir(), "pi-roam-owner-dies-"));
 		let host: ChildProcess | undefined;
 		let profile: string | undefined;
 		let output = "";
@@ -533,6 +534,7 @@ describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
 	it("exits only once its Chromium did: nothing answers on its port after a SIGTERM", async (t) => {
 		const dir = await mkdtemp(join(tmpdir(), "pi-roam-chromium-bin-"));
 		let child: ChildProcess | undefined;
+		let closed: Promise<void> | undefined;
 		try {
 			const spawned = spawn(
 				process.env.CHROMIUM_BIN || CHROMIUM!,
@@ -540,6 +542,10 @@ describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
 				{ stdio: "ignore", signal: t.signal },
 			);
 			child = spawned;
+			// Unlike "exit", "close" also fires if the process failed to spawn.
+			closed = new Promise((resolve) => {
+				spawned.once("close", () => resolve());
+			});
 			const exited = once(spawned, "exit");
 			let stopped = false;
 			const port = await Promise.race([
@@ -565,7 +571,8 @@ describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
 			await assert.rejects(fetch(version), "its Chromium ended with it");
 		} finally {
 			child?.kill("SIGKILL");
-			await rm(dir, { recursive: true, force: true });
+			await closed;
+			await removeProfile(dir);
 		}
 	});
 

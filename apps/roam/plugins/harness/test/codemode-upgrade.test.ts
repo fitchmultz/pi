@@ -1,3 +1,5 @@
+// Verifies that the upgraded code mode opens v1 settings and still serves v1 clients without changing the models switch.
+
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, defineFacet, until, withTicks } from "@earendil-works/pi-roam/v1";

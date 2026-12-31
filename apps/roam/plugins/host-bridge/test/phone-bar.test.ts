@@ -356,9 +356,10 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 				await back();
 				await wait(`!${element(DRAWER)}`);
 				await click(RAIL);
-				await wait(element("[data-coding-drawer] [data-coding-new-more]"));
+				await wait(element("[data-coding-drawer]"));
 				await settled(LEFT);
-				for (const selector of ["[data-coding-new]", "[data-command-menu-button]", "[data-coding-new-more]"]) {
+				for (const selector of ["[data-coding-new]", "[data-command-menu-button]", "[data-coding-rail-options]"]) {
+					await wait(element(`${LEFT} ${selector}`));
 					const button = element(`${LEFT} ${selector}`);
 					const hittable = await inFrame<boolean>(`(() => {
 						const button = ${button}, icon = button.querySelector("svg");
@@ -559,25 +560,65 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 			await inFrame('document.documentElement.dir = "rtl"');
 			assert.deepEqual(browser.errors, []);
 			await server.stop(context);
-			await wait(`${element("[data-connection]")} && ${element("[data-plugins-chip]")}`);
+			const reconnectButton = "[data-connection-reconnect]";
+			await wait(`${element(reconnectButton)} && ${element("[data-plugins-chip]")}`);
+			type Box = Awaited<ReturnType<typeof rect>>;
+			type Layout = Record<"bar" | "status" | "connection" | "reconnect" | "link" | "pluginIcon" | "menu", Box> & {
+				readonly hittable: boolean;
+			};
 			for (const dir of ["rtl", "ltr"]) {
 				await inFrame(`document.documentElement.dir = "${dir}"`);
 				for (const size of ["", "200%"]) {
 					await inFrame(`document.documentElement.style.fontSize = "${size}"`);
-					await inFrame(SETTLED);
-					const connection = await rect("[data-connection] svg");
-					const link = await rect("[data-plugins-link]");
-					const menu = await rect(MENU);
-					const trace = JSON.stringify({ dir, size, connection, link, menu });
-					assert.equal((await rect("[data-title-bar]")).bottom, PHONE.insets.top, trace);
+					// A retry can swap the reconnect control for the syncing icon between separate reads.
+					const layout = await eventually(async () => {
+						const sample = await inFrame<Layout | null>(`(async () => {
+							const button = ${element(reconnectButton)};
+							if (!button) return null;
+							await ${SETTLED};
+							if (!button.isConnected) return null;
+							const box = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
+							const reconnect = button.getBoundingClientRect().toJSON();
+							return {
+								bar: box("[data-title-bar]"),
+								status: box("[data-connection]"),
+								connection: box("[data-connection] svg"),
+								reconnect,
+								link: box("[data-plugins-link]"),
+								pluginIcon: box("[data-plugins-link] svg"),
+								menu: box(${JSON.stringify(MENU)}),
+								hittable: button.contains(document.elementFromPoint(
+									reconnect.left + reconnect.width / 2, reconnect.top + reconnect.height / 2,
+								)),
+							};
+						})()`);
+						assert.ok(sample, "waiting for the offline control to settle");
+						return sample;
+					});
+					const { bar, status, connection, reconnect, link, pluginIcon, menu, hittable } = layout;
+					const trace = JSON.stringify({ dir, size, ...layout });
+					// Reconnect can't fit in the host span. The menu stays pinned above the second row.
 					assert.ok(
-						link.left >= 164 && link.right + 4 === connection.left && connection.right + 4 === menu.left,
+						menu.right === PHONE.titlebarArea.x + PHONE.titlebarArea.width &&
+							menu.top >= PHONE.titlebarArea.y &&
+							menu.bottom <= PHONE.insets.top,
 						trace,
 					);
+					for (const control of [link, status]) {
+						assert.ok(
+							control.left >= bar.left &&
+								control.right <= bar.right &&
+								control.top >= PHONE.insets.top &&
+								control.bottom <= bar.bottom,
+							trace,
+						);
+					}
+					assert.ok(link.right <= status.left, trace);
 					assert.equal(connection.width, 20, trace);
 					assert.equal(connection.height, 20, trace);
-					assert.equal(center(connection), center(await rect("[data-plugins-link] svg")), trace);
-					assert.equal(center(connection), center(await rect(`${MENU} svg`)), trace);
+					assert.equal(center(connection), center(pluginIcon), trace);
+					assert.equal(center(connection), center(reconnect), trace);
+					assert.ok(hittable, trace);
 				}
 			}
 

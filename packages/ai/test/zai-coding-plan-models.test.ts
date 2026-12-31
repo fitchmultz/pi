@@ -28,18 +28,26 @@ it("exposes GLM-5.3-Flash on the China Coding Plan catalog", () => {
 	});
 });
 
-it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults", () => {
-	// The pinned catalog still serves Highspeed and GLM-5.2, which the live coding plan no longer lists.
-	const pinned = buildCatalog([zai], readCatalogSourcesSnapshot().sources, true).zai.chat;
+// The pinned catalog still serves Highspeed and GLM-5.2, which the live coding plan no longer lists.
+const pinned = buildCatalog([zai], readCatalogSourcesSnapshot().sources, true).zai.chat;
+
+it("keeps Completions and the native off toggle on pinned GLM-5.2", () => {
 	for (const id of ["glm-5.2", "glm-5.2-highspeed"]) {
-		expect(pinned.find((model) => model.id === id)).toMatchObject({
+		expect(
+			pinned.find((model) => model.id === id),
+			`zai/${id}`,
+		).toMatchObject({
 			api: "openai-completions",
 			thinkingLevelMap: { off: "none" },
 		});
 	}
-	for (const id of ["glm-5.3", "glm-5.3-flash", "glm-5.3-highspeed", "glm-5.4"] as const) {
+});
+
+it.each(["glm-5.3", "glm-5.3-flash", "glm-5.3-highspeed", "glm-5.4"] as const)(
+	"exposes %s on Z.AI via OpenAI Responses with verified compat defaults",
+	(id) => {
 		const model = id === "glm-5.3-highspeed" ? pinned.find((entry) => entry.id === id) : getBuiltinModel("zai", id);
-		expect(model, `zai/${id}`).toMatchObject({
+		expect(model).toMatchObject({
 			id,
 			provider: "zai",
 			api: "openai-responses",
@@ -64,7 +72,10 @@ it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults"
 				supportsLongCacheRetention: false,
 			},
 		});
-	}
+	},
+);
+
+it("lists image input on both GLM-5.4 routes but video only on the China Coding Plan", () => {
 	expect(getBuiltinModel("zai", "glm-5.4").input).toEqual(["text", "image"]);
 	expect(getBuiltinModel("zai-coding-cn", "glm-5.4")).toMatchObject({
 		id: "glm-5.4",
@@ -78,14 +89,19 @@ it("exposes GLM-5.3+ on Z.AI via OpenAI Responses with verified compat defaults"
 			supportsMidConvoSystemMessages: true,
 		},
 	});
-	expect(isZaiMidConvoSystemModel("glm-5.3")).toBe(true);
-	expect(isZaiMidConvoSystemModel("glm-5.4")).toBe(true);
-	expect(isZaiMidConvoSystemModel("glm-5.5")).toBe(true);
-	expect(isZaiMidConvoSystemModel("glm-6")).toBe(true);
-	expect(isZaiMidConvoSystemModel("glm-6.1-flash")).toBe(true);
-	expect(isZaiMidConvoSystemModel("glm-5.2")).toBe(false);
-	expect(isZaiMidConvoSystemModel("glm-5-turbo")).toBe(false);
-	expect(isZaiMidConvoSystemModel("glm-4.7")).toBe(false);
+});
+
+it.each([
+	["glm-5.3", true],
+	["glm-5.4", true],
+	["glm-5.5", true],
+	["glm-6", true],
+	["glm-6.1-flash", true],
+	["glm-5.2", false],
+	["glm-5-turbo", false],
+	["glm-4.7", false],
+] as const)("recognizes mid-conversation system support on %s as %s", (id, supported) => {
+	expect(isZaiMidConvoSystemModel(id)).toBe(supported);
 });
 
 it("lists the published API-equivalent rates for GLM-5.3 and GLM-5.4", () => {

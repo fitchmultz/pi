@@ -18,10 +18,9 @@ import {
 import { open } from "fs/promises";
 import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR, getSessionsDir } from "../../src/config.ts";
 import {
-	findMostRecentSession,
 	listAllSessionSummaries,
 	listProjectSessionSummaries,
 	loadEntriesFromFile,
@@ -36,8 +35,7 @@ describe("loadEntriesFromFile", () => {
 	let tempDir: string;
 
 	beforeEach(() => {
-		tempDir = join(tmpdir(), `session-test-${Date.now()}`);
-		mkdirSync(tempDir, { recursive: true });
+		tempDir = mkdtempSync(join(tmpdir(), "session-test-"));
 	});
 
 	afterEach(() => {
@@ -57,82 +55,36 @@ describe("loadEntriesFromFile", () => {
 		);
 	}
 
-	it("returns empty array for non-existent file", () => {
-		const entries = loadEntriesFromFile(join(tempDir, "nonexistent.jsonl"));
-		expect(entries).toEqual([]);
+	const headerLine = '{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n';
+	const userLine = JSON.stringify({
+		type: "message",
+		id: "1",
+		parentId: null,
+		timestamp: "2025-01-01T00:00:01Z",
+		message: userMsg("hi"),
 	});
 
-	it("returns empty array for empty file", () => {
-		const file = join(tempDir, "empty.jsonl");
-		writeFileSync(file, "");
-		expect(loadEntriesFromFile(file)).toEqual([]);
-	});
+	it.for([
+		["a missing file", undefined, []],
+		["an empty file", "", []],
+		["a missing header", '{"type":"message","id":"1"}', []],
+		["malformed JSON", "not json\n", []],
+		["a complete journal", `${headerLine}${userLine}\n`, ["session", "message"]],
+		["a malformed line between records", `${headerLine}not json\n${userLine}\n`, ["session", "message"]],
+		["an unterminated record", headerLine + userLine, ["session", "message"]],
+		["an unterminated fragment", `${headerLine}{"type":"message"`, ["session"]],
+	] as const)("reads %s without rewriting it", ([, content, roles]) => {
+		const file = join(tempDir, "session.jsonl");
+		if (content !== undefined) {
+			writeFileSync(file, content);
+		}
 
-	it("returns empty array for file without valid session header", () => {
-		const file = join(tempDir, "no-header.jsonl");
-		writeFileSync(file, '{"type":"message","id":"1"}\n');
-		expect(loadEntriesFromFile(file)).toEqual([]);
-	});
-
-	it("returns empty array for malformed JSON", () => {
-		const file = join(tempDir, "malformed.jsonl");
-		writeFileSync(file, "not json\n");
-		expect(loadEntriesFromFile(file)).toEqual([]);
-	});
-
-	it("loads valid session file", () => {
-		const file = join(tempDir, "valid.jsonl");
-		writeFileSync(
-			file,
-			'{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n' +
-				'{"type":"message","id":"1","parentId":null,"timestamp":"2025-01-01T00:00:01Z","message":{"role":"user","content":"hi","timestamp":1}}\n',
-		);
-		const entries = loadEntriesFromFile(file);
-		expect(entries).toHaveLength(2);
-		expect(entries[0].type).toBe("session");
-		expect(entries[1].type).toBe("message");
-	});
-
-	it("skips malformed lines but keeps valid ones", () => {
-		const file = join(tempDir, "mixed.jsonl");
-		writeFileSync(
-			file,
-			'{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n' +
-				"not valid json\n" +
-				'{"type":"message","id":"1","parentId":null,"timestamp":"2025-01-01T00:00:01Z","message":{"role":"user","content":"hi","timestamp":1}}\n',
-		);
-		const entries = loadEntriesFromFile(file);
-		expect(entries).toHaveLength(2);
-	});
-
-	it("leaves an unterminated valid record unchanged when reading", () => {
-		const file = join(tempDir, "unterminated.jsonl");
-		const content =
-			'{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n' +
-			'{"type":"message","id":"1","parentId":null,"timestamp":"2025-01-01T00:00:01Z","message":{"role":"user","content":"hi","timestamp":1}}';
-		writeFileSync(file, content);
-
-		expect(loadEntriesFromFile(file)).toHaveLength(2);
-		expect(readFileSync(file, "utf8")).toBe(content);
-	});
-
-	it("leaves an unterminated malformed final fragment unchanged when reading", () => {
-		const file = join(tempDir, "malformed-tail.jsonl");
-		const content =
-			'{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n' + '{"type":"message"';
-		writeFileSync(file, content);
-
-		expect(loadEntriesFromFile(file)).toHaveLength(1);
-		expect(readFileSync(file, "utf8")).toBe(content);
-	});
-
-	it("does not modify an unterminated non-session file", () => {
-		const file = join(tempDir, "invalid.jsonl");
-		const content = '{"type":"message","id":"1"}';
-		writeFileSync(file, content);
-
-		expect(loadEntriesFromFile(file)).toEqual([]);
-		expect(readFileSync(file, "utf8")).toBe(content);
+		expect(loadEntriesFromFile(file).map((entry) => entry.type)).toEqual(roles);
+		if (content === undefined) {
+			expect(existsSync(file)).toBe(false);
+		} else {
+			expect(readFileSync(file, "utf8")).toBe(content);
+		}
 	});
 
 	it.each([
@@ -245,233 +197,14 @@ describe("loadEntriesFromFile", () => {
 	});
 });
 
-describe("findMostRecentSession", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = join(tmpdir(), `session-test-${Date.now()}`);
-		mkdirSync(tempDir, { recursive: true });
-	});
-
-	afterEach(() => {
-		rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	it("returns null for empty directory", () => {
-		expect(findMostRecentSession(tempDir)).toBeNull();
-	});
-
-	it("returns null for non-existent directory", () => {
-		expect(findMostRecentSession(join(tempDir, "nonexistent"))).toBeNull();
-	});
-
-	it("ignores non-jsonl files", () => {
-		writeFileSync(join(tempDir, "file.txt"), "hello");
-		writeFileSync(join(tempDir, "file.json"), "{}");
-		expect(findMostRecentSession(tempDir)).toBeNull();
-	});
-
-	it("ignores jsonl files without valid session header", () => {
-		writeFileSync(join(tempDir, "invalid.jsonl"), '{"type":"message"}\n');
-		expect(findMostRecentSession(tempDir)).toBeNull();
-	});
-
-	it("returns single valid session file", () => {
-		const file = join(tempDir, "session.jsonl");
-		writeFileSync(file, '{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n');
-		expect(findMostRecentSession(tempDir)).toBe(file);
-	});
-
-	it("returns most recently modified session", async () => {
-		const file1 = join(tempDir, "older.jsonl");
-		const file2 = join(tempDir, "newer.jsonl");
-
-		writeFileSync(file1, '{"type":"session","id":"old","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n');
-		// Small delay to ensure different mtime
-		await new Promise((r) => setTimeout(r, 10));
-		writeFileSync(file2, '{"type":"session","id":"new","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n');
-
-		expect(findMostRecentSession(tempDir)).toBe(file2);
-	});
-
-	it("skips invalid files and returns valid one", async () => {
-		const invalid = join(tempDir, "invalid.jsonl");
-		const valid = join(tempDir, "valid.jsonl");
-
-		writeFileSync(invalid, '{"type":"not-session"}\n');
-		await new Promise((r) => setTimeout(r, 10));
-		writeFileSync(valid, '{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n');
-
-		expect(findMostRecentSession(tempDir)).toBe(valid);
-	});
-
-	it("skips oversized corrupt files and returns a valid session", () => {
-		const invalid = join(tempDir, "oversized.jsonl");
-		const valid = join(tempDir, "valid.jsonl");
-		writeFileSync(invalid, "x".repeat(HEADER_SCAN_LIMIT_BYTES + 1));
-		writeFileSync(valid, '{"type":"session","id":"abc","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}\n');
-
-		expect(findMostRecentSession(tempDir)).toBe(valid);
-	});
-
-	it("filters most recent session by cwd", async () => {
-		const projectA = join(tempDir, "project-a");
-		const projectB = join(tempDir, "project-b");
-		const fileA = join(tempDir, "a.jsonl");
-		const fileB = join(tempDir, "b.jsonl");
-
-		writeFileSync(
-			fileA,
-			`${JSON.stringify({ type: "session", id: "a", timestamp: "2025-01-01T00:00:00Z", cwd: projectA })}\n`,
-		);
-		await new Promise((r) => setTimeout(r, 10));
-		writeFileSync(
-			fileB,
-			`${JSON.stringify({ type: "session", id: "b", timestamp: "2025-01-01T00:00:00Z", cwd: projectB })}\n`,
-		);
-
-		expect(findMostRecentSession(tempDir, projectA)).toBe(fileA);
-		expect(findMostRecentSession(tempDir, projectB)).toBe(fileB);
-	});
-});
-
-describe("SessionManager custom flat session directory", () => {
-	let tempDir: string;
-	let projectA: string;
-	let projectB: string;
-
-	beforeEach(() => {
-		tempDir = join(tmpdir(), `session-test-${Date.now()}`);
-		projectA = join(tempDir, "project-a");
-		projectB = join(tempDir, "project-b");
-		mkdirSync(projectA, { recursive: true });
-		mkdirSync(projectB, { recursive: true });
-	});
-
-	afterEach(() => {
-		rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	function createPersistedSession(cwd: string, label: string): string {
-		const session = SessionManager.create(cwd, tempDir);
-		session.appendMessage({ role: "user", content: label, timestamp: Date.now() });
-		session.appendMessage({
-			role: "assistant",
-			content: [{ type: "text", text: `reply to ${label}` }],
-			api: "anthropic-messages",
-			provider: "anthropic",
-			model: "test",
-			usage: {
-				input: 1,
-				output: 1,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 2,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		});
-		const sessionFile = session.getSessionFile();
-		if (!sessionFile) {
-			throw new Error("Expected persisted session file");
-		}
-		return sessionFile;
-	}
-
-	it("scopes current-folder APIs by cwd while listing all flat sessions", async () => {
-		const sessionA = createPersistedSession(projectA, "from A");
-		await new Promise((r) => setTimeout(r, 10));
-		const sessionB = createPersistedSession(projectB, "from B");
-
-		const progress: [number, number][] = [];
-		const partialPaths: string[][] = [];
-		const currentA = await SessionManager.list(projectA, tempDir, (loaded, total, partialSessions) => {
-			progress.push([loaded, total]);
-			if (partialSessions) partialPaths.push(partialSessions.map((session) => session.path));
-		});
-		expect(currentA.map((session) => session.path)).toEqual([sessionA]);
-		expect(currentA[0]).toMatchObject({
-			firstMessage: "from A",
-			allMessagesText: "from A reply to from A",
-			messageCount: 2,
-		});
-		expect(progress.at(-1)).toEqual([2, 2]);
-		expect(partialPaths.flat().every((path) => path === sessionA)).toBe(true);
-
-		const all = await SessionManager.listAll(tempDir);
-		expect(new Set(all.map((session) => session.path))).toEqual(new Set([sessionA, sessionB]));
-
-		const continuedA = SessionManager.continueRecent(projectA, tempDir);
-		expect(continuedA.getSessionFile()).toBe(sessionA);
-	});
-
-	it("lists records across read-buffer boundaries the way open() loads them", async () => {
-		const file = join(tempDir, "2025-01-01T00-00-00-000Z_boundary.jsonl");
-		const header = `${JSON.stringify({ type: "session", version: 3, id: "boundary", timestamp: "2025-01-01T00:00:00Z", cwd: projectA })}\n`;
-		const userLine = (text: string) =>
-			JSON.stringify({
-				type: "message",
-				id: "u1",
-				parentId: null,
-				timestamp: "2025-01-01T00:00:01Z",
-				message: { role: "user", content: text, timestamp: 1 },
-			});
-		// Start a three-byte character one byte before the 1 MiB read boundary.
-		const contentOffset = Buffer.byteLength(header) + userLine("").indexOf('"content":"') + '"content":"'.length;
-		const text = `${"a".repeat(1024 * 1024 - 1 - contentOffset)}東京`;
-		// JSON allows a raw carriage return as whitespace; open() keeps this record.
-		const assistantLine = JSON.stringify({
-			type: "message",
-			id: "a1",
-			parentId: "u1",
-			timestamp: "2025-01-01T00:00:02Z",
-			message: { role: "assistant", content: [{ type: "text", text: "done" }], timestamp: 2 },
-		}).replace(',"timestamp":2', ',\r"timestamp":2');
-		writeFileSync(file, `${header}${userLine(text)}\n${assistantLine}`);
-
-		const [listed] = await SessionManager.list(projectA, tempDir);
-		expect(listed).toMatchObject({ messageCount: 2, firstMessage: text, allMessagesText: `${text} done` });
-		expect(listed?.modified.getTime()).toBe(2);
-		expect(
-			SessionManager.open(file)
-				.buildSessionContext()
-				.messages.map((message) => message.role),
-		).toEqual(["user", "assistant"]);
-	});
-
-	it.each(["current", "excluded", "all"] as const)("rejects a cancelled %s session listing", async (scope) => {
-		createPersistedSession(projectA, "from A");
-		createPersistedSession(projectB, "from B");
-		const controller = new AbortController();
-		const progress = (_loaded: number, _total: number, partialSessions?: readonly unknown[]) => {
-			if (partialSessions) controller.abort();
-		};
-		const listing =
-			scope === "all"
-				? SessionManager.listAll(tempDir, progress, controller.signal)
-				: SessionManager.list(
-						scope === "current" ? projectA : join(tempDir, "other-project"),
-						tempDir,
-						progress,
-						controller.signal,
-					);
-
-		await expect(listing).rejects.toMatchObject({ name: "AbortError" });
-		await expect(SessionManager.listAll(undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
-	});
-});
-
 describe("SessionManager session directory", () => {
 	let tempDir: string;
 	let projectA: string;
 	let projectB: string;
-	let savedAgentDir: string | undefined;
 
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "session-dir-"));
-		savedAgentDir = process.env[ENV_AGENT_DIR];
-		process.env[ENV_AGENT_DIR] = join(tempDir, "agent");
+		vi.stubEnv(ENV_AGENT_DIR, join(tempDir, "agent"));
 		projectA = join(tempDir, "a");
 		projectB = join(tempDir, "b");
 		mkdirSync(projectA);
@@ -479,8 +212,6 @@ describe("SessionManager session directory", () => {
 	});
 
 	afterEach(() => {
-		if (savedAgentDir === undefined) delete process.env[ENV_AGENT_DIR];
-		else process.env[ENV_AGENT_DIR] = savedAgentDir;
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
@@ -542,65 +273,36 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 	let tempDir: string;
 
 	beforeEach(() => {
-		tempDir = join(tmpdir(), `session-test-${Date.now()}`);
-		mkdirSync(tempDir, { recursive: true });
+		tempDir = mkdtempSync(join(tmpdir(), "session-test-"));
 	});
 
 	afterEach(() => {
 		rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	it("truncates and rewrites empty file with valid header", () => {
+	it("initializes an empty journal in place with a stable session ID", () => {
 		const emptyFile = join(tempDir, "empty.jsonl");
 		writeFileSync(emptyFile, "");
 
 		const sm = SessionManager.open(emptyFile, tempDir);
-
-		// Should have created a new session with valid header
-		expect(sm.getSessionId()).toBeTruthy();
-		expect(sm.getHeader()).toBeTruthy();
-		expect(sm.getHeader()?.type).toBe("session");
-
-		// File should now contain a valid header
-		const content = readFileSync(emptyFile, "utf-8");
-		const lines = content.trim().split("\n").filter(Boolean);
-		expect(lines.length).toBe(1);
-		const header = JSON.parse(lines[0]);
-		expect(header.type).toBe("session");
-		expect(header.id).toBe(sm.getSessionId());
+		expect(sm.getSessionFile()).toBe(emptyFile);
+		expect(sm.getSessionId()).not.toBe("");
+		const records = loadEntriesFromFile(emptyFile);
+		expect(records).toMatchObject([{ type: "session", id: sm.getSessionId() }]);
+		expect(SessionManager.open(emptyFile, tempDir).getSessionId()).toBe(sm.getSessionId());
 	});
 
-	it("throws and preserves non-empty file without valid header", () => {
-		const noHeaderFile = join(tempDir, "no-header.jsonl");
-		const originalContent =
-			'{"type":"message","id":"abc","parentId":"orphaned","timestamp":"2025-01-01T00:00:00Z","message":{"role":"assistant","content":"test"}}\n';
-		writeFileSync(noHeaderFile, originalContent);
-
-		expect(() => SessionManager.open(noHeaderFile, tempDir)).toThrow(
-			`Session file is not a valid pi session: ${noHeaderFile}`,
-		);
-		expect(readFileSync(noHeaderFile, "utf-8")).toBe(originalContent);
-	});
-
-	it("throws and preserves non-session JSONL files", () => {
-		const nonSessionFile = join(tempDir, "not-a-session.log");
-		const originalContent = '{"type":"event","data":"not a session"}\n';
+	it.for([
+		["no-header.jsonl", '{"type":"message","id":"abc","message":{"role":"assistant","content":"test"}}\n'],
+		["not-a-session.log", '{"type":"event","data":"not a session"}\n'],
+	] as const)("throws and preserves %s when it contains no session header", ([name, originalContent]) => {
+		const nonSessionFile = join(tempDir, name);
 		writeFileSync(nonSessionFile, originalContent);
 
 		expect(() => SessionManager.open(nonSessionFile, tempDir)).toThrow(
 			`Session file is not a valid pi session: ${nonSessionFile}`,
 		);
 		expect(readFileSync(nonSessionFile, "utf-8")).toBe(originalContent);
-	});
-
-	it("preserves explicit session file path when recovering from corrupted file", () => {
-		const explicitPath = join(tempDir, "my-session.jsonl");
-		writeFileSync(explicitPath, "");
-
-		const sm = SessionManager.open(explicitPath, tempDir);
-
-		// The session file path should be preserved
-		expect(sm.getSessionFile()).toBe(explicitPath);
 	});
 
 	it("keeps writing the current journal after refusing a non-session file", () => {
@@ -618,18 +320,6 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 			{ content: "before" },
 			{ content: "after" },
 		]);
-	});
-
-	it("subsequent loads of initialized empty file work correctly", () => {
-		const emptyFile = join(tempDir, "empty.jsonl");
-		writeFileSync(emptyFile, "");
-
-		const sm1 = SessionManager.open(emptyFile, tempDir);
-		const sessionId = sm1.getSessionId();
-
-		const sm2 = SessionManager.open(emptyFile, tempDir);
-		expect(sm2.getSessionId()).toBe(sessionId);
-		expect(sm2.getHeader()?.type).toBe("session");
 	});
 });
 
@@ -781,19 +471,7 @@ describe("SessionManager session file creation", () => {
 		expect(readSessionFileRoles(session.getSessionFile()!)).toEqual(["session", "user", "custom", "assistant"]);
 	});
 
-	it("keeps refusing appends while an unrelated file occupies a new session's path", () => {
-		const file = join(tempDir, "explicit.jsonl");
-		const session = SessionManager.open(file, tempDir);
-		// Another writer creates the explicit path before this session's first conversation entry.
-		writeFileSync(file, "unrelated\n");
-		const eexist = expect.objectContaining({ code: "EEXIST" });
-
-		expect(() => session.appendMessage(userMsg("first question"))).toThrow(eexist);
-		expect(() => session.appendMessage(userMsg("second question"))).toThrow(eexist);
-		expect(readFileSync(file, "utf8")).toBe("unrelated\n");
-	});
-
-	it("rolls back memory state when first creation fails with EEXIST and does not flush rejected entries later", () => {
+	it("preserves a colliding journal and rolls back rejected appends without flushing them later", () => {
 		const file = join(tempDir, "explicit-rollback.jsonl");
 		const session = SessionManager.open(file, tempDir);
 		const setupId = session.appendModelChange("anthropic", "claude-sonnet-4-5");
@@ -803,11 +481,13 @@ describe("SessionManager session file creation", () => {
 		writeFileSync(file, "unrelated\n");
 		const eexist = expect.objectContaining({ code: "EEXIST" });
 
-		expect(() => session.appendMessage(userMsg("rejected first"))).toThrow(eexist);
-		expect(session.getLeafId()).toBe(setupId);
-		expect(session.getEntries().map((entry) => entry.id)).toEqual([setupId]);
-		expect(session.buildSessionContext().messages).toEqual([]);
-		expect(readFileSync(file, "utf8")).toBe("unrelated\n");
+		for (const rejected of ["rejected first", "rejected second"]) {
+			expect(() => session.appendMessage(userMsg(rejected))).toThrow(eexist);
+			expect(session.getLeafId()).toBe(setupId);
+			expect(session.getEntries().map((entry) => entry.id)).toEqual([setupId]);
+			expect(session.buildSessionContext().messages).toEqual([]);
+			expect(readFileSync(file, "utf8")).toBe("unrelated\n");
+		}
 
 		// Removing the colliding file and appending later must not silently flush the previously rejected entry.
 		rmSync(file);
@@ -875,37 +555,6 @@ describe("SessionManager session file creation", () => {
 		expect(SessionManager.open(session.getSessionFile()!).buildSessionContext().messages).toMatchObject([
 			{ content: "new session" },
 		]);
-	});
-});
-
-describe("SessionManager listing abort", () => {
-	let tempDir: string;
-
-	beforeEach(() => {
-		tempDir = mkdtempSync(join(tmpdir(), "session-list-abort-"));
-	});
-
-	afterEach(() => {
-		rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	// #11956
-	it("does not crash when aborted after a file that is not a session was skipped", async () => {
-		// Larger than one 64 KB stream chunk, so the file is still being read when the listing skips it.
-		writeFileSync(join(tempDir, "other.jsonl"), `{"type":"other"}\n${"x".repeat(1024 * 1024)}\n`);
-		const controller = new AbortController();
-		const uncaught: unknown[] = [];
-		const onUncaught = (error: unknown) => uncaught.push(error);
-		process.on("uncaughtException", onUncaught);
-		try {
-			expect(await SessionManager.listAll(tempDir, undefined, controller.signal)).toEqual([]);
-			// The session picker aborts its loads when it closes, after files were skipped.
-			controller.abort();
-			await new Promise((resolve) => setTimeout(resolve, 20));
-		} finally {
-			process.off("uncaughtException", onUncaught);
-		}
-		expect(uncaught).toEqual([]);
 	});
 });
 

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { getSystemMessageText, renderSystemMessageUpdate, type SystemMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
+import { loadExportTemplate } from "./export-html-test-utils.ts";
 
 interface SystemHelpers {
 	getSystemMessageText(message: SystemMessage): string;
@@ -81,9 +82,15 @@ describe("export HTML system messages", () => {
 		expect(helpers.isLeadingSystemEntry({ id: "s2", parentId: "c1" })).toBe(false);
 	});
 
-	it("renders system entries in the transcript", () => {
-		expect(templateJs).toMatch(/if \(msg\.role === 'system'\) \{\s*let html = '';/);
-		expect(templateJs).toContain("renderSystemPromptBlock('System Prompt', text)");
-		expect(templateJs).toContain("renderToolsList('Available Tools', msg.toolsAdded)");
+	it("renders leading and update system entries in the transcript", () => {
+		const runtime = loadExportTemplate({ entries, leafId: "s2" }, false);
+		const leadingHtml = runtime.renderEntryById("s1");
+		const updateHtml = runtime.renderEntryById("s2");
+
+		expect(leadingHtml).toContain("System Prompt");
+		expect(leadingHtml).toContain("Available Tools");
+		expect(leadingHtml).toContain("read");
+		expect(updateHtml).toContain("Extra instructions");
+		expect(updateHtml).toContain("bash");
 	});
 });

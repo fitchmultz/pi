@@ -1139,7 +1139,7 @@ async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, 
  * by a pattern is killed (process.md "Check"). One still running then is reported, and the profile removed all the
  * same.
  */
-async function removeProfile(profile: string): Promise<void> {
+export async function removeProfile(profile: string): Promise<void> {
 	const until = Date.now() + CLOSE_GRACE;
 	for (let running = await helpersOf(profile); running.length > 0; running = await helpersOf(profile)) {
 		if (Date.now() >= until) {

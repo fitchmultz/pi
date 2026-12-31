@@ -49,13 +49,20 @@ describe("PIF-369: structured Gemini quota failures", () => {
 		};
 		for (const target of [model, GOOGLE_AI_ULTRA_MODELS["gemini-4-neon"]]) {
 			const reject = () => Response.json({ error }, { status: 429, headers: { "retry-after": "0" } });
-			const failure = await streamSimple(target, context, { apiKey, headers, fetch: async () => reject() }).result();
-			expect(failure.stopReason).toBe("error");
-			expect.soft(isRetryableAssistantError(failure), failure.errorMessage).toBe(retryable);
 			const fetch = vi.fn<typeof globalThis.fetch>(async () => success()).mockResolvedValueOnce(reject());
 			const result = await streamSimple(target, context, { apiKey, headers, fetch, maxRetries: 1 }).result();
 			expect.soft(fetch).toHaveBeenCalledTimes(retryable ? 2 : 1);
 			expect.soft(result.stopReason, result.errorMessage).toBe(retryable ? "stop" : "error");
+			const failure = retryable
+				? await streamSimple(target, context, {
+						apiKey,
+						headers,
+						fetch: async () => reject(),
+						maxRetries: 0,
+					}).result()
+				: result;
+			expect(failure.stopReason).toBe("error");
+			expect.soft(isRetryableAssistantError(failure), failure.errorMessage).toBe(retryable);
 		}
 	});
 

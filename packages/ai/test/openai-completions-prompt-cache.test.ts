@@ -64,20 +64,14 @@ vi.mock("openai", () => {
 });
 
 describe("openai-completions prompt caching", () => {
-	const originalEnv = process.env.PI_CACHE_RETENTION;
-
 	beforeEach(() => {
 		mockState.lastParams = undefined;
 		mockState.lastClientOptions = undefined;
-		delete process.env.PI_CACHE_RETENTION;
+		vi.stubEnv("PI_CACHE_RETENTION", undefined);
 	});
 
 	afterEach(() => {
-		if (originalEnv === undefined) {
-			delete process.env.PI_CACHE_RETENTION;
-		} else {
-			process.env.PI_CACHE_RETENTION = originalEnv;
-		}
+		vi.unstubAllEnvs();
 	});
 
 	function createModel(overrides: Partial<Model<"openai-completions">> = {}): Model<"openai-completions"> {
@@ -185,7 +179,7 @@ describe("openai-completions prompt caching", () => {
 	});
 
 	it("respects disabled caching on an opted-in proxy", async () => {
-		process.env.PI_CACHE_RETENTION = "long";
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
 		const model = createModel({
 			baseUrl: "https://proxy.example.com/v1",
 			compat: { promptCacheKeyMode: "enabled" },
@@ -236,7 +230,7 @@ describe("openai-completions prompt caching", () => {
 	});
 
 	it("uses PI_CACHE_RETENTION for direct OpenAI requests", async () => {
-		process.env.PI_CACHE_RETENTION = "long";
+		vi.stubEnv("PI_CACHE_RETENTION", "long");
 		const { payload } = await captureRequest({ sessionId: "session-env" });
 
 		expect(payload?.prompt_cache_key).toBe("session-env");

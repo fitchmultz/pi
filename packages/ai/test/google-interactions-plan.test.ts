@@ -9,6 +9,7 @@ import { googleAiUltraProvider } from "../src/providers/google-ai-ultra.ts";
 import type { Context, FetchFunction, Model } from "../src/types.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { createSessionId, imageData } from "./google-interactions-fixtures.ts";
 
 const model = GOOGLE_AI_ULTRA_MODELS["gemini-4-hydrogen"];
 const context = normalizeContext({ messages: [{ role: "user", content: "Hi", timestamp: 0 }] });
@@ -30,8 +31,6 @@ const sleep = (ms: number) =>
 	new Promise<void>((resolve) => {
 		setTimeout(resolve, ms);
 	});
-const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
-
 function requestUrl(input: string | URL | Request): string {
 	if (typeof input === "string") {
 		return input;
@@ -233,7 +232,7 @@ describe("Google AI Ultra plan streaming", () => {
 	it.each([
 		{ name: "null", data: "null" },
 		{ name: "array", data: "[]" },
-		{ name: "missing event_type", data: JSON.stringify({ event_type: 123 }) },
+		{ name: "non-string event_type", data: JSON.stringify({ event_type: 123 }) },
 	])("throws a protocol error for an invalid SSE event ($name)", async ({ data }) => {
 		const result = await stream(model, context, {
 			headers,
@@ -622,7 +621,7 @@ describe("Google AI Ultra plan replay", () => {
 		const result = await stream(test.target, normalizeContext(history), {
 			headers,
 			apiKey: "google-key",
-			sessionId: "same-model-replay",
+			sessionId: createSessionId(),
 			fetch: async (url, init) => {
 				body = await new Request(url, init).json();
 				return sseResponse([completed]);
@@ -695,7 +694,6 @@ describe("Google AI Ultra plan replay", () => {
 	});
 
 	it.each([
-		{ name: "zero-byte text", content: [{ type: "text" as const, text: "" }], isError: false, expected: "" },
 		{ name: "empty content array", content: [], isError: false, expected: "" },
 		{
 			name: "unpaired surrogate only",

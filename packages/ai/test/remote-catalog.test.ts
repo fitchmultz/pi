@@ -4,7 +4,7 @@ import {
 	CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL,
 } from "../src/api/cloudflare.ts";
 import { openAiPersistentModeSupport } from "../src/api/openai-catalog.ts";
-import { getBuiltinModel, getBuiltinModels } from "../src/providers/all.ts";
+import { getBuiltinModel } from "../src/providers/all.ts";
 import { isUsableCatalogModel, mergeRemoteCatalogModels, normalizeCatalogModel } from "../src/remote-catalog.ts";
 import type { Api, Model } from "../src/types.ts";
 
@@ -25,12 +25,14 @@ function astraModel<TApi extends Api>(api: TApi, overrides: Partial<Model<TApi>>
 }
 
 describe("openAiPersistentModeSupport", () => {
-	it("matches gpt-6.3-astra on Responses APIs, including provider prefixes", () => {
-		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-responses" })).toBe(true);
-		expect(openAiPersistentModeSupport({ id: "openai/gpt-6.3-astra", api: "azure-openai-responses" })).toBe(true);
-		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-codex-responses" })).toBe(true);
-		expect(openAiPersistentModeSupport({ id: "gpt-6.3-astra", api: "openai-completions" })).toBeUndefined();
-		expect(openAiPersistentModeSupport({ id: "gpt-6.2-astra", api: "openai-responses" })).toBeUndefined();
+	it.each([
+		["gpt-6.3-astra", "openai-responses", true],
+		["openai/gpt-6.3-astra", "azure-openai-responses", true],
+		["gpt-6.3-astra", "openai-codex-responses", true],
+		["gpt-6.3-astra", "openai-completions", undefined],
+		["gpt-6.2-astra", "openai-responses", undefined],
+	] as const)("reports persistent mode for %s via %s as %s", (id, api, expected) => {
+		expect(openAiPersistentModeSupport({ id, api })).toBe(expected);
 	});
 });
 
@@ -59,28 +61,32 @@ describe("isUsableCatalogModel", () => {
 		contextWindow: 64000,
 	};
 
-	it("accepts chat, image and classifier rows", () => {
-		expect(isUsableCatalogModel(chat)).toBe(true);
-		expect(isUsableCatalogModel({ ...chat, type: "chat" })).toBe(true);
-		expect(isUsableCatalogModel(image)).toBe(true);
-		expect(isUsableCatalogModel({ ...image, output: ["text", "image"] })).toBe(true);
-		expect(isUsableCatalogModel(classifier)).toBe(true);
+	it.each([
+		{ name: "legacy chat", value: chat },
+		{ name: "explicit chat", value: { ...chat, type: "chat" } },
+		{ name: "image-only output", value: image },
+		{ name: "mixed image output", value: { ...image, output: ["text", "image"] } },
+		{ name: "classifier", value: classifier },
+	])("accepts a valid $name row", ({ value }) => {
+		expect(isUsableCatalogModel(value)).toBe(true);
 	});
 
-	it("rejects rows missing identity, input, cost tiers, image output or classifier context", () => {
-		const { input: _input, ...missingInput } = chat;
-		const { provider: _provider, ...missingProvider } = chat;
-		expect(isUsableCatalogModel(missingInput)).toBe(false);
-		expect(isUsableCatalogModel(missingProvider)).toBe(false);
-		expect(isUsableCatalogModel({ ...chat, api: "" })).toBe(false);
-		expect(isUsableCatalogModel({ ...chat, cost: { ...chat.cost, tiers: [null] } })).toBe(false);
-		expect(isUsableCatalogModel({ ...image, output: undefined })).toBe(false);
-		expect(isUsableCatalogModel({ ...image, output: ["text"] })).toBe(false);
-		const { contextWindow: _context, ...missingContext } = classifier;
-		expect(isUsableCatalogModel(missingContext)).toBe(false);
-		expect(isUsableCatalogModel({ ...chat, thinkingLevelMap: { high: 3 } })).toBe(false);
-		expect(isUsableCatalogModel({ ...chat, type: "video" })).toBe(false);
-		expect(isUsableCatalogModel({ ...chat, type: "image", output: ["text"] })).toBe(false);
+	const { input: _input, ...missingInput } = chat;
+	const { provider: _provider, ...missingProvider } = chat;
+	const { contextWindow: _context, ...missingContext } = classifier;
+	it.each([
+		{ name: "missing input", value: missingInput },
+		{ name: "missing provider", value: missingProvider },
+		{ name: "empty API", value: { ...chat, api: "" } },
+		{ name: "invalid tier", value: { ...chat, cost: { ...chat.cost, tiers: [null] } } },
+		{ name: "missing output", value: { ...image, output: undefined } },
+		{ name: "text-only image output", value: { ...image, output: ["text"] } },
+		{ name: "missing classifier context", value: missingContext },
+		{ name: "invalid thinking level", value: { ...chat, thinkingLevelMap: { high: 3 } } },
+		{ name: "unknown model type", value: { ...chat, type: "video" } },
+		{ name: "image row with chat fields", value: { ...chat, type: "image", output: ["text"] } },
+	])("rejects a row with $name", ({ value }) => {
+		expect(isUsableCatalogModel(value)).toBe(false);
 	});
 });
 
@@ -153,7 +159,7 @@ describe("normalizeCatalogModel", () => {
 });
 
 describe("mergeRemoteCatalogModels", () => {
-	describe("Anthropic image limits (PIF-476)", () => {
+	describe("Anthropic image limits (#1024)", () => {
 		const shipped = getBuiltinModel("anthropic", "claude-opus-5-6");
 		// pi.dev publishes a resize profile and image count without the hard per-image limits.
 		const remote = {
@@ -402,9 +408,9 @@ describe("mergeRemoteCatalogModels", () => {
 	});
 
 	it("preserves untouched normalized Cloudflare baseline objects when a remote model is overlaid", () => {
-		const baseline = getBuiltinModels("cloudflare-ai-gateway");
-		const astra = baseline.find((model) => model.id === "gpt-6.3-astra");
-		expect(astra).toBeDefined();
+		const astra = getBuiltinModel("cloudflare-ai-gateway", "gpt-6.3-astra");
+		const gpt41 = getBuiltinModel("cloudflare-ai-gateway", "gpt-4.1");
+		const baseline = [astra, gpt41];
 		const rawGpt41: Model<"openai-responses"> = {
 			id: "gpt-4.1",
 			name: "Published GPT-4.1",
@@ -419,15 +425,10 @@ describe("mergeRemoteCatalogModels", () => {
 			inputLimits: { maxRequestBytes: 512 * 1024 * 1024, images: { maxPerRequest: 1500 } },
 		};
 		const merged = mergeRemoteCatalogModels(baseline, [rawGpt41]);
-		for (const model of baseline) {
-			if (model.id === "gpt-4.1") {
-				continue;
-			}
-			expect(merged.find((entry) => entry.id === model.id)).toBe(model);
-		}
+		expect(merged.find((entry) => entry.id === astra.id)).toBe(astra);
 		const overlaid = merged.find((model) => model.id === "gpt-4.1");
 		expect(overlaid).not.toBe(rawGpt41);
-		expect(overlaid).not.toBe(baseline.find((model) => model.id === "gpt-4.1"));
+		expect(overlaid).not.toBe(gpt41);
 		expect(overlaid).toMatchObject({
 			name: "Published GPT-4.1",
 			input: ["text", "image", "document"],

@@ -75,7 +75,7 @@ describe("a fixed thing's Settings", { skip: BROWSER_SKIP }, () => {
 				// A workspace kind that words no line: the things layer's.
 				const bare = await made(ids.kind("roam-test-fixed-probe.bare"), "Bare");
 				await w.probe("settings-thing", { w: bare.workspace, t: bare.badge });
-				await lineReads("Part of this workspace: it can't be removed or moved.");
+				await lineReads("Part of this project: it can't be removed or moved.");
 				assert.deepEqual(w.page.browser.errors, []);
 				assert.deepEqual(w.page.server.errors, []);
 			} finally {

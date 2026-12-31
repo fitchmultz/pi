@@ -65,7 +65,10 @@ import { formatUserAgent } from "../src/utils/identity.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 
 beforeEach(() => {
+	googleGenAiMock.constructorCalls.length = 0;
+	googleGenAiMock.finishReason = "MALFORMED_FUNCTION_CALL";
 	googleGenAiMock.finishMessage = undefined;
+	googleGenAiMock.includeFunctionCall = false;
 	googleGenAiMock.streamChunks = undefined;
 });
 
@@ -165,34 +168,33 @@ describe("Google raw stop reasons", () => {
 		expect(message.content.some((block) => block.type === "toolCall")).toBe(true);
 	});
 
-	it.each(adapters)(
-		"includes trimmed candidate finishMessage in error messages for $name",
-		async ({ createStream }) => {
-			googleGenAiMock.finishReason = "MALFORMED_FUNCTION_CALL";
-			googleGenAiMock.finishMessage = "  Malformed function call: missing required arg 'billing'  ";
-			googleGenAiMock.includeFunctionCall = false;
-
-			const message = await createStream().result();
-
-			expect(message.stopReason).toBe("error");
-			expect(message.rawStopReason).toBe("MALFORMED_FUNCTION_CALL");
-			expect(message.errorMessage).toBe(
-				"Provider stopped with: MALFORMED_FUNCTION_CALL (Malformed function call: missing required arg 'billing')",
-			);
-			expect(isRetryableAssistantError(message)).toBe(true);
-		},
-	);
-
-	it.each(adapters)("ignores whitespace-only candidate finishMessage for $name", async ({ createStream }) => {
+	it.each(
+		adapters.flatMap((adapter) => [
+			{
+				...adapter,
+				label: "trimmed non-empty finishMessage",
+				finishMessage: "  Malformed function call: missing required arg 'billing'  ",
+				expectedError:
+					"Provider stopped with: MALFORMED_FUNCTION_CALL (Malformed function call: missing required arg 'billing')",
+			},
+			{
+				...adapter,
+				label: "whitespace-only finishMessage",
+				finishMessage: "   ",
+				expectedError: "Provider stopped with: MALFORMED_FUNCTION_CALL",
+			},
+		]),
+	)("formats $label for $name", async ({ createStream, finishMessage, expectedError }) => {
 		googleGenAiMock.finishReason = "MALFORMED_FUNCTION_CALL";
-		googleGenAiMock.finishMessage = "   ";
+		googleGenAiMock.finishMessage = finishMessage;
 		googleGenAiMock.includeFunctionCall = false;
 
 		const message = await createStream().result();
 
 		expect(message.stopReason).toBe("error");
 		expect(message.rawStopReason).toBe("MALFORMED_FUNCTION_CALL");
-		expect(message.errorMessage).toBe("Provider stopped with: MALFORMED_FUNCTION_CALL");
+		expect(message.errorMessage).toBe(expectedError);
+		expect(isRetryableAssistantError(message)).toBe(true);
 	});
 
 	it.each(adapters)("maps STOP with a tool call to toolUse for $name", async ({ createStream }) => {

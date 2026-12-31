@@ -1,5 +1,5 @@
 // A phone browser shows the place before the heading on one line unless crowded and omits only the idle session icon.
-// A narrow shell bar keeps the heading and idle icon and hides the place. A plugin replacing
+// A shell bar with room keeps the heading and idle icon and hides the place. A plugin replacing
 // the bar's view and the title (`test/plugins/coding-phone-bar`, apps.md's example): on a phone at a session, no ☰
 // (`RailOpenItem` left out) and no account, the session's name over the machine and folder it works in; the rail still
 // opens by its swipe.
@@ -19,6 +19,7 @@ import { SERVER_NAME } from "../../../test/support.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 
 const PLACE = "[data-title-bar-subtitle]";
+const TITLE = "[data-title-bar-title]";
 const NAME = "[data-title-bar] h1";
 const ACCOUNT = "[data-title-bar] [data-account]";
 const IDLE = "[data-coding-title-mark='idle']";
@@ -26,7 +27,7 @@ const IDLE = "[data-coding-title-mark='idle']";
 describe("the screen title on a phone", { skip: BROWSER_SKIP }, () => {
 	it("puts the place before the session in a browser only, giving the session priority as room runs out", async () => {
 		// A project member has no Plugins chip competing for the title's room.
-		const w = await codingWorld({ ...PHONE, width: 320 }, "light", "member", ["test/plugins/framing-host"]);
+		const w = await codingWorld(PHONE, "light", "member", ["test/plugins/framing-host"]);
 		try {
 			const { browser } = w.page;
 			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
@@ -66,7 +67,9 @@ describe("the screen title on a phone", { skip: BROWSER_SKIP }, () => {
 			assert.ok(heading.x + heading.width <= account.x, "the long heading stops before the profile");
 			await browser.size({ ...PHONE, width: 280 });
 			assert.equal(await browser.evaluate(`document.querySelector("${PLACE}").checkVisibility()`), false);
-			assert.ok((await browser.box(NAME)).width > heading.width, "the session takes the place's room");
+			const narrow = await browser.box(NAME);
+			assert.ok(narrow.width > 0, "the session heading stays visible");
+			assert.equal(narrow.width, (await browser.box(TITLE)).width, "the session takes all the remaining title room");
 			for (const attention of ["working", "failed"] as const) {
 				await w.page.server.host.root(async (ctx) => {
 					const run = attention === "working" ? "busy" : "failed";

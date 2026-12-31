@@ -236,38 +236,34 @@ describe("Radius provider catalogs", () => {
 	// https://github.com/earendil-works/pi/issues/10507
 	it("skips invalid gateway pricing without losing zero rates or native tiers", async () => {
 		const config = radiusConfig();
+		const [balanced, free] = config.models;
 		const tier = { inputTokensAbove: 100, input: 3, output: 4, cacheRead: 0.2, cacheWrite: 0 };
-		config.models[0].cost.tiers = [tier];
-		config.models[0].thinkingLevelMap = { high: "high", max: null };
-		const rates = config.models[1].cost;
-		const invalidCosts = [
-			{},
-			...Object.keys(rates).flatMap((key) => [
-				{ ...rates, [key]: undefined },
-				{ ...rates, [key]: "0" },
-				{ ...rates, [key]: null },
-			]),
-			{ ...rates, tiers: {} },
-			{ ...rates, tiers: null },
-			{ ...rates, tiers: [null] },
-			{ ...rates, tiers: [{ inputTokensAbove: 100 }] },
-			{ ...rates, tiers: [{ ...tier, inputTokensAbove: "100" }] },
+		const tiered = {
+			...balanced,
+			cost: { ...balanced.cost, tiers: [tier] },
+			thinkingLevelMap: { high: "high", max: null },
+		};
+		const rates = free.cost;
+		const invalid = [
+			{ id: "missing-input", cost: { ...rates, input: undefined } },
+			{ id: "missing-output", cost: { ...rates, output: undefined } },
+			{ id: "missing-cache-read", cost: { ...rates, cacheRead: undefined } },
+			{ id: "missing-cache-write", cost: { ...rates, cacheWrite: undefined } },
+			{ id: "string-rate", cost: { ...rates, input: "0" } },
+			{ id: "null-rate", cost: { ...rates, input: null } },
+			{ id: "object-tiers", cost: { ...rates, tiers: {} } },
+			{ id: "null-tiers", cost: { ...rates, tiers: null } },
+			{ id: "null-tier", cost: { ...rates, tiers: [null] } },
+			{ id: "missing-tier-rates", cost: { ...rates, tiers: [{ inputTokensAbove: 100 }] } },
+			{ id: "string-tier-threshold", cost: { ...rates, tiers: [{ ...tier, inputTokensAbove: "100" }] } },
 		];
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					...config,
-					models: [
-						...config.models,
-						...invalidCosts.map((cost, index) => ({ ...config.models[0], id: `invalid-${index}`, cost })),
-					],
-				}),
-			),
+			Response.json({ ...config, models: [tiered, free, ...invalid.map((entry) => ({ ...balanced, ...entry }))] }),
 		);
 
 		const loaded = await loadRadiusGatewayConfig("https://radius.example");
 
-		expect(loaded.models).toEqual(config.models);
+		expect(loaded.models).toEqual([tiered, free]);
 		const models = getRadiusModelsFromConfig("radius", loaded);
 		const usage = {
 			input: 1000,

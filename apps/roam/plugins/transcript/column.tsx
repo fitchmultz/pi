@@ -8,8 +8,9 @@ import type { TranscriptColumnProps } from "./contract.web.ts";
 /** `children` in the conversation's column, as its rows stand: `TranscriptColumn`'s implementation. */
 export function InColumn({ children }: TranscriptColumnProps) {
 	return (
-		<div className={styles.host}>
+		<div className={`${styles.host} ${styles.aligned}`}>
 			<div className={styles.column}>{children}</div>
+			<div className={styles.gutter} aria-hidden="true" />
 		</div>
 	);
 }

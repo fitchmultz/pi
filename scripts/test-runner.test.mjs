@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
 	copyFileSync,
 	existsSync,
@@ -15,7 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { execNpmSync } from "./npm-command.mjs";
+import { spawnNpmSync } from "./npm-command.mjs";
 
 /**
  * @typedef {{
@@ -57,18 +58,6 @@ const credentialNames = [
 	"ANT_LING_API_KEY",
 	"FUTURE_PROVIDER_API_KEY",
 ];
-
-/**
- * @param {unknown} error
- * @returns {CommandResult}
- */
-function readCommandFailure(error) {
-	assert.ok(isRecord(error));
-	const status = typeof error["status"] === "number" || error["status"] === null ? error["status"] : null;
-	const stdout = typeof error["stdout"] === "string" ? error["stdout"] : "";
-	const stderr = typeof error["stderr"] === "string" ? error["stderr"] : "";
-	return { status, stdout, stderr };
-}
 
 /**
  * @param {string} line
@@ -220,13 +209,9 @@ if (phase === "stdin") {
 			spawnSync(command, args, { cwd: root, env: { ...env, ...extra }, encoding: "utf8", timeout: 30000 }),
 		/** @returns {CommandResult} */
 		runNpm: () => {
-			try {
-				/** @type {unknown} */
-				const output = execNpmSync(["test"], { cwd: root, env, encoding: "utf8", timeout: 30000 });
-				return { status: 0, stdout: typeof output === "string" ? output : "", stderr: "" };
-			} catch (error) {
-				return readCommandFailure(error);
-			}
+			const result = spawnNpmSync(["test"], { cwd: root, env, encoding: "utf8", timeout: 30000 });
+			assert.ifError(result.error);
+			return { status: result.status, stdout: String(result.stdout), stderr: String(result.stderr) };
 		},
 		/** @returns {ObservedRun[]} */
 		observed: () => readFileSync(join(root, "observed.jsonl"), "utf8").trim().split("\n").map(parseObservedRun),
@@ -585,83 +570,21 @@ await test("focused commands preserve arguments and failure status without runni
 	assert.equal(readFileSync(f.auth, "utf8"), "caller credentials must not be touched");
 });
 
-/** @type {readonly (readonly [NodeJS.Signals, number])[]} */
-const signalCases = [
-	["SIGTERM", 143],
-	["SIGINT", 130],
-];
-for (const [signal, expectedStatus] of signalCases) {
-	await test(
-		`${signal} reaps a live child and removes both temporary directories`,
-		{ skip: process.platform === "win32" },
-		async (t) => {
-			const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
-			t.after(() => rmSync(chosen, { recursive: true, force: true }));
-			const f = fixture(t);
-			const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "hold"], {
-				cwd: f.root,
-				env: { ...f.env, TMPDIR: chosen },
-				detached: true,
-				stdio: "ignore",
-			});
-			const childPid = child.pid;
-			assert.ok(childPid !== undefined);
-			const cleanup = trackFixtureRun(f, child);
-			/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
-			const exited = new Promise((resolve, reject) => {
-				const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${signal}`)), 10_000);
-				child.once("exit", (code, exitSignal) => {
-					clearTimeout(timer);
-					resolve({ code, signal: exitSignal });
-				});
-			});
-			await waitFor(() => f.observed().length === 1);
-			const [run] = f.observed();
-			assert.ok(run !== undefined);
-			cleanup.recordObserved(run);
-			assert.match(basename(dirname(run.home)), /^pi-test\./);
-			assert.match(basename(run.tmuxTmpdir), /^pi-tmux\./);
-			assert.equal(existsSync(run.home), true);
-			assert.equal(existsSync(run.tmuxTmpdir), true);
-			const grandchildPid = run.grandchildPid;
-			assert.ok(grandchildPid !== undefined && grandchildPid > 0);
-			process.kill(run.pid, 0);
-			process.kill(grandchildPid, 0);
-
-			process.kill(childPid, signal);
-			const result = await exited;
-			assert.equal(result.code, expectedStatus, `expected exit status ${expectedStatus}`);
-			assert.throws(
-				() => process.kill(run.pid, 0),
-				{ code: "ESRCH" },
-				"probe child must be reaped before test.sh exits",
-			);
-			cleanup.markProbeDead();
-			await waitForDescendantTermination(grandchildPid);
-			cleanup.markGrandchildDead();
-			await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir));
-			assert.equal(existsSync(run.home), false, "isolated home must be cleaned after interruption");
-			assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after interruption");
-			assert.deepEqual(
-				readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
-				[],
-			);
-		},
-	);
-}
-
-for (const [label, killOwner] of /** @type {const} */ ([
-	["wrapper pid", (/** @type {number} */ pid) => process.kill(pid, "SIGKILL")],
-	["wrapper process group", (/** @type {number} */ pid) => process.kill(-pid, "SIGKILL")],
+for (const [label, signal, expectedStatus, group] of /** @type {const} */ ([
+	["SIGTERM", "SIGTERM", 143, false],
+	["SIGINT", "SIGINT", 130, false],
+	["hard owner loss by wrapper pid", "SIGKILL", null, false],
+	["hard owner loss by wrapper process group", "SIGKILL", null, true],
 ])) {
 	await test(
-		`hard owner loss by ${label} stops the probing tree and removes both temporary directories`,
+		`${label} stops the probing tree and removes both temporary directories`,
 		{ skip: process.platform === "win32" },
 		async (t) => {
+			const hard = signal === "SIGKILL";
 			const chosen = realpathSync(mkdtempSync(join(tmpdir(), "nested-".repeat(16))));
 			t.after(() => rmSync(chosen, { recursive: true, force: true }));
 			const f = fixture(t);
-			const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), "trap"], {
+			const child = spawn("bash", ["./test.sh", "--", "node", join(f.root, "probe.mjs"), hard ? "trap" : "hold"], {
 				cwd: f.root,
 				env: { ...f.env, TMPDIR: chosen },
 				detached: true,
@@ -671,36 +594,37 @@ for (const [label, killOwner] of /** @type {const} */ ([
 			assert.ok(childPid !== undefined);
 			const cleanup = trackFixtureRun(f, child);
 			const grandchildReady = join(f.root, "grandchild-ready.txt");
-			await waitFor(() => f.observed().length === 1 && existsSync(grandchildReady));
+			await waitFor(() => f.observed().length === 1 && (!hard || existsSync(grandchildReady)));
 			const [run] = f.observed();
 			assert.ok(run !== undefined);
 			cleanup.recordObserved(run);
-			assert.equal(existsSync(run.home), true);
-			assert.equal(existsSync(run.tmuxTmpdir), true);
+			const testRoot = dirname(run.home);
+			assert.match(basename(testRoot), /^pi-test\./);
+			assert.match(basename(run.tmuxTmpdir), /^pi-tmux\./);
+			assert.ok(existsSync(run.home));
+			assert.ok(existsSync(run.tmuxTmpdir));
 			const grandchildPid = run.grandchildPid;
 			assert.ok(grandchildPid !== undefined && grandchildPid > 0);
 			process.kill(run.pid, 0);
 			process.kill(grandchildPid, 0);
 
-			/** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null }>} */
-			const exited = new Promise((resolve, reject) => {
-				const timer = setTimeout(() => reject(new Error(`test.sh did not exit after ${label} SIGKILL`)), 10_000);
-				child.once("exit", (code, exitSignal) => {
-					clearTimeout(timer);
-					resolve({ code, signal: exitSignal });
-				});
-			});
-			killOwner(childPid);
-			const result = await exited;
-			assert.equal(result.code, null);
-			assert.equal(result.signal, "SIGKILL");
-			await waitForDescendantTermination(run.pid, 5_000);
+			process.kill(group ? -childPid : childPid, signal);
+			await once(child, "exit", { signal: AbortSignal.timeout(10_000) });
+			assert.equal(child.exitCode, expectedStatus);
+			assert.equal(child.signalCode, hard ? "SIGKILL" : null);
+			if (hard) {
+				await waitForDescendantTermination(run.pid, 5_000);
+			} else {
+				assert.throws(
+					() => process.kill(run.pid, 0),
+					{ code: "ESRCH" },
+					"probe child must be reaped before test.sh exits",
+				);
+			}
 			cleanup.markProbeDead();
-			await waitForDescendantTermination(grandchildPid, 5_000);
+			await waitForDescendantTermination(grandchildPid, hard ? 5_000 : 1_000);
 			cleanup.markGrandchildDead();
-			await waitFor(() => !existsSync(dirname(run.home)) && !existsSync(run.tmuxTmpdir), 5_000);
-			assert.equal(existsSync(run.home), false, "isolated home must be cleaned after owner loss");
-			assert.equal(existsSync(run.tmuxTmpdir), false, "tmux directory must be cleaned after owner loss");
+			await waitFor(() => !existsSync(testRoot) && !existsSync(run.tmuxTmpdir), hard ? 5_000 : 10_000);
 			assert.deepEqual(
 				readdirSync(chosen).filter((name) => name.startsWith("pi-test.") || name.startsWith("pi-tmux.")),
 				[],

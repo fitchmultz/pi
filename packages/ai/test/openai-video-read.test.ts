@@ -326,48 +326,49 @@ describe("OpenAI Responses native video tools", () => {
 		]);
 		expect(items[0]).toEqual(readCall);
 		expect(items[2]).toMatchObject({ type: "video_read_call_output", execution: "client", output: video });
-
-		const hosted = await streamCalls([{ ...implicit, file_id: "file-1" }]).result();
-		expect(hosted.stopReason, hosted.errorMessage).toBe("stop");
-		expect(hosted.content).toEqual([]);
 	});
 
-	it("does not surface server-executed calls as client tool calls", async () => {
-		const output = await streamCalls([
-			{ ...metadataCall, execution: "server" },
-			{ ...readCall, execution: "server" },
-		]).result();
+	const { execution: _implicitExec, ...implicitReadCall } = readCall;
+	const { frames: _optFrames, compression: _optCompression, ...minimalReadCall } = readCall;
+	const { id: _optId, ...idlessMetadataCall } = metadataCall;
+
+	it.each<[string, readonly object[]]>([
+		[
+			"server-executed calls",
+			[
+				{ ...metadataCall, execution: "server" },
+				{ ...readCall, execution: "server" },
+			],
+		],
+		["hosted file_id calls without explicit execution", [{ ...implicitReadCall, file_id: "file-1" }]],
+	])("does not surface %s as client tool calls", async (_label, items) => {
+		const output = await streamCalls(items).result();
 		expect(output.stopReason, output.errorMessage).toBe("stop");
 		expect(output.content).toEqual([]);
 	});
 
-	it("stops for a standalone read call without optional arguments", async () => {
-		const { frames: _frames, compression: _compression, ...call } = readCall;
-		const output = await streamCalls([call]).result();
+	it.each<[string, object, readonly object[] | undefined, string, string, Record<string, unknown>]>([
+		[
+			"standalone read call without optional arguments",
+			minimalReadCall,
+			undefined,
+			"call_2|vrc_2",
+			"video_read_call",
+			{ video_id: "probe", start_seconds: 0, end_seconds: 1, modalities: ["frames", "audio"] },
+		],
+		[
+			"metadata call without item ID first seen on output_item.done",
+			idlessMetadataCall,
+			[],
+			"call_1",
+			"video_metadata_call",
+			metadataArguments,
+		],
+	])("normalizes a %s into a client tool call", async (_label, call, added, id, name, args) => {
+		const output = await streamCalls([call], added).result();
 		expect(output.stopReason, output.errorMessage).toBe("toolUse");
 		expect(output.content).toEqual([
-			{
-				type: "toolCall",
-				id: "call_2|vrc_2",
-				name: "video_read_call",
-				arguments: { video_id: "probe", start_seconds: 0, end_seconds: 1, modalities: ["frames", "audio"] },
-				thoughtSignature: JSON.stringify(call),
-			},
-		]);
-	});
-
-	it("uses the call ID when an item ID is absent and accepts calls first seen on output_item.done", async () => {
-		const { id: _id, ...call } = metadataCall;
-		const output = await streamCalls([call], []).result();
-		expect(output.stopReason, output.errorMessage).toBe("toolUse");
-		expect(output.content).toEqual([
-			{
-				type: "toolCall",
-				id: "call_1",
-				name: "video_metadata_call",
-				arguments: metadataArguments,
-				thoughtSignature: JSON.stringify(call),
-			},
+			{ type: "toolCall", id, name, arguments: args, thoughtSignature: JSON.stringify(call) },
 		]);
 	});
 

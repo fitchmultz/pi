@@ -147,7 +147,7 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
   whatever the hosts reported (`PluginWatcher.built`); an apply never shipping a facet a newer build replaced, its
   plugin given a retry mark (`Plugins` `#rollout` through `#retryLeft`, `PluginWatcher.retry`); builds and records
   retired per facet (`facetKey`, `facetKeys`); overlapping plugins refused (`discover.ts`, `PathOwners`); tests in
-  `test/node/plugins/plugins.test.ts`, `watcher.test.ts`, `discover.test.ts`, and `build.test.ts` (a bare import of
+  `test/node/plugins/plugins-rollout.test.ts`, `watcher.test.ts`, `discover.test.ts`, and `build.test.ts` (a bare import of
   another loaded plugin refused without a dependency).
 - **A facade over named queries** (built 2026-11-29, no slice of its own; decision "A facade re-exposes a reference's
   named queries", ERNDL-1290, D115): a `queries` member implemented with a reference's (`QueriesImplementation`,
@@ -363,7 +363,7 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
   one admitting it), recording `BuiltFacet.tops` (an install there rebuilds the facet) and `BuiltFacet.links` (a link
   pointing elsewhere rebuilds it) (`build.ts`; the host-kind import check removed), `testPlugin` discovering by the
   same rules (`testing.ts`). Tests in `test/node/plugins/discover.test.ts`, `install.test.ts`, `build.test.ts`,
-  `watcher.test.ts`, `plugins.test.ts`, `testing.test.ts`; example 102; decisions "A plugin is a folder of a
+  `watcher.test.ts`, `plugins-discovery.test.ts`, `testing.test.ts`; example 102; decisions "A plugin is a folder of a
   repository".
 - **The fetch alone** (built 2026-12-15, no slice of its own; ERNDL-1737): `fetchPlugin(source, dir, ctx, { npmCommand,
   maxUnpackedBytes })` in `node/plugins/install.ts`, `installPlugin`'s fetch half (git's shallow fetch of a ref, npm's
@@ -376,7 +376,7 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
   `SetEntry.dir`, `LoadedScript` (`surfaces/loaded.ts`; a client's scripts bind none), the runtime's entries and
   `runs(host)` (`node/plugins/runtime.ts`), and the workers' rollout decision (`Runs`, `StartSet`, `sameStart`,
   `runsAll` in `node/workers/control.ts` and `runs.ts`), so the same script shipped from another root is evaluated
-  again and shipped to workers. Tests in `test/node/plugins/runtime.test.ts`, `plugins.test.ts` (the describe "plugins
+  again and shipped to workers. Tests in `test/node/plugins/runtime.test.ts`, `plugins-reload.test.ts` (the describe "plugins
   whose files move, and removed plugins") and `test/node/workers/runs.test.ts`.
 - **A build memo for test harnesses** (built 2026-12-08, no slice of its own; ERNDL-1586): `BuildMemo`
   (`node/surfaces/build-memo.ts`, exported from `@earendil-works/chord/surfaces` with `BuildMemoOptions`) keeps a base
@@ -399,7 +399,7 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
 - **Every file a build reads is an input** (built 2026-12-08, no slice of its own; ERNDL-1586): a facet's own or
   copied file of an extension `LOADERS` doesn't name (`.txt`) is read, hashed and loaded with esbuild's `"default"`
   loader (`node/plugins/build.ts`), so an apply's sweep sees its edit; packages stay unread. Tests in
-  `test/node/plugins/build.test.ts` and `plugins.test.ts` (the describe "an apply's sweep and its base answer");
+  `test/node/plugins/build.test.ts` and `plugins-apply.test.ts` (the describe "apply sweeps and close boundaries");
   decisions "Every file a build reads is an input".
 - **One file watcher: changed is what differs from what runs** (built 2026-12-13, no slice of its own; ERNDL-1781):
   Chord's file watcher in `node/files/` (`file-watcher.ts`: trees and directories watched, a recursive watch per tree on
@@ -418,7 +418,7 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
   specificity and the claims of broken folders in `mergeRootListings` (`node/plugins/discover.ts`: `shadowed`,
   `DiscoveryProblem.entry` and `claim`, `pathOwners`), shadowed plugins as path owners in the component and the
   watcher, a winner change dropping the name's builds, what is installed kept per physical plugin
-  (`package-records.ts`). Tests in `test/node/plugins/discover.test.ts`, `plugins.test.ts`, `watcher.test.ts`,
+  (`package-records.ts`). Tests in `test/node/plugins/discover.test.ts`, `plugins-discovery.test.ts`, `watcher.test.ts`,
   `package-records.test.ts` (each a describe naming ERNDL-1839); decision "Roots in a stack: a Pi's own plugins over
   the shared ones".
 - **A selection of plugins** (built 2026-12-15, no slice of its own; ERNDL-1839): `PluginsOptions.select`, `chooseAmong`
@@ -426,7 +426,7 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
   plugin on the `Plugin` record, discoveries one at a time in order, excluded plugins as path owners and name holders
   in the watcher (`nameHolders`), a kind's first set made again from a discovery published during its builds, the made
   kinds' membership in the dirty check (`PluginWatcher.sets` by kind), `applyOnly` (a scoped apply on `apply`'s queue).
-  Tests in `discover.test.ts`, `plugins.test.ts`, `watcher.test.ts` (each a describe naming ERNDL-1839); example
+  Tests in `discover.test.ts`, `plugins-selection.test.ts`, `plugins-scoped-apply.test.ts`, `watcher.test.ts` (ERNDL-1839); example
   `test/examples/103-plugin-selection.ts`; decision "The app chooses which discovered plugins load; required per
   plugin".
 

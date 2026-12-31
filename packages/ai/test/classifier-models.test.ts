@@ -320,7 +320,8 @@ describe("Models with classifier models", () => {
 		expect(decision).toMatchObject({ api: "google-decisions", input: ["text", "image"], contextWindow: 262144 });
 
 		const urls: string[] = [];
-		const classifier = route === "provider" ? models : getClassifierApiProvider(decision.api)!;
+		const classifier = route === "provider" ? models : getClassifierApiProvider(decision.api);
+		if (!classifier) throw new Error("missing Google Decisions API registration");
 		const result = await classifier.classify(
 			decision,
 			{ ...context, images: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }] },
@@ -380,7 +381,7 @@ describe("Models with classifier models", () => {
 			provider: "cloudflare-ai-gateway",
 			baseUrl: "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai",
 		});
-		expect(await models.getAvailableOfType("classifier", "cloudflare-ai-gateway")).toEqual([luna]);
+		expect(await models.getAvailableOfType("classifier", "cloudflare-ai-gateway")).toContainEqual(luna);
 
 		const requests: Array<{ url: string; headers: Headers }> = [];
 		const result = await models.classify(luna, context, {

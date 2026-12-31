@@ -124,14 +124,18 @@ for (const [form, viewport] of [
 					`the machine's name is shown: ${JSON.stringify(items)}`,
 				);
 				await w.page.browser.screenshot(`${SHOTS}/settings-machines-open-${viewport.width}.png`);
-				// A shared origin still belongs on each thing, not the group.
-				await w.thing("Aardvark", { kind: DocumentKind.name });
+				const document = await w.thing("Aardvark", { kind: DocumentKind.name });
 				await w.probe("settings", { w: w.team });
 				const group = `document.querySelector('${MACHINES}')`;
 				await w.page.browser.wait(`${group}?.innerText === "Machines\\n3"`);
+				const documentRow = `[data-things-row="${document}"]`;
+				await w.shows(documentRow);
 				const names = await w.page.browser.evaluate<string[]>(
-					`[...document.querySelectorAll("[data-things-list] button:not([data-things-new-here]):not([data-things-row-more])")].map(row => row.innerText.split("\\n")[0].split(" (from ")[0])`,
+					`[...document.querySelector('${documentRow}').closest("[data-things-topic]")
+						.querySelectorAll("[data-things-row], [data-things-kind-group], [data-things-interface-group]")]
+						.map(row => row.innerText.split("\\n")[0].split(" (from ")[0])`,
 				);
+				assert.ok(names.length > 1, "the document shares a Settings topic with other rows");
 				assert.equal(names[0], "Aardvark", "sort by the document's name, not its kind");
 				assert.deepEqual(
 					names,
@@ -147,12 +151,13 @@ for (const [form, viewport] of [
 					"Private already draws the divider",
 				);
 				await w.page.browser.screenshot(`${SHOTS}/settings-machines-team-${viewport.width}.png`);
+				// A shared origin still belongs on each thing, not the group.
 				await press(w, MACHINES);
-				await w.page.browser.settled(`[data-things-list] [data-things-kind-item]`);
 				const inherited = `[data-things-kind-item] [data-things-from="${w.pi}"]`;
+				await w.shows(inherited);
 				assert.deepEqual(
 					await w.page.browser.evaluate(`[...document.querySelectorAll('${inherited}')].map(e => e.textContent)`),
-					Array(3).fill("(from Global)"),
+					Array(3).fill("(from Everywhere)"),
 				);
 				const local = await w.thing("Team box", { kind: EditBox.name });
 				await w.shows(`[data-things-kind-item="${local}"]`);

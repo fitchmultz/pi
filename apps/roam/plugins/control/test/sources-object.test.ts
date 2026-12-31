@@ -19,29 +19,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
-	type ApplyRecord,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	type HostFailures,
 	isChordError,
 	type JsonValue,
-	type PluginMarks,
 	type PluginRow,
 	type PluginSourceKey,
-	type PluginsPolicy,
 	until,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
-import {
-	type AppliedIdentity,
-	type DiscoveryRows,
-	type OwedState,
-	ServerCommands,
-	ServerRuntime,
-	type SwitchProjection,
-} from "@earendil-works/pi-roam/v1/server";
+import { type DiscoveryRows, ServerCommands, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { ids, owner as machineOwner, standInConfig, within } from "@earendil-works/pi-roam/v1/testing";
-import { FollowedValue } from "../../../test/followed.ts";
+import { FollowedValue, idleTestPlugins } from "../../../test/followed.ts";
 import { type World, world } from "../../../test/things/world.ts";
 import { eventually } from "../../../test/until.ts";
 import { ControlPlugins } from "../contract.ts";
@@ -63,21 +52,11 @@ async function opened(at?: string): Promise<World> {
 		config: standInConfig(),
 		supervised: false,
 		plugins: {
+			...idleTestPlugins(),
 			sources: base.sources,
 			change: base.change,
 			discovery: discovery.attach,
-			// What the chip reads besides the sources: nothing changed, failed or restricted.
-			marks: new FollowedValue<PluginMarks>({ dirty: [], install: [], restart: [], set: false, base: [] }).attach,
-			failures: new FollowedValue<HostFailures[]>([]).attach,
-			policy: new FollowedValue<PluginsPolicy>({ ownFolder: { on: true, origin: null }, change: { kind: "same" } })
-				.attach,
-			lastApply: new FollowedValue<ApplyRecord | null>(null).attach,
-			// The details' switches: none projected; nothing owed.
-			projection: new FollowedValue<SwitchProjection>([]).attach,
-			owed: new FollowedValue<OwedState>({ plugins: {}, repositories: [] }).attach,
-			applied: new FollowedValue<AppliedIdentity>({ kinds: {} }).attach,
-			recordBases: () => {},
-		},
+		} satisfies ServerRuntime["plugins"],
 	};
 	const facet = defineFacet((host) => {
 		// The parts of the base's runtime the things plugin and `pi.control.sources` read.
@@ -99,6 +78,8 @@ async function opened(at?: string): Promise<World> {
 
 beforeEach(async () => {
 	base = new SourcesBase();
+	// Until startup has loaded the sources, a ready empty list would use up the first scheduled check.
+	base.listing.set({ kind: "starting" });
 	discovery = new FollowedValue<DiscoveryRows>({ plugins: [], problems: [] });
 	w = await opened();
 });
@@ -594,17 +575,21 @@ describe("the update checks", () => {
 		const to = { kind: "npm", name: "@acme/polls", version: "1.3.0" } as const;
 		base.checks.set(POLLS, { kind: "available", to, blocked: null });
 		const polls = listedSource(POLLS);
-		base.list([
-			polls,
-			listedSource("npm:@acme/changed", {
-				case: "changed",
-				state: { kind: "failed", why: "no branch", at: ids.epochMs(1), inputs: {} } as never,
-			}),
-			listedSource("npm:@acme/pinned", { pinned: true }),
-			listedSource("npm:@acme/refused", { admitted: false }),
-			listedSource("npm:@acme/none", { running: null }),
-			listedSource("dir:/home/ana/mine", { running: { kind: "dir", path: "/home/ana/mine" } }),
-		]);
+		const manual = { value: false, setIn: "pi.json" };
+		base.list(
+			[
+				polls,
+				listedSource("npm:@acme/changed", {
+					case: "changed",
+					state: { kind: "failed", why: "no branch", at: ids.epochMs(1), inputs: {} } as never,
+				}),
+				listedSource("npm:@acme/pinned", { pinned: true }),
+				listedSource("npm:@acme/refused", { admitted: false }),
+				listedSource("npm:@acme/none", { running: null }),
+				listedSource("dir:/home/ana/mine", { running: { kind: "dir", path: "/home/ana/mine" } }),
+			],
+			manual,
+		);
 		await withSources(async (sources, ctx) => {
 			const rows = await sources.checkUpdates({}, ctx);
 			assert.deepEqual(base.asked.checks, [KEY]);
@@ -614,17 +599,18 @@ describe("the update checks", () => {
 				blocked: null,
 			});
 			// Updated meanwhile: the result judged another running copy.
-			base.list([{ ...polls, running: to, revision: 2 }]);
+			base.list([{ ...polls, running: to, revision: 2 }], manual);
 			await until(sources.available, (count) => count === 0, within("the stale result hidden", ctx));
 		});
 	});
 
 	it("run once at a start of the server: a store that never ran is due at once", async () => {
 		base.list([listedSource(POLLS)]);
-		await eventually(
+		const checks = await eventually(
 			() => base.asked.checks,
-			(checks) => checks.includes(KEY),
+			(checks) => checks.length > 0,
 		);
+		assert.deepEqual(checks, [KEY]);
 	});
 
 	it("their own runs switched off stay off after the store is closed and opened again", async () => {

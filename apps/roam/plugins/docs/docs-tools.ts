@@ -4,7 +4,7 @@
 import { bool, described, int, invalid, obj, opt, str, union } from "@earendil-works/pi-roam/v1";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
-import { DOC_ID_MAX, type DocId, DocOutline, Docs, DocsList, DocText, SECTION_ARG_MAX } from "./own.ts";
+import { DOC_ID_MAX, DOC_PAGE_CHARS, type DocId, DocOutline, Docs, DocsList, DocText, SECTION_ARG_MAX } from "./own.ts";
 import { DOCS_LIST, DOCS_READ } from "./tool-names.ts";
 
 /** The namespace's one line in every request's `codemode` section. */
@@ -55,9 +55,9 @@ function readTool() {
 		name: DOCS_READ,
 		description:
 			"Reads a doc (or a `section`: an outline key or a heading) as Markdown text, whole within the script; `part` " +
-			"gives the n-th of `parts` pieces of at most 30,000 characters to return to yourself; `outline: true` lists " +
-			"the headings with their keys and sizes, by `page`. A script's answer is cut past 40,000 characters: return " +
-			"a part's .text or what you searched out, not whole docs. pi:target-api, pi:things and pi:sessions are read by " +
+			`gives the n-th of \`parts\` pieces of at most ${DOC_PAGE_CHARS} characters; \`outline: true\` lists ` +
+			"the headings with their keys and sizes, by `page`. To fit the default script output budget, return one " +
+			"outline page, a part's .text, or what you searched out. pi:target-api, pi:things and pi:sessions are read by " +
 			"`section` only.",
 		parameters: obj({
 			doc: described(str<DocId>({ min: 1, max: DOC_ID_MAX }), `The doc's id, from ${DOCS_LIST} (a row's \`doc\`).`),

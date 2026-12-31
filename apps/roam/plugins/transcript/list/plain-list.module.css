@@ -29,7 +29,7 @@
 	/* macOS draws its scrollbar over the scroller's end edge, taking no room (an overlay). Keep a gutter inside its end
 	 * edge so content and floating controls stay clear of the bar. */
 	scrollbar-gutter: stable;
-	padding-inline-end: var(--semantic-dimension-space-padding-x-small);
+	padding-inline-end: var(--transcript-scrollbar-clearance);
 }
 
 /* Focused by a press on its rows or by the to-end button, for the keyboard's scrolling: the list is no control. */
@@ -79,6 +79,11 @@
 	padding-block: 0;
 }
 
+/* A turn's lone answer replaces its waiting line in place; zero top padding matches `act:` so handover doesn't jump. */
+.row:has(> [data-transcript-alone]) {
+	padding-block-start: 0;
+}
+
 .row:is([data-row-key^="swarm-c:"], [data-row-key^="swarm-ln:"]) {
 	padding-block: var(--semantic-dimension-space-gap-xx-small);
 }
@@ -87,8 +92,10 @@
 	padding-block-end: var(--semantic-dimension-space-gap-small);
 }
 
-.row:not([data-row-key="edge"]) + .row:has(> [data-transcript-user]:not([data-pending])) {
-	padding-block-start: var(--semantic-dimension-space-gap-x-large);
+/* Keep the gap before a committed prompt on its predecessor. Changing the prompt's padding when older rows arrive
+ * would suppress the browser's scroll anchoring if that prompt is the first visible row. */
+.row:not([data-row-key="edge"]):has(+ .row > [data-transcript-user]:not([data-pending])) {
+	margin-block-end: calc(var(--semantic-dimension-space-gap-x-large) - var(--semantic-dimension-space-gap-x-small));
 }
 
 /* A plugin that draws nothing above a run (`RunHead` answering null) leaves no gap there. */

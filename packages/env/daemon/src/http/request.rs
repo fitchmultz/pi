@@ -264,73 +264,45 @@ mod tests {
         let head = Head {
             status: 200,
             version: 1,
-            headers: Vec::new(),
+            // Make the response independently reusable even for a lowercase method.
+            headers: vec![("Content-Length".into(), "0".into())],
         };
-        for method in ["CONNECT", "connect"] {
-            let request = Request {
-                method: method.into(),
-                origin: Origin {
-                    secure: false,
-                    host: "127.0.0.1".into(),
-                    port: 443,
-                },
-                target: "example.com:443".into(),
-                headers: Vec::new(),
-                timeout: DEFAULT_TIMEOUT,
-            };
+        for (method, expected) in [
+            ("CONNECT", None),
+            ("connect", None),
+            ("GET", Some(IDLE_LIMIT)),
+        ] {
+            let request =
+                Request::from_json(&json!({ "method": method, "url": "http://127.0.0.1/" }))
+                    .unwrap();
             let framing = http1::framing(&request.method, &head);
-            assert_eq!(reuse(&request, &head, framing), None, "{method}");
+            assert_eq!(reuse(&request, &head, framing), expected, "{method}");
         }
-        let get = Request {
-            method: "GET".into(),
-            origin: Origin {
-                secure: false,
-                host: "127.0.0.1".into(),
-                port: 80,
-            },
-            target: "/".into(),
-            headers: Vec::new(),
-            timeout: DEFAULT_TIMEOUT,
-        };
-        assert_eq!(reuse(&get, &head, Framing::Length(0)), Some(IDLE_LIMIT));
     }
 
     #[test]
     fn validates_every_content_length_header() {
-        let make = |method: &str, headers: &[(&str, &str)]| Request {
-            method: method.into(),
-            origin: Origin {
-                secure: false,
-                host: "127.0.0.1".into(),
-                port: 80,
-            },
-            target: "/".into(),
-            headers: headers
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect(),
-            timeout: DEFAULT_TIMEOUT,
+        let head = |headers: &[(&str, &str)], length| {
+            Request::from_json(&json!({
+                "method": "POST",
+                "url": "http://127.0.0.1/",
+                "headers": headers,
+            }))
+            .unwrap()
+            .head(&Route::Direct, length)
         };
 
         // Matching single, trimmed digits, and duplicate matching headers are accepted.
-        assert!(
-            make("POST", &[("Content-Length", "3")])
-                .head(&Route::Direct, 3)
-                .is_ok()
-        );
-        assert!(
-            make("POST", &[("Content-Length", " 3 ")])
-                .head(&Route::Direct, 3)
-                .is_ok()
-        );
-        assert!(
-            make("POST", &[("Content-Length", "3"), ("content-length", "3")])
-                .head(&Route::Direct, 3)
-                .is_ok()
-        );
+        for headers in [
+            &[("Content-Length", "3")][..],
+            &[("Content-Length", " 3 ")][..],
+            &[("Content-Length", "3"), ("content-length", "3")][..],
+        ] {
+            assert!(head(headers, 3).is_ok(), "{headers:?}");
+        }
 
         // Absent header adds Content-Length for POST.
-        let generated = make("POST", &[]).head(&Route::Direct, 0).unwrap();
+        let generated = head(&[], 0).unwrap();
         assert!(generated.contains("Content-Length: 0\r\n"));
 
         // Conflicting second header, signed values, non-digits, and empty values fail with EINVAL.
@@ -341,7 +313,7 @@ mod tests {
             (&[("Content-Length", "+3")][..], 3),
             (&[("Content-Length", "")][..], 0),
         ] {
-            let err = make("POST", headers).head(&Route::Direct, len).unwrap_err();
+            let err = head(headers, len).unwrap_err();
             assert_eq!(err.code, "EINVAL", "{headers:?}");
         }
     }

@@ -1,10 +1,10 @@
-import { spawnSync } from "child_process";
+import { spawnSync } from "node:child_process";
+import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
-import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "fs";
-import { syncBuiltinESMExports } from "module";
-import { tmpdir } from "os";
-import { delimiter, join } from "path";
-import { fileURLToPath, pathToFileURL } from "url";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import {
 	detectInstallChange,
@@ -19,31 +19,17 @@ import {
 } from "../src/config.ts";
 
 const execPathDescriptor = Object.getOwnPropertyDescriptor(process, "execPath");
-const originalPath = process.env.PATH;
-const originalPiPackageDir = process.env.PI_PACKAGE_DIR;
+const originalPath = process.env.PATH ?? "";
 const originalArgv1 = process.argv[1];
 let tempDir: string | undefined;
 
 function setExecPath(value: string): void {
-	Object.defineProperty(process, "execPath", {
-		value,
-		configurable: true,
-	});
+	Object.defineProperty(process, "execPath", { value, configurable: true });
 }
 
 afterEach(() => {
 	if (execPathDescriptor) {
 		Object.defineProperty(process, "execPath", execPathDescriptor);
-	}
-	if (originalPath === undefined) {
-		delete process.env.PATH;
-	} else {
-		process.env.PATH = originalPath;
-	}
-	if (originalPiPackageDir === undefined) {
-		delete process.env.PI_PACKAGE_DIR;
-	} else {
-		process.env.PI_PACKAGE_DIR = originalPiPackageDir;
 	}
 	if (originalArgv1 === undefined) {
 		process.argv.splice(1, 1);
@@ -57,101 +43,74 @@ afterEach(() => {
 	}
 });
 
+function writeFakeCli(binDir: string, name: string, expectedArgs: string[], output: string): void {
+	const file = join(binDir, process.platform === "win32" ? `${name}.cmd` : name);
+	const body =
+		process.platform === "win32"
+			? `@echo off\r\n${expectedArgs.map((arg, i) => `if "%${i + 1}"=="${arg}"`).join(" ")} echo ${output}\r\n`
+			: `#!/bin/sh\nif ${expectedArgs.map((arg, i) => `[ "$${i + 1}" = "${arg}" ]`).join(" && ")}; then\n\tprintf '%s\\n' '${output.replaceAll("'", "'\\''")}'\n\texit 0\nfi\nexit 1\n`;
+	writeFileSync(file, body);
+	chmodSync(file, 0o755);
+}
+
 function createNpmPrefixInstall(template = "pi-prefix-"): { prefix: string; packageDir: string } {
 	const prefix = mkdtempSync(join(tmpdir(), template));
-	const root = join(prefix, "lib", "node_modules");
-	const scopeDir = join(root, "@earendil-works");
-	const packageDir = join(scopeDir, "pi-coding-agent");
+	const packageDir = join(prefix, "lib", "node_modules", "@earendil-works", "pi-coding-agent");
 	mkdirSync(packageDir, { recursive: true });
 	tempDir = prefix;
-	process.env.PI_PACKAGE_DIR = packageDir;
+	vi.stubEnv("PI_PACKAGE_DIR", packageDir);
 	setExecPath(join(packageDir, "dist", "cli.js"));
 	return { prefix, packageDir };
 }
 
-function createPnpmGlobalInstall(): { root: string; packageDir: string } {
-	const temp = mkdtempSync(join(tmpdir(), "pi-pnpm-"));
-	const binDir = join(temp, "bin");
-	const root = join(temp, "pnpm", "global", "5", "node_modules");
-	const packageDir = join(root, "@mariozechner", "pi-coding-agent");
-	mkdirSync(packageDir, { recursive: true });
-	mkdirSync(binDir, { recursive: true });
-	writeFileSync(join(binDir, process.platform === "win32" ? "pnpm.cmd" : "pnpm"), createFakePnpmScript(root));
-	chmodSync(join(binDir, process.platform === "win32" ? "pnpm.cmd" : "pnpm"), 0o755);
+function createGlobalInstall(manager: "pnpm" | "yarn" | "bun"): { packageDir: string } {
+	const temp = mkdtempSync(join(tmpdir(), `pi-${manager}-`));
 	tempDir = temp;
-	process.env.PATH = `${binDir}${delimiter}${originalPath ?? ""}`;
-	process.env.PI_PACKAGE_DIR = packageDir;
-	setExecPath(
-		join(
-			root,
-			".pnpm",
-			"@mariozechner+pi-coding-agent@0.0.0",
-			"node_modules",
-			"@mariozechner",
-			"pi-coding-agent",
-			"dist",
-			"cli.js",
-		),
-	);
-	return { root, packageDir };
-}
-
-function createYarnGlobalInstall(): { globalDir: string; packageDir: string } {
-	const temp = mkdtempSync(join(tmpdir(), "pi-yarn-"));
-	const binDir = join(temp, "bin");
-	const globalDir = join(temp, "yarn", "global");
-	const packageDir = join(globalDir, "node_modules", "@mariozechner", "pi-coding-agent");
-	mkdirSync(packageDir, { recursive: true });
-	mkdirSync(binDir, { recursive: true });
-	writeFileSync(join(binDir, process.platform === "win32" ? "yarn.cmd" : "yarn"), createFakeYarnScript(globalDir));
-	chmodSync(join(binDir, process.platform === "win32" ? "yarn.cmd" : "yarn"), 0o755);
-	tempDir = temp;
-	process.env.PATH = `${binDir}${delimiter}${originalPath ?? ""}`;
-	process.env.PI_PACKAGE_DIR = packageDir;
-	setExecPath(join(globalDir, ".yarn", "@mariozechner", "pi-coding-agent", "dist", "cli.js"));
-	return { globalDir, packageDir };
-}
-
-function createBunGlobalInstall(): { packageDir: string } {
-	const temp = mkdtempSync(join(tmpdir(), "pi-bun-"));
+	if (manager === "pnpm") {
+		const binDir = join(temp, "bin");
+		const root = join(temp, "pnpm", "global", "5", "node_modules");
+		const packageDir = join(root, "@mariozechner", "pi-coding-agent");
+		mkdirSync(packageDir, { recursive: true });
+		mkdirSync(binDir, { recursive: true });
+		writeFakeCli(binDir, "pnpm", ["root", "-g"], root);
+		vi.stubEnv("PATH", `${binDir}${delimiter}${originalPath}`);
+		vi.stubEnv("PI_PACKAGE_DIR", packageDir);
+		setExecPath(
+			join(
+				root,
+				".pnpm",
+				"@mariozechner+pi-coding-agent@0.0.0",
+				"node_modules",
+				"@mariozechner",
+				"pi-coding-agent",
+				"dist",
+				"cli.js",
+			),
+		);
+		return { packageDir };
+	}
+	if (manager === "yarn") {
+		const binDir = join(temp, "bin");
+		const globalDir = join(temp, "yarn", "global");
+		const packageDir = join(globalDir, "node_modules", "@mariozechner", "pi-coding-agent");
+		mkdirSync(packageDir, { recursive: true });
+		mkdirSync(binDir, { recursive: true });
+		writeFakeCli(binDir, "yarn", ["global", "dir"], globalDir);
+		vi.stubEnv("PATH", `${binDir}${delimiter}${originalPath}`);
+		vi.stubEnv("PI_PACKAGE_DIR", packageDir);
+		setExecPath(join(globalDir, ".yarn", "@mariozechner", "pi-coding-agent", "dist", "cli.js"));
+		return { packageDir };
+	}
 	const prefix = join(temp, ".bun");
 	const bunBin = join(prefix, "bin");
-	const root = join(prefix, "install", "global", "node_modules");
-	const scopeDir = join(root, "@earendil-works");
-	const packageDir = join(scopeDir, "pi-coding-agent");
+	const packageDir = join(prefix, "install", "global", "node_modules", "@earendil-works", "pi-coding-agent");
 	mkdirSync(packageDir, { recursive: true });
 	mkdirSync(bunBin, { recursive: true });
-	writeFileSync(join(bunBin, process.platform === "win32" ? "bun.cmd" : "bun"), createFakeBunScript(bunBin));
-	chmodSync(join(bunBin, process.platform === "win32" ? "bun.cmd" : "bun"), 0o755);
-	tempDir = temp;
-	process.env.PATH = `${bunBin}${delimiter}${originalPath ?? ""}`;
-	process.env.PI_PACKAGE_DIR = packageDir;
+	writeFakeCli(bunBin, "bun", ["pm", "bin", "-g"], bunBin);
+	vi.stubEnv("PATH", `${bunBin}${delimiter}${originalPath}`);
+	vi.stubEnv("PI_PACKAGE_DIR", packageDir);
 	setExecPath(join(packageDir, "dist", "cli.js"));
 	return { packageDir };
-}
-
-function createFakePnpmScript(root: string): string {
-	if (process.platform === "win32") {
-		return `@echo off\r\nif "%1"=="root" if "%2"=="-g" echo ${root}\r\n`;
-	}
-	const escapedRoot = root.replaceAll("'", "'\\''");
-	return `#!/bin/sh\nif [ "$1" = "root" ] && [ "$2" = "-g" ]; then\n\tprintf '%s\\n' '${escapedRoot}'\n\texit 0\nfi\nexit 1\n`;
-}
-
-function createFakeYarnScript(globalDir: string): string {
-	if (process.platform === "win32") {
-		return `@echo off\r\nif "%1"=="global" if "%2"=="dir" echo ${globalDir}\r\n`;
-	}
-	const escapedGlobalDir = globalDir.replaceAll("'", "'\\''");
-	return `#!/bin/sh\nif [ "$1" = "global" ] && [ "$2" = "dir" ]; then\n\tprintf '%s\\n' '${escapedGlobalDir}'\n\texit 0\nfi\nexit 1\n`;
-}
-
-function createFakeBunScript(bunBin: string): string {
-	if (process.platform === "win32") {
-		return `@echo off\r\nif "%1"=="pm" if "%2"=="bin" if "%3"=="-g" echo ${bunBin}\r\n`;
-	}
-	const escapedBunBin = bunBin.replaceAll("'", "'\\''");
-	return `#!/bin/sh\nif [ "$1" = "pm" ] && [ "$2" = "bin" ] && [ "$3" = "-g" ]; then\n\tprintf '%s\\n' '${escapedBunBin}'\n\texit 0\nfi\nexit 1\n`;
 }
 
 describe("findNodePackageDir", () => {
@@ -204,8 +163,8 @@ describe("detectInstallMethod", () => {
 			"pi-coding-agent",
 		);
 		mkdirSync(packageDir, { recursive: true });
-		process.env.PI_PACKAGE_DIR = packageDir;
-		process.env.PATH = "";
+		vi.stubEnv("PI_PACKAGE_DIR", packageDir);
+		vi.stubEnv("PATH", "");
 		process.argv[1] = join(packageDir, "dist", "cli.js");
 		setExecPath(join(packageDir, "dist", "cli.js"));
 
@@ -216,56 +175,40 @@ describe("detectInstallMethod", () => {
 		);
 	});
 
-	test("self-updates npm installs from custom prefixes", () => {
+	test("self-updates npm installs from custom prefixes, exact specs, configured npmCommand, and empty npmCommand", () => {
 		const { prefix } = createNpmPrefixInstall();
-
-		const command = getSelfUpdateCommand("@earendil-works/pi-coding-agent");
+		const baseArgs = ["--prefix", prefix, "install", "-g", "--ignore-scripts", "--min-release-age=0"];
 
 		expect(detectInstallMethod()).toBe("npm");
-		expect(command).toEqual({
+		expect(getSelfUpdateCommand("@earendil-works/pi-coding-agent")).toEqual({
 			command: "npm",
-			args: [
-				"--prefix",
-				prefix,
-				"install",
-				"-g",
-				"--ignore-scripts",
-				"--min-release-age=0",
-				"@earendil-works/pi-coding-agent",
-			],
+			args: [...baseArgs, "@earendil-works/pi-coding-agent"],
 			display: `npm --prefix ${prefix} install -g --ignore-scripts --min-release-age=0 @earendil-works/pi-coding-agent`,
 		});
-	});
-
-	test("self-updates exact npm versions without uninstalling the current package", () => {
-		const { prefix } = createNpmPrefixInstall();
-
-		const command = getSelfUpdateCommand("@earendil-works/pi-coding-agent", undefined, {
-			packageName: "@earendil-works/pi-coding-agent",
-			installSpec: "@earendil-works/pi-coding-agent@1.2.3",
-		});
-
-		expect(command).toEqual({
+		expect(
+			getSelfUpdateCommand("@earendil-works/pi-coding-agent", undefined, {
+				packageName: "@earendil-works/pi-coding-agent",
+				installSpec: "@earendil-works/pi-coding-agent@1.2.3",
+			}),
+		).toEqual({
 			command: "npm",
-			args: [
-				"--prefix",
-				prefix,
-				"install",
-				"-g",
-				"--ignore-scripts",
-				"--min-release-age=0",
-				"@earendil-works/pi-coding-agent@1.2.3",
-			],
+			args: [...baseArgs, "@earendil-works/pi-coding-agent@1.2.3"],
 			display: `npm --prefix ${prefix} install -g --ignore-scripts --min-release-age=0 @earendil-works/pi-coding-agent@1.2.3`,
 		});
+		expect(getSelfUpdateCommand("@earendil-works/pi-coding-agent", ["npm", "--prefix", prefix])?.args).toEqual([
+			...baseArgs,
+			"@earendil-works/pi-coding-agent",
+		]);
+		expect(getSelfUpdateCommand("@earendil-works/pi-coding-agent", [])?.args).toEqual([
+			...baseArgs,
+			"@earendil-works/pi-coding-agent",
+		]);
 	});
 
-	test("self-updates renamed packages from the current install prefix", () => {
+	test("self-updates renamed npm packages from the current install prefix", () => {
 		const { prefix } = createNpmPrefixInstall();
 
-		const command = getSelfUpdateCommand("@mariozechner/pi-coding-agent", undefined, "@new-scope/pi");
-
-		expect(command).toEqual({
+		expect(getSelfUpdateCommand("@mariozechner/pi-coding-agent", undefined, "@new-scope/pi")).toEqual({
 			command: "npm",
 			args: ["--prefix", prefix, "install", "-g", "--ignore-scripts", "--min-release-age=0", "@new-scope/pi"],
 			display: `npm --prefix ${prefix} uninstall -g @mariozechner/pi-coding-agent && npm --prefix ${prefix} install -g --ignore-scripts --min-release-age=0 @new-scope/pi`,
@@ -284,55 +227,17 @@ describe("detectInstallMethod", () => {
 		});
 	});
 
-	test("self-update respects configured npmCommand", () => {
-		const { prefix } = createNpmPrefixInstall();
-
-		const command = getSelfUpdateCommand("@earendil-works/pi-coding-agent", ["npm", "--prefix", prefix]);
-
-		expect(command).toEqual({
-			command: "npm",
-			args: [
-				"--prefix",
-				prefix,
-				"install",
-				"-g",
-				"--ignore-scripts",
-				"--min-release-age=0",
-				"@earendil-works/pi-coding-agent",
-			],
-			display: `npm --prefix ${prefix} install -g --ignore-scripts --min-release-age=0 @earendil-works/pi-coding-agent`,
-		});
-	});
-
-	test("self-update treats empty npmCommand as unset", () => {
-		const { prefix } = createNpmPrefixInstall();
-
-		const command = getSelfUpdateCommand("@earendil-works/pi-coding-agent", []);
-
-		expect(command?.args).toEqual([
-			"--prefix",
-			prefix,
-			"install",
-			"-g",
-			"--ignore-scripts",
-			"--min-release-age=0",
-			"@earendil-works/pi-coding-agent",
-		]);
-	});
-
 	test("quotes npm self-update display paths", () => {
 		const { prefix } = createNpmPrefixInstall("pi prefix ");
 
-		const command = getSelfUpdateCommand("@earendil-works/pi-coding-agent");
-
-		expect(command?.display).toBe(
+		expect(getSelfUpdateCommand("@earendil-works/pi-coding-agent")?.display).toBe(
 			`npm --prefix "${prefix}" install -g --ignore-scripts --min-release-age=0 @earendil-works/pi-coding-agent`,
 		);
 	});
 
 	test("does not infer Windows npm custom prefixes from package paths", () => {
 		const packageDir = "C:\\Users\\Admin\\npm prefix\\node_modules\\@earendil-works\\pi-coding-agent";
-		process.env.PI_PACKAGE_DIR = packageDir;
+		vi.stubEnv("PI_PACKAGE_DIR", packageDir);
 		setExecPath(`${packageDir}\\dist\\cli.js`);
 
 		expect(detectInstallMethod()).toBe("npm");
@@ -342,43 +247,51 @@ describe("detectInstallMethod", () => {
 	});
 
 	test("self-updates bun global installs from bun pm bin", () => {
-		createBunGlobalInstall();
-
-		const command = getSelfUpdateCommand("@earendil-works/pi-coding-agent");
+		createGlobalInstall("bun");
 
 		expect(detectInstallMethod()).toBe("bun");
-		expect(command).toEqual({
+		expect(getSelfUpdateCommand("@earendil-works/pi-coding-agent")).toEqual({
 			command: "bun",
 			args: ["install", "-g", "--ignore-scripts", "--minimum-release-age=0", "@earendil-works/pi-coding-agent"],
 			display: "bun install -g --ignore-scripts --minimum-release-age=0 @earendil-works/pi-coding-agent",
 		});
 	});
 
-	test("self-updates renamed pnpm global installs by removing the old package first", () => {
-		createPnpmGlobalInstall();
+	test.each([
+		{
+			manager: "pnpm" as const,
+			removeArgs: ["remove", "-g", "@mariozechner/pi-coding-agent"],
+			installArgs: ["install", "-g", "--ignore-scripts", "--config.minimumReleaseAge=0", "@new-scope/pi"],
+		},
+		{
+			manager: "yarn" as const,
+			removeArgs: ["global", "remove", "@mariozechner/pi-coding-agent"],
+			installArgs: ["global", "add", "--ignore-scripts", "@new-scope/pi"],
+		},
+		{
+			manager: "bun" as const,
+			removeArgs: ["uninstall", "-g", "@mariozechner/pi-coding-agent"],
+			installArgs: ["install", "-g", "--ignore-scripts", "--minimum-release-age=0", "@new-scope/pi"],
+		},
+	])(
+		"self-updates renamed $manager global installs by removing the old package first",
+		({ manager, removeArgs, installArgs }) => {
+			createGlobalInstall(manager);
+			const removeDisplay = `${manager} ${removeArgs.join(" ")}`;
+			const installDisplay = `${manager} ${installArgs.join(" ")}`;
 
-		const command = getSelfUpdateCommand("@mariozechner/pi-coding-agent", undefined, "@new-scope/pi");
-
-		expect(detectInstallMethod()).toBe("pnpm");
-		expect(command).toEqual({
-			command: "pnpm",
-			args: ["install", "-g", "--ignore-scripts", "--config.minimumReleaseAge=0", "@new-scope/pi"],
-			display:
-				"pnpm remove -g @mariozechner/pi-coding-agent && pnpm install -g --ignore-scripts --config.minimumReleaseAge=0 @new-scope/pi",
-			steps: [
-				{
-					command: "pnpm",
-					args: ["remove", "-g", "@mariozechner/pi-coding-agent"],
-					display: "pnpm remove -g @mariozechner/pi-coding-agent",
-				},
-				{
-					command: "pnpm",
-					args: ["install", "-g", "--ignore-scripts", "--config.minimumReleaseAge=0", "@new-scope/pi"],
-					display: "pnpm install -g --ignore-scripts --config.minimumReleaseAge=0 @new-scope/pi",
-				},
-			],
-		});
-	});
+			expect(detectInstallMethod()).toBe(manager);
+			expect(getSelfUpdateCommand("@mariozechner/pi-coding-agent", undefined, "@new-scope/pi")).toEqual({
+				command: manager,
+				args: installArgs,
+				display: `${removeDisplay} && ${installDisplay}`,
+				steps: [
+					{ command: manager, args: removeArgs, display: removeDisplay },
+					{ command: manager, args: installArgs, display: installDisplay },
+				],
+			});
+		},
+	);
 
 	test("self-updates pnpm v11 global installs resolved through the store", () => {
 		const temp = mkdtempSync(join(tmpdir(), "pi-pnpm11-"));
@@ -405,72 +318,18 @@ describe("detectInstallMethod", () => {
 		mkdirSync(storePackageDir, { recursive: true });
 		mkdirSync(binDir, { recursive: true });
 		writeFileSync(join(globalPackageDir, "package.json"), "{}");
-		writeFileSync(join(binDir, process.platform === "win32" ? "pnpm.cmd" : "pnpm"), createFakePnpmScript(root));
-		chmodSync(join(binDir, process.platform === "win32" ? "pnpm.cmd" : "pnpm"), 0o755);
+		writeFakeCli(binDir, "pnpm", ["root", "-g"], root);
 		tempDir = temp;
-		process.env.PATH = `${binDir}${delimiter}${originalPath ?? ""}`;
-		process.env.PI_PACKAGE_DIR = storePackageDir;
+		vi.stubEnv("PATH", `${binDir}${delimiter}${originalPath}`);
+		vi.stubEnv("PI_PACKAGE_DIR", storePackageDir);
 		process.argv[1] = join(globalPackageDir, "dist", "cli.js");
 		setExecPath(join(storePackageDir, "dist", "cli.js"));
 
-		const command = getSelfUpdateCommand(packageName);
-
 		expect(detectInstallMethod()).toBe("pnpm");
-		expect(command).toEqual({
+		expect(getSelfUpdateCommand(packageName)).toEqual({
 			command: "pnpm",
 			args: ["install", "-g", "--ignore-scripts", "--config.minimumReleaseAge=0", packageName],
 			display: `pnpm install -g --ignore-scripts --config.minimumReleaseAge=0 ${packageName}`,
-		});
-	});
-
-	test("self-updates renamed yarn global installs by removing the old package first", () => {
-		createYarnGlobalInstall();
-
-		const command = getSelfUpdateCommand("@mariozechner/pi-coding-agent", undefined, "@new-scope/pi");
-
-		expect(detectInstallMethod()).toBe("yarn");
-		expect(command).toEqual({
-			command: "yarn",
-			args: ["global", "add", "--ignore-scripts", "@new-scope/pi"],
-			display: "yarn global remove @mariozechner/pi-coding-agent && yarn global add --ignore-scripts @new-scope/pi",
-			steps: [
-				{
-					command: "yarn",
-					args: ["global", "remove", "@mariozechner/pi-coding-agent"],
-					display: "yarn global remove @mariozechner/pi-coding-agent",
-				},
-				{
-					command: "yarn",
-					args: ["global", "add", "--ignore-scripts", "@new-scope/pi"],
-					display: "yarn global add --ignore-scripts @new-scope/pi",
-				},
-			],
-		});
-	});
-
-	test("self-updates renamed bun global installs by removing the old package first", () => {
-		createBunGlobalInstall();
-
-		const command = getSelfUpdateCommand("@mariozechner/pi-coding-agent", undefined, "@new-scope/pi");
-
-		expect(detectInstallMethod()).toBe("bun");
-		expect(command).toEqual({
-			command: "bun",
-			args: ["install", "-g", "--ignore-scripts", "--minimum-release-age=0", "@new-scope/pi"],
-			display:
-				"bun uninstall -g @mariozechner/pi-coding-agent && bun install -g --ignore-scripts --minimum-release-age=0 @new-scope/pi",
-			steps: [
-				{
-					command: "bun",
-					args: ["uninstall", "-g", "@mariozechner/pi-coding-agent"],
-					display: "bun uninstall -g @mariozechner/pi-coding-agent",
-				},
-				{
-					command: "bun",
-					args: ["install", "-g", "--ignore-scripts", "--minimum-release-age=0", "@new-scope/pi"],
-					display: "bun install -g --ignore-scripts --minimum-release-age=0 @new-scope/pi",
-				},
-			],
 		});
 	});
 
@@ -496,7 +355,7 @@ describe("detectInstallChange", () => {
 		expect(detectInstallChange(join(installDir, "package.json"))).toEqual({ kind: "removed" });
 	});
 
-	test("reports a changed fork-release.json commit even when package version matches", () => {
+	test("reports a changed fork-release.json commit and skips re-reads when stat is unchanged", () => {
 		tempDir = mkdtempSync(join(tmpdir(), "pi-install-change-fork-"));
 		const packageJsonPath = join(tempDir, "package.json");
 		const forkReleasePath = join(tempDir, "fork-release.json");
@@ -516,34 +375,6 @@ describe("detectInstallChange", () => {
 				}),
 			);
 		writeReceipt("commit-a");
-		expect(detectInstallChange(packageJsonPath, { forkReleasePath, startupCommit: "commit-a" })).toBeUndefined();
-
-		writeReceipt("commit-b");
-		expect(detectInstallChange(packageJsonPath, { forkReleasePath, startupCommit: "commit-a" })).toEqual({
-			kind: "updated",
-			version: VERSION,
-			commit: "commit-b",
-		});
-	});
-
-	test("skips re-reading unchanged package.json and fork-release.json when stat is unchanged", () => {
-		tempDir = mkdtempSync(join(tmpdir(), "pi-install-change-cache-"));
-		const packageJsonPath = join(tempDir, "package.json");
-		const forkReleasePath = join(tempDir, "fork-release.json");
-		writeFileSync(packageJsonPath, JSON.stringify({ version: VERSION }));
-		writeFileSync(
-			forkReleasePath,
-			JSON.stringify({
-				commit: "commit-a",
-				catalogSha256: "cat",
-				archiveSha256: "arc",
-				node: "22.23.5",
-				npm: "10.0.0",
-				platform: "darwin",
-				arch: "arm64",
-				validated: true,
-			}),
-		);
 		const oldTime = new Date(Date.now() - 5_000);
 		utimesSync(packageJsonPath, oldTime, oldTime);
 		utimesSync(forkReleasePath, oldTime, oldTime);
@@ -558,37 +389,29 @@ describe("detectInstallChange", () => {
 			expect(readsAfterFirst).toBe(2);
 
 			expect(detectInstallChange(packageJsonPath, { forkReleasePath, startupCommit: "commit-a" })).toBeUndefined();
-			const readsAfterSecond = readSpy.mock.calls.filter(
-				([p]) => p === packageJsonPath || p === forkReleasePath,
-			).length;
-			expect(readsAfterSecond).toBe(readsAfterFirst);
+			expect(readSpy.mock.calls.filter(([p]) => p === packageJsonPath || p === forkReleasePath).length).toBe(
+				readsAfterFirst,
+			);
 		} finally {
 			readSpy.mockRestore();
 			syncBuiltinESMExports();
 		}
+
+		writeReceipt("commit-b");
+		expect(detectInstallChange(packageJsonPath, { forkReleasePath, startupCommit: "commit-a" })).toEqual({
+			kind: "updated",
+			version: VERSION,
+			commit: "commit-b",
+		});
 	});
 });
 
 describe("configured self-update command", () => {
-	const originalSelfUpdateCommand = process.env.PI_SELF_UPDATE_COMMAND;
-
-	afterEach(() => {
-		if (originalSelfUpdateCommand === undefined) {
-			delete process.env.PI_SELF_UPDATE_COMMAND;
-		} else {
-			process.env.PI_SELF_UPDATE_COMMAND = originalSelfUpdateCommand;
-		}
-	});
-
-	test("prefers PI_SELF_UPDATE_COMMAND over the setting and splits it on whitespace", () => {
-		process.env.PI_SELF_UPDATE_COMMAND = "  nub   upgrade {installSpec} ";
-
+	test("prefers PI_SELF_UPDATE_COMMAND over the setting and falls back when unset or blank", () => {
+		vi.stubEnv("PI_SELF_UPDATE_COMMAND", "  nub   upgrade {installSpec} ");
 		expect(getConfiguredSelfUpdateArgv(["mise", "upgrade"])).toEqual(["nub", "upgrade", "{installSpec}"]);
-	});
 
-	test("uses the setting when PI_SELF_UPDATE_COMMAND is unset or blank", () => {
-		process.env.PI_SELF_UPDATE_COMMAND = " ";
-
+		vi.stubEnv("PI_SELF_UPDATE_COMMAND", " ");
 		expect(getConfiguredSelfUpdateArgv(["mise", "upgrade", "npm:{packageName}"])).toEqual([
 			"mise",
 			"upgrade",
@@ -599,12 +422,12 @@ describe("configured self-update command", () => {
 	});
 
 	test("fills placeholders in every argument", () => {
-		const command = makeConfiguredSelfUpdateCommand(
-			["wrapper", "install", "{installSpec}", "--name={packageName}", "--version", "{version}", "{unknown}"],
-			{ packageName: "@earendil-works/pi-coding-agent", version: "1.2.3" },
-		);
-
-		expect(command).toEqual({
+		expect(
+			makeConfiguredSelfUpdateCommand(
+				["wrapper", "install", "{installSpec}", "--name={packageName}", "--version", "{version}", "{unknown}"],
+				{ packageName: "@earendil-works/pi-coding-agent", version: "1.2.3" },
+			),
+		).toEqual({
 			command: "wrapper",
 			args: [
 				"install",
@@ -675,29 +498,27 @@ describe("getForkRelease", () => {
 		expect(result.stdout.trim()).toBe("undefined");
 	});
 
-	test("throws actionable recovery guidance for truncated JSON", () => {
-		writeFileSync(receiptPath, "{");
+	test.each([
+		{
+			label: "truncated JSON",
+			setup: () => writeFileSync(receiptPath, "{"),
+			expected: (p: string) => `Invalid fork release receipt: ${p}. Repair or delete it, then run pi update --fork.`,
+		},
+		{
+			label: "schema-invalid JSON",
+			setup: () => writeFileSync(receiptPath, JSON.stringify({ validated: false })),
+			expected: (p: string) => `Invalid fork release receipt: ${p}. Repair or delete it, then run pi update --fork.`,
+		},
+		{
+			label: "unreadable receipt directory",
+			setup: () => mkdirSync(receiptPath),
+			expected: (p: string) => `Invalid fork release receipt: ${p} (`,
+		},
+	])("throws actionable recovery guidance for $label", ({ setup, expected }) => {
+		setup();
 		const result = runGetForkRelease();
 		expect(result.status).toBe(1);
-		expect(result.stderr).toContain(
-			`Invalid fork release receipt: ${receiptPath}. Repair or delete it, then run pi update --fork.`,
-		);
-	});
-
-	test("throws actionable recovery guidance for schema-invalid JSON", () => {
-		writeFileSync(receiptPath, JSON.stringify({ validated: false }));
-		const result = runGetForkRelease();
-		expect(result.status).toBe(1);
-		expect(result.stderr).toContain(
-			`Invalid fork release receipt: ${receiptPath}. Repair or delete it, then run pi update --fork.`,
-		);
-	});
-
-	test("throws actionable recovery guidance when reading fork-release.json fails", () => {
-		mkdirSync(receiptPath);
-		const result = runGetForkRelease();
-		expect(result.status).toBe(1);
-		expect(result.stderr).toContain(`Invalid fork release receipt: ${receiptPath} (`);
+		expect(result.stderr).toContain(expected(receiptPath));
 		expect(result.stderr).toContain("Repair or delete it, then run pi update --fork.");
 	});
 

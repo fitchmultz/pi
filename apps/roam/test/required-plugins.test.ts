@@ -444,7 +444,11 @@ const SOFT: ReadonlyMap<string, string> = new Map([
 		"pi.things -> pi.commands",
 		"the command menu's target pages: component tokens and a hook, nothing drawn without it",
 	],
+	["pi.things -> pi.context", "the label for context tools already present in Settings"],
+	["pi.things -> pi.harness", "the Settings label and search term for an existing agent tools group"],
 	["pi.things -> pi.mentions", "rankLabel, a pure helper bundled into the things plugin"],
+	["pi.things -> pi.model-tools", "the label for model tools already present in Settings"],
+	["pi.things -> pi.sessions", "the session kind's name for settings and menus, without looking up any sessions"],
 ]);
 
 describe("the derived set", () => {

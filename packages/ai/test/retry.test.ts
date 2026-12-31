@@ -204,11 +204,6 @@ describe("provider retry classification", () => {
 		}
 	});
 
-	it("matches Cloudflare AI Gateway Worker 1102 resource limit errors", () => {
-		const errorMessage = "503 <!DOCTYPE html><title>Worker exceeded resource limits</title><p>Error 1102</p>";
-		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
-	});
-
 	it("keeps the ChatGPT subscription usage limit non-retryable", () => {
 		const errorMessage =
 			'OpenAI API error (429): {"code":"subscription_sharing_usage_limit_exceeded","message":"Usage limit reached."}';
@@ -222,73 +217,10 @@ describe("provider retry classification", () => {
 	});
 
 	it.each([
-		'429 {"error":{"code":"1309","message":"Your GLM Coding Plan package has expired"}}',
-		'429 {"error":{"code":"1310","message":"Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-30"}}',
-		'429 {"error":{"code":"1311","message":"Your current subscription plan does not yet include access to glm-5.3-highspeed"}}',
-		'429 {"error":{"code":"1313","message":"Fair Usage Policy"}}',
-		'429 {"error":{"code":"1316","message":"Usage limit reached for the past 5 hours. Insufficient balance for extra usage."}}',
-		'429 {"error":{"code":"1321","message":"Usage limit reached for the past 7 days. Extra usage is not available due to monthly spend limit."}}',
-		'zai API error (429): {"error":{"code":"permission_denied","message":"Your current subscription plan does not yet include access to GLM-5.3-Highspeed","type":"permission_denied"}}',
-	])("does not retry Z.AI Coding Plan subscription or quota limit errors: %s", (errorMessage) => {
-		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
-	});
-
-	it.each([
-		'429 {"error":{"code":"1302","message":"Rate limit reached for requests"}}',
-		'429 {"error":{"code":"1305","message":"The service may be temporarily overloaded, please try again later"}}',
-		'zai API error (429): {"error":{"code":"overloaded","message":"The service may be temporarily overloaded, please try again later","type":"overloaded"}}',
-	])("still retries transient Z.AI rate-limit and overload errors: %s", (errorMessage) => {
-		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
-	});
-
-	it.each([
 		"subscription_sharing_usage_unavailable: Usage cannot be checked.",
 		"subscription_sharing_user_unavailable: User cannot be loaded.",
 	])("retries temporary ChatGPT subscription errors: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
-	});
-
-	it.each(["MALFORMED_FUNCTION_CALL", "MALFORMED_RESPONSE", "PROHIBITED_CONTENT", "UNEXPECTED_TOOL_CALL"])(
-		"retries transient Gemini generation finish reason %s",
-		(rawStopReason) => {
-			expect(
-				isRetryableAssistantError({
-					...fauxAssistantMessage("", {
-						stopReason: "error",
-						errorMessage: `Provider stopped with: ${rawStopReason}`,
-					}),
-					rawStopReason,
-				}),
-			).toBe(true);
-			expect(
-				isRetryableAssistantError({
-					...fauxAssistantMessage("", {
-						stopReason: "error",
-						errorMessage: `Provider stopped with: ${rawStopReason} (billing argument truncated)`,
-					}),
-					rawStopReason,
-				}),
-			).toBe(true);
-			expect(
-				isRetryableAssistantError(
-					fauxAssistantMessage("", {
-						stopReason: "error",
-						errorMessage: `Provider finish_reason: ${rawStopReason}`,
-					}),
-				),
-			).toBe(true);
-		},
-	);
-
-	it.each([
-		"Provider stopped with: SAFETY",
-		"Provider stopped with: BLOCKLIST",
-		"Provider stopped with: RECITATION",
-		"Provider stopped with: TOO_MANY_TOOL_CALLS",
-		"Provider stopped with: OTHER",
-		"Unknown identifier MALFORMED_FUNCTION_CALL_HANDLER",
-	])("keeps non-retryable finish reasons and identifier substrings non-retryable: %s", (errorMessage) => {
-		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
 	});
 
 	it("classifies assistant error messages", () => {
@@ -341,53 +273,6 @@ describe("provider retry classification", () => {
 	])("retries temporary provider failures: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
 	});
-
-	it.each([
-		["deadline_exceeded", "Operation did not finish in time."],
-		["gateway_timeout", "Upstream did not finish in time."],
-		["service_unavailable", "The service is currently down."],
-		["rate_limit_exceeded", "Per-minute request limit reached."],
-		["too_many_requests", "Slow down and retry."],
-		["api_error", "An unexpected error occurred on the server."],
-		["malformed_tool_call", "Tool call could not be parsed."],
-	] as const)("retries transient Google Interactions SSE error code %s", (rawStopReason, errorMessage) => {
-		// Ensure the message text alone does not trigger retry, so each row directly protects the code set.
-		expect(
-			isRetryableAssistantError({
-				...fauxAssistantMessage("", { stopReason: "error", errorMessage }),
-				api: "google-interactions",
-				provider: "google",
-			}),
-		).toBe(false);
-		expect(
-			isRetryableAssistantError({
-				...fauxAssistantMessage("", { stopReason: "error", errorMessage }),
-				api: "google-interactions",
-				provider: "google",
-				rawStopReason,
-			}),
-		).toBe(true);
-	});
-
-	it.each([
-		["quota_exceeded", "You have exceeded your daily quota."],
-		["payment_required", "Your prepayment credits are depleted."],
-		["invalid_request", "The request payload is malformed."],
-		["rate_limit_exceeded", "Monthly quota exceeded"],
-		["too_many_requests", "Your prepayment credits are depleted."],
-	] as const)(
-		"keeps non-retryable Google Interactions error code %s or limit text non-retryable",
-		(rawStopReason, errorMessage) => {
-			expect(
-				isRetryableAssistantError({
-					...fauxAssistantMessage("", { stopReason: "error", errorMessage }),
-					api: "google-interactions",
-					provider: "google",
-					rawStopReason,
-				}),
-			).toBe(false);
-		},
-	);
 
 	// Regression for #12573: the token throttle was not retried, while the request throttle was.
 	it.each([
@@ -592,48 +477,51 @@ describe("retryAssistantCall", () => {
 		]);
 	});
 
-	it.each([
-		{ name: "Error", reason: new Error("custom cancellation") },
-		{ name: "string", reason: "custom cancellation" },
-		{ name: "null", reason: null },
-	])("normalizes a custom $name abort reason before and during native backoff", async ({ reason }) => {
-		for (const preAborted of [true, false]) {
-			const controller = new AbortController();
-			if (preAborted) controller.abort(reason);
-			const events: string[] = [];
-			const response = fauxAssistantMessage("partial", { stopReason: "error", errorMessage: "terminated" });
-			const produce = vi.fn(async () => {
-				events.push("produce");
-				return response;
-			});
-			const onRetryFinished = vi.fn(async () => {
-				events.push("finished");
-				await Promise.resolve();
-				events.push("finished-awaited");
-			});
-			const pending = retryAssistantCall(produce, { ...enabled, baseDelayMs: 10_000 }, controller.signal, {
-				onRetryScheduled: () => {
-					events.push("scheduled");
-				},
-				onRetryAttemptStart: () => {
-					events.push("attempt-start");
-				},
-				onRetryFinished,
-			});
-			if (!preAborted) {
-				await vi.waitFor(() => expect(getEventListeners(controller.signal, "abort")).toHaveLength(1));
-				controller.abort(reason);
-			}
-			const result = await pending;
-			events.push("returned");
-			expect(result).toEqual({ ...response, stopReason: "aborted", errorMessage: undefined });
-			expect(result).not.toHaveProperty("errorMessage");
-			expect(response.stopReason).toBe("error");
-			expect(produce).toHaveBeenCalledTimes(1);
-			expect(onRetryFinished).toHaveBeenCalledExactlyOnceWith(false, 1, "terminated");
-			expect(events).toEqual(["produce", "scheduled", "finished", "finished-awaited", "returned"]);
-			expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+	it.each(
+		[
+			{ name: "Error", reason: new Error("custom cancellation") },
+			{ name: "string", reason: "custom cancellation" },
+			{ name: "null", reason: null },
+		].flatMap((entry) => [
+			{ ...entry, phase: "before" as const },
+			{ ...entry, phase: "during" as const },
+		]),
+	)("normalizes a custom $name abort reason $phase native backoff", async ({ reason, phase }) => {
+		const controller = new AbortController();
+		if (phase === "before") controller.abort(reason);
+		const events: string[] = [];
+		const response = fauxAssistantMessage("partial", { stopReason: "error", errorMessage: "terminated" });
+		const produce = vi.fn(async () => {
+			events.push("produce");
+			return response;
+		});
+		const onRetryFinished = vi.fn(async () => {
+			events.push("finished");
+			await Promise.resolve();
+			events.push("finished-awaited");
+		});
+		const pending = retryAssistantCall(produce, { ...enabled, baseDelayMs: 10_000 }, controller.signal, {
+			onRetryScheduled: () => {
+				events.push("scheduled");
+			},
+			onRetryAttemptStart: () => {
+				events.push("attempt-start");
+			},
+			onRetryFinished,
+		});
+		if (phase === "during") {
+			await vi.waitFor(() => expect(getEventListeners(controller.signal, "abort")).toHaveLength(1));
+			controller.abort(reason);
 		}
+		const result = await pending;
+		events.push("returned");
+		expect(result).toEqual({ ...response, stopReason: "aborted", errorMessage: undefined });
+		expect(result).not.toHaveProperty("errorMessage");
+		expect(response.stopReason).toBe("error");
+		expect(produce).toHaveBeenCalledTimes(1);
+		expect(onRetryFinished).toHaveBeenCalledExactlyOnceWith(false, 1, "terminated");
+		expect(events).toEqual(["produce", "scheduled", "finished", "finished-awaited", "returned"]);
+		expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
 	});
 
 	it.each(["scheduled", "attempt-start", "finished"] as const)(

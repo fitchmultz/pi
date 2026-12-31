@@ -1,5 +1,5 @@
 import type { Interactions } from "@google/genai";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGoogleLineBreakGuard } from "../src/api/google-client.ts";
 import { stream as streamGoogle, streamSimple as streamGoogleSimple } from "../src/api/google-generative-ai.ts";
 import {
@@ -9,6 +9,7 @@ import {
 import { resolveGoogleInteractionsThreadAnchor } from "../src/api/google-interactions-thread.ts";
 import { GOOGLE_NEON_STOP_SEQUENCES } from "../src/api/google-shared.ts";
 import { stream as streamVertex, streamSimple as streamVertexSimple } from "../src/api/google-vertex.ts";
+import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { FetchFunction, Model } from "../src/types.ts";
 import { isContextOverflow, isRecoverableLength } from "../src/utils/overflow.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
@@ -53,6 +54,10 @@ const generatedText = (text: string, finishReason?: string) => ({
 });
 const interactionOutput = (text: string, status: string, tokens = 16_384) =>
 	completed(status, { steps: [modelOutput(text)], usage: { total_output_tokens: tokens } });
+
+afterEach(() => {
+	cleanupSessionResources();
+});
 
 describe("Google decoded-text guard", () => {
 	it.each([
@@ -314,15 +319,16 @@ describe("Google terminal diagnostics", () => {
 		expect(result.streamTiming?.terminal).toBeUndefined();
 	});
 
-	it("clamps positive Gemini 2.5 thinking budgets and keeps dynamic and disabled values", async () => {
-		for (const [maxTokens, budgetTokens, expected] of [
-			[2048, 8192, 1024],
-			[512, 8192, 511],
-			[2048, 128, 128],
-			[512, -1, -1],
-			[512, 0, 0],
-			[undefined, 8192, 8192],
-		] as const) {
+	it.each([
+		{ maxTokens: 2048, budgetTokens: 8192, expected: 1024 },
+		{ maxTokens: 512, budgetTokens: 8192, expected: 511 },
+		{ maxTokens: 2048, budgetTokens: 128, expected: 128 },
+		{ maxTokens: 512, budgetTokens: -1, expected: -1 },
+		{ maxTokens: 512, budgetTokens: 0, expected: 0 },
+		{ maxTokens: undefined, budgetTokens: 8192, expected: 8192 },
+	])(
+		"sets Gemini 2.5 thinkingBudget=$expected for maxTokens=$maxTokens and budgetTokens=$budgetTokens",
+		async ({ maxTokens, budgetTokens, expected }) => {
 			const fetch: FetchFunction = async (input, init) => {
 				expect(await new Request(input, init).json()).toMatchObject({
 					generationConfig: { thinkingConfig: { thinkingBudget: expected } },
@@ -336,8 +342,8 @@ describe("Google terminal diagnostics", () => {
 				thinking: { enabled: true, budgetTokens },
 			}).result();
 			expect(result.stopReason, result.errorMessage).toBe("stop");
-		}
-	});
+		},
+	);
 
 	it.each([
 		{ id: "gemini-2.5-flash-lite", maxTokens: 512, expected: 0 },

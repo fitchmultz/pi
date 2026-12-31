@@ -1,14 +1,13 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createContext, runInContext } from "node:vm";
-import { gunzipSync } from "node:zlib";
 import { type DocumentAttachment, fauxAssistantMessage, type VideoContent } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import { optimizeEntriesImagesLossless } from "../src/core/session-export.ts";
 import { CURRENT_SESSION_VERSION, type CustomMessageEntry, type SessionEntry } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
+import { decodeEmbeddedSessionPayload, loadExportTemplate } from "./export-html-test-utils.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9foAAAAASUVORK5CYII=";
 
@@ -63,43 +62,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
-// The exported page evaluates template.js in the browser with vendor libraries and the base64
-// session payload. Run this checkout's template against the same inputs to observe real output.
 function loadRenderEntry(entry: unknown): (entry: unknown) => string {
-	const templateDir = new URL("../src/core/export-html/", import.meta.url);
-	const read = (name: string) => readFileSync(new URL(name, templateDir), "utf-8");
 	const leafId = isRecord(entry) && typeof entry.id === "string" ? entry.id : null;
-	const sessionData = Buffer.from(
-		JSON.stringify({
-			header: { type: "session", version: 3, id: "completion-test", timestamp: new Date(0).toISOString(), cwd: "/" },
-			entries: [entry],
-			leafId,
-		}),
-	).toString("base64");
-	const context = createContext({
-		atob,
-		TextDecoder,
-		URLSearchParams,
-		document: { getElementById: () => ({ textContent: sessionData }), querySelector: () => null },
-		window: { location: { search: "" } },
-	});
-	for (const script of ["vendor/marked.min.js", "vendor/marked-cjk-friendly.min.js", "vendor/highlight.min.js"]) {
-		runInContext(read(script), context);
-	}
-	const render: unknown = runInContext(
-		read("template.js").replace("function renderEntry(", "return renderEntry; function renderEntry("),
-		context,
-	);
-	if (typeof render !== "function") {
-		throw new Error("Expected template.js to expose renderEntry");
-	}
-	return (target: unknown): string => {
-		const rendered: unknown = Reflect.apply(render, undefined, [target]);
-		if (typeof rendered !== "string") {
-			throw new Error("Expected renderEntry to return HTML");
-		}
-		return rendered;
-	};
+	return loadExportTemplate({ entries: [entry], leafId }).renderEntry;
 }
 
 function renderCustomMessage(entry: CustomMessageEntry): string {
@@ -197,16 +162,7 @@ describe("HTML export of a background completion", () => {
 			const journal = join(dir, "session.jsonl");
 			writeFileSync(journal, `${[header, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}\n`);
 			const html = readFileSync(await exportFromFile(journal, join(dir, "out.html")), "utf8");
-			const match = html.match(
-				/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
-			);
-			if (!match) {
-				throw new Error("Expected embedded session-data script");
-			}
-			const encoding = match.at(1);
-			const data = match[2];
-			const payload = Buffer.from(data, "base64");
-			const json = (encoding !== undefined && encoding !== "" ? gunzipSync(payload) : payload).toString("utf8");
+			const json = Buffer.from(decodeEmbeddedSessionPayload(html), "base64").toString("utf8");
 			expect(json).not.toMatch(/JVBERi0xLjQ=|test-private|secret/);
 			const parsed: unknown = JSON.parse(json);
 			if (!isRecord(parsed) || !Array.isArray(parsed.entries)) {

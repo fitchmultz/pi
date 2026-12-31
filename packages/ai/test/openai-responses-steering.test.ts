@@ -1,23 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { streamSimple } from "../src/api/openai-responses.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
-import type { AssistantMessageEvent, Message, Model, SimpleStreamOptions, UserMessage } from "../src/types.ts";
+import type { AssistantMessageEvent, Message, SimpleStreamOptions, UserMessage } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
-import { emitSimpleReply, type FakeSocketControl, FakeWebSocketHarness } from "./responses-websocket.ts";
+import { createOpenAIModel, installResponsesWebSocketHarness } from "./openai-responses-websocket-fixtures.ts";
+import { emitSimpleReply, type FakeSocketControl, type FakeWebSocketHarness } from "./responses-websocket.ts";
 
-const model: Model<"openai-responses"> = {
+const model = createOpenAIModel({
 	id: "gpt-6.3-astra",
 	name: "Astra",
-	api: "openai-responses",
-	provider: "openai",
-	baseUrl: "https://api.openai.com/v1",
-	reasoning: true,
 	input: ["text", "image", "document"],
-	cost: { input: 2, output: 15, cacheRead: 0.1, cacheWrite: 2.5 },
-	contextWindow: 272000,
-	maxTokens: 128000,
 	compat: { supportsMidConvoSystemMessages: true, supportsMidConvoEffort: true, supportsPersistentMode: true },
-};
+});
 const prompt: UserMessage = { role: "user", content: "Start", timestamp: 1 };
 const update: UserMessage = { role: "user", content: "Change direction", timestamp: 2 };
 const steerInput = [{ role: "user", content: [{ type: "input_text", text: update.content }] }];
@@ -117,21 +111,23 @@ function complete(socket: FakeSocketControl, id: string, output: object[], inter
 	});
 }
 
+async function pauseForToolResult(harness: FakeWebSocketHarness) {
+	const { steering, restore } = queue([update]);
+	harness.onSend((socket) => created(socket));
+	harness.onSend((socket) => {
+		socket.emitMessage(accepted);
+		complete(socket, "parent", [call]);
+		socket.emitMessage(pending);
+	});
+	const parent = await request([prompt], { steering }).result();
+	expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
+	expect(restore).toHaveBeenCalledTimes(1);
+	return parent;
+}
+
 describe("Responses WebSocket steering", () => {
-	let harness: FakeWebSocketHarness;
-
-	beforeEach(() => {
-		harness = new FakeWebSocketHarness();
-		harness.install();
-		vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP request"));
-	});
-	afterEach(() => {
-		cleanupSessionResources();
-		vi.unstubAllGlobals();
-		vi.restoreAllMocks();
-	});
-
 	it("commits batches on automatic successor creation only, with independent responses and one terminal result", async () => {
+		const harness = installResponsesWebSocketHarness();
 		const first = [update];
 		const second: UserMessage[] = [
 			{ ...update, content: "Now finish" },
@@ -234,6 +230,8 @@ describe("Responses WebSocket steering", () => {
 	});
 
 	it("steers on Cloudflare's default BYOK socket without adding a provider credential", async () => {
+		const harness = installResponsesWebSocketHarness();
+		const fetch = vi.spyOn(globalThis, "fetch");
 		const { steering, restore } = queue([update]);
 		harness.onSend((socket) => created(socket));
 		harness.onSend((socket) => {
@@ -272,6 +270,7 @@ describe("Responses WebSocket steering", () => {
 	});
 
 	it("commits an identified successor even if its acceptance notification was missed", async () => {
+		const harness = installResponsesWebSocketHarness();
 		const { steering, restore } = queue([update]);
 		harness.onSend((socket) => created(socket));
 		harness.onSend((socket) => {
@@ -286,6 +285,7 @@ describe("Responses WebSocket steering", () => {
 	});
 
 	it("steers during live output with inline media and keeps the hosted clock on replay", async () => {
+		const harness = installResponsesWebSocketHarness();
 		const batch: UserMessage[] = [
 			{
 				role: "user",
@@ -365,6 +365,8 @@ describe("Responses WebSocket steering", () => {
 	async function runUncommittedFailure(
 		failure: "rejected" | "accepted then failed" | "late failure" | "disconnected" | "timeout",
 	) {
+		const harness = installResponsesWebSocketHarness();
+		const fetch = vi.spyOn(globalThis, "fetch");
 		const { steering, restore, batches } = queue([update]);
 		harness.onSend((socket) => created(socket));
 		harness.onSend((socket) => {
@@ -386,37 +388,35 @@ describe("Responses WebSocket steering", () => {
 			}
 		});
 		const response = await request([prompt], { steering, timeoutMs: 30 }).result();
-		return { response, restore, batches };
+		expect(restore).toHaveBeenCalledTimes(1);
+		expect(batches).toEqual([[update]]);
+		expect(harness.sent).toHaveLength(2);
+		expect(fetch).not.toHaveBeenCalled();
+		return { response, socket: harness.sockets[0] };
 	}
 
 	it.each(["rejected", "accepted then failed", "late failure"] as const)(
 		"restores uncommitted input once on %s without discarding a finished parent",
 		async (failure) => {
-			const { response, restore, batches } = await runUncommittedFailure(failure);
+			const { response } = await runUncommittedFailure(failure);
 			expect(response.stopReason, response.errorMessage).toBe("stop");
-			expect(restore).toHaveBeenCalledTimes(1);
-			expect(batches).toEqual([[update]]);
-			expect(harness.sent).toHaveLength(2);
-			expect(fetch).not.toHaveBeenCalled();
 		},
 	);
 
 	it.each(["disconnected", "timeout"] as const)(
-		"restores uncommitted input once and closes socket on %s without discarding a finished parent",
+		"restores uncommitted input once and closes the socket on %s without discarding a finished parent",
 		async (failure) => {
-			const { response, restore, batches } = await runUncommittedFailure(failure);
+			const { response, socket } = await runUncommittedFailure(failure);
 			expect(response.stopReason, response.errorMessage).toBe("stop");
-			expect(restore).toHaveBeenCalledTimes(1);
-			expect(batches).toEqual([[update]]);
-			expect(harness.sent).toHaveLength(2);
-			expect(fetch).not.toHaveBeenCalled();
-			expect(harness.sockets[0].closed).toBe(true);
+			expect(socket.closed).toBe(true);
 		},
 	);
 
 	it.each(["abort", "disconnect", "after commit"] as const)(
 		"settles reservation on %s mid-generation",
 		async (failure) => {
+			const harness = installResponsesWebSocketHarness();
+			const fetch = vi.spyOn(globalThis, "fetch");
 			const { steering, restore } = queue([update]);
 			const controller = new AbortController();
 			harness.onSend((socket) => created(socket));
@@ -443,16 +443,8 @@ describe("Responses WebSocket steering", () => {
 	);
 
 	it("reconciles pending steering and saved tool results: matching", async () => {
-		const { steering, restore } = queue([update]);
-		harness.onSend((socket) => created(socket));
-		harness.onSend((socket) => {
-			socket.emitMessage(accepted);
-			complete(socket, "parent", [call]);
-			socket.emitMessage(pending);
-		});
-		const parent = await request([prompt], { steering }).result();
-		expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
-		expect(restore).toHaveBeenCalledTimes(1);
+		const harness = installResponsesWebSocketHarness();
+		const parent = await pauseForToolResult(harness);
 		const history = [prompt, parent, result, update];
 		harness.onSend((socket) => emitSimpleReply(socket, "child", "msg_child", "Done"));
 		const child = await request(history, { serviceTier: "priority" }).result();
@@ -487,58 +479,48 @@ describe("Responses WebSocket steering", () => {
 		]);
 	});
 
-	it("reconciles pending steering and saved tool results: withdrawn", async () => {
-		const { steering, restore } = queue([update]);
-		harness.onSend((socket) => created(socket));
-		harness.onSend((socket) => {
-			socket.emitMessage(accepted);
-			complete(socket, "parent", [call]);
-			socket.emitMessage(pending);
-		});
-		const parent = await request([prompt], { steering }).result();
-		expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
-		expect(restore).toHaveBeenCalledTimes(1);
-		const history = [prompt, parent, result];
+	async function continuePendingSteer(scenario: "withdrawn" | "late rejection" | "missing result" | "lost socket") {
+		const harness = installResponsesWebSocketHarness();
+		const parent = await pauseForToolResult(harness);
+		if (scenario === "late rejection") {
+			harness.sockets[0].emitMessage(failed);
+		} else if (scenario === "lost socket") {
+			harness.sockets[0].emitClose(1006);
+		}
+		const history = [
+			prompt,
+			parent,
+			...(scenario === "missing result" ? [] : [result]),
+			...(scenario === "withdrawn" ? [] : [update]),
+		];
 		harness.onSend((socket) => emitSimpleReply(socket, "child", "msg_child", "Done"));
 		const child = await request(history, { serviceTier: "priority" }).result();
 		expect(child.stopReason, child.errorMessage).toBe("stop");
-		const frame = harness.sent[2];
-		expect(frame.payload.type).toBe("response.create");
-		expect(frame.payload.previous_response_id).toBeUndefined();
-		expect(frame.payload.input).not.toContainEqual(steerInput[0]);
-	});
+		const { payload } = harness.sent[2];
+		expect(payload.type).toBe("response.create");
+		return payload;
+	}
 
-	it("reconciles pending steering and saved tool results: late rejection", async () => {
-		const { steering, restore } = queue([update]);
-		harness.onSend((socket) => created(socket));
-		harness.onSend((socket) => {
-			socket.emitMessage(accepted);
-			complete(socket, "parent", [call]);
-			socket.emitMessage(pending);
-		});
-		const parent = await request([prompt], { steering }).result();
-		expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
-		expect(restore).toHaveBeenCalledTimes(1);
-		harness.sockets[0].emitMessage(failed);
-		const history = [prompt, parent, result, update];
-		harness.onSend((socket) => emitSimpleReply(socket, "child", "msg_child", "Done"));
-		const child = await request(history, { serviceTier: "priority" }).result();
-		expect(child.stopReason, child.errorMessage).toBe("stop");
-		const frame = harness.sent[2];
-		expect(frame.payload.type).toBe("response.create");
-		expect(frame.payload.input).toContainEqual(steerInput[0]);
+	it.each(["withdrawn", "missing result", "lost socket"] as const)(
+		"replays pending steering and saved tool results without continuation: %s",
+		async (scenario) => {
+			const payload = await continuePendingSteer(scenario);
+			const includesSteer: unknown = expect.arrayContaining(steerInput);
+			const omitsSteer: unknown = expect.not.arrayContaining(steerInput);
+			expect(payload.previous_response_id).toBeUndefined();
+			expect(payload.input).toEqual(scenario === "withdrawn" ? omitsSteer : includesSteer);
+		},
+	);
+
+	it("replays steering input after a late rejection", async () => {
+		const payload = await continuePendingSteer("late rejection");
+		expect(payload.input).toContainEqual(steerInput[0]);
 	});
 
 	it("IMP-131: retries on a fresh WebSocket when pending steering fails before continuation", async () => {
-		const { steering } = queue([update]);
-		harness.onSend((socket) => created(socket));
-		harness.onSend((socket) => {
-			socket.emitMessage(accepted);
-			complete(socket, "parent", [call]);
-			socket.emitMessage(pending);
-		});
-		const parent = await request([prompt], { steering }).result();
-		expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
+		const harness = installResponsesWebSocketHarness();
+		const fetch = vi.spyOn(globalThis, "fetch");
+		const parent = await pauseForToolResult(harness);
 
 		harness.onSend((socket) => socket.emitMessage(failed));
 		harness.onSend((socket) => emitSimpleReply(socket, "child", "msg_child", "Done"));
@@ -552,34 +534,8 @@ describe("Responses WebSocket steering", () => {
 		expect(harness.sent[3].payload.input).toContainEqual(steerInput[0]);
 	});
 
-	it.each(["missing result", "lost socket"] as const)(
-		"reconciles pending steering and saved tool results: %s",
-		async (scenario) => {
-			const { steering, restore } = queue([update]);
-			harness.onSend((socket) => created(socket));
-			harness.onSend((socket) => {
-				socket.emitMessage(accepted);
-				complete(socket, "parent", [call]);
-				socket.emitMessage(pending);
-			});
-			const parent = await request([prompt], { steering }).result();
-			expect(parent.stopReason, parent.errorMessage).toBe("toolUse");
-			expect(restore).toHaveBeenCalledTimes(1);
-			if (scenario === "lost socket") {
-				harness.sockets[0].emitClose(1006);
-			}
-			const history = [prompt, parent, ...(scenario === "missing result" ? [] : [result]), update];
-			harness.onSend((socket) => emitSimpleReply(socket, "child", "msg_child", "Done"));
-			const child = await request(history, { serviceTier: "priority" }).result();
-			expect(child.stopReason, child.errorMessage).toBe("stop");
-			const frame = harness.sent[2];
-			expect(frame.payload.type).toBe("response.create");
-			expect(frame.payload.previous_response_id).toBeUndefined();
-			expect(frame.payload.input).toContainEqual(steerInput[0]);
-		},
-	);
-
 	it.each(["empty", "refused", "rejected", "failed"])("listens for a fresh offer after %s", async (failure) => {
+		const harness = installResponsesWebSocketHarness();
 		const wake = new AbortController();
 		const initial = AbortSignal.abort();
 		let attempts = 0;
@@ -629,6 +585,7 @@ describe("Responses WebSocket steering", () => {
 	});
 
 	it("does not spin on a refused batch while the public queue remains aborted", async () => {
+		const harness = installResponsesWebSocketHarness();
 		const controller = new AbortController();
 		const audio: UserMessage = {
 			role: "user",
@@ -652,13 +609,14 @@ describe("Responses WebSocket steering", () => {
 		const attemptsBeforeImmediate = await new Promise<number>((resolve) => {
 			setImmediate(() => resolve(attempts));
 		});
-		expect(attemptsBeforeImmediate).toBe(1);
-		expect(attempts).toBe(1);
 		controller.abort();
 		await response.result();
+		expect(attemptsBeforeImmediate).toBe(1);
+		expect(attempts).toBe(1);
 	});
 
 	it("re-arms on a genuine signal change after refusing audio", async () => {
+		const harness = installResponsesWebSocketHarness();
 		const wake = new AbortController();
 		let phase: "audio" | "ready" = "audio";
 		let delivered = false;
@@ -714,6 +672,7 @@ describe("Responses WebSocket steering", () => {
 	});
 
 	it("does not re-offer a rejected wake after its revision advanced before abort", async () => {
+		const harness = installResponsesWebSocketHarness();
 		const wake = new AbortController();
 		let revision = 0;
 		let offers = 0;
@@ -747,6 +706,7 @@ describe("Responses WebSocket steering", () => {
 	});
 
 	it("refuses late offers and removes the old listener on socket reuse", async () => {
+		const harness = installResponsesWebSocketHarness();
 		const wake = new AbortController();
 		let late!: Parameters<NonNullable<SimpleStreamOptions["steering"]>["offer"]>[0];
 		const offer = vi.fn<(send: typeof late) => Promise<void>>(async (send) => {
@@ -772,6 +732,7 @@ describe("Responses WebSocket steering", () => {
 		{ disableContinuation: true },
 		{ cacheWarm: true },
 	])("does not reserve user input on incompatible requests: %j", async (options) => {
+		const harness = installResponsesWebSocketHarness();
 		const { steering } = queue([update]);
 		const offer = vi.spyOn(steering, "offer");
 		harness.onSend((socket) => emitSimpleReply(socket, "parent", "msg_1", "original"));
@@ -782,6 +743,7 @@ describe("Responses WebSocket steering", () => {
 	});
 
 	it("still closes frames, clears continuation, and releases the lease when steering restore throws", async () => {
+		const harness = installResponsesWebSocketHarness();
 		// Seed a cached continuation on the session socket first.
 		harness.onSend((socket) => emitSimpleReply(socket, "seed", "msg_seed", "Seeded"));
 		const seeded = await request([prompt]).result();

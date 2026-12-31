@@ -19,15 +19,7 @@ import { builtInKindOf, ModelProvider } from "@earendil-works/pi-roam/v1/provide
 import { FileVaultKind } from "@earendil-works/pi-roam/v1/secrets";
 import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { CredentialSignIns } from "@earendil-works/pi-roam/v1/server/auth";
-import {
-	builtInPlugin,
-	ids,
-	owner,
-	pluginFacet,
-	ROOT_CONVERSATION,
-	testServer,
-	within,
-} from "@earendil-works/pi-roam/v1/testing";
+import { ids, owner, ROOT_CONVERSATION, testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { agentThingOf } from "../../../test/sessions-server.ts";
 import { AgentKind, ConversationChoice, type ConversationInfo, SessionWorkspace } from "../contract.ts";
 import { type SessionsServer, sessionsServer, withModels } from "./sessions.ts";
@@ -105,10 +97,7 @@ it("edits a hidden selection's reasoning but refuses to select it anew", async (
 });
 
 it("refuses resetting a subagent to a hidden default with a hosted window", async (t) => {
-	const server = await sessionsServer(context, [
-		await pluginFacet(builtInPlugin("secrets"), "server", context),
-		...(await withModels(context)),
-	]);
+	const server = await sessionsServer(context, await withModels(context));
 	t.after(() => server.close());
 	const ann = await owner(server.n, context);
 	const by = { kind: "person", person: ann.person } as const;

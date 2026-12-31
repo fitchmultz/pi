@@ -122,7 +122,7 @@ await test("accepts adjacent documented QX-001 in runtime tests and described @t
 		documented,
 	);
 	assert.deepEqual(failures, []);
-	assert.deepEqual(checkStaleExceptions(documented, used, {}), []);
+	assert.deepEqual(used, new Set(["QX-001"]));
 });
 
 await test("requires source-backed exceptions to have an inline suppression and rejects config IDs in source", () => {

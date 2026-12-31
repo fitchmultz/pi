@@ -1,115 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isMap } from "node:util/types";
-import { createContext, runInContext } from "node:vm";
-import { gunzipSync } from "node:zlib";
 import { type AssistantMessage, formatTruncatedResponseNotice } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { exportFromFile, exportSessionToHtml } from "../src/core/export-html/index.ts";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../src/core/session-manager.ts";
-
-interface TemplateHelpers {
-	filterEntryIds: (leafId: string) => string[];
-	getSearchableText: (entryId: string) => string;
-	getTreeNodeDisplayHtml: (entryId: string) => string;
-	renderEntry: (entryId: string) => string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null;
-}
-
-function expectFn(record: Record<string, unknown>, name: string): (...args: unknown[]) => unknown {
-	const value = record[name];
-	if (typeof value !== "function") {
-		throw new Error(`Expected template.js to expose ${name}`);
-	}
-	return (...args: unknown[]): unknown => Reflect.apply(value, undefined, args);
-}
-
-function decodeEmbeddedSessionPayload(html: string): string {
-	const match = html.match(/<script id="session-data" type="application\/json"([^>]*)>([\s\S]*?)<\/script>/);
-	if (match === null) {
-		throw new Error("Expected exported HTML to contain #session-data script");
-	}
-	const [, attrs = "", rawBase64Raw = ""] = match;
-	const rawBase64 = rawBase64Raw.trim();
-	if (!attrs.includes('data-encoding="gzip"')) {
-		return rawBase64;
-	}
-	return gunzipSync(Buffer.from(rawBase64, "base64")).toString("base64");
-}
-
-function loadTemplateFromExportedHtml(html: string): TemplateHelpers {
-	const payload = decodeEmbeddedSessionPayload(html);
-	const context = createContext({
-		atob,
-		TextDecoder,
-		URLSearchParams,
-		marked: {
-			parse: (text: string) => `<p>${text}</p>`,
-		},
-		document: { getElementById: () => ({ textContent: payload }), querySelector: () => null },
-		window: { location: { search: "" } },
-	});
-	const template = readFileSync(new URL("../src/core/export-html/template.js", import.meta.url), "utf8");
-	const exported: unknown = runInContext(
-		template.replace(
-			"function renderEntryToNode(entry)",
-			"return { buildTree, flattenTree, filterNodes, buildActivePathIds, getSearchableText, getTreeNodeDisplayHtml, renderEntry, byId }; function renderEntryToNode(entry)",
-		),
-		context,
-	);
-	if (!isRecord(exported)) {
-		throw new Error("Expected template.js to return helpers");
-	}
-	const buildTree = expectFn(exported, "buildTree");
-	const flattenTree = expectFn(exported, "flattenTree");
-	const filterNodes = expectFn(exported, "filterNodes");
-	const buildActivePathIds = expectFn(exported, "buildActivePathIds");
-	const getSearchableTextFn = expectFn(exported, "getSearchableText");
-	const getTreeNodeDisplayHtmlFn = expectFn(exported, "getTreeNodeDisplayHtml");
-	const renderEntryFn = expectFn(exported, "renderEntry");
-	const byId = exported.byId;
-	if (!isMap(byId)) {
-		throw new Error("Expected template.js to expose byId Map");
-	}
-
-	const getEntry = (entryId: string): unknown => {
-		const entry = byId.get(entryId);
-		if (entry === undefined) {
-			throw new Error(`Missing entry ${entryId}`);
-		}
-		return entry;
-	};
-
-	return {
-		filterEntryIds: (targetLeafId) => {
-			const roots = buildTree();
-			const activePathIds = buildActivePathIds(targetLeafId);
-			const flat = flattenTree(roots, activePathIds);
-			const filtered = filterNodes(flat, targetLeafId);
-			if (!Array.isArray(filtered)) {
-				throw new Error("Expected filtered nodes array");
-			}
-			return filtered.map((item) => {
-				if (
-					!isRecord(item) ||
-					!isRecord(item.node) ||
-					!isRecord(item.node.entry) ||
-					typeof item.node.entry.id !== "string"
-				) {
-					throw new Error("Expected flat node with entry.id");
-				}
-				return item.node.entry.id;
-			});
-		},
-		getSearchableText: (entryId) => String(getSearchableTextFn(getEntry(entryId), undefined)),
-		getTreeNodeDisplayHtml: (entryId) => String(getTreeNodeDisplayHtmlFn(getEntry(entryId), undefined)),
-		renderEntry: (entryId) => String(renderEntryFn(getEntry(entryId))),
-	};
-}
+import { loadExportTemplateFromHtml } from "./export-html-test-utils.ts";
 
 function makeAssistantMessage(
 	overrides: Partial<Pick<AssistantMessage, "rawStopReason" | "errorMessage" | "content">> & {
@@ -144,11 +40,7 @@ describe("export HTML truncation notices", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-export-html-truncation-"));
 		try {
 			const sm = SessionManager.create(dir, dir);
-			const variants: Array<{
-				label: string;
-				message: AssistantMessage;
-				hasPartialText: boolean;
-			}> = [
+			const variants: Array<{ label: string; message: AssistantMessage; hasPartialText: boolean }> = [
 				{
 					label: "empty MAX_TOKENS",
 					message: makeAssistantMessage({ rawStopReason: "MAX_TOKENS", outputTokens: 1234, timestamp: 100 }),
@@ -246,26 +138,17 @@ describe("export HTML truncation notices", () => {
 			await exportFromFile(sessionFile, { outputPath: fromFilePath });
 
 			for (const htmlPath of [fromSessionPath, fromFilePath]) {
-				const html = readFileSync(htmlPath, "utf-8");
-				const helpers = loadTemplateFromExportedHtml(html);
-
-				// 1. filterNodes keeps every empty-content and partial-text length entry on the branch.
+				const helpers = loadExportTemplateFromHtml(readFileSync(htmlPath, "utf-8"), false);
 				const expectedIds = recorded.flatMap(({ userId, assistantId }) => [userId, assistantId]);
 				expect(helpers.filterEntryIds(leafId)).toEqual(expectedIds);
 
 				for (const item of recorded) {
-					// 2. Tree sidebar preview shows the formatted truncation notice for empty-content entries
-					//    and the partial text for partial-text entries.
-					expect(helpers.getTreeNodeDisplayHtml(item.assistantId)).toContain(item.expectedTreeHtml);
-
-					// 3. getSearchableText indexes the formatted truncation notice (lowercased).
-					const searchable = helpers.getSearchableText(item.assistantId);
+					expect(helpers.getTreeNodeDisplayHtmlById(item.assistantId)).toContain(item.expectedTreeHtml);
+					const searchable = helpers.getSearchableTextById(item.assistantId);
 					for (const term of item.expectedSearchTerms) {
 						expect(searchable).toContain(term);
 					}
-
-					// 4. renderEntry renders non-empty HTML containing <div class="error-text">...</div>.
-					const rendered = helpers.renderEntry(item.assistantId);
+					const rendered = helpers.renderEntryById(item.assistantId);
 					expect(rendered).not.toBe("");
 					for (const term of item.expectedRenderTerms) {
 						expect(rendered).toContain(term);
@@ -317,14 +200,15 @@ describe("export HTML truncation notices", () => {
 			writeFileSync(sessionPath, `${lines.join("\n")}\n`, "utf-8");
 
 			await exportFromFile(sessionPath, { outputPath });
-			const html = readFileSync(outputPath, "utf-8");
-			const helpers = loadTemplateFromExportedHtml(html);
+			const helpers = loadExportTemplateFromHtml(readFileSync(outputPath, "utf-8"), false);
 			const expectedNotice = "Response reached the output token limit.";
 
 			expect(helpers.filterEntryIds("a1")).toEqual(["u1", "a1"]);
-			expect(helpers.getTreeNodeDisplayHtml("a1")).toContain(`<span class="tree-error">${expectedNotice}</span>`);
-			expect(helpers.getSearchableText("a1")).toContain(expectedNotice.toLowerCase());
-			expect(helpers.renderEntry("a1")).toContain(`<div class="error-text">${expectedNotice}</div>`);
+			expect(helpers.getTreeNodeDisplayHtmlById("a1")).toContain(
+				`<span class="tree-error">${expectedNotice}</span>`,
+			);
+			expect(helpers.getSearchableTextById("a1")).toContain(expectedNotice.toLowerCase());
+			expect(helpers.renderEntryById("a1")).toContain(`<div class="error-text">${expectedNotice}</div>`);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

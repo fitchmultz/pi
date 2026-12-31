@@ -1,3 +1,5 @@
+// Shares the tool title, status, and elapsed time across transcript rows and step summaries.
+
 import { useRender } from "@earendil-works/elanor-react";
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import type { ReactElement } from "react";

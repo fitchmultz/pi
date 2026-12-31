@@ -133,8 +133,8 @@ describe("a sign-in that must sign in again", () => {
 	eachWithServer();
 
 	it("is checked by nothing until it is usable again, then at once when due", async (t) => {
-		// Access tokens that expire at once: each bearer asked for needs a refresh.
-		w.radius.oauth.expiresIn = 0;
+		// Access tokens that expire at once (inside the 60 s expiry skew): each bearer asked for needs a refresh.
+		w.radius.oauth.expiresIn = 1;
 		const fetched = await signedInListed();
 		const access = (await accessUntil(w.t, (now) => now !== undefined, "signed in"))!;
 		const reported = reports(t);

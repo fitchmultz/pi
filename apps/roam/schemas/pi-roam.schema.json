@@ -24,6 +24,10 @@
         }
       ]
     },
+    "startApp": {
+      "type": "string",
+      "pattern": "^(?=.{1,256}$)[a-z][a-z0-9]*(-[a-z0-9]+)*(\\.[a-z][a-z0-9]*(-[a-z0-9]+)*)*$"
+    },
     "plugins": {
       "type": "object",
       "properties": {

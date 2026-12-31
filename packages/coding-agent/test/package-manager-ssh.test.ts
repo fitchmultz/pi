@@ -1,73 +1,66 @@
 import { describe, expect, it } from "vitest";
 import { getPackageIdentity, parsePackageSource } from "../src/core/package-manager.ts";
 
-describe("Package Manager git source parsing", () => {
-	describe("protocol URLs without git: prefix", () => {
-		it("should parse https:// URL", () => {
-			expect(parsePackageSource("https://github.com/user/repo")).toMatchObject({
-				type: "git",
-				host: "github.com",
-				path: "user/repo",
-			});
+describe("package source parsing", () => {
+	it.each([
+		{ source: "https://github.com/user/repo", repo: "https://github.com/user/repo" },
+		{ source: "git:https://github.com/user/repo", repo: "https://github.com/user/repo" },
+		{ source: "https://github.com/user/repo.git", repo: "https://github.com/user/repo.git" },
+		{ source: "git:github.com/user/repo", repo: "https://github.com/user/repo" },
+		{ source: "ssh://git@github.com/user/repo", repo: "ssh://git@github.com/user/repo" },
+		{ source: "git:git@github.com:user/repo", repo: "git@github.com:user/repo" },
+		{ source: "git:git@github.com:user/repo.git", repo: "git@github.com:user/repo.git" },
+		{ source: "git:git@github.com:user/repo@v1.0.0", repo: "git@github.com:user/repo", ref: "v1.0.0" },
+		{ source: "https://github.com/user/repo@v1.2.3", repo: "https://github.com/user/repo", ref: "v1.2.3" },
+		{
+			source: "https://github.com/user/repo@feature/branch",
+			repo: "https://github.com/user/repo",
+			ref: "feature/branch",
+		},
+		{ source: "ssh://git@github.com/user/repo@v1", repo: "ssh://git@github.com/user/repo", ref: "v1" },
+	])("resolves $source to the same GitHub package", ({ source, repo, ref }) => {
+		expect(parsePackageSource(source)).toMatchObject({
+			type: "git",
+			host: "github.com",
+			path: "user/repo",
+			repo,
+			ref,
+			pinned: ref !== undefined,
 		});
-
-		it("should parse ssh:// URL", () => {
-			expect(parsePackageSource("ssh://git@github.com/user/repo")).toMatchObject({
-				type: "git",
-				host: "github.com",
-				path: "user/repo",
-				repo: "ssh://git@github.com/user/repo",
-			});
-		});
+		expect(getPackageIdentity(source)).toBe("git:github.com/user/repo");
 	});
 
-	describe("shorthand URLs with git: prefix", () => {
-		it("should parse git@host:path format", () => {
-			expect(parsePackageSource("git:git@github.com:user/repo")).toMatchObject({
-				type: "git",
-				host: "github.com",
-				path: "user/repo",
-				repo: "git@github.com:user/repo",
-				pinned: false,
-			});
-		});
-
-		it("should parse host/path shorthand", () => {
-			expect(parsePackageSource("git:github.com/user/repo")).toMatchObject({
-				type: "git",
-				host: "github.com",
-				path: "user/repo",
-			});
-		});
-
-		it("should parse shorthand with ref", () => {
-			expect(parsePackageSource("git:git@github.com:user/repo@v1.0.0")).toMatchObject({
-				type: "git",
-				host: "github.com",
-				path: "user/repo",
-				ref: "v1.0.0",
-				pinned: true,
-			});
-		});
+	it.each(["gitlab.com", "bitbucket.org", "codeberg.org"])("preserves the repository host %s", (host) => {
+		const source = `https://${host}/user/repo`;
+		expect(parsePackageSource(source)).toMatchObject({ type: "git", host, path: "user/repo" });
+		expect(getPackageIdentity(source)).toBe(`git:${host}/user/repo`);
 	});
 
-	describe("unsupported without git: prefix", () => {
-		it("should treat git@host:path as local without git: prefix", () => {
-			expect(parsePackageSource("git@github.com:user/repo").type).toBe("local");
-		});
-
-		it("should treat host/path shorthand as local without git: prefix", () => {
-			expect(parsePackageSource("github.com/user/repo").type).toBe("local");
-		});
+	it("treats a GitHub URL fragment as a pinned ref without changing package identity", () => {
+		const source = "https://github.com/user/repo.git#main";
+		expect(parsePackageSource(source)).toMatchObject({ type: "git", ref: "main", pinned: true });
+		expect(getPackageIdentity(source)).toBe("git:github.com/user/repo");
 	});
 
-	describe("identity normalization", () => {
-		it.each([
-			"git:git@github.com:user/repo@v1.0.0",
-			"https://github.com/user/repo.git#main",
-			"ssh://git@github.com/user/repo",
-		])("should normalize %s to the repository identity", (source) => {
-			expect(getPackageIdentity(source)).toBe("git:github.com/user/repo");
-		});
+	it("keeps distinct repository identities", () => {
+		expect(getPackageIdentity("git:git@github.com:user/other-repo")).toBe("git:github.com/user/other-repo");
+	});
+
+	it.each([
+		"git@github.com:user/repo",
+		"github.com/user/repo",
+		"/absolute/path/to/package",
+		"./packages/agent-timers",
+		"../packages/agent-timers",
+	])("treats %s as a local path", (source) => {
+		expect(parsePackageSource(source)).toEqual({ type: "local", path: source });
+	});
+
+	it.each([
+		["npm:@scope/pkg@1.2.3", true],
+		["npm:@scope/pkg@^1.2.3", false],
+		["npm:pkg", false],
+	])("treats %s as pinned: %s", (source, pinned) => {
+		expect(parsePackageSource(source)).toMatchObject({ type: "npm", pinned });
 	});
 });

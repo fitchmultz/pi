@@ -298,13 +298,17 @@ describe("Coding Inbox in Chromium", { skip: BROWSER_SKIP }, () => {
 		assert.equal(await browser.evaluate(absent(`${person} [data-coding-inbox-icon]`)), true);
 		for (const origin of [item, person]) {
 			assert.equal(
-				await browser.evaluate(`document.querySelector('${origin}').textContent.includes("Global")`),
+				await browser.evaluate(`document.querySelector('${origin}').textContent.includes("Everywhere")`),
 				false,
 			);
 		}
 		const checkSource = async () => {
 			const subtitle = "[data-coding-inbox-workspace]";
-			assert.equal(await browser.evaluate(absent(`${item} ${subtitle}`)), true, "Global has no subtitle");
+			assert.equal(
+				await browser.evaluate(absent(`${item} ${subtitle}`)),
+				true,
+				"The root workspace has no subtitle",
+			);
 			assert.equal(await browser.text(`${person} ${subtitle}`), "Work");
 			const sender = await browser.box(`${person} strong`);
 			const session = await browser.box(`${person} [data-coding-inbox-title]`);
@@ -706,9 +710,8 @@ describe("Coding Inbox in Chromium", { skip: BROWSER_SKIP }, () => {
 				const row = `[data-coding-inbox-row="${request}"]`;
 				await browser.wait(visible(row));
 				const item = `[data-coding-inbox-item="${request}"]`;
-				await browser.wait(`document.querySelector('${item}')?.textContent.includes("Global")`);
 				await browser.wait(visible(`${item} [data-coding-inbox-plugin]`));
-				assert.equal(await browser.text(`${item} [data-coding-inbox-title]`), "Global");
+				assert.equal(await browser.text(`${item} [data-coding-inbox-title]`), "Everywhere");
 				if (phone) await browser.wait('document.querySelector("[data-coding-drawer-kept]")?.hidden === true');
 				if (phone) assert.ok((await browser.box(row)).height >= 48, "Requests are phone-sized targets");
 				await browser.wait(`document.querySelector('${waiting} ${COUNT}')?.textContent === "1"`);

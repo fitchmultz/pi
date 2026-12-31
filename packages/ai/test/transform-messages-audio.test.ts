@@ -35,29 +35,32 @@ const video: VideoContent = {
 };
 const text = (value: string): TextContent => ({ type: "text", text: value });
 const input: InputContent[] = [text("Listen"), audio, audio, image, text("Again"), audio];
-const transcript: Message[] = [
-	{ role: "user", content: input, timestamp: 0 },
-	fauxAssistantMessage(fauxToolCall("read", {}, { id: "call" }), { stopReason: "toolUse" }),
-	{ role: "toolResult", toolCallId: "call", toolName: "read", content: input, isError: false, timestamp: 1 },
-];
+const toolCallTurn = fauxAssistantMessage(fauxToolCall("read", {}, { id: "call" }), { stopReason: "toolUse" });
+
+function makeTranscript(content: InputContent[]): Message[] {
+	return [
+		{ role: "user", content, timestamp: 0 },
+		toolCallTurn,
+		{ role: "toolResult", toolCallId: "call", toolName: "read", content, isError: false, timestamp: 1 },
+	];
+}
+
+const transcript = makeTranscript(input);
+const pdf = { type: "document", filename: "map.pdf", mimeType: "application/pdf" } as const;
+const inlinePdf: DocumentAttachment = { ...pdf, data: "JVBERg==" };
+const filePdf: DocumentAttachment = {
+	...pdf,
+	source: { kind: "file", path: "/private/map.pdf", size: 4, mtimeMs: 123 },
+};
+const mixedDocuments = [text("Read"), filePdf, inlinePdf, audio, image, video, text("Again"), filePdf];
+const mixedVideos = [text("Watch"), video, video, audio, image, text("Again"), video];
 
 function model(modalities: ModelInputModality[]) {
 	return fauxProvider({ models: [{ id: "custom", input: modalities }] }).getModel();
 }
 
 describe("document replay", () => {
-	const pdf = { type: "document", filename: "map.pdf", mimeType: "application/pdf" } as const;
-	const inline: DocumentAttachment = { ...pdf, data: "JVBERg==" };
-	const file: DocumentAttachment = {
-		...pdf,
-		source: { kind: "file", path: "/private/map.pdf", size: 4, mtimeMs: 123 },
-	};
-	const mixed = [text("Read"), file, inline, audio, image, video, text("Again"), file];
-	const messages: Message[] = [
-		{ role: "user", content: mixed, timestamp: 0 },
-		transcript[1],
-		{ role: "toolResult", toolCallId: "call", toolName: "read", content: mixed, isError: false, timestamp: 1 },
-	];
+	const messages = makeTranscript(mixedDocuments);
 
 	it("omits unsupported runs by role without changing replay when switching back", () => {
 		const omitted = transformMessages(messages, model(["text", "audio", "image", "video"]));
@@ -67,12 +70,12 @@ describe("document replay", () => {
 		}
 		const all = model(["text", "audio", "image", "video", "document"]);
 		expect(downgradeUnsupportedMedia(messages, all)).toBe(messages);
-		expect(transformMessages(messages, all)[2].content).toBe(mixed);
-		expect(withoutDocuments([image, file], "user")).toEqual([
+		expect(transformMessages(messages, all)[2].content).toBe(mixedDocuments);
+		expect(withoutDocuments([image, filePdf], "user")).toEqual([
 			image,
 			text("(document omitted: model does not support documents)"),
 		]);
-		expect(projectTextAndImages(mixed, "user").map((block) => block.type)).toEqual([
+		expect(projectTextAndImages(mixedDocuments, "user").map((block) => block.type)).toEqual([
 			"text",
 			"text",
 			"text",
@@ -85,28 +88,32 @@ describe("document replay", () => {
 
 	it("forwards only portable inline documents through the gateway", () => {
 		const target = { ...model(["text", "document"]), api: "pi-messages" as const };
-		const content = [file, { ...inline, filename: "C:\\private\\map.pdf" }, { ...inline, options: { startPage: 2 } }];
+		const content = [
+			filePdf,
+			{ ...inlinePdf, filename: "C:\\private\\map.pdf" },
+			{ ...inlinePdf, options: { startPage: 2 } },
+		];
 		const projected = projectGatewayMessages([{ role: "user", content, timestamp: 0 }], target);
 		const documentOmittedText: unknown = expect.stringContaining("document omitted:");
 		expect(projected[0].content).toEqual([
 			{ type: "text", text: documentOmittedText },
-			inline,
+			inlinePdf,
 			{ type: "text", text: documentOmittedText },
 		]);
 	});
 
 	it("keeps the newest five eligible Bedrock documents in original order across user and tool messages", () => {
 		const target = getBuiltinModel("amazon-bedrock", "amazon.nova-pro-v1:0");
-		const files = Array.from({ length: 5 }, (_, i) => ({ ...inline, filename: `${i}.pdf` }));
+		const files = Array.from({ length: 5 }, (_, i) => ({ ...inlinePdf, filename: `${i}.pdf` }));
 		const projected = transformMessages(
 			[
 				{ role: "user", content: files, timestamp: 0 },
-				transcript[1],
+				toolCallTurn,
 				{
 					role: "toolResult",
 					toolCallId: "call",
 					toolName: "read",
-					content: [inline],
+					content: [inlinePdf],
 					isError: false,
 					timestamp: 1,
 				},
@@ -115,44 +122,23 @@ describe("document replay", () => {
 		);
 		const documentOmittedText: unknown = expect.stringContaining("document omitted:");
 		expect(projected[0].content).toEqual([{ type: "text", text: documentOmittedText }, ...files.slice(1)]);
-		expect(projected[2].content).toEqual([inline]);
+		expect(projected[2].content).toEqual([inlinePdf]);
 	});
 
 	it("budgets OpenAI file bytes newest first without charging rejected slices or displacing smaller files", () => {
 		const target = getBuiltinModel("openai", "gpt-6.3-astra");
-		const large = { ...file, source: { ...file.source, size: 30_000_000 } };
+		const large = { ...filePdf, source: { ...filePdf.source, size: 30_000_000 } };
 		const latest = { ...large, filename: "latest.pdf" };
-		const content = [inline, large, text("Compare"), latest, { ...large, options: { endPage: 3 } }];
+		const content = [inlinePdf, large, text("Compare"), latest, { ...large, options: { endPage: 3 } }];
 		const projected = downgradeUnsupportedMedia([{ role: "user", content, timestamp: 0 }], target);
 		const documentOmittedText: unknown = expect.stringContaining("document omitted:");
 		const omitted = { type: "text", text: documentOmittedText };
-		expect(projected[0].content).toEqual([inline, omitted, text("Compare"), latest, omitted]);
-	});
-
-	it("estimates files and inline bytes as media without reading base64 as text", () => {
-		const tokens = estimateMessageTokens({ role: "user", content: [file], timestamp: 0 });
-		expect(tokens).toBeGreaterThan(0);
-		expect(
-			estimateMessageTokens({
-				role: "toolResult",
-				toolCallId: "call",
-				toolName: "read",
-				isError: false,
-				timestamp: 1,
-				content: [{ ...inline, data: "YWFh".repeat(10_000) }],
-			}),
-		).toBe(tokens);
-		expect(contentText(mixed)).toBe("Read\nAgain");
+		expect(projected[0].content).toEqual([inlinePdf, omitted, text("Compare"), latest, omitted]);
 	});
 });
 
 describe("video replay", () => {
-	const mixed = [text("Watch"), video, video, audio, image, text("Again"), video];
-	const messages: Message[] = [
-		{ role: "user", content: mixed, timestamp: 0 },
-		transcript[1],
-		{ role: "toolResult", toolCallId: "call", toolName: "read", content: mixed, isError: false, timestamp: 1 },
-	];
+	const messages = makeTranscript(mixedVideos);
 
 	it("accepts deferred previews and each reference at untyped boundaries without coercion", () => {
 		expectTypeOf<JsonInputContent<VideoContent> & { note: string }>().toExtend<JsonValue>();
@@ -186,41 +172,8 @@ describe("video replay", () => {
 				text("Again"),
 				video,
 			]);
-			expect(all[index].content).toBe(mixed);
+			expect(all[index].content).toBe(mixedVideos);
 		}
-	});
-
-	it("never sends a video as an image even when a custom Mistral model advertises video", async () => {
-		const target = {
-			...model(["text", "image", "video"]),
-			api: "mistral-conversations" as const,
-			provider: "custom",
-		};
-		let payload: unknown;
-		await streamSimple(
-			target,
-			{ messages },
-			{
-				apiKey: "test-key",
-				onPayload: (request) => {
-					payload = request;
-					throw new Error("Captured before dispatch");
-				},
-			},
-		).result();
-		expect(payload).toHaveProperty("messages.0.content.1.text", "(video omitted: model does not support video)");
-		expect(payload).toHaveProperty(
-			"messages.2.content.0.text",
-			expect.stringContaining("(tool video omitted: model does not support video)"),
-		);
-	});
-
-	it("budgets both references and inline bytes as attachments, never as text", () => {
-		const inline: VideoContent = { type: "video", mimeType: "video/mp4", data: "YWFh".repeat(1000) };
-		const tokens = estimateMessageTokens({ role: "user", timestamp: 0, content: [video] });
-		expect(tokens).toBeGreaterThan(0);
-		expect(estimateMessageTokens({ role: "user", timestamp: 0, content: [inline] })).toBe(tokens);
-		expect(contentText([video, inline, text("Watch")])).toBe("Watch");
 	});
 });
 
@@ -253,19 +206,26 @@ describe("audio replay", () => {
 		expect(transcript[0].content).toEqual([text("Listen"), audio, audio, image, text("Again"), audio]);
 		expect(transcript[2].content).toBe(input);
 	});
+});
 
-	it.each([
-		["anthropic-messages", "content.1.text"],
-		["bedrock-converse-stream", "toolResult.content.1.text"],
-		["mistral-conversations", "text"],
-	] as const)(
-		"never labels audio as an image on %s even when a custom model declares audio",
-		async (api, toolTextPath) => {
-			const target = { ...model(["text", "image", "audio"]), api, provider: "custom" };
+describe("cross-modality wire and token guards", () => {
+	const inlineVideo: VideoContent = { type: "video", mimeType: "video/mp4", data: "YWFh".repeat(1000) };
+
+	it.each<
+		["audio" | "video", "anthropic-messages" | "bedrock-converse-stream" | "mistral-conversations", Message[], string]
+	>([
+		["audio", "anthropic-messages", transcript, "content.1.text"],
+		["audio", "bedrock-converse-stream", transcript, "toolResult.content.1.text"],
+		["audio", "mistral-conversations", transcript, "text"],
+		["video", "mistral-conversations", makeTranscript(mixedVideos), "text"],
+	])(
+		"never labels %s as an image on %s even when a custom model declares it",
+		async (modality, api, messages, toolTextPath) => {
+			const target = { ...model(["text", "image", modality]), api, provider: "custom" };
 			let payload: unknown;
 			await streamSimple(
 				target,
-				{ messages: transcript },
+				{ messages },
 				{
 					apiKey: "test-key",
 					cacheRetention: "none",
@@ -275,21 +235,50 @@ describe("audio replay", () => {
 					},
 				},
 			).result();
-			expect(payload).toHaveProperty("messages.0.content.1.text", "(audio omitted: model does not support audio)");
-			expect(payload).toHaveProperty(
-				`messages.2.content.0.${toolTextPath}`,
-				expect.stringContaining("(tool audio omitted: model does not support audio)"),
+			const expectedToolText: unknown = expect.stringContaining(
+				`(tool ${modality} omitted: model does not support ${modality})`,
 			);
+			expect(payload).toHaveProperty(
+				"messages.0.content.1.text",
+				`(${modality} omitted: model does not support ${modality})`,
+			);
+			expect(payload).toHaveProperty(`messages.2.content.0.${toolTextPath}`, expectedToolText);
 		},
 	);
 
-	it("keeps base64 out of extracted text and token estimates", () => {
-		expect(contentText(input)).toBe("Listen\nAgain");
-		const message: Message = { role: "user", timestamp: 0, content: [audio] };
-		const tokens = estimateMessageTokens(message);
+	it.each<[string, Message, Message, InputContent[], string]>([
+		[
+			"documents",
+			{ role: "user", content: [filePdf], timestamp: 0 },
+			{
+				role: "toolResult",
+				toolCallId: "call",
+				toolName: "read",
+				isError: false,
+				timestamp: 1,
+				content: [{ ...inlinePdf, data: "YWFh".repeat(10_000) }],
+			},
+			mixedDocuments,
+			"Read\nAgain",
+		],
+		[
+			"videos",
+			{ role: "user", timestamp: 0, content: [video] },
+			{ role: "user", timestamp: 0, content: [inlineVideo] },
+			[video, inlineVideo, text("Watch")],
+			"Watch",
+		],
+		[
+			"audio",
+			{ role: "user", timestamp: 0, content: [audio] },
+			{ role: "user", timestamp: 0, content: [{ ...audio, data: audio.data.repeat(1000) }] },
+			input,
+			"Listen\nAgain",
+		],
+	])("keeps %s base64 out of extracted text and token estimates", (_label, baseline, largeInline, mixed, expected) => {
+		expect(contentText(mixed)).toBe(expected);
+		const tokens = estimateMessageTokens(baseline);
 		expect(tokens).toBeGreaterThan(0);
-		expect(estimateMessageTokens({ ...message, content: [{ ...audio, data: audio.data.repeat(1000) }] })).toBe(
-			tokens,
-		);
+		expect(estimateMessageTokens(largeInline)).toBe(tokens);
 	});
 });

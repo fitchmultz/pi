@@ -72,7 +72,7 @@ import { owner } from "./identities.ts";
 import type { PagePerson } from "./open-page.ts";
 import { builtInPlugin } from "./plugin-facet.ts";
 import { TEST_MODEL_PROVIDER, testModelProvider } from "./test-model-provider.ts";
-import type { TestServer } from "./test-server.ts";
+import { type TestServer, testFixtureSource } from "./test-server.ts";
 
 /** What a test harness starts with. */
 export type TestHarnessOptions = {
@@ -328,8 +328,9 @@ async function shippedScripts(
 	const missing = new Set(dirs);
 	let found = false;
 	for (const script of await runtime.workerScripts(context)) {
-		if (script.plugin.dir === provided) found = true;
-		const named = [script.plugin.dir, script.plugin.repo].filter((dir) => dirs.has(dir));
+		const { dir, repo } = script.plugin;
+		if (dir === provided) found = true;
+		const named = [dir, repo, testFixtureSource(runtime, dir)].filter((path) => dirs.has(path));
 		if (named.length === 0) continue;
 		scripts.push(script);
 		for (const dir of named) missing.delete(dir);

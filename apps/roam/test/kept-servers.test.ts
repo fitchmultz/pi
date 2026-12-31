@@ -1,8 +1,8 @@
 // A page test's kept server (`src/api/v1/testing/kept-servers.ts`) reaches the next case as a new one would: everything
 // a case makes or changes there is gone (workspaces, sessions, things, persons, an owner among them, groups, roles, invites, marks,
-// the default app, what Pi opens with, its name, its Session defaults, This device's files), and everything its page leaves in the browser context
+// what Pi opens with, its name, its Session defaults, This device's files), and everything its page leaves in the browser context
 // (storage, cookies, databases, caches, the service worker, permissions, history, what the page emulates). A server
-// that can't be proved so is closed instead: a row nothing takes back (a preference), an owner's plugin, a file, a
+// that can't be proved so is closed instead: a preference, an owner pinning the default app, an owner's plugin, a file, a
 // database, table or folder made since, an apply, a token given out, plugins of a case's own or keeping state, a case
 // that asked for its own server, a case that failed. A browser context that showed another origin or opened a tab is not used again. And every test plugin whose
 // server facet could keep a case's state in memory says whether it does. The browser cases are skipped without
@@ -25,10 +25,9 @@ import {
 	idOf,
 	type PiRoamPrincipal,
 	type Reference,
-	type ViewId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { Project } from "@earendil-works/pi-roam/v1/coding";
+import { CodingApp, Project } from "@earendil-works/pi-roam/v1/coding";
 import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { FIRST_DEFAULTS, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
@@ -142,7 +141,6 @@ describe("a page test's kept server", { skip: BROWSER_SKIP }, () => {
 			await before.renameWorkspace({ workspace: pi, name: "Renamed" }, ctx);
 			await before.setOpensWith({ workspace: pi, opensWith: null }, ctx);
 			await before.setPrivate({ workspace: pi, private: true }, ctx);
-			await before.setDefaultApp({ app: "pi.home.app" as ViewId }, ctx);
 			await before.renamePerson({ person: first.as.person, name: "Another" }, ctx);
 			assert.notDeepEqual(await everything(before, ctx), was, "the case changed it");
 			await withDefaults(first, (defaults, on) => withTicks(defaults, "edit")!.setFields({ shared: false }, on));
@@ -284,6 +282,9 @@ describe("a page test's kept server", { skip: BROWSER_SKIP }, () => {
 				context,
 				{ principal: on.as },
 			),
+		// Restoring the app's id through setDefaultApp cannot turn a pinned choice back into a plugin offer.
+		"pins the default app over a plugin's offer": async ({ server }) =>
+			(await thingsStore(server.host, context)).setDefaultApp({ app: CodingApp }, context),
 		"writes an owner's plugin": async ({ server }) =>
 			writeFile(await pluginFile(server.userRoot, "late", "server.ts"), "export default () => {};"),
 		"makes a database beside the Pi's": ({ server }) => {

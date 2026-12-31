@@ -111,32 +111,21 @@ describe("bedrock failure diagnostics", () => {
 		expect(findDiagnostic(message)?.details).toEqual({ requestId: REQUEST_ID });
 	});
 
-	it.each([400, 503])("recognizes upstream %i across SDK prototypes", async (originalStatusCode) => {
-		const modeled = new Bedrock.ModelStreamErrorException({
-			message: "Stream failed",
-			$metadata: {},
-			originalStatusCode,
-		});
-		// Preserve the SDK fields but not the prototype, exercising Smithy's Symbol.hasInstance.
-		bedrockMock.send = respondWithFailingStream(Object.assign(new Error("Stream failed"), modeled));
-
-		expect(findDiagnostic(await runBedrock())?.details).toEqual({
-			errorCode: "ModelStreamErrorException",
-			originalStatusCode,
-			requestId: REQUEST_ID,
-		});
-	});
-
-	it("records the name but not a purported upstream status on a generic error", async () => {
-		const unmodeled = Object.assign(new Error("Model stream terminated unexpectedly."), {
-			name: "ModelStreamErrorException",
-			originalStatusCode: 503,
-		});
-		bedrockMock.send = respondWithFailingStream(unmodeled);
+	it.each([
+		{ name: "modeled error with a different prototype", modeled: true, upstreamStatus: { originalStatusCode: 503 } },
+		{ name: "generic error with a similar name", modeled: false, upstreamStatus: {} },
+	])("distinguishes the upstream status on a $name", async ({ modeled, upstreamStatus }) => {
+		const error = new Error("Stream failed");
+		// Copy only the fields, exercising Smithy's Symbol.hasInstance rather than an identical prototype.
+		const fields = modeled
+			? new Bedrock.ModelStreamErrorException({ message: error.message, $metadata: {}, originalStatusCode: 503 })
+			: { name: "ModelStreamErrorException", originalStatusCode: 503 };
+		bedrockMock.send = respondWithFailingStream(Object.assign(error, fields));
 
 		expect(findDiagnostic(await runBedrock())?.details).toEqual({
 			errorCode: "ModelStreamErrorException",
 			requestId: REQUEST_ID,
+			...upstreamStatus,
 		});
 	});
 

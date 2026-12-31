@@ -139,19 +139,7 @@ describe("Azure OpenAI Responses reasoning replay", () => {
 });
 
 describe("Azure OpenAI Responses parity with OpenAI Responses", () => {
-	function getHeader(headers: HeadersInit | undefined, name: string): string | null {
-		if (!headers) return null;
-		if (headers instanceof Headers) return headers.get(name);
-		const lower = name.toLowerCase();
-		if (Array.isArray(headers)) {
-			const hit = headers.find(([key]) => key.toLowerCase() === lower);
-			return hit?.[1] ?? null;
-		}
-		for (const [key, value] of Object.entries(headers)) {
-			if (key.toLowerCase() === lower) return String(value);
-		}
-		return null;
-	}
+	const env = { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" };
 
 	function sseBody(responseId: string): string {
 		const item = {
@@ -178,7 +166,7 @@ describe("Azure OpenAI Responses parity with OpenAI Responses", () => {
 		const send = async (messages: Message[], persistent: boolean) =>
 			streamAzureOpenAIResponses(model, normalizeContext({ messages }), {
 				apiKey: "azure-test-key",
-				env: { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" },
+				env,
 				fetch: async () => new Response(sseBody("resp"), { headers: { "content-type": "text/event-stream" } }),
 				onPayload: (body) => {
 					payloads.push(body);
@@ -204,32 +192,28 @@ describe("Azure OpenAI Responses parity with OpenAI Responses", () => {
 			compat: { ...baseModel.compat, supportsMidConvoEffort: true },
 		};
 		const payloads: Array<{ input: Array<Record<string, unknown>>; reasoning?: { effort?: string } }> = [];
-		const mockFetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+		const mockFetch: typeof globalThis.fetch = async (_url, init) => {
 			payloads.push(JSON.parse(String(init?.body)));
 			return new Response(sseBody(`resp_${payloads.length}`), {
 				status: 200,
 				headers: { "content-type": "text/event-stream" },
 			});
 		};
-		const env = { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" };
-		const history: Message[] = [{ role: "user", content: "one", timestamp: 1 }];
+		const user = { role: "user", content: "one", timestamp: 1 } as const;
+		const options = { apiKey: "azure-test-key", env, fetch: mockFetch };
 
-		const first = await streamAzureOpenAIResponses(model, normalizeContext({ messages: history }), {
-			apiKey: "azure-test-key",
+		const first = await streamAzureOpenAIResponses(model, normalizeContext({ messages: [user] }), {
+			...options,
 			reasoningEffort: "high",
-			env,
-			fetch: mockFetch as typeof globalThis.fetch,
 		}).result();
 		expect(first.stopReason).not.toBe("error");
 		expect(first.providerThinkingLevel).toBe("high");
 
-		history.push(first, { role: "user", content: "two", timestamp: 2 });
-		const second = await streamAzureOpenAIResponses(model, normalizeContext({ messages: history }), {
-			apiKey: "azure-test-key",
-			reasoningEffort: "low",
-			env,
-			fetch: mockFetch as typeof globalThis.fetch,
-		}).result();
+		const second = await streamAzureOpenAIResponses(
+			model,
+			normalizeContext({ messages: [user, first, { role: "user", content: "two", timestamp: 2 }] }),
+			{ ...options, reasoningEffort: "low" },
+		).result();
 		expect(second.stopReason).not.toBe("error");
 		expect(second.providerThinkingLevel).toBe("low");
 
@@ -241,65 +225,51 @@ describe("Azure OpenAI Responses parity with OpenAI Responses", () => {
 		]);
 	});
 
-	it("honors cacheRetention and session affinity headers", async () => {
-		const baseModel = getModel("azure", "gpt-6.2-sol");
-		const optInModel: Model<"azure-openai-responses"> = {
-			...baseModel,
-			compat: {
-				...baseModel.compat,
-				supportsLongCacheRetention: true,
-				supportsExplicitPromptCacheMode: true,
-			},
-		};
-		const env = { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" };
-		const capture = async (
-			targetModel: Model<"azure-openai-responses">,
-			cacheRetention: "none" | "short" | "long",
-		) => {
+	it.each([
+		{ cacheRetention: "long", optIn: false, cacheOptions: undefined },
+		{ cacheRetention: "none", optIn: true, cacheOptions: { mode: "explicit" } },
+		{ cacheRetention: "long", optIn: true, cacheOptions: { ttl: "12h" } },
+	] as const)(
+		"configures $cacheRetention cache retention and affinity with opt-in=$optIn",
+		async ({ cacheRetention, optIn, cacheOptions }) => {
+			const baseModel = getModel("azure", "gpt-6.2-sol");
+			const model = optIn
+				? {
+						...baseModel,
+						compat: {
+							...baseModel.compat,
+							supportsLongCacheRetention: true,
+							supportsExplicitPromptCacheMode: true,
+						},
+					}
+				: baseModel;
+			const sessionId = "sess-azure-1";
 			let payload: Record<string, unknown> | undefined;
-			let sessionIdHeader: string | null = null;
-			let clientRequestIdHeader: string | null = null;
-			await streamAzureOpenAIResponses(
-				targetModel,
+			let headers = new Headers();
+			const result = await streamAzureOpenAIResponses(
+				model,
 				normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
 				{
 					apiKey: "azure-test-key",
-					sessionId: "sess-azure-1",
+					sessionId,
 					cacheRetention,
 					env,
-					fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+					fetch: async (_url, init) => {
 						payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
-						sessionIdHeader = getHeader(init?.headers, "session-id");
-						clientRequestIdHeader = getHeader(init?.headers, "x-client-request-id");
-						return new Response(sseBody("resp_cache"), {
-							status: 200,
-							headers: { "content-type": "text/event-stream" },
-						});
-					}) as typeof globalThis.fetch,
+						headers = new Headers(init?.headers);
+						return new Response(sseBody("resp_cache"), { headers: { "content-type": "text/event-stream" } });
+					},
 				},
 			).result();
-			return { payload, sessionIdHeader, clientRequestIdHeader };
-		};
 
-		// Unmodified Azure catalog models keep long retention opt-in so GPT-5.6+/GPT-6 do not emit legacy 24h by default.
-		const defaultLong = await capture(baseModel, "long");
-		expect(defaultLong.payload?.prompt_cache_key).toBe("sess-azure-1");
-		expect(defaultLong.payload?.prompt_cache_retention).toBeUndefined();
-		expect(defaultLong.payload?.prompt_cache_options).toBeUndefined();
-		expect(defaultLong.sessionIdHeader).toBe("sess-azure-1");
-		expect(defaultLong.clientRequestIdHeader).toBe("sess-azure-1");
-
-		const none = await capture(optInModel, "none");
-		expect(none.payload?.prompt_cache_key).toBeUndefined();
-		expect(none.payload?.prompt_cache_options).toEqual({ mode: "explicit" });
-		expect(none.sessionIdHeader).toBeNull();
-		expect(none.clientRequestIdHeader).toBeNull();
-
-		const long = await capture(optInModel, "long");
-		expect(long.payload?.prompt_cache_key).toBe("sess-azure-1");
-		expect(long.payload?.prompt_cache_retention).toBeUndefined();
-		expect(long.payload?.prompt_cache_options).toEqual({ ttl: "12h" });
-		expect(long.sessionIdHeader).toBe("sess-azure-1");
-		expect(long.clientRequestIdHeader).toBe("sess-azure-1");
-	});
+			expect(result.stopReason).toBe("stop");
+			const affinity = cacheRetention === "none" ? null : sessionId;
+			expect(payload?.prompt_cache_key).toBe(affinity ?? undefined);
+			// Azure must not emit the legacy 24h flag.
+			expect(payload?.prompt_cache_retention).toBeUndefined();
+			expect(payload?.prompt_cache_options).toEqual(cacheOptions);
+			expect(headers.get("session-id")).toBe(affinity);
+			expect(headers.get("x-client-request-id")).toBe(affinity);
+		},
+	);
 });

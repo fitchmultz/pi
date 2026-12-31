@@ -3,18 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { writeUpstreamMock } from "./catalog-generation-utils.ts";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
-const temporaryRoots: string[] = [];
-
-afterEach(() => {
-	for (const root of temporaryRoots.splice(0)) {
-		rmSync(root, { force: true, recursive: true });
-	}
-});
-
 /**
  * Generate the catalog JSON into a temporary directory. The first `drops` requests for the models.dev catalog
  * reach a local server that sends half a response and then resets the connection; every other request gets
@@ -22,7 +14,7 @@ afterEach(() => {
  */
 function generateWithDroppedConnections(drops: number, mode: "strict" | "lenient") {
 	const root = mkdtempSync(join(tmpdir(), "pi-catalog-connection-"));
-	temporaryRoots.push(root);
+	onTestFinished(() => rmSync(root, { force: true, recursive: true }));
 	const mockPath = join(root, "mock-catalog.mjs");
 	const outputPath = join(root, "catalog");
 	writeUpstreamMock(mockPath, {

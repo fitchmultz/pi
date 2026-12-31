@@ -105,7 +105,7 @@ export const MOVES: readonly Mutation[] = [
 		file: "src/things/world-views.ts",
 		find: "for (const parent of [before.parent, after.parent])",
 		replace: "for (const parent of [after.parent])",
-		tests: ["test/things/world-views.test.ts"],
+		tests: ["test/things/world-view-upkeep.test.ts"],
 		fails: "the view at the old parent loses the moved session",
 	},
 	{
@@ -113,14 +113,14 @@ export const MOVES: readonly Mutation[] = [
 		file: "src/things/world-views.ts",
 		find: "for (const path of [before.pathText, after.pathText])",
 		replace: "for (const path of [after.pathText])",
-		tests: ["test/things/world-views.test.ts"],
+		tests: ["test/things/world-view-changes.test.ts", "test/things/world-view-differential.test.ts"],
 	},
 	{
 		rule: "ERNDL-1343: a move forgets the place keys at and below it",
 		file: "src/things/world-views.ts",
 		find: "this.#forgetPaths(after.pathText);\n\t\t// Its old parent",
 		replace: "// Its old parent",
-		tests: ["test/things/world-views.test.ts"],
+		tests: ["test/things/world-view-changes.test.ts", "test/things/world-view-differential.test.ts"],
 	},
 	{
 		rule: "a destination holding no workspaces (its row's leaf) takes none (page audit)",

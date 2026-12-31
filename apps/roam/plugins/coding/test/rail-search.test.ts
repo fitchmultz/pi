@@ -98,7 +98,9 @@ async function searchMessages(browser: Browser, query: string) {
 
 async function chooseMessages(browser: Browser, query: string) {
 	const row = `[data-command-row="Search messages for “${query}”"]`;
-	await browser.wait(`document.querySelector(${JSON.stringify(row)}) !== null`);
+	await browser.wait(
+		`document.querySelector(${JSON.stringify(row)}) !== null && document.querySelector("[data-command-empty]")?.textContent !== "Searching…" && document.querySelector("[data-command-menu] [data-command-row][data-disabled]") === null`,
+	);
 	await browser.settled(row);
 	await browser.click(row);
 	await browser.wait(`document.querySelector("[data-command-chip]")?.textContent === "Search messages"
@@ -196,14 +198,16 @@ describe("message search in Coding", { skip: BROWSER_SKIP }, () => {
 				const excerpt = hit.querySelector("[data-search-excerpt]");
 				const match = excerpt.querySelector("strong");
 				const heading = hit.querySelector("[data-search-title]");
+				const shortExcerpt = document.querySelector(${JSON.stringify(`${hitLink(otherSession)} [data-search-excerpt]`)});
 				return heading.getBoundingClientRect().bottom <= excerpt.getBoundingClientRect().top &&
 					getComputedStyle(heading).color === getComputedStyle(hit).color &&
 					getComputedStyle(match).color === getComputedStyle(hit).color &&
 					getComputedStyle(match).color !== getComputedStyle(excerpt).color &&
 					getComputedStyle(excerpt).color === getComputedStyle(hit.querySelector("[data-search-path]")).color &&
-					excerpt.scrollHeight <= excerpt.clientHeight + 1;
+					match.getBoundingClientRect().bottom <= excerpt.getBoundingClientRect().bottom &&
+					shortExcerpt.scrollHeight <= shortExcerpt.clientHeight + 1;
 			})()`),
-				"the whole short snippet fits, with a primary match in secondary text",
+				"the whole short snippet fits, with a visible primary match in secondary text",
 			);
 			assert.equal(runner.state()[w.deployFix], undefined, "search leaves a cold worker stopped");
 			const prior = await browser.evaluate<ScrollAnchor | null>(TOP_ANCHOR);

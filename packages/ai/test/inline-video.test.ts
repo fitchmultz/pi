@@ -84,9 +84,9 @@ describe("inline video on user turns and tool results", () => {
 		const source = { kind: "file" as const, path: "/clips/movie.mp4", size, mtimeMs: 0 };
 		const video = { type: "video" as const, mimeType: "video/mp4", source };
 		expect(inlineVideoUnsupportedReason(video, model)).toBeUndefined();
-		source.size++;
-		expect(inlineVideoUnsupportedReason(video, model)).toContain("trim or compress");
-		expect(inlineVideoUnsupportedReason(video, kimi)).toBeUndefined();
+		const oversized: VideoContent = { ...video, source: { ...source, size: size + 1 } };
+		expect(inlineVideoUnsupportedReason(oversized, model)).toContain("trim or compress");
+		expect(inlineVideoUnsupportedReason(oversized, kimi)).toBeUndefined();
 	});
 
 	it("counts file bytes rather than encoded characters without guessing a remote video's size", () => {

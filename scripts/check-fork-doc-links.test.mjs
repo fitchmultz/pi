@@ -79,18 +79,15 @@ await test("HTML anchor integration exposes explicit IDs without matching data-i
 		path.join(temp, "valid.md"),
 		"See [custom](target.md#custom), [legacy](target.md#legacy), [first](target.md#example), and [second](target.md#example-1).\n",
 	);
-	assert.doesNotThrow(() => validateDocLinks(temp, ["valid.md"]));
+	validateDocLinks(temp, ["valid.md"]);
 
-	writeFileSync(path.join(temp, "invalid-shifted.md"), "See [shifted](target.md#example-2).\n");
-	assert.throws(() => validateDocLinks(temp, ["invalid-shifted.md"]), /missing-heading-in-file/);
-
-	writeFileSync(path.join(temp, "invalid-comment.md"), "See [comment](target.md#commented).\n");
-	assert.throws(() => validateDocLinks(temp, ["invalid-comment.md"]), /missing-heading-in-file/);
-
-	writeFileSync(path.join(temp, "invalid-data-id.md"), "See [ghost](target.md#ghost).\n");
-	assert.throws(() => validateDocLinks(temp, ["invalid-data-id.md"]), /missing-heading-in-file/);
+	for (const id of ["example-2", "commented", "ghost"]) {
+		const file = `invalid-${id}.md`;
+		writeFileSync(path.join(temp, file), `[${id}](target.md#${id})\n`);
+		assert.throws(() => validateDocLinks(temp, [file]), /missing-heading-in-file/, id);
+	}
 });
 
 await test("fork-owned documentation links and anchors resolve cleanly", () => {
-	assert.doesNotThrow(() => validateDocLinks(repoRoot, FORK_OWNED_DOCS));
+	validateDocLinks(repoRoot, FORK_OWNED_DOCS);
 });

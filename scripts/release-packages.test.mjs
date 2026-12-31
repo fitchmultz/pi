@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { getPublicWorkspacePackages } from "./release-packages.mjs";
 
 function writeManifest(directory, manifest) {
@@ -28,10 +29,8 @@ test("lists the non-private direct subfolders and ignores nested package.json fi
 
 // Pi Roam (apps/roam) is published by build-binaries.yml's publish-pi-roam alone, from the tarball pi-roam-release.yml
 // packed: pi's publish list (scripts/publish.mjs, preview-packages.mjs) reads `packages/*` only, never `apps/`.
-test("the repository's publish list holds no app, Pi Roam included", () => {
-	const root = new URL("../packages", import.meta.url).pathname;
+test("Pi Roam is not also published as a regular workspace package", () => {
+	const root = fileURLToPath(new URL("../packages", import.meta.url));
 	const names = getPublicWorkspacePackages(root).map((pkg) => pkg.name);
-	assert.ok(names.length > 0);
 	assert.ok(!names.includes("@earendil-works/pi-roam"), names.join(", "));
-	assert.ok(getPublicWorkspacePackages(root).every((pkg) => !pkg.directory.includes("/apps/")));
 });

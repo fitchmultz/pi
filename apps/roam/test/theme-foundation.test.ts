@@ -262,9 +262,9 @@ await describe("Wave B Track 1 theme foundation", async () => {
 
 				const assertDark = (snap: TokenSnapshot, label: string) => {
 					assertCommon(snap, label);
-					assert.equal(snap.surface, "rgb(22, 22, 22)");
-					assert.equal(snap.canvas, "rgb(27, 27, 27)");
-					assert.equal(snap.elevated, "rgb(36, 36, 36)");
+					assert.equal(snap.surface, "rgb(20, 22, 26)", `${label}: recessed surface`);
+					assert.equal(snap.canvas, "rgb(25, 27, 32)", `${label}: canvas`);
+					assert.equal(snap.elevated, "rgb(34, 37, 44)", `${label}: elevated surface`);
 					assert.ok(
 						snap.borderEdgeContrast >= 1.25 && snap.borderEdgeContrast <= 1.55,
 						`${label}: expected soft dark border-edge contrast in [1.25, 1.55], got ${snap.borderEdgeContrast}`,

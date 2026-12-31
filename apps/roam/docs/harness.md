@@ -663,10 +663,10 @@ and every plugin's: its `README.md` by its name (`pi.markdown-documents`), its `
 chose, on or off. `tools.pi__docs__tools__list({ prefix? })` lists each doc's id, title, summary and size, and each plugin's
 title, description and Plugins page state (`prefix`: only plugins whose name starts with it). `tools.pi__docs__tools__read({ doc })` answers the
 text whole within the script; `section` (an outline key `h<n>` or a heading's exact text) only that section, to the next
-heading of its level; `part` the n-th of `parts` pieces of at most 30,000 characters, which joined are the decoded text exactly (a byte order mark is no text)
-(a script's answer is cut past 40,000 characters, so return a part or what you searched out, not a whole doc);
-`outline: true` the headings with their keys and sizes, by `page`. `pi:target-api`, `pi:things` and `pi:sessions` are
-read by section only, their title's key answering only their introduction. Paths of the files come only to a session
+heading of its level; `part` the n-th of `parts` pieces of at most 24,000 characters, which joined are the decoded text
+exactly (a byte order mark is no text); `outline: true` the headings with their keys and sizes, by `page`. To fit the
+default script output budget, return one outline page, a part's `text`, or what you searched out. `pi:target-api`,
+`pi:things` and `pi:sessions` are read by section only, their title's key answering only their introduction. Paths of the files come only to a session
 whose agents hold Work on This device, and so does the list's `root`: where Pi Roam's code is (`{ root, plugins, api,
 web, chord, chordDocs, durable, ai }`, each a full path).
 

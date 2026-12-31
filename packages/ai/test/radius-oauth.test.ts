@@ -7,23 +7,10 @@ import type {
 	AuthRedirectRequest,
 	ProviderAuthInteraction,
 } from "../src/auth/types.ts";
+import { jsonResponse, requestUrl } from "./oauth-test-helpers.ts";
 
 const GATEWAY = "https://radius.example";
 const nativeFetch = globalThis.fetch;
-
-function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { "content-type": "application/json" },
-	});
-}
-
-function requestUrl(input: unknown): string {
-	if (typeof input === "string") return input;
-	if (input instanceof URL) return input.toString();
-	if (input instanceof Request) return input.url;
-	throw new Error(`Unsupported request input: ${String(input)}`);
-}
 
 /** Answers the method choice; the prompt for a pasted redirect URL stays open until the flow closes it. */
 function interaction(loginMethod: "browser" | "device-code", events: AuthEvent[] = []): ProviderAuthInteraction {
@@ -470,50 +457,20 @@ describe("Radius OAuth", () => {
 		expect(app.requests[0]?.signal.aborted).toBe(true);
 	});
 
+	const validDeviceAuth = {
+		device_code: "device-code",
+		user_code: "ABCD-1234",
+		verification_uri: "https://radius-ui.example/pair",
+		expires_in: 600,
+	};
+
 	it.each([
 		{ name: "invalid JSON", response: () => new Response("{bad", { status: 200 }) },
 		{ name: "JSON array", response: () => jsonResponse([]) },
-		{
-			name: "whitespace device_code",
-			response: () =>
-				jsonResponse({
-					device_code: "   ",
-					user_code: "ABCD-1234",
-					verification_uri: "https://radius-ui.example/pair",
-					expires_in: 600,
-				}),
-		},
-		{
-			name: "non-positive expires_in",
-			response: () =>
-				jsonResponse({
-					device_code: "device-code",
-					user_code: "ABCD-1234",
-					verification_uri: "https://radius-ui.example/pair",
-					expires_in: 0,
-				}),
-		},
-		{
-			name: "string expires_in",
-			response: () =>
-				jsonResponse({
-					device_code: "device-code",
-					user_code: "ABCD-1234",
-					verification_uri: "https://radius-ui.example/pair",
-					expires_in: "600",
-				}),
-		},
-		{
-			name: "invalid optional interval",
-			response: () =>
-				jsonResponse({
-					device_code: "device-code",
-					user_code: "ABCD-1234",
-					verification_uri: "https://radius-ui.example/pair",
-					expires_in: 600,
-					interval: -1,
-				}),
-		},
+		{ name: "whitespace device_code", response: () => jsonResponse({ ...validDeviceAuth, device_code: "   " }) },
+		{ name: "non-positive expires_in", response: () => jsonResponse({ ...validDeviceAuth, expires_in: 0 }) },
+		{ name: "string expires_in", response: () => jsonResponse({ ...validDeviceAuth, expires_in: "600" }) },
+		{ name: "invalid optional interval", response: () => jsonResponse({ ...validDeviceAuth, interval: -1 }) },
 	])("rejects malformed device authorization response ($name)", async ({ response }) => {
 		vi.stubGlobal(
 			"fetch",
@@ -525,26 +482,15 @@ describe("Radius OAuth", () => {
 		);
 	});
 
+	const validToken = { access_token: "access", refresh_token: "refresh", expires_in: 3600 };
+
 	it.each([
 		{ name: "invalid JSON", response: () => new Response("{bad", { status: 200 }) },
 		{ name: "JSON array", response: () => jsonResponse([]) },
-		{
-			name: "empty access_token",
-			response: () => jsonResponse({ access_token: "  ", refresh_token: "refresh", expires_in: 3600 }),
-		},
-		{
-			name: "missing refresh_token",
-			response: () => jsonResponse({ access_token: "access", expires_in: 3600 }),
-		},
-		{
-			name: "non-positive expires_in",
-			response: () => jsonResponse({ access_token: "access", refresh_token: "refresh", expires_in: -10 }),
-		},
-		{
-			name: "non-string scope",
-			response: () =>
-				jsonResponse({ access_token: "access", refresh_token: "refresh", expires_in: 3600, scope: 123 }),
-		},
+		{ name: "empty access_token", response: () => jsonResponse({ ...validToken, access_token: "  " }) },
+		{ name: "missing refresh_token", response: () => jsonResponse({ access_token: "access", expires_in: 3600 }) },
+		{ name: "non-positive expires_in", response: () => jsonResponse({ ...validToken, expires_in: -10 }) },
+		{ name: "non-string scope", response: () => jsonResponse({ ...validToken, scope: 123 }) },
 	])("rejects malformed token response ($name)", async ({ response }) => {
 		vi.stubGlobal(
 			"fetch",

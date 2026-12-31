@@ -68,7 +68,7 @@ async function startServer(options: ResponderOptions): Promise<{ baseUrl: string
 	return { baseUrl: `http://127.0.0.1:${address.port}/v1`, requests };
 }
 
-function createModel(baseUrl: string): Model<"pi-messages"> {
+function createModel(baseUrl = "http://127.0.0.1:1/v1"): Model<"pi-messages"> {
 	return {
 		id: "auto",
 		name: "Radius Auto",
@@ -97,6 +97,19 @@ const usage = {
 };
 
 describe("pi-messages", () => {
+	function mockSseFetch(events: unknown[]) {
+		const requests: Array<{ headers: Headers; body: unknown }> = [];
+		const sseBody = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+		const fetch: typeof globalThis.fetch = async (_input, init) => {
+			requests.push({
+				headers: new Headers(init?.headers),
+				body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+			});
+			return new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } });
+		};
+		return { fetch, requests };
+	}
+
 	it("cancels and releases the response body after a terminal event", async () => {
 		const cancel = vi.fn();
 		const encoder = new TextEncoder();
@@ -106,7 +119,7 @@ describe("pi-messages", () => {
 			},
 			cancel,
 		});
-		const model = createModel("http://127.0.0.1:1/v1");
+		const model = createModel();
 
 		const message = await stream(model, normalizeContext(context), {
 			apiKey: "test-key",
@@ -122,7 +135,7 @@ describe("pi-messages", () => {
 
 	it("cancels the unread response body when onResponse rejects", async () => {
 		const cancel = vi.fn();
-		const model = createModel("http://127.0.0.1:1/v1");
+		const model = createModel();
 
 		const message = await stream(model, normalizeContext(context), {
 			apiKey: "test-key",
@@ -138,9 +151,11 @@ describe("pi-messages", () => {
 	});
 
 	it("sends native input options and identity without local estimates or accounting metadata", async () => {
-		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
-		const model = createModel(baseUrl);
-		model.input = ["text", "video", "audio", "image", "document"];
+		const { fetch, requests } = mockSseFetch([{ type: "done", reason: "stop", usage }]);
+		const model: Model<"pi-messages"> = {
+			...createModel(),
+			input: ["text", "video", "audio", "image", "document"],
+		};
 		const measured = { ...usage, inputTokensByModality: { video: 7 } };
 		const contextModel = { provider: "router", api: "openai-responses", model: "logical-model" };
 		const assistant = { ...fauxAssistantMessage("reply"), usage: measured };
@@ -183,7 +198,7 @@ describe("pi-messages", () => {
 				{ ...assistant, contextModel },
 			],
 		});
-		await stream(model, transcript, { apiKey: "test-key" }).result();
+		await stream(model, transcript, { apiKey: "test-key", fetch }).result();
 		const body = requests[0].body;
 		expect(body).toHaveProperty("context.messages.0.content", [
 			{ type: "image", data: "AAAA", mimeType: "image/png" },
@@ -205,8 +220,8 @@ describe("pi-messages", () => {
 	});
 
 	it("forwards only supported inline videos and never forwards local file references", async () => {
-		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
-		const model = createModel(baseUrl);
+		const { fetch, requests } = mockSseFetch([{ type: "done", reason: "stop", usage }]);
+		const model = createModel();
 		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "ZnR5cA==" };
 		const file: VideoContent = {
 			type: "video",
@@ -216,8 +231,8 @@ describe("pi-messages", () => {
 		const transcript = normalizeContext({
 			messages: [{ role: "user", timestamp: 0, content: [video, file] }],
 		});
-		await stream(model, transcript, { apiKey: "test-key" }).result();
-		await stream({ ...model, input: ["text", "video"] }, transcript, { apiKey: "test-key" }).result();
+		await stream(model, transcript, { apiKey: "test-key", fetch }).result();
+		await stream({ ...model, input: ["text", "video"] }, transcript, { apiKey: "test-key", fetch }).result();
 		expect(requests[0].body).toHaveProperty("context.messages.0.content", [
 			{ type: "text", text: "(video omitted: model does not support video)" },
 		]);
@@ -228,12 +243,12 @@ describe("pi-messages", () => {
 	});
 
 	it("forwards audio only when the gateway model accepts it", async () => {
-		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
-		const model = createModel(baseUrl);
+		const { fetch, requests } = mockSseFetch([{ type: "done", reason: "stop", usage }]);
+		const model = createModel();
 		const audio = { type: "audio", mimeType: "audio/mpeg", data: "SUQz" } as const;
 		const transcript = normalizeContext({ messages: [{ role: "user", timestamp: 0, content: [audio] }] });
-		await stream(model, transcript, { apiKey: "test-key" }).result();
-		await stream({ ...model, input: ["text", "audio"] }, transcript, { apiKey: "test-key" }).result();
+		await stream(model, transcript, { apiKey: "test-key", fetch }).result();
+		await stream({ ...model, input: ["text", "audio"] }, transcript, { apiKey: "test-key", fetch }).result();
 		expect(requests[0].body).toMatchObject({
 			context: {
 				messages: [{ content: [{ type: "text", text: "(audio omitted: model does not support audio)" }] }],
@@ -423,7 +438,7 @@ describe("pi-messages", () => {
 	});
 
 	it("errors when no API key is provided", async () => {
-		const model = createModel("http://127.0.0.1:1/v1");
+		const model = createModel();
 
 		const message = await stream(model, normalizeContext(context)).result();
 
@@ -491,16 +506,14 @@ describe("pi-messages", () => {
 			totalTokens: 16,
 			cost: { input: 0.12, output: 0, cacheRead: 0.004, cacheWrite: 0, total: 0.124 },
 		};
-		const { baseUrl, requests } = await startServer({
-			events: [
-				{ type: "start", usage: partialUsage },
-				{ type: "text_start", contentIndex: 0 },
-				{ type: "text_delta", contentIndex: 0, delta: "kept text" },
-				{ type: "done", reason: "stop", usage },
-			],
-		});
+		const { fetch, requests } = mockSseFetch([
+			{ type: "start", usage: partialUsage },
+			{ type: "text_start", contentIndex: 0 },
+			{ type: "text_delta", contentIndex: 0, delta: "kept text" },
+			{ type: "done", reason: "stop", usage },
+		]);
 		const model: Model<"pi-messages"> = {
-			...createModel(baseUrl),
+			...createModel(),
 			headers: {
 				Authorization: "Bearer model-token",
 				"X-Model-Only": "from-model",
@@ -510,6 +523,7 @@ describe("pi-messages", () => {
 		};
 		const controller = new AbortController();
 		const message = await stream(model, normalizeContext(context), {
+			fetch,
 			signal: controller.signal,
 			headers: {
 				"x-override": "from-options",
@@ -523,14 +537,23 @@ describe("pi-messages", () => {
 		}).result();
 
 		expect(requests).toHaveLength(1);
-		expect(requests[0]!.headers.authorization).toBe("Bearer model-token");
-		expect(requests[0]!.headers["x-model-only"]).toBe("from-model");
-		expect(requests[0]!.headers["x-override"]).toBe("from-options");
-		expect(requests[0]!.headers["x-remove"]).toBeUndefined();
+		expect(requests[0]!.headers.get("authorization")).toBe("Bearer model-token");
+		expect(requests[0]!.headers.get("x-model-only")).toBe("from-model");
+		expect(requests[0]!.headers.get("x-override")).toBe("from-options");
+		expect(requests[0]!.headers.get("x-remove")).toBeNull();
 		expect(message.stopReason).toBe("aborted");
 		expect(message.content).toEqual([{ type: "text", text: "kept text" }]);
 		expect(message.usage).toEqual(partialUsage);
 	});
+
+	const closedToolCall = [
+		{ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "read" },
+		{
+			type: "toolcall_end",
+			contentIndex: 0,
+			toolCall: { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+		},
+	];
 
 	it.each([
 		{
@@ -595,26 +618,13 @@ describe("pi-messages", () => {
 		},
 		{
 			name: "toolcall_delta after toolcall_end closed the tool call",
-			events: [
-				{ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "read" },
-				{
-					type: "toolcall_end",
-					contentIndex: 0,
-					toolCall: { type: "toolCall", id: "call_1", name: "read", arguments: {} },
-				},
-				{ type: "toolcall_delta", contentIndex: 0, delta: '{"x":1}' },
-			],
+			events: [...closedToolCall, { type: "toolcall_delta", contentIndex: 0, delta: '{"x":1}' }],
 			pattern: /closed toolCall/,
 		},
 		{
 			name: "duplicate toolcall_end after toolcall_end closed the tool call",
 			events: [
-				{ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "read" },
-				{
-					type: "toolcall_end",
-					contentIndex: 0,
-					toolCall: { type: "toolCall", id: "call_1", name: "read", arguments: {} },
-				},
+				...closedToolCall,
 				{
 					type: "toolcall_end",
 					contentIndex: 0,
@@ -624,10 +634,11 @@ describe("pi-messages", () => {
 			pattern: /closed toolCall/,
 		},
 	])("rejects protocol violation: $name", async ({ events, pattern }) => {
-		const { baseUrl } = await startServer({
-			events: [{ type: "start" }, ...events, { type: "done", reason: "stop", usage }],
-		});
-		const message = await stream(createModel(baseUrl), normalizeContext(context), { apiKey: "test-key" }).result();
+		const { fetch } = mockSseFetch([{ type: "start" }, ...events, { type: "done", reason: "stop", usage }]);
+		const message = await stream(createModel(), normalizeContext(context), {
+			apiKey: "test-key",
+			fetch,
+		}).result();
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toMatch(pattern);

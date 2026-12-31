@@ -19,6 +19,7 @@ import {
 	union,
 } from "@earendil-works/pi-roam/v1";
 import { PluginEntryState } from "@earendil-works/pi-roam/v1/control";
+import { DEFAULT_MAX_OUTPUT_TOKENS } from "@earendil-works/pi-roam/v1/harness";
 import { docsPlugin } from "./plugin.ts";
 
 /** A doc's id: a plugin's name (its README), `<name>:<topic>` (a file of its `docs/`), or `pi:<topic>` (the base's). */
@@ -32,6 +33,9 @@ export const DOC_ID_MAX = MANIFEST_BOUNDS.name + 1 + 255;
 
 /** A section argument as typed: a key or a heading's text (a longer heading is read by its key). */
 export const SECTION_ARG_MAX = 1000;
+
+/** Fit one raw text part or one serialized outline page: Code Mode budgets four UTF-16 code units per token. */
+export const DOC_PAGE_CHARS = DEFAULT_MAX_OUTPUT_TOKENS * 4;
 
 /**
  * A doc as listed: its id, title (the `# ` heading on its first non-blank line, else its id), summary (the paragraph after the title, at most

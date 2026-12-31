@@ -18,7 +18,6 @@ import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureTool, getLatestVersion, spawnSearchTool, type ToolStatus } from "../src/utils/tools-manager.ts";
 
-const originalOffline = process.env.PI_OFFLINE;
 const actualFsRef = vi.hoisted(() => ({ current: undefined as typeof Fs | undefined }));
 
 vi.mock("fs", async (importOriginal) => {
@@ -51,8 +50,6 @@ vi.mock("child_process", async (importOriginal) => {
 });
 
 afterEach(() => {
-	if (originalOffline === undefined) delete process.env.PI_OFFLINE;
-	else process.env.PI_OFFLINE = originalOffline;
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 	vi.mocked(arch).mockReturnValue("x64");
@@ -86,21 +83,14 @@ describe("getLatestVersion", () => {
 		);
 	});
 
-	it("keeps tags without a v prefix intact", async () => {
+	it.each([
+		["an unprefixed tag", "https://github.com/sharkdp/fd/releases/tag/10.4.2"],
+		["a relative redirect", "/sharkdp/fd/releases/tag/v10.4.2"],
+	])("resolves %s", async (_name, location) => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => redirectResponse("https://github.com/BurntSushi/ripgrep/releases/tag/15.2.0")),
+			vi.fn(() => Promise.resolve(redirectResponse(location))),
 		);
-
-		await expect(getLatestVersion("BurntSushi/ripgrep")).resolves.toBe("15.2.0");
-	});
-
-	it("resolves relative redirect targets", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () => redirectResponse("/sharkdp/fd/releases/tag/v10.4.2")),
-		);
-
 		await expect(getLatestVersion("sharkdp/fd")).resolves.toBe("10.4.2");
 	});
 
@@ -143,8 +133,10 @@ describe("getLatestVersion", () => {
 
 describe("spawnSearchTool", () => {
 	// PEA-250: a failed launch must not repeat discovery with synchronous --version probes.
-	it("distinguishes missing commands from an invalid cwd or arguments without probing again", async () => {
-		const missing = join(tmpdir(), "missing-search-bin");
+	it("distinguishes missing commands from an invalid cwd or arguments without probing again", async (context) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-tools-missing-"));
+		context.onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const missing = join(dir, "missing");
 		vi.stubEnv("PATH", missing);
 		vi.mocked(spawnSync).mockClear();
 
@@ -158,10 +150,13 @@ describe("spawnSearchTool", () => {
 
 describe("ensureTool", () => {
 	beforeEach(() => {
-		vi.stubEnv("PATH", join(tmpdir(), "missing-search-bin"));
+		const dir = mkdtempSync(join(tmpdir(), "pi-tool-path-"));
+		vi.stubEnv("PATH", dir);
+		return () => rmSync(dir, { recursive: true, force: true });
 	});
 
 	it("tries fd then fdfind asynchronously with ignored output", async () => {
+		vi.stubEnv("PI_OFFLINE", "1");
 		vi.mocked(spawnSync).mockClear();
 		vi.mocked(spawn).mockClear();
 		await ensureTool("fd");
@@ -173,7 +168,7 @@ describe("ensureTool", () => {
 	});
 
 	it("reports status through a callback without writing to the console", async () => {
-		process.env.PI_OFFLINE = "1";
+		vi.stubEnv("PI_OFFLINE", "1");
 		const statuses: ToolStatus[] = [];
 		const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -191,7 +186,7 @@ describe("ensureTool", () => {
 	});
 
 	it("surfaces the error cause chain when a download fails", async () => {
-		delete process.env.PI_OFFLINE;
+		vi.stubEnv("PI_OFFLINE", undefined);
 		const cause = new Error("connect ETIMEDOUT 140.82.113.3:443");
 		vi.stubGlobal(
 			"fetch",
@@ -214,9 +209,9 @@ describe("ensureTool", () => {
 	});
 
 	// #11209: ARM32 previously fell back to x86-64 release archives.
-	it.each(["arm", "ia32"])("does not download x86-64 binaries on %s", async (architecture) => {
-		delete process.env.PI_OFFLINE;
-		vi.mocked(arch).mockReturnValue(architecture as NodeJS.Architecture);
+	it.each(["arm", "ia32"] as const)("does not download x86-64 binaries on %s", async (architecture) => {
+		vi.stubEnv("PI_OFFLINE", undefined);
+		vi.mocked(arch).mockReturnValue(architecture);
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
 		const statuses: ToolStatus[] = [];
@@ -234,7 +229,7 @@ describe("ensureTool", () => {
 	});
 
 	it("cleans up temporary download artifacts when a download stream fails mid-transfer", async () => {
-		delete process.env.PI_OFFLINE;
+		vi.stubEnv("PI_OFFLINE", undefined);
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-tools-fail-"));
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 		const binDir = join(agentDir, "bin");
@@ -269,7 +264,7 @@ describe("ensureTool", () => {
 	});
 
 	it("sets executable permissions before atomic rename on POSIX and cleans temporary artifacts", async () => {
-		delete process.env.PI_OFFLINE;
+		vi.stubEnv("PI_OFFLINE", undefined);
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-tools-install-"));
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 		const binDir = join(agentDir, "bin");

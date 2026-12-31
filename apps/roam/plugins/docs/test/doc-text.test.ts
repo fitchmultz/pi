@@ -13,18 +13,8 @@ import { describe, it } from "node:test";
 import { isChordError } from "@earendil-works/pi-roam/v1";
 import { Marked, SHIPPED_DOCS } from "@earendil-works/pi-roam/v1/server";
 import { collected } from "../../../test/until.ts";
-import {
-	HEADING_CHARS,
-	headOf,
-	OUTLINE_PAGE_CHARS,
-	outlineOf,
-	PART_CHARS,
-	partOf,
-	partsOf,
-	SUMMARY_CHARS,
-	sectionOf,
-	treeOf,
-} from "../doc-text.ts";
+import { HEADING_CHARS, headOf, outlineOf, partOf, partsOf, SUMMARY_CHARS, sectionOf, treeOf } from "../doc-text.ts";
+import { DOC_PAGE_CHARS } from "../own.ts";
 
 /** A doc of Pi Roam's `docs/`. */
 const doc = (name: string) => readFile(new URL(`../../../docs/${name}.md`, import.meta.url), "utf8");
@@ -299,12 +289,12 @@ describe("a section-only doc", () => {
 });
 
 describe("parts", () => {
-	it("of recipes.md join to the file exactly, each within PART_CHARS and ending at a line break", async () => {
+	it("of recipes.md join to the file exactly, each within the page budget and ending at a line break", async () => {
 		const text = await doc("recipes");
 		const parts = allParts(text);
 		assert.ok(parts.length > 1);
 		assert.equal(parts.join(""), text);
-		for (const part of parts.slice(0, -1)) assert.ok(part.length <= PART_CHARS && part.endsWith("\n"));
+		for (const part of parts.slice(0, -1)) assert.ok(part.length <= DOC_PAGE_CHARS && part.endsWith("\n"));
 	});
 
 	it("of a section join to the section exactly", async () => {
@@ -323,7 +313,7 @@ describe("parts", () => {
 		const parts = allParts(line);
 		assert.equal(parts.join(""), line);
 		for (const part of parts) {
-			assert.ok(part.length <= PART_CHARS);
+			assert.ok(part.length <= DOC_PAGE_CHARS);
 			const last = part.charCodeAt(part.length - 1);
 			assert.ok(last < 0xd800 || last > 0xdbff, "no part ends inside a pair");
 		}
@@ -346,7 +336,7 @@ describe("an outline", () => {
 		);
 	});
 
-	it("of 5,000 headings pages within OUTLINE_PAGE_CHARS, keys complete, long headings cut", () => {
+	it("of 5,000 headings pages within the page budget, keys complete, long headings cut", () => {
 		const long = "y".repeat(5000);
 		const text = Array.from(
 			{ length: 5000 },
@@ -358,7 +348,7 @@ describe("an outline", () => {
 		const keys: string[] = [];
 		for (let page = 1; page <= first.pages; page++) {
 			const answer = outlineOf("x:y", "Y", tree, true, page);
-			assert.ok(JSON.stringify(answer).length <= OUTLINE_PAGE_CHARS, `page ${page}`);
+			assert.ok(JSON.stringify(answer).length <= DOC_PAGE_CHARS, `page ${page}`);
 			keys.push(...answer.headings.map(({ key }) => key));
 		}
 		assert.deepEqual(

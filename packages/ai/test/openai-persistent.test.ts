@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { streamSimple as azure } from "../src/api/azure-openai-responses.ts";
+import { isRecord } from "../src/api/json-request.ts";
 import { streamSimple as codex } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as responses } from "../src/api/openai-responses.ts";
 import { buildBaseOptions } from "../src/api/simple-options.ts";
@@ -9,6 +10,8 @@ import { getBuiltinModel } from "../src/providers/all.ts";
 import type { Message, SimpleStreamOptions, TranscriptContext } from "../src/types.ts";
 import { isRecoverableLength } from "../src/utils/overflow.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { asRecord, asRecordArray } from "./json-body-helpers.ts";
+import { codexApiKey, sseResponse } from "./openai-responses-fixtures.ts";
 
 const user: Message = { role: "user", content: "Continue", timestamp: 0 };
 const deadline = { deadline: "2026-12-14T08:33:20.123456789Z", reason: "activated" };
@@ -37,43 +40,9 @@ const spacedCall = {
 	arguments: '{ "n": 1 }',
 };
 const experimental = { persistent: { deadline: "24h" } };
-const token = `test.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } })).toString("base64url")}.test`;
-interface Payload {
+interface Payload extends Record<string, unknown> {
 	reasoning?: Record<string, unknown>;
-	tools?: { type: string }[];
 	input: Record<string, unknown>[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null;
-}
-
-function parsePayload(body: unknown): Payload {
-	if (!isRecord(body) || !Array.isArray(body.input)) {
-		throw new Error("Expected payload with input array");
-	}
-	const input: Record<string, unknown>[] = [];
-	for (const entry of body.input) {
-		if (!isRecord(entry)) {
-			throw new Error("Expected payload input item");
-		}
-		input.push(entry);
-	}
-	let tools: { type: string }[] | undefined;
-	if (Array.isArray(body.tools)) {
-		tools = [];
-		for (const entry of body.tools) {
-			if (!isRecord(entry) || typeof entry.type !== "string") {
-				throw new Error("Expected tool with string type");
-			}
-			tools.push({ ...entry, type: entry.type });
-		}
-	}
-	let reasoningValue: Record<string, unknown> | undefined;
-	if (isRecord(body.reasoning)) {
-		reasoningValue = body.reasoning;
-	}
-	return { ...body, reasoning: reasoningValue, tools, input };
 }
 
 function streamForProvider(
@@ -131,15 +100,17 @@ async function request(
 		},
 	];
 	const params: SimpleStreamOptions = {
-		apiKey: provider === "openai-codex" ? token : "sk-test",
+		apiKey: provider === "openai-codex" ? codexApiKey : "sk-test",
 		transport: "sse",
 		onPayload: (body) => {
-			payload = parsePayload(body);
+			const record = asRecord(body, "payload");
+			payload = {
+				...record,
+				input: asRecordArray(record.input, "payload input"),
+				reasoning: isRecord(record.reasoning) ? record.reasoning : undefined,
+			};
 		},
-		fetch: async () =>
-			new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
-				headers: { "content-type": "text/event-stream" },
-			}),
+		fetch: async () => sseResponse(events),
 		...options,
 	};
 	const message = await streamForProvider(provider, context, params).result();
@@ -151,7 +122,7 @@ async function request(
 }
 
 describe("Astra persistent reasoning", () => {
-	async function runPreparedPersistent(provider: "openai" | "azure" | "openai-codex") {
+	async function preparePersistentRequest(provider: "openai" | "azure" | "openai-codex") {
 		const signIns: boolean[] = [];
 		const { payload } = await request(
 			[user],
@@ -171,23 +142,22 @@ describe("Astra persistent reasoning", () => {
 			false,
 			provider,
 		);
+		expect(payload.input[0]).toMatchObject({ role: "user", content: [{ text: "prepared" }] });
 		return { signIns, payload };
 	}
 
 	it.each(["openai", "azure"] as const)(
 		"prepares the persistent transcript once before sending to %s",
 		async (provider) => {
-			const { signIns, payload } = await runPreparedPersistent(provider);
+			const { signIns, payload } = await preparePersistentRequest(provider);
 			expect(signIns).toEqual([false]);
-			expect(payload.input[0]).toMatchObject({ role: "user", content: [{ text: "prepared" }] });
 			expect(payload.input.at(-1)).toMatchObject({ type: "configuration_update", reasoning: { experimental } });
 		},
 	);
 
 	it("prepares the persistent transcript once before sending to openai-codex", async () => {
-		const { signIns, payload } = await runPreparedPersistent("openai-codex");
+		const { signIns } = await preparePersistentRequest("openai-codex");
 		expect(signIns).toEqual([false]);
-		expect(payload.input[0]).toMatchObject({ role: "user", content: [{ text: "prepared" }] });
 	});
 
 	it("never sends an unsent clock and prompt withdrawn by a dispatch hook, including on full replay", async () => {
@@ -206,7 +176,7 @@ describe("Astra persistent reasoning", () => {
 			timestamp: 1,
 		};
 		const messages = [initial, user, correction];
-		const options = { apiKey: token, reasoning: "high" as const };
+		const options = { apiKey: codexApiKey, reasoning: "high" as const };
 		const first = await request(messages, options);
 		expect(first.payload.input).toEqual([
 			{ role: "developer", content: "base" },
@@ -234,7 +204,7 @@ describe("Astra persistent reasoning", () => {
 		const hosted = await request(retained, { persistent: true });
 		expect(hosted.payload.tools).toEqual([{ type: "clock" }]);
 		expect(hosted.payload.input.slice(0, -1)).toEqual([...timing.slice(1), answer]);
-		for (const options of [{ cacheWarm: true }, { apiKey: token }]) {
+		for (const options of [{ cacheWarm: true }, { apiKey: codexApiKey }]) {
 			const other = await request([user, first.message, ...retained], { persistent: true, ...options });
 			expect(other.payload.input.some((item) => timing.some((native) => native.type === item.type))).toBe(false);
 		}
@@ -243,7 +213,7 @@ describe("Astra persistent reasoning", () => {
 	it.each(["openai-codex", "openai"] as const)(
 		"replays disabled-effort %s calls and refusals verbatim",
 		async (provider) => {
-			const options = { persistent: true, apiKey: token };
+			const options = { persistent: true, apiKey: codexApiKey };
 			const refusal = { ...answer, content: [{ type: "refusal", refusal: "No." }] };
 			const output = [reasoning, refusal, spacedCall];
 			const { message } = await request([user], options, output, false, provider);
@@ -451,7 +421,7 @@ describe("Astra persistent reasoning", () => {
 		expect(mid.payload.tools).toBeUndefined();
 		expect(mid.payload.input.at(-1)).toEqual({ type: "configuration_update", reasoning: { effort: "disabled" } });
 		expect(mid.message.providerThinkingLevel).toBe("disabled");
-		const oauth = await request([user, fixed.message, user], { apiKey: token, persistent: true });
+		const oauth = await request([user, fixed.message, user], { apiKey: codexApiKey, persistent: true });
 		expect(oauth.payload.reasoning).toEqual({ effort: "disabled", summary: "auto" });
 		expect(oauth.payload.tools).toBeUndefined();
 		expect(oauth.payload.input.some((item) => item.type === "configuration_update")).toBe(false);

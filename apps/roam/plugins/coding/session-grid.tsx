@@ -35,6 +35,7 @@ import {
 	usePaneShown,
 	zoomPane,
 } from "@earendil-works/pi-roam/v1/web/layout";
+import { TranscriptColumn } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
 	Activity,
 	type ReactElement,
@@ -137,15 +138,17 @@ function EmptyPaneRecovery({ root }: { readonly root: WorkspaceId }) {
 				};
 	useCommand(ReopenPane, reopen);
 	return reopen === undefined ? null : (
-		<Button
-			className={styles.reopenEmpty}
-			data-coding-reopen-empty=""
-			density="compact"
-			hierarchy="tertiary"
-			onClick={reopen}
-		>
-			{t("reopenPane")}
-		</Button>
+		<TranscriptColumn>
+			<Button
+				className={styles.reopenEmpty}
+				data-coding-reopen-empty=""
+				density="compact"
+				hierarchy="tertiary"
+				onClick={reopen}
+			>
+				{t("reopenPane")}
+			</Button>
+		</TranscriptColumn>
 	);
 }
 

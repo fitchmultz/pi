@@ -87,9 +87,17 @@ describe("a plugin's view", { skip: BROWSER_SKIP }, () => {
 	for (const viewport of [PHONE, DESKTOP])
 		it(`scrolls a long README in the main area, opens a topic and comes back with Back (${viewport.phone ? "phone" : "desktop"})`, async () => {
 			const page = await openPage({ plugins: [join(dir, "docs-probe")], as: owner, viewport }, context);
+			const { browser } = page;
+			const details = "[data-chrome-plugin-details-trigger]";
+			const closed = `${details}[aria-expanded="false"]`;
+			const showReadme = async () => {
+				await browser.wait(visible(details));
+				if (await browser.evaluate(visible(closed))) await browser.click(closed);
+				await browser.wait(visible('[data-chrome-plugin-text="readme"]'));
+			};
 			try {
 				await page.open(VIEW);
-				await page.browser.wait(visible('[data-chrome-plugin-text="readme"]'));
+				await showReadme();
 				await page.browser.wait(`document.querySelector('[data-chrome-plugin-text="changelog"]') !== null`);
 				assert.equal(await page.browser.evaluate(`document.querySelector("[data-chrome-plugin-settings]")`), null);
 				// The README overflows the window: its scroller is the main area, which takes it to the topics.
@@ -107,7 +115,7 @@ describe("a plugin's view", { skip: BROWSER_SKIP }, () => {
 				await page.browser.wait(visible('[data-chrome-plugin-text="topic"]'));
 				await page.browser.back();
 				await page.browser.wait(`location.pathname + location.search === ${JSON.stringify(VIEW)}`);
-				await page.browser.wait(visible('[data-chrome-plugin-text="readme"]'));
+				await showReadme();
 				assert.deepEqual(page.browser.errors, []);
 				assert.deepEqual(page.server.errors, []);
 			} finally {

@@ -26,7 +26,7 @@ outline).
   says where Pi Roam's code is, each a full path (`root` its package folder, `plugins`, `api` and `web` the source of
   the built-in plugins and the API, `chord`, `durable` and `ai` their type declarations, `chordDocs` Chord's docs).
 - `pi__docs__tools__read({ doc, section?, part?, outline?, page? })`: one doc whole, a section of it (a key from the outline,
-  `h0` (the text before the first heading), `h1`, ..., or a heading's exact text), a part of either (`part`: the n-th of `parts` pieces of at most 30,000
+  `h0` (the text before the first heading), `h1`, ..., or a heading's exact text), a part of either (`part`: the n-th of `parts` pieces of at most 24,000
   characters, which joined are the text exactly), or its outline (`outline: true`: the headings with their keys and
   sizes, paged by `page`).
 
@@ -38,7 +38,7 @@ const piece = await tools.pi__docs__tools__read({ doc: "pi:recipes", part: 1 });
 return text;
 ```
 
-A script's answer is cut past 40,000 characters: return a part's `text` or what you searched out of it, not whole docs.
+To fit Code Mode's default output budget, return one outline page, a part's `text`, or what you searched out of it.
 
 While `manage` is on, the kind's own tools are there too: `make({ workspace?, disabled? })` (agents at Admin),
 `config({ thing })` (the switches off) and `switch({ thing, tool, on })` (`list`, `read` or `manage`; Edit).

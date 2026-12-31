@@ -50,8 +50,8 @@ for (const viewport of [DESKTOP, PHONE]) {
 						Math.abs(target.y + target.height / 2 - (label.y + label.height / 2)) < 1,
 						"centered in one row",
 					);
-					assert.equal(target.height, viewport.phone ? 48 : 32, "matching button heights");
-					if (viewport.phone) assert.ok(target.width >= 48, "a finger target");
+					if (viewport.phone) assert.ok(target.width >= 44 && target.height >= 44, "a 44px touch target");
+					else assert.equal(target.height, 32, "matching button heights");
 				}
 				await browser.screenshot(join(SHOTS, `files-header-${form}.png`));
 				if (viewport.phone) {

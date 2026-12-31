@@ -122,11 +122,10 @@ async function sideEntries(page: OpenedPage, sessionPath: string): Promise<reado
 /**
  * Whether the session's "+" offers `part`, its menu left open when it does (closed again when not). An entry with one
  * tab is offered only while it isn't open (an earlier tour opened it: the area keeps it), and with nothing to offer
- * there is no "+".
+ * there is no "+". `sideEntries` has waited for the session's composer; a single-pane session need not draw a tab bar.
  */
 async function offered(page: OpenedPage, part: string): Promise<boolean> {
-	await page.browser.wait(present("[data-coding-area] [data-pane-tabs]"));
-	if (!(await page.browser.evaluate<boolean>(`document.querySelector("[data-coding-add]") !== null`))) return false;
+	if (!(await page.browser.evaluate<boolean>(present("[data-coding-add]")))) return false;
 	await page.browser.click("[data-coding-add]");
 	await page.browser.wait(present("[data-coding-add-menu]"));
 	if (await page.browser.evaluate<boolean>(`document.querySelector(${JSON.stringify(addItem(part))}) !== null`)) {

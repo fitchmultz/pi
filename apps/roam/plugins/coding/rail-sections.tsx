@@ -215,7 +215,7 @@ function ArchivedItem({ row, root }: { readonly row: ArchivedRow; readonly root:
 	// A session has no kind icon of its own; its blank lead keeps archived session names aligned with active rows.
 	const lead =
 		row.kind === SessionWorkspace.name ? (
-			<span className={styles.lead} />
+			<span className={`${styles.lead} ${styles.sessionLead}`} />
 		) : (
 			<span className={styles.lead}>
 				<Icon />

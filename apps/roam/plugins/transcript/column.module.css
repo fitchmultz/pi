@@ -10,7 +10,22 @@
  * container it lands in. A named container is scoped to its CSS module, so it and every query of it live in this file.
  */
 .host {
+	--transcript-scrollbar-clearance: var(--semantic-dimension-space-padding-x-small);
 	container: conversation / inline-size;
+}
+
+/* A column outside the list reserves the same space as its scroller without clipping content that overhangs. */
+.aligned {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.gutter {
+	block-size: 0;
+	overflow-y: scroll;
+	padding-inline-end: var(--transcript-scrollbar-clearance);
+	scrollbar-gutter: stable;
+	visibility: hidden;
 }
 
 /*

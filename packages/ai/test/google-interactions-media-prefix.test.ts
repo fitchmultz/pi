@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { stream } from "../src/api/google-interactions.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, AudioContent, Message, Model, UserMessage, VideoContent } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { answer, createSessionId } from "./google-interactions-fixtures.ts";
 
 const model: Model<"google-interactions"> = {
 	...getBuiltinModel("google", "gemini-helium"),
@@ -50,36 +51,21 @@ function originalHash(request: RequestBody, first: AssistantMessage): string {
 
 function conversation() {
 	const requests: RequestBody[] = [];
+	const sessionId = createSessionId();
 	async function send(messages: Message[]) {
 		const reply = await stream(model, normalizeContext({ messages }), {
 			apiKey,
-			sessionId: "media",
+			sessionId,
 			fetch: async (input, init) => {
 				requests.push(parseRequestBody(await new Request(input, init).json()));
-				const events = [
-					{ event_type: "step.start", index: 0, step: { type: "model_output" } },
-					{ event_type: "step.delta", index: 0, delta: { type: "text", text: "Done" } },
-					{ event_type: "step.stop", index: 0 },
-					{
-						event_type: "interaction.completed",
-						interaction: { id: `reply-${requests.length}`, status: "completed" },
-					},
-				];
-				return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
-					headers: { "content-type": "text/event-stream" },
-				});
+				return answer(`reply-${requests.length}`, "Done");
 			},
 		}).result();
 		expect(reply.stopReason, reply.errorMessage).toBe("stop");
 		return reply;
 	}
-	return { requests, send };
+	return { requests, send, sessionId };
 }
-
-afterEach(() => {
-	vi.restoreAllMocks();
-	cleanupSessionResources();
-});
 
 describe("Google Interactions inline media prefixes", () => {
 	it("keeps the exact stored digest for text-only sessions", async () => {
@@ -102,6 +88,10 @@ describe("Google Interactions inline media prefixes", () => {
 		]);
 		const serialize = vi.spyOn(JSON, "stringify");
 		const digest = vi.spyOn(crypto.subtle, "digest");
+		onTestFinished(() => {
+			serialize.mockRestore();
+			digest.mockRestore();
+		});
 		await send([user, first, next]);
 		expect(requests[1]).toMatchObject({
 			previous_interaction_id: "reply-1",
@@ -114,7 +104,7 @@ describe("Google Interactions inline media prefixes", () => {
 	});
 
 	it("matches an old persisted digest, then replays after a same-length edit on the same block", async () => {
-		const { requests, send } = conversation();
+		const { requests, send, sessionId } = conversation();
 		const audio: AudioContent = { type: "audio", mimeType: "audio/wav", data: "YWJj" };
 		const user: UserMessage = { role: "user", content: [audio], timestamp: 0 };
 		const first = await send([user]);
@@ -125,7 +115,7 @@ describe("Google Interactions inline media prefixes", () => {
 		const old = originalHash(requests[0], first);
 		expect(thread.prefixHash).not.toBe(old);
 		thread.prefixHash = old;
-		cleanupSessionResources();
+		cleanupSessionResources(sessionId);
 		const second = await send([user, structuredClone(first), next]);
 		expect(requests[1].previous_interaction_id).toBe("reply-1");
 		audio.data = "YWJk";
@@ -138,11 +128,11 @@ describe("Google Interactions inline media prefixes", () => {
 	});
 
 	it("resumes unchanged inline video across a restart but replays when only its processing changes", async () => {
-		const { requests, send } = conversation();
+		const { requests, send, sessionId } = conversation();
 		const video: VideoContent = { type: "video", mimeType: "video/mp4", data: "YWJj", options: { fps: 1 } };
 		const user: UserMessage = { role: "user", content: [video], timestamp: 0 };
 		const first = await send([user]);
-		cleanupSessionResources();
+		cleanupSessionResources(sessionId);
 		const second = await send(structuredClone([user, first, next]));
 		expect(requests[1].previous_interaction_id).toBe("reply-1");
 		video.options = { fps: 2 };

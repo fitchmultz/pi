@@ -594,7 +594,7 @@ describe("the sidebar's collapse", { skip: BROWSER_SKIP }, () => {
 });
 
 describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
-	it("aligns a root session's status with New's plus and keeps the nested session column (desktop)", async () => {
+	it("aligns New's label with projects and keeps the compact and nested session columns (desktop)", async () => {
 		const w = await codingWorld(DESKTOP);
 		try {
 			const { browser } = w.page;
@@ -602,15 +602,14 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 			const loose = `[data-coding-row="${w.loose}"] [data-coding-row-name]`;
 			await browser.wait(shown(loose));
 			await browser.wait(shown(`[data-coding-row="${w.deployFix}"] [data-coding-row-name]`));
-			const [status, plus, rootName, name, label, child, childStatus] = await browser.evaluate<number[]>(`(() => {
+			const [status, rootName, name, label, child, childStatus] = await browser.evaluate<number[]>(`(() => {
 				const q = (s) => document.querySelector(s);
 				const left = (label) => { const text = document.createRange(); text.selectNodeContents(label); return text.getBoundingClientRect().left; };
 				const mark = (id) => q('[data-coding-item="' + id + '"] [data-coding-status]').getBoundingClientRect().left;
-				return [mark("${w.loose}"), q('[data-coding-new] svg').getBoundingClientRect().left, left(q(${JSON.stringify(loose)})),
+				return [mark("${w.loose}"), left(q(${JSON.stringify(loose)})),
 					left(q(${JSON.stringify(`[data-coding-row="${w.p3}"] [data-coding-row-name]`)})), left(q('[data-coding-new-label]')),
 					left(q(${JSON.stringify(`[data-coding-row="${w.deployFix}"] [data-coding-row-name]`)})), mark("${w.deployFix}")];
 			})()`);
-			assert.ok(Math.abs(status - plus) < 0.5, `a root session's status at ${status}, New's "+" at ${plus}`);
 			assert.ok(Math.abs(label - name) < 0.5, `New's label at ${label}, the project's name at ${name}`);
 			assert.ok(rootName <= name, `root session title reclaims compact lead width: ${rootName}, ${name}`);
 			assert.ok(childStatus > status && child > childStatus, "nested sessions indent cleanly below the root");

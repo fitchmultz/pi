@@ -484,70 +484,48 @@ describe("constrained tool sampling", () => {
 	it.each([
 		{
 			name: "name arrives with later input",
-			chunks: [
-				{
-					id: "c1",
-					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", custom: { input: "SEL" } }] } }],
-				},
-				{
-					id: "c1",
-					choices: [
-						{ index: 0, delta: { tool_calls: [{ index: 0, custom: { name: "sample_tool", input: "ECT 1" } }] } },
-					],
-				},
-				{ id: "c1", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, custom: { input: ";" } }] } }] },
-				{ id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+			id: "c1",
+			toolCalls: [
+				{ id: "call_1", custom: { input: "SEL" } },
+				{ custom: { name: "sample_tool", input: "ECT 1" } },
+				{ custom: { input: ";" } },
 			],
 			expectedName: "sample_tool",
 			expectedArgs: { payload: "SELECT 1;" },
 		},
 		{
 			name: "name arrives after input with no further input",
-			chunks: [
-				{
-					id: "c2",
-					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_2", custom: { input: "abc" } }] } }],
-				},
-				{
-					id: "c2",
-					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, custom: { name: "sample_tool" } }] } }],
-				},
-				{ id: "c2", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
-			],
+			id: "c2",
+			toolCalls: [{ id: "call_2", custom: { input: "abc" } }, { custom: { name: "sample_tool" } }],
 			expectedName: "sample_tool",
 			expectedArgs: { payload: "abc" },
 		},
 		{
 			name: "name never arrives before finish",
-			chunks: [
-				{
-					id: "c3",
-					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_3", custom: { input: "raw" } }] } }],
-				},
-				{ id: "c3", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
-			],
+			id: "c3",
+			toolCalls: [{ id: "call_3", custom: { input: "raw" } }],
 			expectedName: "",
 			expectedArgs: { input: "raw" },
 		},
 	])(
 		"defers openai-completions custom tool grammar property until name arrives: $name",
-		async ({ chunks, expectedName, expectedArgs }) => {
+		async ({ id, toolCalls, expectedName, expectedArgs }) => {
 			const completionsModel: Model<"openai-completions"> = {
-				id: "gpt-test",
-				name: "GPT Test",
+				...makeModel(),
 				api: "openai-completions",
-				provider: "openai",
-				baseUrl: "https://api.openai.com/v1",
-				reasoning: false,
 				input: ["text"],
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				contextWindow: 128000,
-				maxTokens: 4096,
 				compat: { supportsOpenAIGrammarTools: true },
 			};
 			const grammarTool = makeTool({
 				constrainedSampling: { type: "grammar", variants: { openai_lark: 'start: "SELECT 1;"' } },
 			});
+			const chunks = [
+				...toolCalls.map((toolCall) => ({
+					id,
+					choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...toolCall }] } }],
+				})),
+				{ id, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+			];
 			const sseBody = `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
 			const eventStream = streamOpenAICompletions(
 				completionsModel,

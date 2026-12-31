@@ -66,7 +66,7 @@ export async function smokeTestFork(directory, source, tools, env, signal) {
 		() => check([cli, "--help"]),
 		() => check([join(source, "scripts/smoke-test-background-command-bundle.mjs"), cli]),
 		() =>
-			check([join(source, "node_modules/vitest/vitest.mjs"), "run", "test/restart-tui.test.ts", "--maxWorkers=1"], {
+			check([join(source, "node_modules/vitest/vitest.mjs"), "run", "test/restart-tui", "--maxWorkers=1"], {
 				cwd: join(source, "packages/coding-agent"),
 				env: { ...env, PI_TEST_CLI: cli },
 			}),

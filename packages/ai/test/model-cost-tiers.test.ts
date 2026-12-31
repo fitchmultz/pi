@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildCatalog } from "../catalog/build.ts";
 import googleVertex from "../catalog/providers/google-vertex.ts";
 import { buildOpenRouterCatalog, type OpenRouterModelListItem } from "../catalog/sources/openrouter.ts";
-import { readCatalogSourcesSnapshot } from "../catalog/sources/snapshot.ts";
 import { getAiGatewayCost } from "../catalog/sources/vercel-ai-gateway.ts";
+import { catalogSources } from "./catalog-sources-fixtures.ts";
 
 function openRouterChatCost(pricing: OpenRouterModelListItem["pricing"]) {
 	const catalog = buildOpenRouterCatalog(
@@ -69,14 +69,32 @@ describe("OpenRouter pricing overrides", () => {
 
 describe("Vertex pricing tiers", () => {
 	it("preserves the long-context tier but excludes cache writes from both price bands", () => {
-		const { sources } = readCatalogSourcesSnapshot();
 		const id = "gemini-3.1-pro-preview";
-		const input = sources.modelsDev["google-vertex"].models?.[id].cost?.text?.input;
-		const override = input?.overrides?.find(({ when }) => "context" in when);
-		if (!input || !override) throw new Error(`Missing pricing fixture for ${id}`);
-		input.cache = { ...input.cache, write: 0.25 };
-		override.cache = { ...override.cache, write: 0.5 };
-
+		const when = { context: { gt: 200000 } };
+		const sources = catalogSources({
+			"google-vertex": {
+				models: {
+					[id]: {
+						id,
+						name: id,
+						type: "chat",
+						modalities: { input: ["text"], output: ["text"] },
+						capabilities: { tools: { supported: true }, reasoning: { supported: true } },
+						api: { "generate-content": { base_url: "https://example.test" } },
+						cost: {
+							text: {
+								input: {
+									price: 2,
+									cache: { read: 0.2, write: 0.25 },
+									overrides: [{ when, price: 4, cache: { read: 0.4, write: 0.5 } }],
+								},
+								output: { price: 12, overrides: [{ when, price: 18 }] },
+							},
+						},
+					},
+				},
+			},
+		});
 		const model = buildCatalog([googleVertex], sources, true)["google-vertex"].chat.find((model) => model.id === id);
 		expect(model?.cost).toEqual({
 			input: 2,

@@ -184,15 +184,15 @@ describe("the gateway's list", () => {
 	});
 });
 
-/** A model the gateway may list that Pi Roam can't use: its cost is incomplete. */
-function withoutCost(id: string): GatewayModel {
+/** A model the gateway may list that pi-ai forwards but Pi Roam can't use: a non-string input modality. */
+function unusableModel(id: string): GatewayModel {
 	// Wire input a gateway may send: not a `GatewayModel` the stand-in's type knows.
-	return { ...gatewayModel(id), cost: { input: 1 } } as unknown as GatewayModel;
+	return { ...gatewayModel(id), input: [1] } as unknown as GatewayModel;
 }
 
 describe("a model Pi Roam can't use", () => {
 	for (const [what, models] of [
-		["a model without its cost", [gatewayModel("org-alpha"), withoutCost("org-cheap")]],
+		["a model with invalid input modalities", [gatewayModel("org-alpha"), unusableModel("org-bad")]],
 		["an id twice", [gatewayModel("org-alpha"), gatewayModel("org-alpha")]],
 	] as const) {
 		it(`is left out, with ${what}: the rest saved and shown, its time moved`, async (t) => {
@@ -215,7 +215,7 @@ describe("a list Pi Roam can't use", () => {
 		w.radius.models = [gatewayModel("org-kept")];
 		await w.signIn();
 		await holdingListed(async (ref, ctx, fetched) => {
-			w.radius.models = [withoutCost("org-cheap"), withoutCost("org-cheaper")];
+			w.radius.models = [unusableModel("org-bad"), unusableModel("org-worse")];
 			await refusedWith(refreshOf(ref)({}, ctx), "refreshFailed");
 			assert.deepEqual(idsOf(ref), ["org-kept"], "kept");
 			assert.deepEqual(ref.modelsRefreshedAt.value, { kind: "refreshed", at: fetched }, "its time kept");

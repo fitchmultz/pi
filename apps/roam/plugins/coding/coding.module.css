@@ -1323,6 +1323,22 @@
 		min-block-size: max(44px, var(--semantic-dimension-size-large));
 		max-inline-size: min(12rem, 45vw);
 		justify-content: center;
+
+		/* Leave room for the name beside a localized count without taking space from the other title bar controls. */
+		@media (width < 23rem) {
+			&:has(.hereRest) {
+				--share-padding: var(--semantic-dimension-space-padding-xx-small);
+				gap: var(--semantic-dimension-space-gap-xx-small);
+
+				.herePart {
+					gap: inherit;
+				}
+
+				.hereLive {
+					margin-inline-end: var(--semantic-dimension-space-gap-xx-small);
+				}
+			}
+		}
 	}
 
 	[data-title-bar-item] [data-coding-add] {

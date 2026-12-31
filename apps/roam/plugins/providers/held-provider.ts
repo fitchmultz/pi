@@ -44,7 +44,6 @@ import {
 	type ClassifierApi,
 	type ClassifierModel,
 	clampThinkingLevel,
-	cleanupSessionResources,
 	type ImageApi,
 	type ImageModel,
 	isChatGPTSignIn,
@@ -52,9 +51,9 @@ import {
 	isTransportFetch,
 	lazyStream,
 	mergeHeaders,
+	noteGoogleRoute,
 	type ProviderStreams,
 	prepareBoundMedia,
-	registerSessionResourceCleanup,
 	resolveSameHostLoopbackBaseUrl,
 	type SimpleStreamOptions,
 	type StreamOptions,
@@ -127,13 +126,6 @@ type Run = (
 	model: Model<Api>,
 	options: StreamOptions | undefined,
 ) => AssistantMessageEventStream;
-
-/** Route history has the same lifetime and key as pi-ai's Google conversation anchors, across provider holds. */
-const googleRoutes = new Map<string, Api>();
-registerSessionResourceCleanup((connection) => {
-	if (connection === undefined) googleRoutes.clear();
-	else googleRoutes.delete(connection);
-});
 
 /** Model provider `held`'s provider: see the file's head. */
 export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: ProviderSource): Provider {
@@ -234,13 +226,13 @@ export function heldProvider(held: InterfaceHeld<typeof ModelProvider>, source: 
 				// The composed API is part of the authorized revision. Retire the old connection and
 				// Interactions anchor before sending the first request on another route.
 				const connection = authed.connectionKey ?? authed.sessionId;
-				if (provider.id === "google" && connection !== undefined && !authed.cacheWarm) {
-					const previous = googleRoutes.get(connection);
-					if (previous !== undefined && previous !== sent.api) {
-						cleanupSessionResources(connection);
-						authed.disableContinuation = true;
-					}
-					googleRoutes.set(connection, sent.api);
+				if (
+					provider.id === "google" &&
+					connection !== undefined &&
+					!authed.cacheWarm &&
+					noteGoogleRoute(connection, sent.api)
+				) {
+					authed.disableContinuation = true;
 				}
 				return withoutSecrets(run(code, sent, authed), secrets);
 			},

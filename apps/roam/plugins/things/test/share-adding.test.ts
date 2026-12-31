@@ -214,7 +214,7 @@ for (const [form, viewport] of [
 				assert.equal(await browser.text("[data-things-add-back]"), "Back to sessions");
 				await press(w, "[data-things-add-back]");
 				await w.shows(button(second));
-				assert.equal(await browser.text("[data-things-add-back]"), "Back to workspaces");
+				assert.equal(await browser.text("[data-things-add-back]"), "Back to projects");
 				await press(w, "[data-things-add-back]");
 				await w.shows(`[data-things-picker-place="${other}"]`);
 				assert.equal(await browser.text("[data-things-add-back]"), "Back to Share");

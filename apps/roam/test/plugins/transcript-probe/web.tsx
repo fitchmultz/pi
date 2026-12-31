@@ -1,8 +1,8 @@
 // The probe's page: the page's one slot showing a session's conversation (`?session=<id>&conversation=<key>`): the
 // transcript above the composer, its `onShown` reports kept for the test (`window.transcriptShown`), an answer's Quote
 // quoting into the composer; a card for the probe's tool (its result after the turn's answer, or in place for a call of
-// `what` "in place"; its renders and the `call` objects it got counted in `window.probeResults`, the calls its
-// `describe` got in `window.describeCalls`) and a renderer for its entry kind. With `controlled`, the composer alone
+// `what` "in place"; its renders and the `call` objects it got counted in `window.probeResults`) and a renderer
+// for its entry kind. With `controlled`, the composer alone
 // with a send the test answers (`window.answerSend[text](refused)`; how each went, `window.sentAs[text]`), and with
 // `lateCheck` a `check` that never answers (`window.stuckChecks` counts its asks) until the test calls
 // `window.giveCheck()`, which gives one that does (a mention of the subject id `secret` unavailable), and with
@@ -15,7 +15,6 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import {
-	type CardCall,
 	Composer,
 	entryRenderer,
 	SenderLine,
@@ -41,8 +40,6 @@ declare global {
 		giveCheck: () => void;
 		/** With `controlled` and `lateCheck`: how often the `check` that never answers was asked. */
 		stuckChecks: number;
-		/** Every call the probe card's `describe` was given, in order. */
-		describeCalls: CardCall[];
 		/** The probe card's `Result` renders, by call, and the `call` objects each got. */
 		probeResults: Record<string, { renders: number; calls: Set<unknown> }>;
 	}
@@ -57,15 +54,11 @@ export default defineFacet((_host, self) => {
 	self.contribute(PageRoot, ProbePage);
 	self.contribute(Translations, messages.translations);
 	toolCard(self, "probe_tool", {
-		describe: (call) => {
-			window.describeCalls ??= [];
-			window.describeCalls.push(call);
-			return {
-				kind: "tool",
-				verb: messages.message("probed"),
-				object: call.args.kind === "object" ? String(call.args.value.what) : undefined,
-			};
-		},
+		describe: (call) => ({
+			kind: "tool",
+			verb: messages.message("probed"),
+			object: call.args.kind === "object" ? String(call.args.value.what) : undefined,
+		}),
 		summary: (count) => ({ message: messages.message("probes", count), count }),
 		// Every call shows its result right after it.
 		hasResult: () => true,

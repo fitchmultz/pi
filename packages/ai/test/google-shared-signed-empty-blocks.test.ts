@@ -125,14 +125,31 @@ describe("google-shared convertMessages — signed empty blocks", () => {
 	});
 
 	it.each([
-		["gemini-4-neon", "gemini-4-carbon"],
-		["gemini-4-neon", "gemini-helium"],
-		["gemini-helium", "gemini-4-carbon"],
-	])("preserves signed GenerateContent history from %s to %s", (source, target) => {
+		{
+			label: "GenerateContent gemini-4-neon -> gemini-4-carbon",
+			source: makeModel("gemini-4-neon"),
+			target: makeModel("gemini-4-carbon"),
+		},
+		{
+			label: "GenerateContent gemini-4-neon -> gemini-helium",
+			source: makeModel("gemini-4-neon"),
+			target: makeModel("gemini-helium"),
+		},
+		{
+			label: "GenerateContent gemini-helium -> gemini-4-carbon",
+			source: makeModel("gemini-helium"),
+			target: makeModel("gemini-4-carbon"),
+		},
+		{
+			label: "Vertex gemini-4-carbon -> gemini-4-hydrogen",
+			source: { ...makeModel("gemini-4-carbon"), api: "google-vertex" as const, provider: "google-vertex" },
+			target: { ...makeModel("gemini-4-hydrogen"), api: "google-vertex" as const, provider: "google-vertex" },
+		},
+	])("preserves signed history across compatible Gemini 4 models ($label)", ({ source, target }) => {
 		const contents = convertMessages(
-			makeModel(target),
+			target,
 			normalizeContext(
-				makeContext(makeModel(source), [
+				makeContext(source, [
 					{ type: "thinking", thinking: "plan", thinkingSignature: VALID_SIG },
 					{ type: "text", text: "", textSignature: VALID_SIG },
 					{
@@ -149,38 +166,6 @@ describe("google-shared convertMessages — signed empty blocks", () => {
 		expect(modelTurn?.parts).toEqual([
 			{ thought: true, text: "plan", thoughtSignature: VALID_SIG },
 			{ text: "", thoughtSignature: VALID_SIG },
-			{ functionCall: { id: "call_1", name: "bash", args: { command: "ls" } }, thoughtSignature: VALID_SIG },
-		]);
-	});
-
-	it("preserves thought signatures and thinking blocks across Gemini 4 text models on Vertex", () => {
-		const vertexCarbon: Model<"google-vertex"> = {
-			...makeModel("gemini-4-carbon"),
-			api: "google-vertex",
-			provider: "google-vertex",
-		};
-		const vertexHydrogen: Model<"google-vertex"> = {
-			...makeModel("gemini-4-hydrogen"),
-			api: "google-vertex",
-			provider: "google-vertex",
-		};
-		const vertexTurn = convertMessages(
-			vertexHydrogen,
-			normalizeContext(
-				makeContext(vertexCarbon, [
-					{ type: "thinking", thinking: "plan", thinkingSignature: VALID_SIG },
-					{
-						type: "toolCall",
-						id: "call_1",
-						name: "bash",
-						arguments: { command: "ls" },
-						thoughtSignature: VALID_SIG,
-					},
-				]),
-			),
-		).find((c) => c.role === "model");
-		expect(vertexTurn?.parts).toEqual([
-			{ thought: true, text: "plan", thoughtSignature: VALID_SIG },
 			{ functionCall: { id: "call_1", name: "bash", args: { command: "ls" } }, thoughtSignature: VALID_SIG },
 		]);
 	});

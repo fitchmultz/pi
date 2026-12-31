@@ -1,3 +1,5 @@
+// Connects the /fork command to branch creation and selection in the shared session.
+
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {

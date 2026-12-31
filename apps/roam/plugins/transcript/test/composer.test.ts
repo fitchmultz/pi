@@ -1284,9 +1284,11 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(
 				`[...document.querySelectorAll("[data-transcript-user]")].some((row) => row.textContent.includes("first message"))`,
 			);
-			await own.world.gone("[data-composer-unsent]");
+			await browser.wait(`document.querySelector("[data-composer-unsent]") === null`);
 			assert.match(await field(own.world), /second draft/, "the newer draft stays independently sendable");
-			await browser.click("[data-composer-send]");
+			// The recovered turn can finish while the pointer is down, swapping Steer for Send.
+			await browser.click("[data-message]");
+			await browser.enter();
 			await browser.wait(
 				`[...document.querySelectorAll("[data-transcript-user]")].some((row) => row.textContent.includes("second draft"))`,
 			);
