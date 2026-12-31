@@ -388,8 +388,13 @@ describe("the route's start of a worker", () => {
 		} finally {
 			gate.resolve();
 		}
-		const id = await started;
-		assert.equal((await running.runner.now(context))?.state()[ids.session(id)]?.status, "running");
+		const id = ids.session(await started);
+		const runner = await running.runner.now(context);
+		// The hold may return before the runner receives the worker's ready message.
+		await eventually(
+			() => runner?.state()[id]?.status,
+			(status) => status === "running",
+		);
 	});
 
 	it("an idle stop refuses a later hold before it can fork, even while the host is still open", async (t) => {

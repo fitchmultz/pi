@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- Keep the composer aligned with transcript rows on screens with classic or overlay scrollbars.
 - Keep the reader's place when earlier transcript messages load above a visible prompt.
 - Keep documentation outline pages and text parts whole in Code Mode's default output budget.
 - Keep a turn's lone answer aligned with the waiting line it replaces.

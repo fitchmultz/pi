@@ -1,5 +1,5 @@
 // How the page names kinds and things (`names.ts`), in a browser on the hooks probe (`hooks-world.ts`): `useNames`
-// names a kind by its page entry's title ("A thing" for a kind no plugin gives one) and a thing by its name, else by
+// names a kind by its page entry's title ("An item" for a kind no plugin gives one) and a thing by its name, else by
 // its kind's title. Beside it, the page's holds as components naming a session through its own `Workspace` hold see
 // them (the probe's `agent`): the name stays while the session loads again after it was live (the link dropped);
 // every component naming one session shares one wire hold, and only the last one leaving arms its release, 30 s later
@@ -40,10 +40,10 @@ describe("useNames, and a session's hold shared by its namers, in a browser", { 
 	});
 	afterEach(() => closeChecked(w));
 
-	it("useNames names a kind by its title (else A thing) and a thing by its name, else by its kind's title", async () => {
+	it("useNames names a kind by its title (else An item) and a thing by its name, else by its kind's title", async () => {
 		await w.probe("names");
 		// The names settle once the page has its registries and its language (the first render may come before).
-		const names = JSON.stringify(["Bell", "A thing", "Bell", "Bell", "Plans", "A thing"]);
+		const names = JSON.stringify(["Bell", "An item", "Bell", "Bell", "Plans", "An item"]);
 		await w.page.browser.wait(`document.querySelector("[data-names]")?.dataset.names === ${JSON.stringify(names)}`);
 	});
 

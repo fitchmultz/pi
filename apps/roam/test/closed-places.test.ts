@@ -67,8 +67,10 @@ const BUILT_IN = [
 /** The kinds that are no set but have tools changing them, by their `manage` (mcp.json's: `mcp/test/files-agent-tools.test.ts`). */
 const SETTINGS = [SessionDefaultsKind, AgentsFilesKind, SkillsKind, TemplatesKind, PublicAddressKind];
 
-/** What stays in a closed place, code mode made there: its own tools, and those of the model provider living there. */
+/** What stays in a closed place after adding code mode: its tools and those of the model provider living there. */
 const LEFT = [
+	"pi.codemode.models.classify",
+	"pi.codemode.models.generateImages",
 	...["config", "configure", "make", "switch"].map((verb) => `pi__harness__codemode__${verb}`),
 	...["config", "configure", "models"].map((verb) => `pi__providers__model_provider__${verb}`),
 ];
@@ -158,7 +160,7 @@ describe("a closed place", () => {
 		// No set's, Agent to agent's among them.
 		await eventually(callable, (names) => names.every((name) => name.startsWith("pi__providers__")));
 		await byPerson(CodemodeKind, {});
-		assert.deepEqual(await eventually(callable, (names) => names.length === LEFT.length), LEFT);
+		assert.deepEqual(await eventually(callable, (names) => LEFT.every((name) => names.includes(name))), LEFT);
 		await script("return 1;");
 		assert.deepEqual(lines(), ["pi__harness__codemode", "pi__providers__model_provider"]);
 		// One shown there comes down again.

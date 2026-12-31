@@ -415,7 +415,8 @@ describe("the process's Chromium", { skip: BROWSER_SKIP }, () => {
 		if (process.platform === "win32") return t.skip("ps lists the processes on a profile on macOS and Linux");
 		if (chromiumPath({ ...process.env, CHROMIUM_BIN: undefined }) === undefined)
 			return t.skip("no auto-detected Chromium: a CHROMIUM_BIN wrapper keeps its own lifetime");
-		const dir = await mkdtemp(join(tmpdir(), "pi-roam-owner-dies-"));
+		// Linux Chromium can abort at startup when its socket path under TMPDIR is too long.
+		const dir = await mkdtemp(join(process.platform === "linux" ? "/tmp" : tmpdir(), "pi-roam-owner-dies-"));
 		let host: ChildProcess | undefined;
 		let profile: string | undefined;
 		let output = "";

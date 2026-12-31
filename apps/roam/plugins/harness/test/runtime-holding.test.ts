@@ -161,10 +161,6 @@ suites.push(
 							parameters: obj({}),
 							execute: async () => ({ output: [] }),
 						});
-						const entry: Omit<(typeof given)[number], "result"> = {
-							tool: new WeakRef(tool),
-							objects: new WeakRef(objects),
-						};
 						const result: HarnessPart = {
 							tools: [tool],
 							// Held for the effect's context: released when the part function goes or the harness closes.
@@ -180,7 +176,12 @@ suites.push(
 										},
 									}),
 						};
-						given.push({ ...entry, result: new WeakRef(result) });
+						const entry: (typeof given)[number] = {
+							result: new WeakRef(result),
+							tool: new WeakRef(tool),
+							objects: new WeakRef(objects),
+						};
+						given.push(entry);
 						return result;
 					});
 				}),

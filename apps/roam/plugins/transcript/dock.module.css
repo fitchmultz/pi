@@ -5,6 +5,20 @@
  * Elanor's tokens only.
  */
 
+.host {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+/* Match the list's native gutter and overlay clearance without clipping the controls and fade above the dock. */
+.gutter {
+	block-size: 0;
+	overflow-y: scroll;
+	padding-inline-end: var(--transcript-scrollbar-clearance);
+	scrollbar-gutter: stable;
+	visibility: hidden;
+}
+
 /*
  * Its foot is the room below the composer to the window's bottom edge, counted with the composer's own 6px below itself
  * (`composer.module.css`, `.panel`): 16px, the bottom safe area an app's host gives and 6px where that is more. The

@@ -23,7 +23,7 @@ import {
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import type { Requirement } from "@earendil-works/pi-roam/v1/server";
 import { modelOfferedCheck } from "@earendil-works/pi-roam/v1/server/sessions";
-import { builtInPlugin, ids, pluginFacet, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
+import { ids, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
 import { ThingsStore, WorkspaceKinds } from "../../src/things/contract.server.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import { sessionsServer, withModels } from "../sessions-server.ts";
@@ -163,12 +163,7 @@ describe("a `check` requirement: the sessions plugin's model check (ERNDL-1260)"
 	 * the test model provider beside the test kinds and the fixed ones; Ada in Pi; a room made below `parent`.
 	 */
 	async function models() {
-		const s = await sessionsServer(context, [
-			SPACES,
-			FIXED_FACET,
-			await pluginFacet(builtInPlugin("secrets"), "server", context),
-			...(await withModels(context)),
-		]);
+		const s = await sessionsServer(context, [SPACES, FIXED_FACET, ...(await withModels(context))]);
 		const p = { ...s.n, close: () => s.close() };
 		await until(await p.host.registry(WorkspaceKinds, context), (kinds) => kinds.has(TestRoom.name), context);
 		const ada = await p.person("Ada");

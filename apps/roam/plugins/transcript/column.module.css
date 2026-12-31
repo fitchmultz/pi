@@ -10,6 +10,7 @@
  * container it lands in. A named container is scoped to its CSS module, so it and every query of it live in this file.
  */
 .host {
+	--transcript-scrollbar-clearance: var(--semantic-dimension-space-padding-x-small);
 	container: conversation / inline-size;
 }
 

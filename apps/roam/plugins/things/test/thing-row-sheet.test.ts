@@ -29,14 +29,14 @@ describe("an override thing's row sheet from above", { skip: BROWSER_SKIP }, () 
 				);
 				await w.probe("settings");
 				await w.page.browser.click(`[data-things-row-more="${files}"]`);
-				await w.shows(`[data-things-thing-sheet="${files}"] [data-things-row-hide]`);
+				const sheet = `[data-things-thing-sheet="${files}"]`;
 				await w.page.browser.wait(
-					`document.querySelector("[data-things-thing-sheet]")?.innerText.includes(${JSON.stringify(
-						"Disabled here: no AGENTS.md files are read here and below.",
+					`document.querySelector(${JSON.stringify(sheet)})?.innerText.includes(${JSON.stringify(
+						"Turned off here: no instruction files are read here and below.",
 					)})`,
 				);
 				await w.page.browser.screenshot(join(SHOTS, `override-row-sheet-${viewport.width}.png`));
-				await w.page.browser.click("[data-things-row-hide]");
+				await w.page.browser.click(`${sheet} [data-things-row-hide="${files}"]`);
 				await w.shows(`[data-things-hidden-here="1"]`);
 				await eventually(
 					() => w.store(async (store, ctx) => await store.switchesIn(w.team, ctx)),

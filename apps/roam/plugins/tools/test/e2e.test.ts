@@ -45,6 +45,7 @@ import {
 } from "../../../test/harness-world.ts";
 import { eventually } from "../../../test/until.ts";
 import {
+	CODING_TOOLS,
 	type CodingTool,
 	type CodingToolsId,
 	CodingToolsKind,
@@ -74,10 +75,10 @@ const MACHINES_SLOT = interfaceSlot(Machine.name, "environments");
 const USE = new Set(["use", "read", "disabled", "maxLines", "maxBytes"]);
 
 /**
- * Coding tools thing `thing` as the holding gives it, Use granted, its switches `disabled`: its stand-in reference is
- * live with the same grant and those switches (what the part and its call-time check read).
+ * Coding tools thing `thing` as the holding gives it, Use granted: its stand-in reference is live with the grant
+ * and writable values that the part reads and watches.
  */
-const toolsHeld = (thing: CodingToolsId, disabled: Writable<readonly CodingTool[]>) =>
+const toolsHeld = (thing: CodingToolsId, values: ToolValues) =>
 	({
 		thing,
 		workspace: ids.workspace("w1"),
@@ -88,9 +89,7 @@ const toolsHeld = (thing: CodingToolsId, disabled: Writable<readonly CodingTool[
 			name: { value: thing },
 			state: { value: { kind: "live" } },
 			granted: USE,
-			disabled,
-			maxLines: { value: DEFAULT_MAX_LINES },
-			maxBytes: { value: DEFAULT_MAX_BYTES },
+			...values,
 		},
 		granted: USE,
 	}) as unknown as HeldThing;
@@ -113,16 +112,11 @@ const CODEMODE_HELD = {
 	granted: new Set(["use", "read", "enabled", "maxOutputTokens"]),
 } as unknown as HeldThing;
 
-/** Switches the test sets: writables of a host-lifetime object of the world's worker, made at its load. */
-const switches: Writable<readonly CodingTool[]>[] = [];
-
-/** The test's facet: makes two switch lists, every tool on. */
-const switchesFacet = defineFacet((h) =>
-	contribute(h, "test.switches", (object) => {
-		switches.length = 0;
-		switches.push(object.writable<readonly CodingTool[]>([]), object.writable<readonly CodingTool[]>([]));
-	}),
-);
+type ToolValues = {
+	readonly disabled: Writable<readonly CodingTool[]>;
+	readonly maxLines: Writable<number>;
+	readonly maxBytes: Writable<number>;
+};
 
 /** Publishes a holding with the model provider, This device and coding tools `tools`, nearest last. */
 function holdTools(world: HarnessWorld, tools: readonly HeldThing[]): void {
@@ -150,19 +144,33 @@ afterEach(async () => {
 	folder = undefined;
 });
 
-/** A world holding Pi's coding tools (`switches[0]`, every tool on), working in a fresh folder on This device. */
-async function codingWorld(): Promise<{ world: HarnessWorld; harness: OpenHarness; folder: string }> {
+/** A world holding Pi's coding tools (every tool on), working in a fresh folder on This device. */
+async function codingWorld() {
 	folder = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-tools-e2e-")));
+	const values: ToolValues[] = [];
+	const valuesFacet = defineFacet((h) =>
+		contribute(h, "test.tool-values", (object) => {
+			for (let i = 0; i < 2; i++) {
+				values.push({
+					disabled: object.writable<readonly CodingTool[]>([]),
+					maxLines: object.writable(DEFAULT_MAX_LINES),
+					maxBytes: object.writable(DEFAULT_MAX_BYTES),
+				});
+			}
+		}),
+	);
 	world = await harnessWorld(context, {
 		settings: { ...SETTINGS, location: { machine: DEVICE, folder: ids.folder(folder) } },
 		facets: [
 			await pluginFacet(builtInPlugin("environments"), "worker", context),
 			{ name: "pi.tools", facet: toolsWorker },
-			{ name: "test.switches", facet: switchesFacet },
+			{ name: "test.tool-values", facet: valuesFacet },
 		],
 	});
-	holdTools(world, [toolsHeld(PI_TOOLS, switches[0]!)]);
-	return { world, harness: await world.harness(context), folder };
+	const piValues = values[0]!;
+	const sessionValues = values[1]!;
+	holdTools(world, [toolsHeld(PI_TOOLS, piValues)]);
+	return { world, harness: await world.harness(context), folder, piValues, sessionValues };
 }
 
 /** Submits one turn whose model makes `calls` (one per step), then answers; the tool results, in order. */
@@ -182,10 +190,13 @@ async function turn(harness: OpenHarness, calls: readonly [string, JsonObject][]
 	}));
 }
 
-/** The tools offered to the model in the main conversation now. */
+/** Coding tools and Code Mode offered directly to the model, apart from unrelated harness tools. */
 async function offered(harness: OpenHarness): Promise<string[]> {
 	const agent = await (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!.agent(context);
-	return agent.tools.map(({ name }) => name).sort();
+	return agent.tools
+		.map(({ name }) => name)
+		.filter((name) => name === "codemode" || CODING_TOOLS.some((tool) => tool === name))
+		.sort();
 }
 
 describe("the coding tools in the harness", () => {
@@ -227,17 +238,17 @@ describe("the coding tools in the harness", () => {
 	});
 
 	it("offers no bash once Bash is switched off, the others staying, bash again once on, and none once nothing is held", async () => {
-		const { harness, world } = await codingWorld();
+		const { harness, world, piValues } = await codingWorld();
 		await turn(harness, [["bash", { command: "true" }]], "r-before");
 		// The switch flips on the thing: the part's `again` gives the part again, the held list unchanged.
-		switches[0]!.set(["bash"]);
+		piValues.disabled.set(["bash"]);
 		await eventually(
 			() => offered(harness),
 			(names) => !names.includes("bash"),
 		);
 		await turn(harness, [["read", { path: "x" }]], "r-off");
 		assert.deepEqual(await offered(harness), ["codemode", "edit", "read", "write"]);
-		switches[0]!.set([]);
+		piValues.disabled.set([]);
 		await eventually(
 			() => offered(harness),
 			(names) => names.includes("bash"),
@@ -250,16 +261,16 @@ describe("the coding tools in the harness", () => {
 	});
 
 	it("gives the nearest coding tools' tools alone: a session's own with only read on, then Pi's four again", async () => {
-		const { harness, folder, world } = await codingWorld();
-		switches[1]!.set(["write", "edit", "bash"]);
+		const { harness, folder, world, piValues, sessionValues } = await codingWorld();
+		sessionValues.disabled.set(["write", "edit", "bash"]);
 		holdTools(world, [
-			toolsHeld(PI_TOOLS, switches[0]!),
-			toolsHeld(ids.thing("coding-tools-session", CodingToolsKind), switches[1]!),
+			toolsHeld(PI_TOOLS, piValues),
+			toolsHeld(ids.thing("coding-tools-session", CodingToolsKind), sessionValues),
 		]);
 		await turn(harness, [["write", { path: "a.txt", content: "x" }]], "r-own");
 		assert.deepEqual(await offered(harness), ["codemode", "read"], "the nearest thing's tools alone");
 		await assert.rejects(readFile(join(folder, "a.txt")), { code: "ENOENT" });
-		holdTools(world, [toolsHeld(PI_TOOLS, switches[0]!)]);
+		holdTools(world, [toolsHeld(PI_TOOLS, piValues)]);
 		await turn(harness, [["write", { path: "a.txt", content: "x" }]], "r-coding");
 		assert.deepEqual(await offered(harness), ["bash", "codemode", "edit", "read", "write"]);
 		assert.equal(await readFile(join(folder, "a.txt"), "utf8"), "x");

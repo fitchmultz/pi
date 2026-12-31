@@ -107,6 +107,8 @@ describe("a mention's chip", { skip: BROWSER_SKIP }, () => {
 				await b.evaluate(`(() => {
 					const range = document.createRange();
 					range.selectNodeContents(document.querySelector("[data-transcript-user] p"));
+					// End after the chip, before the space inserted when the suggestion was picked.
+					range.setEndAfter(document.querySelector(${JSON.stringify(CARD)}).closest("[data-mention-copy]"));
 					getSelection().removeAllRanges();
 					getSelection().addRange(range);
 				})()`);
@@ -116,8 +118,7 @@ describe("a mention's chip", { skip: BROWSER_SKIP }, () => {
 				await b.call("Input.dispatchKeyEvent", { type: "keyDown", ...key });
 				await b.call("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 				const copied = await b.evaluate<string>("navigator.clipboard.readText()");
-				// The transcript's copy (`mention-copy.ts`): each chip as its copy text, no line breaks around its flex box.
-				assert.equal(copied, "@Leo and @Card", "the said text");
+				assert.equal(copied, "@Leo and @Card", "the said text, without line breaks around the chips");
 				// Chips stay selectable: a copy leaves out what can't be selected.
 				const selects = await w.world.page.browser.evaluate<string[]>(
 					`[...document.querySelectorAll("[data-transcript-user] [data-mention-open]")].map((chip) => getComputedStyle(chip).userSelect)`,

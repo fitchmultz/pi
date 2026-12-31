@@ -1,5 +1,5 @@
 // The model tools in a real session (`testHarness`, with the model tools', providers' and environments' worker facets;
-// This device working in the case's folder, its `~` the case's own home): Pi's seeded one gives every tool at once;
+// This device working in the case's folder and using the test server's isolated home): Pi's seeded one gives every tool at once;
 // once one is made with both switches on, `models` lists the test model provider's image and
 // classifier models apart, `classify` answers through its classifier model, and `generate_images` answers its image as
 // a block a script shows with `image()` (the model gets it) and writes it to the session's uploads folder, answering its
@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, type ThingId, until } from "@earendil-works/pi-roam/v1";
@@ -38,15 +38,10 @@ const folderOf = (path: string) => fileURLToPath(new URL(`../../${path}/`, impor
 let t: TestServer;
 let h: TestHarness;
 let folder: string;
-let home: string | undefined;
 let modelTools: ThingId;
 
 before(async () => {
 	folder = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-model-tools-")));
-	home = process.env.HOME;
-	// This device's environment resolves `~` with Node's `homedir()`, which reads `HOME`.
-	process.env.HOME = join(folder, "home");
-	await mkdir(join(folder, "home"));
 	await mkdir(join(folder, "work"));
 	t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
 	const machine = await t.host.root(async (ctx) => {
@@ -69,8 +64,6 @@ after(async () => {
 		await h?.close(context);
 		await t?.close(context);
 	} finally {
-		if (home === undefined) delete process.env.HOME;
-		else process.env.HOME = home;
 		await rm(folder, { recursive: true, force: true });
 	}
 });
@@ -179,10 +172,12 @@ describe("the model tools", () => {
 		};
 		assert.equal(value.stopReason, "stop");
 		const [saved] = value.images;
-		assert.equal(saved?.mimeType, "image/png");
-		const uploads = join(envPathsOn(process.platform, process.env, join(folder, "home")).uploads, h.session);
-		assert.match(saved!.path, new RegExp(`^${uploads}/[0-9a-f]{8}-dot\\.png$`));
-		const bytes = await readFile(saved!.path);
+		assert.ok(saved);
+		assert.equal(saved.mimeType, "image/png");
+		const uploads = join(envPathsOn(process.platform, {}, t.home).uploads, h.session);
+		assert.equal(dirname(saved.path), uploads);
+		assert.match(basename(saved.path), /^[0-9a-f]{8}-dot\.png$/);
+		const bytes = await readFile(saved.path);
 		assert.deepEqual([...bytes.subarray(1, 4)], [...Buffer.from("PNG")], "the model's PNG, written as it is");
 	});
 
