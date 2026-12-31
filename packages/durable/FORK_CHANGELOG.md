@@ -27,6 +27,7 @@
 - In code mode, reopen an attachment with `tools.read({ blobRef: media.handle })` in the same run. Use `saveOutput` for the run output directory or Roam's `tools.save_mcp_output` for an exact destination.
 - `@earendil-works/pi-durable/tools` and `@earendil-works/pi-roam/v1/worker` export `withFileMutationQueue` and `withFileMutationQueues` to reserve one or more files atomically alongside `edit` and `write`. Waiting can be cancelled.
 - Exported [`estimateContext()`](README.md#compaction) so context meters can share the automatic compaction estimate, and re-exported `getContextToolSupport()`, `projectToolBudget()`, and `matchesContextModel()` for custom meters.
+- Selected extensions can keep a run alive after ordinary retries run out through the opt-in `GenerationHooks.onRetryExhausted` hook, scheduling one more attempt at a time on the existing generation with native backoff and preserved turn counters. Conversations without the hook, or with native retries disabled, keep unchanged settlement behavior; see the hook's TSDoc for eligible failure reasons and limits (PIF-480).
 
 ### Changed
 

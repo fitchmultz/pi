@@ -22,6 +22,8 @@ import {
 	createRegistry,
 	defineDoc,
 	defineExtension,
+	defineTool,
+	type Extension,
 	GenerationTask,
 	Harness,
 	type HarnessSettings,
@@ -35,11 +37,12 @@ import {
 	UserEntry,
 	wrapSection,
 } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
 import { describe, expect, it, vi } from "vitest";
 import { configure, resolveSettings } from "../src/harness/agent.ts";
 import type { SessionImpl } from "../src/session/session.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
-import { addSection } from "./harness-support.ts";
+import { addHooks, addSection, addTool } from "./harness-support.ts";
 import { ControlledStorage, context, followCommits } from "./session-support.ts";
 
 const ERROR_503 = fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 Service Unavailable" });
@@ -512,6 +515,170 @@ describe("generation", () => {
 		const settled = await (await root.submit({ type: "input", content: "hi" }, context)).wait(context);
 		expect(settled).toMatchObject({ status: "unanswered", reason: "model_error" });
 		expect(setup.faux.state.callCount).toBe(1);
+		await harness.close(context);
+	});
+
+	it("lets a selected onRetryExhausted hook grant one extra retry after exhausted provider failures, keeping the original submission, generation, and completed tool effect", async () => {
+		const setup = chatSetup();
+		let effectRuns = 0;
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "record_effect",
+				description: "Records a completed side effect",
+				parameters: obj({}),
+				execute: async () => {
+					effectRuns++;
+					return { output: [{ type: "text", text: "effect-done" }] };
+				},
+			}),
+		);
+		const seen: Array<{ attempt: number; reason: "model_error" | "interrupted"; taskId: TaskId }> = [];
+		addHooks(
+			setup.registry,
+			GenerationTask,
+			{
+				onRetryExhausted: ({ attempt, reason }, api) => {
+					seen.push({ attempt, reason, taskId: api.taskId });
+					return attempt === 2 ? { retry: true } : undefined;
+				},
+			},
+			"retry-recovery",
+		);
+		setup.faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("record_effect", {}, { id: "c1" })], { stopReason: "toolUse" }),
+			ERROR_503,
+			ERROR_503,
+			fauxAssistantMessage("recovered"),
+		]);
+		setup.settings.retry = { enabled: true, maxRetries: 1, baseDelayMs: 1 };
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		await root.configure({ maxTurns: 2 }, context);
+		const values = livePublications(harness);
+		harness.resume();
+		const settled = await (await root.submit({ type: "input", content: "finish the job" }, context)).wait(context);
+		if (settled.status !== "done" || settled.type !== "input") {
+			throw new Error(`Unexpected ${settled.status}`);
+		}
+		const answer = await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
+		expect(textOf(answer?.model?.[0])).toBe("recovered");
+		expect(effectRuns).toBe(1);
+		expect(seen).toEqual([{ attempt: 2, reason: "model_error", taskId: expect.any(Number) }]);
+		expect((await allEntries(root)).filter((entry) => UserEntry.is(entry))).toHaveLength(1);
+		const generations = (await harness.commit((tx) => tx.scanTasks({ conversationId: root.id }, 20), context)).items
+			.filter((task) => task.kind === GenerationTask.definition.name)
+			.sort((a, b) => a.id - b.id);
+		expect(generations).toHaveLength(2);
+		expect(generations[1]!.id).toBe(seen[0]!.taskId);
+		expect(generations[1]!.state).toEqual({
+			status: "terminal",
+			outcome: { status: "completed", result: { entryId: settled.answer } },
+		});
+		expect(values.some((value) => value.generation?.attempt === 2 && value.generation.retry !== undefined)).toBe(
+			true,
+		);
+		expect(values.some((value) => value.generation?.attempt === 3 && value.run?.turns === 1)).toBe(true);
+		expect(await live(harness, root)).toEqual({});
+		await harness.close(context);
+	});
+
+	it("gates onRetryExhausted on extension selection, positive enabled retries, retryable errors, decline, and abort", async () => {
+		const calls: Array<{ attempt: number; reason: "model_error" | "interrupted" }> = [];
+		const optIn = defineExtension({
+			name: "opt-in-retry",
+			hooks: [
+				hook(GenerationTask, {
+					onRetryExhausted: ({ attempt, reason }) => {
+						calls.push({ attempt, reason });
+						return { retry: true };
+					},
+				}),
+			],
+		});
+
+		const scenarios = [
+			{
+				extensions: [] as Extension[],
+				retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+				responses: [ERROR_503, ERROR_503, fauxAssistantMessage("never")],
+				expectedCalls: 2,
+			},
+			{
+				retry: { enabled: false, maxRetries: 1, baseDelayMs: 1 },
+				responses: [ERROR_503, fauxAssistantMessage("never")],
+				expectedCalls: 1,
+			},
+			{
+				retry: { enabled: true, maxRetries: 0, baseDelayMs: 1 },
+				responses: [ERROR_503, fauxAssistantMessage("never")],
+				expectedCalls: 1,
+			},
+			{
+				retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+				responses: [fauxAssistantMessage([], { stopReason: "error", errorMessage: "Invalid request" })],
+				expectedCalls: 1,
+			},
+			{
+				retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+				responses: [
+					fauxAssistantMessage([], {
+						stopReason: "error",
+						errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
+					}),
+				],
+				expectedCalls: 1,
+			},
+		];
+		for (const scenario of scenarios) {
+			const setup = chatSetup();
+			setup.registry.install(optIn);
+			setup.settings.retry = scenario.retry;
+			setup.settings.compaction = { enabled: false };
+			setup.faux.setResponses([...scenario.responses]);
+			const { harness, root } = await openChat(new MemoryStorage(), setup);
+			if (scenario.extensions !== undefined) await root.configure({ extensions: scenario.extensions }, context);
+			harness.resume();
+			expect(await (await root.submit({ type: "input", content: "hi" }, context)).wait(context)).toMatchObject({
+				status: "unanswered",
+				reason: "model_error",
+			});
+			expect(setup.faux.state.callCount).toBe(scenario.expectedCalls);
+			await harness.close(context);
+		}
+		expect(calls).toEqual([]);
+
+		const setup = chatSetup();
+		let reachedHook!: () => void;
+		const inHook = new Promise<void>((resolve) => {
+			reachedHook = resolve;
+		});
+		addHooks(setup.registry, GenerationTask, {
+			onRetryExhausted: ({ attempt, reason }, _api, hookContext) => {
+				calls.push({ attempt, reason });
+				if (calls.length === 1) return undefined;
+				reachedHook();
+				return new Promise<{ readonly retry: true }>((done) => {
+					hookContext.abortSignal?.addEventListener("abort", () => done({ retry: true }), { once: true });
+				});
+			},
+		});
+		setup.settings.retry = { enabled: true, maxRetries: 1, baseDelayMs: 1 };
+		setup.faux.setResponses([ERROR_503, ERROR_503, ERROR_503, ERROR_503, fauxAssistantMessage("never")]);
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		harness.resume();
+		expect(await (await root.submit({ type: "input", content: "decline" }, context)).wait(context)).toMatchObject({
+			status: "unanswered",
+			reason: "model_error",
+		});
+		const pending = await root.submit({ type: "input", content: "abort" }, context);
+		await inHook;
+		await harness.abortTask(await runTask(harness, root), context);
+		expect(await pending.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
+		expect(calls).toEqual([
+			{ attempt: 2, reason: "model_error" },
+			{ attempt: 2, reason: "model_error" },
+		]);
+		expect(setup.faux.getPendingResponseCount()).toBe(1);
 		await harness.close(context);
 	});
 

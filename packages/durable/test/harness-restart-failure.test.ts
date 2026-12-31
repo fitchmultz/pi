@@ -18,6 +18,7 @@ import {
 import {
 	defineTool,
 	type GenerationCheckpoint,
+	GenerationTask,
 	type Harness,
 	LiveDoc,
 	type LiveState,
@@ -32,7 +33,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { commitWrites } from "../src/testing/commit-writes.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
-import { addSection, addTool } from "./harness-support.ts";
+import { addHooks, addSection, addTool } from "./harness-support.ts";
 import { context, followCommits } from "./session-support.ts";
 import { aborted, deferred } from "./task-support.ts";
 
@@ -252,6 +253,47 @@ describe("a generation interrupted while the model answers (#11139)", () => {
 		const opened = await open(path, setup);
 		opened.harness.resume();
 		expect(await settled(opened.harness, id)).toMatchObject({ status: "unanswered", reason: "interrupted" });
+		await opened.harness.close(context);
+	});
+
+	it("lets onRetryExhausted grant one extra retry after exhausted host interruptions, keeping the same submission and generation", async () => {
+		const path = await sqlitePath();
+		const first = streaming();
+		first.settings.retry = { enabled: true, maxRetries: 1, baseDelayMs: 1 };
+		const { id, taskId } = await crashWhileStreaming(path, first);
+		const second = streaming();
+		second.settings.retry = { enabled: true, maxRetries: 1, baseDelayMs: 1 };
+		await crashAgain(path, second, taskId);
+
+		const setup = chatSetup();
+		setup.settings.retry = { enabled: true, maxRetries: 1, baseDelayMs: 1 };
+		const seen: Array<{ attempt: number; reason: "model_error" | "interrupted"; taskId: TaskId }> = [];
+		addHooks(
+			setup.registry,
+			GenerationTask,
+			{
+				onRetryExhausted: ({ attempt, reason }, api) => {
+					seen.push({ attempt, reason, taskId: api.taskId });
+					return attempt === 2 ? { retry: true } : undefined;
+				},
+			},
+			"interrupted-retry",
+		);
+		setup.faux.setResponses([fauxAssistantMessage("recovered")]);
+		const opened = await open(path, setup);
+		const values = liveValues(opened.harness);
+		opened.harness.resume();
+		const result = await settled(opened.harness, id);
+		expect(result.status).toBe("done");
+		expect(seen).toEqual([{ attempt: 2, reason: "interrupted", taskId }]);
+		expect(values.some((value) => value.generation?.attempt === 2 && value.generation.retry !== undefined)).toBe(
+			true,
+		);
+		expect(values.some((value) => value.generation?.attempt === 3)).toBe(true);
+		const entries = await allEntries(opened.root);
+		expect(entries.map((entry) => entry.kind)).toEqual(["pi.user", "pi.assistant", "pi.assistant", "pi.assistant"]);
+		expect(textOf(entries.at(-1)!.model![0])).toBe("recovered");
+		expect(await live(opened.harness)).toEqual({});
 		await opened.harness.close(context);
 	});
 
