@@ -413,9 +413,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a provider only for a held model provider with Use",
 		file: `${P}/worker.ts`,
-		find: 'held.granted.has("use") && code.value.has(held.kind)',
-		replace: "code.value.has(held.kind)",
+		find: 'const withUse = things.filter(({ granted }) => granted.has("use"));',
+		replace: "const withUse = things;",
 		tests: [`${P}/test/worker.test.ts`],
+	},
+	{
+		rule: "a selected model is restored when its request code returns",
+		file: `${P}/worker.ts`,
+		find: "next.has(kind) !== withCode.has(kind)",
+		replace: "withCode.has(kind) && !next.has(kind)",
+		tests: [`${P}/test/end-to-end.test.ts`],
+		fails: "the selected model answered after request code returned: no_model",
 	},
 	{
 		rule: "a request keeps the account's endpoint",

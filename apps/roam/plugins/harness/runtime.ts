@@ -175,7 +175,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	/** The tables last given to the parts: a new object only when one of them changed. */
 	let tables: Tables | undefined;
 	/** The holding last given to the parts (none: withdrawn), whose nearest code mode thing decides code mode. */
-	let chosen: Holding | undefined;
+	const chosen = self.writable<Holding | undefined>(undefined);
 	/**
 	 * Ends what `opened` holds: the pair's watches, the parts' watches and effects, the wakeups, Durable (the join), the
 	 * held objects. Under no caller's context: the close is owed whole, whoever started it and whoever stopped waiting
@@ -223,7 +223,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 						woken: wakeups.woken,
 						paired: () => apply(),
 						owners: (value) => owners.set(value),
-						codemode: () => codemodeIn(chosen),
+						codemode: () => codemodeIn(chosen.value),
 					},
 					opening,
 				);
@@ -254,9 +254,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		// Nothing starts once the work ended (no part is given, no effect runs).
 		if (over()) return;
 		const { parts: given, applied } = opened.value;
-		chosen = applied.choose(holding.value);
-		if (chosen === undefined) given.withdraw();
-		else given.apply(chosen, tablesNow());
+		const now = applied.choose(holding.value);
+		chosen.set(now);
+		if (now === undefined) given.withdraw();
+		else given.apply(now, tablesNow());
 	};
 	/** The tables as they are now: the last object while none changed. */
 	const tablesNow = (): Tables => {
@@ -282,13 +283,14 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	 * row's model; settings known as none don't delay). A give started while the settings
 	 * were waited for (a model provider added) is waited for too, then the settings again, as its models may offer a
 	 * choice still to write; settings that changed meanwhile ask the parts' readiness again (a new choice may wait for
-	 * its model's definition). Past the bound, or on a failure, it goes on, reported; the session's work ending ends
-	 * it at once, unreported; the caller's own cancellation stays one and lets go of the caller at once (each shared
-	 * wait a `Completion` the caller leaves).
+	 * its model's definition). A send or retry waits for its own missing model while its provider is reloading.
+	 * `null` targets the main conversation; `undefined` only waits for shared readiness. Past the bound, or on a
+	 * failure, it goes on, reported; the session's work ending ends it at once, unreported; the caller's own
+	 * cancellation stays one and lets go of the caller at once (each shared wait a `Completion` the caller leaves).
 	 */
 	const ready = async (
 		context: Context,
-		conversation?: ConversationKey,
+		conversation?: ConversationKey | null,
 		expectedModel?: ModelChoice,
 	): Promise<void> => {
 		const { context: bound, cancel } = withCancel(context);
@@ -305,19 +307,70 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			apply();
 			for (;;) {
 				const generation = opened.value.parts.generation;
-				const chosen = settings.value;
+				const current = settings.value;
 				waiting = "the parts";
 				// The parts' readiness is for the settings now (a changed choice may wait for a model's definition).
 				await opened.value.parts.ready(bound, () => settings.value);
 				waiting = "the settings";
 				const models = opened.value.parts.models;
-				await opened.value.settings.applied(bound, conversation, expectedModel);
+				await opened.value.settings.applied(bound, conversation ?? undefined, expectedModel);
 				// A contribution can change during either wait, before its notification runs. Releasing a plugin
 				// name can also let a waiting model provider in, so its models need the settings applied again.
 				applyPlugins();
 				if (opened.value.parts.models !== models) continue;
 				// Ready means ready for the settings as they are now: changed during either wait, it goes round again.
-				if (opened.value.parts.generation === generation && settings.value === chosen) break;
+				if (opened.value.parts.generation !== generation || settings.value !== current) continue;
+				// An expected pick has already been applied with its model offered by the current catalog.
+				if (conversation === undefined || expectedModel !== undefined || over()) break;
+				const published = holding.value;
+				if (published?.reloading === undefined && chosen.value?.reloading === undefined) break;
+				if (published !== chosen.value) {
+					// A recovery can publish a new holding before its queued apply runs.
+					apply();
+					if (opened.value.parts.generation !== generation || opened.value.parts.models !== models) continue;
+				}
+				// During a hand-over the published holding can disappear before the applied one is replaced.
+				const appliedHolding = chosen.value;
+				const reloading: ReadonlySet<string> | undefined = appliedHolding?.reloading;
+				if (!reloading?.size) break;
+				const known = current?.known ? current : undefined;
+				const key = conversation ?? known?.main;
+				if (key === undefined) break;
+				waiting = "the model provider";
+				const own = known?.conversations.get(key)?.model;
+				let saved: AgentState["model"];
+				if (own === undefined || own === null) {
+					saved = (await opened.value.durable.snapshot(AgentDoc, conversationId(key), bound))?.model;
+					if (over()) break;
+					apply();
+					applyPlugins();
+					if (
+						chosen.value !== appliedHolding ||
+						settings.value !== current ||
+						opened.value.parts.models !== models ||
+						opened.value.parts.generation !== generation
+					)
+						continue;
+				}
+				const choice = own ?? (saved === undefined ? opened.value.settings.modelForUnsetAgent(key) : undefined);
+				const provider = choice?.provider ?? saved?.provider;
+				const model = choice?.model ?? saved?.modelId;
+				if (provider === undefined || !reloading.has(provider)) break;
+				if (model === undefined || models.getModel(provider, model) !== undefined) break;
+
+				const { context: watch, cancel: stop } = withCancel(bound);
+				const waits = [
+					until(chosen, (value) => value !== appliedHolding, watch),
+					until(settings, (value) => value !== current, watch),
+					until(modelCatalog, (value) => value.models !== models, watch),
+				];
+				try {
+					await Promise.race(waits);
+				} finally {
+					stop();
+					await Promise.allSettled(waits);
+				}
+				apply();
 			}
 		} catch (error) {
 			if (context.abortSignal?.aborted === true) throw error;
@@ -456,7 +509,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			}
 			// The send's one deadline: readiness and the mentions' expansion share the ready bound.
 			const deadline = epochPlus(epochNow(), READY_MS);
-			await ready(context, conversation, expectedModel);
+			await ready(context, conversation ?? null, expectedModel);
 			refuseEnded();
 			const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);
 			refuseEnded();
@@ -484,7 +537,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			return admitSubmission(target, draft, expectedModel, context);
 		},
 		continueRun: async (conversation, { expectedModel }, context) => {
-			await ready(context, conversation, expectedModel);
+			await ready(context, conversation ?? null, expectedModel);
 			refuseEnded();
 			const { durable } = opened.value;
 			const key = conversation !== undefined ? conversation : await mainNow(context);

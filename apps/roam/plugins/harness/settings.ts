@@ -556,6 +556,13 @@ export class ConversationSettings {
 		}
 	}
 
+	/** The choice owed to an agent without an own or saved model, pending availability. */
+	modelForUnsetAgent(conversation: ConversationKey): ModelChoice | undefined {
+		const settings = this.#sources.settings();
+		if (conversation === settings?.main) return settings.model ?? undefined;
+		return this.#waiting.get(conversationId(conversation));
+	}
+
 	/**
 	 * Where `conversation` wants to work: its own location, else its owner conversation's, else the session's (a
 	 * top-level conversation's: the main one's, and a tree's other branches'); `undefined`: nowhere.

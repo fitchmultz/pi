@@ -171,6 +171,8 @@ type Entry = {
 	slots: readonly string[];
 	held: HeldThing;
 	granted: ReadonlySet<string> | undefined;
+	/** The previously published slots still waiting for this binding to return. */
+	reloading: Set<string> | undefined;
 	settled: boolean;
 	ended: boolean;
 };
@@ -364,6 +366,7 @@ class Holdings {
 				granted: NOTHING,
 			},
 			granted: undefined,
+			reloading: undefined,
 			settled: false,
 			ended: false,
 		};
@@ -384,6 +387,19 @@ class Holdings {
 		if (entry?.held.ref !== ref || (state.kind === "loading" && !entry.settled)) return;
 		// The grant's names are the contract's own; the holding lists them as text, as every part reads them.
 		const granted = state.kind === "live" ? (ref.granted as ReadonlySet<string>) : undefined;
+		if (state.kind === "loading") {
+			if (entry.granted !== undefined && entry.granted.size > 0) {
+				const published = this.#held.value?.things;
+				for (const slot of entry.slots) {
+					if (published?.get(slot)?.some((held) => held.ref === ref)) {
+						entry.reloading ??= new Set();
+						entry.reloading.add(slot);
+					}
+				}
+			}
+		} else if (granted === undefined || granted.size === 0) {
+			entry.reloading = undefined;
+		}
 		entry.settled = true;
 		entry.ended = state.kind === "ended";
 		if (granted !== entry.granted) {
@@ -412,8 +428,29 @@ class Holdings {
 		const due = new Set(
 			[...this.#changed].filter((slot) => last === undefined || this.#lost.has(slot) || !loading.has(slot)),
 		);
+		let reloading: Set<ThingId> | undefined;
+		for (const entry of entries) {
+			const pending = entry.reloading;
+			if (pending === undefined) continue;
+			for (const slot of pending) {
+				if (!entry.slots.includes(slot) || (entry.granted !== undefined && due.has(slot))) pending.delete(slot);
+			}
+			if (pending.size === 0) {
+				entry.reloading = undefined;
+				continue;
+			}
+			reloading ??= new Set();
+			reloading.add(entry.held.thing);
+		}
+		const beforeReloading = last?.reloading;
+		const sameReloading =
+			reloading === undefined
+				? beforeReloading === undefined
+				: beforeReloading !== undefined &&
+					reloading.size === beforeReloading.size &&
+					[...reloading].every((thing) => beforeReloading.has(thing));
 		const samePair = last?.here === pair.here && last.agent === pair.agent;
-		if (last !== undefined && samePair && due.size === 0) return;
+		if (last !== undefined && samePair && due.size === 0 && sameReloading) return;
 		const lists = new Map<string, HeldThing[]>();
 		for (const entry of entries) {
 			for (const slot of entry.slots) {
@@ -432,7 +469,7 @@ class Holdings {
 			this.#changed.delete(slot);
 			this.#lost.delete(slot);
 		}
-		this.#held.set({ ...pair, things });
+		this.#held.set({ ...pair, things, ...(reloading === undefined ? {} : { reloading }) });
 	}
 }
 

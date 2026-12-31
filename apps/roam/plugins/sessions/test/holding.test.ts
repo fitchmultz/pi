@@ -23,6 +23,7 @@ import {
 	plugin,
 	type SessionId,
 	str,
+	type ThingId,
 	until,
 } from "@earendil-works/pi-roam/v1";
 import { thingInterface, thingServer } from "@earendil-works/pi-roam/v1/server";
@@ -68,16 +69,28 @@ const Probe3 = evolveInterface(Probe2, (e) => e.state("status", oneOf("up", "off
 const BoxV1 = testNames.thing("box", { implements: Probe1, version: 1, make: { atLeast: "editor" }, ticks: {} });
 const BoxV2 = BoxV1.evolve((e) => e, { implements: Probe2 });
 
+/** The box's server facet, optionally pausing a worker's binding as it opens. */
+function boxes(wait?: (thing: ThingId) => Promise<void> | undefined) {
+	return defineFacet((host) =>
+		thingServer(host, BoxV2, {
+			implement: ({ thing, caller, self }) => {
+				const pending = caller.kind === "agent" ? wait?.(thing) : undefined;
+				if (pending !== undefined)
+					self.open(
+						() => pending,
+						() => {},
+					);
+				return { status: constant("ok" as const), ping: async () => "pong" };
+			},
+		}),
+	);
+}
+
 /** The probe's owner, the box's server side (status `ok`), and the devices (a local one in Pi, its own slot). */
 const SERVERS = [
 	DEVICES,
 	{ name: "test-probe", facet: defineFacet((host) => thingInterface(host, Probe2)) },
-	{
-		name: "test-box",
-		facet: defineFacet((host) =>
-			thingServer(host, BoxV2, { implement: () => ({ status: constant("ok" as const), ping: async () => "pong" }) }),
-		),
-	},
+	{ name: "test-box", facet: boxes() },
 ];
 
 /** The parts' plugin: the local device's and the box's kind parts, and a part of the probe's current version. */
@@ -213,6 +226,93 @@ describe("the holding", () => {
 			[thing, second].sort(),
 		);
 		assert.equal(after.things.get(Local.name), before.things.get(Local.name), "the device's slot kept its array");
+	});
+
+	it("publishes a marker only while a previously held thing is reloading", async () => {
+		const thing = await box();
+		const second = await box();
+		const session = await s.session("Robot");
+		await s.n.things.setSwitch({ workspace: session, item: { kind: "thing", thing: second }, shown: false }, context);
+		const worker = await workerOf(session);
+		const held = await worker.host.registry(HeldThings, context);
+		const before = (await until(
+			held,
+			(value) => value?.things.has(BoxV2.name) === true,
+			within("first box held", context),
+		))!;
+		const restore = Promise.withResolvers<void>();
+		const cold = Promise.withResolvers<void>();
+		const coldStarted = Promise.withResolvers<void>();
+		const removed = Promise.withResolvers<void>();
+		try {
+			await s.n.world.reload(
+				"test-box",
+				context,
+				boxes((id) => {
+					if (id === thing) return restore.promise;
+					coldStarted.resolve();
+					return cold.promise;
+				}),
+			);
+			const loading = (await until(
+				held,
+				(value) => value != null && !value.things.has(BoxV2.name),
+				within("box withdrawn during reload", context),
+			))!;
+			assert.deepEqual(loading.reloading, new Set([thing]), "previously held thing published as reloading");
+			assert.equal(loading.things.get(Local.name), before.things.get(Local.name), "unrelated slot unchanged");
+
+			await s.n.things.setSwitch(
+				{ workspace: session, item: { kind: "thing", thing: second }, shown: true },
+				context,
+			);
+			await awaitWithContext(coldStarted.promise, within("second box first binding", context));
+			const ref = before.things.get(BoxV2.name)![0]!.ref;
+			restore.resolve();
+			await until(ref.state, (state) => state.kind === "live", within("first box binding restored", context));
+			assert.deepEqual(held.value?.reloading, new Set([thing]), "a first load is not a reload");
+			assert.equal(held.value?.things.get(BoxV2.name), undefined, "the slot still awaits the new binding");
+			cold.resolve();
+			const restored = (await until(
+				held,
+				(value) =>
+					value?.things.get(BoxV2.name)?.length === 2 &&
+					value.things.get(interfaceSlot(Probe1.name, OLDER))?.length === 2,
+				within("both boxes published at both bindings", context),
+			))!;
+			assert.equal(restored.reloading, undefined, "the marker clears with republication");
+
+			await s.n.world.reload(
+				"test-box",
+				context,
+				boxes((id) => (id === thing ? removed.promise : undefined)),
+			);
+			await until(
+				held,
+				(value) => value?.reloading?.has(thing) === true,
+				within("first box reloading again", context),
+			);
+			await s.n.things.setSwitch({ workspace: session, item: { kind: "thing", thing }, shown: false }, context);
+			const withdrawn = (await until(
+				held,
+				(value) => value != null && value.reloading === undefined && value.things.get(BoxV2.name)?.length === 1,
+				within("hidden box no longer reloading", context),
+			))!;
+			assert.deepEqual(
+				withdrawn.things.get(BoxV2.name)?.map((entry) => entry.thing),
+				[second],
+				"the surviving box is still held",
+			);
+			assert.equal(
+				withdrawn.things.get(Local.name),
+				before.things.get(Local.name),
+				"unrelated slot still unchanged",
+			);
+		} finally {
+			restore.resolve();
+			cold.resolve();
+			removed.resolve();
+		}
 	});
 
 	it("lets go of a thing's reference once it is taken away", async () => {

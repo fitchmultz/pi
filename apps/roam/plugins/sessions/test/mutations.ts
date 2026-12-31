@@ -312,6 +312,14 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${S}/test/worker.test.ts`],
 	},
 	{
+		rule: "a previously held thing is marked while its reference reloads",
+		file: `${S}/holding.ts`,
+		find: "this.#held.set({ ...pair, things, ...(reloading === undefined ? {} : { reloading }) });",
+		replace: "this.#held.set({ ...pair, things });",
+		tests: HOLDING,
+		fails: "previously held thing published as reloading",
+	},
+	{
 		rule: "the agent thing gives its conversations' choices",
 		file: `${S}/agent-thing.ts`,
 		find: 'self.list("settings", [[store.settings.ofAgentThing, { agentThing }]])',
