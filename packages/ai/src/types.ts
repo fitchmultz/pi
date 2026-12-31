@@ -557,7 +557,7 @@ export interface ImageContent {
 
 export interface AudioContent {
 	type: "audio";
-	/** Recording length for local token estimation. */
+	/** Recording length in seconds for local token estimation and request fitting. */
 	durationSec?: number;
 	data: string; // base64 encoded audio data
 	mimeType: string; // e.g., "audio/wav", "audio/mpeg"

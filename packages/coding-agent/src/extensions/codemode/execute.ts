@@ -640,7 +640,7 @@ function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
 		output.push({ type: "text", text: typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)) });
 		return;
 	}
-	const { data, mimeType, note } = block;
+	const { data, mimeType, note, durationSec } = block;
 	const base64 = typeof data === "string" ? data.replace(/\s+/g, "") : "";
 	if (
 		typeof mimeType !== "string" ||
@@ -662,7 +662,12 @@ function appendReturnValue(output: CodemodeOutputItem[], value: unknown): void {
 		return;
 	}
 	if (caption) output.push({ type: "text", text: caption });
-	output.push({ type: "audio", data: base64, mimeType });
+	output.push({
+		type: "audio",
+		data: base64,
+		mimeType,
+		...(typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0 ? { durationSec } : {}),
+	});
 }
 
 /**

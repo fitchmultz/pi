@@ -24,7 +24,14 @@ import {
 	documentUnsupportedReason,
 } from "./document.ts";
 import { isGemini4TextModelId } from "./gemini.ts";
-import { getRecordedVideoCall, parseVideoReadMedia, projectAudio, videoOmission } from "./media.ts";
+import {
+	getRecordedVideoCall,
+	isResponsesApi,
+	parseVideoReadMedia,
+	projectAudio,
+	responsesAudioRequestProjector,
+	videoOmission,
+} from "./media.ts";
 import { contentText } from "./text.ts";
 
 export { videoOmission };
@@ -199,7 +206,7 @@ export function matchesModel(
 	return message.provider === model.provider && message.api === model.api && message.model === model.id;
 }
 
-type DocumentMessage = { index: number; message: UserMessage | ToolResultMessage; content: InputContent[] };
+type RequestMediaMessage = { index: number; message: UserMessage | ToolResultMessage; content: InputContent[] };
 
 /** Remove local estimates but keep provider options such as video.options.resolution. */
 function gatewayBlock(block: InputContent): InputContent {
@@ -271,7 +278,7 @@ function collectVideoCalls(
 	return foreignVideoReadCallIds;
 }
 
-function scanInput(content: InputContent[], media: "gateway" | "all") {
+function scanInput(content: InputContent[], media: "gateway" | "all", budgetAudio: boolean) {
 	// Discover modalities together so a text-only result needs just one pass and no copies.
 	let audio = false;
 	let video = false;
@@ -289,7 +296,8 @@ function scanInput(content: InputContent[], media: "gateway" | "all") {
 		} else if (block.type === "document") {
 			documents = true;
 		}
-		if (media === "gateway" && block.type !== "text") {
+		// Keep the duration available until Responses audio is budgeted.
+		if (media === "gateway" && block.type !== "text" && !(budgetAudio && block.type === "audio")) {
 			const wire = gatewayBlock(block);
 			if (wire !== block) {
 				wireContent ??= content.slice();
@@ -300,18 +308,27 @@ function scanInput(content: InputContent[], media: "gateway" | "all") {
 	return { audio, video, images, documents, wireContent };
 }
 
-function projectDocuments(
+function projectRequestMedia(
 	content: InputContent[],
 	role: "user" | "toolResult",
-	project: ReturnType<typeof documentProjector>,
+	projectDocument: ReturnType<typeof documentProjector> | undefined,
+	projectRecording: ReturnType<typeof responsesAudioRequestProjector> | undefined,
+	media: "gateway" | "all",
 ): InputContent[] | undefined {
 	let updated: InputContent[] | undefined;
 	for (let i = content.length - 1; i >= 0; i--) {
 		const block = content[i];
-		if (block.type !== "document") {
+		let projected: InputContent;
+		if (block.type === "document" && projectDocument) {
+			projected = projectDocument(block, role);
+		} else if (block.type === "audio" && projectRecording) {
+			projected = projectRecording(block, role);
+			if (media === "gateway") {
+				projected = gatewayBlock(projected);
+			}
+		} else {
 			continue;
 		}
-		const projected = project(block, role);
 		if (projected === block) {
 			continue;
 		}
@@ -344,8 +361,10 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 	const omitAudio = !model.input.includes("audio");
 	const omitVideo = !model.input.includes("video");
 	const omitImages = media === "all" && !model.input.includes("image");
+	const omitDocuments = !model.input.includes("document");
+	const budgetAudio = !omitAudio && isResponsesApi(model.api);
 	let foreignVideoReadCallIds: Set<string> | undefined;
-	let documentMessages: DocumentMessage[] | undefined;
+	let requestMediaMessages: RequestMediaMessage[] | undefined;
 	let result: Message[] | undefined;
 
 	const projectAttachments = (
@@ -353,7 +372,7 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 		blocks: InputContent[],
 		index: number,
 	): InputContent[] => {
-		const { audio, video, images, documents, wireContent } = scanInput(blocks, media);
+		const { audio, video, images, documents, wireContent } = scanInput(blocks, media, budgetAudio);
 		let content = wireContent ?? blocks;
 		if (audio) {
 			content = omitAudio ? withoutAudio(content, msg.role) : projectAudio(content, model.api);
@@ -364,13 +383,12 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 		if (images && omitImages) {
 			content = withoutImages(content, msg.role);
 		}
-		if (documents) {
-			if (!model.input.includes("document")) {
-				content = withoutDocuments(content, msg.role);
-			} else {
-				documentMessages ??= [];
-				documentMessages.push({ index, message: msg, content });
-			}
+		if (documents && omitDocuments) {
+			content = withoutDocuments(content, msg.role);
+		}
+		if ((documents && !omitDocuments) || (audio && budgetAudio)) {
+			requestMediaMessages ??= [];
+			requestMediaMessages.push({ index, message: msg, content });
 		}
 		return content;
 	};
@@ -405,11 +423,12 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 			update(index, projected);
 		}
 	}
-	if (documentMessages) {
+	if (requestMediaMessages) {
 		// Apply request-wide limits newest first, but leave each kept block in its original position.
-		const project = documentProjector(model, media);
-		for (const { index, message, content } of documentMessages.reverse()) {
-			const updated = projectDocuments(content, message.role, project);
+		const projectDocument = omitDocuments ? undefined : documentProjector(model, media);
+		const projectRecording = budgetAudio ? responsesAudioRequestProjector() : undefined;
+		for (const { index, message, content } of requestMediaMessages.reverse()) {
+			const updated = projectRequestMedia(content, message.role, projectDocument, projectRecording, media);
 			if (!updated) {
 				continue;
 			}

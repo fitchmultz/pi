@@ -61,7 +61,7 @@ describe("standby workers", () => {
 		});
 		expect(await run.result).toMatchObject({ ok: true, value: 42 });
 		expect(onStarted).toHaveBeenCalledTimes(1);
-		expect(onStarted.mock.calls[0]?.[0]).toContain("prelude 8fe7a38e,");
+		expect(onStarted.mock.calls[0]?.[0]).toContain("prelude b0213452,");
 		expect(takeStandbyWorker).not.toHaveBeenCalled();
 		expect(standby.dead).toBe(false);
 	});

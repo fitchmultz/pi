@@ -41,6 +41,7 @@ import {
 	convertResponsesMessages,
 	getOpenAIProviderSummary,
 	OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+	omitOldResponsesInlineAudio,
 	prepareResponsesOptions,
 	prepareResponsesPrompt,
 	processResponsesStream,
@@ -74,6 +75,8 @@ const REQUEST_COMPRESSION_ZSTD_LEVEL = 3;
 const WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE = "websocket_connection_limit_reached";
 const PREVIOUS_RESPONSE_NOT_FOUND_CODE = "previous_response_not_found";
 const SERVICE_TIER_NOT_ALLOWED_CODE = "service_tier_not_allowed";
+const COMBINED_AUDIO_LIMIT_CODE = "audio_too_large";
+const COMBINED_AUDIO_LIMIT_MESSAGE = "The combined audio input is too large.";
 // The Responses API rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
 const MIN_OUTPUT_TOKENS = 16;
 
@@ -308,6 +311,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				body: original,
 				interleavedToolOutputs,
 				finalizePayload,
+				filterKnownRejectedReasoning,
 			} = buildRequestBody(
 				model,
 				normalizedContext,
@@ -345,30 +349,39 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			);
 			let bodyJson = JSON.stringify(body);
 			// The hook can mutate its object during the handshake. Parse the wire snapshot lazily,
-			// once across reconnects, and discard it only when a tier fallback changes the wire body.
-			let websocketBody: RequestBody | undefined;
-			const getWebSocketBody = () => {
-				websocketBody ??= JSON.parse(bodyJson) as RequestBody;
-				return websocketBody;
+			// once across reconnects, and base any fallback on what was actually sent.
+			let wireBody: RequestBody | undefined;
+			const getWireBody = () => {
+				wireBody ??= JSON.parse(bodyJson) as RequestBody;
+				return wireBody;
 			};
-			const fallBackToStandardTier = (error: CodexApiError): boolean => {
-				if (
-					error.code !== SERVICE_TIER_NOT_ALLOWED_CODE ||
-					!isNonStandardServiceTier(body.service_tier) ||
-					options?.signal?.aborted ||
-					output.content.length > 0
-				) {
+			let audioRecoveryAttempts = 0;
+			const tryRequestFallback = (error: CodexApiError): boolean => {
+				if (options?.signal?.aborted || output.content.length > 0) return false;
+				if (error.code === SERVICE_TIER_NOT_ALLOWED_CODE) {
+					const { service_tier: rejectedTier, ...standardBody } = getWireBody();
+					if (!isNonStandardServiceTier(rejectedTier)) return false;
+					appendAssistantMessageDiagnostic(
+						output,
+						createAssistantMessageDiagnostic("service_tier_fallback", error, { rejectedTier }),
+					);
+					body = standardBody;
+				} else if (error.combinedAudioLimit && audioRecoveryAttempts < 2) {
+					const rejectedBody = getWireBody();
+					// A small overrun needs only one omission; if it persists, preserve just the newest clip.
+					const input = omitOldResponsesInlineAudio(
+						rejectedBody.input,
+						audioRecoveryAttempts === 0 ? "all-but-oldest" : "newest",
+					);
+					if (!input) return false;
+					// Trimming can restore a prefix whose reasoning was previously rejected.
+					body = { ...rejectedBody, input: filterKnownRejectedReasoning(input) };
+					audioRecoveryAttempts++;
+				} else {
 					return false;
 				}
-				appendAssistantMessageDiagnostic(
-					output,
-					createAssistantMessageDiagnostic("service_tier_fallback", error, { rejectedTier: body.service_tier }),
-				);
-				// Keep the hook's payload intact. The omitted tier also prevents a second fallback.
-				const { service_tier: _rejectedTier, ...standardBody } = body;
-				body = standardBody;
 				bodyJson = JSON.stringify(body);
-				websocketBody = undefined;
+				wireBody = body;
 				delete output.responseId;
 				return true;
 			};
@@ -393,7 +406,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						websocketUrl ??= resolveCodexWebSocketUrl(model.baseUrl);
 						await processWebSocketStream(
 							websocketUrl,
-							getWebSocketBody,
+							getWireBody,
 							websocketHeaders,
 							output,
 							stream,
@@ -410,6 +423,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							poolSessionId,
 							websocketIdentity,
 							grammarToolInputProperties,
+							tryRequestFallback,
 							options,
 						);
 
@@ -427,12 +441,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						return;
 					} catch (error) {
 						const aborted = options?.signal?.aborted;
-						if (error instanceof CodexApiError && fallBackToStandardTier(error)) {
+						if (!aborted && error instanceof CodexRequestFallback) {
 							continue;
 						}
 						const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
 						const lostContinuation =
-							(isPreviousResponseNotFoundError(error) && !getWebSocketBody().previous_response_id) ||
+							(isPreviousResponseNotFoundError(error) && !getWireBody().previous_response_id) ||
 							error instanceof ReusedWebSocketDisconnected;
 						if (!aborted && lostContinuation && !retriedMissingWebSocketContinuation) {
 							retriedMissingWebSocketContinuation = true;
@@ -486,7 +500,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			let sseRequest = await encodeSSERequest(sseUrl, sseHeaders, bodyJson, options?.signal);
 
 			const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
-			// A tier rejection does not consume the retry budget for transient errors.
+			// A rejected request fallback does not consume the retry budget for transient errors.
 			for (let attempt = 0; attempt <= maxRetries; ) {
 				if (options?.signal?.aborted) {
 					throw new Error("Request was aborted");
@@ -541,11 +555,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				}
 				if (!response.ok) {
 					const failure = parseErrorResponse(response, await response.text());
-					if (fallBackToStandardTier(failure.error)) {
+					if (tryRequestFallback(failure.error)) {
 						sseRequest = await encodeSSERequest(sseUrl, sseHeaders, bodyJson, options?.signal);
 						continue;
 					}
-					if (failure.kind === "permanent" || attempt >= maxRetries) throw failure.error;
+					if (failure.kind === "permanent" || failure.error.combinedAudioLimit || attempt >= maxRetries) {
+						throw failure.error;
+					}
 					const delay = getRetryAfterDelayMs(response.headers);
 					await sleep(
 						delay === undefined ? BASE_DELAY_MS * 2 ** attempt : validateRetryDelayMs(delay, options),
@@ -571,10 +587,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						body.service_tier,
 						grammarToolInputProperties,
 						body.input,
+						tryRequestFallback,
 						options,
 					);
 				} catch (error) {
-					if (!(error instanceof CodexApiError) || !fallBackToStandardTier(error)) throw error;
+					if (!(error instanceof CodexRequestFallback) || options?.signal?.aborted) throw error;
 					sseRequest = await encodeSSERequest(sseUrl, sseHeaders, bodyJson, options?.signal);
 					continue;
 				}
@@ -669,18 +686,24 @@ function buildRequestBody(
 	// On the Codex backend, medium + a high update can reason less than request-level high (#12361).
 	// Pin the initial effort instead. The public OpenAI Responses API was not implicated.
 	const summary = getOpenAIProviderSummary(model, context.messages);
-	const { input, interleavedToolOutputs, requestTools, requestEffortBaseline, finalizePayload } =
-		prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
-			grammarToolInputProperties,
-			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
-			toolSupport,
-			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
-			configurationUpdateEffort: model.compat?.supportsMidConvoEffort ? configurationUpdateEffort : undefined,
-			effortBaseline: "initial",
-			summaryBlock: summary?.block,
-			summaryScope: summary?.scope,
-			compactionTrigger: options?.providerSummary !== undefined,
-		});
+	const {
+		input,
+		interleavedToolOutputs,
+		requestTools,
+		requestEffortBaseline,
+		finalizePayload,
+		filterKnownRejectedReasoning,
+	} = prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+		grammarToolInputProperties,
+		supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
+		toolSupport,
+		toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
+		configurationUpdateEffort: model.compat?.supportsMidConvoEffort ? configurationUpdateEffort : undefined,
+		effortBaseline: "initial",
+		summaryBlock: summary?.block,
+		summaryScope: summary?.scope,
+		compactionTrigger: options?.providerSummary !== undefined,
+	});
 
 	const body: RequestBody = {
 		model: model.id,
@@ -735,7 +758,7 @@ function buildRequestBody(
 		delete body.temperature;
 	}
 
-	return { body, interleavedToolOutputs, finalizePayload };
+	return { body, interleavedToolOutputs, finalizePayload, filterKnownRejectedReasoning };
 }
 
 function resolveCodexServiceTier(
@@ -779,6 +802,7 @@ async function processStream(
 	requestServiceTier: RequestBody["service_tier"],
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	requestInput: RequestBody["input"],
+	tryRequestFallback: (error: CodexApiError) => boolean,
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
 	await processResponsesStream(
@@ -787,7 +811,7 @@ async function processStream(
 			stream,
 			output,
 			model,
-			requestServiceTier,
+			tryRequestFallback,
 			options?.onProviderStreamEvent,
 		),
 		output,
@@ -807,13 +831,29 @@ async function processStream(
 class CodexApiError extends Error {
 	readonly code?: string;
 	readonly payload?: unknown;
+	readonly combinedAudioLimit: boolean;
 
-	constructor(message: string, options?: { code?: string; payload?: unknown; cause?: unknown }) {
+	constructor(
+		message: string,
+		options?: { code?: string; providerMessage?: unknown; payload?: unknown; cause?: unknown },
+	) {
 		super(message);
 		this.name = "CodexApiError";
 		this.code = options?.code;
 		this.payload = options?.payload;
 		this.cause = options?.cause;
+		const providerMessage = options?.providerMessage;
+		this.combinedAudioLimit =
+			this.code === COMBINED_AUDIO_LIMIT_CODE &&
+			typeof providerMessage === "string" &&
+			providerMessage.trim() === COMBINED_AUDIO_LIMIT_MESSAGE;
+	}
+}
+
+class CodexRequestFallback extends Error {
+	constructor(cause: CodexApiError) {
+		super(cause.message, { cause });
+		this.name = "CodexRequestFallback";
 	}
 }
 
@@ -858,6 +898,7 @@ function codexFailedResponseError(event: ResponseFailedEvent): CodexApiError {
 	const message = error?.message || "Codex response failed";
 	return new CodexApiError(error?.code ? `${error.code}: ${message}` : message, {
 		code: error?.code,
+		providerMessage: error?.message,
 		payload: event,
 	});
 }
@@ -880,7 +921,7 @@ async function* mapCodexEvents(
 	stream: AssistantMessageEventStream,
 	output: AssistantMessage,
 	model: Model<"openai-codex-responses">,
-	requestServiceTier: RequestBody["service_tier"],
+	tryRequestFallback: (error: CodexApiError) => boolean,
 	onProviderStreamEvent: StreamOptions["onProviderStreamEvent"] | undefined,
 ): AsyncGenerator<ResponseStreamEvent> {
 	for await (const event of events) {
@@ -900,17 +941,21 @@ async function* mapCodexEvents(
 
 		if (type === "error") {
 			const { code, message } = extractCodexEventError(event);
-			throw new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
+			const error = new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
 				code,
+				providerMessage: message,
 				payload: event,
 			});
+			if (tryRequestFallback(error)) throw new CodexRequestFallback(error);
+			throw error;
 		}
 
-		if (type === "response.failed" && isNonStandardServiceTier(requestServiceTier) && output.content.length === 0) {
-			const error = codexFailedResponseError(event as unknown as ResponseFailedEvent);
-			if (error.code === SERVICE_TIER_NOT_ALLOWED_CODE) {
-				// Do not record rejected-attempt metadata before a Standard retry.
-				throw error;
+		if (type === "response.failed") {
+			const failed = event as unknown as ResponseFailedEvent;
+			const error = codexFailedResponseError(failed);
+			if ((!error.combinedAudioLimit || !failed.response?.output?.length) && tryRequestFallback(error)) {
+				// Do not record rejected-attempt metadata when the request will be retried.
+				throw new CodexRequestFallback(error);
 			}
 		}
 
@@ -1108,6 +1153,7 @@ async function processWebSocketStream(
 	cacheSessionId: string | undefined,
 	websocketIdentity: string,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
+	tryRequestFallback: (error: CodexApiError) => boolean,
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
 	const wsHeaders = headersToRecord(headers);
@@ -1176,7 +1222,7 @@ async function processWebSocketStream(
 					stream,
 					output,
 					model,
-					requestBody.service_tier,
+					tryRequestFallback,
 					options?.onProviderStreamEvent,
 				),
 				onStart,
@@ -1264,7 +1310,10 @@ function parseErrorResponse(
 		// The outer turn retry sees only the display message. Keep the HTTP status even for terse error bodies.
 		message = `${status}: ${message}`;
 	}
-	return { kind: transient ? "transient" : "permanent", error: new CodexApiError(message, { code }) };
+	return {
+		kind: transient ? "transient" : "permanent",
+		error: new CodexApiError(message, { code, providerMessage: detail?.code ? detail.message : undefined }),
+	};
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

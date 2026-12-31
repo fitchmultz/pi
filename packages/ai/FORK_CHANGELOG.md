@@ -149,6 +149,7 @@
 - Polling a Google background interaction (`fetchDeferred`) now returns only the current response, without replaying earlier text or tool calls.
 - With Sign in with ChatGPT, the `openai` provider no longer advertises audio or video input. Responses requests replace those attachments with text notices without changing the original messages (PIF-465).
 - Fixed Gemini 4 Neon cutting off indented replies: Google matched `"\n\u0000"` as `"\n "`, so `stop_sequences` now uses `"\n\n \n\n \n\n "` in its place.
+- OpenAI Responses and Codex use known recording durations to keep the newest audio that fits the 64 MiB decoded limit across user messages and tool results. If Codex rejects combined audio before returning model output, Pi retries without the oldest clip, then with only the newest if needed. A rejected single clip isn't retried. Omission notices replace recordings in the request without changing the original messages (PIF-470).
 
 ### Removed
 
