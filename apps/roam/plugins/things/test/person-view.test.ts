@@ -244,9 +244,9 @@ describe("naming where a person comes from and who manages their groups", { skip
 			const leo = await w.person("Leo", w.pi);
 			await w.recordFrames();
 			await w.probe("person", { p: leo });
-			await w.page.browser.wait(
-				`document.querySelector("[data-things-person] [data-things-from]")?.textContent === "from Global"`,
-			);
+			const origin = `[data-things-person="${leo}"] [data-things-from="above"]`;
+			await w.shows(origin);
+			assert.equal(await w.page.browser.text(origin), "from Everywhere");
 			const names = (await sentHolds(w.page)).filter((frame) => frame.contract === "pi.things.target-names");
 			assert.equal(names.length, 0);
 			assert.deepEqual(w.page.browser.errors, []);

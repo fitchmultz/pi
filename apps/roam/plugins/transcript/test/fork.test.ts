@@ -1,3 +1,5 @@
+// Exercises browser session forks from a saved answer and from the current branch tip without changing the original.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";

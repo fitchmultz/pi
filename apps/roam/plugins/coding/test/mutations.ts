@@ -883,7 +883,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b an archived session keeps a blank status slot, as an idle one does",
 		file: `${C}/rail-sections.tsx`,
-		find: "row.kind === SessionWorkspace.name ? (\n\t\t\t<span className={styles.lead} />",
+		find: `row.kind === SessionWorkspace.name ? (\n\t\t\t<span className={\`\${styles.lead} \${styles.sessionLead}\`} />`,
 		replace: "row.kind === SessionWorkspace.name ? (\n\t\t\tnull",
 		tests: [`${C}/test/rail-view.test.ts`],
 		fails: "archived at",

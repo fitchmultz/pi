@@ -255,8 +255,8 @@ describe("the Pi's sign-in to Radius", () => {
 
 	it("names a sign-in that names nobody (as one from before names were looked up) with its next verified bearer", async () => {
 		radius.oauth.user = "";
-		// Access tokens that expire at once: every token asked for is a new bearer, verified again.
-		radius.oauth.expiresIn = 0;
+		// Access tokens that expire at once (inside the 60 s expiry skew): every token asked for is a new bearer, verified again.
+		radius.oauth.expiresIn = 1;
 		const access = await signIn();
 		await accountUntil((now) => now.status === "signedIn" && now.user === null, "signed in, unnamed");
 		radius.oauth.user = USER;
@@ -338,8 +338,8 @@ describe("the Pi's sign-in to Radius", () => {
 	});
 
 	it("says its session ended once Radius refuses its account's refresh", async () => {
-		// Access tokens that expire at once: every token asked for needs a refresh.
-		radius.oauth.expiresIn = 0;
+		// Access tokens that expire at once (inside the 60 s expiry skew): every token asked for needs a refresh.
+		radius.oauth.expiresIn = 1;
 		const access = await signIn();
 		radius.oauth.refuseRefresh = true;
 		await assert.rejects(access.token(context), saying("accountFailed"));
@@ -358,7 +358,7 @@ describe("the Pi's sign-in to Radius", () => {
 
 	for (const field of ["principal", "organization"] as const) {
 		it(`refuses a refreshed bearer for another ${field} until a fresh sign-in`, async () => {
-			radius.oauth.expiresIn = 0;
+			radius.oauth.expiresIn = 1;
 			const access = await signIn();
 			radius.oauth[field] = "other";
 			await assert.rejects(access.token(context), saying("otherAccount"), "refused for another account");
@@ -497,7 +497,7 @@ describe("the Pi's sign-in to Radius", () => {
 	});
 
 	it("refuses a token asked before a sign-out once the sign-out came", async () => {
-		radius.oauth.expiresIn = 0;
+		radius.oauth.expiresIn = 1;
 		const access = await signIn();
 		// The next bearer is new (each one expires at once): its verification is held while the Pi signs out.
 		let release = () => {};
@@ -520,7 +520,7 @@ describe("the Pi's sign-in to Radius", () => {
 
 	// ERNDL-1809: a sign-out wins over a refresh under way, whose bearer is never answered.
 	it("refuses a token whose refresh was under way when the Pi signed out, and stays signed out", async () => {
-		radius.oauth.expiresIn = 0;
+		radius.oauth.expiresIn = 1;
 		const access = await signIn();
 		let release = () => {};
 		radius.oauth.holdRefresh = new Promise<void>((resolve) => {
@@ -544,7 +544,7 @@ describe("the Pi's sign-in to Radius", () => {
 	});
 
 	it("shares one refresh across Radius's models and concurrent RadiusAccess requests", async () => {
-		radius.oauth.expiresIn = 0;
+		radius.oauth.expiresIn = 1;
 		// These are the only consumers: the machines' sync would ask for a token too.
 		await asManager((account, ctx) => account.setSync({ on: false }, ctx));
 		const access = await signIn();

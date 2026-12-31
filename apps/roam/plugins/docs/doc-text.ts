@@ -4,6 +4,7 @@
 
 import { invalid } from "@earendil-works/pi-roam/v1";
 import { Marked, type Tokens } from "@earendil-works/pi-roam/v1/server";
+import { DOC_PAGE_CHARS } from "./own.ts";
 import { DOCS_READ } from "./tool-names.ts";
 
 /** A doc's heading: its key (`h<n>`, its 1-based index in the doc), level (1 to 6), text, and where its line starts. */
@@ -36,12 +37,6 @@ export type OutlinePage = {
 
 /** A listing's summary of a doc: one line, as code mode shows a search hit's description (`HIT_DESCRIPTION_CHARS`). */
 export const SUMMARY_CHARS = 600;
-
-/** A piece of a long text: Durable cuts a script's answer past 40,000 characters, its JSON envelope and escapes in. */
-export const PART_CHARS = 30_000;
-
-/** An outline page's JSON, by the same limit as a part. */
-export const OUTLINE_PAGE_CHARS = 30_000;
 
 /** A heading's title in the outline; a longer one ends with "…" (its key reads it). */
 export const HEADING_CHARS = 200;
@@ -191,7 +186,7 @@ function ownEnd(headings: readonly Heading[], index: number, length: number): nu
 }
 
 /**
- * Piece `part` of `text` (1-based) and how many pieces it makes: consecutive pieces of at most `PART_CHARS`, each
+ * Piece `part` of `text` (1-based) and how many pieces it makes: consecutive pieces of at most `DOC_PAGE_CHARS`, each
  * ending at the last line break inside its window, or, in a longer line, at the window's end moved back off a
  * surrogate pair. The pieces joined are `text` exactly. Refuses a part past the last.
  */
@@ -217,8 +212,8 @@ export function partsOf(text: string): number {
 
 /** Where the piece starting at `start` ends (see `partOf`). */
 function pieceEnd(text: string, start: number): number {
-	if (text.length - start <= PART_CHARS) return text.length;
-	const window = start + PART_CHARS;
+	if (text.length - start <= DOC_PAGE_CHARS) return text.length;
+	const window = start + DOC_PAGE_CHARS;
 	const line = text.lastIndexOf("\n", window - 1);
 	if (line >= start) return line + 1;
 	return isHighSurrogate(text.charCodeAt(window - 1)) ? window - 1 : window;
@@ -232,7 +227,7 @@ function isHighSurrogate(code: number): boolean {
 /**
  * Page `page` (1-based) of `tree`'s outline: the text before the first heading (`h0`) when there is any, then each
  * heading with its own text's size (to the next heading of any level: the sizes add up to the doc) and its span's
- * (what reading its key answers); paged so each page's JSON stays within `OUTLINE_PAGE_CHARS`. Refuses a page past
+ * (what reading its key answers); paged so each page's JSON stays within `DOC_PAGE_CHARS`. Refuses a page past
  * the last.
  */
 export function outlineOf(doc: string, title: string, tree: DocTree, whole: boolean, page: number): OutlinePage {
@@ -245,7 +240,7 @@ export function outlineOf(doc: string, title: string, tree: DocTree, whole: bool
 	const taken: OutlineRow[] = [];
 	for (const row of rows) {
 		const added = JSON.stringify(row).length + 1;
-		if (size + added > OUTLINE_PAGE_CHARS && size > envelope) {
+		if (size + added > DOC_PAGE_CHARS && size > envelope) {
 			pages++;
 			size = envelope;
 		}

@@ -869,9 +869,15 @@ describe("refusals are static per provider and version (final review, Astra and 
 			expect([a.state.value.kind, b.state.value.kind]).toEqual(["failed", "failed"]);
 			await vi.advanceTimersByTimeAsync(4000);
 			await (await host.get(Change, {}, context)).change(context);
-			await vi.advanceTimersByTimeAsync(1001);
-			const unbound = errors.find((entry) => entry.kind === "unbound_long" && entry.since === 0);
-			expect(unbound?.kind === "unbound_long" && unbound.error.message).toMatch(/v3/);
+			await vi.advanceTimersByTimeAsync(1000);
+			const unbound = errors
+				.filter((entry) => entry.kind === "unbound_long")
+				.map(({ waitingFor, since, error }) => ({ waitingFor, since, message: error.message }));
+			expect(unbound).toContainEqual({
+				waitingFor: HeldV3.name,
+				since: 0,
+				message: `${HeldV3.name} v${HeldV3.version} does not match the served v${HeldV2.version}`,
+			});
 		} finally {
 			await host.close(context);
 			vi.useRealTimers();

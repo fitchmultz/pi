@@ -59,11 +59,25 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 			await checkSides("[data-coding-start] [data-composer-field]", 12);
 			const doc = await makeDocument(w, "Release notes");
 			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
-			const column = "[data-transcript-scroller] [data-selectable]";
-			await checkSides(column, 0);
-			assert.equal(
-				await browser.evaluate(`getComputedStyle(document.querySelector("${column}")).paddingInline`),
-				"12px",
+			const scroller = "[data-transcript-scroller]";
+			const column = `${scroller} [data-selectable]`;
+			await checkSides(scroller, 0);
+			await browser.wait(`document.querySelector("${column}")?.getBoundingClientRect().width > 0`);
+			const bounds = await browser.evaluate(`(() => {
+				const scroller = document.querySelector("${scroller}");
+				const column = scroller.querySelector("[data-selectable]");
+				const { width, left } = column.getBoundingClientRect();
+				const { paddingLeft, paddingRight } = getComputedStyle(scroller);
+				return {
+					start: left - scroller.getBoundingClientRect().left - parseFloat(paddingLeft),
+					end: scroller.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - width,
+					padding: getComputedStyle(column).paddingInline,
+				};
+			})()`);
+			assert.deepEqual(
+				bounds,
+				{ start: 0, end: 0, padding: "12px" },
+				"the transcript column fills the scroller's content area",
 			);
 			await checkSides("[data-coding-session] [data-composer-field]", 12);
 			await recall(w, doc);
@@ -168,22 +182,24 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 				if (at === 0 || at === 2 || at === 7)
 					await page.browser.screenshot(join(SHOTS, `session-strip-400-${at + 1}-open.png`));
 			}
-			// These labels all fit under the long-title cap. Neither stretch short labels nor squeeze tabs to fit.
+			// These labels fit under the long-title cap; any extra width is for the minimum touch targets.
 			const widths = await page.browser.evaluate<{ tab: number; expected: number }[]>(`(() => {
-				const close = document.querySelector("[data-coding-chip-close]").getBoundingClientRect().width;
 				return [...document.querySelectorAll("[data-coding-strip-views] [data-coding-chip]")].map(chip => {
 					const button = chip.querySelector("[role=tab]");
 					const label = document.createRange();
 					label.selectNodeContents(button);
-					const start = parseFloat(getComputedStyle(button).paddingInlineStart);
-					// Only the shown tab has ×; the others end at their title's padding.
-					const end = chip.querySelector("[data-coding-chip-close]") ? close : parseFloat(getComputedStyle(button).paddingInlineEnd);
-					return { tab: chip.getBoundingClientRect().width, expected: start + label.getBoundingClientRect().width + end };
+					const { paddingInlineStart, paddingInlineEnd } = getComputedStyle(button);
+					const paddedLabel = parseFloat(paddingInlineStart) + label.getBoundingClientRect().width + parseFloat(paddingInlineEnd);
+					const close = chip.querySelector("[data-coding-chip-close]")?.getBoundingClientRect().width ?? 0;
+					return { tab: chip.getBoundingClientRect().width, expected: Math.max(44, paddedLabel) + close };
 				});
 			})()`);
 			assert.equal(widths.length, 8);
 			for (const { tab, expected } of widths)
-				assert.ok(Math.abs(tab - expected) < 1, `tabs fit their labels: ${tab} px, expected ${expected}`);
+				assert.ok(
+					Math.abs(tab - expected) < 1,
+					`tabs fit their labels and touch targets: ${tab} px, expected ${expected}`,
+				);
 			assert.equal(await page.browser.evaluate(inView(thingPane(things[7]!))), true, "the shown tab is in view");
 			assert.equal(await page.browser.evaluate(inView(CHAT)), true, "Chat pinned");
 			assert.equal(await visible(page, "[data-coding-strip] [data-coding-add]"), true, "the + pinned");
@@ -194,14 +210,12 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 			for (const selector of [
 				"[data-coding-chip='transcript'] [role=tab]",
 				"[data-coding-chip][data-active] [role=tab]",
+				"[data-coding-chip-close]",
+				"[data-coding-add]",
+				"[data-pane-group-menu]",
 			]) {
 				const { width, height } = await page.browser.box(selector);
-				assert.equal(height, 36, selector);
-				assert.ok(width > 0, `${selector} has room beside the controls`);
-			}
-			for (const selector of ["[data-coding-chip-close]", "[data-coding-add]", "[data-pane-group-menu]"]) {
-				const { width, height } = await page.browser.box(selector);
-				assert.deepEqual([width, height], [32, 32], selector);
+				assert.ok(width >= 44 && height >= 44, `${selector} has a 44px touch target, got ${width}×${height}`);
 			}
 			// The drawer includes Chat and every open view, even the first one scrolled off the strip.
 			await press(w, "[data-coding-strip] [data-pane-group-menu]");

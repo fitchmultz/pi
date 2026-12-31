@@ -8,6 +8,7 @@ import { gateFrames, releaseFrames } from "../../../test/page-tools.ts";
 import {
 	backToTheEnd,
 	beforeLoad,
+	EDGE_SHOWN,
 	frames,
 	leaveTheEnd,
 	loadAll,
@@ -28,6 +29,8 @@ import {
 	waitNoTransform,
 	wheelToEdgeLoading,
 } from "./transcript-view-world.ts";
+
+const START_SHOWN = `${EDGE_SHOWN} && document.querySelector('[data-transcript-edge="start"]') !== null`;
 
 await describeTranscriptLooks(
 	"the transcript on a page: anchoring, paging, trimming, and visibility",
@@ -56,6 +59,7 @@ await describeTranscriptLooks(
 			const big = await seeded("Two thousand", 2000);
 			await w.show(big);
 			await loadAll(w.page.browser);
+			assert.ok(await w.page.browser.evaluate<boolean>(START_SHOWN), "the conversation's start is visible");
 			const all = (await scrolled(w.page.browser)).rows.length;
 			assert.ok(all > 500, `every loaded row drawn: ${all}`);
 			const held = await w.page.browser.evaluate<string>(
@@ -82,7 +86,12 @@ await describeTranscriptLooks(
 				"the old rows left",
 			);
 			await loadAll(w.page.browser);
-			assert.equal((await scrolled(w.page.browser)).rows.length, all, "every row drawn again");
+			const redrawn = (await scrolled(w.page.browser)).rows;
+			assert.equal(redrawn.length, all, "every row drawn again");
+			assert.ok(
+				redrawn.some((row) => row.key === held),
+				"the previously trimmed row drawn again",
+			);
 		});
 
 		await it("keeps the first visible row in place as an earlier page arrives", async () => {
@@ -114,7 +123,7 @@ await describeTranscriptLooks(
 			await gateFrames(w.page, '"descending"');
 			const before = await toTheLoadedStart(w);
 			const first = defined(
-				before.rows.find((row) => row.key !== "edge" && row.top >= 0),
+				before.rows.find((row) => row.key !== "edge" && row.top >= 0 && row.top < before.client),
 				"first visible row at top",
 			);
 			await releaseFrames(w.page);
@@ -199,6 +208,7 @@ await describeTranscriptLooks(
 
 		await it("scrolling up past a row far taller than its estimate draws each step and reaches the top", async () => {
 			const w = world();
+			const errorsBefore = w.page.browser.errors.length;
 			const tall = await w.session("Tall answer,");
 			await w.writer(tall, async (probe) => {
 				await probe.seed({ from: w.reader, count: 10 }, context);
@@ -218,14 +228,15 @@ await describeTranscriptLooks(
 				await frames(w.page.browser);
 				at = await scrolled(w.page.browser);
 				assert.ok(
-					at.rows.some((row) => row.top < at.client && row.top + row.height > 0),
+					at.rows.some((row) => row.key !== "edge" && row.top < at.client && row.top + row.height > 0),
 					`a row drawn in the viewport at ${at.top}`,
 				);
 				tallDrawn ||= await w.page.browser.evaluate<boolean>(`document.body.textContent.includes("Line 299.")`);
 			}
 			assert.equal(at.top, 0, "the top reached");
+			assert.ok(await w.page.browser.evaluate<boolean>(START_SHOWN), "the conversation's start is visible");
 			assert.ok(tallDrawn, "the tall answer drawn on the way");
-			assert.deepEqual(w.page.browser.errors, []);
+			assert.deepEqual(w.page.browser.errors.slice(errorsBefore), []);
 		});
 
 		await it("keeps the first visible row in place while a finger is down, and after it lifts", async () => {
@@ -384,13 +395,15 @@ await describeTranscriptLooks(
 			const session = await seeded("Hidden");
 			const other = await seeded("Other", 40);
 			await w.show(session, other);
-			await frames(w.page.browser, 3);
+			// Committed prompts gain a footer once the session's actions are available.
+			await w.shows('[data-transcript-action="fork"]');
+			await settled(w);
 			const first = await scrolled(w.page.browser);
 			await w.page.browser.click("[data-probe-switch]");
 			await w.shows("[data-transcript-scroller] [data-row-key]");
 			await frames(w.page.browser, 3);
 			await w.page.browser.click("[data-probe-switch]");
-			await w.page.browser.wait(`document.querySelector("[data-transcript-scroller] [data-row-key]") !== null`);
+			await w.shows('[data-transcript-action="fork"]');
 			const again = await scrolled(w.page.browser);
 			await frames(w.page.browser, 3);
 			assert.equal(
@@ -398,10 +411,14 @@ await describeTranscriptLooks(
 				again.height,
 				"laid out at once, no height changing after",
 			);
-			assert.deepEqual(
-				again.rows.map((row) => row.height),
-				first.rows.slice(-again.rows.length).map((row) => row.height),
-			);
+			// Offscreen prompts can still have the browser's remembered height from before their actions arrived.
+			const visibleHeights = ({ client, rows }: Scrolled) =>
+				rows
+					.filter((row) => row.key !== "edge" && row.top < client && row.top + row.height > 0)
+					.map(({ key, height }) => ({ key, height }));
+			const expected = visibleHeights(first);
+			assert.ok(expected.length > 0, "the original conversation has visible content");
+			assert.deepEqual(visibleHeights(again), expected);
 			await w.page.browser.click("[data-probe-hide]");
 			await frames(w.page.browser, 2);
 			await w.writer(session, (probe) => probe.stream({ text: LONG, deltas: 10 }, context));

@@ -195,14 +195,15 @@ Object.defineProperty(Navigator.prototype, "languages", { get: () => window.lang
 			before,
 			"a render keeps both functions",
 		);
-		await w.value(`void (window.languages = ["de"], dispatchEvent(new Event("languagechange")))`);
-		await w.shows(`[data-texts][data-locale="de"]`);
-		assert.deepEqual((await texts()).slice(0, 3), ["eins", "zwei", "three"]);
+		// Use the probe's eager locale so a separate built-in catalog load cannot change the hooks again.
+		await w.value(`void (window.languages = ["de-AT"], dispatchEvent(new Event("languagechange")))`);
+		await w.shows(`[data-texts][data-locale="de-AT"]`);
+		assert.deepEqual((await texts()).slice(0, 3), ["oans", "zwei", "three"]);
 		assert.deepEqual(await w.value("[hooksProbe.textFunctions, hooksProbe.errorFunctions]"), [
 			before[0] + 1,
 			before[1] + 1,
 		]);
-		// In `de`: `chain3` and `tooLoud` from the first catalog.
-		takeMessageReports(w, 2);
+		// In `de-AT`: `chain2` from `de`, then `chain3` and `tooLoud` from the first catalog.
+		takeMessageReports(w, 3);
 	});
 });

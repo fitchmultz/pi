@@ -8,7 +8,7 @@
 // start screen; on a phone a drawer; a blank name holds Make with its line and the name stops at its bound; `opens`:
 // what was made opens in the sheet's entry (Back lands where the person was), a make answered after Back opens nothing.
 // In a session (its workspace kind folds configuration): Document and Board recommended, configuration kinds under
-// one folded row with its line, opened in place and kept open across a make step, the HTML widget in Things (a thing, as a
+// one folded row, opened in place and kept open across a make step, the HTML widget in Things (a thing, as a
 // document is), a search showing a folded kind in Things marked "Configuration"; in Team nothing folded. Recommended,
 // Places and Things, the search kept across the steps and a refused make's form kept: `add-thing.component.test.tsx`.
 // Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
@@ -415,9 +415,7 @@ describe("the add sheet in a session", { skip: BROWSER_SKIP }, () => {
 					[WIDGET],
 					"the widget alone in Things",
 				);
-				const text = await browser.text(fold);
-				assert.match(text, /^Configuration/);
-				assert.match(text, /Usually set on a place above/);
+				assert.match(await browser.text(fold), /^Configuration/);
 				const count = await browser.evaluate<number>(
 					`document.querySelectorAll(${JSON.stringify(`${sheet} [data-things-make], ${sheet} [data-things-interface]`)}).length`,
 				);

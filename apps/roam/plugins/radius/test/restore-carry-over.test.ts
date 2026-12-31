@@ -246,7 +246,8 @@ describe("the Radius sign-in carried over a restore", () => {
 	});
 
 	it("carries the grant as a refresh during the restore's pull left it: the restored Pi uses it, no sign-in again", async () => {
-		radius.oauth.expiresIn = 0;
+		// Inside the 60 s expiry skew: each bearer asked for needs a refresh.
+		radius.oauth.expiresIn = 1;
 		await signIn(fresh);
 		const record = (await exported(fresh))!;
 		await (await accessOf(fresh)).token(context);

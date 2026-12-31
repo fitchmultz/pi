@@ -1,5 +1,6 @@
-// Built-in plugin files must stay out of Pi Roam's bases: editing a plugin or its contract reloads its facets, not the
-// base. Check inputs under apps/roam, including dependencies installed there.
+// Built-in plugin code must stay out of Pi Roam's bases: editing a plugin or its contract reloads its facets, not the
+// base. The browser entry assembles the page base and the shipped locale chunks. Check inputs under apps/roam,
+// including dependencies installed there.
 
 import assert from "node:assert/strict";
 import { relative } from "node:path";
@@ -29,6 +30,13 @@ const PINNED = [
 	"node_modules/marked-cjk-friendly/",
 ];
 
+// The browser entry wires in the catalog loaders; the translations web facet still builds as a separate plugin.
+const PAGE_ASSEMBLY = new Set([
+	"entries/page.ts",
+	"plugins/translations/catalog-facet.ts",
+	"plugins/translations/catalog-loaders.ts",
+]);
+
 /** Checks that a base's own files are the base's: under `src/` (and the page's pinned packages), no plugin's. */
 function assertBase(files: readonly string[]): void {
 	for (const file of files) {
@@ -37,9 +45,13 @@ function assertBase(files: readonly string[]): void {
 }
 
 describe("the bases", () => {
-	it("the page's base bundle reads the base's files only", async () => {
+	it("the page's bundle reads only base files and the shipped locale assembly", async () => {
 		const base = await buildBase(WEB_ENTRY, "browser", WEB_PREFIX, {}, context);
-		assertBase(ownFiles(base.inputs));
+		assertBase(
+			ownFiles(base.inputs).filter(
+				(file) => !PAGE_ASSEMBLY.has(file) && !file.startsWith("plugins/translations/catalogs/"),
+			),
+		);
 		const ai = fileURLToPath(new URL("../../../packages/ai/", import.meta.url));
 		assert.deepEqual(
 			[...base.inputs.keys()]

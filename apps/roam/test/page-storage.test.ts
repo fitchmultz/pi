@@ -73,6 +73,8 @@ async function page(
 		},
 		"@earendil-works/chord/react": { HostProvider: "HostProvider", useHost: () => ({}) },
 		"../api/v1/web/route.ts": { startPageHistory: () => {} },
+		// This page has no PWA launch queue; launch-queue.test.ts covers that behavior.
+		"./launch-queue.ts": { followLaunches: () => () => {} },
 		"@earendil-works/elanor-react": { CSPProvider: "CSPProvider" },
 		"@earendil-works/elanor-markdown/react": { MarkdownEnginesProvider: "MarkdownEnginesProvider" },
 		"./engines.ts": { pageEngines: () => ({}) },

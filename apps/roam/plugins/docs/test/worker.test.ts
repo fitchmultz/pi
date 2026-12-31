@@ -5,9 +5,9 @@
 // next request's entry gives the section without the code; shown again, with it; code mode lists the `pi__docs__tools`
 // namespace and `api("pi__docs__tools")` gives its instructions; scripts list the docs and read Pi Roam's overview, an
 // outline and a section by its key, a part of a long doc whole under the script answer's limit, the API reference's
-// outline in one page; a plugin's topic of 5,000 headings pages its outline, each page whole under the script answer's
-// limit, the keys of all pages joined h1 to h5000 with no gap or repeat; an unknown doc is refused naming where the ids
-// are. A first start with no family folder (its shared plugin root absent) lists all the same.
+// outline in one page; a plugin's topic of 5,000 headings pages its outline, with the serialized page reaching the
+// model whole and the keys of all pages joining h1 to h5001 with no gap or repeat; an unknown doc is refused naming
+// where the ids are. A first start with no family folder (its shared plugin root absent) lists all the same.
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -31,7 +31,7 @@ import {
 import { fauxAssistantMessage, fauxText, fauxToolCall, PI_ROAM_CODE } from "@earendil-works/pi-roam/v1/worker";
 import { HeldThings, type Holding } from "@earendil-works/pi-roam/v1/worker/harness";
 import { harnessBuiltIns } from "../../../test/support.ts";
-import { PART_CHARS } from "../doc-text.ts";
+import { partOf } from "../doc-text.ts";
 import { DOCS_INSTRUCTIONS } from "../docs-tools.ts";
 import { codeText, IDENTITY_TEXT } from "../identity-section.ts";
 
@@ -68,7 +68,10 @@ before(async () => {
 		join(plugin, "server.ts"),
 		'import { defineFacet } from "@earendil-works/pi-roam/v1";\nexport default defineFacet(() => {});\n',
 	);
-	const headings = Array.from({ length: HEADINGS }, (_, index) => `## Heading number ${index + 1}\n\nText.\n`);
+	const headings = Array.from(
+		{ length: HEADINGS },
+		(_, index) => `## Heading number ${index + 1} "quoted" \\path\n\nText.\n`,
+	);
 	await writeFile(join(plugin, "docs", "headings.md"), `# Headings\n\n${headings.join("\n")}`);
 	// A family folder that isn't there (a first start): its shared plugin root stays absent, and the docs list all
 	// the same.
@@ -188,19 +191,17 @@ describe("the agents' identity and docs", () => {
 
 	it("returns a long doc's part whole, under the script answer's limit", async () => {
 		const text = await script("return (await tools.pi__docs__tools__read({ doc: 'pi:recipes', part: 1 })).text;");
-		const first = (await doc("recipes")).slice(0, PART_CHARS);
-		const lastLine = first.slice(0, first.lastIndexOf("\n")).split("\n").at(-1)!;
-		assert.ok(text.includes(lastLine), "the part's last line reached the model");
+		assert.ok(text.endsWith(partOf(await doc("recipes"), 1).text), "the whole part reached the model");
 	});
 
 	it("gives the API reference's outline in one page, and refuses it whole", async () => {
-		const read = await returned<{ pages: number; count: number; refused: string }>(
+		const read = await returned<{ outline: { pages: number; headings: unknown[] }; refused: string }>(
 			"const outline = await tools.pi__docs__tools__read({ doc: 'pi:target-api', outline: true });\n" +
 				"const refused = await tools.pi__docs__tools__read({ doc: 'pi:target-api' }).then(() => 'read', (e) => String(e));\n" +
-				"return { pages: outline.pages, count: outline.headings.length, refused };",
+				"return { outline, refused };",
 		);
-		assert.equal(read.pages, 1);
-		assert.ok(read.count > 50);
+		assert.equal(read.outline.pages, 1);
+		assert.ok(read.outline.headings.length > 50);
 		assert.match(read.refused, /pi:target-api is read by section/);
 	});
 
@@ -218,9 +219,13 @@ describe("the agents' identity and docs", () => {
 		);
 		assert.ok(read.pages > 1, `${read.pages} pages`);
 		assert.deepEqual([read.count, read.joined], [HEADINGS + 1, true]);
-		const text = await script(`return await tools.pi__docs__tools__read({ doc: "${doc}", outline: true, page: 2 });`);
-		const page = JSON.parse(text.slice(text.indexOf("{"))) as { headings: { key: string }[] };
+		const page = await returned<{ page: number; pages: number; headings: { title: string }[] }>(
+			`return await tools.pi__docs__tools__read({ doc: "${doc}", outline: true, page: 2 });`,
+		);
+		assert.equal(page.page, 2);
+		assert.equal(page.pages, read.pages);
 		assert.ok(page.headings.length > 0, "page 2 reached the model whole");
+		assert.ok(page.headings.every(({ title }) => title.endsWith('"quoted" \\path')));
 	});
 
 	it("refuses an unknown doc, naming a near id and where the ids are", async () => {

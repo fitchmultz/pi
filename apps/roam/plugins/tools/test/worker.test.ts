@@ -123,15 +123,24 @@ describe("the coding tools' harness part", () => {
 
 	it("makes read and bash with the thing's output limits, and makes them anew when the limits change", async () => {
 		const tools = await seeded(n);
-		await writeFile(join(folder, "long.txt"), Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n"));
+		const lines = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`);
+		await writeFile(join(folder, "long.txt"), lines.join("\n"));
 		const kim = await n.person("Kim");
-		await n.holding(kim, n.pi, tools, (ref, ctx) => withTicks(ref, "edit")!.configure({ maxLines: 100 }, ctx));
-		await giving([tools], async (part, ctx, [held]) => {
-			await until(withTicks(held!.ref, "use")!.maxLines, (lines) => lines === 100, within("the limit", ctx));
-			assert.match(toolOf(part, "read").description, /truncated to 100 lines/);
-			assert.match(toolOf(part, "bash").description, /last 100 lines/);
-			const read = await run(part, "read", { path: "long.txt" });
-			assert.ok(read.includes("line 100") && !read.includes("line 101\n"), read.slice(-200));
+		await giving([tools], async (part) => {
+			assert.equal(await run(part, "read", { path: "long.txt" }), lines.join("\n"));
+			const again = watching(part);
+			try {
+				await n.holding(kim, n.pi, tools, (ref, ctx) => withTicks(ref, "edit")!.configure({ maxLines: 100 }, ctx));
+				await again.refreshed;
+			} finally {
+				again.stop();
+			}
+		});
+		await giving([tools], async (part) => {
+			const bash = toolOf(part, "bash");
+			assert.equal(bash.outputLimits?.maxLines, 100);
+			assert.equal(bash.outputLimits?.retain, "tail");
+			assert.equal(await run(part, "read", { path: "long.txt" }), lines.slice(0, 100).join("\n"));
 		});
 	});
 

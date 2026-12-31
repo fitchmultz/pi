@@ -1,9 +1,9 @@
 // No optional built-in is silently needed: for each built-in plugin but the six the base can't run without (sign-in,
-// chrome, things, host-bridge, control, runner), a Pi with that one left out and every other built-in on starts, and
-// its owner's page draws the shell (the title bar with the account), home (the home app's launcher; with Home left out
-// the first listed app, Coding) and the Plugins page at the address every way in links to (`PLUGINS_PAGE`). A
-// dependency an optional plugin doesn't declare shows here as a page that waits for good. One Pi per case: each leaves
-// out another plugin. And each switched off (all but Backup, always on) with `others: "leave"` on one Pi with every
+// chrome, things, host-bridge, control, runner), a Pi starts with that plugin left out. Its owner's page draws the
+// shell (the title bar with the account), home (the home app's launcher; with Home left out the first listed app,
+// Coding), and the Plugins page at the address every way in links to (`PLUGINS_PAGE`). A dependency an optional plugin
+// doesn't declare shows here as a page that waits for good. One Pi per case: each leaves out another plugin.
+// And each switched off (all but Backup, always on) with `others: "leave"` on one Pi with every
 // built-in: the page still draws the shell, home and the Plugins page, neither the server nor the page reports a thing
 // (a failure lists the diagnostics met, per plugin), and the owner switches it on again from its row on the Plugins
 // page (one Pi is safe: each case leaves every plugin on, as it found them). Skipped without `PI_ROAM_BROWSER_TESTS=1` and
@@ -28,7 +28,10 @@ const present = (selector: string) => `document.querySelector(${JSON.stringify(s
 describe("each optional built-in left out", { skip: BROWSER_SKIP }, () => {
 	for (const left of OPTIONAL) {
 		it(`starts without ${left}, the owner's page drawing the shell, home and the Plugins page`, async () => {
-			const page = await openPage({ plugins: [], leaveOut: [left], as: owner, viewport: DESKTOP }, context);
+			// Providers declares Secrets as a requirement. Starting Providers without it would leave Home waiting for
+			// its first-run model list, so omit both from the cold start. The switch test leaves Providers on.
+			const leaveOut = left === "secrets" ? [left, "providers"] : [left];
+			const page = await openPage({ plugins: [], leaveOut, as: owner, viewport: DESKTOP }, context);
 			try {
 				await shellHomeAndPlugins(page, left);
 			} finally {

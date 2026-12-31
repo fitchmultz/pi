@@ -174,8 +174,11 @@ describe("tool paths with Unicode spaces", () => {
 			writeFileSync(join(testDir, sibling), "before: sibling");
 			await expect(
 				createEditToolDefinition(testDir).execute("x", { path: written, edits }, undefined, undefined, ctx),
-			).rejects.toThrow(/Could not edit file/);
-			expect(await computeEditsDiff(written, edits, testDir)).toHaveProperty("error");
+			).rejects.toThrow(/EISDIR/);
+			expect(await computeEditsDiff(written, edits, testDir)).toHaveProperty(
+				"error",
+				expect.stringMatching(/EISDIR/),
+			);
 			expect(readFileSync(join(testDir, sibling), "utf-8")).toBe("before: sibling");
 		});
 	});

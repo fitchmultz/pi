@@ -31,24 +31,33 @@ await describeTranscriptLooks(
 		await it("a height-only resize at the end keeps the newest row at the end", async () => {
 			const w = world();
 			await w.show(deploy());
-			await w.shows("[data-transcript-answer]");
-			await frames(w.page.browser, 4);
+			await settled(w);
 			const initial = await scrolled(w.page.browser);
 			assert.equal(
 				initial.atEnd,
 				true,
 				`settled at the end: ${initial.height - initial.top - initial.client} px below the viewport`,
 			);
-			await w.page.browser.evaluate<string>(`document.querySelector("[data-probe-page]").style.height = "240px"`);
-			await w.page.browser.wait(`document.querySelector("[data-transcript-scroller]").clientHeight < 240`);
-			await frames(w.page.browser, 5);
-			const shrunk = await scrolled(w.page.browser);
-			assert.equal(
-				shrunk.atEnd,
-				true,
-				`shrunk: the end ${shrunk.height - shrunk.top - shrunk.client} px below the viewport`,
-			);
-			await w.page.browser.evaluate<string>(`document.querySelector("[data-probe-page]").style.height = ""`);
+			try {
+				// Resize the visible list, leaving room for the composer at either viewport size.
+				await w.page.browser.evaluate<string>(
+					`document.querySelector("[data-probe-page]").style.height = "calc(100dvh - 80px)"`,
+				);
+				const shrunk = await rested(w);
+				assert.ok(
+					shrunk.client > 0 && shrunk.client < initial.client,
+					`visible, shorter list: ${initial.client} → ${shrunk.client} px`,
+				);
+				assert.equal(
+					shrunk.atEnd,
+					true,
+					`shrunk: the end ${shrunk.height - shrunk.top - shrunk.client} px below the viewport`,
+				);
+			} finally {
+				await w.page.browser.evaluate<string>(
+					`document.querySelector("[data-probe-page]").style.height = "100dvh"`,
+				);
+			}
 		});
 
 		await it("follows its end as the room at its end grows (the dock's line coming in)", async () => {
@@ -206,11 +215,10 @@ await describeTranscriptLooks(
 				await probe.busy({ on: true }, context);
 			});
 			const line = `document.querySelector("[data-transcript-activity]")`;
-			await w.page.browser.wait(`${line}?.dataset.active !== undefined`);
-			await frames(w.page.browser, 4);
+			await w.shows("[data-transcript-activity][data-active] [data-tool-card-icon]");
 			assert.deepEqual(
 				await w.page.browser.evaluate<{ mark: boolean; icon: boolean }>(
-					`({ mark: ${line}.querySelector("[data-transcript-working]") !== null, icon: ${line}.querySelector("[data-current] > svg").checkVisibility() })`,
+					`({ mark: ${line}.querySelector("[data-transcript-working]").checkVisibility(), icon: ${line}.querySelector("[data-tool-card-icon]").checkVisibility() })`,
 				),
 				{ mark: true, icon: false },
 			);
@@ -465,12 +473,23 @@ await describeTranscriptLooks(
 
 		await it("a scroll up without the reader's input (a row brought into view) leaves the end", async () => {
 			const w = world();
-			const { at } = await openSeeded("Into view");
-			assert.equal(at.atEnd, true, "at the end");
-			await w.page.browser.evaluate<boolean>(
-				`(document.querySelectorAll("[data-transcript-scroller] [data-row-key]")[1].scrollIntoView(), true)`,
+			await openSeeded("Into view");
+			await settled(w);
+			assert.equal((await scrolled(w.page.browser)).atEnd, true, "at the end");
+			// Bring an earlier answer into view without jumping to the loaded edge and starting a page load.
+			const movedUp = await w.page.browser.evaluate<boolean>(
+				`(() => {
+					const s = document.querySelector("[data-transcript-scroller]");
+					const top = s.getBoundingClientRect().top;
+					const target = [...s.querySelectorAll("[data-transcript-answer]")].findLast((answer) => answer.getBoundingClientRect().bottom < top);
+					const before = s.scrollTop;
+					target.scrollIntoView({ block: "start" });
+					return s.scrollTop < before;
+				})()`,
 			);
-			await w.page.browser.wait(TO_END_SHOWN);
+			assert.equal(movedUp, true, "bringing an earlier answer into view moved the viewport up");
+			await rested(w);
+			assert.equal(await w.page.browser.evaluate<boolean>(TO_END_SHOWN), true, "jump to latest is shown");
 			await w.page.browser.evaluate<boolean>(
 				`([...document.querySelectorAll("[data-transcript-scroller] [data-row-key]")].at(-1).style.paddingBottom = "200px", true)`,
 			);

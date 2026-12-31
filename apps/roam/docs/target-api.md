@@ -2012,10 +2012,10 @@ const piece = await tools.pi__docs__tools__read({ doc: "pi:recipes", part: 1 });
 - **Reading:** text, lossless: a whole doc within the plugin-file reader's 1 MiB bound (a section-only doc is read as
   large as it is, Pi Roam's own file, and answered a section at a time, each within that bound), or one section (a key
   `h<n>`, the heading's index, or a heading's exact text; to the next heading of its level; headings as the page's Markdown reads them, marked's
-  top-level headings, ATX and setext, none inside code, lists or quotes); `part` cuts any of them into pieces of at most 30,000 characters,
-  at line breaks, that joined are the decoded text exactly (a UTF-8 byte order mark is no text; a script's answer is
-  cut past 40,000 characters); the outline is paged by 30,000 characters of JSON. Read at each call, nothing cached; every file through
-  the base's plugin-file reader.
+  top-level headings, ATX and setext, none inside code, lists or quotes); `part` cuts any of them into pieces of at most
+  24,000 characters, at line breaks, that joined are the decoded text exactly (a UTF-8 byte order mark is no text).
+  The outline is paged by 24,000 characters of JSON. One outline page or a part's raw `text` fits the default script
+  output budget. Read at each call, nothing cached; every file through the base's plugin-file reader.
 - **Who may:** any session's worker (`pi.docs.docs`, the plugin's own remote object, admitted for workers only); a
   file's path on This device only for a session whose agents hold Work there (`agentsHoldWork`,
   `/v1/server/control`, the check the control plugin's tools use), asked at each call.

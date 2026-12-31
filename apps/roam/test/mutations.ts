@@ -725,8 +725,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1542 r1: testHarness takes a repository the test server loaded: each plugin of it",
 		file: "src/api/v1/testing/test-harness.ts",
-		find: "const named = [script.plugin.dir, script.plugin.repo].filter((dir) => dirs.has(dir));",
-		replace: "const named = [script.plugin.dir].filter((dir) => dirs.has(dir));",
+		find: "const named = [dir, repo, testFixtureSource(runtime, dir)]",
+		replace: "const named = [dir, testFixtureSource(runtime, dir)]",
 		tests: ["test/test-harness.test.ts"],
 		fails: "loads no plugin at",
 	},

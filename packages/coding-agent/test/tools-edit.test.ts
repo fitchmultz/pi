@@ -283,32 +283,20 @@ describe("edit tool fuzzy matching", () => {
 		expect(readFileSync(path, "utf8")).toBe(expected);
 	});
 
-	it("should prefer exact match over fuzzy match", async () => {
-		const testFile = join(testDir, "exact-preferred.txt");
-		// File has both exact and fuzzy-matchable content
-		writeFileSync(testFile, "const x = 'exact';\nconst x = \u2018exact\u2019;\n");
-
-		const result = await editTool.execute("test-fuzzy-6", {
-			path: testFile,
-			edits: [{ oldText: "const x = 'exact';", newText: "const x = 'changed';" }],
-		});
-
-		expect(getTextOutput(result)).toContain("Successfully replaced");
-		const content = readFileSync(testFile, "utf-8");
-		expect(content).toBe("const x = 'changed';\nconst x = \u2018exact\u2019;\n");
-	});
-
-	it("should detect duplicates after fuzzy normalization", async () => {
-		const testFile = join(testDir, "fuzzy-dups.txt");
-		// Two lines that are identical after trailing whitespace is stripped
-		writeFileSync(testFile, "hello world   \nhello world\n");
+	it.each([
+		["one exact match", "const x = 'exact';\nconst x = \u2018exact\u2019;\n", "const x = 'exact';"],
+		["no exact match", "hello world   \nhello world  \n", "hello world\n"],
+	])("rejects duplicate normalized matches with %s without writing", async (_name, original, oldText) => {
+		const path = join(testDir, "fuzzy-dups.txt");
+		writeFileSync(path, original);
 
 		await expect(
-			editTool.execute("test-fuzzy-8", {
-				path: testFile,
-				edits: [{ oldText: "hello world", newText: "replaced" }],
+			editTool.execute("fuzzy-duplicate", {
+				path,
+				edits: [{ oldText, newText: "replaced" }],
 			}),
 		).rejects.toThrow(/Found 2 occurrences/);
+		expect(readFileSync(path, "utf8")).toBe(original);
 	});
 
 	it("should support fuzzy matching in multi-edit mode", async () => {

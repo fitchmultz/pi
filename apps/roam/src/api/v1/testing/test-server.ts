@@ -371,6 +371,13 @@ const NO_SWITCHES: SelectionInputs = {
 /** The base's own test plugins, named `pi.*`: loaded from the shipped test root wherever `plugins` names them. */
 const BASE_TEST_PLUGINS = [TEST_MODEL_PROVIDER, TEST_PLACES];
 
+/** The checkout paths of each server's staged test fixtures, keyed by their staged directories. */
+const fixtureSources = new WeakMap<ServerRuntime, ReadonlyMap<string, string>>();
+
+export function testFixtureSource(runtime: ServerRuntime, dir: string): string {
+	return fixtureSources.get(runtime)?.get(dir) ?? dir;
+}
+
 /** What a test's server starts with. */
 export type TestServerOptions = {
 	/**
@@ -592,6 +599,7 @@ async function startTestServer(
 	const recorder = options.recording === "recorded" ? new InMemoryTelemetryContext() : undefined;
 	try {
 		const ours = new Set(await Promise.all(BASE_TEST_PLUGINS.map((dir) => realpath(dir))));
+		const sources = new Map<string, string>();
 		let shareNames = options.sharedRoot === undefined;
 		for (const plugin of options.plugins ?? []) {
 			const dir = await pluginDirectory(plugin);
@@ -603,7 +611,10 @@ async function startTestServer(
 			)
 				shareNames = false;
 			if (ours.has(await realpath(dir))) await linkShipped(dir, shippedLinks);
-			else await linkTested(dir, tested);
+			else {
+				const staged = await linkTested(dir, tested);
+				if (staged !== undefined) sources.set(staged, dir);
+			}
 		}
 		// Whether a copy of the chrome is among them, judged by the copy's own manifest (a folder reached by any name).
 		let chromeShipped = false;
@@ -678,6 +689,7 @@ async function startTestServer(
 			},
 			context,
 		);
+		fixtureSources.set(server.runtime, sources);
 		const host = server.runtime.host;
 		const clients: Host<PiRoamPrincipal>[] = [];
 		/** Set once the server closed: only then may its data directory go. */
@@ -773,17 +785,21 @@ const FIXTURE_HELPERS = new Map([
 	["cached-provider", "src/api/v1/testing/faux-model-provider"],
 ]);
 
-async function linkTested(dir: string, tested: string): Promise<void> {
+async function linkTested(dir: string, tested: string): Promise<string | undefined> {
 	const name = basename(dir);
 	const repo = join(tested, name);
 	const helper = !INSTALLED && dirname(dir) === join(ROOT, "test/plugins") ? FIXTURE_HELPERS.get(name) : undefined;
-	if (helper === undefined) return symlink(dir, repo, "dir");
+	if (helper === undefined) {
+		await symlink(dir, repo, "dir");
+		return undefined;
+	}
 	// Like symlink, refuse a second repository of the same name before writing anything into it.
 	await mkdir(repo);
 	const plugin = `test/plugins/${name}`;
 	await cp(dir, join(repo, plugin), { recursive: true });
 	await cp(join(ROOT, helper), join(repo, helper), { recursive: true });
 	await writeFile(join(repo, "package.json"), JSON.stringify({ chord: { plugins: [plugin] } }));
+	return realpath(join(repo, plugin));
 }
 
 /** Links `dir` into the shipped root `root` (again at a restart: the link made before is replaced). */

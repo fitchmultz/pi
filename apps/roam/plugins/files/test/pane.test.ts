@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { BROWSER_SKIP, DESKTOP, PHONE, SHOTS } from "@earendil-works/pi-roam/v1/testing";
-import { address, moved, settledArea } from "../../../test/coding-area.ts";
+import { address, groups, moved, settledArea } from "../../../test/coding-area.ts";
 import {
 	addView,
 	at,
@@ -243,10 +243,13 @@ describe("the Files pane on a desktop", { skip: BROWSER_SKIP }, () => {
 				),
 				"the open file is the tree's current row",
 			);
+			assert.equal(await groups(page), 3, "the file in a pane of its own, beside the chat's");
 			assert.equal(
-				await page.browser.evaluate<number>(`document.querySelectorAll("[data-pane-group]").length`),
+				await page.browser.evaluate<number>(
+					`new Set(["[data-coding-area] [data-pane='transcript']", "[data-files-path]", "[data-files-file]"].map((s) => document.querySelector(s)?.closest("[data-pane-group]")).filter(Boolean)).size`,
+				),
 				3,
-				"the file in a pane of its own, beside the chat's",
+				"transcript, tree, and file in three distinct pane groups",
 			);
 			assert.ok(
 				await page.browser.evaluate<boolean>(
@@ -260,9 +263,10 @@ describe("the Files pane on a desktop", { skip: BROWSER_SKIP }, () => {
 			await at(page, address(w.path, piece(w, join(w.dir, "a.txt"), FILE)));
 			await text(w, "first line");
 			seen = await moved(page, seen, ["replaceState"], "the next file in the pending tab's place, in place");
+			assert.equal(await groups(page), 3, "the next file reuses the file pane group");
 			assert.ok(
 				await page.browser.evaluate<boolean>(
-					`document.querySelectorAll("[data-pane-group]").length === 3 && document.querySelector(${JSON.stringify(tab(w, join(w.dir, "src", "app.ts")))}) === null && document.querySelector(${JSON.stringify(`${tab(w, join(w.dir, "a.txt"))}[data-pane-pending]`)}) !== null`,
+					`document.querySelector(${JSON.stringify(tab(w, join(w.dir, "src", "app.ts")))}) === null && document.querySelector(${JSON.stringify(`${tab(w, join(w.dir, "a.txt"))}[data-pane-pending]`)}) !== null`,
 				),
 				"the next file in the pending tab's place",
 			);

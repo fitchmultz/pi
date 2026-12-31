@@ -43,7 +43,7 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 				await w.page.browser.evaluate(PAINTED);
 				assert.deepEqual(w.page.browser.errors, []);
 				await releaseFrames(w.page);
-				await w.page.browser.wait(`document.querySelector(${JSON.stringify(row)})?.textContent === "Plan B"`);
+				await w.shows(`${more}[aria-label="Actions for Plan B"]`);
 				// Open shows the thing.
 				await press(w, `${sheet} [data-things-row-view="${plan}"]`);
 				await w.page.browser.wait(`location.pathname.endsWith(${JSON.stringify(`/${plan}`)})`);
@@ -115,12 +115,12 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 					await w.probe("settings", { w: child });
 					const inherited = `[data-things-row="${team}"]`;
 					await w.page.browser.wait(
-						`document.querySelector('${inherited}')?.textContent === "Team files (from Team)"`,
+						`document.querySelector('${inherited}')?.textContent.startsWith("Team files (from Team)")`,
 					);
 					const local = await w.thing("Local files", { kind, workspace: child });
 					const row = `[data-things-row="${local}"]`;
-					await w.shows(row);
-					assert.equal(await w.page.browser.text(row), "Local files");
+					await w.shows(`${row} [data-things-overridden]`);
+					assert.match(await w.page.browser.text(row), /^Local files \(overridden\)/);
 					assert.ok(await w.gone(inherited));
 					assert.deepEqual(w.page.browser.errors, []);
 				} finally {

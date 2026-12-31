@@ -952,8 +952,8 @@ describe("Anthropic raw SSE parsing", () => {
 			retryable: true,
 		},
 		{
-			name: "malformed data followed by a blank line",
-			wire: `${prefix}${truncatedDelta}\n\n`,
+			name: "HTML instead of JSON followed by a blank line",
+			wire: `${prefix}event: content_block_delta\ndata: <html>\n\n`,
 			error: /^Could not parse Anthropic SSE event content_block_delta:/,
 			retryable: false,
 		},

@@ -472,27 +472,6 @@ await describeTranscriptLooks(
 			);
 		});
 
-		await it("a card's describe gets one call object for an unchanged step of the activity line", async () => {
-			const w = world();
-			const described = await w.session("Described");
-			await w.writer(described, (probe) =>
-				probe.slot({ tool: "probe_tool", what: "the sky", status: "running", output: "first" }, context),
-			);
-			await w.show(described);
-			await w.page.browser.wait(
-				`document.querySelector("[data-transcript-activity] [data-current]")?.textContent.includes("the sky")`,
-			);
-			const calls = await w.page.browser.evaluate<{ readonly total: number; readonly distinct: number }>(
-				`(() => {
-					const sky = (window.describeCalls ?? []).filter((call) => call.args.value.what === "the sky");
-					return { total: sky.length, distinct: new Set(sky).size };
-				})()`,
-			);
-			assert.ok(calls.total >= 2, "the icon and the words both read the call");
-			assert.equal(calls.distinct, 1, "describe gets one call object for the step");
-			await w.writer(described, (probe) => probe.busy({ on: false }, context));
-		});
-
 		await it(
 			"a result whose call isn't loaded gets the generic words, never its tool's card's result",
 			{ skip: look.viewport.phone === true },

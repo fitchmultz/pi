@@ -258,13 +258,16 @@ describe("auto-discovered skill metadata", () => {
 
 describe(".agents/skills auto-discovery", () => {
 	it("should scan .agents/skills from cwd up to git repo root", async () => {
-		const repoRoot = join(tempDir, "repo");
+		// The fixture's tempDir is HOME, whose .agents skills are always user-scoped.
+		const workspace = join(tempDir, "workspace");
+		const repoRoot = join(workspace, "repo");
 		const nestedCwd = join(repoRoot, "packages", "feature");
 		mkdirSync(nestedCwd, { recursive: true });
 		mkdirSync(join(repoRoot, ".git"), { recursive: true });
 
-		const aboveRepoSkill = join(tempDir, ".agents", "skills", "above-repo", "SKILL.md");
-		mkdirSync(join(tempDir, ".agents", "skills", "above-repo"), { recursive: true });
+		const aboveRepoSkillDir = join(workspace, ".agents", "skills", "above-repo");
+		const aboveRepoSkill = join(aboveRepoSkillDir, "SKILL.md");
+		mkdirSync(aboveRepoSkillDir, { recursive: true });
 		writeFileSync(aboveRepoSkill, "---\nname: above-repo\ndescription: above\n---\n");
 
 		const repoRootSkill = join(repoRoot, ".agents", "skills", "repo-root", "SKILL.md");

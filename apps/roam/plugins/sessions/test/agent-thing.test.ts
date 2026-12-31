@@ -480,10 +480,13 @@ describe("choosing", () => {
 			context,
 		);
 		await s.n.holding({ kind: "worker", session }, session, agent, async (ref, ctx) => {
-			await ref.setModel!({ model: other }, ctx);
+			await ref.setModel!({ conversation: ROOT_CONVERSATION, model: other }, ctx);
 			for (const provider of [first, alias]) {
 				await assert.rejects(
-					ref.setModel!({ model: { ...other, provider, model: ids.model("faux-thinking") } }, ctx),
+					ref.setModel!(
+						{ conversation: ROOT_CONVERSATION, model: { ...other, provider, model: ids.model("faux-thinking") } },
+						ctx,
+					),
 					/requires persistent mode/,
 				);
 			}

@@ -1,3 +1,5 @@
+// Checks that a worker retries unreadable plugin manifests and publishes only changes to display identity.
+
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

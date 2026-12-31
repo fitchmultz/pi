@@ -1,3 +1,5 @@
+// Renders inline transcript notices and blocked states with room for recovery actions.
+
 import { Notice } from "@earendil-works/elanor-react";
 import { ExpandMoreIcon, InfoIcon, WarningIcon } from "@earendil-works/pi-roam/v1/web";
 import { type ReactElement, useId, useLayoutEffect, useState } from "react";

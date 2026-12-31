@@ -8,9 +8,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { type Attention, type SessionId, sessionOf } from "@earendil-works/pi-roam/v1";
-import { BROWSER_SKIP, ids, type PageWorld, pageWorld, SHOTS } from "@earendil-works/pi-roam/v1/testing";
+import { type Attention, type SessionId, sessionOf, until } from "@earendil-works/pi-roam/v1";
+import { BROWSER_SKIP, ids, type PageWorld, pageWorld, SHOTS, within } from "@earendil-works/pi-roam/v1/testing";
 import { LOOKS } from "../../../test/page-tools.ts";
+import { agentThingOf } from "../../../test/sessions-server.ts";
 import type { SessionSummary } from "../contract.ts";
 import { ReadAt, ROOT_MAIN, SessionWorkspace } from "../contract.ts";
 
@@ -23,9 +24,15 @@ async function session(
 	{ attention, summary, read }: { attention: Attention; summary: SessionSummary; read?: number },
 ): Promise<SessionId> {
 	const session = sessionOf(await w.workspace(name, w.team, SessionWorkspace.name));
-	await w.store((s, ctx) =>
-		s.setFacts({ kind: SessionWorkspace.name, row: session, touchedAt: ids.epochMs(1), attention, summary }, ctx),
-	);
+	await w.store(async (s, ctx) => {
+		const agent = await agentThingOf(w.page.server.host, session, ctx);
+		// The agent's post-make hook publishes its initial idle facts. Set the test's status after that write.
+		await until(s.madePending, (pending) => !pending.some(({ thing }) => thing === agent), within("agent made", ctx));
+		await s.setFacts(
+			{ kind: SessionWorkspace.name, row: session, touchedAt: ids.epochMs(1), attention, summary },
+			ctx,
+		);
+	});
 	if (read !== undefined) await setRead(w, session, read);
 	return session;
 }

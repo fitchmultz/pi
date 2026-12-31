@@ -146,7 +146,6 @@
 	var GUARD_LOOSE = 2;
 	var CODE = 15;
 	var REQUIRED = 16;
-	var INHERITED = 32;
 	function and(parts) {
 		switch (parts.length) {
 			case 0:
@@ -174,9 +173,11 @@
 	function scopedCheck(scope, uri, check) {
 		return (v) => {
 			scope.push(uri);
-			const ok = check(v);
-			scope.pop();
-			return ok;
+			try {
+				return check(v);
+			} finally {
+				scope.pop();
+			}
 		};
 	}
 	function typeCheck(types) {
@@ -281,9 +282,10 @@
 			const divisor = BigInt(d);
 			return divisor !== 0n && BigInt(v) % divisor === 0n;
 		}
+		if (!Number.isFinite(v) || !Number.isFinite(d) || d === 0) return false;
+		if (v === 0) return true;
 		const q = v / d;
-		if (Number.isInteger(q)) return true;
-		if (!Number.isFinite(q)) return v % d === 0;
+		if (Number.isSafeInteger(q) && q * d === v) return true;
 		const [vc, ve] = decimal(v);
 		const [dc, de] = decimal(d);
 		return ve >= de ? (vc * 10n ** BigInt(ve - de)) % dc === 0n : vc % (dc * 10n ** BigInt(de - ve)) === 0n;
@@ -308,6 +310,7 @@
 			let required = 0;
 			let next = 0;
 			for (const k in o) {
+				if (!Object.hasOwn(o, k)) continue;
 				let i = next;
 				if (entries2[i] !== k) {
 					i = 0;
@@ -335,12 +338,13 @@
 			const o = v;
 			for (let i = 0; i < entries2.length; i += 3) {
 				const k = entries2[i];
-				const x = o[k];
 				const f = entries2[i + 2];
-				if ((x === void 0 && !(f & REQUIRED && Object.hasOwn(o, k))) || (f & INHERITED && !Object.hasOwn(o, k))) {
+				if (!Object.hasOwn(o, k)) {
 					if (f & REQUIRED) return false;
 					continue;
 				}
+				const x = o[k];
+				if (x === void 0 && !(f & REQUIRED)) continue;
 				const c = f & CODE;
 				if (c !== 0 ? !leafOk(c, x, entries2[i + 1]) : !entries2[i + 1](x)) return false;
 			}
@@ -361,14 +365,14 @@
 	}
 	function propertyNamesCheck(check) {
 		return (v) => {
-			for (const k in v) if (!check(k)) return false;
+			const o = v;
+			for (const k in o) if (Object.hasOwn(o, k) && !check(k)) return false;
 			return true;
 		};
 	}
 	function propertyCountCheck(min, max) {
 		return (v) => {
-			let n = 0;
-			for (const _ in v) n++;
+			const n = Object.keys(v).length;
 			return n >= min && n <= max;
 		};
 	}
@@ -479,7 +483,7 @@
 	}
 	function taggedCheck(key, tags, checks) {
 		return (v) => {
-			if (!isObject(v)) return false;
+			if (!isObject(v) || !Object.hasOwn(v, key)) return false;
 			const tag = v[key];
 			for (let i = 0; i < tags.length; i++) if (tags[i] === tag) return checks[i](v);
 			return false;
@@ -526,11 +530,15 @@
 		return segment.replaceAll("~1", "/").replaceAll("~0", "~");
 	}
 	function parseJsonPointer(pointer) {
-		if (pointer === "" || !pointer.startsWith("/")) return [];
+		if (pointer === "" || !pointer.startsWith("/")) {
+			return [];
+		}
 		return pointer.slice(1).split("/").map(unescapePointerSegment);
 	}
 	function formatJsonPointer(segments) {
-		if (segments.length === 0) return "";
+		if (segments.length === 0) {
+			return "";
+		}
 		return `/${segments.map(escapePointerSegment).join("/")}`;
 	}
 	function appendPointer(pointer, segment) {
@@ -570,9 +578,11 @@
 	function scopedAnnotating(scope, uri, check) {
 		return (v, a) => {
 			scope.push(uri);
-			const ok = check(v, a);
-			scope.pop();
-			return ok;
+			try {
+				return check(v, a);
+			} finally {
+				scope.pop();
+			}
 		};
 	}
 	function isolateAnnotations(check) {
@@ -694,12 +704,15 @@
 		baseOf = /* @__PURE__ */ new Map();
 		/** URI (with a `#name` fragment) of every `$dynamicAnchor`, to its schema. */
 		dynamicAnchors = /* @__PURE__ */ new Map();
+		/** Incremented when loading a document may change an earlier unresolved reference. */
+		revision = 0;
 		root;
 		options;
 		registry = /* @__PURE__ */ new Map();
 		rejectUnresolved;
 		/** The references that named nothing and resolved to `false` (with `unresolvedRefs: "reject"`). */
 		unresolved = /* @__PURE__ */ new Set();
+		resolutions = /* @__PURE__ */ new Map();
 		resources = /* @__PURE__ */ new Map();
 		anchors = /* @__PURE__ */ new Map();
 		indexed = false;
@@ -742,24 +755,39 @@
 		 */
 		resolve(ref, base) {
 			this.ensureIndexed();
-			if (!this.rejectUnresolved) return this.find(ref, base);
+			const cached = this.resolutions.get(base)?.get(ref);
+			if (cached !== void 0) return cached;
+			const uri = resolveUri(ref, base);
+			let result;
 			try {
-				return this.find(ref, base);
-			} catch {
-				this.unresolved.add(resolveUri(ref, base));
-				return { node: false, base };
+				result = this.find(uri, ref);
+				this.unresolved.delete(uri);
+			} catch (error) {
+				if (!this.rejectUnresolved) throw error;
+				this.unresolved.add(uri);
+				result = { node: false, base };
 			}
+			let refs = this.resolutions.get(base);
+			if (refs === void 0) {
+				refs = /* @__PURE__ */ new Map();
+				this.resolutions.set(base, refs);
+			}
+			refs.set(ref, result);
+			return result;
 		}
 		/** Whether `ref`, from `base`, named nothing and resolved to `false`. */
 		isUnresolved(ref, base) {
-			return this.unresolved.has(resolveUri(ref, base));
+			if (this.unresolved.size === 0) return false;
+			const uri = resolveUri(ref, base);
+			if (!this.unresolved.has(uri)) return false;
+			if (!this.resolutions.get(base)?.has(ref)) this.resolve(ref, base);
+			return this.unresolved.has(uri);
 		}
 		/** Whether any reference resolved to `false` with `unresolvedRefs: "reject"`. */
 		hasUnresolvedRefs() {
 			return this.unresolved.size > 0;
 		}
-		find(ref, base) {
-			const uri = resolveUri(ref, base);
+		find(uri, ref) {
 			const doc = documentOf(uri);
 			const fragment = uri.length > doc.length ? decodeURIComponent(uri.slice(doc.length + 1)) : "";
 			const root = this.resources.has(doc) ? this.resources.get(doc) : this.load(doc);
@@ -811,8 +839,11 @@
 		load(doc) {
 			const schema = this.registry.get(doc);
 			if (schema === void 0) return void 0;
+			const hadUnresolved = this.unresolved.size > 0;
 			this.resources.set(doc, schema);
+			this.resolutions.clear();
 			this.index(schema, doc);
+			if (hadUnresolved) this.revision++;
 			return schema;
 		}
 		pointer(root, base, fragment) {
@@ -938,7 +969,7 @@
 			if (Array.isArray(node.enum) && !enumCheck(node.enum)(v))
 				push("enum", `expected one of ${listValues(node.enum)}`);
 			if (Object.hasOwn(node, "const") && !constCheck(node.const)(v))
-				push("const", `expected ${JSON.stringify(node.const)}`);
+				push("const", `expected ${formatValue(node.const)}`);
 			if (typeof v === "string" && node.type !== "bytes") this.walkString(node, v, push);
 			if (v instanceof Uint8Array && node.type === "bytes") this.walkBytes(node, v, push);
 			if (typeof v === "number" || typeof v === "bigint") this.walkNumber(node, v, push);
@@ -987,12 +1018,15 @@
 			out.push(...errors);
 		}
 		walkString(node, v, push) {
-			const n = codePoints(v);
-			if (typeof node.minLength === "number" && n < node.minLength) {
-				push("minLength", `expected at least ${node.minLength} characters`);
-			}
-			if (typeof node.maxLength === "number" && n > node.maxLength) {
-				push("maxLength", `expected at most ${node.maxLength} characters`);
+			const { minLength, maxLength } = node;
+			if (typeof minLength === "number" || typeof maxLength === "number") {
+				const n = codePoints(v);
+				if (typeof minLength === "number" && n < minLength) {
+					push("minLength", `expected at least ${minLength} characters`);
+				}
+				if (typeof maxLength === "number" && n > maxLength) {
+					push("maxLength", `expected at most ${maxLength} characters`);
+				}
 			}
 			if (typeof node.pattern === "string" && !sharedRegex(node.pattern).test(v)) {
 				push("pattern", `expected to match ${node.pattern}`);
@@ -1029,18 +1063,22 @@
 			const required = Array.isArray(node.required) ? node.required : [];
 			for (const k of required) {
 				if (typeof k !== "string") continue;
-				const accepted = v[k] === void 0 && Object.hasOwn(properties, k) && this.ok(properties[k], b, void 0);
+				const accepted = v[k] === void 0 && (!Object.hasOwn(properties, k) || this.ok(properties[k], b, void 0));
 				if (!Object.hasOwn(v, k) || (v[k] === void 0 && !accepted))
 					push("required", "missing", appendPointer(path, k));
 			}
 			for (const k of Object.keys(properties)) {
 				if (Object.hasOwn(v, k) && v[k] !== void 0) this.walk(properties[k], b, v[k], appendPointer(path, k), out);
 			}
-			const patterns = isSchemaObject(node.patternProperties) ? Object.entries(node.patternProperties) : [];
-			for (const k of Object.keys(v)) {
+			const keys = Object.keys(v);
+			const patterns =
+				keys.length > 0 && isSchemaObject(node.patternProperties)
+					? Object.entries(node.patternProperties).map(([p, s]) => [sharedRegex(p), s])
+					: [];
+			for (const k of keys) {
 				let matched = Object.hasOwn(properties, k);
 				for (const [p, s] of patterns) {
-					if (sharedRegex(p).test(k)) {
+					if (p.test(k)) {
 						matched = true;
 						this.walk(s, b, v[k], appendPointer(path, k), out);
 					}
@@ -1054,24 +1092,30 @@
 					push("propertyNames", "invalid property name", appendPointer(path, k));
 				}
 			}
-			const count = Object.keys(v).length;
+			const count = keys.length;
 			if (typeof node.minProperties === "number" && count < node.minProperties) {
 				push("minProperties", `expected at least ${node.minProperties} properties`);
 			}
 			if (typeof node.maxProperties === "number" && count > node.maxProperties) {
 				push("maxProperties", `expected at most ${node.maxProperties} properties`);
 			}
-			const dependencies = {
-				...(this.c.draft === "7" || !isSchemaObject(node.dependentRequired) ? {} : node.dependentRequired),
-				...(isSchemaObject(node.dependencies) ? node.dependencies : {}),
-			};
-			for (const [k, d] of Object.entries(dependencies)) {
-				if (!Object.hasOwn(v, k)) continue;
-				if (!Array.isArray(d)) this.walk(d, b, v, path, out);
-				else
+			if (this.c.draft !== "7" && isSchemaObject(node.dependentRequired)) {
+				for (const [k, d] of Object.entries(node.dependentRequired)) {
+					if (!Object.hasOwn(v, k) || !Array.isArray(d)) continue;
 					for (const r of d)
-						if (!Object.hasOwn(v, r))
+						if (typeof r === "string" && !Object.hasOwn(v, r))
 							push("dependentRequired", `required when ${k} is present`, appendPointer(path, r));
+				}
+			}
+			if (isSchemaObject(node.dependencies)) {
+				for (const [k, d] of Object.entries(node.dependencies)) {
+					if (!Object.hasOwn(v, k)) continue;
+					if (!Array.isArray(d)) this.walk(d, b, v, path, out);
+					else
+						for (const r of d)
+							if (typeof r === "string" && !Object.hasOwn(v, r))
+								push("dependentRequired", `required when ${k} is present`, appendPointer(path, r));
+				}
 			}
 			if (this.c.draft !== "7" && isSchemaObject(node.dependentSchemas)) {
 				for (const [k, s] of Object.entries(node.dependentSchemas))
@@ -1122,7 +1166,7 @@
 			}
 			const tag = this.tagOf(branches, b);
 			if (tag !== void 0 && isObject(v)) {
-				const i = tag.values.indexOf(v[tag.key]);
+				const i = Object.hasOwn(v, tag.key) ? tag.values.indexOf(v[tag.key]) : -1;
 				if (i < 0)
 					out.push({
 						path: appendPointer(path, tag.key),
@@ -1180,14 +1224,9 @@
 			return void 0;
 		}
 		walkUnevaluated(node, b, v, path, out) {
-			const {
-				unevaluatedProperties: unevaluatedProperties2,
-				unevaluatedItems: unevaluatedItems2,
-				$id: _id,
-				...rest
-			} = node;
+			const { unevaluatedProperties: unevaluatedProperties2, unevaluatedItems: unevaluatedItems2 } = node;
 			const a = newAnnotations();
-			this.c.annotating(rest, b)(v, a);
+			this.c.annotatingWithoutUnevaluated(node, b)(v, a);
 			if (isObject(v) && unevaluatedProperties2 !== void 0 && !a.allProps) {
 				for (const k of Object.keys(v)) {
 					if (a.props?.has(k)) continue;
@@ -1211,9 +1250,29 @@
 		}
 	};
 	var LISTED_VALUES = 20;
+	function formatValue(value) {
+		if (typeof value === "bigint") return `${value}n`;
+		if (Array.isArray(value)) return formatArray(value);
+		if (isObject(value)) {
+			const entries2 = [];
+			for (const key of Object.keys(value)) {
+				const formatted = formatValue(value[key]);
+				if (formatted !== void 0) entries2.push(`${JSON.stringify(key)}:${formatted}`);
+			}
+			return `{${entries2.join(",")}}`;
+		}
+		return JSON.stringify(value);
+	}
+	function formatArray(values) {
+		const items = [];
+		for (let i = 0, length = values.length; i < length; i++) {
+			items.push(formatValue(values[i]) ?? "null");
+		}
+		return `[${items.join(",")}]`;
+	}
 	function listValues(values) {
-		if (values.length <= LISTED_VALUES) return JSON.stringify(values);
-		const listed = JSON.stringify(values.slice(0, LISTED_VALUES));
+		if (values.length <= LISTED_VALUES) return formatArray(values);
+		const listed = formatArray(values.slice(0, LISTED_VALUES));
 		return `${listed.slice(0, -1)}, ... and ${values.length - LISTED_VALUES} more]`;
 	}
 	function containsMessage(min, max) {
@@ -1246,6 +1305,7 @@
 	var Coercer = class {
 		c;
 		schema;
+		objectMetas = /* @__PURE__ */ new WeakMap();
 		/**
 		 * Re-entry stacks and `$ref` target memos per pass: each pass can enter a node again with the same value through a
 		 * `$ref` (and pass 2 by wrapping a single value into an array), and recursive unions would otherwise walk the same
@@ -1350,10 +1410,29 @@
 		baseOf(node, base) {
 			return isSchemaObject(node) ? this.c.r.baseFor(node, base) : base;
 		}
+		/** Member metadata is built only when a pass visits an object value at this node. */
+		objectMeta(node) {
+			let meta = this.objectMetas.get(node);
+			if (meta !== void 0) return meta;
+			const properties = isSchemaObject(node.properties) ? node.properties : void 0;
+			const patterns = isSchemaObject(node.patternProperties)
+				? Object.entries(node.patternProperties).map(([pattern, schema]) => [sharedRegex(pattern), schema])
+				: [];
+			meta = {
+				properties,
+				propertyEntries: properties === void 0 ? [] : Object.entries(properties),
+				patterns,
+				required: new Set(Array.isArray(node.required) ? node.required : []),
+				additional: isSchemaObject(node.additionalProperties) ? node.additionalProperties : void 0,
+			};
+			this.objectMetas.set(node, meta);
+			return meta;
+		}
 		// ---------------------------------------------------------------------------------------------------------------
 		// Pass 1: optional nulls
 		// ---------------------------------------------------------------------------------------------------------------
 		dropOptionalNulls(value, schema, base) {
+			if (!Array.isArray(value) && !isObject(value)) return value;
 			if (!isSchemaObject(schema)) return value;
 			const b = this.baseOf(schema, base);
 			if (this.c.draft === "7" && typeof schema.$ref === "string") {
@@ -1362,14 +1441,15 @@
 			if (Array.isArray(schema.allOf)) {
 				for (const member of schema.allOf) value = this.dropOptionalNulls(value, member, b);
 			}
+			const draft = this.c.draft;
 			if (Array.isArray(value)) {
-				if (schema.items !== void 0 || Array.isArray(schema.prefixItems)) {
+				if (schema.items !== void 0 || (draft !== "7" && Array.isArray(schema.prefixItems))) {
 					value = mapItems(value, (item, i) => {
-						const itemSchema = itemSchemaAt(schema, i);
+						const itemSchema = itemSchemaAt(schema, i, draft);
 						return itemSchema === void 0 ? item : this.dropOptionalNulls(item, itemSchema, b);
 					});
 				}
-			} else if (isSchemaObject(schema.items) && isObject(value) && wrapsSingleton(schema)) {
+			} else if (isSchemaObject(schema.items) && isObject(value) && wrapsSingleton(schema, draft)) {
 				const item = schema.items;
 				return this.reenter(this.dropState, item, value, false, () => {
 					const candidate = this.dropOptionalNulls(value, item, b);
@@ -1506,20 +1586,14 @@
 			return this.reenter(this.dropState, node, value, true, () => this.dropOptionalNulls(value, node, targetBase));
 		}
 		dropPropertyNulls(value, schema, base) {
-			const properties = isSchemaObject(schema.properties) ? schema.properties : {};
-			const patterns = isSchemaObject(schema.patternProperties)
-				? Object.entries(schema.patternProperties).map(([pattern, item]) => [sharedRegex(pattern), item])
-				: [];
-			const additional = isSchemaObject(schema.additionalProperties) ? schema.additionalProperties : void 0;
-			if (patterns.length === 0 && additional === void 0 && !isSchemaObject(schema.properties)) return value;
-			const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+			const { properties, propertyEntries, patterns, additional, required } = this.objectMeta(schema);
 			let out;
 			const set = (key, next) => {
 				if (next === (out ?? value)[key]) return;
 				out ??= { ...value };
 				out[key] = next;
 			};
-			for (const [key, property] of Object.entries(properties)) {
+			for (const [key, property] of propertyEntries) {
 				if (!Object.hasOwn(value, key)) continue;
 				if (
 					value[key] === null &&
@@ -1535,7 +1609,7 @@
 			}
 			if (patterns.length > 0 || additional !== void 0) {
 				for (const key of Object.keys(value)) {
-					let matched = Object.hasOwn(properties, key);
+					let matched = properties !== void 0 && Object.hasOwn(properties, key);
 					for (const [pattern, item] of patterns) {
 						if (!pattern.test(key)) continue;
 						matched = true;
@@ -1569,18 +1643,24 @@
 		// ---------------------------------------------------------------------------------------------------------------
 		// Pass 2: TypeBox's conversion rules
 		// ---------------------------------------------------------------------------------------------------------------
-		convert(node, base, value) {
+		convert(node, base, value, entry) {
 			if (!isSchemaObject(node)) return value;
-			const b = this.baseOf(node, base);
-			if (typeof node.$ref === "string") {
-				const target = this.resolveRef(node.$ref, b);
-				if (target === void 0 || !isSchemaObject(target.node)) return value;
-				const { node: targetNode, base: targetBase } = target;
-				return this.reenter(this.convertState, targetNode, value, true, () =>
-					this.convert(targetNode, targetBase, value),
+			if (entry !== void 0 || (this.c.draft !== "7" && typeof node.$ref === "string")) {
+				return this.reenter(this.convertState, node, value, entry === "target", () =>
+					this.convertAt(node, base, value),
 				);
 			}
-			return this.convertNode(node, b, value);
+			return this.convertAt(node, base, value);
+		}
+		convertAt(node, base, value) {
+			const b = this.baseOf(node, base);
+			if (typeof node.$ref !== "string") return this.convertNode(node, b, value);
+			const target = this.resolveRef(node.$ref, b);
+			if (target === void 0) return value;
+			const next = this.convert(target.node, target.base, value, "target");
+			if (this.c.draft === "7") return next;
+			if (Object.is(next, value)) return this.convertNode(node, b, next);
+			return this.reenter(this.convertState, node, next, false, () => this.convertNode(node, b, next));
 		}
 		/** One schema node's conversion: its first keyword among `const`, `enum`, the unions, `allOf` and `type`. */
 		convertNode(node, b, value) {
@@ -1622,7 +1702,8 @@
 					) {
 						return this.convertObject(node, b, value);
 					}
-					if (node.items !== void 0 || node.prefixItems !== void 0) return this.convertArray(node, b, value);
+					if (node.items !== void 0 || (this.c.draft !== "7" && Array.isArray(node.prefixItems)))
+						return this.convertArray(node, b, value);
 					return value;
 				default:
 					return value;
@@ -1661,40 +1742,35 @@
 		convertArray(node, base, value) {
 			const prefix = Array.isArray(node.items)
 				? node.items
-				: Array.isArray(node.prefixItems)
+				: this.c.draft !== "7" && Array.isArray(node.prefixItems)
 					? node.prefixItems
 					: void 0;
 			if (prefix !== void 0) {
 				if (!Array.isArray(value)) return value;
 				const rest = Array.isArray(node.items) ? void 0 : node.items;
-				return mapItems(value, (item2, i) => {
+				return mapItems(value, (item, i) => {
 					const schema = i < prefix.length ? prefix[i] : rest;
-					return schema === void 0 ? item2 : this.convert(schema, base, item2);
+					return schema === void 0 ? item : this.convert(schema, base, item);
 				});
 			}
 			if (Array.isArray(value)) {
-				return node.items === void 0 ? value : mapItems(value, (item2) => this.convert(node.items, base, item2));
+				return node.items === void 0 ? value : mapItems(value, (item) => this.convert(node.items, base, item));
 			}
-			const item = node.items;
-			return [
-				isSchemaObject(item)
-					? this.reenter(this.convertState, item, value, false, () => this.convert(item, base, value))
-					: value,
-			];
+			return [this.convert(node.items, base, value, "singleton")];
 		}
 		convertObject(node, base, value) {
 			if (!isObject(value)) return value;
-			const properties = isSchemaObject(node.properties) ? node.properties : {};
-			const patterns = isSchemaObject(node.patternProperties)
-				? Object.entries(node.patternProperties).map(([pattern, schema]) => [sharedRegex(pattern), schema])
-				: [];
-			const additional = isSchemaObject(node.additionalProperties) ? node.additionalProperties : void 0;
+			const { properties, patterns, additional } = this.objectMeta(node);
+			if (properties === void 0 && patterns.length === 0 && additional === void 0) return value;
 			let out;
 			for (const key of Object.keys(value)) {
 				if (value[key] === void 0) continue;
 				let next = value[key];
-				let matched = Object.hasOwn(properties, key);
-				if (matched) next = this.convert(properties[key], base, next);
+				let matched = false;
+				if (properties !== void 0 && Object.hasOwn(properties, key)) {
+					matched = true;
+					next = this.convert(properties[key], base, next);
+				}
 				for (const [pattern, schema] of patterns) {
 					if (!pattern.test(key)) continue;
 					matched = true;
@@ -1754,23 +1830,19 @@
 			return value;
 		}
 		coerceProperties(value, schema, base) {
-			const properties = isSchemaObject(schema.properties) ? schema.properties : {};
-			const patterns = isSchemaObject(schema.patternProperties)
-				? Object.entries(schema.patternProperties).map(([pattern, item]) => [sharedRegex(pattern), item])
-				: [];
-			const additional = isSchemaObject(schema.additionalProperties) ? schema.additionalProperties : void 0;
-			if (patterns.length === 0 && additional === void 0 && !isSchemaObject(schema.properties)) return value;
+			const { properties, propertyEntries, patterns, additional } = this.objectMeta(schema);
+			if (properties === void 0 && patterns.length === 0 && additional === void 0) return value;
 			let out;
 			const set = (key, next) => {
 				if (next === (out ?? value)[key]) return;
 				out ??= { ...value };
 				out[key] = next;
 			};
-			for (const [key, property] of Object.entries(properties)) {
+			for (const [key, property] of propertyEntries) {
 				if (key in value) set(key, this.coerceTypes(value[key], property, base));
 			}
 			for (const key of Object.keys(value)) {
-				let matched = Object.hasOwn(properties, key);
+				let matched = properties !== void 0 && Object.hasOwn(properties, key);
 				for (const [pattern, item] of patterns) {
 					if (!pattern.test(key)) continue;
 					matched = true;
@@ -1781,26 +1853,29 @@
 			return out ?? value;
 		}
 		coerceItems(value, schema, base) {
-			if (schema.items === void 0 && !Array.isArray(schema.prefixItems)) return value;
+			const draft = this.c.draft;
+			if (schema.items === void 0 && (draft === "7" || !Array.isArray(schema.prefixItems))) return value;
 			return mapItems(value, (item, i) => {
-				const itemSchema = itemSchemaAt(schema, i);
+				const itemSchema = itemSchemaAt(schema, i, draft);
 				return isSchemaObject(itemSchema) ? this.coerceTypes(item, itemSchema, base) : item;
 			});
 		}
 	};
-	function itemSchemaAt(schema, index) {
+	function itemSchemaAt(schema, index, draft) {
 		if (Array.isArray(schema.items)) return schema.items[index];
-		if (Array.isArray(schema.prefixItems) && index < schema.prefixItems.length) return schema.prefixItems[index];
+		if (draft !== "7" && Array.isArray(schema.prefixItems) && index < schema.prefixItems.length) {
+			return schema.prefixItems[index];
+		}
 		return schema.items;
 	}
-	function wrapsSingleton(schema) {
+	function wrapsSingleton(schema, draft) {
 		return (
 			(schema.type === "array" ||
 				(schema.type === void 0 &&
 					schema.properties === void 0 &&
 					schema.patternProperties === void 0 &&
 					!isSchemaObject(schema.additionalProperties))) &&
-			!Array.isArray(schema.prefixItems) &&
+			!(draft !== "7" && Array.isArray(schema.prefixItems)) &&
 			!Array.isArray(schema.anyOf) &&
 			!Array.isArray(schema.oneOf) &&
 			!Array.isArray(schema.allOf) &&
@@ -2101,6 +2176,9 @@
 		scope;
 		cache = /* @__PURE__ */ new Map();
 		annotatingCache = /* @__PURE__ */ new Map();
+		withoutUnevaluatedCache = /* @__PURE__ */ new WeakMap();
+		depth = 0;
+		cacheRevision = 0;
 		constructor(schema, options, dynamic) {
 			this.schema = schema;
 			this.r = new Resolver(schema, options);
@@ -2119,16 +2197,47 @@
 			if (node === false) return NEVER;
 			if (!isSchemaObject(node))
 				throw new Error(`A schema must be an object or a boolean, got ${JSON.stringify(node)}`);
+			if (this.depth === 0) return this.withRebuild(() => this.compileCheck(node, base));
+			return this.compileCheck(node, base);
+		}
+		resetCaches() {
+			this.cache.clear();
+			this.annotatingCache.clear();
+			this.withoutUnevaluatedCache = /* @__PURE__ */ new WeakMap();
+			this.cacheRevision = this.r.revision;
+		}
+		/**
+		 * Runs a top-level compile entry point, resetting and rebuilding all caches if loading a new
+		 * resource bundle during compilation invalidated an earlier unresolved `$ref`.
+		 */
+		withRebuild(compile2) {
+			if (this.cacheRevision !== this.r.revision) this.resetCaches();
+			for (;;) {
+				const revision = this.r.revision;
+				const result = compile2();
+				if (this.r.revision === revision) return result;
+				this.resetCaches();
+			}
+		}
+		compileCheck(node, base) {
 			const cached = this.cache.get(node);
 			if (cached !== void 0) return cached;
 			const bare = this.bareType(node);
 			if (bare !== void 0) return bare;
 			const slot = { check: void 0 };
 			this.cache.set(node, indirect(slot));
-			const check = this.build(node, this.r.baseFor(node, base));
-			slot.check = check;
-			this.cache.set(node, check);
-			return check;
+			this.depth++;
+			try {
+				const check = this.build(node, this.r.baseFor(node, base));
+				slot.check = check;
+				this.cache.set(node, check);
+				return check;
+			} catch (error) {
+				this.cache.delete(node);
+				throw error;
+			} finally {
+				this.depth--;
+			}
 		}
 		build(node, base) {
 			if (this.draft === "7" && typeof node.$ref === "string") return this.ref(node.$ref, base);
@@ -2340,8 +2449,7 @@
 			for (const k of keys) {
 				const check = this.check(properties[k], base);
 				const leaf2 = leafOf(check);
-				const flags =
-					(leaf2?.[0] ?? 0) | (required.includes(k) ? REQUIRED : 0) | (k in Object.prototype ? INHERITED : 0);
+				const flags = (leaf2?.[0] ?? 0) | (required.includes(k) ? REQUIRED : 0);
 				entries2.push(k, leaf2 === void 0 ? check : leaf2[1], flags);
 			}
 			const extraRequired = required.filter((k) => !Object.hasOwn(properties, k));
@@ -2396,13 +2504,44 @@
 			if (node === false) return ANNOTATING_FALSE;
 			if (!isSchemaObject(node))
 				throw new Error(`A schema must be an object or a boolean, got ${JSON.stringify(node)}`);
+			if (this.depth === 0) return this.withRebuild(() => this.compileAnnotating(node, base));
+			return this.compileAnnotating(node, base);
+		}
+		compileAnnotating(node, base) {
 			const cached = this.annotatingCache.get(node);
 			if (cached !== void 0) return cached;
 			const slot = { check: void 0 };
 			this.annotatingCache.set(node, indirectAnnotating(slot));
-			const check = this.buildAnnotating(node, this.r.baseFor(node, base));
-			slot.check = check;
-			this.annotatingCache.set(node, check);
+			this.depth++;
+			try {
+				const check = this.buildAnnotating(node, this.r.baseFor(node, base));
+				slot.check = check;
+				this.annotatingCache.set(node, check);
+				return check;
+			} catch (error) {
+				this.annotatingCache.delete(node);
+				throw error;
+			} finally {
+				this.depth--;
+			}
+		}
+		/** The check that collects annotations before this node's own unevaluated keywords run. */
+		annotatingWithoutUnevaluated(node, base) {
+			if (this.depth === 0) return this.withRebuild(() => this.compileWithoutUnevaluated(node, base));
+			return this.compileWithoutUnevaluated(node, base);
+		}
+		compileWithoutUnevaluated(node, base) {
+			let check = this.withoutUnevaluatedCache.get(node);
+			if (check === void 0) {
+				this.depth++;
+				try {
+					const { unevaluatedProperties: _properties, unevaluatedItems: _items, $id: _id, ...rest } = node;
+					check = this.annotating(rest, base);
+					this.withoutUnevaluatedCache.set(node, check);
+				} finally {
+					this.depth--;
+				}
+			}
 			return check;
 		}
 		buildAnnotating(node, base) {
@@ -2607,6 +2746,9 @@
 		 */
 		errors(value) {
 			if (this.check(value)) return [];
+			return this.explainInvalid(value);
+		}
+		explainInvalid(value) {
 			this.explainer ??= new Explainer(compiler(this.schema, this.options), this.schema);
 			return this.explainer.errors(value);
 		}
@@ -2619,7 +2761,7 @@
 		 * `coerce: true` for conversion.
 		 */
 		validate(value) {
-			return this.check(value) ? { ok: true, value } : { ok: false, errors: this.errors(value) };
+			return this.check(value) ? { ok: true, value } : { ok: false, errors: this.explainInvalid(value) };
 		}
 	};
 	var CoercingValidator = class extends Validator {

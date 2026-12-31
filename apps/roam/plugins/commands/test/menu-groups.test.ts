@@ -1,3 +1,5 @@
+// Checks how the command palette separates session actions from other commands when no search is entered.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Scope } from "@earendil-works/pi-roam/v1/web/kit";

@@ -1,3 +1,5 @@
+// Small PDF, video, and audio fixtures for transcript attachment tests.
+
 import { MEDIA_CHUNK_BYTES } from "@earendil-works/pi-roam/v1/sessions";
 
 /** One page with a green square and a comment spanning a worker chunk boundary. */

@@ -368,7 +368,7 @@ describe("plugins whose files move, and removed plugins (slice 12 fix round 2, S
 			'import { constant, defineFacet, local, str } from "@earendil-works/chord";',
 			'import { pluginFile } from "@earendil-works/chord/plugins";',
 			'const LocalNotes = local("test.notes", { version: 1, params: {}, members: { file: str() } });',
-			'export default defineFacet((host) => host.serve(Notes, () => ({ file: constant(pluginFile("notes.txt")) })));',
+			'export default defineFacet((host) => host.serve(LocalNotes, () => ({ file: constant(pluginFile("notes.txt")) })));',
 		].join("\n");
 		for (const root of [first, second]) {
 			await writePlugin(root, "reader", { "worker.ts": source });

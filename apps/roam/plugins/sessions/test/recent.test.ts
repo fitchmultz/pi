@@ -11,6 +11,7 @@ import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
 	type PiRoamPrincipal,
+	type PluginFacet,
 	type Reference,
 	sessionOf,
 	until,
@@ -30,13 +31,13 @@ let device: MachineId;
 /** Where `s.folder` makes the test's folders: what their full paths start with. */
 let root: string;
 
-beforeEach(async () => {
-	s = await sessionsServer(context, [...(await withMachines(context)), ...(await withModels(context))]);
+async function startSessions(beside: readonly PluginFacet<PiRoamPrincipal>[] = []) {
+	s = await sessionsServer(context, [...(await withMachines(context)), ...beside]);
 	const one = await s.n.host.get(OneThing, { kind: ThisDevice.name }, context);
 	device = ids.thing(await until(one.thing, (id) => id !== "", within("This device", context)), Machine);
 	one.release();
 	root = await s.folder("");
-});
+}
 
 afterEach(() => s.close());
 
@@ -77,6 +78,8 @@ function recent<T>(
 }
 
 describe("a person's recent folders", () => {
+	beforeEach(async () => startSessions(await withModels(context)));
+
 	it("are their own makes' folders on the machine, newest first, live", async () => {
 		const ann = await s.n.person("Ann");
 		const bob = await s.n.person("Bob");
@@ -234,16 +237,17 @@ describe("a person's recent folders", () => {
 			"noRecent",
 		);
 	});
+});
 
-	it("keep a held object across a reload of the plugin", async () => {
-		const ann = await s.n.person("Ann");
-		await make(ann, "/a");
-		await recent(ann, device, async (held, ctx) => {
-			await counted(held, 1, ctx);
-			await s.n.reload();
-			await until(held.state, (state) => state.kind === "live", within("bound again", ctx));
-			assert.deepEqual(names(await shown(held, ctx)), ["/a"]);
-		});
-		assert.deepEqual(s.n.world.errors, []);
+it("recent folders keep a held object across a reload of the plugin", async () => {
+	await startSessions();
+	const ann = await s.n.person("Ann");
+	await make(ann, "/a");
+	await recent(ann, device, async (held, ctx) => {
+		await counted(held, 1, ctx);
+		await s.n.reload();
+		await until(held.state, (state) => state.kind === "live", within("bound again", ctx));
+		assert.deepEqual(names(await shown(held, ctx)), ["/a"]);
 	});
+	assert.deepEqual(s.n.world.errors, []);
 });

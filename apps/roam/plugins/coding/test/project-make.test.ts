@@ -15,7 +15,15 @@ import { basename, join } from "node:path";
 import { describe, it } from "node:test";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { FIRST_DEFAULTS, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { BROWSER_SKIP, DESKTOP, type OpenedPage, PHONE, pageWorld, SHOTS } from "@earendil-works/pi-roam/v1/testing";
+import {
+	BROWSER_SKIP,
+	DESKTOP,
+	type OpenedPage,
+	PHONE,
+	pageWorld,
+	SHOTS,
+	type Viewport,
+} from "@earendil-works/pi-roam/v1/testing";
 import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
 import { homeFolder } from "../../../test/home-folder.ts";
 import {
@@ -45,13 +53,19 @@ const FOLDER = "[data-coding-folder] [data-sessions-location]";
 /** The make step's Make. */
 const MAKE = "[data-things-make-go]";
 
-/** Opens the project form from the rail's + New. */
-async function openProject(w: CodingWorld): Promise<void> {
+/** Opens the project form from the desktop rail's New menu or the phone rail's command palette. */
+async function openProject(w: CodingWorld, viewport: Viewport = DESKTOP): Promise<void> {
 	const { browser } = w.page;
 	await w.page.open(w.at([w.pi]));
-	await browser.wait(`document.querySelector("[data-coding-new-more]")?.checkVisibility() === true`);
-	await browser.click("[data-coding-new-more]");
-	await browser.click("[data-coding-new-entry='pi.coding.project']");
+	if (viewport.phone) {
+		await browser.click("main [data-command-menu-button]");
+		await browser.type("[data-command-menu] input", "New project");
+		await browser.click(commandRow("New project…"));
+	} else {
+		await browser.wait(`document.querySelector("[data-coding-new-more]")?.checkVisibility() === true`);
+		await browser.click("[data-coding-new-more]");
+		await browser.click("[data-coding-new-entry='pi.coding.project']");
+	}
 	await browser.wait(`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "Choose"`);
 }
 
@@ -224,7 +238,7 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 				}
 				await mkdir(join(home, "m5"), { recursive: true });
 				/**
-				 * Makes a project from the rail's + New, its name shown as `name`, its folder picked by `pick`, the Folder row
+				 * Makes a project with its name shown as `name`, its folder picked by `pick`, the Folder row
 				 * then reading `shown`. Its Private row has no hint for this sole owner, and `privately` ticks it.
 				 */
 				const project = async (
@@ -232,7 +246,7 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 					shown: string,
 					named: { readonly name: string; readonly privately?: boolean },
 				) => {
-					await openProject(w);
+					await openProject(w, viewport);
 					await browser.wait(
 						`document.querySelector('[data-things-private-choice][role="checkbox"]')?.getAttribute("aria-describedby") === null`,
 					);

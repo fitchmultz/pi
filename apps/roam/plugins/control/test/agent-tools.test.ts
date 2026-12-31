@@ -430,6 +430,7 @@ describe("the agents' apply, restart and config", () => {
 				mcpServers: {
 					web: { url: `https://mcp.example/mcp?key=${marker}` },
 					headers: { url: "https://h.example/mcp", headers: { Authorization: `Bearer ${marker}` } },
+					oauth: { url: "https://o.example/mcp", oauth: { clientSecret: marker } },
 				},
 			}),
 		);
@@ -444,9 +445,11 @@ describe("the agents' apply, restart and config", () => {
 		assert.deepEqual(mcp?.layers.find(({ layer }) => layer === "pi")?.leaves, [
 			{ at: "/mcpServers/web", present: true },
 			{ at: "/mcpServers/headers", present: true },
+			{ at: "/mcpServers/oauth", present: true },
 		]);
 		assert.deepEqual(mcp?.entries.map(({ at, status }) => [at, status]).sort(), [
-			["/mcpServers/headers", "not-applied"],
+			["/mcpServers/headers", "applied"],
+			["/mcpServers/oauth", "not-applied"],
 			["/mcpServers/web", "applied"],
 		]);
 		const text = h

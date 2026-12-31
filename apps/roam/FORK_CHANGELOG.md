@@ -9,6 +9,10 @@
 
 ### Fixed
 
+- Keep the reader's place when earlier transcript messages load above a visible prompt.
+- Keep documentation outline pages and text parts whole in Code Mode's default output budget.
+- Keep a turn's lone answer aligned with the waiting line it replaces.
+- Align archived session names with active sessions in the Coding sidebar.
 - Roam publishes the WebSocket and lockfile types its API uses. Node server, worker, and testing imports no longer require browser types, and optional JSON fields stay exact in watched model rows.
 - Transition the live activity row from finished tool calls to **Thinking…** with a ticking elapsed clock after a brief dwell, auto-expand actively streaming thinking in Steps, place queued pending messages above active working rows to match TUI ordering, and fold internal completion notices and agent/Intercom messages behind a collapsed-by-default **Activity** strip with targeted deep-link reveal.
 

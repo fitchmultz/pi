@@ -76,7 +76,7 @@ describe("Vault settings in a browser", { skip: BROWSER_SKIP }, () => {
 				await openVault(page);
 				await browser.wait(`document.querySelectorAll('${INVENTORY} tbody tr').length === 4`);
 				assert.equal(await browser.evaluate("document.querySelector('[data-sheet-frame]') === null"), true);
-				assert.match(await browser.text(BACK), /Global Settings/i);
+				assert.equal(await browser.text(BACK), "Everywhere Settings");
 				assert.ok(
 					await browser.evaluate(`Boolean(document.querySelector('${PICKER}')
 						.compareDocumentPosition(document.querySelector('${INVENTORY}')) & Node.DOCUMENT_POSITION_FOLLOWING)`),

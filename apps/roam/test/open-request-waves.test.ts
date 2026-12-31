@@ -8,8 +8,8 @@
 // its first answer carries them; a held reference keeps following what its holders named until it is released (Back
 // holds nothing again); a workspace's address holds its `Workspace` beside `Locate`; a thing's row opens the thing at
 // the address naming its view, whose hold leaves with `Locate`. The numbers, desktop and phone, as Anna (in Team and
-// Team 2 with the management ticks): a workspace's link 2 (its `Locate` and `Workspace`, then its Settings face's lists
-// with the agent network note atop its Share: one hold, `NetworkInEffect`, the server's composition of the Agent to
+// Team 2 with the management ticks): a workspace's core link requests 2 (its `Locate` and `Workspace`, then its
+// Settings face's lists with the agent network note atop its Share: one hold, `NetworkInEffect`, the Agent to
 // agent thing in effect, its switches and the name of the place it lives at), its documents' fold and a document's row
 // sheet from its ⋯ 0 (what the face holds already), the sheet's Open 2 (the view's hold, then its text opened: a call,
 // once the hold is there), a reload of the document's address 2, a typed link to a document naming no view 3 (`Locate`,
@@ -21,7 +21,8 @@
 // holds (the `Apps` registry, Pi, `DefaultApp`), so it adds no wave to a reload or a typed link. Copy link's
 // `PublicBase` is held once in the page's first wave, never again on opening either document. Counted separately: the
 // defaults commands' one `RolePlaces` hold on Anna's loads (`annasLoad`), which draws nothing and may share a wave with
-// the view or send one of its own.
+// the view or send one of its own. The workspace link counts the address and core lists separately from Settings'
+// supplemental reads, with room for at most two more waves: parent management actions and row plugin attribution.
 // A place's Settings face in the coding app (its piece `~settings`, moved to in the document): its things lists and
 // kinds are held by the project's view already, so the face needs Share's lists, the file policy and the agent network
 // note atop its Share together in one wave, Back and opening it again none.
@@ -38,7 +39,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, PublicBase } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, Locate, PluginInfo, PublicBase, Workspace } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import {
 	BROWSER_SKIP,
@@ -237,6 +238,10 @@ async function waves(page: OpenedPage, action: string, shown: string): Promise<n
 /** A frame logged by `INSTRUMENT`: only a hold carries its text. */
 type Frame = { readonly dir: string; readonly kind: string; readonly text?: string };
 
+function heldContract(frame: Frame): string | undefined {
+	return frame.kind === "hold" ? /pi\.[a-z-]+\.[a-z.-]+/.exec(frame.text ?? "")?.[0] : undefined;
+}
+
 /** The frames until `shown` and quiet after a reload (`path` none) or a load at `path`. */
 async function loaded(page: OpenedPage, shown: string, path?: string): Promise<Frame[]> {
 	const b = page.browser;
@@ -262,12 +267,36 @@ function defaultsPlaces(frame: Frame): boolean {
  * owner who can edit Global's pays for no tree walk. Nothing drawn waits for that hold: it registers handlers for
  * keys and the command menu. Count it apart since it can share a wave with the document or start one of its own.
  */
-async function annasLoad(page: OpenedPage, shown: string, path?: string): Promise<number> {
+async function annasLoad(page: OpenedPage, shown: string, path?: string): Promise<Frame[]> {
 	const frames = await loaded(page, shown, path);
 	assert.equal(frames.filter(defaultsPlaces).length, 1, "one list of places for the defaults commands");
 	const firstAnswer = frames.findIndex((frame) => frame.dir === "in" && ANSWERS.has(frame.kind));
 	assert.ok(firstAnswer >= 0 && frames.findIndex(defaultsPlaces) > firstAnswer, "after the first wave");
-	return heldPerWave(frames.filter((frame) => !defaultsPlaces(frame))).length;
+	return frames.filter((frame) => !defaultsPlaces(frame));
+}
+
+/** The address and its Settings lists, apart from plugin attribution and the parent's management actions. */
+async function workspaceLinkWaves(page: OpenedPage, shown: string, { pi, team }: Tree): Promise<number> {
+	const frames = await annasLoad(page, shown, pathTo([pi, team]));
+	const holdsWorkspace = (frame: Frame, workspace: string) =>
+		heldContract(frame) === Workspace.name && frame.text?.includes(`"workspace":"${workspace}"`);
+	const firstWave = frames.slice(
+		0,
+		frames.findIndex((frame) => frame.dir === "in" && ANSWERS.has(frame.kind)),
+	);
+	assert.ok(
+		firstWave.some((frame) => heldContract(frame) === Locate.name) &&
+			firstWave.some((frame) => holdsWorkspace(frame, team)),
+		"the addressed Workspace goes out with Locate in the first wave",
+	);
+	const core = frames.filter((frame) => heldContract(frame) !== PluginInfo.name && !holdsWorkspace(frame, pi));
+	const coreWaves = heldPerWave(core).length;
+	const allWaves = heldPerWave(frames);
+	assert.ok(
+		allWaves.length <= coreWaves + 2,
+		`at most two extra waves for parent management and row attribution: ${JSON.stringify(allWaves)}`,
+	);
+	return coreWaves;
 }
 
 /** What answers a request: what a request sent after it waited for (an `ack` or an event answers none). */
@@ -282,8 +311,7 @@ function heldPerWave(frames: readonly Frame[]): string[][] {
 		else if (frame.kind === "hold" || frame.kind === "follow" || frame.kind === "call") {
 			if (result.length === 0 || arrived) result.push([]);
 			arrived = false;
-			const contract = frame.kind === "hold" ? /pi\.[a-z-]+\.[a-z.-]+/.exec(frame.text ?? "")?.[0] : undefined;
-			result.at(-1)!.push(contract ?? frame.kind);
+			result.at(-1)!.push(heldContract(frame) ?? frame.kind);
 		}
 	}
 	return result;
@@ -299,7 +327,7 @@ const moveTo = (path: string) => `history.pushState({ roamEntry: crypto.randomUU
 const pathTo = (ids: readonly string[], rest = "") => `/w/${ids.join("/")}${rest}`;
 
 describe("request waves per open", { skip: BROWSER_SKIP }, () => {
-	it("desktop: a workspace 2, a document from its row's sheet 2 (its reload too), its Settings 1, Back 1 then 1", async () => {
+	it("desktop: a workspace's core reads 2, a document from its row's sheet 2 (its reload too), its Settings 1, Back 1 then 1", async () => {
 		const { page, tree } = await annasPage(DESKTOP);
 		try {
 			await viewOrderAtPi(page, tree);
@@ -321,7 +349,7 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 			const seen: Record<string, number> = {};
 			// A workspace's link: its `Locate` and its `Workspace` together, then its face's lists with the agent network
 			// note's one hold.
-			seen.link = await annasLoad(page, workspace(tree.team), team);
+			seen.link = await workspaceLinkWaves(page, workspace(tree.team), tree);
 			// Its documents: one row with their count, folding open in place to what the face holds already.
 			seen.list = await waves(
 				page,
@@ -345,9 +373,11 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 			assert.ok(held[0]?.includes(PublicBase.name), "Copy link holds the public base in the first wave");
 			assert.equal(held.flat().filter((name) => name === PublicBase.name).length, 1, "one hold across both opens");
 			// The document's address names its view: a reload holds it with the page's first holds.
-			seen.reload = await annasLoad(page, drawn);
+			seen.reload = heldPerWave(await annasLoad(page, drawn)).length;
 			// An address naming no view (a typed link): `Locate` decides the view, whose hold opens the text: 3.
-			seen.typed = await annasLoad(page, drawn, pathTo([tree.pi, tree.team], `/t/${tree.documents[2]}`));
+			seen.typed = heldPerWave(
+				await annasLoad(page, drawn, pathTo([tree.pi, tree.team], `/t/${tree.documents[2]}`)),
+			).length;
 			// "+ New here": the add sheet over what the face holds already (the place's things, its `makes`).
 			await page.open(team);
 			await page.browser.wait(workspace(tree.team));
@@ -373,7 +403,7 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 		}
 	});
 
-	it("phone: a workspace 2, a document from its row's sheet 2, Back 1", async () => {
+	it("phone: a workspace's core reads 2, a document from its row's sheet 2, Back 1", async () => {
 		const { page, tree } = await annasPage(PHONE);
 		try {
 			await viewOrderAtPi(page, tree);
@@ -388,7 +418,7 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 			await page.open("/");
 			await page.browser.wait(present("[data-frame]"));
 			const seen: Record<string, number> = {};
-			seen.link = await annasLoad(page, workspace(tree.team), pathTo([tree.pi, tree.team]));
+			seen.link = await workspaceLinkWaves(page, workspace(tree.team), tree);
 			seen.list = await waves(
 				page,
 				click('[data-things-kind-group="pi.markdown-documents.document"]'),
@@ -433,14 +463,13 @@ describe("request waves of a place's Settings face in the coding app", { skip: B
 				const held = heldPerWave(await b.evaluate(`window.__frames.slice(${mark})`));
 				// From a project's ordinary view (which holds its things lists and kinds already) the face needs Share's
 				// lists, the locks that decide Hide and the agent network note's one hold. None needs another's answer
-				// or a hold per ancestor.
-				assert.deepEqual(held, [
-					[
-						"pi.agent-to-agent.network-in-effect",
-						"pi.things.invite-links",
-						"pi.things.share-list",
-						"pi.things.file-policy",
-					],
+				// or a hold per ancestor. Row plugin attribution is separate and depends on the rows in the fixture.
+				assert.equal(held.length, 1, "Settings loads in one wave, including plugin attribution");
+				assert.deepEqual(held[0]?.filter((contract) => contract !== PluginInfo.name).sort(), [
+					"pi.agent-to-agent.network-in-effect",
+					"pi.things.file-policy",
+					"pi.things.invite-links",
+					"pi.things.share-list",
 				]);
 				assert.equal(await waves(page, "history.back()", present("[data-coding-project]")), 0);
 				assert.equal(await waves(page, settings, present("[data-things-list]")), 0);

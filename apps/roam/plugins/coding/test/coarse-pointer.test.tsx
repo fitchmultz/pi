@@ -1,3 +1,5 @@
+// Checks that the coding rail and pane controls have finger-sized targets, including on wide touchscreens.
+
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { DESKTOP, PHONE } from "@earendil-works/pi-roam/v1/testing";
