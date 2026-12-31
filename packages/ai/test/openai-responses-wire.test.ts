@@ -5,7 +5,7 @@ import { streamSimple as openai } from "../src/api/openai-responses.ts";
 import { getCacheWarmingRequestOptions, isCacheWarmingReplayable } from "../src/cache-warming.ts";
 import { getBuiltinModel } from "../src/providers/all.ts";
 import { fauxAssistantMessage, fauxToolCall } from "../src/providers/faux.ts";
-import type { AudioContent, Message, SimpleStreamOptions, TranscriptContext } from "../src/types.ts";
+import type { AssistantMessage, AudioContent, Message, SimpleStreamOptions, TranscriptContext } from "../src/types.ts";
 import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 import { projectGatewayMessages, transformMessages } from "../src/utils/transform-messages.ts";
@@ -371,6 +371,84 @@ describe("PIF-368: Codex HTTP retries", () => {
 		expect(result.stopReason, result.errorMessage).toBe("stop");
 		expect(fetch).toHaveBeenCalledTimes(2);
 	});
+});
+
+it.each([
+	{
+		name: "temporary audio processing code",
+		code: "audio_processing_unavailable",
+		message: "Unable to process audio.",
+		rawStopReason: "audio_processing_unavailable",
+		retryable: true,
+	},
+	{
+		name: "temporary audio processing code in a failed response",
+		code: "audio_processing_unavailable",
+		message: "Unable to process audio.",
+		failedResponse: true,
+		rawStopReason: "failed",
+		retryable: true,
+	},
+	{
+		name: "temporary audio failure without a code",
+		code: undefined,
+		message: "Audio processing is temporarily unavailable. Please try again.",
+		retryable: true,
+	},
+	{
+		name: "oversized audio file",
+		code: "audio_too_large",
+		message: "The audio input is too large.",
+		retryable: false,
+	},
+	{ name: "generic retry wording", code: "invalid_request_error", message: "Please try again.", retryable: false },
+])("PIF-472: Codex SSE $name has retryable=$retryable", async (scenario) => {
+	const { code, message, failedResponse = false, rawStopReason, retryable } = scenario;
+	const clips = ["YQ==", "Yg=="].map((data): AudioContent => ({ type: "audio", mimeType: "audio/m4a", data }));
+	const transcript = normalizeContext({ messages: [{ ...user, content: clips }] });
+	const error = { code, message };
+	const event = failedResponse
+		? { type: "response.failed", response: { id: "resp_failed", status: "failed", error, output: [] } }
+		: { type: "error", error };
+	const requests: Record<string, unknown>[][] = [];
+	const attempts: AssistantMessage[] = [];
+	const result = await retryAssistantCall(
+		async () => {
+			const attempt = await codex(codexModel, transcript, {
+				apiKey,
+				transport: "sse",
+				maxRetries: 0,
+				fetch: async (_, init) => {
+					requests.push(parseRequestInput(init?.body));
+					return requests.length === 1
+						? new Response(`data: ${JSON.stringify(event)}\n\n`, {
+								headers: { "content-type": "text/event-stream" },
+							})
+						: reply();
+				},
+			}).result();
+			attempts.push(attempt);
+			return attempt;
+		},
+		{ enabled: true, maxRetries: 1, baseDelayMs: 0 },
+		undefined,
+	);
+	expect(attempts[0]).toMatchObject({
+		stopReason: "error",
+		errorMessage: failedResponse && code !== undefined ? `${code}: ${message}` : `Codex error: ${message}`,
+		content: [],
+	});
+	expect(result.stopReason, result.errorMessage).toBe(retryable ? "stop" : "error");
+	expect(isRetryableAssistantError(attempts[0])).toBe(retryable);
+	expect(attempts[0].rawStopReason).toBe(rawStopReason);
+	expect(attempts).toHaveLength(retryable ? 2 : 1);
+	const input = [
+		{
+			role: "user",
+			content: clips.map(({ data }) => ({ type: "input_audio", audio_url: `data:audio/mp4;base64,${data}` })),
+		},
+	];
+	expect(requests).toEqual(retryable ? [input, input] : [input]);
 });
 
 it.each(["openai", "azure", "codex"] as const)(
