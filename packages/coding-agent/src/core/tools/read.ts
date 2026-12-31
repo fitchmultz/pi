@@ -1,8 +1,6 @@
 import { constants, isUtf8 } from "node:buffer";
-import { execFile } from "node:child_process";
 import type { Stats } from "node:fs";
 import { extname } from "node:path";
-import { promisify } from "node:util";
 import type {
 	DocumentAttachment,
 	ImageContent,
@@ -26,6 +24,7 @@ import { audioInputByteLimit, checkAudioInputSize } from "../../utils/audio-inpu
 import { localDocument, zipDocumentMimeType } from "../../utils/document-file.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { mediaFileSource } from "../../utils/media-file.ts";
+import { audioAttachment, probeMedia, statsMatch } from "../../utils/media-metadata.ts";
 import {
 	detectNonImageMediaMimeType,
 	detectStreamPrefixMimeType,
@@ -92,7 +91,13 @@ export type ReadToolInput = Static<typeof readSchema>;
 const readOutputSchema = Type.Union([
 	Type.String(),
 	Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
-	Type.Object({ type: Type.Literal("audio"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
+	Type.Object({
+		type: Type.Literal("audio"),
+		data: Type.String(),
+		mimeType: Type.String(),
+		durationSec: Type.Optional(Type.Number()),
+		note: Type.String(),
+	}),
 	Type.Unsafe<JsonInputContent<VideoContent> & { note: string }>({
 		...VideoContentSchema,
 		properties: { ...VideoContentSchema.properties, note: Type.String() },
@@ -236,19 +241,6 @@ const CHUNK_BYTES = 512 * 1024;
 const INDEX_MIN_BYTES = 256 * 1024;
 const CHECKPOINT_LINES = 1024;
 const INDEX_CAPACITY = 16;
-const MEDIA_PROBE_CAPACITY = 64;
-
-function statsMatch(old: Stats, stats: Stats): boolean {
-	return (
-		old.dev === stats.dev &&
-		old.ino === stats.ino &&
-		old.size === stats.size &&
-		old.mtimeMs === stats.mtimeMs &&
-		old.ctimeMs === stats.ctimeMs
-	);
-}
-
-const mediaProbeCache = new Map<string, { stats: Stats; value: number | undefined }>();
 
 interface FileLines {
 	totalFileLines: number;
@@ -560,83 +552,6 @@ type ReadResult =
 	| { kind: "video"; video: VideoContent; stats?: Stats }
 	| { kind: "document"; document: DocumentAttachment; stats?: Stats }
 	| { kind: "text"; selection: SelectedLines };
-
-const exec = promisify(execFile);
-
-/** The common PCM WAV layout has all the information in the first 44 bytes, including on remote reads. */
-function pcmDuration(buffer: Buffer): number | undefined {
-	if (
-		buffer.length < 44 ||
-		buffer.toString("ascii", 0, 4) !== "RIFF" ||
-		buffer.toString("ascii", 8, 16) !== "WAVEfmt " ||
-		buffer.readUInt16LE(20) !== 1 ||
-		buffer.toString("ascii", 36, 40) !== "data"
-	)
-		return undefined;
-	const rate = buffer.readUInt32LE(28);
-	const length = buffer.readUInt32LE(40);
-	return rate && length <= buffer.length - 44 ? length / rate : undefined;
-}
-
-/** Optional local metadata only. Missing utilities or an unreadable header must not prevent attachment. */
-async function probeMedia(
-	path: string,
-	mimeType: string,
-	stats: Stats | undefined,
-	signal?: AbortSignal,
-): Promise<number | undefined> {
-	signal?.throwIfAborted();
-	const cacheKey = stats ? `${mimeType}\0${path}` : undefined;
-	if (cacheKey && stats) {
-		const cached = mediaProbeCache.get(cacheKey);
-		if (cached) {
-			mediaProbeCache.delete(cacheKey);
-			if (statsMatch(cached.stats, stats)) {
-				mediaProbeCache.set(cacheKey, cached);
-				return cached.value;
-			}
-		}
-	}
-	const save = (value: number | undefined) => {
-		if (!cacheKey || !stats) return;
-		mediaProbeCache.set(cacheKey, { stats, value });
-		if (mediaProbeCache.size > MEDIA_PROBE_CAPACITY) {
-			mediaProbeCache.delete(mediaProbeCache.keys().next().value!);
-		}
-	};
-	const pdf = mimeType === "application/pdf";
-	const options = { signal, timeout: 3000, maxBuffer: 64 * 1024 };
-	try {
-		const { stdout } = pdf
-			? await exec("pdfinfo", [path], options)
-			: await exec(
-					"ffprobe",
-					[
-						"-v",
-						"error",
-						"-protocol_whitelist",
-						"file",
-						"-format_whitelist",
-						"mov,matroska,webm,mpeg,mpegts,avi,asf,flv,wav,mp3,flac,ogg,aac,aiff",
-						"-show_entries",
-						"format=duration",
-						"-of",
-						"csv=p=0",
-						"-i",
-						path,
-					],
-					options,
-				);
-		const value = Number(pdf ? /^Pages:\s+(\d+)/m.exec(stdout)?.[1] : stdout);
-		const parsed = Number.isFinite(value) && value > 0 ? value : undefined;
-		if (parsed !== undefined) save(parsed);
-		return parsed;
-	} catch {
-		signal?.throwIfAborted();
-		// Never cache errors or timeouts so transient failures and newly installed utilities retry.
-		return undefined;
-	}
-}
 
 function checkMediaSelection(mimeType: string | null, json: ReadJsonOptions | undefined): void {
 	if (!mimeType || json === undefined) return;
@@ -1136,17 +1051,11 @@ export function createReadToolDefinition(
 									details = { videoUnsupportedByModel: ctx.model.id };
 								}
 							} else if (result.kind === "media" && result.mimeType.startsWith("audio/")) {
-								const durationSec =
-									pcmDuration(result.buffer) ??
-									(ops ? undefined : await probeMedia(absolutePath, result.mimeType, result.stats, signal));
+								const { buffer, mimeType, stats } = result;
+								const localFile = stats && { path: absolutePath, stats };
 								content = [
-									{ type: "text", text: `Read audio file [${result.mimeType}]` },
-									{
-										type: "audio",
-										data: result.buffer.toString("base64"),
-										mimeType: result.mimeType,
-										...(durationSec && { durationSec }),
-									},
+									{ type: "text", text: `Read audio file [${mimeType}]` },
+									await audioAttachment(buffer, mimeType, localFile, signal),
 								];
 								if (ctx?.model && !ctx.model.input.includes("audio")) {
 									details = { audioUnsupportedByModel: ctx.model.id };

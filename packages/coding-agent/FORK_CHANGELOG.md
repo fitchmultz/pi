@@ -379,6 +379,7 @@
 - Idle sessions no longer poll for a missing background job directory or rescan installed code every minute when filesystem watches are healthy. The restart footer now responds to disk changes within about half a second.
 - Saved [audio](docs/usage.md#ask-about-audio) and video no longer cause repeated errors when you use Sign in with ChatGPT on the `openai` provider. You can switch models and ask about the recording without attaching it again (PIF-465).
 - Fixed Gemini 4 Neon cutting off indented replies: Google matched `"\n\u0000"` as `"\n "`, so `stop_sequences` now uses `"\n\n \n\n \n\n "` in its place.
+- Pi uses known recording durations to keep the newest clips that fit in [OpenAI Responses and Codex requests](docs/usage.md#ask-about-audio). If Codex rejects the combined audio before answering, Pi retries with fewer clips. The saved session stays unchanged, so you can ask Pi to read an omitted clip again (PIF-470).
 
 ### Removed
 

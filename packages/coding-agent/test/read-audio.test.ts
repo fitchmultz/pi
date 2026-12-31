@@ -172,6 +172,9 @@ describe("native audio reads", () => {
 		expect(result.content.map((part) => part.type)).toEqual(["text", "audio"]);
 		expect(result.content).toEqual([{ type: "text", text: note }, audio]);
 		expect(result.structuredContent).toEqual({ ...audio, note });
+		// PIF-470: CLI attachments must also carry the duration for the request budget.
+		const attachment = (await processFileArguments([path])).attachments?.[0];
+		expect(attachment?.type === "audio" && attachment.durationSec).toBe(audio.durationSec);
 		expect(await normalizeToolResultImages(result.content)).toBe(result.content);
 		expect(await detectSupportedMediaMimeTypeFromFile(path)).toBe("audio/wav");
 		expect(await detectSupportedImageMimeTypeFromFile(path)).toBeNull();

@@ -1,5 +1,5 @@
 import type { ResponseInputAudioFormat } from "openai/resources/responses/responses.js";
-import type { Api, InputContent, JsonObject, TextContent, ToolCall } from "../types.ts";
+import type { Api, AudioContent, InputContent, JsonObject, TextContent, ToolCall } from "../types.ts";
 
 /** Explain why the current request cannot include a video without changing the stored attachment. */
 export function videoOmission(role: "user" | "toolResult", reason = "model does not support video"): TextContent {
@@ -38,6 +38,11 @@ function canonicalizeAudioMimeType(mimeType: string): string {
 // The 50 MiB limit includes the entire data URL. Raw PCM also needs a sample rate.
 const RESPONSES_AUDIO_URL_BYTES = 50 * 1024 * 1024;
 
+// The same guide caps combined decoded audio at 64 MiB. Codex measures 24 kHz mono PCM16:
+// https://github.com/openai/codex/blob/main/codex-rs/utils/audio/src/lib.rs
+const RESPONSES_AUDIO_SAMPLE_RATE = 24_000;
+const RESPONSES_AUDIO_REQUEST_SAMPLES = (64 * 1024 * 1024) / 2;
+
 function recordingType(mimeType: string): ResponseInputAudioFormat.EncodedAudioFormatParam["type"] | undefined {
 	const type = canonicalizeAudioMimeType(mimeType);
 	switch (type) {
@@ -50,7 +55,7 @@ function recordingType(mimeType: string): ResponseInputAudioFormat.EncodedAudioF
 	}
 }
 
-function isResponsesApi(api: Api): boolean {
+export function isResponsesApi(api: Api): boolean {
 	return api === "openai-responses" || api === "openai-codex-responses" || api === "azure-openai-responses";
 }
 
@@ -95,6 +100,29 @@ function audioProjector(api: Api) {
 		return projectGoogleAudio;
 	}
 	return;
+}
+
+export function responsesAudioRequestOmissionText(role: "user" | "toolResult"): string {
+	return `(${role === "user" ? "" : "tool "}audio omitted: exceeds the combined audio input limit of 64 MiB decoded audio)`;
+}
+
+/** Fit accepted recordings against one Responses request budget. Call newest first. */
+export function responsesAudioRequestProjector() {
+	let remaining = RESPONSES_AUDIO_REQUEST_SAMPLES;
+	return (block: AudioContent, role: "user" | "toolResult"): AudioContent | TextContent => {
+		const { durationSec } = block;
+		if (durationSec === undefined || !Number.isFinite(durationSec) || durationSec <= 0) {
+			return block;
+		}
+		// Ceil genuine fractions without adding a sample when multiplying an exact sample duration rounds up.
+		const whole = Math.floor(durationSec * RESPONSES_AUDIO_SAMPLE_RATE);
+		const samples = durationSec > whole / RESPONSES_AUDIO_SAMPLE_RATE ? whole + 1 : whole;
+		if (samples > remaining) {
+			return { type: "text", text: responsesAudioRequestOmissionText(role) };
+		}
+		remaining -= samples;
+		return block;
+	};
 }
 
 /** Fit and serialize the same audio blocks without building a data URL just to measure it. */

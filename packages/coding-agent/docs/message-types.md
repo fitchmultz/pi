@@ -43,10 +43,11 @@ interface AudioContent {
   type: "audio";
   data: string;
   mimeType: string;
+  durationSec?: number;
 }
 ```
 
-Use base64-encoded [audio](usage.md#ask-about-audio) bytes for `data` and a media type such as `audio/wav` for `mimeType`.
+Use base64-encoded [audio](usage.md#ask-about-audio) bytes for `data` and a media type such as `audio/wav` for `mimeType`. When known, `durationSec` gives the recording length in seconds. Pi uses it to estimate context usage and to fit recordings within the OpenAI Responses and Codex audio limit, without converting the audio.
 
 ### VideoContent
 

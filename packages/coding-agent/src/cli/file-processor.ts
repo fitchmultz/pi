@@ -12,6 +12,7 @@ import { audioInputByteLimit, checkAudioInputSize } from "../utils/audio-input.t
 import { localDocument } from "../utils/document-file.ts";
 import { processImage } from "../utils/image-process.ts";
 import { mediaFileSource } from "../utils/media-file.ts";
+import { audioAttachment } from "../utils/media-metadata.ts";
 import { detectSupportedMediaMimeTypeFromFile } from "../utils/mime.ts";
 import { stripBom } from "../utils/text.ts";
 
@@ -72,7 +73,7 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 			if (mimeType.startsWith("audio/")) {
 				checkAudioInputSize(absolutePath, stats.size, audioInputByteLimit(mimeType, options?.model));
 				const content = await readFile(absolutePath);
-				media.push({ type: "audio", mimeType, data: content.toString("base64") });
+				media.push(await audioAttachment(content, mimeType, { path: absolutePath, stats }));
 				text += `<file name="${absolutePath}"></file>\n`;
 				continue;
 			}

@@ -487,7 +487,13 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		let outputChars = 0;
 		let outputItems = 0;
 		let outputMediaChars = 0;
-		const output = (kind: string, value: JSValueHandle, length: number, mime: JSValueHandle): JSValueHandle => {
+		const output = (
+			kind: string,
+			value: JSValueHandle,
+			length: number,
+			mime: JSValueHandle,
+			durationSec?: number,
+		): JSValueHandle => {
 			if (kind === "image" || kind === "audio") {
 				if (outputItems + 1 > MAX_OUTPUT_ITEMS) return vm.false;
 				const raw = value.toString();
@@ -514,7 +520,10 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 				outputMediaChars += data.length;
 				outputItems++;
 				if (outputMediaChars > MAX_OUTPUT_IMAGE_CHARS) return vm.null;
-				post({ type: "output", item: { type: kind, data, mimeType } });
+				post({
+					type: "output",
+					item: { type: kind, data, mimeType, ...(durationSec === undefined ? {} : { durationSec }) },
+				});
 				return vm.true;
 			}
 			if (kind === "imageField") {
@@ -543,7 +552,7 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		};
 
 		// Called from the prelude with primitives only.
-		const bridge = vm.newFunction("bridge", (kind, a, b, c, d) => {
+		const bridge = vm.newFunction("bridge", (kind, a, b, c, d, e?: JSValueHandle) => {
 			switch (kind.toString()) {
 				case "call":
 				case "global":
@@ -557,7 +566,7 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 					});
 					break;
 				case "output":
-					return output(a.toString(), b, c.toNumber(), d);
+					return output(a.toString(), b, c.toNumber(), d, e?.toNumber());
 				case "done": {
 					// Prepared VMs are disposed as soon as control returns to the worker.
 					terminal = preludeFn !== undefined;

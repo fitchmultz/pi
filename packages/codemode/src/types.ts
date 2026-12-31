@@ -51,7 +51,7 @@ export type CodemodeOutputItem =
 	| { type: "text"; text: string; console?: true }
 	| { type: "image"; data: string; mimeType: string }
 	| { type: "imageHandle"; handle: string }
-	| { type: "audio"; data: string; mimeType: string }
+	| { type: "audio"; data: string; mimeType: string; durationSec?: number }
 	| { type: "audioHandle"; handle: string }
 	| { type: "video"; handle: string }
 	| { type: "document"; handle: string };

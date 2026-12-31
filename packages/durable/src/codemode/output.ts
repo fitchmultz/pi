@@ -6,7 +6,7 @@
  * are saved too, with their path next to them, while deferred media attachments resolve from host-issued opaque handles
  * without embedding raw base64.
  */
-import type { DocumentOptions, ImageContent, TextContent, VideoOptions } from "@earendil-works/pi-ai";
+import type { AudioContent, DocumentOptions, ImageContent, TextContent, VideoOptions } from "@earendil-works/pi-ai";
 import type { CodemodeOutputItem, CodemodeResult } from "@earendil-works/pi-codemode/portable";
 import { errorMessage } from "../errors.ts";
 import { isStoredMedia, mediaPlaceholder, type PersistedContent, type StoredMedia } from "../media/content.ts";
@@ -168,10 +168,14 @@ async function appendReturnValue(
 					),
 				);
 			} else {
+				const { durationSec } = block;
 				output.push({
 					type: "audio",
 					data: block.data,
 					mimeType: typeof block.mimeType === "string" ? block.mimeType : "",
+					...(typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0
+						? { durationSec }
+						: {}),
 				});
 			}
 			return;
@@ -302,8 +306,7 @@ export function createAttachmentResolver(
 
 /** Validate inline audio base64 and sniffed MIME; externalize payloads above `MEDIA_INLINE_MAX_BYTES`. */
 async function formatInlineAudio(
-	data: string,
-	declaredMimeType: string,
+	{ data, mimeType: declaredMimeType, durationSec }: AudioContent,
 	blobs: MediaBlobStore | undefined,
 ): Promise<PersistedContent> {
 	const base64 = data.replace(/\s+/g, "");
@@ -330,6 +333,7 @@ async function formatInlineAudio(
 	if (detected === undefined || assertSupportedMedia(detected) !== "audio") {
 		return { type: "text", text: `[Audio omitted: unsupported audio format (${declaredMimeType})]` };
 	}
+	const duration = durationSec === undefined ? {} : { durationSec };
 	if (bytes.byteLength > MEDIA_INLINE_MAX_BYTES) {
 		if (blobs === undefined) {
 			return { type: "text", text: "[Audio omitted: exceeds inline size limit without a media blob store.]" };
@@ -341,9 +345,10 @@ async function formatInlineAudio(
 			sha256: descriptor.sha256,
 			size: descriptor.size,
 			mimeType: descriptor.mimeType,
+			...duration,
 		};
 	}
-	return { type: "audio", data: base64, mimeType: detected };
+	return { type: "audio", data: base64, mimeType: detected, ...duration };
 }
 
 /**
@@ -396,7 +401,7 @@ async function formatItems(
 			continue;
 		}
 		if (item.type === "audio") {
-			items.push(await formatInlineAudio(item.data, item.mimeType, blobs));
+			items.push(await formatInlineAudio(item, blobs));
 			continue;
 		}
 		items.push(item);

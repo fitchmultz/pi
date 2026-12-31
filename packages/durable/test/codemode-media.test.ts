@@ -1073,12 +1073,20 @@ describe("codemode multimodal handles and media output", () => {
 		).toContain("[Image omitted: could not decode image.data (45 bytes); the settled value retains it.]");
 		const bigWav = buildWav(MEDIA_INLINE_MAX_BYTES + 4096);
 		const bigWavB64 = Buffer.from(bigWav).toString("base64");
+		// PIF-470: duration is retained for inline and externalized audio.
+		const shownAudio = {
+			type: "audio" as const,
+			data: Buffer.from(buildWav(512)).toString("base64"),
+			mimeType: "audio/wav",
+			durationSec: 512 / 16_000,
+		};
+		const durationSec = (MEDIA_INLINE_MAX_BYTES + 4096) / 16_000;
 
 		const audioChecked = await formatResult(
 			{
 				ok: true,
-				value: { type: "audio", data: bigWavB64, mimeType: "audio/wav" },
-				output: [{ type: "audio", data: pngB64, mimeType: "audio/wav" }],
+				value: { type: "audio", data: bigWavB64, mimeType: "audio/wav", durationSec },
+				output: [shownAudio, { type: "audio", data: pngB64, mimeType: "audio/wav" }],
 				calls: [],
 				storeWrites: { set: {}, delete: [] },
 			},
@@ -1090,11 +1098,13 @@ describe("codemode multimodal handles and media output", () => {
 			.join("\n");
 		expect(audioText).toContain("[Audio omitted:");
 		expect(audioText).toContain("declared audio/wav, detected image/png");
-		const deferredAudio = audioChecked.content.find((part) => part.type === "audio");
-		expect(deferredAudio !== undefined && isStoredMedia(deferredAudio)).toBe(true);
+		const audio = audioChecked.content.filter((part) => part.type === "audio");
+		expect(audio.at(0)).toEqual(shownAudio);
+		const deferredAudio = audio.at(1);
 		if (deferredAudio === undefined || !isStoredMedia(deferredAudio)) {
 			throw new Error("expected externalized audio");
 		}
+		expect(deferredAudio.durationSec).toBe(durationSec);
 		expect(deferredAudio.size).toBe(bigWav.byteLength);
 		expect(await storage.media.read(deferredAudio.blobRef)).toEqual(bigWav);
 	});

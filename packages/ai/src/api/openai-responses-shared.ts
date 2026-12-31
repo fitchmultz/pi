@@ -53,6 +53,7 @@ import {
 	parseVideoJsonObject,
 	parseVideoReadMedia,
 	responsesAudioPrefix,
+	responsesAudioRequestOmissionText,
 	type VideoCallItem,
 	type VideoCallName,
 } from "../utils/media.ts";
@@ -288,6 +289,56 @@ type InputPart = ResponseInputText | ResponseInputImage | ResponseInputAudioURL 
 type MediaToolOutput = Omit<ResponseInputItem.FunctionCallOutput | ResponseCustomToolCallOutput, "output"> & {
 	output: string | InputPart[];
 };
+
+/** Replace old inline audio in the sent payload without changing its message or tool output layout. */
+export function omitOldResponsesInlineAudio(
+	input: ResponseInput | undefined,
+	keep: "all-but-oldest" | "newest",
+): ResponseInput | undefined {
+	if (!Array.isArray(input)) return undefined;
+	const audioItems: {
+		itemIndex: number;
+		field: "content" | "output";
+		parts: readonly unknown[];
+		clips: number[];
+	}[] = [];
+	let clipCount = 0;
+	for (const [itemIndex, item] of input.entries()) {
+		const toolOutput = item?.type === "function_call_output" || item?.type === "custom_tool_call_output";
+		const userMessage =
+			typeof item === "object" &&
+			item !== null &&
+			(item.type === undefined || item.type === "message") &&
+			"role" in item &&
+			item.role === "user";
+		const parts = toolOutput ? (item as MediaToolOutput).output : userMessage ? item.content : undefined;
+		if (!Array.isArray(parts)) continue;
+		const clips: number[] = [];
+		for (const [index, part] of parts.entries()) {
+			if (part?.type === "input_audio" && typeof part.audio_url === "string" && part.audio_url.startsWith("data:")) {
+				clips.push(index);
+			}
+		}
+		if (clips.length === 0) continue;
+		audioItems.push({ itemIndex, field: toolOutput ? "output" : "content", parts, clips });
+		clipCount += clips.length;
+	}
+	if (clipCount < 2) return undefined;
+
+	const trimmed = input.slice();
+	let remaining = keep === "newest" ? clipCount - 1 : 1;
+	for (const { itemIndex, field, parts, clips } of audioItems) {
+		const content = parts.slice();
+		const role = field === "output" ? "toolResult" : "user";
+		for (const index of clips) {
+			content[index] = { type: "input_text", text: responsesAudioRequestOmissionText(role) };
+			if (--remaining === 0) break;
+		}
+		trimmed[itemIndex] = { ...trimmed[itemIndex], [field]: content };
+		if (remaining === 0) break;
+	}
+	return trimmed;
+}
 
 function convertInputPart(
 	block: InputContent,

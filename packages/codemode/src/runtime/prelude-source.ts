@@ -39,8 +39,8 @@
  * `stalled()` reports a script that has not finished while no host call is pending: with no timers
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
- * `bridge(kind, a, b, c, d)` with kind "call" or "global" (id, name, argsJson),
- * "output" ("text", "console", "image", "audio", "video", "document", "imageHandle", "audioHandle" or "imageField", data, length, mimeType?), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * `bridge(kind, a, b, c, d, e)` with kind "call" or "global" (id, name, argsJson),
+ * "output" (type, data, length, mimeType?, audioDurationSec?), or "done" (ok, valueJsonOrErrorJson, writesJson).
  * Output returns true on success, false or null on overflow, or a media validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
@@ -539,9 +539,11 @@ const PRELUDE_BODY = `
 
 	// Past the output limits the script fails: done() reports the error, so catching it does not
 	// resume output, and the host ends the script.
-	function output(kind, data, mimeType) {
+	function output(kind, data, mimeType, audioDurationSec) {
 		if (finished) return;
-		const result = bridge("output", kind, data, data.length, mimeType);
+		const result = audioDurationSec === undefined
+			? bridge("output", kind, data, data.length, mimeType)
+			: bridge("output", kind, data, data.length, mimeType, audioDurationSec);
 		if (typeof result === "string") throw new TypeErrorCtor(result);
 		if (result === null) {
 			const error = new RangeErrorCtor(
@@ -739,7 +741,8 @@ const PRELUDE_BODY = `
 						if (typeof data !== "string" || typeof mimeType !== "string" || !mimeType.toLowerCase().startsWith("audio/")) {
 							throw new TypeErrorCtor("invalid audio block: expected base64 data and an audio MIME type");
 						}
-						output("audio", data, mimeType);
+						const { durationSec } = block;
+						output("audio", data, mimeType, Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined);
 					} else if (type === "video" || type === "document") {
 						const handle = block.handle;
 						if (typeof handle === "string") output(type, handle);

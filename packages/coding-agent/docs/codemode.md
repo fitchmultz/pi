@@ -143,7 +143,7 @@ What `tools.read()` resolves to:
 | A `json` selection | The formatted selection, by the same rules: all of it up to 1 MiB without `limit`. |
 | [Document](usage.md#ask-about-documents) | A handle `{ type: "document", handle, filename, mimeType, note }` valid only in this script. Use `await show(tools.read({ path: "report.pdf" }))` or return the handle by itself. |
 | [Video](usage.md#ask-about-video) | A handle `{ type: "video", handle, mimeType, note }` valid only in this script. Use `await show(tools.read({ path: "demo.mp4" }))` or return the handle by itself. |
-| [Audio](usage.md#ask-about-audio) | An audio block `{ type: "audio", data, mimeType, note }`. Use `await show(tools.read({ path: "clip.wav" }))` to send it to the model without printing base64. |
+| [Audio](usage.md#ask-about-audio) | An audio block `{ type: "audio", data, mimeType, note }` with optional `durationSec` for the recording length in seconds. Use `await show(tools.read({ path: "clip.wav" }))` to send it to the model without printing base64. |
 | An image | An image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints. |
 
 For a longer text file, `await show(tools.read({ path }))` prints the same page and continuation notice as a direct `read`. The fulfilled value still holds the full text when the table above says it does. `text(value)` and `return` use the value the script supplies, subject to the script output budget.

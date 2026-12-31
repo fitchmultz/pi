@@ -46,13 +46,19 @@ Run `pi --list-models` and look for `yes` in the `audio` column. Pass a recordin
 pi --model openai-codex/gpt-6.3-astra @meeting.wav "What did we agree to do next?"
 ```
 
-In the editor, `@` inserts only the path. Ask Pi to read the file. Both command-line `@file` and the `read` tool recognize WAV, MP3, M4A, Ogg audio, audio-only WebM, FLAC, AIFF/AIFC and ADTS AAC by their headers. [Codemode](codemode.md#read-files) and [MCP](mcp.md) tools can also return audio.
+In the editor, `@` inserts only the path. Ask Pi to read the file. Both command-line `@file` and the `read` tool recognize WAV, MP3, M4A, Ogg audio, audio-only WebM, FLAC, AIFF/AIFC and ADTS AAC by their headers. They measure duration the same way for local files. [Codemode](codemode.md#read-files) and [MCP](mcp.md) tools can also return audio. Codemode preserves known durations when showing or returning audio.
 
 Pi sends audio inline. It doesn't record from a microphone, transcribe the file first or upload it separately. If the selected model doesn't accept audio, Pi sends a text notice instead. The recording stays in the session, so you can switch models and ask about it without attaching it again.
 
 With the `openai` provider, [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) doesn't accept audio or video. GPT-6.3 Astra accepts audio through `openai-codex`, through Cloudflare or with an OpenAI API key.
 
-Check provider formats and limits for [OpenAI Responses](https://developers.openai.com/api/docs/guides/audio-understanding) or [Gemini](https://aistudio.google.com/docs/audio) (for example, Gemini 4 via Interactions or GenerateContent, including Vertex AI).
+[OpenAI Responses](https://developers.openai.com/api/docs/guides/audio-understanding), including Codex, counts recordings from user messages and tool results together, including earlier turns. Each request can contain up to 64 MiB of decoded audio, about 23 minutes and 18 seconds at 24 kHz mono PCM16.
+
+Pi uses known durations to keep the newest recordings that fit and puts a text notice in place of each omitted recording. Recordings without a known duration still pass through, and duration estimates can be low because of codec padding, such as in AAC.
+
+If Codex rejects a request for too much combined audio before it starts answering, Pi retries without the oldest clip, then with only the newest if needed. This retry is only for Codex and doesn't apply to a rejected single recording. Pi doesn't change the saved session or re-encode the audio. If you need an earlier clip that was omitted, ask Pi to read it again.
+
+Check audio formats and limits for [Gemini](https://aistudio.google.com/docs/audio) (for example, Gemini 4 via Interactions or GenerateContent, including Vertex AI).
 
 ## Ask about video
 

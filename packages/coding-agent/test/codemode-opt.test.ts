@@ -493,6 +493,12 @@ describe("codemode session hot paths", () => {
 		const output = async (value: object) => (await run(`return ${JSON.stringify(value)};`)).content.slice(1);
 		expect(await output(metadata)).toEqual([{ type: "text", text: JSON.stringify(metadata) }]);
 		expect(await output(audio)).toEqual([audio]);
+		const malformedDuration = await run(`
+			const audio = ${JSON.stringify(audio)};
+			await show({ ...audio, durationSec: Infinity }, { ...audio, durationSec: "1" });
+			return { ...audio, durationSec: -1 };
+		`);
+		expect(malformedDuration.content.slice(1)).toStrictEqual([audio, audio, audio]);
 		expect(await output({ ...audio, data: "invalid-encoding!" })).toEqual([
 			{ type: "text", text: "[Audio omitted: expected base64 data and an audio MIME type.]" },
 		]);
@@ -713,10 +719,10 @@ describe("codemode session hot paths", () => {
 		}
 	});
 
-	it("keeps shown and returned audio out of text and spill files (PIF-405)", async () => {
+	it("preserves the duration of shown and returned audio without spilling base64 (PIF-405, PIF-470)", async () => {
 		const { tool, run } = fixture();
 		const data = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==";
-		const audio = { type: "audio", data, mimeType: "audio/wav" };
+		const audio = { type: "audio", data, mimeType: "audio/wav", durationSec: 1 / 16_000 };
 		const note = "Read audio file [audio/wav]";
 		const read = createReadTool(process.cwd(), {
 			operations: {
@@ -729,6 +735,7 @@ describe("codemode session hot paths", () => {
 		tool.name = read.name;
 		tool.outputSchema = read.outputSchema;
 		tool.execute = (id) => read.execute(id, { path: "clip.wav" });
+		expect((await tool.execute("direct", {})).structuredContent).toMatchObject(audio);
 		const code = 'await show(tools.read({ path: "clip.wav" })); return await tools.read({ path: "clip.wav" });';
 		const shown = await run(code);
 		expect(shown.content.slice(1)).toEqual([
