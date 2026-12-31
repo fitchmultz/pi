@@ -311,6 +311,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				body: original,
 				interleavedToolOutputs,
 				finalizePayload,
+				filterKnownRejectedReasoning,
 			} = buildRequestBody(
 				model,
 				normalizedContext,
@@ -373,7 +374,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						audioRecoveryAttempts === 0 ? "all-but-oldest" : "newest",
 					);
 					if (!input) return false;
-					body = { ...rejectedBody, input };
+					// Trimming can restore a prefix whose reasoning was previously rejected.
+					body = { ...rejectedBody, input: filterKnownRejectedReasoning(input) };
 					audioRecoveryAttempts++;
 				} else {
 					return false;
@@ -684,18 +686,24 @@ function buildRequestBody(
 	// On the Codex backend, medium + a high update can reason less than request-level high (#12361).
 	// Pin the initial effort instead. The public OpenAI Responses API was not implicated.
 	const summary = getOpenAIProviderSummary(model, context.messages);
-	const { input, interleavedToolOutputs, requestTools, requestEffortBaseline, finalizePayload } =
-		prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
-			grammarToolInputProperties,
-			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
-			toolSupport,
-			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
-			configurationUpdateEffort: model.compat?.supportsMidConvoEffort ? configurationUpdateEffort : undefined,
-			effortBaseline: "initial",
-			summaryBlock: summary?.block,
-			summaryScope: summary?.scope,
-			compactionTrigger: options?.providerSummary !== undefined,
-		});
+	const {
+		input,
+		interleavedToolOutputs,
+		requestTools,
+		requestEffortBaseline,
+		finalizePayload,
+		filterKnownRejectedReasoning,
+	} = prepareResponsesPrompt(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+		grammarToolInputProperties,
+		supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
+		toolSupport,
+		toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
+		configurationUpdateEffort: model.compat?.supportsMidConvoEffort ? configurationUpdateEffort : undefined,
+		effortBaseline: "initial",
+		summaryBlock: summary?.block,
+		summaryScope: summary?.scope,
+		compactionTrigger: options?.providerSummary !== undefined,
+	});
 
 	const body: RequestBody = {
 		model: model.id,
@@ -750,7 +758,7 @@ function buildRequestBody(
 		delete body.temperature;
 	}
 
-	return { body, interleavedToolOutputs, finalizePayload };
+	return { body, interleavedToolOutputs, finalizePayload, filterKnownRejectedReasoning };
 }
 
 function resolveCodexServiceTier(

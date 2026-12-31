@@ -426,6 +426,71 @@ it.each(["openai", "azure", "codex"] as const)(
 	},
 );
 
+it("PIF-470: does not replay rejected reasoning under the same trimmed audio prefix", async () => {
+	const reasoning = { type: "reasoning", id: "rs_audio", summary: [], encrypted_content: "opaque" };
+	const removal = { type: "reasoning", id: reasoning.id, action: "removed", reason: "prefix_mismatch" };
+	const rejectAudio = () =>
+		new Response(
+			`data: ${JSON.stringify({
+				type: "error",
+				error: { code: "audio_too_large", message: "The combined audio input is too large." },
+			})}\n\n`,
+			{ headers: { "content-type": "text/event-stream" } },
+		);
+	const responses = [
+		reply([{ type: "response.output_item.done", output_index: 0, item: reasoning }]),
+		rejectAudio(),
+		reply([], [removal]),
+		rejectAudio(),
+		reply(),
+	];
+	const messages: Message[] = [{ ...user, content: [{ type: "audio", mimeType: "audio/m4a", data: "YQ==" }] }];
+	const sent: Record<string, unknown>[][] = [];
+	const onPayload = vi.fn<(payload: unknown) => undefined>();
+	const turn = async () => {
+		onPayload.mockClear();
+		const result = await codex(codexModel, normalizeContext({ messages }), {
+			apiKey,
+			transport: "sse",
+			onPayload,
+			fetch: async (_, init) => {
+				sent.push(parseRequestInput(init?.body));
+				return responses.shift() ?? reply();
+			},
+		}).result();
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(onPayload).toHaveBeenCalledOnce();
+		return result;
+	};
+	const seed = await turn();
+	messages.push(seed, { ...user, timestamp: 2, content: [{ type: "audio", mimeType: "audio/m4a", data: "Yg==" }] });
+	const rejected = await turn();
+	const recordedHash: unknown = expect.any(String);
+	expect(rejected.diagnostics).toMatchObject([
+		{
+			type: "openai_input_transformations",
+			details: { transformations: [removal], prefixHashes: { [reasoning.id]: recordedHash } },
+		},
+	]);
+	messages.push(rejected, { ...user, content: "Compare again", timestamp: 3 });
+	await turn();
+
+	expect(sent.map((input) => asRecordArray(input.find((item) => item.role === "user")?.content)[0].type)).toEqual([
+		"input_audio",
+		"input_audio",
+		"input_text",
+		"input_audio",
+		"input_text",
+	]);
+	expect(sent.map((input) => input.flatMap((item) => (item.type === "reasoning" ? [item.id] : [])))).toEqual([
+		[],
+		[reasoning.id],
+		[reasoning.id],
+		[reasoning.id],
+		[],
+	]);
+});
+
 it("cancels the unread Responses body when an onResponse hook rejects", async () => {
 	const cancel = vi.fn<() => void>();
 	const result = await openai(model, context, {

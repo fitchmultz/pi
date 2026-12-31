@@ -587,12 +587,14 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	} = renderResponsesTranscript(model, context, allowedToolCallProviders, options);
 	const tools: OpenAITool[] = convertResponsesTools(requestTools, options?.toolOptions);
 	if (hasVideos) tools.push({ type: "video_read", execution: "client" });
+	const filterKnownRejectedReasoning = (input: ResponseInput) => filterRejectedReasoning(input, removedReasoning);
 	return {
 		input,
 		requestTools: tools,
 		hasVideos,
 		requestEffortBaseline,
 		interleavedToolOutputs,
+		filterKnownRejectedReasoning,
 		// A hook can both invalidate a previously good prefix and restore a previously rejected one.
 		// Keep all candidates until it has finished, even when it replaces the whole payload.
 		async finalizePayload<T extends { input?: ResponseInput | string }>(
@@ -603,7 +605,7 @@ export function prepareResponsesPrompt<TApi extends Api>(
 			const payload = replacement === undefined ? original : (replacement as T);
 			if ((!removedReasoning && !hasVideoCalls) || !Array.isArray(payload.input)) return payload;
 			const replay = hasVideoCalls ? filterUnusableVideoCalls(payload.input) : payload.input;
-			const filtered = filterRejectedReasoning(replay, removedReasoning);
+			const filtered = filterKnownRejectedReasoning(replay);
 			return filtered === payload.input ? payload : { ...payload, input: filtered };
 		},
 	};
