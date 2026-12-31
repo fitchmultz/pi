@@ -105,9 +105,14 @@ function prepareOutputDirectory(outDir, options) {
 	return outputDirectory;
 }
 
-export function produceArtifactSet({ repoRoot, outDir, build = true, offlineModelData = false, force = false, source, npmOptions = {} }) {
+export function produceArtifactSet({ repoRoot, outDir, build = true, offlineModelData = false, includeRoam = false, force = false, source, npmOptions = {} }) {
 	const root = resolve(repoRoot);
 	const packages = getPublicWorkspacePackages(join(root, "packages"));
+	if (includeRoam) {
+		const directory = join(root, "apps", "roam");
+		const { name, version } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+		packages.push({ directory, name, version });
+	}
 	const names = new Set();
 	for (const { name, directory } of packages) {
 		if (typeof name !== "string" || !name.trim()) throw new Error(`Missing package name in ${directory}`);
@@ -117,18 +122,19 @@ export function produceArtifactSet({ repoRoot, outDir, build = true, offlineMode
 	let artifactDirectory;
 	try {
 		artifactDirectory = prepareOutputDirectory(outDir, { force, repoRoot: root });
-		return buildArtifactSet(root, packages, artifactDirectory, build, offlineModelData, source, npmOptions);
+		if (build) {
+			execNpmSync(["run", "clean"], { ...npmOptions, cwd: root, stdio: "inherit" });
+			execNpmSync(["run", offlineModelData ? "build:offline" : "build"], { ...npmOptions, cwd: root, stdio: "inherit" });
+			if (includeRoam) execNpmSync(["run", "build", "-w", "apps/roam"], { ...npmOptions, cwd: root, stdio: "inherit" });
+		}
+		return buildArtifactSet(root, packages, artifactDirectory, source, npmOptions);
 	} catch (error) {
 		if (!outDir && artifactDirectory) rmSync(artifactDirectory, { recursive: true, force: true });
 		throw error;
 	}
 }
 
-function buildArtifactSet(root, packages, artifactDirectory, build, offlineModelData, source, npmOptions) {
-	if (build) {
-		execNpmSync(["run", "clean"], { ...npmOptions, cwd: root, stdio: "inherit" });
-		execNpmSync(["run", offlineModelData ? "build:offline" : "build"], { ...npmOptions, cwd: root, stdio: "inherit" });
-	}
+function buildArtifactSet(root, packages, artifactDirectory, source, npmOptions) {
 	const artifactSource = source === undefined ? getGitSource(root) : source;
 	const packedPackages = packPackages(root, packages, join(artifactDirectory, "tarballs"), npmOptions);
 	const manifest = {

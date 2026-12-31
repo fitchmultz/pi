@@ -1,13 +1,5 @@
 // The package declares only `module`, which bundlers use but Node does not: import the file itself.
-import {
-	fliph,
-	flipv,
-	initSync,
-	PhotonImage,
-	resize,
-	SamplingFilter,
-	type SyncInitInput,
-} from "@silvia-odwyer/photon/photon_rs.js";
+import { fliph, flipv, initSync, PhotonImage, resize, SamplingFilter } from "@silvia-odwyer/photon/photon_rs.js";
 import type { ImageLimits, ImageProcessor, PreparedImage } from "../tools/image-processor.ts";
 import { toBase64 } from "../tools/image-processor.ts";
 import { encodeToFit, fittedSize, type ImageEncoder, type ImageSize, mayReturnAsIs, withinLimits } from "./encode.ts";
@@ -27,7 +19,7 @@ import { exifOrientation } from "./exif.ts";
  * The work runs on the calling thread: about a second and a half for a 12-megapixel photo. Decoding takes the image's
  * RGBA size in WebAssembly memory, which does not shrink again; leave the processor out on memory-constrained hosts.
  */
-export function createPhotonImages(wasm: SyncInitInput): ImageProcessor {
+export function createPhotonImages(wasm: BufferSource | WebAssembly.Module): ImageProcessor {
 	initSync({ module: wasm });
 	return { prepare: async (bytes, mimeType, limits) => prepare(bytes, mimeType, limits) };
 }

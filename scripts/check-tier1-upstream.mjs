@@ -12,6 +12,14 @@ const tier1 = [
 ];
 
 const upstream = requireUpstreamRef();
+const upstreamPaths = new Set(
+	execFileSync("git", ["ls-tree", "-z", "--name-only", upstream, "--", ...tier1], { encoding: "utf8" }).split("\0"),
+);
+for (const file of tier1) {
+	if (!upstreamPaths.has(file)) {
+		throw new Error(`Tier 1 path is missing at ${upstream}: ${file}`);
+	}
+}
 const diff = spawnSync("git", ["diff", "--exit-code", upstream, "--", ...tier1], { stdio: "inherit" });
 if (diff.error) {
 	throw diff.error;

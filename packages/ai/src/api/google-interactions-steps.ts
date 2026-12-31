@@ -1,20 +1,13 @@
 import type { Interactions } from "@google/genai";
+import type { GoogleInteractionsReplay, ModelStep } from "../google-replay.ts";
 import type { AssistantMessage, TextContent, ToolCall } from "../types.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
-import { isModelStep, type ModelStep } from "./google-interactions-projection.ts";
-import type { GoogleInteractionsThreadAnchor } from "./google-interactions-thread.ts";
+import { isModelStep } from "./google-interactions-projection.ts";
 
 export { isModelStep, isSyntheticToolSearchCall, projectTranscript } from "./google-interactions-projection.ts";
-
-export interface GoogleInteractionsReplay {
-	/** Verify Pi has not edited the portable content before reusing signed steps. */
-	contentHash: string;
-	steps: ModelStep[];
-	/** Prefix anchor persisted on completed turns so restarted/resumed sessions can continue via previous_interaction_id. */
-	thread?: GoogleInteractionsThreadAnchor;
-}
+export type { GoogleInteractionsReplay };
 
 export function replayMetadata(output: AssistantMessage, steps: ModelStep[]): GoogleInteractionsReplay | undefined {
 	if (output.content.some((block) => block.type === "toolCall" && block.argumentsError !== undefined)) {

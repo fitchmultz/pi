@@ -87,6 +87,8 @@ export async function buildRelease(dist: string = join(ROAM, "dist")): Promise<B
 		stdio: "inherit",
 	});
 	await copyImportedStyles(dist);
+	// The component test declaration imports page.css for side effects. It exports no bindings.
+	await writeFile(join(dist, "src/web/page.d.css.ts"), "export {};\n");
 	await checkCompiledImports(dist);
 	const files = await readdir(dist, { recursive: true, withFileTypes: true });
 	return {

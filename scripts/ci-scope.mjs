@@ -181,6 +181,12 @@ function macSuitesForPath(path) {
 }
 
 const PR_MAC_OTHER_PATHS = new Set([
+	"packages/tui/native/clipboard.h",
+	"packages/tui/native/compat_c23.h",
+	"packages/tui/native/napi.h",
+	"packages/tui/test/fixtures/compat-c23-test.c",
+	"packages/tui/test/fixtures/clipboard-darwin-test.m",
+	"packages/tui/test/native-c23-checks.ts",
 	"packages/tui/src/native-platform.ts",
 	"packages/tui/test/native-platform.test.ts",
 	"packages/tui/src/wheel-scroll.ts",

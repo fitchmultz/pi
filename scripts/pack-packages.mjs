@@ -12,6 +12,7 @@ Builds every public package and writes one coherent local artifact set.
 Options:
   --out <dir>            Output directory; .artifacts/ is ignored by Git
   --force                Replace an existing output directory
+  --include-roam         Include the Pi Roam app for local plugin consumers
   --offline-model-data   Build with already-hydrated model data
   --skip-build           Pack existing build output without rebuilding
   --help                 Show this help
@@ -22,6 +23,7 @@ const { values } = parseArgs({
 	options: {
 		force: { type: "boolean", default: false },
 		help: { type: "boolean", default: false },
+		"include-roam": { type: "boolean", default: false },
 		"offline-model-data": { type: "boolean", default: false },
 		out: { type: "string" },
 		"skip-build": { type: "boolean", default: false },
@@ -36,6 +38,7 @@ if (!values.out) throw new Error("--out is required");
 const artifactSet = produceArtifactSet({
 	build: !values["skip-build"],
 	force: values.force,
+	includeRoam: values["include-roam"],
 	offlineModelData: values["offline-model-data"],
 	outDir: values.out,
 	repoRoot: process.cwd(),

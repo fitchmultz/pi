@@ -35,7 +35,7 @@ import { DEFAULT_MAX_BYTES, formatCountLimit, formatSize, type TruncationResult,
 export function relativizeFindResultPath(
 	resultPath: string,
 	searchPath: string,
-	pathModule: path.PlatformPath = path,
+	pathModule: typeof path.posix = path,
 ): string {
 	const hadTrailingSeparator =
 		resultPath.endsWith(pathModule.sep) || (pathModule.sep === "\\" && resultPath.endsWith("/"));

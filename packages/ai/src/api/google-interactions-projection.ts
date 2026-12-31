@@ -1,4 +1,5 @@
 import type { Interactions } from "@google/genai";
+import type { ModelStep } from "../google-replay.ts";
 import type {
 	AssistantMessage,
 	InputContent,
@@ -40,7 +41,8 @@ import {
 import { type PlanStrictToolsOptions, planStrictTools } from "./strict-tool-limits.ts";
 import { canReplayGoogleThoughtSignature, transformMessages } from "./transform-messages.ts";
 
-export type ModelStep = Exclude<Interactions.Step, { type: "user_input" | "function_result" | "system_input" }>;
+export type { ModelStep };
+
 type ProjectedFunctionResult = Interactions.FunctionResultStep & {
 	result: (Interactions.Content | Interactions.Function)[] | string;
 };

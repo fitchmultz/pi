@@ -44,7 +44,7 @@ function CounterScreen({ held }: ThingViewProps<typeof CounterKind, ["count"]>) 
 					{t("increment")}
 				</Button>
 			)}
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

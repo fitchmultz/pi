@@ -154,6 +154,7 @@
 
 ### Fixed
 
+- Extensions can type-check against current Node path definitions without importing browser-only image or Google SDK types.
 - Added POSIX parent-directory `fsync` to `atomicWriteFileSync` and `background_command` job persistence so renamed state files survive crashes cleanly.
 - Managed restart reconciles saved extension flags with the current definitions and launch overrides, preserves the current session if a handoff is canceled, and rolls back once if the replacement fails to start.
 - Restart verifies the saved journal against disk, including changes made by extension renderers, and reports progress through both passes of large-journal hydration without loading inactive history.

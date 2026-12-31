@@ -173,6 +173,18 @@ jobs:
       - name: Public package consumer installs
         run: ./test.sh -- npm run check:package-install
 
+      - name: Setup Pi Roam release Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.15.1"
+          package-manager-cache: false
+
+      - name: Build Pi Roam package
+        run: npm run build --workspace apps/roam
+
+      - name: Strict packed SDK declarations
+        run: ./test.sh -- npm run check:packed-declarations
+
   # Linux runs in parallel with macOS capacity selection.
   test:
     name: ${{ matrix.label }}

@@ -81,7 +81,7 @@ function NewDocumentForm({ workspace, close }: { readonly workspace: WorkspaceId
 			<Button hierarchy="primary" pending={action.pending} disabled={name.trim() === ""} onClick={make}>
 				{t("make")}
 			</Button>
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

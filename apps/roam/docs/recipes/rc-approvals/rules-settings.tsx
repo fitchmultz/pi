@@ -49,7 +49,7 @@ export function RulesSettings({ held, readOnly }: ThingSettingsProps<typeof Rule
 			<Button data-approvals-save disabled={draft === undefined} pending={action.pending} onClick={save}>
 				{t("save")}
 			</Button>
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

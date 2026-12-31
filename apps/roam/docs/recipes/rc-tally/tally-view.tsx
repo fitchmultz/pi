@@ -47,7 +47,7 @@ export function TallyScreen({ held, route }: ThingViewProps<typeof TallyKind, ty
 			>
 				{t("goal")}
 			</Button>
-			<ErrorLine text={action.error} />
+			{action.error !== undefined && <ErrorLine text={action.error} />}
 		</Stack>
 	);
 }

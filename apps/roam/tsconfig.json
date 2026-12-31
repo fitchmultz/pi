@@ -2,6 +2,7 @@
 	"extends": "../../tsconfig.json",
 	"compilerOptions": {
 		"noEmit": true,
+		"skipLibCheck": false,
 		"module": "NodeNext",
 		"moduleResolution": "NodeNext",
 		"lib": ["ES2024", "ES2026.TypedArrays", "DOM", "DOM.Iterable"],

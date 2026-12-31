@@ -2,22 +2,22 @@
 // A principal is who someone is, never what they may do: that (being the owner among it) is data of apps and plugins,
 // read live by admissions. The API's modules ship this file.
 
-import { lit, obj, opt, type Static, str, union } from "@earendil-works/chord";
+import { lit, obj, opt, type Schema, type Static, str, union } from "@earendil-works/chord";
 import { type CallerKey, PersonId, SessionId, SignInId } from "./api/v1/shared/ids.ts";
+
+const PersonFields = { kind: lit("person"), person: PersonId, name: str(), signIn: opt(SignInId) };
+const Worker = obj({ kind: lit("worker"), session: SessionId });
+const Server = obj({ kind: lit("server") });
 
 /**
  * Who someone is in Pi Roam: a person (an owner is one: their row in the things store has the owner flag), a session's
  * worker, or the server. A person signed in carries the sign-in it came with (`signIn`, its id): the base records each
  * link under it, so a revoke closes that sign-in's links; absent for a person server code acts as.
  */
-export const PiRoamPrincipal = union([
-	obj({ kind: lit("person"), person: PersonId, name: str(), signIn: opt(SignInId) }),
-	obj({ kind: lit("worker"), session: SessionId }),
-	obj({ kind: lit("server") }),
-]);
+export const PiRoamPrincipal: Schema<PiRoamPrincipal> = union([obj(PersonFields), Worker, Server]);
 
-/** Who someone is in Pi Roam (see `PiRoamPrincipal`). */
-export type PiRoamPrincipal = Static<typeof PiRoamPrincipal>;
+/** Who someone is in Pi Roam. A sign-in is omitted when absent, as principals are JSON. */
+export type PiRoamPrincipal = Static<ReturnType<typeof obj<typeof PersonFields>> | typeof Worker | typeof Server>;
 
 /** Pi Roam's API: its package and its versions (newest first). */
 export const API = { name: "@earendil-works/pi-roam", versions: ["v1"] } as const;

@@ -1,4 +1,6 @@
 import type { GoogleGenAIRequestOptions, Interactions } from "@google/genai";
+import type { GoogleInteractionsOptions } from "../google-options.ts";
+import type { GoogleInteractionsReplay } from "../google-replay.ts";
 import { calculateCost, clampThinkingLevel, hasApi } from "../models.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
@@ -12,7 +14,6 @@ import type {
 	ProviderRequestOptions,
 	SimpleStreamOptions,
 	StreamFunction,
-	StreamOptions,
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
@@ -35,7 +36,6 @@ import {
 } from "./google-client.ts";
 import { classifyGoogleInteractionsError } from "./google-interactions-errors.ts";
 import {
-	type GoogleInteractionsReplay,
 	InteractionSteps,
 	isModelStep,
 	isSyntheticToolSearchCall,
@@ -64,7 +64,7 @@ import {
 import { buildStreamOptions, clampMaxTokensToContext } from "./simple-options.ts";
 import { createStrictToolLimitSessionTracker } from "./strict-tool-limits.ts";
 
-export type { GoogleInteractionsReplay } from "./google-interactions-steps.ts";
+export type { GoogleInteractionsOptions, GoogleInteractionsReplay };
 
 type InteractionModel = Model<"google-interactions">;
 type Request = Interactions.InteractionCreateParams.CreateModelInteractionParams;
@@ -80,18 +80,6 @@ type SseEvent = Interactions.InteractionSSEEvent;
 const MAX_LONG_DECODE_TOKENS = 1_048_576;
 const MAX_FOREGROUND_HOPS = MAX_LONG_DECODE_TOKENS / 65_536;
 const MAX_CHECKPOINT_RETRIES = 3;
-
-/** Google Interactions options. Use `store: false` to opt out of Google-side history. */
-export interface GoogleInteractionsOptions extends StreamOptions {
-	store?: boolean;
-	background?: boolean;
-	/** With background: true, stream the stored job here instead of returning a deferred handle. */
-	stream?: boolean;
-	toolChoice?: "auto" | "none" | "any";
-	thinkingLevel?: "minimal" | "low" | "medium" | "high" | "xhigh";
-	thinkingSummaries?: "auto" | "none";
-	serviceTier?: "standard" | "flex" | "priority";
-}
 
 export const stream: StreamFunction<"google-interactions", GoogleInteractionsOptions> = (model, context, options) =>
 	streamInteractions(model, context, options, false);

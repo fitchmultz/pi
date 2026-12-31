@@ -21,6 +21,7 @@ import {
 	obj,
 	oneOf,
 	opt,
+	type Schema,
 	Server,
 	type Static,
 	str,
@@ -164,13 +165,7 @@ export type LoginSourceInfo = Static<typeof LoginSourceInfo>;
 /** A model's prices per million tokens: input, output, cache reads and writes. */
 export const ModelCost = obj({ input: num(), output: num(), cacheRead: num(), cacheWrite: num() });
 
-/**
- * A model's summary, as pickers, `models__list` and the Settings part show it (one model's definition: `definition`).
- * `thinkingLevels`: the levels it runs at, in `THINKING_LEVELS`' order (pi-ai's `getSupportedThinkingLevels`; `off`
- * alone for a model that doesn't reason). A choice of another level runs at the nearest of them, the next higher one
- * first.
- */
-export const ModelInfo = obj({
+const ModelInfoFields = {
 	model: ModelId,
 	provider: opt(str()),
 	api: opt(str()),
@@ -181,10 +176,19 @@ export const ModelInfo = obj({
 	googleApi: opt(GoogleApi),
 	contextWindow: num(),
 	cost: ModelCost,
-});
+};
+type ModelInfoValue = Static<ReturnType<typeof obj<typeof ModelInfoFields>>>;
 
-/** A model's summary (see `ModelInfo`). */
-export type ModelInfo = Static<typeof ModelInfo>;
+/**
+ * A model's summary, as pickers, `models__list` and the Settings part show it (one model's definition: `definition`).
+ * `thinkingLevels`: the levels it runs at, in `THINKING_LEVELS`' order (pi-ai's `getSupportedThinkingLevels`; `off`
+ * alone for a model that doesn't reason). A choice of another level runs at the nearest of them, the next higher one
+ * first.
+ */
+export const ModelInfo: Schema<ModelInfo> = obj(ModelInfoFields);
+
+/** The named map keeps declaration emit from widening optional fields to include undefined in lists. */
+export type ModelInfo = { [K in keyof ModelInfoValue]: ModelInfoValue[K] };
 
 /**
  * Whether a model provider's models can be listed now: `listed` (its `models` list says which), or `failed` with why

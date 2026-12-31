@@ -7,16 +7,29 @@ import {
 	IMAGE_CONVERT_PNG_WORKER_RESPONSE_TYPE,
 	IMAGE_ENCODE_WEBP_LOSSLESS_WORKER_RESPONSE_TYPE,
 	IMAGE_RESIZE_WORKER_RESPONSE_TYPE,
-	type ImageResizeOptions,
-	type ResizedImage,
+	DEFAULT_IMAGE_RESIZE_MAX_BYTES as maxBytes,
 	resizeImageInProcess,
 } from "./image-resize-core.ts";
 
-export {
-	DEFAULT_IMAGE_RESIZE_MAX_BYTES,
-	type ImageResizeOptions,
-	type ResizedImage,
-} from "./image-resize-core.ts";
+// Keep Photon's implementation declarations out of the public SDK.
+export const DEFAULT_IMAGE_RESIZE_MAX_BYTES = maxBytes;
+
+export interface ImageResizeOptions {
+	maxWidth?: number; // Default: 2000
+	maxHeight?: number; // Default: 2000
+	maxBytes?: number; // Default: 4.5 MiB of base64 payload
+	jpegQuality?: number; // Default: 80
+}
+
+export interface ResizedImage {
+	data: string; // base64
+	mimeType: string;
+	originalWidth: number;
+	originalHeight: number;
+	width: number;
+	height: number;
+	wasResized: boolean;
+}
 
 type WorkerReply<TResult> = { type: string; result: TResult; reusable?: boolean } | { type: string; error: string };
 

@@ -287,7 +287,7 @@ const agent = useSessionAgent(session, ["main"]); // the composer: its conversat
 // right
 const action = useAction(held);
 <Button onClick={() => action.run((ctx) => write.add({ text }, ctx))}>Add</Button>
-<ErrorLine text={action.error} />
+{action.error !== undefined && <ErrorLine text={action.error} />}
 ```
 
 - A reference no component uses lingers 30 s, still following: Back within that time sends nothing. At most 256

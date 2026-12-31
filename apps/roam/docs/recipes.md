@@ -2,7 +2,7 @@
 
 Each recipe is a task: how, the code, the rules that bite, a test, and where to read more. Read them by heading;
 [`plugins.md`](plugins.md), [`things.md`](things.md) and the other area docs keep the rules, and
-[`target-api.md`](target-api.md) is the design. The code is ten small plugins in [`recipes/`](recipes/): `rc-counter`
+[`target-api.md`](target-api.md) is the design. The code is eleven small plugins in [`recipes/`](recipes/): `rc-counter`
 (the smallest whole plugin: a kind with a view), `rc-pad` (a text people and agents edit at once), `rc-tally` (a kind:
 a number people and agents count up), `rc-team`
 (workspace kinds, apps and the page), `rc-gauge` (an interface), `rc-desk` (a place kind whose folder people with
@@ -11,6 +11,9 @@ server), `rc-dice` (tools for the agents, a switch per tool), `rc-approvals` (a 
 and approvals) and `rc-scratch` (a folder per session, removed when the session is archived or removed). Every block below is an excerpt from those checked files,
 with the imports it uses; `cd apps/roam && npm run check` type-checks them and `npm run test:recipes` runs their tests
 (`rc-pad` has none of its own: its tests are the base's, named in its section).
+The npm package includes the portable tests. Run the message catalog checks, `rc-runs/test/runs.test.tsx`, and
+`rc-team/test/server.test.ts` from the Pi checkout with `cd apps/roam && npm run test:recipes`. They use the
+repository's internal test server and fixtures.
 They aren't installed: copy one into a plugin root (its own repository: one plugin, no `package.json` needed
 without dependencies), or into `apps/roam/plugins/<name>/` (fixing its relative test imports), and rename. Every name they
 declare is their plugin name's (`acme.counter`, `acme.tally`, `acme.team`, `acme.gauge`, `acme.desk`, `acme.runs`,
@@ -151,7 +154,7 @@ function CounterScreen({ held }: ThingViewProps<typeof CounterKind, ["count"]>) 
           {t("increment")}
         </Button>
       )}
-      <ErrorLine text={action.error} />
+      {action.error !== undefined && <ErrorLine text={action.error} />}
     </Stack>
   );
 }
@@ -629,7 +632,7 @@ export function TallySettings({ held, readOnly }: ThingSettingsProps<typeof Tall
           onBlur={save}
         />
       )}
-      <ErrorLine text={action.error} />
+      {action.error !== undefined && <ErrorLine text={action.error} />}
     </Stack>
   );
 }
@@ -1461,7 +1464,7 @@ export const MOTD_READ = ["text"] as const;
 export function MotdSettings({ held, readOnly }: ThingSettingsProps<typeof MotdKind, typeof MOTD_READ>) {
 	const { text } = held.data;
 	const edit = readOnly ? undefined : held.can.edit;
-	// … the field, written on blur (`rc-tally/tally-settings.tsx`'s pattern), and `<ErrorLine text={action.error} />`
+	// … the field, written on blur (`rc-tally/tally-settings.tsx`'s pattern), and `{action.error !== undefined && <ErrorLine text={action.error} />}`
 }
 ```
 
@@ -2510,7 +2513,7 @@ export function Documents({ workspace }: WorkspaceViewProps) {
           {t("more")}
         </Button>
       )}
-      <ErrorLine text={action.error} />
+      {action.error !== undefined && <ErrorLine text={action.error} />}
     </Stack>
   );
 }
@@ -2841,7 +2844,7 @@ export function Sessions({ workspace }: WorkspaceViewProps) {
           {t("more")}
         </Button>
       )}
-      <ErrorLine text={action.error} />
+      {action.error !== undefined && <ErrorLine text={action.error} />}
     </Stack>
   );
 }
@@ -3858,7 +3861,7 @@ export function TallyScreen({ held, route }: ThingViewProps<typeof TallyKind, ty
       >
         {t("goal")}
       </Button>
-      <ErrorLine text={action.error} />
+      {action.error !== undefined && <ErrorLine text={action.error} />}
     </Stack>
   );
 }

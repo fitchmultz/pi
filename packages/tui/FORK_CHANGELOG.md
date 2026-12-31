@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- The native clipboard checks cover standalone headers, dynamic stack allocations, and forced C23 fallbacks. Corrected FreeBSD feature thresholds for memory wiping and aligned release.
 - Wiped X11 authorization cookies on teardown and fixed a leak in `open_clipboard` on Linux native clipboard access.
 - Fullscreen exit restores the full transcript without repainting the alternate screen, and waits for any replacement image encodes started by a resize before printing to scrollback.
 - Fullscreen startup reuses the tmux client snapshot, and main-screen resizes refresh it without blocking input. Flushing image encoders waits for work started before a reset.

@@ -46,6 +46,7 @@ const STEPS = [
 	["entry graphs", ROOT, ["scripts/check-entry-graphs.mjs"]],
 	["coding-agent install lock", ROOT, ["scripts/generate-coding-agent-install-lock.mjs", "--check"]],
 	["tsc", ROOT, [TSC, "--noEmit", ...incremental("root")]],
+	["tsc evals", ROOT, [TSC, "--noEmit", "-p", "packages/evals/tsconfig.json", ...incremental("evals")]],
 	[
 		"tsc coding-agent examples",
 		ROOT,

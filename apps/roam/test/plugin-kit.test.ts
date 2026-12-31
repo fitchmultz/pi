@@ -1,6 +1,6 @@
 // The config bases Pi Roam ships for plugin repositories (`config/`, exported as
 // `@earendil-works/pi-roam/tsconfig.plugin.json` and `@earendil-works/pi-roam/biome.plugin.json`) hold Pi Roam's own
-// rules: each compiler option the tsconfig base sets is Pi Roam's effective one (`tsc --showConfig`), and the Biome
+// rules: the plugin base adds exact optional properties to Pi Roam's options (`tsc --showConfig`), and the Biome
 // base's formatter and linter are `apps/roam/biome.json`'s (Pi Roam keeps its own file: its WASM fallback,
 // `scripts/biome-check.mjs`, reads no `extends`). A scratch repository outside the checkout, `@earendil-works/pi-roam`
 // linked into its `node_modules`, extends both by the package's name as a plugin repository does: TypeScript and Biome
@@ -51,7 +51,12 @@ async function json(path: string): Promise<Record<string, unknown>> {
 describe("the shipped config bases", () => {
 	it("the tsconfig base sets Pi Roam's own compiler options, and the stylesheet modules' types", async () => {
 		const base = await shownOptions("config/tsconfig.plugin.json");
-		const own = await shownOptions("tsconfig.json");
+		const own: Record<string, unknown> = {
+			...(await shownOptions("tsconfig.json")),
+			exactOptionalPropertyTypes: true,
+		};
+		assert.equal(base.exactOptionalPropertyTypes, true);
+		assert.equal(base.skipLibCheck, false);
 		for (const [option, value] of Object.entries(base)) assert.deepEqual(value, own[option], option);
 		assert.deepEqual((await json("config/tsconfig.plugin.json")).files, ["../src/api/v1/web/css.d.ts"]);
 		assert.equal(base.customConditions, undefined, "types come from Pi Roam's dist, never its sources");

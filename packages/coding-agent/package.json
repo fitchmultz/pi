@@ -72,7 +72,7 @@
 		"jiti": "2.7.0",
 		"lovely-mermaid": "0.3.3",
 		"lru-cache": "11.5.3",
-		"minimatch": "11.0.21",
+		"minimatch": "11.0.31",
 		"p-limit": "7.3.3",
 		"proper-lockfile": "4.1.2",
 		"quickjs-wasi": "3.6.4",
@@ -98,7 +98,7 @@
 		"@types/proper-lockfile": "4.1.4",
 		"@types/semver": "7.8.0",
 		"marked": "18.2.1",
-		"vitest": "5.1.1"
+		"vitest": "5.1.2"
 	},
 	"keywords": [
 		"coding-agent",

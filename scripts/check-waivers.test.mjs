@@ -29,7 +29,7 @@ await test("distinguishes active, stale, broken, expired, and orphaned waivers",
 	const file = join(dir, "record.json");
 	const fixture = {
 		standards: [
-			{ slug: "agent-baseline", version: "v1.8", url: "https://fitchhub.com/standards/agent-baseline/v1.8.md" },
+			{ slug: "agent-baseline", version: "v1.9", url: "https://fitchhub.com/standards/agent-baseline/v1.9.md" },
 		],
 		waivers: [],
 	};
@@ -43,8 +43,15 @@ await test("distinguishes active, stale, broken, expired, and orphaned waivers",
 		compensatingCheck: "Unit test",
 		removalCommand: "exit 1",
 	};
-	/** @type {readonly [Partial<typeof waiver & { expiresOn: string }>, RegExp | undefined][]} */
+	writeFileSync(file, JSON.stringify({ ...fixture, $schema: "https:example.com" }));
+	assert.match(validate(["--file", file]).stderr, /record\.\$schema: must be a valid https/);
+	/** @type {readonly [Partial<typeof waiver & { expiresOn: string, decidedBy: string, decisionRef: string, program: string }>, RegExp | undefined][]} */
 	const cases = [
+		[{ rule: "agent-baseline/workflow-pin", scope: ".github/workflows/ci.yml" }, undefined],
+		[{ rule: "agent-baseline/workflow-pin", scope: ".github/workflows" }, /requires an exact/],
+		[{ rule: "agent-baseline/workflow-pin", scope: ".github/workflows/absent.yml" }, /not a Git-tracked workflow/],
+		[{ decidedBy: "delegate" }, /decisionRef: required/],
+		[{ decidedBy: "delegate", decisionRef: "test", program: "fixture" }, undefined],
 		[{ removalCommand: "exit 1" }, undefined],
 		[{ removalCommand: "exit 0" }, /stale: removalCommand exited 0/],
 		[{ removalCommand: "exit 2" }, /broken removalCommand exited 2/],

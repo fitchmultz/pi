@@ -624,8 +624,8 @@ const HELLO = {
 			moduleResolution: "NodeNext",
 			allowImportingTsExtensions: true,
 			noEmit: true,
-			skipLibCheck: true,
-			types: [],
+			exactOptionalPropertyTypes: true,
+			types: ["node"],
 		},
 		include: ["contract.ts", "server.ts", "worker.ts"],
 	}),
@@ -795,14 +795,14 @@ const TS_LIBRARY = /\/lib\/lib\.[\w.]+\.d\.ts$/;
 const PAGE_OPTIONS = {
 	strict: true,
 	target: "ES2024",
-	lib: ["ES2024", "DOM", "DOM.Iterable"],
+	lib: ["ES2024", "ES2026.TypedArrays", "DOM", "DOM.Iterable"],
 	module: "NodeNext",
 	moduleResolution: "NodeNext",
 	jsx: "react-jsx",
 	allowImportingTsExtensions: true,
 	noEmit: true,
-	skipLibCheck: true,
-	types: [],
+	exactOptionalPropertyTypes: true,
+	types: ["node"],
 };
 
 /** A third-party web facet as its author writes it, importing the page's packages, with only the release to resolve. */
