@@ -17,6 +17,37 @@ import { ownedSlice } from "./text.ts";
 
 export const MAX_PROVIDER_ERROR_BODY_CHARS = 4000;
 
+export function getProviderErrorCode(error: unknown): string | undefined {
+	if (typeof error !== "object" || error === null) {
+		return undefined;
+	}
+	if ("code" in error && typeof error.code === "string" && error.code.trim().length > 0) {
+		return error.code;
+	}
+	return "type" in error && typeof error.type === "string" && error.type.trim().length > 0 ? error.type : undefined;
+}
+
+function hasRetryStopHeader(error: unknown): boolean {
+	if (typeof error !== "object" || error === null || !("headers" in error)) {
+		return false;
+	}
+	const { headers } = error;
+	if (headers instanceof Headers) {
+		return headers.get("x-should-retry") === "false";
+	}
+	return (
+		isPlainNonEmptyObject(headers) &&
+		Object.entries(headers).some(([name, value]) => name.toLowerCase() === "x-should-retry" && value === "false")
+	);
+}
+
+export function providerRetryDisabled(error: unknown): boolean {
+	return (
+		hasRetryStopHeader(error) ||
+		(typeof error === "object" && error !== null && "error" in error && hasRetryStopHeader(error.error))
+	);
+}
+
 export interface NormalizedProviderError {
 	/** HTTP status code, when one could be extracted from the SDK error object. */
 	status?: number;

@@ -5,14 +5,20 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type AudioContent,
+	fauxAssistantMessage,
+	fauxToolCall,
 	type JsonObject,
 	type Message,
 	normalizeContext,
 	type StreamOptions,
 	type ToolCall,
+	type TranscriptContext,
 	type VideoContent,
 } from "@earendil-works/pi-ai";
+import { stream as streamResponses } from "@earendil-works/pi-ai/api/openai-responses";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { Guard } from "typebox/guard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientVideoRuntime } from "../src/core/video/client.ts";
 import { VideoRuntime } from "../src/core/video/runtime.ts";
@@ -47,11 +53,13 @@ function ids(messages: Message[]): string[] {
 	});
 }
 
-function native(video_id: string, type: "video_read_call" | "video_metadata_call") {
+function native(
+	video_id: string,
+	type: "video_read_call" | "video_metadata_call",
+	modalities: ("frames" | "audio")[] = ["frames"],
+) {
 	const args: JsonObject =
-		type === "video_metadata_call"
-			? { video_id }
-			: { video_id, start_seconds: 0, end_seconds: 1, modalities: ["frames"] };
+		type === "video_metadata_call" ? { video_id } : { video_id, start_seconds: 0, end_seconds: 1, modalities };
 	const item = {
 		type,
 		call_id: "call_1",
@@ -415,5 +423,185 @@ describe.runIf(installed)("Astra client media", () => {
 		rmSync(path);
 		expect(await client.apply(payload, target)).toEqual(applied);
 		expect(await client.apply(payload, { ...model, inputLimits: { maxRequestBytes: 10_000 } })).toEqual(payload);
+	});
+
+	it.each([
+		{
+			name: "recordings first, with audio added by a tool hook",
+			durations: [699, 699],
+			omits: 0,
+			keepsSoundtrack: true,
+			patchRead: true,
+		},
+		{ name: "soundtrack first", durations: [699, 699], keepsSoundtrack: false },
+		{ name: "both fit", durations: [698, 699], keepsSoundtrack: true },
+		{
+			name: "older tool recording fits after skipping a newer one",
+			durations: [200, 699, 699],
+			omits: 1,
+			keepsSoundtrack: true,
+			tool: true,
+		},
+	])("shares the decoded audio budget on the Responses wire: $name", async (test) => {
+		const withAudio = join(folder, "clip with soundtrack.mkv");
+		execFileSync("ffmpeg", [
+			"-v",
+			"error",
+			"-i",
+			path,
+			"-f",
+			"lavfi",
+			"-i",
+			"anullsrc=r=24000:cl=mono",
+			"-c:v",
+			"copy",
+			"-c:a",
+			"pcm_s16le",
+			"-t",
+			"1",
+			withAudio,
+		]);
+		const original = prompt({ type: "video", mimeType: video.mimeType, source: await mediaFileSource(withAudio) });
+		const [videoId] = ids((await runtime.prepare(model, original, {})).messages);
+		const read = native(videoId, "video_read_call", test.patchRead === true ? ["frames"] : ["frames", "audio"]);
+		// A tool_call hook can patch the executed args without rewriting the signed call.
+		const videoTool = client.toolForCall(read.call, original.messages);
+		assert(videoTool);
+		const videoResult = await videoTool.execute(read.call.id, {
+			...read.call.arguments,
+			modalities: ["frames", "audio"],
+		});
+		const assistant: Message = {
+			...fauxAssistantMessage(read.call, { stopReason: "toolUse", timestamp: 3 }),
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+		};
+		const receipt: Message = {
+			role: "toolResult",
+			toolName: read.item.type,
+			toolCallId: read.call.id,
+			isError: false,
+			content: videoResult.content,
+			timestamp: 4,
+		};
+		// Silent AAC keeps these long recordings small. Reuse identical bytes when durations match.
+		const recordings = test.durations.map((durationSec): AudioContent => {
+			const clip = join(folder, `recording-${durationSec}.m4a`);
+			if (!existsSync(clip)) {
+				execFileSync("ffmpeg", [
+					"-v",
+					"error",
+					"-f",
+					"lavfi",
+					"-i",
+					"anullsrc=r=24000:cl=mono",
+					"-t",
+					String(durationSec),
+					"-c:a",
+					"aac",
+					clip,
+				]);
+			}
+			return { type: "audio", mimeType: "audio/mp4", data: readFileSync(clip).toString("base64"), durationSec };
+		});
+		const caption = "Recordings to compare";
+		const content = [{ type: "text", text: caption } as const, ...recordings];
+		const recordingsFirst = test.keepsSoundtrack;
+		const toolResult = test.tool === true;
+		const tool = fauxToolCall("read", {}, { id: "call_recordings" });
+		const recordingTurn: Message[] = toolResult
+			? [
+					fauxAssistantMessage(tool, { stopReason: "toolUse", timestamp: 1 }),
+					{
+						role: "toolResult",
+						toolCallId: tool.id,
+						toolName: tool.name,
+						isError: false,
+						content,
+						timestamp: 2,
+					},
+				]
+			: [{ role: "user", content, timestamp: recordingsFirst ? 2 : 5 }];
+		const readTurn = [assistant, receipt];
+		const context = normalizeContext({
+			messages: [
+				...original.messages,
+				...(recordingsFirst ? recordingTurn : readTurn),
+				...(recordingsFirst ? readTurn : recordingTurn),
+			],
+		});
+		const unchanged = structuredClone(context.messages);
+		async function send(transcript: TranscriptContext) {
+			const hook = vi.fn<NonNullable<StreamOptions["onPayload"]>>((payload) => structuredClone(payload));
+			let request: unknown;
+			const fetch = vi.fn<NonNullable<StreamOptions["fetch"]>>(async (_url, init) => {
+				assert(typeof init?.body === "string");
+				request = JSON.parse(init.body);
+				return new Response(
+					'data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}\n\n',
+					{ headers: { "Content-Type": "text/event-stream" } },
+				);
+			});
+			const options: StreamOptions = {
+				apiKey: "sk-test",
+				maxRetries: 0,
+				transport: "sse",
+				onPayload: hook,
+				fetch,
+			};
+			const prepared = await runtime.prepare(model, transcript, options);
+			const result = await streamResponses(model, prepared, options).result();
+			expect(result.stopReason, result.errorMessage).toBe("stop");
+			expect(hook).toHaveBeenCalledTimes(1);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			const input = getPayloadInput(request);
+			const replay = input.find((item) => Guard.IsObjectNotArray(item) && item.type === "video_read_call_output");
+			assert(Guard.IsObjectNotArray(replay) && Guard.IsObjectNotArray(replay.output));
+			const frames: unknown = replay.output.frames;
+			const audio: unknown = replay.output.audio;
+			if (audio === undefined) {
+				return { input, frames, soundtrack: undefined };
+			}
+			const prefix = "data:audio/wav;base64,";
+			assert(
+				Guard.IsObjectNotArray(audio) && typeof audio.audio_url === "string" && audio.audio_url.startsWith(prefix),
+			);
+			const wav = Buffer.from(audio.audio_url.slice(prefix.length), "base64");
+			// Count PCM samples per channel, as Responses does.
+			const soundtrack = { rate: wav.readUInt32LE(24), samples: wav.readUInt32LE(40) / wav.readUInt16LE(32) };
+			return { input, frames, soundtrack };
+		}
+
+		const { input, frames, soundtrack } = await send(context);
+		const pngDataUrl: unknown = expect.stringMatching(/^data:image\/png;base64,/);
+		expect(frames).toEqual([{ timestamp_seconds: 0, image_url: pngDataUrl }]);
+		const recordingItem = recordingsFirst ? input[toolResult ? 2 : 1] : input.at(-1);
+		assert(Guard.IsObjectNotArray(recordingItem));
+		const wireContent: unknown = toolResult ? recordingItem.output : recordingItem.content;
+		assert(Array.isArray(wireContent));
+		const wireParts: unknown[] = wireContent;
+		const inlineSeconds = test.durations.reduce((seconds, duration, index) => {
+			const part = wireParts[index + 1];
+			return seconds + (Guard.IsObjectNotArray(part) && part.type === "input_audio" ? duration : 0);
+		}, 0);
+		expect((inlineSeconds * 24_000 + (soundtrack?.samples ?? 0)) * 2).toBeLessThanOrEqual(64 * 1024 * 1024);
+		expect(wireParts).toEqual([
+			{ type: "input_text", text: caption },
+			...recordings.map(({ mimeType, data }, index) =>
+				index === test.omits
+					? {
+							type: "input_text",
+							text: `(${toolResult ? "tool " : ""}audio omitted: exceeds the combined audio input limit of 64 MiB decoded audio)`,
+						}
+					: { type: "input_audio", audio_url: `data:${mimeType};base64,${data}` },
+			),
+		]);
+		const fullSoundtrack = { rate: 24_000, samples: 24_000 };
+		expect(soundtrack).toEqual(test.keepsSoundtrack ? fullSoundtrack : undefined);
+		expect(context.messages).toEqual(unchanged);
+		const replay = await send(normalizeContext({ messages: [...original.messages, ...readTurn] }));
+		expect(replay.frames).toEqual(frames);
+		expect(replay.soundtrack).toEqual(fullSoundtrack);
 	});
 });

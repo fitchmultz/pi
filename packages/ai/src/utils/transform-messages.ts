@@ -189,6 +189,25 @@ export function downgradeUnsupportedMedia(messages: Message[], model: Model<Api>
 	return projectInput(messages, model, "all");
 }
 
+/** A replayed native read can attach audio after projection, including when a tool hook changes modalities. */
+export function mayReplayResponsesVideoAudio(messages: readonly Message[], model: Model<Api>): boolean {
+	return (
+		isResponsesApi(model.api) &&
+		model.input.includes("audio") &&
+		model.input.includes("video") &&
+		messages.some(
+			(message) =>
+				message.role === "assistant" &&
+				matchesModel(message, model) &&
+				!missingContent(message.content) &&
+				!isSkippedAssistantTurn(message) &&
+				message.content.some(
+					(block) => block.type === "toolCall" && getRecordedVideoCall(block)?.type === "video_read_call",
+				),
+		)
+	);
+}
+
 /** Index of the full-window checkpoint, or -1 when replaying a prefix block or no block. */
 export function getProviderSummaryBoundary(
 	messages: readonly { role: string; providerSummaryBoundary?: true }[],
@@ -428,7 +447,10 @@ function projectInput(messages: Message[], model: Model<Api>, media: "gateway" |
 	if (requestMediaMessages) {
 		// Apply request-wide limits newest first, but leave each kept block in its original position.
 		const projectDocument = omitDocuments ? undefined : documentProjector(model, media);
-		const projectRecording = budgetAudio ? responsesAudioRequestProjector() : undefined;
+		// Native video adds measured soundtrack audio in onPayload. Keep all eligible recordings
+		// until Responses can fit both sources together, so an older clip can still fill the gap.
+		const deferAudio = budgetAudio && media === "all" && mayReplayResponsesVideoAudio(messages, model);
+		const projectRecording = budgetAudio && !deferAudio ? responsesAudioRequestProjector() : undefined;
 		for (const { index, message, content } of requestMediaMessages.reverse()) {
 			const updated = projectRequestMedia(content, message.role, projectDocument, projectRecording, media);
 			if (!updated) {

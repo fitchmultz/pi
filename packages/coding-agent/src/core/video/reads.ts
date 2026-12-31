@@ -6,7 +6,6 @@ import { raceWithAbortSignal } from "../../utils/abort.ts";
 import {
 	type ClientVideoRead,
 	type ClientVideoSource,
-	clientVideoAudioBudget,
 	readClientVideo,
 	type readParameters,
 	tileMessage,
@@ -25,7 +24,7 @@ const replay =
 const replayBytes = Buffer.byteLength(JSON.stringify(replay));
 
 function diagnostic(output: string): Slice {
-	return { output, audioBytes: 0, bytes: Buffer.byteLength(JSON.stringify(output)) };
+	return { output, bytes: Buffer.byteLength(JSON.stringify(output)) };
 }
 
 class VideoReadEntry {
@@ -148,17 +147,15 @@ export class ClientVideoReads {
 		}
 		const max = Math.min(limit, constants.MAX_STRING_LENGTH);
 		let remaining = max - Buffer.byteLength(JSON.stringify(payload));
-		let audio = clientVideoAudioBudget;
 		const input = target.items.slice();
 		// Newest first. A tile notice is a separate input item: the output can hold either media or text.
 		for (const match of matches.reverse()) {
 			const available = remaining + replayBytes;
-			const applied = await this.resolveMatch(match, available, audio, max, signal);
+			const applied = await this.resolveMatch(match, available, max, signal);
 			if (!applied) {
 				continue;
 			}
 			remaining = applied.remaining;
-			audio = applied.audio;
 			input[match.index] = { ...match.item, output: applied.slice.output };
 			if (applied.slice.tileNotice !== undefined && applied.slice.tileNotice !== "") {
 				input.splice(match.index + 1, 0, tileMessage(applied.slice.tileNotice));
@@ -179,17 +176,16 @@ export class ClientVideoReads {
 	private async resolveMatch(
 		match: MatchedRead,
 		available: number,
-		audio: number,
 		max: number,
 		signal: AbortSignal | undefined,
-	): Promise<{ slice: Slice; remaining: number; audio: number } | undefined> {
+	): Promise<{ slice: Slice; remaining: number } | undefined> {
 		const slice = await match.read.getSlice(available, signal);
 		const bytes = slice.bytes + tileMessageBytes(slice.tileNotice);
 		this.recordBytes(match.callId, match.read, bytes, max);
-		if (bytes > available || slice.audioBytes > audio) {
+		if (bytes > available) {
 			return undefined;
 		}
-		return { slice, remaining: available - bytes, audio: audio - slice.audioBytes };
+		return { slice, remaining: available - bytes };
 	}
 
 	private recordBytes(callId: string, read: VideoReadEntry, bytes: number, max: number): void {

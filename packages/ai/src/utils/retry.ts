@@ -1,3 +1,4 @@
+import type { RESPONSES_FAILURE_DIAGNOSTIC } from "../api/openai-responses-shared.ts";
 import type { AssistantMessage } from "../types.ts";
 import { operationSignal } from "./abort.ts";
 import { sleep } from "./sleep.ts";
@@ -26,6 +27,8 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	"out of budget",
 	"quota[ _]exceeded",
 	"billing",
+	"\\b(?:payment_required|credit_balance_exhausted|organization_usage_limit_exceeded)\\b",
+	"\\b(?:spend_limit_reached|(?:organization|project|api_key)_spend_limit_exceeded)\\b",
 
 	// Sign in with ChatGPT: the subscription's shared usage limit, which resets
 	// after hours rather than seconds.
@@ -84,7 +87,24 @@ const RETRYABLE_PROVIDER_RAW_STOP_REASONS = new Set([
 	"rate_limit_exceeded",
 	"too_many_requests",
 	"api_error",
+	// OpenAI Responses stream errors can likewise be delivered without an HTTP status.
+	"server_error",
+	"server_is_overloaded",
+	"service_unavailable_error",
+	"policy_capacity_unavailable",
+	"stream_read_error",
+	"rate_limit_error",
+	"slow_down",
 	AUDIO_PROCESSING_UNAVAILABLE,
+]);
+
+const NON_RETRYABLE_RESPONSES_ERROR_CODES = new Set([
+	"invalid_request",
+	"invalid_request_error",
+	"invalid_audio",
+	"audio_too_large",
+	"unsupported_model",
+	"prohibited_content",
 ]);
 
 const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
@@ -244,10 +264,9 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// failures can arrive mid-stream without an HTTP 503 in the message.
 	"subscription_sharing_usage_unavailable",
 	"subscription_sharing_user_unavailable",
-	// Codex can fail while preparing audio, before generating any output. Both the
-	// structured code and the original message can survive through different gateways.
+	// A gateway may forward processing unavailability without the original error code.
 	`\\b${AUDIO_PROCESSING_UNAVAILABLE}\\b`,
-	"\\baudio processing is temporarily unavailable\\b",
+	"\\bprocessing is temporarily unavailable\\b",
 
 	// Gemini generation failures relayed through formatted error text or
 	// OpenAI-compatible gateways without `rawStopReason` (including MALFORMED_RESPONSE, #12622).
@@ -382,13 +401,25 @@ export async function retryAssistantCall(
  */
 export function isRetryableAssistantError(message: AssistantMessage): boolean {
 	if (message.stopReason !== "error") return false;
-	const rawStopReason = message.rawStopReason?.toLowerCase();
-	if (rawStopReason && RETRYABLE_GENERATION_RAW_STOP_REASONS.has(rawStopReason)) {
+	const responses = message.diagnostics?.findLast(
+		(diagnostic) => diagnostic.type === ("openai_responses_failure" satisfies typeof RESPONSES_FAILURE_DIAGNOSTIC),
+	);
+	if (responses?.details?.retryDisabled === true) return false;
+	const responseCode = responses?.details?.code;
+	const errorMessage = message.errorMessage;
+	const reason = (typeof responseCode === "string" ? responseCode : message.rawStopReason)?.trim().toLowerCase();
+	if (responses === undefined && reason !== undefined && RETRYABLE_GENERATION_RAW_STOP_REASONS.has(reason)) {
 		return true;
 	}
-	const errorMessage = message.errorMessage;
-	if (errorMessage && isProviderLimitError(errorMessage)) return false;
-	if (rawStopReason && RETRYABLE_PROVIDER_RAW_STOP_REASONS.has(rawStopReason)) {
+	if (
+		(reason !== undefined &&
+			(isProviderLimitError(reason) ||
+				(responses !== undefined && NON_RETRYABLE_RESPONSES_ERROR_CODES.has(reason)))) ||
+		(errorMessage !== undefined && isProviderLimitError(errorMessage))
+	) {
+		return false;
+	}
+	if (reason !== undefined && RETRYABLE_PROVIDER_RAW_STOP_REASONS.has(reason)) {
 		return true;
 	}
 	if (!errorMessage) return false;

@@ -384,6 +384,8 @@
 - Pi follows your retry settings when Codex audio processing is temporarily unavailable, without dropping recordings (PIF-472).
 - When a context edit changes what a reply measured, Pi no longer uses that measurement to size the active context or limit the next reply. Recorded usage and costs stay unchanged.
 - Context estimates and compaction cuts account for the [routed model](docs/virtual-models.md), including the `/google-api` route on resume. Estimates skip hidden tool declarations and refresh when the selected model's API or limits change without a new model ID.
+- Pi follows your retry settings for temporary service failures, such as server overload, on OpenAI Responses, Azure OpenAI, and Codex. Billing errors and exhausted quotas or plan limits stop the turn (PIF-473).
+- Pi fits video soundtracks and audio recordings into the same OpenAI Responses request budget, so mixing them no longer overflows the audio limit. The saved session is unchanged (PIF-474).
 
 ### Removed
 

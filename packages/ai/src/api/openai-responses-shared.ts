@@ -45,6 +45,7 @@ import type {
 	Usage,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
+import { getProviderErrorCode, providerRetryDisabled } from "../utils/error-body.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { Cyrb64Hasher, shortHash } from "../utils/hash.ts";
 import {
@@ -52,8 +53,11 @@ import {
 	isVideoCallName,
 	parseVideoJsonObject,
 	parseVideoReadMedia,
+	RESPONSES_AUDIO_SAMPLES,
 	responsesAudioPrefix,
+	responsesAudioRequestBudget,
 	responsesAudioRequestOmissionText,
+	responsesAudioSamples,
 	type VideoCallItem,
 	type VideoCallName,
 } from "../utils/media.ts";
@@ -71,7 +75,12 @@ import {
 	resolveTranscriptTools,
 	type TranscriptToolSupport,
 } from "../utils/transcript.ts";
-import { getProviderSummaryBoundary, transformMessages, videoOmission } from "../utils/transform-messages.ts";
+import {
+	getProviderSummaryBoundary,
+	mayReplayResponsesVideoAudio,
+	transformMessages,
+	videoOmission,
+} from "../utils/transform-messages.ts";
 import {
 	appendGrammarToolInputJsonDelta,
 	closeGrammarToolInputJson,
@@ -290,6 +299,97 @@ type MediaToolOutput = Omit<ResponseInputItem.FunctionCallOutput | ResponseCusto
 	output: string | InputPart[];
 };
 
+type ResponsesAudioParts = { field: "content" | "output"; parts: readonly unknown[] };
+
+// Payload hooks can replace the input. Classify only the known user and tool audio slots.
+function responsesAudioParts(item: ResponseInputItem): ResponsesAudioParts | undefined {
+	if (item?.type === "function_call_output" || item?.type === "custom_tool_call_output") {
+		const { output } = item as MediaToolOutput;
+		return Array.isArray(output) ? { field: "output", parts: output } : undefined;
+	}
+	if (
+		typeof item === "object" &&
+		item !== null &&
+		(item.type === undefined || item.type === "message") &&
+		"role" in item &&
+		item.role === "user" &&
+		Array.isArray(item.content)
+	) {
+		return { field: "content", parts: item.content };
+	}
+}
+
+function isInlineResponsesAudio(part: unknown): part is ResponseInputAudioURL {
+	return (
+		typeof part === "object" &&
+		part !== null &&
+		"type" in part &&
+		part.type === "input_audio" &&
+		"audio_url" in part &&
+		typeof part.audio_url === "string" &&
+		part.audio_url.startsWith("data:")
+	);
+}
+
+type ResponsesAudioMeasurements = Map<ResponseInputAudioURL, { url: string; samples: number | undefined }>;
+
+/** Charge standalone recordings and freshly decoded video soundtracks against the same request. */
+function fitResponsesAudioInput(input: ResponseInput, audioSamples: ResponsesAudioMeasurements | undefined) {
+	const fits = responsesAudioRequestBudget();
+	let samplesByUrl: Map<string, number | undefined> | undefined;
+	const measuredSamples = (part: ResponseInputAudioURL): number | undefined => {
+		const measurement = audioSamples?.get(part);
+		if (measurement?.url === part.audio_url) return measurement.samples;
+		// A hook can clone an item. Hash URLs only when object identity no longer suffices.
+		if (!samplesByUrl) {
+			samplesByUrl = new Map();
+			for (const { url, samples } of audioSamples?.values() ?? []) {
+				// Different measurements for identical URLs cannot distinguish cloned occurrences.
+				samplesByUrl.set(url, samplesByUrl.has(url) && samplesByUrl.get(url) !== samples ? undefined : samples);
+			}
+		}
+		return samplesByUrl.get(part.audio_url);
+	};
+	let updated: ResponseInput | undefined;
+	for (let index = input.length - 1; index >= 0; index--) {
+		const item = input[index];
+		if (
+			item?.type === "video_read_call_output" &&
+			item.execution === "client" &&
+			item.output &&
+			typeof item.output !== "string"
+		) {
+			const measured = item.output.audio as { [RESPONSES_AUDIO_SAMPLES]?: number } | null | undefined;
+			if (!fits(measured?.[RESPONSES_AUDIO_SAMPLES])) {
+				const { audio: _audio, ...visuals } = item.output;
+				const output = visuals.frames?.length ? visuals : responsesAudioRequestOmissionText("toolResult");
+				updated ??= input.slice();
+				updated[index] = { ...item, output };
+			}
+			continue;
+		}
+		if (!audioSamples) continue;
+		const slot = responsesAudioParts(item);
+		if (!slot) continue;
+		const { field, parts } = slot;
+		let content: unknown[] | undefined;
+		for (let offset = parts.length - 1; offset >= 0; offset--) {
+			const part = parts[offset];
+			if (!isInlineResponsesAudio(part) || fits(measuredSamples(part))) continue;
+			content ??= parts.slice();
+			content[offset] = {
+				type: "input_text",
+				text: responsesAudioRequestOmissionText(field === "output" ? "toolResult" : "user"),
+			};
+		}
+		if (content) {
+			updated ??= input.slice();
+			updated[index] = { ...item, [field]: content };
+		}
+	}
+	return updated ?? input;
+}
+
 /** Replace old inline audio in the sent payload without changing its message or tool output layout. */
 export function omitOldResponsesInlineAudio(
 	input: ResponseInput | undefined,
@@ -304,23 +404,15 @@ export function omitOldResponsesInlineAudio(
 	}[] = [];
 	let clipCount = 0;
 	for (const [itemIndex, item] of input.entries()) {
-		const toolOutput = item?.type === "function_call_output" || item?.type === "custom_tool_call_output";
-		const userMessage =
-			typeof item === "object" &&
-			item !== null &&
-			(item.type === undefined || item.type === "message") &&
-			"role" in item &&
-			item.role === "user";
-		const parts = toolOutput ? (item as MediaToolOutput).output : userMessage ? item.content : undefined;
-		if (!Array.isArray(parts)) continue;
+		const slot = responsesAudioParts(item);
+		if (!slot) continue;
+		const { field, parts } = slot;
 		const clips: number[] = [];
 		for (const [index, part] of parts.entries()) {
-			if (part?.type === "input_audio" && typeof part.audio_url === "string" && part.audio_url.startsWith("data:")) {
-				clips.push(index);
-			}
+			if (isInlineResponsesAudio(part)) clips.push(index);
 		}
 		if (clips.length === 0) continue;
-		audioItems.push({ itemIndex, field: toolOutput ? "output" : "content", parts, clips });
+		audioItems.push({ itemIndex, field, parts, clips });
 		clipCount += clips.length;
 	}
 	if (clipCount < 2) return undefined;
@@ -340,14 +432,20 @@ export function omitOldResponsesInlineAudio(
 	return trimmed;
 }
 
+type RecordAudioDuration = (part: ResponseInputAudioURL, durationSec: number | undefined) => void;
+
 function convertInputPart(
 	block: InputContent,
 	videoIds: Set<string>,
 	role: "user" | "toolResult",
+	recordAudioDuration?: RecordAudioDuration,
 ): InputPart | ResponseClientVideoReference {
 	if (block.type === "text") return { type: "input_text", text: sanitizeSurrogates(block.text) };
-	if (block.type === "audio")
-		return { type: "input_audio", audio_url: responsesAudioPrefix(block.mimeType) + block.data };
+	if (block.type === "audio") {
+		const part = { type: "input_audio", audio_url: responsesAudioPrefix(block.mimeType) + block.data } as const;
+		recordAudioDuration?.(part, block.durationSec);
+		return part;
+	}
 	if (block.type === "document") {
 		const part = openAIFile(block, role);
 		return part.type === "file" ? { type: "input_file", ...part.file } : { type: "input_text", text: part.text };
@@ -372,6 +470,7 @@ function convertInputPart(
 function convertToolResultOutput(
 	content: readonly InputContent[],
 	videoIds: Set<string>,
+	recordAudioDuration: RecordAudioDuration | undefined,
 ): { output: string | InputPart[]; videos?: ResponseClientVideoReference[] } {
 	if (content.every((block) => block.type === "text")) {
 		const text = sanitizeSurrogates(contentText(content));
@@ -393,7 +492,7 @@ function convertToolResultOutput(
 			parts.push(block.text);
 			continue;
 		}
-		const part = convertInputPart(block, videoIds, "toolResult");
+		const part = convertInputPart(block, videoIds, "toolResult", recordAudioDuration);
 		// Only a user message can introduce video. Keep a label in place among the other outputs.
 		if (part.type === "input_video_reference") {
 			videos ??= [];
@@ -565,8 +664,13 @@ export function convertResponsesMessages<TApi extends Api>(
 	allowedToolCallProviders: ReadonlySet<string>,
 	options?: ConvertResponsesMessagesOptions,
 ): ResponseInput {
-	const { input, removedReasoning } = renderResponsesTranscript(model, context, allowedToolCallProviders, options);
-	return filterRejectedReasoning(input, removedReasoning);
+	const { input, removedReasoning, audioSamples } = renderResponsesTranscript(
+		model,
+		context,
+		allowedToolCallProviders,
+		options,
+	);
+	return filterRejectedReasoning(audioSamples ? fitResponsesAudioInput(input, audioSamples) : input, removedReasoning);
 }
 
 /** Place transcript-derived declarations and effort changes consistently in input and top-level request fields. */
@@ -584,6 +688,7 @@ export function prepareResponsesPrompt<TApi extends Api>(
 		removedReasoning,
 		hasVideos,
 		hasVideoCalls,
+		audioSamples,
 	} = renderResponsesTranscript(model, context, allowedToolCallProviders, options);
 	const tools: OpenAITool[] = convertResponsesTools(requestTools, options?.toolOptions);
 	if (hasVideos) tools.push({ type: "video_read", execution: "client" });
@@ -603,9 +708,10 @@ export function prepareResponsesPrompt<TApi extends Api>(
 		): Promise<T> {
 			const replacement = await onPayload?.(original, model);
 			const payload = replacement === undefined ? original : (replacement as T);
-			if ((!removedReasoning && !hasVideoCalls) || !Array.isArray(payload.input)) return payload;
+			if ((!removedReasoning && !hasVideoCalls && !audioSamples) || !Array.isArray(payload.input)) return payload;
 			const replay = hasVideoCalls ? filterUnusableVideoCalls(payload.input) : payload.input;
-			const filtered = filterKnownRejectedReasoning(replay);
+			const fitted = hasVideoCalls || audioSamples ? fitResponsesAudioInput(replay, audioSamples) : replay;
+			const filtered = filterKnownRejectedReasoning(fitted);
 			return filtered === payload.input ? payload : { ...payload, input: filtered };
 		},
 	};
@@ -791,6 +897,17 @@ function renderResponsesTranscript<TApi extends Api>(
 			? context
 			: resolveTranscript(context, options?.supportsMidConvoSystemMessages);
 	const messages: (ResponseInputItem | MediaToolOutput | VideoCallItem | VideoCallOutputItem)[] = [];
+	let audioSamples: ResponsesAudioMeasurements | undefined;
+	// The URL snapshot detects edits to an existing part and permits exact matching after a clone.
+	const recordAudioDuration: RecordAudioDuration | undefined = mayReplayResponsesVideoAudio(
+		normalizedContext.messages,
+		model,
+	)
+		? (part, durationSec) => {
+				audioSamples ??= new Map();
+				audioSamples.set(part, { url: part.audio_url, samples: responsesAudioSamples(durationSec) });
+			}
+		: undefined;
 
 	const normalizeIdPart = (part: string): string => {
 		const sanitized = part.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -945,7 +1062,7 @@ function renderResponsesTranscript<TApi extends Api>(
 					content: [{ type: "input_text", text: sanitizeSurrogates(msg.content) }],
 				});
 			} else {
-				const content = msg.content.map((block) => convertInputPart(block, videoIds, "user"));
+				const content = msg.content.map((block) => convertInputPart(block, videoIds, "user", recordAudioDuration));
 				if (content.length === 0) continue;
 				messages.push({
 					role: "user",
@@ -1105,7 +1222,7 @@ function renderResponsesTranscript<TApi extends Api>(
 						...msg.content.filter((block) => block.type !== "text"),
 					]
 				: msg.content;
-			const { output, videos } = convertToolResultOutput(content, videoIds);
+			const { output, videos } = convertToolResultOutput(content, videoIds, recordAudioDuration);
 
 			if (options?.grammarToolInputProperties?.has(msg.toolName)) {
 				messages.push({
@@ -1137,6 +1254,7 @@ function renderResponsesTranscript<TApi extends Api>(
 		input: messages as ResponseInput,
 		hasVideos: videoIds.size > 0,
 		hasVideoCalls,
+		audioSamples,
 		removedReasoning,
 		requestTools: transcriptTools.requestTools,
 		requestEffortBaseline,
@@ -1216,6 +1334,36 @@ type ResponsesOutputSlot =
 	| { type: "toolCall"; block: ToolCall; contentIndex: number; input: ToolCallInput };
 
 type ToolCallOutputSlot = Extract<ResponsesOutputSlot, { type: "toolCall" }>;
+
+export const RESPONSES_FAILURE_DIAGNOSTIC = "openai_responses_failure";
+
+export function recordResponsesFailure(
+	output: AssistantMessage,
+	code: string | undefined,
+	retryDisabled: boolean,
+): void {
+	if (code === undefined && !retryDisabled) {
+		return;
+	}
+	// Mark the Responses provenance, but don't duplicate a code already carried by rawStopReason.
+	let details: JsonObject | undefined;
+	if (code !== undefined) {
+		if (output.rawStopReason === undefined) {
+			output.rawStopReason = code;
+		} else if (output.rawStopReason !== code) {
+			details = { code };
+		}
+	}
+	if (retryDisabled) {
+		details ??= {};
+		details.retryDisabled = true;
+	}
+	appendAssistantMessageDiagnostic(output, {
+		type: RESPONSES_FAILURE_DIAGNOSTIC,
+		timestamp: Date.now(),
+		details,
+	});
+}
 
 export async function processResponsesStream<TApi extends Api>(
 	openaiStream: AsyncIterable<ResponseStreamEvent>,
@@ -1636,11 +1784,23 @@ export async function processResponsesStream<TApi extends Api>(
 			finalizeResponse(event.response, event.type);
 			break;
 		} else if (event.type === "error") {
+			recordResponsesFailure(
+				output,
+				getProviderErrorCode({ code: event.code }) ??
+					("error" in event ? getProviderErrorCode(event.error) : undefined),
+				providerRetryDisabled(event),
+			);
 			throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
 		} else if (event.type === "response.failed") {
 			finalizeResponse(event.response, event.type);
+			// Codex can recover this failure in-place. It records only the error that escapes the request.
 			if (options?.failedResponseError) throw options.failedResponseError(event);
 			const error = event.response?.error;
+			recordResponsesFailure(
+				output,
+				getProviderErrorCode(error),
+				providerRetryDisabled(event) || providerRetryDisabled(event.response),
+			);
 			const details = event.response?.incomplete_details;
 			const msg = error
 				? `${error.code || "unknown"}: ${error.message || "no message"}`

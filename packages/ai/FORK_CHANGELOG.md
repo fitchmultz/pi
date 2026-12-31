@@ -152,6 +152,8 @@
 - OpenAI Responses and Codex use known recording durations to keep the newest audio that fits the 64 MiB decoded limit across user messages and tool results. If Codex rejects combined audio before returning model output, Pi retries without the oldest clip, then with only the newest if needed. A rejected single clip isn't retried. Omission notices replace recordings in the request without changing the original messages (PIF-470).
 - Temporary Codex audio processing failures use the configured retry budget without dropping recordings (PIF-472).
 - Request context estimates skip provider usage marked stale by the runtime when sizing the next reply. The original usage is preserved, and `pi-messages` does not send the stale-prefix marker.
+- OpenAI Responses streams, including Azure and Codex, retain structured service errors for shared retry classification. Temporary failures can retry; billing errors and exhausted quotas or plan limits remain terminal (PIF-473).
+- Native video soundtracks and standalone recordings share the OpenAI Responses decoded-audio budget without changing saved messages (PIF-474).
 
 ### Removed
 

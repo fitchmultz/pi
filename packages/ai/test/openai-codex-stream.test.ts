@@ -15,7 +15,7 @@ import {
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Api, AssistantMessage, Context, Model } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
-import { retryAssistantCall } from "../src/utils/retry.ts";
+import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -200,9 +200,14 @@ describe("openai-codex streaming", () => {
 		},
 	);
 
-	it.each([false, true])(
-		"keeps failed-terminal usage after a continuation retry unless the successful response reports usage: %s",
-		async (successfulUsage) => {
+	it.each([
+		{ outcome: "completes without usage" },
+		{ outcome: "completes with usage", successfulUsage: true },
+		{ outcome: "server error", error: { code: "server_error", message: "boom" }, retryable: true },
+		{ outcome: "quota exhaustion", error: { code: "insufficient_quota", message: "Rate limit exceeded." } },
+	])(
+		"PIF-473: keeps usage and follows the final outcome after continuation recovery ($outcome)",
+		async ({ error, successfulUsage = false, retryable = false }) => {
 			let sends = 0;
 			class MockWebSocket extends EventTarget {
 				constructor() {
@@ -211,7 +216,7 @@ describe("openai-codex streaming", () => {
 				}
 				send(): void {
 					const failed = sends++ === 0;
-					const event = {
+					const terminal = {
 						type: failed ? "response.failed" : "response.completed",
 						response: {
 							id: failed ? "resp_failed" : "resp_success",
@@ -229,6 +234,7 @@ describe("openai-codex streaming", () => {
 								: {}),
 						},
 					};
+					const event = !failed && error !== undefined ? { type: "error", error } : terminal;
 					queueMicrotask(() =>
 						this.dispatchEvent(Object.assign(new Event("message"), { data: JSON.stringify(event) })),
 					);
@@ -236,6 +242,7 @@ describe("openai-codex streaming", () => {
 				close(): void {}
 			}
 			vi.stubGlobal("WebSocket", MockWebSocket);
+			const fetch = vi.fn<typeof globalThis.fetch>();
 			const model: Model<"openai-codex-responses"> = {
 				id: "test",
 				name: "test",
@@ -251,10 +258,23 @@ describe("openai-codex streaming", () => {
 			const result = await streamOpenAICodexResponses(model, normalizeContext({ messages: [] }), {
 				apiKey: mockToken(),
 				transport: "websocket-cached",
+				fetch,
+				maxRetries: 0,
 			}).result();
-			expect(result.stopReason).toBe("stop");
-			expect(result.errorMessage).toBeUndefined();
-			expect(result.usage).toMatchObject({ input: successfulUsage ? 30 : 17, cacheRead: successfulUsage ? 0 : 3 });
+			expect(sends).toBe(2);
+			expect(fetch).not.toHaveBeenCalled();
+			expect(result.stopReason, result.errorMessage).toBe(error === undefined ? "stop" : "error");
+			expect(result.errorMessage).toBe(error === undefined ? undefined : `Codex error: ${error.message}`);
+			expect(result.usage).toMatchObject({
+				input: successfulUsage ? 30 : 17,
+				cacheRead: successfulUsage ? 0 : 3,
+				output: 7,
+				totalTokens: successfulUsage ? 37 : 27,
+			});
+			expect(isRetryableAssistantError(result)).toBe(retryable);
+			expect(
+				result.diagnostics?.find((diagnostic) => diagnostic.details?.code === "previous_response_not_found"),
+			).toBeUndefined();
 		},
 	);
 
@@ -2339,11 +2359,16 @@ describe("openai-codex streaming", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
-	it("reconnects once when the websocket connection limit is reached before output starts", async () => {
+	it.each([undefined, "false"] as const)("PIF-473: honors pre-start WS limit advice %s", async (advice) => {
 		const token = mockToken();
+		const recover = advice === undefined;
+		const message = "The service is temporarily unavailable.";
 		let connections = 0;
+		let sends = 0;
 
-		const fetchMock = vi.fn();
+		const fetchMock = vi.fn<typeof globalThis.fetch>(
+			async () => new Response(buildSSEPayload({ status: "completed" })),
+		);
 		vi.stubGlobal("fetch", fetchMock);
 
 		class MockWebSocket extends EventTarget {
@@ -2355,16 +2380,22 @@ describe("openai-codex streaming", () => {
 			}
 
 			send(): void {
-				const event = this.limitReached
-					? { type: "error", error: { code: "websocket_connection_limit_reached" } }
-					: {
-							type: "response.completed",
-							response: {
-								id: "resp_1",
-								status: "completed",
-								usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
-							},
-						};
+				sends++;
+				const event =
+					this.limitReached || !recover
+						? {
+								type: "error",
+								error: { code: "websocket_connection_limit_reached", message },
+								...(advice === undefined ? {} : { headers: { "x-should-retry": advice } }),
+							}
+						: {
+								type: "response.completed",
+								response: {
+									id: "resp_1",
+									status: "completed",
+									usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
+								},
+							};
 				queueMicrotask(() => {
 					this.dispatchEvent(Object.assign(new Event("message"), { data: JSON.stringify(event) }));
 				});
@@ -2392,9 +2423,12 @@ describe("openai-codex streaming", () => {
 			apiKey: token,
 		}).result();
 
-		expect(result.stopReason).toBe("stop");
-		expect(connections).toBe(2);
-		expect(fetchMock).not.toHaveBeenCalled();
+		expect.soft(sends).toBe(recover ? 2 : 1);
+		expect.soft(connections).toBe(recover ? 2 : 1);
+		expect.soft(fetchMock).not.toHaveBeenCalled();
+		expect(result.stopReason, result.errorMessage).toBe(recover ? "stop" : "error");
+		expect(result.errorMessage).toBe(recover ? undefined : `Codex error: ${message}`);
+		expect(isRetryableAssistantError(result)).toBe(false);
 	});
 
 	// Regression for #12124: metadata and thinking already mark the provider stream as started.
