@@ -456,7 +456,7 @@
 			}
 		},
 		{
-			"files": ["**/*.{jsx,tsx}"],
+			"files": ["**/*.{jsx,tsx}", "{apps/roam,packages/chord}/**/*.{js,ts}"],
 			"plugins": ["react"],
 			"rules": {
 				"react/exhaustive-deps": "off",
@@ -469,7 +469,7 @@
 			}
 		},
 		{
-			"files": ["**/*.{jsx,tsx}"],
+			"files": ["**/*.{jsx,tsx}", "{apps/roam,packages/chord}/**/*.js"],
 			"plugins": ["jsx-a11y"],
 			"rules": {
 				"jsx-a11y/no-noninteractive-element-interactions": "error",
