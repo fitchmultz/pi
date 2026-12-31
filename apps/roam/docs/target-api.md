@@ -6867,7 +6867,7 @@ here).
   places one input through `SessionControl` as a drawn input of `DocumentComments`
   (`pi.markdown-documents.comments`, data `{ document, name, comments }`, each comment `{ quote, text }` or
   `{ quote: "", deleted: true, text }`; entries placed before the live text also carry a version and each comment's
-  place, which the renderer doesn't show), `whenBusy: "followUp"`, its request id `<document>:<requestId>` (a retry is
+  place, which the renderer doesn't show), `whenBusy: "steer"`, its request id `<document>:<requestId>` (a retry is
   placed once per document). The model reads the person's sender block, then `<document-comments document="…"
   name="…">` with a `<comment>` holding `<quote>` and `<text>` each (`<comment deleted="true">` and its `<text>` for
   one whose text was deleted), every word escaped.
