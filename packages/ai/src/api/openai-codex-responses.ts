@@ -363,7 +363,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			};
 			let audioRecoveryAttempts = 0;
 			const tryRequestFallback = (error: CodexApiError): boolean => {
-				if (options?.signal?.aborted || output.content.length > 0) return false;
+				if (error.retryDisabled || options?.signal?.aborted || output.content.length > 0) return false;
 				if (error.code === SERVICE_TIER_NOT_ALLOWED_CODE) {
 					const { service_tier: rejectedTier, ...standardBody } = getWireBody();
 					if (!isNonStandardServiceTier(rejectedTier)) return false;
@@ -446,23 +446,25 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						stream.end();
 						return;
 					} catch (error) {
-						const aborted = options?.signal?.aborted;
-						if (!aborted && error instanceof CodexRequestFallback) {
+						if (options?.signal?.aborted || (error instanceof CodexApiError && error.retryDisabled)) {
+							throw error;
+						}
+						if (error instanceof CodexRequestFallback) {
 							continue;
 						}
 						const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
 						const lostContinuation =
 							(isPreviousResponseNotFoundError(error) && !getWireBody().previous_response_id) ||
 							error instanceof ReusedWebSocketDisconnected;
-						if (!aborted && lostContinuation && !retriedMissingWebSocketContinuation) {
+						if (lostContinuation && !retriedMissingWebSocketContinuation) {
 							retriedMissingWebSocketContinuation = true;
 							continue;
 						}
-						if (!aborted && connectionLimitBeforeStart && !retriedWebSocketConnectionLimit) {
+						if (connectionLimitBeforeStart && !retriedWebSocketConnectionLimit) {
 							retriedWebSocketConnectionLimit = true;
 							continue;
 						}
-						if (aborted || (isCodexNonTransportError(error) && !connectionLimitBeforeStart)) {
+						if (isCodexNonTransportError(error) && !connectionLimitBeforeStart) {
 							throw error;
 						}
 						if (error instanceof WebSocketOpenDeferred) {

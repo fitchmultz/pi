@@ -2359,11 +2359,16 @@ describe("openai-codex streaming", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
-	it("reconnects once when the websocket connection limit is reached before output starts", async () => {
+	it.each([undefined, "false"] as const)("PIF-473: honors pre-start WS limit advice %s", async (advice) => {
 		const token = mockToken();
+		const recover = advice === undefined;
+		const message = "The service is temporarily unavailable.";
 		let connections = 0;
+		let sends = 0;
 
-		const fetchMock = vi.fn();
+		const fetchMock = vi.fn<typeof globalThis.fetch>(
+			async () => new Response(buildSSEPayload({ status: "completed" })),
+		);
 		vi.stubGlobal("fetch", fetchMock);
 
 		class MockWebSocket extends EventTarget {
@@ -2375,16 +2380,22 @@ describe("openai-codex streaming", () => {
 			}
 
 			send(): void {
-				const event = this.limitReached
-					? { type: "error", error: { code: "websocket_connection_limit_reached" } }
-					: {
-							type: "response.completed",
-							response: {
-								id: "resp_1",
-								status: "completed",
-								usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
-							},
-						};
+				sends++;
+				const event =
+					this.limitReached || !recover
+						? {
+								type: "error",
+								error: { code: "websocket_connection_limit_reached", message },
+								...(advice === undefined ? {} : { headers: { "x-should-retry": advice } }),
+							}
+						: {
+								type: "response.completed",
+								response: {
+									id: "resp_1",
+									status: "completed",
+									usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
+								},
+							};
 				queueMicrotask(() => {
 					this.dispatchEvent(Object.assign(new Event("message"), { data: JSON.stringify(event) }));
 				});
@@ -2412,9 +2423,12 @@ describe("openai-codex streaming", () => {
 			apiKey: token,
 		}).result();
 
-		expect(result.stopReason).toBe("stop");
-		expect(connections).toBe(2);
-		expect(fetchMock).not.toHaveBeenCalled();
+		expect.soft(sends).toBe(recover ? 2 : 1);
+		expect.soft(connections).toBe(recover ? 2 : 1);
+		expect.soft(fetchMock).not.toHaveBeenCalled();
+		expect(result.stopReason, result.errorMessage).toBe(recover ? "stop" : "error");
+		expect(result.errorMessage).toBe(recover ? undefined : `Codex error: ${message}`);
+		expect(isRetryableAssistantError(result)).toBe(false);
 	});
 
 	// Regression for #12124: metadata and thinking already mark the provider stream as started.

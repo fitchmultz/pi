@@ -18,7 +18,7 @@ import { getBuiltinModel } from "../src/providers/all.ts";
 import { cloudflareAIGatewayProvider } from "../src/providers/cloudflare-ai-gateway.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, Model, TranscriptContext } from "../src/types.ts";
-import { retryAssistantCall } from "../src/utils/retry.ts";
+import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 import { markTransportFetch } from "../src/utils/transport-fetch.ts";
 
@@ -915,15 +915,18 @@ describe("openai-responses WebSocket mode", () => {
 	it.each([
 		{ advice: undefined, retryable: true },
 		{ advice: "false", retryable: false },
-	])("PIF-473: statusless WebSocket error with retry advice $advice", async ({ advice, retryable }) => {
+		{ code: "websocket_connection_limit_reached", advice: undefined, retryable: true },
+		{ code: "websocket_connection_limit_reached", advice: "false", retryable: false },
+	])("PIF-473: statusless WebSocket error $code with advice $advice", async ({ code, advice, retryable }) => {
 		const model = createOpenAIModel();
 		const context = normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] });
 		const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected HTTP fallback"));
-		const message = "We could not process this request.";
+		const message =
+			code === undefined ? "We could not process this request." : "The service is temporarily unavailable.";
 		harness.onSend((socket) => {
 			socket.emitMessage({
 				type: "error",
-				error: { type: "service_unavailable_error", message },
+				error: { code, type: "service_unavailable_error", message },
 				...(advice === undefined ? {} : { headers: { "x-should-retry": advice } }),
 			});
 		});
@@ -934,7 +937,7 @@ describe("openai-responses WebSocket mode", () => {
 			async () => {
 				const attempt = await streamOpenAIResponses(model, context, {
 					apiKey: "sk-test",
-					transport: "websocket",
+					transport: "auto",
 					maxRetries: 0,
 				}).result();
 				attempts.push(attempt);
@@ -943,14 +946,24 @@ describe("openai-responses WebSocket mode", () => {
 			{ enabled: true, maxRetries: 1, baseDelayMs: 0 },
 			undefined,
 		);
+		expect.soft(harness.sent).toHaveLength(retryable ? 2 : 1);
+		expect(fetchSpy).not.toHaveBeenCalled();
 		expect(result, result.errorMessage).toMatchObject(
 			retryable ? { stopReason: "stop", responseId: "recovered" } : { stopReason: "error" },
 		);
-		expect(attempts[0]).toMatchObject({ stopReason: "error", rawStopReason: "service_unavailable_error" });
-		expect(attempts[0].errorMessage).toContain(message);
-		expect(attempts).toHaveLength(retryable ? 2 : 1);
-		expect(harness.sent).toHaveLength(retryable ? 2 : 1);
-		expect(fetchSpy).not.toHaveBeenCalled();
+		const recoveredInternally = code !== undefined && retryable;
+		const originalMessage: unknown = expect.stringContaining(message);
+		expect(attempts[0]).toMatchObject(
+			recoveredInternally
+				? { stopReason: "stop" }
+				: {
+						stopReason: "error",
+						rawStopReason: code ?? "service_unavailable_error",
+						errorMessage: originalMessage,
+					},
+		);
+		expect(attempts).toHaveLength(retryable && !recoveredInternally ? 2 : 1);
+		expect(isRetryableAssistantError(result)).toBe(false);
 	});
 
 	it("does not fall back to SSE after the first WebSocket response event has been emitted", async () => {

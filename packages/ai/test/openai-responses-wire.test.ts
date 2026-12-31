@@ -392,6 +392,7 @@ async function replaySseFailure(
 	route: Parameters<typeof streamForRoute>[0],
 	transcript: TranscriptContext,
 	event: object,
+	serviceTier?: SimpleStreamOptions["serviceTier"],
 ) {
 	const requests: Record<string, unknown>[][] = [];
 	const attempts: AssistantMessage[] = [];
@@ -401,6 +402,7 @@ async function replaySseFailure(
 				apiKey: route === "codex" ? apiKey : "sk-test",
 				transport: "sse",
 				maxRetries: 0,
+				serviceTier,
 				fetch: async (_, init) => {
 					requests.push(parseRequestInput(init?.body));
 					return requests.length === 1
@@ -494,18 +496,39 @@ it.each([
 		retryable: false,
 	},
 	{ name: "Codex content rejection", code: "prohibited_content", message: "Request blocked.", retryable: false },
+	{
+		name: "combined audio limit with retry veto",
+		code: "audio_too_large",
+		message: "The combined audio input is too large.",
+		noRetry: true,
+		retryable: false,
+	},
+	{
+		name: "service tier rejection with retry veto",
+		code: "service_tier_not_allowed",
+		message:
+			"Fast mode isn't available for the selected model in your workspace. Choose Standard speed or another model.",
+		serviceTier: "priority",
+		noRetry: true,
+		retryable: false,
+	},
 ])("PIF-472/PIF-473: Codex SSE $name has retryable=$retryable", async (scenario) => {
-	const { code, errorType, message, failedResponse = false, flat = false, retryable } = scenario;
+	const { code, errorType, message, failedResponse = false, serviceTier, retryable } = scenario;
 	const clips = ["YQ==", "Yg=="].map((data): AudioContent => ({ type: "audio", mimeType: "audio/m4a", data }));
 	const transcript = normalizeContext({ messages: [{ ...user, content: clips }] });
-	const error = { code, type: errorType, message };
+	const error = {
+		code,
+		type: errorType,
+		message,
+		...(scenario.noRetry === true ? { headers: { "x-should-retry": "false" } } : {}),
+	};
 	let event: object = { type: "error", error };
-	if (flat) {
+	if (scenario.flat === true) {
 		event = { type: "error", code, message };
 	} else if (failedResponse) {
 		event = failedResponseEvent(error);
 	}
-	const { result, attempts, requests } = await replaySseFailure("codex", transcript, event);
+	const { result, attempts, requests } = await replaySseFailure("codex", transcript, event, serviceTier);
 	const failedMessage = code === undefined ? message : `${code}: ${message}`;
 	expect(attempts[0]).toMatchObject({
 		stopReason: "error",

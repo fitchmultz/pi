@@ -251,7 +251,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 										error instanceof ReusedWebSocketDisconnected ||
 										serverError?.code === "websocket_connection_limit_reached" ||
 										(serverError?.code === "previous_response_not_found" && !params.previous_response_id);
-									if (!recovered && reconnect) {
+									if (!recovered && reconnect && serverError?.retryDisabled !== true) {
 										recovered = true;
 										continue;
 									}
