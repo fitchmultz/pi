@@ -589,7 +589,10 @@ function keepThinking(
 export function isEmptyTruncatedTurn(message: AssistantMessage): boolean {
 	return (
 		message.stopReason === "length" &&
-		!message.content.some((block) => block.type === "toolCall" || (block.type === "text" && block.text.trim() !== ""))
+		(missingContent(message.content) ||
+			!message.content.some(
+				(block) => block.type === "toolCall" || (block.type === "text" && block.text.trim() !== ""),
+			))
 	);
 }
 
@@ -602,11 +605,13 @@ function isSkippedAssistantTurn(message: AssistantMessage): boolean {
  * Normalize tool call ID for cross-provider compatibility.
  * OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
  * Anthropic APIs require IDs matching ^[a-zA-Z0-9_-]+$ (max 64 chars).
+ * When supplied, sourceIndices receives each replayed message's original index, or undefined for a synthetic result.
  */
 export function transformMessages<TApi extends Api>(
 	messages: Message[],
 	model: Model<TApi>,
 	normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantMessage) => string,
+	sourceIndices?: (number | undefined)[],
 ): Message[] {
 	// Build a map of original tool call IDs to normalized IDs for the active replayed assistant turn.
 	const toolCallIdMap = new Map<string, string>();
@@ -673,10 +678,10 @@ export function transformMessages<TApi extends Api>(
 		};
 	};
 	const transformed = normalizedMessages.map(transform);
-	return repairOrphanedToolCalls(transformed);
+	return repairOrphanedToolCalls(transformed, sourceIndices);
 }
 
-function repairOrphanedToolCalls(transformed: Message[]): Message[] {
+function repairOrphanedToolCalls(transformed: Message[], sourceIndices?: (number | undefined)[]): Message[] {
 	// Second pass: insert synthetic empty tool results for orphaned tool calls
 	// This preserves thinking signatures and satisfies API requirements
 	const result: Message[] = [];
@@ -686,6 +691,7 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 	// call and its results is held back and emitted after the results (synthetic ones
 	// included), so it never causes a duplicate result for a call that is answered later.
 	const heldSystemMessages: Message[] = [];
+	const heldSystemIndices: number[] = [];
 	const closePendingToolCalls = () => {
 		if (pendingToolCalls.length > 0) {
 			for (const tc of pendingToolCalls) {
@@ -698,6 +704,7 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 						isError: true,
 						timestamp: Date.now(),
 					});
+					sourceIndices?.push(undefined);
 				}
 			}
 			pendingToolCalls = [];
@@ -705,9 +712,12 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 		}
 		result.push(...heldSystemMessages);
 		heldSystemMessages.length = 0;
+		sourceIndices?.push(...heldSystemIndices);
+		heldSystemIndices.length = 0;
 	};
 
-	for (const msg of transformed) {
+	for (let index = 0; index < transformed.length; index++) {
+		const msg = transformed[index];
 		if (msg.role === "assistant" && isSkippedAssistantTurn(msg)) {
 			// Skip errored, aborted, and empty-truncated assistant messages entirely before closing
 			// pending tool calls. These are incomplete turns that shouldn't be replayed:
@@ -727,9 +737,13 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 			existingToolResultIds.add(msg.toolCallId);
 		} else if (msg.role === "system" && pendingToolCalls.length > 0) {
 			heldSystemMessages.push(msg);
+			if (sourceIndices) {
+				heldSystemIndices.push(index);
+			}
 			continue;
 		}
 		result.push(msg);
+		sourceIndices?.push(index);
 	}
 
 	// If the conversation ends with unresolved tool calls, synthesize results now.

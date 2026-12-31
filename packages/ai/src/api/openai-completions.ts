@@ -35,6 +35,7 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import { budgetTranscript } from "../utils/estimate.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { hasCredentialHeader } from "../utils/headers.ts";
@@ -735,7 +736,14 @@ export const streamSimple: StreamFunction<"openai-completions", SimpleStreamOpti
 	const compat = getCompat(model);
 	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 	const base = {
-		...buildBaseOptions(model, context, options, options?.apiKey, normalizedContext),
+		...buildBaseOptions(model, context, options, options?.apiKey, (candidate) =>
+			budgetTranscript(
+				candidate === context
+					? normalizedContext
+					: resolveTranscript(candidate, compat.supportsMidConvoSystemMessages),
+				getMidConvoToolSupport(model, compat),
+			),
+		),
 		toolChoice: options?.toolChoice,
 	} satisfies OpenAICompletionsOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;

@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildBaseOptions, clampMaxTokensToContext } from "../src/api/simple-options.ts";
 import { getModel } from "../src/compat.ts";
-import type { AssistantMessage, Model } from "../src/types.ts";
+import type { AssistantMessage, Message, Model } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const WINDOW = 1_048_576;
@@ -74,6 +74,20 @@ describe("clampMaxTokensToContext", () => {
 	it("keeps the model output limit when it already fits", () => {
 		const model = openRouterModelWith(64_000);
 		expect(clampMaxTokensToContext(model, contextWithInput(model, 100_000), 64_000)).toBe(64_000);
+	});
+
+	it("uses the lazy replay for an unmeasured transcript and skips it for a stable receipt", () => {
+		const model = directNeonModelWith(8_000, 20_000);
+		const budget = vi.fn<() => readonly Message[]>(
+			() => normalizeContext({ systemPrompt: "x".repeat(70_000), messages: [] }).messages,
+		);
+		const measured = contextWithInput(model, 10_000, 3_500);
+		expect(buildBaseOptions(model, measured, undefined, undefined, budget).maxTokens).toBe(4_904);
+		expect(budget).not.toHaveBeenCalled();
+		const unmeasured = normalizeContext({ messages: [{ role: "user", content: "new", timestamp: 1 }] });
+		expect(buildBaseOptions(model, unmeasured, undefined, undefined, budget).maxTokens).toBe(1);
+		expect(budget).toHaveBeenCalledTimes(1);
+		expect(buildBaseOptions(model, unmeasured, { maxTokens: 4321 }).maxTokens).toBe(4321);
 	});
 
 	it("sends up to 32768 tokens for OpenRouter when the proportional margin leaves no room", () => {

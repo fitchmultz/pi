@@ -118,10 +118,15 @@ export function getCurrentTools(messages: TranscriptMessages): Tool[] {
 	const tools = new Map<string, Tool>();
 	for (const message of messages) {
 		if (!isSystemMessage(message)) continue;
-		for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
-		for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+		applyTranscriptToolDelta(tools, message);
 	}
 	return [...tools.values()];
+}
+
+/** Apply a system message's declaration delta, retaining tool order across redefinitions. */
+export function applyTranscriptToolDelta(tools: Map<string, Tool>, message: SystemMessage): void {
+	for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+	for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
 }
 
 /**
@@ -183,25 +188,36 @@ export function countLeadingSystemMessages(messages: TranscriptMessages): number
 	return conversationStart === -1 ? messages.length : conversationStart;
 }
 
-/**
- * Move the tool changes of the leading system messages (see {@link countLeadingSystemMessages})
- * into the first one, so the request starts with the current tools. Their prompt text and section
- * patches stay where they are.
- */
-function foldLeadingToolChanges(context: TranscriptContext): TranscriptContext {
-	const leading = context.messages.slice(0, countLeadingSystemMessages(context.messages)).filter(isSystemMessage);
+function foldedLeadingSystemMessages(messages: TranscriptMessages): SystemMessage[] | undefined {
+	const leading = messages.slice(0, countLeadingSystemMessages(messages)).filter(isSystemMessage);
 	const changesTools = (message: SystemMessage): boolean =>
 		message.toolsAdded !== undefined || message.toolsRemoved !== undefined;
-	if (!leading.slice(1).some(changesTools)) return context;
+	if (!leading.slice(1).some(changesTools)) return undefined;
 	const tools = getCurrentTools(leading);
-	const folded = leading.flatMap((message, index): SystemMessage[] => {
-		if (index > 0 && !changesTools(message)) return [message];
+	return leading.map((message, index) => {
+		if (index > 0 && !changesTools(message)) return message;
 		const { toolsAdded: _added, toolsRemoved: _removed, ...prompt } = message;
-		if (index === 0) return [{ ...prompt, ...(tools.length > 0 ? { toolsAdded: tools } : {}) }];
-		// A message that only changed tools has nothing left to send.
-		return renderSystemMessageUpdate(prompt).length > 0 ? [prompt] : [];
+		return index === 0 && tools.length > 0 ? { ...prompt, toolsAdded: tools } : prompt;
 	});
-	return { messages: [...folded, ...context.messages.slice(leading.length)] } as TranscriptContext;
+}
+
+/** Fold tool changes before the first turn, preserving message positions for host estimates. */
+export function foldLeadingToolDeclarations<T extends { role: string }>(
+	messages: readonly T[],
+): readonly (T | SystemMessage)[] {
+	const leading = foldedLeadingSystemMessages(messages);
+	return leading ? [...leading, ...messages.slice(leading.length)] : messages;
+}
+
+function foldLeadingToolChanges(context: TranscriptContext): TranscriptContext {
+	const folded = foldedLeadingSystemMessages(context.messages);
+	if (!folded) return context;
+	// A message that only changed tools has nothing left to send.
+	const messages = folded.filter(
+		(message, index) =>
+			index === 0 || message === context.messages[index] || renderSystemMessageUpdate(message).length > 0,
+	);
+	return { ...context, messages: [...messages, ...context.messages.slice(folded.length)] };
 }
 
 /**

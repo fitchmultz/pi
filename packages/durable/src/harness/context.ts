@@ -4,6 +4,7 @@ import { resolveProviderSummary } from "@earendil-works/pi-ai/provider-summary";
 import {
 	calculateReplayContextTokens,
 	hasValidContextUsagePrefix,
+	projectToolBudget,
 	REPLAY_MULTIPLIER,
 	replayTokens,
 	calculateContextTokens as usageTokens,
@@ -372,26 +373,63 @@ function markStaleReceipts(
  */
 export function estimateContext(view: ContextView, extra: readonly Message[], model?: Model<Api>): number {
 	const provider = model?.underlyingProvider ?? model?.provider;
-	const measured = view.messages.findLast(
-		(message): message is AssistantMessage =>
-			message.role === "assistant" &&
-			hasValidContextUsagePrefix(message) &&
-			usageTokens(message.usage) > 0 &&
-			(!model || (message.provider === provider && message.api === model.api && message.model === model.id)),
+	const isReceipt = (message: Message | undefined) =>
+		message?.role === "assistant" &&
+		hasValidContextUsagePrefix(message) &&
+		usageTokens(message.usage) > 0 &&
+		(!model || (message.provider === provider && message.api === model.api && message.model === model.id));
+	const anchor = view.messages.findLastIndex(isReceipt);
+	const { messages, receiptIndex, trailing } = projectContextBudget(
+		view.messages,
+		extra,
+		model,
+		anchor >= 0 ? anchor : undefined,
+		(index) => isReceipt(view.messages.at(index)),
 	);
-	const messages =
-		measured === undefined && model !== undefined ? projectProviderSummary(model, view.messages) : view.messages;
-	const from = measured === undefined ? 0 : messages.lastIndexOf(measured) + 1;
+	const measured = receiptIndex === undefined ? undefined : messages[receiptIndex];
+	const from = receiptIndex === undefined ? 0 : receiptIndex + 1;
 	const options = model ? { model } : undefined;
-	const tokens = measured
-		? usageTokens(measured.usage) +
-			replayTokens(measured, model, model?.underlyingProvider ?? model?.provider) * REPLAY_MULTIPLIER
-		: 0;
+	const tokens =
+		measured?.role === "assistant"
+			? usageTokens(measured.usage) + replayTokens(measured, model, provider) * REPLAY_MULTIPLIER
+			: 0;
 	return (
 		tokens +
 		calculateReplayContextTokens(messages.slice(from).map(forEstimate), options) +
-		calculateReplayContextTokens(extra.map(forEstimate), options)
+		calculateReplayContextTokens(trailing.map(forEstimate), options)
 	);
+}
+
+function projectContextBudget(
+	committed: readonly Message[],
+	extra: readonly Message[],
+	model: Model<Api> | undefined,
+	receiptIndex: number | undefined,
+	isEarlierReceipt: (index: number) => boolean,
+) {
+	if (model === undefined) {
+		return { messages: committed, receiptIndex, trailing: extra };
+	}
+	const messages = receiptIndex === undefined ? projectProviderSummary(model, committed) : committed;
+	// Section-only drafts cannot move tools. Keep the stable measured path on the existing view.
+	const plannedTools = extra.some(
+		(message) =>
+			message.role === "system" &&
+			((message.toolsAdded?.length ?? 0) > 0 || (message.toolsRemoved?.length ?? 0) > 0),
+	);
+	const source = plannedTools ? [...messages, ...extra] : messages;
+	const trailing = plannedTools ? [] : extra;
+	const budget = projectToolBudget(source, model, { receiptIndex, isEarlierReceipt });
+	if (receiptIndex !== undefined && budget.receiptIndex === undefined) {
+		const projected = projectProviderSummary(model, source);
+		if (projected !== source) {
+			return {
+				...projectToolBudget(projected, model),
+				trailing,
+			};
+		}
+	}
+	return { ...budget, trailing };
 }
 
 /** Strip stored-media plumbing without loading bytes or changing the attachment estimate. */

@@ -23,7 +23,7 @@ const model: Model<"openai-completions"> = {
 	maxTokens: 32_000,
 };
 
-type Payload = { messages: unknown; max_completion_tokens: number };
+type Payload = { messages: unknown; max_completion_tokens: number; tools?: unknown };
 
 function parseRequest(body: RequestInit["body"]): Payload {
 	if (typeof body !== "string") {
@@ -39,7 +39,11 @@ function parseRequest(body: RequestInit["body"]): Payload {
 	) {
 		throw new Error("Expected Chat Completions messages and max_completion_tokens");
 	}
-	return { messages: value.messages, max_completion_tokens: value.max_completion_tokens };
+	return {
+		messages: value.messages,
+		max_completion_tokens: value.max_completion_tokens,
+		...("tools" in value ? { tools: value.tools } : {}),
+	};
 }
 
 function completionResponse(inputTokens: number): Response {
@@ -297,17 +301,32 @@ describe("provider output cap after tool visibility changes", () => {
 					key: "offline-test-key",
 				}));
 				await harness.session.bindExtensions({});
-				let result: { payload: Payload; rawCap: number; resolvedCap: number; stale: boolean } | undefined;
+				let result:
+					| { payload: Payload; rawCap: number; resolvedCap: number; stableCap: number; stale: boolean }
+					| undefined;
 				harness.session.agent.streamFunction = (_target, context, options) =>
 					streamSimple(target, context, {
 						...options,
 						fetch: async (_input, init) => {
 							const payload = parseRequest(init?.body);
 							const resolved = resolveTranscript(context, false);
+							const receipt = context.messages.findLastIndex((message) => message.role === "assistant");
+							const stableMessages = context.messages.map((message, index) => {
+								if (index > receipt && message.role === "system") {
+									const { toolsAdded: _added, toolsRemoved: _removed, ...system } = message;
+									return system;
+								}
+								return message;
+							});
 							result = {
 								payload,
 								rawCap: clampMaxTokensToContext(target, context, target.maxTokens),
 								resolvedCap: clampMaxTokensToContext(target, resolved, target.maxTokens),
+								stableCap: clampMaxTokensToContext(
+									target,
+									{ ...context, messages: stableMessages },
+									target.maxTokens,
+								),
 								stale: context.messages.some(
 									(message) => message.role === "assistant" && message.contextUsage === "stale-prefix",
 								),
@@ -327,7 +346,7 @@ describe("provider output cap after tool visibility changes", () => {
 		};
 		try {
 			const manager = SessionManager.create(dir, dir, { agentDir: dir });
-			await send(manager, mode, " cat".repeat(5900));
+			const first = await send(manager, mode, " cat".repeat(5900));
 			const file = manager.getSessionFile();
 			const receipt = manager.getLeafId();
 			if (file === undefined || receipt === null) {
@@ -336,7 +355,11 @@ describe("provider output cap after tool visibility changes", () => {
 			const stable = SessionManager.open(file, dir, dir, { agentDir: dir });
 			const unchanged = await send(stable, mode, "Continue.");
 			expect(unchanged.stale).toBe(false);
-			expect(unchanged.payload.max_completion_tokens).toBe(unchanged.rawCap);
+			// Resuming redeclares the tools in the journal; the wire still sends the same list once.
+			expect(first.payload.tools).toBeDefined();
+			expect(unchanged.payload.tools).toEqual(first.payload.tools);
+			expect(unchanged.stableCap).toBeGreaterThan(unchanged.rawCap);
+			expect(unchanged.payload.max_completion_tokens).toBe(unchanged.stableCap);
 			const reopened = SessionManager.open(file, dir, dir, { agentDir: dir });
 			reopened.branch(receipt);
 			const changed = await send(reopened, mode === "on" ? "only" : "on", "Continue.");

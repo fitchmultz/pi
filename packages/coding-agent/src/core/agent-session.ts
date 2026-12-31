@@ -36,11 +36,13 @@ import {
 import {
 	contentText,
 	formatTruncatedResponseNotice,
+	getContextToolSupport,
 	getCurrentSystemMessage,
 	getCurrentTools,
 	getInitialSystemMessage,
 	getProviderSummaryScope,
 	getProviderSummaryStandIn,
+	getToolStateChanges,
 	isPersistentDeadlineExceeded,
 	normalizeContext,
 	type PersistentOptions,
@@ -77,7 +79,7 @@ import {
 	streamSimple,
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/compat";
-import { hasValidContextUsagePrefix } from "@earendil-works/pi-ai/utils/estimate";
+import { getContextSystemSupport } from "@earendil-works/pi-ai/utils/model-operations";
 import { matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
@@ -195,6 +197,7 @@ import {
 	getLatestCompactionEntry,
 	getMessagesBeforeKept,
 	projectionForAccounting,
+	type ReadonlySessionProjection,
 	readonlySessionEntries,
 	readonlySessionHeader,
 	type SessionEntry,
@@ -223,7 +226,7 @@ import {
 } from "./system-prompt.ts";
 import { getThemeByName, theme } from "./theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "./tool-callers.ts";
-import { projectToolVisibilityUsage, staleToolVisibilityReceipts } from "./tool-visibility-usage.ts";
+import { projectToolVisibilityUsage } from "./tool-visibility-usage.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
@@ -828,6 +831,8 @@ export class AgentSession {
 	private _contextUsageCache?: Pick<AssistantMessage, "provider" | "api" | "model"> & {
 		sessionId: string;
 		leaf: SessionEntry;
+		toolSupport: ReturnType<typeof getContextToolSupport>;
+		systemSupport: ReturnType<typeof getContextSystemSupport>;
 		value: ContextUsage;
 	};
 
@@ -1925,6 +1930,24 @@ export class AgentSession {
 		if (!run) return;
 		run.receiptReady = true;
 		this._flushBackgroundRuns();
+	}
+
+	/**
+	 * Before the agent loop declares changes, a restored loadout can already differ
+	 * from the last attempted request. Preview that delta for accounting only.
+	 */
+	private _withPendingToolChanges(
+		projection: ReadonlySessionProjection,
+		model?: Model<Api>,
+	): ReadonlySessionProjection {
+		if (getContextToolSupport(model) === undefined) return projection;
+		const { messages } = projection;
+		if (!messages.some((message) => message.role === "system" && (message.toolsAdded || message.toolsRemoved))) {
+			return projection;
+		}
+		const changes = getToolStateChanges(getCurrentTools(messages), this.state.tools);
+		if (!changes.toolsAdded.length && !changes.toolsRemoved.length) return projection;
+		return { ...projection, messages: [...messages, { role: "system", content: "", timestamp: 0, ...changes }] };
 	}
 
 	/** Whether `projection`, the current session projection, exceeds the compaction threshold of `model`. */
@@ -5270,16 +5293,20 @@ export class AgentSession {
 			: undefined;
 		const pathEntries = branchEntries ?? this.sessionManager.getBranch({ images: "defer" });
 		const alreadyCompacted = pathEntries.at(-1)?.type === "compaction";
+		const target = requestModel ?? this._limitsModel();
 		const preparation = alreadyCompacted
 			? undefined
 			: prepareCompaction(
 					pathEntries,
 					settings,
 					this._hiddenDeclarations,
-					branchEntries
-						? this.sessionManager.buildSessionProjection()
-						: projectionForAccounting(this.sessionManager),
-					requestModel ?? this._limitsModel(),
+					this._withPendingToolChanges(
+						branchEntries
+							? this.sessionManager.buildSessionProjection()
+							: projectionForAccounting(this.sessionManager),
+						target,
+					),
+					target,
 					requestModel ? "automatic" : "manual",
 				);
 		return { preparation, branchEntries, alreadyCompacted };
@@ -5680,7 +5707,15 @@ export class AgentSession {
 		// Automatic cases 1 and 2: context overflow.
 		// A length stop is recoverable when output ended below the model's original desired limit,
 		// independent of the configured context size or any context-clamped provider request limit.
-		const currentProjection = projectionForAccounting(this.sessionManager);
+		const hidden = this._hiddenDeclarations;
+		const currentProjection = this._withPendingToolChanges(projectionForAccounting(this.sessionManager), target);
+		// An unjournaled host can deliver the completed response before appending it to agent state.
+		const messages = branch.length ? currentProjection.messages : this.agent.state.messages;
+		const source =
+			!branch.length && !messages.includes(assistantMessage) ? [...messages, assistantMessage] : messages;
+		const estimate = branch.length
+			? estimateProjectedContextTokens(currentProjection, hidden, target)
+			: estimateContextTokens(source, hidden, target);
 		const projectedAssistant =
 			assistantEntryId === undefined
 				? assistantMessage
@@ -5695,13 +5730,9 @@ export class AgentSession {
 			.at(-1);
 		// Explicit provider failures can come from a routed API. A numeric receipt,
 		// unlike a failure signal, describes only the API that measured the input.
+		const { lastUsageIndex } = estimate;
 		const assistantUsageMatchesProjection =
-			sameModel &&
-			projectedAssistant !== undefined &&
-			target !== undefined &&
-			matchesModel(projectedAssistant, target) &&
-			hasValidContextUsagePrefix(projectedAssistant) &&
-			!staleToolVisibilityReceipts(currentProjection.messages, this._hiddenDeclarations)?.has(projectedAssistant);
+			sameModel && lastUsageIndex !== null && source[lastUsageIndex] === projectedAssistant;
 		const explicitOverflow = assistantMessage.stopReason === "error" && isContextOverflow(assistantMessage);
 		const contextOverflow =
 			sameModel &&
@@ -5748,19 +5779,15 @@ export class AgentSession {
 			return retry;
 		}
 
-		// A completed response measures through that response, not a terminating
-		// tool result. Reprice the projection after edits or a model switch.
-		const directTokens =
+		// A terminating tool result alone doesn't require another request. A tool
+		// declaration after the reply, however, can change the next request's budget.
+		const direct =
 			assistantUsageMatchesProjection &&
-			projectedAssistant.stopReason !== "error" &&
-			!currentProjection.entries.some((entry) => entry.sourceEntry.type === "context_edit")
-				? calculateContextTokens(projectedAssistant.usage)
-				: 0;
-		const contextTokens =
-			directTokens ||
-			(branch.length
-				? estimateProjectedContextTokens(currentProjection, this._hiddenDeclarations, target).tokens
-				: estimateContextTokens(this.agent.state.messages, this._hiddenDeclarations, target).tokens);
+			!currentProjection.entries.some((entry) => entry.sourceEntry.type === "context_edit") &&
+			!source
+				.slice(lastUsageIndex + 1)
+				.some((message) => message.role === "system" && (message.toolsAdded || message.toolsRemoved));
+		const contextTokens = direct ? estimate.usageTokens : estimate.tokens;
 		if (shouldCompact(contextTokens, contextWindow, settings)) {
 			return await this._runAutoCompaction("threshold", false);
 		}
@@ -7259,12 +7286,16 @@ export class AgentSession {
 		}
 		const sessionId = this.sessionId;
 		const cached = this._contextUsageCache;
+		const toolSupport = getContextToolSupport(model);
+		const systemSupport = getContextSystemSupport(model);
 		// Entries are append-only. Reload/import replaces their objects even when IDs are reused.
 		// ponytail: only the last scalar is reused; a new leaf still scans raw ancestry. Optimize
 		// projection separately if first-read latency becomes a measured bottleneck.
 		if (
 			cached?.sessionId === sessionId &&
 			cached.leaf === leaf &&
+			cached.toolSupport === toolSupport &&
+			cached.systemSupport === systemSupport &&
 			cached.value.contextWindow === contextWindow &&
 			matchesModel(cached, model)
 		) {
@@ -7300,14 +7331,25 @@ export class AgentSession {
 			usageIsUnknown = !hasPostCompactionUsage;
 		}
 
-		const tokens = usageIsUnknown ? null : estimateProjectedContextTokens(projection, hidden, model).tokens;
+		const tokens = usageIsUnknown
+			? null
+			: estimateProjectedContextTokens(this._withPendingToolChanges(projection, model), hidden, model).tokens;
 		const value: ContextUsage = {
 			tokens,
 			contextWindow,
 			percent: tokens === null ? null : (tokens / contextWindow) * 100,
 		};
 		this._contextUsageCache = leaf
-			? { sessionId, leaf, provider: model.provider, api: model.api, model: model.id, value }
+			? {
+					sessionId,
+					leaf,
+					provider: model.provider,
+					api: model.api,
+					model: model.id,
+					toolSupport,
+					systemSupport,
+					value,
+				}
 			: undefined;
 		return { ...value };
 	}

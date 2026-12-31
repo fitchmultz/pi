@@ -6,16 +6,30 @@ import type {
 	Message,
 	Model,
 	ProviderSummaryScope,
+	SystemMessage,
+	Tool,
 	TranscriptContext,
 	Usage,
 	VideoContent,
 } from "../types.ts";
 import { isGemini3OrLaterById } from "./gemini.ts";
 import { googleVideoOptions } from "./google-video.ts";
-import { getSystemMessageText } from "./text.ts";
+import { isResponsesApi } from "./media.ts";
+import { getContextToolSupport } from "./model-operations.ts";
+import { getSystemMessageText, renderSystemMessageUpdate } from "./text.ts";
+import {
+	applyTranscriptToolDelta,
+	declarationsEqual,
+	foldLeadingToolDeclarations,
+	getInitialSystemMessage,
+	normalizeContext,
+	resolveTranscriptTools,
+	type TranscriptToolSupport,
+} from "./transcript.ts";
 import {
 	canReplayAssistantReasoning,
 	getProviderSummaryBoundary,
+	isEmptyTruncatedTurn,
 	matchesModel,
 	transformMessages,
 } from "./transform-messages.ts";
@@ -30,6 +44,12 @@ export interface ContextUsageEstimate {
 	/** Index of the applicable message that provided usage, or null when none exists. */
 	lastUsageIndex: number | null;
 }
+
+/**
+ * Price the full request or a prefix using the same provider replay rules.
+ * Keep assistant references so the measured turn can still mark the replay boundary.
+ */
+export type BudgetReplay = (context: TranscriptContext) => readonly Message[];
 
 const CHARS_PER_TOKEN = 3.5;
 // Preserve the model-free estimate for callers using their own characters-per-token ratio.
@@ -162,22 +182,30 @@ export function estimateContentTokens(message: Message, model?: Model<Api>): num
 	return estimateVisibleContent(message, model, model?.underlyingProvider ?? model?.provider);
 }
 
+function estimateSystemMessageTokens(
+	message: SystemMessage,
+	render = getSystemMessageText,
+	includeTools = true,
+): number {
+	const summaryTokens = message.providerSummary?.outputTokens ?? 0;
+	return (
+		estimateTextTokens(render(message)) +
+		(includeTools ? estimateToolDeltaTokens(message) : 0) +
+		(summaryTokens > 0 ? summaryTokens : 0)
+	);
+}
+
 function estimateVisibleContent(message: Message, model: Model<Api> | undefined, provider: string | undefined): number {
 	if (message.role === "system") {
-		const summaryTokens =
-			message.providerSummary?.outputTokens && message.providerSummary.outputTokens > 0
-				? message.providerSummary.outputTokens
-				: 0;
-		return (
-			estimateTextTokens(getSystemMessageText(message)) +
-			estimateToolsTokens(message.toolsAdded) +
-			estimateToolsTokens(message.toolsRemoved) +
-			summaryTokens
-		);
+		return estimateSystemMessageTokens(message);
 	}
 	if (message.role === "user") return estimateTextAndImageContentTokens(message.content, model);
 	if (message.role === "toolResult") return estimateTextAndImageContentTokens(message.content, model);
 	return estimateAssistantTokens(message, false, !model || canBudgetAssistantReasoning(message, model, provider));
+}
+
+function hasSectionAdditions(message: Message): boolean {
+	return message.role === "system" && message.sectionAdditions !== undefined;
 }
 
 function canBudgetAssistantReasoning(
@@ -215,9 +243,10 @@ function getLastAssistantUsageInfo(
 	messages: readonly Message[],
 	scope: ProviderSummaryScope | undefined,
 	model?: Model<Api>,
-): { usage: Usage; index: number } | undefined {
+	candidates?: Set<number>,
+): { message: AssistantMessage; index: number } | undefined {
 	let latestPrefixTimestamp = Number.NEGATIVE_INFINITY;
-	let usageInfo: { usage: Usage; index: number } | undefined;
+	let usageInfo: { message: AssistantMessage; index: number } | undefined;
 
 	for (let i = 0; i < messages.length; i++) {
 		const message = messages[i];
@@ -237,14 +266,18 @@ function getLastAssistantUsageInfo(
 				assistant.stopReason !== "error" &&
 				calculateContextTokens(assistant.usage) > 0
 			) {
-				usageInfo = { usage: assistant.usage, index: i };
+				usageInfo = { message: assistant, index: i };
+				candidates?.add(i);
 			}
 		}
 		// A summary block replaced the conversation before the kept replies when it was written,
 		// so it counts as a prefix message of that time although its message is older.
 		const blockTimestamp = message.role === "system" ? message.providerSummary?.timestamp : undefined;
 		// Replies before the checkpoint describe the old window, even at the same timestamp.
-		if (scope === "window" && message.role === "system" && message.providerSummaryBoundary) usageInfo = undefined;
+		if (scope === "window" && message.role === "system" && message.providerSummaryBoundary) {
+			usageInfo = undefined;
+			candidates?.clear();
+		}
 		latestPrefixTimestamp = Math.max(
 			latestPrefixTimestamp,
 			message.timestamp,
@@ -261,38 +294,334 @@ function contextSummaryScope(messages: readonly Message[], model?: Model<Api>): 
 	return summary && (!model || matchesModel(summary, model)) ? summary.scope : undefined;
 }
 
+/** Price the top-level tool list once, alongside the tool changes the adapter actually sends inline. */
+export function budgetTranscript(context: TranscriptContext, support: TranscriptToolSupport): readonly Message[] {
+	return placeToolDeclarations(context.messages, support);
+}
+
+function isSystemMessage(message: { role: string } | undefined): message is SystemMessage {
+	return message?.role === "system";
+}
+
+function placeToolDeclarations<T extends { role: string }>(
+	messages: readonly T[],
+	support: TranscriptToolSupport,
+): readonly (T | SystemMessage)[] {
+	if (support === "changes") {
+		return messages;
+	}
+	const { requestTools, foldedSystemMessages } = resolveTranscriptTools(messages, support);
+	const hasLeadingSystem = isSystemMessage(messages[0]);
+	let budget: (T | SystemMessage)[] | undefined;
+	let systemIndex = 0;
+	for (let i = 0; i < messages.length && systemIndex < foldedSystemMessages; i++) {
+		const message = messages[i];
+		if (!isSystemMessage(message)) {
+			continue;
+		}
+		const tools = systemIndex++ === 0 && hasLeadingSystem ? requestTools : undefined;
+		const { toolsAdded, toolsRemoved } = message;
+		if (
+			!toolsRemoved?.length &&
+			(toolsAdded?.length ?? 0) === (tools?.length ?? 0) &&
+			(tools === undefined || tools.every((tool, index) => tool === toolsAdded?.[index]))
+		) {
+			continue;
+		}
+		const { toolsAdded: _added, toolsRemoved: _removed, ...system } = message;
+		budget ??= messages.slice();
+		budget[i] = tools?.length ? { ...system, toolsAdded: tools } : system;
+	}
+	if (!hasLeadingSystem && requestTools.length > 0) {
+		budget ??= messages.slice();
+		budget.unshift({ role: "system", content: "", toolsAdded: requestTools, timestamp: 0 });
+	}
+	return budget ?? messages;
+}
+
+function hasToolDelta(message: { role: string }): message is SystemMessage {
+	return (
+		isSystemMessage(message) && ((message.toolsAdded?.length ?? 0) > 0 || (message.toolsRemoved?.length ?? 0) > 0)
+	);
+}
+
+function toolPlacements(messages: readonly { role: string }[]) {
+	let position = 0;
+	const placements = [];
+	for (const message of messages) {
+		if (message.role !== "system") {
+			position++;
+		} else if (hasToolDelta(message)) {
+			placements.push({ position, added: message.toolsAdded ?? [], removed: message.toolsRemoved ?? [] });
+		}
+	}
+	return placements;
+}
+
+function sameToolPlacement(before: readonly { role: string }[], after: readonly { role: string }[]): boolean {
+	const previous = toolPlacements(before);
+	const current = toolPlacements(after);
+	return (
+		previous.length === current.length &&
+		previous.every(({ position, added, removed }, index) => {
+			const next = current[index];
+			return (
+				position === next.position &&
+				added.length === next.added.length &&
+				removed.length === next.removed.length &&
+				added.every((tool, i) => tool === next.added[i] || declarationsEqual(tool, next.added[i])) &&
+				removed.every(({ name }, i) => name === next.removed[i].name)
+			);
+		})
+	);
+}
+
+type ToolReceipt = { index: number; marker: number };
+
+/** Find the most recent eligible tool epoch that could have sent the same catalog. */
+function earlierToolReceipt(
+	raw: readonly { role: string }[],
+	placed: readonly { role: string }[],
+	limit: number,
+	isEligible: (index: number) => boolean,
+): ToolReceipt | undefined {
+	const recorded = new Map<string, Tool>();
+	const replayed = new Map<string, Tool>();
+	let marker = 0;
+	let sameCatalog: boolean | undefined;
+	let candidate: ToolReceipt | undefined;
+	for (let index = 0; index < limit; index++) {
+		const message = raw[index];
+		if (isSystemMessage(message)) {
+			if (hasToolDelta(message)) {
+				applyTranscriptToolDelta(recorded, message);
+				sameCatalog = undefined;
+			}
+			continue;
+		}
+		for (; isSystemMessage(placed[marker]); marker++) {
+			const system = placed[marker];
+			if (hasToolDelta(system)) {
+				applyTranscriptToolDelta(replayed, system);
+				sameCatalog = undefined;
+			}
+		}
+		// Pricing projections preserve non-system references, so each marker advances once.
+		if (placed[marker] !== message) {
+			break;
+		}
+		if (isEligible(index)) {
+			if (sameCatalog === undefined) {
+				sameCatalog = recorded.size === replayed.size;
+				if (sameCatalog) {
+					for (const [name, tool] of recorded) {
+						const other = replayed.get(name);
+						if (other === undefined || (other !== tool && !declarationsEqual(tool, other))) {
+							sameCatalog = false;
+							break;
+						}
+					}
+				}
+			}
+			if (sameCatalog) {
+				candidate = { index, marker };
+			}
+		}
+		marker++;
+	}
+	return candidate;
+}
+
+function matchingToolReceipt<T extends { role: string }>(
+	raw: readonly T[],
+	placed: readonly T[],
+	latest: ToolReceipt,
+	projectPrefix: (index: number) => readonly T[],
+	earlier?: () => (index: number) => boolean,
+): ToolReceipt | undefined {
+	const matches = ({ index, marker }: ToolReceipt) =>
+		marker >= 0 && sameToolPlacement(projectPrefix(index), placed.slice(0, marker));
+	if (matches(latest)) {
+		return latest;
+	}
+	const previous = earlier && earlierToolReceipt(raw, placed, latest.index, earlier());
+	return previous && matches(previous) ? previous : undefined;
+}
+
+function visibleToolDeclarations<T extends { role: string }>(
+	messages: readonly T[],
+	hidden?: ReadonlySet<string>,
+): readonly (T | SystemMessage)[] {
+	if (!hidden?.size) {
+		return messages;
+	}
+	let visible: (T | SystemMessage)[] | undefined;
+	for (const [index, message] of messages.entries()) {
+		if (!hasToolDelta(message)) {
+			continue;
+		}
+		const { toolsAdded, toolsRemoved } = message;
+		const added = toolsAdded?.filter(({ name }) => !hidden.has(name));
+		const removed = toolsRemoved?.filter(({ name }) => !hidden.has(name));
+		if (added?.length === toolsAdded?.length && removed?.length === toolsRemoved?.length) {
+			continue;
+		}
+		const { toolsAdded: _added, toolsRemoved: _removed, ...system } = message;
+		visible ??= messages.slice();
+		visible[index] = {
+			...system,
+			...(added?.length ? { toolsAdded: added } : {}),
+			...(removed?.length ? { toolsRemoved: removed } : {}),
+		};
+	}
+	return visible ?? messages;
+}
+
+/**
+ * Project host tool placement without transforming custom messages. If the supplied receipt no
+ * longer matches, an eligible earlier index can be recovered when its tool placement still matches.
+ * With a receipt and no tool deltas after it, the suffix is already ready to price.
+ */
+export function projectToolBudget<T extends { role: string }>(
+	messages: readonly T[],
+	model: Model<Api> | undefined,
+	options: {
+		receiptIndex?: number | undefined;
+		hidden?: ReadonlySet<string> | undefined;
+		isEarlierReceipt?: ((index: number) => boolean) | undefined;
+	} = {},
+): { messages: readonly (T | SystemMessage)[]; receiptIndex: number | undefined } {
+	let { receiptIndex } = options;
+	const { hidden, isEarlierReceipt } = options;
+	if (receiptIndex !== undefined && !messages.slice(receiptIndex + 1).some(hasToolDelta)) {
+		return { messages, receiptIndex };
+	}
+	const support = getContextToolSupport(model);
+	if (!model || support === undefined) {
+		return { messages, receiptIndex };
+	}
+	const project = (source: readonly (T | SystemMessage)[]) => {
+		if (support === "none") {
+			return placeToolDeclarations(source, support);
+		}
+		const initial = getInitialSystemMessage(source);
+		const anthropic = model.api === "anthropic-messages";
+		// These transports deliberately keep leading tool changes when their native anchor exists.
+		const hasAnchor = anthropic
+			? (initial?.toolsAdded?.length ?? 0) > 0
+			: isResponsesApi(model.api) && initial?.providerSummary && matchesModel(initial.providerSummary, model);
+		const resolved = hasAnchor ? source : foldLeadingToolDeclarations(source);
+		const actualSupport =
+			anthropic && (getInitialSystemMessage(resolved)?.toolsAdded?.length ?? 0) === 0 ? "none" : support;
+		return placeToolDeclarations(resolved, actualSupport);
+	};
+	const visible = visibleToolDeclarations(messages, hidden);
+	const placed = project(visible);
+	if (receiptIndex !== undefined) {
+		// Placement can prepend the top-level tools when the transcript has no leading system message.
+		const adjusted = receiptIndex + (placed.length - messages.length);
+		receiptIndex = !visible.slice(receiptIndex + 1).some(hasToolDelta)
+			? adjusted
+			: matchingToolReceipt(
+					visible,
+					placed,
+					{ index: receiptIndex, marker: adjusted },
+					(index) => project(visible.slice(0, index)),
+					isEarlierReceipt && (() => isEarlierReceipt),
+				)?.marker;
+	}
+	return { messages: placed, receiptIndex };
+}
+
 /** With a target model, reuse only its usage and estimate the remaining messages after native replay transforms. */
 export function estimateContextTokens(
 	context: TranscriptContext | readonly Message[],
 	model?: Model<Api>,
-	resolvedContext?: TranscriptContext,
+	budget?: BudgetReplay,
 ): ContextUsageEstimate {
 	const messages = "messages" in context ? context.messages : context;
 	const scope = contextSummaryScope(messages, model);
-	const usageInfo = getLastAssistantUsageInfo(messages, scope, model);
-	const usageTokens = usageInfo ? calculateContextTokens(usageInfo.usage) : 0;
+	let usageInfo = getLastAssistantUsageInfo(messages, scope, model);
 	// Select the anchor before transforming: omitted attempts must not change its original index.
-	// Without an anchor, use the adapter's replay rather than charging for superseded system deltas.
-	const fallback =
-		!usageInfo &&
-		resolvedContext &&
-		resolvedContext.messages !== messages &&
-		messages.some((message) => message.role === "assistant" && !hasValidContextUsagePrefix(message))
-			? resolvedContext.messages
-			: messages;
-	const suffix = usageInfo ? messages.slice(usageInfo.index + 1) : fallback.slice();
+	let suffix = usageInfo ? messages.slice(usageInfo.index + 1) : undefined;
+	const reconcileTools =
+		budget !== undefined &&
+		usageInfo !== undefined &&
+		(suffix?.some(hasToolDelta) || isEmptyTruncatedTurn(usageInfo.message));
+	let fallback: readonly Message[] = messages;
+	let projectedSuffix: readonly Message[] | undefined;
+	if (budget && (!usageInfo || reconcileTools || (suffix?.some(hasSectionAdditions) ?? false))) {
+		const source = "messages" in context ? context : normalizeContext({ messages: messages.slice() });
+		fallback = budget(source);
+		if (usageInfo && reconcileTools) {
+			const latest = { index: usageInfo.index, marker: fallback.indexOf(usageInfo.message) };
+			const matched = matchingToolReceipt(
+				messages,
+				fallback,
+				latest,
+				(index) => budget({ ...source, messages: source.messages.slice(0, index) }),
+				() => {
+					const eligible = new Set<number>();
+					getLastAssistantUsageInfo(messages, scope, model, eligible);
+					return (index) => eligible.has(index);
+				},
+			);
+			if (matched) {
+				if (matched.index !== latest.index) {
+					const measured = messages[matched.index];
+					if (measured.role === "assistant") {
+						usageInfo = { index: matched.index, message: measured };
+						suffix = messages.slice(matched.index + 1);
+					}
+				}
+				projectedSuffix = fallback.slice(matched.marker + 1);
+			} else {
+				// The adapter moved or rewrote tools that were already included in this receipt.
+				usageInfo = undefined;
+				suffix = undefined;
+			}
+		} else if (usageInfo) {
+			const marker = fallback.indexOf(usageInfo.message);
+			if (marker >= 0) {
+				projectedSuffix = fallback.slice(marker + 1);
+			}
+		}
+	}
+	suffix ??= fallback.slice();
 	const replay = model ? transformMessages(suffix, model) : suffix;
 	const replayBoundary = usageInfo
 		? -1
 		: getProviderSummaryBoundary(replay, fallback === messages ? scope : contextSummaryScope(fallback, model));
+	// Only native updates survive projection with verified additions. Collapsed prompts keep their full text.
+	const useProjectedUpdates = projectedSuffix?.some(hasSectionAdditions) ?? false;
+	const useProjectedTools = projectedSuffix !== undefined && reconcileTools;
 	let trailingTokens = 0;
+	for (const message of projectedSuffix ?? []) {
+		if (message.role !== "system") {
+			continue;
+		}
+		if (useProjectedUpdates) {
+			trailingTokens += estimateSystemMessageTokens(message, renderSystemMessageUpdate, useProjectedTools);
+		} else if (useProjectedTools) {
+			trailingTokens += estimateToolDeltaTokens(message);
+		}
+	}
 	for (let i = 0; i < replay.length; i++) {
 		const message = replay[i];
+		if (message.role === "system") {
+			if (!useProjectedUpdates) {
+				// The first message of a full replay is priced as a prompt, not an update.
+				const render = budget && !usageInfo && i > 0 ? renderSystemMessageUpdate : getSystemMessageText;
+				trailingTokens += estimateSystemMessageTokens(message, render, !useProjectedTools);
+			}
+			continue;
+		}
 		trailingTokens += estimateMessageTokens(
 			i < replayBoundary && message.role === "assistant" ? withoutSummarizedThinking(message) : message,
 			model,
 		);
 	}
+	const usageTokens = usageInfo ? calculateContextTokens(usageInfo.message.usage) : 0;
 	return {
 		tokens: usageTokens + trailingTokens,
 		usageTokens,
@@ -376,4 +705,8 @@ export function calculateReplayContextTokens(
 function estimateToolsTokens(tools: readonly unknown[] | undefined): number {
 	if (!tools || tools.length === 0) return 0;
 	return estimateTextTokens(safeJsonStringify(tools));
+}
+
+function estimateToolDeltaTokens(message: SystemMessage): number {
+	return estimateToolsTokens(message.toolsAdded) + estimateToolsTokens(message.toolsRemoved);
 }

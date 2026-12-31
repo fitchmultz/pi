@@ -61,7 +61,7 @@ import {
 	supportsGoogleStrictToolSampling,
 	supportsGoogleTemperature,
 } from "./google-shared.ts";
-import { buildBaseOptions } from "./simple-options.ts";
+import { buildStreamOptions, clampMaxTokensToContext } from "./simple-options.ts";
 import { createStrictToolLimitSessionTracker } from "./strict-tool-limits.ts";
 
 export type { GoogleInteractionsReplay } from "./google-interactions-steps.ts";
@@ -94,19 +94,19 @@ export interface GoogleInteractionsOptions extends StreamOptions {
 }
 
 export const stream: StreamFunction<"google-interactions", GoogleInteractionsOptions> = (model, context, options) =>
-	streamInteractions(model, context, options, options?.maxTokens);
+	streamInteractions(model, context, options, false);
 
 function streamInteractions(
 	model: InteractionModel,
 	context: TranscriptContext,
 	options: GoogleInteractionsOptions | undefined,
-	callerExplicitMaxOutput: number | undefined,
+	clampOutput: boolean,
 ): AssistantMessageEventStream {
 	return runStream(model, options?.signal, async (events, output) => {
 		const controller = new AbortController();
 		const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
 		if (model.provider === "google-ai-ultra") {
-			const source = await openPlanStream(model, context, output, events, signal, options);
+			const source = await openPlanStream(model, context, output, events, signal, options, clampOutput);
 			events.push({ type: "start", partial: output });
 			const { reason, steps } = await readInteraction(source, model, events, output, options, {
 				controller,
@@ -135,9 +135,29 @@ function streamInteractions(
 		let activeContext = context;
 		let fullContextResolved = false;
 		let stateRelaxed = false;
-		const initialPayloadMaxOutput = options?.maxTokens ?? model.maxTokens;
+		const requestedMaxOutput = options?.maxTokens ?? model.maxTokens;
 		const buildCanonicalState = (sourceContext: TranscriptContext, relaxed = false) => {
-			const strict = prepareTranscript(model, sourceContext, options, relaxed, handoff);
+			const sourceHandoff = handoff;
+			const strict = prepareTranscript(model, sourceContext, options, relaxed, sourceHandoff);
+			const maxOutput = clampOutput
+				? clampMaxTokensToContext(model, sourceContext, requestedMaxOutput, (candidate) => {
+						if (candidate === sourceContext) {
+							return strict.budgetMessages();
+						}
+						const hasHandoff =
+							sourceHandoff !== undefined &&
+							candidate.messages.some(
+								(message) => message.role === "assistant" && message.responseId === sourceHandoff.id,
+							);
+						return prepareTranscript(
+							model,
+							candidate,
+							options,
+							relaxed,
+							hasHandoff ? sourceHandoff : undefined,
+						).budgetMessages();
+					})
+				: requestedMaxOutput;
 			const steps = strict.steps;
 			// Google Interactions rejects generation_config.stream_function_call_arguments on v1 endpoints.
 			const streamToolArgs =
@@ -154,7 +174,7 @@ function streamInteractions(
 				system_instruction: strict.instruction,
 				tools: strict.tools,
 				generation_config: {
-					max_output_tokens: initialPayloadMaxOutput,
+					max_output_tokens: maxOutput,
 					...(supportsGoogleTemperature(model) ? { temperature: options?.temperature } : {}),
 					thinking_level: options?.thinkingLevel,
 					thinking_summaries: options?.thinkingSummaries,
@@ -457,12 +477,12 @@ function streamInteractions(
 		let hopResult = await open(readHop);
 		const finalPayload = wire.payload;
 		const payloadMaxOutput = finalPayload.generation_config?.max_output_tokens;
-		const hookChangedMaxOutput = payloadMaxOutput !== initialPayloadMaxOutput;
+		const hookChangedMaxOutput = payloadMaxOutput !== state.original.generation_config?.max_output_tokens;
 		let currentMaxOutput =
 			typeof payloadMaxOutput === "number" && Number.isFinite(payloadMaxOutput) && payloadMaxOutput > 0
 				? payloadMaxOutput
 				: undefined;
-		const explicitMaxOutput = hookChangedMaxOutput ? currentMaxOutput : callerExplicitMaxOutput;
+		const explicitMaxOutput = hookChangedMaxOutput ? currentMaxOutput : options?.maxTokens;
 		let intendedMaxOutput = explicitMaxOutput ?? model.maxTokens;
 		const nativeSteps: GoogleInteractionsReplay["steps"] = [];
 		const seenTokens = new Set<string>();
@@ -624,7 +644,8 @@ export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOpt
 		model,
 		context,
 		{
-			...buildBaseOptions(model, context, options),
+			...buildStreamOptions(model, options),
+			maxTokens: options?.maxTokens,
 			googleFiles: options?.googleFiles,
 			background: Boolean(options?.deferred),
 			serviceTier:
@@ -633,7 +654,7 @@ export const streamSimple: StreamFunction<"google-interactions", SimpleStreamOpt
 			thinkingLevel: level === "off" ? undefined : resolveGoogleThinkingLevel(model, level),
 			thinkingSummaries: options?.thinkingDisplay === "omitted" ? "none" : level === "off" ? undefined : "auto",
 		},
-		options?.maxTokens,
+		true,
 	);
 };
 
@@ -659,7 +680,8 @@ async function openPlanStream(
 	output: AssistantMessage,
 	events: AssistantMessageEventStream,
 	signal: AbortSignal,
-	options?: GoogleInteractionsOptions,
+	options: GoogleInteractionsOptions | undefined,
+	clampOutput: boolean,
 ): Promise<AsyncIterable<SseEvent>> {
 	const headers = new Headers(
 		providerHeadersToRecord(
@@ -677,10 +699,22 @@ async function openPlanStream(
 
 	const thinkingSummaries = options?.thinkingSummaries ?? (options?.thinkingLevel ? "auto" : undefined);
 	const buildWireRequest = async (relaxed = false) => {
-		const { instruction, steps, tools, choice, hasPreferred } = prepareTranscript(model, context, options, relaxed);
+		const { instruction, steps, tools, choice, hasPreferred, budgetMessages } = prepareTranscript(
+			model,
+			context,
+			options,
+			relaxed,
+		);
+		const maxOutput = clampOutput
+			? clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens, (candidate) =>
+					candidate === context
+						? budgetMessages()
+						: prepareTranscript(model, candidate, options, relaxed).budgetMessages(),
+				)
+			: options?.maxTokens;
 		const toolChoice = options?.toolChoice || choice === "validated" ? choice : undefined;
 		const config: Interactions.GenerationConfig = {
-			...(options?.maxTokens !== undefined && { max_output_tokens: options.maxTokens }),
+			...(maxOutput !== undefined && { max_output_tokens: maxOutput }),
 			...(toolChoice && { tool_choice: toolChoice }),
 			...(options?.thinkingLevel && { thinking_level: options.thinkingLevel }),
 			...(thinkingSummaries && { thinking_summaries: thinkingSummaries }),

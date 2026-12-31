@@ -6,7 +6,9 @@ export {
 	calculateReplayContextTokens as calculateContextTokens,
 	estimateContentTokens,
 	estimateMessageTokens,
+	projectToolBudget,
 } from "@earendil-works/pi-ai/utils/estimate";
+export { getContextToolSupport } from "@earendil-works/pi-ai/utils/model-operations";
 export { defineDoc, defineDocFamily } from "./documents.ts";
 export {
 	AssistantEntry,

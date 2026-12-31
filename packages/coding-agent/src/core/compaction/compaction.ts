@@ -8,11 +8,13 @@
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	contentText,
+	getContextToolSupport,
 	getCurrentSystemMessage,
 	getProviderSummaryStandIn,
 	normalizeContext,
 	type RetryCallbacks,
 	type RetryPolicy,
+	renderSystemMessageUpdate,
 	retryAssistantCall,
 	uuidv7,
 } from "@earendil-works/pi-ai";
@@ -34,8 +36,10 @@ import {
 	estimateMediaTokens,
 	hasValidContextUsagePrefix,
 	hasVariableVideoSampling,
+	projectToolBudget,
 	withoutSummarizedThinking,
 } from "@earendil-works/pi-ai/utils/estimate";
+import { getContextSystemSupport } from "@earendil-works/pi-ai/utils/model-operations";
 import {
 	canReplayAssistantReasoning,
 	getProviderSummaryBoundary,
@@ -189,67 +193,77 @@ export function getLastAssistantUsage(entries: SessionEntry[]): Usage | undefine
 	return undefined;
 }
 
-function getLastAssistantUsageInfo(
-	messages: readonly AgentMessage[],
-	model?: Model<Api>,
-	hiddenDeclarations?: ReadonlySet<string>,
-): { usage: Usage; index: number } | undefined {
-	const stale = hiddenDeclarations && staleToolVisibilityReceipts(messages, hiddenDeclarations);
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const message = messages[i];
-		if (message.role !== "assistant" || stale?.has(message)) continue;
-		const usage = getAssistantUsage(message);
-		// A different model may sample the same media differently. Reprice the whole
-		// projection instead of reaching past the switch for an older matching receipt.
-		if (usage) return !model || matchesModel(message, model) ? { usage, index: i } : undefined;
-	}
-	return undefined;
-}
-
 /**
  * Estimate context tokens from messages, using the last assistant usage when available.
  * If there are messages after the last usage, estimate their tokens with estimateTokens.
  */
 export function estimateContextTokens(
-	messages: AgentMessage[],
+	messages: readonly AgentMessage[],
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): ContextUsageEstimate {
-	const usageInfo = getLastAssistantUsageInfo(messages, model, hiddenDeclarations);
-
-	if (!usageInfo) {
-		let estimated = 0;
-		for (const message of messages) {
-			estimated += estimateTokens(message, hiddenDeclarations, model);
-		}
-		return {
-			tokens: estimated,
-			usageTokens: 0,
-			trailingTokens: estimated,
-			lastUsageIndex: null,
-		};
+	const budget = contextBudget(messages, hiddenDeclarations, model);
+	if (budget.measured) return budget.measured;
+	let estimated = 0;
+	for (const message of projectSectionUpdates(budget.messages, model)) {
+		estimated += estimateTokens(message, hiddenDeclarations, model);
 	}
-
-	return estimateFromUsage(messages, usageInfo, hiddenDeclarations, model);
+	return { tokens: estimated, usageTokens: 0, trailingTokens: estimated, lastUsageIndex: null };
 }
 
-function estimateFromUsage(
-	messages: readonly AgentMessage[],
-	usageInfo: { usage: Usage; index: number },
-	hiddenDeclarations?: ReadonlySet<string>,
-	model?: Model<Api>,
-): ContextUsageEstimate {
-	const usageTokens = calculateContextTokens(usageInfo.usage);
+/** Price only the inserted bullets when the adapter can send them against their original base. */
+function projectSectionUpdates(messages: readonly AgentMessage[], model?: Model<Api>, start = 0) {
+	const suffix = start ? messages.slice(start) : messages;
+	if (
+		!suffix.some((message) => message.role === "system" && message.sectionAdditions) ||
+		!getContextSystemSupport(model)
+	) {
+		return messages;
+	}
+	// A retained update can lose its base at a compaction boundary. Use the
+	// provider's offset validation, preserving all host messages and indices.
+	const systems = normalizeContext({ messages: messages.filter((message) => message.role === "system") }).messages;
+	let position = 0;
+	return messages.map((message) => {
+		if (message.role !== "system") return message;
+		const system = systems[position++];
+		if (system.role !== "system" || !system.sectionAdditions) return message;
+		const { sections: _sections, sectionAdditions: _additions, ...rest } = system;
+		return { ...rest, content: renderSystemMessageUpdate(system) };
+	});
+}
+
+/** A top-level tool rewrite can change a measured prefix even when every new entry follows it. */
+function contextBudget(source: readonly AgentMessage[], hiddenDeclarations?: ReadonlySet<string>, model?: Model<Api>) {
+	const stale = hiddenDeclarations && staleToolVisibilityReceipts(source, hiddenDeclarations);
+	const eligible = (message: AgentMessage): message is AssistantMessage =>
+		message.role === "assistant" && !stale?.has(message) && getAssistantUsage(message) !== undefined;
+	const latest = source.findLastIndex(eligible);
+	// A different model may sample the same media differently. Reprice the whole
+	// projection instead of reaching past the switch for an older matching receipt.
+	const matches = (index: number) => {
+		const message = source[index];
+		return eligible(message) && (!model || matchesModel(message, model));
+	};
+	const candidate = latest >= 0 && matches(latest) ? latest : undefined;
+	const { messages, receiptIndex } = projectToolBudget(source, model, {
+		receiptIndex: candidate,
+		hidden: hiddenDeclarations,
+		isEarlierReceipt: matches,
+	});
+	const receipt = receiptIndex === undefined ? undefined : messages[receiptIndex];
+	if (receiptIndex === undefined || receipt?.role !== "assistant") return { messages, measured: undefined };
+	const usageTokens = calculateContextTokens(receipt.usage);
+	const lastUsageIndex = receiptIndex - (messages.length - source.length);
 	let trailingTokens = 0;
-	for (let i = usageInfo.index + 1; i < messages.length; i++) {
-		trailingTokens += estimateTokens(messages[i], hiddenDeclarations, model);
+	const replay = projectSectionUpdates(messages, model, receiptIndex + 1);
+	for (let i = receiptIndex + 1; i < messages.length; i++) {
+		trailingTokens += estimateTokens(replay[i], hiddenDeclarations, model);
 	}
 
 	return {
-		tokens: usageTokens + trailingTokens,
-		usageTokens,
-		trailingTokens,
-		lastUsageIndex: usageInfo.index,
+		messages,
+		measured: { tokens: usageTokens + trailingTokens, usageTokens, trailingTokens, lastUsageIndex },
 	};
 }
 
@@ -259,13 +273,26 @@ export function estimateProjectedContextTokens(
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): ContextUsageEstimate {
-	const usageInfo = getLastAssistantUsageInfo(projection.messages, model, hiddenDeclarations);
-	if (usageInfo) return estimateFromUsage(projection.messages, usageInfo, hiddenDeclarations, model);
+	const { messages, measured } = contextBudget(projection.messages, hiddenDeclarations, model);
+	if (measured) return measured;
 
-	const currentSystem = getCurrentSystemMessage(projection.messages);
+	const currentSystem = getCurrentSystemMessage(messages);
 	const lead = projection.messages[0];
 	const summary = lead?.role === "system" ? estimateProviderSummary(lead, model) : undefined;
-	let tokens = (currentSystem ? estimateTokens(currentSystem, hiddenDeclarations) : 0) + (summary?.tokens ?? 0);
+	let tokens = summary?.tokens ?? 0;
+	if (currentSystem) {
+		const support = getContextToolSupport(model);
+		if (support === "changes" || support === "additions") {
+			// Collapse prompt sections as before, but not declarations actually replayed in place.
+			const { toolsAdded: _current, ...prompt } = currentSystem;
+			tokens += estimateTokens(prompt);
+			for (const message of messages) {
+				if (message.role === "system") tokens += Math.ceil(declarationChars(message) / 4);
+			}
+		} else {
+			tokens += estimateTokens(currentSystem, hiddenDeclarations);
+		}
+	}
 	const boundary = getProviderSummaryBoundary(projection.messages, summary?.scope);
 	for (let i = 0; i < projection.messages.length; i++) {
 		const message = projection.messages[i];
@@ -324,6 +351,11 @@ export function estimateContentTokens(
 	return estimateTokens(message, hiddenDeclarations, model);
 }
 
+function declarationChars(system: SystemMessage, hidden?: ReadonlySet<string>): number {
+	const tools = hidden?.size ? system.toolsAdded?.filter((tool) => !hidden.has(tool.name)) : system.toolsAdded;
+	return tools?.length ? JSON.stringify(tools).length : 0;
+}
+
 /**
  * Estimate token count for a message using chars/4 heuristic, including opaque
  * replay signatures that still consume provider context budget (upstream #9409).
@@ -345,13 +377,7 @@ export function estimateTokens(
 					if (section) chars += section.length;
 				}
 			}
-			if (system.toolsAdded) {
-				const visibleTools =
-					hiddenDeclarations && hiddenDeclarations.size > 0
-						? system.toolsAdded.filter((tool) => !hiddenDeclarations.has(tool.name))
-						: system.toolsAdded;
-				if (visibleTools.length > 0) chars += JSON.stringify(visibleTools).length;
-			}
+			chars += declarationChars(system, hiddenDeclarations);
 			return Math.ceil(chars / 4) + (estimateProviderSummary(system, model)?.tokens ?? 0);
 		}
 		case "assistant":
@@ -477,18 +503,37 @@ function entryTokenWeights(
 	hiddenDeclarations?: ReadonlySet<string>,
 	replayWeights?: number[],
 ): number[] {
+	const source = projectSectionUpdates(
+		entries.flatMap((entry) => entry.messages),
+		model,
+	);
+	const placed = projectToolBudget(source, model, { hidden: hiddenDeclarations }).messages;
+	const offset = placed.length - source.length;
+	let position = 0;
+	// Measured prompt growth includes the declarations in force at the time.
+	// Apply today's placement to the cut, not to the historical media measurement.
+	const adjustments = new Map<number, number>();
+	if (offset > 0) adjustments.set(0, estimateTokens(placed[0]));
 	// Only assistants have replay signatures. Round per message, before summing, and
 	// keep the raw replay cost separate from measured prompt-growth adjustments below.
 	const weights = entries.map(({ messages }, index) => {
 		let content = 0;
 		let replay = 0;
-		for (const message of messages) {
+		for (let i = 0; i < messages.length; i++) {
+			const message = source[position];
+			const projected = placed[offset + position++];
 			if (message.role === "assistant") {
 				const tokens = estimateAssistantTokens(message, model);
 				content += tokens.content;
 				replay += tokens.replay;
 			} else {
 				const tokens = estimateTokens(message, hiddenDeclarations, model);
+				if (message !== projected) {
+					adjustments.set(
+						index,
+						(adjustments.get(index) ?? 0) + estimateTokens(projected, undefined, model) - tokens,
+					);
+				}
 				content += tokens;
 				replay += tokens;
 			}
@@ -585,6 +630,10 @@ function entryTokenWeights(
 		}
 		staticTokens += weights[i];
 		prefixTokens += weights[i];
+	}
+	for (const [index, delta] of adjustments) {
+		weights[index] += delta;
+		if (replayWeights) replayWeights[index] += delta;
 	}
 	return weights;
 }

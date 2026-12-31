@@ -19,7 +19,14 @@ import type {
 	ResponseStreamEvent,
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
-import { calculateCost, OPENAI_PERSISTENT_DEADLINE, persistentHistory, supportsPersistentMode } from "../models.ts";
+import {
+	calculateCost,
+	getMidConvoToolSupport,
+	type MidConvoToolSupportCompat,
+	OPENAI_PERSISTENT_DEADLINE,
+	persistentHistory,
+	supportsPersistentMode,
+} from "../models.ts";
 import { wroteProviderSummary } from "../provider-summary.ts";
 import type {
 	Api,
@@ -46,6 +53,7 @@ import type {
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { getProviderErrorCode, providerRetryDisabled } from "../utils/error-body.ts";
+import { budgetTranscript } from "../utils/estimate.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { Cyrb64Hasher, shortHash } from "../utils/hash.ts";
 import {
@@ -564,6 +572,17 @@ export function resolveOpenAIResponsesContext(
 		return context;
 	}
 	return resolveTranscript(context, supportsMidConvoSystemMessages);
+}
+
+export function responsesBudgetTranscript(
+	model: Model<Api>,
+	context: TranscriptContext,
+	compat: MidConvoToolSupportCompat | undefined,
+): readonly Message[] {
+	return budgetTranscript(
+		resolveOpenAIResponsesContext(model, context, compat?.supportsMidConvoSystemMessages),
+		getMidConvoToolSupport(model, compat),
+	);
 }
 
 /** A mode turned on and back off before any reply must not declare a clock on the wire.

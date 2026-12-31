@@ -11,7 +11,7 @@ import type {
 	ThinkingLevel,
 	TranscriptContext,
 } from "../types.ts";
-import { estimateContextTokens } from "../utils/estimate.ts";
+import { type BudgetReplay, estimateContextTokens } from "../utils/estimate.ts";
 import { isOpenRouterModel } from "../utils/openrouter-cost.ts";
 
 const CONTEXT_SAFETY_TOKENS = 4096;
@@ -29,10 +29,10 @@ export function clampMaxTokensToContext(
 	model: Model<Api>,
 	context: TranscriptContext,
 	maxTokens: number,
-	resolvedContext?: TranscriptContext,
+	budget?: BudgetReplay,
 ): number {
 	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
-	const estimate = estimateContextTokens(context, model, resolvedContext);
+	const estimate = estimateContextTokens(context, model, budget);
 	// Direct providers already measured the prefix; only the unmeasured suffix needs a proportional buffer.
 	const unmeasured = isOpenRouterModel(model) ? estimate.tokens : estimate.trailingTokens;
 	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(unmeasured * CONTEXT_SAFETY_RATIO));
@@ -61,13 +61,24 @@ export function buildBaseOptions(
 	context: TranscriptContext,
 	options?: SimpleStreamOptions,
 	apiKey?: string,
-	resolvedContext?: TranscriptContext,
+	budget?: BudgetReplay,
 ): StreamOptions & PersistentOptions {
+	return {
+		...buildStreamOptions(model, options, apiKey),
+		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens, budget),
+	};
+}
+
+/** Map simple options without clamping for adapters that need to build their replay first. */
+export function buildStreamOptions(
+	model: Model<Api>,
+	options?: SimpleStreamOptions,
+	apiKey?: string,
+): Omit<StreamOptions & PersistentOptions, "maxTokens"> {
 	const samplingParams = resolveSamplingParams(model, options?.reasoning ?? "off", options?.samplingParams);
 	return {
 		temperature: options?.temperature,
 		samplingParams,
-		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens, resolvedContext),
 		signal: options?.signal,
 		telemetry: options?.telemetry,
 		apiKey: apiKey || options?.apiKey,

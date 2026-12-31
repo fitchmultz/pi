@@ -53,6 +53,7 @@ import type {
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { DOCUMENT_MIME_TYPES, documentFilename, documentOmission } from "../utils/document.ts";
 import { withCauseDetail } from "../utils/error-body.ts";
+import { budgetTranscript } from "../utils/estimate.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
@@ -281,6 +282,17 @@ function usesNativeToolChanges(
 		getMidConvoToolSupport(model, compat) === "changes" &&
 		(getInitialSystemMessage(context.messages)?.toolsAdded?.length ?? 0) > 0
 	);
+}
+
+function resolveAnthropicTranscript(
+	model: Model<"anthropic-messages">,
+	compat: ReturnType<typeof getAnthropicCompat>,
+	context: TranscriptContext,
+): TranscriptContext {
+	// Folding would move native leading tool changes into the request-level tool list.
+	return usesNativeToolChanges(model, compat, context)
+		? context
+		: resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 }
 
 // Pi still sends the 2023-06-01 API version, which accepts temperature on supported models.
@@ -769,13 +781,17 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	context: TranscriptContext,
 	options?: AnthropicOptions,
 ): AssistantMessageEventStream => {
-	const stream = new AssistantMessageEventStream();
 	const compat = getAnthropicCompat(model);
-	// Native tool changes send the tool changes of the leading system messages in place: the
-	// request-level tool list is the first message's, and folding would add their tools to it.
-	const normalizedContext = usesNativeToolChanges(model, compat, context)
-		? context
-		: resolveTranscript(context, compat.supportsMidConvoSystemMessages);
+	return streamResolved(model, resolveAnthropicTranscript(model, compat, context), compat, options);
+};
+
+function streamResolved(
+	model: Model<"anthropic-messages">,
+	normalizedContext: TranscriptContext,
+	compat: ReturnType<typeof getAnthropicCompat>,
+	options?: AnthropicOptions,
+): AssistantMessageEventStream {
+	const stream = new AssistantMessageEventStream();
 	const currentTools = getCurrentTools(normalizedContext.messages);
 	const summaryBlock = getSummaryBlock(model, normalizedContext.messages);
 
@@ -1248,7 +1264,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	})();
 
 	return stream;
-};
+}
 
 /**
  * Map ThinkingLevel to Anthropic effort levels for adaptive thinking.
@@ -1305,14 +1321,20 @@ function streamSimpleWith(
 		assertRequestAuth(model.provider, options?.apiKey, options?.headers);
 	}
 
+	const compat = getAnthropicCompat(model);
+	const normalizedContext = resolveAnthropicTranscript(model, compat, context);
+	const budgetMessages = (candidate: TranscriptContext) => {
+		const resolved = candidate === context ? normalizedContext : resolveAnthropicTranscript(model, compat, candidate);
+		return usesNativeToolChanges(model, compat, resolved) ? resolved.messages : budgetTranscript(resolved, "none");
+	};
 	const base = {
 		...settings,
-		...buildBaseOptions(model, context, options, options?.apiKey),
+		...buildBaseOptions(model, context, options, options?.apiKey, budgetMessages),
 		toolChoice: options?.toolChoice,
 		...(options?.thinkingDisplay !== undefined ? { thinkingDisplay: options.thinkingDisplay } : {}),
 	} satisfies AnthropicOptions;
 	if (!options?.reasoning) {
-		return stream(model, context, {
+		return streamResolved(model, normalizedContext, compat, {
 			...base,
 			thinkingEnabled: false,
 		} satisfies AnthropicOptions);
@@ -1322,7 +1344,7 @@ function streamSimpleWith(
 	// For older models: use budget-based thinking.
 	if (getThinkingMode(model) !== "budget") {
 		const effort = mapThinkingLevelToEffort(model, options.reasoning);
-		return stream(model, context, {
+		return streamResolved(model, normalizedContext, compat, {
 			...base,
 			thinkingEnabled: true,
 			effort,
@@ -1338,20 +1360,20 @@ function streamSimpleWith(
 		options.thinkingBudgets,
 	);
 
-	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
+	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, budgetMessages);
 	const thinkingBudgetTokens = clampClaudeThinkingBudget(
 		clampThinkingBudgetToAnswerRoom(adjusted.thinkingBudget, maxTokens),
 		maxTokens,
 	);
 	if (thinkingBudgetTokens === undefined) {
-		return stream(model, context, {
+		return streamResolved(model, normalizedContext, compat, {
 			...base,
 			maxTokens: Math.min(base.maxTokens ?? maxTokens, maxTokens),
 			thinkingEnabled: false,
 		} satisfies AnthropicOptions);
 	}
 
-	return stream(model, context, {
+	return streamResolved(model, normalizedContext, compat, {
 		...base,
 		maxTokens,
 		thinkingEnabled: true,
