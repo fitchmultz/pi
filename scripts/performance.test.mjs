@@ -48,14 +48,15 @@ lines.once("line", (line) => {
 
 	const audit = join(temporary, "hash-reads");
 	const preload = join(temporary, "audit.cjs");
+	const inputs = Object.fromEntries(["before", "after"].map((label) => [join(temporary, label, source), label]));
 	await writeFile(
 		preload,
 		`const fs = require("node:fs");
-const { basename, dirname } = require("node:path");
+const inputs = ${JSON.stringify(inputs)};
 const read = fs.readFileSync;
 fs.readFileSync = function (path, ...args) {
-	if (typeof path === "string" && path.endsWith(${JSON.stringify(source)})) {
-		fs.appendFileSync(${JSON.stringify(audit)}, basename(dirname(dirname(dirname(dirname(path))))) + "\\n");
+	if (typeof path === "string" && Object.hasOwn(inputs, path)) {
+		fs.appendFileSync(${JSON.stringify(audit)}, inputs[path] + "\\n");
 	}
 	return read.call(this, path, ...args);
 };
@@ -83,7 +84,7 @@ require("node:module").syncBuiltinESMExports();`,
 	assert.ifError(result.error);
 	assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
 	assert.match(result.stderr, /Measured source changed.*\(after\)/);
-	assert.equal(await readFile(audit, "utf8"), "before\nafter\nbefore\nafter\n");
+	assert.deepEqual((await readFile(audit, "utf8")).trim().split("\n").sort(), ["after", "after", "before", "before"]);
 	/** @type {unknown} */
 	const manifest = JSON.parse(await readFile(join(out, "manifest.json"), "utf8"));
 	assert.ok(

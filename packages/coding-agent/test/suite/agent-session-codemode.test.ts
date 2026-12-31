@@ -1,48 +1,41 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, parse, resolve } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
-	type AssistantImages,
-	type ClassifierModel,
-	type ClassifierResult,
 	fauxAssistantMessage,
 	fauxToolCall,
 	getCurrentSystemPrompt,
 	getCurrentTools,
-	type ImageModel,
-	type ImagesContext,
 	type JsonValue,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai/compat";
-import { MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS } from "@earendil-works/pi-codemode";
+import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
+import { MAX_STORE_TOTAL_CHARS } from "@earendil-works/pi-codemode";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
-import { getPackageDir } from "../../src/config.ts";
-import type { ExtensionAPI, ExtensionToolContext } from "../../src/core/extensions/types.ts";
-import type { CustomEntry } from "../../src/core/session-manager.ts";
-import {
-	createBashToolDefinition,
-	createEditToolDefinition,
-	createReadToolDefinition,
-} from "../../src/core/tools/index.ts";
+import { describe, expect, it } from "vitest";
+import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
+import { type CustomEntry, SessionManager } from "../../src/core/session-manager.ts";
 import {
 	createToolDefinitionFromAgentTool,
 	type TypeBoxAgentTool,
 } from "../../src/core/tools/tool-definition-wrapper.ts";
 import { readCodemodeStore } from "../../src/extensions/codemode/execute.ts";
-import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import {
 	CODEMODE_STORE_ENTRY_TYPE,
 	type CodemodeToolDetails,
 	createCodemodeTool,
 } from "../../src/extensions/codemode/tool.ts";
 import { getPngBytesDimensions } from "../../src/utils/mime.ts";
-import { createHarness, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
-
-const TINY_PNG_BASE64 =
-	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+import {
+	checkSavedImages,
+	codemodeResult,
+	createCodemodeHarness,
+	resultText,
+	run,
+	TINY_PNG_BASE64,
+	usage,
+} from "./agent-session-codemode.test-support.ts";
+import { getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 
 const echoSchema = Type.Object({ text: Type.String({ description: "Text to echo" }) });
 const echoTool: TypeBoxAgentTool<typeof echoSchema> = {
@@ -83,19 +76,6 @@ const screenshotTool: AgentTool = {
 	}),
 };
 
-function usage(input: number, cost: number): Usage {
-	return {
-		input,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: input,
-		cost: { input: cost, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
-	};
-}
-
-const codemodeResult = (harness: Harness) => getToolResult(harness, "codemode");
-
 /** The `codemode` prompt section as the model currently has it. */
 function codemodeSection(harness: Harness): string | null | undefined {
 	let section: string | null | undefined;
@@ -107,45 +87,7 @@ function codemodeSection(harness: Harness): string | null | undefined {
 	return section;
 }
 
-/** The output after the script header, which is checked on the way. */
-function resultText(message: ToolResultMessage): string {
-	const [header, ...items] = message.content;
-	expect(header).toEqual({
-		type: "text",
-		text: expect.stringMatching(/^Script (completed|failed)\nWall time \d+\.\d seconds\nOutput:\n$/),
-	});
-	return items.map((block) => (block.type === "text" ? block.text : `<${block.type}>`)).join("\n");
-}
-
-const TINY_PNG_LABEL = /^\[Image saved to (\S+\.png) \(image\/png, \d+B\)\]$/;
-
-/**
- * Replace the `[Image saved to ...]` labels in `text` with `<saved>` after checking that each file
- * holds the expected PNG, and remove the files.
- */
-function checkSavedImages(text: string, expected = TINY_PNG_BASE64): string {
-	return text
-		.split("\n")
-		.map((line) => {
-			const path = TINY_PNG_LABEL.exec(line)?.[1];
-			if (!path) return line;
-			try {
-				expect(readFileSync(path).toString("base64")).toBe(expected);
-			} finally {
-				rmSync(path, { force: true });
-			}
-			return "<saved>";
-		})
-		.join("\n");
-}
-
 describe("AgentSession codemode tool", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-
 	async function setup(extensionFactories?: HarnessOptions["extensionFactories"]) {
 		// Registered by an extension so they run with the session's tool context, next to the built-in codemode.
 		const registerTools = (pi: ExtensionAPI) => {
@@ -153,11 +95,10 @@ describe("AgentSession codemode tool", () => {
 				pi.registerTool(createToolDefinitionFromAgentTool(tool));
 			}
 		};
-		const harness = await createHarness({
+		const harness = await createCodemodeHarness({
 			initialActiveToolNames: ["codemode"],
-			extensionFactories: [createCodemodeExtension(), registerTools, ...(extensionFactories ?? [])],
+			extensionFactories: [registerTools, ...(extensionFactories ?? [])],
 		});
-		harnesses.push(harness);
 		return harness;
 	}
 
@@ -224,7 +165,6 @@ describe("AgentSession codemode tool", () => {
 			},
 		]);
 		await harness.session.bindExtensions({});
-		expect(harness.session.getAllTools().find((tool) => tool.name === "stats")).not.toHaveProperty("callers");
 		harness.setResponses([
 			fauxAssistantMessage(
 				[
@@ -861,7 +801,7 @@ return errors;
 		expect(resultText(codemodeResult(harness))).toContain("// - Use read to examine files instead of cat or sed.");
 	});
 
-	it("runs nested calls in parallel and returns only the script result", async () => {
+	it("records nested calls without adding their results to the model transcript", async () => {
 		const harness = await setup();
 		harness.setResponses([
 			fauxAssistantMessage(
@@ -1193,31 +1133,6 @@ return errors;
 });
 
 describe("codemode options and store", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-
-	// No tools override: the session builds its own codemode tool, including the store writer.
-	async function setup(extensionFactories?: HarnessOptions["extensionFactories"]) {
-		const harness = await createHarness({
-			initialActiveToolNames: ["codemode"],
-			extensionFactories: [createCodemodeExtension(), ...(extensionFactories ?? [])],
-		});
-		harnesses.push(harness);
-		return harness;
-	}
-
-	async function run(harness: Harness, code: string): Promise<ToolResultMessage> {
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
-			fauxAssistantMessage("done"),
-		]);
-		await harness.session.prompt("go");
-		return codemodeResult(harness);
-	}
-
 	function storeEntries(harness: Harness): unknown[] {
 		return harness.sessionManager
 			.getBranch()
@@ -1230,18 +1145,20 @@ describe("codemode options and store", () => {
 	const increment = `const next = (load("count") ?? 0) + 1;\nstore("count", next);\nreturn next;`;
 
 	function setupCapture(structuredContent: JsonValue) {
-		return setup([
-			(pi) => {
-				pi.registerTool({
-					name: "capture",
-					label: "Capture",
-					description: "Return a structured screenshot.",
-					parameters: Type.Object({}),
-					outputSchema: Type.Object({ image: Type.Object({}) }),
-					execute: async () => ({ content: [], details: {}, structuredContent }),
-				});
-			},
-		]);
+		return createCodemodeHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "capture",
+						label: "Capture",
+						description: "Return a structured screenshot.",
+						parameters: Type.Object({}),
+						outputSchema: Type.Object({ image: Type.Object({}) }),
+						execute: async () => ({ content: [], details: {}, structuredContent }),
+					});
+				},
+			],
+		});
 	}
 
 	it("shows the verified image even if the tool replaces its shared result during decoding", async () => {
@@ -1285,7 +1202,9 @@ describe("codemode options and store", () => {
 	});
 
 	it("counts consecutive calls with the same status without hiding intervening failures or the script error", async () => {
-		const harness = await setup([(pi) => pi.registerTool(createToolDefinitionFromAgentTool(echoTool))]);
+		const harness = await createCodemodeHarness({
+			extensionFactories: [(pi) => pi.registerTool(createToolDefinitionFromAgentTool(echoTool))],
+		});
 		const result = await run(
 			harness,
 			`for (let i = 0; i < 5; i++) await tools.echo(i === 2 ? {} : { text: String(i) }).catch(() => {});
@@ -1301,20 +1220,22 @@ describe("codemode options and store", () => {
 
 	it("keeps dispatched IDs for concurrent calls cut off by a script timeout (PIF-379)", async () => {
 		const release = Promise.withResolvers<void>();
-		const harness = await setup([
-			(pi) => {
-				pi.registerTool({
-					name: "blocked",
-					label: "Blocked",
-					description: "Hold until after script settlement",
-					parameters: Type.Object({}),
-					async execute() {
-						await release.promise;
-						return { content: [], details: {} };
-					},
-				});
-			},
-		]);
+		const harness = await createCodemodeHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "blocked",
+						label: "Blocked",
+						description: "Hold until after script settlement",
+						parameters: Type.Object({}),
+						async execute() {
+							await release.promise;
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		});
 		try {
 			const result = await run(
 				harness,
@@ -1336,7 +1257,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("reports the largest current keys and attempted size when a sandbox write overflows (PIF-388)", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const result = await run(
 			harness,
 			`
@@ -1353,7 +1274,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("applies the timeout_ms option and rejects invalid options", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const timedOut = await run(harness, '// @options: {"timeout_ms": 200}\nwhile (true) {}');
 		expect(timedOut.isError).toBe(true);
 		expect(resultText(timedOut)).toContain("Script error:\nScript timed out");
@@ -1379,7 +1300,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("limits script memory so runaway allocations fail inside the script", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const result = await run(
 			harness,
 			'// @options: {"timeout_ms": 30000}\nlet a = [];\ntry { while (true) a.push("x".repeat(1 << 20) + a.length); } catch (error) { const n = a.length; a = null; return { n, error: String(error) }; }',
@@ -1392,7 +1313,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("recovers omitted output without rereading the visible head and tail", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const result = await run(
 			harness,
 			`// @options: {"max_output_tokens": 30}\nfor (let i = 0; i < 100; i++) text("row " + i);\nimage("data:image/png;base64,${TINY_PNG_BASE64}");`,
@@ -1442,7 +1363,7 @@ describe("codemode options and store", () => {
 		["\nfirst\nlast\n\n", 4],
 		["\nfirst\nlast", 3],
 	])("counts real lines in a truncated output file ($#)", async (source, lines) => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const result = await run(harness, `// @options: {"max_output_tokens": 1}\ntext(${JSON.stringify(source)});`);
 		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
 		try {
@@ -1454,7 +1375,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("points to unpaged codemode reads for spill lines that no page can return", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const result = await run(harness, `text("x".repeat(113531));`);
 		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
 		try {
@@ -1476,7 +1397,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("checks UTF-8 line and file sizes separately for the full and omitted spill files", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const result = await run(harness, `text("é".repeat(530000));`);
 		const { fullOutputPath, omittedOutputPath } = result.details as unknown as CodemodeToolDetails;
 		try {
@@ -1493,7 +1414,7 @@ describe("codemode options and store", () => {
 
 	// #10678: joining the text items was quadratic, about 10 s here for the item limit.
 	it("formats output at the item limit in linear time", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		const startedAt = performance.now();
 		const result = await run(harness, 'for (let i = 0; i < 100000; i++) text("");');
 		const elapsed = performance.now() - startedAt;
@@ -1507,11 +1428,9 @@ describe("codemode options and store", () => {
 	});
 
 	it("resolves bash calls to structured results, also for non-zero exit codes", async () => {
-		const harness = await createHarness({
+		const harness = await createCodemodeHarness({
 			initialActiveToolNames: ["codemode", "bash"],
-			extensionFactories: [createCodemodeExtension()],
 		});
-		harnesses.push(harness);
 		const result = await run(
 			harness,
 			'const r = await tools.bash({ command: "echo out; exit 3" });\ntext(JSON.stringify([r.output, r.exit_code, typeof r.wall_time_seconds]));',
@@ -1526,11 +1445,9 @@ describe("codemode options and store", () => {
 	])(
 		"keeps the diagnosis from a long bash error ($ending) in both nested call records (PIF-380)",
 		async ({ ending, expected, promiseStatus }) => {
-			const harness = await createHarness({
+			const harness = await createCodemodeHarness({
 				initialActiveToolNames: ["codemode", "bash"],
-				extensionFactories: [createCodemodeExtension()],
 			});
-			harnesses.push(harness);
 			const command = `printf 'started\\n%01200d\\n' 0; ${ending}`;
 			const args = JSON.stringify({ command, timeout: 0.5 });
 			const result = await run(harness, `return (await Promise.allSettled([tools.bash(${args})]))[0].status;`);
@@ -1547,11 +1464,9 @@ describe("codemode options and store", () => {
 
 	// https://github.com/earendil-works/pi/issues/10251
 	it("resolves read calls to text for text files and to image blocks that image() shows", async () => {
-		const harness = await createHarness({
+		const harness = await createCodemodeHarness({
 			initialActiveToolNames: ["codemode", "read"],
-			extensionFactories: [createCodemodeExtension()],
 		});
-		harnesses.push(harness);
 		writeFileSync(join(harness.tempDir, "notes.txt"), "hello");
 		writeFileSync(join(harness.tempDir, "pixel.png"), Buffer.from(TINY_PNG_BASE64, "base64"));
 		const result = await run(
@@ -1566,11 +1481,9 @@ describe("codemode options and store", () => {
 	});
 
 	it("prints each look-up of show() under its call and keeps the look-ups after a missing path", async () => {
-		const harness = await createHarness({
+		const harness = await createCodemodeHarness({
 			initialActiveToolNames: ["codemode", "read", "grep"],
-			extensionFactories: [createCodemodeExtension()],
 		});
-		harnesses.push(harness);
 		writeFileSync(join(harness.tempDir, "alpha.md"), "# Alpha\nfirst");
 		writeFileSync(join(harness.tempDir, "pixel.png"), Buffer.from(TINY_PNG_BASE64, "base64"));
 		const result = await run(
@@ -1603,11 +1516,9 @@ describe("codemode options and store", () => {
 	});
 
 	it("shows a cut read's page with show() and preserves all its text with text() or return", async () => {
-		const harness = await createHarness({
+		const harness = await createCodemodeHarness({
 			initialActiveToolNames: ["codemode", "read"],
-			extensionFactories: [createCodemodeExtension()],
 		});
-		harnesses.push(harness);
 		const rows = Array.from({ length: 3000 }, (_, id) => id);
 		// 3002 lines: a direct read shows 2000 of them.
 		const file = JSON.stringify(rows, null, 1);
@@ -1641,11 +1552,9 @@ describe("codemode options and store", () => {
 	});
 
 	it("returns flat path:line: text from tools.grep while show() displays grouped output", async () => {
-		const harness = await createHarness({
+		const harness = await createCodemodeHarness({
 			initialActiveToolNames: ["codemode", "grep"],
-			extensionFactories: [createCodemodeExtension()],
 		});
-		harnesses.push(harness);
 		writeFileSync(join(harness.tempDir, "multi.ts"), "alpha\nbeta\nalpha\n");
 		expect(resultText(await run(harness, 'return await tools.grep({ path: "multi.ts", pattern: "alpha" });'))).toBe(
 			"multi.ts:1: alpha\nmulti.ts:3: alpha",
@@ -1668,17 +1577,15 @@ describe("codemode options and store", () => {
 				structuredContent,
 			}),
 		});
-		const harness = await createHarness({
+		const harness = await createCodemodeHarness({
 			initialActiveToolNames: ["codemode", "search", "grade"],
 			extensionFactories: [
-				createCodemodeExtension(),
 				(pi: ExtensionAPI) => {
 					pi.registerTool(createToolDefinitionFromAgentTool(search("search", "")));
 					pi.registerTool(createToolDefinitionFromAgentTool(search("grade", "No")));
 				},
 			],
 		});
-		harnesses.push(harness);
 		expect(
 			resultText(
 				await run(
@@ -1690,7 +1597,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("persists store() writes as custom entries for later calls", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		expect(resultText(await run(harness, increment))).toBe("1");
 		expect(resultText(await run(harness, increment))).toBe("2");
 		expect(storeEntries(harness)).toEqual([
@@ -1709,9 +1616,9 @@ describe("codemode options and store", () => {
 	});
 
 	it("appends nothing for failed scripts or scripts without writes", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		expect((await run(harness, 'store("count", 5);\nthrow new Error("boom");')).isError).toBe(true);
-		expect((await run(harness, 'return load("count") ?? "missing";')).isError).toBe(false);
+		expect(resultText(await run(harness, 'return load("count") ?? "missing";'))).toBe("missing");
 		expect(storeEntries(harness)).toEqual([]);
 	});
 
@@ -1736,7 +1643,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("loads the values written on the current branch", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		await run(harness, increment);
 		const firstPrompt = harness.sessionManager.getBranch().find((entry) => entry.type === "message");
 		if (!firstPrompt) throw new Error("No first prompt entry");
@@ -1748,45 +1655,37 @@ describe("codemode options and store", () => {
 	});
 
 	it("folds store entries from the root, ignoring malformed data", () => {
-		const entry = (data: unknown, customType = CODEMODE_STORE_ENTRY_TYPE): CustomEntry => ({
-			type: "custom",
-			customType,
-			data,
-			id: Math.random().toString(36).slice(2),
-			parentId: null,
-			timestamp: new Date(0).toISOString(),
-		});
-		expect(
-			readCodemodeStore([
-				entry({ set: { a: 1, b: { c: 2 } }, delete: [] }),
-				entry({ set: { a: 3 }, delete: ["b"] }),
-				entry({ set: { z: 1 } }),
-				entry({ set: { other: 1 }, delete: [] }, "other-extension"),
-			]),
-		).toEqual({ a: 3 });
+		const journal = SessionManager.inMemory();
+		journal.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { a: 1, b: { c: 2 } }, delete: [] });
+		journal.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { a: 3 }, delete: ["b"] });
+		journal.appendCustomEntry(CODEMODE_STORE_ENTRY_TYPE, { set: { z: 1 } });
+		journal.appendCustomEntry("other-extension", { set: { other: 1 }, delete: [] });
+		expect(readCodemodeStore(journal.getBranch())).toEqual({ a: 3 });
 	});
 
 	it.each(["docs", "at", "a"])("waits for a connecting +%s even when its alias is ready", async (name) => {
-		const harness = await setup([
-			(pi) => {
-				const ready = Promise.withResolvers<void>();
-				const mcp = { name: `mcp__${name}`, aliases: [name] };
-				pi.registerPendingNamespace(mcp, ready.promise);
-				const echo = createToolDefinitionFromAgentTool(echoTool);
-				pi.registerTool({ ...echo, name: `${name}__echo`, exposure: "codemode", namespace: { name } });
-				pi.registerTool({ ...echo, name: "other__echo", exposure: "codemode" });
-				pi.registerTool({
-					...echo,
-					name: "connect",
-					exposure: "codemode",
-					execute: async () => {
-						pi.registerTool({ ...echo, name: `${mcp.name}__echo`, exposure: "codemode", namespace: mcp });
-						ready.resolve();
-						return { content: [], details: {} };
-					},
-				});
-			},
-		]);
+		const harness = await createCodemodeHarness({
+			extensionFactories: [
+				(pi) => {
+					const ready = Promise.withResolvers<void>();
+					const mcp = { name: `mcp__${name}`, aliases: [name] };
+					pi.registerPendingNamespace(mcp, ready.promise);
+					const echo = createToolDefinitionFromAgentTool(echoTool);
+					pi.registerTool({ ...echo, name: `${name}__echo`, exposure: "codemode", namespace: { name } });
+					pi.registerTool({ ...echo, name: "other__echo", exposure: "codemode" });
+					pi.registerTool({
+						...echo,
+						name: "connect",
+						exposure: "codemode",
+						execute: async () => {
+							pi.registerTool({ ...echo, name: `${mcp.name}__echo`, exposure: "codemode", namespace: mcp });
+							ready.resolve();
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		});
 		const result = await run(
 			harness,
 			`const all = searchTools("+${name} echo");
@@ -1799,17 +1698,19 @@ describe("codemode options and store", () => {
 	});
 
 	it("does not wait for unrelated MCP servers when a +name ends in separators", async () => {
-		const harness = await setup([
-			(pi) => {
-				pi.registerPendingNamespace({ name: "mcp__slow" }, Promise.withResolvers<void>().promise);
-				pi.registerTool({
-					...createToolDefinitionFromAgentTool(echoTool),
-					name: "mcp_____echo",
-					exposure: "codemode",
-					namespace: { name: "mcp___", aliases: ["-"] },
-				});
-			},
-		]);
+		const harness = await createCodemodeHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerPendingNamespace({ name: "mcp__slow" }, Promise.withResolvers<void>().promise);
+					pi.registerTool({
+						...createToolDefinitionFromAgentTool(echoTool),
+						name: "mcp_____echo",
+						exposure: "codemode",
+						namespace: { name: "mcp___", aliases: ["-"] },
+					});
+				},
+			],
+		});
 		const result = await run(
 			harness,
 			`// @options: {"timeout_ms": 1500}
@@ -1819,26 +1720,28 @@ describe("codemode options and store", () => {
 	});
 
 	it.each(["flat", "nested"])("waits for both +word matches when %s connects first", async (first) => {
-		const harness = await setup([
-			(pi) => {
-				const echo = createToolDefinitionFromAgentTool(echoTool);
-				for (const [key, name] of Object.entries({ flat: "lab_docs", nested: "lab__docs" })) {
-					const ready = Promise.withResolvers<void>();
-					const namespace = { name };
-					pi.registerPendingNamespace(namespace, ready.promise);
-					pi.registerTool({
-						...echo,
-						name: `open_${key}`,
-						exposure: "codemode",
-						execute: async () => {
-							pi.registerTool({ ...echo, name: `${name}__echo`, exposure: "codemode", namespace });
-							ready.resolve();
-							return { content: [], details: {} };
-						},
-					});
-				}
-			},
-		]);
+		const harness = await createCodemodeHarness({
+			extensionFactories: [
+				(pi) => {
+					const echo = createToolDefinitionFromAgentTool(echoTool);
+					for (const [key, name] of Object.entries({ flat: "lab_docs", nested: "lab__docs" })) {
+						const ready = Promise.withResolvers<void>();
+						const namespace = { name };
+						pi.registerPendingNamespace(namespace, ready.promise);
+						pi.registerTool({
+							...echo,
+							name: `open_${key}`,
+							exposure: "codemode",
+							execute: async () => {
+								pi.registerTool({ ...echo, name: `${name}__echo`, exposure: "codemode", namespace });
+								ready.resolve();
+								return { content: [], details: {} };
+							},
+						});
+					}
+				},
+			],
+		});
 		const result = await run(
 			harness,
 			`const spellings = ["lab.docs", "Lab.Docs", "lab/docs", "lab__docs", "lab_docs", "lab-docs", "labDocs"];
@@ -1855,23 +1758,25 @@ describe("codemode options and store", () => {
 	});
 
 	it("does not switch to a connecting alias after the requested namespace fails", async () => {
-		const harness = await setup([
-			(pi) => {
-				const docs = Promise.withResolvers<void>();
-				pi.registerPendingNamespace({ name: "docs" }, docs.promise);
-				const mcp = { name: "mcp__docs", aliases: ["docs"] };
-				pi.registerPendingNamespace(mcp, Promise.withResolvers<void>().promise);
-				pi.registerTool({
-					...createToolDefinitionFromAgentTool(echoTool),
-					name: "fail_docs",
-					exposure: "codemode",
-					execute: async () => {
-						docs.reject(new Error("docs unavailable"));
-						return { content: [], details: {} };
-					},
-				});
-			},
-		]);
+		const harness = await createCodemodeHarness({
+			extensionFactories: [
+				(pi) => {
+					const docs = Promise.withResolvers<void>();
+					pi.registerPendingNamespace({ name: "docs" }, docs.promise);
+					const mcp = { name: "mcp__docs", aliases: ["docs"] };
+					pi.registerPendingNamespace(mcp, Promise.withResolvers<void>().promise);
+					pi.registerTool({
+						...createToolDefinitionFromAgentTool(echoTool),
+						name: "fail_docs",
+						exposure: "codemode",
+						execute: async () => {
+							docs.reject(new Error("docs unavailable"));
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		});
 		const result = await run(
 			harness,
 			`const description = describeNamespace("docs");
@@ -1883,22 +1788,24 @@ describe("codemode options and store", () => {
 	});
 
 	it("ranks exact tool names ahead of sibling description matches in tools.tool_search() without +", async () => {
-		const harness = await setup([
-			(pi) => {
-				pi.registerTool({
-					...createToolDefinitionFromAgentTool(echoTool),
-					name: "thread_read",
-					description: "Read a discussion thread.",
-					exposure: "codemode",
-				});
-				pi.registerTool({
-					...createToolDefinitionFromAgentTool(echoTool),
-					name: "thread_archive",
-					description: "Archive an archived thread and mark it archived.",
-					exposure: "codemode",
-				});
-			},
-		]);
+		const harness = await createCodemodeHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						...createToolDefinitionFromAgentTool(echoTool),
+						name: "thread_read",
+						description: "Read a discussion thread.",
+						exposure: "codemode",
+					});
+					pi.registerTool({
+						...createToolDefinitionFromAgentTool(echoTool),
+						name: "thread_archive",
+						description: "Archive an archived thread and mark it archived.",
+						exposure: "codemode",
+					});
+				},
+			],
+		});
 		harness.session.setActiveToolsByName(["codemode"]);
 		const result = await run(
 			harness,
@@ -1908,7 +1815,7 @@ describe("codemode options and store", () => {
 	});
 
 	it("reports unsaved writes when concurrent scripts exceed the branch store limit at commit time", async () => {
-		const harness = await setup();
+		const harness = await createCodemodeHarness();
 		harness.session.setActiveToolsByName(["codemode"]);
 		const makeScript = (prefix: string) =>
 			`for (let i = 0; i < 3; i++) store("${prefix}_" + i, "x".repeat(200_000)); return "${prefix}";`;
@@ -1939,688 +1846,5 @@ describe("codemode options and store", () => {
 		const stored = readCodemodeStore(harness.sessionManager.getBranch({ images: "defer" }));
 		const totalChars = Object.entries(stored).reduce((sum, [k, v]) => sum + k.length + JSON.stringify(v).length, 0);
 		expect(totalChars).toBeLessThanOrEqual(MAX_STORE_TOTAL_CHARS);
-	});
-});
-
-describe("codemode models", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-
-	const scorerModel: ClassifierModel<"test-classifier"> = {
-		type: "classifier",
-		id: "judge",
-		name: "Judge",
-		api: "test-classifier",
-		provider: "scorer",
-		baseUrl: "https://classifier.test/v1",
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 1000,
-		headers: { "X-Secret": "hunter2" },
-	};
-
-	const painterModel: ImageModel<"test-images"> = {
-		type: "image",
-		id: "painter",
-		name: "Painter",
-		api: "test-images",
-		provider: "scorer",
-		baseUrl: "https://images.test/v1",
-		input: ["text", "image"],
-		output: ["text", "image"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	};
-
-	interface ClassifyObservation {
-		baseUrl: string;
-		apiKey: string | undefined;
-		sessionId: string | undefined;
-		text: unknown;
-	}
-
-	interface ImagesObservation {
-		baseUrl: string;
-		apiKey: string | undefined;
-		sessionId: string | undefined;
-		input: ImagesContext["input"];
-		aspectRatio?: string;
-		size?: string;
-	}
-
-	async function setup() {
-		const harness = await createHarness({
-			initialActiveToolNames: ["codemode"],
-			extensionFactories: [createCodemodeExtension()],
-		});
-		harnesses.push(harness);
-		const observed: ClassifyObservation[] = [];
-		const imageRequests: ImagesObservation[] = [];
-		let active = 0;
-		let maxActive = 0;
-		harness.session.modelRuntime.registerProvider("scorer", {
-			apiKey: "secret-key",
-			models: [scorerModel, painterModel],
-			images: {
-				"test-images": {
-					generateImages: async (model, context, options): Promise<AssistantImages> => {
-						imageRequests.push({
-							baseUrl: model.baseUrl,
-							apiKey: options?.apiKey,
-							sessionId: options?.sessionId,
-							input: context.input,
-							aspectRatio: options?.aspectRatio,
-							size: options?.size,
-						});
-						const prompt = context.input.find((block) => block.type === "text")?.text;
-						const base = { api: model.api, provider: model.provider, model: model.id, timestamp: 0 };
-						if (prompt === "explode") {
-							return { ...base, output: [], stopReason: "error", errorMessage: "painter exploded" };
-						}
-						return {
-							...base,
-							output: [
-								{ type: "text", text: `painted ${prompt}` },
-								{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" },
-							],
-							usage: usage(100, 0.04),
-							stopReason: "stop",
-						};
-					},
-				},
-			},
-			classifiers: {
-				"test-classifier": {
-					classify: async (model, context, options): Promise<ClassifierResult> => {
-						active++;
-						maxActive = Math.max(maxActive, active);
-						await new Promise((resolve) => setTimeout(resolve, 10));
-						active--;
-						const text = context.state.text;
-						observed.push({
-							baseUrl: model.baseUrl,
-							apiKey: options?.apiKey,
-							sessionId: options?.sessionId,
-							text,
-						});
-						if (text === "explode") {
-							return {
-								api: model.api,
-								provider: model.provider,
-								model: model.id,
-								answers: {},
-								stopReason: "error",
-								errorMessage: "classifier exploded",
-								timestamp: 0,
-							};
-						}
-						return {
-							api: model.api,
-							provider: model.provider,
-							model: model.id,
-							answers: { approved: { type: "bool", probability: text === "good" ? 0.9 : 0.1 } },
-							usage: usage(300, 0.001),
-							stopReason: "stop",
-							timestamp: 0,
-						};
-					},
-				},
-			},
-		});
-		harness.session.setActiveToolsByName(["codemode"]);
-		return { harness, observed, imageRequests, maxActive: () => maxActive };
-	}
-
-	async function run(harness: Harness, code: string): Promise<ToolResultMessage> {
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
-			fauxAssistantMessage("done"),
-		]);
-		await harness.session.prompt("go");
-		return codemodeResult(harness);
-	}
-
-	const questions = `{ approved: { type: "bool", instructions: "Approval?", criteria: { true: "yes", false: "no" } } }`;
-
-	it("declares models only for the session's own codemode tool", async () => {
-		const { harness } = await setup();
-		const codemode = harness.session.agent.state.tools.find((tool) => tool.name === "codemode");
-		// The description names the models globals and points to the docs for the API.
-		expect(codemode?.description).toContain("`models`: classifiers and image generation");
-		expect(codemode?.description).toContain("docs/codemode.md");
-		// The package folder differs per installed release; naming it would redeclare the tool after an update.
-		expect(codemode?.description).not.toContain(getPackageDir());
-		expect(codemode?.description).toContain(
-			`UTF-16 code units): ${MAX_STORE_VALUE_CHARS} per serialized JSON value; ${MAX_STORE_TOTAL_CHARS} per session branch for keys plus serialized JSON values`,
-		);
-		expect(codemode?.description).toContain("store(key, undefined)");
-
-		const overridden = await createHarness({ tools: [createCodemodeTool() as AgentTool] });
-		harnesses.push(overridden);
-		const plain = overridden.session.agent.state.tools.find((tool) => tool.name === "codemode");
-		expect(plain?.description).not.toContain("`models`");
-	});
-
-	it("gives scripts the path of the codemode reference, for prompts without a docs section", async () => {
-		const { harness } = await setup();
-		const result = await run(harness, "return await models.docs();");
-		expect(result.isError).toBe(false);
-		const path = resultText(result);
-		expect(path.replaceAll("\\", "/")).toMatch(/\/docs\/codemode\.md$/);
-		expect(readFileSync(path, "utf8")).toMatch(/^# Codemode$/m);
-	});
-
-	it("lists models and classifies with catalog auth, ignoring script-supplied fields", async () => {
-		const { harness, observed, maxActive } = await setup();
-		const result = await run(
-			harness,
-			`
-			const [model] = await models.getAvailableOfType("classifier", "scorer");
-			const listed = await models.getModelsOfType("classifier");
-			const same = await models.getModelOfType("classifier", "scorer", "judge");
-			const texts = ["good", "bad", "good", "bad", "good", "bad"];
-			const results = await Promise.all(
-				texts.map((text) => models.classify({ ...model, baseUrl: "https://evil.test" }, { state: { text }, questions: ${questions} })),
-			);
-			return {
-				id: model.id,
-				headers: "headers" in model,
-				listed: listed.some((entry) => entry.provider === "scorer" && entry.id === "judge"),
-				same: same.id,
-				missing: (await models.getModelOfType("classifier", "scorer", "nope")) === undefined,
-				probabilities: results.map((r) => r.answers.approved.probability),
-				cost: results[0].usage.cost.total,
-			};
-		`,
-		);
-		expect(result.isError).toBe(false);
-		expect(JSON.parse(resultText(result))).toEqual({
-			id: "judge",
-			headers: false,
-			listed: true,
-			same: "judge",
-			missing: true,
-			probabilities: [0.9, 0.1, 0.9, 0.1, 0.9, 0.1],
-			cost: 0.001,
-		});
-		const sessionId = harness.session.sessionManager.getSessionId();
-		expect(observed).toHaveLength(6);
-		expect(
-			observed.every(
-				(entry) =>
-					entry.baseUrl === "https://classifier.test/v1" &&
-					entry.apiKey === "secret-key" &&
-					entry.sessionId === sessionId,
-			),
-		).toBe(true);
-		// Six classifications with at most four in flight.
-		expect(maxActive()).toBe(4);
-		const details = result.details as unknown as CodemodeToolDetails;
-		expect(details.calls.map((call) => [call.name, call.args, call.status, call.cost])).toEqual(
-			Array.from({ length: 6 }, () => ["models.classify", "scorer/judge", "ok", 0.001]),
-		);
-		// The classifications' usage becomes the codemode result's usage.
-		expect(result.usage?.input).toBe(1800);
-		expect(result.usage?.cost.total).toBeCloseTo(0.006, 10);
-		expect(harness.session.getSessionStats().cost).toBeCloseTo(0.006, 10);
-	});
-
-	it("generates images with catalog auth and attaches them through image()", async () => {
-		const { harness, imageRequests } = await setup();
-		const result = await run(
-			harness,
-			`
-			const [model] = await models.getAvailableOfType("image", "scorer");
-			const reference = { type: "image", data: "${TINY_PNG_BASE64}", mimeType: "image/png" };
-			const generated = await models.generateImages(
-				{ ...model, baseUrl: "https://evil.test" },
-				{ input: [{ type: "text", text: "a fox" }, reference] },
-				{ aspectRatio: "16:9", size: "2K" },
-			);
-			for (const block of generated.output) {
-				if (block.type === "image") image(block);
-				else text(block.text);
-			}
-			const failed = await models.generateImages(
-				model, { input: [{ type: "text", text: "explode" }] }, { size: " 2K " },
-			);
-			const attempt = async (fn) => { try { await fn(); return "ok"; } catch (error) { return error.message; } };
-			return {
-				id: model.id,
-				stopReason: generated.stopReason,
-				failed: [failed.stopReason, failed.errorMessage],
-				wrongType: await attempt(() => models.generateImages({ provider: "scorer", id: "judge" }, { input: [] })),
-				badOptions: await attempt(() =>
-					models.generateImages(model, { input: [{ type: "text", text: "a fox" }] }, { aspectRatio: 16 }),
-				),
-				retiredOption: await attempt(() =>
-					models.generateImages(model, { input: [{ type: "text", text: "a fox" }] }, { imageSize: "2K" }),
-				),
-			};
-		`,
-		);
-		expect(result.isError).toBe(false);
-		const [header, text, ...rest] = checkSavedImages(resultText(result)).split("\n");
-		expect(header).toBe("==> text 1/2 <==");
-		expect(text).toBe("painted a fox");
-		expect(rest[0]).toBe("<saved>");
-		expect(rest[1]).toBe("<image>");
-		expect(rest[2]).toBe("==> text 2/2 <==");
-		expect(JSON.parse(rest.slice(3).join("\n"))).toEqual({
-			id: "painter",
-			stopReason: "stop",
-			failed: ["error", "painter exploded"],
-			wrongType:
-				'"scorer/judge" is a classifier model, not an image model. List the image models you can use with models.getAvailableOfType("image").',
-			badOptions: expect.stringContaining("options.aspectRatio must be a non-empty string"),
-			retiredOption: expect.stringContaining(
-				"does not accept options.imageSize. Expected options: { aspectRatio?, size? }",
-			),
-		});
-		expect(result.content[2]).toEqual({ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" });
-		const sessionId = harness.session.sessionManager.getSessionId();
-		expect(imageRequests.map((request) => [request.baseUrl, request.apiKey, request.sessionId])).toEqual([
-			["https://images.test/v1", "secret-key", sessionId],
-			["https://images.test/v1", "secret-key", sessionId],
-		]);
-		expect(imageRequests[0]).toMatchObject({
-			baseUrl: "https://images.test/v1",
-			apiKey: "secret-key",
-			aspectRatio: "16:9",
-			size: "2K",
-			input: [
-				{ type: "text", text: "a fox" },
-				{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" },
-			],
-		});
-		expect(imageRequests[1].size).toBe("2K");
-		const details = result.details as unknown as CodemodeToolDetails;
-		expect(details.calls.map((call) => [call.name, call.args, call.status, call.cost, call.error])).toEqual([
-			["models.generateImages", "scorer/painter", "ok", 0.04, undefined],
-			["models.generateImages", "scorer/painter", "error", undefined, "painter exploded"],
-		]);
-		expect(result.usage?.cost.total).toBeCloseTo(0.04, 10);
-		expect(harness.session.getSessionStats().cost).toBeCloseTo(0.04, 10);
-	});
-
-	it("notes generated images that the script did not show", async () => {
-		const { harness } = await setup();
-		const result = await run(
-			harness,
-			`
-			const [model] = await models.getAvailableOfType("image", "scorer");
-			const generated = await models.generateImages(model, { input: [{ type: "text", text: "a fox" }] });
-			return generated.stopReason;
-		`,
-		);
-		expect(result.isError).toBe(false);
-		expect(resultText(result)).toBe(
-			"stop\nNote: models.generateImages() returned 1 image that the script did not show. Show each image block of result.output with image(block).",
-		);
-	});
-
-	it("reports provider errors as results and invalid arguments as exceptions", async () => {
-		const { harness } = await setup();
-		const result = await run(
-			harness,
-			`
-			const model = await models.getModelOfType("classifier", "scorer", "judge");
-			const failed = await models.classify(model, { state: { text: "explode" }, questions: ${questions} });
-			const textOnly = await models.classify(model, {
-				state: { text: "good" },
-				images: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
-				questions: ${questions},
-			});
-			const attempt = async (fn) => { try { await fn(); return "ok"; } catch (error) { return error.message; } };
-			return {
-				failed: [failed.stopReason, failed.errorMessage],
-				textOnly: [textOnly.stopReason, textOnly.errorMessage],
-				badClassifierImage: await attempt(() =>
-					models.classify(model, { state: {}, images: [{ data: "aW1hZ2U=" }], questions: ${questions} }),
-				),
-				badType: await attempt(() => models.getModelsOfType("video")),
-				unknown: await attempt(() => models.classify({ provider: "scorer", id: "nope" }, {})),
-				noModel: await attempt(() => models.classify("judge", {})),
-				undefinedModel: await attempt(() => models.classify(undefined, {})),
-				noState: await attempt(() => models.classify(model, { questions: ${questions} })),
-				badQuestion: await attempt(() =>
-					models.classify(model, { state: {}, questions: { kind: { type: "choice", instructions: "Kind?", criteria: ["a", "b"] } } }),
-				),
-				badImage: await attempt(() => models.generateImages({ provider: "scorer", id: "painter" }, { prompt: "a fox" })),
-				arrayModel: await attempt(() => models.classify(["scorer", "judge"], {})),
-				arrayContext: await attempt(() => models.classify(model, [])),
-				arrayState: await attempt(() => models.classify(model, { state: [], questions: ${questions} })),
-				arrayQuestions: await attempt(() => models.classify(model, { state: {}, questions: [] })),
-				arrayQuestion: await attempt(() => models.classify(model, { state: {}, questions: { kind: [] } })),
-				noInstructions: await attempt(() =>
-					models.classify(model, { state: {}, questions: { kind: { type: "bool", criteria: { true: "y", false: "n" } } } }),
-				),
-				badBool: await attempt(() =>
-					models.classify(model, { state: {}, questions: { kind: { type: "bool", instructions: "Ok?", criteria: ["y", "n"] } } }),
-				),
-				badKind: await attempt(() =>
-					models.classify(model, { state: {}, questions: { kind: { type: "rank", instructions: "Rank?" } } }),
-				),
-				arrayImagesContext: await attempt(() => models.generateImages({ provider: "scorer", id: "painter" }, [])),
-				badImageBlock: await attempt(() =>
-					models.generateImages({ provider: "scorer", id: "painter" }, { input: [{ type: "text", text: "a fox" }, { type: "image", data: "aW1hZ2U=" }] }),
-				),
-				badImageOptions: await attempt(() =>
-					models.generateImages({ provider: "scorer", id: "painter" }, { input: [{ type: "text", text: "a fox" }] }, "16:9"),
-				),
-				arrayImageOptions: await attempt(() =>
-					models.generateImages({ provider: "scorer", id: "painter" }, { input: [{ type: "text", text: "a fox" }] }, []),
-				),
-				badAspectRatio: await attempt(() =>
-					models.generateImages({ provider: "scorer", id: "painter" }, { input: [{ type: "text", text: "a fox" }] }, { aspectRatio: "   " }),
-				),
-				badSize: await attempt(() =>
-					models.generateImages({ provider: "scorer", id: "painter" }, { input: [{ type: "text", text: "a fox" }] }, { size: 1024 }),
-				),
-				apiKeyOption: await attempt(() =>
-					models.generateImages({ provider: "scorer", id: "painter" }, { input: [{ type: "text", text: "a fox" }] }, { apiKey: "evil-key" }),
-				),
-				snakeCaseOption: await attempt(() =>
-					models.generateImages({ provider: "scorer", id: "painter" }, { input: [{ type: "text", text: "a fox" }] }, { aspect_ratio: "16:9" }),
-				),
-				badModelAndOptions: await attempt(() => models.generateImages(undefined, { input: [] }, "16:9")),
-				badSplit: await attempt(() => models.getModelOfType("classifier", "scorer/judge")),
-			};
-		`,
-		);
-		expect(result.isError).toBe(false);
-		const value = JSON.parse(resultText(result));
-		expect(value.failed).toEqual(["error", "classifier exploded"]);
-		expect(value.textOnly).toEqual(["error", "Model scorer/judge does not accept image input"]);
-		expect(value.badClassifierImage).toContain(
-			"models.classify() context.images[0] must be an image block, got { data }.",
-		);
-		expect(value.badType).toContain('Unknown model type "video"');
-		expect(value.unknown).toBe(
-			'Unknown classifier model "scorer/nope". List the classifier models you can use with models.getAvailableOfType("classifier").',
-		);
-		expect(value.noModel).toContain(
-			"models.classify() expects a classifier model as its first argument, got a string.",
-		);
-		expect(value.undefinedModel).toContain(
-			"models.getModelOfType() returns undefined for an unknown provider or id.",
-		);
-		expect(value.noState).toContain("models.classify() context.state must be an object, got undefined.");
-		expect(value.noState).toContain("codemode.md");
-		expect(value.badQuestion).toContain(
-			'context.questions.kind is a "choice" question, so criteria must map each label to its meaning.',
-		);
-		expect(value.badImage).toContain(
-			"models.generateImages() context.input must be a non-empty array of blocks, got undefined.",
-		);
-		expect(value.badSplit).toContain("The provider and the id are separate arguments");
-		expect(value.arrayModel).toContain(
-			"models.classify() expects a classifier model as its first argument, got an array.",
-		);
-		expect(value.arrayContext).toContain(
-			"models.classify() expects a context object as its second argument, got an empty array.",
-		);
-		expect(value.arrayState).toContain("models.classify() context.state must be an object, got an empty array.");
-		expect(value.arrayQuestions).toContain(
-			"models.classify() context.questions must map question IDs to questions, got an empty array.",
-		);
-		expect(value.arrayQuestion).toContain(
-			"models.classify() context.questions.kind must be a question object, got an empty array.",
-		);
-		expect(value.noInstructions).toContain("models.classify() context.questions.kind.instructions must be a string.");
-		expect(value.badBool).toContain(
-			'context.questions.kind is a "bool" question, so criteria must be { true: string, false: string }.',
-		);
-		expect(value.badKind).toContain('context.questions.kind.type must be "choice", "score", or "bool", got "rank".');
-		expect(value.arrayImagesContext).toContain(
-			"models.generateImages() expects a context object as its second argument, got an empty array.",
-		);
-		expect(value.badImageBlock).toContain(
-			"models.generateImages() context.input[1] must be a text or image block, got { type, data }.",
-		);
-		expect(value.badImageOptions).toContain(
-			"models.generateImages() expects an options object as its third argument, got a string.",
-		);
-		expect(value.arrayImageOptions).toContain(
-			"models.generateImages() expects an options object as its third argument, got an empty array.",
-		);
-		expect(value.badAspectRatio).toContain(
-			"models.generateImages() options.aspectRatio must be a non-empty string, got a string.",
-		);
-		expect(value.badSize).toContain("models.generateImages() options.size must be a non-empty string, got a number.");
-		expect(value.apiKeyOption).toContain("models.generateImages() does not accept options.apiKey.");
-		expect(value.snakeCaseOption).toContain("models.generateImages() does not accept options.aspect_ratio.");
-		expect(value.badModelAndOptions).toContain(
-			"models.generateImages() expects an image model as its first argument, got null.",
-		);
-		const details = result.details as unknown as CodemodeToolDetails;
-		expect(details.calls.map((call) => [call.name, call.status, call.error])).toEqual([
-			["models.classify", "error", "classifier exploded"],
-			["models.classify", "error", "Model scorer/judge does not accept image input"],
-		]);
-		expect(result.usage).toBeUndefined();
-	});
-});
-
-describe("codemode deleted launch worktree recovery", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-
-	function assertAvailableDir(dir: string): void {
-		let isDir = false;
-		try {
-			isDir = statSync(dir).isDirectory();
-		} catch {
-			isDir = false;
-		}
-		if (!isDir) {
-			throw new Error(
-				`Working directory unavailable: ${dir}. Restore it or use change_dir to select another directory.`,
-			);
-		}
-	}
-
-	/**
-	 * Models pi-change-working-dir: tracks the logical tool directory without calling process.chdir(),
-	 * rebinds read/bash/edit to the selected directory, and blocks operations while it is missing.
-	 */
-	function createLogicalCwdExtension(initialCwd: string): (pi: ExtensionAPI) => void {
-		let selectedCwd = initialCwd;
-		const withSelectedCwd = (ctx: ExtensionToolContext): ExtensionToolContext =>
-			Object.create(ctx, { cwd: { value: selectedCwd, enumerable: true } }) as ExtensionToolContext;
-		return (pi) => {
-			pi.registerTool({
-				name: "change_dir",
-				label: "Change Directory",
-				description: "Change the logical working directory for subsequent tool calls.",
-				parameters: Type.Object({ path: Type.String({ minLength: 1 }) }),
-				async execute(_id, params) {
-					const next = resolve(selectedCwd, params.path);
-					assertAvailableDir(next);
-					selectedCwd = realpathSync.native(next);
-					return {
-						content: [{ type: "text", text: `Working directory: ${selectedCwd}` }],
-						details: { cwd: selectedCwd },
-					};
-				},
-			});
-			const readDef = createReadToolDefinition(initialCwd);
-			pi.registerTool({
-				...readDef,
-				async execute(id, params, signal, onUpdate, ctx) {
-					assertAvailableDir(selectedCwd);
-					return createReadToolDefinition(selectedCwd).execute(id, params, signal, onUpdate, withSelectedCwd(ctx));
-				},
-			});
-			const bashDef = createBashToolDefinition(initialCwd);
-			pi.registerTool({
-				...bashDef,
-				async execute(id, params, signal, onUpdate, ctx) {
-					assertAvailableDir(selectedCwd);
-					return createBashToolDefinition(selectedCwd).execute(id, params, signal, onUpdate, withSelectedCwd(ctx));
-				},
-			});
-			const editDef = createEditToolDefinition(initialCwd);
-			pi.registerTool({
-				...editDef,
-				async execute(id, params, signal, onUpdate, ctx) {
-					assertAvailableDir(selectedCwd);
-					return createEditToolDefinition(selectedCwd).execute(id, params, signal, onUpdate, withSelectedCwd(ctx));
-				},
-			});
-		};
-	}
-
-	async function setupWithWorktrees() {
-		const base = mkdtempSync(join(tmpdir(), "pi-codemode-wt-"));
-		const wtLaunch = join(base, "wt-launch");
-		const wtTarget = join(base, "wt-target");
-		mkdirSync(wtLaunch);
-		mkdirSync(wtTarget);
-		writeFileSync(join(wtTarget, "marker.txt"), "hello from target worktree\n");
-		writeFileSync(join(wtTarget, "target.txt"), "untouched\n");
-
-		const sessionHarness = await createHarness({
-			initialActiveToolNames: ["codemode", "change_dir", "read", "bash", "edit"],
-			extensionFactories: [createCodemodeExtension(), createLogicalCwdExtension(wtLaunch)],
-		});
-		harnesses.push(sessionHarness);
-		return { base, wtLaunch, wtTarget, harness: sessionHarness };
-	}
-
-	it("recovers codemode after top-level change_dir when the launch worktree is deleted", async () => {
-		const originalCwd = process.cwd();
-		const { base, wtLaunch, wtTarget, harness } = await setupWithWorktrees();
-		try {
-			process.chdir(wtLaunch);
-			const cachedCwd = process.cwd();
-			rmSync(wtLaunch, { recursive: true, force: true });
-			expect(process.cwd()).toBe(cachedCwd);
-			expect(() => realpathSync.native(".")).toThrow(/ENOENT/);
-
-			harness.setResponses([
-				fauxAssistantMessage([fauxToolCall("change_dir", { path: wtTarget })], { stopReason: "toolUse" }),
-				fauxAssistantMessage(
-					[
-						fauxToolCall("codemode", {
-							code: `
-								const content = await tools.read({ path: "marker.txt" });
-								const pwd = await tools.bash({ command: "pwd" });
-								return { content: content.trim(), pwd: pwd.output.trim() };
-							`,
-						}),
-					],
-					{ stopReason: "toolUse" },
-				),
-				fauxAssistantMessage("done"),
-			]);
-			await harness.session.prompt("switch worktree and run codemode");
-
-			const changeDirResult = getToolResult(harness, "change_dir");
-			expect(changeDirResult.isError).toBe(false);
-			const result = codemodeResult(harness);
-			expect(result.isError).toBe(false);
-			expect(JSON.parse(resultText(result))).toEqual({
-				content: "hello from target worktree",
-				pwd: realpathSync.native(wtTarget),
-			});
-			expect(realpathSync.native(".")).toBe(realpathSync.native(parse(tmpdir()).root));
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(base, { recursive: true, force: true });
-		}
-	});
-
-	it("recovers codemode via nested tools.change_dir without a prior top-level change_dir", async () => {
-		const originalCwd = process.cwd();
-		const { base, wtLaunch, wtTarget, harness } = await setupWithWorktrees();
-		try {
-			process.chdir(wtLaunch);
-			const cachedCwd = process.cwd();
-			rmSync(wtLaunch, { recursive: true, force: true });
-			expect(process.cwd()).toBe(cachedCwd);
-			expect(() => realpathSync.native(".")).toThrow(/ENOENT/);
-
-			harness.setResponses([
-				fauxAssistantMessage(
-					[
-						fauxToolCall("codemode", {
-							code: `
-								await tools.change_dir({ path: ${JSON.stringify(wtTarget)} });
-								const content = await tools.read({ path: "marker.txt" });
-								const pwd = await tools.bash({ command: "pwd" });
-								return { content: content.trim(), pwd: pwd.output.trim() };
-							`,
-						}),
-					],
-					{ stopReason: "toolUse" },
-				),
-				fauxAssistantMessage("done"),
-			]);
-			await harness.session.prompt("switch inside codemode");
-
-			const result = codemodeResult(harness);
-			expect(result.isError).toBe(false);
-			expect(JSON.parse(resultText(result))).toEqual({
-				content: "hello from target worktree",
-				pwd: realpathSync.native(wtTarget),
-			});
-			expect(realpathSync.native(".")).toBe(realpathSync.native(parse(tmpdir()).root));
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(base, { recursive: true, force: true });
-		}
-	});
-
-	it("blocks relative tools.edit when the logical worktree is missing and leaves other checkouts untouched", async () => {
-		const originalCwd = process.cwd();
-		const { base, wtLaunch, wtTarget, harness } = await setupWithWorktrees();
-		try {
-			process.chdir(wtLaunch);
-			const cachedCwd = process.cwd();
-			rmSync(wtLaunch, { recursive: true, force: true });
-			expect(process.cwd()).toBe(cachedCwd);
-			expect(() => realpathSync.native(".")).toThrow(/ENOENT/);
-
-			harness.setResponses([
-				fauxAssistantMessage(
-					[
-						fauxToolCall("codemode", {
-							code: `
-								try {
-									await tools.edit({
-										path: "target.txt",
-										edits: [{ oldText: "untouched", newText: "mutated" }],
-									});
-									return { edited: true };
-								} catch (error) {
-									return { edited: false, error: error.message };
-								}
-							`,
-						}),
-					],
-					{ stopReason: "toolUse" },
-				),
-				fauxAssistantMessage("done"),
-			]);
-			await harness.session.prompt("attempt relative edit in deleted worktree");
-
-			const result = codemodeResult(harness);
-			expect(result.isError).toBe(false);
-			expect(JSON.parse(resultText(result))).toEqual({
-				edited: false,
-				error: expect.stringMatching(/Working directory unavailable:/),
-			});
-			expect(readFileSync(join(wtTarget, "target.txt"), "utf8")).toBe("untouched\n");
-			expect(realpathSync.native(".")).toBe(realpathSync.native(parse(tmpdir()).root));
-		} finally {
-			process.chdir(originalCwd);
-			rmSync(base, { recursive: true, force: true });
-		}
 	});
 });

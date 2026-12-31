@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { convertMessages } from "../src/api/openai-completions.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
-import type { AssistantMessage, Model, OpenAICompletionsCompat, ToolResultMessage, Usage } from "../src/types.ts";
+import type {
+	AssistantMessage,
+	Model,
+	OpenAICompletionsCompat,
+	ToolResultMessage,
+	Usage,
+	UserMessage,
+} from "../src/types.ts";
+import { openAICompletionsModel } from "./openai-completions-fixtures.ts";
 
 const emptyUsage: Usage = {
 	input: 0,
@@ -76,81 +84,72 @@ function buildEmptyToolResult(toolCallId: string, timestamp: number, text = ""):
 	};
 }
 
+function convertReadResult(
+	model: Model<"openai-completions">,
+	userContent: UserMessage["content"],
+	toolContent: ToolResultMessage["content"],
+) {
+	return convertMessages(
+		model,
+		normalizeContext({
+			messages: [
+				{ role: "user", content: userContent, timestamp: 1 },
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }],
+					api: model.api,
+					provider: model.provider,
+					model: model.id,
+					usage: emptyUsage,
+					stopReason: "toolUse",
+					timestamp: 2,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "read-1",
+					toolName: "read",
+					content: toolContent,
+					isError: false,
+					timestamp: 3,
+				},
+			],
+		}),
+		compat,
+	);
+}
+
 describe("openai-completions convertMessages", () => {
 	it("PIF-409: sends only PDFs as file parts, including after tool results", () => {
-		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
-		const model: Model<"openai-completions"> = {
-			...baseModel,
-			api: "openai-completions",
-			input: ["text", "image", "document"],
-		};
 		const pdf = {
 			type: "document",
 			filename: "/local/scan.pdf",
 			mimeType: "application/pdf",
 			data: "JVBERg==",
 		} as const;
-		const context = normalizeContext({
-			messages: [
-				{
-					role: "user",
-					content: [pdf, { ...pdf, mimeType: "application/msword", filename: "letter.doc" }],
-					timestamp: 1,
-				},
-				{
-					role: "assistant",
-					content: [{ type: "toolCall", id: "scan", name: "read", arguments: {} }],
-					api: model.api,
-					provider: model.provider,
-					model: model.id,
-					usage: emptyUsage,
-					stopReason: "toolUse",
-					timestamp: 2,
-				},
-				{ ...buildToolResult("scan", 3), content: [pdf] },
-			],
-		});
+		const messages = convertReadResult(
+			{ ...openAICompletionsModel, input: ["text", "image", "document"] },
+			[pdf, { ...pdf, mimeType: "application/msword", filename: "letter.doc" }],
+			[pdf],
+		);
 		const file = { type: "file", file: { filename: "scan.pdf", file_data: "data:application/pdf;base64,JVBERg==" } };
-		expect(convertMessages(model, context, compat)).toMatchObject([
+		expect(messages).toMatchObject([
 			{ role: "user", content: [file, { type: "text", text: expect.stringContaining("document omitted") }] },
 			{ role: "assistant" },
-			{ role: "tool", tool_call_id: "scan", content: "(see attached document)" },
+			{ role: "tool", tool_call_id: "read-1", content: "(see attached document)" },
 			{ role: "user", content: [{ type: "text" }, file] },
 		]);
 	});
 
 	it("PIF-405: sends WAV and MP3 as user parts, including after tools, without relabeling other formats", () => {
-		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
-		const model: Model<"openai-completions"> = {
-			...baseModel,
-			id: "gpt-audio-1.5",
-			api: "openai-completions",
-			input: ["text", "audio"],
-		};
-		const context = normalizeContext({
-			messages: [
-				{
-					role: "user",
-					content: [
-						{ type: "audio", mimeType: "audio/mp4", data: "YQ==" },
-						{ type: "audio", mimeType: "audio/mpeg", data: "Yg==" },
-					],
-					timestamp: 1,
-				},
-				{
-					role: "assistant",
-					content: [{ type: "toolCall", id: "clip", name: "read", arguments: {} }],
-					api: model.api,
-					provider: model.provider,
-					model: model.id,
-					usage: emptyUsage,
-					stopReason: "toolUse",
-					timestamp: 2,
-				},
-				{ ...buildToolResult("clip", 3), content: [{ type: "audio", mimeType: "audio/x-wav", data: "Yw==" }] },
+		const messages = convertReadResult(
+			{ ...openAICompletionsModel, id: "gpt-audio-1.5", input: ["text", "audio"] },
+			[
+				{ type: "audio", mimeType: "audio/mp4", data: "YQ==" },
+				{ type: "audio", mimeType: "audio/mpeg", data: "Yg==" },
 			],
-		});
-		expect(convertMessages(model, context, compat)).toMatchObject([
+			[{ type: "audio", mimeType: "audio/x-wav", data: "Yw==" }],
+		);
+		expect(messages).toMatchObject([
 			{
 				role: "user",
 				content: [
@@ -159,7 +158,7 @@ describe("openai-completions convertMessages", () => {
 				],
 			},
 			{ role: "assistant" },
-			{ role: "tool", tool_call_id: "clip", content: "(see attached audio)" },
+			{ role: "tool", tool_call_id: "read-1", content: "(see attached audio)" },
 			{
 				role: "user",
 				content: [{ type: "text" }, { type: "input_audio", input_audio: { format: "wav", data: "Yw==" } }],

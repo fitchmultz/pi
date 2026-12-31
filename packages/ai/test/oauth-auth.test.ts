@@ -13,12 +13,7 @@ import * as extensionOAuthCompatibility from "../src/oauth.ts";
 import { anthropicProvider } from "../src/providers/anthropic.ts";
 import { githubCopilotProvider } from "../src/providers/github-copilot.ts";
 import { openaiProvider } from "../src/providers/openai.ts";
-
-const neverAbortedSignal = new AbortController().signal;
-
-function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-}
+import { jsonResponse, neverAbortedSignal } from "./oauth-test-helpers.ts";
 
 describe("OAuthAuth adapters", { concurrent: false }, () => {
 	it("keeps the extension OAuth barrel free of built-in flow implementations", () => {
@@ -200,14 +195,20 @@ describe("OAuth through Models.getAuth (lazy load chain)", () => {
 		expect(result?.auth.apiKey).toBe(access);
 		expect(result?.auth.baseUrl).toBe("https://api.business.githubcopilot.com");
 	});
+});
 
-	it("readJsonResponse rejects JSON arrays and primitives while accepting plain objects", async () => {
-		expect(await readJsonResponse(jsonResponse([]))).toBeNull();
-		expect(await readJsonResponse(jsonResponse([1, 2, 3]))).toBeNull();
-		expect(await readJsonResponse(jsonResponse("text"))).toBeNull();
-		expect(await readJsonResponse(jsonResponse(42))).toBeNull();
-		expect(await readJsonResponse(jsonResponse(null))).toBeNull();
-		expect(await readJsonResponse(new Response("{invalid"))).toBeNull();
+describe("readJsonResponse", () => {
+	it.each([
+		{ name: "JSON array", response: () => jsonResponse([]) },
+		{ name: "JSON string", response: () => jsonResponse("text") },
+		{ name: "JSON number", response: () => jsonResponse(42) },
+		{ name: "JSON null", response: () => jsonResponse(null) },
+		{ name: "invalid JSON", response: () => new Response("{invalid") },
+	])("returns null for $name", async ({ response }) => {
+		expect(await readJsonResponse(response())).toBeNull();
+	});
+
+	it("returns parsed plain objects", async () => {
 		expect(await readJsonResponse(jsonResponse({ access_token: "ok" }))).toEqual({ access_token: "ok" });
 	});
 });

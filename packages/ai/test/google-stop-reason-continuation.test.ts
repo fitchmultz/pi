@@ -34,6 +34,18 @@ function sse(chunk: unknown): Response {
 	});
 }
 
+function continuationChunk(text: string, continuationToken: string) {
+	return {
+		candidates: [
+			{
+				content: { role: "model", parts: [{ text }] },
+				finishReason: "CONTINUATION",
+				continuationToken,
+			},
+		],
+	};
+}
+
 describe("Google CONTINUATION finish reason", () => {
 	// #12097: @google/genai 2.32.0, needed for httpOptions.fetch, adds FinishReason.CONTINUATION.
 	it("maps CONTINUATION to length, like MAX_TOKENS", () => {
@@ -170,79 +182,55 @@ describe("Google CONTINUATION finish reason", () => {
 		expect(result.content).toEqual([{ type: "text", text: "hop1-hop2" }]);
 	});
 
-	it("stops with length when disableContinuation is set or when the server repeats the same token", async () => {
-		const chunk = {
-			candidates: [
-				{
-					content: { role: "model", parts: [{ text: "partial" }] },
-					finishReason: "CONTINUATION",
-					continuationToken: "token-same",
-				},
-			],
-		};
-		const disabledFetch = vi.fn<FetchFunction>(async () => sse(chunk));
-		const disabled = await streamGoogleGenerativeAI(createModel("google-generative-ai"), context, {
-			apiKey: "test-key",
-			fetch: disabledFetch,
+	it.each([
+		{
+			label: "disableContinuation is set",
+			api: "google-generative-ai" as const,
 			disableContinuation: true,
-		}).result();
-		expect(disabledFetch).toHaveBeenCalledTimes(1);
-		expect(disabled.stopReason).toBe("length");
-		expect(disabled.rawStopReason).toBe("CONTINUATION");
+			hops: [continuationChunk("partial", "token-same")],
+			expectedCalls: 1,
+			expectedText: "partial",
+		},
+		{
+			label: "the server repeats the same continuation token",
+			api: "google-vertex" as const,
+			disableContinuation: false,
+			hops: [continuationChunk("partial", "token-same"), continuationChunk("partial", "token-same")],
+			expectedCalls: 2,
+			expectedText: "partialpartial",
+		},
+		{
+			label: "continuation tokens cycle (token-a -> token-b -> token-a)",
+			api: "google-generative-ai" as const,
+			disableContinuation: false,
+			hops: [
+				continuationChunk("a", "token-a"),
+				continuationChunk("b", "token-b"),
+				continuationChunk("c", "token-a"),
+			],
+			expectedCalls: 3,
+			expectedText: "abc",
+		},
+	])("stops with length when $label", async ({ api, disableContinuation, hops, expectedCalls, expectedText }) => {
+		let call = 0;
+		const fetch = vi.fn<FetchFunction>(async () => sse(hops[call++] ?? hops[hops.length - 1]));
+		const stream =
+			api === "google-generative-ai"
+				? streamGoogleGenerativeAI(createModel(api), context, {
+						apiKey: "test-key",
+						fetch,
+						...(disableContinuation && { disableContinuation: true }),
+					})
+				: streamGoogleVertex(createModel(api), context, {
+						apiKey: "test-key",
+						fetch,
+						...(disableContinuation && { disableContinuation: true }),
+					});
+		const result = await stream.result();
 
-		const repeatedFetch = vi.fn<FetchFunction>(async () => sse(chunk));
-		const repeated = await streamGoogleVertex(createModel("google-vertex"), context, {
-			apiKey: "test-key",
-			fetch: repeatedFetch,
-		}).result();
-		// Hop 1 yields token-same; Hop 2 echoes token-same -> loop breaks without spinning.
-		expect(repeatedFetch).toHaveBeenCalledTimes(2);
-		expect(repeated.stopReason).toBe("length");
-		expect(repeated.rawStopReason).toBe("CONTINUATION");
-
-		// Cycling tokens (token-a -> token-b -> token-a) also terminate cleanly.
-		const cycleFetch = vi
-			.fn<FetchFunction>()
-			.mockResolvedValueOnce(
-				sse({
-					candidates: [
-						{
-							content: { role: "model", parts: [{ text: "a" }] },
-							finishReason: "CONTINUATION",
-							continuationToken: "token-a",
-						},
-					],
-				}),
-			)
-			.mockResolvedValueOnce(
-				sse({
-					candidates: [
-						{
-							content: { role: "model", parts: [{ text: "b" }] },
-							finishReason: "CONTINUATION",
-							continuationToken: "token-b",
-						},
-					],
-				}),
-			)
-			.mockResolvedValueOnce(
-				sse({
-					candidates: [
-						{
-							content: { role: "model", parts: [{ text: "c" }] },
-							finishReason: "CONTINUATION",
-							continuationToken: "token-a",
-						},
-					],
-				}),
-			);
-		const cycled = await streamGoogleGenerativeAI(createModel("google-generative-ai"), context, {
-			apiKey: "test-key",
-			fetch: cycleFetch,
-		}).result();
-		expect(cycleFetch).toHaveBeenCalledTimes(3);
-		expect(cycled.stopReason).toBe("length");
-		expect(cycled.rawStopReason).toBe("CONTINUATION");
-		expect(cycled.content).toEqual([{ type: "text", text: "abc" }]);
+		expect(fetch).toHaveBeenCalledTimes(expectedCalls);
+		expect(result.stopReason).toBe("length");
+		expect(result.rawStopReason).toBe("CONTINUATION");
+		expect(result.content).toEqual([{ type: "text", text: expectedText }]);
 	});
 });

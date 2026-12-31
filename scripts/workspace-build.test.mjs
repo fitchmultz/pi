@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
@@ -11,9 +11,8 @@ import { getPublicWorkspacePackages } from "./release-packages.mjs";
 const repo = fileURLToPath(new URL("../", import.meta.url));
 
 /**
- * @typedef {{ directory: string; name: string; version: string }} WorkspacePackage
  * @typedef {{ phase: string; name: string; cwd: string; pwd: string; args: string[] }} BuildEvent
- * @typedef {Record<string, unknown> & { name: string; dependencies?: Record<string, string>; scripts?: Record<string, string> }} PackageManifest
+ * @typedef {Record<string, unknown> & { name: string; dependencies?: Record<string, unknown> }} PackageManifest
  */
 
 /**
@@ -25,23 +24,6 @@ function isRecord(value) {
 }
 
 /**
- * @param {unknown} value
- * @returns {WorkspacePackage[]}
- */
-function readWorkspacePackages(value) {
-	assert.ok(Array.isArray(value));
-	return value.map((entry) => {
-		assert.ok(isRecord(entry));
-		assert.ok(
-			typeof entry["directory"] === "string" &&
-				typeof entry["name"] === "string" &&
-				typeof entry["version"] === "string",
-		);
-		return { directory: entry["directory"], name: entry["name"], version: entry["version"] };
-	});
-}
-
-/**
  * @param {string} text
  * @returns {PackageManifest}
  */
@@ -49,19 +31,12 @@ function parseManifest(text) {
 	/** @type {unknown} */
 	const parsed = JSON.parse(text);
 	assert.ok(isRecord(parsed) && typeof parsed["name"] === "string");
-	/** @type {Record<string, string> | undefined} */
-	let dependencies;
-	if (parsed["dependencies"] !== undefined) {
-		assert.ok(isRecord(parsed["dependencies"]));
-		dependencies = {};
-		for (const [key, version] of Object.entries(parsed["dependencies"])) {
-			assert.ok(typeof version === "string");
-			dependencies[key] = version;
-		}
+	const dependencies = parsed["dependencies"];
+	if (dependencies === undefined) {
+		return { ...parsed, name: parsed["name"] };
 	}
-	return dependencies === undefined
-		? { ...parsed, name: parsed["name"] }
-		: { ...parsed, name: parsed["name"], dependencies };
+	assert.ok(isRecord(dependencies));
+	return { ...parsed, name: parsed["name"], dependencies };
 }
 
 /**
@@ -105,25 +80,12 @@ function parsePeakMetrics(text) {
 	return { active: parsed["active"], peak: parsed["peak"] };
 }
 
-/**
- * @param {string} text
- * @param {string} other
- */
-function compareText(text, other) {
-	if (text < other) {
-		return -1;
-	}
-	if (text > other) {
-		return 1;
-	}
-	return 0;
-}
-
 await test("workspace root and subpath imports compile through a case-aliased checkout", async (t) => {
 	const temporary = await mkdtemp(join(tmpdir(), "pi-workspace-build-"));
 	t.after(() => rm(temporary, { recursive: true, force: true }));
-	const root = join(realpathSync.native(temporary), "mixed");
-	const alias = join(realpathSync.native(temporary), "MiXeD");
+	const dir = realpathSync.native(temporary);
+	const root = join(dir, "mixed");
+	const alias = join(dir, "MiXeD");
 	await mkdir(root);
 	if (!existsSync(alias)) {
 		t.skip("requires a case-insensitive filesystem");
@@ -186,15 +148,20 @@ async function createBuildFixture(t) {
 	for (const script of ["build.mjs", "run-script.mjs"]) {
 		await writeFile(join(root, "scripts", script), await readFile(join(repo, "scripts", script), "utf8"));
 	}
-	const packages = readWorkspacePackages(getPublicWorkspacePackages(join(repo, "packages")));
 	/** @type {Record<string, string>} */
 	const directories = {};
-	for (const pkg of packages) {
-		const name = basename(pkg.directory);
-		directories[pkg.name] = name;
+	/** @type {Map<string, PackageManifest>} */
+	const manifests = new Map();
+	for (const pkg of getPublicWorkspacePackages(join(repo, "packages"))) {
+		const directory = /** @type {unknown} */ (pkg.directory);
+		assert.ok(typeof directory === "string");
+		const name = basename(directory);
+		const manifest = parseManifest(await readFile(join(directory, "package.json"), "utf8"));
+		directories[manifest.name] = name;
+		manifests.set(name, manifest);
 		await mkdir(join(root, "packages", name), { recursive: true });
-		const manifest = {
-			...parseManifest(await readFile(join(pkg.directory, "package.json"), "utf8")),
+		const fixtureManifest = {
+			...manifest,
 			scripts: {
 				build: "node ../../scripts/run-script.mjs compile",
 				compile: "node ../../record.cjs build",
@@ -202,7 +169,7 @@ async function createBuildFixture(t) {
 				"build:unbundled": "node ../../record.cjs build:unbundled",
 			},
 		};
-		await writeFile(join(root, "packages", name, "package.json"), JSON.stringify(manifest));
+		await writeFile(join(root, "packages", name, "package.json"), JSON.stringify(fixtureManifest));
 	}
 	const shell = join(root, "script-shell");
 	await writeFile(shell, '#!/bin/sh\nexport BUILD_SHELL_DEPTH=$((${BUILD_SHELL_DEPTH:-0} + 1))\nexec sh "$@"\n', {
@@ -239,7 +206,7 @@ else finish();
 	return {
 		root,
 		events,
-		packages,
+		manifests,
 		env: {
 			...process.env,
 			PWD: temporary,
@@ -289,10 +256,7 @@ process.once("exit", () => require("node:fs").writeFileSync(1, JSON.stringify({ 
 		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 		const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 		const starts = events.filter((event) => event.phase === "start");
-		assert.deepEqual(
-			starts.map((event) => event.name).sort(compareText),
-			fixture.packages.map((pkg) => basename(pkg.directory)).sort(compareText),
-		);
+		assert.deepEqual(starts.map((event) => event.name).sort(), [...fixture.manifests.keys()].sort());
 		for (const event of events) {
 			assert.equal(event.pwd, event.cwd);
 			assert.deepEqual(event.args, [event.name === "ai" && offline ? "build:offline" : "build"]);
@@ -314,35 +278,22 @@ await test("returns the failed build status after draining owned children withou
 	assert.equal(result.status, 17, `${result.stdout}${result.stderr}`);
 	const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 	const started = events.filter((event) => event.phase === "start").map((event) => event.name);
-	assert.ok(started.includes("chord"));
-	assert.ok(started.includes("ai"));
-	const manifests = new Map(
-		fixture.packages.map((pkg) => [
-			basename(pkg.directory),
-			parseManifest(readFileSync(join(pkg.directory, "package.json"), "utf8")),
-		]),
-	);
-	const dependents = new Set(["chord"]);
-	for (let changed = true; changed; ) {
-		changed = false;
-		for (const [name, manifest] of manifests) {
-			if (dependents.has(name)) {
-				continue;
-			}
-			const dependencies = Object.keys(manifest.dependencies ?? {});
-			if (
-				[...dependents].some((dependent) => {
-					const dependentManifest = manifests.get(dependent);
-					return dependentManifest !== undefined && dependencies.includes(dependentManifest.name);
-				})
-			) {
-				dependents.add(name);
-				changed = true;
+	const chord = fixture.manifests.get("chord");
+	assert.ok(chord !== undefined);
+	const blocked = new Set([chord.name]);
+	for (const dependency of blocked) {
+		for (const manifest of fixture.manifests.values()) {
+			if (Object.hasOwn(manifest.dependencies ?? {}, dependency)) {
+				blocked.add(manifest.name);
 			}
 		}
 	}
 	assert.deepEqual(
-		started.filter((name) => dependents.has(name)),
+		started.filter((name) => {
+			const manifest = fixture.manifests.get(name);
+			assert.ok(manifest !== undefined);
+			return blocked.has(manifest.name);
+		}),
 		["chord"],
 	);
 	assert.ok(events.some((event) => event.name === "chord" && event.phase === "failed"));
@@ -364,7 +315,7 @@ await test("builds only selected packages and their transitive local dependencie
 	const started = events
 		.filter((event) => event.phase === "start")
 		.map((event) => event.name)
-		.sort(compareText);
+		.sort();
 	assert.deepEqual(started, ["chord", "schema", "telemetry"]);
 
 	const bad = spawnSync(process.execPath, [join(fixture.root, "scripts/build.mjs"), "nonexistent-pkg"], {
@@ -404,7 +355,7 @@ await test("Node profiling builds the CLI and its dependencies in both build mod
 		assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
 		const events = parseBuildEvents(await readFile(fixture.events, "utf8"));
 		const starts = events.filter((event) => event.phase === "start");
-		assert.deepEqual(starts.map((event) => event.name).sort(compareText), [
+		assert.deepEqual(starts.map((event) => event.name).sort(), [
 			"agent",
 			"ai",
 			"chord",

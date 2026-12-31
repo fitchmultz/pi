@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	createAcmeServer,
 	OPENAI_MODEL_ID,
@@ -23,25 +23,16 @@ const MODEL = {
 	contextWindow: 32768,
 	maxTokens: 4096,
 };
-const server = createAcmeServer("openai");
-const temporaryDirectories: string[] = [];
 
-afterEach(async () => {
-	await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true })));
-});
-beforeAll(() => server.start());
-beforeEach(() => server.reset());
-afterAll(() => server.stop());
-
-async function agentDirWith(modelsJson: unknown) {
+async function agentDirWith(contents: string) {
 	const directory = await mkdtemp(join(tmpdir(), "pi-eval-provider-probe-"));
-	temporaryDirectories.push(directory);
-	await writeFile(join(directory, "models.json"), `${JSON.stringify(modelsJson)}\n`);
+	onTestFinished(() => rm(directory, { recursive: true, force: true }));
+	await writeFile(join(directory, "models.json"), contents);
 	return directory;
 }
 
 async function runtimeWith(modelsJson: unknown) {
-	return loadConfiguredModelRuntime(await agentDirWith(modelsJson));
+	return loadConfiguredModelRuntime(await agentDirWith(JSON.stringify(modelsJson)));
 }
 
 function loadConfiguredModelRuntime(agentDir: string): Promise<ModelRuntime> {
@@ -53,11 +44,11 @@ function loadConfiguredModelRuntime(agentDir: string): Promise<ModelRuntime> {
 	});
 }
 
-function acmeModelsJson() {
+function acmeModelsJson(baseUrl: string) {
 	return {
 		providers: {
 			[PROVIDER_ID]: {
-				baseUrl: server.baseUrl(),
+				baseUrl,
 				api: "openai-completions",
 				apiKey: "$ACME_API_KEY",
 				models: [
@@ -76,7 +67,7 @@ function acmeModelsJson() {
 	};
 }
 
-function probe(content: string, apiKey: string) {
+function probe(content: string, apiKey: string, validRequestReceived: () => boolean) {
 	return {
 		providerId: PROVIDER_ID,
 		modelId: OPENAI_MODEL_ID,
@@ -84,64 +75,58 @@ function probe(content: string, apiKey: string) {
 			messages: [{ role: "user" as const, content, timestamp: 0 }],
 		}),
 		options: { env: { ACME_API_KEY: apiKey }, maxTokens: 32 },
-		validRequestReceived: server.validRequestReceived,
+		validRequestReceived,
 	};
 }
 
-describe("inspectProvider", () => {
-	it("probes a models.json provider through ModelRuntime", async () => {
-		const runtime = await runtimeWith(acmeModelsJson());
-		await expect(inspectProvider(runtime, probe(OPENAI_PROBE_PROMPT, "resolved-acme-key"))).resolves.toEqual({
-			result: {
-				validRequestReceived: true,
-				model: MODEL,
-				response: { text: OPENAI_PROBE_RESPONSE, stopReason: "stop", inputTokens: 3, outputTokens: 2 },
-			},
-		});
-	});
+async function startAcme() {
+	const server = createAcmeServer("openai");
+	onTestFinished(() => server.stop());
+	await server.start();
+	return server;
+}
 
-	it("keeps a non-probe completion distinct from a valid probe", async () => {
-		const runtime = await runtimeWith(acmeModelsJson());
-		await expect(inspectProvider(runtime, probe("hello", "resolved-acme-key"))).resolves.toEqual({
+describe("inspectProvider", () => {
+	it.each([
+		{ name: "the probe", prompt: OPENAI_PROBE_PROMPT, key: "resolved-acme-key", valid: true, authorized: true },
+		{ name: "a non-probe prompt", prompt: "hello", key: "resolved-acme-key", valid: false, authorized: true },
+		{ name: "a wrong key", prompt: OPENAI_PROBE_PROMPT, key: "wrong-key", valid: false, authorized: false },
+	])("distinguishes $name through ModelRuntime", async ({ prompt, key, valid, authorized }) => {
+		const server = await startAcme();
+		const runtime = await runtimeWith(acmeModelsJson(server.baseUrl()));
+		await expect(inspectProvider(runtime, probe(prompt, key, server.validRequestReceived))).resolves.toEqual({
 			result: {
-				validRequestReceived: false,
+				validRequestReceived: valid,
 				model: MODEL,
-				response: { text: OPENAI_PROBE_RESPONSE, stopReason: "stop", inputTokens: 3, outputTokens: 2 },
+				response: authorized
+					? { text: OPENAI_PROBE_RESPONSE, stopReason: "stop", inputTokens: 3, outputTokens: 2 }
+					: { text: "", stopReason: "error", inputTokens: 0, outputTokens: 0 },
 			},
 		});
 	});
 
 	it("returns a structured error when the configured model is missing", async () => {
+		const server = await startAcme();
 		const runtime = await runtimeWith({ providers: {} });
-		await expect(inspectProvider(runtime, probe(OPENAI_PROBE_PROMPT, "resolved-acme-key"))).resolves.toEqual({
+		await expect(
+			inspectProvider(runtime, probe(OPENAI_PROBE_PROMPT, "resolved-acme-key", server.validRequestReceived)),
+		).resolves.toEqual({
 			result: { error: `Model ${PROVIDER_ID}/${OPENAI_MODEL_ID} is unavailable after reload.` },
 		});
 		expect(server.validRequestReceived()).toBe(false);
 	});
 
 	it("returns a structured error when models.json cannot be parsed", async () => {
-		const directory = await mkdtemp(join(tmpdir(), "pi-eval-provider-probe-"));
-		temporaryDirectories.push(directory);
-		await writeFile(join(directory, "models.json"), "{");
+		const server = await startAcme();
+		const directory = await agentDirWith("{");
 		const output = await inspectProvider(
 			await loadConfiguredModelRuntime(directory),
-			probe(OPENAI_PROBE_PROMPT, "resolved-acme-key"),
+			probe(OPENAI_PROBE_PROMPT, "resolved-acme-key", server.validRequestReceived),
 		);
 		expect(output).toEqual({
 			result: { error: expect.stringContaining("Failed to parse models.json") },
 		});
 		expect(server.validRequestReceived()).toBe(false);
-	});
-
-	it("does not treat an unauthorized completion as a valid probe", async () => {
-		const runtime = await runtimeWith(acmeModelsJson());
-		await expect(inspectProvider(runtime, probe(OPENAI_PROBE_PROMPT, "wrong-key"))).resolves.toEqual({
-			result: {
-				validRequestReceived: false,
-				model: MODEL,
-				response: { text: "", stopReason: "error", inputTokens: 0, outputTokens: 0 },
-			},
-		});
 	});
 });
 
@@ -160,7 +145,7 @@ describe("inspectAddedModel", () => {
 	};
 
 	it("loads an added model without dropping built-in models", async () => {
-		const directory = await agentDirWith({
+		const runtime = await runtimeWith({
 			providers: {
 				[PROVIDER]: {
 					models: [
@@ -177,26 +162,20 @@ describe("inspectAddedModel", () => {
 				},
 			},
 		});
-		await expect(inspectAddedModel(await loadConfiguredModelRuntime(directory), PROVIDER, MODEL_ID)).resolves.toEqual(
-			{
-				result: { model: ADDED_MODEL, existingModelsPreserved: true },
-			},
-		);
+		await expect(inspectAddedModel(runtime, PROVIDER, MODEL_ID)).resolves.toEqual({
+			result: { model: ADDED_MODEL, existingModelsPreserved: true },
+		});
 	});
 
 	it("returns a structured error when the added model is missing", async () => {
-		const directory = await agentDirWith({ providers: {} });
-		await expect(inspectAddedModel(await loadConfiguredModelRuntime(directory), PROVIDER, MODEL_ID)).resolves.toEqual(
-			{
-				result: { error: `Model ${PROVIDER}/${MODEL_ID} is unavailable after reload.` },
-			},
-		);
+		const runtime = await runtimeWith({ providers: {} });
+		await expect(inspectAddedModel(runtime, PROVIDER, MODEL_ID)).resolves.toEqual({
+			result: { error: `Model ${PROVIDER}/${MODEL_ID} is unavailable after reload.` },
+		});
 	});
 
 	it("returns a structured error when models.json cannot be parsed", async () => {
-		const directory = await mkdtemp(join(tmpdir(), "pi-eval-provider-probe-"));
-		temporaryDirectories.push(directory);
-		await writeFile(join(directory, "models.json"), "{");
+		const directory = await agentDirWith("{");
 		await expect(inspectAddedModel(await loadConfiguredModelRuntime(directory), PROVIDER, MODEL_ID)).resolves.toEqual(
 			{
 				result: { error: expect.stringContaining("Failed to parse models.json") },

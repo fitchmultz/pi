@@ -1,46 +1,13 @@
-import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openaiCodexOAuth } from "../src/auth/oauth/openai-codex.ts";
-
-const neverAbortedSignal = new AbortController().signal;
-
-function jsonResponse(body: unknown, status: number = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { "Content-Type": "application/json" },
-	});
-}
-
-function failingBodyResponse(error: unknown, status: number = 200): Response {
-	return new Response(
-		new ReadableStream({
-			start(controller) {
-				controller.error(error);
-			},
-		}),
-		{ status, headers: { "Content-Type": "application/json" } },
-	);
-}
-
-function abortableBodyResponse(controller: AbortController, status: number = 200): Response {
-	return new Response(
-		new ReadableStream({
-			start(stream) {
-				const abort = () => stream.error(new DOMException("The operation was aborted.", "AbortError"));
-				if (controller.signal.aborted) abort();
-				else controller.signal.addEventListener("abort", abort, { once: true });
-			},
-		}),
-		{ status, headers: { "Content-Type": "application/json" } },
-	);
-}
-
-function getUrl(input: unknown): string {
-	if (typeof input === "string") return input;
-	if (input instanceof URL) return input.toString();
-	if (input instanceof Request) return input.url;
-	throw new Error(`Unsupported fetch input: ${String(input)}`);
-}
+import {
+	abortableBodyResponse,
+	canceledBodyResponse,
+	failingBodyResponse,
+	requestUrl as getUrl,
+	jsonResponse,
+	neverAbortedSignal,
+} from "./oauth-test-helpers.ts";
 
 function createAccessToken(accountId: string): string {
 	const header = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64");
@@ -597,78 +564,6 @@ describe("OpenAI Codex OAuth", () => {
 		expect(consoleError).not.toHaveBeenCalled();
 	});
 
-	it("uses the app's agent name as the browser login originator", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () =>
-				jsonResponse({ access_token: createAccessToken("acct"), refresh_token: "refresh", expires_in: 3600 }),
-			),
-		);
-
-		let authUrl = "";
-		await openaiCodexOAuth.login(
-			{
-				signal: neverAbortedSignal,
-				notify: (event) => {
-					if (event.type === "auth_url") authUrl = event.url;
-				},
-				prompt: async (prompt) => {
-					if (prompt.type === "select") return "browser";
-					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-					const state = new URL(authUrl).searchParams.get("state");
-					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
-				},
-			},
-			{ agentName: "my-app" },
-		);
-
-		expect(new URL(authUrl).searchParams.get("originator")).toBe("my-app");
-	});
-
-	it("falls back to the pasted redirect URL when the fixed callback port is taken", async () => {
-		// Port 1455 is registered with OpenAI; the Codex CLI may hold it. Occupy it unless it already is.
-		const blocker = createServer();
-		await new Promise<void>((resolve) => {
-			blocker.once("error", () => resolve());
-			blocker.listen(1455, "127.0.0.1", () => resolve());
-		});
-		try {
-			let exchangeBody: URLSearchParams | undefined;
-			vi.stubGlobal(
-				"fetch",
-				vi.fn(async (input: unknown, init?: RequestInit) => {
-					expect(getUrl(input)).toBe("https://auth.openai.com/oauth/token");
-					exchangeBody = new URLSearchParams(String(init?.body));
-					return jsonResponse({
-						access_token: createAccessToken("acct"),
-						refresh_token: "refresh",
-						expires_in: 3600,
-					});
-				}),
-			);
-
-			let authUrl = "";
-			const credential = await openaiCodexOAuth.login({
-				signal: neverAbortedSignal,
-				notify: (event) => {
-					if (event.type === "auth_url") authUrl = event.url;
-				},
-				prompt: async (prompt) => {
-					if (prompt.type === "select") return "browser";
-					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-					const state = new URL(authUrl).searchParams.get("state");
-					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
-				},
-			});
-
-			expect(credential.accountId).toBe("acct");
-			expect(exchangeBody?.get("code")).toBe("pasted-code");
-			expect(exchangeBody?.get("redirect_uri")).toBe("http://localhost:1455/auth/callback");
-		} finally {
-			blocker.close();
-		}
-	});
-
 	it("decodes base64url JWT payloads with -, _, missing padding, and multi-byte UTF-8 characters", async () => {
 		// Craft a payload whose base64url encoding contains '-', '_', no '=' padding, and UTF-8 bytes.
 		const accountId = "acct-🚀-café-???";
@@ -704,56 +599,12 @@ describe("OpenAI Codex OAuth", () => {
 		expect(refreshed.accountId).toBe(accountId);
 	});
 
-	it("generates browser OAuth state synchronously with Web Crypto getRandomValues", async () => {
-		const originalGetRandomValues = crypto.getRandomValues.bind(crypto);
-		vi.spyOn(crypto, "getRandomValues").mockImplementation(((array: ArrayBufferView<ArrayBuffer>) => {
-			if (array instanceof Uint8Array && array.length === 16) {
-				for (let i = 0; i < array.length; i++) array[i] = i;
-				return array;
-			}
-			return originalGetRandomValues(array);
-		}) as typeof crypto.getRandomValues);
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () =>
-				jsonResponse({
-					access_token: createAccessToken("acct-state"),
-					refresh_token: "refresh",
-					expires_in: 3600,
-				}),
-			),
-		);
-
-		let authUrl = "";
-		await openaiCodexOAuth.login({
-			signal: neverAbortedSignal,
-			notify: (event) => {
-				if (event.type === "auth_url") authUrl = event.url;
-			},
-			prompt: async (prompt) => {
-				if (prompt.type === "select") return "browser";
-				if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-				const state = new URL(authUrl).searchParams.get("state");
-				return `http://localhost:1455/auth/callback?code=code&state=${state}`;
-			},
-		});
-
-		expect(new URL(authUrl).searchParams.get("state")).toBe("000102030405060708090a0b0c0d0e0f");
-	});
-
 	it("cancels unread response bodies for 403 and 404 pending device-auth polls", async () => {
 		vi.useFakeTimers();
 		const accessToken = createAccessToken("acct-cancel");
 		const canceledStatuses: number[] = [];
 		const makeTrackedPendingResponse = (status: number) =>
-			new Response(
-				new ReadableStream({
-					cancel() {
-						canceledStatuses.push(status);
-					},
-				}),
-				{ status },
-			);
+			canceledBodyResponse(() => canceledStatuses.push(status), status);
 		const pollResponses = [
 			makeTrackedPendingResponse(403),
 			makeTrackedPendingResponse(404),

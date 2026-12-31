@@ -1,161 +1,28 @@
-import { createHash } from "node:crypto";
 import { getEventListeners, once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, parse } from "node:path";
-import { createInterface } from "node:readline";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
-import { startWorkingSessionControl } from "../../src/cli/working-session-control.ts";
-import {
-	type CreateAgentSessionRuntimeFactory,
-	createAgentSessionFromServices,
-	createAgentSessionRuntime,
-	createAgentSessionServices,
-	InvalidResumeBranchError,
-} from "../../src/core/agent-session-runtime.ts";
-import { AuthStorage } from "../../src/core/auth-storage.ts";
 import * as output from "../../src/core/output-guard.ts";
-import { resolveProjectTrusted } from "../../src/core/project-trust.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
-import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { initTheme } from "../../src/core/theme/theme.ts";
 import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
-import { readWorkingSession } from "../../src/core/working-session.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { CODEMODE_STORE_ENTRY_TYPE } from "../../src/extensions/codemode/tool.ts";
-import type {
-	AgentToolResult,
-	ExtensionAPI,
-	ExtensionContext,
-	ExtensionFactory,
-	SessionBeforeForkEvent,
-	SessionBeforeSwitchEvent,
-	SessionShutdownEvent,
-	SessionStartEvent,
-} from "../../src/index.ts";
+import type { AgentToolResult, ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../src/index.ts";
 import { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { runPrintMode } from "../../src/modes/print-mode.ts";
 import { createTestResourceLoader } from "../utilities.ts";
+import { createRuntimeForTest } from "./agent-session-runtime.test-support.ts";
 import { createHarness, createTestUiContext, getMessageText } from "./harness.ts";
 import type { TestInteractiveViewState } from "./ui-harness.ts";
 
-type RecordedSessionEvent =
-	| SessionBeforeSwitchEvent
-	| SessionBeforeForkEvent
-	| SessionShutdownEvent
-	| SessionStartEvent;
-
 describe("AgentSessionRuntime characterization", () => {
-	const cleanups: Array<() => Promise<void> | void> = [];
-
-	afterEach(async () => {
-		while (cleanups.length > 0) {
-			await cleanups.pop()?.();
-		}
-	});
-
-	async function createRuntimeForTest(
-		extensionFactory: ExtensionFactory,
-		options?: { cwd?: string; sessionDir?: string; bootstrapModel?: boolean; bootstrapThinkingLevel?: boolean },
-	) {
-		const tempDir =
-			options?.cwd ?? join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		mkdirSync(tempDir, { recursive: true });
-
-		const faux = fauxProvider({
-			models: [
-				{ id: "faux-1", reasoning: true },
-				{ id: "faux-2", reasoning: false },
-			],
-		});
-		faux.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), fauxAssistantMessage("three")]);
-
-		const authStorage = AuthStorage.inMemory();
-		await authStorage.modify(faux.getModel().provider, async () => ({ type: "api_key", key: "faux-key" }));
-
-		const runtimeOptions = {
-			agentDir: tempDir,
-			authStorage,
-			model: options?.bootstrapModel === false ? undefined : faux.getModel(),
-			thinkingLevel: options?.bootstrapThinkingLevel === false ? undefined : undefined,
-			resourceLoaderOptions: {
-				extensionFactories: [
-					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.provider);
-						return extensionFactory(pi);
-					},
-				],
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-			},
-		};
-		let failNextCreation = false;
-		const createRuntime: CreateAgentSessionRuntimeFactory = async ({
-			cwd,
-			sessionManager,
-			sessionStartEvent,
-			projectTrustContext,
-		}) => {
-			if (failNextCreation) {
-				failNextCreation = false;
-				throw new Error("runtime factory failure");
-			}
-			const services = await createAgentSessionServices({
-				...runtimeOptions,
-				cwd,
-				resourceLoaderReloadOptions: projectTrustContext && {
-					resolveProjectTrust: () =>
-						resolveProjectTrusted({
-							cwd,
-							projectTrustContext,
-							trustStore: new ProjectTrustStore(tempDir),
-							defaultProjectTrust: "ask",
-						}),
-				},
-			});
-			return {
-				...(await createAgentSessionFromServices({
-					services,
-					sessionManager,
-					sessionStartEvent,
-					model: runtimeOptions.model,
-					thinkingLevel: runtimeOptions.thinkingLevel,
-				})),
-				services,
-				diagnostics: services.diagnostics,
-			};
-		};
-		const runtime = await createAgentSessionRuntime(createRuntime, {
-			cwd: tempDir,
-			agentDir: tempDir,
-			sessionManager: SessionManager.create(tempDir, options?.sessionDir),
-		});
-		await runtime.session.bindExtensions({});
-
-		cleanups.push(async () => {
-			await runtime.dispose();
-			if (existsSync(tempDir)) {
-				rmSync(tempDir, { recursive: true, force: true });
-			}
-		});
-
-		return {
-			runtime,
-			faux,
-			tempDir,
-			failNextCreation: () => {
-				failNextCreation = true;
-			},
-		};
-	}
-
 	it.each(["first", "cancel", "retry", "trailing reply", "trailing error"])(
 		"prints the final emitted assistant outcome: %s (PIF-376)",
 		async (scenario) => {
@@ -266,203 +133,49 @@ describe("AgentSessionRuntime characterization", () => {
 		},
 	);
 
-	it.skipIf(process.platform === "win32")(
-		"owns socket tokens, frozen guard, EOF, replacement and final control cleanup",
-		async () => {
-			const { runtime } = await createRuntimeForTest(() => {});
-			const root = realpathSync(mkdtempSync("/tmp/pi-native-"));
-			const socketPath = join(root, "native.sock");
-			const statePath = join(root, "state.json");
-			vi.stubEnv("PI_WORKING_SESSION_SOCKET", socketPath);
-			vi.stubEnv("PI_WORKING_SESSION_EXIT_PATH", "");
-			const close = await startWorkingSessionControl(runtime);
-			try {
-				const socket = createConnection(socketPath);
-				const reader = createInterface({ input: socket });
-				const replies = reader[Symbol.asyncIterator]();
-				const read = async () => JSON.parse((await replies.next()).value!) as Record<string, unknown>;
-				socket.write(`${JSON.stringify({ action: "acquire", path: statePath, boundary: "settled" })}\n`);
-				const granted = await read();
-				expect(granted).toMatchObject({
-					ok: true,
-					pid: process.pid,
-					sleepReady: true,
-					guardPath: `${socketPath}.guard`,
-				});
-				const guard = () => JSON.parse(readFileSync(`${socketPath}.guard`, "utf8")) as Record<string, unknown>;
-				expect(guard()).toMatchObject({
-					version: 1,
-					token: granted.token,
-					worker: granted.worker,
-					pid: process.pid,
-					valid: true,
-				});
-				expect(readWorkingSession(statePath).header.id).toBe(runtime.session.sessionId);
-				socket.write(`${JSON.stringify({ action: "release", token: "wrong-token" })}\n`);
-				expect(await read()).toMatchObject({ ok: false });
-				expect(runtime.session.workingSessionGate.reserved).toBe(true);
-				expect(() => runtime.session.settingsManager.setShellCommandPrefix("refused")).toThrow("reserved");
-				// Read synchronously, without waiting for the socket invalidation notification.
-				expect(guard()).toMatchObject({ token: granted.token, valid: false });
-				expect(await read()).toMatchObject({ invalidated: true, token: granted.token });
-				socket.destroy();
-				reader.close();
-				await vi.waitFor(() => expect(runtime.session.workingSessionGate.reserved).toBe(false));
-				const oldId = runtime.session.sessionId;
-				await runtime.newSession();
-				expect(runtime.session.sessionId).not.toBe(oldId);
-				const current = createConnection(socketPath);
-				const currentReader = createInterface({ input: current });
-				const currentReplies = currentReader[Symbol.asyncIterator]();
-				current.write(`${JSON.stringify({ action: "acquire", path: statePath, boundary: "settled" })}\n`);
-				const currentHold = JSON.parse((await currentReplies.next()).value!);
-				expect(currentHold.ok).toBe(true);
-				expect(readWorkingSession(statePath).header.id).toBe(runtime.session.sessionId);
-				current.write(`${JSON.stringify({ action: "release", token: currentHold.token })}\n`);
-				expect(JSON.parse((await currentReplies.next()).value!)).toEqual({ ok: true });
-				expect(JSON.parse(readFileSync(`${socketPath}.guard`, "utf8"))).toMatchObject({
-					valid: false,
-					reason: "released",
-				});
-				current.destroy();
-				currentReader.close();
-				await vi.waitFor(() => expect(runtime.session.workingSessionGate.reserved).toBe(false));
-				await runtime.dispose();
-				expect(existsSync(socketPath)).toBe(false);
-				expect(existsSync(`${socketPath}.guard`)).toBe(false);
-			} finally {
-				await close?.();
-				vi.unstubAllEnvs();
-				rmSync(root, { recursive: true, force: true });
+	it.each([
+		{ releaseDuringShutdown: false, outcome: "does not wait for an unresponsive tool" },
+		{ releaseDuringShutdown: true, outcome: "persists a tool result released by the shutdown handler" },
+	])("ordinary dispose $outcome", async ({ releaseDuringShutdown }) => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const shutdown = vi.fn(() => {
+			if (releaseDuringShutdown) {
+				release.resolve();
 			}
-		},
-	);
-
-	it("produces current-worker completion evidence only after strict shutdown and full native save", async () => {
-		let shutdowns = 0;
-		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
-			pi.on("session_shutdown", () => {
-				shutdowns++;
-			});
-			pi.on("working_session_save", (event) => {
-				event.appendEntry("final-owner-state", { shutdowns });
-			});
 		});
-		await runtime.session.prompt("completed conversation");
-		await runtime.session.steer("accepted tail");
-		const sessionId = runtime.session.sessionId;
-		const exitPath = join(realpathSync(tempDir), "completed.json");
-		const messages: unknown[] = [];
-		const descriptors = {
-			send: Object.getOwnPropertyDescriptor(process, "send"),
-			connected: Object.getOwnPropertyDescriptor(process, "connected"),
-		};
-		// Only adapt IPC transport; the native producer must generate the state and receipt.
-		Object.defineProperty(process, "connected", { configurable: true, value: true });
-		Object.defineProperty(process, "send", {
-			configurable: true,
-			value: (message: unknown, done: (error: Error | null) => void) => {
-				messages.push(message);
-				done(null);
-				return true;
-			},
-		});
-		vi.stubEnv("PI_WORKING_SESSION_SOCKET", "");
-		vi.stubEnv("PI_WORKING_SESSION_EXIT_PATH", exitPath);
-		vi.stubEnv("PI_WORKING_SESSION_LAUNCH", "current-launch");
-		vi.stubEnv("PI_WORKING_SESSION_WORKER", "current-worker");
-		let close: (() => Promise<void>) | undefined;
-		try {
-			close = await startWorkingSessionControl(runtime);
-			await runtime.dispose();
-			const statePath = `${exitPath}.state`;
-			const state = readWorkingSession(statePath);
-			expect(state.header.id).toBe(sessionId);
-			expect(state.steeringText).toEqual(["accepted tail"]);
-			expect(state.entries).toEqual(
-				expect.arrayContaining([
-					expect.objectContaining({ customType: "final-owner-state", data: { shutdowns: 1 } }),
-				]),
-			);
-			expect(messages).toEqual([
-				{
-					type: "pi:completed",
-					completed: {
-						path: statePath,
-						digest: createHash("sha256").update(readFileSync(statePath)).digest("hex"),
-						sessionId,
-						pid: process.pid,
-						worker: "current-worker",
-						launch: "current-launch",
-					},
-				},
-			]);
-			// The whole launcher, not a worker, owns the final attestation file.
-			expect(existsSync(exitPath)).toBe(false);
-		} finally {
-			await close?.();
-			vi.unstubAllEnvs();
-			for (const key of ["send", "connected"] as const) {
-				const descriptor = descriptors[key];
-				if (descriptor) Object.defineProperty(process, key, descriptor);
-				else Reflect.deleteProperty(process, key);
-			}
-		}
-	});
-
-	it.each([false, true])(
-		"ordinary restart finalization retains native shutdown error handling; unready=%s",
-		async (unready) => {
-			const { runtime } = await createRuntimeForTest((pi) => {
-				pi.on("session_shutdown", () => {
-					throw new Error("ordinary shutdown error");
-				});
-			});
-			if (unready) runtime.session.setWorkingSessionReady(false);
-			vi.stubEnv("PI_WORKING_SESSION_SOCKET", "");
-			vi.stubEnv("PI_WORKING_SESSION_EXIT_PATH", "");
-			const finalized = vi.fn(async () => false);
-			try {
-				await startWorkingSessionControl(runtime, finalized);
-				await expect(runtime.dispose()).resolves.toBeUndefined();
-				expect(finalized).toHaveBeenCalledOnce();
-			} finally {
-				vi.unstubAllEnvs();
-			}
-		},
-	);
-
-	it("does not block ordinary dispose when an active tool ignores abort", async () => {
-		let toolStarted!: () => void;
-		let releaseTool!: () => void;
-		let shutdownEmitted = false;
-		const toolStartedPromise = new Promise<void>((resolve) => {
-			toolStarted = resolve;
-		});
-		const { runtime, faux } = await createRuntimeForTest((pi: ExtensionAPI) => {
-			pi.on("session_shutdown", () => {
-				shutdownEmitted = true;
-			});
+		const { runtime, faux } = await createRuntimeForTest((pi) => {
+			pi.on("session_shutdown", shutdown);
 			pi.registerTool({
-				name: "unresponsive",
-				label: "Unresponsive",
-				description: "Ignores AbortSignal until released",
+				name: "held",
+				label: "Held",
+				description: "Runs until released, ignoring the abort signal",
 				parameters: Type.Object({}),
-				execute: () =>
-					new Promise<AgentToolResult<unknown>>((resolve) => {
-						toolStarted();
-						releaseTool = () => resolve({ content: [{ type: "text", text: "done" }], details: {} });
-					}),
+				async execute() {
+					started.resolve();
+					await release.promise;
+					return { content: [{ type: "text", text: "released" }], details: {} };
+				},
 			});
 		});
-		faux.setResponses([fauxAssistantMessage(fauxToolCall("unresponsive", {}), { stopReason: "toolUse" })]);
-		const promptPromise = runtime.session.prompt("run unresponsive tool").catch(() => {});
-		await toolStartedPromise;
-
-		await expect(runtime.dispose()).resolves.toBeUndefined();
-		expect(shutdownEmitted).toBe(true);
-		releaseTool();
-		await promptPromise;
+		faux.setResponses([fauxAssistantMessage(fauxToolCall("held", {}), { stopReason: "toolUse" })]);
+		const prompt = runtime.session.prompt("run held tool").catch(() => {});
+		await started.promise;
+		try {
+			await expect(runtime.dispose()).resolves.toBeUndefined();
+			expect(shutdown).toHaveBeenCalledOnce();
+			if (releaseDuringShutdown) {
+				const saved = runtime.session.sessionManager
+					.getEntries()
+					.find((entry) => entry.type === "message" && entry.message.role === "toolResult");
+				expect(saved).toMatchObject({
+					message: { toolName: "held", content: [{ type: "text", text: "released" }] },
+				});
+			}
+		} finally {
+			release.resolve();
+			await prompt;
+		}
 	});
 
 	it("keeps compatible flag values and drops removed or retyped values on reload", async () => {
@@ -629,44 +342,6 @@ describe("AgentSessionRuntime characterization", () => {
 		},
 	);
 
-	it("saves the result of a tool that a shutdown handler ends during ordinary dispose", async () => {
-		// Such a tool ignores the abort itself; it ends when the handler stops the work it waits on. The
-		// handlers run while the aborted turn settles, so the result arrives before the session disconnects.
-		let toolStarted!: () => void;
-		let releaseTool!: () => void;
-		const toolStartedPromise = new Promise<void>((resolve) => {
-			toolStarted = resolve;
-		});
-		const { runtime, faux } = await createRuntimeForTest((pi: ExtensionAPI) => {
-			pi.on("session_shutdown", () => releaseTool());
-			pi.registerTool({
-				name: "held",
-				label: "Held",
-				description: "Runs until a shutdown handler releases it",
-				parameters: Type.Object({}),
-				execute: () =>
-					new Promise<AgentToolResult<unknown>>((resolve) => {
-						toolStarted();
-						releaseTool = () => resolve({ content: [{ type: "text", text: "released" }], details: {} });
-					}),
-			});
-		});
-		faux.setResponses([fauxAssistantMessage(fauxToolCall("held", {}), { stopReason: "toolUse" })]);
-		const promptPromise = runtime.session.prompt("run held tool").catch(() => {});
-		await toolStartedPromise;
-
-		await runtime.dispose();
-		const messages = runtime.session.sessionManager
-			.getEntries()
-			.filter((entry) => entry.type === "message")
-			.map((entry) => entry.message);
-		expect(messages.find((message) => message.role === "toolResult")).toMatchObject({
-			toolName: "held",
-			content: [{ type: "text", text: "released" }],
-		});
-		await promptPromise;
-	});
-
 	it("keeps shutdown persistence but admits no new turn while finally exiting", async () => {
 		// A child completion published from a held shutdown hook used to start a turn here. Restart
 		// capture then failed with admitted work, and the launcher stopped unfinished children.
@@ -808,77 +483,6 @@ describe("AgentSessionRuntime characterization", () => {
 		]);
 	});
 
-	it("does not await readiness or certify an unready final exit", async () => {
-		const { runtime, tempDir } = await createRuntimeForTest(() => {});
-		runtime.session.setWorkingSessionReady(false);
-		const exitPath = join(realpathSync(tempDir), "unready-exit.json");
-		vi.stubEnv("PI_WORKING_SESSION_SOCKET", "");
-		vi.stubEnv("PI_WORKING_SESSION_EXIT_PATH", exitPath);
-		try {
-			await startWorkingSessionControl(runtime);
-			let finished = false;
-			const disposing = runtime
-				.dispose()
-				.then(() => {
-					finished = true;
-				})
-				.catch(() => {});
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			const observed = finished;
-			await runtime.session.cancelWorkingSession("test cleanup");
-			await disposing;
-			expect(observed).toBe(true);
-			expect(existsSync(`${exitPath}.state`)).toBe(false);
-		} finally {
-			await runtime.session.cancelWorkingSession("test cleanup");
-			vi.unstubAllEnvs();
-		}
-	});
-
-	it.each(["blocker", "save failure", "shutdown failure"])(
-		"withholds completed-exit evidence for %s",
-		async (scenario) => {
-			let failing = true;
-			const listener = vi.fn();
-			let veto = scenario === "blocker";
-			const { runtime, tempDir } = await createRuntimeForTest((pi) => {
-				pi.events.on("probe", listener);
-				pi.on("session_shutdown", () => {
-					if (failing && scenario === "shutdown failure") throw new Error("shutdown persistence failed");
-				});
-				pi.on("working_session_save", () => {
-					if (failing && scenario === "save failure") throw new Error("save persistence failed");
-					return { blockers: veto ? ["Independent native owner still running"] : [] };
-				});
-			});
-			const bus = runtime.services.resourceLoader.getEventBus!();
-			bus.emit("probe", null);
-			expect(listener).toHaveBeenCalledOnce();
-			const dispose = vi.spyOn(runtime.services.modelRuntime, "dispose");
-			const exitPath = join(realpathSync(tempDir), "completed.json");
-			vi.stubEnv("PI_WORKING_SESSION_SOCKET", "");
-			vi.stubEnv("PI_WORKING_SESSION_EXIT_PATH", exitPath);
-			const close = await startWorkingSessionControl(runtime);
-			try {
-				if (scenario === "blocker") await runtime.dispose();
-				else
-					await expect(runtime.dispose()).rejects.toThrow(
-						scenario === "save failure" ? "save persistence failed" : "shutdown persistence failed",
-					);
-				expect(existsSync(exitPath)).toBe(false);
-				expect(existsSync(`${exitPath}.state`)).toBe(false);
-				bus.emit("probe", null);
-				expect(listener).toHaveBeenCalledOnce();
-				expect(dispose).toHaveBeenCalledOnce();
-			} finally {
-				failing = false;
-				veto = true;
-				await close?.();
-				vi.unstubAllEnvs();
-			}
-		},
-	);
-
 	it("pauses remaining print inputs under a settled save instead of dequeuing or failing them", async () => {
 		const { runtime, faux } = await createRuntimeForTest(() => {});
 		let finish!: () => void;
@@ -903,47 +507,6 @@ describe("AgentSessionRuntime characterization", () => {
 		await hold.release();
 		expect(await run).toBe(0);
 		expect(faux.state.callCount).toBe(2);
-	});
-
-	it("persists message_end assistant replacements to the session manager", async () => {
-		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
-			pi.on("message_end", (event) => {
-				if (event.message.role !== "assistant") return;
-
-				return {
-					message: {
-						...event.message,
-						usage: {
-							...event.message.usage,
-							cost: {
-								...event.message.usage.cost,
-								total: 0.123,
-							},
-						},
-					},
-				};
-			});
-		});
-
-		await runtime.session.prompt("hello");
-
-		const sessionAssistant = runtime.session.messages.find((message) => message.role === "assistant");
-		expect(sessionAssistant?.role).toBe("assistant");
-		if (sessionAssistant?.role !== "assistant") {
-			throw new Error("missing assistant message");
-		}
-		expect(sessionAssistant.usage.cost.total).toBe(0.123);
-
-		const persistedAssistant = runtime.session.sessionManager
-			.getEntries()
-			.filter((entry) => entry.type === "message")
-			.map((entry) => entry.message)
-			.find((message) => message.role === "assistant");
-		expect(persistedAssistant?.role).toBe("assistant");
-		if (persistedAssistant?.role !== "assistant") {
-			throw new Error("missing persisted assistant message");
-		}
-		expect(persistedAssistant.usage.cost.total).toBe(0.123);
 	});
 
 	it("PEA-248 declines an outgoing session's quit while a later resume hook or rebind is pending", async () => {
@@ -1017,7 +580,7 @@ describe("AgentSessionRuntime characterization", () => {
 		// Hold a real interactive shutdown at the terminal boundary, before process.exit.
 		const drain = vi.spyOn(terminal, "drainInput").mockImplementation(() => new Promise<void>(() => {}));
 		const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular" });
-		cleanups.push(() => mode.stop());
+		onTestFinished(() => mode.stop());
 		const view = mode as unknown as TestInteractiveViewState & {
 			shutdown(options: { fromSignal: true }): Promise<void>;
 		};
@@ -1922,7 +1485,7 @@ describe("AgentSessionRuntime characterization", () => {
 	it("PEA-248 reloads shared settings before calling an SDK resource loader", async () => {
 		const loader = createTestResourceLoader();
 		const h = await createHarness({ resourceLoader: loader, settings: { steeringMode: "all" } });
-		cleanups.push(() => h.cleanup());
+		onTestFinished(() => h.cleanup());
 		h.settingsManager.applyOverrides({ steeringMode: "one-at-a-time" });
 		loader.reload = async function () {
 			expect(this).toBe(loader);
@@ -1943,12 +1506,12 @@ describe("AgentSessionRuntime characterization", () => {
 			}
 		}
 		const cwd = mkdtempSync(join(tmpdir(), "pi-reload-"));
-		cleanups.push(() => rmSync(cwd, { recursive: true, force: true }));
+		onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
 		const loader = new HostLoader({ cwd, agentDir: cwd, noExtensions: true });
 		if (kind === "arrow") loader.reload = () => HostLoader.prototype.reload.call(loader);
 		await loader.reload();
 		const h = await createHarness({ resourceLoader: loader });
-		cleanups.push(() => h.cleanup());
+		onTestFinished(() => h.cleanup());
 		const runner = h.session.extensionRunner;
 		await expect(h.session.reload()).rejects.toThrow("host rejected resources");
 		expect(h.session.extensionRunner).toBe(runner);
@@ -2344,578 +1907,4 @@ describe("AgentSessionRuntime characterization", () => {
 			expect(events).toEqual(["1:shutdown:new", "2:shutdown:quit"]);
 		},
 	);
-
-	it("keeps a custom session directory across resume, new session and fork", async () => {
-		const cwd = join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		const sessionDir = join(cwd, "custom-sessions");
-		const { runtime } = await createRuntimeForTest(() => {}, { cwd, sessionDir });
-		await runtime.session.prompt("hello");
-		const firstSessionFile = runtime.session.sessionFile!;
-		await runtime.newSession();
-
-		await runtime.switchSession(firstSessionFile);
-		expect(runtime.session.sessionManager.getCustomSessionDir()).toBe(sessionDir);
-
-		await runtime.newSession();
-		expect(parse(runtime.session.sessionFile!).dir).toBe(sessionDir);
-
-		await runtime.switchSession(firstSessionFile);
-		await runtime.fork(runtime.session.sessionManager.getLeafId()!, { position: "at" });
-		expect(parse(runtime.session.sessionFile!).dir).toBe(sessionDir);
-	});
-
-	it("clones a session continued in another cwd into that cwd", async () => {
-		const cwd = join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		const sessionDir = join(cwd, "custom-sessions");
-		const { runtime } = await createRuntimeForTest(() => {}, { cwd, sessionDir });
-		const removedCwd = join(cwd, "removed");
-		mkdirSync(removedCwd);
-		const original = SessionManager.create(removedCwd, sessionDir);
-		original.appendMessage({ role: "user", content: "hello", timestamp: Date.now() });
-		original.appendMessage(fauxAssistantMessage("reply one"));
-		const secondUserId = original.appendMessage({ role: "user", content: "second", timestamp: Date.now() + 1 });
-		rmSync(removedCwd, { recursive: true });
-
-		await runtime.switchSession(original.getSessionFile()!, { cwdOverride: cwd });
-		await runtime.fork(runtime.session.sessionManager.getLeafId()!, { position: "at" });
-
-		expect(realpathSync(runtime.cwd)).toBe(realpathSync(cwd));
-		expect(realpathSync(runtime.session.sessionManager.getCwd())).toBe(realpathSync(cwd));
-		expect(realpathSync(runtime.session.sessionManager.getHeader()!.cwd)).toBe(realpathSync(cwd));
-		const cloneBash = await runtime.session.executeBash("pwd");
-		expect(realpathSync(cloneBash.output.trim())).toBe(realpathSync(cwd));
-
-		await runtime.switchSession(original.getSessionFile()!, { cwdOverride: cwd });
-		const forkBefore = await runtime.fork(secondUserId);
-		expect(forkBefore).toEqual({ cancelled: false, selectedText: "second" });
-		expect(realpathSync(runtime.cwd)).toBe(realpathSync(cwd));
-		expect(realpathSync(runtime.session.sessionManager.getCwd())).toBe(realpathSync(cwd));
-		expect(realpathSync(runtime.session.sessionManager.getHeader()!.cwd)).toBe(realpathSync(cwd));
-		const forkBash = await runtime.session.executeBash("pwd");
-		expect(realpathSync(forkBash.output.trim())).toBe(realpathSync(cwd));
-	});
-
-	it.each(["resume", "import"] as const)("PEA-249 keeps the current session on a cyclic %s target", async (action) => {
-		const shutdown = vi.fn();
-		const { runtime, tempDir } = await createRuntimeForTest((pi) => {
-			pi.on("session_shutdown", shutdown);
-		});
-		const original = runtime.session;
-		const target = join(tempDir, "cycle.jsonl");
-		const timestamp = new Date().toISOString();
-		const journal = [
-			{ type: "session", version: 3, id: "cycle", timestamp, cwd: tempDir },
-			{ type: "custom", id: "loop", parentId: "loop", timestamp, customType: "cycle" },
-		]
-			.map((entry) => JSON.stringify(entry))
-			.join("\n");
-		writeFileSync(target, journal);
-		const change = action === "resume" ? runtime.switchSession(target) : runtime.importFromJsonl(target);
-		await expect(change).rejects.toThrow(InvalidResumeBranchError);
-		expect(shutdown).not.toHaveBeenCalled();
-		expect(runtime.session).toBe(original);
-		await original.prompt("still here");
-		expect(readFileSync(target, "utf8")).toBe(journal);
-	});
-
-	// #11060
-	it("leaves no copy behind when an import fails on a missing session cwd", async () => {
-		const { runtime, tempDir } = await createRuntimeForTest(() => {});
-		const sessionDir = runtime.session.sessionManager.getSessionDir();
-		const importPath = join(tempDir, "import", "orphan.jsonl");
-		mkdirSync(join(tempDir, "import"), { recursive: true });
-		writeFileSync(
-			importPath,
-			`${JSON.stringify({
-				type: "session",
-				version: 3,
-				id: "orphan",
-				timestamp: new Date().toISOString(),
-				cwd: join(tempDir, "renamed-away"),
-			})}\n`,
-		);
-
-		await expect(runtime.importFromJsonl(importPath)).rejects.toBeInstanceOf(MissingSessionCwdError);
-		expect(existsSync(join(sessionDir, "orphan.jsonl"))).toBe(false);
-
-		await runtime.importFromJsonl(importPath, tempDir);
-		expect(runtime.session.sessionFile).toBe(join(sessionDir, "orphan.jsonl"));
-		expect(existsSync(join(sessionDir, "orphan-1.jsonl"))).toBe(false);
-	});
-
-	it("preserves an existing session when importing a file with the same name", async () => {
-		const { runtime, tempDir } = await createRuntimeForTest(() => {});
-		const sessionDir = runtime.session.sessionManager.getSessionDir();
-		const importDir = join(tempDir, "import");
-		const filename = "collision.jsonl";
-		const storedPath = join(sessionDir, filename);
-		const importPath = join(importDir, filename);
-		const storedSession = `${JSON.stringify({
-			type: "session",
-			version: 3,
-			id: "stored",
-			timestamp: new Date().toISOString(),
-			cwd: tempDir,
-		})}\n`;
-		const importedSession = `${JSON.stringify({
-			type: "session",
-			version: 3,
-			id: "imported",
-			timestamp: new Date().toISOString(),
-			cwd: tempDir,
-		})}\n`;
-		mkdirSync(sessionDir, { recursive: true });
-		mkdirSync(importDir, { recursive: true });
-		writeFileSync(storedPath, storedSession);
-		writeFileSync(importPath, importedSession);
-
-		await runtime.importFromJsonl(importPath);
-
-		expect(readFileSync(storedPath, "utf8")).toBe(storedSession);
-		expect(runtime.session.sessionFile).not.toBe(storedPath);
-		expect(readFileSync(runtime.session.sessionFile!, "utf8")).toContain('"id":"imported"');
-	});
-
-	it("emits session_before_switch and session_start for new and resume flows", async () => {
-		const events: RecordedSessionEvent[] = [];
-		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
-			pi.on("session_before_switch", (event) => {
-				events.push(event);
-			});
-			pi.on("session_shutdown", (event) => {
-				events.push(event);
-			});
-			pi.on("session_start", (event) => {
-				events.push(event);
-			});
-		});
-
-		expect(events).toEqual([{ type: "session_start", reason: "startup" }]);
-		events.length = 0;
-
-		await runtime.session.prompt("hello");
-		const originalSessionFile = runtime.session.sessionFile;
-		const originalSession = runtime.session;
-
-		const newSessionResult = await runtime.newSession();
-		expect(newSessionResult.cancelled).toBe(false);
-		await runtime.session.bindExtensions({});
-		expect(runtime.session).not.toBe(originalSession);
-		expect(runtime.session.messages).toEqual([]);
-		const secondSessionFile = runtime.session.sessionFile;
-		expect(events).toEqual([
-			{ type: "session_before_switch", reason: "new", targetSessionFile: undefined },
-			{ type: "session_shutdown", reason: "new", targetSessionFile: secondSessionFile },
-			{ type: "session_start", reason: "new", previousSessionFile: originalSessionFile },
-		]);
-
-		events.length = 0;
-
-		const switchResult = await runtime.switchSession(originalSessionFile!);
-		expect(switchResult.cancelled).toBe(false);
-		await runtime.session.bindExtensions({});
-		expect(events).toEqual([
-			{ type: "session_before_switch", reason: "resume", targetSessionFile: originalSessionFile },
-			{ type: "session_shutdown", reason: "resume", targetSessionFile: originalSessionFile },
-			{ type: "session_start", reason: "resume", previousSessionFile: secondSessionFile },
-		]);
-	});
-
-	it("honors session_before_switch cancellation for new and resume", async () => {
-		const events: RecordedSessionEvent[] = [];
-		let cancelReason: "new" | "resume" | undefined;
-		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
-			pi.on("session_before_switch", (event) => {
-				events.push(event);
-				if (event.reason === cancelReason) {
-					return { cancel: true };
-				}
-			});
-			pi.on("session_start", (event) => {
-				events.push(event);
-			});
-		});
-
-		await runtime.session.prompt("hello");
-		const originalSessionFile = runtime.session.sessionFile;
-
-		cancelReason = "new";
-		const newResult = await runtime.newSession();
-		expect(newResult.cancelled).toBe(true);
-		expect(runtime.session.sessionFile).toBe(originalSessionFile);
-
-		events.length = 0;
-		const otherDir = join(tmpdir(), `pi-runtime-other-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		mkdirSync(otherDir, { recursive: true });
-		const otherSession = SessionManager.create(otherDir);
-		otherSession.appendMessage({ role: "user", content: [{ type: "text", text: "other" }], timestamp: Date.now() });
-		const otherSessionFile = otherSession.getSessionFile();
-		cancelReason = "resume";
-		const resumeResult = await runtime.switchSession(otherSessionFile!);
-		expect(resumeResult.cancelled).toBe(true);
-		expect(runtime.session.sessionFile).toBe(originalSessionFile);
-	});
-
-	it("emits session_before_fork and session_start and honors cancellation", async () => {
-		const events: RecordedSessionEvent[] = [];
-		let cancelNextFork = false;
-		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
-			pi.on("session_before_fork", (event) => {
-				events.push(event);
-				if (cancelNextFork) {
-					cancelNextFork = false;
-					return { cancel: true };
-				}
-			});
-			pi.on("session_shutdown", (event) => {
-				events.push(event);
-			});
-			pi.on("session_start", (event) => {
-				events.push(event);
-			});
-		});
-
-		events.length = 0;
-		await runtime.session.prompt("hello");
-		const userMessage = runtime.session.getUserMessagesForForking()[0]!;
-		const previousSessionFile = runtime.session.sessionFile;
-
-		const successResult = await runtime.fork(userMessage.entryId);
-		expect(successResult.cancelled).toBe(false);
-		expect(successResult.selectedText).toBe("hello");
-		await runtime.session.bindExtensions({});
-		expect(events).toEqual([
-			{ type: "session_before_fork", entryId: userMessage.entryId, position: "before" },
-			{ type: "session_shutdown", reason: "fork", targetSessionFile: runtime.session.sessionFile },
-			{ type: "session_start", reason: "fork", previousSessionFile },
-		]);
-		const sessionFileName = parse(runtime.session.sessionFile!).name;
-		expect(sessionFileName.endsWith(`_${runtime.session.sessionId}`)).toBe(true);
-
-		events.length = 0;
-		cancelNextFork = true;
-		const cancelResult = await runtime.fork(userMessage.entryId);
-		expect(cancelResult).toEqual({ cancelled: true });
-		expect(events).toEqual([{ type: "session_before_fork", entryId: userMessage.entryId, position: "before" }]);
-
-		events.length = 0;
-		cancelNextFork = true;
-		const cancelAtResult = await runtime.fork("missing-entry", { position: "at" });
-		expect(cancelAtResult).toEqual({ cancelled: true });
-		expect(events).toEqual([{ type: "session_before_fork", entryId: "missing-entry", position: "at" }]);
-	});
-
-	it("reports why an unflushed session cannot be forked", async () => {
-		const { runtime } = await createRuntimeForTest(() => {});
-		const sessionFile = runtime.session.sessionFile;
-		const leafId = runtime.session.sessionManager.getLeafId();
-		expect(sessionFile).toBeDefined();
-		expect(existsSync(sessionFile!)).toBe(false);
-		expect(leafId).toBeTruthy();
-
-		await expect(runtime.fork(leafId!, { position: "at" })).rejects.toThrow(
-			"This session has not been saved yet. Send a message before cloning or forking it.",
-		);
-	});
-
-	it("duplicates the current active branch when forking at the current position", async () => {
-		const { runtime } = await createRuntimeForTest(() => {});
-		await runtime.session.prompt("hello");
-		await runtime.session.prompt("again");
-
-		const beforeMessages = runtime.session.messages.map((message) => ({
-			role: message.role,
-			text:
-				message.role === "user"
-					? typeof message.content === "string"
-						? message.content
-						: message.content
-								.filter((part): part is { type: "text"; text: string } => part.type === "text")
-								.map((part) => part.text)
-								.join("")
-					: undefined,
-		}));
-		const previousSessionFile = runtime.session.sessionFile;
-		const leafId = runtime.session.sessionManager.getLeafId();
-		expect(leafId).toBeTruthy();
-
-		const result = await runtime.fork(leafId!, { position: "at" });
-		expect(result).toEqual({ cancelled: false, selectedText: undefined });
-		expect(runtime.session.sessionFile).not.toBe(previousSessionFile);
-		expect(
-			runtime.session.messages.map((message) => ({
-				role: message.role,
-				text:
-					message.role === "user"
-						? typeof message.content === "string"
-							? message.content
-							: message.content
-									.filter((part): part is { type: "text"; text: string } => part.type === "text")
-									.map((part) => part.text)
-									.join("")
-						: undefined,
-			})),
-		).toEqual(beforeMessages);
-	});
-
-	it("sends a fork's requests under the session id whose provider cache holds the copied conversation", async () => {
-		const { runtime, faux } = await createRuntimeForTest(() => {});
-		faux.setResponses(["one", "two", "three", "four", "five"].map((text) => fauxAssistantMessage(text)));
-		// The faux provider keeps one cached prompt per session id, as OpenAI routes by it.
-		const lastUsage = () => {
-			const message = runtime.session.messages.at(-1);
-			if (message?.role !== "assistant") throw new Error("expected an assistant reply");
-			return message.usage;
-		};
-		const forkAtLeaf = async () => {
-			const previousId = runtime.session.sessionId;
-			await runtime.fork(runtime.session.sessionManager.getLeafId()!, { position: "at" });
-			expect(runtime.session.sessionId).not.toBe(previousId);
-		};
-
-		await runtime.session.prompt("hello");
-		await runtime.session.prompt("again");
-		const parentId = runtime.session.sessionId;
-		const parent = lastUsage();
-
-		// A fork's first request reads everything its parent's last request read or wrote.
-		await forkAtLeaf();
-		await runtime.session.prompt("in the fork");
-		const fork = lastUsage();
-		expect(fork.cacheRead).toBe(parent.cacheRead + parent.cacheWrite);
-		expect(runtime.session.sessionManager.getHeader()?.cacheSessionId).toBe(parentId);
-
-		// A fork of the fork continues the same cache.
-		await forkAtLeaf();
-		await runtime.session.prompt("in the second fork");
-		expect(lastUsage().cacheRead).toBe(fork.cacheRead + fork.cacheWrite);
-		expect(runtime.session.sessionManager.getHeader()?.cacheSessionId).toBe(parentId);
-
-		// A new session copies no conversation and keeps its own cache.
-		await runtime.newSession({ parentSession: runtime.session.sessionFile });
-		expect(runtime.session.sessionManager.getHeader()?.cacheSessionId).toBeUndefined();
-		await runtime.session.prompt("hello");
-		expect(lastUsage().cacheRead).toBe(0);
-	});
-
-	it("duplicates the current active branch in-memory when forking at the current position", async () => {
-		const tempDir = join(tmpdir(), `pi-runtime-suite-in-memory-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		mkdirSync(tempDir, { recursive: true });
-
-		const faux = fauxProvider({
-			models: [
-				{ id: "faux-1", reasoning: true },
-				{ id: "faux-2", reasoning: false },
-			],
-		});
-		faux.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), fauxAssistantMessage("three")]);
-
-		const authStorage = AuthStorage.inMemory();
-		await authStorage.modify(faux.getModel().provider, async () => ({ type: "api_key", key: "faux-key" }));
-
-		const runtimeOptions = {
-			agentDir: tempDir,
-			authStorage,
-			model: faux.getModel(),
-			resourceLoaderOptions: {
-				extensionFactories: [
-					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.provider);
-					},
-				],
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-			},
-		};
-		const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
-			const services = await createAgentSessionServices({
-				...runtimeOptions,
-				cwd,
-			});
-			return {
-				...(await createAgentSessionFromServices({
-					services,
-					sessionManager,
-					sessionStartEvent,
-					model: runtimeOptions.model,
-				})),
-				services,
-				diagnostics: services.diagnostics,
-			};
-		};
-		const runtime = await createAgentSessionRuntime(createRuntime, {
-			cwd: tempDir,
-			agentDir: tempDir,
-			sessionManager: SessionManager.inMemory(tempDir),
-		});
-		await runtime.session.bindExtensions({});
-		cleanups.push(async () => {
-			await runtime.dispose();
-			if (existsSync(tempDir)) {
-				rmSync(tempDir, { recursive: true, force: true });
-			}
-		});
-
-		await runtime.session.prompt("hello");
-		await runtime.session.prompt("again");
-
-		const beforeMessages = runtime.session.messages.map((message) => ({
-			role: message.role,
-			text:
-				message.role === "user"
-					? typeof message.content === "string"
-						? message.content
-						: message.content
-								.filter((part): part is { type: "text"; text: string } => part.type === "text")
-								.map((part) => part.text)
-								.join("")
-					: undefined,
-		}));
-		const leafId = runtime.session.sessionManager.getLeafId();
-		expect(leafId).toBeTruthy();
-		expect(runtime.session.sessionFile).toBeUndefined();
-
-		const result = await runtime.fork(leafId!, { position: "at" });
-		expect(result).toEqual({ cancelled: false, selectedText: undefined });
-		expect(runtime.session.sessionFile).toBeUndefined();
-		expect(
-			runtime.session.messages.map((message) => ({
-				role: message.role,
-				text:
-					message.role === "user"
-						? typeof message.content === "string"
-							? message.content
-							: message.content
-									.filter((part): part is { type: "text"; text: string } => part.type === "text")
-									.map((part) => part.text)
-									.join("")
-						: undefined,
-			})),
-		).toEqual(beforeMessages);
-	});
-
-	it("throws when forking with an invalid entry id", async () => {
-		const { runtime } = await createRuntimeForTest(() => {});
-		await expect(runtime.fork("missing-entry")).rejects.toThrow("Invalid entry ID for forking");
-	});
-
-	it("updates the runtime session cwd on cross-cwd session replacement", async () => {
-		const firstDir = join(tmpdir(), `pi-runtime-cwd-a-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		const secondDir = join(tmpdir(), `pi-runtime-cwd-b-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		mkdirSync(firstDir, { recursive: true });
-		mkdirSync(secondDir, { recursive: true });
-		const { runtime, faux, tempDir } = await createRuntimeForTest(() => {}, { cwd: firstDir });
-		const otherAuthStorage = AuthStorage.inMemory();
-		await otherAuthStorage.modify(faux.getModel().provider, async () => ({ type: "api_key", key: "faux-key" }));
-		const otherRuntimeOptions = {
-			agentDir: tempDir,
-			authStorage: otherAuthStorage,
-			resourceLoaderOptions: {
-				extensionFactories: [
-					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.provider);
-					},
-				],
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-			},
-		};
-		const createOtherRuntime: CreateAgentSessionRuntimeFactory = async ({
-			cwd,
-			sessionManager,
-			sessionStartEvent,
-		}) => {
-			const services = await createAgentSessionServices({
-				...otherRuntimeOptions,
-				cwd,
-			});
-			return {
-				...(await createAgentSessionFromServices({
-					services,
-					sessionManager,
-					sessionStartEvent,
-				})),
-				services,
-				diagnostics: services.diagnostics,
-			};
-		};
-		const otherRuntime = await createAgentSessionRuntime(createOtherRuntime, {
-			cwd: secondDir,
-			agentDir: tempDir,
-			sessionManager: SessionManager.create(secondDir),
-		});
-		cleanups.push(async () => {
-			await otherRuntime.dispose();
-		});
-		await otherRuntime.session.prompt("other");
-		const otherSessionFile = otherRuntime.session.sessionFile!;
-
-		await runtime.switchSession(otherSessionFile);
-
-		expect(realpathSync(runtime.session.sessionManager.getCwd())).toBe(realpathSync(secondDir));
-		expect(realpathSync(runtime.cwd)).toBe(realpathSync(secondDir));
-	});
-
-	it("restores model and thinking state from the destination session", async () => {
-		const { runtime, faux, tempDir } = await createRuntimeForTest(() => {}, {
-			bootstrapModel: false,
-			bootstrapThinkingLevel: false,
-		});
-		const otherDir = join(tempDir, "other");
-		mkdirSync(otherDir, { recursive: true });
-		const otherAuthStorage = AuthStorage.inMemory();
-		await otherAuthStorage.modify(faux.getModel().provider, async () => ({ type: "api_key", key: "faux-key" }));
-		const otherRuntimeOptions = {
-			agentDir: tempDir,
-			authStorage: otherAuthStorage,
-			resourceLoaderOptions: {
-				extensionFactories: [
-					(pi: ExtensionAPI) => {
-						pi.registerProvider(faux.provider);
-					},
-				],
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-			},
-		};
-		const createOtherRuntime: CreateAgentSessionRuntimeFactory = async ({
-			cwd,
-			sessionManager,
-			sessionStartEvent,
-		}) => {
-			const services = await createAgentSessionServices({
-				...otherRuntimeOptions,
-				cwd,
-			});
-			return {
-				...(await createAgentSessionFromServices({
-					services,
-					sessionManager,
-					sessionStartEvent,
-				})),
-				services,
-				diagnostics: services.diagnostics,
-			};
-		};
-		const otherRuntime = await createAgentSessionRuntime(createOtherRuntime, {
-			cwd: otherDir,
-			agentDir: tempDir,
-			sessionManager: SessionManager.create(otherDir),
-		});
-		cleanups.push(async () => {
-			await otherRuntime.dispose();
-		});
-		await otherRuntime.session.setModel(faux.getModel("faux-2")!);
-		otherRuntime.session.setThinkingLevel("off");
-		await otherRuntime.session.prompt("hello");
-		const targetSessionFile = otherRuntime.session.sessionFile!;
-
-		await runtime.switchSession(targetSessionFile);
-
-		expect(runtime.session.model?.id).toBe("faux-2");
-		expect(runtime.session.thinkingLevel).toBe("off");
-	});
 });

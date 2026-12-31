@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
 	TelemetryCarrier,
 	TelemetryContext,
@@ -19,6 +19,7 @@ export interface StoreFixture extends AsyncDisposable {
 /** Shared read-store checks; no raw-measurement or backend-specific persistence assumptions. */
 export function telemetryStoreConformance(name: string, factory: () => Promise<StoreFixture>): void {
 	describe(name, () => {
+		afterEach(() => vi.restoreAllMocks());
 		it("returns only settled traces, complete span snapshots, and detached results", async () => {
 			vi.spyOn(Date, "now").mockReturnValue(20_000);
 			await using f = await factory();

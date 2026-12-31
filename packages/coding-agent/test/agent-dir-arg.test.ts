@@ -3,26 +3,20 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyAgentDirArg } from "../src/cli/agent-dir-arg.ts";
 import { ENV_AGENT_DIR, ENV_SESSION_DIR } from "../src/config.ts";
 
 const cliPath = resolve(__dirname, "../src/cli.ts");
 // --import takes a module specifier, not a filesystem path.
 const sourceResolverUrl = pathToFileURL(resolve(__dirname, "../src/experimental/source-resolver.ts")).href;
-const originalAgentDir = process.env[ENV_AGENT_DIR];
 const tempDirs: string[] = [];
 
 beforeEach(() => {
-	delete process.env[ENV_AGENT_DIR];
+	vi.stubEnv(ENV_AGENT_DIR, undefined);
 });
 
 afterEach(() => {
-	if (originalAgentDir === undefined) {
-		delete process.env[ENV_AGENT_DIR];
-	} else {
-		process.env[ENV_AGENT_DIR] = originalAgentDir;
-	}
 	for (const dir of tempDirs.splice(0)) {
 		rmSync(dir, { recursive: true, force: true });
 	}

@@ -1,18 +1,13 @@
-import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openaiChatGPTOAuth } from "../src/auth/oauth/openai-chatgpt.ts";
 import { openaiCodexOAuth } from "../src/auth/oauth/openai-codex.ts";
 import type { OAuthCredential, ProviderAuthInteraction } from "../src/auth/types.ts";
+import { jsonResponse, neverAbortedSignal, requestUrl, withListeningServer } from "./oauth-test-helpers.ts";
 
 const TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
 const REQUIRED_SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
-const neverAbortedSignal = new AbortController().signal;
 const DEVICE_ID = "e61bbe28-07ef-466d-8e5d-a344f94ab305";
 const nativeFetch = globalThis.fetch;
-
-function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-}
 
 function tokenResponse(scope = REQUIRED_SCOPE) {
 	return {
@@ -26,7 +21,7 @@ function tokenResponse(scope = REQUIRED_SCOPE) {
 
 function stubTokenEndpoint(response: unknown, inspect?: (body: URLSearchParams) => void) {
 	const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-		expect(input instanceof Request ? input.url : String(input)).toBe(TOKEN_URL);
+		expect(requestUrl(input)).toBe(TOKEN_URL);
 		inspect?.(new URLSearchParams(String(init?.body)));
 		return jsonResponse(response);
 	});
@@ -69,8 +64,9 @@ function connectedCredential(): OAuthCredential {
 	};
 }
 
-describe("OpenAI ChatGPT OAuth", () => {
+describe("OpenAI ChatGPT OAuth", { concurrent: false }, () => {
 	afterEach(() => {
+		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 	});
 
@@ -129,12 +125,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 	});
 
 	it("fails before exposing authorization when the callback port is occupied", async () => {
-		const server = createServer();
-		try {
-			await new Promise<void>((resolve, reject) => {
-				server.once("error", reject);
-				server.listen(1455, "127.0.0.1", resolve);
-			});
+		await withListeningServer(1455, "127.0.0.1", async () => {
 			const interaction = loginInteraction({ callbackClientId: "oaiapp_issued" });
 			const notify = vi.spyOn(interaction, "notify");
 			const prompt = vi.spyOn(interaction, "prompt");
@@ -145,9 +136,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 			expect(notify).not.toHaveBeenCalled();
 			expect(prompt).not.toHaveBeenCalled();
 			expect(fetch).not.toHaveBeenCalled();
-		} finally {
-			server.close();
-		}
+		});
 	});
 
 	it.each(["notify", "prompt"] as const)("closes the listener when %s throws", async (method) => {
@@ -158,15 +147,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 		await expect(openaiChatGPTOAuth.login(interaction, { getDeviceId: () => DEVICE_ID })).rejects.toThrow(
 			"UI failed",
 		);
-		const server = createServer();
-		try {
-			await new Promise<void>((resolve, reject) => {
-				server.once("error", reject);
-				server.listen(1455, "127.0.0.1", resolve);
-			});
-		} finally {
-			server.close();
-		}
+		await withListeningServer(1455, "127.0.0.1", async () => {});
 	});
 
 	it("cancels a login when manual input ignores its signal", async () => {
@@ -280,7 +261,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 		);
 
 		let authorizeUrl: URL | undefined;
-		let callbackChecksDone: Promise<void> | undefined;
+		const callbackChecks = Promise.withResolvers<void>();
 		const loginPromise = openaiChatGPTOAuth.login(
 			{
 				signal: neverAbortedSignal,
@@ -299,7 +280,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 					wrongStateUrl.searchParams.set("state", "wrong-state");
 					wrongStateUrl.searchParams.set("client_id", "oaiapp_issued");
 
-					callbackChecksDone = (async () => {
+					void (async () => {
 						const post = await nativeFetch(validUrl, { method: "POST" });
 						expect(post.status).toBe(404);
 						expect(post.headers.get("cache-control")).toBe("no-store");
@@ -319,7 +300,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 						expect(replay.headers.get("cache-control")).toBe("no-store");
 
 						tokenExchangeGate.resolve(jsonResponse(tokenResponse()));
-					})();
+					})().then(callbackChecks.resolve, callbackChecks.reject);
 				},
 				prompt: (prompt) =>
 					new Promise((_, reject) => {
@@ -329,19 +310,46 @@ describe("OpenAI ChatGPT OAuth", () => {
 			{ getDeviceId: () => DEVICE_ID },
 		);
 
-		const credential = await loginPromise;
-		await callbackChecksDone;
-		expect(credential.clientId).toBe("oaiapp_issued");
+		try {
+			const [credential] = await Promise.all([loginPromise, callbackChecks.promise]);
+			expect(credential.clientId).toBe("oaiapp_issued");
+		} finally {
+			tokenExchangeGate.resolve(jsonResponse(tokenResponse()));
+			await loginPromise.catch(() => undefined);
+		}
 	});
 });
 
 // Both browser flows bind port 1455; keep their tests in one sequential file.
-describe("OpenAI Codex browser OAuth", () => {
+describe("OpenAI Codex browser OAuth", { concurrent: false }, () => {
 	const accessToken = `e30.${Buffer.from(
 		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct" } }),
 	).toString("base64")}.signature`;
 
+	function codexBrowserInteraction(code: string): {
+		interaction: ProviderAuthInteraction;
+		getAuthUrl: () => string;
+	} {
+		let authUrl = "";
+		return {
+			getAuthUrl: () => authUrl,
+			interaction: {
+				signal: neverAbortedSignal,
+				notify: (event) => {
+					if (event.type === "auth_url") authUrl = event.url;
+				},
+				prompt: async (prompt) => {
+					if (prompt.type === "select") return "browser";
+					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
+					const state = new URL(authUrl).searchParams.get("state");
+					return `http://localhost:1455/auth/callback?code=${code}&state=${state}`;
+				},
+			},
+		};
+	}
+
 	afterEach(() => {
+		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 	});
 
@@ -351,38 +359,19 @@ describe("OpenAI Codex browser OAuth", () => {
 			vi.fn(async () => jsonResponse({ access_token: accessToken, refresh_token: "refresh", expires_in: 3600 })),
 		);
 
-		let authUrl = "";
-		await openaiCodexOAuth.login(
-			{
-				signal: neverAbortedSignal,
-				notify: (event) => {
-					if (event.type === "auth_url") authUrl = event.url;
-				},
-				prompt: async (prompt) => {
-					if (prompt.type === "select") return "browser";
-					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-					const state = new URL(authUrl).searchParams.get("state");
-					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
-				},
-			},
-			{ agentName: "my-app" },
-		);
+		const { interaction, getAuthUrl } = codexBrowserInteraction("pasted-code");
+		await openaiCodexOAuth.login(interaction, { agentName: "my-app" });
 
-		expect(new URL(authUrl).searchParams.get("originator")).toBe("my-app");
+		expect(new URL(getAuthUrl()).searchParams.get("originator")).toBe("my-app");
 	});
 
 	it("falls back to the pasted redirect URL when the fixed callback port is taken", async () => {
-		const blocker = createServer();
-		try {
-			await new Promise<void>((resolve, reject) => {
-				blocker.once("error", reject);
-				blocker.listen(1455, "127.0.0.1", resolve);
-			});
+		await withListeningServer(1455, "127.0.0.1", async () => {
 			let exchangeBody: URLSearchParams | undefined;
 			vi.stubGlobal(
 				"fetch",
 				vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-					expect(input instanceof Request ? input.url : String(input)).toBe("https://auth.openai.com/oauth/token");
+					expect(requestUrl(input)).toBe("https://auth.openai.com/oauth/token");
 					exchangeBody = new URLSearchParams(String(init?.body));
 					return jsonResponse({
 						access_token: accessToken,
@@ -392,25 +381,38 @@ describe("OpenAI Codex browser OAuth", () => {
 				}),
 			);
 
-			let authUrl = "";
-			const credential = await openaiCodexOAuth.login({
-				signal: neverAbortedSignal,
-				notify: (event) => {
-					if (event.type === "auth_url") authUrl = event.url;
-				},
-				prompt: async (prompt) => {
-					if (prompt.type === "select") return "browser";
-					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-					const state = new URL(authUrl).searchParams.get("state");
-					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
-				},
-			});
+			const { interaction } = codexBrowserInteraction("pasted-code");
+			const credential = await openaiCodexOAuth.login(interaction);
 
 			expect(credential.accountId).toBe("acct");
 			expect(exchangeBody?.get("code")).toBe("pasted-code");
 			expect(exchangeBody?.get("redirect_uri")).toBe("http://localhost:1455/auth/callback");
-		} finally {
-			blocker.close();
-		}
+		});
+	});
+
+	it("generates browser OAuth state synchronously with Web Crypto getRandomValues", async () => {
+		const originalGetRandomValues = crypto.getRandomValues.bind(crypto);
+		vi.spyOn(crypto, "getRandomValues").mockImplementation(((array: ArrayBufferView<ArrayBuffer>) => {
+			if (array instanceof Uint8Array && array.length === 16) {
+				for (let i = 0; i < array.length; i++) array[i] = i;
+				return array;
+			}
+			return originalGetRandomValues(array);
+		}) as typeof crypto.getRandomValues);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				jsonResponse({
+					access_token: accessToken,
+					refresh_token: "refresh",
+					expires_in: 3600,
+				}),
+			),
+		);
+
+		const { interaction, getAuthUrl } = codexBrowserInteraction("code");
+		await openaiCodexOAuth.login(interaction);
+
+		expect(new URL(getAuthUrl()).searchParams.get("state")).toBe("000102030405060708090a0b0c0d0e0f");
 	});
 });

@@ -393,9 +393,8 @@ describe("FooterDataProvider reftable branch detection", () => {
 		const virtualRepoDir = "/mnt/c/wsl-reftable-repo";
 		virtualMount = { virtualRoot: virtualRepoDir, realRoot: realRepoDir };
 		const originalPlatform = process.platform;
-		const originalDistro = process.env.WSL_DISTRO_NAME;
 		Object.defineProperty(process, "platform", { value: "linux", configurable: true });
-		process.env.WSL_DISTRO_NAME = "Ubuntu";
+		vi.stubEnv("WSL_DISTRO_NAME", "Ubuntu");
 
 		const provider = new FooterDataProvider(virtualRepoDir);
 		try {
@@ -427,11 +426,6 @@ describe("FooterDataProvider reftable branch detection", () => {
 			provider.dispose();
 			expect(activeWatchFiles.size).toBe(0);
 			Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
-			if (originalDistro === undefined) {
-				delete process.env.WSL_DISTRO_NAME;
-			} else {
-				process.env.WSL_DISTRO_NAME = originalDistro;
-			}
 			vi.useRealTimers();
 		}
 	});

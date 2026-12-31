@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import googleImageFallbacks from "../catalog/google-images.generated.json" with { type: "json" };
 import { hydrateModelCatalog } from "../scripts/hydrate-model-catalog.ts";
 import {
 	createModelDataManifest,
@@ -14,12 +15,6 @@ import {
 import { MODEL_INPUT_MODALITIES } from "../src/providers/model-schema.ts";
 
 const GENERATED_AT = "2026-07-23T10:00:00.000Z";
-const temporaryRoots: string[] = [];
-
-afterEach(() => {
-	for (const root of temporaryRoots.splice(0)) rmSync(root, { force: true, recursive: true });
-});
-
 function createFixture(providerId = "test-provider"): {
 	dataDir: string;
 	packageRoot: string;
@@ -27,7 +22,7 @@ function createFixture(providerId = "test-provider"): {
 	values: Record<string, unknown>;
 } {
 	const packageRoot = mkdtempSync(join(tmpdir(), "pi-model-data-"));
-	temporaryRoots.push(packageRoot);
+	onTestFinished(() => rmSync(packageRoot, { force: true, recursive: true }));
 	const providersDir = join(packageRoot, "src", "providers");
 	const dataDir = join(providersDir, "data");
 	mkdirSync(dataDir, { recursive: true });
@@ -171,7 +166,7 @@ describe("published model catalog hydration", () => {
 		},
 	);
 
-	it("hydrates Z.AI GLM-5.3+ entries onto OpenAI Responses while preserving custom URLs and zai-coding-cn completions", () => {
+	it("moves canonical GLM-5.3+ to Responses while keeping older Z.AI models on Completions", () => {
 		const { dataDir, packageRoot, values } = createFixture("zai");
 		const catalogPath = join(packageRoot, "catalog.json");
 		const base = chatModel(values);
@@ -532,57 +527,44 @@ describe("generated model data validation", () => {
 		expect(() => readModelDataStructure(packageRoot)).toThrow("aggregator and provider shards do not match");
 	});
 
-	it("preserves google/gemini-decision-1 and fallback google-images entries when hydrating clean-checkout upstream catalogs without them", () => {
+	const upstreamImage = {
+		type: "image",
+		id: "published-gemini-image",
+		name: "Published Gemini Image",
+		api: "google-images",
+		provider: "google",
+		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+		input: ["text", "image"],
+		output: ["text", "image"],
+		cost: { input: 1, output: 25, cacheRead: 0, cacheWrite: 0 },
+	};
+	it.each([
+		{ label: "uses the fallback images when omitted", published: [], expected: googleImageFallbacks },
+		{ label: "keeps supplied images unchanged", published: [upstreamImage], expected: [upstreamImage] },
+	])("$label when hydrating a clean checkout with no Decisions entry", ({ published, expected }) => {
 		const { dataDir, packageRoot, values } = createFixture("google");
 		// Simulate a clean checkout (e.g. Nix build) where gitignored src/providers/data/ does not exist.
 		rmSync(dataDir, { recursive: true, force: true });
 		const catalogPath = join(packageRoot, "models.all.json");
 		const chatEntry = { ...(values["chat:model-a"] as Record<string, unknown>), api: "google-generative-ai" };
-		writeFileSync(catalogPath, JSON.stringify({ google: [chatEntry] }));
+		writeFileSync(catalogPath, JSON.stringify({ google: [chatEntry, ...published] }));
 
 		hydrateModelCatalog(packageRoot, catalogPath);
 
-		const hydrated = JSON.parse(readFileSync(join(dataDir, "google.json"), "utf8")) as Record<
-			string,
-			Record<string, unknown>
-		>;
-		expect(hydrated["google-decisions"]?.["classifier:gemini-decision-1"]).toMatchObject({
-			id: "gemini-decision-1",
-			api: "google-decisions",
-			contextWindow: 262144,
+		const hydrated: unknown = JSON.parse(readFileSync(join(dataDir, "google.json"), "utf8"));
+		expect(hydrated).toMatchObject({
+			"google-decisions": {
+				"classifier:gemini-decision-1": {
+					id: "gemini-decision-1",
+					api: "google-decisions",
+					contextWindow: 262144,
+				},
+			},
 		});
-		expect(hydrated["google-images"]?.["image:gemini-nano-banana-2.1"]).toMatchObject({
-			id: "gemini-nano-banana-2.1",
-			api: "google-images",
-			provider: "google",
-			output: ["text", "image"],
-			cost: { input: 1.5, output: 30, cacheRead: 0, cacheWrite: 0 },
-		});
-		expect(Object.keys(hydrated["google-images"] ?? {}).sort()).toEqual([
-			"image:gemini-3-pro-image",
-			"image:gemini-3.1-flash-lite-image",
-			"image:gemini-nano-banana-2.1",
-		]);
-
-		// When an upstream snapshot already carries google-images entries, those entries win unchanged.
-		const upstreamImage = {
-			type: "image",
-			id: "gemini-nano-banana-3",
-			name: "Nano Banana 3",
-			api: "google-images",
-			provider: "google",
-			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-			input: ["text", "image"],
-			output: ["text", "image"],
-			cost: { input: 1, output: 25, cacheRead: 0, cacheWrite: 0 },
-		};
-		writeFileSync(catalogPath, JSON.stringify({ google: [chatEntry, upstreamImage] }));
-		hydrateModelCatalog(packageRoot, catalogPath);
-		const hydratedUpstream = JSON.parse(readFileSync(join(dataDir, "google.json"), "utf8")) as Record<
-			string,
-			Record<string, unknown>
-		>;
-		expect(Object.keys(hydratedUpstream["google-images"] ?? {})).toEqual(["image:gemini-nano-banana-3"]);
+		expect(hydrated).toHaveProperty(
+			"google-images",
+			Object.fromEntries(expected.map((model) => [`image:${model.id}`, model])),
+		);
 	});
 
 	it("normalizes canonical Google limits without changing the published API during hydration", () => {
@@ -610,43 +592,26 @@ describe("generated model data validation", () => {
 
 		hydrateModelCatalog(packageRoot, catalogPath);
 
-		const hydrated = JSON.parse(readFileSync(join(dataDir, "google.json"), "utf8")) as Record<
-			string,
-			Record<string, unknown>
-		>;
-		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-carbon"]).toMatchObject({
-			maxTokens: 65536,
-			inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
-		});
-		expect(
-			(hydrated["google-generative-ai"]?.["chat:gemini-4-carbon"] as Record<string, unknown> | undefined)
-				?.promptCache,
-		).toBeUndefined();
-		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-argon"]).toMatchObject({
-			maxTokens: 65536,
-			inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
-		});
-		expect(
-			(hydrated["google-generative-ai"]?.["chat:gemini-4-argon"] as Record<string, unknown> | undefined)
-				?.promptCache,
-		).toBeUndefined();
-		expect(hydrated["google-interactions"]).toBeUndefined();
-		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-neon"]).toMatchObject({
+		const hydrated: unknown = JSON.parse(readFileSync(join(dataDir, "google.json"), "utf8"));
+		const api = "google-generative-ai";
+		const corrected = {
 			api: "google-generative-ai",
 			maxTokens: 65536,
 			inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
-			promptCache: { short: 75 },
+		};
+		expect(hydrated).toMatchObject({
+			[api]: {
+				"chat:gemini-4-carbon": corrected,
+				"chat:gemini-4-argon": corrected,
+				"chat:gemini-4-neon": { ...corrected, promptCache: { short: 75 } },
+			},
 		});
-		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-neon"]).not.toHaveProperty(
-			"compat.supportsMidConvoToolChanges",
-		);
-		expect(hydrated["google-generative-ai"]?.["chat:gemini-4-hydrogen"]).toMatchObject({
-			promptCache: {},
-		});
-		expect(
-			(hydrated["google-generative-ai"]?.["chat:gemini-3.8-flash"] as Record<string, unknown> | undefined)
-				?.promptCache,
-		).toBeUndefined();
+		expect(hydrated).toHaveProperty([api, "chat:gemini-4-hydrogen", "promptCache"], {});
+		expect(hydrated).not.toHaveProperty("google-interactions");
+		expect(hydrated).not.toHaveProperty([api, "chat:gemini-4-neon", "compat", "supportsMidConvoToolChanges"]);
+		for (const id of ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"]) {
+			expect(hydrated).not.toHaveProperty([api, `chat:${id}`, "promptCache"]);
+		}
 	});
 
 	it("caps cloudflare-ai-gateway vision models at 32 MiB maxRequestBytes during hydration while preserving smaller limits and custom endpoints", () => {

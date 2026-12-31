@@ -23,6 +23,7 @@ function withImageTerminal<T>(fn: () => T): T {
 	const prevTermProgram = process.env.TERM_PROGRAM;
 	const prevTerm = process.env.TERM;
 	const prevGhosttyResourcesDir = process.env.GHOSTTY_RESOURCES_DIR;
+	const prevCellDimensions = getCellDimensions();
 
 	process.env.TERM_PROGRAM = "ghostty";
 	delete process.env.TERM;
@@ -38,6 +39,7 @@ function withImageTerminal<T>(fn: () => T): T {
 		else process.env.TERM = prevTerm;
 		if (prevGhosttyResourcesDir === undefined) delete process.env.GHOSTTY_RESOURCES_DIR;
 		else process.env.GHOSTTY_RESOURCES_DIR = prevGhosttyResourcesDir;
+		setCellDimensions(prevCellDimensions);
 		resetCapabilitiesCache();
 	}
 }
@@ -51,11 +53,12 @@ describe("TUI cell size responses", () => {
 
 			tui.setFocus(recorder);
 			tui.start();
-
-			terminal.sendInput("\x1b");
-
-			assert.deepStrictEqual(recorder.inputs, ["\x1b"]);
-			tui.stop();
+			try {
+				terminal.sendInput("\x1b");
+				assert.deepStrictEqual(recorder.inputs, ["\x1b"]);
+			} finally {
+				tui.stop();
+			}
 		});
 	});
 
@@ -69,21 +72,24 @@ describe("TUI cell size responses", () => {
 
 			tui.setFocus(recorder);
 			tui.start();
-			const observed: string[] = [];
-			tui.addInputListener((data) => {
-				observed.push(data);
-				if (data.startsWith("\x1b")) return { consume: true };
-			});
+			try {
+				const observed: string[] = [];
+				tui.addInputListener((data) => {
+					observed.push(data);
+					if (data.startsWith("\x1b")) return { consume: true };
+				});
 
-			terminal.sendInput("\x1b[6;20;10t");
-			assert.deepStrictEqual(recorder.inputs, []);
-			assert.deepStrictEqual(observed, []);
-			assert.deepStrictEqual(getCellDimensions(), { widthPx: 10, heightPx: 20 });
+				terminal.sendInput("\x1b[6;20;10t");
+				assert.deepStrictEqual(recorder.inputs, []);
+				assert.deepStrictEqual(observed, []);
+				assert.deepStrictEqual(getCellDimensions(), { widthPx: 10, heightPx: 20 });
 
-			terminal.sendInput("q");
-			assert.deepStrictEqual(recorder.inputs, ["q"]);
-			assert.deepStrictEqual(observed, ["q"]);
-			tui.stop();
+				terminal.sendInput("q");
+				assert.deepStrictEqual(recorder.inputs, ["q"]);
+				assert.deepStrictEqual(observed, ["q"]);
+			} finally {
+				tui.stop();
+			}
 		});
 	});
 });

@@ -25,17 +25,8 @@ describe("config value env var syntax migration", () => {
 	}
 
 	function withAgentDir(agentDir: string, fn: () => void): void {
-		const previousAgentDir = process.env[ENV_AGENT_DIR];
-		process.env[ENV_AGENT_DIR] = agentDir;
-		try {
-			fn();
-		} finally {
-			if (previousAgentDir === undefined) {
-				delete process.env[ENV_AGENT_DIR];
-			} else {
-				process.env[ENV_AGENT_DIR] = previousAgentDir;
-			}
-		}
+		vi.stubEnv(ENV_AGENT_DIR, agentDir);
+		fn();
 	}
 
 	it("publishes migrated keys privately without changing an open settings snapshot or replacing its symlink", () => {
@@ -112,90 +103,78 @@ describe("config value env var syntax migration", () => {
 	it("leaves uppercase models.json API key and header values unchanged", async () => {
 		const agentDir = createAgentDir();
 		const envKeys = ["CUSTOM_API_KEY", "HEADER_API_KEY", "MODEL_API_KEY", "OVERRIDE_API_KEY"];
-		const savedEnv: Record<string, string | undefined> = {};
 		for (const key of envKeys) {
-			savedEnv[key] = process.env[key];
-			process.env[key] = `env-${key}`;
+			vi.stubEnv(key, `env-${key}`);
 		}
 
-		try {
-			fs.writeFileSync(
-				path.join(agentDir, "models.json"),
-				`${JSON.stringify(
-					{
-						providers: {
-							"custom-provider": {
-								baseUrl: "https://example.com/v1",
-								apiKey: "CUSTOM_API_KEY",
-								api: "openai-completions",
-								headers: {
-									"x-api-key": "HEADER_API_KEY",
-									"x-literal": "literal",
+		fs.writeFileSync(
+			path.join(agentDir, "models.json"),
+			`${JSON.stringify(
+				{
+					providers: {
+						"custom-provider": {
+							baseUrl: "https://example.com/v1",
+							apiKey: "CUSTOM_API_KEY",
+							api: "openai-completions",
+							headers: {
+								"x-api-key": "HEADER_API_KEY",
+								"x-literal": "literal",
+							},
+							models: [
+								{
+									id: "model-a",
+									headers: { "x-model-key": "MODEL_API_KEY" },
 								},
-								models: [
-									{
-										id: "model-a",
-										headers: { "x-model-key": "MODEL_API_KEY" },
-									},
-								],
-								modelOverrides: {
-									"model-b": { headers: { "x-override-key": "OVERRIDE_API_KEY" } },
-								},
+							],
+							modelOverrides: {
+								"model-b": { headers: { "x-override-key": "OVERRIDE_API_KEY" } },
 							},
 						},
 					},
-					null,
-					2,
-				)}\n`,
-				"utf-8",
-			);
-			const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-
-			withAgentDir(agentDir, () => runMigrations(agentDir));
-
-			const migrated = JSON.parse(fs.readFileSync(path.join(agentDir, "models.json"), "utf-8")) as {
-				providers: Record<
-					string,
-					{
-						apiKey?: string;
-						headers?: Record<string, string>;
-						models?: Array<{ headers?: Record<string, string> }>;
-						modelOverrides?: Record<string, { headers?: Record<string, string> }>;
-					}
-				>;
-			};
-			const provider = migrated.providers["custom-provider"]!;
-			expect(provider.apiKey).toBe("CUSTOM_API_KEY");
-			expect(provider.headers?.["x-api-key"]).toBe("HEADER_API_KEY");
-			expect(provider.headers?.["x-literal"]).toBe("literal");
-			expect(provider.models?.[0]?.headers?.["x-model-key"]).toBe("MODEL_API_KEY");
-			expect(provider.modelOverrides?.["model-b"]?.headers?.["x-override-key"]).toBe("OVERRIDE_API_KEY");
-			expect(logSpy).not.toHaveBeenCalled();
-
-			const registry = await createModelRegistry(
-				AuthStorage.create(path.join(agentDir, "auth.json")),
-				path.join(agentDir, "models.json"),
-			);
-			const model = registry.find("custom-provider", "model-a");
-			expect(model).toBeDefined();
-			expect(await registry.getApiKeyForProvider("custom-provider")).toBe("CUSTOM_API_KEY");
-			expect(await registry.getApiKeyAndHeaders(model!)).toMatchObject({
-				ok: true,
-				apiKey: "CUSTOM_API_KEY",
-				headers: {
-					"x-api-key": "HEADER_API_KEY",
-					"x-literal": "literal",
-					"x-model-key": "MODEL_API_KEY",
 				},
-			});
-		} finally {
-			for (const key of envKeys) {
-				if (savedEnv[key] === undefined) {
-					delete process.env[key];
-				} else {
-					process.env[key] = savedEnv[key];
+				null,
+				2,
+			)}\n`,
+			"utf-8",
+		);
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		withAgentDir(agentDir, () => runMigrations(agentDir));
+
+		const migrated = JSON.parse(fs.readFileSync(path.join(agentDir, "models.json"), "utf-8")) as {
+			providers: Record<
+				string,
+				{
+					apiKey?: string;
+					headers?: Record<string, string>;
+					models?: Array<{ headers?: Record<string, string> }>;
+					modelOverrides?: Record<string, { headers?: Record<string, string> }>;
 				}
-			}
-		}
+			>;
+		};
+		const provider = migrated.providers["custom-provider"]!;
+		expect(provider.apiKey).toBe("CUSTOM_API_KEY");
+		expect(provider.headers?.["x-api-key"]).toBe("HEADER_API_KEY");
+		expect(provider.headers?.["x-literal"]).toBe("literal");
+		expect(provider.models?.[0]?.headers?.["x-model-key"]).toBe("MODEL_API_KEY");
+		expect(provider.modelOverrides?.["model-b"]?.headers?.["x-override-key"]).toBe("OVERRIDE_API_KEY");
+		expect(logSpy).not.toHaveBeenCalled();
+
+		const registry = await createModelRegistry(
+			AuthStorage.create(path.join(agentDir, "auth.json")),
+			path.join(agentDir, "models.json"),
+		);
+		const model = registry.find("custom-provider", "model-a");
+		expect(model).toBeDefined();
+		expect(await registry.getApiKeyForProvider("custom-provider")).toBe("CUSTOM_API_KEY");
+		expect(await registry.getApiKeyAndHeaders(model!)).toMatchObject({
+			ok: true,
+			apiKey: "CUSTOM_API_KEY",
+			headers: {
+				"x-api-key": "HEADER_API_KEY",
+				"x-literal": "literal",
+				"x-model-key": "MODEL_API_KEY",
+			},
+		});
 	});
 });

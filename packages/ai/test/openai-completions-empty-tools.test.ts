@@ -12,6 +12,12 @@ const mockState = vi.hoisted(() => ({
 	lastClientOptions: undefined as unknown,
 }));
 
+const gatewayEnv = {
+	CLOUDFLARE_API_KEY: "cf-token",
+	CLOUDFLARE_ACCOUNT_ID: "account-id",
+	CLOUDFLARE_GATEWAY_ID: "gateway-id",
+};
+
 vi.mock("openai", () => {
 	class FakeOpenAI {
 		constructor(options: unknown) {
@@ -162,9 +168,6 @@ describe("openai-completions empty tools handling", () => {
 	});
 
 	it("uses conservative OpenAI-compatible fields for Cloudflare AI Gateway /compat models", async () => {
-		process.env.CLOUDFLARE_API_KEY = "cf-token";
-		process.env.CLOUDFLARE_ACCOUNT_ID = "account-id";
-		process.env.CLOUDFLARE_GATEWAY_ID = "gateway-id";
 		const model = getModel("cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3")!;
 
 		await streamSimple(
@@ -173,7 +176,7 @@ describe("openai-completions empty tools handling", () => {
 				systemPrompt: "You are helpful.",
 				messages: [{ role: "user", content: "hi", timestamp: Date.now() }],
 			},
-			{ maxTokens: 1234, reasoning: "high" },
+			{ env: gatewayEnv, maxTokens: 1234, reasoning: "high" },
 		).result();
 
 		const params = mockState.lastParams as {
@@ -198,24 +201,7 @@ describe("openai-completions empty tools handling", () => {
 		expect(clientOptions.defaultHeaders?.["cf-aig-authorization"]).toBe("Bearer cf-token");
 	});
 
-	it("resolves Cloudflare AI Gateway base URL through provider auth", async () => {
-		process.env.CLOUDFLARE_API_KEY = "cf-token";
-		process.env.CLOUDFLARE_ACCOUNT_ID = "account-id";
-		process.env.CLOUDFLARE_GATEWAY_ID = "gateway-id";
-		const model = getModel("cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3")!;
-
-		await streamSimple(model, {
-			messages: [{ role: "user", content: "hi", timestamp: Date.now() }],
-		}).result();
-
-		const clientOptions = mockState.lastClientOptions as { baseURL?: string };
-		expect(clientOptions.baseURL).toBe("https://gateway.ai.cloudflare.com/v1/account-id/gateway-id/compat");
-	});
-
 	it("preserves inline upstream Authorization for Cloudflare AI Gateway BYOK requests", async () => {
-		process.env.CLOUDFLARE_API_KEY = "cf-token";
-		process.env.CLOUDFLARE_ACCOUNT_ID = "account-id";
-		process.env.CLOUDFLARE_GATEWAY_ID = "gateway-id";
 		const model = getModel("cloudflare-ai-gateway", "gpt-5.1")!;
 
 		await streamSimple(
@@ -223,7 +209,7 @@ describe("openai-completions empty tools handling", () => {
 			{
 				messages: [{ role: "user", content: "hi", timestamp: Date.now() }],
 			},
-			{ headers: { Authorization: "Bearer upstream-token" } },
+			{ env: gatewayEnv, headers: { Authorization: "Bearer upstream-token" } },
 		).result();
 
 		const clientOptions = mockState.lastClientOptions as { defaultHeaders?: Record<string, unknown> };
@@ -232,9 +218,6 @@ describe("openai-completions empty tools handling", () => {
 	});
 
 	it("sends session affinity headers for Workers AI through Cloudflare AI Gateway", async () => {
-		process.env.CLOUDFLARE_API_KEY = "cf-token";
-		process.env.CLOUDFLARE_ACCOUNT_ID = "account-id";
-		process.env.CLOUDFLARE_GATEWAY_ID = "gateway-id";
 		const workersModel = getModel("cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3")!;
 
 		await streamSimple(
@@ -242,7 +225,7 @@ describe("openai-completions empty tools handling", () => {
 			{
 				messages: [{ role: "user", content: "hi", timestamp: Date.now() }],
 			},
-			{ sessionId: "session-1" },
+			{ env: gatewayEnv, sessionId: "session-1" },
 		).result();
 
 		const clientOptions = mockState.lastClientOptions as { defaultHeaders?: Record<string, string> };

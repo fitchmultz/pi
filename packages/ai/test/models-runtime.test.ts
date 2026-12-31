@@ -9,12 +9,10 @@ import type {
 	ProviderAuth,
 	ProviderAuthInteraction,
 } from "../src/auth/types.ts";
-import { flattenChatModelCatalog } from "../src/model-catalog.ts";
 import {
 	calculateCost,
 	createModels,
 	createProvider,
-	getMidConvoToolSupport,
 	hasApi,
 	type MutableModels,
 	type Provider,
@@ -23,21 +21,7 @@ import {
 import { InMemoryModelsStore, type ModelsStore, type ModelsStoreEntry } from "../src/models-store.ts";
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions, StreamOptions, Usage } from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
-
-function testModel(provider: string, id: string): Model<Api> {
-	return {
-		id,
-		name: id,
-		api: "test-api",
-		provider,
-		baseUrl: "https://example.test/v1",
-		reasoning: false,
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 10000,
-		maxTokens: 1000,
-	};
-}
+import { testModel } from "./models-runtime-fixtures.ts";
 
 function doneMessage(model: Model<Api>, text: string): AssistantMessage {
 	return {
@@ -124,7 +108,7 @@ function testOAuth(overrides?: Partial<OAuthAuth>): OAuthAuth {
 	};
 }
 
-describe("Models runtime", () => {
+describe("model availability", () => {
 	it("keeps healthy models available and reports only the provider whose auth check failed", async () => {
 		const models = createModels();
 		models.setProvider(testProvider({ id: "healthy" }));
@@ -147,7 +131,9 @@ describe("Models runtime", () => {
 		expect([...(await models.getAvailability()).errors.keys()]).toEqual(["broken"]);
 		await expect(models.getAvailable("broken")).rejects.toThrow("broken");
 	});
+});
 
+describe("credential store", () => {
 	it("enumerates credential metadata without exposing secrets", async () => {
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("api-provider", async () => ({ type: "api_key", key: "secret" }));
@@ -163,7 +149,9 @@ describe("Models runtime", () => {
 			{ providerId: "oauth-provider", type: "oauth" },
 		]);
 	});
+});
 
+describe("model usage costs", () => {
 	it("applies request-wide pricing tiers above the configured input threshold", () => {
 		const model = testModel("openai", "gpt-5.6-sol");
 		model.cost = {
@@ -238,7 +226,9 @@ describe("Models runtime", () => {
 		calculateCost(testModel("openai", "gpt-5.6-sol"), usage);
 		expect(usage.cost.totalFromProvider).toBe(false);
 	});
+});
 
+describe("provider registration and model lookup", () => {
 	it("registers, replaces, and deletes providers", () => {
 		const models = createModels();
 		models.setProvider(testProvider({ id: "p1" }));
@@ -309,7 +299,9 @@ describe("Models runtime", () => {
 		// precise failures come from the provider directly
 		expect(() => models.getProvider("broken")?.getModels()).toThrow("boom");
 	});
+});
 
+describe("model catalog refresh", () => {
 	it("refresh() updates every configured dynamic provider and reports failures", async () => {
 		let list = [testModel("dyn", "before")];
 		let refreshes = 0;
@@ -875,7 +867,9 @@ describe("Models runtime", () => {
 		expect(state).toBe("late");
 		expect((await store.read("dynamic"))?.models.map((model) => model.id)).toEqual(["late"]);
 	});
+});
 
+describe("provider auth", () => {
 	it("passes caller signals to provider auth callbacks", async () => {
 		const controller = new AbortController();
 		const received: AbortSignal[] = [];
@@ -1362,7 +1356,9 @@ describe("Models runtime", () => {
 		models.setProvider(testProvider({ id: "p1", auth: { apiKey: failing } }));
 		await expect(models.getAuth("p1")).rejects.toMatchObject({ code: "auth" });
 	});
+});
 
+describe("model request dispatch", () => {
 	it("uses explicit request api key and env during provider auth resolution", async () => {
 		const calls: ProviderCall[] = [];
 		const apiKey: ApiKeyAuth = {
@@ -1469,204 +1465,5 @@ describe("Models runtime", () => {
 		expect(events).toEqual(["start", "done"]);
 		const message = await stream.result();
 		expect(message.stopReason).toBe("stop");
-	});
-
-	it("reports mid-conversation tool addition/change support accurately per API and compat flags", () => {
-		const base = testModel("p", "m");
-		expect(getMidConvoToolSupport(undefined)).toBe("none");
-		expect(getMidConvoToolSupport({ ...base, api: "google-generative-ai" })).toBe("none");
-		expect(getMidConvoToolSupport({ ...base, api: "google-vertex" })).toBe("none");
-		expect(getMidConvoToolSupport({ ...base, api: "bedrock-converse-stream" })).toBe("none");
-		expect(
-			getMidConvoToolSupport({
-				...base,
-				api: "anthropic-messages",
-				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
-			}),
-		).toBe("changes");
-		expect(
-			getMidConvoToolSupport({
-				...base,
-				api: "anthropic-messages",
-				compat: { supportsMidConvoToolChanges: true },
-			}),
-		).toBe("none");
-		expect(
-			getMidConvoToolSupport({
-				...base,
-				api: "openai-responses",
-				compat: { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
-			}),
-		).toBe("changes");
-		expect(
-			getMidConvoToolSupport({
-				...base,
-				api: "openai-responses",
-				compat: { supportsToolSearch: true },
-			}),
-		).toBe("additions");
-		expect(
-			getMidConvoToolSupport({
-				...base,
-				api: "openai-completions",
-				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
-			}),
-		).toBe("additions");
-		expect(
-			getMidConvoToolSupport({
-				...base,
-				api: "openai-completions",
-				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
-			}),
-		).toBe("changes");
-		expect(
-			getMidConvoToolSupport({
-				...base,
-				type: "image",
-				api: "openrouter-images",
-			} as unknown as Model<Api>),
-		).toBe("none");
-		// compatOverride passes an adapter's resolved compat flags.
-		expect(
-			getMidConvoToolSupport(
-				{ ...base, api: "openai-completions" },
-				{ supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
-			),
-		).toBe("additions");
-		// Partial overrides inherit omitted flags from model.compat and explicit false wins over model.compat true.
-		const responsesWithChanges = {
-			...base,
-			api: "openai-responses" as const,
-			compat: { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
-		};
-		expect(getMidConvoToolSupport(responsesWithChanges, {})).toBe("changes");
-		expect(getMidConvoToolSupport(responsesWithChanges, { supportsAdditionalTools: true })).toBe("changes");
-		expect(getMidConvoToolSupport(responsesWithChanges, { supportsAdditionalTools: false })).toBe("none");
-	});
-
-	it("defers lazy provider model thunks and lazy bundle catalogs until first access", () => {
-		let catalogLoads = 0;
-		const lazyGroups = {
-			[Symbol.for("pi.ai.lazyCatalog")]: () => {
-				catalogLoads++;
-				return {
-					"test-api": {
-						"chat:m1": { ...testModel("lazy", "m1"), type: "chat" },
-					},
-				};
-			},
-		} as unknown as Record<string, Record<string, object>>;
-		const catalog = flattenChatModelCatalog("anthropic", lazyGroups);
-		expect(catalogLoads).toBe(0);
-
-		let providerThunkCalls = 0;
-		const provider = createProvider({
-			id: "lazy",
-			auth: { apiKey: envKeyAuth(undefined) },
-			models: () => {
-				providerThunkCalls++;
-				return Object.values(catalog as Record<string, Model<Api>>);
-			},
-			api: {
-				stream: () => new AssistantMessageEventStream(),
-				streamSimple: () => new AssistantMessageEventStream(),
-			},
-		});
-		const models = createModels();
-		models.setProvider(provider);
-		expect(providerThunkCalls).toBe(0);
-		expect(catalogLoads).toBe(0);
-
-		expect(models.getModel("lazy", "m1")?.id).toBe("m1");
-		expect(providerThunkCalls).toBe(1);
-		expect(catalogLoads).toBe(1);
-
-		// Subsequent lookups reuse cached provider models and indexed lookup without re-evaluating.
-		expect(models.getModel("lazy", "m1")?.id).toBe("m1");
-		expect(models.getModel("lazy", "missing")).toBeUndefined();
-		expect(providerThunkCalls).toBe(1);
-		expect(catalogLoads).toBe(1);
-	});
-
-	it("reflects in-place array mutations from dynamic providers on getModel()", async () => {
-		const backing = [testModel("inplace", "v1")];
-		const models = createModels();
-		models.setProvider(
-			testProvider({
-				id: "inplace",
-				getModels: () => backing,
-				refreshModels: async (refresh) => {
-					if (!refresh.allowNetwork) return;
-					await refresh.publish({
-						update: () => {
-							backing.splice(0, backing.length, testModel("inplace", "v2"));
-						},
-					});
-				},
-			}),
-		);
-
-		expect(models.getModel("inplace", "v1")?.id).toBe("v1");
-		expect(models.getModel("inplace", "v2")).toBeUndefined();
-
-		const result = await models.refresh({ allowNetwork: true });
-		expect(result.errors.size).toBe(0);
-		expect(models.getModel("inplace", "v1")).toBeUndefined();
-		expect(models.getModel("inplace", "v2")?.id).toBe("v2");
-	});
-
-	it("does not reuse createProvider's lookup index when a wrapper replaces getModels", () => {
-		const base = createProvider({
-			id: "wrapped",
-			auth: { apiKey: envKeyAuth(undefined) },
-			models: [testModel("wrapped", "base-model")],
-			api: {
-				stream: () => new AssistantMessageEventStream(),
-				streamSimple: () => new AssistantMessageEventStream(),
-			},
-		});
-		const replacement = [testModel("wrapped", "custom-model")];
-		const wrapped: Provider = {
-			...base,
-			getModels: () => replacement,
-		};
-		const models = createModels();
-		models.setProvider(wrapped);
-
-		expect(models.getModel("wrapped", "base-model")).toBeUndefined();
-		expect(models.getModel("wrapped", "custom-model")?.id).toBe("custom-model");
-
-		replacement.splice(0, replacement.length, testModel("wrapped", "custom-model-2"));
-		expect(models.getModel("wrapped", "custom-model")).toBeUndefined();
-		expect(models.getModel("wrapped", "custom-model-2")?.id).toBe("custom-model-2");
-	});
-
-	it("retries lazy provider model loading on getModel() after a transient thunk error", () => {
-		let attempts = 0;
-		const provider = createProvider({
-			id: "flaky-lazy",
-			auth: { apiKey: envKeyAuth(undefined) },
-			models: () => {
-				attempts++;
-				if (attempts === 1) throw new Error("transient catalog load failure");
-				return [testModel("flaky-lazy", "recovered")];
-			},
-			api: {
-				stream: () => new AssistantMessageEventStream(),
-				streamSimple: () => new AssistantMessageEventStream(),
-			},
-		});
-		const models = createModels();
-		models.setProvider(provider);
-
-		expect(models.getModel("flaky-lazy", "recovered")).toBeUndefined();
-		expect(attempts).toBe(1);
-
-		expect(models.getModel("flaky-lazy", "recovered")?.id).toBe("recovered");
-		expect(attempts).toBe(2);
-
-		// Once loaded successfully, subsequent lookups reuse the cached index.
-		expect(models.getModel("flaky-lazy", "recovered")?.id).toBe("recovered");
-		expect(attempts).toBe(2);
 	});
 });

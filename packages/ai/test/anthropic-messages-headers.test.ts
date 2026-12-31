@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
+import { describe, expect, it, vi } from "vitest";
+import { type AnthropicOptions, stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import type { Model, ProviderHeaders } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -22,16 +22,9 @@ function sseResponse(): Response {
 	return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
-function createRecordingFetch(requests: Request[]): typeof globalThis.fetch {
-	return async (input, init) => {
-		requests.push(new Request(input, init));
-		return sseResponse();
-	};
-}
-
 const context = normalizeContext({
 	systemPrompt: "System prompt.",
-	messages: [{ role: "user", content: "Hello", timestamp: Date.now() }],
+	messages: [{ role: "user", content: "Hello", timestamp: 1 }],
 });
 
 const anthropicModel: Model<"anthropic-messages"> = {
@@ -47,55 +40,41 @@ const anthropicModel: Model<"anthropic-messages"> = {
 	maxTokens: 4096,
 };
 
+async function requestHeaders(options: AnthropicOptions, model = anthropicModel): Promise<Headers> {
+	const fetch = vi.fn<typeof globalThis.fetch>(async () => sseResponse());
+	const message = await streamAnthropic(model, context, { ...options, fetch }).result();
+	expect(message.stopReason, message.errorMessage).toBe("stop");
+	expect(fetch).toHaveBeenCalledOnce();
+	const [input, init] = fetch.mock.calls[0];
+	return new Request(input, init).headers;
+}
+
 describe("Anthropic Messages headers with the real SDK", () => {
-	it("removes x-api-key via null for custom gateway headers without failing SDK auth validation", async () => {
-		const requests: Request[] = [];
-
-		const message = await streamAnthropic(anthropicModel, context, {
-			apiKey: "resolved-key",
-			headers: { "x-api-key": null, "x-custom": "gateway-token" },
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		expect(message.stopReason).toBe("stop");
-		expect(requests).toHaveLength(1);
-		expect(requests[0].headers.get("x-api-key")).toBeNull();
-		expect(requests[0].headers.get("authorization")).toBeNull();
-		expect(requests[0].headers.get("x-custom")).toBe("gateway-token");
-	});
-
-	it("preserves explicit Authorization when x-api-key is removed via null", async () => {
-		const requests: Request[] = [];
-
-		const message = await streamAnthropic(anthropicModel, context, {
-			apiKey: "resolved-key",
-			headers: { "X-Api-Key": null, Authorization: "Bearer custom-token" },
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		expect(message.stopReason).toBe("stop");
-		expect(requests).toHaveLength(1);
-		expect(requests[0].headers.get("x-api-key")).toBeNull();
-		expect(requests[0].headers.get("authorization")).toBe("Bearer custom-token");
-	});
-
-	it("allows cf-aig-authorization without Authorization: null", async () => {
-		const requests: Request[] = [];
-
-		const message = await streamAnthropic(anthropicModel, context, {
-			headers: { "cf-aig-authorization": "Bearer cf-token" },
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		expect(message.stopReason).toBe("stop");
-		expect(requests).toHaveLength(1);
-		expect(requests[0].headers.get("x-api-key")).toBeNull();
-		expect(requests[0].headers.get("authorization")).toBeNull();
-		expect(requests[0].headers.get("cf-aig-authorization")).toBe("Bearer cf-token");
+	it.each<{ name: string; options: AnthropicOptions; expected: Record<string, string | null> }>([
+		{
+			name: "a custom gateway header and a null x-api-key",
+			options: { apiKey: "resolved-key", headers: { "x-api-key": null, "x-custom": "gateway-token" } },
+			expected: { authorization: null, "x-custom": "gateway-token" },
+		},
+		{
+			name: "explicit Authorization and a null X-Api-Key",
+			options: { apiKey: "resolved-key", headers: { "X-Api-Key": null, Authorization: "Bearer custom-token" } },
+			expected: { authorization: "Bearer custom-token" },
+		},
+		{
+			name: "cf-aig-authorization without Authorization: null",
+			options: { headers: { "cf-aig-authorization": "Bearer cf-token" } },
+			expected: { authorization: null, "cf-aig-authorization": "Bearer cf-token" },
+		},
+	])("accepts $name without sending an API key", async ({ options, expected }) => {
+		const headers = await requestHeaders(options);
+		expect(headers.get("x-api-key")).toBeNull();
+		for (const [name, value] of Object.entries(expected)) {
+			expect(headers.get(name)).toBe(value);
+		}
 	});
 
 	it("uses the resolved apiKey when x-api-key is explicitly undefined in headers", async () => {
-		const requests: Request[] = [];
 		const headers: ProviderHeaders = {};
 		Object.defineProperty(headers, "x-api-key", {
 			value: undefined,
@@ -104,91 +83,51 @@ describe("Anthropic Messages headers with the real SDK", () => {
 			writable: true,
 		});
 
-		const message = await streamAnthropic(anthropicModel, context, {
-			apiKey: "resolved-key",
-			headers,
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		expect(message.stopReason).toBe("stop");
-		expect(requests).toHaveLength(1);
-		expect(requests[0].headers.get("x-api-key")).toBe("resolved-key");
+		const sent = await requestHeaders({ apiKey: "resolved-key", headers });
+		expect(sent.get("x-api-key")).toBe("resolved-key");
 	});
 
-	it("lets options.headers anthropic-version override a differently cased model.headers entry", async () => {
-		const requests: Request[] = [];
-		const modelWithVersion: Model<"anthropic-messages"> = {
-			...anthropicModel,
-			headers: { "Anthropic-Version": "2024-01-01" },
-		};
+	it.each(["2025-01-01", null])(
+		"lets anthropic-version: %s replace or remove a differently cased model header",
+		async (version) => {
+			const headers = await requestHeaders(
+				{ apiKey: "resolved-key", headers: { "anthropic-version": version } },
+				{ ...anthropicModel, headers: { "Anthropic-Version": "2024-01-01" } },
+			);
+			expect(headers.get("anthropic-version")).toBe(version);
+		},
+	);
 
-		const message = await streamAnthropic(modelWithVersion, context, {
-			apiKey: "resolved-key",
-			headers: { "anthropic-version": "2025-01-01" },
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		expect(message.stopReason).toBe("stop");
-		expect(requests).toHaveLength(1);
-		expect(requests[0].headers.get("anthropic-version")).toBe("2025-01-01");
-	});
-
-	it("lets options.headers anthropic-version: null remove a differently cased model.headers entry", async () => {
-		const requests: Request[] = [];
-		const modelWithVersion: Model<"anthropic-messages"> = {
-			...anthropicModel,
-			headers: { "Anthropic-Version": "2024-01-01" },
-		};
-
-		const message = await streamAnthropic(modelWithVersion, context, {
-			apiKey: "resolved-key",
-			headers: { "anthropic-version": null },
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		expect(message.stopReason).toBe("stop");
-		expect(requests).toHaveLength(1);
-		expect(requests[0].headers.get("anthropic-version")).toBeNull();
-	});
-
-	it("appends fast-mode-2026-02-01 to anthropic-beta when onPayload sets speed: fast unless anthropic-beta is null", async () => {
-		const requests: Request[] = [];
-		const addFast = (payload: unknown) => {
-			if (typeof payload !== "object" || payload === null) {
-				throw new Error("Expected object payload");
-			}
-			return { ...payload, speed: "fast" };
-		};
-
-		await streamAnthropic(anthropicModel, context, {
-			apiKey: "sk-ant-oat-test-token",
-			onPayload: addFast,
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		await streamAnthropic(anthropicModel, context, {
-			apiKey: "resolved-key",
-			headers: { "anthropic-beta": "custom-beta-1,fast-mode-2026-02-01" },
-			onPayload: addFast,
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		await streamAnthropic(anthropicModel, context, {
-			apiKey: "resolved-key",
-			headers: { "Anthropic-Beta": null },
-			onPayload: addFast,
-			fetch: createRecordingFetch(requests),
-		}).result();
-
-		expect(requests).toHaveLength(3);
-		const oauthBetas = requests[0].headers.get("anthropic-beta")?.split(",") ?? [];
-		expect(oauthBetas).toContain("oauth-2025-04-20");
-		expect(oauthBetas).toContain("fast-mode-2026-02-01");
-
-		const dedupedBetas = requests[1].headers.get("anthropic-beta")?.split(",") ?? [];
-		expect(dedupedBetas.filter((beta) => beta === "fast-mode-2026-02-01")).toHaveLength(1);
-		expect(dedupedBetas).toContain("custom-beta-1");
-
-		expect(requests[2].headers.get("anthropic-beta")).toBeNull();
+	const fastBeta = "fast-mode-2026-02-01";
+	it.each<{ name: string; options: AnthropicOptions; keepBeta: string | null }>([
+		{
+			name: "appends to OAuth betas",
+			options: { apiKey: "sk-ant-oat-test-token" },
+			keepBeta: "oauth-2025-04-20",
+		},
+		{
+			name: "deduplicates a caller-provided fast beta",
+			options: { apiKey: "resolved-key", headers: { "anthropic-beta": `custom-beta-1,${fastBeta}` } },
+			keepBeta: "custom-beta-1",
+		},
+		{
+			name: "respects a null beta header",
+			options: { apiKey: "resolved-key", headers: { "Anthropic-Beta": null } },
+			keepBeta: null,
+		},
+	])("speed: fast in onPayload $name", async ({ options, keepBeta }) => {
+		const headers = await requestHeaders({
+			...options,
+			onPayload: (payload) => {
+				if (typeof payload !== "object" || payload === null) {
+					throw new Error("Expected object payload");
+				}
+				return { ...payload, speed: "fast" };
+			},
+		});
+		const betas = headers.get("anthropic-beta")?.split(",") ?? null;
+		expect(betas === null).toBe(keepBeta === null);
+		expect(betas?.find((beta) => beta === keepBeta) ?? null).toBe(keepBeta);
+		expect(betas?.filter((beta) => beta === fastBeta).length ?? 0).toBe(keepBeta === null ? 0 : 1);
 	});
 });

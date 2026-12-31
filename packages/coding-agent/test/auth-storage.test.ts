@@ -37,16 +37,10 @@ describe("AuthStorage", () => {
 	}
 
 	test("reads and resolves stored API-key credentials", async () => {
-		const original = process.env.TEST_AUTH_STORAGE_KEY;
-		process.env.TEST_AUTH_STORAGE_KEY = "environment-key";
-		try {
-			writeAuthJson({ anthropic: { type: "api_key", key: "$TEST_AUTH_STORAGE_KEY" } });
-			const storage = AuthStorage.create(authJsonPath);
-			expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: "environment-key" });
-		} finally {
-			if (original === undefined) delete process.env.TEST_AUTH_STORAGE_KEY;
-			else process.env.TEST_AUTH_STORAGE_KEY = original;
-		}
+		vi.stubEnv("TEST_AUTH_STORAGE_KEY", "environment-key");
+		writeAuthJson({ anthropic: { type: "api_key", key: "$TEST_AUTH_STORAGE_KEY" } });
+		const storage = AuthStorage.create(authJsonPath);
+		expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: "environment-key" });
 	});
 
 	test("resolves command-backed API-key credentials", async () => {
@@ -61,16 +55,12 @@ describe("AuthStorage", () => {
 		const credential = { type: "api_key" as const, key: `!printenv ${name}` };
 		writeAuthJson({ anthropic: credential });
 		const storage = AuthStorage.create(authJsonPath);
-		try {
-			expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: undefined });
-			process.env[name] = "command-key";
-			expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: undefined });
+		expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: undefined });
+		vi.stubEnv(name, "command-key");
+		expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: undefined });
 
-			await storage.modify("anthropic", async () => credential);
-			expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: "command-key" });
-		} finally {
-			delete process.env[name];
-		}
+		await storage.modify("anthropic", async () => credential);
+		expect(await storage.read("anthropic")).toEqual({ type: "api_key", key: "command-key" });
 	});
 
 	test("returns OAuth credentials unchanged", async () => {

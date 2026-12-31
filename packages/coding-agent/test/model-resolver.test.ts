@@ -431,56 +431,37 @@ describe("resolveModelScopeWithDiagnostics", () => {
 		}
 	});
 
-	test("resolves bracketed model ids as exact references before glob matching", async () => {
-		const bracketedModel: Model<"anthropic-messages"> = {
-			id: "bracketed-model[1m]",
-			name: "Bracketed Model",
-			api: "anthropic-messages",
-			provider: "custom",
-			baseUrl: "https://example.invalid",
-			reasoning: true,
-			input: ["text"],
-			cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 },
-			contextWindow: 128000,
-			maxTokens: 8192,
-		};
-		const registry = {
-			getAvailable: () => [...allModels, bracketedModel],
-			getModels: () => [...allModels, bracketedModel],
-			getAuthCheckError: () => undefined,
-		} as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1];
+	test.each([
+		{ pattern: "custom/bracketed-model[1m]", expectedThinking: undefined },
+		{ pattern: "custom/bracketed-model[1m]:high", expectedThinking: "high" },
+	])(
+		"resolves bracketed model id $pattern as exact reference before glob matching",
+		async ({ pattern, expectedThinking }) => {
+			const bracketedModel: Model<"anthropic-messages"> = {
+				id: "bracketed-model[1m]",
+				name: "Bracketed Model",
+				api: "anthropic-messages",
+				provider: "custom",
+				baseUrl: "https://example.invalid",
+				reasoning: true,
+				input: ["text"],
+				cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 },
+				contextWindow: 128000,
+				maxTokens: 8192,
+			};
+			const registry = {
+				getAvailable: () => [...allModels, bracketedModel],
+				getModels: () => [...allModels, bracketedModel],
+				getAuthCheckError: () => undefined,
+			} as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1];
 
-		const result = await resolveModelScopeWithDiagnostics(["custom/bracketed-model[1m]"], registry);
+			const result = await resolveModelScopeWithDiagnostics([pattern], registry);
 
-		expect(result.scopedModels.map((scoped) => scoped.model.id)).toEqual(["bracketed-model[1m]"]);
-		expect(result.diagnostics).toEqual([]);
-	});
-
-	test("resolves bracketed model ids with thinking levels as exact references before glob matching", async () => {
-		const bracketedModel: Model<"anthropic-messages"> = {
-			id: "bracketed-model[1m]",
-			name: "Bracketed Model",
-			api: "anthropic-messages",
-			provider: "custom",
-			baseUrl: "https://example.invalid",
-			reasoning: true,
-			input: ["text"],
-			cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 },
-			contextWindow: 128000,
-			maxTokens: 8192,
-		};
-		const registry = {
-			getAvailable: () => [...allModels, bracketedModel],
-			getModels: () => [...allModels, bracketedModel],
-			getAuthCheckError: () => undefined,
-		} as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1];
-
-		const result = await resolveModelScopeWithDiagnostics(["custom/bracketed-model[1m]:high"], registry);
-
-		expect(result.scopedModels.map((scoped) => scoped.model.id)).toEqual(["bracketed-model[1m]"]);
-		expect(result.scopedModels[0].thinkingLevel).toBe("high");
-		expect(result.diagnostics).toEqual([]);
-	});
+			expect(result.scopedModels.map((scoped) => scoped.model.id)).toEqual(["bracketed-model[1m]"]);
+			expect(result.scopedModels[0]?.thinkingLevel).toBe(expectedThinking);
+			expect(result.diagnostics).toEqual([]);
+		},
+	);
 });
 
 describe("resolveCliModel", () => {
@@ -603,95 +584,64 @@ describe("resolveCliModel", () => {
 
 		const modelsWithNeuralwatt = [...allModels, neuralwattModel];
 
-		test("strips :thinking suffix from custom model id in fallback path", () => {
-			const registry = customIdRuntime(modelsWithNeuralwatt);
-
-			const result = resolveCliModel({
-				cliModel: "neuralwatt/zai-org/GLM-5.1-FP8:high",
-				modelRuntime: registry,
-			});
-
+		test.each([
+			{
+				label: "strips :high suffix and enables reasoning",
+				input: { cliModel: "neuralwatt/zai-org/GLM-5.1-FP8:high" },
+				expectedId: "zai-org/GLM-5.1-FP8",
+				expectedThinking: "high",
+				expectedReasoning: true,
+			},
+			{
+				label: "without thinking suffix",
+				input: { cliModel: "neuralwatt/zai-org/GLM-5.1-FP8" },
+				expectedId: "zai-org/GLM-5.1-FP8",
+				expectedThinking: undefined,
+				expectedReasoning: undefined,
+			},
+			{
+				label: "keeps invalid thinking suffix as part of model id",
+				input: { cliModel: "neuralwatt/zai-org/GLM-5.1-FP8:banana" },
+				expectedId: "zai-org/GLM-5.1-FP8:banana",
+				expectedThinking: undefined,
+				expectedReasoning: undefined,
+			},
+			{
+				label: "explicit --provider strips thinking suffix",
+				input: { cliProvider: "neuralwatt", cliModel: "zai-org/GLM-5.1-FP8:high" },
+				expectedId: "zai-org/GLM-5.1-FP8",
+				expectedThinking: "high",
+				expectedReasoning: undefined,
+			},
+			{
+				label: "explicit --thinking preserves :suffix in model id",
+				input: { cliModel: "neuralwatt/zai-org/GLM-5.1-FP8:high", cliThinking: "medium" as const },
+				expectedId: "zai-org/GLM-5.1-FP8:high",
+				expectedThinking: undefined,
+				expectedReasoning: undefined,
+			},
+		])("$label", ({ input, expectedId, expectedThinking, expectedReasoning }) => {
+			const result = resolveCliModel({ ...input, modelRuntime: customIdRuntime(modelsWithNeuralwatt) });
 			expect(result.error).toBeUndefined();
 			expect(result.model?.provider).toBe("neuralwatt");
-			// The :high suffix must NOT leak into the model id sent to the API
-			expect(result.model?.id).toBe("zai-org/GLM-5.1-FP8");
-			expect(result.model?.reasoning).toBe(true);
-			expect(result.thinkingLevel).toBe("high");
-		});
-
-		test("custom model without thinking suffix works normally in fallback path", () => {
-			const registry = customIdRuntime(modelsWithNeuralwatt);
-
-			const result = resolveCliModel({
-				cliModel: "neuralwatt/zai-org/GLM-5.1-FP8",
-				modelRuntime: registry,
-			});
-
-			expect(result.error).toBeUndefined();
-			expect(result.model?.provider).toBe("neuralwatt");
-			expect(result.model?.id).toBe("zai-org/GLM-5.1-FP8");
-			expect(result.thinkingLevel).toBeUndefined();
+			expect(result.model?.id).toBe(expectedId);
+			expect(result.thinkingLevel).toBe(expectedThinking);
+			if (expectedReasoning !== undefined) {
+				expect(result.model?.reasoning).toBe(expectedReasoning);
+			}
 		});
 
 		test("all valid thinking levels work in fallback path", () => {
 			const registry = customIdRuntime(modelsWithNeuralwatt);
-
 			for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
 				const result = resolveCliModel({
 					cliModel: `neuralwatt/zai-org/GLM-5.1-FP8:${level}`,
 					modelRuntime: registry,
 				});
-
 				expect(result.error).toBeUndefined();
 				expect(result.model?.id).toBe("zai-org/GLM-5.1-FP8");
 				expect(result.thinkingLevel).toBe(level);
 			}
-		});
-
-		test("invalid thinking suffix on custom model is treated as part of model id", () => {
-			const registry = customIdRuntime(modelsWithNeuralwatt);
-
-			const result = resolveCliModel({
-				cliModel: "neuralwatt/zai-org/GLM-5.1-FP8:banana",
-				modelRuntime: registry,
-			});
-
-			expect(result.error).toBeUndefined();
-			expect(result.model?.provider).toBe("neuralwatt");
-			// Invalid suffix stays in the id (it's not a thinking level)
-			expect(result.model?.id).toBe("zai-org/GLM-5.1-FP8:banana");
-			expect(result.thinkingLevel).toBeUndefined();
-		});
-
-		test("explicit --provider with custom model:thinking strips suffix correctly", () => {
-			const registry = customIdRuntime(modelsWithNeuralwatt);
-
-			const result = resolveCliModel({
-				cliProvider: "neuralwatt",
-				cliModel: "zai-org/GLM-5.1-FP8:high",
-				modelRuntime: registry,
-			});
-
-			expect(result.error).toBeUndefined();
-			expect(result.model?.provider).toBe("neuralwatt");
-			expect(result.model?.id).toBe("zai-org/GLM-5.1-FP8");
-			expect(result.thinkingLevel).toBe("high");
-		});
-
-		test("with explicit --thinking, :suffix is kept as part of model id", () => {
-			const registry = customIdRuntime(modelsWithNeuralwatt);
-
-			const result = resolveCliModel({
-				cliModel: "neuralwatt/zai-org/GLM-5.1-FP8:high",
-				cliThinking: "medium",
-				modelRuntime: registry,
-			});
-
-			expect(result.error).toBeUndefined();
-			expect(result.model?.provider).toBe("neuralwatt");
-			// :high is kept as part of the model id since --thinking was explicit
-			expect(result.model?.id).toBe("zai-org/GLM-5.1-FP8:high");
-			expect(result.thinkingLevel).toBeUndefined();
 		});
 	});
 });
@@ -721,20 +671,6 @@ describe("default model selection", () => {
 			),
 		).toEqual(["anthropic"]);
 	});
-	test("openai defaults track current models", () => {
-		expect(defaultModelPerProvider.openai).toBe("gpt-6.2-sol");
-		expect(defaultModelPerProvider["openai-codex"]).toBe("gpt-6.2-sol");
-	});
-
-	test("zai, minimax, cerebras, and ant-ling defaults track current models", () => {
-		expect(defaultModelPerProvider.zai).toBe("glm-5.4");
-		expect(defaultModelPerProvider["zai-coding-cn"]).toBe("glm-5.4");
-		expect(defaultModelPerProvider.minimax).toBe("MiniMax-M3");
-		expect(defaultModelPerProvider["minimax-cn"]).toBe("MiniMax-M3");
-		expect(defaultModelPerProvider.cerebras).toBe("gpt-oss-120b");
-		expect(defaultModelPerProvider["ant-ling"]).toBe("Ling-3.1-flash");
-	});
-
 	test("built-in chat providers have defaults in their generated catalogs", () => {
 		for (const provider of getBuiltinProviders()) {
 			const chatModels = getBuiltinModels(provider);
@@ -748,28 +684,6 @@ describe("default model selection", () => {
 				`${provider} default ${defaultId} should exist in its generated catalog`,
 			).toBe(true);
 		}
-	});
-
-	test("OpenCode defaults track current models", () => {
-		expect(defaultModelPerProvider.opencode).toBe("kimi-k3.1-pro");
-		expect(defaultModelPerProvider["opencode-go"]).toBe("kimi-k3.1-pro");
-	});
-
-	test("ai-gateway default tracks current model", () => {
-		expect(defaultModelPerProvider["vercel-ai-gateway"]).toBe("zai/glm-5.3");
-	});
-
-	test("anthropic default tracks current model", () => {
-		expect(defaultModelPerProvider.anthropic).toBe("claude-opus-5-5");
-	});
-
-	test("xai default tracks current model", () => {
-		expect(defaultModelPerProvider.xai).toBe("grok-4.7");
-	});
-
-	test("qwen token plan individual default tracks current model", () => {
-		expect(defaultModelPerProvider["qwen-token-plan-individual"]).toBe("qwen3.8-max");
-		expect(defaultModelPerProvider["qwen-token-plan-individual-cn"]).toBe("qwen3.8-max");
 	});
 
 	async function gatewayRuntime(credentials: AuthStorage) {

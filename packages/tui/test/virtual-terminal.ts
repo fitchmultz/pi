@@ -210,6 +210,21 @@ export class VirtualTerminal implements Terminal {
 			y: buffer.cursorY,
 		};
 	}
+	/**
+	 * Get an xterm cell from the active viewport
+	 */
+	getCell(row: number, col: number) {
+		const buffer = this.xterm.buffer.active;
+		const line = buffer.getLine(buffer.viewportY + row);
+		if (!line) {
+			throw new Error(`Missing buffer line at row ${row}`);
+		}
+		const cell = line.getCell(col);
+		if (!cell) {
+			throw new Error(`Missing cell at row ${row} col ${col}`);
+		}
+		return cell;
+	}
 
 	/** Wait for TUI's throttled render pipeline to settle, then flush pending xterm writes. */
 	async waitForRender(tui: Pick<TuiBase, "whenRenderIdle">, timeoutMs = 2000): Promise<void> {

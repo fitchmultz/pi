@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getProviderSummaryScope, resolveProviderSummary, supportsProviderSummary } from "../src/provider-summary.ts";
-import type { AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
+import { fauxAssistantMessage } from "../src/providers/faux.ts";
+import type { Api, AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
 import { getInitialSystemMessage, normalizeContext } from "../src/utils/transcript.ts";
 
 function requireInitialSystemMessage(messages: readonly Message[]): SystemMessage {
@@ -25,21 +26,24 @@ const writer: Model<"anthropic-messages"> = {
 	compat: { supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 };
 
+const openaiWriter: Model<"openai-responses"> = {
+	...writer,
+	id: "gpt-6.2-sol",
+	api: "openai-responses",
+	provider: "openai",
+	baseUrl: "https://api.openai.com/v1",
+	compat: {
+		supportsMidConvoEffort: true,
+		supportsMidConvoSystemMessages: true,
+		supportsAdditionalTools: true,
+	},
+};
+
 const keptReply: AssistantMessage = {
-	role: "assistant",
-	content: [{ type: "text", text: "kept reply" }],
+	...fauxAssistantMessage("kept reply"),
 	api: writer.api,
 	provider: writer.provider,
 	model: writer.id,
-	usage: {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	},
-	stopReason: "stop",
 	timestamp: 1,
 };
 
@@ -60,63 +64,83 @@ function contextWith(block: JsonObject) {
 }
 
 describe("provider summary", () => {
-	it("is supported by Anthropic Messages models with per-message effort on routes that keep system messages in place", () => {
-		expect(supportsProviderSummary(writer)).toBe(true);
-		expect(getProviderSummaryScope(writer)).toBe("prefix");
-		expect(supportsProviderSummary({ ...writer, compat: {} })).toBe(false);
-		expect(getProviderSummaryScope({ ...writer, compat: {} })).toBeUndefined();
-		expect(getProviderSummaryScope({ ...writer, api: "openai-completions", compat: {} })).toBeUndefined();
-		expect(supportsProviderSummary({ ...writer, api: "openai-completions", compat: {} })).toBe(false);
+	it.each<{ name: string; model: Model<Api>; supported: boolean; scope: "prefix" | "window" | undefined }>([
+		{
+			name: "Anthropic Messages with mid-convo effort, system, and tool changes",
+			model: writer,
+			supported: true,
+			scope: "prefix",
+		},
+		{
+			name: "Anthropic Messages without compat flags",
+			model: { ...writer, compat: {} },
+			supported: false,
+			scope: undefined,
+		},
 		// A route that folds later system messages or tool changes into the leading one cannot send a block.
-		expect(
-			supportsProviderSummary({ ...writer, compat: { ...writer.compat, supportsMidConvoSystemMessages: false } }),
-		).toBe(false);
-		expect(
-			supportsProviderSummary({ ...writer, compat: { ...writer.compat, supportsMidConvoToolChanges: false } }),
-		).toBe(false);
-	});
-
-	it("is supported by OpenAI Responses models with mid-convo effort, system messages, and additional_tools", () => {
-		const openaiWriter: Model<"openai-responses"> = {
-			...writer,
-			id: "gpt-6.2-sol",
-			api: "openai-responses",
-			provider: "openai",
-			baseUrl: "https://api.openai.com/v1",
-			compat: {
-				supportsMidConvoEffort: true,
-				supportsMidConvoSystemMessages: true,
-				supportsAdditionalTools: true,
-			},
-		};
-		expect(supportsProviderSummary(openaiWriter)).toBe(true);
-		expect(getProviderSummaryScope(openaiWriter)).toBe("window");
-		expect(getProviderSummaryScope({ ...openaiWriter, api: "openai-codex-responses" })).toBe("window");
-		expect(getProviderSummaryScope({ ...openaiWriter, api: "azure-openai-responses" })).toBe("window");
-		expect(
-			supportsProviderSummary({ ...openaiWriter, api: "openai-codex-responses", provider: "openai-codex" }),
-		).toBe(true);
-		expect(supportsProviderSummary({ ...openaiWriter, api: "azure-openai-responses", provider: "azure" })).toBe(true);
-		expect(supportsProviderSummary({ ...openaiWriter, compat: {} })).toBe(false);
-		expect(getProviderSummaryScope({ ...openaiWriter, compat: {} })).toBeUndefined();
-		expect(
-			supportsProviderSummary({
-				...openaiWriter,
-				compat: { ...openaiWriter.compat, supportsMidConvoEffort: false },
-			}),
-		).toBe(false);
-		expect(
-			supportsProviderSummary({
-				...openaiWriter,
-				compat: { ...openaiWriter.compat, supportsMidConvoSystemMessages: false },
-			}),
-		).toBe(false);
-		expect(
-			supportsProviderSummary({
-				...openaiWriter,
-				compat: { ...openaiWriter.compat, supportsAdditionalTools: false },
-			}),
-		).toBe(false);
+		{
+			name: "Anthropic Messages without mid-convo system messages",
+			model: { ...writer, compat: { ...writer.compat, supportsMidConvoSystemMessages: false } },
+			supported: false,
+			scope: undefined,
+		},
+		{
+			name: "Anthropic Messages without mid-convo tool changes",
+			model: { ...writer, compat: { ...writer.compat, supportsMidConvoToolChanges: false } },
+			supported: false,
+			scope: undefined,
+		},
+		{
+			name: "OpenAI Completions",
+			model: { ...writer, api: "openai-completions", compat: {} },
+			supported: false,
+			scope: undefined,
+		},
+		{
+			name: "OpenAI Responses with mid-convo effort, system, and additional_tools",
+			model: openaiWriter,
+			supported: true,
+			scope: "window",
+		},
+		{
+			name: "OpenAI Codex Responses",
+			model: { ...openaiWriter, api: "openai-codex-responses", provider: "openai-codex" },
+			supported: true,
+			scope: "window",
+		},
+		{
+			name: "Azure OpenAI Responses",
+			model: { ...openaiWriter, api: "azure-openai-responses", provider: "azure" },
+			supported: true,
+			scope: "window",
+		},
+		{
+			name: "OpenAI Responses without compat flags",
+			model: { ...openaiWriter, compat: {} },
+			supported: false,
+			scope: undefined,
+		},
+		{
+			name: "OpenAI Responses without mid-convo effort",
+			model: { ...openaiWriter, compat: { ...openaiWriter.compat, supportsMidConvoEffort: false } },
+			supported: false,
+			scope: undefined,
+		},
+		{
+			name: "OpenAI Responses without mid-convo system messages",
+			model: { ...openaiWriter, compat: { ...openaiWriter.compat, supportsMidConvoSystemMessages: false } },
+			supported: false,
+			scope: undefined,
+		},
+		{
+			name: "OpenAI Responses without additional_tools",
+			model: { ...openaiWriter, compat: { ...openaiWriter.compat, supportsAdditionalTools: false } },
+			supported: false,
+			scope: undefined,
+		},
+	])("classifies summary support and scope for $name", ({ model, supported, scope }) => {
+		expect(supportsProviderSummary(model)).toBe(supported);
+		expect(getProviderSummaryScope(model)).toBe(scope);
 	});
 
 	it("leaves the transcript as it is for the model that wrote the block", () => {

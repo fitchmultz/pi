@@ -22,6 +22,62 @@ import {
 const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY"] as const;
 const DISPATCHER_PROXY_ENV_KEYS = [...PROXY_ENV_KEYS, "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"] as const;
 
+async function startOriginAndConnectProxy(requireConnectLine = false): Promise<{
+	originPort: number;
+	proxyPort: number;
+	proxyRequestLines: string[];
+}> {
+	const origin = http.createServer((_req, res) => {
+		res.writeHead(200, { "content-type": "text/plain" });
+		res.end("origin");
+	});
+	await new Promise<void>((resolve) => origin.listen(0, "127.0.0.1", resolve));
+	const originAddress = origin.address();
+	if (!originAddress || typeof originAddress === "string") {
+		throw new Error("Origin did not bind to a TCP port");
+	}
+
+	const proxyRequestLines: string[] = [];
+	const proxySockets = new Set<net.Socket>();
+	const proxy = net.createServer((client) => {
+		proxySockets.add(client);
+		client.on("close", () => proxySockets.delete(client));
+		client.once("data", (data) => {
+			const [requestLine = ""] = data.toString().split("\r\n");
+			proxyRequestLines.push(requestLine);
+			if (requireConnectLine && !requestLine.startsWith("CONNECT ")) {
+				client.end("HTTP/1.1 501 Not Implemented\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+				return;
+			}
+			const upstream = net.connect(originAddress.port, "127.0.0.1", () => {
+				client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+				client.pipe(upstream).pipe(client);
+			});
+			proxySockets.add(upstream);
+			upstream.on("close", () => proxySockets.delete(upstream));
+			upstream.on("error", () => client.destroy());
+			client.on("error", () => upstream.destroy());
+		});
+	});
+	await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+	const proxyAddress = proxy.address();
+	if (!proxyAddress || typeof proxyAddress === "string") {
+		throw new Error("Proxy did not bind to a TCP port");
+	}
+
+	onTestFinished(async () => {
+		for (const socket of proxySockets) {
+			socket.destroy();
+		}
+		origin.closeAllConnections();
+		await Promise.all([
+			new Promise<void>((resolve) => proxy.close(() => resolve())),
+			new Promise<void>((resolve) => origin.close(() => resolve())),
+		]);
+	});
+	return { originPort: originAddress.port, proxyPort: proxyAddress.port, proxyRequestLines };
+}
+
 async function tlsOrigin(SNICallback?: tls.TlsOptions["SNICallback"]) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-preconnect-"));
 	const defaults = tls.getCACertificates();
@@ -48,7 +104,9 @@ async function tlsOrigin(SNICallback?: tls.TlsOptions["SNICallback"]) {
 		"-out",
 		join(dir, "cert"),
 	]);
-	if (result.status !== 0) throw result.error ?? new Error(result.stderr.toString());
+	if (result.status !== 0) {
+		throw result.error ?? new Error(result.stderr.toString());
+	}
 	const cert = readFileSync(join(dir, "cert"), "utf8");
 	tls.setDefaultCACertificates([cert]);
 	const requests: http.IncomingMessage[] = [];
@@ -68,60 +126,31 @@ async function tlsOrigin(SNICallback?: tls.TlsOptions["SNICallback"]) {
 		server.closeAllConnections();
 	});
 	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+	if (!address || typeof address === "string") {
+		throw new Error("Expected TCP listener");
+	}
 	return { server, connections, requests, url: `https://127.0.0.1:${address.port}/v1` };
 }
 
 describe("http proxy settings", () => {
-	let savedEnv: Record<(typeof PROXY_ENV_KEYS)[number], string | undefined>;
-
 	beforeEach(() => {
-		savedEnv = Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, process.env[key]])) as Record<
-			(typeof PROXY_ENV_KEYS)[number],
-			string | undefined
-		>;
 		for (const key of PROXY_ENV_KEYS) {
-			delete process.env[key];
+			vi.stubEnv(key, undefined);
 		}
 	});
 
-	afterEach(() => {
-		for (const key of PROXY_ENV_KEYS) {
-			const value = savedEnv[key];
-			if (value === undefined) {
-				delete process.env[key];
-			} else {
-				process.env[key] = value;
-			}
-		}
-	});
+	it("applies httpProxy to HTTP_PROXY and HTTPS_PROXY and ignores empty values", () => {
+		applyHttpProxySettings("   ");
+		expect(process.env.HTTP_PROXY).toBeUndefined();
+		expect(process.env.HTTPS_PROXY).toBeUndefined();
 
-	it("applies httpProxy to HTTP_PROXY and HTTPS_PROXY", () => {
 		applyHttpProxySettings("http://127.0.0.1:7890");
-
 		expect(process.env.HTTP_PROXY).toBe("http://127.0.0.1:7890");
 		expect(process.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
 	});
 
-	it("does not override existing proxy env vars", () => {
-		process.env.HTTP_PROXY = "http://env-http:8080";
-		process.env.HTTPS_PROXY = "http://env-https:8080";
-
-		applyHttpProxySettings("http://settings:7890");
-
-		expect(process.env.HTTP_PROXY).toBe("http://env-http:8080");
-		expect(process.env.HTTPS_PROXY).toBe("http://env-https:8080");
-	});
-
-	it("ignores empty values", () => {
-		applyHttpProxySettings("   ");
-
-		expect(process.env.HTTP_PROXY).toBeUndefined();
-		expect(process.env.HTTPS_PROXY).toBeUndefined();
-	});
-
-	it("updates and clears setting-owned proxy env vars without touching caller-provided ones", () => {
-		process.env.HTTP_PROXY = "http://caller-http:8080";
+	it("updates and clears setting-owned proxy env vars without overriding caller-provided ones", () => {
+		vi.stubEnv("HTTP_PROXY", "http://caller-http:8080");
 
 		applyHttpProxySettings("http://settings-a:7890");
 		expect(process.env.HTTP_PROXY).toBe("http://caller-http:8080");
@@ -134,21 +163,19 @@ describe("http proxy settings", () => {
 		applyHttpProxySettings(undefined);
 		expect(process.env.HTTP_PROXY).toBe("http://caller-http:8080");
 		expect(process.env.HTTPS_PROXY).toBeUndefined();
+
+		vi.stubEnv("HTTPS_PROXY", "http://env-https:8080");
+		applyHttpProxySettings("http://settings:7890");
+		expect(process.env.HTTPS_PROXY).toBe("http://env-https:8080");
 	});
 });
 
 describe("http dispatcher", () => {
 	const originalDispatcher = undici.getGlobalDispatcher();
-	const originalFetch = globalThis.fetch;
-	let savedProxyEnv: Record<(typeof DISPATCHER_PROXY_ENV_KEYS)[number], string | undefined>;
 
 	beforeEach(() => {
-		savedProxyEnv = Object.fromEntries(DISPATCHER_PROXY_ENV_KEYS.map((key) => [key, process.env[key]])) as Record<
-			(typeof DISPATCHER_PROXY_ENV_KEYS)[number],
-			string | undefined
-		>;
 		for (const key of DISPATCHER_PROXY_ENV_KEYS) {
-			delete process.env[key];
+			vi.stubEnv(key, undefined);
 		}
 	});
 
@@ -158,16 +185,7 @@ describe("http dispatcher", () => {
 			await dispatcher.close();
 			undici.setGlobalDispatcher(originalDispatcher);
 		}
-		for (const key of DISPATCHER_PROXY_ENV_KEYS) {
-			const value = savedProxyEnv[key];
-			if (value === undefined) {
-				delete process.env[key];
-			} else {
-				process.env[key] = value;
-			}
-		}
 		vi.restoreAllMocks();
-		globalThis.fetch = originalFetch;
 	});
 
 	it.each([1000, 0])(
@@ -219,7 +237,6 @@ describe("http dispatcher", () => {
 			preconnectSessionHttp({ httpIdleTimeoutMs }, url);
 			await connected;
 			// Destroying before the server's TLS tickets drain can reset the peer.
-			// events.once rejects on that error instead of waiting for close.
 			const closed = new Promise<void>((resolve) => connections[0].once("close", () => resolve()));
 			if (reason === "origin change") {
 				const next = await tlsOrigin();
@@ -233,8 +250,11 @@ describe("http dispatcher", () => {
 				configureHttpDispatcher(2000);
 			} else if (reason === "close" || reason === "destroy") {
 				const dispatcher = undici.getGlobalDispatcher();
-				if (reason === "close") await dispatcher.close();
-				else await dispatcher.destroy();
+				if (reason === "close") {
+					await dispatcher.close();
+				} else {
+					await dispatcher.destroy();
+				}
 				undici.setGlobalDispatcher(originalDispatcher);
 			}
 			await closed;
@@ -251,11 +271,11 @@ describe("http dispatcher", () => {
 		});
 		const settings = { httpIdleTimeoutMs: 1000 };
 		const url = "https://example.invalid/v1";
-		process.env.HTTPS_PROXY = "http://127.0.0.1:1";
-		process.env.NO_PROXY = "*";
+		vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:1");
+		vi.stubEnv("NO_PROXY", "*");
 		configureHttpDispatcher(1000);
 		preconnectSessionHttp(settings, url);
-		delete process.env.HTTPS_PROXY;
+		vi.stubEnv("HTTPS_PROXY", undefined);
 		configureHttpDispatcher(1000);
 		preconnectSessionHttp({ ...settings, httpProxy: "http://127.0.0.1:1" }, url);
 		preconnectSessionHttp(settings, "http://example.invalid");
@@ -317,67 +337,21 @@ console.log("process survived");
 	});
 
 	it("tunnels proxied HTTP origins", async () => {
-		const origin = http.createServer((_request, response) => {
-			response.end("origin");
-		});
-		await new Promise<void>((resolve) => origin.listen(0, "127.0.0.1", resolve));
-		const originAddress = origin.address();
-		if (!originAddress || typeof originAddress === "string") {
-			throw new Error("Origin did not bind to a TCP port");
-		}
-
-		const proxyRequestLines: string[] = [];
-		const proxy = net.createServer((client) => {
-			client.once("data", (data) => {
-				const [requestLine = ""] = data.toString().split("\r\n");
-				proxyRequestLines.push(requestLine);
-				if (!requestLine.startsWith("CONNECT ")) {
-					client.end("HTTP/1.1 501 Not Implemented\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
-					return;
-				}
-
-				const upstream = net.connect(originAddress.port, "127.0.0.1", () => {
-					client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-					client.pipe(upstream).pipe(client);
-				});
-				upstream.on("error", () => client.destroy());
-				client.on("error", () => upstream.destroy());
-			});
-		});
-		await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-		const proxyAddress = proxy.address();
-		if (!proxyAddress || typeof proxyAddress === "string") {
-			throw new Error("Proxy did not bind to a TCP port");
-		}
-
-		process.env.HTTP_PROXY = `http://127.0.0.1:${proxyAddress.port}`;
+		const { originPort, proxyPort, proxyRequestLines } = await startOriginAndConnectProxy(true);
+		vi.stubEnv("HTTP_PROXY", `http://127.0.0.1:${proxyPort}`);
 		configureHttpDispatcher();
-		const dispatcher = undici.getGlobalDispatcher();
-		try {
-			const originUrl = `http://127.0.0.1:${originAddress.port}/v1/chat/completions`;
-			await expect(undici.fetch(originUrl).then((response) => response.text())).resolves.toBe("origin");
-			await expect(undici.fetch(originUrl).then((response) => response.text())).resolves.toBe("origin");
-			expect(proxyRequestLines).not.toHaveLength(0);
-			expect(proxyRequestLines).toEqual(
-				expect.arrayContaining([
-					expect.stringMatching(`^CONNECT 127\\.0\\.0\\.1:${originAddress.port} HTTP/1\\.1$`),
-				]),
-			);
-		} finally {
-			await dispatcher.close();
-			undici.setGlobalDispatcher(originalDispatcher);
-			await Promise.all([
-				new Promise<void>((resolve) => proxy.close(() => resolve())),
-				new Promise<void>((resolve) => origin.close(() => resolve())),
-			]);
-		}
+		const originUrl = `http://127.0.0.1:${originPort}/v1/chat/completions`;
+		await expect(undici.fetch(originUrl).then((response) => response.text())).resolves.toBe("origin");
+		await expect(undici.fetch(originUrl).then((response) => response.text())).resolves.toBe("origin");
+		expect(proxyRequestLines).toEqual(
+			expect.arrayContaining([expect.stringMatching(`^CONNECT 127\\.0\\.0\\.1:${originPort} HTTP/1\\.1$`)]),
+		);
 	});
 
 	it("allows two seconds for HTTPS connection attempts without changing the Node default", async () => {
-		// Preserve a deliberate host fetch override while testing the dispatcher itself.
-		globalThis.fetch = async () => {
+		vi.stubGlobal("fetch", async () => {
 			throw new Error("Unexpected global fetch");
-		};
+		});
 		const originalAttemptTimeoutMs = net.getDefaultAutoSelectFamilyAttemptTimeout();
 		const connectSpy = vi.spyOn(tls, "connect").mockImplementation(() => {
 			throw new Error("Connection captured");
@@ -386,11 +360,7 @@ console.log("process survived");
 		configureHttpDispatcher();
 		await expect(undici.fetch("https://example.invalid")).rejects.toThrow();
 
-		expect(connectSpy).toHaveBeenCalledWith(
-			expect.objectContaining({
-				autoSelectFamilyAttemptTimeout: 2_000,
-			}),
-		);
+		expect(connectSpy).toHaveBeenCalledWith(expect.objectContaining({ autoSelectFamilyAttemptTimeout: 2_000 }));
 		expect(connectSpy.mock.calls[0]?.[0]).not.toHaveProperty("autoSelectFamily");
 		expect(net.getDefaultAutoSelectFamilyAttemptTimeout()).toBe(originalAttemptTimeoutMs);
 	});
@@ -404,77 +374,59 @@ console.log("process survived");
 
 	it("isolates per-session httpIdleTimeoutMs without mutating the global dispatcher or host overrides", async () => {
 		const server = http.createServer((_request, response) => {
-			setTimeout(() => {
-				response.end("delayed-ok");
-			}, 1_250);
+			setTimeout(() => response.end("delayed-ok"), 1_250);
 		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 		const address = server.address();
 		if (!address || typeof address === "string") {
 			throw new Error("Server did not bind to a TCP port");
 		}
+		onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
 		const url = `http://127.0.0.1:${address.port}/interactions`;
+
+		configureHttpDispatcher(100);
+		expect(getSessionHttpFetch({ httpIdleTimeoutMs: 100 })).toBeUndefined();
+
+		// When HTTP_PROXY is set and HTTPS_PROXY is unset, settings.httpProxy must not split HTTPS
+		// onto a separate proxy or break reuse of the matching global CLI dispatcher.
+		vi.stubEnv("HTTP_PROXY", "http://127.0.0.1:8111");
+		vi.stubEnv("HTTPS_PROXY", undefined);
+		vi.stubEnv("https_proxy", undefined);
+		configureHttpDispatcher(100);
+		expect(getSessionHttpFetch({ httpIdleTimeoutMs: 100, httpProxy: "http://127.0.0.1:8222" })).toBeUndefined();
+		vi.stubEnv("HTTP_PROXY", undefined);
+		configureHttpDispatcher(100);
+
+		const globalBefore = undici.getGlobalDispatcher();
+		const longFetch = getSessionHttpFetch({ httpIdleTimeoutMs: 5_000 });
+		expect(longFetch).toBeDefined();
+		expect(undici.getGlobalDispatcher()).toBe(globalBefore);
+
+		await expect(longFetch!(url).then((response) => response.text())).resolves.toBe("delayed-ok");
+		await expect(undici.fetch(url)).rejects.toThrow();
+		expect(getSessionHttpFetch({ httpIdleTimeoutMs: 5_000 })).toBe(longFetch);
+
+		configureHttpDispatcher(5_000);
+		const shortFetch = getSessionHttpFetch({ httpIdleTimeoutMs: 100 });
+		expect(shortFetch).toBeDefined();
+		await expect(shortFetch!(url)).rejects.toThrow();
+		await expect(undici.fetch(url).then((response) => response.text())).resolves.toBe("delayed-ok");
+
+		const activeBeforeCustom = undici.getGlobalDispatcher();
+		const customAgent = new undici.Agent();
 		try {
-			// Simulate a shorter process-wide headersTimeout than the session's configured httpIdleTimeoutMs
-			// (Undici checks headersTimeout on 1-second fastTimer ticks).
-			configureHttpDispatcher(100);
-			expect(getSessionHttpFetch({ httpIdleTimeoutMs: 100 })).toBeUndefined();
-
-			// When HTTP_PROXY is set and HTTPS_PROXY is unset, settings.httpProxy must not split HTTPS
-			// onto a separate proxy or break reuse of the matching global CLI dispatcher.
-			const prevHttpProxy = process.env.HTTP_PROXY;
-			const prevHttpsProxy = process.env.HTTPS_PROXY;
-			const prevLowerHttpsProxy = process.env.https_proxy;
-			try {
-				process.env.HTTP_PROXY = "http://127.0.0.1:8111";
-				delete process.env.HTTPS_PROXY;
-				delete process.env.https_proxy;
-				configureHttpDispatcher(100);
-				expect(getSessionHttpFetch({ httpIdleTimeoutMs: 100, httpProxy: "http://127.0.0.1:8222" })).toBeUndefined();
-			} finally {
-				if (prevHttpProxy === undefined) delete process.env.HTTP_PROXY;
-				else process.env.HTTP_PROXY = prevHttpProxy;
-				if (prevHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
-				else process.env.HTTPS_PROXY = prevHttpsProxy;
-				if (prevLowerHttpsProxy === undefined) delete process.env.https_proxy;
-				else process.env.https_proxy = prevLowerHttpsProxy;
-				configureHttpDispatcher(100);
-			}
-			const globalBefore = undici.getGlobalDispatcher();
-
-			const longFetch = getSessionHttpFetch({ httpIdleTimeoutMs: 5_000 });
-			expect(longFetch).toBeDefined();
-			expect(undici.getGlobalDispatcher()).toBe(globalBefore);
-
-			// Long-timeout session succeeds without loosening the process-wide dispatcher.
-			await expect(longFetch!(url).then((response) => response.text())).resolves.toBe("delayed-ok");
-			await expect(undici.fetch(url)).rejects.toThrow();
-			expect(getSessionHttpFetch({ httpIdleTimeoutMs: 5_000 })).toBe(longFetch);
-
-			// A shorter-timeout session cannot narrow a longer-timeout session either.
-			configureHttpDispatcher(5_000);
-			const shortFetch = getSessionHttpFetch({ httpIdleTimeoutMs: 100 });
-			expect(shortFetch).toBeDefined();
-			await expect(shortFetch!(url)).rejects.toThrow();
-			await expect(undici.fetch(url).then((response) => response.text())).resolves.toBe("delayed-ok");
-
-			// Host overrides of globalThis.fetch or the global Undici dispatcher are preserved.
-			const activeBeforeCustom = undici.getGlobalDispatcher();
-			const customAgent = new undici.Agent();
-			try {
-				undici.setGlobalDispatcher(customAgent);
-				expect(getSessionHttpFetch({ httpIdleTimeoutMs: 1_200_000 })).toBeUndefined();
-			} finally {
-				undici.setGlobalDispatcher(activeBeforeCustom);
-				if (typeof customAgent.close === "function") await customAgent.close();
-			}
-			globalThis.fetch = async () => {
-				throw new Error("Host fetch override");
-			};
+			undici.setGlobalDispatcher(customAgent);
 			expect(getSessionHttpFetch({ httpIdleTimeoutMs: 1_200_000 })).toBeUndefined();
 		} finally {
-			await new Promise<void>((resolve) => server.close(() => resolve()));
+			undici.setGlobalDispatcher(activeBeforeCustom);
+			if (typeof customAgent.close === "function") {
+				await customAgent.close();
+			}
 		}
+		vi.stubGlobal("fetch", async () => {
+			throw new Error("Host fetch override");
+		});
+		expect(getSessionHttpFetch({ httpIdleTimeoutMs: 1_200_000 })).toBeUndefined();
 	});
 
 	it("does not replace host WebSocket or EventSource globals from getSessionHttpFetch", () => {
@@ -500,44 +452,14 @@ console.log("process survived");
 	});
 
 	it("prefers lowercase http_proxy/https_proxy over uppercase env vars, matching Undici EnvHttpProxyAgent", async () => {
-		const origin = http.createServer((_req, res) => {
-			res.writeHead(200, { "content-type": "text/plain" });
-			res.end("origin");
-		});
-		await new Promise<void>((resolve) => origin.listen(0, "127.0.0.1", resolve));
-		const originAddress = origin.address();
-		if (!originAddress || typeof originAddress === "string") throw new Error("Origin missing port");
-
-		const lowercaseRequests: string[] = [];
-		const lowercaseProxy = net.createServer((client) => {
-			client.once("data", (data) => {
-				const [requestLine = ""] = data.toString().split("\r\n");
-				lowercaseRequests.push(requestLine);
-				const upstream = net.connect(originAddress.port, "127.0.0.1", () => {
-					client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-					client.pipe(upstream).pipe(client);
-				});
-				upstream.on("error", () => client.destroy());
-				client.on("error", () => upstream.destroy());
-			});
-		});
-		await new Promise<void>((resolve) => lowercaseProxy.listen(0, "127.0.0.1", resolve));
-		const proxyAddress = lowercaseProxy.address();
-		if (!proxyAddress || typeof proxyAddress === "string") throw new Error("Proxy missing port");
-
-		process.env.http_proxy = `http://127.0.0.1:${proxyAddress.port}`;
-		process.env.HTTP_PROXY = "http://127.0.0.1:1";
-		try {
-			const sessionFetch = getSessionHttpFetch({ httpIdleTimeoutMs: 5_000 });
-			expect(sessionFetch).toBeDefined();
-			const originUrl = `http://127.0.0.1:${originAddress.port}/check`;
-			await expect(sessionFetch!(originUrl).then((response) => response.text())).resolves.toBe("origin");
-			expect(lowercaseRequests).not.toHaveLength(0);
-		} finally {
-			await Promise.all([
-				new Promise<void>((resolve) => lowercaseProxy.close(() => resolve())),
-				new Promise<void>((resolve) => origin.close(() => resolve())),
-			]);
-		}
+		const { originPort, proxyPort, proxyRequestLines } = await startOriginAndConnectProxy();
+		vi.stubEnv("http_proxy", `http://127.0.0.1:${proxyPort}`);
+		vi.stubEnv("HTTP_PROXY", "http://127.0.0.1:1");
+		const sessionFetch = getSessionHttpFetch({ httpIdleTimeoutMs: 5_000 });
+		expect(sessionFetch).toBeDefined();
+		await expect(
+			sessionFetch!(`http://127.0.0.1:${originPort}/check`).then((response) => response.text()),
+		).resolves.toBe("origin");
+		expect(proxyRequestLines).not.toHaveLength(0);
 	});
 });

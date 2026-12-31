@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createModels } from "@earendil-works/pi-ai";
 import {
 	type AnyTask,
@@ -28,6 +29,12 @@ export function deferred<T = void>(): Deferred<T> {
 		reject = fail;
 	});
 	return { promise, resolve, reject };
+}
+
+/** Read a required test result, failing where the expected value is missing. */
+export function required<T>(value: T): NonNullable<T> {
+	assert(value !== undefined && value !== null, "Expected a test result");
+	return value;
 }
 
 /** Reject with the signal's reason once it aborts; for handlers that block until cancelled. */

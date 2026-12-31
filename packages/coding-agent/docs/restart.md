@@ -165,7 +165,7 @@ After building the runtime packages, from `packages/coding-agent`:
 
 ```bash
 node ../../node_modules/vitest/dist/cli.js --run \
-  test/restart-launcher.test.ts test/restart-tui.test.ts --maxWorkers=1
+  test/restart-launcher.test.ts test/restart-tui --maxWorkers=1
 ```
 
 The terminal test requires tmux, uses a private socket and isolated HOME, and makes no network or paid provider calls. Set `PI_TEST_CLI=/installed/release/dist/bundle/cli.js` to test an installed release. Tests verify actual process replacement, same-session resume, continuation exactly once, no replay of completed side effects, explicit extension replacement, and one-shot startup rollback.

@@ -1,9 +1,10 @@
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { Server } from "node:http";
 import { createConnection } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "../src/auth/oauth/callback-server.ts";
 import type { AuthPrompt, ProviderAuthInteraction } from "../src/auth/types.ts";
+import { withListeningServer } from "./oauth-test-helpers.ts";
 
 const nativeFetch = globalThis.fetch;
 
@@ -31,6 +32,17 @@ function pendingPrompt(onPrompt?: (prompt: AuthPrompt) => void): (prompt: AuthPr
 	};
 }
 
+async function withUnhandledRejectionCapture(run: (unhandled: unknown[]) => Promise<void>): Promise<void> {
+	const unhandled: unknown[] = [];
+	const onUnhandled = (reason: unknown) => unhandled.push(reason);
+	process.on("unhandledRejection", onUnhandled);
+	try {
+		await run(unhandled);
+	} finally {
+		process.off("unhandledRejection", onUnhandled);
+	}
+}
+
 describe("OAuth callback server", { concurrent: false }, () => {
 	const servers: { close(): void }[] = [];
 	const start = async <T>(options: Partial<Parameters<typeof startOAuthCallbackServer<T>>[0]> = {}) => {
@@ -48,6 +60,7 @@ describe("OAuth callback server", { concurrent: false }, () => {
 	};
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		for (const server of servers.splice(0)) server.close();
 	});
 
@@ -161,22 +174,18 @@ describe("OAuth callback server", { concurrent: false }, () => {
 	});
 
 	it("closes a listener when cancellation arrives during binding", async () => {
+		const closeSpy = vi.spyOn(Server.prototype, "close");
 		const controller = new AbortController();
 		const starting = start<string>({ signal: controller.signal });
 		controller.abort();
 		await expect(starting).rejects.toThrow("Login cancelled");
+		expect(closeSpy).toHaveBeenCalledOnce();
 	});
 
 	it("fails instead of picking another port when the requested port is taken", async () => {
-		const blocker: Server = createServer();
-		await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
-		try {
-			const address = blocker.address();
-			if (!address || typeof address === "string") throw new Error("blocker did not bind to TCP");
-			await expect(start<string>({ port: address.port })).rejects.toMatchObject({ code: "EADDRINUSE" });
-		} finally {
-			blocker.close();
-		}
+		await withListeningServer(0, "127.0.0.1", async (port) => {
+			await expect(start<string>({ port })).rejects.toMatchObject({ code: "EADDRINUSE" });
+		});
 	});
 
 	// #12724
@@ -209,10 +218,7 @@ describe("OAuth callback server", { concurrent: false }, () => {
 	it("replies HTTP 400 without unhandled rejections for malformed request targets", async () => {
 		const server = await start<string>();
 		const port = Number(new URL(server.redirectUri).port);
-		const unhandled: unknown[] = [];
-		const onUnhandled = (reason: unknown) => unhandled.push(reason);
-		process.on("unhandledRejection", onUnhandled);
-		try {
+		await withUnhandledRejectionCapture(async (unhandled) => {
 			const rawResponse = await new Promise<string>((resolve, reject) => {
 				const socket = createConnection({ host: "127.0.0.1", port }, () => {
 					socket.write("GET http://[invalid/callback HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -233,9 +239,7 @@ describe("OAuth callback server", { concurrent: false }, () => {
 			const valid = await nativeFetch(callbackUrl(server.redirectUri, { code: "ok", state: "expected-state" }));
 			expect(valid.status).toBe(200);
 			await expect(server.wait()).resolves.toBe("completed:ok");
-		} finally {
-			process.off("unhandledRejection", onUnhandled);
-		}
+		});
 	});
 
 	it.each(["resolve", "reject"] as const)(
@@ -277,10 +281,7 @@ describe("OAuth callback server", { concurrent: false }, () => {
 				return deferred.promise;
 			},
 		});
-		const unhandled: unknown[] = [];
-		const onUnhandled = (reason: unknown) => unhandled.push(reason);
-		process.on("unhandledRejection", onUnhandled);
-		try {
+		await withUnhandledRejectionCapture(async (unhandled) => {
 			const responsePromise = nativeFetch(
 				callbackUrl(server.redirectUri, { code: "c", state: "expected-state" }),
 			).catch(() => undefined);
@@ -290,9 +291,7 @@ describe("OAuth callback server", { concurrent: false }, () => {
 			deferred.resolve("too-late");
 			await new Promise((resolve) => setTimeout(resolve, 20));
 			expect(unhandled).toEqual([]);
-		} finally {
-			process.off("unhandledRejection", onUnhandled);
-		}
+		});
 	});
 });
 

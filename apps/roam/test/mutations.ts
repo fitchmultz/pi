@@ -847,7 +847,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/supervisor.ts",
 		find: "if (ended.code === RESTART_EXIT && ended.listened) {",
 		replace: "if (false) {",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-restart.test.ts"],
 		fails: "the supervisor says the server restarts",
 	},
 	{
@@ -855,7 +855,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/supervisor.ts",
 		find: 'if (ended.code === 0 || (!ended.listened && !this.#served)) return { kind: "end" };',
 		replace: 'if (ended.code === 0 || !ended.listened) return { kind: "end" };',
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-restart.test.ts"],
 		fails: "instead of starting the server again",
 	},
 	{
@@ -863,7 +863,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/supervisor.ts",
 		find: "if (tries > TRIES)",
 		replace: "if (false)",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-restart.test.ts"],
 		fails: "the first, the restart's and five tries, no more",
 	},
 	{
@@ -976,7 +976,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/supervisor.ts",
 		find: "if (ended.code === RESTART_EXIT && ended.listened) {",
 		replace: "if (ended.code === RESTART_EXIT) {",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-restart.test.ts"],
 		fails: "one start, not started again at once",
 	},
 	{
@@ -1866,7 +1866,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: 'plugins: [path.join(config, "plugins"), path.join(piFoldersOn(platform, env, home).config, "plugins")],',
 		replace:
 			'plugins: [path.join(piFoldersOn(platform, env, home).config, "plugins"), path.join(config, "plugins")],',
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-subcommands.test.ts"],
 		fails: "each command answers from the most specific folder holding its plugin",
 	},
 	{
@@ -1874,7 +1874,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/root-set.ts",
 		find: "ownRootsOf(policy, input.ownRoots).forEach((root, at) => {",
 		replace: "ownRootsOf(policy, input.ownRoots).slice(0, 1).forEach((root, at) => {",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-subcommands.test.ts"],
 		fails: "family.where unserved",
 	},
 	{
@@ -1882,7 +1882,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/root-set.ts",
 		find: 'layer, stack: "owner" }',
 		replace: "layer }",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-subcommands.test.ts"],
 		fails: "the family's copy of both is shadowed",
 	},
 	{
@@ -1907,7 +1907,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/server.ts",
 		find: "\tawait chmod(path, 0o700);\n}",
 		replace: "}",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-subcommands.test.ts"],
 		fails: "the made plugin root is private",
 	},
 	{
@@ -1915,7 +1915,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/bin.ts",
 		find: "env: { ...process.env, [PINNED_DIRS]: JSON.stringify(dirs) },",
 		replace: "env: process.env,",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-restart.test.ts"],
 		fails: "the restarted server opened the directories its start resolved",
 	},
 	{
@@ -1979,7 +1979,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/supervisor.ts",
 		find: 'if (kind === "listening" && Number.isInteger(port) && (port as number) > 0 && !served) {',
 		replace: 'if (kind !== "start-failed" && !served) {',
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-restart.test.ts"],
 		fails: "an old-style message is no listen",
 	},
 	{
@@ -2003,7 +2003,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/supervisor.ts",
 		find: "diagnostics.keep(ended.failure)",
 		replace: "diagnostics.forget()",
-		tests: ["test/command.test.ts"],
+		tests: ["test/command-restart.test.ts"],
 		fails: "kept before the supervisor ended",
 	},
 	{

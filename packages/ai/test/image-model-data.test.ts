@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildCatalog } from "../catalog/build.ts";
 import google from "../catalog/providers/google.ts";
-import type { CatalogSources } from "../catalog/sources/index.ts";
 import { buildOpenRouterCatalog, type OpenRouterModelListItem } from "../catalog/sources/openrouter.ts";
+import { catalogSources } from "./catalog-sources-fixtures.ts";
 
 const imageOnly: OpenRouterModelListItem = {
 	id: "example/image-model",
@@ -49,31 +49,24 @@ const decisionModel: OpenRouterModelListItem = {
 describe("Google image pricing", () => {
 	it("preserves text-input cache prices when only the image output price is listed", () => {
 		const id = "gemini-image-test";
-		const sources: CatalogSources = {
-			modelsDev: {
-				google: {
-					models: {
-						[id]: {
-							id,
-							name: "Gemini Image",
-							type: "image",
-							modalities: { input: ["text"], output: ["image"] },
-							capabilities: { reasoning: { supported: false }, tools: { supported: false } },
-							api: { "generate-content": { base_url: "https://example.test" } },
-							cost: {
-								text: { input: { unit: "token", price: 2, cache: { read: 0.2, explicit: { write: 0.25 } } } },
-								image: { output: { unit: "token", price: 30 } },
-							},
+		const sources = catalogSources({
+			google: {
+				models: {
+					[id]: {
+						id,
+						name: "Gemini Image",
+						type: "image",
+						modalities: { input: ["text"], output: ["image"] },
+						capabilities: { reasoning: { supported: false }, tools: { supported: false } },
+						api: { "generate-content": { base_url: "https://example.test" } },
+						cost: {
+							text: { input: { unit: "token", price: 2, cache: { read: 0.2, explicit: { write: 0.25 } } } },
+							image: { output: { unit: "token", price: 30 } },
 						},
 					},
 				},
 			},
-			modelsDevDecisions: {},
-			openRouter: { chat: [], images: [], classifiers: [] },
-			aiGateway: { chat: [], classifiers: [] },
-			nvidiaModelIds: new Map(),
-			radius: { chat: [], images: [], classifiers: [] },
-		};
+		});
 
 		expect(buildCatalog([google], sources, true).google.image[0]?.cost).toEqual({
 			input: 2,

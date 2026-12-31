@@ -1,13 +1,7 @@
-import { createInMemoryModelRegistry } from "./model-runtime-test-utils.ts";
-/**
- * Tests for ExtensionRunner - conflict detection, error handling, tool wrapping.
- */
-
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthStorage } from "../src/core/auth-storage.ts";
 import { createEventBus } from "../src/core/event-bus.ts";
 import {
 	createExtensionRuntime,
@@ -15,397 +9,140 @@ import {
 	loadExtensionFromFactory,
 	loadExtensions,
 } from "../src/core/extensions/loader.ts";
-import { ExtensionRunner, emitProjectTrustEvent } from "../src/core/extensions/runner.ts";
-import type {
-	ExtensionActions,
-	ExtensionAPI,
-	ExtensionContextActions,
-	ExtensionFactory,
-	ExtensionUIContext,
-	MarkdownMessageType,
-	ProviderConfig,
-} from "../src/core/extensions/types.ts";
+import { ExtensionRunner } from "../src/core/extensions/runner.ts";
+import type { ExtensionAPI, MarkdownMessageType } from "../src/core/extensions/types.ts";
 import { KeybindingsManager, type KeyId } from "../src/core/keybindings.ts";
-import type { ModelRegistry } from "../src/core/model-registry.ts";
-import type { ScopedModel } from "../src/core/model-resolver.ts";
-import { SessionManager } from "../src/core/session-manager.ts";
-import { buildSystemPrompt } from "../src/core/system-prompt.ts";
-import { assistantMsg } from "./utilities.ts";
+import {
+	createExtensionRunnerFixture,
+	type ExtensionRunnerFixture,
+	extensionActions,
+	extensionContextActions,
+	providerModelConfig,
+} from "./extensions-runner-test-utils.ts";
 
-describe("ExtensionRunner", () => {
-	let tempDir: string;
-	let extensionsDir: string;
-	let sessionManager: SessionManager;
-	let modelRegistry: ModelRegistry;
+describe("ExtensionRunner registration and collection", () => {
+	let fixture: ExtensionRunnerFixture;
 	const defaultKeybindings = new KeybindingsManager().getEffectiveConfig();
+	const pasteImageBinding = defaultKeybindings["app.clipboard.pasteImage"];
+	const pasteImageKey: KeyId = Array.isArray(pasteImageBinding)
+		? (pasteImageBinding[0] ?? "ctrl+v")
+		: (pasteImageBinding ?? "ctrl+v");
 
 	beforeEach(async () => {
-		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-runner-test-"));
-		extensionsDir = path.join(tempDir, "extensions");
-		fs.mkdirSync(extensionsDir);
-		sessionManager = SessionManager.inMemory();
-		modelRegistry = await createInMemoryModelRegistry(AuthStorage.inMemory());
+		fixture = await createExtensionRunnerFixture();
 	});
 
 	afterEach(() => {
-		fs.rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	const providerModelConfig: ProviderConfig = {
-		baseUrl: "https://provider.test/v1",
-		apiKey: "provider-test-key",
-		api: "openai-completions",
-		models: [
-			{
-				id: "instant-model",
-				name: "Instant Model",
-				reasoning: false,
-				input: ["text"],
-				cost: {
-					input: 1,
-					output: 2,
-					cacheRead: 0.1,
-					cacheWrite: 1.25,
-					tiers: [
-						{
-							inputTokensAbove: 272000,
-							input: 2,
-							output: 3,
-							cacheRead: 0.2,
-							cacheWrite: 2.5,
-						},
-					],
-				},
-				contextWindow: 128000,
-				maxTokens: 4096,
-			},
-		],
-	};
-
-	const extensionActions: ExtensionActions = {
-		sendMessage: () => {},
-		sendUserMessage: () => {},
-		appendEntry: () => {},
-		appendUsage: () => {},
-		setSessionName: () => {},
-		getSessionName: () => undefined,
-		setLabel: () => {},
-		getActiveTools: () => [],
-		getAllTools: () => [],
-		getSettings: () => ({}),
-		setActiveTools: () => {},
-		refreshTools: () => {},
-		getCommands: () => [],
-		setModel: async () => false,
-		getThinkingLevel: () => "off",
-		setThinkingLevel: () => {},
-	};
-
-	const extensionContextActions: ExtensionContextActions = {
-		getModel: () => undefined,
-		isIdle: () => true,
-		isProjectTrusted: () => true,
-		getSignal: () => undefined,
-		abort: () => {},
-		hasPendingMessages: () => false,
-		shutdown: () => {},
-		getContextUsage: () => undefined,
-		compact: () => {},
-		getSystemPrompt: () => "",
-		getScopedModels: () => [],
-	};
-
-	describe("scopedModels", () => {
-		it("reflects the getScopedModels context action on ctx.scopedModels", async () => {
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			// Before bindCore the default is an empty list (never undefined).
-			expect(runner.createContext().scopedModels).toEqual([]);
-
-			// After bindCore wires a getScopedModels action, ctx.scopedModels
-			// returns it live (same reference, lazy getter).
-			const scoped = [{ model: { id: "scoped-test" }, thinkingLevel: "high" }] as unknown as ScopedModel[];
-			runner.bindCore(extensionActions, { ...extensionContextActions, getScopedModels: () => scoped });
-			expect(runner.createContext().scopedModels).toBe(scoped);
-		});
-	});
-
-	describe("project_trust", () => {
-		it("continues past undecided handlers and returns the first yes/no decision", async () => {
-			const undecidedPath = path.join(extensionsDir, "undecided.ts");
-			const decidedPath = path.join(extensionsDir, "decided.ts");
-			fs.writeFileSync(
-				undecidedPath,
-				`export default function(pi) {
-	pi.on("project_trust", () => ({ trusted: "undecided", remember: true }));
-}`,
-			);
-			fs.writeFileSync(
-				decidedPath,
-				`export default function(pi) {
-	pi.on("project_trust", () => ({ trusted: "no", remember: true }));
-}`,
-			);
-
-			const extensionsResult = await loadExtensions([undecidedPath, decidedPath], tempDir);
-			const result = await emitProjectTrustEvent(
-				extensionsResult,
-				{ type: "project_trust", cwd: tempDir },
-				{
-					cwd: tempDir,
-					mode: "tui",
-					hasUI: false,
-					ui: {
-						select: async () => undefined,
-						confirm: async () => false,
-						input: async () => undefined,
-						notify: () => {},
-					},
-				},
-			);
-
-			expect(result.result).toEqual({ trusted: "no", remember: true });
-			expect(result.errors).toEqual([]);
-		});
+		fixture.cleanup();
 	});
 
 	describe("shortcut conflicts", () => {
-		it("warns when extension shortcut conflicts with built-in", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+c", {
-						description: "Conflicts with built-in",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "conflict.ts"), extCode);
-
+		it.each([
+			{
+				label: "blocks built-in reserved shortcut",
+				key: "ctrl+c" as KeyId,
+				keybindings: defaultKeybindings,
+				warning: "conflicts with built-in",
+				registered: false,
+			},
+			{
+				label: "allows freed default key when reserved action is rebound",
+				key: "ctrl+p" as KeyId,
+				keybindings: { ...defaultKeybindings, "app.model.cycleForward": "ctrl+n" as KeyId },
+				warning: undefined,
+				registered: true,
+			},
+			{
+				label: "warns but allows non-reserved built-in shortcut",
+				key: pasteImageKey,
+				keybindings: defaultKeybindings,
+				warning: "built-in shortcut for app.clipboard.pasteImage",
+				registered: true,
+			},
+			{
+				label: "blocks rebound reserved action key",
+				key: "ctrl+x" as KeyId,
+				keybindings: { ...defaultKeybindings, "app.interrupt": "ctrl+x" as KeyId },
+				warning: "conflicts with built-in",
+				registered: false,
+			},
+			{
+				label: "blocks key shared between reserved and non-reserved actions",
+				key: "ctrl+p" as KeyId,
+				keybindings: defaultKeybindings,
+				warning: "conflicts with built-in",
+				registered: false,
+			},
+			{
+				label: "blocks multi-key reserved action",
+				key: "ctrl+y" as KeyId,
+				keybindings: { ...defaultKeybindings, "app.clear": ["ctrl+x", "ctrl+y"] as KeyId[] },
+				warning: "conflicts with built-in",
+				registered: false,
+			},
+			{
+				label: "warns but allows multi-key non-reserved action",
+				key: "ctrl+y" as KeyId,
+				keybindings: { ...defaultKeybindings, "app.clipboard.pasteImage": ["ctrl+x", "ctrl+y"] as KeyId[] },
+				warning: "built-in shortcut for app.clipboard.pasteImage",
+				registered: true,
+			},
+		])("$label", async ({ key, keybindings, warning, registered }) => {
 			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const shortcuts = runner.getShortcuts(defaultKeybindings);
-
-			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("conflicts with built-in"));
-			expect(shortcuts.has("ctrl+c")).toBe(false);
-
-			warnSpy.mockRestore();
-		});
-
-		it("allows a shortcut when the reserved set no longer contains the default key", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+p", {
-						description: "Uses freed default",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "rebinding.ts"), extCode);
-
-			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const keybindings = { ...defaultKeybindings, "app.model.cycleForward": "ctrl+n" as KeyId };
+			const { runner } = await fixture.createRunner([
+				(pi) => pi.registerShortcut(key, { description: "test", handler: async () => {} }),
+			]);
 			const shortcuts = runner.getShortcuts(keybindings);
 
-			expect(shortcuts.has("ctrl+p")).toBe(true);
-			expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("conflicts with built-in"));
-
-			warnSpy.mockRestore();
+			expect(shortcuts.has(key)).toBe(registered);
+			if (warning === undefined) {
+				expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("conflicts with built-in"));
+			} else {
+				expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(warning));
+			}
 		});
 
-		it("warns but allows when extension uses non-reserved built-in shortcut", async () => {
-			const pasteImageKey = Array.isArray(defaultKeybindings["app.clipboard.pasteImage"])
-				? (defaultKeybindings["app.clipboard.pasteImage"][0] ?? "")
-				: defaultKeybindings["app.clipboard.pasteImage"];
-			const extCode = `
-				export default function(pi) {
-					pi.registerShortcut("${pasteImageKey}", {
-						description: "Overrides non-reserved",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "non-reserved.ts"), extCode);
-
+		it("warns when two extensions register the same shortcut and keeps the last one", async () => {
 			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const { runner } = await fixture.createRunner([
+				(pi) => pi.registerShortcut("ctrl+shift+x", { description: "First", handler: async () => {} }),
+				(pi) => pi.registerShortcut("ctrl+shift+x", { description: "Second", handler: async () => {} }),
+			]);
 
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
 			const shortcuts = runner.getShortcuts(defaultKeybindings);
-
-			expect(warnSpy).toHaveBeenCalledWith(
-				expect.stringContaining("built-in shortcut for app.clipboard.pasteImage"),
-			);
-			expect(shortcuts.has(pasteImageKey as KeyId)).toBe(true);
-
-			warnSpy.mockRestore();
-		});
-
-		it("blocks shortcuts for reserved actions even when rebound", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+x", {
-						description: "Conflicts with rebound reserved",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "rebound-reserved.ts"), extCode);
-
-			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const keybindings = { ...defaultKeybindings, "app.interrupt": "ctrl+x" as KeyId };
-			const shortcuts = runner.getShortcuts(keybindings);
-
-			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("conflicts with built-in"));
-			expect(shortcuts.has("ctrl+x")).toBe(false);
-
-			warnSpy.mockRestore();
-		});
-
-		it("blocks shortcuts when reserved key is also bound to non-reserved actions", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+p", {
-						description: "Conflicts with shared reserved default",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "shared-reserved.ts"), extCode);
-
-			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const shortcuts = runner.getShortcuts(defaultKeybindings);
-
-			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("conflicts with built-in"));
-			expect(shortcuts.has("ctrl+p")).toBe(false);
-
-			warnSpy.mockRestore();
-		});
-
-		it("blocks shortcuts when reserved action has multiple keys", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+y", {
-						description: "Conflicts with multi-key reserved",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "multi-reserved.ts"), extCode);
-
-			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const keybindings = { ...defaultKeybindings, "app.clear": ["ctrl+x", "ctrl+y"] as KeyId[] };
-			const shortcuts = runner.getShortcuts(keybindings);
-
-			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("conflicts with built-in"));
-			expect(shortcuts.has("ctrl+y")).toBe(false);
-
-			warnSpy.mockRestore();
-		});
-
-		it("warns but allows when non-reserved action has multiple keys", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+y", {
-						description: "Overrides multi-key non-reserved",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "multi-non-reserved.ts"), extCode);
-
-			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const keybindings = { ...defaultKeybindings, "app.clipboard.pasteImage": ["ctrl+x", "ctrl+y"] as KeyId[] };
-			const shortcuts = runner.getShortcuts(keybindings);
-
-			expect(warnSpy).toHaveBeenCalledWith(
-				expect.stringContaining("built-in shortcut for app.clipboard.pasteImage"),
-			);
-			expect(shortcuts.has("ctrl+y")).toBe(true);
-
-			warnSpy.mockRestore();
-		});
-
-		it("warns when two extensions register same shortcut", async () => {
-			// Use a non-reserved shortcut
-			const extCode1 = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+shift+x", {
-						description: "First extension",
-						handler: async () => {},
-					});
-				}
-			`;
-			const extCode2 = `
-				export default function(pi) {
-					pi.registerShortcut("ctrl+shift+x", {
-						description: "Second extension",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "ext1.ts"), extCode1);
-			fs.writeFileSync(path.join(extensionsDir, "ext2.ts"), extCode2);
-
-			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const shortcuts = runner.getShortcuts(defaultKeybindings);
-
 			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("shortcut conflict"));
-			// Last one wins
 			expect(shortcuts.has("ctrl+shift+x")).toBe(true);
-
-			warnSpy.mockRestore();
 		});
 	});
 
 	describe("tool collection", () => {
-		it("collects tools from multiple extensions", async () => {
-			const toolCode = (name: string) => `
-				import { Type } from "typebox";
-				export default function(pi) {
-					pi.registerTool({
-						name: "${name}",
-						label: "${name}",
-						description: "Test tool",
-						parameters: Type.Object({}),
-						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "tool-a.ts"), toolCode("tool_a"));
-			fs.writeFileSync(path.join(extensionsDir, "tool-b.ts"), toolCode("tool_b"));
+		it("collects tools from multiple extensions and keeps the first on duplicate names", async () => {
+			const makeTool = (name: string, description: string) => ({
+				name,
+				label: name,
+				description,
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text" as const, text: "ok" }], details: {} }),
+			});
+			const { runner } = await fixture.createRunner([
+				(pi) => {
+					pi.registerTool(makeTool("tool_a", "a"));
+					pi.registerTool(makeTool("shared", "first"));
+				},
+				(pi) => {
+					pi.registerTool(makeTool("tool_b", "b"));
+					pi.registerTool(makeTool("shared", "second"));
+				},
+			]);
 
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
 			const tools = runner.getAllRegisteredTools();
-
-			expect(tools.length).toBe(2);
-			expect(tools.map((t) => t.definition.name).sort()).toEqual(["tool_a", "tool_b"]);
+			expect(tools.map((t) => t.definition.name).sort()).toEqual(["shared", "tool_a", "tool_b"]);
+			expect(tools.find((t) => t.definition.name === "shared")?.definition.description).toBe("first");
 		});
 
 		// Regression test for #9300.
 		it("rejects extension tools without a parameter schema", async () => {
-			const extensionPath = path.join(extensionsDir, "missing-parameters.js");
+			const extensionPath = path.join(fixture.extensionsDir, "missing-parameters.js");
 			fs.writeFileSync(
 				extensionPath,
 				`export default function(pi) {
@@ -418,8 +155,7 @@ describe("ExtensionRunner", () => {
 }`,
 			);
 
-			const result = await loadExtensions([extensionPath], tempDir);
-
+			const result = await loadExtensions([extensionPath], fixture.tempDir);
 			expect(result.extensions).toHaveLength(0);
 			expect(result.errors).toEqual([
 				{
@@ -428,429 +164,43 @@ describe("ExtensionRunner", () => {
 				},
 			]);
 		});
-
-		it("keeps first tool when two extensions register the same name", async () => {
-			const first = `
-				import { Type } from "typebox";
-				export default function(pi) {
-					pi.registerTool({
-						name: "shared",
-						label: "shared",
-						description: "first",
-						parameters: Type.Object({}),
-						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
-					});
-				}
-			`;
-			const second = `
-				import { Type } from "typebox";
-				export default function(pi) {
-					pi.registerTool({
-						name: "shared",
-						label: "shared",
-						description: "second",
-						parameters: Type.Object({}),
-						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "a-first.ts"), first);
-			fs.writeFileSync(path.join(extensionsDir, "b-second.ts"), second);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const tools = runner.getAllRegisteredTools();
-
-			expect(tools).toHaveLength(1);
-			expect(tools[0]?.definition.description).toBe("first");
-		});
 	});
 
 	describe("command collection", () => {
-		it("collects commands from multiple extensions", async () => {
-			const cmdCode = (name: string) => `
-				export default function(pi) {
-					pi.registerCommand("${name}", {
-						description: "Test command",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "cmd-a.ts"), cmdCode("cmd-a"));
-			fs.writeFileSync(path.join(extensionsDir, "cmd-b.ts"), cmdCode("cmd-b"));
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const commands = runner.getRegisteredCommands();
-
-			expect(commands.length).toBe(2);
-			expect(commands.map((c) => c.name).sort()).toEqual(["cmd-a", "cmd-b"]);
-			expect(commands.map((c) => c.invocationName).sort()).toEqual(["cmd-a", "cmd-b"]);
-		});
-
-		it("gets command by invocation name", async () => {
-			const cmdCode = `
-				export default function(pi) {
-					pi.registerCommand("my-cmd", {
-						description: "My command",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "cmd.ts"), cmdCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			const cmd = runner.getCommand("my-cmd");
-			expect(cmd).toBeDefined();
-			expect(cmd?.name).toBe("my-cmd");
-			expect(cmd?.invocationName).toBe("my-cmd");
-			expect(cmd?.description).toBe("My command");
-
-			const missing = runner.getCommand("not-exists");
-			expect(missing).toBeUndefined();
-		});
-
-		it("suffixes duplicate extension commands in insertion order", async () => {
-			const cmdCode = (description: string) => `
-				export default function(pi) {
-					pi.registerCommand("shared-cmd", {
-						description: "${description}",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "cmd-a.ts"), cmdCode("First command"));
-			fs.writeFileSync(path.join(extensionsDir, "cmd-b.ts"), cmdCode("Second command"));
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const commands = runner.getRegisteredCommands();
-			const diagnostics = runner.getCommandDiagnostics();
-
-			expect(commands).toHaveLength(2);
-			expect(commands.map((command) => command.name)).toEqual(["shared-cmd", "shared-cmd"]);
-			expect(commands.map((command) => command.invocationName)).toEqual(["shared-cmd:1", "shared-cmd:2"]);
-			expect(commands.map((command) => command.description)).toEqual(["First command", "Second command"]);
-			expect(diagnostics).toEqual([]);
-			expect(runner.getCommand("shared-cmd:1")?.description).toBe("First command");
-			expect(runner.getCommand("shared-cmd:2")?.description).toBe("Second command");
-		});
-	});
-
-	describe("context creation", () => {
-		it("exposes the current abort signal on ExtensionContext", async () => {
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const controller = new AbortController();
-
-			runner.bindCore(extensionActions, {
-				...extensionContextActions,
-				getSignal: () => controller.signal,
-			});
-
-			const ctx = runner.createContext();
-			expect(ctx.signal).toBe(controller.signal);
-			expect(ctx.signal?.aborted).toBe(false);
-
-			controller.abort();
-			expect(ctx.signal?.aborted).toBe(true);
-		});
-
-		it("exposes print mode and hasUI false by default", async () => {
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			runner.bindCore(extensionActions, extensionContextActions);
-
-			const ctx = runner.createContext();
-			expect(ctx.mode).toBe("print");
-			expect(ctx.hasUI).toBe(false);
-		});
-
-		it("exposes project trust state on ExtensionContext", async () => {
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			runner.bindCore(extensionActions, {
-				...extensionContextActions,
-				isProjectTrusted: () => false,
-			});
-
-			const ctx = runner.createContext();
-			expect(ctx.isProjectTrusted()).toBe(false);
-		});
-
-		it("exposes rpc mode with hasUI true when an RPC UI context is provided", async () => {
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			runner.bindCore(extensionActions, extensionContextActions);
-			runner.setUIContext({} as ExtensionUIContext, "rpc");
-
-			const ctx = runner.createContext();
-			expect(ctx.mode).toBe("rpc");
-			expect(ctx.hasUI).toBe(true);
-		});
-
-		it("exposes tui mode with hasUI true when a TUI UI context is provided", async () => {
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			runner.bindCore(extensionActions, extensionContextActions);
-			runner.setUIContext({} as ExtensionUIContext, "tui");
-
-			const ctx = runner.createContext();
-			expect(ctx.mode).toBe("tui");
-			expect(ctx.hasUI).toBe(true);
-		});
-	});
-
-	it("shares read-only projections and isolates mixed subscriptions, even for the same callback", async () => {
-		const runtime = createExtensionRuntime();
-		let api!: ExtensionAPI;
-		const extension = await loadExtensionFromFactory(
-			(pi) => {
-				api = pi;
-			},
-			tempDir,
-			createEventBus(),
-			runtime,
-		);
-		const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
-		const message = { role: "user" as const, content: "original", timestamp: 0 };
-		const messages = [message];
-		const receipts = new Map([[message, message]]);
-		const observe = vi.fn();
-		api.on("context_with_system", observe, { readOnly: true });
-		const replacement = [{ ...message, content: "replacement" }];
-		api.on("context_with_system", () => ({ messages: replacement }), { readOnly: true });
-		const clone = vi.spyOn(globalThis, "structuredClone");
-		try {
-			expect(await runner.emitContext(messages, receipts)).toBe(replacement);
-			expect(observe.mock.calls[0][0].messages).toBe(messages);
-			expect(receipts.get(message)).toBe(message);
-			expect(clone.mock.calls.some(([value]) => value === messages)).toBe(false);
-			expect(message.content).toBe("original");
-			for (const phase of ["context_with_system", "context"] as const) {
-				const off = phase === "context" ? api.on("context", observe) : api.on("context_with_system", observe);
-				await runner.emitContext(messages, receipts);
-				expect(receipts.get(message)).not.toBe(message);
-				expect(receipts.get(message)).toEqual(message);
-				off();
-			}
-			await runner.emitContext(messages, receipts);
-			expect(receipts.get(message)).toBe(message);
-		} finally {
-			clone.mockRestore();
-		}
-	});
-
-	it("returns the original transcript without constructing context or cloning when no transforms exist", async () => {
-		const runner = new ExtensionRunner([], createExtensionRuntime(), tempDir, sessionManager, modelRegistry);
-		const create = vi.spyOn(runner, "createContext");
-		const clone = vi.spyOn(globalThis, "structuredClone");
-		const messages = [{ role: "user" as const, content: "original", timestamp: 0 }];
-		try {
-			expect(await runner.emitContext(messages)).toBe(messages);
-			expect(create).not.toHaveBeenCalled();
-			expect(clone).not.toHaveBeenCalled();
-		} finally {
-			clone.mockRestore();
-		}
-	});
-
-	it.each(["context", "context_with_system"])("isolates mutations and associates receipts for %s", async (phase) => {
-		fs.writeFileSync(
-			path.join(extensionsDir, "transform.ts"),
-			`
-			export default function(pi) {
-				pi.on("${phase}", event => { event.messages[0].content = "changed"; });
-			}
-		`,
-		);
-		const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-		const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-		const message = { role: "user" as const, content: "original", timestamp: 0 };
-		const receipts = new Map([[message, message]]);
-		const transformed = await runner.emitContext([message], receipts);
-		expect(transformed[0]).toMatchObject({ content: "changed" });
-		expect(receipts.get(message)).toBe(transformed[0]);
-		expect(message.content).toBe("original");
-	});
-
-	describe("error handling", () => {
-		it("calls error listeners when handler throws", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.on("context", async () => {
-						throw new Error("Handler error!");
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "throws.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			const errors: Array<{ extensionPath: string; event: string; error: string }> = [];
-			runner.onError((err) => {
-				errors.push(err);
-			});
-
-			// Emit context event which will trigger the throwing handler
-			await runner.emitContext([]);
-
-			expect(errors.length).toBe(1);
-			expect(errors[0].error).toContain("Handler error!");
-			expect(errors[0].event).toBe("context");
-		});
-
-		// Regression test for #9068.
-		it("fails closed when a user_bash handler throws", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.on("user_bash", async () => {
-						throw new Error("Routing failed");
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "throws.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const errors: Array<{ event: string; error: string }> = [];
-			runner.onError((error) => errors.push(error));
-
-			await expect(
-				runner.emitUserBash({ type: "user_bash", command: "pwd", excludeFromContext: false, cwd: tempDir }),
-			).rejects.toThrow("Routing failed");
-			expect(errors).toMatchObject([{ event: "user_bash", error: "Routing failed" }]);
-		});
-
-		// Regression test for #9068.
-		it.each([
-			["an empty object", "{}"],
-			["null operations", "{ operations: null }"],
-			["operations without exec", "{ operations: {} }"],
-			["a null result", "{ result: null }"],
-			["an incomplete result", '{ result: { output: "handled" } }'],
-			[
-				"operations and a result",
-				'{ operations: { exec: async () => ({ exitCode: 0 }) }, result: { output: "handled", exitCode: 0, cancelled: false, truncated: false } }',
-			],
-		])("fails closed when a user_bash handler returns %s", async (_description, handlerResult) => {
-			const extCode = `
-				export default function(pi) {
-					pi.on("user_bash", async () => (${handlerResult}));
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "invalid-result.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const errors: Array<{ event: string; error: string }> = [];
-			runner.onError((error) => errors.push(error));
-
-			await expect(
-				runner.emitUserBash({ type: "user_bash", command: "pwd", excludeFromContext: false, cwd: tempDir }),
-			).rejects.toThrow("Invalid user_bash handler result");
-			expect(errors).toMatchObject([
-				{ event: "user_bash", error: expect.stringContaining("Invalid user_bash handler result") },
-			]);
-		});
-
-		it("accepts valid user_bash operations and result overrides", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.on("user_bash", async (event) => {
-						if (event.command === "operations") {
-							return { operations: { exec: async () => ({ exitCode: 0 }) } };
-						}
-						return { result: { output: "handled", exitCode: 0, cancelled: false, truncated: false } };
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "valid-results.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const event = { type: "user_bash" as const, excludeFromContext: false, cwd: tempDir };
-
-			const operations = await runner.emitUserBash({ ...event, command: "operations" });
-			expect(operations).toEqual({ operations: { exec: expect.any(Function) } });
-			await expect(runner.emitUserBash({ ...event, command: "result" })).resolves.toEqual({
-				result: { output: "handled", exitCode: 0, cancelled: false, truncated: false },
-			});
-		});
-
-		it("reports a background_work handler that throws and keeps the work of the others", async () => {
-			const runtime = createExtensionRuntime();
-			const eventBus = createEventBus();
-			const item = (id: string) => ({ id, description: `${id} work`, cancel: async () => {} });
-			const first = await loadExtensionFromFactory(
+		it("collects commands, looks them up by invocation name, and suffixes duplicates in insertion order", async () => {
+			const { runner } = await fixture.createRunner([
 				(pi) => {
-					pi.on("background_work", () => ({ work: [item("first")] }));
-					pi.on("background_work", () => {
-						throw new Error("report failed");
-					});
-					pi.on("background_work", () => {});
+					pi.registerCommand("cmd-a", { description: "A", handler: async () => {} });
+					pi.registerCommand("shared-cmd", { description: "First", handler: async () => {} });
 				},
-				tempDir,
-				eventBus,
-				runtime,
-			);
-			const second = await loadExtensionFromFactory(
 				(pi) => {
-					pi.on("background_work", async () => ({ work: [item("second")] }));
+					pi.registerCommand("cmd-b", { description: "B", handler: async () => {} });
+					pi.registerCommand("shared-cmd", { description: "Second", handler: async () => {} });
 				},
-				tempDir,
-				eventBus,
-				runtime,
-			);
-			const runner = new ExtensionRunner([first, second], runtime, tempDir, sessionManager, modelRegistry);
-			const errors: Array<{ extensionPath: string; event: string; error: string }> = [];
-			runner.onError((error) => errors.push(error));
-
-			const work = await runner.emitBackgroundWork();
-
-			expect(work.map(({ id }) => id)).toEqual(["first", "second"]);
-			expect(errors).toMatchObject([
-				{ extensionPath: first.path, event: "background_work", error: "report failed" },
 			]);
+
+			const commands = runner.getRegisteredCommands();
+			expect(commands.map((c) => c.invocationName)).toEqual(["cmd-a", "shared-cmd:1", "cmd-b", "shared-cmd:2"]);
+			expect(runner.getCommandDiagnostics()).toEqual([]);
+			expect(runner.getCommand("cmd-a")).toMatchObject({ name: "cmd-a", invocationName: "cmd-a", description: "A" });
+			expect(runner.getCommand("shared-cmd:1")?.description).toBe("First");
+			expect(runner.getCommand("shared-cmd:2")?.description).toBe("Second");
+			expect(runner.getCommand("not-exists")).toBeUndefined();
 		});
 	});
 
-	describe("message and entry renderers", () => {
-		it("gets Markdown transformers in extension load order", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerMarkdownTransformer((markdown) => markdown);
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "markdown-renderer-a.ts"), extCode);
-			fs.writeFileSync(path.join(extensionsDir, "markdown-renderer-b.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			expect(runner.getMarkdownTransformers()).toHaveLength(2);
-		});
-
-		it("runs Markdown transformers only on their message types", async () => {
-			fs.writeFileSync(
-				path.join(extensionsDir, "markdown-default.ts"),
-				`export default function(pi) { pi.registerMarkdownTransformer((markdown) => markdown + " default"); }`,
-			);
-			fs.writeFileSync(
-				path.join(extensionsDir, "markdown-opt-in.ts"),
-				`export default function(pi) {
-					pi.registerMarkdownTransformer((markdown) => markdown + " opt-in", {
+	describe("renderers and transformers", () => {
+		it("runs Markdown transformers in load order only on matching message types", async () => {
+			const { runner } = await fixture.createRunner([
+				(pi) => pi.registerMarkdownTransformer((markdown) => `${markdown} default`),
+				(pi) =>
+					pi.registerMarkdownTransformer((markdown) => `${markdown} opt-in`, {
 						messageTypes: ["assistant", "changelog"],
-					});
-				}`,
-			);
+					}),
+			]);
 
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
 			const transformers = runner.getMarkdownTransformers();
+			expect(transformers).toHaveLength(2);
 			const apply = (messageType: MarkdownMessageType) =>
 				transformers.reduce(
 					(markdown, transformer) =>
@@ -865,107 +215,59 @@ describe("ExtensionRunner", () => {
 			expect(apply("custom")).toBe("text");
 		});
 
-		it("gets message renderer by type", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerMessageRenderer("my-type", (message, options, theme) => null);
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "renderer.ts"), extCode);
+		it("looks up message and entry renderers by type", async () => {
+			const { runner } = await fixture.createRunner([
+				(pi) => {
+					pi.registerMessageRenderer("my-type", () => undefined);
+					pi.registerEntryRenderer("my-entry", () => undefined);
+				},
+			]);
 
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			const renderer = runner.getMessageRenderer("my-type");
-			expect(renderer).toBeDefined();
-
-			const missing = runner.getMessageRenderer("not-exists");
-			expect(missing).toBeUndefined();
-		});
-
-		it("gets entry renderer by type", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerEntryRenderer("my-entry", (entry, options, theme) => null);
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "entry-renderer.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
+			expect(runner.getMessageRenderer("my-type")).toBeDefined();
+			expect(runner.getMessageRenderer("not-exists")).toBeUndefined();
 			expect(runner.getEntryRenderer("my-entry")).toBeDefined();
 			expect(runner.getEntryRenderer("not-exists")).toBeUndefined();
+		});
+
+		// Issue #10285: the MCP extension renders calls to tools that are not registered.
+		it("resolves tool renderers in extension load order, each able to defer to the next", async () => {
+			const renderCall = () => ({ render: () => [], invalidate: () => {} });
+			const { runner } = await fixture.createRunner([
+				(pi) => pi.registerToolRenderer((toolName, next) => (toolName === "a" ? { renderCall } : next())),
+				(pi) => pi.registerToolRenderer((_toolName, next) => next() ?? { renderShell: "self" }),
+			]);
+
+			expect(runner.resolveToolRenderers("a", () => undefined)).toEqual({ renderCall });
+			expect(runner.resolveToolRenderers("b", () => undefined)).toEqual({ renderShell: "self" });
+			expect(runner.resolveToolRenderers("b", () => ({ renderCall }))).toEqual({ renderCall });
 		});
 	});
 
 	describe("flags", () => {
-		it("collects flags from extensions", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerFlag("my-flag", {
-						description: "My flag",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "with-flag.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const flags = runner.getFlags();
-
-			expect(flags.has("my-flag")).toBe(true);
-		});
-
 		it.each([true, undefined])("keeps the first duplicate flag's default (%s)", async (defaultValue) => {
-			const first = `
-				export default function(pi) {
-					pi.registerFlag("shared-flag", {
-						description: "first",
-						type: "boolean",
-						default: ${defaultValue},
-					});
-				}
-			`;
-			const second = `
-				export default function(pi) {
-					pi.registerFlag("shared-flag", {
-						description: "second",
-						type: "string",
-						default: "later",
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "a-first.ts"), first);
-			fs.writeFileSync(path.join(extensionsDir, "b-second.ts"), second);
+			const { runner, runtime, extensions } = await fixture.createRunner([
+				(pi) => pi.registerFlag("shared-flag", { description: "first", type: "boolean", default: defaultValue }),
+				(pi) => pi.registerFlag("shared-flag", { description: "second", type: "string", default: "later" }),
+			]);
 
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const flags = runner.getFlags();
-
-			expect(flags.get("shared-flag")?.description).toBe("first");
-			expect(result.runtime.flagValues.get("shared-flag")).toBe(defaultValue);
-			expect(result.extensions[1]?.flags.has("shared-flag")).toBe(false);
+			expect(runner.getFlags().get("shared-flag")?.description).toBe("first");
+			expect(runtime.flagValues.get("shared-flag")).toBe(defaultValue);
+			expect(extensions[1]?.flags.has("shared-flag")).toBe(false);
 		});
 
-		it("keeps the first definition when the owner repeats registration in its factory or after loading", async () => {
-			const runtime = createExtensionRuntime();
+		it("keeps the first definition when the owner repeats registration, and sets/resets flag values", async () => {
 			let api!: ExtensionAPI;
-			const extension = await loadExtensionFromFactory(
+			const { runner, runtime } = await fixture.createRunner([
 				(pi) => {
 					api = pi;
 					pi.registerFlag("shared", { type: "boolean", default: false });
 					pi.registerFlag("shared", { type: "string", default: "factory duplicate" });
 				},
-				tempDir,
-				createEventBus(),
-				runtime,
-			);
-			const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
+			]);
 
 			expect(runner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: false });
 			runner.setFlagValue("shared", true);
+			expect(runtime.flagValues.get("shared")).toBe(true);
 			api.registerFlag("shared", { type: "string", default: "active duplicate" });
 			expect(api.getFlag("shared")).toBe(true);
 			expect(runner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: false });
@@ -983,19 +285,25 @@ describe("ExtensionRunner", () => {
 					await finishFactory.promise;
 					expect(pi.getFlag("shared")).toBeUndefined();
 				},
-				tempDir,
+				fixture.tempDir,
 				eventBus,
 				runtime,
 			);
 			const owner = await loadExtensionFromFactory(
 				(pi) => pi.registerFlag("shared", { type: "boolean", default: true }),
-				tempDir,
+				fixture.tempDir,
 				eventBus,
 				runtime,
 			);
 			finishFactory.resolve();
 			const other = await pending;
-			const runner = new ExtensionRunner([other, owner], runtime, tempDir, sessionManager, modelRegistry);
+			const runner = new ExtensionRunner(
+				[other, owner],
+				runtime,
+				fixture.tempDir,
+				fixture.sessionManager,
+				fixture.modelRegistry,
+			);
 
 			expect(other.flags.has("shared")).toBe(false);
 			expect(runner.getFlags().get("shared")).toMatchObject({ type: "boolean", default: true });
@@ -1003,394 +311,17 @@ describe("ExtensionRunner", () => {
 		});
 
 		it("rejects default values that do not match the flag type", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerFlag("safe-mode", {
-						type: "boolean",
-						default: "false",
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "bad-flag-default.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			fs.writeFileSync(
+				path.join(fixture.extensionsDir, "bad-flag-default.ts"),
+				`export default function(pi) { pi.registerFlag("safe-mode", { type: "boolean", default: "false" }); }`,
+			);
+			const result = await discoverAndLoadExtensions([], fixture.tempDir, fixture.tempDir);
 
 			expect(result.extensions).toHaveLength(0);
 			expect(result.errors[0]?.error).toContain(
 				'Invalid default for flag "safe-mode": expected boolean, got string',
 			);
 			expect(result.runtime.flagValues.has("safe-mode")).toBe(false);
-		});
-
-		it("can set flag values", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.registerFlag("test-flag", {
-						description: "Test flag",
-						handler: async () => {},
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "flag.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			// Setting a flag value should not throw
-			runner.setFlagValue("--test-flag", true);
-
-			// The flag values are stored in the shared runtime
-			expect(result.runtime.flagValues.get("--test-flag")).toBe(true);
-		});
-	});
-
-	describe("before_agent_start", () => {
-		it("keeps ctx.getSystemPrompt() in sync with chained system prompt updates", async () => {
-			const extCode1 = `
-				export default function(pi) {
-					pi.on("before_agent_start", async (_event, ctx) => {
-						return {
-							systemPrompt: ctx.getSystemPrompt() + "\\nfirst",
-						};
-					});
-				}
-			`;
-			const extCode2 = `
-				export default function(pi) {
-					pi.on("before_agent_start", async (_event, ctx) => {
-						return {
-							systemPrompt: ctx.getSystemPrompt() + "\\nsecond",
-						};
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "before-agent-start-1.ts"), extCode1);
-			fs.writeFileSync(path.join(extensionsDir, "before-agent-start-2.ts"), extCode2);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			expect(result.errors).toEqual([]);
-			expect(result.extensions).toHaveLength(2);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const errors: string[] = [];
-			runner.onError((error) => errors.push(error.error));
-			runner.bindCore(extensionActions, extensionContextActions);
-
-			const chained = await runner.emitBeforeAgentStart(
-				{ messageType: "user", prompt: "hello" },
-				{
-					cwd: tempDir,
-					customPrompt: "base",
-				},
-			);
-
-			expect(errors).toEqual([]);
-			expect(chained.messages).toEqual([]);
-			expect(buildSystemPrompt(chained.systemPromptOptions)).toMatch(/base[\s\S]*\nfirst\nsecond$/);
-		});
-	});
-
-	// Issue #10285: the MCP extension renders calls to tools that are not registered.
-	it("resolves tool renderers in extension load order, each able to defer to the next", async () => {
-		const runtime = createExtensionRuntime();
-		const eventBus = createEventBus();
-		const renderCall = () => ({ render: () => [], invalidate: () => {} });
-		const first = await loadExtensionFromFactory(
-			(pi) => pi.registerToolRenderer((toolName, next) => (toolName === "a" ? { renderCall } : next())),
-			tempDir,
-			eventBus,
-			runtime,
-		);
-		const second = await loadExtensionFromFactory(
-			(pi) => pi.registerToolRenderer((_toolName, next) => next() ?? { renderShell: "self" }),
-			tempDir,
-			eventBus,
-			runtime,
-		);
-		const runner = new ExtensionRunner([first, second], runtime, tempDir, sessionManager, modelRegistry);
-
-		expect(runner.resolveToolRenderers("a", () => undefined)).toEqual({ renderCall });
-		expect(runner.resolveToolRenderers("b", () => undefined)).toEqual({ renderShell: "self" });
-		expect(runner.resolveToolRenderers("b", () => ({ renderCall }))).toEqual({ renderCall });
-	});
-
-	describe("boundary chaining", () => {
-		it("materializes empty previews only on read, once per handler or result", async () => {
-			const runtime = createExtensionRuntime();
-			let readContext = false;
-			const extension = await loadExtensionFromFactory(
-				(pi) => {
-					pi.on("agent_before_settle", (event) => {
-						if (!readContext) return;
-						expect(event.context.canContinue).toBe(false);
-						expect(event.context.pendingMessages).toEqual([]);
-					});
-					pi.on("agent_before_settle", (event) => ({ entries: event.entries }));
-					pi.on("agent_before_settle", () => ({ continue: true }));
-				},
-				tempDir,
-				createEventBus(),
-				runtime,
-			);
-			const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
-			const buildContext = vi.fn(() => ({
-				contextEntries: [],
-				contextMessages: [],
-				llmMessages: [],
-				pendingMessages: [],
-				canContinue: false,
-			}));
-
-			const result = await runner.emitBoundary({ type: "agent_before_settle", outcome: "completed" }, buildContext);
-
-			expect(buildContext).not.toHaveBeenCalled();
-			expect(result.entries).toEqual([]);
-			expect(result.continue).toBe(true);
-			expect(result.valid).toBe(true);
-			expect(result.context.canContinue).toBe(false);
-			expect(result.context.pendingMessages).toEqual([]);
-			expect(buildContext).toHaveBeenCalledTimes(1);
-
-			readContext = true;
-			buildContext.mockClear();
-			await runner.emitBoundary({ type: "agent_before_settle", outcome: "completed" }, buildContext);
-			expect(buildContext).toHaveBeenCalledTimes(1);
-		});
-
-		it("chains shared draft proposals and preserves omitted result fields", async () => {
-			const runtime = createExtensionRuntime();
-			const eventBus = createEventBus();
-			const observations: Array<{ entries: number; continuation: boolean; preview: number }> = [];
-			const first = await loadExtensionFromFactory(
-				(pi) => {
-					pi.on("agent_before_settle", (event) => {
-						observations.push({
-							entries: event.entries.length,
-							continuation: event.continue,
-							preview: event.context.contextEntries.length,
-						});
-						event.entries.push({ type: "custom", customType: "first", data: 1 });
-						return { continue: true };
-					});
-				},
-				tempDir,
-				eventBus,
-				runtime,
-				"<inline:first>",
-			);
-			const second = await loadExtensionFromFactory(
-				(pi) => {
-					pi.on("agent_before_settle", (event) => {
-						observations.push({
-							entries: event.entries.length,
-							continuation: event.continue,
-							preview: event.context.contextEntries.length,
-						});
-						return { entries: [] };
-					});
-				},
-				tempDir,
-				eventBus,
-				runtime,
-				"<inline:second>",
-			);
-			const runner = new ExtensionRunner([first, second], runtime, tempDir, sessionManager, modelRegistry);
-
-			const result = await runner.emitBoundary({ type: "agent_before_settle", outcome: "completed" }, (entries) => ({
-				contextEntries: entries.map((entry, index) => ({
-					sourceEntry: {
-						type: "custom",
-						id: `draft-${index}`,
-						parentId: null,
-						timestamp: "",
-						customType: entry.type,
-					},
-					messages: [],
-				})),
-				contextMessages: [],
-				llmMessages: [],
-				pendingMessages: [],
-				canContinue: false,
-			}));
-
-			expect(observations).toEqual([
-				{ entries: 0, continuation: false, preview: 0 },
-				{ entries: 1, continuation: true, preview: 1 },
-			]);
-			expect(result.entries).toEqual([]);
-			expect(result.continue).toBe(true);
-		});
-
-		it.each([true, false])("reports invalid boundary previews (repaired: %s)", async (repair) => {
-			const runtime = createExtensionRuntime();
-			let secondRan = false;
-			const first = await loadExtensionFromFactory(
-				(pi) => {
-					pi.on("agent_before_settle", () => ({
-						entries: [{ type: "context_edit", targetId: "missing", replacement: null }],
-					}));
-				},
-				tempDir,
-				createEventBus(),
-				runtime,
-				"<inline:invalid>",
-			);
-			const second = await loadExtensionFromFactory(
-				(pi) => {
-					pi.on("agent_before_settle", (event) => {
-						secondRan = true;
-						expect(event.entries).toHaveLength(1);
-						return repair ? { entries: [] } : undefined;
-					});
-				},
-				tempDir,
-				createEventBus(),
-				runtime,
-				"<inline:repair>",
-			);
-			const runner = new ExtensionRunner([first, second], runtime, tempDir, sessionManager, modelRegistry);
-			const errors: string[] = [];
-			runner.onError((error) => errors.push(error.error));
-
-			const result = await runner.emitBoundary({ type: "agent_before_settle", outcome: "completed" }, (entries) => {
-				if (entries.some((entry) => entry.type === "context_edit")) throw new Error("Entry missing not found");
-				return {
-					contextEntries: [],
-					contextMessages: [],
-					llmMessages: [],
-					pendingMessages: [],
-					canContinue: false,
-				};
-			});
-
-			expect(secondRan).toBe(true);
-			expect(errors).toContain("Invalid boundary entries: Entry missing not found");
-			expect(result.entries).toEqual([]);
-			expect(result.valid).toBe(repair);
-			if (!repair) {
-				expect(result.continue).toBe(false);
-				expect(result.context.canContinue).toBe(false);
-			}
-		});
-
-		it("keeps shared mutations made before a handler throws", async () => {
-			const runtime = createExtensionRuntime();
-			const extension = await loadExtensionFromFactory(
-				(pi) => {
-					pi.on("agent_before_settle", (event) => {
-						event.entries.push({ type: "custom", customType: "kept" });
-						throw new Error("boundary failed");
-					});
-				},
-				tempDir,
-				createEventBus(),
-				runtime,
-			);
-			const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
-			const errors: string[] = [];
-			runner.onError((error) => errors.push(error.error));
-
-			const result = await runner.emitBoundary({ type: "agent_before_settle", outcome: "completed" }, () => ({
-				contextEntries: [],
-				contextMessages: [],
-				llmMessages: [],
-				pendingMessages: [],
-				canContinue: false,
-			}));
-
-			expect(result.entries).toMatchObject([{ type: "custom", customType: "kept" }]);
-			expect(errors).toEqual(["boundary failed"]);
-		});
-	});
-
-	describe("tool_result chaining", () => {
-		it("chains content modifications across handlers", async () => {
-			const extCode1 = `
-				export default function(pi) {
-					pi.on("tool_result", async (event) => {
-						return {
-							content: [...event.content, { type: "text", text: "ext1" }],
-						};
-					});
-				}
-			`;
-			const extCode2 = `
-				export default function(pi) {
-					pi.on("tool_result", async (event) => {
-						return {
-							content: [...event.content, { type: "text", text: "ext2" }],
-						};
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "tool-result-1.ts"), extCode1);
-			fs.writeFileSync(path.join(extensionsDir, "tool-result-2.ts"), extCode2);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			const chained = await runner.emitToolResult({
-				type: "tool_result",
-				toolName: "my_tool",
-				toolCallId: "call-1",
-				input: {},
-				content: [{ type: "text", text: "base" }],
-				details: { initial: true },
-				isError: false,
-			});
-
-			expect(chained).toBeDefined();
-			const chainedContent = chained?.content;
-			expect(chainedContent).toBeDefined();
-			expect(chainedContent![0]).toEqual({ type: "text", text: "base" });
-			expect(chainedContent).toHaveLength(3);
-			const appendedText = chainedContent!
-				.slice(1)
-				.filter((item): item is { type: "text"; text: string } => item.type === "text")
-				.map((item) => item.text);
-			expect(appendedText.sort()).toEqual(["ext1", "ext2"]);
-		});
-
-		it("preserves previous modifications when later handlers return partial patches", async () => {
-			const extCode1 = `
-				export default function(pi) {
-					pi.on("tool_result", async () => {
-						return {
-							content: [{ type: "text", text: "first" }],
-							details: { source: "ext1" },
-						};
-					});
-				}
-			`;
-			const extCode2 = `
-				export default function(pi) {
-					pi.on("tool_result", async () => {
-						return {
-							isError: true,
-						};
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "tool-result-partial-1.ts"), extCode1);
-			fs.writeFileSync(path.join(extensionsDir, "tool-result-partial-2.ts"), extCode2);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			const chained = await runner.emitToolResult({
-				type: "tool_result",
-				toolName: "my_tool",
-				toolCallId: "call-2",
-				input: {},
-				content: [{ type: "text", text: "base" }],
-				details: { initial: true },
-				isError: false,
-			});
-
-			expect(chained).toEqual({
-				content: [{ type: "text", text: "first" }],
-				details: { source: "ext1" },
-				isError: true,
-			});
 		});
 	});
 
@@ -1400,14 +331,20 @@ describe("ExtensionRunner", () => {
 			runtime.registerProvider(
 				"broken-provider",
 				{
-					streamSimple: (() => {
+					streamSimple: () => {
 						throw new Error("should not run");
-					}) as any,
+					},
 				},
 				"/tmp/broken-extension.ts",
 			);
 
-			const runner = new ExtensionRunner([], runtime, tempDir, sessionManager, modelRegistry);
+			const runner = new ExtensionRunner(
+				[],
+				runtime,
+				fixture.tempDir,
+				fixture.sessionManager,
+				fixture.modelRegistry,
+			);
 			const errors: string[] = [];
 			runner.onError((error) => errors.push(`${error.extensionPath}: ${error.error}`));
 
@@ -1415,368 +352,41 @@ describe("ExtensionRunner", () => {
 			expect(errors).toEqual([
 				'/tmp/broken-extension.ts: Provider broken-provider: "api" is required when registering streamSimple.',
 			]);
-			await expect(modelRegistry.refresh()).resolves.toMatchObject({ aborted: false });
+			await expect(fixture.modelRegistry.refresh()).resolves.toMatchObject({ aborted: false });
 		});
 
-		it("pre-bind unregister removes all queued registrations for a provider", () => {
+		it("queues pre-bind registrations, clears on pre-bind unregister, and applies post-bind changes immediately", () => {
 			const runtime = createExtensionRuntime();
-
 			runtime.registerProvider("queued-provider", providerModelConfig);
+			const firstModel = providerModelConfig.models?.[0];
+			if (firstModel === undefined) {
+				throw new Error("Expected providerModelConfig model");
+			}
 			runtime.registerProvider("queued-provider", {
 				...providerModelConfig,
-				models: [
-					{
-						id: "instant-model-2",
-						name: "Instant Model 2",
-						reasoning: false,
-						input: ["text"],
-						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-						contextWindow: 128000,
-						maxTokens: 4096,
-					},
-				],
+				models: [{ ...firstModel, id: "instant-model-2", name: "Instant Model 2" }],
 			});
 			expect(runtime.pendingProviderRegistrations).toHaveLength(2);
-
 			runtime.unregisterProvider("queued-provider");
 			expect(runtime.pendingProviderRegistrations).toHaveLength(0);
-		});
 
-		it("post-bind register and unregister take effect immediately", () => {
-			const runtime = createExtensionRuntime();
-			const runner = new ExtensionRunner([], runtime, tempDir, sessionManager, modelRegistry);
-
+			const runner = new ExtensionRunner(
+				[],
+				runtime,
+				fixture.tempDir,
+				fixture.sessionManager,
+				fixture.modelRegistry,
+			);
 			runner.bindCore(extensionActions, extensionContextActions);
-			expect(runtime.pendingProviderRegistrations).toHaveLength(0);
 
 			runtime.registerProvider("instant-provider", providerModelConfig);
 			expect(runtime.pendingProviderRegistrations).toHaveLength(0);
-			expect(modelRegistry.find("instant-provider", "instant-model")?.cost.tiers).toEqual([
-				{
-					inputTokensAbove: 272000,
-					input: 2,
-					output: 3,
-					cacheRead: 0.2,
-					cacheWrite: 2.5,
-				},
+			expect(fixture.modelRegistry.find("instant-provider", "instant-model")?.cost.tiers).toEqual([
+				{ inputTokensAbove: 272000, input: 2, output: 3, cacheRead: 0.2, cacheWrite: 2.5 },
 			]);
 
 			runtime.unregisterProvider("instant-provider");
-			expect(modelRegistry.find("instant-provider", "instant-model")).toBeUndefined();
-		});
-	});
-
-	describe("command context", () => {
-		it("passes fork options through to the bound handler", async () => {
-			const runtime = createExtensionRuntime();
-			const runner = new ExtensionRunner([], runtime, tempDir, sessionManager, modelRegistry);
-			const fork = vi.fn(async () => ({ cancelled: false }));
-
-			runner.bindCommandContext({
-				waitForIdle: async () => {},
-				newSession: async () => ({ cancelled: false }),
-				fork,
-				navigateTree: async () => ({ cancelled: false }),
-				switchSession: async () => ({ cancelled: false }),
-				reload: async () => {},
-			});
-
-			const commandContext = runner.createCommandContext();
-			await commandContext.fork("entry-1");
-			expect(fork).toHaveBeenCalledWith("entry-1", undefined);
-
-			await commandContext.fork("entry-2", { position: "at" });
-			expect(fork).toHaveBeenLastCalledWith("entry-2", { position: "at" });
-		});
-	});
-
-	// #8967: event handler unsubscription must not disturb other registrations.
-	describe("event subscriptions", () => {
-		async function loadSubscriptionExtension(factory: ExtensionFactory) {
-			const runtime = createExtensionRuntime();
-			const extension = await loadExtensionFromFactory(factory, tempDir, createEventBus(), runtime);
-			const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
-			return { extension, runner };
-		}
-
-		it("allows self-removal without skipping neighboring handlers", async () => {
-			const calls: string[] = [];
-			const { runner } = await loadSubscriptionExtension((pi) => {
-				const unsubscribe = pi.on("agent_end", () => {
-					calls.push("A");
-					unsubscribe();
-				});
-				pi.on("agent_end", () => {
-					calls.push("B");
-				});
-			});
-
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["A", "B"]);
-
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["A", "B", "B"]);
-		});
-
-		it("removes duplicate registrations independently and cleans up the last handler", async () => {
-			const calls: string[] = [];
-			const unsubscribers: Array<() => void> = [];
-			const { extension, runner } = await loadSubscriptionExtension((pi) => {
-				const shared = () => {
-					calls.push("shared");
-				};
-				unsubscribers.push(pi.on("agent_end", shared));
-				unsubscribers.push(
-					pi.on("agent_end", () => {
-						calls.push("B");
-					}),
-				);
-				unsubscribers.push(pi.on("agent_end", shared));
-			});
-			const [stopFirst, stopB, stopSecond] = unsubscribers;
-
-			stopSecond();
-			stopSecond();
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["shared", "B"]);
-
-			stopFirst();
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["shared", "B", "B"]);
-
-			stopB();
-			expect(extension.handlers.has("agent_end")).toBe(false);
-		});
-
-		it("keeps removed pending handlers in the current dispatch", async () => {
-			const calls: string[] = [];
-			const { runner } = await loadSubscriptionExtension((pi) => {
-				pi.on("agent_end", () => {
-					calls.push("A");
-					stopB();
-				});
-				const stopB = pi.on("agent_end", () => {
-					calls.push("B");
-				});
-				pi.on("agent_end", () => {
-					calls.push("C");
-				});
-			});
-
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["A", "B", "C"]);
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["A", "B", "C", "A", "C"]);
-		});
-
-		it("defers registrations made during dispatch until the next dispatch", async () => {
-			const calls: string[] = [];
-			const { runner } = await loadSubscriptionExtension((pi) => {
-				pi.on("agent_end", () => {
-					calls.push("A");
-					pi.on("agent_end", () => {
-						calls.push("C");
-					});
-				});
-				pi.on("agent_end", () => {
-					calls.push("B");
-				});
-			});
-
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["A", "B"]);
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["A", "B", "A", "B", "C"]);
-		});
-
-		it("uses a fresh handler list for nested dispatches", async () => {
-			const calls: string[] = [];
-			const { runner } = await loadSubscriptionExtension((pi) => {
-				const stopA = pi.on("agent_end", async () => {
-					calls.push("A");
-					stopA();
-					stopB();
-					pi.on("agent_end", () => {
-						calls.push("C");
-					});
-					await runner.emit({ type: "agent_end", messages: [] });
-				});
-				const stopB = pi.on("agent_end", () => {
-					calls.push("B");
-				});
-			});
-
-			await runner.emit({ type: "agent_end", messages: [] });
-			expect(calls).toEqual(["A", "C", "B"]);
-		});
-	});
-
-	describe("hasHandlers", () => {
-		it("returns true when handlers exist for event type", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.on("tool_call", async () => undefined);
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "handler.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			expect(runner.hasHandlers("tool_call")).toBe(true);
-			expect(runner.hasHandlers("agent_end")).toBe(false);
-		});
-	});
-
-	describe("before_provider_headers", () => {
-		it("lets a handler mutate headers in place and preserves existing headers", async () => {
-			const extCode = `
-				export default function(pi) {
-					pi.on("before_provider_headers", (event) => {
-						event.headers["X-Turn-Index"] = "3";
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "headers.ts"), extCode);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			expect(runner.hasHandlers("before_provider_headers")).toBe(true);
-
-			const headers = await runner.emitBeforeProviderHeaders({ "User-Agent": "kimchi/1.0" });
-			expect(headers["X-Turn-Index"]).toBe("3");
-			expect(headers["User-Agent"]).toBe("kimchi/1.0");
-		});
-
-		it("isolates a throwing handler and still applies the others", async () => {
-			const throwing = `
-				export default function(pi) {
-					pi.on("before_provider_headers", () => {
-						throw new Error("header handler boom");
-					});
-				}
-			`;
-			const good = `
-				export default function(pi) {
-					pi.on("before_provider_headers", (event) => {
-						event.headers["X-Good"] = "yes";
-					});
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "a-throwing.ts"), throwing);
-			fs.writeFileSync(path.join(extensionsDir, "b-good.ts"), good);
-
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-			const errors: Array<{ event: string; error: string }> = [];
-			runner.onError((err) => errors.push(err));
-
-			const headers = await runner.emitBeforeProviderHeaders({ "User-Agent": "x" });
-
-			expect(headers["X-Good"]).toBe("yes");
-			expect(headers["User-Agent"]).toBe("x");
-			expect(errors).toHaveLength(1);
-			expect(errors[0].event).toBe("before_provider_headers");
-			expect(errors[0].error).toContain("header handler boom");
-		});
-	});
-
-	describe("emit fast path", () => {
-		it("filters streaming subscriptions before building context and honors live changes", async () => {
-			const runtime = createExtensionRuntime();
-			let api!: ExtensionAPI;
-			const selected = vi.fn();
-			const extension = await loadExtensionFromFactory(
-				(pi) => {
-					api = pi;
-					pi.on("message_update", selected, { assistantMessageEventTypes: ["text_start"] });
-					pi.on("provider_stream_event", selected, { providers: ["anthropic"] });
-				},
-				tempDir,
-				createEventBus(),
-				runtime,
-			);
-			const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
-			const create = vi.spyOn(runner, "createContext");
-			const message = assistantMsg("hi");
-			const delta = {
-				type: "message_update",
-				message,
-				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi", partial: message },
-			} as const;
-			const start = {
-				...delta,
-				assistantMessageEvent: { type: "text_start", contentIndex: 0, partial: message },
-			} as const;
-			const openai = {
-				type: "provider_stream_event",
-				provider: "openai",
-				api: "openai-responses",
-				model: "test",
-				data: {},
-			} as const;
-			const anthropic = { ...openai, provider: "anthropic", api: "anthropic-messages" } as const;
-			await runner.emit(delta);
-			await runner.emit(openai);
-			expect(create).not.toHaveBeenCalled();
-			const all = vi.fn();
-			const off = api.on("message_update", all);
-			api.on("provider_stream_event", all, { providers: [] });
-			for (const event of [start, delta, openai, anthropic]) await runner.emit(event);
-			expect(selected.mock.calls.map(([event]) => event)).toEqual([start, anthropic]);
-			expect(all.mock.calls.map(([event]) => event)).toEqual([start, delta, openai, anthropic]);
-			off();
-			expect(runner.hasHandlers("message_update", "text_delta")).toBe(false);
-			expect(runner.hasHandlers("message_update", "text_start")).toBe(true);
-		});
-
-		it("short-circuits emit() without allocating ExtensionContext when no handlers listen, and tracks dynamic pi.on()/unsubscribe", async () => {
-			let received = 0;
-			const extCode = `
-				export default function(pi) {
-					pi.registerCommand("toggle", {
-						handler: async () => {},
-					});
-					globalThis.__piTestRegisterDynamic = (cb) => pi.on("message_update", cb);
-				}
-			`;
-			fs.writeFileSync(path.join(extensionsDir, "dynamic.ts"), extCode);
-			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
-			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
-
-			const createContextSpy = vi.spyOn(runner, "createContext");
-			expect(runner.hasHandlers("message_update")).toBe(false);
-			await runner.emit({
-				type: "message_update",
-				message: { role: "assistant", content: [] } as never,
-				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "a", partial: {} as never },
-			});
-			expect(createContextSpy).not.toHaveBeenCalled();
-
-			const registerDynamic = (globalThis as unknown as { __piTestRegisterDynamic?: (cb: () => void) => () => void })
-				.__piTestRegisterDynamic;
-			const dynamicUnsubscribe = registerDynamic?.(() => {
-				received++;
-			});
-			expect(runner.hasHandlers("message_update")).toBe(true);
-			await runner.emit({
-				type: "message_update",
-				message: { role: "assistant", content: [] } as never,
-				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "b", partial: {} as never },
-			});
-			expect(received).toBe(1);
-			expect(createContextSpy).toHaveBeenCalledTimes(1);
-
-			dynamicUnsubscribe?.();
-			expect(runner.hasHandlers("message_update")).toBe(false);
-			await runner.emit({
-				type: "message_update",
-				message: { role: "assistant", content: [] } as never,
-				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "c", partial: {} as never },
-			});
-			expect(received).toBe(1);
-			expect(createContextSpy).toHaveBeenCalledTimes(1);
+			expect(fixture.modelRegistry.find("instant-provider", "instant-model")).toBeUndefined();
 		});
 	});
 });

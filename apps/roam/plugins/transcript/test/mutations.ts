@@ -17,6 +17,8 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 
 const T = "plugins/transcript";
 const PAGE = [`${T}/test/transcript-view.test.ts`];
+const PAGE_SCROLL = [`${T}/test/transcript-view-scroll.test.ts`];
+const PAGE_ANCHORING = [`${T}/test/transcript-view-anchoring.test.ts`];
 const TRANSCRIPT_COMPONENT = [`${T}/test/transcript-view.component.test.tsx`];
 const COMPOSER_COMPONENT = [`${T}/test/composer.component.test.tsx`];
 
@@ -49,7 +51,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/list/plain-list.tsx`,
 		find: 'observer?.observe(element, { box: "border-box" });',
 		replace: "observer?.observe(element);",
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 		fails: "room at the end grown",
 	},
 	{
@@ -57,7 +59,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/list/plain-list.tsx`,
 		find: "const TRIM_PAST = 100;",
 		replace: "const TRIM_PAST = 100_000;",
-		tests: PAGE,
+		tests: PAGE_ANCHORING,
 		fails: "the old rows left",
 	},
 	{
@@ -65,7 +67,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/list/plain-list.tsx`,
 		find: "if (top !== undefined) write(top);",
 		replace: "",
-		tests: PAGE,
+		tests: PAGE_ANCHORING,
 		fails: "the first visible row kept its place",
 	},
 	{
@@ -73,14 +75,14 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/list/plain-list.tsx`,
 		find: "const reader = gestured() && !ours;",
 		replace: "const reader = !ours;",
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 	},
 	{
 		rule: "a wheel turned up stops following at once, before its scroll",
 		file: `${T}/list/gesture.ts`,
 		find: "if ((event as WheelEvent).deltaY < 0) on.up();",
 		replace: "",
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 		fails: "the reader's late wheel turn left the end",
 	},
 	{
@@ -88,7 +90,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/row-view.tsx`,
 		find: "export const RowView = memo(function RowView",
 		replace: "export const RowView = (function RowView",
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 		fails: "row rendered",
 	},
 	// Left out: "the model's subscribe is one function for its life" (round 1's must 1: a `.bind` at each render let go
@@ -110,7 +112,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/list/plain-list.tsx`,
 		find: '\t\t\tif (s.owner.kind === "end") pin();\n\t\t\telse keepRow();\n\t\t\tsawHeights(element, s);\n\t\t});',
 		replace: "\t\t\tkeepRow();\n\t\t\tsawHeights(element, s);\n\t\t});",
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 		fails: "frames short of the end",
 	},
 	{
@@ -118,7 +120,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/list/plain-list.tsx`,
 		find: '\t\t\t\tif (s.owner.kind === "end") pin();\n\t\t\t\telse keepRow();\n\t\t\t}',
 		replace: "\t\t\t\tkeepRow();\n\t\t\t}",
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 		fails: "frames short of the end",
 	},
 	{
@@ -534,7 +536,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/senders.ts`,
 		find: "}, [reader, rows]);",
 		replace: "}, [reader, rows, people]);",
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 		fails: "rows drawn before rendered again",
 	},
 	{
@@ -671,7 +673,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/activity-row.tsx`,
 		find: "const { steps, state, answeredAt } = props;",
 		replace: 'const { steps, state, answeredAt } = props;\n\tuseLiveSlice("answer");',
-		tests: PAGE,
+		tests: PAGE_SCROLL,
 		fails: "the line rendered for a token",
 	},
 	{
@@ -969,7 +971,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/list/plain-list.tsx`,
 		find: "if (!waits) drawFrom(s.from - STEP_ROWS);",
 		replace: "drawFrom(s.from - STEP_ROWS);",
-		tests: PAGE,
+		tests: PAGE_ANCHORING,
 		fails: "no row drawn above while the reader moves the list",
 	},
 	{

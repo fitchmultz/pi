@@ -1,11 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { stream } from "../src/api/openai-responses.ts";
 import { normalizeContext } from "../src/compat.ts";
 import type { Model, OpenAIResponsesCompat, ProviderEnv } from "../src/types.ts";
-
-const context = normalizeContext({
-	messages: [{ role: "user", content: "hello", timestamp: 1 }],
-});
+import { parseJsonObject } from "./json-body-helpers.ts";
+import { reply, user } from "./openai-responses-fixtures.ts";
 
 function createModel(promptCacheKeyMode?: OpenAIResponsesCompat["promptCacheKeyMode"]): Model<"openai-responses"> {
 	return {
@@ -23,35 +21,24 @@ function createModel(promptCacheKeyMode?: OpenAIResponsesCompat["promptCacheKeyM
 	};
 }
 
-afterEach(() => {
-	vi.unstubAllGlobals();
-	vi.unstubAllEnvs();
-});
-
 async function capturePayload(
 	promptCacheKeyMode?: OpenAIResponsesCompat["promptCacheKeyMode"],
 	cacheRetention?: "none" | "short" | "long",
 	env?: ProviderEnv,
 ): Promise<Record<string, unknown>> {
 	let payload: Record<string, unknown> | undefined;
-	vi.stubGlobal(
-		"fetch",
-		vi.fn(async (_url: string | URL, init?: RequestInit) => {
-			payload = JSON.parse(String(init?.body));
-			return new Response(
-				'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2,"input_tokens_details":{"cached_tokens":0}}}}\n\n',
-				{ status: 200, headers: { "content-type": "text/event-stream" } },
-			);
-		}),
-	);
-
-	await stream(createModel(promptCacheKeyMode), context, {
+	const result = await stream(createModel(promptCacheKeyMode), normalizeContext({ messages: [user] }), {
 		apiKey: "test-key",
 		sessionId: "session-123",
 		cacheRetention,
 		env,
+		fetch: async (_, init) => {
+			payload = parseJsonObject(init?.body);
+			return reply();
+		},
 	}).result();
 
+	expect(result.stopReason, result.errorMessage).toBe("stop");
 	if (!payload) throw new Error("Expected request payload");
 	return payload;
 }
@@ -74,6 +61,9 @@ describe("OpenAI Responses prompt cache key policy", () => {
 	});
 
 	it("lets an empty scoped PI_CACHE_RETENTION clear ambient long retention (PIF-362)", async () => {
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
 		vi.stubEnv("PI_CACHE_RETENTION", "long");
 		const env = { PI_CACHE_RETENTION: "" };
 		expect((await capturePayload()).prompt_cache_retention).toBe("24h");

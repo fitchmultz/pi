@@ -2,28 +2,27 @@ import { readFileSync, rmSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
-import {
-	createMcpToolName,
-	type JsonRpcRequest,
-	LATEST_PROTOCOL_VERSION,
-	STATELESS_PROTOCOL_VERSION,
-} from "@earendil-works/pi-mcp";
-import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
+import { createMcpToolName, STATELESS_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
 import type { SessionManager } from "../../src/core/session-manager.ts";
 import type { Settings } from "../../src/core/settings-manager.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
-import type { CodemodeToolDetails } from "../../src/extensions/codemode/tool.ts";
 import type { McpExposure, McpServerEntry } from "../../src/extensions/mcp/config.ts";
-import { createMcpExtension, MCP_SERVERS_SECTION } from "../../src/extensions/mcp/index.ts";
+import { createMcpExtension } from "../../src/extensions/mcp/index.ts";
 import { McpServerConnection } from "../../src/extensions/mcp/runtime.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
-import { TOOL_SEARCH_DESCRIPTION } from "../../src/extensions/tool-search/tool.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
 import {
-	createHarness,
+	createFakeServer,
+	createMcpHarness,
+	declaredToolNames,
+	SERVER_TOOLS,
+	serversSection,
+	TINY_PNG_BASE64,
+} from "./agent-session-mcp.test-support.ts";
+import {
 	createTestUiContext,
 	getAssistantTexts,
 	getMessageText,
@@ -31,123 +30,7 @@ import {
 	getToolResult as toolResult,
 } from "./harness.ts";
 
-const TINY_PNG_BASE64 =
-	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
-
-const SERVER_TOOLS = [
-	{
-		name: "search",
-		description: "Search the docs.",
-		inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
-		outputSchema: {
-			type: "object",
-			properties: { hits: { type: "array", items: { type: "string" } } },
-			required: ["hits"],
-		},
-	},
-	{
-		name: "fail",
-		description: "Always fails.",
-		inputSchema: { type: "object", properties: {} },
-		annotations: { title: "Fail", destructiveHint: true, readOnlyHint: false, idempotentHint: "yes" },
-	},
-	{ name: "shot", description: "Returns an image.", inputSchema: { type: "object", properties: {} } },
-];
-
-/**
- * Minimal MCP server over an in-memory transport. Records the tool calls it receives.
- * `initializeDelayMs` delays the answer to `initialize`; `Infinity` never answers.
- */
-function createFakeServer(
-	calls: string[],
-	options: {
-		listTools?: () => unknown[];
-		ttlMs?: number;
-		headerMismatch?: boolean;
-		resources?: boolean;
-		instructions?: string;
-		initializeDelayMs?: number;
-	} = {},
-) {
-	const { listTools = () => SERVER_TOOLS, resources = false, instructions, initializeDelayMs = 0 } = options;
-	const pair = createInMemoryTransportPair();
-	const respond = (request: JsonRpcRequest): unknown => {
-		switch (request.method) {
-			case "server/discover":
-				return {
-					supportedVersions: [STATELESS_PROTOCOL_VERSION],
-					capabilities: { tools: {} },
-					resultType: "complete",
-					_meta: { "io.modelcontextprotocol/serverInfo": { name: "docs", version: "1.0.0" } },
-				};
-			case "initialize":
-				return {
-					protocolVersion: LATEST_PROTOCOL_VERSION,
-					capabilities: { tools: {}, ...(resources ? { resources: {} } : {}) },
-					serverInfo: { name: "docs", version: "1.0.0" },
-					...(instructions ? { instructions } : {}),
-				};
-			case "tools/list":
-				return options.ttlMs === undefined
-					? { tools: listTools() }
-					: { tools: listTools(), resultType: "complete", ttlMs: options.ttlMs, cacheScope: "private" };
-			case "resources/list":
-				return {
-					resources: [
-						{ uri: "docs://intro", name: "intro", mimeType: "text/markdown", _meta: { x: 1 } },
-						// MCP App user interfaces are left out.
-						{ uri: "ui://docs/viewer", name: "viewer", mimeType: "text/html;profile=mcp-app" },
-					],
-				};
-			case "resources/templates/list":
-				return {
-					resourceTemplates: [
-						{ uriTemplate: "docs://pages/{slug}", name: "page", icons: [{ src: "data:image/png;base64,AAAA" }] },
-					],
-				};
-			case "resources/read": {
-				const { uri } = request.params as { uri: string };
-				calls.push(`read:${uri}`);
-				return { contents: [{ uri, mimeType: "text/markdown", text: `# ${uri}` }] };
-			}
-			case "tools/call": {
-				const params = request.params as { name: string; arguments?: { query?: string } };
-				calls.push(`${params.name}:${JSON.stringify(params.arguments ?? {})}`);
-				if (params.name === "search") {
-					const hits = [`${params.arguments?.query} guide`, `${params.arguments?.query} faq`];
-					return { content: [{ type: "text", text: hits.join("\n") }], structuredContent: { hits } };
-				}
-				if (params.name === "shot") {
-					return { content: [{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" }] };
-				}
-				return { content: [{ type: "text", text: "server exploded" }], isError: true };
-			}
-			default:
-				return {};
-		}
-	};
-	pair.server.onMessage((message) => {
-		if (!("id" in message) || !("method" in message)) return;
-		const request = message as JsonRpcRequest;
-		if (request.method === "tools/call" && options.headerMismatch) {
-			options.headerMismatch = false;
-			void pair.server.send({ jsonrpc: "2.0", id: request.id, error: { code: -32020, message: "Header mismatch" } });
-			return;
-		}
-		const send = () => void pair.server.send({ jsonrpc: "2.0", id: request.id, result: respond(request) });
-		if (request.method !== "initialize" || initializeDelayMs === 0) queueMicrotask(send);
-		else if (Number.isFinite(initializeDelayMs)) setTimeout(send, initializeDelayMs);
-	});
-	return pair;
-}
-
 describe("AgentSession MCP integration", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-
 	async function setup(
 		exposure: McpExposure,
 		listTools?: () => unknown[],
@@ -205,7 +88,7 @@ describe("AgentSession MCP integration", () => {
 		};
 		// `builtInTools` are the built-in tools active at the start. The MCP extension activates codemode
 		// or tool_search.
-		const harness = await createHarness({
+		const harness = await createMcpHarness({
 			settings,
 			initialActiveToolNames: allowedToolNames ?? builtInTools ?? [],
 			allowedToolNames,
@@ -220,13 +103,11 @@ describe("AgentSession MCP integration", () => {
 					createTransport: () => {
 						const pair = createFakeServer(calls, { listTools, resources, instructions, ttlMs, headerMismatch });
 						servers.push(pair.server);
-						void pair.server.start();
 						return pair.client;
 					},
 				}),
 			],
 		});
-		harnesses.push(harness);
 		await harness.session.bindExtensions({
 			uiContext: createTestUiContext({ notify: (message) => notifications.push(message) }),
 		});
@@ -240,27 +121,6 @@ describe("AgentSession MCP integration", () => {
 		return { harness, calls, servers, notifications };
 	}
 
-	function declaredToolNames(harness: Harness): string[] {
-		return harness.session.messages
-			.filter((message): message is SystemMessage => message.role === "system")
-			.flatMap((message) => (message.toolsAdded ?? []).map((tool) => tool.name));
-	}
-
-	/** A prompt section as the model currently has it: `mcp_servers` unless `name` says otherwise. */
-	function serversSection(harness: Harness, name = MCP_SERVERS_SECTION): string | null | undefined {
-		let section: string | null | undefined;
-		for (const message of harness.session.messages) {
-			if (message.role === "system" && message.sections && name in message.sections) {
-				section = message.sections[name];
-			}
-		}
-		return section;
-	}
-
-	function nestedToolNames(harness: Harness): string[] {
-		return harness.session.getCallableToolNames();
-	}
-
 	it("keeps MCP tools when --tools names no MCP tool", async () => {
 		for (const exposure of ["codemode", "deferred"] as const) {
 			const { harness } = await setup(exposure, undefined, {
@@ -268,7 +128,7 @@ describe("AgentSession MCP integration", () => {
 				resources: true,
 			});
 			expect(harness.session.getActiveToolNames()).toEqual(["read", "codemode"]);
-			expect(nestedToolNames(harness)).toEqual(
+			expect(harness.session.getCallableToolNames()).toEqual(
 				expect.arrayContaining(["mcp__docs__search", "mcp__docs__fail", "list_mcp_resources", "read_mcp_resource"]),
 			);
 			expect(harness.session.getAllTools().map((tool) => tool.name)).not.toContain("bash");
@@ -320,7 +180,7 @@ describe("AgentSession MCP integration", () => {
 		});
 
 		it("does not declare a tool an extension registers as model-only after tree navigation or /reload", async () => {
-			const harness = await createHarness({
+			const harness = await createMcpHarness({
 				initialActiveToolNames: allowedToolNames,
 				allowedToolNames,
 				extensionFactories: [
@@ -336,7 +196,6 @@ describe("AgentSession MCP integration", () => {
 					createToolSearchExtension(),
 				],
 			});
-			harnesses.push(harness);
 			await harness.session.bindExtensions({});
 			expect(harness.session.getActiveToolNames()).toEqual(allowedToolNames);
 
@@ -468,7 +327,7 @@ describe("AgentSession MCP integration", () => {
 		// Exec was activated for the codemode-exposed server; MCP tools are never declared.
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode"]);
 		expect(declaredToolNames(harness)).toEqual(["codemode"]);
-		expect(nestedToolNames(harness)).toEqual([searchName, "mcp__docs__fail", "mcp__docs__shot"]);
+		expect(harness.session.getCallableToolNames()).toEqual([searchName, "mcp__docs__fail", "mcp__docs__shot"]);
 		// The description lists neither the server nor its tools; scripts search for them.
 		const codemode = harness.session.agent.state.tools.find((tool) => tool.name === "codemode");
 		expect(codemode?.description).not.toContain("mcp__docs");
@@ -504,7 +363,7 @@ describe("AgentSession MCP integration", () => {
 		await harness.session.prompt("first");
 		await harness.session.prompt("second");
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode"]);
-		expect(nestedToolNames(harness)).toContain(searchName);
+		expect(harness.session.getCallableToolNames()).toContain(searchName);
 
 		const firstAssistant = harness.sessionManager
 			.getBranch()
@@ -513,7 +372,7 @@ describe("AgentSession MCP integration", () => {
 		await harness.session.navigateTree(firstAssistant.id);
 
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode"]);
-		expect(nestedToolNames(harness)).toContain(searchName);
+		expect(harness.session.getCallableToolNames()).toContain(searchName);
 	});
 
 	// Regression: #10239.
@@ -629,6 +488,9 @@ describe("AgentSession MCP integration", () => {
 		expect(annotations.get("mcp__docs__search")).toBeUndefined();
 		const result = toolResult(harness, "mcp__docs__search");
 		expect(getMessageText(result)).toBe("direct guide\ndirect faq");
+
+		harness.session.setActiveToolsByName(["codemode", "mcp__docs__search"]);
+		expect(harness.session.getCallableToolNames()).toEqual(["mcp__docs__search"]);
 	});
 
 	it("reaches a direct MCP tool whose parameter names providers reject from codemode, and says so", async () => {
@@ -658,7 +520,7 @@ describe("AgentSession MCP integration", () => {
 			pendingTools: [name],
 		});
 		expect(harness.session.getActiveToolNames()).not.toContain(name);
-		expect(nestedToolNames(harness)).toContain(name);
+		expect(harness.session.getCallableToolNames()).toContain(name);
 		harness.setResponses([
 			fauxAssistantMessage([fauxToolCall("tool_search", { query: "vector" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage(
@@ -695,7 +557,7 @@ describe("AgentSession MCP integration", () => {
 			settings: { toolExposure: { [name]: "model-only" } },
 		});
 		expect(harness.session.getActiveToolNames()).not.toContain(name);
-		expect(nestedToolNames(harness)).not.toContain(name);
+		expect(harness.session.getCallableToolNames()).not.toContain(name);
 		harness.setResponses([fauxAssistantMessage("ok")]);
 		await harness.session.prompt("go");
 		expect(declaredToolNames(harness)).not.toContain(name);
@@ -710,7 +572,7 @@ describe("AgentSession MCP integration", () => {
 			await harness.session.prompt("start");
 			// Direct tools are declared to the model, codemode tools are only callable from codemode.
 			const reachable = () =>
-				exposure === "direct" ? harness.session.getActiveToolNames() : nestedToolNames(harness);
+				exposure === "direct" ? harness.session.getActiveToolNames() : harness.session.getCallableToolNames();
 			const listChanged = async () => {
 				await servers[0].send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
 				await new Promise((resolve) => setTimeout(resolve, 10));
@@ -737,7 +599,7 @@ describe("AgentSession MCP integration", () => {
 			source: "test",
 		}));
 		const counts = new Map<string, number>();
-		const harness = await createHarness({
+		const harness = await createMcpHarness({
 			initialActiveToolNames: ["read"],
 			extensionFactories: [
 				createCodemodeExtension(),
@@ -754,13 +616,11 @@ describe("AgentSession MCP integration", () => {
 							}
 							return send(message);
 						};
-						void pair.server.start();
 						return pair.client;
 					},
 				}),
 			],
 		});
-		harnesses.push(harness);
 		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
 		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__other__search"));
 		const run = async (code: string) => {
@@ -939,7 +799,7 @@ return { uris: listed.resources.map((r) => r.uri), text: read.contents[0].text }
 
 		// `search` is declared, `shot` is only callable from codemode, `fail` keeps the server's `hidden`.
 		expect(declaredToolNames(harness)).toEqual(["codemode", "mcp__docs__search"]);
-		expect(nestedToolNames(harness)).toEqual(["mcp__docs__search", "mcp__docs__shot"]);
+		expect(harness.session.getCallableToolNames()).toEqual(["mcp__docs__search", "mcp__docs__shot"]);
 		const codemode = harness.session.agent.state.tools.find((tool) => tool.name === "codemode");
 		expect(codemode?.description).not.toContain("mcp__docs__shot");
 		expect(codemode?.description).not.toContain("mcp__docs__fail");
@@ -971,7 +831,6 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		const description = (name: string) =>
 			harness.session.agent.state.tools.find((tool) => tool.name === name)?.description ?? "";
 		expect(description("codemode")).not.toContain("mcp__docs");
-		expect(description("tool_search")).toBe(TOOL_SEARCH_DESCRIPTION);
 		for (const name of ["codemode", "tool_search"]) expect(description(name)).not.toContain("Always search");
 		expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual({
 			docs: {
@@ -1044,7 +903,7 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		await harness.session.prompt("start");
 
 		expect(harness.session.getActiveToolNames()).toEqual([]);
-		expect(nestedToolNames(harness)).toContain("mcp__docs__search");
+		expect(harness.session.getCallableToolNames()).toContain("mcp__docs__search");
 		expect(notifications).toEqual([
 			"MCP tools are only reachable from the codemode or tool_search tool, but neither is active (autoEnableCodemode is false); they cannot be called.",
 		]);
@@ -1078,7 +937,7 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		await harness.session.prompt("start");
 
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode"]);
-		expect(nestedToolNames(harness)).toContain("mcp__docs__search");
+		expect(harness.session.getCallableToolNames()).toContain("mcp__docs__search");
 		expect(notifications).toEqual([]);
 	});
 
@@ -1158,523 +1017,28 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		expect(fail?.description).toContain("Codemode returns `{ content, structuredContent?, isError? }`.");
 	});
 
-	it("activates another extension's codemode tool when it reaches other tools", async () => {
-		const otherExec: ExtensionFactory = (pi) => {
-			pi.registerTool({
-				name: "codemode",
-				label: "codemode",
-				description: "Another extension's codemode tool.",
-				parameters: Type.Object({}),
-				defaultActive: false,
-				reachesTools: () => "all",
-				execute: async () => ({ content: [], details: undefined }),
-			});
-		};
-		const { harness } = await setup("codemode", undefined, { extensionFactories: [otherExec] });
-		harness.setResponses([fauxAssistantMessage("ready")]);
-		await harness.session.prompt("start");
+	// Registered first, so the extension's tool replaces the built-in codemode.
+	it.each([true, false])(
+		"activates a replacement codemode tool only when it reaches other tools (%s)",
+		async (reachesTools) => {
+			const otherExec: ExtensionFactory = (pi) => {
+				pi.registerTool({
+					name: "codemode",
+					label: "codemode",
+					description: "Another extension's codemode tool.",
+					parameters: Type.Object({}),
+					defaultActive: false,
+					...(reachesTools ? { reachesTools: () => "all" as const } : {}),
+					execute: async () => ({ content: [], details: undefined }),
+				});
+			};
+			const { harness } = await setup("codemode", undefined, { extensionFactories: [otherExec] });
+			harness.setResponses([fauxAssistantMessage("ready")]);
+			await harness.session.prompt("start");
 
-		expect(harness.session.getActiveToolNames()).toEqual(["codemode"]);
-	});
-
-	it("does not activate another extension's tool named codemode", async () => {
-		// Registered first, so it wins over the codemode extension's codemode.
-		const otherExec: ExtensionFactory = (pi) => {
-			pi.registerTool({
-				name: "codemode",
-				label: "codemode",
-				description: "Another extension's codemode tool.",
-				parameters: Type.Object({}),
-				defaultActive: false,
-				execute: async () => ({ content: [], details: undefined }),
-			});
-		};
-		const { harness } = await setup("codemode", undefined, { extensionFactories: [otherExec] });
-		harness.setResponses([fauxAssistantMessage("ready")]);
-		await harness.session.prompt("start");
-
-		expect(harness.session.getActiveToolNames()).toEqual([]);
-	});
-
-	/** A server named `slow` whose answer to `initialize` takes `initializeDelayMs`, without waiting for it. */
-	async function setupSlow(
-		config: {
-			exposure?: McpExposure;
-			toolExposure?: Record<string, McpExposure>;
-			name?: string;
-			instructions?: string;
-			/** The transport fails to open with this error. */
-			failWith?: string;
+			expect(harness.session.getActiveToolNames()).toEqual(reachesTools ? ["codemode"] : []);
 		},
-		initializeDelayMs: number,
-		startupWaitMs?: number,
-	) {
-		const calls: string[] = [];
-		const notifications: string[] = [];
-		const { name = "slow", instructions, failWith, ...serverConfig } = config;
-		const entry: McpServerEntry = { name, config: { url: "http://unused.invalid", ...serverConfig }, source: "test" };
-		const harness = await createHarness({
-			initialActiveToolNames: [],
-			extensionFactories: [
-				createCodemodeExtension(),
-				createToolSearchExtension(),
-				createMcpExtension({
-					loadConfig: () => ({ servers: [entry], errors: [] }),
-					createTransport: () => {
-						if (failWith !== undefined) throw new Error(failWith);
-						const pair = createFakeServer(calls, { initializeDelayMs, instructions });
-						void pair.server.start();
-						return pair.client;
-					},
-					...(startupWaitMs === undefined ? {} : { startupWaitMs }),
-				}),
-			],
-		});
-		harnesses.push(harness);
-		await harness.session.bindExtensions({
-			uiContext: createTestUiContext({ notify: (message) => notifications.push(message) }),
-		});
-		return { harness, calls, notifications };
-	}
-
-	it("does not hold the first prompt for codemode servers that are still connecting", async () => {
-		// The server never answers `initialize`.
-		const { harness } = await setupSlow({}, Number.POSITIVE_INFINITY);
-		harness.setResponses([fauxAssistantMessage("ready")]);
-
-		await harness.session.prompt("start");
-
-		expect(getAssistantTexts(harness)).toEqual(["ready"]);
-		// Codemode is activated from the config, before the server connects.
-		expect(declaredToolNames(harness)).toEqual(["codemode"]);
-	});
-
-	it.each([
-		{ server: "healthy", delay: 30, expected: true },
-		{ server: "unresponsive", delay: Number.POSITIVE_INFINITY, expected: false },
-	])("restores a run with a $server MCP server that provides saved deferred tools", async ({ delay, expected }) => {
-		const { harness, notifications } = await setupSlow({ exposure: "deferred" }, delay, expected ? undefined : 20);
-		const hold = await harness.session.acquireWorkingSession();
-		await hold.release();
-		const name = "mcp__slow__search";
-		harness.session.restoreWorkingSession({ ...hold.state, pendingTools: [name] });
-
-		const declared: string[][] = [];
-		harness.setResponses([
-			({ messages }) => {
-				declared.push(getCurrentTools(messages).map((tool) => tool.name));
-				return fauxAssistantMessage("ready");
-			},
-		]);
-		await harness.session.prompt("continue");
-
-		expect(declared[0]?.includes(name)).toBe(expected);
-		expect(notifications.some((message) => message.startsWith("Saved MCP tools unavailable:"))).toBe(!expected);
-	});
-
-	it("keeps the codemode description unchanged when the server connects", async () => {
-		const { harness } = await setupSlow({}, 20);
-		const description = () => harness.session.agent.state.tools.find((tool) => tool.name === "codemode")?.description;
-		const before = description();
-		expect(before).toBeDefined();
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search"));
-		expect(description()).toBe(before);
-	});
-
-	it("defers reconnectable MCP tool publication while saving and publishes after release", async () => {
-		const { harness } = await setupSlow({}, 60);
-		const slowPending = harness.session.resourceLoader.getExtensions().runtime.pendingNamespaces.get("mcp__slow");
-		expect(slowPending).toBeDefined();
-		let readySettled = false;
-		void slowPending!.ready.then(() => {
-			readySettled = true;
-		});
-		const controller = new AbortController();
-		const hold = await harness.session.acquireWorkingSession({ signal: controller.signal });
-		expect(hold.sleepReady).toBe(true);
-		await new Promise((resolve) => setTimeout(resolve, 150));
-		expect(harness.session.getCallableToolNames()).not.toContain("mcp__slow__search");
-		expect(readySettled).toBe(false);
-		expect(hold.invalidated.aborted).toBe(false);
-		controller.abort();
-		await slowPending!.ready;
-		expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search");
-	});
-
-	it("lists a server as connecting before it connects and appends its summary with the next prompt", async () => {
-		const { harness } = await setupSlow({ instructions: "Slow docs.\nMore." }, 30);
-		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
-
-		await harness.session.prompt("first");
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search"));
-		await harness.session.prompt("second");
-
-		const systemMessages = harness.session.messages.filter(
-			(message): message is SystemMessage => message.role === "system",
-		);
-		// The first request lists the server as connecting; once connected, the codemode section lists it with its
-		// summary, as an appended patch.
-		expect(systemMessages).toHaveLength(2);
-		expect(systemMessages[0].sections?.[MCP_SERVERS_SECTION]).toBeUndefined();
-		expect(systemMessages[0].sections?.codemode).toContain(
-			"\n- mcp__slow (connecting: its tools are not listed yet; a call to one by name waits for it)",
-		);
-		expect(systemMessages[1].sections).toEqual({
-			codemode: expect.stringContaining("\n- mcp__slow: Slow docs.\n"),
-		});
-		expect(harness.session.messages.indexOf(systemMessages[1])).toBeGreaterThan(
-			harness.session.messages.findIndex((message) => message.role === "assistant"),
-		);
-	});
-
-	it("lists a server with direct tools as connecting while the first prompt waits for it", async () => {
-		const { harness } = await setupSlow(
-			{ exposure: "direct", toolExposure: { shot: "codemode" }, instructions: "Slow docs." },
-			30,
-		);
-		harness.setResponses([fauxAssistantMessage("ready")]);
-
-		await harness.session.prompt("start");
-
-		// The sections are taken before the wait; the server connected meanwhile shows with the next prompt.
-		expect(serversSection(harness)).toBeUndefined();
-		expect(serversSection(harness, "codemode")).toContain(
-			"- mcp__slow (connecting: its tools are not listed yet; a call to one by name waits for it)",
-		);
-		expect(declaredToolNames(harness)).toContain("mcp__slow__search");
-	});
-
-	it("keeps direct tools declared in mode only until a codemode section lists them", async () => {
-		const { harness } = await setupSlow({ exposure: "direct", toolExposure: { shot: "codemode" } }, 30);
-		harness.settingsManager.applyOverrides({ codemode: { mode: "only" } });
-		const requestTools: string[][] = [];
-		const record = (context: TranscriptContext) => {
-			requestTools.push(getCurrentTools(context.messages).map((tool) => tool.name));
-			return fauxAssistantMessage("ok");
-		};
-		harness.setResponses([record, record]);
-
-		// The server connects while the first prompt waits, after the codemode section was written.
-		await harness.session.prompt("first");
-		expect(requestTools[0]).toContain("mcp__slow__search");
-		expect(serversSection(harness, "codemode") ?? "").not.toContain("mcp__slow__search");
-
-		// The next prompt's section lists it, and the request leaves it out.
-		await harness.session.prompt("second");
-		expect(requestTools[1]).not.toContain("mcp__slow__search");
-		expect(serversSection(harness, "codemode")).toContain("### `mcp__slow__search`");
-	});
-
-	it("leaves servers with only direct tools out of the servers section", async () => {
-		const { harness } = await setupSlow({ exposure: "direct" }, 0);
-		harness.setResponses([fauxAssistantMessage("ready")]);
-
-		await harness.session.prompt("start");
-
-		expect(serversSection(harness)).toBeUndefined();
-	});
-
-	it.each([
-		"tools.mcp__slow__search",
-		"tools.mcp.slow.search",
-		"tools.mcp__slow.search",
-		"tools.MCP__Slow__Search",
-		"tools.MCP.Slow.Search",
-	])("calls a connecting server's tool from a codemode script once it is there (%s)", async (call) => {
-		const { harness, calls } = await setupSlow({}, 30);
-		harness.setResponses([
-			fauxAssistantMessage(
-				[
-					fauxToolCall("codemode", {
-						code: `return (await ${call}({ query: "q" })).structuredContent;`,
-					}),
-				],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		const result = toolResult(harness, "codemode");
-		expect(result.isError).toBe(false);
-		expect(JSON.parse(getMessageText(result).split("\n").at(-1) ?? "")).toEqual({ hits: ["q guide", "q faq"] });
-		expect(calls).toEqual(['search:{"query":"q"}']);
-		expect((result.details as unknown as CodemodeToolDetails).calls).toMatchObject([
-			{ name: "mcp__slow__search", status: "ok" },
-		]);
-	});
-
-	it.each([
-		[
-			"namespace option",
-			'const [match] = await tools.tool_search({ query: "search the docs", namespace: "mcp__slow" }); return (await tools[match.name]({ query: "q" })).structuredContent;',
-		],
-		[
-			"+namespace filter",
-			'const [match] = await tools.tool_search({ query: "+slow search" }); return (await tools[match.name]({ query: "q" })).structuredContent;',
-		],
-	])("waits for a connecting server when scoped tools.tool_search() uses %s", async (_label, code) => {
-		const { harness, calls } = await setupSlow({}, 30);
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		const result = toolResult(harness, "codemode");
-		expect(result.isError).toBe(false);
-		expect(JSON.parse(getMessageText(result).split("\n").at(-1) ?? "")).toEqual({ hits: ["q guide", "q faq"] });
-		expect(calls).toEqual(['search:{"query":"q"}']);
-	});
-
-	it("keeps unscoped tools.tool_search() non-blocking and notes skipped connecting servers in show()", async () => {
-		const { harness } = await setupSlow({}, Number.POSITIVE_INFINITY);
-		harness.setResponses([
-			fauxAssistantMessage(
-				[
-					fauxToolCall("codemode", {
-						code: 'const [res] = await show(tools.tool_search({ query: "search" })); return Array.isArray(res.value);',
-					}),
-				],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		const text = getMessageText(toolResult(harness, "codemode"));
-		expect(text).toContain("// not searched, still connecting: mcp__slow");
-		expect(text.trim().endsWith("true")).toBe(true);
-	});
-
-	it("does not wait on a connecting server outside an explicit namespace scope even when query has +server", async () => {
-		const calls: string[] = [];
-		const servers: McpServerEntry[] = [
-			{ name: "docs", config: { url: "http://unused.invalid" }, source: "test" },
-			{ name: "slow", config: { url: "http://unused.invalid" }, source: "test" },
-		];
-		const harness = await createHarness({
-			initialActiveToolNames: [],
-			extensionFactories: [
-				createCodemodeExtension(),
-				createToolSearchExtension(),
-				createMcpExtension({
-					loadConfig: () => ({ servers, errors: [] }),
-					createTransport: (entry) => {
-						const pair = createFakeServer(calls, {
-							initializeDelayMs: entry.name === "slow" ? Number.POSITIVE_INFINITY : 0,
-						});
-						void pair.server.start();
-						return pair.client;
-					},
-				}),
-			],
-		});
-		harnesses.push(harness);
-		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__docs__search"));
-
-		harness.setResponses([
-			fauxAssistantMessage(
-				[
-					fauxToolCall("codemode", {
-						code: [
-							'const docs = await searchTools("search", { namespace: "docs" });',
-							'const scoped = await searchTools("+slow search", { namespace: "docs" });',
-							'const [shown] = await show(tools.tool_search({ query: "+slow search", namespace: "docs" }));',
-							"return { docs: docs.map((hit) => hit.name), scoped, viaTool: shown.value };",
-						].join("\n"),
-					}),
-				],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		const result = toolResult(harness, "codemode");
-		expect(result.isError).toBe(false);
-		const text = getMessageText(result);
-		expect(text).not.toContain("not searched, still connecting");
-		const parsed = JSON.parse(text.split("\n").at(-1) ?? "");
-		expect(parsed.docs).toContain("mcp__docs__search");
-		expect(parsed.scoped).toEqual([]);
-		expect(parsed.viaTool).toEqual([]);
-	});
-
-	it("fails a script's call to a tool the connecting server does not bring", async () => {
-		const { harness, calls } = await setupSlow({}, 30);
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: "return await tools.mcp__slow__nope({});" })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		const result = toolResult(harness, "codemode");
-		expect(result.isError).toBe(true);
-		expect(getMessageText(result)).toContain(
-			'Tool "mcp__slow__nope" is not available: mcp__slow has no such tool. Its tools: mcp__slow__search, mcp__slow__fail, mcp__slow__shot',
-		);
-		expect(calls).toEqual([]);
-	});
-
-	it("waits for a connecting server before a script looks up tools", async () => {
-		const { harness } = await setupSlow({}, 30);
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: 'return await api("mcp__slow");' })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		const result = toolResult(harness, "codemode");
-		expect(result.isError).toBe(false);
-		expect(getMessageText(result)).toContain("mcp__slow__search");
-	});
-
-	it("fails a script's call to a server that failed to connect, with why", async () => {
-		const { harness } = await setupSlow({ failWith: "spawn blender ENOENT" }, 0);
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: "return await tools.mcp__slow__search({});" })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		expect(getMessageText(toolResult(harness, "codemode"))).toContain(
-			'Tool "mcp__slow__search" is not available: mcp__slow failed to connect: spawn blender ENOENT',
-		);
-	});
-
-	it("answers a search across namespaces without waiting for a connecting server, and says so", async () => {
-		const { harness } = await setupSlow({}, Number.POSITIVE_INFINITY);
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: 'return await api({ query: "search" });' })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		expect(getMessageText(toolResult(harness, "codemode"))).toContain(
-			"// not searched, still connecting: mcp__slow; look again in a later script, or call a tool by name",
-		);
-	});
-
-	it("waits for servers whose script identifiers differ from their names", async () => {
-		const { harness, calls } = await setupSlow({ name: "slow-docs" }, 30);
-		harness.setResponses([
-			fauxAssistantMessage(
-				[
-					fauxToolCall("codemode", {
-						code: `await tools.mcp__slow_docs__search({ query: "q" });
-const names = ["slow-docs", "slow_docs", "mcp__slow-docs", "mcp__slow_docs"];
-return [...new Set(await Promise.all(names.map(async (name) => (await describeNamespace(name))?.name)))];`,
-					}),
-				],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		expect(toolResult(harness, "codemode").isError).toBe(false);
-		expect(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1)).toBe('["mcp__slow_docs"]');
-		expect(calls).toEqual(['search:{"query":"q"}']);
-	});
-
-	it("does not wait for servers a codemode script does not name", async () => {
-		const { harness } = await setupSlow({}, Number.POSITIVE_INFINITY);
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("codemode", { code: "return 1 + 1;" })], { stopReason: "toolUse" }),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		expect(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1)).toBe("2");
-	});
-
-	it("waits for servers before tool_search searches", async () => {
-		const { harness } = await setupSlow({ exposure: "deferred" }, 30);
-		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("tool_search", { query: "search the docs", limit: 1 })], {
-				stopReason: "toolUse",
-			}),
-			fauxAssistantMessage([fauxToolCall("mcp__slow__search", { query: "late" })], { stopReason: "toolUse" }),
-			fauxAssistantMessage("done"),
-		]);
-
-		await harness.session.prompt("go");
-
-		expect(getMessageText(toolResult(harness, "mcp__slow__search"))).toBe("late guide\nlate faq");
-	});
-
-	it("holds the first prompt for servers with direct tools", async () => {
-		const { harness } = await setupSlow({ exposure: "direct" }, 30);
-		harness.setResponses([fauxAssistantMessage("ready")]);
-
-		await harness.session.prompt("start");
-
-		expect(declaredToolNames(harness)).toContain("mcp__slow__search");
-	});
-
-	it("holds the first prompt for servers with direct tools only up to startupWaitMs", async () => {
-		const { harness, notifications } = await setupSlow({ exposure: "direct" }, Number.POSITIVE_INFINITY, 20);
-		harness.setResponses([fauxAssistantMessage("ready")]);
-
-		await harness.session.prompt("start");
-
-		expect(getAssistantTexts(harness)).toEqual(["ready"]);
-		expect(harness.session.getActiveToolNames()).toEqual([]);
-		expect(notifications).toEqual(["MCP servers are still connecting; their tools become available once connected."]);
-	});
-
-	it("W2-S17-08: aborts the first prompt's wait for a connecting direct server without a notification", async () => {
-		const waitMs = 10_000;
-		const { harness, notifications } = await setupSlow({ exposure: "direct" }, Number.POSITIVE_INFINITY, waitMs);
-		harness.setResponses([fauxAssistantMessage("ready")]);
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		const timeouts = vi.spyOn(globalThis, "setTimeout");
-		const finished = vi.fn();
-		const prompt = harness.session.prompt("start").then(finished);
-		try {
-			await vi.waitFor(() => expect(timeouts.mock.calls).toContainEqual([expect.any(Function), waitMs]));
-			const aborting = harness.session.abort();
-			await setImmediate();
-			expect(finished).toHaveBeenCalledOnce();
-			expect(notifications).toEqual([]);
-			await aborting;
-		} finally {
-			await vi.advanceTimersByTimeAsync(waitMs);
-			// Clear Vitest's restore registry before putting the real timers back.
-			vi.restoreAllMocks();
-			vi.useRealTimers();
-			await prompt;
-		}
-	});
-
-	it("does not let codemode call itself or inactive direct tools", async () => {
-		const { harness } = await setup("direct");
-		harness.setResponses([fauxAssistantMessage("ready")]);
-		await harness.session.prompt("start");
-		harness.session.setActiveToolsByName(["codemode", "mcp__docs__search"]);
-
-		expect(nestedToolNames(harness)).toEqual(["mcp__docs__search"]);
-	});
+	);
 
 	it("finds tools from scripts with tools.tool_search(), searchTools(), and describeTool()", async () => {
 		const { harness, calls } = await setup("codemode");
@@ -1739,9 +1103,6 @@ return [...new Set(await Promise.all(names.map(async (name) => (await describeNa
 		await harness.session.prompt("find a docs tool");
 
 		expect(harness.session.getActiveToolNames()).toEqual(["tool_search", searchName]);
-		// The description does not depend on the connected servers.
-		const toolSearch = harness.session.agent.state.tools.find((tool) => tool.name === "tool_search");
-		expect(toolSearch?.description).toBe(TOOL_SEARCH_DESCRIPTION);
 
 		const search = toolResult(harness, "tool_search");
 		expect(getMessageText(search)).toBe(
@@ -1781,12 +1142,6 @@ return [...new Set(await Promise.all(names.map(async (name) => (await describeNa
 });
 
 describe("AgentSession MCP servers registered by extensions", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-
 	/** `configured` are the mcp.json servers; `plugins` register servers through the extension API. */
 	async function setup(
 		plugins: ExtensionFactory | ExtensionFactory[],
@@ -1794,7 +1149,7 @@ describe("AgentSession MCP servers registered by extensions", () => {
 		initializeDelayMs?: (entry: McpServerEntry) => number,
 	) {
 		const connected: McpServerEntry[] = [];
-		const harness = await createHarness({
+		const harness = await createMcpHarness({
 			initialActiveToolNames: [],
 			extensionFactories: [
 				...(Array.isArray(plugins) ? plugins : [plugins]),
@@ -1804,13 +1159,11 @@ describe("AgentSession MCP servers registered by extensions", () => {
 					createTransport: (entry) => {
 						connected.push(entry);
 						const pair = createFakeServer([], { initializeDelayMs: initializeDelayMs?.(entry) });
-						void pair.server.start();
 						return pair.client;
 					},
 				}),
 			],
 		});
-		harnesses.push(harness);
 		// `/reload` emits session_start only to bound extensions.
 		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
 		return { harness, connected };
@@ -1937,10 +1290,9 @@ describe("AgentSession MCP servers registered by extensions", () => {
 	});
 
 	it("reports registered servers when no extension connects them", async () => {
-		const harness = await createHarness({
+		const harness = await createMcpHarness({
 			extensionFactories: [(pi) => pi.registerMcpServer("orphan", { url: "http://orphan.invalid" })],
 		});
-		harnesses.push(harness);
 		const errors: string[] = [];
 		await harness.session.bindExtensions({ onError: (error) => errors.push(error.error) });
 
@@ -1949,12 +1301,6 @@ describe("AgentSession MCP servers registered by extensions", () => {
 });
 
 describe("AgentSession MCP tools after resume and reload", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) harnesses.pop()?.cleanup();
-	});
-
 	/**
 	 * A deferred `docs` server that answers `initialize` after `initializeDelayMs`; `connected` counts
 	 * its connections. `/reload` loads the extensions again.
@@ -1977,7 +1323,6 @@ describe("AgentSession MCP tools after resume and reload", () => {
 				createTransport: (entry) => {
 					connected.push(entry.name);
 					const pair = createFakeServer([], { initializeDelayMs });
-					void pair.server.start();
 					return pair.client;
 				},
 			}),
@@ -1990,8 +1335,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 				extensions = await createTestExtensionsResult(factories);
 			},
 		};
-		const harness = await createHarness({ resourceLoader, sessionManager, settings });
-		harnesses.push(harness);
+		const harness = await createMcpHarness({ resourceLoader, sessionManager, settings });
 		// `/reload` emits session_start only to bound extensions.
 		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
 		return { harness, connected };
@@ -2070,8 +1414,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 	});
 
 	it("activates tool_search for a new server when the saved session never needed it (PIF-362)", async () => {
-		const fresh = await createHarness({ extensionFactories: [createToolSearchExtension()] });
-		harnesses.push(fresh);
+		const fresh = await createMcpHarness({ extensionFactories: [createToolSearchExtension()] });
 		expect(fresh.session.getActiveToolNames()).not.toContain("tool_search");
 		const hold = await fresh.session.acquireWorkingSession();
 		await hold.release();
@@ -2171,14 +1514,18 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		expect(second.harness.session.getActiveToolNames()).not.toContain("loader");
 	});
 
-	it("keeps tools tool_search loaded after /reload when an extension deactivates only its own tool", async () => {
-		const { harness, connected } = await setup(undefined, [dropLoader]);
-		await loadDocsSearch(harness);
-		await harness.session.reload();
-		await vi.waitFor(() => expect(connected).toEqual(["docs", "docs"]));
-		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
-		expect(harness.session.getActiveToolNames()).not.toContain("loader");
-	});
+	it.each([true, false])(
+		"restores tools loaded by tool_search after /reload (self-deactivating loader: %s)",
+		async (withLoader) => {
+			const { harness, connected } = await setup(undefined, withLoader ? [dropLoader] : []);
+			await loadDocsSearch(harness);
+			await harness.session.reload();
+			await vi.waitFor(() => expect(connected).toEqual(["docs", "docs"]));
+			await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
+			expect(harness.session.getAllTools().some((tool) => tool.name === "loader")).toBe(withLoader);
+			expect(harness.session.getActiveToolNames()).not.toContain("loader");
+		},
+	);
 
 	it("does not activate restored tools that register after the next prompt starts", async () => {
 		const first = await setup();
@@ -2193,15 +1540,5 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		);
 
 		expect(second.harness.session.getActiveToolNames()).not.toContain("mcp__docs__search");
-	});
-
-	it("declares tools tool_search loaded again after /reload", async () => {
-		const { harness, connected } = await setup();
-		await loadDocsSearch(harness);
-
-		await harness.session.reload();
-
-		await vi.waitFor(() => expect(connected).toEqual(["docs", "docs"]));
-		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
 	});
 });

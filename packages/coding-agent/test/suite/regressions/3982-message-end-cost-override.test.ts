@@ -1,18 +1,18 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
-import { createHarness, type Harness } from "../harness.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { SessionManager } from "../../../src/core/session-manager.ts";
+import { createHarness } from "../harness.ts";
 
 describe("regression #3982: message_end cost override", () => {
-	const harnesses: Harness[] = [];
-
-	afterEach(() => {
-		while (harnesses.length > 0) {
-			harnesses.pop()?.cleanup();
-		}
-	});
-
-	it("allows extensions to replace finalized assistant usage cost", async () => {
+	it("emits and persists finalized assistant usage cost replaced by an extension", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "pi-cost-override-"));
+		onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+		const sessionManager = SessionManager.create(cwd, join(cwd, "sessions"));
 		const harness = await createHarness({
+			sessionManager,
 			extensionFactories: [
 				(pi) => {
 					pi.on("message_end", (event) => {
@@ -34,23 +34,17 @@ describe("regression #3982: message_end cost override", () => {
 				},
 			],
 		});
-		harnesses.push(harness);
+		onTestFinished(harness.cleanup);
 		harness.setResponses([fauxAssistantMessage("hello")]);
 
 		await harness.session.prompt("hi");
 
-		const assistantMessage = harness.session.messages.find((message) => message.role === "assistant");
-		expect(assistantMessage?.role).toBe("assistant");
-		if (assistantMessage?.role !== "assistant") {
-			throw new Error("missing assistant message");
+		const persisted = SessionManager.open(sessionManager.getSessionFile()!).buildSessionContext().messages;
+		const emitted = harness.eventsOfType("message_end").map((event) => event.message);
+		for (const messages of [harness.session.messages, emitted, persisted]) {
+			expect(messages.find((message) => message.role === "assistant")).toMatchObject({
+				usage: { cost: { total: 0.123 } },
+			});
 		}
-		expect(assistantMessage.usage.cost.total).toBe(0.123);
-
-		const messageEnd = harness.eventsOfType("message_end").find((event) => event.message.role === "assistant");
-		expect(messageEnd?.message.role).toBe("assistant");
-		if (messageEnd?.message.role !== "assistant") {
-			throw new Error("missing assistant message_end event");
-		}
-		expect(messageEnd.message.usage.cost.total).toBe(0.123);
 	});
 });

@@ -3,34 +3,10 @@ import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import { githubCopilotOAuth } from "../src/auth/oauth/github-copilot.ts";
 import { createModels } from "../src/models.ts";
 import { githubCopilotProvider } from "../src/providers/github-copilot.ts";
-
-const neverAbortedSignal = new AbortController().signal;
+import { canceledBodyResponse, requestUrl as getUrl, jsonResponse, neverAbortedSignal } from "./oauth-test-helpers.ts";
 
 const testCopilotAccessToken = "tid=test;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;";
 const testCopilotModelsUrl = "https://api.individual.githubcopilot.com/models";
-
-function jsonResponse(body: unknown, status: number = 200, headers?: Record<string, string>): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: {
-			"Content-Type": "application/json",
-			...headers,
-		},
-	});
-}
-
-function getUrl(input: unknown): string {
-	if (typeof input === "string") {
-		return input;
-	}
-	if (input instanceof URL) {
-		return input.toString();
-	}
-	if (input instanceof Request) {
-		return input.url;
-	}
-	throw new Error(`Unsupported fetch input: ${String(input)}`);
-}
 
 function requireModelId(models: readonly { id: string }[], index: number): string {
 	const model = models[index];
@@ -839,14 +815,7 @@ describe("GitHub Copilot OAuth device flow", () => {
 					],
 				}),
 			policy: (modelId) =>
-				new Response(
-					new ReadableStream({
-						cancel() {
-							canceledModels.push(modelId);
-						},
-					}),
-					{ status: modelId === firstModelId ? 200 : 500 },
-				),
+				canceledBodyResponse(() => canceledModels.push(modelId), modelId === firstModelId ? 200 : 500),
 		});
 
 		const loginPromise = loginGitHubCopilotForTest({

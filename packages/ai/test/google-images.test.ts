@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { generateImages } from "../src/api/google-images.ts";
 import { builtinModels } from "../src/providers/all.ts";
-import type { ImageModel } from "../src/types.ts";
+import type { ImageModel, ImagesContext } from "../src/types.ts";
+import { getOptionalRecord, parseJsonObject } from "./json-body-helpers.ts";
 
 function requireGoogleImageModel(id: string): ImageModel<"google-images"> {
 	const model = builtinModels().getModelOfType("image", "google", id);
@@ -31,15 +32,26 @@ async function requestBodyText(input: string | URL | Request, init?: RequestInit
 	return fallback;
 }
 
-function parseJsonObject(text: string): Record<string, unknown> {
-	const parsed: unknown = JSON.parse(text);
-	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-		throw new Error("Expected JSON object");
-	}
-	return Object.fromEntries(Object.entries(parsed));
+const NANO_BANANA_2_1 = requireGoogleImageModel("gemini-nano-banana-2.1");
+
+function jsonResponse(body: unknown, headers?: Record<string, string>): Response {
+	return new Response(JSON.stringify(body), {
+		status: 200,
+		headers: { "content-type": "application/json", ...headers },
+	});
 }
 
-const NANO_BANANA_2_1 = requireGoogleImageModel("gemini-nano-banana-2.1");
+const OK_IMAGE_RESPONSE_BODY = {
+	candidates: [
+		{
+			finishReason: "STOP",
+			content: {
+				role: "model",
+				parts: [{ inlineData: { mimeType: "image/png", data: "aW1hZ2U=" } }],
+			},
+		},
+	],
+};
 
 describe("google-images", () => {
 	it("registers active non-deprecated Nano Banana models with image output pricing on the built-in google provider", () => {
@@ -154,181 +166,135 @@ describe("google-images", () => {
 		});
 	});
 
-	it("authenticates Cloudflare AI Gateway /google-ai-studio passthroughs using cf-aig-authorization and sets store: false", async () => {
-		const seenHeaders: Headers[] = [];
-		const seenBodies: Record<string, unknown>[] = [];
-		const googleGatewayModel: ImageModel<"google-images"> = {
-			...NANO_BANANA_2_1,
-			baseUrl: "https://gateway.ai.cloudflare.com/v1/acct-1/gw-1/google-ai-studio/v1beta",
-			headers: { "cf-aig-authorization": "Bearer cf-aig-token-123" },
-		};
-
-		const models = builtinModels();
-		const result = await models.generateImages(
-			googleGatewayModel,
-			{ input: [{ type: "text", text: "A blue square" }] },
-			{
-				apiKey: "explicit-google-key",
-				aspectRatio: "3:2",
-				size: "2K",
-				fetch: async (input, init) => {
-					seenHeaders.push(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
-					const bodyText = await requestBodyText(input, init);
-					seenBodies.push(parseJsonObject(bodyText));
-					return new Response(
-						JSON.stringify({
-							candidates: [
-								{
-									finishReason: "STOP",
-									content: {
-										role: "model",
-										parts: [{ inlineData: { mimeType: "image/png", data: "aW1hZ2U=" } }],
-									},
-								},
-							],
-						}),
-						{ status: 200, headers: { "content-type": "application/json" } },
+	it.each([
+		{
+			label: "google provider on Cloudflare AI Gateway via builtinModels().generateImages",
+			useRegistry: true,
+			model: {
+				...NANO_BANANA_2_1,
+				baseUrl: "https://gateway.ai.cloudflare.com/v1/acct-1/gw-1/google-ai-studio/v1beta",
+				headers: { "cf-aig-authorization": "Bearer cf-aig-token-123" },
+			},
+			apiKey: "explicit-google-key",
+			aspectRatio: "3:2",
+			size: "2K",
+			expectedCfAuth: "Bearer cf-aig-token-123",
+			expectedApiKey: "explicit-google-key",
+			expectedStore: false,
+			expectedImageConfig: { aspectRatio: "3:2", imageSize: "2K" },
+		},
+		{
+			label: "custom provider on Cloudflare AI Gateway /google-ai-studio",
+			useRegistry: false,
+			model: {
+				...NANO_BANANA_2_1,
+				provider: "cf-google",
+				baseUrl: "https://gateway.ai.cloudflare.com/v1/acct-1/gw-1/google-ai-studio/v1beta",
+				headers: { "cf-aig-authorization": "Bearer cf-aig-token-123" },
+			},
+			apiKey: undefined,
+			aspectRatio: undefined,
+			size: undefined,
+			expectedCfAuth: "Bearer cf-aig-token-123",
+			expectedApiKey: "cf-aig-token-123",
+			expectedStore: false,
+			expectedImageConfig: undefined,
+		},
+		{
+			label: "non-Gemini custom proxy endpoint",
+			useRegistry: false,
+			model: {
+				...NANO_BANANA_2_1,
+				provider: "custom-proxy",
+				baseUrl: "https://proxy.example.test/v1beta",
+			},
+			apiKey: "proxy-key",
+			aspectRatio: undefined,
+			size: undefined,
+			expectedCfAuth: null,
+			expectedApiKey: "proxy-key",
+			expectedStore: undefined,
+			expectedImageConfig: undefined,
+		},
+	])(
+		"resolves auth headers and store opt-out for $label",
+		async ({
+			useRegistry,
+			model,
+			apiKey,
+			aspectRatio,
+			size,
+			expectedCfAuth,
+			expectedApiKey,
+			expectedStore,
+			expectedImageConfig,
+		}) => {
+			const seenHeaders: Headers[] = [];
+			const seenBodies: Record<string, unknown>[] = [];
+			const input: ImagesContext = { input: [{ type: "text", text: "A geometric shape" }] };
+			const options = {
+				apiKey,
+				aspectRatio,
+				size,
+				fetch: async (requestInput: string | URL | Request, init?: RequestInit) => {
+					seenHeaders.push(
+						new Headers(init?.headers ?? (requestInput instanceof Request ? requestInput.headers : undefined)),
 					);
+					seenBodies.push(parseJsonObject(await requestBodyText(requestInput, init, "{}")));
+					return jsonResponse(OK_IMAGE_RESPONSE_BODY);
 				},
-			},
-		);
+			};
+			const result = await (useRegistry
+				? builtinModels().generateImages(model, input, options)
+				: generateImages(model, input, options));
 
-		expect(result.stopReason).toBe("stop");
-		expect(result.output).toEqual([{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }]);
-		expect(seenHeaders).toHaveLength(1);
-		expect(seenHeaders[0].get("cf-aig-authorization")).toBe("Bearer cf-aig-token-123");
-		expect(seenHeaders[0].get("x-goog-api-key")).toBe("explicit-google-key");
-		expect(seenBodies[0]).toMatchObject({
-			store: false,
-			generationConfig: {
-				imageConfig: { aspectRatio: "3:2", imageSize: "2K" },
-			},
-		});
+			expect(result.stopReason).toBe("stop");
+			expect(result.output).toEqual([{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }]);
+			expect(seenHeaders).toHaveLength(1);
+			expect(seenHeaders[0].get("cf-aig-authorization")).toBe(expectedCfAuth);
+			expect(seenHeaders[0].get("x-goog-api-key")).toBe(expectedApiKey);
+			expect(seenBodies[0].store).toBe(expectedStore);
+			const imageConfig = getOptionalRecord(seenBodies[0], "generationConfig")?.imageConfig;
+			expect(imageConfig).toEqual(expectedImageConfig);
+		},
+	);
 
-		// Custom provider IDs targeting Cloudflare AI Gateway /google-ai-studio authenticate via cf-aig-authorization and opt out of logging.
-		const customGatewayHeaders: Headers[] = [];
-		const customGatewayBodies: Record<string, unknown>[] = [];
-		await generateImages(
-			{ ...googleGatewayModel, provider: "cf-google" },
-			{ input: [{ type: "text", text: "A triangle" }] },
-			{
-				fetch: async (input, init) => {
-					customGatewayHeaders.push(
-						new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)),
-					);
-					customGatewayBodies.push(parseJsonObject(await requestBodyText(input, init, "{}")));
-					return new Response(
-						JSON.stringify({
-							candidates: [
-								{
-									finishReason: "STOP",
-									content: {
-										role: "model",
-										parts: [{ inlineData: { mimeType: "image/png", data: "aW1hZ2U=" } }],
-									},
-								},
-							],
-						}),
-						{ status: 200, headers: { "content-type": "application/json" } },
-					);
-				},
+	it.each([
+		{
+			label: "promptFeedback blockReason",
+			body: {
+				promptFeedback: { blockReason: "SAFETY", blockReasonMessage: "Blocked by safety filter" },
 			},
-		);
-		expect(customGatewayHeaders[0].get("cf-aig-authorization")).toBe("Bearer cf-aig-token-123");
-		expect(customGatewayHeaders[0].get("x-goog-api-key")).toBe("cf-aig-token-123");
-		expect(customGatewayBodies[0]).toMatchObject({ store: false });
-
-		// Non-Gemini custom endpoints leave `store` unset.
-		const customBodies: Record<string, unknown>[] = [];
-		const customModel: ImageModel<"google-images"> = {
-			...NANO_BANANA_2_1,
-			provider: "custom-proxy",
-			baseUrl: "https://proxy.example.test/v1beta",
-		};
-		await generateImages(
-			customModel,
-			{ input: [{ type: "text", text: "A circle" }] },
-			{
-				apiKey: "proxy-key",
-				fetch: async (input, init) => {
-					customBodies.push(parseJsonObject(await requestBodyText(input, init, "{}")));
-					return new Response(
-						JSON.stringify({
-							candidates: [
-								{
-									finishReason: "STOP",
-									content: {
-										role: "model",
-										parts: [{ inlineData: { mimeType: "image/png", data: "aW1hZ2U=" } }],
-									},
-								},
-							],
-						}),
-						{ status: 200, headers: { "content-type": "application/json" } },
-					);
-				},
+			expectedError: "Prompt blocked (SAFETY): Blocked by safety filter",
+		},
+		{
+			label: "IMAGE_SAFETY finishReason",
+			body: {
+				candidates: [{ finishReason: "IMAGE_SAFETY", content: { role: "model", parts: [] } }],
 			},
-		);
-		expect(customBodies[0]).not.toHaveProperty("store");
-	});
-
-	it("returns stopReason error on promptFeedback blockReason and non-STOP finishReason", async () => {
-		const blocked = await generateImages(
+			expectedError: "Provider stopped with: IMAGE_SAFETY",
+		},
+		{
+			label: "non-STOP finishReason with trimmed finishMessage",
+			body: {
+				candidates: [
+					{
+						finishReason: "OTHER",
+						finishMessage: "  Request blocked upstream  ",
+						content: { role: "model", parts: [] },
+					},
+				],
+			},
+			expectedError: "Provider stopped with: OTHER (Request blocked upstream)",
+		},
+	])("returns stopReason error on $label", async ({ body, expectedError }) => {
+		const result = await generateImages(
 			NANO_BANANA_2_1,
-			{ input: [{ type: "text", text: "blocked prompt" }] },
-			{
-				apiKey: "test-key",
-				fetch: async () =>
-					new Response(
-						JSON.stringify({
-							promptFeedback: { blockReason: "SAFETY", blockReasonMessage: "Blocked by safety filter" },
-						}),
-						{ status: 200, headers: { "content-type": "application/json" } },
-					),
-			},
+			{ input: [{ type: "text", text: "test prompt" }] },
+			{ apiKey: "test-key", fetch: async () => jsonResponse(body) },
 		);
-		expect(blocked.stopReason).toBe("error");
-		expect(blocked.errorMessage).toContain("Prompt blocked (SAFETY): Blocked by safety filter");
-
-		const safetyFinish = await generateImages(
-			NANO_BANANA_2_1,
-			{ input: [{ type: "text", text: "unsafe image" }] },
-			{
-				apiKey: "test-key",
-				fetch: async () =>
-					new Response(
-						JSON.stringify({
-							candidates: [{ finishReason: "IMAGE_SAFETY", content: { role: "model", parts: [] } }],
-						}),
-						{ status: 200, headers: { "content-type": "application/json" } },
-					),
-			},
-		);
-		expect(safetyFinish.stopReason).toBe("error");
-		expect(safetyFinish.errorMessage).toContain("IMAGE_SAFETY");
-
-		const detailedFinish = await generateImages(
-			NANO_BANANA_2_1,
-			{ input: [{ type: "text", text: "bad call" }] },
-			{
-				apiKey: "test-key",
-				fetch: async () =>
-					new Response(
-						JSON.stringify({
-							candidates: [
-								{
-									finishReason: "OTHER",
-									finishMessage: "  Request blocked upstream  ",
-									content: { role: "model", parts: [] },
-								},
-							],
-						}),
-						{ status: 200, headers: { "content-type": "application/json" } },
-					),
-			},
-		);
-		expect(detailedFinish.stopReason).toBe("error");
-		expect(detailedFinish.errorMessage).toBe("Provider stopped with: OTHER (Request blocked upstream)");
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toBe(expectedError);
 	});
 
 	it("returns stopReason error when no API key or gateway token is available", async () => {

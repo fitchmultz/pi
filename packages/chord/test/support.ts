@@ -1139,6 +1139,25 @@ export function instancesOf<T extends object>(
 	return instances;
 }
 
+/** Asserts that `value` is defined and returns it. */
+export function must<T>(value: T | undefined, label = "value"): T {
+	if (value === undefined) {
+		throw new Error(`expected ${label} to be defined`);
+	}
+	return value;
+}
+
+/** Creates a gate promise that resolves when the test releases it. */
+export function deferred(): { readonly promise: Promise<undefined>; readonly resolve: () => void } {
+	const resolvers = Promise.withResolvers<undefined>();
+	return {
+		promise: resolvers.promise,
+		resolve: () => {
+			resolvers.resolve(undefined);
+		},
+	};
+}
+
 /**
  * Replaces `prototype[method]` with what `wrap` makes of it while the test it is called in runs, or the suite it is
  * called in (a test file's or a describe's top level): test files sharing a worker share Chord's classes, and a patch

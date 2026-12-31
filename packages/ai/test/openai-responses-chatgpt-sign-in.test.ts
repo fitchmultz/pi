@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
-import { createModels, hasApi } from "../src/models.ts";
+import { chatGPTSignInModel, createModels, hasApi } from "../src/models.ts";
 import { openaiProvider } from "../src/providers/openai.ts";
 import type { AudioContent, Model, TranscriptContext, VideoContent } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { asRecord, asRecordArray, parseJsonObject } from "./json-body-helpers.ts";
+import { reply } from "./openai-responses-fixtures.ts";
 
 const model: Model<"openai-responses"> = {
 	id: "gpt-5-mini",
@@ -32,20 +34,21 @@ async function capturePayload(
 ): Promise<Record<string, unknown>> {
 	let payload: Record<string, unknown> | undefined;
 	let wireBody: Record<string, unknown> | undefined;
-	await streamOpenAIResponses(requestModel, requestContext, {
+	const response = await streamOpenAIResponses(requestModel, requestContext, {
 		apiKey,
 		maxTokens: 1000,
 		temperature: 0.5,
 		cacheRetention: "long",
 		maxRetries: 0,
 		onPayload: (params) => {
-			payload = params as Record<string, unknown>;
+			payload = asRecord(params, "payload");
 		},
 		fetch: async (_, init) => {
-			if (typeof init?.body === "string") wireBody = JSON.parse(init.body) as Record<string, unknown>;
-			return new Response(null, { status: 500 });
+			wireBody = parseJsonObject(init?.body);
+			return reply();
 		},
 	}).result();
+	expect(response.stopReason, response.errorMessage).toBe("stop");
 	if (!payload) throw new Error("Request payload was not captured");
 	expect(wireBody).toEqual(payload);
 	return payload;
@@ -200,14 +203,15 @@ describe("OpenAI Responses with Sign in with ChatGPT", () => {
 		// Explicit per-request key and switched stored API-key credential both restore OAuth-narrowed cached models.
 		const captureViaModels = async (apiKey?: string) => {
 			let body: Record<string, unknown> | undefined;
-			await models.completeSimple(cached, mediaContext, {
+			const response = await models.completeSimple(cached, mediaContext, {
 				...(apiKey ? { apiKey } : {}),
 				maxRetries: 0,
 				fetch: async (_, init) => {
-					if (typeof init?.body === "string") body = JSON.parse(init.body) as Record<string, unknown>;
-					return new Response(null, { status: 500 });
+					body = parseJsonObject(init?.body);
+					return reply();
 				},
 			});
+			expect(response.stopReason, response.errorMessage).toBe("stop");
 			return body;
 		};
 		expect((await captureViaModels("sk-proj-test"))?.input).toMatchObject(expectedApiKeyInput);
@@ -215,17 +219,14 @@ describe("OpenAI Responses with Sign in with ChatGPT", () => {
 		expect((await captureViaModels())?.input).toMatchObject(expectedApiKeyInput);
 
 		// Never override genuinely text-only models, caller overrides, or in-place input mutations.
-		const spliced = { ...cached };
+		const spliced = chatGPTSignInModel(unfiltered);
 		spliced.input.splice(1);
-		for (const restricted of [model, { ...cached, input: ["text"] as Model<"openai-responses">["input"] }, spliced]) {
+		const restrictedModels: Model<"openai-responses">[] = [model, { ...cached, input: ["text"] }, spliced];
+		for (const restricted of restrictedModels) {
 			const restrictedPayload = await capturePayload("sk-proj-test", restricted, mediaContext);
 			expect(restrictedPayload.tools).toBeUndefined();
-			const [userItem, , toolOutput] = restrictedPayload.input as [
-				{ content: Array<{ type: string; text?: string }> },
-				unknown,
-				{ output: string },
-			];
-			expect(userItem.content.map((part) => part.type)).toEqual(Array(5).fill("input_text"));
+			const [userItem, , toolOutput] = asRecordArray(restrictedPayload.input, "request input");
+			expect(asRecordArray(userItem.content).map((part) => part.type)).toEqual(Array(5).fill("input_text"));
 			expect(toolOutput.output).toBe("Read audio\n(tool audio omitted: model does not support audio)");
 		}
 

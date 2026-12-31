@@ -18,7 +18,7 @@ export default mergeConfig(
 			include: [
 				"test/harness-after-run.test.ts",
 				"test/harness-blocked.test.ts",
-				"test/harness-compaction.test.ts",
+				"test/harness-compaction{,-automatic,-projection,-recovery,-settings}.test.ts",
 				"test/harness-continue.test.ts",
 				"test/harness-conversations.test.ts",
 				"test/harness-generation-recovery.test.ts",
@@ -34,7 +34,7 @@ export default mergeConfig(
 				"test/harness-scheduler-indexes.test.ts",
 				"test/harness-scheduler-retention.test.ts",
 				"test/harness-sleep.test.ts",
-				"test/harness-structured.test.ts",
+				"test/harness-structured{,-ownership,-recovery,-tools}.test.ts",
 				"test/harness-submissions.test.ts",
 				"test/harness-task-graph.test.ts",
 				"test/harness-tasks-recovery.test.ts",

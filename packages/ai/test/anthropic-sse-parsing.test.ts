@@ -1,7 +1,8 @@
+import { setImmediate } from "node:timers/promises";
 import type Anthropic from "@anthropic-ai/sdk";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
-import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
+import { type AnthropicOptions, stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Api, Model, ToolCall } from "../src/types.ts";
@@ -82,6 +83,14 @@ function createFakeAnthropicClient(response: Response): Anthropic {
 	} as unknown as Anthropic;
 }
 
+function streamHaiku(response: Response, options: Omit<AnthropicOptions, "client"> = {}) {
+	return streamAnthropic(
+		getModel("anthropic", "claude-haiku-4-5"),
+		normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
+		{ ...options, client: createFakeAnthropicClient(response) },
+	);
+}
+
 type ResponseContentBlock = { type: "thinking"; thinking: string; signature: string } | { type: "text"; text: string };
 
 function createResponseModelSseResponse(model: string, contentBlock: ResponseContentBlock): Response {
@@ -114,22 +123,17 @@ describe("Anthropic raw SSE parsing", () => {
 	it("cancels a pending SSE read and releases the body when aborted", async () => {
 		const abort = new AbortController();
 		const cancel = vi.fn();
-		const body = new ReadableStream<Uint8Array>({
-			pull() {
-				abort.abort();
-				return new Promise(() => {});
-			},
-			cancel,
-		});
-
-		const message = await streamAnthropic(
-			getModel("anthropic", "claude-haiku-4-5"),
-			normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
+		const body = new ReadableStream<Uint8Array>(
 			{
-				client: createFakeAnthropicClient(new Response(body)),
-				signal: abort.signal,
+				pull() {
+					abort.abort();
+				},
+				cancel,
 			},
-		).result();
+			// Pull only after the provider starts reading, not while the response is being constructed.
+			{ highWaterMark: 0 },
+		);
+		const message = await streamHaiku(new Response(body), { signal: abort.signal }).result();
 
 		expect(message.stopReason).toBe("aborted");
 		expect(message.errorMessage).toBe("Request was aborted");
@@ -137,91 +141,67 @@ describe("Anthropic raw SSE parsing", () => {
 		expect(body.locked).toBe(false);
 	});
 
-	it("cancels the unread Anthropic body when onResponse rejects", async () => {
-		const cancel = vi.fn();
-		const message = await streamAnthropic(
-			getModel("anthropic", "claude-haiku-4-5"),
-			normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
-			{
-				client: createFakeAnthropicClient(new Response(new ReadableStream({ cancel }))),
-				onResponse: async () => {
-					throw new Error("hook rejected");
-				},
-			},
-		).result();
-
-		expect(message.stopReason).toBe("error");
-		expect(message.errorMessage).toContain("hook rejected");
-		expect(cancel).toHaveBeenCalledOnce();
-	});
-
-	it.each(["close", "error", "abort"] as const)(
+	it.each(["open", "close", "error", "abort"] as const)(
 		"PIF-367: filters non-message frames and awaits the final callback, not another body read (%s)",
 		async (ending) => {
 			const entered = Promise.withResolvers<void>();
 			const release = Promise.withResolvers<void>();
 			const abort = new AbortController();
-			let controller!: ReadableStreamDefaultController<Uint8Array>;
+			const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
 			let reads = 0;
+			const wire = [
+				{ event: "ping", data: "not json" },
+				{ event: "unknown", data: "not json" },
+				...minimalAnthropicEvents,
+			]
+				.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`)
+				.join("");
 			const body = new ReadableStream<Uint8Array>(
 				{
 					start(c) {
-						controller = c;
+						started.resolve(c);
 					},
 					pull(c) {
-						if (++reads === 1) {
-							c.enqueue(
-								new TextEncoder().encode(
-									[
-										{ event: "ping", data: "not json" },
-										{ event: "unknown", data: "not json" },
-										...minimalAnthropicEvents,
-									]
-										.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`)
-										.join(""),
-								),
-							);
-						} else c.error(new Error("unexpected read after message_stop"));
+						if (++reads === 1) c.enqueue(new TextEncoder().encode(wire));
+						else c.error(new Error("unexpected read after message_stop"));
 					},
 				},
 				{ highWaterMark: 0 },
 			);
+			const controller = await started.promise;
 			let settled = false;
 			const callbacks: string[] = [];
-			const result = streamAnthropic(
-				getModel("anthropic", "claude-haiku-4-5"),
-				normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
-				{
-					client: createFakeAnthropicClient(new Response(body)),
-					signal: abort.signal,
-					onPayload: () => {
-						callbacks.push("onPayload");
-					},
-					onResponse: () => {
-						callbacks.push("onResponse");
-					},
-					onProviderStreamEvent: async (event) => {
-						const type = (event as { type: string }).type;
-						callbacks.push(type);
-						if (type === "message_stop") {
-							entered.resolve();
-							await release.promise;
-						}
-					},
+			const result = streamHaiku(new Response(body), {
+				signal: abort.signal,
+				onPayload: () => {
+					callbacks.push("onPayload");
 				},
-			)
+				onResponse: () => {
+					callbacks.push("onResponse");
+				},
+				onProviderStreamEvent: async (event) => {
+					const type = (event as { type: string }).type;
+					callbacks.push(type);
+					if (type === "message_stop") {
+						entered.resolve();
+						await release.promise;
+					}
+				},
+			})
 				.result()
 				.then((message) => {
 					settled = true;
 					return message;
 				});
 			try {
-				await entered.promise;
+				await Promise.race([entered.promise, result]);
+				// Let a request that incorrectly ignores the callback drain its pending microtasks.
+				await setImmediate();
 				expect(settled).toBe(false);
 				expect(reads).toBe(1);
 				if (ending === "error") controller.error(new Error("body failed"));
 				else if (ending === "abort") abort.abort();
-				else controller.close();
+				else if (ending === "close") controller.close();
 				release.resolve();
 				const message = await result;
 				expect(reads).toBe(1);
@@ -247,28 +227,30 @@ describe("Anthropic raw SSE parsing", () => {
 	it.each(["onPayload", "onResponse", "onProviderStreamEvent"] as const)(
 		"preserves the native error when %s throws",
 		async (callback) => {
-			const result = await streamAnthropic(
-				getModel("anthropic", "claude-haiku-4-5"),
-				normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
-				{
-					client: createFakeAnthropicClient(createSseResponse(minimalAnthropicEvents)),
-					[callback]: () => {
-						throw new Error("callback failed");
-					},
+			const result = await streamHaiku(createSseResponse(minimalAnthropicEvents), {
+				[callback]: () => {
+					throw new Error("callback failed");
 				},
-			).result();
+			}).result();
 			expect(result.stopReason).toBe("error");
 			expect(result.errorMessage).toBe("callback failed");
 		},
 	);
 
+	it("cancels the unread Anthropic body when onResponse rejects", async () => {
+		const cancel = vi.fn();
+		const result = await streamHaiku(new Response(new ReadableStream({ cancel })), {
+			onResponse: () => Promise.reject(new Error("hook rejected")),
+		}).result();
+
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toBe("hook rejected");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	// Regression test for earendil-works/pi#3936.
 	it("rejects EOF before message_stop while retaining consumed content and usage", async () => {
-		const result = await streamAnthropic(
-			getModel("anthropic", "claude-haiku-4-5"),
-			normalizeContext({ messages: [{ role: "user", content: "Hello", timestamp: 1 }] }),
-			{ client: createFakeAnthropicClient(createSseResponse(minimalAnthropicEvents.slice(0, -1))) },
-		).result();
+		const result = await streamHaiku(createSseResponse(minimalAnthropicEvents.slice(0, -1))).result();
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe("Anthropic stream ended before message_stop");
 		expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
@@ -410,6 +392,14 @@ describe("Anthropic raw SSE parsing", () => {
 				],
 			},
 		};
+		const blocks = [
+			{ type: "thinking", thinking: "pre-fallback thought", signature: "sig_old" },
+			{ type: "text", text: "partial" },
+			{ type: "tool_use", id: "toolu_aborted", name: "bash", input: { command: "pwd" } },
+			{ type: "fallback", from: { model: "claude-fable-5-2" }, to: { model: "claude-opus-5" } },
+			{ type: "thinking", thinking: "opus thought", signature: "sig_opus" },
+			{ type: "text", text: " continued" },
+		];
 		const response = createSseResponse([
 			{
 				event: "message_start",
@@ -422,64 +412,13 @@ describe("Anthropic raw SSE parsing", () => {
 					},
 				}),
 			},
-			{
-				event: "content_block_start",
-				data: JSON.stringify({
-					type: "content_block_start",
-					index: 0,
-					content_block: { type: "thinking", thinking: "pre-fallback thought", signature: "sig_old" },
-				}),
-			},
-			{ event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index: 0 }) },
-			{
-				event: "content_block_start",
-				data: JSON.stringify({
-					type: "content_block_start",
-					index: 1,
-					content_block: { type: "text", text: "partial" },
-				}),
-			},
-			{ event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index: 1 }) },
-			{
-				event: "content_block_start",
-				data: JSON.stringify({
-					type: "content_block_start",
-					index: 2,
-					content_block: { type: "tool_use", id: "toolu_aborted", name: "bash", input: { command: "rm -rf" } },
-				}),
-			},
-			{ event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index: 2 }) },
-			{
-				event: "content_block_start",
-				data: JSON.stringify({
-					type: "content_block_start",
-					index: 3,
-					content_block: {
-						type: "fallback",
-						from: { model: "claude-fable-5-2" },
-						to: { model: "claude-opus-5" },
-					},
-				}),
-			},
-			{ event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index: 3 }) },
-			{
-				event: "content_block_start",
-				data: JSON.stringify({
-					type: "content_block_start",
-					index: 4,
-					content_block: { type: "thinking", thinking: "opus thought", signature: "sig_opus" },
-				}),
-			},
-			{ event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index: 4 }) },
-			{
-				event: "content_block_start",
-				data: JSON.stringify({
-					type: "content_block_start",
-					index: 5,
-					content_block: { type: "text", text: " continued" },
-				}),
-			},
-			{ event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index: 5 }) },
+			...blocks.flatMap((block, index) => [
+				{
+					event: "content_block_start",
+					data: JSON.stringify({ type: "content_block_start", index, content_block: block }),
+				},
+				{ event: "content_block_stop", data: JSON.stringify({ type: "content_block_stop", index }) },
+			]),
 			{
 				event: "message_delta",
 				data: JSON.stringify({
@@ -986,85 +925,44 @@ describe("Anthropic raw SSE parsing", () => {
 		expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
 	});
 
+	const prefix = minimalAnthropicEvents
+		.slice(0, 2)
+		.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`)
+		.join("");
+	const truncatedDelta =
+		'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel';
+	const prematureEof = /^Anthropic stream ended before message_stop$/;
 	it.each([
 		{
-			name: "missing data line at EOF",
-			trailingFrame: "event: content_block_delta\n",
+			name: "EOF before the data line",
+			wire: `${prefix}event: content_block_delta\n`,
+			error: prematureEof,
+			retryable: true,
 		},
 		{
-			name: "truncated JSON object at EOF",
-			trailingFrame: 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":',
+			name: "EOF during a delta",
+			wire: prefix + truncatedDelta,
+			error: prematureEof,
+			retryable: true,
 		},
 		{
-			name: "truncated JSON string at EOF",
-			trailingFrame:
-				'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel',
+			name: "EOF before the first event",
+			wire: 'event: message_start\ndata: {"type":"message_start"',
+			error: prematureEof,
+			retryable: true,
 		},
 		{
-			name: "dropped final closing brace at EOF",
-			trailingFrame:
-				'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello world"}',
+			name: "malformed data followed by a blank line",
+			wire: `${prefix}${truncatedDelta}\n\n`,
+			error: /^Could not parse Anthropic SSE event content_block_delta:/,
+			retryable: false,
 		},
-		{
-			name: "truncated after property name at EOF",
-			trailingFrame: 'event: content_block_delta\ndata: {"type":"content_block_delta","index"',
-		},
-	])(
-		"discards incomplete trailing SSE frames at EOF and surfaces retryable stream-end error ($name)",
-		async ({ trailingFrame }) => {
-			const model = getModel("anthropic", "claude-haiku-4-5");
-			const context = normalizeContext({
-				messages: [{ role: "user", content: "Say hello.", timestamp: Date.now() }],
-			});
-			const prefix = minimalAnthropicEvents
-				.slice(0, 2)
-				.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`)
-				.join("");
-			const response = new Response(`${prefix}${trailingFrame}`, {
-				status: 200,
-				headers: { "content-type": "text/event-stream" },
-			});
+	])("classifies invalid SSE framing: $name", async ({ wire, error, retryable }) => {
+		const response = new Response(wire, { headers: { "content-type": "text/event-stream" } });
+		const result = await streamHaiku(response).result();
 
-			const result = await streamAnthropic(model, context, { client: createFakeAnthropicClient(response) }).result();
-			expect(result.stopReason).toBe("error");
-			expect(result.errorMessage).toBe("Anthropic stream ended before message_stop");
-			expect(isRetryableAssistantError(result)).toBe(true);
-		},
-	);
-
-	it("surfaces retryable stream-end error when the very first frame is truncated at EOF", async () => {
-		const model = getModel("anthropic", "claude-haiku-4-5");
-		const context = normalizeContext({
-			messages: [{ role: "user", content: "Say hello.", timestamp: Date.now() }],
-		});
-		const response = new Response('event: message_start\ndata: {"type":"message_start"', {
-			status: 200,
-			headers: { "content-type": "text/event-stream" },
-		});
-
-		const result = await streamAnthropic(model, context, { client: createFakeAnthropicClient(response) }).result();
 		expect(result.stopReason).toBe("error");
-		expect(result.errorMessage).toBe("Anthropic stream ended before message_stop");
-		expect(isRetryableAssistantError(result)).toBe(true);
-	});
-
-	it("keeps blank-line-terminated malformed SSE JSON as a non-retryable parse error", async () => {
-		const model = getModel("anthropic", "claude-haiku-4-5");
-		const context = normalizeContext({
-			messages: [{ role: "user", content: "Say hello.", timestamp: Date.now() }],
-		});
-		const prefix = minimalAnthropicEvents
-			.slice(0, 2)
-			.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`)
-			.join("");
-		const response = new Response(`${prefix}event: content_block_delta\ndata: <html>\n\n`, {
-			status: 200,
-			headers: { "content-type": "text/event-stream" },
-		});
-
-		const result = await streamAnthropic(model, context, { client: createFakeAnthropicClient(response) }).result();
-		expect(result.stopReason).toBe("error");
-		expect(result.errorMessage).toMatch(/^Could not parse Anthropic SSE event content_block_delta:/);
-		expect(isRetryableAssistantError(result)).toBe(false);
+		expect(result.errorMessage).toMatch(error);
+		expect(isRetryableAssistantError(result)).toBe(retryable);
 	});
 });

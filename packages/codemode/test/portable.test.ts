@@ -151,15 +151,21 @@ describe("RemoteCodemodeSandbox", () => {
 	it("caps the interrupt budget and memory at the remote's limits", async () => {
 		const { remote } = recordingRemote({ maxInterruptBudget: 1_000, maxMemoryLimitBytes: 8 * 1024 * 1024 });
 		const sandbox = new RemoteCodemodeSandbox({ remote: () => remote, interruptBudget: 1e9 });
-		expect(await sandbox.execute("while (true) {}")).toMatchObject({
-			ok: false,
-			error: { kind: "timeout", message: "Execution exceeded its interrupt budget of 1000" },
-		});
-		const memory = await sandbox.execute(
-			"const parts = []; for (;;) parts.push('x'.repeat(1 << 20) + parts.length);",
-		);
-		expect(memory).toMatchObject({ ok: false });
-		expect(JSON.stringify(memory)).toContain("out of memory");
+		try {
+			for (const script of ["while (true) {}", "while (true) await null"]) {
+				expect(await sandbox.execute(script, { timeoutMs: Infinity })).toMatchObject({
+					ok: false,
+					error: { kind: "timeout", message: "Execution exceeded its interrupt budget of 1000" },
+				});
+			}
+			const memory = await sandbox.execute(
+				"const parts = []; for (;;) parts.push('x'.repeat(1 << 20) + parts.length);",
+			);
+			expect(memory.ok).toBe(false);
+			expect(memory.ok ? undefined : memory.error.message).toContain("out of memory");
+		} finally {
+			await sandbox.close();
+		}
 	});
 
 	it("distinguishes an image extraction failure from invalid base64", async () => {

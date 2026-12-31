@@ -1,12 +1,13 @@
 import { gunzipSync } from "node:zlib";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { type AnthropicOptions, stream, streamSimple } from "../src/api/anthropic-messages.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage, ToolResultMessage } from "../src/types.ts";
 import { getInitialSystemMessage, normalizeContext } from "../src/utils/transcript.ts";
 
 const COMPACTION_BETA = "compact-2026-09-04";
+const SESSION_ID = "provider-summary-test";
 
 interface WireMessage {
 	role: string;
@@ -107,8 +108,19 @@ function messageStart(): WireEvent {
 	};
 }
 
+function textReply(): Response {
+	return sse([
+		messageStart(),
+		{ type: "content_block_start", index: 0, content_block: { type: "text", text: "ok" } },
+		{ type: "content_block_stop", index: 0 },
+		{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+		{ type: "message_stop" },
+	]);
+}
+
 /** Fake Anthropic endpoint: records each request body and beta list, answers with the next queued response. */
 function harness(responses: Response[]) {
+	onTestFinished(() => cleanupSessionResources(SESSION_ID));
 	const requests: CapturedRequest[] = [];
 	const fetch: NonNullable<AnthropicOptions["fetch"]> = async (_input, init) => {
 		const headers = new Headers(init?.headers);
@@ -139,7 +151,7 @@ function harness(responses: Response[]) {
 	const options: AnthropicOptions = {
 		apiKey: "test-key",
 		fetch,
-		sessionId: "provider-summary-test",
+		sessionId: SESSION_ID,
 		maxRetries: 0,
 		thinkingEnabled: true,
 		effort: "high",
@@ -219,10 +231,6 @@ const block: JsonObject = {
 	tool_changes: [],
 };
 
-afterEach(() => {
-	cleanupSessionResources();
-});
-
 describe("Anthropic provider summary block", () => {
 	it("asks for a block with the messages of the normal request and reads block and usage", async () => {
 		const h = harness([
@@ -250,13 +258,7 @@ describe("Anthropic provider summary block", () => {
 				},
 				{ type: "message_stop" },
 			]),
-			sse([
-				messageStart(),
-				{ type: "content_block_start", index: 0, content_block: { type: "text", text: "ok" } },
-				{ type: "content_block_stop", index: 0 },
-				{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-				{ type: "message_stop" },
-			]),
+			textReply(),
 		]);
 		const context = normalizeContext({
 			systemPrompt: "You are a test assistant.",
@@ -326,15 +328,7 @@ describe("Anthropic provider summary block", () => {
 	});
 
 	it("sends no thread with a summary request or with a block", async () => {
-		const replyTo = (): Response =>
-			sse([
-				messageStart(),
-				{ type: "content_block_start", index: 0, content_block: { type: "text", text: "ok" } },
-				{ type: "content_block_stop", index: 0 },
-				{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-				{ type: "message_stop" },
-			]);
-		const h = harness([replyTo(), replyTo(), replyTo()]);
+		const h = harness([textReply(), textReply(), textReply()]);
 		const messages = [user("walk the stations")];
 		const plain = normalizeContext({ systemPrompt: "You are a test assistant.", messages });
 		const lead = requireInitialSystemMessage(plain.messages);
@@ -357,15 +351,7 @@ describe("Anthropic provider summary block", () => {
 	});
 
 	it("sends the block first and no effort marker before the first kept assistant message", async () => {
-		const replyTo = (): Response =>
-			sse([
-				messageStart(),
-				{ type: "content_block_start", index: 0, content_block: { type: "text", text: "ok" } },
-				{ type: "content_block_stop", index: 0 },
-				{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-				{ type: "message_stop" },
-			]);
-		const h = harness([replyTo(), replyTo(), replyTo()]);
+		const h = harness([textReply(), textReply(), textReply()]);
 		const kept: Message[] = [
 			assistant("call_6", "sixth"),
 			toolResult("call_6"),
@@ -417,64 +403,50 @@ describe("Anthropic provider summary block", () => {
 		expect(otherModel.betas).not.toContain(COMPACTION_BETA);
 	});
 
-	it("does not send the tools the block restores, and sends later tool changes in place", async () => {
-		const replyTo = (): Response =>
-			sse([
-				messageStart(),
-				{ type: "content_block_start", index: 0, content_block: { type: "text", text: "ok" } },
-				{ type: "content_block_stop", index: 0 },
-				{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-				{ type: "message_stop" },
-			]);
-		const h = harness([replyTo(), replyTo()]);
+	it.each([
+		{ name: "a restated tool alone", content: "" },
+		{ name: "a restated tool with extension text", content: "Extension state." },
+	])("omits tools restored by the block but sends later tool updates after $name", async ({ content }) => {
+		const h = harness([textReply()]);
 		const ring = { name: "ring", description: "Ring the bell", parameters: Type.Object({}) };
 		const chime = { name: "chime", description: "Play the chime", parameters: Type.Object({}) };
 		const base = normalizeContext({ systemPrompt: "You are a test assistant.", tools: [lookup], messages: [] });
 		const lead = requireInitialSystemMessage(base.messages);
-		const contextWith = (restated: SystemMessage) =>
-			normalizeContext({
-				messages: [
-					{ ...lead, providerSummary: { provider: model.provider, api: model.api, model: model.id, block } },
-					// Added in the summarized conversation: the block's `tool_changes` restore it.
-					restated,
-					assistant("call_6", "sixth"),
-					toolResult("call_6"),
-					// Added in the kept conversation.
-					{ role: "system", content: "", toolsAdded: [chime], timestamp: 1 },
-					assistant("call_7", "seventh"),
-					toolResult("call_7"),
-				],
-			});
-		const addedTools = (messages: WireMessage[]) =>
-			messages.flatMap((message) =>
-				message.role === "system" && Array.isArray(message.content)
-					? message.content.flatMap((part: { type: string; tool?: { definition: { name: string } } }) =>
-							part.type === "tool_addition" && part.tool ? [part.tool.definition.name] : [],
-						)
-					: [],
-			);
+		const context = normalizeContext({
+			messages: [
+				{ ...lead, providerSummary: { provider: model.provider, api: model.api, model: model.id, block } },
+				// Added in the summarized conversation: the block's `tool_changes` restore it.
+				{ role: "system", content, toolsAdded: [ring], timestamp: 1 },
+				assistant("call_6", "sixth"),
+				toolResult("call_6"),
+				// Added in the kept conversation.
+				{ role: "system", content: "", toolsAdded: [chime], timestamp: 1 },
+				assistant("call_7", "seventh"),
+				toolResult("call_7"),
+			],
+		});
+		const result = await stream(model, context, h.options).result();
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(h.requests).toHaveLength(1);
+		const [{ body }] = h.requests;
+		expect(body.messages[0]).toEqual({ role: "assistant", content: [block] });
+		// Without extension text, an intervening block would invalidate the first kept assistant's signed thinking.
+		const next = body.messages[1];
+		const hasExtensionText = content !== "";
+		expect(hasExtensionText ? next : { role: next.role }).toEqual(
+			hasExtensionText ? { role: "system", content: [{ type: "text", text: content }] } : { role: "assistant" },
+		);
+		expect((body.tools ?? []).map((tool) => tool.name)).toEqual(["lookup", "__pi_deferred_placeholder__"]);
 
-		await stream(
-			model,
-			contextWith({ role: "system", content: "", toolsAdded: [ring], timestamp: 1 }),
-			h.options,
-		).result();
-		await stream(
-			model,
-			contextWith({ role: "system", content: "Extension state.", toolsAdded: [ring], timestamp: 1 }),
-			h.options,
-		).result();
+		const addedTools = body.messages.flatMap((message) =>
+			message.role === "system" && Array.isArray(message.content)
+				? message.content.flatMap((part: { type: string; tool?: { definition: { name: string } } }) =>
+						part.type === "tool_addition" && part.tool ? [part.tool.definition.name] : [],
+					)
+				: [],
+		);
 
-		const [toolsOnly, withText] = h.requests.map((request) => request.body);
-		expect(toolsOnly.messages[0]).toEqual({ role: "assistant", content: [block] });
-		// Anything between the block and the first kept message makes Anthropic drop the kept thinking.
-		expect(toolsOnly.messages[1].role).toBe("assistant");
-		expect(addedTools(toolsOnly.messages)).toEqual(["chime"]);
-		expect((toolsOnly.tools ?? []).map((tool) => tool.name)).toEqual(["lookup", "__pi_deferred_placeholder__"]);
-
-		// Text that an extension put there is not lost.
-		expect(withText.messages[1]).toEqual({ role: "system", content: [{ type: "text", text: "Extension state." }] });
-		expect(addedTools(withText.messages)).toEqual(["chime"]);
+		expect(addedTools).toEqual(["chime"]);
 	});
 
 	it("does not retry an unchanged payload when only a summarized tool preferred strict sampling", async () => {

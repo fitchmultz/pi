@@ -727,6 +727,12 @@ describe("transcript system messages", () => {
  */
 describe("leading tool changes", () => {
 	const changedBaseTool = { ...baseTool, description: "changed" };
+	const policy: SystemMessage = {
+		role: "system",
+		content: "",
+		sections: { policy: "<policy>\nbe brief\n</policy>" },
+		timestamp: 1731200000006,
+	};
 	const leading: SystemMessage = {
 		role: "system",
 		content: "base prompt",
@@ -879,12 +885,6 @@ describe("leading tool changes", () => {
 	});
 
 	test("keeps leading prompt updates around the tool changes in place on Anthropic", async () => {
-		const policy: SystemMessage = {
-			role: "system",
-			content: "",
-			sections: { policy: "<policy>\nbe brief\n</policy>" },
-			timestamp: 1731200000006,
-		};
 		const payload = await capturePayload<AnthropicPayload>(anthropicNativeModel, {
 			messages: [leading, policy, toolUpdate(lateTool), { ...policy, content: "later note" }, ...conversation],
 		});
@@ -935,12 +935,6 @@ describe("leading tool changes", () => {
 		api: "openai-completions",
 		provider: "moonshotai",
 		compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
-	};
-	const policy: SystemMessage = {
-		role: "system",
-		content: "",
-		sections: { policy: "<policy>\nbe brief\n</policy>" },
-		timestamp: 1731200000006,
 	};
 
 	// Before the leading tool list was kept, a compacted session started with one system message

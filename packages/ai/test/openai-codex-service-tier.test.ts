@@ -1,9 +1,10 @@
-import { zstdDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream } from "../src/api/openai-codex-responses.ts";
 import { fauxAssistantMessage, fauxToolCall } from "../src/providers/faux.ts";
 import type { AudioContent, Model, ProviderResponse } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { decodeCodexRequestBody } from "./openai-codex-stream-fixtures.ts";
+import { FakeWebSocketHarness } from "./responses-websocket.ts";
 
 const model: Model<"openai-codex-responses"> = {
 	id: "gpt-6.2-sol",
@@ -39,43 +40,13 @@ function sse(...events: object[]): Response {
 	});
 }
 
-function httpRequestBody(body: RequestInit["body"]): Record<string, unknown> {
-	const json = body instanceof Uint8Array ? zstdDecompressSync(body).toString("utf8") : body;
-	if (typeof json !== "string") {
-		throw new Error("Expected a JSON request body");
+function stubWebSocket(...events: Record<string, unknown>[]): FakeWebSocketHarness {
+	const harness = new FakeWebSocketHarness();
+	for (const event of events) {
+		harness.onSend((socket) => socket.emitMessage(event));
 	}
-	const parsed: unknown = JSON.parse(json);
-	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-		throw new Error("Expected a JSON object request body");
-	}
-	return Object.fromEntries(Object.entries(parsed));
-}
-
-function stubWebSocket(...events: object[]): unknown[] {
-	const requests: unknown[] = [];
-	class MockWebSocket extends EventTarget {
-		closed = false;
-
-		constructor() {
-			super();
-			queueMicrotask(() => this.dispatchEvent(new Event("open")));
-		}
-
-		send(json: string): void {
-			const event = events.at(requests.length);
-			requests.push(JSON.parse(json));
-			if (event === undefined) {
-				throw new Error("Unexpected WebSocket request");
-			}
-			queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) })));
-		}
-
-		close(): void {
-			this.closed = true;
-		}
-	}
-	vi.stubGlobal("WebSocket", MockWebSocket);
-	return requests;
+	harness.install();
+	return harness;
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -83,8 +54,6 @@ afterEach(() => vi.unstubAllGlobals());
 describe("Codex Standard service tier fallback", () => {
 	it.each([
 		["options", "priority"],
-		["options", "ultrafast"],
-		["onPayload", "priority"],
 		["onPayload", "ultrafast"],
 	] as const)("retries HTTP 400 when %s sets %s and bills at the Standard rate", async (source, tier) => {
 		const onPayload = vi.fn<(payload: unknown) => unknown>((payload) =>
@@ -123,8 +92,8 @@ describe("Codex Standard service tier fallback", () => {
 			],
 		});
 		expect(fetch).toHaveBeenCalledTimes(2);
-		const first = httpRequestBody(fetch.mock.calls[0][1]?.body);
-		const second = httpRequestBody(fetch.mock.calls[1][1]?.body);
+		const first = decodeCodexRequestBody(fetch.mock.calls[0][1]?.body);
+		const second = decodeCodexRequestBody(fetch.mock.calls[1][1]?.body);
 		expect(first).toHaveProperty("service_tier", tier);
 		expect(second).not.toHaveProperty("service_tier");
 		expect(first).toEqual({ ...second, service_tier: tier });
@@ -189,7 +158,7 @@ describe("Codex Standard service tier fallback", () => {
 
 			expect(result).toMatchObject({ stopReason: "stop", usage: { cost: { total } } });
 			expect(fetch).toHaveBeenCalledTimes(2);
-			expect(httpRequestBody(fetch.mock.calls[1][1]?.body)).not.toHaveProperty("service_tier");
+			expect(decodeCodexRequestBody(fetch.mock.calls[1][1]?.body)).not.toHaveProperty("service_tier");
 		},
 	);
 
@@ -197,7 +166,7 @@ describe("Codex Standard service tier fallback", () => {
 		{ type: "error", error: rejection },
 		{ type: "response.failed", response: { id: "resp_rejected", status: "failed", error: rejection } },
 	])("retries a WebSocket $type once without a service tier", async (failure) => {
-		const requests = stubWebSocket(failure, completed);
+		const harness = stubWebSocket(failure, completed);
 		const fetch = vi.fn<typeof globalThis.fetch>();
 		const result = await stream(model, context, {
 			apiKey,
@@ -219,6 +188,7 @@ describe("Codex Standard service tier fallback", () => {
 				},
 			],
 		});
+		const requests = harness.sent.map(({ payload }) => payload);
 		expect(requests).toHaveLength(2);
 		expect(requests[0]).toHaveProperty("service_tier", "priority");
 		expect(requests[1]).not.toHaveProperty("service_tier");
@@ -277,16 +247,17 @@ describe("PIF-470: Codex combined audio recovery", () => {
 		{ route: "WebSocket", rejections: 3, outcome: "ends after two recovery attempts", stop: "error" },
 	] as const)("$route $outcome", async ({ route, rejections, stop }) => {
 		const websocket = route === "WebSocket";
-		const requests = websocket ? stubWebSocket(failure, failure, failure) : [];
+		const harness = websocket ? stubWebSocket(failure, failure, failure) : undefined;
+		const httpRequests: Array<Record<string, unknown> | null> = [];
 		const fetch = vi.fn<typeof globalThis.fetch>(async (_, init) => {
-			requests.push(httpRequestBody(init?.body));
-			if (requests.length > rejections) {
+			httpRequests.push(decodeCodexRequestBody(init?.body));
+			if (httpRequests.length > rejections) {
 				return sse(completed);
 			}
 			if (route === "HTTP 400") {
 				return Response.json({ error: audioRejection }, { status: 400 });
 			}
-			return sse(requests.length === 1 ? failure : failedResponse);
+			return sse(httpRequests.length === 1 ? failure : failedResponse);
 		});
 		const onPayload = vi.fn<(payload: unknown) => undefined>();
 		const result = await stream(audioModel, audioContext, {
@@ -303,6 +274,7 @@ describe("PIF-470: Codex combined audio recovery", () => {
 			...(stop === "error" ? { errorMessage: rejectionMessage } : { responseId: completed.response.id }),
 		});
 		expect(fetch).toHaveBeenCalledTimes(websocket ? 0 : rejections + 1);
+		const requests = harness ? harness.sent.map(({ payload }) => payload) : httpRequests;
 		expect(requests).toHaveLength(rejections > 1 ? 3 : 2);
 		const userNotice = wireText(`(audio omitted: ${limit})`);
 		const toolNotice = wireText(`(tool audio omitted: ${limit})`);

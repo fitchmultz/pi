@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildCatalog } from "../catalog/build.ts";
 import type { ChatModel, ProviderContext } from "../catalog/define.ts";
 import azure from "../catalog/providers/azure.ts";
-import { PROVIDERS } from "../catalog/providers/index.ts";
+import deepseek from "../catalog/providers/deepseek.ts";
+import openai from "../catalog/providers/openai.ts";
 import { readCatalogSourcesSnapshot } from "../catalog/sources/snapshot.ts";
 
 const openAiModel: ChatModel = {
@@ -38,9 +39,9 @@ function context(): ProviderContext {
 describe("Azure catalog", () => {
 	it("preserves the upstream effort map when cloning an OpenAI reasoning model", () => {
 		const { sources } = readCatalogSourcesSnapshot();
-		const { azure, openai } = buildCatalog(PROVIDERS, sources, true);
-		const native = openai.chat.find(({ id }) => id === "o3-pro");
-		const clone = azure.chat.find(({ id }) => id === "o3-pro");
+		const catalog = buildCatalog([azure, deepseek, openai], sources, true);
+		const native = catalog.openai.chat.find(({ id }) => id === "o3-pro");
+		const clone = catalog.azure.chat.find(({ id }) => id === "o3-pro");
 
 		expect(native?.thinkingLevelMap).toMatchObject({ off: null, high: "high", xhigh: null });
 		expect(clone?.thinkingLevelMap).toEqual(native?.thinkingLevelMap);

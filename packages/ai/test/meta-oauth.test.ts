@@ -1,47 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { metaOAuth } from "../src/auth/oauth/meta.ts";
 import type { ProviderAuthInteraction } from "../src/auth/types.ts";
+import {
+	abortableBodyResponse,
+	failingBodyResponse,
+	requestUrl as getUrl,
+	jsonResponse,
+} from "./oauth-test-helpers.ts";
 
 const CLIENT_ID = "1031625952748946";
 const DEVICE_AUTHORIZATION_URL = "https://auth.meta.com/oidc/device/authorization/";
 const DEVICE_TOKEN_URL = "https://auth.meta.com/oidc/device/token/";
 const MINT_URL = "https://api.meta.ai/muse-code/key";
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-function jsonResponse(body: unknown, status: number = 200): Response {
-	return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-}
-
-function failingBodyResponse(error: unknown, status: number = 200): Response {
-	return new Response(
-		new ReadableStream({
-			start(controller) {
-				controller.error(error);
-			},
-		}),
-		{ status, headers: { "Content-Type": "application/json" } },
-	);
-}
-
-function abortableBodyResponse(controller: AbortController, status: number = 200): Response {
-	return new Response(
-		new ReadableStream({
-			start(stream) {
-				const abort = () => stream.error(new DOMException("The operation was aborted.", "AbortError"));
-				if (controller.signal.aborted) abort();
-				else controller.signal.addEventListener("abort", abort, { once: true });
-			},
-		}),
-		{ status, headers: { "Content-Type": "application/json" } },
-	);
-}
-
-function getUrl(input: unknown): string {
-	if (typeof input === "string") return input;
-	if (input instanceof URL) return input.toString();
-	if (input instanceof Request) return input.url;
-	throw new Error(`Unsupported fetch input: ${String(input)}`);
-}
 
 function createInteraction(
 	events: Array<Record<string, unknown>>,

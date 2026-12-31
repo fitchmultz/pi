@@ -11,7 +11,7 @@ case "$suite" in
 		filters=(restart background-command bash-abort-process-group local-shell-process-groups 11613-bash-timeout-after-shell-exit)
 		vitest+=(--project @earendil-works/pi-coding-agent --project pi-coding-agent-isolated)
 		case "$mode" in
-			processes) exec "${vitest[@]}" --no-file-parallelism --reporter=verbose --reporter=github-actions "${filters[@]}" ;;
+			processes) exec "${vitest[@]}" --reporter=verbose --reporter=github-actions "${filters[@]}" ;;
 			performance) exec node --test scripts/performance.test.mjs ;;
 			vitest|remaining)
 				for filter in "${filters[@]}"; do
@@ -34,7 +34,7 @@ case "$suite" in
 			fi
 			# Unsplit runs keep the platform-specific subset.
 			case "$file" in
-				scripts/coding-agent-smoke.*|scripts/fork-release-liveness.*|scripts/install-fork.*|\
+				scripts/coding-agent-smoke.*|scripts/fork-release-liveness.*|scripts/install-fork*.test.mjs|\
 				scripts/local-package-install.*|scripts/package-artifacts.*|scripts/package-files.*|\
 				scripts/profile-coding-agent-node.*|scripts/test-runner.*|scripts/workspace-build.*) ;;
 				*) [[ "$mode" == 26 && "$(uname -s)" == Linux ]] || continue ;;

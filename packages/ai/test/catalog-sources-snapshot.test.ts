@@ -2,49 +2,30 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished as onFixtureFinished, vi } from "vitest";
 import { buildCatalog } from "../catalog/build.ts";
+import azure from "../catalog/providers/azure.ts";
+import deepseek from "../catalog/providers/deepseek.ts";
 import { PROVIDERS } from "../catalog/providers/index.ts";
-import type { CatalogSources } from "../catalog/sources/index.ts";
-import type { ModelsDevV2Catalog } from "../catalog/sources/models-dev.ts";
+import openai from "../catalog/providers/openai.ts";
+import type { ModelsDevV2Catalog, ModelsDevV2Model } from "../catalog/sources/models-dev.ts";
 import {
 	CATALOG_SOURCES_SNAPSHOT_PATH,
-	CATALOG_SOURCES_SNAPSHOT_SCHEMA_VERSION,
 	deserializeCatalogSourcesSnapshot,
 	readCatalogSourcesSnapshot,
+	serializeCatalogSourcesSnapshot,
 	trackCatalogSourceReads,
 	writeCatalogSourcesSnapshot,
 } from "../catalog/sources/snapshot.ts";
 import { readModelDataProviderIds } from "../scripts/model-data.ts";
 import { writeUpstreamMock } from "./catalog-generation-utils.ts";
+import { catalogSources } from "./catalog-sources-fixtures.ts";
 
 const packageRoot = join(import.meta.dirname, "..");
-const temporaryRoots: string[] = [];
-
-afterEach(() => {
-	vi.unstubAllGlobals();
-	for (const root of temporaryRoots.splice(0)) {
-		rmSync(root, { force: true, recursive: true });
-	}
-});
-
-function createMinimalSources(modelsDev: CatalogSources["modelsDev"]): CatalogSources {
-	return {
-		modelsDev,
-		modelsDevDecisions: {},
-		openRouter: { chat: [], images: [], classifiers: [] },
-		aiGateway: { chat: [], classifiers: [] },
-		nvidiaModelIds: new Map([
-			["meta/llama-3.1-8b-instruct", "meta/llama-3.1-8b-instruct"],
-			["z-ai/glm-5", "z-ai/glm_5"],
-		]),
-		radius: { chat: [], images: [], classifiers: [] },
-	};
-}
 
 function generateInFixture(modelsDev: ModelsDevV2Catalog, args: string[], failPublish = false) {
 	const root = mkdtempSync(join(tmpdir(), "pi-catalog-generate-"));
-	temporaryRoots.push(root);
+	onFixtureFinished(() => rmSync(root, { force: true, recursive: true }));
 	for (const path of ["catalog", "scripts/model-data.ts", "src", "package.json"]) {
 		cpSync(join(packageRoot, path), join(root, path), {
 			recursive: true,
@@ -82,11 +63,13 @@ syncBuiltinESMExports();
 }
 
 describe("catalog sources snapshot", () => {
-	it("builds every registered provider offline from the committed snapshot without fetch", () => {
-		vi.stubGlobal("fetch", () => {
+	it("builds every registered provider offline from the committed snapshot without fetch", ({ onTestFinished }) => {
+		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
 			throw new Error("Unexpected network fetch while building from catalog snapshot");
 		});
-
+		onTestFinished(() => {
+			fetch.mockRestore();
+		});
 		const { capturedAt, sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
 		expect(Date.parse(capturedAt)).not.toBeNaN();
 
@@ -97,11 +80,12 @@ describe("catalog sources snapshot", () => {
 			expect(catalog, `Missing registered provider ${providerId} from snapshot build`).toBeDefined();
 			expect(catalog.chat.length + catalog.image.length + catalog.classifier.length).toBeGreaterThan(0);
 		}
-		const generatedProviderIds = [...readModelDataProviderIds(join(import.meta.dirname, ".."))].sort();
+		const generatedProviderIds = [...readModelDataProviderIds(packageRoot)].sort();
 		expect(generatedProviderIds).toEqual(registeredProviderIds);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it("ships Gemini Helium with five thinking levels, native media, and provider limits offline", () => {
+	it("ships Gemini Helium with five thinking levels, native media, and route limits offline", () => {
 		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
 		const catalogs = buildCatalog(PROVIDERS, sources, true);
 		const expected = {
@@ -121,138 +105,139 @@ describe("catalog sources snapshot", () => {
 			},
 			cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
 		};
-		for (const id of ["gemini-helium", "gemini-4-helium"]) {
+		for (const [provider, id, maxMiB] of [
+			["google", "gemini-helium", 100],
+			["google", "gemini-4-helium", 100],
+			["google-vertex", "gemini-helium", 500],
+		] as const) {
 			expect(
-				catalogs.google.chat.find((model) => model.id === id),
-				id,
+				catalogs[provider].chat.find((model) => model.id === id),
+				`${provider}/${id}`,
 			).toMatchObject({
 				...expected,
-				inputLimits: { maxRequestBytes: 100 * 1024 * 1024 },
+				inputLimits: { maxRequestBytes: maxMiB * 1024 * 1024 },
 			});
 		}
-		expect(catalogs["google-vertex"].chat.find((model) => model.id === "gemini-helium")).toMatchObject({
-			...expected,
-			inputLimits: { maxRequestBytes: 500 * 1024 * 1024 },
-		});
 	});
 
-	it("advertises native Gemini and Astra audio without enabling unsupported routes", () => {
+	it("advertises native media on supported snapshot routes", () => {
 		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
 		const catalogs = buildCatalog(PROVIDERS, sources, true);
-		for (const provider of ["openai", "openai-codex", "cloudflare-ai-gateway", "azure"]) {
-			const { chat } = catalogs[provider];
-			expect(chat.find((model) => model.id === "gpt-6.3-astra")?.input, provider).toContain("audio");
-			expect(chat.find((model) => model.id === "gpt-6.2-astra")?.input, provider).not.toContain("audio");
-		}
-		for (const provider of ["google", "google-vertex", "google-ai-ultra"]) {
-			expect(catalogs[provider].chat.find((model) => model.id === "gemini-4-neon")?.input, provider).toContain(
-				"audio",
-			);
-		}
-		expect(catalogs.google.chat.find((model) => model.id === "gemma-4-31b-it")?.input).not.toContain("audio");
-		for (const { chat, image, classifier } of Object.values(catalogs)) {
-			const completions = chat.filter((model) => model.api === "openai-completions");
-			expect([...image, ...classifier, ...completions].filter((model) => model.input.includes("audio"))).toEqual([]);
-		}
-	});
-
-	it("advertises video only on routes with native support for that model", () => {
-		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
-		const catalogs = buildCatalog(PROVIDERS, sources, true);
-		const videos = (provider: string) =>
-			catalogs[provider].chat.filter((model) => model.input.includes("video")).map((model) => model.id);
-		for (const provider of ["openai", "cloudflare-ai-gateway"]) {
-			expect(videos(provider), provider).toEqual(["gpt-6.3-astra"]);
-		}
-		for (const provider of ["openai-codex", "azure", "github-copilot", "zai", "kimi-coding"]) {
-			expect(videos(provider), provider).toEqual([]);
-		}
-		for (const provider of ["google", "google-vertex", "google-ai-ultra"]) {
-			expect(videos(provider), provider).toContain("gemini-4-neon");
-		}
-		expect(videos("google")).toContain("gemini-robotics-er-2-preview");
-		expect(videos("opencode")).toContain("gemini-4-neon");
-		expect(videos("google")).not.toContain("gemma-4-31b-it");
-		expect(videos("google")).not.toContain("deep-research-preview-04-2026");
-		expect(videos("amazon-bedrock")).toContain("us.amazon.nova-2-lite-v1:0");
-		expect(videos("amazon-bedrock")).not.toContain("google.gemma-4-31b");
-		expect(videos("moonshotai")).toContain("kimi-k3.1-pro");
-		expect(videos("moonshotai-cn")).toContain("kimi-k3");
-		expect(videos("moonshotai")).not.toContain("kimi-k2.7-code");
-		expect(videos("minimax")).toContain("MiniMax-M3.1-Flash");
-		expect(videos("minimax-cn")).toContain("MiniMax-M4");
-		expect(videos("fireworks")).toEqual(["accounts/fireworks/models/glm-5p3-flash"]);
-		expect(videos("zai-coding-cn").sort()).toEqual(["glm-5.3-flash", "glm-5.4"]);
-		for (const { image, classifier } of Object.values(catalogs)) {
-			expect([...image, ...classifier].filter((model) => model.input.includes("video"))).toEqual([]);
-		}
-	});
-
-	it("advertises documents on native file routes without leaking support through model clones", () => {
-		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
-		const catalogs = buildCatalog(PROVIDERS, sources, true);
-		for (const [provider, id, supported] of [
-			["google", "gemini-2.5-flash", true],
-			["google", "gemini-4-neon", true],
-			["google", "deep-research-preview-04-2026", false],
-			["google", "gemma-4-31b-it", false],
-			["google-vertex", "gemini-3.8-flash", true],
-			["openai", "gpt-5", true],
-			["openai-codex", "gpt-6.3-astra", false],
-			["azure", "gpt-6.3-astra", true],
-			["cloudflare-ai-gateway", "gpt-6.3-astra", true],
-			["cloudflare-ai-gateway", "o3-mini", false],
-			["cloudflare-ai-gateway", "claude-opus-5-5", true],
-			["anthropic", "claude-sonnet-5-5", true],
-			["anthropic", "claude-opus-5-6", true],
-			["anthropic", "claude-sonnet-5-6", true],
-			["amazon-bedrock", "us.anthropic.claude-opus-5-5", true],
-			["amazon-bedrock", "amazon.nova-2-lite-v1:0", true],
-			["amazon-bedrock", "openai.gpt-6-astra", false],
-			["meta", "muse-spark-1.3", true],
-			["mistral", "codestral-latest", true],
-			["mistral", "zai-glm-5-3", false],
-			["opencode", "gemini-4-neon", true],
-			["opencode-go", "claude-haiku-5-5", true],
-			["github-copilot", "claude-opus-5.5", true],
-			["github-copilot", "gpt-6.2-astra", true],
-			["github-copilot", "gemini-4-neon", false],
-			["zai", "glm-5.4", false],
+		const astraAudio = ["openai", "openai-codex", "cloudflare-ai-gateway", "azure"] as const;
+		const geminiMedia = ["google", "google-vertex", "google-ai-ultra"] as const;
+		for (const [provider, id, modality, supported] of [
+			...astraAudio.map((route) => [route, "gpt-6.3-astra", "audio", true] as const),
+			...astraAudio.map((route) => [route, "gpt-6.2-astra", "audio", false] as const),
+			...geminiMedia.map((route) => [route, "gemini-4-neon", "audio", true] as const),
+			...geminiMedia.map((route) => [route, "gemini-4-neon", "video", true] as const),
+			["google", "gemma-4-31b-it", "audio", false],
+			["openai", "gpt-6.3-astra", "video", true],
+			["openai", "gpt-6.2-astra", "video", false],
+			["cloudflare-ai-gateway", "gpt-6.3-astra", "video", true],
+			["cloudflare-ai-gateway", "gpt-6.2-astra", "video", false],
+			["google", "gemini-robotics-er-2-preview", "video", true],
+			["opencode", "gemini-4-neon", "video", true],
+			["google", "gemma-4-31b-it", "video", false],
+			["google", "deep-research-preview-04-2026", "video", false],
+			["amazon-bedrock", "us.amazon.nova-2-lite-v1:0", "video", true],
+			["amazon-bedrock", "google.gemma-4-31b", "video", false],
+			["moonshotai", "kimi-k3.1-pro", "video", true],
+			["moonshotai-cn", "kimi-k3", "video", true],
+			["moonshotai", "kimi-k2.7-code", "video", false],
+			["minimax", "MiniMax-M3.1-Flash", "video", true],
+			["minimax-cn", "MiniMax-M4", "video", true],
+			["fireworks", "accounts/fireworks/models/glm-5p3-flash", "video", true],
+			["fireworks", "accounts/fireworks/models/kimi-k3", "video", false],
+			["zai-coding-cn", "glm-5.3-flash", "video", true],
+			["zai-coding-cn", "glm-5.4", "video", true],
+			["zai-coding-cn", "glm-5.3", "video", false],
+			["google", "gemini-2.5-flash", "document", true],
+			["google", "gemini-4-neon", "document", true],
+			["google", "deep-research-preview-04-2026", "document", false],
+			["google", "gemma-4-31b-it", "document", false],
+			["google-vertex", "gemini-3.8-flash", "document", true],
+			["openai", "gpt-5", "document", true],
+			["openai-codex", "gpt-6.3-astra", "document", false],
+			["azure", "gpt-6.3-astra", "document", true],
+			["cloudflare-ai-gateway", "gpt-6.3-astra", "document", true],
+			["cloudflare-ai-gateway", "o3-mini", "document", false],
+			["cloudflare-ai-gateway", "claude-opus-5-5", "document", true],
+			["anthropic", "claude-sonnet-5-5", "document", true],
+			["anthropic", "claude-opus-5-6", "document", true],
+			["anthropic", "claude-sonnet-5-6", "document", true],
+			["amazon-bedrock", "us.anthropic.claude-opus-5-5", "document", true],
+			["amazon-bedrock", "amazon.nova-2-lite-v1:0", "document", true],
+			["amazon-bedrock", "openai.gpt-6-astra", "document", false],
+			["meta", "muse-spark-1.3", "document", true],
+			["mistral", "codestral-latest", "document", true],
+			["mistral", "zai-glm-5-3", "document", false],
+			["opencode", "gemini-4-neon", "document", true],
+			["opencode-go", "claude-haiku-5-5", "document", true],
+			["github-copilot", "claude-opus-5.5", "document", true],
+			["github-copilot", "gpt-6.2-astra", "document", true],
+			["github-copilot", "gemini-4-neon", "document", false],
+			["zai", "glm-5.4", "document", false],
 		] as const) {
 			const model = catalogs[provider].chat.find((entry) => entry.id === id);
-			expect(model?.input.includes("document"), `${provider}/${id}`).toBe(supported);
+			expect(model?.input.includes(modality), `${provider}/${id}: ${modality}`).toBe(supported);
+		}
+		for (const provider of ["openai-codex", "azure", "github-copilot", "zai", "kimi-coding"]) {
+			expect(
+				catalogs[provider].chat.filter((model) => model.input.includes("video")),
+				provider,
+			).toEqual([]);
+		}
+		for (const [provider, { chat, image, classifier }] of Object.entries(catalogs)) {
+			const completions = chat.filter((model) => model.api === "openai-completions");
+			const nonChat = [...image, ...classifier];
+			expect(
+				[...nonChat, ...completions].filter((model) => model.input.includes("audio")),
+				provider,
+			).toEqual([]);
+			expect(
+				nonChat.filter((model) => model.input.includes("video")),
+				provider,
+			).toEqual([]);
 		}
 	});
 
 	it("maps both models.dev audio input forms on Responses, including models not in the snapshot", () => {
-		const { sources } = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
-		const models = sources.modelsDev.openai.models;
-		if (!models) {
-			throw new Error("Expected openai models in snapshot");
-		}
 		const id = "gpt-6.3-astra-healthcare";
-		models[id] = {
-			...models["gpt-6.2-astra-healthcare"],
+		const base = {
 			id,
+			name: id,
+			type: "chat",
 			modalities: { input: ["text", "audio"], output: ["text"] },
-		};
-		models["gpt-6.3-astra"] = {
-			...models["gpt-6.2-astra"],
-			id: "gpt-6.3-astra",
-			modalities: { input: ["text", "image", "audio/wav"], output: ["text"] },
-		};
-		const { openai, azure } = buildCatalog(PROVIDERS, sources, true);
-		for (const { chat } of [openai, azure]) {
+			capabilities: { tools: { supported: true }, reasoning: { supported: true } },
+			api: { responses: { base_url: "https://api.openai.com/v1" } },
+		} satisfies ModelsDevV2Model;
+		const catalogs = buildCatalog(
+			[openai, deepseek, azure],
+			catalogSources({
+				openai: {
+					models: {
+						[id]: base,
+						"gpt-6.3-astra": {
+							...base,
+							id: "gpt-6.3-astra",
+							modalities: { input: ["text", "image", "audio/wav"], output: ["text"] },
+						},
+					},
+				},
+			}),
+			true,
+		);
+		for (const { chat } of [catalogs.openai, catalogs.azure]) {
 			expect(chat.find((model) => model.id === id)?.input).toEqual(["text", "audio"]);
 		}
-		expect(openai.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual([
+		expect(catalogs.openai.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual([
 			"text",
 			"image",
 			"audio",
 			"video",
 			"document",
 		]);
-		expect(azure.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual([
+		expect(catalogs.azure.chat.find((model) => model.id === "gpt-6.3-astra")?.input).toEqual([
 			"text",
 			"image",
 			"audio",
@@ -261,7 +246,7 @@ describe("catalog sources snapshot", () => {
 	});
 
 	it("tracks accessed models.dev keys and trims unreferenced providers", () => {
-		const sources = createMinimalSources({
+		const sources = catalogSources({
 			usedA: { models: {} },
 			unusedB: { models: {} },
 			usedC: { models: {} },
@@ -272,134 +257,86 @@ describe("catalog sources snapshot", () => {
 		expect("usedC" in trackedSources.modelsDev).toBe(true);
 
 		const trimmed = trimSources();
-		expect(Object.keys(trimmed.modelsDev)).toEqual(["usedA", "usedC"]);
+		expect(Object.keys(trimmed.modelsDev).sort()).toEqual(["usedA", "usedC"]);
 	});
 
 	it("keeps all models.dev keys if code enumerates keys", () => {
-		const sources = createMinimalSources({
+		const sources = catalogSources({
 			alpha: { models: {} },
 			beta: { models: {} },
 		});
 
 		const { trackedSources, trimSources } = trackCatalogSourceReads(sources);
-		expect(Object.keys(trackedSources.modelsDev)).toEqual(["alpha", "beta"]);
-		expect(Object.keys(trimSources().modelsDev)).toEqual(["alpha", "beta"]);
+		expect(Object.keys(trackedSources.modelsDev).sort()).toEqual(["alpha", "beta"]);
+		expect(trimSources().modelsDev).toEqual(sources.modelsDev);
 	});
 
-	it("round-trips brotli-compressed snapshots including nvidiaModelIds Map entries", () => {
+	it("round-trips brotli-compressed snapshots including nvidiaModelIds Map entries", ({ onTestFinished }) => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-catalog-snapshot-"));
-		temporaryRoots.push(dir);
+		onTestFinished(() => rmSync(dir, { force: true, recursive: true }));
 		const snapshotPath = join(dir, "sources.snapshot.json.br");
-		const original = createMinimalSources({ openai: { models: {} } });
+		const original = catalogSources({ openai: { models: {} } });
+		original.nvidiaModelIds.set("z-ai/glm-5", "z-ai/glm_5");
+		original.nvidiaModelIds.set("meta/llama-3.1-8b-instruct", "meta/llama-3.1-8b-instruct");
 
 		const bytes = writeCatalogSourcesSnapshot(original, "2026-12-06T21:00:00.000Z", snapshotPath);
 		expect(bytes).toBeGreaterThan(0);
 
-		const loaded = readCatalogSourcesSnapshot(snapshotPath);
-		expect(loaded.capturedAt).toBe("2026-12-06T21:00:00.000Z");
-		expect(loaded.sources.modelsDev).toEqual(original.modelsDev);
-		expect([...loaded.sources.nvidiaModelIds.entries()]).toEqual([
-			["meta/llama-3.1-8b-instruct", "meta/llama-3.1-8b-instruct"],
-			["z-ai/glm-5", "z-ai/glm_5"],
-		]);
+		expect(readCatalogSourcesSnapshot(snapshotPath)).toEqual({
+			capturedAt: "2026-12-06T21:00:00.000Z",
+			sources: original,
+		});
 	});
 
 	it("rejects snapshots with an unsupported schema version", () => {
 		expect(() => deserializeCatalogSourcesSnapshot({ schemaVersion: 999 })).toThrow(/schemaVersion/i);
 	});
 
-	it("names the failing field path for invalid nested snapshot sections", () => {
-		const snapshot = {
-			schemaVersion: CATALOG_SOURCES_SNAPSHOT_SCHEMA_VERSION,
-			capturedAt: "2026-12-06T21:00:00.000Z",
-			modelsDev: {},
-			modelsDevDecisions: {},
-			openRouter: { chat: [], images: [], classifiers: [] },
-			aiGateway: { chat: [], classifiers: [] },
-			nvidiaModelIds: [],
-			radius: { chat: [], images: [], classifiers: [] },
-		};
-		expect(deserializeCatalogSourcesSnapshot(snapshot).sources.openRouter).toEqual(snapshot.openRouter);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				openRouter: { ...snapshot.openRouter, chat: {} },
-			}),
-		).toThrow(/openRouter\.chat/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				openRouter: { ...snapshot.openRouter, images: [null] },
-			}),
-		).toThrow(/openRouter\.images\[0\]/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				openRouter: { ...snapshot.openRouter, chat: [{}] },
-			}),
-		).toThrow(/openRouter\.chat\[0\]\.id/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				radius: { ...snapshot.radius, images: [{ id: "" }] },
-			}),
-		).toThrow(/radius\.images\[0\]\.id/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				aiGateway: { chat: [], classifiers: "missing" },
-			}),
-		).toThrow(/aiGateway\.classifiers/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				radius: { ...snapshot.radius, classifiers: [{ id: 1 }] },
-			}),
-		).toThrow(/radius\.classifiers\[0\]\.id/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				modelsDev: { openai: { models: [] } },
-			}),
-		).toThrow(/modelsDev\.openai\.models/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
+	it.each([
+		{ path: "openRouter.chat", patch: { openRouter: { chat: {} } } },
+		{ path: "openRouter.images[0]", patch: { openRouter: { chat: [], images: [null] } } },
+		{ path: "openRouter.chat[0].id", patch: { openRouter: { chat: [{}] } } },
+		{ path: "radius.images[0].id", patch: { radius: { chat: [], images: [{ id: "" }] } } },
+		{ path: "aiGateway.classifiers", patch: { aiGateway: { chat: [], classifiers: "missing" } } },
+		{
+			path: "radius.classifiers[0].id",
+			patch: { radius: { chat: [], images: [], classifiers: [{ id: 1 }] } },
+		},
+		{ path: "modelsDev.openai.models", patch: { modelsDev: { openai: { models: [] } } } },
+		{
+			path: "modelsDev.openai.models.gpt.modalities.input",
+			patch: {
 				modelsDev: {
 					openai: {
 						models: {
-							gpt: {
-								id: "gpt",
-								name: "GPT",
-								type: "chat",
-								modalities: { input: "text", output: ["text"] },
-							},
+							gpt: { id: "gpt", name: "GPT", type: "chat", modalities: { input: "text", output: ["text"] } },
 						},
 					},
 				},
-			}),
-		).toThrow(/modelsDev\.openai\.models\.gpt\.modalities\.input/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
-				modelsDevDecisions: {
-					"typesafe/jev-latest": { id: "typesafe/jev-latest", name: 5 },
-				},
-			}),
-		).toThrow(/modelsDevDecisions\.typesafe\/jev-latest\.name/);
-		expect(() =>
-			deserializeCatalogSourcesSnapshot({
-				...snapshot,
+			},
+		},
+		{
+			path: "modelsDevDecisions.typesafe/jev-latest.name",
+			patch: { modelsDevDecisions: { "typesafe/jev-latest": { id: "typesafe/jev-latest", name: 5 } } },
+		},
+		{
+			path: "modelsDevDecisions.typesafe/jev-latest.limit.context",
+			patch: {
 				modelsDevDecisions: {
 					"typesafe/jev-latest": { id: "typesafe/jev-latest", name: "Jev", limit: { context: "big" } },
 				},
-			}),
-		).toThrow(/modelsDevDecisions\.typesafe\/jev-latest\.limit\.context/);
+			},
+		},
+	])("reports invalid snapshot field $path", ({ path, patch }) => {
+		const snapshot = serializeCatalogSourcesSnapshot(catalogSources(), "2026-12-06T21:00:00.000Z");
+		expect(() => deserializeCatalogSourcesSnapshot({ ...snapshot, ...patch })).toThrow(`field "${path}"`);
 	});
 
-	it("fails closed in --from-snapshot mode when a registered provider has no snapshot models", () => {
+	it("fails closed in --from-snapshot mode when a registered provider has no snapshot models", ({
+		onTestFinished,
+	}) => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-catalog-snapshot-missing-"));
-		temporaryRoots.push(dir);
+		onTestFinished(() => rmSync(dir, { force: true, recursive: true }));
 		const snapshotPath = join(dir, "missing-groq.snapshot.json.br");
 		const jsonOut = join(dir, "out");
 		const loaded = readCatalogSourcesSnapshot(CATALOG_SOURCES_SNAPSHOT_PATH);
@@ -414,7 +351,7 @@ describe("catalog sources snapshot", () => {
 		const result = spawnSync(
 			process.execPath,
 			[
-				join(import.meta.dirname, "..", "catalog", "generate.ts"),
+				join(packageRoot, "catalog", "generate.ts"),
 				"--strict",
 				"--from-snapshot",
 				"--snapshot-file",

@@ -56,61 +56,41 @@ const getSuggestions = (
 
 describe("CombinedAutocompleteProvider", () => {
 	describe("extractPathPrefix", () => {
-		it("extracts / from 'hey /' when forced", async () => {
+		it("extracts / from 'hey /' and after slash command argument when forced", async () => {
 			const provider = new CombinedAutocompleteProvider([], "/tmp");
-			const lines = ["hey /"];
-			const cursorLine = 0;
-			const cursorCol = 5; // After the "/"
-
-			const result = await getSuggestions(provider, lines, cursorLine, cursorCol, true);
-
-			assert.notEqual(result, null, "Should return suggestions for root directory");
-			if (result) {
-				assert.strictEqual(result.prefix, "/", "Prefix should be '/'");
+			for (const line of ["hey /", "/command /"]) {
+				const result = await getSuggestions(provider, [line], 0, line.length, true);
+				assert.notEqual(result, null, `Should return suggestions for ${JSON.stringify(line)}`);
+				assert.strictEqual(result!.prefix, "/", `Prefix should be '/' for ${JSON.stringify(line)}`);
 			}
 		});
 
-		it("extracts /A from '/A' when forced", async () => {
-			const provider = new CombinedAutocompleteProvider([], "/tmp");
-			const lines = ["/A"];
-			const cursorLine = 0;
-			const cursorCol = 2; // After the "A"
+		it(
+			"extracts an absolute path prefix at column 0 when forced",
+			{ skip: process.platform === "win32" },
+			async () => {
+				const dir = mkdtempSync(join(tmpdir(), "pi-autocomplete-abs-"));
+				try {
+					setupFolder(dir, { files: { "Alpha.txt": "x" } });
+					const provider = new CombinedAutocompleteProvider([], dir);
+					const prefix = `${dir}/Al`;
+					const result = await getSuggestions(provider, [prefix], 0, prefix.length, true);
+					assert.notEqual(result, null, "Should return suggestions for existing absolute path prefix");
+					assert.strictEqual(result!.prefix, prefix);
+					assert.deepStrictEqual(
+						result!.items.map((item) => item.value),
+						[`${dir}/Alpha.txt`],
+					);
+				} finally {
+					rmSync(dir, { recursive: true, force: true });
+				}
+			},
+		);
 
-			const result = await getSuggestions(provider, lines, cursorLine, cursorCol, true);
-
-			console.log("Result:", result);
-			// This might return null if /A doesn't match anything, which is fine
-			// We're mainly testing that the prefix extraction works
-			if (result) {
-				assert.strictEqual(result.prefix, "/A", "Prefix should be '/A'");
-			}
-		});
-
-		it("does not trigger for slash commands", async () => {
-			const provider = new CombinedAutocompleteProvider([], "/tmp");
-			const lines = ["/model"];
-			const cursorLine = 0;
-			const cursorCol = 6; // After "model"
-
-			const result = await getSuggestions(provider, lines, cursorLine, cursorCol, true);
-
-			console.log("Result:", result);
-			assert.strictEqual(result, null, "Should not trigger for slash commands");
-		});
-
-		it("triggers for absolute paths after slash command argument", async () => {
-			const provider = new CombinedAutocompleteProvider([], "/tmp");
-			const lines = ["/command /"];
-			const cursorLine = 0;
-			const cursorCol = 10; // After the second "/"
-
-			const result = await getSuggestions(provider, lines, cursorLine, cursorCol, true);
-
-			console.log("Result:", result);
-			assert.notEqual(result, null, "Should trigger for absolute paths in command arguments");
-			if (result) {
-				assert.strictEqual(result.prefix, "/", "Prefix should be '/'");
-			}
+		it("does not return slash commands when path completion is forced", async () => {
+			const provider = new CombinedAutocompleteProvider([{ name: "model", description: "Switch model" }], "/tmp");
+			const result = await getSuggestions(provider, ["/model"], 0, 6, true);
+			assert.strictEqual(result, null, "Forced path completion should not match slash commands");
 		});
 	});
 

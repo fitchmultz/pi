@@ -199,11 +199,6 @@ describe("options", () => {
 		expect(validator.check({})).toBe(false);
 	});
 
-	it("throws for a $ref that names nothing", () => {
-		expect(() => compile({ $ref: "https://example.com/missing.json" })).toThrow(/Unresolved \$ref/);
-		expect(() => compile({ $ref: "#/$defs/missing" })).toThrow(/Unresolved \$ref/);
-	});
-
 	it("applies draft 7 semantics: $ref overrides its siblings", () => {
 		const schema = { definitions: { s: { type: "string" } }, $ref: "#/definitions/s", maxLength: 1 };
 		expect(compile(schema, { draft: "7" }).check("ab")).toBe(true);
@@ -327,6 +322,8 @@ describe("unresolved references", () => {
 	const external = { type: "object", properties: { t: { $ref: "https://example.com/schemas/t.json" } } };
 
 	it("throw when the schema compiles, by default", () => {
+		expect(() => compile({ $ref: "https://example.com/missing.json" })).toThrow(/Unresolved \$ref/);
+		expect(() => compile({ $ref: "#/$defs/missing" })).toThrow(/Unresolved \$ref/);
 		expect(() => compile(dangling)).toThrow("Unresolved $ref #/definitions/Missing");
 		expect(() => compile(external)).toThrow("Unresolved $ref https://example.com/schemas/t.json");
 	});

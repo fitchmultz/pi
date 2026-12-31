@@ -3,6 +3,8 @@
 
 import type { Context, PiRoamPrincipal, PluginFacet } from "@earendil-works/pi-roam/v1";
 import { type HarnessWorld, harnessWorld as shared, type WorldOptions } from "../../../test/harness-world.ts";
+import type { Holding } from "../contract.worker.ts";
+import type { HeldThing } from "../harness-part.ts";
 import harnessWorker from "../worker.ts";
 
 export {
@@ -30,4 +32,22 @@ export const HARNESS: PluginFacet<PiRoamPrincipal> = { name: "pi.harness", facet
 /** Starts the harness on a test worker with the fixture, this plugin's worker facet its module (`HARNESS`). */
 export function harnessWorld(context: Context, options: WorldOptions = {}): Promise<HarnessWorld> {
 	return shared(context, { harness: HARNESS, ...options });
+}
+
+/** A gate that can only signal completion. */
+export function gate(): PromiseWithResolvers<void> {
+	return Promise.withResolvers();
+}
+
+/** Parts-only tests read the held id; the integration tests exercise the real reference. */
+export function heldId(thing: string): HeldThing {
+	return { thing } as unknown as HeldThing;
+}
+
+/** Parts-only tests read the two reference states and compare the pair by identity. */
+export function pairStates(
+	here: { value: { kind: string } },
+	agent: { value: { kind: string } },
+): Pick<Holding, "here" | "agent"> {
+	return { here: { state: here }, agent: { state: agent } } as unknown as Pick<Holding, "here" | "agent">;
 }

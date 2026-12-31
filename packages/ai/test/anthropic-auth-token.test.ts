@@ -200,45 +200,37 @@ describe("Anthropic auth token env", () => {
 	});
 
 	// PIF-315: compat stream / streamSimple must resolve ANTHROPIC_AUTH_TOKEN via compatModels, including when "<authenticated>" is passed.
-	it("routes compat stream through provider auth when ANTHROPIC_AUTH_TOKEN is configured", async () => {
-		vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "compat-env-token");
+	it.each([
+		{
+			name: "compat stream with ambient auth",
+			ambient: "compat-env-token",
+			run: () => streamCompat(anthropicModel, context),
+			authorization: "Bearer compat-env-token",
+		},
+		{
+			name: "compat streamSimple with the ambient auth marker",
+			ambient: "compat-env-token",
+			run: () => streamSimpleCompat(anthropicModel, context, { apiKey: "<authenticated>" }),
+			authorization: "Bearer compat-env-token",
+		},
+		{
+			name: "compat streamSimple with scoped auth",
+			ambient: "",
+			run: () =>
+				streamSimpleCompat(anthropicModel, context, { env: { ANTHROPIC_AUTH_TOKEN: "scoped-compat-token" } }),
+			authorization: "Bearer scoped-compat-token",
+		},
+	])("resolves ANTHROPIC_AUTH_TOKEN in $name", async ({ ambient, run, authorization }) => {
+		vi.stubEnv("ANTHROPIC_AUTH_TOKEN", ambient);
 		vi.stubEnv("ANTHROPIC_API_KEY", "");
 		vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", "");
 
-		const directResult = await streamCompat(anthropicModel, context).result();
-		expect(directResult.stopReason, directResult.errorMessage).toBe("stop");
-		expect((mockState.constructorOpts?.defaultHeaders as Record<string, string>).Authorization).toBe(
-			"Bearer compat-env-token",
-		);
-	});
-
-	it("strips the ambient auth marker in compat streamSimple when ANTHROPIC_AUTH_TOKEN is configured", async () => {
-		vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "compat-env-token");
-		vi.stubEnv("ANTHROPIC_API_KEY", "");
-		vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", "");
-
-		const markerResult = await streamSimpleCompat(anthropicModel, context, {
-			apiKey: "<authenticated>",
-		}).result();
-		expect(markerResult.stopReason, markerResult.errorMessage).toBe("stop");
-		expect(mockState.constructorOpts?.apiKey).toBeNull();
-		expect((mockState.constructorOpts?.defaultHeaders as Record<string, string>).Authorization).toBe(
-			"Bearer compat-env-token",
-		);
-	});
-
-	it("honors scoped options.env ANTHROPIC_AUTH_TOKEN in compat streamSimple", async () => {
-		vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "");
-		vi.stubEnv("ANTHROPIC_API_KEY", "");
-		vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", "");
-
-		const scopedResult = await streamSimpleCompat(anthropicModel, context, {
-			env: { ANTHROPIC_AUTH_TOKEN: "scoped-compat-token" },
-		}).result();
-		expect(scopedResult.stopReason, scopedResult.errorMessage).toBe("stop");
-		expect((mockState.constructorOpts?.defaultHeaders as Record<string, string>).Authorization).toBe(
-			"Bearer scoped-compat-token",
-		);
+		const result = await run().result();
+		expect(result.stopReason, result.errorMessage).toBe("stop");
+		expect(mockState.constructorOpts).toMatchObject({
+			apiKey: null,
+			defaultHeaders: { Authorization: authorization },
+		});
 	});
 });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { classify, GEMINI_DECISION_1_MODEL } from "../src/api/google-decisions.ts";
 import type { ClassifierContext, ImageContent } from "../src/types.ts";
+import { getRecord, parseJsonObject } from "./json-body-helpers.ts";
 
 const model = GEMINI_DECISION_1_MODEL;
 
@@ -64,25 +65,6 @@ function requestUrl(input: string | URL | Request): string {
 		return input.href;
 	}
 	return input.url;
-}
-
-function parseJsonObject(body: RequestInit["body"]): Record<string, unknown> {
-	if (typeof body !== "string") {
-		throw new Error("Expected JSON string request body");
-	}
-	const parsed: unknown = JSON.parse(body);
-	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-		throw new Error("Expected JSON object request body");
-	}
-	return Object.fromEntries(Object.entries(parsed));
-}
-
-function getObjectField(obj: Record<string, unknown>, key: string): Record<string, unknown> {
-	const value = obj[key];
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		throw new Error(`Expected object field ${key}`);
-	}
-	return Object.fromEntries(Object.entries(value));
 }
 
 describe("Google Decisions", () => {
@@ -195,7 +177,7 @@ describe("Google Decisions", () => {
 			questions: specialQuestions,
 		};
 		const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
-			const sentQuestions = getObjectField(parseJsonObject(init?.body), "questions");
+			const sentQuestions = getRecord(parseJsonObject(init?.body), "questions");
 			return Response.json({
 				answers: Object.fromEntries(
 					Object.keys(sentQuestions).map((key, index) => [
@@ -208,7 +190,7 @@ describe("Google Decisions", () => {
 
 		const result = await classify(model, specialContext, { apiKey: "secret", fetch });
 
-		const sentKeys = Object.keys(getObjectField(parseJsonObject(fetch.mock.calls[0]?.[1]?.body), "questions"));
+		const sentKeys = Object.keys(getRecord(parseJsonObject(fetch.mock.calls[0]?.[1]?.body), "questions"));
 		expect(sentKeys).toEqual(["q_1", "q_2", "q_0"]);
 		expect(result.stopReason).toBe("stop");
 		expect(Object.hasOwn(result.answers, "__proto__")).toBe(true);

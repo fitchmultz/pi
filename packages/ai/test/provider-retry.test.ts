@@ -13,6 +13,7 @@ function providerError(status: number | undefined, headers?: Record<string, stri
 describe("provider request retries", () => {
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 	});
 
 	it("retries retryable provider errors", async () => {
@@ -47,35 +48,45 @@ describe("provider request retries", () => {
 		expect(request).toHaveBeenCalledTimes(1);
 	});
 
-	it("does not retry SDK errors that report a provider limit in their parsed body or message", async () => {
-		// The OpenAI SDK keeps the parsed body in `error`; @google/genai folds it into the message.
-		const openai = Object.assign(providerError(429, { "retry-after-ms": "0" }), {
-			error: {
-				message: "You exceeded your current quota, please check your plan and billing details.",
-				type: "insufficient_quota",
-				code: "insufficient_quota",
-			},
-		});
-		const google = Object.assign(
-			new Error(
-				'got status: 429 Too Many Requests. {"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED"}}',
+	// The OpenAI SDK keeps the parsed body in `error`; @google/genai folds it into the message.
+	it.each([
+		{
+			name: "OpenAI parsed error body",
+			error: Object.assign(providerError(429, { "retry-after-ms": "0" }), {
+				error: {
+					message: "You exceeded your current quota, please check your plan and billing details.",
+					type: "insufficient_quota",
+					code: "insufficient_quota",
+				},
+			}),
+		},
+		{
+			name: "Google folded JSON message",
+			error: Object.assign(
+				new Error(
+					'got status: 429 Too Many Requests. {"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED"}}',
+				),
+				{ status: 429, headers: undefined },
 			),
-			{ status: 429, headers: undefined },
-		);
-		const gatewayCredits = Object.assign(
-			new Error('429 {"error":{"message":"Prepayment credits are depleted for this workspace"}}'),
-			{ status: 429, headers: new Headers({ "retry-after-ms": "0" }) },
-		);
-		const insufficientBalance = Object.assign(new Error("429 Insufficient AI Gateway credits"), {
-			status: 429,
-			headers: new Headers({ "retry-after-ms": "0" }),
-		});
-
-		for (const error of [openai, google, gatewayCredits, insufficientBalance]) {
-			const request = vi.fn<() => Promise<string>>().mockRejectedValue(error);
-			await expect(retryProviderRequest(request, { maxRetries: 2 })).rejects.toBe(error);
-			expect(request).toHaveBeenCalledTimes(1);
-		}
+		},
+		{
+			name: "gateway prepayment credits",
+			error: Object.assign(
+				new Error('429 {"error":{"message":"Prepayment credits are depleted for this workspace"}}'),
+				{ status: 429, headers: new Headers({ "retry-after-ms": "0" }) },
+			),
+		},
+		{
+			name: "gateway insufficient balance",
+			error: Object.assign(new Error("429 Insufficient AI Gateway credits"), {
+				status: 429,
+				headers: new Headers({ "retry-after-ms": "0" }),
+			}),
+		},
+	])("does not retry SDK provider-limit error ($name)", async ({ error }) => {
+		const request = vi.fn<() => Promise<string>>().mockRejectedValue(error);
+		await expect(retryProviderRequest(request, { maxRetries: 2 })).rejects.toBe(error);
+		expect(request).toHaveBeenCalledTimes(1);
 	});
 
 	it("rejects a provider-requested retry delay above the limit", async () => {
@@ -156,7 +167,6 @@ describe("provider request retries", () => {
 		await vi.advanceTimersByTimeAsync(500);
 		await expect(result).resolves.toBe("ok");
 		expect(request).toHaveBeenCalledTimes(2);
-		vi.restoreAllMocks();
 	});
 });
 

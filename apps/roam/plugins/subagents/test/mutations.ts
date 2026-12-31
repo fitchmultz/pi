@@ -6,6 +6,7 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 
 const S = "plugins/subagents";
 const WORKER = [`${S}/test/worker.test.ts`];
+const WORKER_REPORTS = [`${S}/test/worker-reports.test.ts`];
 const PAGE = [`${S}/test/page.component.test.tsx`];
 
 /** The mutations, one per rule. */
@@ -15,7 +16,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "quiet && stopped ? undefined",
 		replace: "false ? undefined",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "no report of the main agent's own stop",
 	},
 	{
@@ -23,7 +24,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tool.ts`,
 		find: "for (const carrier of await api.commit((tx) => runCarriers(tx, conversation), context))",
 		replace: "for (const carrier of (await api.commit((tx) => runCarriers(tx, conversation), context)).slice(0, 1))",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "no report of the main agent's own stop",
 	},
 	{
@@ -31,7 +32,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "if (settled.answer <= mark.answer) return undefined;",
 		replace: "",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "one report for the run",
 	},
 	{
@@ -63,7 +64,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "await markDelivered(tx, input.to, senderKey(input), settled.answer);",
 		replace: "void settled.answer;",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "no report of the waited answer",
 	},
 	{
@@ -103,7 +104,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/outcome.ts`,
 		find: "text: detail === undefined ?",
 		replace: "text: true ?",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "what ended the run, in full",
 	},
 	{
@@ -111,7 +112,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/outcome.ts`,
 		find: '.join("");\n}',
 		replace: '.join("").trim();\n}',
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "the answer's words exactly",
 	},
 	{
@@ -183,7 +184,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tool.ts`,
 		find: "...(conversation === settings.main ? { main: true } : {}),",
 		replace: "main: true,",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "not main when sent",
 	},
 	{
@@ -191,7 +192,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "runtime.models.getModel(model.provider, model.model) === undefined",
 		replace: "false",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "isn't available here; the task was not sent",
 	},
 	{
@@ -199,7 +200,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: 'if (settled.reason !== "aborted") return outcomeOf(tx, to, settled);',
 		replace: 'if (settled.reason !== "aborted") return undefined;',
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "each failure reported, the second too",
 	},
 	{
@@ -207,7 +208,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "if (stops <= mark.stops) return undefined;",
 		replace: "",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "once for the run",
 	},
 	{
@@ -215,7 +216,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "if (settled.entry === undefined) return undefined;",
 		replace: "",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "nothing for a message that never ran",
 	},
 	{
@@ -239,7 +240,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "plugins/sessions/stop.ts",
 		find: "stops.count++;",
 		replace: "",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "once for the run",
 	},
 	{
@@ -255,7 +256,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: 'if (waits.archive) return { status: "running", checkpoint: { phase: "archive", outcome, attempt } };',
 		replace: "",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "archived: its name is free",
 	},
 	{
@@ -263,7 +264,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tool.ts`,
 		find: "if (waits && key === caller(api))",
 		replace: "if (false)",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "a subagent cannot wait for itself",
 	},
 	{
@@ -271,7 +272,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tool.ts`,
 		find: "const SendArgs = obj({",
 		replace: "const SendArgs = obj({\n\tonce: opt(bool()),",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "a send takes no once: once is for spawn",
 	},
 	{
@@ -303,7 +304,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tool.ts`,
 		find: "const from = self === undefined ? {} : { from: api.conversationId };",
 		replace: "const from = {};",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "bb gets aa's answer",
 	},
 	{
@@ -311,7 +312,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "if (!to.archived) return draft;",
 		replace: "return draft;",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "nothing after it",
 	},
 	{
@@ -327,7 +328,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: "return input.from === undefined ? MAIN_SENDER : String(input.from);",
 		replace: "return MAIN_SENDER;",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "the sibling hears it too",
 	},
 	{
@@ -335,7 +336,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/tasks.ts`,
 		find: 'if (waits.archive) return { status: "running", checkpoint: { phase: "archive", outcome } };',
 		replace: "",
-		tests: WORKER,
+		tests: WORKER_REPORTS,
 		fails: "archived: its name is free",
 	},
 ];

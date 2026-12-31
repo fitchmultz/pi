@@ -53,6 +53,8 @@ function createOutput(): AssistantMessage {
 async function processTerminalResponse(
 	inputTransformations: unknown,
 	status: "completed" | "incomplete" = "completed",
+	output = createOutput(),
+	options?: Parameters<typeof processResponsesStream>[4],
 ): Promise<AssistantMessage> {
 	const response: Record<string, unknown> = {
 		id: "resp_transformations",
@@ -68,8 +70,7 @@ async function processTerminalResponse(
 			response,
 		} as unknown as ResponseStreamEvent;
 	}
-	const output = createOutput();
-	await processResponsesStream(events(), output, new AssistantMessageEventStream(), model);
+	await processResponsesStream(events(), output, new AssistantMessageEventStream(), model, options);
 	return output;
 }
 
@@ -222,43 +223,28 @@ describe("OpenAI Responses reasoning removals", () => {
 			{ type: "thinking", thinking: "", thinkingSignature: JSON.stringify(liveReasoning) },
 			{ type: "text", text: "done" },
 		];
-		async function* rejectionEvents(): AsyncIterable<ResponseStreamEvent> {
-			yield {
-				type: "response.completed",
-				sequence_number: 0,
-				response: {
-					id: "resp_reject",
-					status: "completed",
-					output: [],
-					input_transformations: [
-						{ type: "reasoning", id: "rs_dead", action: "removed", reason: "prefix_mismatch" },
-						{ type: "reasoning", id: "rs_only_dead", action: "removed", reason: "prefix_mismatch" },
-						organizationMismatch,
-					],
-				},
-			} as unknown as ResponseStreamEvent;
-		}
-		await processResponsesStream(rejectionEvents(), laterAssistant, new AssistantMessageEventStream(), model, {
-			getReasoningPrefixHashes: () => editedPrefixHashes,
-		});
-
-		// Subsequent turn under the same edited prefix: both rs_dead and rs_only_dead are evicted,
-		// while rs_org (non-prefix_mismatch), rs_live, and the paired fc_1 tool call stay intact.
-		const stillEditedInput = convertResponsesMessages(
-			model,
-			normalizeContext({
-				messages: [
-					{ role: "user", content: "edited start", timestamp: 1 },
-					firstAssistant,
-					toolResult,
-					deadOnlyAssistant,
-					{ role: "user", content: "continue", timestamp: 3 },
-					laterAssistant,
-					{ role: "user", content: "next", timestamp: 4 },
-				],
-			}),
-			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+		await processTerminalResponse(
+			[{ ...prefixMismatch, id: "rs_dead" }, { ...prefixMismatch, id: "rs_only_dead" }, organizationMismatch],
+			"completed",
+			laterAssistant,
+			{ getReasoningPrefixHashes: () => editedPrefixHashes },
 		);
+
+		const replay = (start: string) =>
+			convertResponsesMessages(
+				model,
+				normalizeContext({
+					messages: [
+						{ role: "user", content: start, timestamp: 1 },
+						...editedHistory.messages.slice(1),
+						laterAssistant,
+						{ role: "user", content: "next", timestamp: 4 },
+					],
+				}),
+				OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+			);
+		// Both prefix mismatches are evicted. The organization mismatch and paired tool call stay.
+		const stillEditedInput = replay("edited start");
 		expect(stillEditedInput.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([
 			"rs_org",
 			"rs_live",
@@ -269,21 +255,7 @@ describe("OpenAI Responses reasoning removals", () => {
 
 		// Edit -> reject -> restore: once the original user message is restored on the same branch,
 		// the prefix hash changes and rs_dead / rs_only_dead are replayed again.
-		const restoredInput = convertResponsesMessages(
-			model,
-			normalizeContext({
-				messages: [
-					{ role: "user", content: "original start", timestamp: 1 },
-					firstAssistant,
-					toolResult,
-					deadOnlyAssistant,
-					{ role: "user", content: "continue", timestamp: 3 },
-					laterAssistant,
-					{ role: "user", content: "next", timestamp: 4 },
-				],
-			}),
-			OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
-		);
+		const restoredInput = replay("original start");
 		expect(restoredInput.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([
 			"rs_dead",
 			"rs_org",
@@ -338,7 +310,10 @@ describe("OpenAI Responses reasoning removals", () => {
 		expect(withSummary.flatMap((item) => (item.type === "reasoning" ? [item.id] : []))).toEqual([]);
 	});
 
-	it("does not evict reasoning items based on diagnostics from another model or errored turns", () => {
+	it.each([
+		{ source: "another model", overrides: { model: "gpt-6.3-astra", stopReason: "stop" } },
+		{ source: "an errored turn", overrides: { stopReason: "error" } },
+	] as const)("does not evict reasoning items based on diagnostics from $source", ({ overrides }) => {
 		const reasoning = { type: "reasoning", id: "rs_keep", encrypted_content: "enc_keep", summary: [] };
 		const firstAssistant: AssistantMessage = {
 			...createOutput(),
@@ -354,33 +329,19 @@ describe("OpenAI Responses reasoning removals", () => {
 		const prefixHash = computeReasoningPrefixHashes(
 			convertResponsesMessages(model, baseHistory, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS),
 		).get("rs_keep");
-		const otherModelDiagnostic: AssistantMessage = {
+		if (prefixHash === undefined) {
+			throw new Error("Expected matching reasoning prefix hash");
+		}
+		const diagnostic: AssistantMessage = {
 			...createOutput(),
-			model: "gpt-6.3-astra",
-			stopReason: "stop",
-			content: [{ type: "text", text: "other model" }],
+			...overrides,
 			diagnostics: [
 				{
 					type: "openai_input_transformations",
 					timestamp: Date.now(),
 					details: {
-						transformations: [{ type: "reasoning", id: "rs_keep", action: "removed", reason: "prefix_mismatch" }],
-						...(prefixHash ? { prefixHashes: { rs_keep: prefixHash } } : {}),
-					},
-				},
-			],
-		};
-		const erroredDiagnostic: AssistantMessage = {
-			...createOutput(),
-			stopReason: "error",
-			content: [],
-			diagnostics: [
-				{
-					type: "openai_input_transformations",
-					timestamp: Date.now(),
-					details: {
-						transformations: [{ type: "reasoning", id: "rs_keep", action: "removed", reason: "prefix_mismatch" }],
-						...(prefixHash ? { prefixHashes: { rs_keep: prefixHash } } : {}),
+						transformations: [{ ...prefixMismatch, id: "rs_keep" }],
+						prefixHashes: { rs_keep: prefixHash },
 					},
 				},
 			],
@@ -393,8 +354,7 @@ describe("OpenAI Responses reasoning removals", () => {
 					{ role: "user", content: "start", timestamp: 1 },
 					firstAssistant,
 					{ role: "user", content: "next", timestamp: 2 },
-					otherModelDiagnostic,
-					erroredDiagnostic,
+					diagnostic,
 					{ role: "user", content: "final", timestamp: 3 },
 				],
 			}),
@@ -407,20 +367,7 @@ describe("OpenAI Responses reasoning removals", () => {
 
 	it("defers prefix-hash computation unless a prefix_mismatch removal is reported and matches configuration_update prefixes", async () => {
 		let hashComputations = 0;
-		const cleanOutput = createOutput();
-		async function* cleanEvents(): AsyncIterable<ResponseStreamEvent> {
-			yield {
-				type: "response.completed",
-				sequence_number: 0,
-				response: {
-					id: "resp_clean",
-					status: "completed",
-					output: [],
-					input_transformations: [organizationMismatch],
-				},
-			} as unknown as ResponseStreamEvent;
-		}
-		await processResponsesStream(cleanEvents(), cleanOutput, new AssistantMessageEventStream(), model, {
+		await processTerminalResponse([organizationMismatch], "completed", createOutput(), {
 			getReasoningPrefixHashes: () => {
 				hashComputations++;
 				return new Map();
@@ -451,21 +398,7 @@ describe("OpenAI Responses reasoning removals", () => {
 		const rejectAssistant = createOutput();
 		rejectAssistant.providerThinkingLevel = "medium";
 		rejectAssistant.content = [{ type: "text", text: "second" }];
-		async function* mismatchEvents(): AsyncIterable<ResponseStreamEvent> {
-			yield {
-				type: "response.completed",
-				sequence_number: 0,
-				response: {
-					id: "resp_effort_reject",
-					status: "completed",
-					output: [],
-					input_transformations: [
-						{ type: "reasoning", id: "rs_effort", action: "removed", reason: "prefix_mismatch" },
-					],
-				},
-			} as unknown as ResponseStreamEvent;
-		}
-		await processResponsesStream(mismatchEvents(), rejectAssistant, new AssistantMessageEventStream(), model, {
+		await processTerminalResponse([{ ...prefixMismatch, id: rsWithEffort.id }], "completed", rejectAssistant, {
 			getReasoningPrefixHashes: () => {
 				hashComputations++;
 				return computeReasoningPrefixHashes(editedInput);

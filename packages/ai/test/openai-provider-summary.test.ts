@@ -1,6 +1,6 @@
 import { zstdDecompressSync } from "node:zlib";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { streamSimple as streamAzureOpenAIResponsesSimple } from "../src/api/azure-openai-responses.ts";
 import { streamSimple as streamOpenAICodexResponsesSimple } from "../src/api/openai-codex-responses.ts";
 import { streamSimple as streamOpenAIResponsesSimple } from "../src/api/openai-responses.ts";
@@ -12,6 +12,7 @@ import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
 import { estimateContextTokens } from "../src/utils/estimate.ts";
 import { getInitialSystemMessage } from "../src/utils/transcript.ts";
+import { mockToken } from "./openai-codex-stream-fixtures.ts";
 import { emitSimpleReply, FakeWebSocketHarness } from "./responses-websocket.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -75,13 +76,19 @@ function sse(events: Array<Record<string, unknown>>): Response {
 	});
 }
 
-function makeCodexJwt(accountId = "acct_test"): string {
-	const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
-	const payload = Buffer.from(
-		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
-	).toString("base64url");
-	return `${header}.${payload}.sig`;
+function compactionResponse(responseId: string): Record<string, unknown>[] {
+	return [
+		{ type: "response.created", response: { id: responseId } },
+		{ type: "response.output_item.done", output_index: 0, item: compactionBlock },
+		{
+			type: "response.completed",
+			response: { id: responseId, status: "completed", output: [compactionBlock] },
+		},
+	];
 }
+
+const codexToken = mockToken("acct_test", null);
+const azureEnv = { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" };
 
 function keptReply(
 	model: Model<"openai-responses" | "openai-codex-responses" | "azure-openai-responses">,
@@ -119,7 +126,6 @@ function keptReply(
 }
 
 afterEach(() => {
-	cleanupSessionResources();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
@@ -158,11 +164,12 @@ describe("OpenAI Responses provider summary blocks", () => {
 				],
 			});
 			const options = {
-				apiKey: provider === "openai-codex" ? makeCodexJwt() : "sk-test",
+				apiKey: provider === "openai-codex" ? codexToken : "sk-test",
 				sessionId: "window-summary",
 				transport: "websocket",
 				reasoning: "high",
 			} as const;
+			onTestFinished(() => cleanupSessionResources(options.sessionId));
 			harness.onSend((socket) => emitSimpleReply(socket, "normal", "msg_real", "OK"));
 			harness.onSend((socket) => emitSimpleReply(socket, "refresh", "msg_warm", "OK"));
 			await streamSimple(model, context, options).result();
@@ -348,7 +355,9 @@ describe("OpenAI Responses provider summary blocks", () => {
 
 	it("rejects providerSummary before dispatch when using Sign in with ChatGPT on openai", async () => {
 		const model = getBuiltinModel("openai", "gpt-6.2-sol");
-		let called = false;
+		const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+			throw new Error("should not be called");
+		});
 		const result = await streamOpenAIResponsesSimple(
 			model,
 			normalizeContext({
@@ -359,14 +368,11 @@ describe("OpenAI Responses provider summary blocks", () => {
 				apiKey: "eyJhbGciOiJSUzI1NiJ9.chatgpt-oauth-token.sig",
 				reasoning: "medium",
 				providerSummary: {},
-				fetch: async () => {
-					called = true;
-					throw new Error("should not be called");
-				},
+				fetch,
 			},
 		).result();
 
-		expect(called).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toContain("Sign in with ChatGPT");
 		expect(result.providerSummary).toBeUndefined();
@@ -387,14 +393,7 @@ describe("OpenAI Responses provider summary blocks", () => {
 				providerSummary: {},
 				fetch: async (_url: string | URL | Request, init?: RequestInit) => {
 					payloads.push(parseWireRequest(init));
-					return sse([
-						{ type: "response.created", response: { id: "resp_hdr_cmp" } },
-						{ type: "response.output_item.done", output_index: 0, item: compactionBlock },
-						{
-							type: "response.completed",
-							response: { id: "resp_hdr_cmp", status: "completed", output: [compactionBlock] },
-						},
-					]);
+					return sse(compactionResponse("resp_hdr_cmp"));
 				},
 			},
 		).result();
@@ -421,10 +420,11 @@ describe("OpenAI Responses provider summary blocks", () => {
 			const options = {
 				...(provider === "cloudflare-ai-gateway"
 					? { headers: { "cf-aig-authorization": "Bearer test-gateway", Authorization: null } }
-					: { apiKey: provider === "openai-codex" ? makeCodexJwt() : "sk-test" }),
+					: { apiKey: provider === "openai-codex" ? codexToken : "sk-test" }),
 				sessionId: "summary-session",
 				transport: "auto",
 			} as const;
+			onTestFinished(() => cleanupSessionResources(options.sessionId));
 			const user = { role: "user", content: "first", timestamp: 1 } as const;
 			const context = normalizeContext({ systemPrompt: "sys", tools: [lookup], messages: [user] });
 			const controller = new AbortController();
@@ -488,7 +488,6 @@ describe("OpenAI Responses provider summary blocks", () => {
 		harness.install();
 		const model = getBuiltinModel("openai", "gpt-6.3-astra");
 		const context = normalizeContext({ messages: [{ role: "user", content: "first", timestamp: 1 }] });
-		const options = { apiKey: "sk-test", sessionId: "summary-fallback", maxRetries: 0 };
 		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
 			sse([
 				{
@@ -497,6 +496,8 @@ describe("OpenAI Responses provider summary blocks", () => {
 				},
 			]),
 		);
+		const options = { apiKey: "sk-test", sessionId: "summary-fallback", maxRetries: 0 };
+		onTestFinished(() => cleanupSessionResources(options.sessionId));
 		harness.onConnect((socket) => socket.emitClose(1006));
 		const summary = await streamSimple(model, context, { ...options, providerSummary: {} }).result();
 		expect(summary.providerSummary?.block).toEqual(compactionBlock);
@@ -518,21 +519,14 @@ describe("OpenAI Responses provider summary blocks", () => {
 				messages: [{ role: "user", content: "hi", timestamp: 1 }],
 			}),
 			{
-				apiKey: makeCodexJwt(),
+				apiKey: codexToken,
 				reasoning: "high",
 				transport: "sse",
 				disableContinuation: true,
 				providerSummary: {},
 				fetch: async (_url: string | URL | Request, init?: RequestInit) => {
 					payloads.push(parseWireRequest(init));
-					return sse([
-						{ type: "response.created", response: { id: "resp_codex_cmp" } },
-						{ type: "response.output_item.done", output_index: 0, item: compactionBlock },
-						{
-							type: "response.completed",
-							response: { id: "resp_codex_cmp", status: "completed", output: [compactionBlock] },
-						},
-					]);
+					return sse(compactionResponse("resp_codex_cmp"));
 				},
 			},
 		).result();
@@ -566,19 +560,12 @@ describe("OpenAI Responses provider summary blocks", () => {
 		});
 		const summaryResult = await streamAzureOpenAIResponsesSimple(model, baseContext, {
 			apiKey: "azure-test-key",
-			env: { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" },
+			env: azureEnv,
 			reasoning: "high",
 			providerSummary: {},
 			fetch: async (_url: string | URL | Request, init?: RequestInit) => {
 				payloads.push(parseWireRequest(init));
-				return sse([
-					{ type: "response.created", response: { id: "resp_azure_cmp" } },
-					{ type: "response.output_item.done", output_index: 0, item: compactionBlock },
-					{
-						type: "response.completed",
-						response: { id: "resp_azure_cmp", status: "completed", output: [compactionBlock] },
-					},
-				]);
+				return sse(compactionResponse("resp_azure_cmp"));
 			},
 		}).result();
 
@@ -598,7 +585,7 @@ describe("OpenAI Responses provider summary blocks", () => {
 		const replay = async (messages: Message[]) => {
 			const result = await streamAzureOpenAIResponsesSimple(model, normalizeContext({ messages }), {
 				apiKey: "azure-test-key",
-				env: { AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com/openai/v1" },
+				env: azureEnv,
 				fetch: async (_url, init) => {
 					payloads.push(parseWireRequest(init));
 					return sse([
@@ -715,7 +702,7 @@ describe("OpenAI Responses provider summary blocks", () => {
 		const capturedCodex: Record<string, unknown>[] = [];
 		const codexModel = getBuiltinModel("openai-codex", "gpt-6.2-sol");
 		const codexReply = await streamOpenAICodexResponsesSimple(codexModel, baseContext, {
-			apiKey: makeCodexJwt(),
+			apiKey: codexToken,
 			transport: "sse",
 			serviceTier: "priority",
 			onPayload: (payload) => {
@@ -749,14 +736,14 @@ describe("OpenAI Responses provider summary blocks", () => {
 		}) as typeof globalThis.fetch;
 
 		await streamOpenAICodexResponsesSimple(codexModel, baseContext, {
-			apiKey: makeCodexJwt(),
+			apiKey: codexToken,
 			transport: "sse",
 			serviceTier: "default",
 			fetch: mockFetch,
 		}).result();
 
 		await streamOpenAICodexResponsesSimple(codexModel, baseContext, {
-			apiKey: makeCodexJwt(),
+			apiKey: codexToken,
 			transport: "sse",
 			onPayload: (payload) => Object.freeze({ ...asRecord(payload, "payload"), service_tier: "default" }),
 			fetch: mockFetch,

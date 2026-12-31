@@ -1,40 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createContext, runInContext } from "node:vm";
-import { gunzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
-
-function loadMarkdownParser(html: string): (text: string) => string {
-	const match = html.match(
-		/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
-	);
-	const sessionData = match?.[2]
-		? match[1]
-			? gunzipSync(Buffer.from(match[2], "base64")).toString("base64")
-			: match[2]
-		: undefined;
-	const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
-	const viewer = scripts.pop();
-	if (!sessionData || !viewer) throw new Error("Missing exported session data or viewer script");
-	const context = createContext({
-		atob,
-		TextDecoder,
-		URLSearchParams,
-		document: { getElementById: () => ({ textContent: sessionData }), querySelector: () => null },
-		window: { location: { search: "" } },
-	});
-	for (const script of scripts) {
-		runInContext(script, context);
-	}
-	return runInContext(
-		viewer.replace("function safeMarkedParse(", "return safeMarkedParse; function safeMarkedParse("),
-		context,
-	);
-}
+import { loadExportTemplateFromHtml } from "./export-html-test-utils.ts";
 
 // #10154
 describe("HTML export CJK emphasis", () => {
@@ -53,7 +24,8 @@ describe("HTML export CJK emphasis", () => {
 		} satisfies SessionHeader;
 		const sessionPath = join(tempDir, "session.jsonl");
 		writeFileSync(sessionPath, `${JSON.stringify(header)}\n`);
-		parse = loadMarkdownParser(readFileSync(await exportFromFile(sessionPath, join(tempDir, "out.html")), "utf8"));
+		const html = readFileSync(await exportFromFile(sessionPath, join(tempDir, "out.html")), "utf8");
+		parse = loadExportTemplateFromHtml(html).safeMarkedParse;
 	});
 
 	afterAll(() => {

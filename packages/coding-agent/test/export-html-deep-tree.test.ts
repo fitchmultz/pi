@@ -1,59 +1,17 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createContext, runInContext } from "node:vm";
-import { gunzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exportFromFile } from "../src/core/export-html/index.ts";
 import { CURRENT_SESSION_VERSION, type SessionHeader, type SessionMessageEntry } from "../src/core/session-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
-
-interface TreeNode {
-	entry: { id: string };
-	children: TreeNode[];
-}
-
-interface TreeApi {
-	buildTree: () => TreeNode[];
-	buildActivePathIds: (targetId: string) => Set<string>;
-	flattenTree: (roots: TreeNode[], activePathIds: Set<string>) => Array<{ node: TreeNode }>;
-	findNewestLeaf: (nodeId: string) => string;
-	getPath: (targetId: string) => Array<{ id: string }>;
-}
-
-function loadTreeApi(html: string): TreeApi {
-	const match = html.match(
-		/<script id="session-data" type="application\/json"( data-encoding="gzip")?>([^<]+)<\/script>/,
-	);
-	const sessionData = match?.[2]
-		? match[1]
-			? gunzipSync(Buffer.from(match[2], "base64")).toString("base64")
-			: match[2]
-		: undefined;
-	const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
-	const viewer = scripts.pop();
-	if (!sessionData || !viewer) throw new Error("Missing exported session data or viewer script");
-	const context = createContext({
-		atob,
-		TextDecoder,
-		URLSearchParams,
-		document: { getElementById: () => ({ textContent: sessionData }), querySelector: () => null },
-		window: { location: { search: "" } },
-	});
-	return runInContext(
-		viewer.replace(
-			"let treeNodeMap = null;",
-			"let treeNodeMap = null; return { buildTree, buildActivePathIds, flattenTree, findNewestLeaf, getPath };",
-		),
-		context,
-	);
-}
+import { type ExportTemplateRuntime, loadExportTemplateFromHtml } from "./export-html-test-utils.ts";
 
 // #11225
 describe("HTML export deep session tree", () => {
 	const depth = 20_000;
 	let tempDir: string;
-	let api: TreeApi;
+	let api: ExportTemplateRuntime;
 
 	beforeAll(async () => {
 		initTheme("dark");
@@ -78,7 +36,8 @@ describe("HTML export deep session tree", () => {
 		}
 		const sessionPath = join(tempDir, "session.jsonl");
 		writeFileSync(sessionPath, `${lines.join("\n")}\n`);
-		api = loadTreeApi(readFileSync(await exportFromFile(sessionPath, join(tempDir, "out.html")), "utf8"));
+		const html = readFileSync(await exportFromFile(sessionPath, join(tempDir, "out.html")), "utf8");
+		api = loadExportTemplateFromHtml(html, false);
 	});
 
 	afterAll(() => {
@@ -91,11 +50,11 @@ describe("HTML export deep session tree", () => {
 		const leafId = `e${depth - 1}`;
 		const flat = api.flattenTree(tree, api.buildActivePathIds(leafId));
 		expect(flat).toHaveLength(depth);
-		expect(flat[depth - 1].node.entry.id).toBe(leafId);
+		expect(flat[depth - 1]?.node.entry.id).toBe(leafId);
 		expect(api.findNewestLeaf("e0")).toBe(leafId);
 		const path = api.getPath(leafId);
 		expect(path).toHaveLength(depth);
-		expect(path[0].id).toBe("e0");
-		expect(path[depth - 1].id).toBe(leafId);
+		expect(path[0]?.id).toBe("e0");
+		expect(path[depth - 1]?.id).toBe(leafId);
 	});
 });

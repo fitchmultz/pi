@@ -1,10 +1,11 @@
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	getOpenAICodexWebSocketDebugStats,
 	resetOpenAICodexWebSocketDebugStats,
 } from "../src/api/openai-codex-responses.ts";
 import { getModel, normalizeContext, completeSimple as runSimple } from "../src/compat.ts";
+import { cleanupSessionResources } from "../src/session-resources.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -165,7 +166,10 @@ describe("Codex WebSocket to full-replay tool call status conformance", () => {
 		async () => {
 			const model = getModel("openai-codex", "gpt-6.2-sol");
 			const sessionId = `pi-e2e-ws-full-replay-${Date.now()}`;
-			resetOpenAICodexWebSocketDebugStats(sessionId);
+			onTestFinished(() => {
+				cleanupSessionResources(sessionId);
+				resetOpenAICodexWebSocketDebugStats(sessionId);
+			});
 			const context: Context = {
 				systemPrompt: "You are a terse assistant.",
 				tools: [lookup, customLookup],

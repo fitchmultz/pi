@@ -29,35 +29,14 @@ const context: Context = {
 	messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
 };
 
-const originalAwsRegion = process.env.AWS_REGION;
-const originalAwsDefaultRegion = process.env.AWS_DEFAULT_REGION;
-const originalAwsProfile = process.env.AWS_PROFILE;
-
 beforeEach(() => {
-	bedrockMock.constructorCalls.length = 0;
-	delete process.env.AWS_REGION;
-	delete process.env.AWS_DEFAULT_REGION;
-	delete process.env.AWS_PROFILE;
+	vi.stubEnv("AWS_REGION", undefined);
+	vi.stubEnv("AWS_DEFAULT_REGION", undefined);
+	vi.stubEnv("AWS_PROFILE", undefined);
 });
 
 afterEach(() => {
-	if (originalAwsRegion === undefined) {
-		delete process.env.AWS_REGION;
-	} else {
-		process.env.AWS_REGION = originalAwsRegion;
-	}
-
-	if (originalAwsDefaultRegion === undefined) {
-		delete process.env.AWS_DEFAULT_REGION;
-	} else {
-		process.env.AWS_DEFAULT_REGION = originalAwsDefaultRegion;
-	}
-
-	if (originalAwsProfile === undefined) {
-		delete process.env.AWS_PROFILE;
-	} else {
-		process.env.AWS_PROFILE = originalAwsProfile;
-	}
+	vi.unstubAllEnvs();
 });
 
 async function captureClientConfig(
@@ -78,7 +57,7 @@ describe("bedrock endpoint resolution", () => {
 	});
 
 	it("does not pin standard AWS endpoints when AWS_REGION is configured", async () => {
-		process.env.AWS_REGION = "us-east-2";
+		vi.stubEnv("AWS_REGION", "us-east-2");
 		const model = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
 
 		const config = await captureClientConfig(model);
@@ -111,7 +90,7 @@ describe("bedrock endpoint resolution", () => {
 		expect(config.endpoint).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com");
 		expect(config.region).toBe("eu-central-1");
 
-		process.env.AWS_PROFILE = "ambient-bedrock-profile";
+		vi.stubEnv("AWS_PROFILE", "ambient-bedrock-profile");
 		config = await captureClientConfig(model);
 
 		expect(config.profile).toBe("ambient-bedrock-profile");
@@ -120,7 +99,7 @@ describe("bedrock endpoint resolution", () => {
 	});
 
 	it("still passes custom Bedrock endpoints through to the SDK client", async () => {
-		process.env.AWS_REGION = "us-west-2";
+		vi.stubEnv("AWS_REGION", "us-west-2");
 		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
 		const model: Model<"bedrock-converse-stream"> = {
 			...baseModel,
@@ -134,7 +113,7 @@ describe("bedrock endpoint resolution", () => {
 	});
 
 	it("extracts region from inference profile ARN regardless of AWS_REGION", async () => {
-		process.env.AWS_REGION = "us-east-1";
+		vi.stubEnv("AWS_REGION", "us-east-1");
 		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
 		const model: Model<"bedrock-converse-stream"> = {
 			...baseModel,
@@ -147,7 +126,7 @@ describe("bedrock endpoint resolution", () => {
 	});
 
 	it("extracts region from GovCloud inference profile ARN", async () => {
-		process.env.AWS_REGION = "us-east-1";
+		vi.stubEnv("AWS_REGION", "us-east-1");
 		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
 		const model: Model<"bedrock-converse-stream"> = {
 			...baseModel,
@@ -160,7 +139,7 @@ describe("bedrock endpoint resolution", () => {
 	});
 
 	it("preserves ambient AWS auth for custom model IDs through compat dispatch", async () => {
-		process.env.AWS_PROFILE = "bedrock-profile";
+		vi.stubEnv("AWS_PROFILE", "bedrock-profile");
 		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
 		const model: Model<"bedrock-converse-stream"> = {
 			...baseModel,

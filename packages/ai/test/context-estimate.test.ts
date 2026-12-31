@@ -834,7 +834,7 @@ describe("cross-model context estimation", () => {
 			const result = await streamSimple(
 				target,
 				normalizeContext({
-					messages: [user, assistant, { role: "user", content: "Continue.", timestamp: Date.now() + 1 }],
+					messages: [user, assistant, { role: "user", content: "Continue.", timestamp: assistant.timestamp + 1 }],
 				}),
 				{
 					apiKey: "offline-test-key",

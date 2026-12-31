@@ -151,7 +151,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/reporter.ts`,
 		find: "this.#whole = true;\n\t\t\t\t\tcontinue;",
 		replace: "continue;",
-		tests: [`${S}/test/worker.test.ts`],
+		tests: [`${S}/test/worker-reporter.test.ts`],
 	},
 	{
 		rule: "removing A removes the worker's data through the runner the route uses",
@@ -302,7 +302,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/reporter.ts`,
 		find: "followed.start(async () => reporter.sync());",
 		replace: "",
-		tests: [`${S}/test/worker.test.ts`],
+		tests: [`${S}/test/worker-reporter.test.ts`],
 	},
 	{
 		rule: "a reference no longer live takes its thing away",
@@ -969,7 +969,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/reporter.ts`,
 		find: "this.#follow(harness, main, MAIN_NAME);",
 		replace: 'this.#follow(harness, "1" as ConversationKey, MAIN_NAME);',
-		tests: [`${S}/test/worker.test.ts`],
+		tests: [`${S}/test/worker-reporter.test.ts`],
 		// The report never names the moved main: the case's wait times out.
 		fails: "eventually: nothing passed yet",
 	},
