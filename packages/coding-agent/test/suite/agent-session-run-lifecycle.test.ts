@@ -326,6 +326,82 @@ describe("AgentSession run lifecycle facts", () => {
 		expect(transitions(facts)).toEqual([["start"], ["settle", "aborted"]]);
 	});
 
+	it.each(["retry backoff", "retried request", "compaction"] as const)(
+		"closes outstanding lifecycle facts when disposing during %s",
+		async (phase) => {
+			const reached = Promise.withResolvers<undefined>();
+			const release = Promise.withResolvers<undefined>();
+			const { h, facts } = await observe({
+				settings: {
+					retry: { enabled: true, maxRetries: 1, baseDelayMs: phase === "retry backoff" ? 60_000 : 1 },
+					compaction: { keepRecentTokens: 1 },
+				},
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_before_compact", async ({ reason }) => {
+							if (reason === "overflow" && phase === "compaction") {
+								reached.resolve(undefined);
+								await release.promise;
+							}
+						});
+					},
+				],
+			});
+			if (phase === "compaction") {
+				h.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+				await h.session.prompt("first");
+				await h.session.prompt("second");
+				facts.length = 0;
+				h.setResponses([
+					fauxAssistantMessage("", { stopReason: "error", errorMessage: "maximum context length exceeded" }),
+				]);
+			} else {
+				h.session.subscribe((event) => {
+					if (event.type === "auto_retry_start" && phase === "retry backoff") {
+						reached.resolve(undefined);
+					}
+				});
+				h.setResponses([
+					fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 Too Many Requests" }),
+					async () => {
+						reached.resolve(undefined);
+						await release.promise;
+						return fauxAssistantMessage("reply");
+					},
+				]);
+			}
+			const hostFacts: unknown[] = [];
+			const unsubscribe = h.session.resourceLoader.getEventBus?.().on(channel, (data) => {
+				hostFacts.push(data);
+			});
+			cleanups.push(() => unsubscribe?.());
+			const prompt = Promise.allSettled([h.session.prompt("start")]);
+
+			await reached.promise;
+			const expected =
+				phase === "compaction"
+					? [["start"], ["suspend", "compaction"], ["resume", "compaction"], ["settle", "aborted"]]
+					: [
+							["start"],
+							["suspend", "retry", "rate-limit"],
+							["resume", "retry"],
+							["recovery", "retry", "cancelled"],
+							["settle", "aborted"],
+						];
+			const requests = h.faux.state.callCount;
+			const dispose = h.session.dispose();
+			try {
+				expect(transitions(facts)).toEqual(expected);
+				await dispose;
+			} finally {
+				release.resolve(undefined);
+				await prompt;
+			}
+			expect(transitions(hostFacts)).toEqual(expected);
+			expect(h.faux.state.callCount).toBe(requests);
+		},
+	);
+
 	it.each([false, true])(
 		"brackets overflow compaction when cancelled=%s and does not report manual compaction",
 		async (cancel) => {

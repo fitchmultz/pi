@@ -2966,7 +2966,11 @@ export class AgentSession {
 			// Dispose must succeed even if an abort hook throws.
 		}
 
-		// Disconnecting drops both agent events and the extension bus subscriptions.
+		// Dispose ends the observed waits now; their async continuations run after listeners detach.
+		const lifecycle = this._runLifecycle;
+		if (this._retryAbortController) lifecycle?.emit({ kind: "resume", reason: "retry" });
+		if (this._autoCompactionAbortController) lifecycle?.emit({ kind: "resume", reason: "compaction" });
+		if (this._retryAttempt > 0) lifecycle?.emit({ kind: "recovery", reason: "retry", outcome: "cancelled" });
 		this._observeRunSettled(true);
 		this._extensionRunner.invalidate();
 		this._disconnectFromAgent();
