@@ -44,8 +44,8 @@ import providersWorker from "../worker.ts";
 /** A session's worker linked to a test server, and what the test sets. */
 export type WorkerWorld = {
 	readonly host: Host<PiRoamPrincipal>;
-	/** Publishes the held things and any reloading things with the session's objects. */
-	hold(held: Pick<Holding, "things" | "reloading">): void;
+	/** Publishes the held things with the session's objects, or no holding during a hand-over. */
+	hold(held: Pick<Holding, "things" | "reloading"> | undefined): void;
 	/** Publishes the session's settings. */
 	settle(settings: SessionSettings): void;
 	/** The open harness, once it is open. */
@@ -111,7 +111,7 @@ export async function workerWorld(
 	const pair = await pairOf(host, server, session, context);
 	return {
 		host,
-		hold: (held) => writables.holding?.set({ ...pair, ...held }),
+		hold: (held) => writables.holding?.set(held === undefined ? undefined : { ...pair, ...held }),
 		settle: (settings) => writables.settings?.set(settings),
 		harness: async (ctx) => {
 			const harness = await host.registry(SessionHarness, ctx);

@@ -175,7 +175,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	/** The tables last given to the parts: a new object only when one of them changed. */
 	let tables: Tables | undefined;
 	/** The holding last given to the parts (none: withdrawn), whose nearest code mode thing decides code mode. */
-	let chosen: Holding | undefined;
+	const chosen = self.writable<Holding | undefined>(undefined);
 	/**
 	 * Ends what `opened` holds: the pair's watches, the parts' watches and effects, the wakeups, Durable (the join), the
 	 * held objects. Under no caller's context: the close is owed whole, whoever started it and whoever stopped waiting
@@ -223,7 +223,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 						woken: wakeups.woken,
 						paired: () => apply(),
 						owners: (value) => owners.set(value),
-						codemode: () => codemodeIn(chosen),
+						codemode: () => codemodeIn(chosen.value),
 					},
 					opening,
 				);
@@ -254,9 +254,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		// Nothing starts once the work ended (no part is given, no effect runs).
 		if (over()) return;
 		const { parts: given, applied } = opened.value;
-		chosen = applied.choose(holding.value);
-		if (chosen === undefined) given.withdraw();
-		else given.apply(chosen, tablesNow());
+		const now = applied.choose(holding.value);
+		chosen.set(now);
+		if (now === undefined) given.withdraw();
+		else given.apply(now, tablesNow());
 	};
 	/** The tables as they are now: the last object while none changed. */
 	const tablesNow = (): Tables => {
@@ -322,12 +323,15 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				// An expected pick has already been applied with its model offered by the current catalog.
 				if (conversation === undefined || expectedModel !== undefined || over()) break;
 				const published = holding.value;
-				const reloading: ReadonlySet<string> | undefined = published?.reloading;
-				if (published !== chosen && (reloading !== undefined || chosen?.reloading !== undefined)) {
+				if (published?.reloading === undefined && chosen.value?.reloading === undefined) break;
+				if (published !== chosen.value) {
 					// A recovery can publish a new holding before its queued apply runs.
 					apply();
 					if (opened.value.parts.generation !== generation || opened.value.parts.models !== models) continue;
 				}
+				// During a hand-over the published holding can disappear before the applied one is replaced.
+				const appliedHolding = chosen.value;
+				const reloading: ReadonlySet<string> | undefined = appliedHolding?.reloading;
 				if (!reloading?.size) break;
 				const known = current?.known ? current : undefined;
 				const key = conversation ?? known?.main;
@@ -338,18 +342,17 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 				if (own === undefined || own === null) {
 					saved = (await opened.value.durable.snapshot(AgentDoc, conversationId(key), bound))?.model;
 					if (over()) break;
+					apply();
 					applyPlugins();
 					if (
-						holding.value !== published ||
+						chosen.value !== appliedHolding ||
 						settings.value !== current ||
 						opened.value.parts.models !== models ||
 						opened.value.parts.generation !== generation
-					) {
-						apply();
+					)
 						continue;
-					}
 				}
-				const choice = own ?? (saved === undefined && key === known?.main ? known.model : undefined);
+				const choice = own ?? (saved === undefined ? opened.value.settings.modelForUnsetAgent(key) : undefined);
 				const provider = choice?.provider ?? saved?.provider;
 				const model = choice?.model ?? saved?.modelId;
 				if (provider === undefined || !reloading.has(provider)) break;
@@ -357,7 +360,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 
 				const { context: watch, cancel: stop } = withCancel(bound);
 				const waits = [
-					until(holding, (value) => value !== published, watch),
+					until(chosen, (value) => value !== appliedHolding, watch),
 					until(settings, (value) => value !== current, watch),
 					until(modelCatalog, (value) => value.models !== models, watch),
 				];

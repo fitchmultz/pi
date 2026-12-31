@@ -22,6 +22,7 @@ import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-roam/v1/worker";
 import type { KnownSettings, OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
 	type HeldThing,
+	HeldThings,
 	InterfaceHarnessParts,
 	interfaceSlot,
 	SessionModelCatalog,
@@ -352,18 +353,20 @@ describe("the providers on the real harness", () => {
 			const healthy = await held(w, session, other, holds);
 			const model = own.model("faux-1");
 			const picked = choosing(other, model);
+			const reloadingModel = { provider: thing, model, thinking: "off" } as const;
 			w.hold({ things: listed([provider, healthy]) });
 			w.settle(picked);
 			const harness = await w.harness(context);
 			const branch = await harness.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
 			const key = conversationKey(branch.id);
-			w.settle({
+			const settings: KnownSettings = {
 				...picked,
 				conversations: new Map([
 					[ROOT_CONVERSATION, { model: picked.model }],
-					[key, { model: { provider: thing, model, thinking: "off" } }],
+					[key, { model: reloadingModel }],
 				]),
-			});
+			};
+			w.settle(settings);
 			assert.equal((await answerTo(harness, "first", "r1", key)).status, "done");
 			assert.deepEqual((await branch.agent(context)).model, { provider: thing, modelId: model });
 			const catalog = await w.host.registry(SessionModelCatalog, context);
@@ -390,31 +393,59 @@ describe("the providers on the real harness", () => {
 			await w.reload("pi.test-model-provider", fauxWorker, context);
 			assert.equal(code.value.has(FauxModelProvider.name), true);
 
-			let admitted = false;
-			const waiting = harness.submit(
-				key,
-				{ text: "during reload", requestId: "r2", author: SENDER },
-				within("the submit to the reloading provider", holds),
-			);
-			void waiting.then(
-				() => {
-					admitted = true;
-				},
-				() => {},
-			);
+			// A new conversation keeps the default it was made with, even if that model isn't offered yet.
+			w.settle({ ...settings, model: reloadingModel });
+			await harness.ready(holds);
+			const created = await harness.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+			assert.equal((await created.agent(context)).model, undefined);
+			w.settle(settings);
+			await harness.ready(holds);
+
+			const send = (conversation: ConversationKey, text: string, requestId: string) => {
+				let admitted = false;
+				const answer = harness
+					.submit(conversation, { text, requestId, author: SENDER }, within(`submit ${text}`, holds))
+					.then(async (id) => {
+						admitted = true;
+						return (await harness.durable.submission(id, context))!.wait(within(`answer ${text}`, holds));
+					});
+				void answer.catch(() => {});
+				return {
+					answer,
+					get admitted() {
+						return admitted;
+					},
+				};
+			};
+			const waiting = send(key, "during reload", "r2");
+			const first = send(conversationKey(created.id), "first input while reloading", "r5");
 			const unaffected = await answerTo(harness, "healthy during reload", "r3");
 			assert.equal(unaffected.status, "done", "an unrelated conversation answers while the provider is reloading");
-			const admittedEarly = admitted;
+			const admittedBeforeHandOver = waiting.admitted;
+			// Run a Durable turn while the replacement holding is unpublished. The pending harness send
+			// must still wait for its provider while Durable makes progress on the old holding.
+			const holding = await w.host.registry(HeldThings, context);
+			w.hold(undefined);
+			await until(holding, (value) => value === undefined, within("the holding hand-over", holds));
+			const main = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
+			const work = await main.submit({ type: "input", content: "work during hand-over" }, context);
+			const duringHandOver = await work.wait(within("Durable work during hand-over", holds));
+			const admittedDuringHandOver = waiting.admitted;
+			const admittedFirst = first.admitted;
 			w.hold({ things: listed([provider, healthy]) });
-			const admission = await waiting;
-			const answer = await (await harness.durable.submission(admission, context))!.wait(
-				within("the resumed answer to the reloading provider", holds),
-			);
-			assert.ok(
-				!admittedEarly,
-				`ready during provider reload: ${answer.status === "unanswered" ? answer.reason : answer.status}`,
-			);
+			const answer = await waiting.answer;
+			const outcome = answer.status === "unanswered" ? answer.reason : answer.status;
+			assert.ok(!admittedBeforeHandOver, `ready during provider reload: ${outcome}`);
+			assert.ok(!admittedDuringHandOver, `ready during holding hand-over: ${outcome}`);
 			assert.equal(answer.status, "done");
+			assert.equal(duringHandOver.status, "done");
+			const firstAnswer = await first.answer;
+			assert.ok(
+				!admittedFirst,
+				`ready before the creation-time model returned: ${firstAnswer.status === "unanswered" ? firstAnswer.reason : firstAnswer.status}`,
+			);
+			assert.equal(firstAnswer.status, "done");
+			assert.deepEqual((await created.agent(context)).model, { provider: thing, modelId: model });
 
 			const by = { kind: "person", person: ann.person } as const;
 			await s.things.setRole(

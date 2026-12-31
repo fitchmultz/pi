@@ -592,8 +592,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§3: a withdrawn holding clears the kinds",
 		file: `${H}/runtime.ts`,
-		find: "if (chosen === undefined) given.withdraw();",
-		replace: "if (chosen === undefined) {}",
+		find: "if (now === undefined) given.withdraw();",
+		replace: "if (now === undefined) {}",
 		tests: RUNTIME,
 	},
 	{
@@ -967,6 +967,22 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "const key = known?.main;",
 		tests: ["plugins/providers/test/end-to-end.test.ts"],
 		fails: "ready during provider reload: no_model",
+	},
+	{
+		rule: "a first submit waits for the model chosen when the conversation was created",
+		file: `${H}/settings.ts`,
+		find: "return this.#waiting.get(conversationId(conversation));",
+		replace: "return settings?.model ?? undefined;",
+		tests: ["plugins/providers/test/end-to-end.test.ts"],
+		fails: "ready before the creation-time model returned: no_model",
+	},
+	{
+		rule: "a pending submit follows the applied holding through a hand-over",
+		file: `${H}/runtime.ts`,
+		find: "chosen.set(now);",
+		replace: "chosen.set(holding.value ?? undefined);",
+		tests: ["plugins/providers/test/end-to-end.test.ts"],
+		fails: "ready during holding hand-over: no_model",
 	},
 	{
 		rule: "§6: the follower takes the models' changes (a waiting choice written once offered)",
