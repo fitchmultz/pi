@@ -1320,6 +1320,16 @@ export interface GenerationHooks {
 	/** Every terminal provider message, before classification. */
 	afterResponse(message: AssistantMessage, api: HookApi, context: Context): void | Promise<void>;
 	/**
+	 * Before settling a run whose enabled, positive retry budget is exhausted by a retryable model error or a
+	 * host interruption in a request or poll. `attempt` is the failed, 1-based attempt. The first `{ retry: true }`
+	 * schedules one more attempt of the same generation using native backoff, keeping the run's inputs open.
+	 */
+	onRetryExhausted(
+		failure: { readonly attempt: number; readonly reason: "model_error" | "interrupted" },
+		api: HookApi,
+		context: Context,
+	): HookResult<{ readonly retry: true }>;
+	/**
 	 * A final answer; the first result wins. Kind `continue` appends a user message and continues the run. `tasks` decide
 	 * whether the answer stands (spec suspendable §6): the answer is appended, the run's inputs stay open
 	 * (`LiveRun.yield`), the tasks run as the generation's children, and the first in creation order that completes with

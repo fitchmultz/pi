@@ -110,6 +110,7 @@ import type {
 	CompactionResult,
 	CompactionSoftReminder,
 	ContextView,
+	ConversationRetryPolicy,
 	ConversationStreamOptions,
 	GenerationHooks,
 	HookTask,
@@ -841,6 +842,27 @@ async function failModelError(runtime: Runtime, text: string, context: Context):
 	}, context);
 }
 
+/** Honor the native budget first, then ask selected hooks for one more attempt before settling the run. */
+async function allowsRetry(
+	runtime: Runtime,
+	policy: ConversationRetryPolicy,
+	failure: Parameters<GenerationHooks["onRetryExhausted"]>[0],
+	context: Context,
+): Promise<boolean> {
+	if (!policy.enabled) return false;
+	if (failure.attempt <= policy.maxRetries) return true;
+	let retry = false;
+	if (policy.maxRetries > 0) {
+		await runtime.hooks.each("onRetryExhausted", async (hook) => {
+			if (retry) return;
+			runtime.signal.throwIfAborted();
+			retry = (await hook(failure, runtime, context))?.retry === true;
+		});
+		runtime.signal.throwIfAborted();
+	}
+	return retry;
+}
+
 /**
  * The host stopped while this attempt's request or poll was in flight (`TaskRecord.restarts`): a failed attempt under
  * `settings.retry` (spec §8.3). The committed partial becomes an aborted entry; the next attempt follows the backoff, a
@@ -853,7 +875,7 @@ async function interrupted(
 ): Promise<void> {
 	const { attempt, compacted } = checkpoint;
 	const policy = runtime.settings.retry;
-	const retry = policy.enabled && attempt <= policy.maxRetries;
+	const retry = await allowsRetry(runtime, policy, { attempt, reason: "interrupted" }, context);
 	const from = runtime.now();
 	const until = retry ? from + retryDelayMs(policy, attempt) : 0;
 	const polled = checkpoint.phase === "poll" ? checkpoint : undefined;
@@ -1638,8 +1660,7 @@ async function classify(
 		message.stopReason === "error" &&
 		!overflow &&
 		isRetryableAssistantError(message) &&
-		policy.enabled &&
-		attempt <= policy.maxRetries;
+		(await allowsRetry(runtime, policy, { attempt, reason: "model_error" }, context));
 	const from = runtime.now();
 	const until = retry ? from + retryDelayMs(policy, attempt, message.recoveryDurationMs) : 0;
 	await runtime.commit(async (tx): Promise<Next> => {
