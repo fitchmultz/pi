@@ -609,6 +609,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			throw new Error("Failed after retries");
 		} catch (error) {
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+			if (
+				output.stopReason === "error" &&
+				error instanceof CodexApiError &&
+				error.code === "audio_processing_unavailable"
+			) {
+				output.rawStopReason ??= error.code;
+			}
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();

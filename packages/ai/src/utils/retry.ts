@@ -69,6 +69,8 @@ const RETRYABLE_GENERATION_RAW_STOP_REASONS = new Set([
 	"unexpected_tool_call",
 ]);
 
+const AUDIO_PROCESSING_UNAVAILABLE = "audio_processing_unavailable";
+
 const RETRYABLE_PROVIDER_RAW_STOP_REASONS = new Set([
 	// Google Interactions API delivers server-side failures over HTTP 200 SSE
 	// `event_type: "error"` frames using snake_case error codes without an HTTP
@@ -82,6 +84,7 @@ const RETRYABLE_PROVIDER_RAW_STOP_REASONS = new Set([
 	"rate_limit_exceeded",
 	"too_many_requests",
 	"api_error",
+	AUDIO_PROCESSING_UNAVAILABLE,
 ]);
 
 const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
@@ -241,6 +244,10 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// failures can arrive mid-stream without an HTTP 503 in the message.
 	"subscription_sharing_usage_unavailable",
 	"subscription_sharing_user_unavailable",
+	// Codex can fail while preparing audio, before generating any output. Both the
+	// structured code and the original message can survive through different gateways.
+	`\\b${AUDIO_PROCESSING_UNAVAILABLE}\\b`,
+	"\\baudio processing is temporarily unavailable\\b",
 
 	// Gemini generation failures relayed through formatted error text or
 	// OpenAI-compatible gateways without `rawStopReason` (including MALFORMED_RESPONSE, #12622).
