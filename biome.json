@@ -90,6 +90,7 @@
 			"!**/test-sessions.ts",
 			"!**/models.generated.ts",
 			"!**/*.models.ts",
+			"!!packages/coding-agent/examples/extensions/doom-overlay",
 			"!!**/node_modules",
 			"!!apps"
 		]
