@@ -1,6 +1,6 @@
 // A session's area on a phone (`session-strip.tsx`; target §20 "The session frame"), from documents made in Deploy fix and
 // the cards of `test/plugins/coding-side`, in a browser: tabs scroll between pinned Chat and the
-// "+" button. Chat and the start composer use the column's inset alone; another view (a document) fills the area
+// "+" button. Chat and the start composer share the transcript's keylines; another view (a document) fills the area
 // to its edges, the strip right above it.
 // At 320 px a clipped tab never leaves a stray close button next to Chat. The shown tab and a new
 // unseen one scroll into view, and the transcript hides while a view shows. A double tap never closes a newly selected
@@ -48,15 +48,18 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 		const w = await codingWorld(PHONE);
 		try {
 			const { browser } = w.page;
-			const checkSides = async (selector: string, inset: number) => {
+			const sides = async (selector: string) => {
 				await browser.wait(
 					`document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().width > 0`,
 				);
 				const { x, width } = await browser.box(selector);
-				assert.deepEqual([x, PHONE.width - x - width], [inset, inset], selector);
+				return [x, PHONE.width - x - width];
+			};
+			const checkSides = async (selector: string, inset: number) => {
+				assert.deepEqual(await sides(selector), [inset, inset], selector);
 			};
 			await w.page.open(`/-/~new/${w.pi}?app=pi.coding.app`);
-			await checkSides("[data-coding-start] [data-composer-field]", 12);
+			const start = await sides("[data-coding-start] [data-composer-field]");
 			const doc = await makeDocument(w, "Release notes");
 			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
 			const scroller = "[data-transcript-scroller]";
@@ -86,6 +89,7 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 				{ start: 0, end: 0, padding: "12px", composer: [12, 12] },
 				"the transcript column fills the scroller's content area and the composer meets its keylines",
 			);
+			assert.deepEqual(await sides(composer), start, "the start composer meets the same keylines");
 			await recall(w, doc);
 			await checkSides("[data-coding-strip]", 0);
 			await checkSides(`[data-coding-view='${thingPane(doc)}']`, 0);

@@ -678,10 +678,33 @@ for (const { viewport } of LOOKS) {
 				const popup = await browser.box("[data-subagents-list]");
 				const summary = await browser.box("[data-subagents-summary]");
 				const bar = await browser.box("[data-subagents-bar]");
-				if (!viewport.phone) assert.ok(bar.width >= 170, "the stacked bar keeps the split's width");
-				assert.ok(popup.width >= 170 && popup.width >= bar.width - 1, "a short bar never squeezes the list");
+				let minimumWidth = 170;
+				if (!viewport.phone) {
+					// The dock follows the transcript's content column, excluding its native scrollbar gutter.
+					minimumWidth -= await browser.evaluate<number>(`(() => {
+						const scroller = document.querySelector("[data-transcript-scroller]");
+						return scroller.offsetWidth - scroller.clientWidth;
+					})()`);
+					const dock = await browser.box("[data-main-foot]");
+					assert.deepEqual([bar.x, bar.width], [dock.x, dock.width], "the stacked bar fills the dock");
+					assert.ok(bar.width >= minimumWidth, "the stacked bar keeps the split's usable width");
+				}
+				assert.ok(
+					popup.width >= minimumWidth && popup.width >= bar.width - 1,
+					"a short bar never squeezes the list",
+				);
 				assert.ok(popup.y + popup.height <= summary.y, "the list stays above both controls");
-				await browser.settled('[data-subagents-row="Reviewer"] button');
+				const reviewer = '[data-subagents-row="Reviewer"] button';
+				await browser.settled(reviewer);
+				assert.equal(
+					await browser.evaluate<boolean>(`(() => {
+						const button = document.querySelector('${reviewer}');
+						const { x, y, width, height } = button.getBoundingClientRect();
+						return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+					})()`),
+					true,
+					"the Reviewer row can be pressed",
+				);
 				await browser.escape();
 				await browser.wait(`document.querySelector("[data-subagents-list]") === null`);
 				await browser.click("[data-coding-here]");

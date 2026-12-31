@@ -14,6 +14,20 @@
 	container: conversation / inline-size;
 }
 
+/* A column outside the list reserves the same space as its scroller without clipping content that overhangs. */
+.aligned {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.gutter {
+	block-size: 0;
+	overflow-y: scroll;
+	padding-inline-end: var(--transcript-scrollbar-clearance);
+	scrollbar-gutter: stable;
+	visibility: hidden;
+}
+
 /*
  * The column: grows up to the 56rem wide measure plus its padding at each side (960px), centred, padded 12px in a
  * narrow view and 32px in a wide one, so in-flow code blocks, tables, diffs, and the conversation dock span 56rem

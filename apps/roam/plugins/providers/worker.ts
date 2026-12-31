@@ -99,7 +99,11 @@ export default defineFacet((host, self) => {
 			const withUse = things.filter(({ granted }) => granted.has("use"));
 			const kinds = [...new Set(withUse.map(({ kind }) => kind))];
 			const entries = code.value;
-			const withCode = new Set(kinds.filter((kind) => entries.has(kind)));
+			// The long-lived give must keep the kind set, not capture the registry's generation in a closure.
+			const withCode = new Set<KindName>();
+			for (const kind of kinds) {
+				if (entries.has(kind)) withCode.add(kind);
+			}
 			usable = withUse.filter(({ kind }) => withCode.has(kind));
 			inUse.keep(usable);
 			const providers = usable.map((held) => inUse.provider(held));
