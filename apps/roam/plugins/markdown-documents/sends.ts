@@ -120,7 +120,7 @@ export async function sent(
 						entry: { kind: DocumentComments.kind, data },
 						// Per document: one document's send never passes for another's with the same id.
 						requestId: `${document}:${requestId}`,
-						whenBusy: "followUp",
+						whenBusy: "steer",
 					},
 					root,
 				),

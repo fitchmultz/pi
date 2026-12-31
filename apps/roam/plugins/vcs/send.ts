@@ -64,7 +64,7 @@ export async function sendDrafts(
 						author: { kind: "person", person: principal.person, name: principal.name },
 						entry: { kind: ReviewComments.kind, data },
 						requestId: `vcs:${requestId}`,
-						whenBusy: "followUp",
+						whenBusy: "steer",
 					},
 					root,
 				),

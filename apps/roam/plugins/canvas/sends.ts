@@ -95,7 +95,7 @@ export async function sent(
 						entry: { kind: CanvasSend.kind, data },
 						// Per board: one board's send never passes for another's with the same id.
 						requestId: `${board}:${requestId}`,
-						whenBusy: "followUp",
+						whenBusy: "steer",
 					},
 					root,
 				),
