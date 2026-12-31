@@ -267,17 +267,14 @@ function useModelLookup(
 	const params =
 		choice && row?.at && !listed ? { ...row.at, provider: choice.provider, model: choice.model } : undefined;
 	const hold = useHeld(PinnedModel, params, ["status"]);
-	if (params && hold.kind === "loading") return null;
 	const pinned = hold.kind === "ready" ? hold.held.data.status : null;
 	const model = listed ?? pinned?.model;
-	return row && model
-		? {
-				providerLabel: row.name,
-				label: modelLabelAmong(row.models, model),
-				model,
-				workspace: pinned?.workspace ?? row.at?.workspace,
-			}
-		: undefined;
+	const workspace = pinned?.workspace ?? row?.at?.workspace;
+	const chosen = useMemo(() => {
+		if (!row || !model) return undefined;
+		return { providerLabel: row.name, label: modelLabelAmong(row.models, model), model, workspace };
+	}, [row, model, workspace]);
+	return params && hold.kind === "loading" ? null : chosen;
 }
 
 /**

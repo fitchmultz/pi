@@ -16,6 +16,8 @@ import {
 	sessionOf,
 	type ThingId,
 } from "@earendil-works/pi-roam/v1";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
+import { EnabledModels } from "@earendil-works/pi-roam/v1/providers";
 import { raiseAsServer, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { BROWSER_SKIP, ids } from "@earendil-works/pi-roam/v1/testing";
@@ -218,6 +220,15 @@ describe("the page hooks' identity, the owner's", { skip: BROWSER_SKIP }, () => 
 	afterEach(() => closeChecked(w));
 
 	it("keep their identity with the pickers, the all lists, a question and a session ready", async () => {
+		await w.page.server.host.root(
+			async (ctx) => {
+				const preference = await ctx.get(MyPreferences, { key: EnabledModels.name });
+				// A configured shortlist keeps the probe's current choice alongside its configured models.
+				await preference.set({ version: EnabledModels.version, value: ["another/model"] }, ctx);
+			},
+			context,
+			{ principal: w.page.as },
+		);
 		const { request } = await w.page.server.host.root(async (ctx) => {
 			return raiseAsServer(
 				await ctx.get(Things, {}),
@@ -244,9 +255,12 @@ describe("the page hooks' identity, the owner's", { skip: BROWSER_SKIP }, () => 
 				useAllPeople: "ready",
 				useAllGroups: "ready",
 				useAllInviteLinks: "ready",
+				useChosenModel: "defined",
+				useModelShortlist: "defined",
 				useRolePlaces: "ready",
 				useSelection: "ready",
 				useSessionAgent: "ready",
+				useSessionSearch: "ready",
 				useMainConversation: "ready",
 				usePaneConversations: "ready",
 				useConversationLocation: "ready",

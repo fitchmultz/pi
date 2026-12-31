@@ -24,6 +24,7 @@ import {
 	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { RadiusAccount } from "@earendil-works/pi-roam/v1/radius";
 import {
 	type Command,
@@ -113,6 +114,7 @@ import {
 	usePersonRoles,
 	usePicker,
 	usePlaceAt,
+	usePluginAbsence,
 	usePluginInfo,
 	usePluginWords,
 	usePrivatePreview,
@@ -124,8 +126,15 @@ import {
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useSessionFileServerNames } from "@earendil-works/pi-roam/v1/web/mcp";
 import { type ListGroup, type ListSource, useReportedList } from "@earendil-works/pi-roam/v1/web/mentions";
-import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import { useModelNotice, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
+import { useLivePreference, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
+import {
+	listedProviders,
+	type PageProviderRows,
+	useChosenModel,
+	useModelNotice,
+	useModelShortlist,
+	useSessionModels,
+} from "@earendil-works/pi-roam/v1/web/providers";
 import {
 	useConversationLocation,
 	useFailureWords,
@@ -135,11 +144,13 @@ import {
 	usePlaceActs,
 	useSessionAgent,
 	useSessionPreset,
+	useSessionSearch,
 } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	useMarkRead,
 	useModelChoice,
 	useOpenConversation,
+	useSessionComposerRef,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { memo, useEffect, useLayoutEffect, useMemo, useState } from "react";
@@ -149,6 +160,32 @@ import { hooksProbePlugin } from "./plugin.ts";
 /** What the identity probes count, for a test to read. */
 /** The plugins `usePluginInfo`'s fixture shows: a list's names, one array for the page's life. */
 const SHOWN_PLUGINS: readonly PluginName[] = ["pi.things" as PluginName, "pi.chrome" as PluginName];
+const MISSING_PLUGINS = ["roam-test-missing-plugin" as PluginName];
+
+/** An offered choice, so the lookup returns its capabilities rather than undefined. */
+const CHOICE: ModelChoice = {
+	provider: "probe-provider" as ModelChoice["provider"],
+	model: "probe-model" as ModelChoice["model"],
+	thinking: "off",
+};
+const PROVIDERS: readonly PageProviderRows[] = [
+	{
+		provider: CHOICE.provider,
+		name: "Probe",
+		providerName: "Probe",
+		models: [
+			{
+				model: CHOICE.model,
+				name: "Probe Model",
+				reasoning: false,
+				thinkingLevels: ["off"],
+				contextWindow: 1000,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			},
+		],
+	},
+];
+const LISTED = listedProviders(PROVIDERS);
 
 const counts = {
 	identity: {
@@ -283,6 +320,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useAllInviteLinks: () => useAllInviteLinks(),
 	useAllPeople: () => useAllPeople(),
 	useArchived: ({ w }) => useArchived(w),
+	useChosenModel: () => useChosenModel(PROVIDERS, CHOICE),
 	useCoarsePointer: () => useCoarsePointer(),
 	useCodeColors: () => useCodeColors(CODE, "txt", SHOWN),
 	useCollabText: () => useCollabText(TEXT, undefined, undefined),
@@ -316,6 +354,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useKindIcon: () => useKindIcon(),
 	useLinkHref: () => useLinkHref(),
 	useLinks: () => useLinks(),
+	useLivePreference: () => useLivePreference(Flag),
 	useLocate: ({ w, t }) => useLocate({ kind: "thing", workspace: w, thing: t }),
 	useLockedFields: ({ t }) => {
 		const row = useFilePolicy(RadiusAccount.name);
@@ -331,6 +370,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useMessages: () => useMessages(messages),
 	useModelChoice: () => useModelChoice(null, undefined, undefined),
 	useModelNotice: () => useModelNotice(undefined, undefined),
+	useModelShortlist: () => useModelShortlist(LISTED, CHOICE),
 	useMove: ({ moved }) => useMove(moved),
 	useMoveRead: ({ moved, w }) => useMoveRead(moved, w),
 	useNames: () => useNames(),
@@ -360,6 +400,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	// Outside a pane grid: `true`, the same answer.
 	usePaneShown: () => usePaneShown(),
 	usePeople: ({ w }) => usePeople(w),
+	usePluginAbsence: () => usePluginAbsence(MISSING_PLUGINS),
 	usePluginInfo: () => usePluginInfo(SHOWN_PLUGINS),
 	usePluginWords: () => usePluginWords(),
 	usePerson: () => {
@@ -390,9 +431,11 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useRoute: () => useRoute(),
 	useScreenId: () => useScreenId(),
 	useSessionAgent: ({ session }) => useSessionAgent(session, []),
+	useSessionComposerRef: () => useSessionComposerRef(),
 	useSessionFileServerNames: ({ session, w }) => useSessionFileServerNames(session === w ? undefined : session),
 	useSessionModels: ({ w }) => useSessionModels(w, "new"),
 	useSessionPreset: ({ session }) => useSessionPreset(session, onMove),
+	useSessionSearch: () => useSessionSearch("Deploy"),
 	useSelection: ({ w }) => useSelection(Places, { workspace: w }),
 	useSessionSide: () => useSessionSide(),
 	// Outside a session's area: none, the same answer.

@@ -185,8 +185,10 @@ export function useSessionComposerRef(): SessionComposerRef {
 		const composer = ref.current;
 		return composer === null ? false : composer.quote(value);
 	}, []);
-	const retry = useMemo(() => (canRetry ? () => ref.current?.retry?.() : undefined), [canRetry]);
-	return { ref, attach, quote, retry };
+	return useMemo(
+		() => ({ ref, attach, quote, retry: canRetry ? () => ref.current?.retry?.() : undefined }),
+		[attach, canRetry, quote],
+	);
 }
 
 /**

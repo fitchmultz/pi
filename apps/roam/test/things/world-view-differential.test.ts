@@ -46,6 +46,9 @@ const BOARD_MADE = 12;
 const ARCHIVED = 16;
 const MOVED = 17;
 
+/** Rows by their ids, as the reference orders them. */
+const byRow = (a: { readonly row: string }, b: { readonly row: string }) => (a.row < b.row ? -1 : 1);
+
 await it("random commits leave every view equal to one built afresh and to the reference", async (run) => {
 	/** What the runs of every seed did, together: `rows` the most their views held after a commit. */
 	const totals = { seeds: 0, sessions: 0, archives: 0, restores: 0, moves: 0, together: 0, rows: 0 };
@@ -652,6 +655,3 @@ await it("random commits leave every view equal to one built afresh and to the r
 	assert.ok(totals.together > 0, "no commit of several writes");
 	assert.ok(totals.rows > 40, `the views held only ${totals.rows} rows at most`);
 });
-
-/** Rows by their ids, as the reference orders them. */
-const byRow = (a: { readonly row: string }, b: { readonly row: string }) => (a.row < b.row ? -1 : 1);
