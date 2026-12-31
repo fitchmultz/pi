@@ -180,6 +180,7 @@ import {
 	type ResourceLoader,
 	type ScopedContextTargets,
 } from "./resource-loader.ts";
+import { RunLifecycle, type RunRetryOutcome } from "./run-lifecycle.ts";
 import { describeRuntime, RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "./runtime-record.ts";
 import {
 	contextFilesForDirectory,
@@ -752,6 +753,7 @@ export class AgentSession {
 		selection: Model<Api> | undefined;
 	};
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
+	private _runLifecycle: RunLifecycle | undefined;
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<{ action: () => Promise<void>; onError?: () => void }> = [];
 	private readonly _settledBatches = new Set<{ remaining: number }>();
@@ -2520,12 +2522,19 @@ export class AgentSession {
 		void this._grantWorkingSession("settled");
 	}
 
+	private _observeRunSettled(aborted: boolean): void {
+		const lifecycle = this._runLifecycle;
+		this._runLifecycle = undefined;
+		lifecycle?.settle(aborted);
+	}
+
 	private async _emitAgentSettled(): Promise<void> {
 		const aborted = this._agentRunAbortRequested;
 		const runner = this._extensionRunner;
 		this._isEmittingAgentSettled = true;
 		this._agentRunAbortController = undefined;
 		try {
+			this._observeRunSettled(aborted);
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
 			this._cacheWarmer?.onAgentSettled();
@@ -2644,6 +2653,7 @@ export class AgentSession {
 
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
+				this._runLifecycle?.recordAssistantResult(assistantMsg);
 				const thread = assistantMsg.googleInteractionsReplay?.thread;
 				if (
 					thread &&
@@ -2675,25 +2685,14 @@ export class AgentSession {
 					this._finishCancelledRetry();
 				} else if (assistantMsg.stopReason === "length" && isPersistentDeadlineExceeded(assistantMsg)) {
 					if (this._retryAttempt > 0) {
-						this._emit({
-							type: "auto_retry_end",
-							success: false,
-							attempt: this._retryAttempt,
-							finalError: formatTruncatedResponseNotice(assistantMsg),
-						});
-						this._retryAttempt = 0;
+						this._emitRetryEnded("failed", formatTruncatedResponseNotice(assistantMsg));
 					}
 				} else if (
 					assistantMsg.stopReason !== "error" &&
 					assistantMsg.stopReason !== "length" &&
 					this._retryAttempt > 0
 				) {
-					this._emit({
-						type: "auto_retry_end",
-						success: true,
-						attempt: this._retryAttempt,
-					});
-					this._retryAttempt = 0;
+					this._emitRetryEnded("recovered");
 				}
 			}
 		}
@@ -2967,6 +2966,12 @@ export class AgentSession {
 			// Dispose must succeed even if an abort hook throws.
 		}
 
+		// Dispose ends the observed waits now; their async continuations run after listeners detach.
+		const lifecycle = this._runLifecycle;
+		if (this._retryAbortController) lifecycle?.emit({ kind: "resume", reason: "retry" });
+		if (this._autoCompactionAbortController) lifecycle?.emit({ kind: "resume", reason: "compaction" });
+		if (this._retryAttempt > 0) lifecycle?.emit({ kind: "recovery", reason: "retry", outcome: "cancelled" });
+		this._observeRunSettled(true);
 		this._extensionRunner.invalidate();
 		this._disconnectFromAgent();
 		this._eventListeners = [];
@@ -3956,75 +3961,106 @@ export class AgentSession {
 		this.workingSessionGate.admitTurn(runner);
 		// The controller covers preparation too, so an abort requested meanwhile stops the run once it exists.
 		this._agentRunAbortController = new AbortController();
-		let messages: AgentMessage[];
+		let lifecycle: RunLifecycle | undefined;
 		try {
-			messages = await this._prepareRun(trigger);
-		} catch (error) {
-			this._agentRunAbortController = undefined;
+			const bus = this._resourceLoader.getEventBus?.();
+			if (bus) lifecycle = new RunLifecycle(bus, this.sessionId, this.model);
+		} catch {
+			// Observations are optional, including for SDK hosts with their own resource loader.
+		}
+		this._runLifecycle = lifecycle;
+		lifecycle?.emit({ kind: "start" });
+
+		let preparing = true;
+		try {
+			let messages: AgentMessage[];
+			try {
+				messages = await this._prepareRun(trigger);
+			} catch (error) {
+				this._agentRunAbortController = undefined;
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+				this._resolveIdleWaitIfIdle();
+				throw error;
+			}
+			// Messages held while the run was starting go before its starting messages, as they would
+			// have while idle. No run exists yet, so they cannot split a tool call from its result.
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
-			this._resolveIdleWaitIfIdle();
-			throw error;
-		}
-		// Messages held while the run was starting go before its starting messages, as they would
-		// have while idle. No run exists yet, so they cannot split a tool call from its result.
-		this._flushPendingBashMessages();
-		this._flushPendingCustomMessages();
-		onStarted?.();
-		if (
-			this._compactionAbortController === undefined &&
-			this._branchSummaryAbortController === undefined &&
-			!this._agentRunAbortRequested
-		) {
-			const flushController = this._reserveCompactionPromptFlush();
-			if (flushController) void this._flushCompactionPrompts(flushController);
-		}
-		// Preparation stays a busy activity; only the run itself may be captured at turn boundaries.
-		const restoreForeground = this.workingSessionGate.foreground();
-		// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
-		this._failedResponse = undefined;
-		this._recordSelection();
-		// The run records the loadout in the transcript; restored tools that did not register by now
-		// are dropped, so a tool that never registers does not stay pending. A restored working session
-		// keeps its saved tools pending instead, so one an extension registers after this run returns.
-		if (!this._restoredWorkingSession) this._pendingToolNames.clear();
-		try {
-			await this.agent.prompt(messages);
-			while (!this._agentRunAbortRequested) {
-				const expired =
-					this._lastAssistantResponse && isPersistentDeadlineExceeded(this._lastAssistantResponse.message);
-				if (expired) this._lastAssistantResponse = undefined;
-				else if (await this._handlePostAgentRun()) {
-					if (this._agentRunAbortRequested) break;
-					// Only a scheduled retry repeats the request. Cancellation also omits the failed assistant.
-					await this.agent.continue(this._failedResponse ? "auto" : "queued");
-					continue;
-				}
-				if (this._agentRunAbortRequested) break;
-				const decision = await this._runBeforeSettleBoundary(expired ? "expired" : "active");
-				// Input admitted while the boundary promise resolved still belongs to this run.
-				// There is no await between this final queue check and entering settlement.
-				const mode =
-					decision ??
-					(!expired &&
-					this.agent.hasQueuedMessages() &&
-					this._buildBoundaryContext([], "agent_before_settle").canContinue
-						? "queued"
-						: undefined);
-				if (!mode || this._agentRunAbortRequested) break;
-				await this.agent.continue(mode);
+			onStarted?.();
+			if (
+				this._compactionAbortController === undefined &&
+				this._branchSummaryAbortController === undefined &&
+				!this._agentRunAbortRequested
+			) {
+				const flushController = this._reserveCompactionPromptFlush();
+				if (flushController) void this._flushCompactionPrompts(flushController);
 			}
-		} finally {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			// Preparation stays a busy activity; only the run itself may be captured at turn boundaries.
+			const restoreForeground = this.workingSessionGate.foreground();
+			// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
 			this._failedResponse = undefined;
-			this._requestModel = undefined;
-			this._lastAssistantResponse = undefined;
-			this._runSystemPromptOptions = undefined;
-			this._runContextFilesReplaced = false;
-			this._runPersistentClockMode = "none";
-			this._persistentPromptOverridden = false;
-			restoreForeground();
-			await this._emitAgentSettled();
+			this._recordSelection();
+			// The run records the loadout in the transcript; restored tools that did not register by now
+			// are dropped, so a tool that never registers does not stay pending. A restored working session
+			// keeps its saved tools pending instead, so one an extension registers after this run returns.
+			if (!this._restoredWorkingSession) this._pendingToolNames.clear();
+			preparing = false;
+			try {
+				await this.agent.prompt(messages);
+				while (!this._agentRunAbortRequested) {
+					const expired =
+						this._lastAssistantResponse && isPersistentDeadlineExceeded(this._lastAssistantResponse.message);
+					if (expired) this._lastAssistantResponse = undefined;
+					else if (await this._handlePostAgentRun()) {
+						if (this._agentRunAbortRequested) break;
+						// Only a scheduled retry repeats the request. Cancellation also omits the failed assistant.
+						await this.agent.continue(this._failedResponse ? "auto" : "queued");
+						continue;
+					}
+					if (this._agentRunAbortRequested) break;
+					const decision = await this._runBeforeSettleBoundary(expired ? "expired" : "active");
+					// Input admitted while the boundary promise resolved still belongs to this run.
+					// There is no await between this final queue check and entering settlement.
+					const mode =
+						decision ??
+						(!expired &&
+						this.agent.hasQueuedMessages() &&
+						this._buildBoundaryContext([], "agent_before_settle").canContinue
+							? "queued"
+							: undefined);
+					if (!mode || this._agentRunAbortRequested) break;
+					await this.agent.continue(mode);
+				}
+			} catch (error) {
+				if (this._retryAttempt > 0 && !this._agentRunAbortRequested) {
+					// A thrown retry phase bypasses auto_retry_end. Clear the attempt here so
+					// the next foreground run cannot claim a recovery from this one.
+					this._retryAttempt = 0;
+					lifecycle?.emit({ kind: "recovery", reason: "retry", outcome: "failed" });
+				}
+				lifecycle?.recordError(error, false);
+				throw error;
+			} finally {
+				if (this._agentRunAbortRequested) this._finishCancelledRetry();
+				this._failedResponse = undefined;
+				this._requestModel = undefined;
+				this._lastAssistantResponse = undefined;
+				this._runSystemPromptOptions = undefined;
+				this._runContextFilesReplaced = false;
+				this._runPersistentClockMode = "none";
+				this._persistentPromptOverridden = false;
+				restoreForeground();
+				await this._emitAgentSettled();
+			}
+		} catch (error) {
+			// Preparation and notification failures may bypass native settlement. A deferred run
+			// can also fail after this run settled, so only close the lifecycle we still own.
+			if (lifecycle && this._runLifecycle === lifecycle) {
+				lifecycle.recordError(error, preparing);
+				this._observeRunSettled(this._agentRunAbortRequested);
+			}
+			throw error;
 		}
 	}
 
@@ -4130,13 +4166,7 @@ export class AgentSession {
 		if (this._agentRunAbortRequested) return false;
 
 		if (message.stopReason === "error" && this._retryAttempt > 0) {
-			this._emit({
-				type: "auto_retry_end",
-				success: false,
-				attempt: this._retryAttempt,
-				finalError: message.errorMessage,
-			});
-			this._retryAttempt = 0;
+			this._emitRetryEnded("failed", message.errorMessage);
 		}
 
 		if (await this._checkCompaction(message, true, completedModel)) {
@@ -4144,13 +4174,7 @@ export class AgentSession {
 		}
 
 		if (message.stopReason === "length" && this._retryAttempt > 0 && !this._agentRunAbortRequested) {
-			this._emit({
-				type: "auto_retry_end",
-				success: false,
-				attempt: this._retryAttempt,
-				finalError: formatTruncatedResponseNotice(message),
-			});
-			this._retryAttempt = 0;
+			this._emitRetryEnded("failed", formatTruncatedResponseNotice(message));
 		}
 
 		// The low-level loop drains both queues before agent_end. Messages queued by
@@ -5870,6 +5894,7 @@ export class AgentSession {
 		const model = this.model;
 		const settings = this.settingsManager.getCompactionSettings(model);
 		const previousRequest = this._requestModel;
+		const lifecycle = this._runLifecycle;
 		let abortController: AbortController | undefined;
 		let started = false;
 		let fromExtension = false;
@@ -5892,6 +5917,7 @@ export class AgentSession {
 			abortController = new AbortController();
 			this._autoCompactionAbortController = abortController;
 			started = true;
+			lifecycle?.emit({ kind: "suspend", reason: "compaction" });
 			this._emit({ type: "compaction_start", reason });
 			abortController.signal.throwIfAborted();
 
@@ -6035,6 +6061,7 @@ export class AgentSession {
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
 			}
+			if (started) lifecycle?.emit({ kind: "resume", reason: "compaction" });
 			this._resolveIdleWaitIfIdle();
 		}
 	}
@@ -6827,16 +6854,21 @@ export class AgentSession {
 		};
 	}
 
-	private _finishCancelledRetry(): void {
-		if (this._retryAttempt === 0) return;
+	private _emitRetryEnded(outcome: RunRetryOutcome, finalError?: string): void {
 		const attempt = this._retryAttempt;
 		this._retryAttempt = 0;
+		this._runLifecycle?.emit({ kind: "recovery", reason: "retry", outcome });
 		this._emit({
 			type: "auto_retry_end",
-			success: false,
+			success: outcome === "recovered",
 			attempt,
-			finalError: "Retry cancelled",
+			...(outcome === "recovered" ? {} : { finalError }),
 		});
+	}
+
+	private _finishCancelledRetry(): void {
+		if (this._retryAttempt === 0) return;
+		this._emitRetryEnded("cancelled", "Retry cancelled");
 	}
 
 	/**
@@ -6851,6 +6883,8 @@ export class AgentSession {
 		const delayMs = retryDelayMs(settings, this._retryAttempt, message.recoveryDurationMs);
 		const controller = new AbortController();
 		this._retryAbortController = controller;
+		const lifecycle = this._runLifecycle;
+		lifecycle?.suspendRetry();
 		try {
 			this._emit({
 				type: "auto_retry_start",
@@ -6865,6 +6899,7 @@ export class AgentSession {
 			});
 		} finally {
 			this._retryAbortController = undefined;
+			lifecycle?.emit({ kind: "resume", reason: "retry" });
 		}
 		if (controller.signal.aborted) this._finishCancelledRetry();
 		this._resolveIdleWaitIfIdle();

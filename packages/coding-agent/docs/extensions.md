@@ -2223,6 +2223,22 @@ pi.events.on("my:event", (data) => { ... });
 pi.events.emit("my:event", { ... });
 ```
 
+#### Native run lifecycle (Fitch Pi)
+
+Subscribe with `pi.events.on("pi:run-lifecycle", handler)` to observe foreground runs. This optional channel is separate from `pi.on(...)` and the SDK's session event stream. Pi dispatches synchronously without awaiting listener promises. The records contain only metadata, and Pi does not add them to the journal or model context.
+
+Each record has `version: 1`, `sessionId`, a UUID `runId`, a Unix millisecond timestamp `at`, and `elapsedMs` from the run's monotonic start clock. The `start` record includes the selected `provider` and `model`, if available.
+
+| `kind` | Meaning |
+| --- | --- |
+| `start` | A foreground run was admitted, before its preparation. A command that handles input without starting a run does not publish this event. |
+| `suspend` | Pi began a retry backoff or automatic compaction, with `reason: "retry"` or `"compaction"`. |
+| `resume` | The corresponding wait ended, with the same `reason`. This closes the wait even if it was cancelled; it does not promise another model request. |
+| `recovery` | An automatic retry episode ended, with `reason: "retry"` and `outcome: "recovered"`, `"failed"`, or `"cancelled"`. An episode may have multiple backoffs before it ends. |
+| `settle` | The run ended, with `reason: "completed"`, `"aborted"`, `"failed"`, or `"preparation-failed"`. Pi publishes this before settled handlers can start deferred work. |
+
+Queued messages and automatic continuations in the same foreground run retain its `runId`. A deferred wake that starts a new run gets a new ID. For failures, `cause` may be `"rate-limit"`, `"timeout"`, `"transport"`, `"auth"`, `"context"`, or `"other"`; Pi never sends raw errors on this channel.
+
 ### pi.registerProvider(name, config)
 
 Register or override a model provider dynamically. Useful for proxies, custom endpoints, or team-wide model configurations.
