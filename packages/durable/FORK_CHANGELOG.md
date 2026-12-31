@@ -39,6 +39,7 @@
 
 ### Fixed
 
+- On Apple Silicon macOS, local execution environments subscribe to FSEvents only for requested directories. Kernel watches cover files and keep watches attached when paths are created, replaced, or moved, without polling or subscribing to whole ancestor trees.
 - The image processor accepts the same WebAssembly inputs without exposing Photon’s private declarations to applications.
 - Avoid inlining stored media over 1 MiB during `materializeHookMessages` and restore deferred media cleanly across hook cloning, reordering, duplication, and metadata edits; report progress callbacks across `MediaBlobStore.putReader` deduplication verification and publish phases.
 - Durable recoverable-length compaction now records the shared `formatTruncatedResponseNotice` diagnostic instead of `"Context overflow"` when the turn was truncated short of a context overflow, and Pi Roam transcripts end the turn and render a warning `truncated` notice row for `stopReason: "length"` answers (including truncated tool calls).

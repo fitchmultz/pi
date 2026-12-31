@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { type FSWatcher, watch as fsWatch, type Stats } from "node:fs";
-import { lstat, readdir, readFile, stat, statfs } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat, statfs } from "node:fs/promises";
 import { dirname, relative, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 import { type FileChange, FileError, type FileWatcher, type WatchTarget } from "./index.ts";
 
 /** How `NodeExecutionEnv` watches. */
@@ -38,12 +39,22 @@ type Entry = {
 type Snapshot = Map<string, Entry>;
 
 /** A native watcher and the identity of what it was installed on: a path replaced by another file needs a new one. */
-type Installed = { readonly watcher: FSWatcher; readonly dev: number; readonly ino: number };
+type Installed = {
+	readonly watcher: FSWatcher;
+	readonly dev: number;
+	readonly ino: number;
+	readonly canonical?: string;
+};
 
-/** A scan: the snapshot, and targets that are symbolic links to files, whose files need their own watchers. */
-type Scan = { readonly snapshot: Snapshot; readonly linkedFiles: ReadonlySet<string> };
+type Scan = {
+	readonly snapshot: Snapshot;
+	readonly linkedFiles: ReadonlySet<string>;
+	readonly canonicalDirs: ReadonlyMap<string, string>;
+};
 
 const DEBOUNCE_MS = 50;
+/** Give uncertain missing-path hints half the native delivery window, without delaying confirmed changes. */
+const MISSING_HINT_MS = 1000;
 /**
  * On macOS, `fs.watch` returns before libuv's FSEvents stream is live, and changes in between are never reported
  * (about 2% of changes made right after the call, none after 100 ms). A rescan this long after installing watchers
@@ -145,12 +156,18 @@ export class NodeFileWatcher implements FileWatcher {
 	readonly #maxDirectories: number;
 	readonly #watchers = new Map<string, Installed>();
 	readonly #events = new Set<string>();
+	readonly #hints = new Set<string>();
+	readonly #rebind = new Set<string>();
 	#mode: "native" | "polling";
 	#snapshot: Snapshot = new Map();
+	#pathGuard: DarwinPathWatcher | undefined;
+	#pathGuardError: Error | undefined;
 	#timer: ReturnType<typeof setTimeout> | undefined;
+	#flushDeadline = Number.POSITIVE_INFINITY;
 	#settleTimer: ReturnType<typeof setTimeout> | undefined;
 	#running: Promise<void> | undefined;
 	#dirty = false;
+	#contentScan = false;
 	#stopped = false;
 
 	private constructor(
@@ -187,15 +204,23 @@ export class NodeFileWatcher implements FileWatcher {
 				? "polling"
 				: "native");
 		const watcher = new NodeFileWatcher(resolved, onChange, mode, options);
+		const opening = watcher.#sync(false);
+		watcher.#running = opening.then(
+			() => undefined,
+			() => undefined,
+		);
 		try {
-			await watcher.#sync(false);
+			await opening;
 		} catch (error) {
 			watcher.#stop();
 			if (error instanceof BudgetExceeded) throw new FileError("invalid", error.message);
 			throw error;
+		} finally {
+			watcher.#running = undefined;
 		}
 		// A switch to polling while opening scheduled its own poll.
 		if (mode === "polling") watcher.#schedulePoll();
+		if (watcher.#dirty) watcher.#scheduleFlush(false);
 		return watcher;
 	}
 
@@ -215,6 +240,8 @@ export class NodeFileWatcher implements FileWatcher {
 		this.#timer = undefined;
 		clearTimeout(this.#settleTimer);
 		this.#settleTimer = undefined;
+		this.#pathGuard?.close();
+		this.#pathGuard = undefined;
 		for (const { watcher } of this.#watchers.values()) watcher.close();
 		this.#watchers.clear();
 	}
@@ -229,19 +256,29 @@ export class NodeFileWatcher implements FileWatcher {
 	}
 
 	#schedulePoll(): void {
-		if (this.#stopped || this.#mode !== "polling") return;
+		if (this.#stopped || this.#mode !== "polling" || this.#timer !== undefined) return;
 		this.#timer = setTimeout(() => {
 			this.#timer = undefined;
 			void this.#flush().finally(() => this.#schedulePoll());
 		}, this.#pollIntervalMs);
 	}
 
-	#scheduleFlush(): void {
-		if (this.#stopped || this.#timer !== undefined) return;
+	#scheduleFlush(content = true): void {
+		if (this.#stopped || this.#mode !== "native") return;
+		this.#contentScan ||= content;
+		const delay = this.#contentScan || this.#events.size > 0 || this.#rebind.size > 0 ? DEBOUNCE_MS : MISSING_HINT_MS;
+		const deadline = performance.now() + delay;
+		// Keep the first deadline under churn. Confirmed work can only bring it forward.
+		if (deadline >= this.#flushDeadline) return;
+		clearTimeout(this.#timer);
+		this.#flushDeadline = deadline;
 		this.#timer = setTimeout(() => {
 			this.#timer = undefined;
-			void this.#flush();
-		}, DEBOUNCE_MS);
+			this.#flushDeadline = Number.POSITIVE_INFINITY;
+			for (const path of this.#hints) this.#events.add(path);
+			this.#hints.clear();
+			void this.#flush(false);
+		}, delay);
 	}
 
 	#scheduleSettle(): void {
@@ -253,7 +290,35 @@ export class NodeFileWatcher implements FileWatcher {
 		}, FSEVENTS_SETTLE_MS);
 	}
 
-	#flush(): Promise<void> {
+	#syncPathGuard(): void {
+		if (!DARWIN_PATH_WATCH_AVAILABLE || this.#mode !== "native" || this.#targets.length === 0) return;
+		if (this.#pathGuardError !== undefined) throw this.#pathGuardError;
+		this.#pathGuard ??= new DarwinPathWatcher(
+			(paths, uncertain) => {
+				for (const path of paths) {
+					// A missing path may have briefly appeared. Report it without scanning other targets.
+					if (uncertain.has(path)) this.#hints.add(path);
+					else this.#rebind.add(path);
+				}
+				this.#scheduleFlush(false);
+			},
+			(error) => {
+				this.#pathGuardError = error;
+				this.#scheduleFlush();
+			},
+		);
+		this.#pathGuard.sync(this.#targets.map((target) => target.path));
+	}
+
+	#handlePathGuardFailure(error: unknown): void {
+		if (!isNodeError(error) || !["EMFILE", "ENFILE", "ENOMEM", "ENOSPC", "ESTALE"].includes(error.code ?? "")) {
+			throw error;
+		}
+		this.#switchToPolling();
+	}
+
+	#flush(content = true): Promise<void> {
+		this.#contentScan ||= content;
 		if (this.#running !== undefined) {
 			this.#dirty = true;
 			return this.#running;
@@ -262,9 +327,16 @@ export class NodeFileWatcher implements FileWatcher {
 			try {
 				do {
 					this.#dirty = false;
+					const contentScan = this.#contentScan;
+					this.#contentScan = false;
 					const events = [...this.#events];
 					this.#events.clear();
-					const changed = await this.#sync(true);
+					const rebind = new Set(this.#rebind);
+					this.#rebind.clear();
+					const changed = await (contentScan || rebind.size > 0
+						? this.#sync(true, rebind)
+						: Promise.resolve(new Set<string>()));
+					for (const path of rebind) changed.add(path);
 					for (const path of events) changed.add(path);
 					if (changed.size > 0) this.#deliver({ kind: "paths", paths: [...changed].sort() });
 				} while (this.#dirty && !this.#stopped);
@@ -284,17 +356,28 @@ export class NodeFileWatcher implements FileWatcher {
 	}
 
 	/** Rescan, report differences, and install watchers for new directories, rescanning until none are new. */
-	async #sync(report: boolean): Promise<Set<string>> {
+	async #sync(report: boolean, rebind?: ReadonlySet<string>): Promise<Set<string>> {
 		const changed = new Set<string>();
 		for (let round = 0; round < 10 && !this.#stopped; round++) {
-			const scan = await this.#scan();
+			// Arm path edges before reading their contents, including edges for currently missing targets.
+			try {
+				this.#syncPathGuard();
+			} catch (error) {
+				this.#handlePathGuardFailure(error);
+			}
+			const scan = await this.#scan().catch((error: unknown) => {
+				if (this.#pathGuard === undefined) throw error;
+				// The guard can take the last descriptor needed to read the tree. Release it before one polling retry.
+				this.#handlePathGuardFailure(error);
+				return this.#scan();
+			});
 			// Closed during the scan: installing watchers now would leak them.
 			if (this.#stopped) break;
+			if (this.#pathGuardError !== undefined) this.#handlePathGuardFailure(this.#pathGuardError);
 			const next = scan.snapshot;
 			if (report) for (const path of this.#diff(this.#snapshot, next)) changed.add(path);
 			this.#snapshot = next;
-			if (this.#mode === "polling" || !this.#reconcileWatchers(scan)) break;
-			if (process.platform === "darwin") this.#scheduleSettle();
+			if (this.#mode === "polling" || !this.#reconcileWatchers(scan, round === 0 ? rebind : undefined)) break;
 			// Something written into a new directory before its watcher existed shows up in the next round.
 			report = true;
 		}
@@ -320,6 +403,8 @@ export class NodeFileWatcher implements FileWatcher {
 	async #scan(): Promise<Scan> {
 		const snapshot: Snapshot = new Map();
 		const linkedFiles = new Set<string>();
+		const canonicalDirs = new Map<string, string>();
+		const guardedPaths = this.#pathGuard !== undefined;
 		// Directories are counted once, but traversed once per target: overlapping targets differ in recursion and
 		// exclusions, and an entry recorded for one target must still be descended into for another.
 		const counted = new Set<string>();
@@ -380,11 +465,13 @@ export class NodeFileWatcher implements FileWatcher {
 			}
 		};
 		for (const [index, target] of this.#targets.entries()) {
-			for (const ancestor of ancestorsOf(target.path)) {
-				if (snapshot.has(ancestor)) continue;
-				const stats = await lstat(ancestor).catch(() => undefined);
-				// Identity only: an ancestor's own timestamps change with every unrelated sibling.
-				if (stats !== undefined) snapshot.set(ancestor, { ...entryOf(stats), size: 0, mtimeMs: 0 });
+			if (!guardedPaths) {
+				for (const ancestor of ancestorsOf(target.path)) {
+					if (snapshot.has(ancestor)) continue;
+					const stats = await lstat(ancestor).catch(() => undefined);
+					// Identity only: an ancestor's own timestamps change with every unrelated sibling.
+					if (stats !== undefined) snapshot.set(ancestor, { ...entryOf(stats), size: 0, mtimeMs: 0 });
+				}
 			}
 			// The target itself may be a symbolic link to what is watched; follow it. A missing target is watched for its
 			// creation; one that cannot be reached for lack of permission fails.
@@ -396,33 +483,39 @@ export class NodeFileWatcher implements FileWatcher {
 				continue;
 			}
 			await record(target.path, stats);
-			if (stats.isFile() && (await lstat(target.path).catch(() => undefined))?.isSymbolicLink()) {
+			if (!guardedPaths && stats.isFile() && (await lstat(target.path).catch(() => undefined))?.isSymbolicLink()) {
 				linkedFiles.add(target.path);
 			}
 			if (stats.isDirectory()) {
+				if (guardedPaths) {
+					const canonical = await realpath(target.path).catch(() => undefined);
+					if (canonical !== undefined) canonicalDirs.set(target.path, canonical);
+				}
 				countDirectory(target.path);
 				await scanDirectory(index, target, target.path);
 			}
 		}
-		return { snapshot, linkedFiles };
+		return { snapshot, linkedFiles, canonicalDirs };
 	}
 
 	/**
-	 * Watch every existing ancestor of each target, each target directory, each target that is a symbolic link to a file
-	 * (changes to that file are not events of the link's directory), and on Linux each directory below a recursive target
-	 * (elsewhere one recursive watcher per target). Returns whether a watcher was added.
+	 * The macOS path guard watches path edges and regular file contents via kqueue. Use FSEvents only on requested
+	 * directories: the daemon processes descendants before libuv filters them, even with recursive: false.
+	 * Without the path guard, also watch ancestors. On Linux and Android, watch each directory of a recursive target.
 	 */
-	#reconcileWatchers({ snapshot, linkedFiles }: Scan): boolean {
+	#reconcileWatchers({ snapshot, linkedFiles, canonicalDirs }: Scan, rebind?: ReadonlySet<string>): boolean {
 		const wanted = new Map<string, boolean>();
 		for (const path of linkedFiles) wanted.set(path, false);
 		const perDirectory = process.platform === "linux" || process.platform === "android";
 		for (const target of this.#targets) {
-			for (const ancestor of ancestorsOf(target.path)) {
-				if (snapshot.get(ancestor)?.kind === "directory" && !wanted.has(ancestor)) wanted.set(ancestor, false);
+			if (this.#pathGuard === undefined) {
+				for (const ancestor of ancestorsOf(target.path)) {
+					if (snapshot.get(ancestor)?.kind === "directory" && !wanted.has(ancestor)) wanted.set(ancestor, false);
+				}
 			}
 			if (snapshot.get(target.path)?.kind !== "directory") continue;
 			const recursiveRoot = target.recursive && !perDirectory;
-			wanted.set(target.path, recursiveRoot);
+			wanted.set(target.path, recursiveRoot || wanted.get(target.path) === true);
 			if (target.recursive && perDirectory) {
 				for (const [path, entry] of snapshot) {
 					if (entry.kind === "directory" && path !== target.path && isWithin(path, target.path)) {
@@ -433,8 +526,15 @@ export class NodeFileWatcher implements FileWatcher {
 		}
 		for (const [path, installed] of this.#watchers) {
 			const entry = snapshot.get(path);
-			// Gone, or replaced: a watcher follows the directory it was installed on, not the path.
-			if (!wanted.has(path) || entry === undefined || entry.dev !== installed.dev || entry.ino !== installed.ino) {
+			// Reattach directory streams after a topology event even when a moved directory returned to the same path.
+			if (
+				!wanted.has(path) ||
+				entry === undefined ||
+				entry.dev !== installed.dev ||
+				entry.ino !== installed.ino ||
+				canonicalDirs.get(path) !== installed.canonical ||
+				(entry.kind === "directory" && rebind?.has(path) === true)
+			) {
 				installed.watcher.close();
 				this.#watchers.delete(path);
 			}
@@ -444,8 +544,9 @@ export class NodeFileWatcher implements FileWatcher {
 			const entry = snapshot.get(path);
 			if (this.#watchers.has(path) || entry === undefined) continue;
 			const linked = linkedFiles.has(path);
+			const canonical = canonicalDirs.get(path);
 			try {
-				const watcher = fsWatch(path, { recursive, persistent: false }, (_event, filename) =>
+				const watcher = fsWatch(canonical ?? path, { recursive, persistent: false }, (_event, filename) =>
 					linked
 						? this.#onLinkedFileEvent(path)
 						: this.#onEvent(path, filename === null ? undefined : String(filename)),
@@ -456,9 +557,16 @@ export class NodeFileWatcher implements FileWatcher {
 					if (this.#watchers.get(path)?.watcher === watcher) this.#watchers.delete(path);
 					this.#scheduleFlush();
 				});
-				this.#watchers.set(path, { watcher, dev: entry.dev, ino: entry.ino });
+				this.#watchers.set(path, {
+					watcher,
+					dev: entry.dev,
+					ino: entry.ino,
+					...(canonical === undefined ? {} : { canonical }),
+				});
+				if (process.platform === "darwin" && entry.kind === "directory") this.#scheduleSettle();
 				added = true;
 			} catch (error) {
+				if (this.#pathGuard !== undefined && isDenied(error)) throw error;
 				// Out of watches or unsupported: compare snapshots from now on, and say coverage was uncertain.
 				if (isNodeError(error) && error.code !== "ENOENT" && error.code !== "EACCES" && error.code !== "EPERM") {
 					this.#switchToPolling();
@@ -472,6 +580,12 @@ export class NodeFileWatcher implements FileWatcher {
 	#switchToPolling(): void {
 		if (this.#mode === "polling") return;
 		this.#mode = "polling";
+		this.#pathGuard?.close();
+		this.#pathGuard = undefined;
+		this.#pathGuardError = undefined;
+		this.#hints.clear();
+		clearTimeout(this.#settleTimer);
+		this.#settleTimer = undefined;
 		for (const { watcher } of this.#watchers.values()) watcher.close();
 		this.#watchers.clear();
 		this.#deliver(OVERFLOW);

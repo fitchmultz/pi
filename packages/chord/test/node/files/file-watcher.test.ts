@@ -9,9 +9,19 @@
 
 import { EventEmitter } from "node:events";
 import type * as Fs from "node:fs";
+import {
+	appendFileSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import type * as FsPromises from "node:fs/promises";
 import { chmod, mkdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context, withAbortSignal } from "../../../src/context/index.ts";
 import { type FileChanges, filesIn } from "../../../src/node/files/file-snapshot.ts";
@@ -107,6 +117,8 @@ async function andDebounce(act: () => void | Promise<void>): Promise<void> {
 
 /** A time long enough ago that a file modified then is no longer racy. */
 const OLD = new Date(Date.now() - 60_000);
+
+const DARWIN_ARM64 = process.platform === "darwin" && process.arch === "arm64";
 
 /** The hash of `text`'s bytes. */
 function hashOf(text: string): string {
@@ -278,6 +290,285 @@ describe("rescans on events", () => {
 	});
 });
 
+describe.runIf(DARWIN_ARM64)("macOS watch scope", () => {
+	it("subscribes only to held directories and trees, including a tree whose ancestors did not exist", async () => {
+		const fixture = await tempRoot();
+		const directory = join(fixture, "config");
+		const ancestor = join(fixture, "missing");
+		const tree = join(ancestor, "plugins");
+		const nested = join(tree, "nested");
+		const file = join(nested, "plugin.ts");
+		await mkdir(directory);
+		const { watcher } = watcherOf();
+		const from = watches.made.length;
+		const subscriptions = () => watches.made.slice(from).map(({ dir, recursive }) => [dir, recursive]);
+		try {
+			watcher.watchDirectory(directory);
+			watcher.watchTree(tree);
+			watcher.watchDirectory(nested);
+			watcher.want(file);
+			await watcher.sweep(context);
+			expect(subscriptions()).toEqual([[directory, false]]);
+
+			await mkdir(nested, { recursive: true });
+			await writeFile(file, "created");
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("created") }));
+			expect(subscriptions()).toEqual([
+				[directory, false],
+				[tree, true],
+			]);
+			await settleFileEvents();
+			await writeFile(file, "edited");
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("edited") }));
+		} finally {
+			watcher.close();
+		}
+	});
+
+	it("finds an edit after an upper ancestor is briefly renamed away and sibling churn hides its ctime", async () => {
+		const fixture = await tempRoot();
+		const ancestor = join(fixture, "parent");
+		const moved = join(fixture, "moved");
+		const tree = join(ancestor, "middle", "plugins");
+		const file = join(tree, "plugin.ts");
+		const movedFile = join(moved, "middle", "plugins", "plugin.ts");
+		await mkdir(tree, { recursive: true });
+		await writeFile(file, "original");
+		const { watcher, stats } = watcherOfCounted();
+		const from = watches.made.length;
+		watches.deaf = true;
+		try {
+			watcher.watchTree(tree);
+			watcher.want(file);
+			await watcher.sweep(context);
+			// Neither an FSEvents delivery nor the startup settling scan can discover the edit.
+			await waitFor(() => expect(stats.get(tree)).toBeGreaterThanOrEqual(2));
+			await watcher.sweep(context);
+
+			renameSync(ancestor, moved);
+			writeFileSync(movedFile, "edited while moved");
+			renameSync(moved, ancestor);
+			mkdirSync(join(ancestor, "unrelated"));
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("edited while moved") }));
+
+			watches.deaf = false;
+			await rename(ancestor, moved);
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "gone" }));
+			await mkdir(tree, { recursive: true });
+			await writeFile(file, "replacement");
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("replacement") }));
+			await settleFileEvents();
+			await writeFile(file, "edited in replacement");
+			await waitFor(() =>
+				expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("edited in replacement") }),
+			);
+			const subscriptions = watches.made
+				.slice(from)
+				.map(({ dir }) => dir)
+				.filter((dir) => !basename(dir).startsWith("chord-probe-"));
+			expect(new Set(subscriptions)).toEqual(new Set([tree]));
+		} finally {
+			watches.deaf = false;
+			watcher.close();
+		}
+	});
+
+	it("does not rescan unrelated trees on sibling churn near a missing target or on a target replacement", async () => {
+		const parent = await tempRoot();
+		const a = join(parent, "a");
+		const b = join(parent, "b");
+		const missing = join(b, "missing");
+		const sibling = join(b, "sibling");
+		await mkdir(a);
+		await mkdir(b);
+		const file = join(a, "plugin.ts");
+		await writeFile(file, "original");
+		const { watcher, stats } = watcherOfCounted();
+		const listings: string[] = [];
+		const list = watcher.reads.list.bind(watcher.reads);
+		watcher.reads.list = (path, ctx) => {
+			listings.push(path);
+			return list(path, ctx);
+		};
+		watches.deaf = true;
+		try {
+			watcher.watchTree(a);
+			watcher.watchTree(b);
+			watcher.watchTree(missing);
+			watcher.want(file);
+			await watcher.sweep(context);
+			await waitFor(() => expect(listings.filter((path) => path === b)).toHaveLength(2));
+			await watcher.sweep(context);
+			listings.length = 0;
+			const missingBefore = stats.get(missing) ?? 0;
+
+			await mkdir(sibling);
+			await rm(sibling, { recursive: true });
+			renameSync(a, join(parent, "old-a"));
+			mkdirSync(a);
+			writeFileSync(file, "replacement");
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("replacement") }));
+			expect(stats.get(missing) ?? 0).toBe(missingBefore);
+			expect(listings).not.toContain(b);
+			watcher.unwatchTree(a);
+			watcher.unwatchTree(b);
+			watcher.unwatchTree(missing);
+		} finally {
+			watches.deaf = false;
+			watcher.close();
+		}
+	});
+	it("clears a transient tree captured by a scan after its parent reports only an unnamed entry change", async () => {
+		const parent = await tempRoot();
+		const tree = join(parent, "plugins");
+		const file = join(tree, "plugin.ts");
+		const { watcher, content } = watcherOf();
+		let appeared = false;
+		// Use real I/O in one turn so the create and remove can coalesce into one kqueue event.
+		watcher.reads.stat = (path) => {
+			if (path === tree && !appeared) {
+				appeared = true;
+				mkdirSync(tree);
+				writeFileSync(file, "briefly there");
+			}
+			const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+			return Promise.resolve(stats === undefined ? { kind: "gone" } : { kind: "stats", stats });
+		};
+		watcher.reads.list = (path) => Promise.resolve({ kind: "listed", names: readdirSync(path) });
+		watcher.reads.read = async (path) => {
+			const hash = contentHash(readFileSync(path));
+			rmSync(tree, { recursive: true });
+			// Give the coalesced event a turn while the scan still holds the bytes it read.
+			await new Promise((resolve) => setImmediate(resolve));
+			return { kind: "bytes", hash };
+		};
+		try {
+			watcher.watchTree(tree);
+			watcher.want(file);
+			await watcher.sweep(context);
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "gone" }));
+			expect(content().filter((path) => path === file)).toHaveLength(2);
+		} finally {
+			watcher.close();
+		}
+	});
+
+	it("keeps a readable target live through a search-only ancestor and follows that ancestor's rename", async () => {
+		const parent = await tempRoot();
+		const ancestor = join(parent, "search-only");
+		const moved = join(parent, "moved");
+		const directory = join(ancestor, "config");
+		const file = join(directory, "pi.json");
+		await mkdir(directory, { recursive: true });
+		await writeFile(file, "original");
+		await chmod(ancestor, 0o111);
+		const { watcher, failures } = watcherOf();
+		try {
+			watcher.watchDirectory(directory);
+			watcher.want(file);
+			await watcher.sweep(context);
+			await settleFileEvents();
+			await writeFile(file, "live");
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("live") }));
+			await chmod(ancestor, 0o000);
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "gone" }));
+			await chmod(ancestor, 0o111);
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("live") }));
+			await rename(ancestor, moved);
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "gone" }));
+			expect(failures).toEqual([]);
+		} finally {
+			watcher.close();
+			await chmod(ancestor, 0o700).catch(() => undefined);
+			await chmod(moved, 0o700).catch(() => undefined);
+		}
+	});
+
+	it.each(["initially denied", "replaced while watched"])("recovers without a parent FSEvent: %s", async (when) => {
+		const root = await tempRoot();
+		const ancestor = join(root, "ancestor");
+		const replacement = join(root, "replacement");
+		const healthy = join(root, "healthy");
+		const directory = join(ancestor, "config");
+		const file = join(directory, "item");
+		const replacing = when === "replaced while watched";
+		const denied = replacing ? replacement : directory;
+		await mkdir(directory, { recursive: true });
+		await writeFile(file, replacing ? "original" : "restored");
+		await mkdir(healthy);
+		if (replacing) {
+			await mkdir(join(replacement, "config"), { recursive: true });
+			await writeFile(join(replacement, "config", "item"), "restored");
+		}
+		await chmod(denied, 0o000);
+		const { watcher, failures, stats } = watcherOfCounted();
+		watches.deaf = true;
+		try {
+			watcher.watchDirectory(healthy);
+			watcher.watchDirectory(directory);
+			watcher.want(file);
+			await watcher.sweep(context);
+			await waitFor(() => expect(stats.get(healthy)).toBeGreaterThanOrEqual(2));
+			if (replacing) {
+				expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("original") });
+				renameSync(ancestor, join(root, "old"));
+				renameSync(replacement, ancestor);
+			}
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "gone" }));
+			const healthyScans = stats.get(healthy);
+			await chmod(replacing ? ancestor : directory, 0o700);
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("restored") }));
+			expect(stats.get(healthy)).toBe(healthyScans);
+			expect(failures).toEqual([]);
+		} finally {
+			watcher.close();
+			watches.deaf = false;
+			await chmod(ancestor, 0o700).catch(() => undefined);
+			await chmod(directory, 0o700).catch(() => undefined);
+			await chmod(replacement, 0o700).catch(() => undefined);
+		}
+	});
+
+	it.each([0o000, 0o200])("keeps directory watches live despite a regular file with mode %i", async (mode) => {
+		const root = await tempRoot();
+		const directory = join(root, "blocked");
+		const file = join(directory, "plugin.ts");
+		const sibling = join(root, "live");
+		const siblingFile = join(sibling, "sibling.ts");
+		const moved = join(root, "moved");
+		await writeFile(directory, "", { mode });
+		await mkdir(sibling);
+		await writeFile(siblingFile, "original");
+		const { watcher, failures, stats } = watcherOfCounted();
+		watches.deaf = true;
+		try {
+			watcher.watchDirectory(directory);
+			watcher.watchDirectory(sibling);
+			watcher.want(file);
+			watcher.want(siblingFile);
+			await watcher.sweep(context);
+			expect(failures).toEqual([]);
+			await waitFor(() => expect(stats.get(sibling)).toBeGreaterThanOrEqual(2));
+			const before = stats.get(directory);
+			if (mode !== 0) appendFileSync(directory, "not a topology change");
+			renameSync(sibling, moved);
+			writeFileSync(join(moved, "sibling.ts"), "still live");
+			renameSync(moved, sibling);
+			await waitFor(() => expect(watcher.state(siblingFile)).toEqual({ kind: "file", hash: hashOf("still live") }));
+			expect(stats.get(directory)).toBe(before);
+
+			rmSync(directory);
+			mkdirSync(directory);
+			writeFileSync(file, "now a directory");
+			await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("now a directory") }));
+			expect(failures).toEqual([]);
+		} finally {
+			watcher.close();
+			watches.deaf = false;
+		}
+	});
+});
+
 describe("sweeps and verifies", () => {
 	it("finds every save with every event lost; a verify reads a rewrite that kept an old file's stamp", async () => {
 		const root = await tempRoot();
@@ -425,8 +716,9 @@ describe("watches, events and waits that cost nothing they need not (round 1)", 
 		try {
 			const { watcher, stats } = await counted(tree);
 			await andDebounce(() => {
-				const ancestor = watches.made.findLast(({ dir }) => dir === root)!;
-				for (let index = 0; index < 5000; index++) ancestor.listener("change", `unrelated-${index}`);
+				const ancestor = watches.made.findLast(({ dir }) => dir === root);
+				if (DARWIN_ARM64) expect(ancestor).toBeUndefined();
+				else for (let index = 0; index < 5000; index++) ancestor!.listener("change", `unrelated-${index}`);
 				const own = watches.made.findLast(({ dir }) => dir === tree)!;
 				own.listener("change", join("a", "node_modules", "x", "index.js"));
 				own.listener("change", "node_modules");
