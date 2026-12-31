@@ -174,16 +174,17 @@ fn claim_with(folder: &Path, file: &str, reclaiming: bool) -> Result<Claim, Fail
             && sys::process_alive(pid)
         {
             #[cfg(unix)]
-            if let (Some(expected), Some(actual)) =
-                (old["holderStamp"].as_u64(), sys::process_stamp(pid))
+            if let Some(same) = old["holderStamp"]
+                .as_u64()
+                .and_then(|stamp| sys::same_running_process(pid, stamp))
             {
-                return Ok(if expected != actual {
-                    Claim::Acquired(handle)
-                } else {
+                return Ok(if same {
                     Claim::Foreign
+                } else {
+                    Claim::Acquired(handle)
                 });
             }
-            // Without a stamp, a live PID alone could belong to an unrelated process.
+            // Without a readable identity, a live PID alone could belong to an unrelated process.
             if connect(folder, file).is_ok() {
                 return Ok(Claim::Foreign);
             }

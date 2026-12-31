@@ -153,6 +153,18 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 	throw new Error("timed out waiting for condition");
 }
 
+function linuxProcessFields(pid: number): string[] | undefined {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return stat
+			.slice(stat.lastIndexOf(")") + 1)
+			.trim()
+			.split(/\s+/);
+	} catch {
+		return undefined;
+	}
+}
+
 function alive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
@@ -160,16 +172,9 @@ function alive(pid: number): boolean {
 		return false;
 	}
 	if (process.platform === "linux") {
-		try {
-			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-			const closeParen = stat.lastIndexOf(")");
-			if (closeParen !== -1) {
-				const state = stat.slice(closeParen + 1).trimStart()[0];
-				if (state === "Z") {
-					return false;
-				}
-			}
-		} catch {
+		const fields = linuxProcessFields(pid);
+		// The leader can exit while sibling threads still hold the claim and socket.
+		if (fields === undefined || ((fields[0] === "Z" || fields[0] === "X") && fields[17] === "1")) {
 			return false;
 		}
 	}
@@ -1434,19 +1439,37 @@ describe("kept jobs", () => {
 			expect(exited).toMatchObject({ state: "exited", exitCode: 4 });
 
 			const termMeta = findJobMetadata(place, "killed-terminal");
-			process.kill(termMeta.metadata.holder, "SIGKILL");
-			await until(
-				async () => alive(termMeta.metadata.holder),
-				(isAlive) => !isAlive,
-			);
-
-			// A failed recovery is not an empty listing. Block the replacement's atomic metadata write.
+			const reaper = process.platform === "linux" ? (await connection.info()).pid : undefined;
+			// On Linux, stop the daemon that reaps the holder so recovery must handle the unreaped process.
+			const recovery = reaper === undefined ? connection : connectTo(place);
 			const draft = termMeta.path.replace(/\.json$/, ".temp");
-			mkdirSync(draft);
+			if (reaper !== undefined) {
+				process.kill(reaper, "SIGSTOP");
+			}
 			try {
-				await expect(listJobs(connection, scope)).rejects.toMatchObject({ code: "spawn_error" });
+				if (reaper !== undefined) {
+					await until(
+						async () => linuxProcessFields(reaper)?.[0],
+						(state) => state === "T",
+					);
+				}
+				process.kill(termMeta.metadata.holder, "SIGKILL");
+				await until(
+					async () => alive(termMeta.metadata.holder),
+					(isAlive) => !isAlive,
+				);
+				if (reaper !== undefined && linuxProcessFields(termMeta.metadata.holder)?.[0] !== "Z") {
+					throw new Error("The holder must still be unreaped when recovery starts");
+				}
+
+				// A failed recovery is not an empty listing. Block the replacement's atomic metadata write.
+				mkdirSync(draft);
+				await expect(listJobs(recovery, scope)).rejects.toMatchObject({ code: "spawn_error" });
 			} finally {
-				rmSync(draft, { recursive: true });
+				if (reaper !== undefined) {
+					process.kill(reaper, "SIGCONT");
+				}
+				rmSync(draft, { recursive: true, force: true });
 			}
 
 			// The holder accepts the connection, then dies with the request unread (ECONNRESET on Linux).

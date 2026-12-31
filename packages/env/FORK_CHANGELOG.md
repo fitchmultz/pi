@@ -19,6 +19,7 @@
 ### Fixed
 
 - The remote path API works with Node typings that no longer export `PlatformPath`.
+- On Linux, kept jobs recover as soon as the holder has exited, even if its parent has not reaped it yet.
 - Validated daemon PIDs, capped symlink traversal loops, made stamp checks fail closed, enforced checked frame sizing, and split and cleaned up `job_holder` handling.
 - Stopped and joined the daemon login-shell stdout reader thread before mutating the process environment, rejected truncated 1-to-3-byte frame length prefixes instead of treating them as clean EOF, propagated WebSocket write-timeout restore failures, emitted UTF-16 code-unit offsets for non-BMP directory-prefix search marks, and ran post-exit process-group cleanup when abandoning a spawned child after thread-spawn failure.
 - Staged writes coalesce adjacent chunks and atomically replace regular files regardless of memory pressure. Other hard links keep the previous file. Replacements preserve ordinary Unix permissions without copying special mode bits.

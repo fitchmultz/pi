@@ -1030,6 +1030,33 @@ fn recovery_cannot_claim_a_live_holder_while_its_socket_is_missing() {
     assert!(can_recover);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn recovery_claims_a_dead_holder_before_its_pid_is_reaped() {
+    let scope = place::new_id();
+    let folder = place::scope_folder(&scope, true).unwrap().unwrap();
+    let file = place::job_file_id(&scope, "test");
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    let observation = (|| -> io::Result<_> {
+        sys::wait_for_exit(&mut child)?; // WNOWAIT keeps the exited child's PID reserved.
+        let stamp = sys::process_stamp(pid)
+            .ok_or_else(|| io::Error::other("unreaped holder lost its birth stamp"))?;
+        let meta = json!({"holder": pid, "holderStamp": stamp});
+        fs::write(place::metadata(&folder, &file), meta.to_string())?;
+        let claim = jobs::claim(&folder, &file).map_err(|error| io::Error::other(error.message))?;
+        Ok((sys::process_alive(pid), claim.is_some()))
+    })();
+    let status = child.wait();
+    let cleanup = fs::remove_dir_all(folder);
+
+    assert!(status.unwrap().success());
+    cleanup.unwrap();
+    let (unreaped, dead_claim) = observation.unwrap();
+    assert!(unreaped, "the dead holder's pinned PID disappeared");
+    assert!(dead_claim, "recovery deferred to a dead holder");
+}
+
 #[cfg(unix)]
 #[test]
 fn metadata_failure_preserves_the_callers_log() {
