@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -49,7 +49,7 @@ const MANIFEST: Manifest = {
 		"pi-roam": piece("pi-roam-202612140837.tar.gz", 31457280),
 		node: {
 			"linux-x64": piece(`node-v26.13.1-esbuild-0.28.2-linux-x64-atomic-${"ab".repeat(12)}.tar.gz`, 2),
-			"darwin-arm64": piece("node-v26.13.1-esbuild-0.28.2-darwin-arm64.tar.gz", 1),
+			"darwin-arm64": piece(`node-v26.13.1-esbuild-0.28.2-darwin-arm64-watch-${"ab".repeat(12)}.tar.gz`, 1),
 		},
 		piEnv: { "linux-x64": piece("pi-env-1.9.0-linux-x64.tar.gz", 3) },
 	},
@@ -70,7 +70,7 @@ describe("the manifest", () => {
 				'\t"pieces": {',
 				`\t\t"pi-roam": { "file": "pi-roam-202612140837.tar.gz", "sha256": "${hash}", "size": 31457280 },`,
 				'\t\t"node": {',
-				`\t\t\t"darwin-arm64": { "file": "node-v26.13.1-esbuild-0.28.2-darwin-arm64.tar.gz", "sha256": "${hash}", "size": 1 },`,
+				`\t\t\t"darwin-arm64": { "file": "node-v26.13.1-esbuild-0.28.2-darwin-arm64-watch-${hash.slice(0, 24)}.tar.gz", "sha256": "${hash}", "size": 1 },`,
 				`\t\t\t"linux-x64": { "file": "node-v26.13.1-esbuild-0.28.2-linux-x64-atomic-${hash.slice(0, 24)}.tar.gz", "sha256": "${hash}", "size": 2 }`,
 				"\t\t},",
 				'\t\t"piEnv": {',
@@ -179,6 +179,69 @@ describe("the Linux Node pieces", () => {
 	}
 });
 
+describe("macOS Node pieces", () => {
+	for (const arch of ["arm64", "x64"] as const) {
+		it(`packs ${arch === "arm64" ? "the Chord watch binding and keys the archive by digest" : "the original x64 files and name"}`, async (t) => {
+			const dir = await tempDir(t);
+			const platform = `darwin-${arch}` as const;
+			const top = `node-v1.2.4-${platform}`;
+			const esbuild = join(dir, "esbuild");
+			const node = `node ${arch}`;
+			await mkdir(join(dir, top, "bin"), { recursive: true });
+			await writeFile(join(dir, top, "bin/node"), node);
+			await writeFile(join(dir, top, "LICENSE"), "license");
+			await writeFile(esbuild, "esbuild");
+			const archive = execFileSync("tar", ["-cJf", "-", top], { cwd: dir, timeout: 30_000 });
+			t.mock.method(globalThis, "fetch", async (url: string) => {
+				assert.equal(url, `https://nodejs.org/dist/v1.2.4/${top}.tar.xz`);
+				return new Response(archive);
+			});
+			const pins = nodePins(await readFile(join(MAC_PINS, "pins.env"), "utf8"));
+			const hashes = {
+				archive: createHash("sha256").update(archive).digest("hex"),
+				binary: createHash("sha256").update(node).digest("hex"),
+			};
+			const build = () =>
+				nodePiece(
+					{ version: "v1.2.4", hashes: { ...pins.hashes, [platform]: hashes } },
+					platform,
+					{ version: "4.5.6", binary: esbuild },
+					{ patchelf: "unused", notice: "unused" },
+					dir,
+					dir,
+				);
+			const source = join(dir, "release/install/node_modules/@earendil-works/chord/native/darwin");
+			if (arch === "arm64") await assert.rejects(build(), { code: "ENOENT" });
+			await mkdir(source, { recursive: true });
+			const binding = Buffer.from("cffaedfe", "hex");
+			const addon = join(source, "watch-arm64.node");
+			await writeFile(addon, binding);
+			const piece = await build();
+			const file = join(dir, piece.file);
+			const bytes = await readFile(file);
+			const digest = createHash("sha256").update(bytes).digest("hex");
+			assert.equal(piece.sha256, digest);
+			assert.equal(piece.size, bytes.length);
+			const base = `node-v1.2.4-esbuild-4.5.6-${platform}`;
+			const listed = execFileSync("tar", ["-tzf", file], { encoding: "utf8", timeout: 30_000 }).trim().split("\n");
+			const nodeFiles = ["LICENSE", "bin/", "bin/esbuild", "bin/node"];
+			if (arch === "x64") {
+				assert.equal(piece.file, `${base}.tar.gz`);
+				assert.deepEqual(listed, nodeFiles);
+				return;
+			}
+			assert.equal(piece.file, `${base}-watch-${digest.slice(0, 24)}.tar.gz`);
+			assert.deepEqual(listed, [...nodeFiles, "lib/", "lib/chord-native/", "lib/chord-native/watch-arm64.node"]);
+			execFileSync("tar", ["-xzf", file, "-C", dir], { timeout: 30_000 });
+			const installed = join(dir, "lib/chord-native/watch-arm64.node");
+			assert.deepEqual(await readFile(installed), binding);
+			assert.equal((await stat(installed)).mode & 0o777, 0o755);
+			await writeFile(addon, Buffer.concat([binding, Buffer.of(1)]));
+			assert.notEqual((await build()).file, piece.file);
+		});
+	}
+});
+
 describe("Windows Node pieces", () => {
 	for (const arch of ["arm64", "x64"] as const) {
 		it(`packs only LICENSE and the two ${arch} executables from the pinned zip and npm package`, async (t) => {
@@ -253,6 +316,8 @@ async function nodeModules(dir: string): Promise<string> {
 	const modules = join(dir, "node_modules");
 	const files: Record<string, string> = {
 		".package-lock.json": "{}",
+		"@earendil-works/chord/package.json": "{}",
+		"@earendil-works/chord/native/darwin/watch-arm64.node": "addon",
 		"@earendil-works/pi-roam/package.json": "{}",
 		"@earendil-works/pi-roam/dist/pi-roam.js": "#!/usr/bin/env node\n",
 		"@earendil-works/pi-env/package.json": "{}",
@@ -294,7 +359,7 @@ describe("the Pi Roam piece", () => {
 		}
 	});
 
-	it("takes the release's node_modules but npm's links and lock, pi-env's bin/ and @esbuild/, and adds the launcher and the links", async (t) => {
+	it("keeps the release's platform-neutral files and adds the launcher and the links", async (t) => {
 		const dir = await tempDir(t);
 		const modules = await nodeModules(dir);
 		const esbuild = new Map(NODE_PLATFORMS.map((platform) => [platform, join(dir, "esbuild", platform)] as const));
@@ -320,6 +385,10 @@ describe("the Pi Roam piece", () => {
 			`bin/pi-roam 755 ${join(dir, "launcher")}`,
 			"node_modules/",
 			"node_modules/@earendil-works/",
+			"node_modules/@earendil-works/chord/",
+			"node_modules/@earendil-works/chord/native/",
+			"node_modules/@earendil-works/chord/native/darwin/",
+			`node_modules/@earendil-works/chord/package.json 644 ${join(modules, "@earendil-works/chord/package.json")}`,
 			"node_modules/@earendil-works/pi-env/",
 			`node_modules/@earendil-works/pi-env/package.json 644 ${join(modules, "@earendil-works/pi-env/package.json")}`,
 			"node_modules/@earendil-works/pi-roam/",

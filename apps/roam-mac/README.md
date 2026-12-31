@@ -197,7 +197,8 @@ test plan ("Starting the Pi", below):
   release test against the pieces (`npm run pieces:roam:trial`, CI's `build-pi-roam`). It makes every platform's pieces,
   about 360 MB, where the app takes three kinds.
 - `scripts/payload.sh <build>` assembles the payload from it, each piece checked against the manifest first: Node
-  v26.15.1 of the darwin-arm64 Node piece (the official build, checked against `scripts/pins/pins.env`); the Pi Roam
+  v26.15.1 of the darwin-arm64 Node piece (the official build, checked against `scripts/pins/pins.env`) with Chord's
+  native watch binding at `node/lib/chord-native/watch-arm64.node`; the Pi Roam
   piece's `node_modules` (Pi Roam, its dependencies, esbuild) with its links replaced by what they name, every pi-env
   piece's daemon and the Node piece's esbuild; and `build.json`, which build this is.
 - `scripts/build-app.sh` makes the Release app of the variant `PI_VARIANT` names (dev by default, "Variants"), in
@@ -213,8 +214,9 @@ test plan ("Starting the Pi", below):
   code outwards, writing the payload's `MANIFEST` (each file's sha256 and size) before it seals the app, and checks
   each signature it made. Its header lists every check and step.
 - `scripts/smoke-app.sh <app>` checks that the app runs its own Pi: the payload copied with the app's own code and
-  checked against every hash, that Pi Roam starts in a bare environment and signs in, and that a session's worker runs
-  the shipped worker bundle with its WebAssembly. It runs the checkout's copy code, test probe and socket client
+  checked against every hash, that its Node loads the signed Chord binding, that Pi Roam starts in a bare environment
+  and signs in, and that a session's worker runs the shipped worker bundle with its WebAssembly. It runs the
+  checkout's copy code, test probe and socket client
   (installed, not built), so the checkout must be the app's commit (checked). Its header lists every step.
 
 The Pi never runs from the bundle: `copyRuntime` (`Runtime.swift`) clones the payload into a folder named by its

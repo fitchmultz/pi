@@ -205,7 +205,11 @@ const PR_MAC_CODING_AGENT_PATHS = new Set([
 	"packages/coding-agent/src/extensions/restart/watch.ts",
 ]);
 const PR_MAC_CHORD_PATHS = new Set([
+	"packages/chord/src/node/files/darwin-paths.ts",
 	"packages/chord/src/node/files/file-watcher.ts",
+	"packages/chord/test/node/files/darwin-paths.test.ts",
+	"packages/chord/test/node/files/darwin-vnode.test.ts",
+	"packages/chord/test/node/files/file-watcher.test.ts",
 	"packages/chord/src/node/workers/lock.ts",
 	"packages/chord/src/node/tui/actions.ts",
 ]);
@@ -234,7 +238,7 @@ function macSuitesForPullRequestPath(path) {
 	if (PR_MAC_OTHER_PATHS.has(path) || path.startsWith("packages/tui/native/darwin/")) {
 		suites.push("other");
 	}
-	if (PR_MAC_CHORD_PATHS.has(path)) {
+	if (PR_MAC_CHORD_PATHS.has(path) || path.startsWith("packages/chord/native/darwin/")) {
 		suites.push("chord");
 	}
 	return suites;
@@ -497,7 +501,9 @@ const isEnvMacPrPath = (path) =>
 	isEnvDaemonPrPath(path) ||
 	path === "packages/env/src/ssh.ts" ||
 	path === "packages/env/src/paths.ts" ||
+	path === "packages/env/test/native-watch-macos.test.ts" ||
 	isDurableNodeEnvPath(path) ||
+	path === "packages/durable/test/env-node-watch-fallback.test.ts" ||
 	MAC_RUNNER_SCRIPTS.has(path);
 
 /** @param {string} path */

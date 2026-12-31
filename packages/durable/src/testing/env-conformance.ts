@@ -359,7 +359,7 @@ export function createEnvConformance(options: EnvConformanceOptions): readonly E
 
 		watchCase("watch keeps recursive coverage where a non-recursive target overlaps", async (env) => {
 			getOrThrow(await env.writeFile("skills/a/one.md", "one", context));
-			const targets: WatchTarget[] = [{ path: "skills" }, { path: "skills", recursive: true }];
+			const targets: WatchTarget[] = [{ path: "skills", recursive: true }, { path: "skills" }];
 			await watching(env, targets, async ({ expectChange }) => {
 				await expectChange("skills/a/two.md", async () => {
 					getOrThrow(await env.writeFile("skills/a/two.md", "two", context));
@@ -736,14 +736,26 @@ export function createEnvConformance(options: EnvConformanceOptions): readonly E
 				await inner.close(context);
 			}),
 
-			watchCase("watch reports changes to the file a watched symbolic link points to", async (env) => {
+			watchCase("watch follows a file symlink before and after it is replaced", async (env) => {
 				getOrThrow(await env.writeFile("data/real.md", "one", context));
+				getOrThrow(await env.writeFile("data/alternate.md", "alternate", context));
 				getOrThrow(await env.createDir("config", undefined, context));
 				const linked = await env.exec([...shell, "ln -s ../data/real.md config/AGENTS.md"], undefined, context);
 				assert.strictEqual(getOrThrow(linked).exitCode, 0);
 				await watching(env, [{ path: "config/AGENTS.md" }], async ({ expectChange }) => {
 					await expectChange("config/AGENTS.md", async () => {
 						getOrThrow(await env.writeFile("data/real.md", "two!", context));
+					});
+					await expectChange("config/AGENTS.md", async () => {
+						const replacement = await env.exec(
+							[...shell, "ln -s ../data/alternate.md config/new-link && mv config/new-link config/AGENTS.md"],
+							undefined,
+							context,
+						);
+						assert.strictEqual(getOrThrow(replacement).exitCode, 0);
+					});
+					await expectChange("config/AGENTS.md", async () => {
+						getOrThrow(await env.writeFile("data/alternate.md", "alternate changed", context));
 					});
 				});
 			}),

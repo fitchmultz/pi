@@ -4,6 +4,7 @@
 // component's; and `flushDir`, which puts a directory's names on disk. Node-only.
 
 export type { ContentRead, ContentReads, LinkRead, Listing, StatRead } from "./content-reads.ts";
+export { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "./darwin-paths.ts";
 export type { FileState } from "./file-scan.ts";
 export type { FileChanges, Layout, LinkTarget } from "./file-snapshot.ts";
 export type { ScanTarget } from "./file-targets.ts";

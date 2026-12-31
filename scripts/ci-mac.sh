@@ -136,13 +136,25 @@ case "$suite" in
 		;;
 	chord)
 		node scripts/build.mjs chord
+		ANALYZE=1 packages/chord/native/darwin/build.sh
+		chord_native_out="$(mktemp -d "${TMPDIR:-/tmp}/chord-native-ci.XXXXXX")"
+		trap 'rm -rf -- "$chord_native_out"' EXIT
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
+		packages/chord/native/darwin/build.sh "$chord_native_out"
 		if [[ "$pr_narrow" == 1 ]]; then
-			exec ./test.sh -- node node_modules/vitest/dist/cli.js --run \
+			./test.sh -- env CHORD_DARWIN_WATCH_ADDON="$chord_native_out/watch-arm64.node" \
+				node node_modules/vitest/dist/cli.js --run \
 				--project @earendil-works/chord --project chord-isolated \
 				packages/chord/test/node/files/file-watcher.test.ts \
+				packages/chord/test/node/files/darwin-paths.test.ts \
+				packages/chord/test/node/files/darwin-vnode.test.ts \
 				packages/chord/test/node/workers/lock.test.ts \
 				packages/chord/test/node/tui/actions.test.ts
+			exit 0
 		fi
+		./test.sh -- env CHORD_DARWIN_WATCH_ADDON="$chord_native_out/watch-arm64.node" scripts/test-suite.sh "$suite"
+		exit 0
 		;;
 	env)
 		(

@@ -78,9 +78,15 @@ files.close();
   ancestors from being renamed, so per-directory watches made plugin folders impossible to rename; one at the tree's top
   leaves everything inside it renamable). Linux and Android: one watch per directory of a tree, made right before a scan
   lists the directory and closed once no target wants it (Node's recursive watch there walks `node_modules` too and adds
-  its watches asynchronously). A directory target: one watch on it. Every existing ancestor of a target is watched
-  alone, so a target removed, moved or made again is seen. What a target's first scan needs is watched before that scan
-  lists anything (its ancestors, a recursive watch), so a change before a watch is in the listing and one after it an
+  its watches asynchronously). A directory target: one watch on it. On Apple Silicon, even a non-recursive directory
+  watch subscribes to its whole subtree before libuv filters events, so only target directories and trees have FSEvents
+  watches. kqueue shares path-component watches across targets so it can see a target appear, disappear, or be
+  replaced without an FSEvents notification. It watches directory entries where it cannot yet watch the next component.
+  A regular file blocking a directory target is watched for replacement, not for writes. If permissions prevent
+  opening a directory vnode, one unref'd check stats only those denied directories until access returns, since changing
+  a child's permissions does not notify its parent's vnode.
+  Elsewhere, each existing ancestor is watched alone. What a target's first scan needs is watched before it lists
+  anything, so a change before a watch is in the listing and one after it an
   event: a watch made that way asks for no rescan. A watch on a directory gone, replaced, or named by an event is made
   anew by the reconciliation after a scan (a directory made again at once can keep its inode and birth time), and such a
   watch asks for another scan of what it serves. On macOS every batch of watches made, either way, is followed by one

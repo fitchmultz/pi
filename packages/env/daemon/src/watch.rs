@@ -7,7 +7,9 @@ use crate::exec::Control;
 use crate::frame::{EVENT, Frame, MAX_PAYLOAD};
 use crate::output::Output;
 use crate::sys;
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind};
+#[cfg(not(target_os = "macos"))]
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata};
@@ -15,15 +17,21 @@ use std::hash::Hasher;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const DEBOUNCE: Duration = Duration::from_millis(50);
+const MISSING_HINT_WINDOW: Duration = Duration::from_secs(1);
 /// macOS: FSEvents streams go live after `watch` returns; a rescan this long after installing watchers catches changes
 /// made in between.
+#[cfg(target_os = "macos")]
 const FSEVENTS_SETTLE: Duration = Duration::from_millis(500);
 const DEFAULT_POLL_MS: u64 = 2000;
 const DEFAULT_MAX_DIRECTORIES: usize = 10_000;
+const MAX_SYNC_PASSES: usize = 10;
 /// In polling mode, recently modified small files are also compared by content.
 const HASH_MAX_BYTES: u64 = 256 * 1024;
 const HASH_RECENT: Duration = Duration::from_secs(5);
@@ -216,6 +224,7 @@ fn any_unreliable(_targets: &[Target]) -> bool {
 /// One scan: the snapshot, and targets that are symbolic links to files, whose files need their own watchers.
 struct Scan {
     snapshot: Snapshot,
+    #[cfg(not(target_os = "macos"))]
     linked_files: HashSet<String>,
     /// Directories counted against the limit, and directories traversed per target.
     counted: HashSet<String>,
@@ -224,10 +233,10 @@ struct Scan {
     listed: HashMap<String, Kind>,
 }
 
+#[cfg(not(target_os = "macos"))]
 struct Installed {
     dev: u64,
     ino: u64,
-    /// The watched path with links resolved, as FSEvents spells event paths (`/private/var` for `/var`).
     canonical: Option<String>,
 }
 
@@ -240,8 +249,12 @@ struct FileWatcher<'a> {
     poll_interval: Duration,
     max_directories: usize,
     snapshot: Snapshot,
+    #[cfg(not(target_os = "macos"))]
     native: Option<RecommendedWatcher>,
+    #[cfg(target_os = "macos")]
+    native: Option<macos::Native>,
     events_sender: Sender<notify::Result<Event>>,
+    #[cfg(not(target_os = "macos"))]
     installed: HashMap<String, Installed>,
     events: HashSet<String>,
     settle_at: Option<Instant>,
@@ -355,6 +368,7 @@ impl FileWatcher<'_> {
     fn scan(&self) -> Result<Scan, ScanError> {
         let mut scan = Scan {
             snapshot: Snapshot::new(),
+            #[cfg(not(target_os = "macos"))]
             linked_files: HashSet::new(),
             counted: HashSet::new(),
             traversed: HashSet::new(),
@@ -385,6 +399,7 @@ impl FileWatcher<'_> {
                 Err(_) => continue,
             };
             self.record(&mut scan, &target.path, &metadata, true);
+            #[cfg(not(target_os = "macos"))]
             if metadata.is_file()
                 && fs::symlink_metadata(&target.path)
                     .is_ok_and(|link| link.file_type().is_symlink())
@@ -432,20 +447,42 @@ impl FileWatcher<'_> {
     /// Rescan, report differences, and install watchers for new directories, rescanning until none are new.
     fn sync(&mut self, mut report: bool) -> Result<HashSet<String>, ScanError> {
         let mut changed = HashSet::new();
-        for _ in 0..10 {
+        for _pass in 1..=MAX_SYNC_PASSES {
             if self.cancelled() {
                 break;
             }
-            let scan = self.scan()?;
+            let scan = self.scan();
+            #[cfg(target_os = "macos")]
+            let scan = match scan {
+                Err(ScanError::Io(ref error, ..))
+                    if self.native.is_some()
+                        && matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) =>
+                {
+                    // Vnode watches can consume the last descriptor after the initial scan succeeded.
+                    self.switch_to_polling();
+                    self.scan()
+                }
+                result => result,
+            };
+            let scan = scan?;
             if report {
                 changed.extend(self.diff(&self.snapshot, &scan.snapshot));
             }
             self.snapshot = scan.snapshot;
-            if self.mode == Mode::Polling || !self.reconcile(&scan.linked_files) {
+            if self.mode == Mode::Polling {
                 break;
             }
-            if cfg!(target_os = "macos") {
-                self.settle_at = Some(Instant::now() + FSEVENTS_SETTLE);
+            #[cfg(target_os = "macos")]
+            let retry = self.reconcile_macos();
+            #[cfg(not(target_os = "macos"))]
+            let retry = self.reconcile(&scan.linked_files);
+            if !retry {
+                break;
+            }
+            #[cfg(target_os = "macos")]
+            if _pass == MAX_SYNC_PASSES {
+                // No stable native coverage was established in the reconciliation loop.
+                self.switch_to_polling();
             }
             // Something written into a new directory before its watcher existed shows up in the next round.
             report = true;
@@ -453,9 +490,41 @@ impl FileWatcher<'_> {
         Ok(changed)
     }
 
+    #[cfg(target_os = "macos")]
+    fn reconcile_macos(&mut self) -> bool {
+        if self.native.is_none() {
+            match macos::Native::new() {
+                Ok(native) => self.native = Some(native),
+                Err(_) => {
+                    self.switch_to_polling();
+                    return false;
+                }
+            }
+        }
+        match self
+            .native
+            .as_mut()
+            .unwrap()
+            .reconcile(&self.targets, &self.events_sender)
+        {
+            Ok(reconciled) => {
+                if reconciled.settle {
+                    self.settle_at = Some(Instant::now() + FSEVENTS_SETTLE);
+                }
+                reconciled.retry
+            }
+            Err(macos::SetupError::Race) => true,
+            Err(macos::SetupError::Unavailable) => {
+                self.switch_to_polling();
+                false
+            }
+        }
+    }
+
     /// Watch every existing ancestor of each target, each target directory, each target that links to a file, and on
     /// Linux each directory below a recursive target (elsewhere one recursive watcher per target). Returns whether a
     /// watcher was added.
+    #[cfg(not(target_os = "macos"))]
     fn reconcile(&mut self, linked_files: &HashSet<String>) -> bool {
         let per_directory = cfg!(any(target_os = "linux", target_os = "android"));
         let mut wanted: HashMap<String, bool> = linked_files
@@ -580,6 +649,8 @@ impl FileWatcher<'_> {
         }
         self.mode = Mode::Polling;
         self.native = None;
+        self.settle_at = None;
+        #[cfg(not(target_os = "macos"))]
         self.installed.clear();
         self.send(json!({ "kind": "change", "overflow": true, "mode": "polling" }));
     }
@@ -606,6 +677,7 @@ impl FileWatcher<'_> {
     }
 
     /// An event path in the spelling of the watched path it is under.
+    #[cfg(not(target_os = "macos"))]
     fn watched_spelling(&self, path: &str) -> String {
         let mut best: Option<(&str, &str)> = None;
         for (watched, installed) in &self.installed {
@@ -626,9 +698,10 @@ impl FileWatcher<'_> {
     fn on_event(&mut self, event: notify::Result<Event>) -> bool {
         let event = match event {
             Ok(event) => event,
-            Err(error) => {
+            Err(_error) => {
                 // A watched directory that disappears or fails: rescan, which also replaces its watcher.
-                for path in &error.paths {
+                #[cfg(not(target_os = "macos"))]
+                for path in &_error.paths {
                     self.installed.remove(&*path.to_string_lossy());
                 }
                 return true;
@@ -643,23 +716,72 @@ impl FileWatcher<'_> {
         }
         let mut flush = false;
         for path in &event.paths {
-            let path = self.watched_spelling(&path.to_string_lossy());
-            // Events about unrelated siblings of an ancestor, or about excluded entries, are ignored.
-            if self.in_scope(&path) {
-                let reported = self.reported(&path);
-                self.events.insert(reported);
-                flush = true;
+            #[cfg(target_os = "macos")]
+            let paths = self
+                .native
+                .as_ref()
+                .map_or_else(Vec::new, |native| native.spellings(path));
+            #[cfg(not(target_os = "macos"))]
+            let paths = [self.watched_spelling(&path.to_string_lossy())];
+            for path in paths {
+                // Events about unrelated siblings of an ancestor, or about excluded entries, are ignored.
+                if self.in_scope(&path) {
+                    let reported = self.reported(&path);
+                    self.events.insert(reported);
+                    flush = true;
+                }
             }
         }
         flush
     }
 
-    /// Rescan and report what changed; an error ends the watcher.
-    fn flush(&mut self) -> bool {
-        let events = std::mem::take(&mut self.events);
-        match self.sync(true) {
+    fn wait(&mut self, events: &Receiver<notify::Result<Event>>, timeout: Duration) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(native) = &mut self.native {
+            let event = events.try_recv().ok();
+            let timeout = if event.is_some() {
+                Duration::ZERO
+            } else {
+                timeout
+            };
+            match native.wait(timeout) {
+                Ok(signals) => {
+                    let mut changed = native.probe(&self.targets, signals, &mut self.events);
+                    // Let cancellation and flush deadlines run even if FSEvents stays busy.
+                    for event in event
+                        .into_iter()
+                        .chain(events.try_iter())
+                        .take(macos::EVENT_BATCH)
+                    {
+                        changed |= self.on_event(event);
+                    }
+                    return changed;
+                }
+                Err(_) => {
+                    self.switch_to_polling();
+                    return false;
+                }
+            }
+        }
+        match events.recv_timeout(timeout) {
+            Ok(event) => self.on_event(event),
+            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Disconnected) => unreachable!("the watcher holds a sender"),
+        }
+    }
+
+    /// Rescan when needed and report what changed; an error ends the watcher.
+    fn flush(&mut self, rescan: bool, report_pending: bool) -> bool {
+        let changed = if rescan {
+            self.sync(true)
+        } else {
+            Ok(HashSet::new())
+        };
+        match changed {
             Ok(mut changed) => {
-                changed.extend(events);
+                if report_pending {
+                    changed.extend(std::mem::take(&mut self.events));
+                }
                 if !changed.is_empty() && !self.cancelled() {
                     let mut paths: Vec<String> = changed.into_iter().collect();
                     sort_like_javascript(&mut paths);
@@ -739,6 +861,7 @@ pub fn run(id: u32, json: &Value, output: &Output, control: &Control) -> Result<
         snapshot: Snapshot::new(),
         native: None,
         events_sender,
+        #[cfg(not(target_os = "macos"))]
         installed: HashMap::new(),
         events: HashSet::new(),
         settle_at: None,
@@ -746,6 +869,7 @@ pub fn run(id: u32, json: &Value, output: &Output, control: &Control) -> Result<
     watcher.sync(false).map_err(|error| error.failure())?;
     watcher.send(json!({ "kind": "ready", "mode": watcher.mode.name() }));
     let mut flush_at: Option<Instant> = None;
+    let mut rescan = false;
     let mut poll_at = Instant::now() + watcher.poll_interval;
     loop {
         if watcher.cancelled() {
@@ -759,26 +883,39 @@ pub fn run(id: u32, json: &Value, output: &Output, control: &Control) -> Result<
         if watcher.mode == Mode::Polling {
             wake = wake.min(poll_at);
         }
-        match events.recv_timeout(wake.saturating_duration_since(now)) {
-            Ok(event) => {
-                if watcher.on_event(event) && flush_at.is_none() && watcher.mode == Mode::Native {
-                    flush_at = Some(Instant::now() + DEBOUNCE);
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => unreachable!("the watcher holds a sender"),
-        }
+        let signaled = watcher.wait(&events, wake.saturating_duration_since(now));
         let now = Instant::now();
+        rescan |= signaled;
+        if watcher.mode == Mode::Native {
+            if signaled {
+                let deadline = now + DEBOUNCE;
+                flush_at = Some(flush_at.map_or(deadline, |at| at.min(deadline)));
+            } else if !watcher.events.is_empty() && flush_at.is_none() {
+                let delay = if cfg!(target_os = "macos") {
+                    MISSING_HINT_WINDOW
+                } else {
+                    DEBOUNCE
+                };
+                flush_at = Some(now + delay);
+            }
+        }
         let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+        let flush_due = due(flush_at);
         let polling_due = watcher.mode == Mode::Polling && poll_at <= now;
-        if due(flush_at) || due(watcher.settle_at) || polling_due {
-            if due(flush_at) {
+        let settling = due(watcher.settle_at);
+        if flush_due || settling || polling_due {
+            // A stream's activation scan alone must not drain a newer window of unconfirmed hints.
+            let report_pending = flush_due || rescan || polling_due;
+            if report_pending {
                 flush_at = None;
             }
-            if due(watcher.settle_at) {
+            if settling {
                 watcher.settle_at = None;
             }
-            if !watcher.flush() {
+            if !watcher.flush(
+                std::mem::take(&mut rescan) || settling || polling_due,
+                report_pending,
+            ) {
                 return Ok(json!({}));
             }
             if polling_due {

@@ -131,6 +131,9 @@
 	"sideEffects": false,
 	"files": [
 		"dist",
+		"native/darwin/watch-arm64.node",
+		"native/darwin/watch.c",
+		"native/darwin/build.sh",
 		"docs",
 		"README.md",
 		"CHANGELOG.md",
@@ -140,6 +143,7 @@
 	"scripts": {
 		"clean": "node ../../scripts/package-files.mjs clean dist",
 		"build": "node ../../scripts/compile.mjs",
+		"build:native:darwin": "native/darwin/build.sh",
 		"test": "vitest --run && vitest --run --config vitest.isolated.config.ts",
 		"prepublishOnly": "npm run clean && npm run build"
 	},

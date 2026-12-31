@@ -6,6 +6,8 @@ import { pathToFileURL } from "node:url";
 import { codingAgentName, tuiPackageName, tuiPrebuildRelativePath, tuiPrebuildSmokeLines } from "./coding-agent-smoke.mjs";
 import { spawnNpmSync } from "./npm-command.mjs";
 
+const chordPackageName = "@earendil-works/chord";
+const chordDarwinPrebuild = "native/darwin/watch-arm64.node";
 const dependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
 const transientNpmInstallPattern =
 	/\b(?:ETARGET|ECONNRESET|EAI_AGAIN|E50[234])\b|\b50[234]\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout)\b/i;
@@ -234,6 +236,8 @@ export function smokeTestNpmConsumer({ directory, artifactSet, packageName }) {
 	assertPackageFile(installedDirectory, manifest.types, `${packageName} types`);
 	const tuiPrebuild = packageName === tuiPackageName ? tuiPrebuildRelativePath() : undefined;
 	if (tuiPrebuild) assertPackageFile(installedDirectory, tuiPrebuild, `${tuiPackageName} native prebuild`);
+	const chordPrebuild = packageName === chordPackageName ? chordDarwinPrebuild : undefined;
+	if (chordPrebuild) assertPackageFile(installedDirectory, chordPrebuild, `${chordPackageName} native prebuild`);
 
 	const runtimeSpecifiers = [];
 	for (const [subpath, value] of literalExports(manifest)) {
@@ -268,6 +272,15 @@ export function smokeTestNpmConsumer({ directory, artifactSet, packageName }) {
 		: [];
 	const codingAgentImports = codingAgentSmokeLines.filter((line) => line.startsWith("import "));
 	const codingAgentChecks = codingAgentSmokeLines.filter((line) => !line.startsWith("import "));
+	const chordPrebuildSmokeLines =
+		chordPrebuild && process.platform === "darwin" && process.arch === "arm64"
+			? [
+					`const chordAddonPath = ${JSON.stringify(join(installedDirectory, chordPrebuild))};`,
+					`assert.ok(existsSync(chordAddonPath), "Missing Chord native prebuild: " + chordAddonPath);`,
+					`const chordNative = createRequire(import.meta.url)(chordAddonPath);`,
+					`assert.equal(typeof chordNative.watch, "function");`,
+				]
+			: [];
 	const smokeLines = [
 		`import assert from "node:assert/strict";`,
 		`import { existsSync } from "node:fs";`,
@@ -278,6 +291,7 @@ export function smokeTestNpmConsumer({ directory, artifactSet, packageName }) {
 		...(resolveChecks ? [resolveChecks] : []),
 		...codingAgentChecks,
 		...(tuiPrebuild ? tuiPrebuildSmokeLines(join(installedDirectory, tuiPrebuild)) : []),
+		...chordPrebuildSmokeLines,
 	];
 	writeFileSync(
 		smokePath,
