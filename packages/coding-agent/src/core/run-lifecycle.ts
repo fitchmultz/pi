@@ -41,6 +41,7 @@ export class RunLifecycle {
 	private readonly sessionId: string;
 	private readonly selection?: { provider: string; model: string };
 	private result: RunResult = { reason: "completed" };
+	private settled = false;
 
 	constructor(bus: EventBus, sessionId: string, model: Model<Api> | undefined) {
 		this.bus = bus;
@@ -98,6 +99,10 @@ export class RunLifecycle {
 	}
 
 	emit(transition: Transition): void {
+		if (this.settled) {
+			return;
+		}
+		this.settled = transition.kind === "settle";
 		try {
 			this.bus.emit(
 				"pi:run-lifecycle",

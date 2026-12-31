@@ -243,6 +243,89 @@ describe("AgentSession run lifecycle facts", () => {
 		expect(h.faux.state.callCount).toBe(4);
 	});
 
+	it.each(["start notification", "omission", "end notification"] as const)(
+		"closes the retry episode if retry %s throws without leaking it into the next run",
+		async (boundary) => {
+			const { h, facts } = await observe({
+				settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } },
+			});
+			const failure = new Error("retry phase threw");
+			if (boundary === "omission") {
+				vi.spyOn(h.sessionManager, "appendContextEdit").mockImplementationOnce(() => {
+					throw failure;
+				});
+			} else {
+				const type = boundary === "start notification" ? "auto_retry_start" : "auto_retry_end";
+				const unsubscribe = h.session.subscribe((event) => {
+					if (event.type === type) {
+						unsubscribe();
+						throw failure;
+					}
+				});
+			}
+			const transient = fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 Too Many Requests" });
+			h.setResponses([transient, transient]);
+
+			await expect(h.session.prompt("start")).rejects.toBe(failure);
+			expect(h.faux.state.callCount).toBe(boundary === "end notification" ? 2 : 1);
+			const firstRun = facts.splice(0);
+			h.setResponses([fauxAssistantMessage("reply")]);
+			await h.session.prompt("unrelated next prompt");
+
+			expect(transitions(facts)).toEqual([["start"], ["settle", "completed"]]);
+			expect(h.eventsOfType("auto_retry_end")).toHaveLength(boundary === "end notification" ? 1 : 0);
+			expect(transitions(firstRun)).toEqual([
+				["start"],
+				["suspend", "retry", "rate-limit"],
+				["resume", "retry"],
+				["recovery", "retry", "failed"],
+				["settle", "failed", "other"],
+			]);
+		},
+	);
+
+	it.each(["preparing", "streaming"] as const)("reports an aborted run when disposed while %s", async (phase) => {
+		const reached = Promise.withResolvers<undefined>();
+		const release = Promise.withResolvers<undefined>();
+		const { h, facts } = await observe({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", async () => {
+						if (phase === "preparing") {
+							reached.resolve(undefined);
+							await release.promise;
+						}
+					});
+				},
+			],
+		});
+		h.setResponses([
+			async () => {
+				if (phase === "streaming") {
+					reached.resolve(undefined);
+					await release.promise;
+				}
+				return fauxAssistantMessage("reply");
+			},
+		]);
+		const hostFacts: unknown[] = [];
+		const unsubscribe = h.session.resourceLoader.getEventBus?.().on(channel, (data) => {
+			hostFacts.push(data);
+		});
+		cleanups.push(() => unsubscribe?.());
+		const prompt = Promise.allSettled([h.session.prompt("start")]);
+
+		await reached.promise;
+		try {
+			await h.session.dispose();
+		} finally {
+			release.resolve(undefined);
+			await prompt;
+		}
+		expect(transitions(hostFacts)).toEqual([["start"], ["settle", "aborted"]]);
+		expect(transitions(facts)).toEqual([["start"], ["settle", "aborted"]]);
+	});
+
 	it.each([false, true])(
 		"brackets overflow compaction when cancelled=%s and does not report manual compaction",
 		async (cancel) => {

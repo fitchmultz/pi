@@ -2522,15 +2522,19 @@ export class AgentSession {
 		void this._grantWorkingSession("settled");
 	}
 
+	private _observeRunSettled(aborted: boolean): void {
+		const lifecycle = this._runLifecycle;
+		this._runLifecycle = undefined;
+		lifecycle?.settle(aborted);
+	}
+
 	private async _emitAgentSettled(): Promise<void> {
 		const aborted = this._agentRunAbortRequested;
 		const runner = this._extensionRunner;
 		this._isEmittingAgentSettled = true;
 		this._agentRunAbortController = undefined;
 		try {
-			const lifecycle = this._runLifecycle;
-			this._runLifecycle = undefined;
-			lifecycle?.settle(aborted);
+			this._observeRunSettled(aborted);
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
 			this._cacheWarmer?.onAgentSettled();
@@ -2681,16 +2685,14 @@ export class AgentSession {
 					this._finishCancelledRetry();
 				} else if (assistantMsg.stopReason === "length" && isPersistentDeadlineExceeded(assistantMsg)) {
 					if (this._retryAttempt > 0) {
-						this._emitRetryEnded(this._retryAttempt, "failed", formatTruncatedResponseNotice(assistantMsg));
-						this._retryAttempt = 0;
+						this._emitRetryEnded("failed", formatTruncatedResponseNotice(assistantMsg));
 					}
 				} else if (
 					assistantMsg.stopReason !== "error" &&
 					assistantMsg.stopReason !== "length" &&
 					this._retryAttempt > 0
 				) {
-					this._emitRetryEnded(this._retryAttempt, "recovered");
-					this._retryAttempt = 0;
+					this._emitRetryEnded("recovered");
 				}
 			}
 		}
@@ -2964,6 +2966,8 @@ export class AgentSession {
 			// Dispose must succeed even if an abort hook throws.
 		}
 
+		// Disconnecting drops both agent events and the extension bus subscriptions.
+		this._observeRunSettled(true);
 		this._extensionRunner.invalidate();
 		this._disconnectFromAgent();
 		this._eventListeners = [];
@@ -4025,6 +4029,12 @@ export class AgentSession {
 					await this.agent.continue(mode);
 				}
 			} catch (error) {
+				if (this._retryAttempt > 0 && !this._agentRunAbortRequested) {
+					// A thrown retry phase bypasses auto_retry_end. Clear the attempt here so
+					// the next foreground run cannot claim a recovery from this one.
+					this._retryAttempt = 0;
+					lifecycle?.emit({ kind: "recovery", reason: "retry", outcome: "failed" });
+				}
 				lifecycle?.recordError(error, false);
 				throw error;
 			} finally {
@@ -4043,9 +4053,8 @@ export class AgentSession {
 			// Preparation and notification failures may bypass native settlement. A deferred run
 			// can also fail after this run settled, so only close the lifecycle we still own.
 			if (lifecycle && this._runLifecycle === lifecycle) {
-				this._runLifecycle = undefined;
 				lifecycle.recordError(error, preparing);
-				lifecycle.settle(false);
+				this._observeRunSettled(this._agentRunAbortRequested);
 			}
 			throw error;
 		}
@@ -4153,8 +4162,7 @@ export class AgentSession {
 		if (this._agentRunAbortRequested) return false;
 
 		if (message.stopReason === "error" && this._retryAttempt > 0) {
-			this._emitRetryEnded(this._retryAttempt, "failed", message.errorMessage);
-			this._retryAttempt = 0;
+			this._emitRetryEnded("failed", message.errorMessage);
 		}
 
 		if (await this._checkCompaction(message, true, completedModel)) {
@@ -4162,8 +4170,7 @@ export class AgentSession {
 		}
 
 		if (message.stopReason === "length" && this._retryAttempt > 0 && !this._agentRunAbortRequested) {
-			this._emitRetryEnded(this._retryAttempt, "failed", formatTruncatedResponseNotice(message));
-			this._retryAttempt = 0;
+			this._emitRetryEnded("failed", formatTruncatedResponseNotice(message));
 		}
 
 		// The low-level loop drains both queues before agent_end. Messages queued by
@@ -6843,7 +6850,9 @@ export class AgentSession {
 		};
 	}
 
-	private _emitRetryEnded(attempt: number, outcome: RunRetryOutcome, finalError?: string): void {
+	private _emitRetryEnded(outcome: RunRetryOutcome, finalError?: string): void {
+		const attempt = this._retryAttempt;
+		this._retryAttempt = 0;
 		this._runLifecycle?.emit({ kind: "recovery", reason: "retry", outcome });
 		this._emit({
 			type: "auto_retry_end",
@@ -6855,9 +6864,7 @@ export class AgentSession {
 
 	private _finishCancelledRetry(): void {
 		if (this._retryAttempt === 0) return;
-		const attempt = this._retryAttempt;
-		this._retryAttempt = 0;
-		this._emitRetryEnded(attempt, "cancelled", "Retry cancelled");
+		this._emitRetryEnded("cancelled", "Retry cancelled");
 	}
 
 	/**
