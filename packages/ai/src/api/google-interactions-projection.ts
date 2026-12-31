@@ -2,6 +2,7 @@ import type { Interactions } from "@google/genai";
 import type {
 	AssistantMessage,
 	InputContent,
+	Message,
 	Model,
 	SystemMessage,
 	Tool,
@@ -9,7 +10,7 @@ import type {
 	TranscriptContext,
 } from "../types.ts";
 import { documentPageRange } from "../utils/document.ts";
-
+import { budgetTranscript } from "../utils/estimate.ts";
 import { hasVideoMetadata } from "../utils/google-video.ts";
 import { shortHash } from "../utils/hash.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -174,7 +175,8 @@ function prepareTranscript(
 function replayConversation(
 	model: Model<"google-interactions">,
 	transcript: TranscriptContext,
-	handoff?: GoogleInteractionsHandoff,
+	handoff: GoogleInteractionsHandoff | undefined,
+	sourceIndices: (number | undefined)[] | undefined,
 ) {
 	// Reconstruct the original prefix before verifying it. A full replay may already have
 	// discarded another model's signatures; switching back must not resurrect them.
@@ -208,11 +210,15 @@ function replayConversation(
 			}),
 		};
 	};
-	const conversation = withoutInitialSystemMessage(transcript.messages).map(prepareReplay);
-	const messages = transformMessages(conversation, replayModel, (id, _, source) =>
-		source.googleInteractionsReplay || /^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id : `call_${shortHash(id)}`,
+	const sourceMessages = withoutInitialSystemMessage(transcript.messages);
+	const messages = transformMessages(
+		sourceMessages.map(prepareReplay),
+		replayModel,
+		(id, _, source) =>
+			source.googleInteractionsReplay || /^[a-zA-Z0-9_-]{1,64}$/.test(id) ? id : `call_${shortHash(id)}`,
+		sourceIndices,
 	);
-	return { messages, replayModel };
+	return { messages, replayModel, sourceMessages };
 }
 
 type PortableBlock = AssistantMessage["content"][number];
@@ -310,12 +316,21 @@ function projectSteps(
 	handoff?: GoogleInteractionsHandoff,
 ) {
 	const plan = model.provider === "google-ai-ultra";
-	const { transcript, initial, requestTools, strict, declareFunction } = prepareTranscript(
-		context,
-		strictOptions,
-		midConvoSystem,
-		inlineTools,
-	);
+	const {
+		transcript,
+		initial,
+		requestTools,
+		strict,
+		declareFunction: projectFunction,
+	} = prepareTranscript(context, strictOptions, midConvoSystem, inlineTools);
+	const declarationSources = new Map<unknown, Tool>();
+	const declareFunction = (tool: Tool): Interactions.Function => {
+		const declaration = projectFunction(tool);
+		if (inlineTools) {
+			declarationSources.set(declaration, tool);
+		}
+		return declaration;
+	};
 	const clientSearch = inlineTools && requestTools.some((tool) => tool.name === TOOL_SEARCH_NAME);
 	const tools = requestTools.map((tool): Interactions.Tool => {
 		const declaration = declareFunction(tool);
@@ -340,7 +355,19 @@ function projectSteps(
 	let lastToolResult: ProjectedFunctionResult | undefined;
 	let searchResult: ProjectedFunctionResult | undefined;
 
-	const { messages, replayModel } = replayConversation(model, transcript, handoff);
+	const sourceIndices: (number | undefined)[] | undefined = inlineTools ? [] : undefined;
+	const { messages, replayModel, sourceMessages } = replayConversation(model, transcript, handoff, sourceIndices);
+	const declarationPositions = new WeakMap<Interactions.Step, AssistantMessage>();
+	let sourceCursor = 0;
+	let precedingAssistant: AssistantMessage | undefined;
+	const advanceSource = (end: number) => {
+		while (sourceCursor < end) {
+			const source = sourceMessages[sourceCursor++];
+			if (source.role === "assistant") {
+				precedingAssistant = source;
+			}
+		}
+	};
 	const needsSkipSignature = needsGoogleThoughtSignatureSkip(model);
 	let hasAssistant = false;
 
@@ -393,12 +420,19 @@ function projectSteps(
 				arguments: { query: [...addedNames].join(" ") },
 				signature: SKIP_THOUGHT_SIGNATURE_VALIDATOR,
 			};
-			steps.push(call, {
+			const result: ProjectedFunctionResult = {
 				type: "function_result",
 				call_id: id,
 				name: TOOL_SEARCH_NAME,
 				result: declarations,
-			});
+			};
+			steps.push(call, result);
+			// The synthetic search extends the original tool result. Flushing the update
+			// after an omitted reply does not move those declarations past its usage receipt.
+			const position = declarationPositions.get(lastToolResult);
+			if (position) {
+				declarationPositions.set(result, position);
+			}
 		}
 	};
 
@@ -468,12 +502,16 @@ function projectSteps(
 		pendingText.length = 0;
 		const hasUpdates = added.length + removed.length > 0 || (midConvoSystem && text.length > 0);
 		if (beforeCleanUser && hasUpdates) {
-			steps.push({
+			const step: Interactions.SystemInputStep = {
 				type: "system_input",
 				...(text.length > 0 && { content: [{ type: "text", text }] }),
 				...(added.length > 0 && { added_tools: added }),
 				...(removed.length > 0 && { removed_tools: removed }),
-			});
+			};
+			steps.push(step);
+			if (precedingAssistant && (added.length > 0 || removed.length > 0)) {
+				declarationPositions.set(step, precedingAssistant);
+			}
 		} else if (text.length > 0) {
 			steps.push({
 				type: "user_input",
@@ -542,6 +580,9 @@ function projectSteps(
 					...(message.isError ? { is_error: true } : {}),
 				};
 				steps.push(lastToolResult);
+				if (clientSearch && precedingAssistant) {
+					declarationPositions.set(lastToolResult, precedingAssistant);
+				}
 				if (message.toolName === TOOL_SEARCH_NAME && !message.isError) {
 					searchResult = lastToolResult;
 				}
@@ -556,12 +597,85 @@ function projectSteps(
 			}
 		}
 	};
-	for (const message of messages) {
-		appendMessage(message);
+	for (let index = 0; index < messages.length; index++) {
+		const source = sourceIndices?.[index];
+		if (source !== undefined) {
+			// The request skips empty attempts, but their measured receipts still delimit the budget.
+			advanceSource(source);
+		}
+		appendMessage(messages[index]);
+		if (source !== undefined) {
+			advanceSource(source + 1);
+		}
+	}
+	if (sourceIndices) {
+		advanceSource(sourceMessages.length);
 	}
 	flushUpdates(false);
+
+	const budgetMessages = (): readonly Message[] => {
+		if (!inlineTools) {
+			return budgetTranscript(transcript, "none");
+		}
+		const placements = new Map<AssistantMessage | undefined, SystemMessage[]>();
+		const appendDeclarations = (
+			step: Interactions.Step,
+			addedTools: readonly unknown[] | undefined,
+			removedTools?: readonly Interactions.Tool[],
+		) => {
+			const toolsAdded = addedTools?.flatMap((declaration) => {
+				const source = declarationSources.get(declaration);
+				return source ? [source] : [];
+			});
+			const toolsRemoved = removedTools?.flatMap((declaration) =>
+				declaration.type === "function" && declaration.name !== undefined ? [{ name: declaration.name }] : [],
+			);
+			if ((toolsAdded?.length ?? 0) > 0 || (toolsRemoved?.length ?? 0) > 0) {
+				const assistant = declarationPositions.get(step);
+				const placement = placements.get(assistant) ?? [];
+				placement.push({
+					role: "system",
+					content: "",
+					timestamp: assistant?.timestamp ?? 0,
+					toolsAdded,
+					toolsRemoved,
+				});
+				placements.set(assistant, placement);
+			}
+		};
+		// Budget only the declarations that survived placement, coalescing, and opening-step replacement.
+		for (const step of steps) {
+			if (step.type === "system_input") {
+				appendDeclarations(step, step.added_tools, step.removed_tools);
+			} else if (step.type === "function_result" && Array.isArray(step.result)) {
+				appendDeclarations(step, step.result);
+			}
+		}
+		const opening = placements.get(undefined) ?? [];
+		const budget: Message[] = [];
+		if (transcript.messages[0]?.role !== "system") {
+			budget.push(...opening);
+		}
+		for (const [index, message] of transcript.messages.entries()) {
+			if (message.role === "system") {
+				const { toolsAdded: _added, toolsRemoved: _removed, ...system } = message;
+				if (index === 0) {
+					budget.push({ ...system, toolsAdded: requestTools }, ...opening);
+				} else {
+					budget.push(system);
+				}
+			} else {
+				budget.push(message);
+				if (message.role === "assistant") {
+					budget.push(...(placements.get(message) ?? []));
+				}
+			}
+		}
+		return budget;
+	};
 	return {
 		steps,
+		budgetMessages,
 		instruction: initial ? sanitizeSurrogates(getSystemMessageText(initial)) : "",
 		tools: tools.length > 0 ? tools : undefined,
 		hasTools: desiredTools.size > 0,

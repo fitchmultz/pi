@@ -869,6 +869,10 @@ export interface AssistantMessage {
 	serviceTier?: string;
 	diagnostics?: AssistantMessageDiagnostic[]; // Redacted provider/runtime diagnostics for failures and recoveries.
 	usage: Usage;
+	/** @internal A projected reply retains historical usage, but cannot measure this prefix. Not provider wire data. */
+	readonly contextUsage?: "stale-prefix";
+	/** Authoritative logical identity for local context accounting, separate from native replay identity. */
+	readonly contextModel?: { readonly provider: ProviderId; readonly api: Api; readonly model: string };
 	stopReason: StopReason;
 	deferred?: DeferredHandle;
 	errorMessage?: string;
@@ -1156,6 +1160,8 @@ export interface BaseModel<TApi extends string> {
 export interface Model<TApi extends Api> extends BaseModel<TApi> {
 	/** Provider identity at dispatch, when the catalog exposes a local alias. */
 	underlyingProvider?: ProviderId;
+	/** Equivalent APIs for local context accounting. Both the model and receipt APIs must be listed. */
+	contextUsageApis?: readonly Api[];
 	/**
 	 * Optional: chat is the default model type, so models without `type` are chat
 	 * models. Narrow mixed model lists with `isModelType()` instead of comparing

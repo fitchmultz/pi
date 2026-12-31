@@ -81,6 +81,7 @@
 - `models.json` `compat.supportsTemperature` accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none` on `openai-completions`, `openai-responses`, and `azure-openai-responses`, and means `false` on other APIs. See [models-configuration.md](docs/models-configuration.md)
 - Added `imageModelOverrides` and `classifierModelOverrides` to `models.json` providers ([#11223](https://github.com/earendil-works/pi/issues/11223)). Fitch Pi still accepts `classifierOverrides` for classifier headers. If both maps set the same header, `classifierModelOverrides` wins.
 - `/session` and live HTML exports show main and external costs separately, including subagents reported through [`session_usage`](docs/extensions.md#session_usage). [SDK](docs/sdk.md#session-usage) and [RPC](docs/rpc-commands.md#get_session_usage) callers can request the same breakdown and see when it is incomplete. Roam's cost popover now includes children outside the agent registry.
+- Extensions can read model-facing tools with [`pi.getModelToolDeclarations?.()`](docs/extensions.md#pigetmodeltooldeclarations) and the accounting model with [`ctx.getContextModel?.()`](docs/extensions.md#ctxgetcontextusage). Custom meters can use `getContextToolSupport()` from pi-ai with `projectToolBudget()` from `@earendil-works/pi-ai/utils/estimate` when the host exports both. An `undefined` support result means the route's layout is unknown.
 
 ### Changed
 
@@ -381,6 +382,8 @@
 - Fixed Gemini 4 Neon cutting off indented replies: Google matched `"\n\u0000"` as `"\n "`, so `stop_sequences` now uses `"\n\n \n\n \n\n "` in its place.
 - Pi uses known recording durations to keep the newest clips that fit in [OpenAI Responses and Codex requests](docs/usage.md#ask-about-audio). If Codex rejects the combined audio before answering, Pi retries with fewer clips. The saved session stays unchanged, so you can ask Pi to read an omitted clip again (PIF-470).
 - Pi follows your retry settings when Codex audio processing is temporarily unavailable, without dropping recordings (PIF-472).
+- When a context edit changes what a reply measured, Pi no longer uses that measurement to size the active context or limit the next reply. Recorded usage and costs stay unchanged.
+- Context estimates and compaction cuts account for the [routed model](docs/virtual-models.md), including `/google-api` on resume. Estimates count visible tools that replay, including inline changes, and refresh when the model's API, metering aliases, or limits change without a new model ID. [Routed providers](docs/custom-provider.md#context-accounting-for-routed-chat-models) can reuse valid usage across declared metering APIs without changing replay.
 - Pi follows your retry settings for temporary service failures, such as server overload, on OpenAI Responses, Azure OpenAI, and Codex. Billing errors and exhausted quotas or plan limits stop the turn (PIF-473).
 - Pi fits video soundtracks and audio recordings into the same OpenAI Responses request budget, so mixing them no longer overflows the audio limit. The saved session is unchanged (PIF-474).
 

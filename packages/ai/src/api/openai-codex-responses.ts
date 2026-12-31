@@ -53,6 +53,7 @@ import {
 	recordResponsesFailure,
 	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
+	responsesBudgetTranscript,
 } from "./openai-responses-shared.ts";
 import {
 	buildWebSocketContinuationBody,
@@ -640,7 +641,9 @@ export const streamSimple: StreamFunction<"openai-codex-responses", SimpleStream
 	}
 
 	const base = {
-		...buildBaseOptions(model, context, options, apiKey),
+		...buildBaseOptions(model, context, options, apiKey, (candidate) =>
+			responsesBudgetTranscript(model, candidate, model.compat),
+		),
 		toolChoice: options?.toolChoice,
 	} satisfies OpenAICodexResponsesOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : "off";

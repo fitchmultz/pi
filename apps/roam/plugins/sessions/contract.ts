@@ -908,6 +908,15 @@ export const COMPACT_COMMAND = "compact";
 export const FORK_COMMAND = "fork";
 
 /**
+ * The worker's `pi.context-usage` document on the conversation view: committed active context as Durable measures it,
+ * for the applied model. The document is `null` while the current estimate isn't available.
+ */
+export type ContextUsage = {
+	readonly tokens: number;
+	readonly model: { readonly provider: string; readonly model: string } | null;
+};
+
+/**
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with media as references and system messages without their text, earlier pages and

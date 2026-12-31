@@ -403,3 +403,12 @@ export type OpenHarness = {
 
 /** The open harness (see `OpenHarness`); `undefined` until it is open. */
 export const SessionHarness = harnessPlugin.registry<OpenHarness, OpenHarness | undefined>("session", { version: 1 });
+
+/** A snapshot of the model catalog tied to the harness that composed it. */
+export type SessionModelCatalog = { readonly harness: OpenHarness; readonly models: Models };
+
+/** The open harness's model catalog, published independently of conversation commits. */
+export const SessionModelCatalog = harnessPlugin.registry<SessionModelCatalog, SessionModelCatalog | undefined>(
+	"session-model-catalog",
+	{ version: 1 },
+);

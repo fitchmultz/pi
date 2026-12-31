@@ -67,10 +67,8 @@ import {
 	assertImageModel,
 	classifierErrorResult,
 	getModelType,
-	hasApi,
 	imageErrorResult,
 	isModelType,
-	supportsGoogleInteractionsMidConvoToolChanges,
 } from "./utils/model-operations.ts";
 import { normalizeContext } from "./utils/transcript.ts";
 
@@ -80,11 +78,15 @@ export {
 	calculateCost,
 	chatGPTSignInModel,
 	chatGPTSignInRoute,
+	getContextToolSupport,
+	getMidConvoToolSupport,
 	getModelType,
 	hasApi,
 	isChatGPTSignIn,
 	isHostedPersistentReply,
 	isModelType,
+	type MidConvoToolSupport,
+	type MidConvoToolSupportCompat,
 	OPENAI_PERSISTENT_BUDGET_MS,
 	OPENAI_PERSISTENT_DEADLINE,
 	OPENAI_PERSISTENT_REFRESH_MS,
@@ -1456,64 +1458,6 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	}
 
 	return provider;
-}
-
-/**
- * How a chat model accepts mid-conversation tool changes without rewriting the leading
- * request-level tool list and invalidating the prompt prefix cache:
- * - `"changes"`: supports adding, updating, and removing tools inline in the transcript.
- * - `"additions"`: supports adding tools mid-conversation without rewriting prior tools.
- * - `"none"`: mutating tools rewrites the top-level request tool list.
- */
-export type MidConvoToolSupport = "none" | "additions" | "changes";
-
-export interface MidConvoToolSupportCompat {
-	supportsMidConvoSystemMessages?: boolean;
-	supportsMidConvoToolChanges?: boolean;
-	supportsMidConvoToolAdditions?: boolean;
-	supportsAdditionalTools?: boolean;
-	supportsToolSearch?: boolean;
-}
-
-/**
- * Whether `model` supports cache-preserving mid-conversation tool additions or changes.
- * Provider adapters that resolve derived compat flags pass their resolved compat as `compatOverride`.
- */
-export function getMidConvoToolSupport(
-	model: AnyModel | undefined,
-	compatOverride?: MidConvoToolSupportCompat,
-): MidConvoToolSupport {
-	if (!model || !isModelType(model, "chat")) return "none";
-	if (hasApi(model, "google-interactions")) {
-		return supportsGoogleInteractionsMidConvoToolChanges(model, compatOverride) ? "changes" : "none";
-	}
-	if (hasApi(model, "anthropic-messages")) {
-		const flag = (key: "supportsMidConvoSystemMessages" | "supportsMidConvoToolChanges") =>
-			(compatOverride?.[key] ?? model.compat?.[key]) === true;
-		return flag("supportsMidConvoSystemMessages") && flag("supportsMidConvoToolChanges") ? "changes" : "none";
-	}
-	if (
-		hasApi(model, "openai-responses") ||
-		hasApi(model, "openai-codex-responses") ||
-		hasApi(model, "azure-openai-responses")
-	) {
-		const flag = (key: "supportsMidConvoSystemMessages" | "supportsAdditionalTools" | "supportsToolSearch") =>
-			(compatOverride?.[key] ?? model.compat?.[key]) === true;
-		if (flag("supportsMidConvoSystemMessages") && flag("supportsAdditionalTools")) {
-			return "changes";
-		}
-		return flag("supportsToolSearch") ? "additions" : "none";
-	}
-	if (hasApi(model, "openai-completions")) {
-		const flag = (
-			key: "supportsMidConvoSystemMessages" | "supportsMidConvoToolChanges" | "supportsMidConvoToolAdditions",
-		) => (compatOverride?.[key] ?? model.compat?.[key]) === true;
-		if (!flag("supportsMidConvoSystemMessages")) return "none";
-		if (flag("supportsMidConvoToolChanges")) return "changes";
-		if (flag("supportsMidConvoToolAdditions")) return "additions";
-		return "none";
-	}
-	return "none";
 }
 
 const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

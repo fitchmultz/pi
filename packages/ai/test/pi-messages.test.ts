@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
 import type { Api, AssistantMessageEvent, Context, Model, StopReason, VideoContent } from "../src/types.ts";
+import { withoutContextUsageAnchor } from "../src/utils/estimate.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 type RecordedRequest = {
@@ -136,11 +137,13 @@ describe("pi-messages", () => {
 		expect(cancel).toHaveBeenCalledOnce();
 	});
 
-	it("sends native input options without local estimation hints or usage breakdowns", async () => {
+	it("sends native input options and identity without local estimates or accounting metadata", async () => {
 		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
 		const model = createModel(baseUrl);
 		model.input = ["text", "video", "audio", "image", "document"];
 		const measured = { ...usage, inputTokensByModality: { video: 7 } };
+		const contextModel = { provider: "router", api: "openai-responses", model: "logical-model" };
+		const assistant = { ...fauxAssistantMessage("reply"), usage: measured };
 		const transcript = normalizeContext({
 			messages: [
 				{
@@ -159,7 +162,7 @@ describe("pi-messages", () => {
 						},
 					],
 				},
-				{ ...fauxAssistantMessage("reply"), usage: measured },
+				withoutContextUsageAnchor(assistant),
 				{
 					role: "toolResult",
 					toolName: "read",
@@ -177,6 +180,7 @@ describe("pi-messages", () => {
 						},
 					],
 				},
+				{ ...assistant, contextModel },
 			],
 		});
 		await stream(model, transcript, { apiKey: "test-key" }).result();
@@ -187,10 +191,16 @@ describe("pi-messages", () => {
 			{ type: "document", data: "AAAA", filename: "file.pdf", mimeType: "application/pdf" },
 		]);
 		expect(body).toHaveProperty("context.messages.1.usage", usage);
+		expect(body).not.toHaveProperty("context.messages.1.contextUsage");
 		expect(body).toHaveProperty("context.messages.2.usage", usage);
 		expect(body).toHaveProperty("context.messages.2.content", [
 			{ type: "video", mimeType: "video/mp4", data: "AAAA", options: { resolution: "low" } },
 		]);
+		expect(body).toHaveProperty("context.messages.3.provider", assistant.provider);
+		expect(body).toHaveProperty("context.messages.3.api", assistant.api);
+		expect(body).toHaveProperty("context.messages.3.model", assistant.model);
+		expect(body).not.toHaveProperty("context.messages.3.contextModel");
+		expect(transcript.messages[3]).toHaveProperty("contextModel", contextModel);
 		expect(measured.inputTokensByModality).toEqual({ video: 7 });
 	});
 

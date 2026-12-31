@@ -57,6 +57,7 @@ import {
 	hasVideoMetadata,
 	supportsVertexVideoToolResults,
 } from "../utils/google-video.ts";
+import { supportsGoogleMidConvoSystemMessages } from "../utils/model-operations.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -68,7 +69,7 @@ import {
 import { videoOmission } from "../utils/transform-messages.ts";
 import { videoWireMimeType } from "../utils/video.ts";
 import { requiresJsonSchemaStrictSampling, resolveStrictJsonSchema } from "./constrained-sampling.ts";
-import { getGeminiVersion, isGemini4OrLaterModelId } from "./google-catalog.ts";
+import { getGeminiVersion } from "./google-catalog.ts";
 import {
 	createGoogleFetch,
 	createGoogleLineBreakGuard,
@@ -83,7 +84,7 @@ import { clampThinkingBudgetToAnswerRoom, MIN_ANSWER_TOKENS } from "./simple-opt
 import { createStrictToolLimitSessionTracker, planStrictTools, type StrictToolPlan } from "./strict-tool-limits.ts";
 import { canReplayGoogleThoughtSignature, normalizeToolCallId64, transformMessages } from "./transform-messages.ts";
 
-export { isCloudflareGoogleAiStudioUrl, retryGoogleRequest };
+export { isCloudflareGoogleAiStudioUrl, retryGoogleRequest, supportsGoogleMidConvoSystemMessages };
 
 type GoogleApiType = "google-generative-ai" | "google-vertex";
 type GoogleChatApi = GoogleApiType | "google-interactions";
@@ -1012,20 +1013,6 @@ export function supportsGoogleTemperature<T extends GoogleChatApi>(model: Model<
 	const version = getGeminiVersion(model.id);
 	if (!version) return true;
 	return !(version.major >= 4 || (version.major === 3 && version.minor >= 6));
-}
-
-/**
- * Whether mid-conversation system updates are rendered inline inside `contents` instead of
- * folding them into `systemInstruction`. Gemini 4 relies on implicit prefix caching across
- * `systemInstruction`, `tools`, and `contents`, so mutating `systemInstruction` mid-session
- * invalidates the entire cached prefix.
- * `compat.supportsMidConvoSystemMessages` overrides the model ID detection.
- */
-export function supportsGoogleMidConvoSystemMessages<T extends GoogleApiType>(model: Model<T>): boolean {
-	if (model.compat?.supportsMidConvoSystemMessages !== undefined) {
-		return model.compat.supportsMidConvoSystemMessages;
-	}
-	return isGemini4OrLaterModelId(model.id);
 }
 
 function supportsMultimodalFunctionResponse(model: Model<GoogleApiType>, video: boolean): boolean {

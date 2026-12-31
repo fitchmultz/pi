@@ -11,7 +11,7 @@ import type {
 	ThinkingLevel,
 	TranscriptContext,
 } from "../types.ts";
-import { estimateContextTokens } from "../utils/estimate.ts";
+import { type BudgetReplay, estimateContextTokens } from "../utils/estimate.ts";
 import { isOpenRouterModel } from "../utils/openrouter-cost.ts";
 
 const CONTEXT_SAFETY_TOKENS = 4096;
@@ -25,9 +25,14 @@ const MIN_OUTPUT_WITH_RATIO_MARGIN = 32768;
 const MIN_MAX_TOKENS = 1;
 
 /** Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. */
-export function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number): number {
+export function clampMaxTokensToContext(
+	model: Model<Api>,
+	context: TranscriptContext,
+	maxTokens: number,
+	budget?: BudgetReplay,
+): number {
 	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
-	const estimate = estimateContextTokens(context, model);
+	const estimate = estimateContextTokens(context, model, budget);
 	// Direct providers already measured the prefix; only the unmeasured suffix needs a proportional buffer.
 	const unmeasured = isOpenRouterModel(model) ? estimate.tokens : estimate.trailingTokens;
 	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(unmeasured * CONTEXT_SAFETY_RATIO));
@@ -56,12 +61,24 @@ export function buildBaseOptions(
 	context: TranscriptContext,
 	options?: SimpleStreamOptions,
 	apiKey?: string,
+	budget?: BudgetReplay,
 ): StreamOptions & PersistentOptions {
+	return {
+		...buildStreamOptions(model, options, apiKey),
+		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens, budget),
+	};
+}
+
+/** Map simple options without clamping for adapters that need to build their replay first. */
+export function buildStreamOptions(
+	model: Model<Api>,
+	options?: SimpleStreamOptions,
+	apiKey?: string,
+): Omit<StreamOptions & PersistentOptions, "maxTokens"> {
 	const samplingParams = resolveSamplingParams(model, options?.reasoning ?? "off", options?.samplingParams);
 	return {
 		temperature: options?.temperature,
 		samplingParams,
-		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
 		signal: options?.signal,
 		telemetry: options?.telemetry,
 		apiKey: apiKey || options?.apiKey,

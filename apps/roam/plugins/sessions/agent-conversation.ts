@@ -46,6 +46,7 @@ import {
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { chatDigest, chatMentions, markHeard, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
+import { followContextUsage } from "./context-usage.ts";
 import {
 	AgentConversation,
 	type CompactionPolicySnapshot,
@@ -85,17 +86,13 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 		// A failed first attachment wakes again with the next harness given (Chord's follow over a registry value).
 		self.retryOn(harness);
 		const id = conversationId(conversation);
-		const raw = self.follow(harness, async (open: OpenHarness, observer, ctx) => {
-			if ((await open.durable.conversation(id, ctx)) === undefined) return { value: null, detach: () => {} };
-			return open.durable.observeConversation(id, observer, ctx);
-		});
+		const { raw, contextUsage } = followContextUsage(self, harness, id);
 		const mapped = viewMapper();
 		let lastPolicy: CompactionPolicySnapshot | undefined;
-		// Cast: `raw` is Durable's view, `unknown` on this local contract.
 		// Durable's readonly records are JSON on this contract (Chord expects mutable JSON containers).
-		const view = self.derive([raw, runSettings], ([value, run]) => {
+		const view = self.derive([raw, runSettings, contextUsage], ([value, run, usage]) => {
 			if (value === null) return null;
-			const rawView = value as ConversationView;
+			const rawView = value;
 			const mappedView = mapped(rawView);
 			const live = rawView.docs["pi.live"] as Readonly<LiveState> | undefined;
 			const agent = rawView.docs["pi.agent"] as Readonly<AgentState> | undefined;
@@ -107,7 +104,7 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 			}
 			return {
 				...mappedView,
-				docs: { ...mappedView.docs, "pi.policy": kept },
+				docs: { ...mappedView.docs, "pi.policy": kept, "pi.context-usage": usage },
 			} as unknown as JsonValue;
 		});
 		const returns = self.follow(harness, async (open: OpenHarness, observer, ctx) => {

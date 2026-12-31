@@ -1,8 +1,15 @@
 import type { Model, SimpleStreamOptions, StreamFunction, TranscriptContext } from "../types.ts";
+import { budgetTranscript } from "../utils/estimate.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
+import { resolveTranscript } from "../utils/transcript.ts";
 import { createGoogleClient, resolveGoogleApiKey } from "./google-client.ts";
-import type { GoogleOptions } from "./google-shared.ts";
-import { getGoogleBudget, resolveGoogleSimpleThinking, streamGoogle } from "./google-shared.ts";
+import {
+	type GoogleOptions,
+	getGoogleBudget,
+	resolveGoogleSimpleThinking,
+	streamGoogle,
+	supportsGoogleMidConvoSystemMessages,
+} from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 // This adapter takes the shared options unchanged; the type stays exported from this path.
@@ -37,7 +44,9 @@ export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOp
 	}
 
 	const base = {
-		...buildBaseOptions(model, context, options, apiKey),
+		...buildBaseOptions(model, context, options, apiKey, (candidate) =>
+			budgetTranscript(resolveTranscript(candidate, supportsGoogleMidConvoSystemMessages(model)), "none"),
+		),
 		toolChoice: options?.toolChoice,
 		serviceTier:
 			options?.serviceTier === "flex" || options?.serviceTier === "priority" ? options.serviceTier : undefined,

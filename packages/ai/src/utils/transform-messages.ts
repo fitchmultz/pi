@@ -218,9 +218,11 @@ export function getProviderSummaryBoundary(
 		: -1;
 }
 
+type ReplayModel = Pick<Model<Api>, "api" | "provider" | "id">;
+
 export function matchesModel(
 	message: Pick<AssistantMessage, "provider" | "api" | "model">,
-	model: Model<Api>,
+	model: ReplayModel,
 ): boolean {
 	return message.provider === model.provider && message.api === model.api && message.model === model.id;
 }
@@ -264,8 +266,11 @@ function gatewayMessage(original: Message): Message {
 		const { inputTokensByModality: _, ...usage } = msg.usage;
 		msg = { ...msg, usage };
 	}
-	if (msg.role === "assistant" && msg.streamTiming !== undefined) {
-		const { streamTiming: _, ...message } = msg;
+	if (
+		msg.role === "assistant" &&
+		(msg.streamTiming !== undefined || msg.contextUsage !== undefined || msg.contextModel !== undefined)
+	) {
+		const { streamTiming: _, contextUsage: _provenance, contextModel: _contextModel, ...message } = msg;
 		return message;
 	}
 	return msg;
@@ -540,7 +545,7 @@ function redactForeignVideoRead(content: ToolResultMessage["content"]): ToolResu
  */
 export function canReplayGoogleThoughtSignature(
 	source: Pick<AssistantMessage, "api" | "provider" | "model">,
-	target: Pick<Model<Api>, "api" | "provider" | "id">,
+	target: ReplayModel,
 ): boolean {
 	if (source.provider !== target.provider) {
 		return false;
@@ -556,6 +561,14 @@ export function canReplayGoogleThoughtSignature(
 		(target.api === "google-generative-ai" || target.api === "google-vertex") &&
 		(source.model === target.id || (isGemini4TextModelId(source.model) && isGemini4TextModelId(target.id)))
 	);
+}
+
+/** Whether the target can replay the source's thinking and associated signatures. */
+export function canReplayAssistantReasoning(
+	source: Pick<AssistantMessage, "api" | "provider" | "model">,
+	target: ReplayModel,
+): boolean {
+	return matchesModel(source, target) || canReplayGoogleThoughtSignature(source, target);
 }
 
 function keepThinking(
@@ -579,7 +592,10 @@ function keepThinking(
 export function isEmptyTruncatedTurn(message: AssistantMessage): boolean {
 	return (
 		message.stopReason === "length" &&
-		!message.content.some((block) => block.type === "toolCall" || (block.type === "text" && block.text.trim() !== ""))
+		(missingContent(message.content) ||
+			!message.content.some(
+				(block) => block.type === "toolCall" || (block.type === "text" && block.text.trim() !== ""),
+			))
 	);
 }
 
@@ -592,11 +608,13 @@ function isSkippedAssistantTurn(message: AssistantMessage): boolean {
  * Normalize tool call ID for cross-provider compatibility.
  * OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
  * Anthropic APIs require IDs matching ^[a-zA-Z0-9_-]+$ (max 64 chars).
+ * When supplied, sourceIndices receives each replayed message's original index, or undefined for a synthetic result.
  */
 export function transformMessages<TApi extends Api>(
 	messages: Message[],
 	model: Model<TApi>,
 	normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantMessage) => string,
+	sourceIndices?: (number | undefined)[],
 ): Message[] {
 	// Build a map of original tool call IDs to normalized IDs for the active replayed assistant turn.
 	const toolCallIdMap = new Map<string, string>();
@@ -620,8 +638,8 @@ export function transformMessages<TApi extends Api>(
 			return assistantMsg;
 		}
 		toolCallIdMap.clear();
-		const isSameModel = matchesModel(assistantMsg, model);
-		const keepReasoning = isSameModel || canReplayGoogleThoughtSignature(assistantMsg, model);
+		const keepReasoning = canReplayAssistantReasoning(assistantMsg, model);
+		const normalizeId = normalizeToolCallId && !matchesModel(assistantMsg, model) ? normalizeToolCallId : undefined;
 
 		const transformedContent = assistantMsg.content.flatMap((block) => {
 			if (block.type === "thinking") {
@@ -646,8 +664,8 @@ export function transformMessages<TApi extends Api>(
 				delete normalizedToolCall.thoughtSignature;
 			}
 
-			if (!isSameModel && normalizeToolCallId) {
-				const normalizedId = normalizeToolCallId(toolCall.id, model, assistantMsg);
+			if (normalizeId) {
+				const normalizedId = normalizeId(toolCall.id, model, assistantMsg);
 				if (normalizedId !== toolCall.id) {
 					toolCallIdMap.set(toolCall.id, normalizedId);
 					normalizedToolCall = { ...normalizedToolCall, id: normalizedId };
@@ -663,10 +681,10 @@ export function transformMessages<TApi extends Api>(
 		};
 	};
 	const transformed = normalizedMessages.map(transform);
-	return repairOrphanedToolCalls(transformed);
+	return repairOrphanedToolCalls(transformed, sourceIndices);
 }
 
-function repairOrphanedToolCalls(transformed: Message[]): Message[] {
+function repairOrphanedToolCalls(transformed: Message[], sourceIndices?: (number | undefined)[]): Message[] {
 	// Second pass: insert synthetic empty tool results for orphaned tool calls
 	// This preserves thinking signatures and satisfies API requirements
 	const result: Message[] = [];
@@ -676,6 +694,7 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 	// call and its results is held back and emitted after the results (synthetic ones
 	// included), so it never causes a duplicate result for a call that is answered later.
 	const heldSystemMessages: Message[] = [];
+	const heldSystemIndices: number[] = [];
 	const closePendingToolCalls = () => {
 		if (pendingToolCalls.length > 0) {
 			for (const tc of pendingToolCalls) {
@@ -688,6 +707,7 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 						isError: true,
 						timestamp: Date.now(),
 					});
+					sourceIndices?.push(undefined);
 				}
 			}
 			pendingToolCalls = [];
@@ -695,9 +715,12 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 		}
 		result.push(...heldSystemMessages);
 		heldSystemMessages.length = 0;
+		sourceIndices?.push(...heldSystemIndices);
+		heldSystemIndices.length = 0;
 	};
 
-	for (const msg of transformed) {
+	for (let index = 0; index < transformed.length; index++) {
+		const msg = transformed[index];
 		if (msg.role === "assistant" && isSkippedAssistantTurn(msg)) {
 			// Skip errored, aborted, and empty-truncated assistant messages entirely before closing
 			// pending tool calls. These are incomplete turns that shouldn't be replayed:
@@ -717,9 +740,13 @@ function repairOrphanedToolCalls(transformed: Message[]): Message[] {
 			existingToolResultIds.add(msg.toolCallId);
 		} else if (msg.role === "system" && pendingToolCalls.length > 0) {
 			heldSystemMessages.push(msg);
+			if (sourceIndices) {
+				heldSystemIndices.push(index);
+			}
 			continue;
 		}
 		result.push(msg);
+		sourceIndices?.push(index);
 	}
 
 	// If the conversation ends with unresolved tool calls, synthesize results now.

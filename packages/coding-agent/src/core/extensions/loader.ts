@@ -1005,6 +1005,15 @@ function createExtensionAPI(
 			return runtime.getAllTools();
 		},
 
+		get getModelToolDeclarations() {
+			const read = runtime.getModelToolDeclarations;
+			if (!read) return undefined;
+			return () => {
+				assertActive();
+				return read();
+			};
+		},
+
 		getToolRegistryVersion() {
 			assertActive();
 			return runtime.getToolRegistryVersion?.() ?? 0;

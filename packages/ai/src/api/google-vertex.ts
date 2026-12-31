@@ -8,11 +8,19 @@ import type {
 	StreamFunction,
 	TranscriptContext,
 } from "../types.ts";
+import { budgetTranscript } from "../utils/estimate.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
-import { type GoogleOptions, getGoogleBudget, resolveGoogleSimpleThinking, streamGoogle } from "./google-shared.ts";
+import { resolveTranscript } from "../utils/transcript.ts";
+import {
+	type GoogleOptions,
+	getGoogleBudget,
+	resolveGoogleSimpleThinking,
+	streamGoogle,
+	supportsGoogleMidConvoSystemMessages,
+} from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 export interface GoogleVertexOptions extends GoogleOptions {
@@ -55,7 +63,9 @@ export const streamSimple: StreamFunction<"google-vertex", SimpleStreamOptions> 
 	options?: SimpleStreamOptions,
 ): AssistantMessageEventStream => {
 	const base = {
-		...buildBaseOptions(model, context, options, undefined),
+		...buildBaseOptions(model, context, options, undefined, (candidate) =>
+			budgetTranscript(resolveTranscript(candidate, supportsGoogleMidConvoSystemMessages(model)), "none"),
+		),
 		toolChoice: options?.toolChoice,
 	} satisfies GoogleVertexOptions;
 	return streamVertex(

@@ -6,7 +6,10 @@ export {
 	calculateReplayContextTokens as calculateContextTokens,
 	estimateContentTokens,
 	estimateMessageTokens,
+	matchesContextModel,
+	projectToolBudget,
 } from "@earendil-works/pi-ai/utils/estimate";
+export { getContextToolSupport } from "@earendil-works/pi-ai/utils/model-operations";
 export { defineDoc, defineDocFamily } from "./documents.ts";
 export {
 	AssistantEntry,
@@ -46,6 +49,7 @@ export {
 	CompactionTask,
 	type SummaryRequest,
 } from "./harness/compaction.ts";
+export { estimateContext } from "./harness/context.ts";
 export { defineExtension, defineTool, hook, hookTask, section, wrapSection, wrapTool } from "./harness/define.ts";
 export {
 	type GenerationCheckpoint,

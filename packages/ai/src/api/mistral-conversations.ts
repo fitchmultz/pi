@@ -17,6 +17,7 @@ import type {
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { documentFilename, documentOmission } from "../utils/document.ts";
 import { truncateErrorText } from "../utils/error-body.ts";
+import { budgetTranscript } from "../utils/estimate.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortAlphanumericId9 } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
@@ -132,8 +133,15 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 	context: TranscriptContext,
 	options?: MistralOptions,
 ): AssistantMessageEventStream => {
+	return streamResolved(model, resolveTranscript(context, model.compat?.supportsMidConvoSystemMessages), options);
+};
+
+function streamResolved(
+	model: Model<"mistral-conversations">,
+	normalizedContext: TranscriptContext,
+	options?: MistralOptions,
+): AssistantMessageEventStream {
 	const stream = new AssistantMessageEventStream();
-	const normalizedContext = resolveTranscript(context, model.compat?.supportsMidConvoSystemMessages);
 
 	(async () => {
 		const output = createOutput(model);
@@ -180,7 +188,7 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 	})();
 
 	return stream;
-};
+}
 
 /**
  * Maps provider-agnostic `SimpleStreamOptions` to Mistral options.
@@ -195,8 +203,16 @@ export const streamSimple: StreamFunction<"mistral-conversations", SimpleStreamO
 		throw new Error(`No API key for provider: ${model.provider}`);
 	}
 
+	const normalizedContext = resolveTranscript(context, model.compat?.supportsMidConvoSystemMessages);
 	const base = {
-		...buildBaseOptions(model, context, options, apiKey),
+		...buildBaseOptions(model, context, options, apiKey, (candidate) =>
+			budgetTranscript(
+				candidate === context
+					? normalizedContext
+					: resolveTranscript(candidate, model.compat?.supportsMidConvoSystemMessages),
+				"none",
+			),
+		),
 		toolChoice: options?.toolChoice,
 	} satisfies MistralOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;
@@ -209,7 +225,7 @@ export const streamSimple: StreamFunction<"mistral-conversations", SimpleStreamO
 			: (effortMap.off ?? undefined)
 		: undefined;
 
-	return stream(model, context, {
+	return streamResolved(model, normalizedContext, {
 		...base,
 		promptMode: model.reasoning && !effortMap && reasoning ? "reasoning" : undefined,
 		reasoningEffort: reasoningEffort as MistralReasoningEffort | undefined,

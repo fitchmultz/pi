@@ -2,9 +2,8 @@
 // An entry with nothing to redact or reference is sent as the same object; other entries are mapped once, so
 // a commit costs one identity comparison per unchanged entry, and a view whose entries or queue didn't change reuses
 // their last mapping whole. What is never drawn stays off the feed: a queued write goes as its id and mode, context
-// edits are kept with system prompts and raw media redacted so the page's context estimate mirrors Durable's without
-// leaking bytes, and mentions' expansions (up to 200 KB per input) go as empty blocks that keep their place
-// (`saidParts` reads by position) and say what they held, so the page's context estimate counts what the model got.
+// edits are kept with system prompts and raw media redacted, and mentions' expansions (up to 200 KB per input)
+// go as empty blocks that keep their place (`saidParts` reads by position) and say what they held.
 // System prompts are visible only with Configure in Session Info; the transcript carries their character count instead.
 
 import { invalid } from "@earendil-works/pi-roam/v1";
@@ -193,7 +192,7 @@ function shownInbox(inbox: Inbox, aliases: Aliases): Inbox {
 
 /**
  * `entry` with its media as references, its mentions' expansions and system prompts emptied, and its context edits
- * sanitized for client-side context estimation: `entry` itself when nothing needs projection.
+ * redacted: `entry` itself when nothing needs projection.
  */
 export function shownEntry(entry: EntryRecord, aliases?: Aliases, queuedAs?: number): object {
 	const blocks = expansions(entry);
@@ -230,7 +229,7 @@ export function shownEntry(entry: EntryRecord, aliases?: Aliases, queuedAs?: num
 	return { ...kept, model };
 }
 
-/** Projects context edits so context estimation matches Durable's without leaking system prompts, blob refs, or raw media. */
+/** Projects context edits without exposing system prompts, blob refs, or raw media. */
 function shownEdits(edits: EntryRecord["edits"]): EntryRecord["edits"] {
 	if (edits === undefined) {
 		return undefined;

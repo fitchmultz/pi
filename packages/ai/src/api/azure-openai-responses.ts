@@ -44,6 +44,7 @@ import {
 	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
 	resolveResponsesReasoning,
+	responsesBudgetTranscript,
 } from "./openai-responses-shared.ts";
 import { sendsTemperature } from "./openai-temperature.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
@@ -196,7 +197,9 @@ export const streamSimple: StreamFunction<"azure-openai-responses", SimpleStream
 	}
 
 	const base = {
-		...buildBaseOptions(model, context, options, apiKey),
+		...buildBaseOptions(model, context, options, apiKey, (candidate) =>
+			responsesBudgetTranscript(model, candidate, model.compat),
+		),
 		toolChoice: options?.toolChoice,
 	} satisfies AzureOpenAIResponsesOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;

@@ -5820,13 +5820,15 @@ The run's inputs live in `pi.live.run`, not in the task input.
 - Before that commit, `prepare` checks the compaction thresholds (section 8.7)
   when the compaction policy (section 8.7) is enabled, the model's
   `contextWindow` is positive, and `compacted` is absent. The estimate starts at
-  the newest assistant message in the committed model context whose entry was
-  appended after the head marker (all qualify without one) and whose usage is
-  nonzero: pi-ai `calculateContextTokens()` of its usage, plus pi-ai
-  `estimateMessageTokens()` of every context message after it and of the planned
-  system message. Its request included the marker, because a head is placed
-  only while no request is in flight. Without such a message, every message is
-  estimated. Both thresholds apply only when range selection finds a cut.
+  the newest assistant message whose nonzero usage measured the still-active
+  prefix for the selected model. Its entry must follow the current head marker
+  if there is one. A later edit that changes a contribution through that entry
+  invalidates its usage; edits confined to the suffix do not. A replacement
+  assistant's copied usage is not a new measurement. The estimate adds the
+  measured usage to estimates of the messages after it and the planned system
+  message. Without an applicable measurement, it estimates the messages as
+  projected for the selected model, including the stand-in for an unreadable
+  native summary. Both thresholds apply only when range selection finds a cut.
   - Above `contextWindow - reserveTokens`, the blocking threshold: instead of
     appending, one commit creates a compaction owned by the generation with reason
     `threshold`, adds its status, and commits `waiting` on it with `allSettled`

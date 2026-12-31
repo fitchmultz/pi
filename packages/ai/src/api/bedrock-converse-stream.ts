@@ -162,12 +162,18 @@ const REDACTED_THINKING_PLACEHOLDER = "[Reasoning redacted]";
 export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> = (
 	model: Model<"bedrock-converse-stream">,
 	context: TranscriptContext,
-	options: BedrockOptions = {},
+	options?: BedrockOptions,
 ): AssistantMessageEventStream => {
-	const stream = new AssistantMessageEventStream();
 	// Bedrock has no mid-conversation system messages; fold them into the leading prompt.
-	const normalizedContext = collapseSystemMessages(context);
+	return streamResolved(model, collapseSystemMessages(context), options);
+};
 
+function streamResolved(
+	model: Model<"bedrock-converse-stream">,
+	normalizedContext: TranscriptContext,
+	options: BedrockOptions = {},
+): AssistantMessageEventStream {
+	const stream = new AssistantMessageEventStream();
 	(async () => {
 		const output: AssistantMessage = {
 			role: "assistant",
@@ -435,7 +441,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 	})();
 
 	return stream;
-};
+}
 
 /**
  * Human-readable prefixes for Bedrock SDK exception names.
@@ -629,18 +635,21 @@ export const streamSimple: StreamFunction<"bedrock-converse-stream", SimpleStrea
 	context: TranscriptContext,
 	options?: SimpleStreamOptions,
 ): AssistantMessageEventStream => {
+	const normalizedContext = collapseSystemMessages(context);
+	const budgetMessages = (candidate: TranscriptContext) =>
+		(candidate === context ? normalizedContext : collapseSystemMessages(candidate)).messages;
 	const base = {
-		...buildBaseOptions(model, context, options, undefined),
+		...buildBaseOptions(model, context, options, undefined, budgetMessages),
 		toolChoice: options?.toolChoice,
 		...(options?.thinkingDisplay !== undefined ? { thinkingDisplay: options.thinkingDisplay } : {}),
 	} satisfies BedrockOptions;
 	if (!options?.reasoning) {
-		return stream(model, context, { ...base, reasoning: undefined } satisfies BedrockOptions);
+		return streamResolved(model, normalizedContext, { ...base, reasoning: undefined } satisfies BedrockOptions);
 	}
 
 	if (isAnthropicClaudeModel(model)) {
 		if (supportsAdaptiveThinking(model.id, model.name)) {
-			return stream(model, context, {
+			return streamResolved(model, normalizedContext, {
 				...base,
 				reasoning: options.reasoning,
 				thinkingBudgets: options.thinkingBudgets,
@@ -656,20 +665,20 @@ export const streamSimple: StreamFunction<"bedrock-converse-stream", SimpleStrea
 			options.thinkingBudgets,
 		);
 
-		const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
+		const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, budgetMessages);
 		const thinkingBudget = clampClaudeThinkingBudget(
 			clampThinkingBudgetToAnswerRoom(adjusted.thinkingBudget, maxTokens),
 			maxTokens,
 		);
 		if (thinkingBudget === undefined) {
-			return stream(model, context, {
+			return streamResolved(model, normalizedContext, {
 				...base,
 				maxTokens: Math.min(base.maxTokens ?? maxTokens, maxTokens),
 				reasoning: undefined,
 			} satisfies BedrockOptions);
 		}
 
-		return stream(model, context, {
+		return streamResolved(model, normalizedContext, {
 			...base,
 			maxTokens,
 			reasoning: options.reasoning,
@@ -680,7 +689,7 @@ export const streamSimple: StreamFunction<"bedrock-converse-stream", SimpleStrea
 		} satisfies BedrockOptions);
 	}
 
-	return stream(model, context, {
+	return streamResolved(model, normalizedContext, {
 		...base,
 		reasoning: options.reasoning,
 		thinkingBudgets: options.thinkingBudgets,

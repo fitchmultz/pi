@@ -1,10 +1,21 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { Api, AssistantMessage, Model, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, Message as ProviderMessage, ToolCall } from "@earendil-works/pi-ai";
 import { resolveProviderSummary } from "@earendil-works/pi-ai/provider-summary";
+import {
+	calculateReplayContextTokens,
+	hasValidContextUsagePrefix,
+	matchesContextModel,
+	projectToolBudget,
+	REPLAY_MULTIPLIER,
+	replayTokens,
+	calculateContextTokens as usageTokens,
+	withoutContextUsageAnchor,
+} from "@earendil-works/pi-ai/utils/estimate";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { equal } from "@earendil-works/pi-schema";
 import { CompactionEntry, readProviderSummary, SystemEntry } from "../entries.ts";
 import { idFromNumber } from "../ids.ts";
-import type { PersistedMessage as Message } from "../media/content.ts";
+import { isStoredMedia, type PersistedMessage as Message } from "../media/content.ts";
 import type { SessionImpl } from "../session/session.ts";
 import type { ContextEdit, ConversationId, Cursor, EntryId, EntryQuery, EntryRecord, Storage } from "../types.ts";
 import type { ContextView } from "./types.ts";
@@ -12,6 +23,15 @@ import type { ContextView } from "./types.ts";
 const SCAN_PAGE_SIZE = 256;
 const EXCLUDED_STOP_REASONS: ReadonlySet<AssistantMessage["stopReason"]> = new Set(["aborted", "error", "deferred"]);
 const MISSING_RESULT_TEXT = "Tool result unavailable: history ends before this call completed.";
+
+type AppliedEdit = {
+	readonly at: EntryId;
+	readonly edit: ContextEdit;
+	readonly previous: AppliedEdit | undefined;
+};
+
+type MeasurementExclusion = { readonly from: number; until: number };
+type ToolResult = Extract<Message, { role: "toolResult" }>;
 
 /** Head marker and newest visible entry that fix one committed context range. */
 export type ContextBounds = {
@@ -200,29 +220,45 @@ export function advanceRange(range: ContextRange, appended: readonly EntryRecord
 
 /** Derive the context view from the entries scanned within `bounds`. */
 function deriveRange(bounds: ContextBounds, entries: readonly EntryRecord[], current: boolean): ContextRange {
-	const edits = new Map<EntryId, ContextEdit>();
+	const edits = new Map<EntryId, AppliedEdit>();
 	// Edits of every entry in the range count, including older head markers that `selectActive()` drops.
-	for (const entry of entries) for (const edit of entry.edits ?? []) edits.set(edit.target, edit);
-	const active = selectActive(bounds.head, entries);
-	const contributions = active.map((entry) => contribute(entry, edits.get(entry.id)));
-	if (CompactionEntry.is(bounds.head)) {
-		const block = readProviderSummary(bounds.head.data?.providerSummary);
-		if (block) {
-			const payload = block.payload;
-			const { timestamp = 0 } = payload;
-			const [first, ...rest] = block.leadingDeclarations;
-			const lead = first ?? { role: "system" as const, content: "", timestamp };
-			contributions[0] = freezeJson([{ ...lead, providerSummary: payload }, ...rest]);
-			if (block.mode === "window") {
-				const boundary = active.findIndex((entry) => entry.id === block.boundaryEntry);
-				if (boundary < 0) throw new Error("Provider summary boundary is not in the active context");
-				contributions[boundary] = freezeJson([
-					...contributions[boundary]!,
-					{ role: "system", content: "", providerSummaryBoundary: true, timestamp },
-				]);
-			}
+	for (const entry of entries) {
+		for (const edit of entry.edits ?? []) {
+			const previous = edits.get(edit.target);
+			edits.set(edit.target, {
+				at: entry.id,
+				edit,
+				previous: previous?.at === entry.id ? previous.previous : previous,
+			});
 		}
 	}
+	const active = selectActive(bounds.head, entries);
+	const block = CompactionEntry.is(bounds.head) ? readProviderSummary(bounds.head.data?.providerSummary) : undefined;
+	const exclusions: MeasurementExclusion[] = [];
+	const contributions = active.map((entry) => {
+		const edit = edits.get(entry.id);
+		const messages = contribute(entry, edit?.edit);
+		if (edit !== undefined && (entry !== bounds.head || block === undefined)) {
+			excludeChangedPrefixes(entry, messages, edit, exclusions);
+		}
+		return messages;
+	});
+	if (block !== undefined) {
+		const payload = block.payload;
+		const { timestamp = 0 } = payload;
+		const [first, ...rest] = block.leadingDeclarations;
+		const lead = first ?? { role: "system" as const, content: "", timestamp };
+		contributions[0] = freezeJson([{ ...lead, providerSummary: payload }, ...rest]);
+		if (block.mode === "window") {
+			const boundary = active.findIndex((entry) => entry.id === block.boundaryEntry);
+			if (boundary < 0) throw new Error("Provider summary boundary is not in the active context");
+			contributions[boundary] = freezeJson([
+				...contributions[boundary]!,
+				{ role: "system", content: "", providerSummaryBoundary: true, timestamp },
+			]);
+		}
+	}
+	markStaleReceipts(active, contributions, bounds.head?.id, mergeExclusions(exclusions));
 	const { settled, open } = settle([], contributions.flat());
 	const baseline = findBaseline(bounds.head, active);
 	const messages = leadWithSystem([...settled, ...orderToolResults(open)], baseline);
@@ -254,6 +290,155 @@ function extendRange(
 		messages: leadWithSystem([...settled, ...orderToolResults(open)], baseline),
 	};
 	return { bounds, entries, view, edited: previous.edited, settled, open, baseline, current };
+}
+
+/** A changed contribution invalidates measurements at or after its target while the old value was visible. */
+function excludeChangedPrefixes(
+	entry: EntryRecord,
+	current: readonly Message[],
+	latest: AppliedEdit,
+	exclusions: MeasurementExclusion[],
+): void {
+	let until = latest.at;
+	for (let older = latest.previous; older !== undefined; older = older.previous) {
+		const from = Math.max(entry.id, older.at);
+		if (from < until && !sameContribution(contribute(entry, older.edit), current)) exclusions.push({ from, until });
+		until = older.at;
+	}
+	if (!sameContribution(contribute(entry, undefined), current)) {
+		// A replacement assistant's usage never came from a request over the prefix it now appears in.
+		exclusions.push({ from: entry.id, until: Math.max(entry.id + 1, until) });
+	}
+}
+
+/** Tool-result batches replay in the assistant's call order, using only the first result for each call. */
+function sameContribution(left: readonly Message[], right: readonly Message[]): boolean {
+	if (equal(left, right)) return true;
+	if (
+		!left.every((message) => message.role === "toolResult") ||
+		!right.every((message) => message.role === "toolResult")
+	) {
+		return false;
+	}
+	const before = new Map<string, ToolResult>();
+	const after = new Map<string, ToolResult>();
+	for (const message of left) takeFirstToolResult(before, message);
+	for (const message of right) takeFirstToolResult(after, message);
+	if (before.size !== after.size) return false;
+	for (const [id, message] of before) if (!equal(message, after.get(id))) return false;
+	return true;
+}
+
+/** Merge the invalid entry-ID intervals so a backward search visits each exclusion at most once. */
+function mergeExclusions(exclusions: MeasurementExclusion[]): readonly MeasurementExclusion[] {
+	const merged: MeasurementExclusion[] = [];
+	for (const interval of exclusions.sort((a, b) => a.from - b.from)) {
+		const previous = merged.at(-1);
+		if (previous !== undefined && interval.from <= previous.until) {
+			previous.until = Math.max(previous.until, interval.until);
+		} else {
+			merged.push(interval);
+		}
+	}
+	return merged;
+}
+
+/** Assign receipt validity on projected copies once. An unedited append cannot change it. */
+function markStaleReceipts(
+	entries: readonly EntryRecord[],
+	contributions: (readonly Message[])[],
+	head: EntryId | undefined,
+	excluded: readonly MeasurementExclusion[],
+): void {
+	if (head === undefined && excluded.length === 0) return;
+	const after = head ?? Number.NEGATIVE_INFINITY;
+	let interval = excluded.length - 1;
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const { id } = entries[index]!;
+		while (interval >= 0 && id < excluded[interval]!.from) interval--;
+		if (id > after && (interval < 0 || id >= excluded[interval]!.until)) continue;
+		const messages = contributions[index]!;
+		if (messages.some((message) => message.role === "assistant")) {
+			contributions[index] = Object.freeze(
+				messages.map((message) =>
+					message.role === "assistant" ? Object.freeze(withoutContextUsageAnchor(message)) : message,
+				),
+			);
+		}
+	}
+}
+
+/**
+ * Size of a request over `Conversation.context()` followed by `extra` (spec §8.3). Reuse a provider measurement only
+ * when its measured prefix is still active for the requested model; otherwise estimate that model's projected messages.
+ */
+export function estimateContext(view: ContextView, extra: readonly Message[], model?: Model<Api>): number {
+	const provider = model?.underlyingProvider ?? model?.provider;
+	const isReceipt = (message: Message | undefined) =>
+		message?.role === "assistant" &&
+		hasValidContextUsagePrefix(message) &&
+		usageTokens(message.usage) > 0 &&
+		(!model || matchesContextModel(message, model));
+	const anchor = view.messages.findLastIndex(isReceipt);
+	const { messages, receiptIndex, trailing } = projectContextBudget(
+		view.messages,
+		extra,
+		model,
+		anchor >= 0 ? anchor : undefined,
+		(index) => isReceipt(view.messages.at(index)),
+	);
+	const measured = receiptIndex === undefined ? undefined : messages[receiptIndex];
+	const from = receiptIndex === undefined ? 0 : receiptIndex + 1;
+	const options = model ? { model } : undefined;
+	const tokens =
+		measured?.role === "assistant"
+			? usageTokens(measured.usage) + replayTokens(measured, model, provider) * REPLAY_MULTIPLIER
+			: 0;
+	return (
+		tokens +
+		calculateReplayContextTokens(messages.slice(from).map(forEstimate), options) +
+		calculateReplayContextTokens(trailing.map(forEstimate), options)
+	);
+}
+
+function projectContextBudget(
+	committed: readonly Message[],
+	extra: readonly Message[],
+	model: Model<Api> | undefined,
+	receiptIndex: number | undefined,
+	isEarlierReceipt: (index: number) => boolean,
+) {
+	if (model === undefined) {
+		return { messages: committed, receiptIndex, trailing: extra };
+	}
+	const messages = receiptIndex === undefined ? projectProviderSummary(model, committed) : committed;
+	// Section-only drafts cannot move tools. Keep the stable measured path on the existing view.
+	const plannedTools = extra.some(
+		(message) =>
+			message.role === "system" &&
+			((message.toolsAdded?.length ?? 0) > 0 || (message.toolsRemoved?.length ?? 0) > 0),
+	);
+	const source = plannedTools ? [...messages, ...extra] : messages;
+	const trailing = plannedTools ? [] : extra;
+	const budget = projectToolBudget(source, model, { receiptIndex, isEarlierReceipt });
+	if (receiptIndex !== undefined && budget.receiptIndex === undefined) {
+		const projected = projectProviderSummary(model, source);
+		if (projected !== source) {
+			return {
+				...projectToolBudget(projected, model),
+				trailing,
+			};
+		}
+	}
+	return { ...budget, trailing };
+}
+
+/** Strip stored-media plumbing without loading bytes or changing the attachment estimate. */
+export function forEstimate(message: Message): ProviderMessage {
+	if (message.role === "assistant" || message.role === "system") return message;
+	if (typeof message.content === "string") return { ...message, role: "user", content: message.content };
+	const content = message.content.map((part) => (isStoredMedia(part) ? { ...part, data: "" } : part));
+	return { ...message, content };
 }
 
 /**
@@ -394,22 +579,22 @@ export function orderToolResults(messages: readonly Message[]): Message[] {
 		if (message.role !== "assistant") continue;
 		const calls = message.content.filter((content): content is ToolCall => content.type === "toolCall");
 		if (calls.length === 0) continue;
-		const results = new Map<string, number>();
+		const results = new Map<string, ToolResult>();
 		for (let next = index + 1; next < messages.length && messages[next]!.role !== "assistant"; next++) {
-			const candidate = messages[next]!;
-			if (candidate.role === "toolResult" && !results.has(candidate.toolCallId)) {
-				results.set(candidate.toolCallId, next);
-			}
+			takeFirstToolResult(results, messages[next]!);
 		}
 		for (const call of calls) {
-			const resultIndex = results.get(call.id);
-			ordered.push(resultIndex === undefined ? missingResult(call, message.timestamp) : messages[resultIndex]!);
+			ordered.push(results.get(call.id) ?? missingResult(call, message.timestamp));
 		}
 	}
 	return ordered;
 }
 
-function missingResult(call: ToolCall, timestamp: number): ToolResultMessage {
+function takeFirstToolResult(results: Map<string, ToolResult>, message: Message): void {
+	if (message.role === "toolResult" && !results.has(message.toolCallId)) results.set(message.toolCallId, message);
+}
+
+function missingResult(call: ToolCall, timestamp: number): ToolResult {
 	return freezeJson({
 		role: "toolResult",
 		toolCallId: call.id,

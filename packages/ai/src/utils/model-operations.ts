@@ -218,6 +218,19 @@ export function calculateCost(model: AnyModel, usage: Usage): Usage["cost"] {
 	return usage.cost;
 }
 
+/**
+ * Whether mid-conversation system updates are rendered inline inside `contents` instead of
+ * folding them into `systemInstruction`. Gemini 4 relies on implicit prefix caching across
+ * `systemInstruction`, `tools`, and `contents`, so mutating `systemInstruction` mid-session
+ * invalidates the entire cached prefix.
+ * `compat.supportsMidConvoSystemMessages` overrides the model ID detection.
+ */
+export function supportsGoogleMidConvoSystemMessages<T extends "google-generative-ai" | "google-vertex">(
+	model: Model<T>,
+): boolean {
+	return model.compat?.supportsMidConvoSystemMessages ?? isGemini4OrLaterModelId(model.id);
+}
+
 /** Whether the Interactions route accepts native mid-conversation system text. */
 export function supportsGoogleInteractionsMidConvoSystemMessages(
 	model: Model<"google-interactions">,
@@ -241,6 +254,93 @@ export function supportsGoogleInteractionsMidConvoToolChanges(
 		model.compat?.supportsMidConvoToolChanges ??
 		(model.provider !== "google-ai-ultra" && isGemini4OrLaterModelId(model.id))
 	);
+}
+
+/**
+ * How a chat model accepts mid-conversation tool changes without rewriting the leading
+ * request-level tool list and invalidating the prompt prefix cache:
+ * - `"changes"`: supports adding, updating, and removing tools inline in the transcript.
+ * - `"additions"`: supports adding tools mid-conversation without rewriting prior tools.
+ * - `"none"`: mutating tools rewrites the top-level request tool list.
+ */
+export type MidConvoToolSupport = "none" | "additions" | "changes";
+
+export interface MidConvoToolSupportCompat {
+	supportsMidConvoSystemMessages?: boolean;
+	supportsMidConvoToolChanges?: boolean;
+	supportsMidConvoToolAdditions?: boolean;
+	supportsAdditionalTools?: boolean;
+	supportsToolSearch?: boolean;
+}
+
+function hasResponsesApi(model: AnyModel) {
+	return (
+		hasApi(model, "openai-responses") ||
+		hasApi(model, "openai-codex-responses") ||
+		hasApi(model, "azure-openai-responses")
+	);
+}
+
+/**
+ * Whether `model` supports cache-preserving mid-conversation tool additions or changes.
+ * Provider adapters that resolve derived compat flags pass their resolved compat as `compatOverride`.
+ */
+export function getMidConvoToolSupport(
+	model: AnyModel | undefined,
+	compatOverride?: MidConvoToolSupportCompat,
+): MidConvoToolSupport {
+	if (!model || !isModelType(model, "chat")) return "none";
+	if (hasApi(model, "google-interactions")) {
+		return supportsGoogleInteractionsMidConvoToolChanges(model, compatOverride) ? "changes" : "none";
+	}
+	if (hasApi(model, "anthropic-messages")) {
+		const flag = (key: "supportsMidConvoSystemMessages" | "supportsMidConvoToolChanges") =>
+			(compatOverride?.[key] ?? model.compat?.[key]) === true;
+		return flag("supportsMidConvoSystemMessages") && flag("supportsMidConvoToolChanges") ? "changes" : "none";
+	}
+	if (hasResponsesApi(model)) {
+		const flag = (key: "supportsMidConvoSystemMessages" | "supportsAdditionalTools" | "supportsToolSearch") =>
+			(compatOverride?.[key] ?? model.compat?.[key]) === true;
+		if (flag("supportsMidConvoSystemMessages") && flag("supportsAdditionalTools")) {
+			return "changes";
+		}
+		return flag("supportsToolSearch") ? "additions" : "none";
+	}
+	if (hasApi(model, "openai-completions")) {
+		const flag = (
+			key: "supportsMidConvoSystemMessages" | "supportsMidConvoToolChanges" | "supportsMidConvoToolAdditions",
+		) => (compatOverride?.[key] ?? model.compat?.[key]) === true;
+		if (!flag("supportsMidConvoSystemMessages")) return "none";
+		if (flag("supportsMidConvoToolChanges")) return "changes";
+		if (flag("supportsMidConvoToolAdditions")) return "additions";
+		return "none";
+	}
+	return "none";
+}
+
+/** A custom transport or pi-messages relay has no known wire projection here. */
+export function getContextSystemSupport(model: Model<Api> | undefined): boolean | undefined {
+	if (!model) return undefined;
+	if (hasApi(model, "google-interactions")) return supportsGoogleInteractionsMidConvoSystemMessages(model);
+	if (hasApi(model, "google-generative-ai") || hasApi(model, "google-vertex")) {
+		return supportsGoogleMidConvoSystemMessages(model);
+	}
+	if (
+		hasResponsesApi(model) ||
+		hasApi(model, "openai-completions") ||
+		hasApi(model, "anthropic-messages") ||
+		hasApi(model, "mistral-conversations")
+	) {
+		return model.compat?.supportsMidConvoSystemMessages === true;
+	}
+	return hasApi(model, "bedrock-converse-stream") ? false : undefined;
+}
+
+/** Responses collapses all system messages before placing tool-search additions. */
+export function getContextToolSupport(model: Model<Api> | undefined): MidConvoToolSupport | undefined {
+	const inline = getContextSystemSupport(model);
+	if (inline === undefined) return undefined;
+	return inline ? getMidConvoToolSupport(model) : "none";
 }
 
 export function assertChatModel(model: AnyModel): asserts model is Model<Api> {

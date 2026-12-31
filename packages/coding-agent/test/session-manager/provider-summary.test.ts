@@ -283,10 +283,12 @@ describe("SessionManager provider summary block", () => {
 		expect(projection.messages[0]).toMatchObject({ providerSummary: { scope: "window", block: summary.block } });
 		expect(projection.messages[4]).toMatchObject({ content: [{ thinkingSignature }, ...reply.content] });
 		expect(projection.messages[5]).toMatchObject({ providerSummaryBoundary: true });
-		const visible = { ...projection, messages: projection.messages.with(4, reply) };
-		expect(estimateProjectedContextTokens(projection, reopened.getBranch()).tokens).toBe(
-			estimateProjectedContextTokens(visible, reopened.getBranch()).tokens,
-		);
+		const retained = projection.messages[4];
+		if (retained.role !== "assistant") {
+			throw new Error("Expected a retained reply");
+		}
+		const visible = { ...projection, messages: projection.messages.with(4, { ...retained, content: reply.content }) };
+		expect(estimateProjectedContextTokens(projection).tokens).toBe(estimateProjectedContextTokens(visible).tokens);
 
 		const marker = reopened.appendCustomEntry("rollover", {});
 		reopened.appendCompaction("second", marker, 2000, undefined, true, undefined, {
@@ -353,8 +355,8 @@ describe("SessionManager provider summary block", () => {
 			messages: [withoutOutputLead, ...reopened.messages.slice(1)],
 		};
 		expect(estimateTokens(lead)).toBe(estimateTokens(withoutOutputLead) + 2_500);
-		expect(estimateProjectedContextTokens(reopened, reopenedManager.getBranch()).tokens).toBe(
-			estimateProjectedContextTokens(withoutOutput, reopenedManager.getBranch()).tokens + 2_500,
+		expect(estimateProjectedContextTokens(reopened).tokens).toBe(
+			estimateProjectedContextTokens(withoutOutput).tokens + 2_500,
 		);
 	});
 });

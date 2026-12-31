@@ -92,8 +92,9 @@ const BUDGETS = {
 				"./utils/google-video": { maxFiles: 4, forbid: ["providers/", "api/", "index.ts"] },
 				"./utils/model-operations": { maxFiles: 4, forbid: ["providers/", "api/", "index.ts"] },
 				"./utils/transform-messages": { maxFiles: 5, forbid: ["providers/", "api/", "index.ts"] },
-				// Match provider video defaults through google-video, video and request-limits.
-				"./utils/estimate": { maxFiles: 9, forbid: ["providers/", "api/", "index.ts"] },
+				// Match provider video defaults through google-video, video and request-limits. Context budgets
+				// reuse transcript and model-operations (models-error and diagnostics), never the model registry.
+				"./utils/estimate": { maxFiles: 13, forbid: ["providers/", "api/", "index.ts", "/models.ts"] },
 				// Tool argument validation runs on pi-schema: its validator, coercion and format checks (the checks TypeBox's
 				// validator ran by default). TypeBox, an external package, was not counted before.
 				"./utils/validation": { maxFiles: 43, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },

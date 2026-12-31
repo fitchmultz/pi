@@ -16,7 +16,7 @@ import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import { applyProviderRegistrations } from "./extensions/provider-registrations.ts";
-import { resolveRequestModel } from "./google-api.ts";
+import { GoogleApiRoute } from "./google-api.ts";
 import { getSessionHttpFetch } from "./http-dispatcher.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
@@ -722,6 +722,7 @@ export async function createAgentSessionWithDiagnostics(
 
 		// A fork sends the id of the session its conversation was copied from (see SessionHeader).
 		const cacheSessionId = sessionManager.getCacheSessionId();
+		const googleApi = new GoogleApiRoute(agentDir);
 		const agent = new Agent({
 			initialState: {
 				systemPrompt: "",
@@ -734,7 +735,7 @@ export async function createAgentSessionWithDiagnostics(
 			convertToLlm: convertToLlmWithBlockImages,
 			resolveNativeTool: (call, context) => modelRuntime.video.client.toolForCall(call, context.messages),
 			streamFn: async (model, context, options) => {
-				const requestModel = await resolveRequestModel(model, agentDir, options?.signal);
+				const requestModel = await googleApi.resolve(model, options?.signal);
 				const requestOptions = buildRequestOptions(requestModel, options);
 				// Compaction and summaries use their own routing ids; only session requests
 				// replace the cache entry, so warming restarts from them. Keep warming while
@@ -776,7 +777,7 @@ export async function createAgentSessionWithDiagnostics(
 			maxRetryDelayMs: settingsManager.getProviderRetrySettings().maxRetryDelayMs,
 		});
 		// This stream resolves auth through modelRuntime, so summaries must not pre-resolve it (#11520).
-		markRuntimeStreamFunction(agent.streamFunction, modelRuntime);
+		markRuntimeStreamFunction(agent.streamFunction, modelRuntime, googleApi);
 
 		// Complete-state startup must not append metadata to the saved journal.
 		if (!saved && hasExistingSession) {
@@ -826,6 +827,8 @@ export async function createAgentSessionWithDiagnostics(
 				if (nativeRestore) restoreAdmittedWorkingSession(session, saved);
 				else session.restoreWorkingSession(saved);
 			}
+			const target = session.routedModel?.model ?? session.model;
+			if (target) await googleApi.refresh(target);
 			const extensionsResult = resourceLoader.getExtensions();
 
 			return {

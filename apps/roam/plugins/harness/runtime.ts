@@ -40,6 +40,7 @@ import {
 	type AgentState,
 	type Conversation,
 	createFitImagesExtension,
+	createModels,
 	createRegistry,
 	externalizeContent,
 	fitImages,
@@ -82,6 +83,7 @@ import {
 	type OpenHarness,
 	type RunSettings,
 	SessionHarness,
+	SessionModelCatalog,
 	SessionSettings,
 } from "./contract.worker.ts";
 import { effectsOf } from "./effects.ts";
@@ -152,6 +154,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	 */
 	const changes = self.writable(0);
 	const changed = (): void => changes.set(changes.value + 1);
+	const publishModels = (): void => modelCatalog.set({ harness, models: opened.value.parts.models });
 	const deadline = self.writable<Deadline>({ wakeAt: undefined });
 	/** Where each conversation works now, as the settings want it. */
 	const locations = self.derive([settings], ([now]) => locationsOf(now));
@@ -212,7 +215,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 						settings,
 						run,
 						plugins,
-						composed: changed,
+						composed: () => {
+							publishModels();
+							changed();
+						},
 						installed: changed,
 						woken: wakeups.woken,
 						paired: () => apply(),
@@ -352,6 +358,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	// The work the last worker left resumes once what the agent holds is applied and ready, unless the session's work
 	// ended meanwhile (its Durable is closing).
 	self.onLive(async (ctx) => {
+		publishModels();
 		await ready(ctx);
 		if (!over()) wakeups.resumed();
 	});
@@ -488,7 +495,10 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			await admitSubmission(target, continuation, expectedModel, context);
 		},
 	};
+	// Before the harness applies the holding, no providers are offered.
+	const modelCatalog = self.writable<SessionModelCatalog>({ harness, models: createModels() });
 	self.contribute(SessionHarness, harness);
+	self.contribute(SessionModelCatalog, modelCatalog);
 }
 
 /** Entry kinds no drawn input takes: Durable's own and the harness's input, which the transcript draws itself. */

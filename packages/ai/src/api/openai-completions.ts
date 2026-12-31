@@ -35,6 +35,7 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import { budgetTranscript } from "../utils/estimate.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { hasCredentialHeader } from "../utils/headers.ts";
@@ -241,8 +242,17 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 	context: TranscriptContext,
 	options?: OpenAICompletionsOptions,
 ): AssistantMessageEventStream => {
+	const compat = getCompat(model);
+	return streamResolved(model, resolveTranscript(context, compat.supportsMidConvoSystemMessages), compat, options);
+};
+
+function streamResolved(
+	model: Model<"openai-completions">,
+	normalizedContext: TranscriptContext,
+	compat: ResolvedOpenAICompletionsCompat,
+	options?: OpenAICompletionsOptions,
+): AssistantMessageEventStream {
 	const stream = new AssistantMessageEventStream();
-	const normalizedContext = resolveTranscript(context, getCompat(model).supportsMidConvoSystemMessages);
 
 	(async () => {
 		const output: AssistantMessage = {
@@ -285,7 +295,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 
 		try {
 			const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
-			const compat = getCompat(model);
 			const grammarToolInputProperties = createGrammarToolInputProperties(
 				getDeclaredTools(normalizedContext.messages),
 				compat.supportsOpenAIGrammarTools,
@@ -715,7 +724,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 	})();
 
 	return stream;
-};
+}
 
 export const streamSimple: StreamFunction<"openai-completions", SimpleStreamOptions> = (
 	model: Model<"openai-completions">,
@@ -724,14 +733,23 @@ export const streamSimple: StreamFunction<"openai-completions", SimpleStreamOpti
 ): AssistantMessageEventStream => {
 	getClientApiKey(model.provider, options?.apiKey, options?.headers);
 
+	const compat = getCompat(model);
+	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 	const base = {
-		...buildBaseOptions(model, context, options, options?.apiKey),
+		...buildBaseOptions(model, context, options, options?.apiKey, (candidate) =>
+			budgetTranscript(
+				candidate === context
+					? normalizedContext
+					: resolveTranscript(candidate, compat.supportsMidConvoSystemMessages),
+				getMidConvoToolSupport(model, compat),
+			),
+		),
 		toolChoice: options?.toolChoice,
 	} satisfies OpenAICompletionsOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;
 	const reasoningEffort = clampedReasoning === "off" ? undefined : clampedReasoning;
 
-	return stream(model, context, {
+	return streamResolved(model, normalizedContext, compat, {
 		...base,
 		reasoningEffort,
 		thinkingBudgets: options?.thinkingBudgets,
@@ -796,7 +814,7 @@ function buildParams(
 	),
 ) {
 	const transcriptTools = resolveTranscriptTools(context.messages, getMidConvoToolSupport(model, compat));
-	const messages = convertMessages(model, context, compat, {
+	const messages = convertResolvedMessages(model, context, compat, {
 		grammarToolInputProperties,
 	});
 	const cacheControl = getCompatCacheControl(compat, cacheRetention);
@@ -1190,7 +1208,20 @@ export function convertMessages(
 	compat: ResolvedOpenAICompletionsCompat,
 	options?: ConvertCompletionsMessagesOptions,
 ): ChatCompletionMessageParam[] {
-	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
+	return convertResolvedMessages(
+		model,
+		resolveTranscript(context, compat.supportsMidConvoSystemMessages),
+		compat,
+		options,
+	);
+}
+
+function convertResolvedMessages(
+	model: Model<"openai-completions">,
+	normalizedContext: TranscriptContext,
+	compat: ResolvedOpenAICompletionsCompat,
+	options?: ConvertCompletionsMessagesOptions,
+): ChatCompletionMessageParam[] {
 	const params: ChatCompletionMessageParam[] = [];
 
 	const normalizeToolCallId = (id: string): string => {

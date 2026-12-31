@@ -3,7 +3,6 @@ import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/p
 import type { AgentSession } from "../../../core/agent-session.ts";
 import { getBillingLabel } from "../../../core/billing.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
-import type { ContextUsage } from "../../../core/extensions/types.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
 import { readonlySessionEntries, type SessionEntry } from "../../../core/session-manager.ts";
 import { getGlobalTheme, theme } from "../../../core/theme/theme.ts";
@@ -46,16 +45,14 @@ export function formatCwdForFooter(cwd: string, home: string | undefined): strin
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
 }
 
-interface SessionStats {
+interface CumulativeStats {
 	session: AgentSession;
 	sessionId: string;
 	leafId: string | null;
 	entryCount: number;
 	lastEntry: SessionEntry | undefined;
-	limitsModel: AgentSession["model"];
 	usageTotals: UsageTotals;
 	latestCacheHitRate: number | undefined;
-	contextUsage: ContextUsage | undefined;
 }
 
 /**
@@ -66,7 +63,7 @@ export class FooterComponent implements Component {
 	private autoCompactEnabled = true;
 	private session: AgentSession;
 	private footerData: ReadonlyFooterDataProvider;
-	private sessionStats?: SessionStats;
+	private cumulativeStats?: CumulativeStats;
 	private rendered?: { inputs: readonly unknown[]; lines: string[] };
 
 	constructor(session: AgentSession, footerData: ReadonlyFooterDataProvider) {
@@ -94,24 +91,19 @@ export class FooterComponent implements Component {
 		// Git watcher cleanup handled by provider
 	}
 
-	/**
-	 * Usage totals and context usage scan the whole session, and the footer renders on every frame.
-	 * Entries are append-only and every append moves the leaf, so the results only change with the
-	 * session, leaf, entry count, or the model whose context window applies.
-	 */
-	private getSessionStats(limitsModel: AgentSession["model"]): SessionStats {
+	/** Reuse journal totals across renders; the session owns the live context usage cache. */
+	private getCumulativeStats(): CumulativeStats {
 		const sessionManager = this.session.sessionManager;
 		const entryCount = sessionManager.getEntryCount();
 		const sessionId = sessionManager.getSessionId();
 		const leafId = sessionManager.getLeafId();
-		const cached = this.sessionStats;
+		const cached = this.cumulativeStats;
 		if (
 			cached &&
 			cached.session === this.session &&
 			cached.sessionId === sessionId &&
 			cached.leafId === leafId &&
-			cached.entryCount === entryCount &&
-			cached.limitsModel === limitsModel
+			cached.entryCount === entryCount
 		) {
 			return cached;
 		}
@@ -148,28 +140,24 @@ export class FooterComponent implements Component {
 			}
 		}
 
-		// Calculate context usage from session (handles compaction correctly).
-		// After compaction, tokens are unknown until the next LLM response.
-		const contextUsage = this.session.getContextUsage();
-		this.sessionStats = {
+		this.cumulativeStats = {
 			session: this.session,
 			sessionId,
 			leafId,
 			entryCount,
 			lastEntry: entries.at(-1),
-			limitsModel,
 			usageTotals,
 			latestCacheHitRate,
-			contextUsage,
 		};
-		return this.sessionStats;
+		return this.cumulativeStats;
 	}
 
 	render(width: number): string[] {
 		const state = this.session.state;
 		const routed = this.session.routedModel;
-		const stats = this.getSessionStats(routed?.model ?? this.session.model);
-		const { usageTotals, latestCacheHitRate, contextUsage } = stats;
+		const stats = this.getCumulativeStats();
+		const { usageTotals, latestCacheHitRate } = stats;
+		const contextUsage = this.session.getContextUsage();
 		const contextWindow = contextUsage?.contextWindow ?? state.model?.contextWindow ?? 0;
 		const cwd = this.session.sessionManager.getCwd();
 		const home = process.env.HOME || process.env.USERPROFILE;

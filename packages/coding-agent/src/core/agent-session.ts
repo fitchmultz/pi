@@ -16,6 +16,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
 	type AfterToolCallContext,
 	type AfterToolCallResult,
@@ -36,10 +37,13 @@ import {
 import {
 	contentText,
 	formatTruncatedResponseNotice,
+	getContextToolSupport,
 	getCurrentSystemMessage,
 	getCurrentTools,
+	getInitialSystemMessage,
 	getProviderSummaryScope,
 	getProviderSummaryStandIn,
+	getToolStateChanges,
 	isPersistentDeadlineExceeded,
 	normalizeContext,
 	type PersistentOptions,
@@ -76,6 +80,8 @@ import {
 	streamSimple,
 	supportsPersistentMode,
 } from "@earendil-works/pi-ai/compat";
+import { matchesContextModel } from "@earendil-works/pi-ai/utils/estimate";
+import { getContextSystemSupport } from "@earendil-works/pi-ai/utils/model-operations";
 import { matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { setTimeout as sleep } from "timers/promises";
@@ -154,6 +160,7 @@ import {
 	wrapRegisteredTool,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { type GoogleApiRoute, usesGoogleApiSelection } from "./google-api.ts";
 import { preconnectSessionHttp } from "./http-dispatcher.ts";
 import { resolveJournalBlobStore } from "./journal-images.ts";
 import { findStaleSources, type StaleSource } from "./loaded-sources.ts";
@@ -192,6 +199,7 @@ import {
 	getLatestCompactionEntry,
 	getMessagesBeforeKept,
 	projectionForAccounting,
+	type ReadonlySessionProjection,
 	readonlySessionEntries,
 	readonlySessionHeader,
 	type SessionEntry,
@@ -220,6 +228,7 @@ import {
 } from "./system-prompt.ts";
 import { getThemeByName, theme } from "./theme/theme.ts";
 import { allowsModelCaller, allowsToolCaller } from "./tool-callers.ts";
+import { projectToolVisibilityUsage } from "./tool-visibility-usage.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
@@ -267,11 +276,15 @@ export function restoreAdmittedWorkingSession(session: AgentSession, state: Work
  * createAgentSession installs. Summaries sent through them must not pass pre-resolved credentials:
  * the runtime would take them as an explicit API key instead of the stored OAuth login (#11520).
  */
-const runtimeStreamFunctions = new WeakMap<StreamFn, ModelRuntime>();
+const runtimeStreamFunctions = new WeakMap<StreamFn, { modelRuntime: ModelRuntime; googleApi: GoogleApiRoute }>();
 
 /** Mark `streamFn` as resolving auth through `modelRuntime` on its own. */
-export function markRuntimeStreamFunction(streamFn: StreamFn, modelRuntime: ModelRuntime): void {
-	runtimeStreamFunctions.set(streamFn, modelRuntime);
+export function markRuntimeStreamFunction(
+	streamFn: StreamFn,
+	modelRuntime: ModelRuntime,
+	googleApi: GoogleApiRoute,
+): void {
+	runtimeStreamFunctions.set(streamFn, { modelRuntime, googleApi });
 }
 
 // ============================================================================
@@ -444,6 +457,20 @@ export interface ExtensionBindings {
 export type QueuedInputDisposition = "handled" | "queued";
 export type PromptDisposition = QueuedInputDisposition | "started";
 export type QueuedPrompt = { text: string } & PromptAttachments;
+
+function contextBudgetSnapshot(model: Model<Api>) {
+	const { provider, underlyingProvider, api, id, contextWindow, contextUsageApis } = model;
+	return {
+		provider,
+		underlyingProvider,
+		api,
+		id,
+		contextWindow,
+		contextUsageApis: contextUsageApis?.slice(),
+		toolSupport: getContextToolSupport(model),
+		systemSupport: getContextSystemSupport(model),
+	};
+}
 
 function promptLabels(messages: readonly AgentMessage[], saved?: string[]): Map<UserMessage, string> {
 	const labels = new Map<UserMessage, string>();
@@ -719,7 +746,11 @@ export class AgentSession {
 	private _turnIndex = 0;
 	private readonly _entryIdsByMessage = new WeakMap<object, string>();
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
-	private _lastAssistantMessage: AssistantMessage | undefined;
+	private _lastAssistantResponse?: {
+		message: AssistantMessage;
+		model: Model<Api> | undefined;
+		selection: Model<Api> | undefined;
+	};
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<{ action: () => Promise<void>; onError?: () => void }> = [];
@@ -800,6 +831,8 @@ export class AgentSession {
 	private _loadoutHiddenDeclarations = new Set<string>();
 	/** Declarations to remove from requests, including those hidden by `prepareLoadout`. */
 	private _hiddenDeclarationsRaw: ReadonlySet<string> = new Set();
+	/** Hidden declarations at request projection, before a tool or handler can change the loadout. */
+	private _requestHiddenDeclarations?: ReadonlySet<string>;
 	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
 	private _toolPromptSnippets: Map<string, string> = new Map();
 	private _toolPromptGuidelines: Map<string, string[]> = new Map();
@@ -813,7 +846,14 @@ export class AgentSession {
 	private _runContextFilesReplaced = false;
 	private _runPersistentClockMode: "client" | "none" = "none";
 	private _persistentPromptOverridden = false;
-	private _contextUsageCache?: { sessionId: string; leaf: SessionEntry; value: ContextUsage };
+	/** Physical route from preflight through the response and any recovery of a failed attempt. */
+	private _requestModel?: { catalog: Model<Api>; selection: Model<Api> | undefined };
+	private _contextUsageCache?: {
+		sessionId: string;
+		leaf: SessionEntry;
+		model: ReturnType<typeof contextBudgetSnapshot>;
+		value: ContextUsage;
+	};
 
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
@@ -1330,7 +1370,7 @@ export class AgentSession {
 		if (this.agent.streamFunction === streamSimple) {
 			return { ...(await this._getRequiredRequestAuth(model, signal)), thinkingLevel };
 		}
-		if (runtimeStreamFunctions.get(this.agent.streamFunction) === this._modelRuntime) {
+		if (runtimeStreamFunctions.get(this.agent.streamFunction)?.modelRuntime === this._modelRuntime) {
 			return { model, thinkingLevel };
 		}
 
@@ -1355,10 +1395,17 @@ export class AgentSession {
 	 * The model whose limits apply to `message`, or undefined when the message came from another
 	 * model. Under a virtual selection, that is the physical model that produced it.
 	 */
-	private _modelForMessage(message: AssistantMessage): Model<any> | undefined {
-		const model = this.model;
-		if (model && isVirtualModel(model)) return this._modelRuntime.getPhysicalModel(message.provider, message.model);
-		return model?.provider === message.provider && model.id === message.model ? model : undefined;
+	private _modelForMessage(message: AssistantMessage, completedModel?: Model<Api>): Model<Api> | undefined {
+		const selected: Model<Api> | undefined = this.model;
+		const virtual = selected !== undefined && isVirtualModel(selected);
+		const model =
+			completedModel ?? (virtual ? this._modelRuntime.getPhysicalModel(message.provider, message.model) : selected);
+		if (message.contextModel && model) {
+			const target = completedModel ?? this._limitsModel(model) ?? model;
+			return matchesContextModel(message, target) ? target : undefined;
+		}
+		if (model?.provider === message.provider && model.id === message.model) return model;
+		return virtual ? this._modelRuntime.getPhysicalModel(message.provider, message.model) : undefined;
 	}
 
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
@@ -1405,8 +1452,14 @@ export class AgentSession {
 	}
 
 	/** The model whose limits apply to the conversation. */
-	private _limitsModel(): Model<any> | undefined {
-		return this.routedModel?.model ?? this.model;
+	private _limitsModel(
+		model = this._requestModel?.catalog ?? this.routedModel?.model ?? this.model,
+	): Model<Api> | undefined {
+		return model && (runtimeStreamFunctions.get(this.agent.streamFunction)?.googleApi.current(model) ?? model);
+	}
+
+	private _refreshGoogleApi(model: Model<Api>, signal?: AbortSignal): Promise<void> | undefined {
+		return runtimeStreamFunctions.get(this.agent.streamFunction)?.googleApi.refresh(model, signal);
 	}
 
 	/**
@@ -1907,25 +1960,39 @@ export class AgentSession {
 		this._flushBackgroundRuns();
 	}
 
+	/**
+	 * Before the agent loop declares changes, a restored loadout can already differ
+	 * from the last attempted request. Preview that delta for accounting only.
+	 */
+	private _withPendingToolChanges(
+		projection: ReadonlySessionProjection,
+		model?: Model<Api>,
+	): ReadonlySessionProjection {
+		if (getContextToolSupport(model) === undefined) return projection;
+		const { messages } = projection;
+		if (!messages.some((message) => message.role === "system" && (message.toolsAdded || message.toolsRemoved))) {
+			return projection;
+		}
+		const changes = getToolStateChanges(getCurrentTools(messages), this.state.tools);
+		if (!changes.toolsAdded.length && !changes.toolsRemoved.length) return projection;
+		return { ...projection, messages: [...messages, { role: "system", content: "", timestamp: 0, ...changes }] };
+	}
+
 	/** Whether `projection`, the current session projection, exceeds the compaction threshold of `model`. */
 	private _exceedsCompactionThreshold(model: Model<any>, projection: SessionProjection): boolean {
 		if (model.contextWindow <= 0) return false;
 		return shouldCompact(
-			estimateProjectedContextTokens(
-				projection,
-				this.sessionManager.getBranch({ images: "defer" }),
-				this._hiddenDeclarations,
-				model,
-			).tokens,
+			estimateProjectedContextTokens(projection, this._hiddenDeclarations, model).tokens,
 			model.contextWindow,
 			this.settingsManager.getCompactionSettings(this.model),
 		);
 	}
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
+		if (this.model && usesGoogleApiSelection(this.model)) await this._refreshGoogleApi(this.model, this.agent.signal);
 		const projection = this.sessionManager.buildSessionProjection();
 		// Check attachments after scoped instructions, steering and routing have settled in prepareRequest.
-		const model = this.model;
+		const model = this._limitsModel(this.model);
 		if (
 			!model ||
 			isVirtualModel(model) ||
@@ -1941,6 +2008,11 @@ export class AgentSession {
 	private _installAgentRequestProjection(): void {
 		const previousPrepareRequest = this.agent.prepareRequest;
 		this.agent.prepareRequest = async (request, signal) => {
+			this._requestModel = undefined;
+			this._requestHiddenDeclarations = undefined;
+			const selection = this.model;
+			const selectedTarget = selection && this._limitsModel(selection);
+			const selectedBudget = selectedTarget && contextBudgetSnapshot(selectedTarget);
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			// Retries and queued continuations also prepare a request, but skip prepareNextTurn.
@@ -1990,13 +2062,29 @@ export class AgentSession {
 			let { previous, context, projection } = await prepare();
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
-			const preflight = async (target: Model<Api>) => {
+			const preflight = async (catalog: Model<Api>) => {
+				this._requestModel = { catalog, selection };
+				// Ordinary turns have already refreshed before checking compaction. A redirect,
+				// virtual route, or retry can select a different physical API at this point.
+				if ((catalog !== this.model || failed) && usesGoogleApiSelection(catalog)) {
+					await this._refreshGoogleApi(catalog, signal);
+				}
+				const target = this._limitsModel() ?? catalog;
 				if (target.contextWindow <= 0 || !this.settingsManager.getCompactionEnabled()) return;
 				const pending = pendingMediaTurn(projection, target, this._hiddenDeclarations);
 				if (!pending && !isVirtualModel(model)) {
-					// A text follow-up can replay media sampled cheaply by the previous model.
+					// A receipt identifies what measured the conversation, not which window was checked.
+					// A switch can reprice media or restore thinking covered only by the
+					// summary writer, even if the retained reply came from this target.
 					const last = projection.messages.findLast((message) => message.role === "assistant");
-					if (!last || matchesModel(last, target)) return;
+					const summary = getInitialSystemMessage(projection.messages)?.providerSummary;
+					if (
+						isDeepStrictEqual(selectedBudget, contextBudgetSnapshot(target)) &&
+						(!last || (matchesContextModel(last, target) && (!failed || matchesModel(last, target)))) &&
+						(!summary || matchesModel(summary, target))
+					) {
+						return;
+					}
 				}
 				const tooLarge =
 					"Pending media and instructions exceed the fresh context window. Switch to a larger-context model or use /tree to retry with a shorter clip, lower fps or lower resolution.";
@@ -2005,12 +2093,7 @@ export class AgentSession {
 				await this._runAutoCompaction("threshold", false, target);
 				({ previous, context, projection } = await prepare());
 				if (pending) {
-					const projected = estimateProjectedContextTokens(
-						projection,
-						this.sessionManager.getBranch({ images: "defer" }),
-						this._hiddenDeclarations,
-						target,
-					).tokens;
+					const projected = estimateProjectedContextTokens(projection, this._hiddenDeclarations, target).tokens;
 					const variableTokens = pending.tokens - pending.knownTokens;
 					if (projected - variableTokens > target.contextWindow) throw new Error(tooLarge);
 				}
@@ -2277,9 +2360,8 @@ export class AgentSession {
 				case "compaction": {
 					const tokensBefore = estimateProjectedContextTokens(
 						manager.buildSessionProjection(),
-						manager.getBranch({ images: "defer" }),
 						this._hiddenDeclarations,
-						this.model,
+						this._limitsModel(),
 					).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
@@ -2491,6 +2573,7 @@ export class AgentSession {
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		const receiptVisibility = this._requestHiddenDeclarations;
 		if (event.type === "agent_start") this._journalHeldRuntimeRecord();
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
@@ -2544,7 +2627,15 @@ export class AgentSession {
 				event.message.role === "toolResult"
 			) {
 				// Regular LLM message - persist as SessionMessageEntry
-				entryId = this.sessionManager.appendMessage(event.message);
+				entryId = this.sessionManager.appendMessage(
+					event.message,
+					event.message.role === "assistant" &&
+						event.message.stopReason !== "error" &&
+						event.message.stopReason !== "aborted" &&
+						calculateContextTokens(event.message.usage) > 0
+						? receiptVisibility
+						: undefined,
+				);
 			}
 			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
 			// The receipt is persisted, so a settled background run may now deliver its completion.
@@ -2561,7 +2652,15 @@ export class AgentSession {
 				) {
 					this._modelRuntime.video.files.retain(thread);
 				}
-				this._lastAssistantMessage = assistantMsg;
+				const completed = this._requestModel;
+				this._lastAssistantResponse = {
+					message: assistantMsg,
+					model: completed && this._limitsModel(completed.catalog),
+					selection: completed?.selection,
+				};
+				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "aborted") {
+					this._requestModel = undefined;
+				}
 				const request = this._openAIRequest;
 				this._openAIRequest = undefined;
 				// Enabling during a fixed first reply can change the clock route once that reply lands.
@@ -3647,8 +3746,10 @@ export class AgentSession {
 				? await previousTransformContext(messages, signal, receiptCopies)
 				: messages;
 			const hidden = this._hiddenDeclarations;
-			if (hidden.size === 0) return transformed;
-			return transformed.map((message) => {
+			this._requestHiddenDeclarations = hidden;
+			const projected = projectToolVisibilityUsage(transformed, hidden);
+			if (hidden.size === 0) return projected;
+			return projected.map((message) => {
 				if (message.role !== "system" || (!message.toolsAdded && !message.toolsRemoved)) return message;
 				const { toolsAdded, toolsRemoved, ...rest } = message;
 				const added = toolsAdded?.filter((tool) => !hidden.has(tool.name)) ?? [];
@@ -3890,8 +3991,9 @@ export class AgentSession {
 		try {
 			await this.agent.prompt(messages);
 			while (!this._agentRunAbortRequested) {
-				const expired = this._lastAssistantMessage && isPersistentDeadlineExceeded(this._lastAssistantMessage);
-				if (expired) this._lastAssistantMessage = undefined;
+				const expired =
+					this._lastAssistantResponse && isPersistentDeadlineExceeded(this._lastAssistantResponse.message);
+				if (expired) this._lastAssistantResponse = undefined;
 				else if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
 					// Only a scheduled retry repeats the request. Cancellation also omits the failed assistant.
@@ -3915,6 +4017,8 @@ export class AgentSession {
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = undefined;
+			this._requestModel = undefined;
+			this._lastAssistantResponse = undefined;
 			this._runSystemPromptOptions = undefined;
 			this._runContextFilesReplaced = false;
 			this._runPersistentClockMode = "none";
@@ -3931,6 +4035,9 @@ export class AgentSession {
 	 * system patch first when the prompt changed.
 	 */
 	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
+		const target = this.routedModel?.model ?? this.model;
+		if (target && usesGoogleApiSelection(target))
+			await this._refreshGoogleApi(target, this._agentRunAbortController?.signal);
 		// Check if we need to compact before sending (catches aborted responses).
 		// The starting message is sent below, so do not call agent.continue() here.
 		const lastAssistant = this._findLastAssistantMessage();
@@ -3941,7 +4048,7 @@ export class AgentSession {
 		if (
 			this.model?.provider === "openai" &&
 			(this.persistent || this._requiresHostedMode(this.model)) &&
-			runtimeStreamFunctions.get(this.agent.streamFunction) !== this._modelRuntime
+			runtimeStreamFunctions.get(this.agent.streamFunction)?.modelRuntime !== this._modelRuntime
 		) {
 			await this._modelRuntime.refreshChatGPTSignIn(this.model);
 		}
@@ -4006,9 +4113,15 @@ export class AgentSession {
 	}
 
 	private async _handlePostAgentRun(): Promise<boolean> {
-		const message = this._lastAssistantMessage;
-		this._lastAssistantMessage = undefined;
-		if (!message) return this.agent.hasQueuedMessages();
+		const response = this._lastAssistantResponse;
+		this._lastAssistantResponse = undefined;
+		if (!response) return this.agent.hasQueuedMessages();
+		const { message } = response;
+		const sameSelection = response.selection === this.model;
+		const completedModel = sameSelection ? response.model : undefined;
+		if (!sameSelection) {
+			this._requestModel = undefined;
+		}
 
 		if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
 			this._failedResponse = message;
@@ -4026,7 +4139,7 @@ export class AgentSession {
 			this._retryAttempt = 0;
 		}
 
-		if (await this._checkCompaction(message)) {
+		if (await this._checkCompaction(message, true, completedModel)) {
 			return !this._agentRunAbortRequested;
 		}
 
@@ -4977,6 +5090,7 @@ export class AgentSession {
 		thinkingLevel: ThinkingLevel,
 	): Promise<void> {
 		await this._modelRuntime.refreshChatGPTSignIn(nextModel);
+		if (usesGoogleApiSelection(nextModel)) await this._refreshGoogleApi(nextModel);
 		if (this.persistentRequested && !this.persistent) this.setPersistent(false);
 		this.setThinkingLevel(thinkingLevel);
 		if (!this.persistent && this._requiresHostedMode(nextModel)) {
@@ -5230,16 +5344,20 @@ export class AgentSession {
 			: undefined;
 		const pathEntries = branchEntries ?? this.sessionManager.getBranch({ images: "defer" });
 		const alreadyCompacted = pathEntries.at(-1)?.type === "compaction";
+		const target = requestModel ?? this._limitsModel();
 		const preparation = alreadyCompacted
 			? undefined
 			: prepareCompaction(
 					pathEntries,
 					settings,
 					this._hiddenDeclarations,
-					branchEntries
-						? this.sessionManager.buildSessionProjection()
-						: projectionForAccounting(this.sessionManager),
-					requestModel ?? this.model,
+					this._withPendingToolChanges(
+						branchEntries
+							? this.sessionManager.buildSessionProjection()
+							: projectionForAccounting(this.sessionManager),
+						target,
+					),
+					target,
 					requestModel ? "automatic" : "manual",
 				);
 		return { preparation, branchEntries, alreadyCompacted };
@@ -5319,6 +5437,9 @@ export class AgentSession {
 				throw new Error(formatNoModelSelectedMessage());
 			}
 
+			const target = this.routedModel?.model ?? model;
+			if (usesGoogleApiSelection(target))
+				await this._refreshGoogleApi(target, this._compactionAbortController.signal);
 			const settings = this.settingsManager.getCompactionSettings(model);
 			const { preparation, branchEntries, alreadyCompacted } = this._prepareCompaction(settings);
 			if (!preparation) {
@@ -5607,9 +5728,14 @@ export class AgentSession {
 	 *
 	 * @param assistantMessage The assistant message to check
 	 * @param skipAbortedCheck If false, include aborted messages (for pre-prompt check). Default: true
+	 * @param completedModel The target of the completed request, when the selection has not changed
 	 * @returns Whether the post-run loop should call `agent.continue()` for overflow recovery or queued messages
 	 */
-	private async _checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck = true): Promise<boolean> {
+	private async _checkCompaction(
+		assistantMessage: AssistantMessage,
+		skipAbortedCheck = true,
+		completedModel?: Model<Api>,
+	): Promise<boolean> {
 		const settings = this.settingsManager.getCompactionSettings(this.model);
 		if (!settings.enabled) return false;
 
@@ -5621,9 +5747,11 @@ export class AgentSession {
 		// to a larger-context model (e.g. codex) - the overflow error from the old model
 		// shouldn't trigger compaction for the new model. Under a virtual selection, the
 		// physical model that produced the message supplies the limits.
-		const messageModel = this._modelForMessage(assistantMessage);
+		const messageModel = this._modelForMessage(assistantMessage, completedModel);
 		const sameModel = messageModel !== undefined;
-		const contextWindow = (messageModel ?? this.model)?.contextWindow ?? 0;
+		const target =
+			messageModel === completedModel && completedModel ? completedModel : this._limitsModel(messageModel);
+		const contextWindow = target?.contextWindow ?? 0;
 
 		// Retained responses still describe the old context. Use branch order, since a new
 		// response can have the same timestamp as the compaction that preceded it.
@@ -5636,36 +5764,46 @@ export class AgentSession {
 		// Automatic cases 1 and 2: context overflow.
 		// A length stop is recoverable when output ended below the model's original desired limit,
 		// independent of the configured context size or any context-clamped provider request limit.
-		const currentProjection = projectionForAccounting(this.sessionManager);
-		const assistantIsProjected =
-			assistantEntryId === undefined ||
-			currentProjection.entries.some(
-				(entry) =>
-					entry.sourceEntry.id === assistantEntryId &&
-					entry.messages.some((message) => message.role === "assistant"),
-			);
+		const hidden = this._hiddenDeclarations;
+		const currentProjection = this._withPendingToolChanges(projectionForAccounting(this.sessionManager), target);
+		// An unjournaled host can deliver the completed response before appending it to agent state.
+		const messages = branch.length ? currentProjection.messages : this.agent.state.messages;
+		const source =
+			!branch.length && !messages.includes(assistantMessage) ? [...messages, assistantMessage] : messages;
+		const estimate = branch.length
+			? estimateProjectedContextTokens(currentProjection, hidden, target)
+			: estimateContextTokens(source, hidden, target);
+		const projectedAssistant =
+			assistantEntryId === undefined
+				? assistantMessage
+				: currentProjection.entries
+						.find((entry) => entry.sourceEntry.id === assistantEntryId)
+						?.messages.find((message) => message.role === "assistant");
 		const entriesAfterAssistant = assistantIndex >= 0 ? branch.slice(assistantIndex + 1) : [];
-		const hasPostAssistantContextEdit = entriesAfterAssistant.some((entry) => entry.type === "context_edit");
 		const latestAssistantEdit = entriesAfterAssistant
 			.filter(
 				(entry): entry is ContextEditEntry => entry.type === "context_edit" && entry.targetId === assistantEntryId,
 			)
 			.at(-1);
-		const assistantUsageMatchesProjection = assistantIsProjected && !hasPostAssistantContextEdit;
+		// Explicit provider failures can come from a routed API. Numeric receipts
+		// also need compatible metering and an unchanged measured prefix.
+		const { lastUsageIndex } = estimate;
+		const assistantUsageMatchesProjection =
+			sameModel && lastUsageIndex !== null && source[lastUsageIndex] === projectedAssistant;
 		const explicitOverflow = assistantMessage.stopReason === "error" && isContextOverflow(assistantMessage);
 		const contextOverflow =
 			sameModel &&
 			((explicitOverflow && latestAssistantEdit?.replacement !== null) ||
 				(assistantUsageMatchesProjection && isContextOverflow(assistantMessage, contextWindow)));
 		const recoverableLength =
-			sameModel && assistantIsProjected && isRecoverableLength(assistantMessage, messageModel.maxTokens);
+			sameModel && projectedAssistant !== undefined && isRecoverableLength(assistantMessage, messageModel.maxTokens);
 		if (contextOverflow || recoverableLength) {
 			const willRetry = assistantMessage.stopReason !== "stop";
 
 			// Case 2: the response completed successfully. Compact, but do not retry because
 			// agent.continue() cannot continue from a completed assistant response.
 			if (!willRetry) {
-				return await this._runAutoCompaction("overflow", false);
+				return await this._runAutoCompaction("overflow", false, completedModel ? target : undefined);
 			}
 
 			if (this._overflowRecoveryAttempted) {
@@ -5693,40 +5831,22 @@ export class AgentSession {
 			// Persistently omit the selected final attempt before post-run recovery compaction.
 			this._overflowRecoveryAttempted = true;
 			this._omitRecoveryAttempt(assistantMessage);
-			const retry = await this._runAutoCompaction("overflow", willRetry);
+			const retry = await this._runAutoCompaction("overflow", willRetry, target);
 			if (retry) this._failedResponse = assistantMessage;
 			return retry;
 		}
 
-		// Case 3: threshold compaction without retry.
-		// For error messages or all-zero usage messages, estimate from the last valid response.
-		// This ensures sessions that hit persistent API errors (e.g. 529) or malformed zero-usage
-		// responses can still compact and do not reset context accounting.
-		let contextTokens: number;
-		const projection = currentProjection;
-		const hasContextEdits = projection.entries.some((entry) => entry.sourceEntry.type === "context_edit");
-		const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
-		if (hasContextEdits) {
-			contextTokens = estimateProjectedContextTokens(
-				projection,
-				branch,
-				this._hiddenDeclarations,
-				messageModel ?? this.model,
-			).tokens;
-		} else if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
-			const messages = this.agent.state.messages;
-			const estimate = estimateContextTokens(messages, this._hiddenDeclarations, messageModel ?? this.model);
-			// An error can be new while the response supplying its usage predates compaction.
-			if (compactionIndex >= 0 && estimate.lastUsageIndex !== null) {
-				const usageId = this._findPersistedMessageEntryId(messages[estimate.lastUsageIndex]);
-				if (branch.findLastIndex((entry) => entry.id === usageId) < compactionIndex) return false;
-			}
-			contextTokens = estimate.tokens;
-		} else {
-			contextTokens = directContextTokens;
-		}
+		// A terminating tool result alone doesn't require another request. A tool
+		// declaration after the reply, however, can change the next request's budget.
+		const direct =
+			assistantUsageMatchesProjection &&
+			!currentProjection.entries.some((entry) => entry.sourceEntry.type === "context_edit") &&
+			!source
+				.slice(lastUsageIndex + 1)
+				.some((message) => message.role === "system" && (message.toolsAdded || message.toolsRemoved));
+		const contextTokens = direct ? estimate.usageTokens : estimate.tokens;
 		if (shouldCompact(contextTokens, contextWindow, settings)) {
-			return await this._runAutoCompaction("threshold", false);
+			return await this._runAutoCompaction("threshold", false, completedModel ? target : undefined);
 		}
 		return false;
 	}
@@ -5749,6 +5869,7 @@ export class AgentSession {
 		if (this._extensionRunner.isRetiring || this.workingSessionGate.lifecycle.exiting) return false;
 		const model = this.model;
 		const settings = this.settingsManager.getCompactionSettings(model);
+		const previousRequest = this._requestModel;
 		let abortController: AbortController | undefined;
 		let started = false;
 		let fromExtension = false;
@@ -5759,11 +5880,10 @@ export class AgentSession {
 				return false;
 			}
 
-			if (!requestModel && isVirtualModel(model)) {
-				const last = this._findLastAssistantMessage();
-				if (last) requestModel = this._modelForMessage(last);
-			}
-			const effectiveModel = requestModel ?? model;
+			// Recovery may already have removed the failed assistant. Its route still
+			// owns both the cut and the extension's view of the available context.
+			const effectiveModel = this._limitsModel(requestModel) ?? model;
+			this._requestModel = { catalog: effectiveModel, selection: this.model };
 			const { preparation, branchEntries } = this._prepareCompaction(settings, effectiveModel);
 			if (!preparation) {
 				return false;
@@ -5911,6 +6031,7 @@ export class AgentSession {
 			}
 			return false;
 		} finally {
+			this._requestModel = previousRequest;
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
 			}
@@ -6189,6 +6310,10 @@ export class AgentSession {
 				},
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
+				getModelToolDeclarations: () => {
+					const hidden = this._hiddenDeclarations;
+					return this.agent.state.tools.filter((tool) => !hidden.has(tool.name)).map(toToolDeclaration);
+				},
 				getToolRegistryVersion: () => this.toolRegistryVersion,
 				getSettings: () => this.settingsManager.getSettings(),
 				setActiveTools: (toolNames) => this._setActiveToolsFromExtension(toolNames),
@@ -6224,6 +6349,7 @@ export class AgentSession {
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},
+				getContextModel: () => this._limitsModel(),
 				getContextUsage: () => this.getContextUsage(),
 				compact: (options) => {
 					void (async () => {
@@ -6640,6 +6766,8 @@ export class AgentSession {
 			this._pendingToolNames.add(name);
 		}
 		this._buildRuntime({ activeToolNames, flagValues: previousFlagValues });
+		const target = this.routedModel?.model ?? this.model;
+		if (target && usesGoogleApiSelection(target)) await this._refreshGoogleApi(target);
 		// Tools registered in session_start are absent during the rebuild. Only those eligible
 		// under the old settings could have been deselected. Selected tools are already pending.
 		for (const name of previouslyDeclared) {
@@ -7200,6 +7328,7 @@ export class AgentSession {
 	}
 
 	getContextUsage(): ContextUsage | undefined {
+		const hidden = this._hiddenDeclarations;
 		const model = this._limitsModel();
 		const contextWindow = model?.contextWindow ?? 0;
 		if (!model || contextWindow <= 0) {
@@ -7214,10 +7343,11 @@ export class AgentSession {
 		}
 		const sessionId = this.sessionId;
 		const cached = this._contextUsageCache;
+		const budget = contextBudgetSnapshot(model);
 		// Entries are append-only. Reload/import replaces their objects even when IDs are reused.
 		// ponytail: only the last scalar is reused; a new leaf still scans raw ancestry. Optimize
 		// projection separately if first-read latency becomes a measured bottleneck.
-		if (cached?.sessionId === sessionId && cached.leaf === leaf && cached.value.contextWindow === contextWindow) {
+		if (cached?.sessionId === sessionId && cached.leaf === leaf && isDeepStrictEqual(cached.model, budget)) {
 			return { ...cached.value };
 		}
 
@@ -7252,13 +7382,13 @@ export class AgentSession {
 
 		const tokens = usageIsUnknown
 			? null
-			: estimateProjectedContextTokens(projection, branch, this._hiddenDeclarations, this.model).tokens;
+			: estimateProjectedContextTokens(this._withPendingToolChanges(projection, model), hidden, model).tokens;
 		const value: ContextUsage = {
 			tokens,
 			contextWindow,
 			percent: tokens === null ? null : (tokens / contextWindow) * 100,
 		};
-		this._contextUsageCache = leaf ? { sessionId, leaf, value } : undefined;
+		this._contextUsageCache = leaf ? { sessionId, leaf, model: budget, value } : undefined;
 		return { ...value };
 	}
 

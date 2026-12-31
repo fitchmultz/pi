@@ -1420,7 +1420,9 @@ Check `ctx.hasPendingMessages()` separately if queued messages should prevent qu
 
 ### ctx.getContextUsage()
 
-Returns current context usage for the active model. Uses last assistant usage when available, then estimates tokens for trailing messages.
+Returns current context usage for the active model. Uses the last applicable assistant usage, then estimates tokens for trailing messages.
+
+On Fitch Pi, `ctx.getContextModel?.()` returns the model used for that estimate. With a virtual selection, it returns the resolved physical model during request preparation and dispatch, including preflight compaction. Between requests it uses the latest successful response's physical model when available, otherwise the selection. Keep using `ctx.model` for selection-based settings.
 
 ```typescript
 const usage = ctx.getContextUsage();
@@ -2167,6 +2169,12 @@ Typical `sourceInfo` values:
 `pi.setActiveTools()` ignores unknown and `hidden` tools. Inactive tools with `codemode` or `deferred` exposure remain callable from codemode scripts unless their [`callers` list](#tool-exposure) excludes `"tools"`.
 
 `pi.getActiveTools()` omits pending tools, so adding to its result with `pi.setActiveTools([...pi.getActiveTools(), name])` keeps them. To replace the pending selection, pass an empty list, omit an active tool that was restored, or explicitly include the pending names you want to keep. The SDK's `session.setActiveToolsByName(names)` always drops pending names omitted from `names`.
+
+### pi.getModelToolDeclarations()
+
+Returns the bound session's current model-facing tool declarations as `Tool[]` from `@earendil-works/pi-ai`. It flushes pending tool loadout updates, includes prepared descriptions such as Codemode's return-value annotations, and excludes hidden declarations even if their tools are still active. Each declaration contains the name, description, parameter schema, and optional constrained sampling, without an executable handler.
+
+This optional API is available after the extension runtime is bound (for example, in `session_start` and command handlers). Use `pi.getModelToolDeclarations?.()` to distinguish a host without this API (`undefined`) from a session with no visible tool declarations (`[]`).
 
 ### pi.registerPendingNamespace(namespace, ready) / pi.getPendingNamespaces()
 

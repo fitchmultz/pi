@@ -252,15 +252,15 @@ describe("session context edits", () => {
 		const assistantId = session.appendMessage(response);
 		session.appendContextEdit(largeUserId, null);
 
-		const editedEstimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
+		const editedEstimate = estimateProjectedContextTokens(session.buildSessionProjection());
 		expect(editedEstimate.usageTokens).toBe(0);
 		expect(editedEstimate.tokens).toBeLessThan(100);
 
 		session.appendContextEdit(assistantId, null);
-		expect(estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch()).tokens).toBe(0);
+		expect(estimateProjectedContextTokens(session.buildSessionProjection()).tokens).toBe(0);
 	});
 
-	it("uses recent assistant usage without rereading compacted ancestry", () => {
+	it("uses recent assistant usage without scanning the measured prefix", () => {
 		const session = SessionManager.inMemory();
 		const archivedEntries = 1_000;
 		for (let i = 0; i < archivedEntries; i++) {
@@ -274,19 +274,22 @@ describe("session context edits", () => {
 		session.appendMessage(response);
 		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 
-		let archivedReads = 0;
-		const branch = new Proxy(session.getBranch(), {
+		const projection = session.buildSessionProjection();
+		const anchor = projection.messages.findIndex((message) => message.role === "assistant");
+		expect(anchor).toBeGreaterThan(0);
+		let prefixReads = 0;
+		projection.messages = new Proxy(projection.messages, {
 			get(target, key, receiver) {
 				const index = typeof key === "string" ? Number(key) : Number.NaN;
-				if (Number.isInteger(index) && index >= 0 && index < archivedEntries) archivedReads++;
+				if (Number.isInteger(index) && index >= 0 && index < anchor) prefixReads++;
 				return Reflect.get(target, key, receiver);
 			},
 		});
-		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), branch);
+		const estimate = estimateProjectedContextTokens(projection);
 		expect(estimate.usageTokens).toBe(4_100);
 		expect(estimate.trailingTokens).toBe(1);
 		expect(estimate.tokens).toBe(4_101);
-		expect(archivedReads).toBe(0);
+		expect(prefixReads).toBe(0);
 	});
 
 	// Regression for upstream #10287: recovery omissions must not replace valid usage with a raw estimate.
@@ -314,20 +317,20 @@ describe("session context edits", () => {
 			});
 			session.appendContextEdit(failedId, null);
 			session.appendContextEdit(resultId, null);
-			const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
+			const estimate = estimateProjectedContextTokens(session.buildSessionProjection());
 			expect(estimate).toMatchObject({ tokens: usage + 2, usageTokens: usage + 1, trailingTokens: 1 });
 		}
 	});
 
-	it.each(["prefix", "anchor", "suffix"] as const)("invalidates usage for a %s replacement", (target) => {
+	it.each(["prefix", "anchor", "suffix"] as const)("checks the measured prefix for a %s replacement", (target) => {
 		const session = SessionManager.inMemory();
 		const prefix = session.appendMessage({ role: "user", content: "old", timestamp: Date.now() });
 		const anchor = session.appendMessage(assistant("answer"));
 		const suffix = session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
 		session.appendContextEdit({ prefix, anchor, suffix }[target], { content: "replacement" });
-		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
-		expect(estimate.usageTokens).toBe(0);
-		expect(estimate.tokens).toBe(target === "anchor" ? 5 : 6);
+		const estimate = estimateProjectedContextTokens(session.buildSessionProjection());
+		expect(estimate.usageTokens).toBe(target === "suffix" ? 11 : 0);
+		expect(estimate.tokens).toBe(target === "suffix" ? 14 : target === "anchor" ? 5 : 6);
 	});
 
 	// Regression for upstream #9409: replayed reasoning stays in context estimates and enforces the replay ceiling.
@@ -348,7 +351,7 @@ describe("session context edits", () => {
 		expect(trailingPreparation?.firstKeptEntryId).toBe(signedId);
 
 		const nextId = session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
-		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
+		const estimate = estimateProjectedContextTokens(session.buildSessionProjection());
 		expect(estimate.tokens).toBe(type === "thinking" ? 100_002 : 100_004);
 		// With a later safe user boundary, the overflowing signature entry is excluded from the retained tail.
 		const preparation = prepareCompaction(session.getBranch(), DEFAULT_COMPACTION_SETTINGS);
@@ -405,7 +408,7 @@ describe("session context edits", () => {
 		session.appendMessage(response);
 		session.appendCompaction("small summary", userId, 50_001);
 
-		const estimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
+		const estimate = estimateProjectedContextTokens(session.buildSessionProjection());
 		expect(estimate.usageTokens).toBe(0);
 		expect(estimate.tokens).toBeLessThan(100);
 	});
@@ -427,10 +430,10 @@ describe("session context edits", () => {
 		const userId = session.appendMessage({ role: "user", content: "ask", timestamp: Date.now() });
 		session.appendMessage(assistant("done"));
 		session.appendContextEdit(userId, { content: "ask" });
+		expect(estimateProjectedContextTokens(session.buildSessionProjection()).usageTokens).toBe(11);
+		session.appendContextEdit(userId, { content: "edited question" });
 
-		expect(
-			estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch()).tokens,
-		).toBeGreaterThan(10_000);
+		expect(estimateProjectedContextTokens(session.buildSessionProjection()).tokens).toBeGreaterThan(10_000);
 	});
 
 	it("does not advance past a boundary replacement of the candidate input", () => {

@@ -53,6 +53,7 @@ import {
 	recordSignedToolOutputs,
 	resolveOpenAIResponsesContext,
 	resolveResponsesReasoning,
+	responsesBudgetTranscript,
 } from "./openai-responses-shared.ts";
 import {
 	OpenAIResponsesWebSocketServerError,
@@ -371,7 +372,9 @@ export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOption
 	getClientApiKey(model.provider, options?.apiKey, options?.headers);
 
 	const base = {
-		...buildBaseOptions(model, context, options, options?.apiKey),
+		...buildBaseOptions(model, context, options, options?.apiKey, (candidate) =>
+			responsesBudgetTranscript(model, candidate, getCompat(model)),
+		),
 		toolChoice: options?.toolChoice,
 	} satisfies OpenAIResponsesOptions;
 	const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;
