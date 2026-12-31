@@ -798,8 +798,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "readiness installs what the parts published before the first request",
 		file: `${H}/runtime.ts`,
-		find: "applyPlugins();",
-		replace: "",
+		find: "\t\t\t\tapplyPlugins();\n\t\t\t\tif (opened.value.parts.models !== models) continue;",
+		replace: "\t\t\t\tif (opened.value.parts.models !== models) continue;",
 		tests: RUNTIME,
 		fails: "the first request includes the published tool",
 	},
@@ -933,24 +933,40 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§7: readiness waits for the settings applied",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation, expectedModel);\n",
+		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation ?? undefined, expectedModel);\n",
 		replace: "",
 		tests: RUNTIME,
 	},
 	{
 		rule: "§7: readiness waits for the settings applied at every ready, not only the first",
 		file: `${H}/runtime.ts`,
-		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation, expectedModel);\n",
+		find: "\t\t\t\tawait opened.value.settings.applied(bound, conversation ?? undefined, expectedModel);\n",
 		replace:
-			"\t\t\t\tif ((ready as unknown as { done?: true }).done === undefined) await opened.value.settings.applied(bound, conversation, expectedModel);\n\t\t\t\t(ready as unknown as { done?: true }).done = true;\n",
+			"\t\t\t\tif ((ready as unknown as { done?: true }).done === undefined) await opened.value.settings.applied(bound, conversation ?? undefined, expectedModel);\n\t\t\t\t(ready as unknown as { done?: true }).done = true;\n",
 		tests: RUNTIME,
 	},
 	{
 		rule: "§7: readiness waits for the parts again when they changed during the settings wait",
 		file: `${H}/runtime.ts`,
-		find: "if (opened.value.parts.generation === generation && settings.value === chosen) break;",
-		replace: "if (settings.value === chosen) break;",
+		find: "if (opened.value.parts.generation !== generation || settings.value !== current) continue;",
+		replace: "if (settings.value !== current) continue;",
 		tests: RUNTIME,
+	},
+	{
+		rule: "a submit waits for its own missing model while its provider reloads",
+		file: `${H}/runtime.ts`,
+		find: "if (provider === undefined || !reloading.has(provider)) break;",
+		replace: "if (provider === undefined || reloading.has(provider)) break;",
+		tests: ["plugins/providers/test/end-to-end.test.ts"],
+		fails: "ready during provider reload: no_model",
+	},
+	{
+		rule: "a submit to another conversation waits for its model provider, not the main one's",
+		file: `${H}/runtime.ts`,
+		find: "const key = conversation ?? known?.main;",
+		replace: "const key = known?.main;",
+		tests: ["plugins/providers/test/end-to-end.test.ts"],
+		fails: "ready during provider reload: no_model",
 	},
 	{
 		rule: "§6: the follower takes the models' changes (a waiting choice written once offered)",
@@ -1251,9 +1267,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1496: a send's mentions are expanded after the one readiness, never before the holding",
 		file: `${H}/runtime.ts`,
-		find: "await ready(context, conversation, expectedModel);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
+		find: "await ready(context, conversation ?? null, expectedModel);\n\t\t\trefuseEnded();\n\t\t\tconst expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);",
 		replace:
-			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context, conversation, expectedModel);\n\t\t\trefuseEnded();",
+			"const expanded = mentions === undefined ? { text, mentions: NO_MENTIONS } : await mentions(deadline, context);\n\t\t\tawait ready(context, conversation ?? null, expectedModel);\n\t\t\trefuseEnded();",
 		tests: RUNTIME,
 		fails: "not before the holding came",
 	},

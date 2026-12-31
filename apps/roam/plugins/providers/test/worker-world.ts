@@ -38,14 +38,14 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { workerRuntime } from "../../../test/base.ts";
 import { fauxWorker } from "../../../test/faux-model-provider.ts";
-import { type Held, harnessFacet, pairOf } from "../../../test/harness-world.ts";
+import { harnessFacet, pairOf } from "../../../test/harness-world.ts";
 import providersWorker from "../worker.ts";
 
 /** A session's worker linked to a test server, and what the test sets. */
 export type WorkerWorld = {
 	readonly host: Host<PiRoamPrincipal>;
-	/** Publishes `held` with the session's objects as the holding's value. */
-	hold(held: Held): void;
+	/** Publishes the held things and any reloading things with the session's objects. */
+	hold(held: Pick<Holding, "things" | "reloading">): void;
 	/** Publishes the session's settings. */
 	settle(settings: SessionSettings): void;
 	/** The open harness, once it is open. */
@@ -111,7 +111,7 @@ export async function workerWorld(
 	const pair = await pairOf(host, server, session, context);
 	return {
 		host,
-		hold: (held) => writables.holding?.set({ ...pair, things: held.things }),
+		hold: (held) => writables.holding?.set({ ...pair, ...held }),
 		settle: (settings) => writables.settings?.set(settings),
 		harness: async (ctx) => {
 			const harness = await host.registry(SessionHarness, ctx);

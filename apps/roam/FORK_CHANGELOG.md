@@ -16,3 +16,4 @@
 - Give rail rows, pane controls, settings rows, and other primary controls at least 44 CSS pixels of touch area on coarse-pointer screens, including unfolded foldables, without changing mouse and trackpad layouts.
 - Send review drafts, document comments, board selections, and widget actions into a busy session at its next step. Explicit Queue still waits for the run to finish.
 - The composer's context meter uses Durable's estimate of the committed context, including edits and provider summaries, without loading older transcript pages. The meter refreshes when the active model's catalog entry changes, even if its ID stays the same.
+- Running sessions update model availability when provider request code is removed or restored. If a reload briefly interrupts a conversation's selected provider, sending or continuing can wait for it within the existing readiness limit without delaying other conversations.

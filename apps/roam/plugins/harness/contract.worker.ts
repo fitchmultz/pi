@@ -31,6 +31,7 @@ import type {
 	NativeWatchable,
 	Reference,
 	TableItem,
+	ThingId,
 	Watchable,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
@@ -184,6 +185,8 @@ export type Holding = {
 	 * (by depth, then id); a slot whose list didn't change keeps its array.
 	 */
 	readonly things: ReadonlyMap<string, readonly HeldThing[]>;
+	/** Previously held things whose binding went back to loading and has not been republished. Not a grant. */
+	readonly reloading?: ReadonlySet<ThingId>;
 };
 
 /**

@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { createModels, loadProvider, WorkerBusy } from "@earendil-works/pi-roam/v1/worker";
 import {
+	againWhen,
 	type InterfaceHeld,
 	lazyKindHarness,
 	SessionHarness,
@@ -95,7 +96,11 @@ export default defineFacet((host, self) => {
 		object.on(harness, () => warming.reconcile());
 		thingHarness(object, ModelProvider, (things, objects) => {
 			heldKinds = new Map(things.map(({ thing, kind }) => [thing, kind]));
-			usable = things.filter((held) => held.granted.has("use") && code.value.has(held.kind));
+			const withUse = things.filter(({ granted }) => granted.has("use"));
+			const kinds = [...new Set(withUse.map(({ kind }) => kind))];
+			const entries = code.value;
+			const withCode = new Set(kinds.filter((kind) => entries.has(kind)));
+			usable = withUse.filter(({ kind }) => withCode.has(kind));
 			inUse.keep(usable);
 			const providers = usable.map((held) => inUse.provider(held));
 			refreshes = createModels();
@@ -111,6 +116,13 @@ export default defineFacet((host, self) => {
 				providers,
 				again: (refresh) => {
 					const stop = inUse.listen(refresh);
+					// Same-kind replacements are loaded at dispatch; only changes to what this give can offer matter here.
+					const stopCode =
+						kinds.length === 0
+							? undefined
+							: againWhen([code], (next) => kinds.some((kind) => next.has(kind) !== withCode.has(kind)))(
+									refresh,
+								);
 					// "Keep cache warm" turned off ends the provider's runs at once, not at their next refresh.
 					const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
 					const follow = async ({ ref }: InterfaceHeld<typeof ModelProvider>) => {
@@ -131,6 +143,7 @@ export default defineFacet((host, self) => {
 						});
 					}
 					return () => {
+						stopCode?.();
 						stop();
 						cancel();
 					};

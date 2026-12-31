@@ -10,11 +10,13 @@ import { setTimeout as deadline } from "node:timers/promises";
 import {
 	type Context,
 	BACKGROUND_CONTEXT as context,
+	contribute,
 	defineFacet,
 	until,
 	type WorkspaceId,
 	withCancel,
 } from "@earendil-works/pi-roam/v1";
+import { type ConversationKey, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ids, ROOT_CONVERSATION, testModelProvider, within } from "@earendil-works/pi-roam/v1/testing";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-roam/v1/worker";
 import type { KnownSettings, OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -22,12 +24,13 @@ import {
 	type HeldThing,
 	InterfaceHarnessParts,
 	interfaceSlot,
+	SessionModelCatalog,
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { FAUX_MODELS, FauxModelProvider, fauxServer, scripted } from "../../../test/faux-model-provider.ts";
+import { FAUX_MODELS, FauxModelProvider, fauxServer, fauxWorker, scripted } from "../../../test/faux-model-provider.ts";
 import { SENDER } from "../../../test/harness-world.ts";
 import { ModelDefinitions } from "../contract.server.ts";
-import { type ModelId, ModelProvider, type ProviderId } from "../contract.ts";
+import { type ModelId, ModelProvider, type ProviderId, SessionModels } from "../contract.ts";
 import { ModelProviderCode } from "../contract.worker.ts";
 import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
@@ -86,11 +89,15 @@ const choosing = (provider: ProviderId, model: ModelId): KnownSettings => ({
 	main: ids.conversation("1"),
 });
 
+/** Submits `text` and waits for its answer. */
+async function answerTo(harness: OpenHarness, text: string, requestId: string, conversation?: ConversationKey) {
+	const id = await harness.submit(conversation, { text, requestId, author: SENDER }, context);
+	return (await harness.durable.submission(id, context))!.wait(within(`the answer to ${text}`, context));
+}
+
 /** Submits `text` to the main conversation and waits for it to settle: its status. */
 async function submitted(harness: OpenHarness, text: string, requestId: string): Promise<string> {
-	const id = await harness.submit(undefined, { text, requestId, author: SENDER }, context);
-	return (await (await harness.durable.submission(id, context))!.wait(within(`the answer to ${text}`, context)))
-		.status;
+	return (await answerTo(harness, text, requestId)).status;
 }
 
 describe("the providers on the real harness", () => {
@@ -256,6 +263,172 @@ describe("the providers on the real harness", () => {
 		);
 		assert.equal(await submitted(harness, "two", "r2"), "done");
 		assert.equal(loads, 1);
+	});
+
+	it("restores a selected model when its kind's request code returns after a reload gap", async () => {
+		const ann = await s.person("Ann");
+		const session = await s.session("s1");
+		const thing = await testModelProvider(s, { workspace: session, by: ann }, context);
+		const w = await workerWorld(s.host, session, context);
+		worker = w;
+		const { context: holds, cancel } = withCancel(context);
+		const model = own.model("faux-1");
+		const release = Promise.withResolvers<void>();
+		// Only the request code changes. The server still offers the same definition through the same live Use hold.
+		const facet = (open: () => Promise<void>) =>
+			defineFacet((host) =>
+				contribute(host, "pi.test-model-provider.request-code", (object) => {
+					object.open(open, () => {});
+					object.contribute(ModelProviderCode, [{ kind: FauxModelProvider.name, load: async () => scripted() }]);
+				}),
+			);
+		try {
+			await w.reload(
+				"pi.test-model-provider",
+				facet(async () => {}),
+				context,
+			);
+			const code = await w.host.registry(ModelProviderCode, context);
+			await until(code, (value) => value.has(FauxModelProvider.name), within("initial request code", context));
+			const provider = await held(w, session, thing, holds);
+			w.hold({ things: listed([provider]) });
+			w.settle(choosing(thing, model));
+			const harness = await w.harness(context);
+			const catalog = await w.host.registry(SessionModelCatalog, context);
+			const waitForWithdrawal = () =>
+				until(
+					catalog,
+					(value) => value?.harness === harness && value.models.getModel(thing, model) === undefined,
+					within("model withdrawn", context),
+				);
+			assert.equal(await submitted(harness, "first", "r1"), "done");
+			await w.reload(
+				"pi.test-model-provider",
+				facet(() => release.promise),
+				context,
+			);
+			await until(code, (value) => !value.has(FauxModelProvider.name), within("request code withdrawn", context));
+			await waitForWithdrawal();
+			release.resolve();
+			await until(code, (value) => value.has(FauxModelProvider.name), within("replaced request code", context));
+			const resumed = await answerTo(harness, "after reload", "r2");
+			assert.equal(
+				resumed.status,
+				"done",
+				`the selected model answered after request code returned: ${resumed.status === "unanswered" ? resumed.reason : resumed.status}`,
+			);
+			assert.equal(harness.models.getModel(thing, model)?.id, model);
+
+			await w.reload(
+				"pi.test-model-provider",
+				defineFacet(() => {}),
+				context,
+			);
+			await waitForWithdrawal();
+			assert.equal(code.value.has(FauxModelProvider.name), false);
+			assert.equal(provider.ref.state.value.kind, "live");
+			assert.equal(provider.granted.has("use"), true);
+			const withdrawn = await answerTo(harness, "after withdrawal", "r3");
+			assert.equal(withdrawn.status, "unanswered");
+			assert.equal(withdrawn.reason, "no_model");
+			const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
+			assert.deepEqual((await root.agent(context)).model, { provider: thing, modelId: model });
+		} finally {
+			release.resolve();
+			cancel();
+		}
+	});
+
+	it("waits only for the conversation whose model provider is reloading", async () => {
+		const ann = await s.person("Ann");
+		const session = await s.session("s1");
+		const thing = await testModelProvider(s, { workspace: session, by: ann }, context);
+		const other = await testModelProvider(s, { workspace: session, by: ann }, context);
+		const w = await workerWorld(s.host, session, context);
+		worker = w;
+		const { context: holds, cancel } = withCancel(context);
+		try {
+			const provider = await held(w, session, thing, holds);
+			const healthy = await held(w, session, other, holds);
+			const model = own.model("faux-1");
+			const picked = choosing(other, model);
+			w.hold({ things: listed([provider, healthy]) });
+			w.settle(picked);
+			const harness = await w.harness(context);
+			const branch = await harness.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+			const key = conversationKey(branch.id);
+			w.settle({
+				...picked,
+				conversations: new Map([
+					[ROOT_CONVERSATION, { model: picked.model }],
+					[key, { model: { provider: thing, model, thinking: "off" } }],
+				]),
+			});
+			assert.equal((await answerTo(harness, "first", "r1", key)).status, "done");
+			assert.deepEqual((await branch.agent(context)).model, { provider: thing, modelId: model });
+			const catalog = await w.host.registry(SessionModelCatalog, context);
+			const offered = await w.host.get(SessionModels, { workspace: session, agents: "own" }, holds);
+			const code = await w.host.registry(ModelProviderCode, context);
+			w.hold({ things: listed([healthy]), reloading: new Set([thing]) });
+			await until(
+				catalog,
+				(value) => value?.harness === harness && value.models.getModel(thing, model) === undefined,
+				within("worker model withdrawn", context),
+			);
+			await until(offered.complete, Boolean, within("server model list complete", context));
+			assert.ok(offered.providers.value.includes(thing));
+			assert.deepEqual(await offered.definition!({ provider: thing, model }, context), FAUX_MODELS[0]);
+			assert.equal(code.value.has(FauxModelProvider.name), true);
+
+			// Another reload withdraws and restores the request code before the very same Use hold recovers.
+			await w.reload(
+				"pi.test-model-provider",
+				defineFacet(() => {}),
+				context,
+			);
+			assert.equal(code.value.has(FauxModelProvider.name), false);
+			await w.reload("pi.test-model-provider", fauxWorker, context);
+			assert.equal(code.value.has(FauxModelProvider.name), true);
+
+			let admitted = false;
+			const waiting = harness.submit(
+				key,
+				{ text: "during reload", requestId: "r2", author: SENDER },
+				within("the submit to the reloading provider", holds),
+			);
+			void waiting.then(
+				() => {
+					admitted = true;
+				},
+				() => {},
+			);
+			const unaffected = await answerTo(harness, "healthy during reload", "r3");
+			assert.equal(unaffected.status, "done", "an unrelated conversation answers while the provider is reloading");
+			const admittedEarly = admitted;
+			w.hold({ things: listed([provider, healthy]) });
+			const admission = await waiting;
+			const answer = await (await harness.durable.submission(admission, context))!.wait(
+				within("the resumed answer to the reloading provider", holds),
+			);
+			assert.ok(
+				!admittedEarly,
+				`ready during provider reload: ${answer.status === "unanswered" ? answer.reason : answer.status}`,
+			);
+			assert.equal(answer.status, "done");
+
+			const by = { kind: "person", person: ann.person } as const;
+			await s.things.setRole(
+				{ workspace: session, thing, party: { kind: "agent", session }, role: "none", source: by, by },
+				context,
+			);
+			await until(provider.ref.state, (state) => state.kind === "failed", within("Use withdrawn", context));
+			w.hold({ things: listed([healthy]) });
+			const withdrawn = await answerTo(harness, "after losing Use", "r4", key);
+			assert.equal(withdrawn.status, "unanswered");
+			assert.equal(withdrawn.reason, "no_model");
+		} finally {
+			cancel();
+		}
 	});
 
 	it("makes a submit already waiting for another part follow a model chosen meanwhile (Astra's recheck)", async () => {
