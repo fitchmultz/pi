@@ -173,9 +173,24 @@
 	flex: 1 1 0;
 }
 
+.bounded:has([data-connection]) > [data-account] {
+	min-inline-size: var(--semantic-dimension-size-x-large);
+}
+
 .bounded [data-connection] {
 	min-inline-size: 20px;
 	max-block-size: 100%;
+}
+
+/* Offline's action label gives up room before the account and status icons. */
+.bounded [data-connection-reconnect] {
+	flex: 1 1 0;
+	min-inline-size: var(--semantic-dimension-size-small);
+}
+
+.bounded [data-connection-reconnect] > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 /* The title takes the room the slots leave, never theirs: a long name gives way, never the controls. Without a title

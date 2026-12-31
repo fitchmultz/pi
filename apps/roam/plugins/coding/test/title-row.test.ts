@@ -1,14 +1,16 @@
-// The session grid shares the title row only if each top group has a continuous free span wide enough for
-// its controls and the row fits the scaled tab height. All bands move together. Adding tabs never moves them.
+// Coding's desktop session grid shares the title row only when every top group fits. Its bands move together
+// and never move down for a new tab. Within a session, the pane header keeps + reachable above narrow view tabs.
 // Skipped without PI_ROAM_BROWSER_TESTS=1 and CHROMIUM_BIN.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Me, type ThingId } from "@earendil-works/pi-roam/v1";
+import { Me, type SessionId, sessionOf, type ThingId } from "@earendil-works/pi-roam/v1";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { BROWSER_SKIP, DESKTOP } from "@earendil-works/pi-roam/v1/testing";
 import { address, areaWorld, makeDocument, noErrors, thingPane, writeCall } from "../../../test/coding-area.ts";
-import type { CodingWorld } from "../../../test/coding-world.ts";
+import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
 import { PAINTED } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { type Area, setTitlebarArea } from "../../../test/titlebar-area.ts";
 
 /** A window as wide as a laptop's, the rail expanded beside the session. */
@@ -35,6 +37,7 @@ function group(n: number, tabs: readonly string[]): Node {
 
 /** The transcript's pane. */
 const TRANSCRIPT = "transcript";
+const SESSION_LAYOUT = "[data-coding-sessions] [data-title-row]";
 
 /** The coding world open at Deploy fix with `count` documents, a card in its conversation opening each. */
 async function world(count: number): Promise<{ readonly w: CodingWorld; readonly things: readonly ThingId[] }> {
@@ -71,27 +74,49 @@ async function store(w: CodingWorld, things: readonly ThingId[], tree: Node, las
 	return key;
 }
 
-/** Opens the page anew with the stored tree, in the titlebar area `area` (`undefined`: a browser's). */
-async function show(
-	w: CodingWorld,
-	things: readonly ThingId[],
-	tree: Node,
-	last: string,
-	area: Area | undefined,
-): Promise<void> {
+/** Sets up the desktop grid by splitting two real sessions, then stores the test's arrangement. */
+async function showSessions(w: CodingWorld, tree: Node, area?: Area): Promise<void> {
 	const { browser } = w.page;
-	await store(w, things, tree, last);
-	await w.page.open(address([w.pi, w.p3, w.deployFix]));
-	await browser.wait(`document.querySelector("[data-coding-area] [data-title-row]") !== null`);
+	const url = w.at([w.pi, w.p3, w.deployFix]);
+	const frame = `[data-coding-session="${w.deployFix}"]`;
+	const loose = `[data-coding-row="${w.loose}"]`;
+	await w.page.open(url);
+	await browser.wait(`document.querySelector('${frame} [data-composer]') && document.querySelector('${loose}')`);
+	const bounds = await browser.box(frame);
+	await browser.drag(loose, bounds.x + bounds.width - 40, bounds.y + bounds.height / 2);
+	const key = `Object.keys(localStorage).find(key => key.includes(":pi.coding.session-grid:"))`;
+	await browser.wait(`${key} !== undefined`);
+	await browser.evaluate(`(() => {
+		const key = ${key};
+		const record = JSON.parse(localStorage.getItem(key));
+		localStorage.setItem(key, JSON.stringify({ ...record, value: ${JSON.stringify(tree)} }));
+	})()`);
+	await w.page.open(url);
+	await browser.wait(`document.querySelector("${SESSION_LAYOUT}") !== null`);
 	await setTitlebarArea(browser, area);
-	await browser.evaluate(PAINTED);
+}
+
+/** Makes extra sessions in the rail without opening their workers. */
+function makeSessions(w: CodingWorld, count: number): Promise<SessionId[]> {
+	return w.store(async (store, ctx) => {
+		const sessions: SessionId[] = [];
+		for (let i = 0; i < count; i++) {
+			const id = await store.makeWorkspace(
+				{ kind: SessionWorkspace.name, workspace: w.pi, name: `Release checklist ${i + 1}`, input: {}, by: BY },
+				ctx,
+			);
+			sessions.push(sessionOf(id));
+		}
+		return sessions;
+	});
 }
 
 /** The row, the composition's decision and each top band with its group, as drawn. */
 type Drawn = {
 	readonly row: { readonly top: number; readonly bottom: number };
-	/** A tab's own height: a large control's less an x-small padding (tab-bar.module.css's `--tab-height`). */
+	/** The tab's height and its inset from the band's edge. */
 	readonly tabHeight: number;
+	readonly tabInset: number;
 	readonly place: string | null;
 	readonly bands: readonly {
 		readonly top: number;
@@ -110,7 +135,7 @@ type Drawn = {
 function drawn(w: CodingWorld): Promise<Drawn> {
 	return w.page.browser.evaluate<Drawn>(`(() => {
 		const bar = document.querySelector("[data-title-bar]").getBoundingClientRect();
-		const root = document.querySelector("[data-coding-area] [data-title-row]");
+		const root = document.querySelector("${SESSION_LAYOUT}");
 		const bands = [...root.querySelectorAll("[data-pane-tabs][data-top-band]")].map((band) => {
 			const box = band.getBoundingClientRect();
 			const group = band.parentElement.getBoundingClientRect();
@@ -120,11 +145,14 @@ function drawn(w: CodingWorld): Promise<Drawn> {
 			return { top: box.top, bottom: box.bottom, tabs, groupTop: group.top, groupLeft: group.left, groupRight: group.right, controlsRight };
 		});
 		const probe = document.createElement("div");
-		probe.style.blockSize = "calc(var(--semantic-dimension-size-large) - var(--semantic-dimension-space-padding-x-small))";
-		document.body.append(probe);
+		probe.style.position = "absolute";
+		root.append(probe);
+		probe.style.blockSize = "calc(var(--tab-height) - 2 * var(--semantic-dimension-space-padding-xx-small))";
 		const tabHeight = probe.getBoundingClientRect().height;
+		probe.style.blockSize = "var(--semantic-dimension-space-padding-xx-small)";
+		const tabInset = probe.getBoundingClientRect().height;
 		probe.remove();
-		return { row: { top: bar.top, bottom: bar.bottom }, tabHeight, place: root.getAttribute("data-title-row"), bands };
+		return { row: { top: bar.top, bottom: bar.bottom }, tabHeight, tabInset, place: root.getAttribute("data-title-row"), bands };
 	})()`);
 }
 
@@ -136,7 +164,7 @@ function freeOverLastGroup(w: CodingWorld): Promise<number> {
 		const lefts = [...bar.querySelectorAll("[data-title-bar-slot]")]
 			.filter(slot => slot.getBoundingClientRect().width > 0)
 			.map(slot => slot.getBoundingClientRect().left);
-		const bands = document.querySelectorAll("[data-coding-area] [data-pane-tabs][data-top-band]");
+		const bands = document.querySelectorAll("${SESSION_LAYOUT} [data-pane-tabs][data-top-band]");
 		const group = bands[bands.length - 1].parentElement.getBoundingClientRect();
 		return Math.min(group.right, Math.min(...lefts) - gap) - group.left;
 	})()`);
@@ -160,7 +188,11 @@ function assertUp(seen: Drawn, what: string): void {
 		assert.equal(Math.round(band.bottom), Math.round(seen.row.bottom), `${what}: to the row's bottom`);
 		for (const tab of band.tabs) {
 			assert.equal(Math.round(tab.bottom - tab.top), Math.round(seen.tabHeight), `${what}: a tab of its own height`);
-			assert.equal(Math.round(tab.bottom), Math.round(seen.row.bottom), `${what}: a tab at the band's bottom`);
+			assert.equal(
+				Math.round(tab.bottom + seen.tabInset),
+				Math.round(seen.row.bottom),
+				`${what}: the tab's bottom inset stays inside the row`,
+			);
 		}
 		assert.equal(Math.round(band.groupTop), Math.round(seen.row.bottom), `${what}: its group below the row`);
 	}
@@ -179,33 +211,34 @@ function assertDown(seen: Drawn, what: string): void {
 
 describe("the session's grid in the window's top row", { skip: BROWSER_SKIP }, () => {
 	it("puts every top band in the row, every top group's content from its bottom, in a browser and an app's window", async () => {
-		const { w, things } = await world(2);
+		const w = await codingWorld(VIEWPORT);
 		try {
+			const [extra] = await makeSessions(w, 1);
 			const tree: Node = {
 				kind: "split",
 				direction: "row",
 				children: [
-					group(1, [TRANSCRIPT]),
+					group(1, [w.deployFix]),
 					{
 						kind: "split",
 						direction: "column",
-						children: [group(2, [thingPane(things[0]!)]), group(3, [thingPane(things[1]!)])],
+						children: [group(2, [w.loose]), group(3, [extra!])],
 						sizes: [0.5, 0.5],
 					},
 				],
-				sizes: [0.6, 0.4],
+				sizes: [0.5, 0.5],
 			};
 			const areas: readonly (Area | undefined)[] = [
 				undefined,
 				{ x: 190, y: 0, width: VIEWPORT.width - 190, height: 52 },
 				{ x: 0, y: 0, width: VIEWPORT.width - 146, height: 48 },
 			];
-			await show(w, things, tree, "g-0000000000000003", undefined);
+			await showSessions(w, tree);
 			for (const area of areas) {
 				await setTitlebarArea(w.page.browser, area);
 				const seen = await drawn(w);
 				assertUp(seen, JSON.stringify(area ?? "browser"));
-				// The transcript's group and the right column's first: the lower group's band is its group's.
+				// The left group and the right column's first: the lower group's band stays with its group.
 				assert.equal(seen.bands.length, 2, "two top bands");
 			}
 			noErrors(w);
@@ -256,7 +289,7 @@ describe("the session's grid in the window's top row", { skip: BROWSER_SKIP }, (
 		}
 	});
 
-	it("keeps the bands down and the + menu reachable by scrolling a group narrower than its controls", async () => {
+	it("keeps the pane header's + menu reachable when view tabs are in a narrow group", async () => {
 		const { w, things } = await world(3);
 		try {
 			const tree: Node = {
@@ -267,31 +300,15 @@ describe("the session's grid in the window's top row", { skip: BROWSER_SKIP }, (
 			};
 			const { browser } = w.page;
 			await browser.size({ ...VIEWPORT, width: 900 });
-			await show(w, things.slice(0, 2), tree, "g-0000000000000001", undefined);
-			const add = "[data-coding-add='g-0000000000000001']";
+			await store(w, things.slice(0, 2), tree, "g-0000000000000001");
+			await w.page.open(address([w.pi, w.p3, w.deployFix], ["~thing", things[1]!]));
+			const add = "[data-coding-pane-header] [data-coding-add='g-0000000000000001']";
 			await browser.wait(`document.querySelector("${add}") !== null`);
-			const seen = await drawn(w);
-			assert.equal(seen.place, "down");
-			const band = seen.bands[0]!;
-			assert.equal(band.top, seen.row.bottom);
-			assert.ok(band.groupRight - band.groupLeft < 64, "the split at its narrow end");
-			// A scripted click scrolls even an overflow:hidden ancestor. Use a real wheel and hit test first.
-			const button = await browser.box(add);
-			const x = (band.groupLeft + band.groupRight) / 2;
-			const y = button.y + button.height / 2;
-			await browser.call("Input.dispatchMouseEvent", {
-				type: "mouseWheel",
-				x,
-				y,
-				deltaX: button.x + button.width / 2 - x,
-				deltaY: 0,
-			});
-			await browser.wait(`(() => {
-				const button = document.querySelector("${add}");
-				const box = button.getBoundingClientRect();
-				return box.left >= ${band.groupLeft} && box.right <= ${band.groupRight}
-					&& button.contains(document.elementFromPoint(box.left + box.width / 2, ${y}));
-			})()`);
+			const band = "[data-pane-group='g-0000000000000001'] [data-pane-tabs]";
+			await browser.wait(`document.querySelector("${band} [data-cut]") !== null`);
+			const { y } = await browser.box(band);
+			const bar = await browser.box("[data-title-bar]");
+			assert.ok(y >= bar.y + bar.height, "view tabs remain below the window controls");
 			await browser.click(add);
 			const unopened = `[data-coding-add-thing='${things[2]}']`;
 			await browser.settled(unopened);
@@ -306,15 +323,15 @@ describe("the session's grid in the window's top row", { skip: BROWSER_SKIP }, (
 	});
 
 	it("requires 200 px free above each top group, even when the rest of the row is empty", async () => {
-		const { w, things } = await world(2);
+		const w = await codingWorld(VIEWPORT);
 		try {
 			const tree: Node = {
 				kind: "split",
 				direction: "row",
-				children: [group(1, [TRANSCRIPT]), group(2, [thingPane(things[0]!), thingPane(things[1]!)])],
+				children: [group(1, [w.deployFix]), group(2, [w.loose])],
 				sizes: [0.6, 0.4],
 			};
-			await show(w, things, tree, "g-0000000000000002", undefined);
+			await showSessions(w, tree);
 			for (const [free, place] of [
 				[0, "down"],
 				[LEAST_FREE - 1, "down"],
@@ -336,13 +353,13 @@ describe("the session's grid in the window's top row", { skip: BROWSER_SKIP }, (
 	});
 
 	it("lowers the bands when the tabs outgrow a fixed shell row and raises them again on reset", async () => {
-		const { w, things } = await world(1);
+		const w = await codingWorld(VIEWPORT);
 		try {
-			const tree = group(1, [thingPane(things[0]!), TRANSCRIPT]);
-			await show(w, things, tree, "g-0000000000000001", { x: 0, y: 0, width: VIEWPORT.width - 80, height: 48 });
+			const tree = group(1, [w.loose, w.deployFix]);
+			await showSessions(w, tree, { x: 0, y: 0, width: VIEWPORT.width - 80, height: 48 });
 			const { browser } = w.page;
 			await browser.click("[data-coding-rail-collapse]");
-			await browser.wait('document.querySelector("[data-title-bar-title]") !== null');
+			await browser.wait('document.querySelector("[data-coding-sidebar][data-collapsed]") !== null');
 			for (const size of [125, 150, 200, 100]) {
 				await browser.evaluate(`void (document.documentElement.style.fontSize = "${size}%")`);
 				await browser.evaluate(PAINTED);
@@ -354,14 +371,15 @@ describe("the session's grid in the window's top row", { skip: BROWSER_SKIP }, (
 					assertDown(seen, `${size}%`);
 					assert.equal(
 						await browser.evaluate(`(() => {
-							const title = document.querySelector("[data-title-bar-title]").getBoundingClientRect();
+							const band = document.querySelector("${SESSION_LAYOUT} [data-pane-tabs]");
+							const { left, right } = band.getBoundingClientRect();
 							const y = ${seen.row.bottom} + 1;
-							for (let x = title.left; x < title.right; x++)
+							for (let x = left + 1; x < right - 1; x++)
 								if (!document.elementFromPoint(x, y)?.closest("[data-pane-tabs]")) return false;
 							return true;
 						})()`),
 						true,
-						`${size}%: presses just below the title reach the band`,
+						`${size}%: presses below the title row reach the band`,
 					);
 				}
 			}
@@ -372,45 +390,51 @@ describe("the session's grid in the window's top row", { skip: BROWSER_SKIP }, (
 	});
 
 	it("never moves the bands down for a tab added, however many no longer fit", async () => {
-		const { w, things } = await world(7);
+		const w = await codingWorld(VIEWPORT);
 		try {
+			const [extra, ...added] = await makeSessions(w, 6);
 			const tree: Node = {
 				kind: "split",
 				direction: "row",
-				children: [group(1, [TRANSCRIPT]), group(2, [thingPane(things[0]!), thingPane(things[1]!)])],
+				children: [group(1, [w.deployFix]), group(2, [extra!, w.loose])],
 				sizes: [0.6, 0.4],
 			};
-			await show(w, things, tree, "g-0000000000000002", undefined);
+			await showSessions(w, tree);
 			// The row leaving just over the least free space: the narrow group's band has room for its two tabs at most.
 			await setTitlebarArea(w.page.browser, await areaLeaving(w, LEAST_FREE + 20));
 			assertUp(await drawn(w), "before");
 			const { browser } = w.page;
+			const strip = "[data-pane-group='g-0000000000000002'] [data-pane-tabs]";
+			const tab = (session: SessionId) => `${strip} [data-pane-tab='${session}']`;
+			await browser.click(`${tab(w.loose)} [role='tab']`);
+			await browser.wait(
+				`document.querySelector("${tab(w.loose)}[data-active]") !== null && location.pathname.endsWith("/${w.loose}")`,
+			);
 			await browser.evaluate(`(() => {
 				window.titleRowPlaces = [];
 				new MutationObserver((records) => {
 					for (const record of records) {
 						window.titleRowPlaces.push(record.oldValue, record.target.getAttribute("data-title-row"));
 					}
-				}).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-title-row"] });
+				}).observe(document.querySelector("${SESSION_LAYOUT}"), { attributes: true, attributeOldValue: true, attributeFilter: ["data-title-row"] });
 			})()`);
-			for (const thing of things.slice(2)) {
-				// Its card, once the transcript drew it (a press by the script: the card may lie out of the transcript's view).
-				await browser.wait(`document.querySelector("[data-thing-open='${thing}']") !== null`);
-				await browser.evaluate(`document.querySelector("[data-thing-open='${thing}']").click()`);
-				await browser.wait(`document.querySelector("[data-pane-tab='${thingPane(thing)}']") !== null`);
+			for (const session of added) {
+				await browser.click(`[data-coding-row='${session}']`);
+				await browser.wait(`document.querySelector("${tab(session)}[data-pane-pending]") !== null`);
+				// Keep the preview, as a double-click does. It can be past the visible end of the strip.
+				await browser.evaluate(
+					`document.querySelector("${tab(session)} [role='tab']").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`,
+				);
+				await browser.wait(`document.querySelector("${tab(session)}:not([data-pane-pending])") !== null`);
 				await browser.evaluate(PAINTED);
 			}
 			assert.equal(
-				await browser.evaluate(
-					`document.querySelectorAll("[data-pane-group='g-0000000000000002'] [data-pane-tab]").length`,
-				),
+				await browser.evaluate(`document.querySelectorAll("${strip} [data-pane-tab]").length`),
 				7,
 				"every tab in the narrow group",
 			);
 			assert.equal(
-				await browser.evaluate(
-					`document.querySelector("[data-pane-group='g-0000000000000002'] [data-cut]") !== null`,
-				),
+				await browser.evaluate(`document.querySelector("${strip} [data-cut]") !== null`),
 				true,
 				"its tabs cut, scrolling",
 			);

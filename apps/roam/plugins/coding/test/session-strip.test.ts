@@ -61,25 +61,31 @@ describe("a session's area on a phone", { skip: BROWSER_SKIP }, () => {
 			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
 			const scroller = "[data-transcript-scroller]";
 			const column = `${scroller} [data-selectable]`;
+			const composer = "[data-coding-session] [data-composer-field]";
 			await checkSides(scroller, 0);
-			await browser.wait(`document.querySelector("${column}")?.getBoundingClientRect().width > 0`);
+			await browser.wait(
+				`document.querySelector("${column}")?.getBoundingClientRect().width > 0 &&
+				 document.querySelector("${composer}")?.getBoundingClientRect().width > 0`,
+			);
 			const bounds = await browser.evaluate(`(() => {
 				const scroller = document.querySelector("${scroller}");
 				const column = scroller.querySelector("[data-selectable]");
-				const { width, left } = column.getBoundingClientRect();
+				const { left, right } = column.getBoundingClientRect();
+				const field = document.querySelector("${composer}").getBoundingClientRect();
 				const { paddingLeft, paddingRight } = getComputedStyle(scroller);
+				const clientLeft = scroller.getBoundingClientRect().left + scroller.clientLeft;
 				return {
-					start: left - scroller.getBoundingClientRect().left - parseFloat(paddingLeft),
-					end: scroller.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - width,
+					start: left - clientLeft - parseFloat(paddingLeft),
+					end: clientLeft + scroller.clientWidth - parseFloat(paddingRight) - right,
 					padding: getComputedStyle(column).paddingInline,
+					composer: [field.left - left, right - field.right],
 				};
 			})()`);
 			assert.deepEqual(
 				bounds,
-				{ start: 0, end: 0, padding: "12px" },
-				"the transcript column fills the scroller's content area",
+				{ start: 0, end: 0, padding: "12px", composer: [12, 12] },
+				"the transcript column fills the scroller's content area and the composer meets its keylines",
 			);
-			await checkSides("[data-coding-session] [data-composer-field]", 12);
 			await recall(w, doc);
 			await checkSides("[data-coding-strip]", 0);
 			await checkSides(`[data-coding-view='${thingPane(doc)}']`, 0);
