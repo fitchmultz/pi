@@ -16,6 +16,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
 	type AfterToolCallContext,
 	type AfterToolCallResult,
@@ -457,6 +458,20 @@ export type QueuedInputDisposition = "handled" | "queued";
 export type PromptDisposition = QueuedInputDisposition | "started";
 export type QueuedPrompt = { text: string } & PromptAttachments;
 
+function contextBudgetSnapshot(model: Model<Api>) {
+	const { provider, underlyingProvider, api, id, contextWindow, contextUsageApis } = model;
+	return {
+		provider,
+		underlyingProvider,
+		api,
+		id,
+		contextWindow,
+		contextUsageApis: contextUsageApis?.slice(),
+		toolSupport: getContextToolSupport(model),
+		systemSupport: getContextSystemSupport(model),
+	};
+}
+
 function promptLabels(messages: readonly AgentMessage[], saved?: string[]): Map<UserMessage, string> {
 	const labels = new Map<UserMessage, string>();
 	for (const message of messages) {
@@ -731,7 +746,11 @@ export class AgentSession {
 	private _turnIndex = 0;
 	private readonly _entryIdsByMessage = new WeakMap<object, string>();
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
-	private _lastAssistantMessage: AssistantMessage | undefined;
+	private _lastAssistantResponse?: {
+		message: AssistantMessage;
+		model: Model<Api> | undefined;
+		selection: Model<Api> | undefined;
+	};
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<{ action: () => Promise<void>; onError?: () => void }> = [];
@@ -828,15 +847,11 @@ export class AgentSession {
 	private _runPersistentClockMode: "client" | "none" = "none";
 	private _persistentPromptOverridden = false;
 	/** Physical route from preflight through the response and any recovery of a failed attempt. */
-	private _requestModel?: Model<Api>;
-	private _contextUsageCache?: Pick<
-		Model<Api>,
-		"provider" | "underlyingProvider" | "api" | "id" | "contextUsageApis"
-	> & {
+	private _requestModel?: { catalog: Model<Api>; selection: Model<Api> | undefined };
+	private _contextUsageCache?: {
 		sessionId: string;
 		leaf: SessionEntry;
-		toolSupport: ReturnType<typeof getContextToolSupport>;
-		systemSupport: ReturnType<typeof getContextSystemSupport>;
+		model: ReturnType<typeof contextBudgetSnapshot>;
 		value: ContextUsage;
 	};
 
@@ -1380,10 +1395,17 @@ export class AgentSession {
 	 * The model whose limits apply to `message`, or undefined when the message came from another
 	 * model. Under a virtual selection, that is the physical model that produced it.
 	 */
-	private _modelForMessage(message: AssistantMessage): Model<any> | undefined {
-		const model = this.model;
-		if (model && isVirtualModel(model)) return this._modelRuntime.getPhysicalModel(message.provider, message.model);
-		return model?.provider === message.provider && model.id === message.model ? model : undefined;
+	private _modelForMessage(message: AssistantMessage, completedModel?: Model<Api>): Model<Api> | undefined {
+		const selected: Model<Api> | undefined = this.model;
+		const virtual = selected !== undefined && isVirtualModel(selected);
+		const model =
+			completedModel ?? (virtual ? this._modelRuntime.getPhysicalModel(message.provider, message.model) : selected);
+		if (message.contextModel && model) {
+			const target = completedModel ?? this._limitsModel(model) ?? model;
+			return matchesContextModel(message, target) ? target : undefined;
+		}
+		if (model?.provider === message.provider && model.id === message.model) return model;
+		return virtual ? this._modelRuntime.getPhysicalModel(message.provider, message.model) : undefined;
 	}
 
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
@@ -1430,7 +1452,9 @@ export class AgentSession {
 	}
 
 	/** The model whose limits apply to the conversation. */
-	private _limitsModel(model = this._requestModel ?? this.routedModel?.model ?? this.model): Model<Api> | undefined {
+	private _limitsModel(
+		model = this._requestModel?.catalog ?? this.routedModel?.model ?? this.model,
+	): Model<Api> | undefined {
 		return model && (runtimeStreamFunctions.get(this.agent.streamFunction)?.googleApi.current(model) ?? model);
 	}
 
@@ -1986,6 +2010,9 @@ export class AgentSession {
 		this.agent.prepareRequest = async (request, signal) => {
 			this._requestModel = undefined;
 			this._requestHiddenDeclarations = undefined;
+			const selection = this.model;
+			const selectedTarget = selection && this._limitsModel(selection);
+			const selectedBudget = selectedTarget && contextBudgetSnapshot(selectedTarget);
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			// Retries and queued continuations also prepare a request, but skip prepareNextTurn.
@@ -2036,7 +2063,7 @@ export class AgentSession {
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			const preflight = async (catalog: Model<Api>) => {
-				this._requestModel = catalog;
+				this._requestModel = { catalog, selection };
 				// Ordinary turns have already refreshed before checking compaction. A redirect,
 				// virtual route, or retry can select a different physical API at this point.
 				if ((catalog !== this.model || failed) && usesGoogleApiSelection(catalog)) {
@@ -2046,14 +2073,14 @@ export class AgentSession {
 				if (target.contextWindow <= 0 || !this.settingsManager.getCompactionEnabled()) return;
 				const pending = pendingMediaTurn(projection, target, this._hiddenDeclarations);
 				if (!pending && !isVirtualModel(model)) {
+					// A receipt identifies what measured the conversation, not which window was checked.
 					// A switch can reprice media or restore thinking covered only by the
 					// summary writer, even if the retained reply came from this target.
 					const last = projection.messages.findLast((message) => message.role === "assistant");
 					const summary = getInitialSystemMessage(projection.messages)?.providerSummary;
-					// An equivalent receipt can budget a redirect, but cannot skip checking its limits.
-					const ordinary = catalog === this.model && !failed;
 					if (
-						(!last || (matchesContextModel(last, target) && (ordinary || matchesModel(last, target)))) &&
+						isDeepStrictEqual(selectedBudget, contextBudgetSnapshot(target)) &&
+						(!last || (matchesContextModel(last, target) && (!failed || matchesModel(last, target)))) &&
 						(!summary || matchesModel(summary, target))
 					) {
 						return;
@@ -2625,7 +2652,12 @@ export class AgentSession {
 				) {
 					this._modelRuntime.video.files.retain(thread);
 				}
-				this._lastAssistantMessage = assistantMsg;
+				const completed = this._requestModel;
+				this._lastAssistantResponse = {
+					message: assistantMsg,
+					model: completed && this._limitsModel(completed.catalog),
+					selection: completed?.selection,
+				};
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "aborted") {
 					this._requestModel = undefined;
 				}
@@ -3959,8 +3991,9 @@ export class AgentSession {
 		try {
 			await this.agent.prompt(messages);
 			while (!this._agentRunAbortRequested) {
-				const expired = this._lastAssistantMessage && isPersistentDeadlineExceeded(this._lastAssistantMessage);
-				if (expired) this._lastAssistantMessage = undefined;
+				const expired =
+					this._lastAssistantResponse && isPersistentDeadlineExceeded(this._lastAssistantResponse.message);
+				if (expired) this._lastAssistantResponse = undefined;
 				else if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
 					// Only a scheduled retry repeats the request. Cancellation also omits the failed assistant.
@@ -3985,6 +4018,7 @@ export class AgentSession {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = undefined;
 			this._requestModel = undefined;
+			this._lastAssistantResponse = undefined;
 			this._runSystemPromptOptions = undefined;
 			this._runContextFilesReplaced = false;
 			this._runPersistentClockMode = "none";
@@ -4079,9 +4113,15 @@ export class AgentSession {
 	}
 
 	private async _handlePostAgentRun(): Promise<boolean> {
-		const message = this._lastAssistantMessage;
-		this._lastAssistantMessage = undefined;
-		if (!message) return this.agent.hasQueuedMessages();
+		const response = this._lastAssistantResponse;
+		this._lastAssistantResponse = undefined;
+		if (!response) return this.agent.hasQueuedMessages();
+		const { message } = response;
+		const sameSelection = response.selection === this.model;
+		const completedModel = sameSelection ? response.model : undefined;
+		if (!sameSelection) {
+			this._requestModel = undefined;
+		}
 
 		if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
 			this._failedResponse = message;
@@ -4099,7 +4139,7 @@ export class AgentSession {
 			this._retryAttempt = 0;
 		}
 
-		if (await this._checkCompaction(message)) {
+		if (await this._checkCompaction(message, true, completedModel)) {
 			return !this._agentRunAbortRequested;
 		}
 
@@ -5688,9 +5728,14 @@ export class AgentSession {
 	 *
 	 * @param assistantMessage The assistant message to check
 	 * @param skipAbortedCheck If false, include aborted messages (for pre-prompt check). Default: true
+	 * @param completedModel The target of the completed request, when the selection has not changed
 	 * @returns Whether the post-run loop should call `agent.continue()` for overflow recovery or queued messages
 	 */
-	private async _checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck = true): Promise<boolean> {
+	private async _checkCompaction(
+		assistantMessage: AssistantMessage,
+		skipAbortedCheck = true,
+		completedModel?: Model<Api>,
+	): Promise<boolean> {
 		const settings = this.settingsManager.getCompactionSettings(this.model);
 		if (!settings.enabled) return false;
 
@@ -5702,9 +5747,10 @@ export class AgentSession {
 		// to a larger-context model (e.g. codex) - the overflow error from the old model
 		// shouldn't trigger compaction for the new model. Under a virtual selection, the
 		// physical model that produced the message supplies the limits.
-		const messageModel = this._modelForMessage(assistantMessage);
+		const messageModel = this._modelForMessage(assistantMessage, completedModel);
 		const sameModel = messageModel !== undefined;
-		const target = this._limitsModel(messageModel);
+		const target =
+			messageModel === completedModel && completedModel ? completedModel : this._limitsModel(messageModel);
 		const contextWindow = target?.contextWindow ?? 0;
 
 		// Retained responses still describe the old context. Use branch order, since a new
@@ -5757,7 +5803,7 @@ export class AgentSession {
 			// Case 2: the response completed successfully. Compact, but do not retry because
 			// agent.continue() cannot continue from a completed assistant response.
 			if (!willRetry) {
-				return await this._runAutoCompaction("overflow", false);
+				return await this._runAutoCompaction("overflow", false, completedModel ? target : undefined);
 			}
 
 			if (this._overflowRecoveryAttempted) {
@@ -5800,7 +5846,7 @@ export class AgentSession {
 				.some((message) => message.role === "system" && (message.toolsAdded || message.toolsRemoved));
 		const contextTokens = direct ? estimate.usageTokens : estimate.tokens;
 		if (shouldCompact(contextTokens, contextWindow, settings)) {
-			return await this._runAutoCompaction("threshold", false);
+			return await this._runAutoCompaction("threshold", false, completedModel ? target : undefined);
 		}
 		return false;
 	}
@@ -5837,7 +5883,7 @@ export class AgentSession {
 			// Recovery may already have removed the failed assistant. Its route still
 			// owns both the cut and the extension's view of the available context.
 			const effectiveModel = this._limitsModel(requestModel) ?? model;
-			this._requestModel = effectiveModel;
+			this._requestModel = { catalog: effectiveModel, selection: this.model };
 			const { preparation, branchEntries } = this._prepareCompaction(settings, effectiveModel);
 			if (!preparation) {
 				return false;
@@ -7297,25 +7343,11 @@ export class AgentSession {
 		}
 		const sessionId = this.sessionId;
 		const cached = this._contextUsageCache;
-		const toolSupport = getContextToolSupport(model);
-		const systemSupport = getContextSystemSupport(model);
-		const { provider, underlyingProvider, api, id, contextUsageApis } = model;
+		const budget = contextBudgetSnapshot(model);
 		// Entries are append-only. Reload/import replaces their objects even when IDs are reused.
 		// ponytail: only the last scalar is reused; a new leaf still scans raw ancestry. Optimize
 		// projection separately if first-read latency becomes a measured bottleneck.
-		if (
-			cached?.sessionId === sessionId &&
-			cached.leaf === leaf &&
-			cached.toolSupport === toolSupport &&
-			cached.systemSupport === systemSupport &&
-			cached.value.contextWindow === contextWindow &&
-			cached.provider === provider &&
-			cached.underlyingProvider === underlyingProvider &&
-			cached.api === api &&
-			cached.id === id &&
-			cached.contextUsageApis?.length === contextUsageApis?.length &&
-			!cached.contextUsageApis?.some((alias, index) => alias !== contextUsageApis?.[index])
-		) {
+		if (cached?.sessionId === sessionId && cached.leaf === leaf && isDeepStrictEqual(cached.model, budget)) {
 			return { ...cached.value };
 		}
 
@@ -7356,20 +7388,7 @@ export class AgentSession {
 			contextWindow,
 			percent: tokens === null ? null : (tokens / contextWindow) * 100,
 		};
-		this._contextUsageCache = leaf
-			? {
-					sessionId,
-					leaf,
-					provider,
-					underlyingProvider,
-					api,
-					id,
-					contextUsageApis: contextUsageApis?.slice(),
-					toolSupport,
-					systemSupport,
-					value,
-				}
-			: undefined;
+		this._contextUsageCache = leaf ? { sessionId, leaf, model: budget, value } : undefined;
 		return { ...value };
 	}
 

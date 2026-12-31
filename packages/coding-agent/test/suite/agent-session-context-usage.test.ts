@@ -8,6 +8,7 @@ import {
 	createAssistantMessageEventStream,
 	type FauxResponseStep,
 	fauxAssistantMessage,
+	getContextToolSupport,
 	getCurrentTools,
 	getProviderSummaryStandIn,
 } from "@earendil-works/pi-ai";
@@ -230,55 +231,161 @@ describe("AgentSession context usage", () => {
 	);
 
 	// #1023
-	it("checks a redirected sibling API's smaller window before sending", async () => {
-		const h = await createHarness({ settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 1 } } });
-		harnesses.push(h);
-		const catalog = {
-			...h.getModel(),
-			api: "openai-responses",
-			contextUsageApis: ["openai-responses", "openai-codex-responses"],
-		};
-		const routed = { ...catalog, api: "openai-codex-responses", contextWindow: 90_000 };
-		let compactions = 0;
-		const routedDispatches: number[] = [];
-		const agent = new Agent({
-			initialState: { model: catalog },
-			getApiKey: () => "faux-key",
-			prepareRequest: () => ({ model: routed }),
-			streamFn: (model) => {
-				if (model.api === routed.api) {
-					routedDispatches.push(compactions);
-				}
-				const stream = createAssistantMessageEventStream();
-				const message = { ...assistant(h, 100), api: model.api };
-				stream.push({ type: "done", reason: "stop", message });
-				return stream;
-			},
-		});
-		const manager = h.sessionManager;
-		manager.appendMessage(user("Prior request."));
-		manager.appendMessage({ ...assistant(h, 40_000), api: catalog.api });
-		const session = new AgentSession({
-			agent,
-			sessionManager: manager,
-			modelRuntime: h.session.modelRuntime,
-			settingsManager: h.settingsManager,
-			resourceLoader: h.session.resourceLoader,
-			cwd: h.tempDir,
-			baseToolsOverride: {},
-		});
-		onTestFinished(() => session.dispose());
-		session.subscribe((event) => {
-			if (event.type === "compaction_start" && event.reason === "threshold") {
-				compactions++;
+	it.each([
+		{ scenario: "catalog prior", prior: "catalog", sameApi: false, window: 90_000, dispatches: [1], expected: 1 },
+		{ scenario: "live native prior", prior: "warm", sameApi: false, window: 90_000, dispatches: [0, 1], expected: 1 },
+		{ scenario: "same API", prior: "native", sameApi: true, window: 90_000, dispatches: [1], expected: 1 },
+		{ scenario: "no prior reply", prior: "input", sameApi: false, window: 90_000, dispatches: [1], expected: 1 },
+		{ scenario: "equivalent clone", prior: "native", sameApi: true, window: 128_000, dispatches: [0], expected: 0 },
+		{ scenario: "inline tool replay", prior: "tools", sameApi: true, window: 128_000, dispatches: [1], expected: 1 },
+		{ scenario: "completed request", prior: "live", sameApi: false, window: 90_000, dispatches: [0], expected: 1 },
+	])(
+		"checks the request window without changing the selection ($scenario)",
+		async ({ prior, sameApi, window, dispatches, expected }) => {
+			const h = await createHarness({ settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 1 } } });
+			harnesses.push(h);
+			const catalog = {
+				...h.getModel(),
+				api: "openai-responses",
+				contextUsageApis: ["openai-responses", "openai-codex-responses"],
+			};
+			const routed = {
+				...catalog,
+				api: sameApi ? catalog.api : "openai-codex-responses",
+				contextWindow: window,
+				...(prior === "tools"
+					? { compat: { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true } }
+					: {}),
+			};
+			let compactions = 0;
+			const routedDispatches: number[] = [];
+			const agent = new Agent({
+				initialState: { model: catalog },
+				getApiKey: () => "faux-key",
+				prepareRequest: () => ({ model: routed }),
+				streamFn: (model) => {
+					let tokens = 100;
+					if (
+						model.api === routed.api &&
+						model.contextWindow === routed.contextWindow &&
+						getContextToolSupport(model) === getContextToolSupport(routed)
+					) {
+						if (routedDispatches.length === 0 && (prior === "live" || prior === "warm")) {
+							tokens = prior === "live" ? 40_000 : 20_000;
+						}
+						routedDispatches.push(compactions);
+					}
+					const stream = createAssistantMessageEventStream();
+					const message = { ...assistant(h, tokens), api: model.api };
+					stream.push({ type: "done", reason: "stop", message });
+					return stream;
+				},
+			});
+			const manager = h.sessionManager;
+			if (prior === "catalog" || prior === "native") {
+				manager.appendMessage(user("Prior request."));
+				manager.appendMessage({ ...assistant(h, 20_000), api: prior === "native" ? routed.api : catalog.api });
+			} else if (prior === "input") {
+				manager.appendMessage(user("x".repeat(120_000)));
+			} else if (prior === "tools") {
+				manager.appendMessage({
+					role: "system",
+					content: "",
+					timestamp: 1,
+					toolsAdded: [{ name: "lookup", description: "x".repeat(270_000), parameters: Type.Object({}) }],
+				});
+				manager.appendMessage(user("Prior request."));
+				manager.appendMessage({ ...assistant(h, 0), api: catalog.api });
+				manager.appendMessage({ role: "system", content: "", timestamp: 2, toolsRemoved: [{ name: "lookup" }] });
 			}
+			const projection = manager.buildSessionProjection();
+			const aboveSelectedThreshold = [catalog, routed].map(
+				(model) => estimateProjectedContextTokens(projection, undefined, model).tokens > 64_000,
+			);
+			expect(aboveSelectedThreshold).toEqual(prior === "tools" ? [false, true] : [false, false]);
+			const session = new AgentSession({
+				agent,
+				sessionManager: manager,
+				modelRuntime: h.session.modelRuntime,
+				settingsManager: h.settingsManager,
+				resourceLoader: h.session.resourceLoader,
+				cwd: h.tempDir,
+				baseToolsOverride: {},
+			});
+			onTestFinished(() => session.dispose());
+			session.subscribe((event) => {
+				if (event.type === "compaction_start" && event.reason === "threshold") {
+					compactions++;
+				}
+			});
+			session.refreshContext();
+
+			if (prior === "warm") {
+				await session.prompt("First request.");
+			}
+			await session.prompt(prior === "live" || prior === "tools" ? "Continue." : "x".repeat(200_000));
+
+			expect(routedDispatches).toEqual(dispatches);
+			expect(compactions).toBe(expected);
+			expect(manager.getBranch().some((entry) => entry.type === "compaction")).toBe(expected > 0);
+			expect(session.model).toBe(catalog);
+			expect(session.getContextUsage()?.contextWindow).toBe(catalog.contextWindow);
+		},
+	);
+
+	it.each([
+		{ outcome: "stop", stamp: "exact", expected: ["overflow"] },
+		{ outcome: "error", stamp: "exact", expected: ["overflow"] },
+		{ outcome: "error", stamp: "foreign", expected: [] },
+		{ outcome: "error", stamp: "absent", expected: ["overflow"] },
+	] as const)("classifies a $outcome reply with a $stamp accounting stamp", async ({ outcome, stamp, expected }) => {
+		const h = await createHarness({
+			models: [{ id: "logical-model", contextWindow: 100_000 }],
+			tools: [],
+			settings: { compaction: { reserveTokens: 64_000, keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", ({ preparation }) => ({
+						compaction: {
+							summary: "checkpoint",
+							firstKeptEntryId: preparation.firstKeptEntryId,
+							tokensBefore: preparation.tokensBefore,
+						},
+					}));
+				},
+			],
 		});
+		harnesses.push(h);
+		const { session, sessionManager: manager } = h;
+		const { provider, api, id } = h.getModel();
+		const response: AssistantMessage = {
+			...assistant(h, outcome === "stop" ? 105_010 : 0, outcome),
+			...(outcome === "error" ? { errorMessage: "Your input exceeds the context window of this model" } : {}),
+			...(stamp === "exact"
+				? { provider: "native-provider", api: "openai-codex-responses", model: "native-id" }
+				: {}),
+			...(stamp === "absent" ? { api: "openai-codex-responses" } : {}),
+			...(stamp !== "absent" ? { contextModel: { provider, api, model: stamp === "exact" ? id : "other" } } : {}),
+		};
+		manager.appendMessage(user("An older exchange."));
+		manager.appendMessage(assistant(h, 100));
 		session.refreshContext();
+		let requests = 0;
+		session.agent.streamFunction = () => {
+			const message = requests++ === 0 ? response : assistant(h, 100);
+			const stream = createAssistantMessageEventStream();
+			if (message.stopReason === "error") {
+				stream.push({ type: "error", reason: "error", error: message });
+			} else {
+				stream.push({ type: "done", reason: "stop", message });
+			}
+			return stream;
+		};
 
 		await session.prompt("Continue.");
 
-		expect(routedDispatches).toEqual([1]);
-		expect(manager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+		expect(h.eventsOfType("compaction_start").map(({ reason }) => reason)).toEqual(expected);
+		expect(requests).toBe(outcome === "error" && expected.length > 0 ? 2 : 1);
 	});
 
 	// #1023
