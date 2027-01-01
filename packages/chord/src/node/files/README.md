@@ -30,7 +30,8 @@ await files.verify(ctx);                  // the same, every wanted file read wh
 files.close();
 ```
 
-On Apple Silicon with Node.js (`DARWIN_PATH_WATCH_AVAILABLE`), `DarwinPathWatcher` is the narrower primitive for exact paths.
+On Apple Silicon with Node.js, `DarwinPathWatcher` watches exact paths. Import it and `DARWIN_PATH_WATCH_AVAILABLE`
+from `@earendil-works/chord/files/darwin-paths` to avoid loading the rest of the file watcher.
 `guard.sync(paths, entryDirectories)` adds each absolute path in `entryDirectories` even if it is not in `paths`.
 It reports identity changes and changes to those directories' direct entries (create, remove, move, and replace), not
 writes to existing children or changes below them. Registrations can be shared, but callbacks name the requested

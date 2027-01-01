@@ -76,6 +76,11 @@
 			"types": "./dist/node/files/index.d.ts",
 			"import": "./dist/node/files/index.js"
 		},
+		"./files/darwin-paths": {
+			"source": "./src/node/files/darwin-paths.ts",
+			"types": "./dist/node/files/darwin-paths.d.ts",
+			"import": "./dist/node/files/darwin-paths.js"
+		},
 		"./workers": {
 			"source": "./src/node/workers/index.ts",
 			"types": "./dist/node/workers/index.d.ts",

@@ -6,6 +6,10 @@
 
 - Require patched Node.js 22.23.5+, 24.22.3+, or 26.13.1+ on those release lines. The terminal launcher requires Node 26.13.1 or later for the November 2026 security fixes.
 
+### Added
+
+- `@earendil-works/chord/files/darwin-paths` exports `DarwinPathWatcher` and `DARWIN_PATH_WATCH_AVAILABLE` without loading the rest of `@earendil-works/chord/files`.
+
 ### Changed
 
 - SQLite document readers can now stream a page of revisions through one cursor, so Roam no longer opens a transaction per saved codemode key.

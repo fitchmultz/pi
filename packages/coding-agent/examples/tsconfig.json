@@ -44,6 +44,9 @@
 			"@earendil-works/chord/files": [
 				"../../../packages/chord/src/node/files/index.ts"
 			],
+			"@earendil-works/chord/files/darwin-paths": [
+				"../../../packages/chord/src/node/files/darwin-paths.ts"
+			],
 			"@earendil-works/chord/workers": [
 				"../../../packages/chord/src/node/workers/index.ts"
 			],

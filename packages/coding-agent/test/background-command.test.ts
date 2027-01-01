@@ -7,7 +7,8 @@ import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files/darwin-paths";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getBackgroundCommandWorker } from "../src/config.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import backgroundCommand from "../src/extensions/background-command/index.ts";
@@ -34,6 +35,12 @@ async function until(condition: () => boolean) {
 	while (!condition()) {
 		await delay(25);
 	}
+}
+
+function observePortableWatch(control: string): () => boolean {
+	const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
+	onTestFinished(() => watch.mockRestore());
+	return () => watch.mock.calls.some(([path]) => path === control);
 }
 
 // Every test here starts a detached worker process from TypeScript source, one of them through a
@@ -120,10 +127,11 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 	};
 	const runWorker = (directory: string, nodeArgs: string[] = []) => {
 		const worker = getBackgroundCommandWorker();
-		return promisify(execFile)(worker.command, [...nodeArgs, ...worker.args, directory], {
-			cwd: worker.cwd,
-			env: getShellEnv(),
-		});
+		return promisify(execFile)(
+			worker.command,
+			[...worker.args.slice(0, -1), ...nodeArgs, ...worker.args.slice(-1), directory],
+			{ cwd: worker.cwd, env: getShellEnv() },
+		);
 	};
 
 	it.each(["running", "finished"])(
@@ -195,6 +203,10 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		// job's timeout can end it first. The children it did start must still be gone.
 		await until(() => existsSync(ready) || backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
 		let cancelStatus: string | undefined;
+		const portableWatch =
+			kind === "cancel" && DARWIN_PATH_WATCH_AVAILABLE
+				? observePortableWatch(backgroundCommandControlDirectory(join(jobs, job.id)))
+				: undefined;
 		if (kind === "cancel") {
 			// A real state-file event resolves the request even when its deadline timer cannot run.
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -205,6 +217,7 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 			}
 		}
 		expect(cancelStatus).toBe(kind === "cancel" ? "cancelled" : undefined);
+		expect(portableWatch?.()).not.toBe(true);
 		await until(() => backgroundCommandFinished(readBackgroundCommand(jobs, job.id)));
 		const done = readBackgroundCommand(jobs, job.id);
 		expect(done.status).toBe(kind === "cancel" ? "cancelled" : "timed_out");
@@ -319,22 +332,58 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		expect(readBackgroundCommand(jobs, id).status).toBe("cancelled");
 		expect(existsSync(marker)).toBe(false);
 	});
-	it("cancels through legacy control files when the worker cannot watch them", async () => {
+	it.each([
+		{ mode: "legacy control files when watching fails", unavailable: true },
+		...(DARWIN_PATH_WATCH_AVAILABLE ? [{ mode: "native control watches without polling", unavailable: false }] : []),
+	])("cancels and exits the worker through $mode", async ({ unavailable }) => {
 		const { id, directory } = writeStartingJob("sleep 600");
-		const preload = join(root, "no-watch.mjs");
+		const control = unavailable ? directory : join(directory, "control");
+		mkdirSync(control, { recursive: true });
+		const nativeFailure = unavailable && DARWIN_PATH_WATCH_AVAILABLE;
+		const preload = join(root, "observe-watch.mjs");
+		const failNative = nativeFailure
+			? `import { DarwinPathWatcher } from "@earendil-works/chord/files/darwin-paths";
+DarwinPathWatcher.prototype.sync = () => {
+	process.stderr.write("control-watch: EMFILE\\n");
+	throw Object.assign(new Error("watch limit reached"), { code: "EMFILE" });
+};`
+			: "";
 		writeFileSync(
 			preload,
 			`import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-fs.watch = () => { throw Object.assign(new Error("watch not supported"), { code: "ENOSYS" }); };
-syncBuiltinESMExports();`,
+${failNative}
+const watch = fs.watch;
+fs.watch = (...args) => {
+	process.stderr.write("control-watch: fs.watch\\n");
+	${unavailable ? `throw Object.assign(new Error("watch not supported"), { code: "ENOSYS" });` : `return watch(...args);`}
+};
+syncBuiltinESMExports();
+const interval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+	process.stderr.write("control-watch: polling\\n");
+	return interval(...args);
+};`,
 		);
 		const exited = runWorker(directory, ["--import", preload]);
-		await until(() => existsSync(join(directory, "state.json")));
+		await until(() => existsSync(join(control, "state.json")));
 		expect(readBackgroundCommand(jobs, id).status).toBe("running");
-		expect((await cancelBackgroundCommand(jobs, id)).status).toBe("cancelled");
-		await exited;
-		expect(existsSync(join(directory, "cancel"))).toBe(true);
+		const portableWatch = nativeFailure ? observePortableWatch(control) : undefined;
+		if (nativeFailure) {
+			const sync = vi.spyOn(DarwinPathWatcher.prototype, "sync").mockImplementationOnce(() => {
+				throw Object.assign(new Error("watch limit reached"), { code: "EMFILE" });
+			});
+			onTestFinished(() => sync.mockRestore());
+		}
+		const acknowledged = await cancelBackgroundCommand(jobs, id);
+		const { stderr } = await exited;
+		expect(acknowledged.status).toBe("cancelled");
+		expect(readBackgroundCommand(jobs, id).status).toBe("cancelled");
+		expect(existsSync(join(control, "cancel"))).toBe(true);
+		expect(portableWatch?.()).not.toBe(true);
+		expect(stderr.includes("control-watch: fs.watch")).toBe(unavailable && !nativeFailure);
+		expect(stderr.includes("control-watch: EMFILE")).toBe(nativeFailure);
+		expect(stderr.includes("control-watch: polling")).toBe(unavailable);
 	});
 	it("W2-S17-05: starts at the OSC introducer when the byte window splits a UTF-8 character", () => {
 		const logFile = join(root, "output.log");
