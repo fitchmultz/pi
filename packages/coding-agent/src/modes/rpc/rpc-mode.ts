@@ -31,7 +31,7 @@ import {
 import { isMediaContent, type PromptAttachments } from "../../core/prompt-attachments.ts";
 import { type Theme, theme } from "../../core/theme/theme.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
-import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
+import { reloadWithStderrDiagnostics, writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
 import { toJsonEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type {
@@ -371,9 +371,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				switchSession: async (sessionPath, options) => {
 					return runtimeHost.switchSession(sessionPath, options);
 				},
-				reload: async () => {
-					await session.reload();
-				},
+				reload: () => reloadWithStderrDiagnostics(session),
 			},
 			shutdownHandler: () => {
 				// A request during shutdown must not start a second one.

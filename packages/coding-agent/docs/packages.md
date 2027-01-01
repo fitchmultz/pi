@@ -20,6 +20,10 @@ If a configured package fails to install at startup, for example because npm can
 
 Personal installs are written to `~/.pi/agent/settings.json`. Add `--local` or `-l` to write the package declaration to `.pi/settings.json`. Pi reads declarations from that file only after project trust is granted.
 
+`pi install`, `pi remove`, and `pi config` apply individual changes to the latest saved package list. For example, disabling a skill in `pi config` won't undo a package installed from another terminal while the selector was open.
+
+If `pi install` or `pi remove` cannot save a declaration, it reports the settings file and exits nonzero. Fix the reported settings error, then retry the command. SDK callers can retry `installAndPersist` or `removeAndPersist` on the same package manager.
+
 Project packages are installed and loaded only after project trust is resolved. Packages can execute extension code and can include skills that instruct the model to run programs. Review third-party package source before installing it. Review project package declarations before granting project trust.
 
 Use `--extension` or `-e` to try a package for one invocation without adding it to settings:

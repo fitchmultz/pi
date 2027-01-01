@@ -27,7 +27,7 @@ console.log("Session created with custom settings");
 await customSettingsSession.dispose();
 
 // Setters update memory immediately and queue persistence writes.
-// Call flush() when you need a durability boundary.
+// flush() waits for writes without throwing on failure; check the diagnostics below.
 settingsManager.setDefaultThinkingLevel("low");
 await settingsManager.flush();
 

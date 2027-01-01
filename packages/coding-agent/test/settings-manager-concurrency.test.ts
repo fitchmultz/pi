@@ -1,5 +1,14 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -11,12 +20,15 @@ import { atomicWriteFileSync } from "../src/utils/atomic-file.ts";
 import { holdSettingsLock } from "./settings-lock-support.ts";
 
 const settingsModule = new URL("../src/core/settings-manager.ts", import.meta.url).href;
+const packageManagerModule = new URL("../src/core/package-manager.ts", import.meta.url).href;
+const canDenyWrites = process.platform !== "win32" && process.getuid?.() !== 0;
 const writer = `
 import { once } from "node:events";
 import { writeSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { FileSettingsStorage, SettingsManager } from ${JSON.stringify(settingsModule)};
-const [cwd, agentDir, mode, model] = process.argv.slice(1);
+import { DefaultPackageManager } from ${JSON.stringify(packageManagerModule)};
+const [cwd, agentDir, mode, model, scope] = process.argv.slice(1);
 class ObservedStorage extends FileSettingsStorage {
   reported = false;
   tryWithLock(...args) {
@@ -33,7 +45,15 @@ const manager = SettingsManager.fromStorage(storage);
 const start = once(process.stdin, "data");
 console.log("ready");
 await start;
-if (mode === "holder") {
+if (mode === "install-package" || mode === "remove-package") {
+  const packages = new DefaultPackageManager({ cwd, agentDir, settingsManager: manager });
+  const options = { local: scope === "project" };
+  if (mode === "install-package") {
+    await packages.installAndPersist(model, options);
+  } else if (!await packages.removeAndPersist(model, options)) {
+    throw new Error("Expected to remove the configured package");
+  }
+} else if (mode === "holder") {
   storage.withLock("global", () => {
     writeSync(1, "locked\\n");
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
@@ -414,27 +434,363 @@ describe("concurrent settings writers", () => {
 		});
 	});
 
-	it("keeps package operations pending until their settings updates can finish", async () => {
+	it("keeps concurrent package operations pending until their settings updates can finish", async () => {
 		const settingsManager = SettingsManager.create(cwd, agentDir);
 		const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
 		const localPackage = join(agentDir, "local-package");
 		mkdirSync(localPackage);
 		for (const method of ["installAndPersist", "removeAndPersist"] as const) {
 			const release = holdSettingsLock(settingsPath);
-			let finished = false;
-			const operation = (async () => {
-				await manager[method](localPackage);
-				finished = true;
-			})();
+			let finished = 0;
+			const operate = async () => {
+				const result = await manager[method](localPackage);
+				finished++;
+				return result;
+			};
+			const operations = Promise.all([operate(), nextTurn().then(operate)]);
 			try {
 				await nextTurn();
-				expect(finished).toBe(false);
+				await nextTurn();
+				expect(finished).toBe(0);
 			} finally {
 				release();
-				await operation;
+				await operations;
 			}
+			expect(await operations).toEqual(method === "installAndPersist" ? [undefined, undefined] : [true, true]);
 			const packages = SettingsManager.create(cwd, agentDir).getPackages();
 			expect(packages).toEqual(method === "installAndPersist" ? ["local-package"] : []);
 		}
 	});
+
+	// PIF-492: each SDK process loads the same initial settings before either gets the write lock.
+	it.each([
+		{ action: "install", scope: "global" },
+		{ action: "remove", scope: "global" },
+		{ action: "install", scope: "project" },
+		{ action: "remove", scope: "project" },
+	] as const)(
+		"preserves an independent install while another process performs $action ($scope)",
+		async ({ action, scope }) => {
+			const projectDir = join(cwd, ".pi");
+			const first = join(cwd, "first-package");
+			const second = join(cwd, "second-package");
+			mkdirSync(projectDir);
+			mkdirSync(first);
+			mkdirSync(second);
+			const path = scope === "project" ? join(projectDir, "settings.json") : settingsPath;
+			const before = action === "remove" ? ["../first-package"] : [];
+			writeFileSync(path, JSON.stringify({ packages: before }));
+			const a = launch(`${action}-package`, first, scope);
+			const b = launch("install-package", second, scope);
+			expect(await a.readLine()).toBe("ready");
+			expect(await b.readLine()).toBe("ready");
+			a.start();
+			b.start();
+			await Promise.all(exits);
+			const fresh = SettingsManager.create(cwd, agentDir);
+			const saved = scope === "project" ? fresh.getProjectSettings() : fresh.getGlobalSettings();
+			expect(saved.packages?.toSorted()).toEqual(
+				action === "install" ? ["../first-package", "../second-package"] : ["../second-package"],
+			);
+		},
+	);
+
+	// PIF-492: retries use the same package and settings managers, including after write access is restored.
+	it.skipIf(!canDenyWrites).each([
+		{ action: "install", local: false },
+		{ action: "remove", local: false },
+		{ action: "install", local: true },
+		{ action: "remove", local: true },
+	] as const)("retries an unsaved $action declaration (local: $local)", async ({ action, local }) => {
+		const projectDir = join(cwd, ".pi");
+		const source = join(cwd, "local-package");
+		mkdirSync(projectDir);
+		mkdirSync(source);
+		const dir = local ? projectDir : agentDir;
+		const path = join(dir, "settings.json");
+		const declaration = "../local-package";
+		const before = action === "install" ? [] : [declaration];
+		writeFileSync(path, JSON.stringify({ packages: before }));
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+		const run = () =>
+			action === "install"
+				? manager.installAndPersist(source, { local })
+				: manager.removeAndPersist(source, { local });
+		try {
+			chmodSync(dir, 0o500);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await expect(run()).rejects.toMatchObject({ name: "SettingsPersistenceError" });
+				expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ packages: before });
+			}
+		} finally {
+			chmodSync(dir, 0o700);
+		}
+
+		// Keep transient settings and settings committed by another manager in the same scope.
+		settingsManager.applyOverrides({ theme: "light" });
+		const other = SettingsManager.create(cwd, agentDir);
+		if (local) {
+			other.setProjectSkillPaths(["existing-skill.md"]);
+		} else {
+			other.setSkillPaths(["existing-skill.md"]);
+		}
+		const unrelated = join(cwd, "other-package");
+		mkdirSync(unrelated);
+		const otherManager = new DefaultPackageManager({ cwd, agentDir, settingsManager: other });
+		await otherManager.installAndPersist(unrelated, { local });
+		await expect(run()).resolves.toBe(action === "install" ? undefined : true);
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+			packages: action === "install" ? ["../other-package", declaration] : ["../other-package"],
+			skills: ["existing-skill.md"],
+		});
+		expect(settingsManager.getTheme()).toBe("light");
+	});
+
+	// PIF-492: a checked retry can save pending edits after the failed scope becomes readable.
+	it.each([false, true])("recovers an unsaved install after repairing settings (local: %s)", async (local) => {
+		const projectDir = join(cwd, ".pi");
+		const source = join(cwd, "local-package");
+		mkdirSync(projectDir);
+		mkdirSync(source);
+		const projectPath = join(projectDir, "settings.json");
+		const path = local ? projectPath : settingsPath;
+		const otherPath = local ? settingsPath : projectPath;
+		writeFileSync(path, "{");
+		writeFileSync(otherPath, "{");
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+		settingsManager.setSkillPaths(["pending-global.md"]);
+		settingsManager.setProjectSkillPaths(["pending-project.md"]);
+		settingsManager.applyOverrides({ theme: "light" });
+
+		await expect(manager.installAndPersist(source, { local })).rejects.toMatchObject({
+			name: "SettingsPersistenceError",
+		});
+		expect(readFileSync(path, "utf8")).toBe("{");
+		writeFileSync(path, '{"packages":["existing"],"extensions":["existing.ts"]}');
+		const release = holdSettingsLock(path);
+		const retry = manager.installAndPersist(source, { local }).then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		try {
+			await nextTurn();
+			writeFileSync(path, '{"packages":["other"],"extensions":["other.ts"]}');
+		} finally {
+			release();
+		}
+		expect(await retry).toBeUndefined();
+		const expected = {
+			packages: ["other", "../local-package"],
+			extensions: ["other.ts"],
+			skills: [local ? "pending-project.md" : "pending-global.md"],
+		};
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(expected);
+		expect(local ? settingsManager.getProjectSettings() : settingsManager.getGlobalSettings()).toEqual(expected);
+		expect(settingsManager.getTheme()).toBe("light");
+		expect(readFileSync(otherPath, "utf8")).toBe("{");
+		expect(await settingsManager.flushWrites()).toMatchObject([{ scope: local ? "global" : "project" }]);
+	});
+
+	it.skipIf(!canDenyWrites)(
+		"keeps package no-ops independent of an unsaved declaration for another source",
+		async () => {
+			const existing = join(agentDir, "existing");
+			const pending = join(agentDir, "pending");
+			mkdirSync(existing);
+			mkdirSync(pending);
+			const before = '{"packages":["existing"]}';
+			writeFileSync(settingsPath, before);
+			const settingsManager = SettingsManager.create(cwd, agentDir);
+			const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+			try {
+				chmodSync(agentDir, 0o500);
+				settingsManager.setTheme("light");
+				await expect(manager.installAndPersist(pending)).rejects.toMatchObject({
+					name: "SettingsPersistenceError",
+				});
+			} finally {
+				chmodSync(agentDir, 0o700);
+			}
+			await expect(manager.installAndPersist(existing)).resolves.toBeUndefined();
+			await expect(manager.removeAndPersist(join(agentDir, "missing"))).resolves.toBe(false);
+			expect(readFileSync(settingsPath, "utf8")).toBe(before);
+			expect(settingsManager.getGlobalSettings()).toMatchObject({
+				packages: ["existing", "pending"],
+				theme: "light",
+			});
+			expect(await settingsManager.flushWrites()).toHaveLength(1);
+		},
+	);
+
+	it.skipIf(!canDenyWrites)("does not mistake a failed device ID save for a failed package save", async () => {
+		const source = join(agentDir, "local-package");
+		mkdirSync(source);
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+		try {
+			chmodSync(agentDir, 0o500);
+			expect(() => settingsManager.getOrCreateDeviceId()).toThrow("EACCES");
+		} finally {
+			chmodSync(agentDir, 0o700);
+		}
+		await expect(manager.installAndPersist(source)).resolves.toBeUndefined();
+		expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({ packages: ["local-package"] });
+		expect(await settingsManager.flushWrites()).toHaveLength(1);
+	});
+
+	it("honors a bulk package replacement between queued source edits", async () => {
+		writeFileSync(settingsPath, '{"packages":["existing"]}');
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+		expect(manager.addSourceToSettings(join(agentDir, "superseded"))).toBe(true);
+		settingsManager.setPackages(["replacement"]);
+		expect(manager.addSourceToSettings(join(agentDir, "kept"))).toBe(true);
+		await settingsManager.flushWorkingSession();
+		expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({ packages: ["replacement", "kept"] });
+	});
+
+	it("reports canceled package saves when project trust is revoked while waiting for the lock", async () => {
+		const projectDir = join(cwd, ".pi");
+		const localPackage = join(cwd, "local-package");
+		mkdirSync(projectDir);
+		mkdirSync(localPackage);
+		const path = join(projectDir, "settings.json");
+		writeFileSync(path, "{}");
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+		const release = holdSettingsLock(path);
+		try {
+			const saving = manager.installAndPersist(localPackage, { local: true });
+			await nextTurn();
+			expect(settingsManager.getProjectSettings().packages).toEqual(["../local-package"]);
+			settingsManager.setProjectTrusted(false);
+			writeFileSync(path, "{");
+			settingsManager.setProjectTrusted(true);
+			settingsManager.setProjectSkillPaths(["new-trust.md"]);
+			await expect(saving).rejects.toThrow("Package settings write was canceled");
+			expect(readFileSync(path, "utf8")).toBe("{");
+		} finally {
+			release();
+		}
+	});
+
+	it("reports a successful package save if project trust is revoked after the commit", async () => {
+		const projectDir = join(cwd, ".pi");
+		const localPackage = join(cwd, "local-package");
+		mkdirSync(projectDir);
+		mkdirSync(localPackage);
+		const path = join(projectDir, "settings.json");
+		writeFileSync(path, "{}");
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+		expect(manager.addSourceToSettings(localPackage, { local: true })).toBe(true);
+		const saving = settingsManager.flushPackageWrites("project");
+		await Promise.resolve();
+		expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ packages: ["../local-package"] });
+		settingsManager.setProjectTrusted(false);
+		await expect(saving).resolves.toBe(true);
+	});
+
+	it("only saves a no-op install if another manager removed the declaration", async () => {
+		const requested = join(agentDir, "requested");
+		mkdirSync(requested);
+		const before = '{"packages":["requested"]}';
+		writeFileSync(settingsPath, before);
+		const manager = new DefaultPackageManager({
+			cwd,
+			agentDir,
+			settingsManager: SettingsManager.create(cwd, agentDir),
+		});
+		const other = new DefaultPackageManager({
+			cwd,
+			agentDir,
+			settingsManager: SettingsManager.create(cwd, agentDir),
+		});
+		await manager.installAndPersist(requested);
+		expect(readFileSync(settingsPath, "utf8")).toBe(before);
+		await expect(other.removeAndPersist(requested)).resolves.toBe(true);
+		await manager.installAndPersist(requested);
+		expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({ packages: ["requested"] });
+	});
+
+	it.skipIf(!canDenyWrites).each(["before", "after"] as const)(
+		"retains a retried package save when staged reload commits %s the settings save",
+		async (when) => {
+			const requested = join(agentDir, "requested");
+			mkdirSync(requested);
+			writeFileSync(settingsPath, "{}");
+			const settingsManager = SettingsManager.create(cwd, agentDir);
+			const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+			try {
+				chmodSync(agentDir, 0o500);
+				await expect(manager.installAndPersist(requested)).rejects.toMatchObject({
+					name: "SettingsPersistenceError",
+				});
+			} finally {
+				chmodSync(agentDir, 0o700);
+			}
+			const staged = settingsManager.stageReload();
+			await staged.settings.reload();
+			const release = holdSettingsLock(settingsPath);
+			const saving = manager.installAndPersist(requested);
+			try {
+				await nextTurn();
+				if (when === "before") {
+					staged.commit();
+				}
+			} finally {
+				release();
+			}
+			await saving;
+			if (when === "after") {
+				staged.commit();
+			}
+			expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({ packages: ["requested"] });
+			expect(settingsManager.getGlobalSettings().packages).toEqual(["requested"]);
+		},
+	);
+
+	it.skipIf(!canDenyWrites).each(["install", "remove"] as const)(
+		"saves the requested %s when another package is pending and storage changed since load",
+		async (action) => {
+			const requested = join(agentDir, "requested");
+			const pending = join(agentDir, "pending");
+			mkdirSync(requested);
+			mkdirSync(pending);
+			writeFileSync(settingsPath, JSON.stringify({ packages: action === "install" ? ["requested"] : [] }));
+			const settingsManager = SettingsManager.create(cwd, agentDir);
+			const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
+			try {
+				chmodSync(agentDir, 0o500);
+				await expect(manager.installAndPersist(pending)).rejects.toMatchObject({
+					name: "SettingsPersistenceError",
+				});
+			} finally {
+				chmodSync(agentDir, 0o700);
+			}
+			const other = new DefaultPackageManager({
+				cwd,
+				agentDir,
+				settingsManager: SettingsManager.create(cwd, agentDir),
+			});
+			if (action === "install") {
+				await other.removeAndPersist(requested);
+			} else {
+				await other.installAndPersist(requested);
+			}
+			const staged = settingsManager.stageReload();
+			await staged.settings.reload();
+			const retry =
+				action === "install" ? manager.installAndPersist(requested) : manager.removeAndPersist(requested);
+			await expect(retry).resolves.toBe(action === "install" ? undefined : true);
+			const packages = action === "install" ? ["pending", "requested"] : ["pending"];
+			expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+				packages,
+			});
+			staged.commit();
+			expect(settingsManager.getGlobalSettings().packages).toEqual(packages);
+		},
+	);
 });

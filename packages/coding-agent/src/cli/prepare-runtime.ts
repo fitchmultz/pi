@@ -25,7 +25,11 @@ import { applyHttpProxySettings, configureHttpDispatcher } from "../core/http-di
 import { takeOverStdout } from "../core/output-guard.ts";
 import type { AppMode } from "../core/project-trust.ts";
 import { parseByteSize } from "../core/session-export.ts";
-import { collectSettingsDiagnostics, deduplicateDiagnostics } from "../core/settings-diagnostics.ts";
+import {
+	collectSettingsDiagnostics,
+	deduplicateDiagnostics,
+	SettingsPersistenceError,
+} from "../core/settings-diagnostics.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import { BUILTIN_PATH_PREFIX } from "../core/source-info.ts";
 import { initTheme, setThemeJsonValidator } from "../core/theme/theme.ts";
@@ -460,27 +464,35 @@ function prepareStartupSettings(
 	if (saved) {
 		startupSettingsManager.restoreWorkingSession(saved.settings, saved.settingsLayers);
 	}
-	const startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager);
-	return { startupSettingsManager, startupSettingsDiagnostics, migratedProviders, deprecationWarnings };
+	return { startupSettingsManager, migratedProviders, deprecationWarnings };
 }
 
 async function setupInteractiveSession(
 	parsed: Args,
 	startupSettingsManager: SettingsManager,
 	restored: boolean,
-): Promise<void> {
+): Promise<AgentSessionRuntimeDiagnostic | undefined> {
+	let setupWarning: AgentSessionRuntimeDiagnostic | undefined;
 	// Experimental first-time setup: analytics opt-in.
 	// Run before creating runtime services so the chosen settings apply everywhere.
 	if (!restored && !isRuntimeMetadataCommand(parsed)) {
 		const { shouldRunFirstTimeSetup, showFirstTimeSetup } = await loadStartupUi();
 		if (shouldRunFirstTimeSetup()) {
-			await showFirstTimeSetup(startupSettingsManager);
+			try {
+				await showFirstTimeSetup(startupSettingsManager);
+			} catch (error) {
+				if (!(error instanceof SettingsPersistenceError)) {
+					throw error;
+				}
+				setupWarning = { type: "warning", message: error.message };
+			}
 			time("firstTimeSetup");
 		}
 	}
 	if (parsed.useTheme !== undefined) {
 		startupSettingsManager.applyOverrides({ theme: parsed.useTheme });
 	}
+	return setupWarning;
 }
 
 async function waitForExtensionModels(appMode: AppMode, runtime: AgentSessionRuntime): Promise<void> {
@@ -660,10 +672,19 @@ async function prepareLaunch({ args, admission, extensionFactories }: Awaited<Re
 
 	const appMode = restoredMode ?? resolveAppMode(parsed, process.stdin.isTTY, process.stdout.isTTY);
 	const managedRestart = configureMode(parsed, appMode, saved, extensionFactories);
-	const { startupSettingsManager, startupSettingsDiagnostics, migratedProviders, deprecationWarnings } =
-		prepareStartupSettings(cwd, agentDir, saved, savedProjectTrusted);
-	if (appMode === "interactive") {
-		await setupInteractiveSession(parsed, startupSettingsManager, saved !== undefined);
+	const { startupSettingsManager, migratedProviders, deprecationWarnings } = prepareStartupSettings(
+		cwd,
+		agentDir,
+		saved,
+		savedProjectTrusted,
+	);
+	const setupWarning =
+		appMode === "interactive"
+			? await setupInteractiveSession(parsed, startupSettingsManager, saved !== undefined)
+			: undefined;
+	const startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager);
+	if (setupWarning) {
+		startupSettingsDiagnostics.push(setupWarning);
 	}
 	return {
 		cwd,

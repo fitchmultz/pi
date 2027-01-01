@@ -19,7 +19,7 @@ import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { isQueuedPrompt, promptAttachments } from "../core/prompt-attachments.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
-import { writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
+import { reloadWithStderrDiagnostics, writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
 import { toJsonEvent } from "./json-event.ts";
 
 /**
@@ -165,9 +165,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				switchSession: async (sessionPath, switchOptions) => {
 					return runtimeHost.switchSession(sessionPath, switchOptions);
 				},
-				reload: async () => {
-					await session.reload();
-				},
+				reload: () => reloadWithStderrDiagnostics(session),
 			},
 			onError: (err) => {
 				console.error(`Extension error (${err.extensionPath}): ${err.error}`);
