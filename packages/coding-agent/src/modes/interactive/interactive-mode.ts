@@ -158,6 +158,7 @@ import {
 	type UsageEntry,
 } from "../../core/session-manager.ts";
 import { type SessionUsageSource, sessionUsageReport, sumUsageRows } from "../../core/session-usage.ts";
+import { formatSettingsWriteError, SettingsPersistenceError } from "../../core/settings-diagnostics.ts";
 import type { CompactView, FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
@@ -2737,7 +2738,7 @@ export class InteractiveMode {
 						return await this.runtimeHost.newSession({ ...options, withSession: handoff.withSession });
 					} catch (error: unknown) {
 						if (handoff.started) throw error;
-						return this.handleFatalRuntimeError("Failed to create session", error);
+						return this.handleRuntimeReplacementError("Failed to create session", error);
 					}
 				},
 				fork: async (entryId, options) => {
@@ -2746,7 +2747,7 @@ export class InteractiveMode {
 						return await this.forkSession(entryId, { ...options, withSession: handoff.withSession });
 					} catch (error: unknown) {
 						if (handoff.started) throw error;
-						return this.handleFatalRuntimeError("Failed to fork session", error);
+						return this.handleRuntimeReplacementError("Failed to fork session", error);
 					}
 				},
 				navigateTree: async (targetId, options) => {
@@ -2973,9 +2974,10 @@ export class InteractiveMode {
 		this.updatePendingMessagesDisplay();
 	}
 
-	private async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
+	private async handleRuntimeReplacementError(prefix: string, error: unknown): Promise<{ cancelled: true }> {
 		const message = error instanceof Error ? error.message : String(error);
 		this.showError(`${prefix}: ${message}`);
+		if (error instanceof SettingsPersistenceError) return { cancelled: true };
 		const extensionHint = this.getCrashExtensionHint(error);
 		if (extensionHint) {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", extensionHint), this.outputPad, 0));
@@ -7622,7 +7624,7 @@ export class InteractiveMode {
 						return { cancelled: true };
 				}
 			}
-			return this.handleFatalRuntimeError("Failed to resume session", error);
+			return this.handleRuntimeReplacementError("Failed to resume session", error);
 		}
 	}
 
@@ -8228,7 +8230,10 @@ export class InteractiveMode {
 					prompt: (prompt) => this.showAuthPrompt(dialog, prompt, providerId),
 					notify: (event) => this.notifyAuthDialog(dialog, event),
 				},
-				{ getDeviceId: () => this.settingsManager.getOrCreateDeviceId() },
+				{
+					getDeviceId: () => this.settingsManager.getOrCreateDeviceId(),
+					getDeviceIdAsync: (signal) => this.settingsManager.getOrCreateDeviceIdAsync(signal),
+				},
 			);
 		} finally {
 			this.programStatus.setBlocked("login", undefined);
@@ -8270,7 +8275,7 @@ export class InteractiveMode {
 				this.showError(
 					`Logged in to ${providerName}, but local model state could not be synchronized: ${errorMsg}`,
 				);
-			} else if (errorMsg === "Login cancelled") {
+			} else if (dialog.signal.aborted || errorMsg === "Login cancelled") {
 				onBack?.();
 			} else {
 				this.showError(`Failed to login to ${providerName}: ${errorMsg}`);
@@ -8382,10 +8387,12 @@ export class InteractiveMode {
 			chatRestoredBeforeSessionStart = true;
 		};
 
+		const settingsWriteWarnings = new Set<string>();
 		try {
 			showReloadBox();
 			await this.session.reload(
 				{
+					onSettingsWriteError: (error) => settingsWriteWarnings.add(formatSettingsWriteError(error)),
 					beforeRetire: () => {
 						this.resetExtensionUI();
 						previousEditor = this.editor;
@@ -8432,6 +8439,11 @@ export class InteractiveMode {
 			if (this.runtimeExiting) return;
 			dismissReloadBox(previousEditor);
 			this.showError(`Reload failed: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			if (!this.runtimeExiting) {
+				// Reload may rebuild the transcript, so render the warnings once it finishes.
+				for (const warning of settingsWriteWarnings) this.showWarning(warning);
+			}
 		}
 	}
 
@@ -8542,7 +8554,7 @@ export class InteractiveMode {
 				this.showError(`Failed to import session: ${error.message}`);
 				return;
 			}
-			await this.handleFatalRuntimeError("Failed to import session", error);
+			await this.handleRuntimeReplacementError("Failed to import session", error);
 		}
 	}
 
@@ -8931,7 +8943,7 @@ export class InteractiveMode {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("accent", "✓ New session started"), 1, 1));
 			this.ui.requestRender();
 		} catch (error: unknown) {
-			await this.handleFatalRuntimeError("Failed to create session", error);
+			await this.handleRuntimeReplacementError("Failed to create session", error);
 		}
 	}
 

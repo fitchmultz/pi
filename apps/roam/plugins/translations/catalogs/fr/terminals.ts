@@ -118,7 +118,7 @@ export const catalog = {
 		unknownKey: (key: string) => `${key} n’est pas un nom de touche.`,
 		badPattern: "Le motif n’est pas une expression régulière.",
 		noWindow: (name: string) => `Il n’y a pas de terminal ${name} dans cette session.`,
-		interrupted: "Un redémarrage a interrompu cet appel : on ne sait pas ce qu’il a fait.",
+		interrupted: "Cet appel a été interrompu. Son effet n’a pas pu être confirmé.",
 		toolsTitle: "Outils de terminal",
 		toolsNote:
 			"Les agents utilisent les mêmes terminaux que ceux que vous voyez dans le panneau Terminaux de la session.",

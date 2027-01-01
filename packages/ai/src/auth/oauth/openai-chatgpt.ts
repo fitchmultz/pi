@@ -247,7 +247,9 @@ async function loginOpenAIChatGPT(
 	interaction: ProviderAuthInteraction,
 	options?: LoginOptions,
 ): Promise<OAuthCredential> {
-	const hostId = agentHostId(options?.getDeviceId?.());
+	const hostId = agentHostId(
+		options?.getDeviceIdAsync ? await options.getDeviceIdAsync(interaction.signal) : options?.getDeviceId?.(),
+	);
 	const { verifier, challenge } = await generatePKCE();
 	const state = randomValue();
 	const nonce = randomValue();

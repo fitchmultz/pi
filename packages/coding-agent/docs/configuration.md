@@ -4,6 +4,8 @@ Pi supports user-level and project configuration. User-level configuration lives
 
 In interactive mode, use `/settings` to change common preferences. For other options, ask Pi to update the configuration or edit the relevant files directly. Run `/reload` after manually changing settings, keybindings, instructions, or resources.
 
+If Pi cannot save a settings edit, it reports the file and the error. A failed save can stop a session switch while keeping the current session open. Fix the file or directory and retry the edit. `/reload` still reads from disk: when the file loads successfully, Pi adopts the saved settings and discards unsaved edits from before the reload. Quit does not keep Pi open over a failed save.
+
 ## Agent directory
 
 The agent directory is shown as `<agent-dir>` below. Set its location with the `PI_CODING_AGENT_DIR` environment variable or the SDK's [`agentDir`](sdk.md) option.

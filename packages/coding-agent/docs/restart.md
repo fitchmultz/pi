@@ -36,7 +36,7 @@ extensions changed on disk: /restart
 
 (Or `pi changed on disk: /restart` when only the Pi runtime changed, and `pi and extensions changed on disk: /restart` when both changed.)
 
-The status is for the user: while the current process keeps running, its system prompt, tools and messages do not change. `/restart` loads the current code on the same session and, for default-tool sessions, recomputes the active tool loadout from current defaults plus session activations and deactivations (leaving unchanged restarts byte-identical while picking up newly direct tools and dropping newly deferred tools). `/reload` also imports the extensions again and clears the extension status, re-evaluating extension ESM and TypeScript modules outside `node_modules` (plus `jiti`-loaded TypeScript extension packages), while modules that Node caches by path keep their first version until a restart: package modules in `node_modules` that Node loads natively, and CommonJS modules (`.cjs` files and CommonJS `.js` files).
+The status is for the user: while the current process keeps running, its system prompt, tools and messages do not change. `/restart` loads the current code on the same session and, for default-tool sessions, recomputes the active tool loadout from current defaults plus session activations and deactivations (leaving unchanged restarts byte-identical while picking up newly direct tools and dropping newly deferred tools). `/reload` also imports the extensions again, but some dependencies can remain cached, including native `node_modules` dependencies, some CommonJS helpers, and ES modules that Jiti delegates to Node. If the extension status persists after `/reload`, use `/restart` to load the extensions in a fresh process.
 
 What is compared:
 

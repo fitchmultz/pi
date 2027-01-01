@@ -134,6 +134,9 @@ needs one.
     stdin and stdout (the `transport` option), so requests, events, cancellation and the lost-connection rules are the
     ones `serve` has. Its `MachineHttp` has `fetch`, `close()`, and `ended`, which settles once the program has ended;
     after that its requests fail as on a lost connection (`{ code: "unknown", lost: true }`).
+    New requests wait for the writes already queued before they are framed. Response credit, cancellation, and
+    keepalive go ahead of waiting requests when already queued, but continuous credit cannot starve new requests.
+    Nothing interrupts a frame that has already started. Cancelling a waiting request does not send it to the machine.
   - `fetch` behaves as the standard one: the request body is read whole (an abort while it is read rejects at once);
     the response's body is a stream of the body events, which grants the window back as it is read, and cancelling
     it cancels the request, as does collecting a response whose body nobody took a reader of (as Node's `fetch`

@@ -119,7 +119,7 @@ export const catalog = {
 		unknownKey: (key: string) => `${key} no es un nombre de tecla.`,
 		badPattern: "El patrón no es una expresión regular.",
 		noWindow: (name: string) => `No hay ningún terminal ${name} en esta sesión.`,
-		interrupted: "Un reinicio interrumpió esta llamada: se desconoce lo que hizo.",
+		interrupted: "Esta llamada se interrumpió. No se pudo confirmar su efecto.",
 		toolsTitle: "Herramientas de terminal",
 		toolsNote: "Los agentes usan los mismos terminales que ves en el panel «Terminales» de la sesión.",
 		toolsHidden:

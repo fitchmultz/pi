@@ -38,3 +38,6 @@
 - Fixed the daemon's macOS command watcher treating a shell stopped during cancellation as exited. It now waits for the real exit, so aborts and cleanup kill the step being forked before reporting completion instead of leaving it running.
 - Concurrent commands on macOS no longer inherit each other's pipes and delay output completion. On Unix, kept jobs now release their locks immediately so another process can recover them even during a concurrent command launch.
 - On Unix, waiting on named pipes or other streams no longer ties up the file worker pool. Cancelling an open, read, or write interrupts the wait with `aborted` without undoing bytes already sent.
+- On Unix, daemon operations on named pipes and other stream files reuse idle file workers instead of spawning a new thread per chunk or operation, reserving capacity for regular file operations.
+- Queued `openHttp()` and `connectionFetch()` requests let response credit, cancellations, and keepalives proceed while the helper pipe drains, and abort immediately without sending if cancelled first.
+- `RemoteTerminal` discards unsent automatic `reply()` bytes once terminal input ends or the attachment closes instead of leaving obsolete replies queued.

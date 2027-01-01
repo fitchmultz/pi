@@ -3,11 +3,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { type Dirent, realpathSync } from "node:fs";
 import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { limitFunction } from "p-limit";
-import { isPathWithin, StatFileCache } from "../utils/paths.ts";
+import { canonicalizePath, isPathWithin, StatFileCache } from "../utils/paths.ts";
 import type { Extension, ExtensionFactory } from "./extensions/types.ts";
 import { createGitHeadReader } from "./git-head.ts";
 import { hasPackageRoot, isSyntheticPath, type SourceInfo, type SourceScope } from "./source-info.ts";
@@ -46,9 +46,22 @@ interface PackageLinks {
 	unresolved?: Set<string>;
 }
 
+interface PackageReads {
+	contents: Map<string, Promise<Dirent[]>>;
+	targets: Map<string, Promise<PackageLink>>;
+	hashes: Map<string, Promise<string | undefined>>;
+}
+
+interface PackageInput {
+	readonly path: string;
+	readonly relativePath: string;
+	readonly digest: string;
+}
+
 interface ImportedSource {
-	files: SourceFiles;
-	identity: SourceIdentity;
+	readonly files: SourceFiles;
+	readonly identity: Readonly<SourceIdentity>;
+	readonly inputs?: readonly PackageInput[];
 }
 
 export interface ImportedExtension {
@@ -67,31 +80,86 @@ export function rememberExtensionSource(extension: Extension, source: ImportedSo
 	(extension as ExtensionWithImportedSource)[importedSourceKey] = source;
 }
 
+/** Correct the captured package image with what the module cache actually supplied. */
+export function withObservedInputs(source: ImportedSource, observed: ReadonlyMap<string, string>): ImportedSource {
+	const inputs = source.inputs;
+	if (
+		!inputs ||
+		observed.size === 0 ||
+		!inputs.some(({ path, digest }) => (observed.get(path) ?? digest) !== digest)
+	) {
+		return source;
+	}
+	const actual = inputs.map(({ path, relativePath, digest }) => ({
+		path,
+		relativePath,
+		digest: observed.get(path) ?? digest,
+	}));
+	return { ...source, inputs: actual, identity: { ...source.identity, sha256: hashPackageInputs(actual) } };
+}
+
 /** One import generation's source snapshots, reused across discovery passes and cached factories. */
 export class LoadedSources {
 	private readonly sources = new Map<string, SourceFiles>();
 	private readonly imported = new Map<SourceFiles, ImportedSource>();
 
-	forEntry(sourceInfo: SourceInfo | undefined, entryPath: string): SourceFiles {
-		const source = hasPackageRoot(sourceInfo)
-			? this.files({ kind: "package", path: sourceInfo.baseDir })
-			: this.files({ kind: "extension", path: entryPath });
-		// Discovery visits entry points before the first import takes the package-wide snapshot.
-		if (source.kind === "package") {
-			for (let dir = dirname(relative(source.path, entryPath)); dir !== dirname(dir); dir = dirname(dir)) {
-				source.entryDirectories.add(dir);
+	/** Freeze the scan inputs for these imports before reading any of their baselines. */
+	forEntries(entries: readonly { path: string; info: SourceInfo | undefined }[]): Map<string, SourceFiles> {
+		const result = new Map<string, SourceFiles>();
+		const packages = new Map<string, { paths: string[]; directories: Set<string> }>();
+		for (const { path, info } of entries) {
+			if (!hasPackageRoot(info)) {
+				result.set(path, this.files({ path, kind: "extension" }));
+				continue;
+			}
+			const root = info.baseDir;
+			const pkg = packages.get(root) ?? { paths: [], directories: new Set<string>() };
+			packages.set(root, pkg);
+			pkg.paths.push(path);
+			// Retain the logical name under a symlinked package, even if discovery spelled the
+			// entry through the real root instead. Prefer lexical names for links within a package.
+			const base = isPathWithin(root, path) ? root : canonicalizePath(root);
+			const entry = isPathWithin(base, path) ? path : canonicalizePath(path);
+			if (!isPathWithin(base, entry)) {
+				continue;
+			}
+			for (let dir = dirname(relative(base, entry)); dir !== dirname(dir); dir = dirname(dir)) {
+				if (nonCodeDirectories.has(basename(dir))) {
+					pkg.directories.add(dir);
+				}
 			}
 		}
-		return source;
+		for (const [path, { paths, directories }] of packages) {
+			const files = this.files({ path, kind: "package" }, directories);
+			for (const entry of paths) {
+				result.set(entry, files);
+			}
+		}
+		return result;
 	}
 
-	files(source: CodeSource): SourceFiles {
-		let files = this.sources.get(source.path);
+	files(source: CodeSource, directories: ReadonlySet<string> = new Set()): SourceFiles {
+		const key = [source.kind, source.path, ...[...directories].sort()].join("\0");
+		let files = this.sources.get(key);
 		if (!files) {
-			files = new SourceFiles(source);
-			this.sources.set(source.path, files);
+			files = new SourceFiles(source, directories);
+			this.sources.set(key, files);
 		}
 		return files;
+	}
+
+	/** Reuse the imported identity, but compare and watch through this caller's source path. */
+	forAlias(imported: ImportedExtension | undefined, files: SourceFiles): ImportedExtension | undefined {
+		const source = imported?.source;
+		if (!imported || !source || source.files.kind !== files.kind || source.files.path === files.path) {
+			return imported;
+		}
+		const aliasFiles = this.files(files, source.files.entryDirectories);
+		const alias = { ...source, files: aliasFiles };
+		if (!this.imported.has(aliasFiles)) {
+			this.imported.set(aliasFiles, alias);
+		}
+		return { factory: imported.factory, source: alias };
 	}
 
 	/** Overlap package Git queries with one another and with extension evaluation. */
@@ -107,16 +175,36 @@ export class LoadedSources {
 	async import(
 		files: SourceFiles,
 		importFactory: () => Promise<ExtensionFactory | undefined>,
+		observedInputs?: () => ReadonlyMap<string, string>,
 	): Promise<ImportedExtension | undefined> {
-		const existing = this.imported.get(files);
-		const identity = existing?.identity ?? (await files.readIdentity());
+		let source = this.imported.get(files);
+		if (!source) {
+			let inputs: readonly PackageInput[] | undefined;
+			const identity = await files.readIdentity(
+				undefined,
+				observedInputs &&
+					((value) => {
+						inputs = value;
+					}),
+			);
+			source = {
+				files,
+				identity,
+				...(inputs ? { inputs } : {}),
+			};
+		}
 		const factory = await importFactory();
 		if (!factory) {
 			return undefined;
 		}
-		// Later entries in a package load next to the code already imported.
-		const source = this.imported.get(files) ?? { files, identity };
-		this.imported.set(files, source);
+		if (observedInputs) {
+			source = withObservedInputs(source, observedInputs());
+		}
+		// Later entries in a package load next to the code already imported. Imports that had
+		// already started keep their own pre-import baseline, regardless of completion order.
+		if (!this.imported.has(files)) {
+			this.imported.set(files, source);
+		}
 		return { factory, source };
 	}
 }
@@ -124,16 +212,17 @@ export class LoadedSources {
 export class SourceFiles implements CodeSource {
 	readonly kind: CodeSource["kind"];
 	readonly path: string;
-	readonly entryDirectories = new Set<string>();
+	readonly entryDirectories: ReadonlySet<string>;
 	links?: PackageLinks;
 	private readonly hashes = new StatFileCache<string>();
 	private readonly version = new StatFileCache<string | undefined>();
 	private readonly readGitHead = createGitHeadReader();
 	private primedHead?: Promise<string | undefined>;
 
-	constructor({ kind, path }: CodeSource) {
+	constructor({ kind, path }: CodeSource, directories: ReadonlySet<string> = new Set()) {
 		this.kind = kind;
 		this.path = path;
+		this.entryDirectories = new Set(directories);
 	}
 
 	primeHead(): void {
@@ -147,9 +236,19 @@ export class SourceFiles implements CodeSource {
 		});
 	}
 
-	async readIdentity(): Promise<SourceIdentity> {
+	async readIdentity(
+		reads?: PackageReads,
+		captureInputs?: (inputs: readonly PackageInput[]) => void,
+	): Promise<SourceIdentity> {
 		if (this.kind === "package") {
-			const [provenance, sha256] = await Promise.all([this.readPackageProvenance(), packageCodeHash(this)]);
+			const inputs: PackageInput[] | undefined = captureInputs && [];
+			const [provenance, sha256] = await Promise.all([
+				this.readPackageProvenance(),
+				packageCodeHash(this, reads, inputs),
+			]);
+			if (inputs) {
+				captureInputs?.(inputs);
+			}
 			return { ...provenance, sha256 };
 		}
 		if (isSyntheticPath(this.path)) {
@@ -196,24 +295,40 @@ export class SourceFiles implements CodeSource {
 
 /** The disk inputs shared by the stale check and its filesystem watches, once per loaded source. */
 export function getLoadedCodeSources(extensions: readonly Extension[]): LoadedCodeSource[] {
-	const sources = new Map<SourceFiles, LoadedCodeSource>();
+	const sources = new Map<SourceFiles, LoadedCodeSource[]>();
 	for (const extension of extensions) {
 		const imported = (extension as ExtensionWithImportedSource)[importedSourceKey];
-		if (!imported || sources.has(imported.files)) {
+		if (!imported) {
 			continue;
 		}
 		const { files, identity } = imported;
+		const baselines = sources.get(files) ?? [];
+		if (
+			baselines.some(
+				({ loaded }) =>
+					loaded.sha256 === identity.sha256 &&
+					loaded.version === identity.version &&
+					loaded.commit === identity.commit,
+			)
+		) {
+			continue;
+		}
 		const { source, scope } = extension.sourceInfo;
-		sources.set(files, { kind: files.kind, path: files.path, source, scope, loaded: identity, files });
+		baselines.push({ kind: files.kind, path: files.path, source, scope, loaded: { ...identity }, files });
+		sources.set(files, baselines);
 	}
-	return [...sources.values()];
+	return [...sources.values()].flat();
 }
 
 /** The sources of `extensions` whose code on disk differs from what they imported. */
 export async function findStaleSources(extensions: readonly Extension[]): Promise<StaleSource[]> {
+	const reads = new Map<SourceFiles, Promise<SourceIdentity>>();
+	const packages: PackageReads = { contents: new Map(), targets: new Map(), hashes: new Map() };
 	const compared = getLoadedCodeSources(extensions).map(async ({ files, ...source }) => {
-		const current = await files.readIdentity();
-		return source.loaded.sha256 === current.sha256 ? [] : [{ ...source, loaded: { ...source.loaded }, current }];
+		const read = reads.get(files) ?? files.readIdentity(packages);
+		reads.set(files, read);
+		const current = await read;
+		return source.loaded.sha256 === current.sha256 ? [] : [{ ...source, current: { ...current } }];
 	});
 	return (await Promise.all(compared)).flat();
 }
@@ -255,9 +370,30 @@ export function ignorePackageDirectory(
 	return nonCodeDirectories.has(name) && files?.entryDirectories.has(logicalPath) !== true;
 }
 
+type PackageLink = { kind: "unresolved" | "directory" | "file"; target: string | undefined } | { kind: "other" };
+
+async function readPackageLink(path: string): Promise<PackageLink> {
+	const type = await stat(path).catch(() => undefined);
+	if (!type) {
+		return { kind: "unresolved", target: await readlink(path).catch(() => undefined) };
+	}
+	if (type.isDirectory() || type.isFile()) {
+		return {
+			kind: type.isDirectory() ? "directory" : "file",
+			target: await realpath(path).catch(() => undefined),
+		};
+	}
+	return { kind: "other" };
+}
+
 // Helpers may live outside extensions/ or load lazily. Compare package-relative names and contents,
 // not timestamps or generation paths: a skill-only update also swaps the entire Git checkout.
-async function packageCodeHash(files: SourceFiles): Promise<string | undefined> {
+async function packageCodeHash(
+	files: SourceFiles,
+	// Share I/O for aliases and overlapping input sets in this scan, not for later disk checks.
+	{ contents, targets, hashes }: PackageReads = { contents: new Map(), targets: new Map(), hashes: new Map() },
+	inputs?: PackageInput[],
+): Promise<string | undefined> {
 	let realRoot: string;
 	try {
 		realRoot = realpathSync.native(files.path);
@@ -267,35 +403,22 @@ async function packageCodeHash(files: SourceFiles): Promise<string | undefined> 
 	}
 	const links: PackageLinks = { paths: new Set(), directories: new Map(), scannedDirectories: new Set() };
 	const parts: string[] = [];
-	async function visitDirectory(
-		path: string,
-		logicalPath: string,
-		symlink: boolean,
-		visited: Set<string>,
-	): Promise<void> {
-		const target = symlink ? await realpath(path).catch(() => undefined) : path;
-		if (target !== undefined && isPathWithin(realRoot, target)) {
-			if (symlink && !visited.has(target)) {
-				links.paths.add(target);
-				links.directories.set(logicalPath, target);
-			}
-			await visit(logicalPath, target, visited);
-		}
-	}
-
-	async function visitFile(path: string, logicalPath: string, name: string, symlink: boolean): Promise<void> {
+	async function visitFile(path: string, logicalPath: string, name: string, target?: string): Promise<void> {
 		if (!isPackageCodeFile(logicalPath, name)) {
 			return;
 		}
-		if (symlink) {
-			const target = await realpath(path).catch(() => undefined);
-			if (target !== undefined) {
-				links.paths.add(target);
-			}
+		if (target !== undefined) {
+			links.paths.add(target);
 		}
-		const digest = await files.fileHash(path);
+		let reading = hashes.get(path);
+		if (!reading) {
+			reading = files.fileHash(path);
+			hashes.set(path, reading);
+		}
+		const digest = await reading;
 		if (digest !== undefined) {
 			parts.push(`${logicalPath}\0${digest}\0`);
+			inputs?.push({ path: target ?? path, relativePath: logicalPath, digest });
 		}
 	}
 
@@ -306,7 +429,12 @@ async function packageCodeHash(files: SourceFiles): Promise<string | undefined> 
 		}
 		links.scannedDirectories.add(logicalDir);
 		const visited = new Set(ancestors).add(realDir);
-		const entries = await readdir(realDir, { withFileTypes: true }).catch(() => []);
+		let reading = contents.get(realDir);
+		if (!reading) {
+			reading = readdir(realDir, { withFileTypes: true }).catch(() => []);
+			contents.set(realDir, reading);
+		}
+		const entries = await reading;
 		await Promise.all(
 			entries.map(async (entry) => {
 				const { name } = entry;
@@ -315,29 +443,53 @@ async function packageCodeHash(files: SourceFiles): Promise<string | undefined> 
 					return;
 				}
 				const path = join(realDir, name);
-				const symlink = entry.isSymbolicLink();
-				if (symlink) {
-					// A link currently pointing outside the package can be retargeted into it.
-					links.paths.add(path);
-				}
-				const type = symlink ? await stat(path).catch(() => undefined) : entry;
-				if (type === undefined) {
-					// A dangling link without a code suffix can still be an entire source directory.
-					links.unresolved ??= new Set();
-					links.unresolved.add(path);
-					const target = await readlink(path).catch(() => undefined);
-					if (target !== undefined) {
-						links.paths.add(resolve(realDir, target));
+				if (!entry.isSymbolicLink()) {
+					if (entry.isDirectory()) {
+						await visit(logicalPath, path, visited);
+					} else if (entry.isFile()) {
+						await visitFile(path, logicalPath, name);
 					}
-				} else if (type.isDirectory()) {
-					await visitDirectory(path, logicalPath, symlink, visited);
-				} else if (type.isFile()) {
-					await visitFile(path, logicalPath, name, symlink);
+					return;
+				}
+				// A link currently pointing outside the package can be retargeted into it.
+				links.paths.add(path);
+				let resolving = targets.get(path);
+				if (!resolving) {
+					resolving = readPackageLink(path);
+					targets.set(path, resolving);
+				}
+				const link = await resolving;
+				switch (link.kind) {
+					case "unresolved":
+						// A dangling link without a code suffix can still be an entire source directory.
+						links.unresolved ??= new Set();
+						links.unresolved.add(path);
+						if (link.target !== undefined) {
+							links.paths.add(resolve(realDir, link.target));
+						}
+						break;
+					case "directory":
+						if (link.target !== undefined && isPathWithin(realRoot, link.target) && !visited.has(link.target)) {
+							links.paths.add(link.target);
+							links.directories.set(logicalPath, link.target);
+							await visit(logicalPath, link.target, visited);
+						}
+						break;
+					case "file":
+						await visitFile(path, logicalPath, name, link.target);
+						break;
+					case "other":
+						break;
 				}
 			}),
 		);
 	}
 	await visit("", realRoot, new Set());
 	files.links = links;
+	return createHash("sha256").update(parts.sort().join("")).digest("hex");
+}
+
+function hashPackageInputs(inputs: readonly PackageInput[]): string {
+	const parts = inputs.map(({ relativePath, digest }) => `${relativePath}\0${digest}\0`);
 	return createHash("sha256").update(parts.sort().join("")).digest("hex");
 }

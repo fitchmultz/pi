@@ -95,6 +95,7 @@ import {
 	type ToolSearchToolDetails,
 	toolSearchRetry,
 } from "../extensions/tool-search/tool.ts";
+import { raceWithAbortSignal } from "../utils/abort.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
@@ -215,6 +216,7 @@ import {
 	applyToolModifiers,
 	type CacheWarmingMode,
 	DEFAULT_TOOL_NAMES,
+	type SettingsError,
 	type SettingsManager,
 } from "./settings-manager.ts";
 import type { SlashCommandInfo, SlashCommandResult } from "./slash-commands.ts";
@@ -388,6 +390,7 @@ type CustomMessageOptions = Parameters<ReplacedSessionContext["sendMessage"]>[1]
 interface ReloadOptions {
 	beforeRetire?: () => void;
 	beforeSessionStart?: () => void | Promise<void>;
+	onSettingsWriteError?: (error: SettingsError) => void;
 }
 
 export interface AgentSessionConfig {
@@ -6784,6 +6787,18 @@ export class AgentSession {
 
 	private async _reload(options?: ReloadOptions): Promise<void> {
 		this._checkReloadAdmission();
+		const { exitSignal } = this.workingSessionGate.lifecycle;
+		const onSettingsWriteError = options?.onSettingsWriteError;
+		const reportSettingsWrites =
+			onSettingsWriteError &&
+			(async () => {
+				const errors = await raceWithAbortSignal(this.settingsManager.flushWrites(), exitSignal);
+				for (const error of errors) onSettingsWriteError(error);
+			});
+		if (reportSettingsWrites) {
+			// Report before reload can discard failed edits in favor of the on-disk values.
+			await reportSettingsWrites();
+		}
 		const oldRunner = this._extensionRunner;
 		const previousDefaultTools = new Set(this._getDefaultToolNames());
 		// Whether a new session declares the tool unasked. Built-in tools follow `defaultTools`.
@@ -6834,6 +6849,14 @@ export class AgentSession {
 			this._pendingToolNames.add(name);
 		}
 		this._buildRuntime({ activeToolNames, flagValues: previousFlagValues });
+		if (reportSettingsWrites && !exitSignal.aborted) {
+			// Publication can repair a load failure and queue retained shutdown edits. Check their final outcome
+			// after the incoming runner is installed, so quit can still take over while storage is busy.
+			await reportSettingsWrites().catch((error: unknown) => {
+				if (!exitSignal.aborted || error !== exitSignal.reason) throw error;
+			});
+			if (exitSignal.aborted) return;
+		}
 		const target = this.routedModel?.model ?? this.model;
 		if (target && usesGoogleApiSelection(target)) await this._refreshGoogleApi(target);
 		// Tools registered in session_start are absent during the rebuild. Only those eligible

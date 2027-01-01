@@ -115,7 +115,7 @@ export const catalog = {
 		unknownKey: (key: string) => `${key} 不是按鍵名稱。`,
 		badPattern: "此模式不是正規表示式。",
 		noWindow: (name: string) => `此工作階段中沒有終端機${afterHan(name)}。`,
-		interrupted: "重新啟動中斷了此呼叫：無法得知此呼叫已執行了哪些動作。",
+		interrupted: "此呼叫已中斷，無法確認它執行了哪些動作。",
 		toolsTitle: "終端機工具",
 		toolsNote: "Agent 使用的終端機，就是您在工作階段「終端機」窗格中看到的那些。",
 		toolsHidden: "此處已停用：此處及下層的 Agent 不會取得終端機工具。",

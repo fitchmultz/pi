@@ -1,12 +1,12 @@
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileAuthStorageBackend } from "../src/core/auth-storage.ts";
 import { exportFromFile, exportSessionToHtml } from "../src/core/export-html/index.ts";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../src/core/session-manager.ts";
 import { FileSettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
+import { holdSettingsLock } from "./settings-lock-support.ts";
 
 vi.mock("fs", async (importOriginal) => {
 	const original = await importOriginal<typeof fs>();
@@ -124,7 +124,7 @@ describe("file save safety", () => {
 
 	it("locks missing settings before invoking a mutation", () => {
 		const path = join(dir, "settings.json");
-		const release = lockfile.lockSync(path, { realpath: false });
+		const release = holdSettingsLock(path);
 		let mutated = false;
 		try {
 			expect(() =>

@@ -127,7 +127,10 @@ export class RemoteTerminal {
 		return this.#input.write(data);
 	}
 
-	/** Queue an emulator's automatic reply in input order. Adjacent replies share a write; no completion is exposed. */
+	/**
+	 * Queue an emulator's automatic reply in input order without waiting for delivery. Adjacent replies share writes;
+	 * they can accumulate while the program isn't reading.
+	 */
 	reply(data: Uint8Array): void {
 		this.#input.reply(data);
 	}

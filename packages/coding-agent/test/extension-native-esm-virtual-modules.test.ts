@@ -22,9 +22,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
-// Source-mode tests use Jiti. Run the bundled SDK under Node to exercise native imports.
-function runBundledSdk(cwd: string, script: string) {
-	const sdkUrl = new URL("../dist/bundle/index.js", import.meta.url).href;
+function runSdk(cwd: string, script: string, sdk = "bundle") {
+	const entrypoints = new Map([
+		["source", "../src/index.ts"],
+		["unbundled", "../dist/index.js"],
+	]);
+	const sdkUrl = new URL(entrypoints.get(sdk) ?? "../dist/bundle/index.js", import.meta.url).href;
 	execFileSync(
 		process.execPath,
 		[
@@ -32,12 +35,16 @@ function runBundledSdk(cwd: string, script: string) {
 			"--eval",
 			`import assert from "node:assert/strict";
 		import { writeFileSync } from "node:fs";
-		import { discoverAndLoadExtensions } from ${JSON.stringify(sdkUrl)};
-		const load = (...paths) => discoverAndLoadExtensions(paths, process.cwd(), process.cwd());
+		import * as hostSdk from ${JSON.stringify(sdkUrl)};
+		const load = (...paths) => hostSdk.discoverAndLoadExtensions(paths, process.cwd(), process.cwd());
 		${script}`,
 		],
 		{ cwd },
 	);
+}
+
+function runBundledSdk(cwd: string, script: string) {
+	runSdk(cwd, script);
 }
 
 afterEach(() => {
@@ -165,14 +172,16 @@ describe("extension native ESM and CJS host module fallback", () => {
 			runBundledSdk(
 				root,
 				`for (const revision of [1, 2, 3]) {
-			writeFileSync("static.ts", "export default " + revision);
+			writeFileSync("static.ts", "export default { revision: " + revision + " };");
 			writeFileSync("dynamic.ts", "export default " + revision);
 			writeFileSync("extension.ts", \`import value from "./static.ts";
 				import packageValue from "#helper";
 				const dynamic = await import(new URL("./dynamic.ts", import.meta.url).href);
-				export default () => { globalThis.versions = [\${revision}, value, dynamic.default, packageValue]; }\`);
+				export default () => {
+					globalThis.versions = [\${revision}, value.revision, dynamic.default, packageValue.revision, value === packageValue];
+				};\`);
 			assert.deepEqual((await load("extension.ts")).errors, []);
-			assert.deepEqual(globalThis.versions, [revision, revision, revision, 1]);
+			assert.deepEqual(globalThis.versions, [revision, revision, revision, revision, true]);
 		}`,
 			),
 		).not.toThrow();
@@ -317,26 +326,316 @@ describe("extension native ESM and CJS host module fallback", () => {
 		).not.toThrow();
 	});
 
-	it("reloads edited CommonJS factories and transitive local require dependencies", () => {
+	it.each(["source", "bundle"])("keeps session source baselines through aliases and reloads (%s)", (sdk) => {
+		const root = createTempDir("pi-ext-owner-alias-");
+		expect(() =>
+			runSdk(
+				root,
+				`const { DefaultResourceLoader, SessionManager, createAgentSession } = hostSdk;
+			import { createHash } from "node:crypto";
+			import { mkdirSync, symlinkSync } from "node:fs";
+			import { join } from "node:path";
+			const cwd = process.cwd(), agentDir = join(cwd, "agent"), pkg = join(cwd, "package");
+			mkdirSync(pkg);
+			mkdirSync(join(agentDir, "extensions"), { recursive: true });
+			symlinkSync(pkg, join(cwd, "alias"), "dir");
+			const entry = join(pkg, "entry.mjs");
+			const alias = join(cwd, "alias", "entry.mjs");
+			const loose = join(agentDir, "extensions", "loose.ts");
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [pkg] }));
+			writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "fixture", pi: { extensions: ["entry.mjs"] } }));
+			const loads = globalThis.reloadLoads = [];
+			function write(file, tool, version) {
+				const code = \`globalThis.reloadLoads.push("\${tool}:\${version}");
+					export default pi => pi.registerTool({
+						name: "\${tool}", label: "Probe", description: "Read version",
+						parameters: { type: "object", properties: {} },
+						async execute() { return { content: [{ type: "text", text: "\${version}" }], details: {} }; },
+					});\`;
+				writeFileSync(file, code);
+				return createHash("sha256").update(code).digest("hex");
+			}
+			const sessions = [];
+			async function open(additionalExtensionPaths = []) {
+				const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, additionalExtensionPaths });
+				await resourceLoader.reload();
+				assert.deepEqual(resourceLoader.getExtensions().errors, []);
+				const { session } = await createAgentSession({
+					cwd, agentDir, resourceLoader, sessionManager: SessionManager.inMemory(cwd),
+				});
+				sessions.push(session);
+				await session.bindExtensions({});
+				return session;
+			}
+			async function version(session, name) {
+				const tool = session.agent.state.tools.find(tool => tool.name === name);
+				return (await tool.execute("probe", {})).content[0].text;
+			}
+			try {
+				write(entry, "entry_probe", 1);
+				write(loose, "loose_probe", 1);
+				const installed = await open();
+				const v2 = write(entry, "entry_probe", 2);
+				write(loose, "loose_probe", 2);
+				const explicitAlias = await open([alias]);
+				const v3 = write(entry, "entry_probe", 3);
+				const explicitReal = await open([entry]);
+				assert.deepEqual(await Promise.all([
+					version(installed, "entry_probe"), version(explicitAlias, "entry_probe"), version(explicitReal, "entry_probe"),
+					version(explicitAlias, "loose_probe"), version(explicitReal, "loose_probe"),
+				]), ["1", "2", "2", "1", "1"]);
+				for (const session of [explicitAlias, explicitReal]) {
+					const stale = (await session.getStaleSources()).find(source => source.kind === "extension" && source.path.endsWith("entry.mjs"));
+					assert.deepEqual([stale?.loaded.sha256, stale?.current.sha256], [v2, v3]);
+				}
+				assert.deepEqual(loads, ["loose_probe:1", "entry_probe:1", "entry_probe:2"]);
+
+				await assert.rejects(explicitReal.reload({ beforeRetire() { throw new Error("veto"); } }), /veto/);
+				assert.equal(await version(explicitReal, "entry_probe"), "2");
+				const peer = await open([entry]);
+				assert.equal(await version(peer, "entry_probe"), "2");
+				assert.equal(await version(peer, "loose_probe"), "1");
+				write(entry, "entry_probe", 4);
+				await explicitReal.reload();
+				const afterPublish = await open([alias]);
+				assert.equal(await version(explicitReal, "entry_probe"), "4");
+				assert.equal(await version(afterPublish, "entry_probe"), "4");
+				assert.equal(await version(peer, "entry_probe"), "2");
+				assert.deepEqual(await afterPublish.getStaleSources(), []);
+			} finally {
+				for (const session of sessions) await session.dispose();
+			}`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it.each(["source", "bundle"])("does not stamp an older native CommonJS load with a newer discovery (%s)", (sdk) => {
+		const root = createTempDir("pi-ext-cjs-overlap-");
+		writeFileSync(
+			join(root, "older.mjs"),
+			`globalThis.olderStarted.resolve();
+			await globalThis.unblockOlder.promise;
+			const { default: value } = await import("./value.cjs");
+			export default () => { globalThis.olderValue = value; };`,
+		);
+		writeFileSync(
+			join(root, "newer.mjs"),
+			`export default async () => {
+				globalThis.newerStarted.resolve();
+				await globalThis.unblockNewer.promise;
+				globalThis.newerValue = (await import("./value.cjs")).default;
+			};`,
+		);
+		expect(() =>
+			runSdk(
+				root,
+				`for (const key of ["olderStarted", "newerStarted", "unblockOlder", "unblockNewer"])
+				globalThis[key] = Promise.withResolvers();
+			writeFileSync("value.cjs", "module.exports = 1;");
+			const older = load("older.mjs");
+			await globalThis.olderStarted.promise;
+			const newer = load("newer.mjs");
+			await globalThis.newerStarted.promise;
+			globalThis.unblockOlder.resolve();
+			assert.deepEqual((await older).errors, []);
+			writeFileSync("value.cjs", "module.exports = 2;");
+			globalThis.unblockNewer.resolve();
+			assert.deepEqual((await newer).errors, []);
+			assert.deepEqual([globalThis.olderValue, globalThis.newerValue], [1, 2]);`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it.each(["source", "unbundled", "bundle"])(
+		"keeps a newer CommonJS factory coherent when trust resumes (%s)",
+		(sdk) => {
+			const root = createTempDir("pi-ext-cjs-trust-");
+			expect(() =>
+				runSdk(
+					root,
+					`import { mkdirSync } from "node:fs";
+				const { DefaultResourceLoader, SettingsManager } = hostSdk;
+				const cwd = process.cwd(), agentDir = cwd + "/agent", pkg = cwd + "/pkg";
+				for (const dir of [".pi", "agent", "pkg"]) mkdirSync(dir);
+				writeFileSync("agent/settings.json", JSON.stringify({ packages: [{ source: pkg, extensions: ["first.cjs"] }] }));
+				writeFileSync(".pi/settings.json", JSON.stringify({ packages: [pkg] }));
+				const manifest = (...extensions) => writeFileSync("pkg/package.json", JSON.stringify({ pi: { extensions } }));
+				const writeHelper = version => writeFileSync("pkg/helper.cjs", "module.exports = " + version);
+				writeFileSync("pkg/first.cjs", "module.exports = () => {};");
+				writeFileSync("pkg/entry.cjs", \`
+					const first = require("./helper.cjs");
+					module.exports = async () => {
+						const gate = globalThis.factoryGate;
+						if (gate) {
+							globalThis.factoryGate = undefined;
+							gate.entered.resolve();
+							await gate.resume.promise;
+						}
+						const second = require("./helper.cjs");
+						if (gate) globalThis.values = [first, second];
+					};\`);
+				manifest("first.cjs");
+				const openLoader = projectTrusted => new DefaultResourceLoader({
+					cwd, agentDir, settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }),
+				});
+				const older = openLoader(false), newer = openLoader(true);
+				const trustEntered = Promise.withResolvers(), trustResume = Promise.withResolvers();
+				const waiting = older.reload({ resolveProjectTrust: async () => {
+					trustEntered.resolve(); await trustResume.promise; return true;
+				}});
+				await trustEntered.promise;
+				await newer.reload();
+				manifest("first.cjs", "entry.cjs");
+				writeHelper(2);
+				const gate = { entered: Promise.withResolvers(), resume: Promise.withResolvers() };
+				globalThis.factoryGate = gate;
+				const reloading = newer.reload();
+				await gate.entered.promise;
+				try {
+					writeHelper(3);
+					trustResume.resolve();
+					await waiting;
+				} finally {
+					gate.resume.resolve();
+					await reloading;
+				}
+				assert.deepEqual(older.getExtensions().errors, []);
+				assert.deepEqual(newer.getExtensions().errors, []);
+				assert.deepEqual(globalThis.values, [2, 2]);`,
+					sdk,
+				),
+			).not.toThrow();
+		},
+	);
+
+	it.each([
+		["bundle", "jiti"],
+		["bundle", "commonjs"],
+		["bundle", "commonjs-esm"],
+		["bundle", "commonjs-loose"],
+		["bundle", "commonjs-factory"],
+		["source", "jiti"],
+		["source", "commonjs"],
+		["source", "commonjs-esm"],
+		["source", "commonjs-loose"],
+		["source", "commonjs-factory"],
+		["unbundled", "jiti"],
+		["unbundled", "commonjs-esm"],
+		["unbundled", "commonjs-factory"],
+	])("compares the code actually loaded through cached helpers (%s, %s)", (sdk, loader) => {
+		const root = createTempDir("pi-ext-helper-baseline-");
+		expect(() =>
+			runSdk(
+				root,
+				`import { mkdirSync } from "node:fs";
+		import { join } from "node:path";
+		const { DefaultResourceLoader, SessionManager, createAgentSession } = hostSdk;
+		const cwd = process.cwd(), agentDir = join(cwd, "agent"), pkg = join(cwd, "pkg");
+		mkdirSync(agentDir);
+		mkdirSync(pkg);
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [pkg] }));
+		const mode = ${JSON.stringify(loader)}, jiti = mode === "jiti", loose = mode === "commonjs-loose";
+		const first = jiti ? "first.ts" : mode === "commonjs-esm" ? "first.mjs" : "first.cjs";
+		const helper = jiti ? "helper.mjs" : "helper.cjs";
+		const writeHelper = version => writeFileSync(join(pkg, jiti ? "leaf.mjs" : helper), (jiti ? "export default " : "module.exports = ") + version);
+		if (jiti) writeFileSync(join(pkg, helper), 'export { default } from "./leaf.mjs";');
+		const writeManifest = name => writeFileSync(join(pkg, "package.json"),
+			JSON.stringify({ name: "fixture", pi: { extensions: [name] } }));
+		const factory = \`pi => pi.registerTool({
+			name: "helper_version", label: "Probe", description: "Read the loaded helper",
+			parameters: { type: "object", properties: {} },
+			async execute() { return { content: [{ type: "text", text: String(version) }], details: {} }; },
+		})\`;
+		const code = jiti
+			? \`import version from "./\${helper}"; enum ForcesJiti { Value }; export default \${factory}\`
+			: \`const version = require("./\${helper}"); module.exports = \${factory}\`;
+		writeFileSync(join(pkg, first), mode === "commonjs-esm"
+			? \`import version from "./\${helper}"; export default \${factory}\`
+			: code);
+		writeManifest(first);
+		writeHelper(1);
+		const sessions = [];
+		async function open(cwd, loose = false) {
+			const resourceLoader = new DefaultResourceLoader({
+				cwd, agentDir, noExtensions: loose, additionalExtensionPaths: loose ? [join(pkg,first)] : [],
+			});
+			await resourceLoader.reload();
+			assert.deepEqual(resourceLoader.getExtensions().errors, []);
+			const { session } = await createAgentSession({
+				cwd, agentDir, resourceLoader, sessionManager: SessionManager.inMemory(cwd),
+			});
+			sessions.push(session);
+			await session.bindExtensions({});
+			return session;
+		}
+		async function version(session) {
+			const tool = session.agent.state.tools.find(tool => tool.name === "helper_version");
+			return Number((await tool.execute("probe", {})).content[0].text);
+		}
+		try {
+			const original = await open(cwd, loose);
+			assert.equal(await version(original), 1);
+			assert.deepEqual(await original.getStaleSources(), []);
+			writeHelper(2);
+			let current = original;
+			if (jiti) {
+				await original.reload();
+			} else {
+				// Start a new generation without loading the original CommonJS entry.
+				writeFileSync(join(pkg, "second.cjs"), mode === "commonjs-factory"
+					? \`module.exports = pi => {
+						const version = require("./\${helper}");
+						(\${factory})(pi);
+					};\`
+					: code);
+				writeManifest("second.cjs");
+				const other = join(cwd, "other");
+				mkdirSync(other);
+				current = await open(other);
+			}
+			const actual = await version(current);
+			assert.ok(actual === 1 || actual === 2);
+			const stale = await current.getStaleSources();
+			assert.equal(stale.length, actual === 1 ? 1 : 0);
+			if (actual === 1) assert.notEqual(stale[0].loaded.sha256, stale[0].current.sha256);
+			writeHelper(actual);
+			assert.deepEqual(await current.getStaleSources(), []);
+		} finally {
+			for (const session of sessions) await session.dispose();
+		}`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it.each(["source", "bundle"])("reloads local CommonJS dependencies but keeps linked packages shared (%s)", (sdk) => {
 		const root = createTempDir("pi-ext-cjs-reload-");
 		const workspace = join(root, "workspace");
 		mkdirSync(workspace);
 		mkdirSync(join(root, "node_modules"));
 		symlinkSync(workspace, join(root, "node_modules", "workspace"), "dir");
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({ imports: { "#helper": "./helper.cjs", "#workspace": "workspace" } }),
+		);
+		writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "workspace", main: "index.js" }));
 		writeFileSync(join(workspace, "index.js"), "module.exports = class Workspace {};");
 		writeFileSync(
 			join(root, "middle.cjs"),
-			'module.exports = { value: require("./helper.cjs"), Workspace: require("workspace") };',
+			'module.exports = { value: require("#helper"), Workspace: require("workspace"), Alias: require("#workspace") };',
 		);
 		writeFileSync(
 			join(root, "sibling.mjs"),
 			'import middle from "./middle.cjs"; export default () => { globalThis.sibling = middle; };',
 		);
 		expect(() =>
-			runBundledSdk(
+			runSdk(
 				root,
-				`writeFileSync("first.mjs", "export default () => {};");
-			assert.deepEqual((await load("first.mjs")).errors, []);
+				`import { createRequire } from "node:module";
+			import { join } from "node:path";
+			const require = createRequire(join(process.cwd(), "host.cjs"));
 			for (const revision of [1, 2, 3]) {
 			writeFileSync("helper.cjs", "module.exports = " + revision);
 			writeFileSync("entry.cjs", \`const middle = require("./middle.cjs"); module.exports = () => { globalThis.revision = \${revision}; globalThis.middle = middle; };\`);
@@ -344,9 +643,62 @@ describe("extension native ESM and CJS host module fallback", () => {
 			assert.equal(globalThis.revision, revision);
 			assert.equal(globalThis.middle.value, revision);
 			assert.equal(globalThis.sibling, globalThis.middle);
-			globalThis.instance ??= new globalThis.middle.Workspace();
+			assert.equal(globalThis.middle.Alias, globalThis.middle.Workspace);
+			globalThis.instance ??= new (require("workspace"))();
 			assert.ok(globalThis.instance instanceof globalThis.middle.Workspace);
 		}`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it.each([
+		["source", "entry.js"],
+		["source", "entry.cjs"],
+		["unbundled", "entry.cjs"],
+		["bundle", "entry.js"],
+		["bundle", "entry.cjs"],
+	])("reloads native imports reached through an entry (%s, %s)", (sdk, entry) => {
+		const root = createTempDir("pi-ext-reload-delegation-");
+		const workspace = join(root, "workspace");
+		mkdirSync(workspace);
+		mkdirSync(join(root, "node_modules"));
+		mkdirSync(join(root, "sub"));
+		symlinkSync(workspace, join(root, "node_modules", "workspace"), "dir");
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({ type: "module", imports: { "#helper": "./sub/helper.mjs" } }),
+		);
+		writeFileSync(join(root, "sub", "package.json"), '{"type":"module"}');
+		writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "workspace", exports: "./index.mjs" }));
+		writeFileSync(join(workspace, "index.mjs"), "export default class Workspace {};");
+		writeFileSync(
+			join(root, entry),
+			entry === "entry.js"
+				? `import helper from "#helper"; import Workspace from "workspace";
+				export default () => { globalThis.observed = { helper, same: true, Workspace }; };`
+				: `const atLoad = import("./sub/helper.mjs");
+				module.exports = async () => {
+					const helper = (await import("#helper")).default;
+					const { default: Workspace } = await import("workspace");
+					globalThis.observed = { helper, same: helper === (await atLoad).default, Workspace };
+				};`,
+		);
+		expect(() =>
+			runSdk(
+				root,
+				`import { pathToFileURL } from "node:url";
+				import { join } from "node:path";
+				const entry = ${JSON.stringify(entry)};
+				for (const revision of [1, 2]) {
+					writeFileSync("sub/helper.mjs", "export default { revision: " + revision + " };");
+					assert.deepEqual((await load(entry)).errors, []);
+					assert.equal(globalThis.observed.helper.revision, revision);
+					assert.equal(globalThis.observed.same, true);
+					const { default: Workspace } = await import(pathToFileURL(join(process.cwd(), "workspace/index.mjs")));
+					assert.equal(globalThis.observed.Workspace, Workspace);
+				}`,
+				sdk,
 			),
 		).not.toThrow();
 	});
@@ -356,12 +708,18 @@ describe("extension native ESM and CJS host module fallback", () => {
 		mkdirSync(join(root, "node_modules", "@earendil-works"), { recursive: true });
 		symlinkSync(new URL("../../mcp", import.meta.url), join(root, "node_modules/@earendil-works/pi-mcp"), "dir");
 		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({ imports: { "#workspace": "@earendil-works/pi-mcp" } }),
+		);
+		writeFileSync(
 			join(root, "entry.mjs"),
 			`import { McpError } from "@earendil-works/pi-mcp";
+			import { McpError as aliased } from "#workspace";
 			const direct = await import(new URL("./node_modules/@earendil-works/pi-mcp/dist/index.js", import.meta.url));
 			export default () => {
 				globalThis.error ??= new McpError(-32602, "probe");
-				globalThis.same = globalThis.error instanceof McpError && globalThis.error instanceof direct.McpError;
+				globalThis.same = globalThis.error instanceof McpError && globalThis.error instanceof direct.McpError
+					&& globalThis.error instanceof aliased;
 			};`,
 		);
 		expect(() =>

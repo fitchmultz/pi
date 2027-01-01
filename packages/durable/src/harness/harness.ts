@@ -314,14 +314,18 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 		context: Context,
 	): Promise<Agent<Tool>> {
 		const registry = snapshot ?? this.#options.registry.snapshot();
-		const state = await this.snapshot(AgentDoc, id, context);
-		const policy = (await this.snapshot(LiveDoc, id, context))?.run?.policy;
+		const stateRead = this.snapshot(AgentDoc, id, context);
+		// Admit both parts of a host read before yielding. A task phase keeps its invocation's read sequence.
+		const [state, live] =
+			snapshot === undefined
+				? await Promise.all([stateRead, this.snapshot(LiveDoc, id, context)])
+				: [await stateRead, await this.snapshot(LiveDoc, id, context)];
 		return resolveAgent(
 			state,
 			registry,
 			resolveSettings(this.#hostSettings()),
 			(error, extension) => this.#report(error, { kind: "extension_error", conversationId: id, extension }, context),
-			policy,
+			live?.run?.policy,
 			state?.hostedPersistentModels?.length ? this.#host.models() : undefined,
 		);
 	}
@@ -413,16 +417,18 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 	}
 
 	/** Sum every conversation's committed `pi.usage`. Each document is read at its own point; totals only grow. */
-	async usage(context: Context): Promise<UsageState> {
-		const conversations = await this.readOnLine((storage) =>
-			scanAll((cursor) => storage.scanConversations({}, SCAN_PAGE_SIZE, cursor, context)),
+	usage(context: Context): Promise<UsageState> {
+		return this.readWithContinuation(
+			(storage) => scanAll((cursor) => storage.scanConversations({}, SCAN_PAGE_SIZE, cursor, context)),
+			async (conversations, read) => {
+				const total = UsageDoc.definition.initial();
+				for (const { id } of conversations) {
+					const state = await read.snapshot(UsageDoc, id, context);
+					if (state !== undefined) addUsageState(total, state);
+				}
+				return total;
+			},
 		);
-		const total = UsageDoc.definition.initial();
-		for (const { id } of conversations) {
-			const state = await this.snapshot(UsageDoc, id, context);
-			if (state !== undefined) addUsageState(total, state);
-		}
-		return total;
 	}
 
 	watchTaskGraph(context: Context): Promise<TaskGraphWatch> {

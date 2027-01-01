@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateRawSync } from "node:zlib";
 import { build } from "esbuild";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -227,23 +228,33 @@ const cliResult = await build({
 	splitting: false,
 });
 
-// Keep the validated model data in the bundle without compiling a megabyte of
-// object literals at startup, and defer JSON.parse() per provider until first access.
+// Keep the bundled catalogs compact and defer inflation and parsing per provider.
+// First lookups do not depend on files from an install that may have been replaced.
 const modelCatalogPlugin = {
 	name: "model-catalog-json",
 	setup(build) {
 		const dataDir = join(aiDistDir, "providers", "data");
 		build.onLoad({ filter: /\.json$/ }, ({ path }) => {
 			if (dirname(path) !== dataDir) return;
-			const raw = JSON.stringify(readFileSync(path, "utf8"));
+			const raw = readFileSync(path);
 			if (path.endsWith(".manifest.json")) {
 				return {
-					contents: `export default JSON.parse(${raw})`,
+					contents: `export default JSON.parse(${JSON.stringify(raw.toString("utf8"))})`,
 					loader: "js",
 				};
 			}
+			const compressed = JSON.stringify(deflateRawSync(raw).toString("base64"));
 			return {
-				contents: `let parsed; export default { [Symbol.for("pi.ai.lazyCatalog")]: () => (parsed ??= JSON.parse(${raw})) };`,
+				contents: `
+import { Buffer } from "node:buffer";
+import { inflateRawSync } from "node:zlib";
+
+let parsed;
+export default {
+	[Symbol.for("pi.ai.lazyCatalog")]: () =>
+		(parsed ??= JSON.parse(inflateRawSync(Buffer.from(${compressed}, "base64")).toString("utf8"))),
+};
+`,
 				loader: "js",
 			};
 		});

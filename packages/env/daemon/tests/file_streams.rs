@@ -1,4 +1,4 @@
-//! PIF-490: real Unix daemon RPCs must keep file workers available while FIFOs wait.
+//! #1035: real Unix daemon RPCs must keep file workers available while FIFOs wait.
 
 #![cfg(unix)]
 
@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-const WORKERS: u32 = 16;
+const STALLS: u32 = 20;
 
 struct Daemon {
     root: PathBuf,
@@ -182,7 +182,7 @@ fn fifo_opens_do_not_starve_regular_requests_and_abort_without_a_writer() {
     let file = daemon.root.join("sample");
     fs::write(&file, b"abcdef").unwrap();
 
-    let ids = (0..WORKERS)
+    let ids = (0..STALLS)
         .map(|i| {
             let path = if i % 2 == 0 { &fifo } else { &link };
             daemon.request(json!({ "op": "open", "mode": "read", "path": path }), &[])
@@ -235,7 +235,7 @@ fn fifo_reads_wait_for_data_and_abort_without_consuming_a_later_write() {
     let handle = &reply.json["handle"];
     assert_eq!(reply.json["stat"]["kind"], "other");
     let read = json!({ "op": "pread", "handle": handle, "length": 5 });
-    let ids = (0..WORKERS)
+    let ids = (0..STALLS)
         .map(|_| daemon.request(read.clone(), &[]))
         .collect();
     daemon.call(json!({ "op": "lstat", "path": fifo }), &[]);
@@ -252,7 +252,7 @@ fn fifo_writes_and_staged_commits_wait_outside_the_pool_and_abort() {
     let fifo = daemon.fifo();
     let link = daemon.root.join("link");
     symlink("pipe", &link).unwrap();
-    let commits: Vec<_> = (0..WORKERS / 2)
+    let commits: Vec<_> = (0..STALLS / 2)
         .map(|_| {
             daemon
                 .call(
@@ -269,7 +269,7 @@ fn fifo_writes_and_staged_commits_wait_outside_the_pool_and_abort() {
         .map(|handle| daemon.request(json!({ "op": "commit", "handle": handle }), &[]))
         .collect();
     ids.extend(
-        (0..WORKERS / 2).map(|_| daemon.request(json!({ "op": "write", "path": link }), b"x")),
+        (0..STALLS / 2).map(|_| daemon.request(json!({ "op": "write", "path": link }), b"x")),
     );
     assert_eq!(
         daemon
@@ -304,4 +304,45 @@ fn a_cancelled_fifo_chunk_does_not_let_later_chunks_leave_a_gap() {
     let reply = daemon.receive();
     assert_eq!((reply.id, reply.kind), (later, 3));
     assert_eq!(reply.json["code"], "EBADF");
+}
+
+#[test]
+fn pipelined_fifo_chunks_keep_byte_order_and_close_delivers_eof() {
+    use std::os::fd::AsRawFd;
+
+    let mut daemon = Daemon::start("pipeline");
+    let fifo = daemon.fifo();
+    let mut reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let handle = daemon
+        .call(json!({ "op": "write", "path": fifo, "keep": true }), &[])
+        .json["handle"]
+        .as_u64()
+        .unwrap();
+    // SAFETY: this is the test's FIFO reader; it has no flags other than O_RDONLY and O_NONBLOCK.
+    let result = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, 0) };
+    assert_eq!(result, 0);
+    let (finished, bytes) = mpsc::channel();
+    let peer = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        finished.send(bytes).unwrap();
+    });
+    let expected: Vec<_> = (0..32).flat_map(|byte| vec![byte; 64 * 1024]).collect();
+    let ids: Vec<_> = expected
+        .as_chunks::<{ 64 * 1024 }>()
+        .0
+        .iter()
+        .map(|chunk| daemon.request(json!({ "op": "writeChunk", "handle": handle }), chunk))
+        .collect();
+    for id in ids {
+        let reply = daemon.receive();
+        assert_eq!((reply.id, reply.kind), (id, 2), "{}", reply.json);
+    }
+    daemon.call(json!({ "op": "close", "handle": handle }), &[]);
+    assert_eq!(bytes.recv_timeout(TIMEOUT).unwrap(), expected);
+    peer.join().unwrap();
 }

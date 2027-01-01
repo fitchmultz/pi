@@ -41,8 +41,11 @@ free one when it opened) or by the name it was opened with. The agents see the p
 screen, skipped, waited? }`: `output` is the plain text since your last read (its last 16K characters; `skipped` counts those left
 out), or a full-screen program's screen (`screen: true`). The waits: `wait` is `quiet` (no new output for a moment),
 `exit` (the program ends) or `none`; `match` waits for a JavaScript regular expression (multiline; a leading `(?i)`
-reads as `ignoreCase`) instead; `timeout` is at most 120 s, and a timeout is no error. Writes are keyed by the call, so
-a call a restart cut off is done once and answers its first result.
+reads as `ignoreCase`) instead; `timeout` is at most 120 s, and a timeout is no error. This is a wait for output after
+the input write. If the terminal is reconnecting, `open` with a command and `send` wait for the machine's write
+response. If the terminal closes before it takes the input, the call fails. A worker restart reuses the same call
+key and does not type the input twice. If a write was dispatched but couldn't be confirmed, list or read the terminal
+before trying the input again.
 
 ```ts
 const dev = await tools.pi__terminals__tools__open({ name: "dev", command: "npm run dev", match: "ready in" });
@@ -82,8 +85,11 @@ A call that opens a terminal shows its card in the transcript, even inside a scr
   way, the server dropping their keys; their window never drives its size. The Terminals pane is for people and agents
   present in the session, and terminals open only in a signed-in browser.
 - An attached view follows the person's access live: losing it ends the view for good; a change between Use and Read
-  ends it and the page attaches again with the new access. From the moment it begins to end it takes no key: one typed
-  before the change never reaches the program, nor makes that page the one sizing the terminal.
+  ends it and the page attaches again with the new access. Unsent keystrokes from a closed or closing view are dropped.
+  From the moment it begins to close, the view takes no more keys and cannot take over sizing.
+- An older view without input acknowledgements can keep one waiting paste and a burst of typing while the machine
+  catches up. If that space fills, its input is interrupted and it reconnects. Unsent input from the old view is
+  never replayed.
 - A machine's Settings list its terminals only to people with Use on it.
 - The agents open terminals only on a machine one of the session's conversations works on, at most 8 of theirs
   running in a session at once.

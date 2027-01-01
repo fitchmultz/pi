@@ -526,11 +526,8 @@ function rangeQuery(bounds: ContextBounds): Omit<EntryQuery, "conversationId"> {
 	return head === undefined ? { maxEntryId: bounds.tail } : { minEntryId: head.head, maxEntryId: bounds.tail };
 }
 
-/**
- * A read queued at the seal finishes on the line, before Storage closes. A live read hands off the immutable range
- * to scan off the line, where each page checks admission again.
- */
-async function readContextEntries(
+/** Capture the range on the line, then scan the immutable entries off the line. */
+function readContextEntries(
 	session: SessionImpl,
 	storage: Storage,
 	conversationId: ConversationId,
@@ -539,29 +536,30 @@ async function readContextEntries(
 	context: Context,
 ): Promise<{ readonly bounds: ContextBounds; readonly entries: EntryRecord[] } | undefined> {
 	const visible = at !== undefined && previous !== undefined && rangeEntry(previous, at) !== undefined;
-	const read = await session.readOnLine(async (line) => {
-		const bounds = await captureContextBounds(session, line, conversationId, context, at, visible);
-		if (bounds === undefined) return undefined;
-		const tail =
-			previous !== undefined && previous.bounds.head?.id === bounds.head?.id ? previous.bounds.tail : undefined;
-		if (tail !== undefined && tail >= bounds.tail) return { kind: "complete" as const, bounds, entries: [] };
-		const range =
-			tail === undefined
-				? rangeQuery(bounds)
-				: { minEntryId: idFromNumber<EntryId>(tail + 1), maxEntryId: bounds.tail };
-		const query = { conversationId, ...range };
-		if (session.closing) {
-			const entries = await scanAll((cursor) => line.scanEntries(query, SCAN_PAGE_SIZE, cursor, context));
-			return { kind: "complete" as const, bounds, entries: entries.reverse() };
-		}
-		return { kind: "paging" as const, bounds, query };
-	});
-	if (read === undefined || read.kind === "complete") return read;
-	const entries = await scanAll((cursor) => {
-		session.assertUsable();
-		return storage.scanEntries(read.query, SCAN_PAGE_SIZE, cursor, context);
-	});
-	return { bounds: read.bounds, entries: entries.reverse() };
+	return session.readWithContinuation(
+		async (line) => {
+			const bounds = await captureContextBounds(session, line, conversationId, context, at, visible);
+			if (bounds === undefined) return undefined;
+			const tail =
+				previous !== undefined && previous.bounds.head?.id === bounds.head?.id ? previous.bounds.tail : undefined;
+			if (tail !== undefined && tail >= bounds.tail) return { bounds, query: undefined };
+			const range =
+				tail === undefined
+					? rangeQuery(bounds)
+					: { minEntryId: idFromNumber<EntryId>(tail + 1), maxEntryId: bounds.tail };
+			return { bounds, query: { conversationId, ...range } };
+		},
+		async (range, read) => {
+			if (range === undefined) return undefined;
+			const { bounds, query } = range;
+			if (query === undefined) return { bounds, entries: [] };
+			const entries = await scanAll((cursor) => {
+				read.check();
+				return storage.scanEntries(query, SCAN_PAGE_SIZE, cursor, context);
+			});
+			return { bounds, entries: entries.reverse() };
+		},
+	);
 }
 
 /** The head marker followed by the range's non-head entries, or the whole range without a marker. */

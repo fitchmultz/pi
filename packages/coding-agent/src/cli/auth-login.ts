@@ -1,4 +1,4 @@
-import type { AuthInteraction, AuthPrompt, AuthType, Provider } from "@earendil-works/pi-ai";
+import type { AuthInteraction, AuthPrompt, AuthType, LoginOptions, Provider } from "@earendil-works/pi-ai";
 import { replaceControlCharacters } from "@earendil-works/pi-tui/primitives";
 import { APP_NAME, getAuthPath } from "../config.ts";
 import { CredentialSynchronizationError, type ModelRuntime } from "../core/model-runtime.ts";
@@ -17,6 +17,7 @@ export interface AuthLoginOptions {
 	agentDir: string;
 	cwd: string;
 	getDeviceId: () => string;
+	getDeviceIdAsync?: LoginOptions["getDeviceIdAsync"];
 	/** Aborts the login, e.g. on Ctrl+C. */
 	signal: AbortSignal;
 }
@@ -70,7 +71,10 @@ export async function runAuthLogin(args: string[], options: AuthLoginOptions): P
 			provider.id,
 			authType.type,
 			createLoginInteraction(provider.id, authType.type, request, terminal, signal),
-			{ getDeviceId: options.getDeviceId },
+			{
+				getDeviceId: options.getDeviceId,
+				...(options.getDeviceIdAsync ? { getDeviceIdAsync: options.getDeviceIdAsync } : {}),
+			},
 		);
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);

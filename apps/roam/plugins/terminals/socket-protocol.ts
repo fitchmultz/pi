@@ -13,7 +13,12 @@
 //   until its lag is at most a quarter of it, then a fresh `snapshot`: a flood costs a slow page one screen, never a
 //   buffer without bound.
 // - **Input:** a snapshot can advertise `inputAck`. A page opts in with `inputAck`, then sends one binary chunk at
-//   a time, waiting for the server's `inputAck` before sending the next. The terminal input write paces the socket.
+//   a time, waiting for the server's `inputAck` before sending the next. Older pages still send raw binary frames
+//   without acknowledgements. Both wait for the terminal's machine to reattach before sending queued input to it.
+//   An older socket can wait with 64 KiB of small input and one larger frame; exceeding either interrupts input
+//   and reconnects instead of silently discarding bytes. A failed write interrupts that socket before any more
+//   input from it is dispatched. Closing the socket drops its unsent input. The server never retries a write
+//   whose delivery couldn't be confirmed.
 // - **Size:** `size` is sent on every change of the terminal's size, the page's own resize included; a `snapshot`
 //   carries it too. `driving` says whether this page drives the terminal's size (its person typed last, or it is the
 //   only page there with Use: `drive`, the number its resizes name) or no longer does (`null`).

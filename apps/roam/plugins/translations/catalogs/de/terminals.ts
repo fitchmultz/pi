@@ -121,7 +121,7 @@ export const catalog = {
 		unknownKey: (key: string) => `${key} ist kein Tastenname.`,
 		badPattern: "Das Muster ist kein regulärer Ausdruck.",
 		noWindow: (name: string) => `In dieser Sitzung gibt es kein Terminal ${name}.`,
-		interrupted: "Ein Neustart hat diesen Aufruf unterbrochen: Was er getan hat, ist unbekannt.",
+		interrupted: "Dieser Aufruf wurde unterbrochen. Seine Wirkung konnte nicht bestätigt werden.",
 		toolsTitle: "Terminalwerkzeuge",
 		toolsNote: "Agenten nutzen dieselben Terminals, die du im Bereich „Terminals“ der Sitzung siehst.",
 		toolsHidden: "Hier deaktiviert: Agenten hier und darunter erhalten keine Terminalwerkzeuge.",

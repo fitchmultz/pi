@@ -38,6 +38,8 @@ export type ViewerSink = {
 	gone(): void;
 	/** The server lets the terminal go without closing it (a reload, the server's end): the page attaches again. */
 	restart(): void;
+	/** A dispatched write lost confirmation; discard the rest of this socket's input before sending anything else. */
+	inputInterrupted(): void;
 };
 
 /** What a terminal tells its holder: its screen changed (title, size, reachability), or its program ended. */
@@ -54,12 +56,17 @@ const RING_BYTES = 1024 * 1024;
 /** How often a terminal's `outputAt` is published at most. */
 const OUTPUT_AT_MS = 1000;
 
-/** Input from older viewers while the machine can't be reached, at most: past it the oldest goes. */
-const PENDING_INPUT = 64 * 1024;
-
 type PendingInput = {
 	readonly bytes: Uint8Array;
-	readonly done?: PromiseWithResolvers<void>;
+	readonly done: PromiseWithResolvers<void>;
+	readonly hooks: InputHooks | undefined;
+};
+
+type InputHooks = {
+	/** Last check before handing bytes to a transport that cannot cancel an individual write. */
+	readonly dispatch?: () => void;
+	/** Synchronously stops this input's source from sending more after an unconfirmed write. */
+	readonly interrupted?: () => void;
 };
 
 /** One terminal the server holds. */
@@ -92,7 +99,7 @@ export class RunningTerminal {
 	#outputPause: ReturnType<typeof setTimeout> | undefined;
 	#outputSince = false;
 	readonly #pending = new Set<PendingInput>();
-	#pendingBytes = 0;
+	#writing: PendingInput | undefined;
 	#closed = false;
 	/**
 	 * Whether its screen is still to come from the machine: a program that had ended before this host held it (a
@@ -169,13 +176,7 @@ export class RunningTerminal {
 		}
 		this.#next = attach.from;
 		if (this.#vt.cols !== attach.cols || this.#vt.rows !== attach.rows) remote.resize(this.#vt.cols, this.#vt.rows);
-		for (const { bytes, done } of this.#pending) {
-			const write = remote.write(bytes);
-			if (done) void write.then(done.resolve, done.reject);
-			else void write.catch(() => {});
-		}
-		this.#pending.clear();
-		this.#pendingBytes = 0;
+		this.#flushInput();
 		if (attach.kind === "fresh") for (const viewer of this.#viewers) viewer.resync();
 		this.#events.screenChanged(this);
 	}
@@ -184,6 +185,8 @@ export class RunningTerminal {
 	detached(): void {
 		if (this.#attachment === undefined) return;
 		this.#attachment = undefined;
+		this.#writing?.hooks?.interrupted?.();
+		this.#interruptWrite();
 		this.#events.screenChanged(this);
 	}
 
@@ -216,42 +219,70 @@ export class RunningTerminal {
 		return this.#next;
 	}
 
-	/** Input for the program. Confirming viewers can wait for an attachment instead of filling the legacy buffer. */
-	async write(bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+	/** Waits for a real write, or removes unsent input if its owner leaves. Never replays an unconfirmed write. */
+	async write(bytes: Uint8Array, signal?: AbortSignal, hooks?: InputHooks): Promise<void> {
 		if (this.#closed || this.ended) throw new Error("Terminal input ended");
-		if (this.#attachment !== undefined) {
-			return this.#attachment.write(bytes);
-		}
-		if (signal !== undefined) {
-			signal.throwIfAborted();
-			const done = Promise.withResolvers<void>();
-			const pending = { bytes, done };
-			const abort = () => {
-				this.#pending.delete(pending);
-				done.reject(signal.reason);
-			};
-			this.#pending.add(pending);
-			signal.addEventListener("abort", abort, { once: true });
-			try {
-				return await done.promise;
-			} finally {
-				signal.removeEventListener("abort", abort);
-			}
-		}
-		this.#pending.add({ bytes });
-		this.#pendingBytes += bytes.length;
-		for (const pending of this.#pending) {
-			if (this.#pendingBytes <= PENDING_INPUT) break;
-			if (pending.done) continue;
-			this.#pending.delete(pending);
-			this.#pendingBytes -= pending.bytes.length;
+		signal?.throwIfAborted();
+		if (bytes.length === 0) return;
+		const done = Promise.withResolvers<void>();
+		const input = { bytes, done, hooks };
+		const abort = () => {
+			if (this.#pending.delete(input)) done.reject(signal?.reason);
+		};
+		this.#pending.add(input);
+		signal?.addEventListener("abort", abort, { once: true });
+		try {
+			this.#flushInput();
+			return await done.promise;
+		} finally {
+			signal?.removeEventListener("abort", abort);
 		}
 	}
 
+	/** Keeps waiting writes above the attachment, where they can still be cancelled. */
+	#flushInput(): void {
+		const remote = this.#attachment;
+		if (remote === undefined || this.#writing !== undefined) return;
+		for (const input of this.#pending) {
+			this.#pending.delete(input);
+			try {
+				input.hooks?.dispatch?.();
+				const writing = remote.write(input.bytes);
+				this.#writing = input;
+				void writing
+					.then(input.done.resolve, (error: unknown) => {
+						if (this.#writing === input) input.hooks?.interrupted?.();
+						input.done.reject(error);
+					})
+					.then(() => {
+						if (this.#writing !== input) return;
+						this.#writing = undefined;
+						this.#flushInput();
+					});
+				return;
+			} catch (error) {
+				input.hooks?.interrupted?.();
+				input.done.reject(error);
+			}
+		}
+	}
+
+	#interruptWrite(): void {
+		this.#writing?.done.reject(new Error("Terminal input interrupted; it may have reached the program"));
+		this.#writing = undefined;
+	}
+
 	/** A viewer's person's input: that viewer drives the terminal from now on, in a drive of its own (the file's head). */
-	async input(viewer: ViewerSink, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+	async input(viewer: ViewerSink, bytes: Uint8Array, signal: AbortSignal, dispatch?: () => void): Promise<void> {
 		if (!this.#closed && !this.ended && this.#driver?.viewer !== viewer) this.#drive(viewer);
-		return this.write(bytes, signal);
+		return this.write(bytes, signal, {
+			dispatch: () => {
+				// A closing socket may not have emitted "close" yet.
+				if (!viewer.uses) throw new Error("Terminal viewer closed");
+				dispatch?.();
+			},
+			interrupted: () => viewer.inputInterrupted(),
+		});
 	}
 
 	/** Resizes the terminal for drive `drive`, only while it is the current one (see the file's head). */
@@ -345,6 +376,7 @@ export class RunningTerminal {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#attachment = undefined;
+		this.#interruptWrite();
 		this.#endInput();
 		clearTimeout(this.#outputPause);
 		this.#letViewers(tell);
@@ -380,9 +412,8 @@ export class RunningTerminal {
 	}
 
 	#endInput(): void {
-		for (const { done } of this.#pending) done?.reject(new Error("Terminal input ended"));
+		for (const { done } of this.#pending) done.reject(new Error("Terminal input ended"));
 		this.#pending.clear();
-		this.#pendingBytes = 0;
 	}
 
 	#newVt(cols: number, rows: number): VtTerminal {

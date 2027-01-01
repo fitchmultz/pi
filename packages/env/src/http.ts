@@ -1,5 +1,5 @@
 import { Connection, isConnectionLost, type Json, RemoteError } from "./connection.ts";
-import { openProcess, type RemoteProcess } from "./process.ts";
+import { openProcess, type RemoteProcess, writeProcessFrame } from "./process.ts";
 
 /** Redirects `fetch` follows before it fails, as Node's `fetch`. */
 const MAX_REDIRECTS = 20;
@@ -113,10 +113,10 @@ export function openHttp(connection: Connection, options: OpenHttpOptions = {}):
 async function openHttpProgram(
 	connection: Connection,
 	options: OpenHttpOptions,
-	signal?: AbortSignal,
+	lifetimeSignal?: AbortSignal,
 ): Promise<MachineHttp> {
-	const info = await connection.info(signal);
-	signal?.throwIfAborted();
+	const info = await connection.info(lifetimeSignal);
+	lifetimeSignal?.throwIfAborted();
 	const exe = info.exe;
 	if (exe === undefined || !info.features?.includes("process")) {
 		throw new RemoteError({
@@ -125,12 +125,31 @@ async function openHttpProgram(
 		});
 	}
 	const ended = Promise.withResolvers<void>();
-	let over = false;
+	let stopped: RemoteError | undefined;
 	let program: RemoteProcess | undefined;
+	let lastWrite: Promise<void> | undefined;
+	let admitAfter: Promise<void> | undefined;
+	// Wait for the writes already queued, not a moving tail that continuous credit could keep busy forever.
+	// Controls submitted before admission still go first in the process's FIFO.
+	const waiting = new Set<(error?: RemoteError) => void>();
+	const flushWaiting = () => {
+		const previous = lastWrite;
+		for (const admit of waiting) {
+			admit();
+			if (lastWrite !== previous) break;
+		}
+		admitAfter = waiting.size === 0 ? undefined : lastWrite;
+	};
+	const stopWaiting = (error: RemoteError) => {
+		stopped ??= error;
+		lastWrite = undefined;
+		admitAfter = undefined;
+		for (const admit of waiting) admit(stopped);
+	};
 	const http = new Connection({
 		transport: async (token, events, signal) => {
 			// One program per `openHttp`: after it ended, the caller opens another.
-			if (program !== undefined || over) throw programEnded();
+			if (program !== undefined || stopped !== undefined) throw programEnded();
 			const decoder = new TextDecoder();
 			const started = await openProcess(connection, {
 				signal,
@@ -145,17 +164,23 @@ async function openHttpProgram(
 			void started.exited
 				.catch(() => {})
 				.then(() => {
-					over = true;
 					events.end("pi-env http ended");
 					ended.resolve();
 				});
 			return {
 				write: (data) => {
-					// Requests are multiplexed over this pipe, and settle after their frame is consumed.
-					// If the pipe closes before the program exits, reject those requests instead of hanging.
-					void started.write(data).catch(() => events.end(programEnded()));
+					const written = started[writeProcessFrame](data);
+					lastWrite = written;
+					void written.then(
+						() => {
+							if (lastWrite === written) lastWrite = undefined;
+							if (admitAfter === written) flushWaiting();
+						},
+						() => events.end(programEnded()),
+					);
 				},
 				close: () => {
+					stopWaiting(programEnded());
 					started.close();
 					return started.exited.then(
 						() => {},
@@ -166,27 +191,58 @@ async function openHttpProgram(
 		},
 	});
 	const close = () => {
-		over = true;
+		stopWaiting(new RemoteError({ code: "unknown", message: "Connection closed" }));
 		void http.close();
 	};
-	signal?.addEventListener("abort", close, { once: true });
+	lifetimeSignal?.addEventListener("abort", close, { once: true });
+	let session: number;
 	try {
-		await http.info();
+		session = await http.session();
 	} catch (error) {
 		close();
 		throw error;
 	} finally {
-		signal?.removeEventListener("abort", close);
+		lifetimeSignal?.removeEventListener("abort", close);
 	}
 	return {
 		// Async, so an invalid input rejects as `fetch` does instead of throwing.
 		fetch: async (input, init) => {
-			if (over) throw programEnded();
-			return followRedirects(new Request(input, init), (exchange) => send(http, exchange));
+			if (stopped !== undefined) throw programEnded();
+			return followRedirects(new Request(input, init), dispatch);
 		},
 		close,
 		ended: ended.promise,
 	};
+
+	function dispatch(exchange: Exchange): Promise<Response> {
+		if (exchange.body !== undefined && exchange.body.length > MAX_BODY) {
+			throw new RemoteError({ code: "EINVAL", message: `Request bodies are at most ${MAX_BODY} bytes` });
+		}
+		exchange.signal.throwIfAborted();
+		if (stopped !== undefined) throw stopped;
+		const after = lastWrite;
+		if (after === undefined) return send(http, session, exchange);
+		return new Promise((resolve, reject) => {
+			const { signal } = exchange;
+			const remove = () => {
+				waiting.delete(admit);
+				if (waiting.size === 0) admitAfter = undefined;
+				signal.removeEventListener("abort", onAbort);
+			};
+			const onAbort = () => {
+				remove();
+				reject(signal.reason);
+			};
+			const admit = (error?: RemoteError) => {
+				remove();
+				if (error === undefined) resolve(send(http, session, exchange));
+				else reject(error);
+			};
+			waiting.add(admit);
+			admitAfter ??= after;
+			signal.addEventListener("abort", onAbort, { once: true });
+		});
+	}
 }
 
 /** The error of a request after the program ended: like a lost connection, so callers open it again. */
@@ -311,12 +367,9 @@ interface Exchange {
  * then only as much as this side granted with `httpCredit` as the reader took the body, so an unread body waits on the
  * machine instead of in this process's memory.
  */
-function send(http: Connection, exchange: Exchange): Promise<Response> {
-	if (exchange.body !== undefined && exchange.body.length > MAX_BODY) {
-		throw new RemoteError({ code: "EINVAL", message: `Request bodies are at most ${MAX_BODY} bytes` });
-	}
+async function send(http: Connection, httpSession: number, exchange: Exchange): Promise<Response> {
 	const { signal } = exchange;
-	if (signal.aborted) return Promise.reject(signal.reason);
+	signal.throwIfAborted();
 	const headers: [string, string][] = [];
 	for (const [name, value] of exchange.headers) {
 		if (!FRAMING_HEADERS.has(name)) headers.push([name, value]);
@@ -366,6 +419,8 @@ function send(http: Connection, exchange: Exchange): Promise<Response> {
 			"http",
 			{ method: exchange.method, url: exchange.url.href, headers },
 			{
+				// Once admitted, send synchronously on this session before admitting another exchange.
+				session: httpSession,
 				...(exchange.body === undefined ? {} : { payload: exchange.body }),
 				signal: abort.signal,
 				onEvent,

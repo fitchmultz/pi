@@ -1,6 +1,9 @@
 import { type Connection, RemoteError } from "./connection.ts";
 import { RemoteInput } from "./input.ts";
 
+/** Module-internal input for a transport handing off a frame it owns. */
+export const writeProcessFrame = Symbol("writeProcessFrame");
+
 export interface ProcessOptions {
 	/** Cancels the start. Once started, the process belongs to the caller until close or exit. */
 	signal?: AbortSignal | undefined;
@@ -53,6 +56,10 @@ export class RemoteProcess {
 	/** Write to stdin in order. Await before producing more input to let a slow program pace the producer. */
 	write(data: Uint8Array | string): Promise<void> {
 		return this.#input.write(data);
+	}
+
+	[writeProcessFrame](frame: Uint8Array): Promise<void> {
+		return this.#input.write(frame, "owned");
 	}
 
 	/** Close the program's stdin after the input written before it. */
